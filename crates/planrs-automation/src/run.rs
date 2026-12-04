@@ -7,11 +7,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::analysis::{Problem, analyze};
+use crate::analysis::{Problem, analyze_in};
+use crate::dsl::Plugins;
 use crate::engine::{self, Bindings};
 use crate::model::{
     Action, Automation, Handle, Location, MAX_MEMBERS, Members, Part, Slot, split_path,
 };
+use crate::plugins::{PluginAnswers, PluginCall, PluginCatalog, Stop};
 use crate::values;
 
 /// Why an automation ran.
@@ -373,6 +375,32 @@ pub enum Outcome {
     Ran { writes: Vec<Write> },
 }
 
+/// What one round of a run came to (DR-0073): a run evaluates until it
+/// reaches a plugin call it has no answer for; the server makes that call
+/// without holding the document and runs it again with every answer so far
+/// (FR-AUTO-135).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Round {
+    /// The run ended as `outcome`. `made` holds the commands among the
+    /// answers it was given, each made for it (FR-AUTO-138): a run skipped
+    /// in a later round names the commands made before.
+    Done {
+        outcome: Outcome,
+        made: Vec<PluginCall>,
+    },
+    /// It reached `call`, in `part`, with no answer for it, and stopped
+    /// there, writing nothing (FR-AUTO-135).
+    Needs { call: PluginCall, part: Part },
+}
+
+/// What a run knows of plugins (DR-0073): the catalog it calls by, and the
+/// answers to the calls made for it so far.
+#[derive(Debug, Clone, Copy)]
+pub struct Answers<'a> {
+    pub catalog: &'a PluginCatalog,
+    pub answers: &'a PluginAnswers,
+}
+
 /// One write a run asks for: where, whether it adds to a list, and the
 /// value.
 struct Planned {
@@ -450,6 +478,10 @@ pub fn run_with(
 /// [`run_with`], with the members each list held before the change
 /// (`before`; a list not given held what it holds now), which `old` reads
 /// (FR-AUTO-053, DR-0066).
+///
+/// Plugins are called by the catalog set last ([`crate::plugins::catalog`])
+/// with no answer known: a run that reaches a plugin call fails, as only
+/// the server calls one ([`run_answered`], DR-0073).
 pub fn run_in(
     automation: &Automation,
     stored: &BTreeMap<Location, Value>,
@@ -459,11 +491,84 @@ pub fn run_in(
     fired: &Fired,
     now: i64,
 ) -> Result<Outcome, Failure> {
-    analyze(automation).map_err(|problems| Failure { problems })?;
+    let catalog = crate::plugins::catalog();
+    let answers = PluginAnswers::new();
+    let plugins = Answers {
+        catalog: &catalog,
+        answers: &answers,
+    };
+    match run_answered(
+        automation, stored, previous, members, before, fired, now, plugins,
+    )? {
+        Round::Done { outcome, .. } => Ok(outcome),
+        Round::Needs { call, part } => Err(Failure::one(
+            part,
+            format!(
+                "{}: a plugin is called only by the server, on a schedule",
+                call.name()
+            ),
+        )),
+    }
+}
+
+/// [`run_in`], one round of it (DR-0073): each plugin call is answered from
+/// `plugins.answers`, by the alias, the function, and the arguments; one
+/// with no answer stops the run there, writing nothing ([`Round::Needs`]).
+/// A known failed answer, an installation `plugins.catalog` lacks, or more
+/// than [`crate::plugins::MAX_PLUGIN_CALLS`] distinct calls fail it
+/// (FR-AUTO-136, FR-AUTO-137). A plugin call the catalog lacks is no
+/// problem of the automation here: the run fails when it reaches it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "run_in's inputs and the plugins' answers, as the server gives them"
+)]
+pub fn run_answered(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+    members: &Members,
+    before: &Members,
+    fired: &Fired,
+    now: i64,
+    plugins: Answers<'_>,
+) -> Result<Round, Failure> {
+    let Answers { catalog, answers } = plugins;
+    analyze_in(
+        automation,
+        Plugins {
+            catalog,
+            lenient: true,
+        },
+    )
+    .map_err(|problems| Failure { problems })?;
     check_members(automation, members)?;
     check_members(automation, before)?;
     let lists = Lists { members, before };
-    engine::run_budget(|| run_checked(automation, stored, previous, &lists, fired, now))
+    let (ran, stop) = engine::run_budget(|| {
+        crate::plugins::with_answers(catalog, answers, || {
+            run_checked(automation, stored, previous, &lists, fired, now, catalog)
+        })
+    });
+    let part = |failure: &Failure| {
+        failure
+            .problems
+            .first()
+            .map_or(Part::Definition, |problem| problem.part)
+    };
+    match (stop, ran) {
+        (Some(Stop::Needs(call)), ran) => Ok(Round::Needs {
+            part: ran.err().as_ref().map_or(Part::Definition, part),
+            call,
+        }),
+        (Some(Stop::Failed(why)), ran) => Err(Failure::one(
+            ran.err().as_ref().map_or(Part::Definition, part),
+            why,
+        )),
+        (None, ran) => ran.map(|outcome| Round::Done {
+            outcome,
+            made: answers.commands(catalog),
+        }),
+    }
 }
 
 /// The members of an automation's lists, as they are and as they were.
@@ -480,6 +585,7 @@ fn run_checked(
     lists: &Lists<'_>,
     fired: &Fired,
     now: i64,
+    catalog: &PluginCatalog,
 ) -> Result<Outcome, Failure> {
     let members = lists.members;
     // A property reads as its bare value; an object as a map of its fields,
@@ -544,9 +650,10 @@ fn run_checked(
         .map_err(|error| Failure::one(Part::Definition, error))?;
     // What runs is what the checker typed: a typed `sum` is given the zero
     // of its type (FR-AUTO-102).
-    let env = automation.env();
+    // A plugin call runs as the call the run answers (DR-0073).
+    let mut env = automation.env();
     let compile = |bindings: &Bindings, env: &crate::dsl::Env, part: Part, expression: &str| {
-        engine::compile(bindings, &crate::dsl::to_run(expression, env))
+        engine::compile(bindings, &crate::dsl::to_run_with(expression, env, catalog))
             .map_err(|error| Failure::one(part, error))
     };
 
@@ -646,6 +753,19 @@ fn run_checked(
                             value,
                         });
                     }
+                }
+            }
+            // FR-AUTO-132 (DR-0073): the command is made once its turn
+            // comes; the actions after it read its answer by its name.
+            Action::Call { value, name } => {
+                let ast = compile(&bindings, &env, part, value)?;
+                let answer =
+                    crate::plugins::in_call_action(|| engine::evaluate_value(&mut bindings, &ast))
+                        .map_err(|error| Failure::one(part, error))?;
+                if let Some(name) = name {
+                    let ty = crate::dsl::typed_with(value, &env, catalog);
+                    bindings.bind(name, answer);
+                    env.insert(name.clone(), ty);
                 }
             }
         }

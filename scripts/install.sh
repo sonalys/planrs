@@ -229,6 +229,11 @@ random_password() {
 	od -An -N24 -tx1 /dev/urandom | tr -d ' \n'
 }
 
+# FR-INSTALL-028: the key that encrypts plugin secrets, 32 random bytes as hex.
+random_key() {
+	od -An -N32 -tx1 /dev/urandom | tr -d ' \n'
+}
+
 # FR-INSTALL-021: a folder planrs may be installed into is missing, empty, or
 # holds only a .env (FR-INSTALL-022) and what an interrupted run left behind.
 folder_is_free() {
@@ -271,6 +276,10 @@ PLANRS_BIND=$bind
 PLANRS_PORT=$port
 
 POSTGRES_PASSWORD=$password
+
+# Encrypts the secret settings of plugins (API keys) in the database. Back it
+# up with the database: without it, those settings cannot be read again.
+PLANRS_SECRET_KEY=$secret_key
 EOF
 }
 
@@ -310,6 +319,11 @@ services:
       #
       # Keep the server from fetching pasted links to show their previews:
       # PLANRS_LINK_PREVIEWS: "off"
+      #
+      # Encrypts plugin secrets; set in .env.
+      PLANRS_SECRET_KEY: ${PLANRS_SECRET_KEY:-}
+      # Let administrators install WebAssembly plugins from signed indexes:
+      # PLANRS_PLUGINS: "on"
       #
       # Single sign-on (OpenID Connect) and every other setting:
       # https://github.com/sonalys/planrs#configuration
@@ -391,6 +405,8 @@ install_folder() {
 		fi
 		password=$(random_password)
 		[ ${#password} -eq 48 ] || die "Could not generate a database password from /dev/urandom."
+		secret_key=$(random_key)
+		[ ${#secret_key} -eq 64 ] || die "Could not generate a secret key from /dev/urandom."
 	fi
 
 	step "Setting up planrs in $shown_dir"
@@ -411,7 +427,7 @@ install_folder() {
 	mv -f "$dir/compose.yml.tmp" "$dir/compose.yml"
 	say "    $shown_dir/compose.yml  the planrs and PostgreSQL services"
 	if [ "$keep_env" -eq 0 ]; then
-		say "    $shown_dir/.env         port, image, and a generated database password"
+		say "    $shown_dir/.env         port, image, a generated database password and secret key"
 	else
 		say "    $shown_dir/.env         kept from before"
 	fi

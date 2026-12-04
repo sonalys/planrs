@@ -6,6 +6,7 @@ import init, {
   completeExpression,
   runAutomation,
   scheduleNextRuns,
+  setPluginCatalog,
   updateId,
   WasmAccessControl,
   WasmCrdtDocument,
@@ -52,6 +53,11 @@ export {
   checkExpression,
   completeExpression,
   runAutomation,
+  /**
+   * FR-AUTO-130, FR-AUTO-134 (DR-0073): the plugins' catalog every check,
+   * completion, and analysis reads, as `GET /api/plugins/catalog` gives it.
+   */
+  setPluginCatalog,
   /**
    * FR-AUTO-070 (DR-0064): the next times a schedule runs after a time, or
    * why it cannot, by the function the server runs it by, offline too.

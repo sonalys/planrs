@@ -7,9 +7,10 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 
-use crate::dsl::Type;
+use crate::dsl::{PluginUse, Plugins, Type};
 use crate::engine::{self, Bindings};
 use crate::model::{Action, Automation, Location, Part, Trigger, split_path};
+use crate::plugins::PluginCatalog;
 
 /// The most handles, triggers, conditions, and actions one automation holds.
 pub const MAX_HANDLES: usize = 32;
@@ -59,6 +60,9 @@ pub struct Analysis {
     pub lists: BTreeSet<String>,
     /// The blocks of this document whose fields it uses (DR-0066).
     pub blocks: BTreeSet<String>,
+    /// The plugin functions it calls, each by its installation's alias and
+    /// its name (DR-0073): it then runs only on the server, on a schedule.
+    pub plugins: BTreeSet<(String, String)>,
 }
 
 /// One reason an automation cannot run.
@@ -162,6 +166,7 @@ fn written(automation: &Automation, action: &Action) -> Vec<Location> {
                 })
                 .collect()
         }
+        Action::Call { .. } => Vec::new(),
     }
 }
 
@@ -177,6 +182,7 @@ fn action_target(action: &Action) -> &str {
     match action {
         Action::Set { handle, .. } | Action::Append { handle, .. } => handle,
         Action::ForEach { list, .. } => list,
+        Action::Call { value, .. } => value,
     }
 }
 
@@ -205,6 +211,13 @@ fn expected_value(action: &Action, handle: &str, ty: Type) -> Result<Option<Type
     })
 }
 
+/// How an analysis reads the plugin calls of an automation's expressions,
+/// and the calls it found (DR-0073).
+struct Reading<'a> {
+    plugins: Plugins<'a>,
+    calls: Vec<PluginUse>,
+}
+
 /// Problems of one expression: Rhai the engine compiles against
 /// `bindings`, and, as far as the DSL's checker reads it, of the type its
 /// place needs (DR-0063).
@@ -214,6 +227,19 @@ fn check_expression(
     part: Part,
     expression: &str,
     expected: Option<&Type>,
+    reading: &mut Reading<'_>,
+) -> Vec<Problem> {
+    read_expression(bindings, env, part, (expression, expected, false), reading)
+}
+
+/// [`check_expression`]; `action` when the expression is a Call action's
+/// value, one call of a plugin's command (FR-AUTO-131).
+fn read_expression(
+    bindings: &Bindings,
+    env: &crate::dsl::Env,
+    part: Part,
+    (expression, expected, action): (&str, Option<&Type>, bool),
+    reading: &mut Reading<'_>,
 ) -> Vec<Problem> {
     if expression.trim().is_empty() {
         return vec![Problem::new(part, "is empty")];
@@ -237,10 +263,15 @@ fn check_expression(
              and use its name",
         )];
     }
-    if let Err(error) = engine::compile(bindings, expression) {
+    // What runs is compiled: each plugin call as the run makes it
+    // (DR-0073).
+    let run = crate::dsl::to_run_with(expression, env, reading.plugins.catalog);
+    if let Err(error) = engine::compile(bindings, &run) {
         return vec![Problem::new(part, error)];
     }
-    crate::dsl::check(expression, env, expected)
+    let read = crate::dsl::read(expression, env, expected, reading.plugins, action);
+    reading.calls.extend(read.calls);
+    read.checked
         .diagnostics
         .into_iter()
         .filter(|diagnostic| diagnostic.severity == crate::dsl::Severity::Error)
@@ -430,9 +461,49 @@ pub fn conflicts(
     problems
 }
 
-/// Checks `automation` and tells what it does; every problem found is
+/// Checks `automation` and tells what it does, its plugin calls by the
+/// catalog set last ([`crate::plugins::catalog`]); every problem found is
 /// returned, not only the first.
 pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
+    analyze_with(automation, &crate::plugins::catalog())
+}
+
+/// [`analyze`], its plugin calls by `catalog` (FR-AUTO-130): an alias or a
+/// function it lacks is a problem.
+pub fn analyze_with(
+    automation: &Automation,
+    catalog: &PluginCatalog,
+) -> Result<Analysis, Vec<Problem>> {
+    analyze_in(
+        automation,
+        Plugins {
+            catalog,
+            lenient: false,
+        },
+    )
+}
+
+/// [`analyze`] as the server reads a stored automation (FR-AUTO-021):
+/// whatever plugins are installed now, a plugin call is no problem by
+/// itself and gives a value not known, so an automation is not forgotten
+/// while its plugin is off; its run then fails at the call
+/// (FR-AUTO-137). Every other problem is one, a plugin used with a
+/// change trigger too (FR-AUTO-133).
+pub fn analyze_stored(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
+    analyze_in(
+        automation,
+        Plugins {
+            catalog: &PluginCatalog::default(),
+            lenient: true,
+        },
+    )
+}
+
+/// [`analyze`], its plugin calls read as `plugins` says.
+pub(crate) fn analyze_in(
+    automation: &Automation,
+    plugins: Plugins<'_>,
+) -> Result<Analysis, Vec<Problem>> {
     let mut problems = Vec::new();
     let mut analysis = Analysis::default();
 
@@ -480,8 +551,17 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
                 part,
                 format!("'{name}' is no name: letters, digits, and _, not first a digit"),
             ));
-        } else if RESERVED_NAMES.contains(&name.as_str()) || !engine::usable_name(name) {
+        } else if RESERVED_NAMES.contains(&name.as_str())
+            || name.starts_with("__")
+            || !engine::usable_name(name)
+        {
             problems.push(Problem::new(part, format!("'{name}' is a reserved word")));
+        } else if !plugins.lenient && plugins.catalog.is_alias(name) {
+            // DR-0073: a plugin's alias is no value's name.
+            problems.push(Problem::new(
+                part,
+                format!("'{name}' is the name of a plugin: call the value something else"),
+            ));
         }
         // A list: its block, and each field's property, or a block's field,
         // in a member.
@@ -695,7 +775,11 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
     }
 
     let mut bindings = Bindings::names(automation.context.keys().map(String::as_str));
-    let env = automation.env();
+    let mut env = automation.env();
+    let mut reading = Reading {
+        plugins,
+        calls: Vec::new(),
+    };
     for (index, condition) in automation.conditions.iter().enumerate() {
         problems.extend(check_expression(
             &bindings,
@@ -703,6 +787,7 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
             Part::Condition(index),
             condition,
             Some(&Type::Boolean),
+            &mut reading,
         ));
     }
     for (index, action) in automation.then.iter().enumerate() {
@@ -716,13 +801,42 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
                     &env,
                     part,
                     (list, item, then),
+                    &mut reading,
                 ));
                 analysis.writes.extend(written(automation, action));
                 continue;
             }
+            // FR-AUTO-131, FR-AUTO-132: one call of a command; the actions
+            // after it read its answer by its name.
+            Action::Call { value, name } => {
+                problems.extend(read_expression(
+                    &bindings,
+                    &env,
+                    part,
+                    (value, None, true),
+                    &mut reading,
+                ));
+                if let Some(name) = name {
+                    if let Some(problem) = answer_name_problem(name, &env, plugins) {
+                        problems.push(Problem::new(part, problem));
+                    } else {
+                        let ty = crate::dsl::typed_with(value, &env, plugins.catalog);
+                        bindings.bind(name, rhai::Dynamic::UNIT);
+                        env.insert(name.clone(), ty);
+                    }
+                }
+                continue;
+            }
         };
         let Some(slot) = automation.slot_at(handle) else {
-            problems.extend(check_expression(&bindings, &env, part, value, None));
+            problems.extend(check_expression(
+                &bindings,
+                &env,
+                part,
+                value,
+                None,
+                &mut reading,
+            ));
             problems.push(Problem::new(
                 part,
                 format!(
@@ -749,14 +863,59 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
             part,
             value,
             expected.as_ref(),
+            &mut reading,
         ));
         analysis.writes.insert(slot.location());
+    }
+
+    // FR-AUTO-133 (DR-0073): an automation that calls a plugin runs on the
+    // server, on a schedule only, so no device meets a plugin call.
+    analysis.plugins = reading
+        .calls
+        .iter()
+        .map(|call| (call.alias.clone(), call.function.clone()))
+        .collect();
+    if let Some((alias, function)) = analysis.plugins.first() {
+        analysis.needs_server = true;
+        analysis.runs_offline = false;
+        for (index, trigger) in automation.when.iter().enumerate() {
+            if trigger.runs_on_device() {
+                problems.push(Problem::new(
+                    Part::Trigger(index),
+                    format!("calls {alias}.{function}: a plugin can only be used on a schedule"),
+                ));
+            }
+        }
     }
 
     if problems.is_empty() {
         Ok(analysis)
     } else {
         Err(problems)
+    }
+}
+
+/// Why a Call action's answer may not be called `name` (FR-AUTO-132): it
+/// must be a name, none of the language's, none the automation's
+/// expressions already read, and no plugin's alias.
+fn answer_name_problem(name: &str, env: &crate::dsl::Env, plugins: Plugins<'_>) -> Option<String> {
+    if !is_identifier(name) {
+        Some(format!(
+            "'{name}' is no name for the answer: letters, digits, and _, not first a digit"
+        ))
+    } else if RESERVED_NAMES.contains(&name) || name.starts_with("__") || !engine::usable_name(name)
+    {
+        Some(format!("'{name}' is a reserved word"))
+    } else if env.contains_key(name) {
+        Some(format!(
+            "'{name}' is a name this automation has; call the answer something else"
+        ))
+    } else if plugins.catalog.is_alias(name) {
+        Some(format!(
+            "'{name}' is the name of a plugin; call the answer something else"
+        ))
+    } else {
+        None
     }
 }
 
@@ -770,11 +929,12 @@ fn check_for_each(
     env: &crate::dsl::Env,
     part: Part,
     (list, item, then): (&str, &str, &[Action]),
+    reading: &mut Reading<'_>,
 ) -> Vec<Problem> {
     // FR-AUTO-124: a list longer than an expression is told so, and
     // nothing more is read of it.
     if list.len() > MAX_EXPRESSION_BYTES {
-        return check_expression(bindings, env, part, list, None);
+        return check_expression(bindings, env, part, list, None, reading);
     }
     let mut problems = Vec::new();
     let Some((
@@ -784,7 +944,7 @@ fn check_for_each(
         },
     )) = each_list(automation, list)
     else {
-        problems.extend(check_expression(bindings, env, part, list, None));
+        problems.extend(check_expression(bindings, env, part, list, None, reading));
         problems.push(Problem::new(
             part,
             format!(
@@ -794,7 +954,7 @@ fn check_for_each(
         ));
         return problems;
     };
-    problems.extend(check_expression(bindings, env, part, list, None));
+    problems.extend(check_expression(bindings, env, part, list, None, reading));
     if !is_identifier(item) {
         problems.push(Problem::new(
             part,
@@ -841,6 +1001,14 @@ fn check_for_each(
                 )));
                 continue;
             }
+            // DR-0073: a plugin is not called in each item yet.
+            Action::Call { .. } => {
+                problems.push(at(format!(
+                    "write {} is a Call: a plugin's command is not made in each item yet",
+                    step + 1
+                )));
+                continue;
+            }
         };
         let target = match split_path(handle) {
             (name, field) if name == item => field
@@ -867,7 +1035,7 @@ fn check_for_each(
             }
         };
         let found = bindings.with_name(item, |bindings| {
-            check_expression(bindings, &env, part, value, expected.as_ref())
+            check_expression(bindings, &env, part, value, expected.as_ref(), reading)
         });
         problems.extend(found.into_iter().map(|problem| at(problem.message)));
     }

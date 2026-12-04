@@ -1,0 +1,460 @@
+//! An in-memory [`PluginRepository`], the fake of the plugin tests
+//! (DR-0033): the tables of `migrations/202612050001_plugins.sql` as maps.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test fakes fail loudly"
+)]
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Mutex;
+
+use chrono::{DateTime, Utc};
+use planrs_plugins::secrets::Sealed;
+use uuid::Uuid;
+
+use crate::ports::{
+    error::{RepositoryError, RepositoryResult},
+    plugins::{
+        DisabledReason, Installation, InstallationState, LogQuery, NewLogLine, PluginIndexRecord,
+        PluginRepository, SecretChange, StorageChange, StoredLoadError, StoredLogLine,
+        storage_bytes,
+    },
+};
+
+#[derive(Default)]
+struct Tables {
+    indexes: Vec<PluginIndexRecord>,
+    artifacts: HashMap<String, Vec<u8>>,
+    installations: Vec<Installation>,
+    secrets: BTreeMap<(Uuid, String), Sealed>,
+    storage: HashMap<Uuid, BTreeMap<String, Vec<u8>>>,
+    logs: Vec<(Uuid, StoredLogLine)>,
+    next_log: i64,
+}
+
+impl Tables {
+    /// `installation` with its secret keys and store size read.
+    fn read(&self, installation: &Installation) -> Installation {
+        let mut read = installation.clone();
+        read.secret_keys = self
+            .secrets
+            .keys()
+            .filter(|(id, _)| *id == installation.id)
+            .map(|(_, key)| key.clone())
+            .collect();
+        read.storage_used = self.storage.get(&installation.id).map_or(0, storage_bytes);
+        read
+    }
+
+    fn installation_mut(&mut self, id: Uuid) -> Option<&mut Installation> {
+        self.installations
+            .iter_mut()
+            .find(|installation| installation.id == id)
+    }
+}
+
+#[derive(Default)]
+pub struct InMemoryPluginRepository {
+    tables: Mutex<Tables>,
+    /// Installations whose secrets cannot be read without a panic.
+    panicking_secrets: Mutex<Vec<Uuid>>,
+}
+
+impl InMemoryPluginRepository {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Makes reading the secrets of `id` panic, as a bug while loading it
+    /// would.
+    pub fn panic_reading_secrets_of(&self, id: Uuid) {
+        self.panicking_secrets.lock().unwrap().push(id);
+    }
+
+    /// Replaces a kept plugin file, as a corrupted database would.
+    pub fn corrupt_artifact(&self, sha256: &str, bytes: Vec<u8>) {
+        self.tables
+            .lock()
+            .unwrap()
+            .artifacts
+            .insert(sha256.to_owned(), bytes);
+    }
+
+    /// How many log lines an installation has, whatever their level.
+    pub fn log_count(&self, id: Uuid) -> usize {
+        self.tables
+            .lock()
+            .unwrap()
+            .logs
+            .iter()
+            .filter(|(owner, _)| *owner == id)
+            .count()
+    }
+
+    /// How many plugin files are kept.
+    pub fn artifact_count(&self) -> usize {
+        self.tables.lock().unwrap().artifacts.len()
+    }
+}
+
+#[async_trait::async_trait]
+impl PluginRepository for InMemoryPluginRepository {
+    async fn list_indexes(&self) -> RepositoryResult<Vec<PluginIndexRecord>> {
+        Ok(self.tables.lock().unwrap().indexes.clone())
+    }
+
+    async fn get_index(&self, id: Uuid) -> RepositoryResult<Option<PluginIndexRecord>> {
+        Ok(self
+            .tables
+            .lock()
+            .unwrap()
+            .indexes
+            .iter()
+            .find(|index| index.id == id)
+            .cloned())
+    }
+
+    async fn add_index(&self, index: &PluginIndexRecord) -> RepositoryResult<()> {
+        let mut tables = self.tables.lock().unwrap();
+        if tables.indexes.iter().any(|kept| kept.url == index.url) {
+            return Err(RepositoryError::PluginIndexTaken);
+        }
+        tables.indexes.push(index.clone());
+        Ok(())
+    }
+
+    async fn set_index_status(
+        &self,
+        id: Uuid,
+        name: &str,
+        last_error: Option<&str>,
+    ) -> RepositoryResult<()> {
+        let mut tables = self.tables.lock().unwrap();
+        if let Some(index) = tables.indexes.iter_mut().find(|index| index.id == id) {
+            name.clone_into(&mut index.name);
+            index.last_error = last_error.map(str::to_owned);
+        }
+        Ok(())
+    }
+
+    async fn delete_index(&self, id: Uuid) -> RepositoryResult<bool> {
+        let mut tables = self.tables.lock().unwrap();
+        let before = tables.indexes.len();
+        tables.indexes.retain(|index| index.id != id);
+        let removed = tables.indexes.len() < before;
+        for installation in &mut tables.installations {
+            if installation.index_id == Some(id) {
+                installation.index_id = None;
+            }
+        }
+        Ok(removed)
+    }
+
+    async fn put_artifact(&self, sha256: &str, bytes: &[u8]) -> RepositoryResult<()> {
+        self.tables
+            .lock()
+            .unwrap()
+            .artifacts
+            .entry(sha256.to_owned())
+            .or_insert_with(|| bytes.to_vec());
+        Ok(())
+    }
+
+    async fn get_artifact(&self, sha256: &str) -> RepositoryResult<Option<Vec<u8>>> {
+        Ok(self.tables.lock().unwrap().artifacts.get(sha256).cloned())
+    }
+
+    async fn delete_unreferenced_artifacts(&self) -> RepositoryResult<u64> {
+        let mut tables = self.tables.lock().unwrap();
+        let used: Vec<String> = tables
+            .installations
+            .iter()
+            .map(|installation| installation.sha256.clone())
+            .collect();
+        let before = tables.artifacts.len();
+        tables.artifacts.retain(|sha256, _| used.contains(sha256));
+        Ok((before - tables.artifacts.len()) as u64)
+    }
+
+    async fn list_installations(&self) -> RepositoryResult<Vec<Installation>> {
+        let tables = self.tables.lock().unwrap();
+        let mut installations: Vec<Installation> = tables
+            .installations
+            .iter()
+            .map(|installation| tables.read(installation))
+            .collect();
+        installations.sort_by(|a, b| a.alias.cmp(&b.alias));
+        Ok(installations)
+    }
+
+    async fn get_installation(&self, id: Uuid) -> RepositoryResult<Option<Installation>> {
+        let tables = self.tables.lock().unwrap();
+        Ok(tables
+            .installations
+            .iter()
+            .find(|installation| installation.id == id)
+            .map(|installation| tables.read(installation)))
+    }
+
+    async fn get_installation_by_alias(
+        &self,
+        alias: &str,
+    ) -> RepositoryResult<Option<Installation>> {
+        let tables = self.tables.lock().unwrap();
+        Ok(tables
+            .installations
+            .iter()
+            .find(|installation| installation.alias == alias)
+            .map(|installation| tables.read(installation)))
+    }
+
+    async fn create_installation(
+        &self,
+        installation: &Installation,
+        secrets: &[(String, Sealed)],
+    ) -> RepositoryResult<()> {
+        let mut tables = self.tables.lock().unwrap();
+        if tables
+            .installations
+            .iter()
+            .any(|kept| kept.alias == installation.alias)
+        {
+            return Err(RepositoryError::PluginAliasTaken);
+        }
+        tables.installations.push(installation.clone());
+        for (key, sealed) in secrets {
+            tables
+                .secrets
+                .insert((installation.id, key.clone()), sealed.clone());
+        }
+        Ok(())
+    }
+
+    async fn update_installation(
+        &self,
+        installation: &Installation,
+        secrets: &[SecretChange],
+    ) -> RepositoryResult<Option<Installation>> {
+        let mut tables = self.tables.lock().unwrap();
+        let Some(kept) = tables.installation_mut(installation.id) else {
+            return Ok(None);
+        };
+        kept.settings.clone_from(&installation.settings);
+        kept.grants.clone_from(&installation.grants);
+        kept.limits = installation.limits;
+        kept.enabled = installation.enabled;
+        kept.disabled_reason = installation.disabled_reason;
+        kept.load_error.clone_from(&installation.load_error);
+        kept.revision += 1;
+        kept.updated_at = Utc::now();
+        for (key, sealed) in secrets {
+            match sealed {
+                Some(sealed) => {
+                    tables
+                        .secrets
+                        .insert((installation.id, key.clone()), sealed.clone());
+                }
+                None => {
+                    tables.secrets.remove(&(installation.id, key.clone()));
+                }
+            }
+        }
+        let kept = tables
+            .installations
+            .iter()
+            .find(|kept| kept.id == installation.id)
+            .unwrap();
+        Ok(Some(tables.read(kept)))
+    }
+
+    async fn delete_installation(&self, id: Uuid) -> RepositoryResult<bool> {
+        let mut tables = self.tables.lock().unwrap();
+        let before = tables.installations.len();
+        tables
+            .installations
+            .retain(|installation| installation.id != id);
+        if tables.installations.len() == before {
+            return Ok(false);
+        }
+        tables.secrets.retain(|(owner, _), _| *owner != id);
+        tables.storage.remove(&id);
+        tables.logs.retain(|(owner, _)| *owner != id);
+        Ok(true)
+    }
+
+    async fn secrets(&self, id: Uuid) -> RepositoryResult<Vec<(String, Sealed)>> {
+        // Before the tables are locked, so they stay readable.
+        assert!(
+            !self.panicking_secrets.lock().unwrap().contains(&id),
+            "reading the secrets of {id} panicked, as the test asked"
+        );
+        Ok(self
+            .tables
+            .lock()
+            .unwrap()
+            .secrets
+            .iter()
+            .filter(|((owner, _), _)| *owner == id)
+            .map(|((_, key), sealed)| (key.clone(), sealed.clone()))
+            .collect())
+    }
+
+    async fn turn_off(
+        &self,
+        id: Uuid,
+        revision: Option<i64>,
+        reason: DisabledReason,
+        load_error: Option<&StoredLoadError>,
+    ) -> RepositoryResult<bool> {
+        let mut tables = self.tables.lock().unwrap();
+        let Some(installation) = tables
+            .installation_mut(id)
+            .filter(|installation| revision.is_none_or(|at| installation.revision == at))
+        else {
+            return Ok(false);
+        };
+        installation.enabled = false;
+        installation.disabled_reason = Some(reason);
+        if let Some(error) = load_error {
+            installation.load_error = Some(error.clone());
+        }
+        installation.revision += 1;
+        installation.updated_at = Utc::now();
+        Ok(true)
+    }
+
+    async fn turn_on(&self, id: Uuid) -> RepositoryResult<()> {
+        let mut tables = self.tables.lock().unwrap();
+        if let Some(installation) = tables.installation_mut(id) {
+            installation.enabled = true;
+            installation.disabled_reason = None;
+            installation.load_error = None;
+            installation.revision += 1;
+            installation.updated_at = Utc::now();
+        }
+        Ok(())
+    }
+
+    async fn revision_and_state(&self, alias: &str) -> RepositoryResult<Option<InstallationState>> {
+        Ok(self
+            .tables
+            .lock()
+            .unwrap()
+            .installations
+            .iter()
+            .find(|installation| installation.alias == alias)
+            .map(|installation| InstallationState {
+                id: installation.id,
+                revision: installation.revision,
+                enabled: installation.enabled,
+            }))
+    }
+
+    async fn storage(&self, id: Uuid) -> RepositoryResult<BTreeMap<String, Vec<u8>>> {
+        Ok(self
+            .tables
+            .lock()
+            .unwrap()
+            .storage
+            .get(&id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    async fn commit_storage(
+        &self,
+        id: Uuid,
+        change: &StorageChange,
+        quota: u64,
+    ) -> RepositoryResult<()> {
+        let mut tables = self.tables.lock().unwrap();
+        let mut store = tables.storage.get(&id).cloned().unwrap_or_default();
+        for key in &change.removed {
+            store.remove(key);
+        }
+        for (key, value) in &change.set {
+            store.insert(key.clone(), value.clone());
+        }
+        if storage_bytes(&store) > quota {
+            return Err(RepositoryError::PluginStorageFull);
+        }
+        tables.storage.insert(id, store);
+        Ok(())
+    }
+
+    async fn clear_storage(&self, id: Uuid) -> RepositoryResult<()> {
+        self.tables.lock().unwrap().storage.remove(&id);
+        Ok(())
+    }
+
+    async fn storage_used(&self, id: Uuid) -> RepositoryResult<u64> {
+        Ok(self
+            .tables
+            .lock()
+            .unwrap()
+            .storage
+            .get(&id)
+            .map_or(0, storage_bytes))
+    }
+
+    async fn append_logs(&self, id: Uuid, lines: &[NewLogLine]) -> RepositoryResult<()> {
+        let mut tables = self.tables.lock().unwrap();
+        for line in lines {
+            tables.next_log += 1;
+            let stored = StoredLogLine {
+                id: tables.next_log,
+                at: Utc::now(),
+                level: line.level,
+                source: line.source,
+                message: line.message.clone(),
+                call_id: line.call_id,
+                automation_id: line.automation_id.clone(),
+                document_id: line.document_id,
+            };
+            tables.logs.push((id, stored));
+        }
+        Ok(())
+    }
+
+    async fn log_page(&self, id: Uuid, query: &LogQuery) -> RepositoryResult<Vec<StoredLogLine>> {
+        let tables = self.tables.lock().unwrap();
+        let lines = tables
+            .logs
+            .iter()
+            .filter(|(owner, line)| {
+                *owner == id
+                    && query.level.is_none_or(|level| line.level >= level)
+                    && query.after.is_none_or(|after| line.id > after)
+                    && query.before.is_none_or(|before| line.id < before)
+            })
+            .map(|(_, line)| line.clone());
+        Ok(if query.after.is_some() {
+            lines.take(query.limit).collect()
+        } else {
+            let mut newest: Vec<StoredLogLine> = lines.rev().take(query.limit).collect();
+            newest.reverse();
+            newest
+        })
+    }
+
+    async fn trim_logs(&self, before: DateTime<Utc>, keep_newest: i64) -> RepositoryResult<u64> {
+        let mut tables = self.tables.lock().unwrap();
+        let count = tables.logs.len();
+        tables.logs.retain(|(_, line)| line.at >= before);
+        let keep = usize::try_from(keep_newest).unwrap_or(0);
+        let mut seen: HashMap<Uuid, usize> = HashMap::new();
+        let mut kept = Vec::new();
+        for (owner, line) in tables.logs.drain(..).rev() {
+            let n = seen.entry(owner).or_default();
+            *n += 1;
+            if *n <= keep {
+                kept.push((owner, line));
+            }
+        }
+        kept.reverse();
+        tables.logs = kept;
+        Ok((count - tables.logs.len()) as u64)
+    }
+}

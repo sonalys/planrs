@@ -42,8 +42,9 @@ impl From<RoleSummary> for RoleView {
     }
 }
 
-/// The administrator making a role request, or the response refusing it.
-async fn administrator(
+/// The administrator making a request, or the response refusing it: 401
+/// signed out, 403 to anyone else.
+pub(super) async fn administrator(
     state: &AppState,
     user: Option<Extension<AuthenticatedUser>>,
 ) -> Result<AuthenticatedUser, Box<Response>> {

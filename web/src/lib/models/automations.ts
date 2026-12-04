@@ -121,7 +121,18 @@ interface AutomationForEach {
   then: AutomationWrite[]
 }
 
-type AutomationAction = AutomationWrite | AutomationForEach
+/**
+ * Calls a plugin's command (DR-0073, FR-AUTO-131, FR-AUTO-132): `value` is
+ * one call `alias.function(…)`; the actions after it read its answer by
+ * `as`, typed as the command's result.
+ */
+interface AutomationCall {
+  kind: 'call'
+  value: string
+  as?: string
+}
+
+type AutomationAction = AutomationWrite | AutomationForEach | AutomationCall
 
 export interface Automation {
   name: string
@@ -561,7 +572,14 @@ export interface ForEachBlock {
   writes: WriteBlock[]
 }
 
-export type ActionBlock = WriteBlock | ForEachBlock
+/** A Call action as the editor holds it (FR-AUTO-131); `as` empty for none. */
+interface CallBlock {
+  kind: 'call'
+  value: string
+  as: string
+}
+
+export type ActionBlock = WriteBlock | ForEachBlock | CallBlock
 
 interface DraftVariable {
   name: string
@@ -716,6 +734,10 @@ export function renameVariable(draft: AutomationDraft, index: number, next: stri
       }
       continue
     }
+    if (action.kind === 'call') {
+      action.value = renameInExpression(action.value, old, name)
+      continue
+    }
     action.target = path(action.target)
     action.value = renameInExpression(action.value, old, name)
   }
@@ -833,8 +855,9 @@ export function actionExpectedType(
   action: ActionBlock,
   each?: ForEachBlock,
 ): DslType | null {
-  // A For each writes nothing itself: its writes have their types.
-  if (action.kind === 'for_each') return null
+  // A For each writes nothing itself: its writes have their types; a Call's
+  // value is a command's call, whatever it gives (FR-AUTO-131).
+  if (action.kind === 'for_each' || action.kind === 'call') return null
   const paths = each ? forEachPaths(draft, each) : draftPaths(draft)
   const target = paths.find((entry) => entry.path === action.target && entry.single)
   if (!target || target.type.type === 'any') return null
@@ -1166,7 +1189,9 @@ export function draftFromAutomation(id: string, automation: Automation): Automat
     conditions: [...(automation.if ?? [])],
     actions: (automation.then ?? []).map(
       (action): ActionBlock =>
-        action.kind === 'for_each'
+        action.kind === 'call'
+          ? { kind: 'call', value: action.value, as: action.as ?? '' }
+          : action.kind === 'for_each'
           ? {
               kind: 'for_each',
               list: action.list,
@@ -1197,7 +1222,13 @@ export function automationFromDraft(draft: AutomationDraft): Automation {
     // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
     then: draft.actions.map(
       (action): AutomationAction =>
-        action.kind === 'for_each'
+        action.kind === 'call'
+          ? {
+              kind: 'call',
+              value: action.value.trim(),
+              ...(action.as.trim() === '' ? {} : { as: action.as.trim() }),
+            }
+          : action.kind === 'for_each'
           ? {
               kind: 'for_each',
               list: action.list.trim(),

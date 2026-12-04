@@ -1324,6 +1324,47 @@ each carries a note naming that package, and until then stands as written:
   header, which is refused on saving until it has an event.
   *Choice 6 of DR-0071 (one way only), for the user to confirm.*
 
+### Plugins (DR-0073, proof of concept)
+
+The functions of the plugins an administrator installed
+([`plugins.spec.md`](../../src/controller/plugins.spec.md), DR-0072), called
+by their installation's alias.
+
+- **FR-AUTO-130** (DR-0073) The system shall read
+  `<alias>.<function>(<arguments>)` as a call of that installation's
+  function, checked and typed by the catalog (`FR-PLUGIN-070`) as any other
+  function: an alias or function the catalog lacks, or an argument of a type
+  its parameter does not take, is a problem where it is written, and the
+  completer offers the aliases, an alias's functions after its `.`, and a
+  result's fields after a call's `.`.
+- **FR-AUTO-131** (DR-0073) The system shall accept a plugin's
+  command only as the whole value of a Call action, and elsewhere say at the
+  call that it acts and belongs in a Call action.
+- **FR-AUTO-132** (DR-0073) The system shall run a Call action's
+  value once its turn comes and give the actions after it its answer under the
+  action's `as` name, typed as the command's result.
+- **FR-AUTO-133** (DR-0073) The system shall mark an automation that
+  calls a plugin as needing the server, and refuse one that also has a change
+  trigger, saying a plugin can only be used on a schedule.
+- **FR-AUTO-134** (DR-0073) The system shall give a device the current
+  catalog when it loads, reconnects, opens a page's automations or an
+  automation, and after an administrator changes a plugin in it, and keep the
+  last one it received, so expressions that call plugins are checked and
+  completed offline too.
+- **FR-AUTO-135** (DR-0073) When a scheduled run reaches a plugin call
+  it has no answer for, the system shall make the call without holding the
+  document, then run the automation again with every answer so far, writing
+  only from the run that needs no call it lacks.
+- **FR-AUTO-136** (DR-0073) The system shall make at most 8 distinct
+  plugin calls in one run, failing it past that, and make a call with the same
+  arguments once, so a command is made at most once a run.
+- **FR-AUTO-137** (DR-0073) When a plugin call fails or its
+  installation is off or gone, the system shall fail the run with
+  `<alias>.<function>:` and why, and write nothing of it.
+- **FR-AUTO-138** (DR-0073) When a run made a command and a later
+  round finds a condition no longer holds, the system shall skip the run and
+  say in its result which commands were made.
+
 ## Non-functional requirements
 
 - **NFR-AUTO-001** The server shall look for due automations every
@@ -1343,12 +1384,22 @@ each carries a note naming that package, and until then stands as written:
   variable for "the row that changed", and a table's rows as blocks of the
   page (DR-0060 stage 3; until then a row is a document of its own).
 - Running an automation that uses other documents on a device that does
-  not have its page open, online-only actions (web requests,
+  not have its page open, online-only actions other than plugin calls
+  on a schedule (`FR-AUTO-130`–`FR-AUTO-138`; web requests,
   notifications), cron expressions and time zones, and a run history beyond
   the last server run.
 
 ## Acceptance criteria
 
+- `FR-AUTO-130`–`FR-AUTO-138` (DR-0073) — the plugin tests of
+  `crates/planrs-automation` (`src/lib.rs`, `src/dsl/service/check.rs`,
+  `src/dsl/service/complete.rs`), `a_scheduled_run_stops_at_a_plugin_call_then_writes_with_its_answer`
+  in `src/crdt.rs`, the scheduled-run rounds in
+  `src/controller/automations_tests.rs`, `pluginCatalog.svelte.test.ts`,
+  `plugins.svelte.test.ts`, and `AutomationsPage.test.ts` (the catalog fetched
+  and kept for offline editing, `FR-AUTO-134`), and
+  `automationCalls.test.ts` (the Call action against the core); running-app
+  check in [`plugins.spec.md`](../../src/controller/plugins.spec.md).
 - `FR-AUTO-002`–`FR-AUTO-008`, `FR-AUTO-011`, `FR-AUTO-017`, `FR-AUTO-018` —
   the tests of `crates/planrs-automation` (`src/lib.rs`, `src/values.rs`):
   what an automation watches, reads, writes, and where it runs; every

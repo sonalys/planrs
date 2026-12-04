@@ -94,6 +94,26 @@ makes the change; the ones on a schedule run on the server, which looks for
 due automations every `PLANRS_AUTOMATION_TICK_SECS` seconds (15 by default, at
 most 86400, a positive integer).
 
+### Plugins
+
+Scheduled automations can call WebAssembly plugins (a proof of concept:
+[DR-0072](docs/design/0072-webassembly-plugins.md),
+[`plugins.spec.md`](src/controller/plugins.spec.md)). They are off unless
+`PLANRS_PLUGINS=on`. An administrator then adds an index (an `https://` URL
+and the ed25519 key that signs it) in Settings → Plugins, installs a plugin
+from it, fills in its settings, and grants the web addresses it may reach.
+The server downloads each plugin, keeps it in PostgreSQL, loads every enabled
+one at startup (one that fails to load is turned off and says why), and runs
+each call in a fresh sandbox; browsers only ever see the types of a plugin's
+functions. Secret settings such as API keys are encrypted with
+`PLANRS_SECRET_KEY` (64 hexadecimal digits or the base64 of 32 bytes; the
+installer writes one into `.env` for new installs; generate one with
+`openssl rand -hex 32`); without it, secret settings cannot be saved. Back
+the key up with the database. `PLANRS_PLUGIN_FILE_INDEXES=on` also reads
+`file:` indexes, for development: the example index in
+[`plugins/index/`](plugins/index/README.md) holds a weather plugin
+(`make plugins` rebuilds it).
+
 The app runs database migrations at startup. The migration history is the
 ordered SQL set under `migrations/`; the initial file is a clean baseline for
 the pre-release data model, and later files extend it. Recreate the Postgres

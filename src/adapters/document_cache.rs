@@ -20,6 +20,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use planrs_automation::Answers;
 use serde_json::{Map, Value};
 use tracing::Instrument;
 
@@ -317,15 +318,25 @@ enum Change<'a> {
     /// An edit the server makes itself (`NFR-RELIABILITY-018`).
     Command(&'a DocumentCommand),
     /// The run of a scheduled automation, an edit the server makes itself
-    /// (`FR-AUTO-020`); `now` is milliseconds since the Unix epoch.
-    Automation { id: &'a str, now: i64 },
+    /// (`FR-AUTO-020`); `now` is milliseconds since the Unix epoch, and
+    /// `plugins` the catalog it calls by and what its plugin calls answered
+    /// so far (DR-0073).
+    Automation {
+        id: &'a str,
+        now: i64,
+        plugins: Answers<'a>,
+    },
 }
 
 /// A [`Change`] ready to make: an update decoded and checked.
 enum Checked<'a> {
     Update(ClientUpdate),
     Command(&'a DocumentCommand),
-    Automation { id: &'a str, now: i64 },
+    Automation {
+        id: &'a str,
+        now: i64,
+        plugins: Answers<'a>,
+    },
 }
 
 /// What [`DocumentCache::append`] did: the outcome, and what the automation
@@ -373,13 +384,17 @@ fn edit(document: &mut CrdtDocument, command: &DocumentCommand) -> RepositoryRes
 /// command: under the document's own CRDT client, with `delta` holding only
 /// what the run wrote (`FR-AUTO-020`). A run that wrote nothing, because a
 /// condition did not hold, it failed, or every value was already there,
-/// leaves `document` as it was.
+/// leaves `document` as it was, as does one that stopped at a plugin call
+/// it has no answer for (DR-0073).
 fn run_automation(
     document: &mut CrdtDocument,
     id: &str,
     now: i64,
+    plugins: Answers<'_>,
 ) -> RepositoryResult<(Made, Option<AutomationRun>)> {
-    match document.edit_and_encode_delta(|document| document.run_scheduled_automation(id, now)) {
+    match document
+        .edit_and_encode_delta(|document| document.run_scheduled_automation_with(id, now, plugins))
+    {
         (Ok(run), Some(delta)) => Ok((applied(document, delta).map(Made::Changed)?, Some(run))),
         (Ok(run), None) => Ok((Made::Unchanged, Some(run))),
         (Err(error), None) => Ok((
@@ -671,13 +686,18 @@ impl<S: DocumentStore> DocumentCache<S> {
     /// `apply_command` does for a command (`FR-AUTO-020`): the run is the
     /// server's own edit, under the cached copy's CRDT client, and the
     /// stored update is the actor's. A run that wrote nothing stores
-    /// nothing. `now` is milliseconds since the Unix epoch.
+    /// nothing. `now` is milliseconds since the Unix epoch. Plugin calls are
+    /// typed by `plugins.catalog` and answered from `plugins.answers`: a run
+    /// that reaches one it has no answer for
+    /// stores nothing and reports the call, and the document is released
+    /// once this returns (DR-0073, `FR-AUTO-135`).
     pub(crate) async fn run_automation(
         &self,
         id: DocumentId,
         actor_id: UserId,
         automation_id: &str,
         now: i64,
+        plugins: Answers<'_>,
     ) -> RepositoryResult<Option<AppendOutcome>> {
         self.append(
             id,
@@ -685,6 +705,7 @@ impl<S: DocumentStore> DocumentCache<S> {
             Change::Automation {
                 id: automation_id,
                 now,
+                plugins,
             },
         )
         .await
@@ -765,7 +786,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                     Checked::Update(update)
                 }
                 Change::Command(command) => Checked::Command(command),
-                Change::Automation { id, now } => Checked::Automation { id, now },
+                Change::Automation { id, now, plugins } => Checked::Automation { id, now, plugins },
             };
             if !matches!(change, Checked::Update(_)) {
                 // The server's own edit is made under the cached copy's
@@ -795,8 +816,8 @@ impl<S: DocumentStore> DocumentCache<S> {
                     apply(&mut entry.document, update)?.map_or(Made::Unchanged, Made::Changed)
                 }
                 Checked::Command(command) => edit(&mut entry.document, command)?,
-                Checked::Automation { id, now } => {
-                    let (made, ran) = run_automation(&mut entry.document, id, now)?;
+                Checked::Automation { id, now, plugins } => {
+                    let (made, ran) = run_automation(&mut entry.document, id, now, plugins)?;
                     run = ran;
                     made
                 }
@@ -1141,6 +1162,19 @@ mod tests {
 
     use super::*;
     use crate::crdt::{SectionType, SetSection};
+    use planrs_automation::plugins::{PluginAnswers, PluginCatalog};
+
+    /// No plugin and no answer.
+    fn no_plugins() -> Answers<'static> {
+        static CATALOG: std::sync::LazyLock<PluginCatalog> =
+            std::sync::LazyLock::new(PluginCatalog::default);
+        static ANSWERS: std::sync::LazyLock<PluginAnswers> =
+            std::sync::LazyLock::new(PluginAnswers::new);
+        Answers {
+            catalog: &CATALOG,
+            answers: &ANSWERS,
+        }
+    }
 
     struct Row {
         created_at: DateTime<Utc>,
@@ -2781,14 +2815,15 @@ mod tests {
 
         // The run writes as the author, under the server's client.
         let (outcome, run) = cache
-            .run_automation(id, author, "a", 1_796_299_200_000)
+            .run_automation(id, author, "a", 1_796_299_200_000, no_plugins())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(
             run.unwrap().result,
             crate::crdt::AutomationResult::Ran {
-                changed: vec!["Stamp".to_string()]
+                changed: vec!["Stamp".to_string()],
+                made: vec![],
             }
         );
         let stored = outcome.stored().expect("the run stored its write");
@@ -2809,14 +2844,16 @@ mod tests {
 
         // Run again: the value is already there, so nothing is stored.
         let (outcome, _) = cache
-            .run_automation(id, author, "a", 1_796_299_200_000)
+            .run_automation(id, author, "a", 1_796_299_200_000, no_plugins())
             .await
             .unwrap()
             .unwrap();
         assert!(matches!(outcome, UpdateOutcome::Unchanged { .. }));
         // One that is not scheduled is refused, storing nothing.
         assert!(matches!(
-            cache.run_automation(id, author, "device", 0).await,
+            cache
+                .run_automation(id, author, "device", 0, no_plugins())
+                .await,
             Err(RepositoryError::InvalidCommand(_))
         ));
 
@@ -2866,7 +2903,13 @@ mod tests {
         );
         assert_eq!(restarted.len(), 0);
         let outcome = restarted
-            .run_automation(id, author, "stamp", Utc::now().timestamp_millis())
+            .run_automation(
+                id,
+                author,
+                "stamp",
+                Utc::now().timestamp_millis(),
+                no_plugins(),
+            )
             .await
             .unwrap();
         assert!(outcome.is_some());

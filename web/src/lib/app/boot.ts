@@ -91,6 +91,7 @@ import { dropSsoErrorFromAddress, readSsoError, ssoErrorMessage } from './sso'
 import { stopTableSubscriptions } from './tableData.svelte'
 import { workspaceIndexState } from './workspaceIndex.svelte'
 import { loadWorkspace, resetDeviceStateForSetup } from './workspaceLoad'
+import { refreshPluginCatalog } from './pluginCatalog.svelte'
 
 export function installPageLifecycle(): void {
   if (typeof window !== 'undefined') {
@@ -219,7 +220,11 @@ export function startApp() {
     if (connectionState.connectionMenuOpen) void refreshPendingSyncCount()
     // FR-SYNC-035: what waits on this device for documents no view holds
     // goes once the transport is (back) up.
-    if (opened) void replayDevicePendingUpdates()
+    if (opened) {
+      void replayDevicePendingUpdates()
+      // FR-AUTO-134: the catalog may have changed while the device was away.
+      void refreshPluginCatalog()
+    }
   })
 
   void (async () => {

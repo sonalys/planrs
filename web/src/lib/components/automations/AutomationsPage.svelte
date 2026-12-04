@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { onMount } from 'svelte'
   import AutomationEditor from './AutomationEditor.svelte'
+  import { refreshPluginCatalog } from '@/lib/app/pluginCatalog.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
     type Automation,
@@ -97,6 +99,13 @@
     oncancel,
   }: Props = $props()
   const uid = $props.id()
+
+  // FR-AUTO-134: opened, the page reads the plugins' catalog again, so what
+  // an administrator installed or removed since sign-in is known; offline,
+  // the kept one stands.
+  onMount(() => {
+    void refreshPluginCatalog()
+  })
 
   function lastRun(status: AutomationServerStatus | undefined): string | null {
     if (!status?.last_run_at) return null

@@ -149,6 +149,8 @@ fn build_engine() -> Engine {
     BitFieldPackage::new().register_into_engine(&mut engine);
     // The DSL's own functions, each safe for a value that is not there.
     crate::dsl::register(&mut engine);
+    // What a run calls a plugin by (DR-0073).
+    crate::plugins::register(&mut engine);
     engine.set_allow_looping(false);
     engine.set_allow_loop_expressions(false);
     engine.set_allow_statement_expression(false);
@@ -245,6 +247,12 @@ impl Bindings {
         result
     }
 
+    /// Binds `name` to `value` for what is compiled and run after: a Call
+    /// action's answer (DR-0073), `()` when compiling.
+    pub(crate) fn bind(&mut self, name: &str, value: Dynamic) {
+        self.scope.push_constant_dynamic(name.to_owned(), value);
+    }
+
     /// The same as [`Self::with`] for compiling: `name` bound to `()`.
     pub(crate) fn with_name<T>(&mut self, name: &str, body: impl FnOnce(&Self) -> T) -> T {
         let size = self.scope.len();
@@ -269,11 +277,16 @@ pub(crate) fn compile(bindings: &Bindings, expression: &str) -> Result<AST, Stri
 /// its date or RFC 3339 text. A duration, and a float that is no number
 /// (`0.0 / 0.0`), fail: neither can be stored.
 pub(crate) fn evaluate(bindings: &mut Bindings, ast: &AST) -> Result<Value, String> {
+    crate::dsl::from_script(&evaluate_value(bindings, ast)?)
+}
+
+/// Runs a compiled expression and returns its value as the script holds
+/// it: a Call action's answer (DR-0073).
+pub(crate) fn evaluate_value(bindings: &mut Bindings, ast: &AST) -> Result<Dynamic, String> {
     start_expression();
-    let value = ENGINE
+    ENGINE
         .with(|engine| engine.eval_ast_with_scope::<Dynamic>(&mut bindings.scope, ast))
-        .map_err(|error| stopped(&error).unwrap_or_else(|| error.to_string()))?;
-    crate::dsl::from_script(&value)
+        .map_err(|error| stopped(&error).unwrap_or_else(|| error.to_string()))
 }
 
 /// Why the operations' count stopped an evaluation, at any depth of the

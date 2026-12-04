@@ -29,7 +29,7 @@ endif
 .PHONY: help image image-push up up-build down reset logs ps \
 	spec-check install-test test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
 	web-browser-test web-storybook web-cache wire wire-check static check verify lsp-check \
-	preview preview-down preview-session
+	preview preview-down preview-session plugins
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} \
@@ -133,6 +133,21 @@ preview-down: ## Stop this checkout's preview and remove everything it started
 
 preview-session: ## Sign in to the running preview, add the demo when empty, print a browser snippet
 	@bash scripts/agent-session.sh --demo
+
+# Each plugin builds for wasm32-wasip2 into a target directory of its own
+# (DR-0072); the tool packs it and keeps the example index signed.
+PLUGIN_TOOL := cargo run -q -p planrs-plugins --bin planrs-plugin --
+
+plugins: ## Build the weather and fixture plugins, pack them, and sign the example index again
+	cd plugins/weather && cargo build --release --target wasm32-wasip2 --target-dir target
+	cd plugins/fixture && cargo build --release --target wasm32-wasip2 --target-dir target
+	$(PLUGIN_TOOL) pack --component plugins/weather/target/wasm32-wasip2/release/planrs_weather_plugin.wasm \
+		--manifest plugins/weather/planrs-plugin.toml --wit plugins/weather/wit --out plugins/index/weather-0.1.0.wasm
+	$(PLUGIN_TOOL) pack --component plugins/fixture/target/wasm32-wasip2/release/planrs_fixture_plugin.wasm \
+		--manifest plugins/fixture/planrs-plugin.toml --wit plugins/fixture/wit --out plugins/fixture/dist/fixture.wasm
+	$(PLUGIN_TOOL) index-add --index plugins/index/index.json --plugin-file plugins/index/weather-0.1.0.wasm \
+		--url weather-0.1.0.wasm --name "planrs examples"
+	$(PLUGIN_TOOL) index-sign --index plugins/index/index.json --key plugins/index/dev-signing-key.txt
 
 lsp-check: ## Install and smoke-test the agent LSP bridge (local only)
 	bash scripts/setup-agent-lsp.sh

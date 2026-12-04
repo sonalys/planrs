@@ -121,6 +121,7 @@ impl Workspace {
             oidc: None,
             blob_store: store.clone(),
             link_previews: None,
+            plugins: None,
         }));
         Self {
             app: app_with_state(state.clone()),

@@ -1,0 +1,24 @@
+[package]
+name = "planrs-fixture-plugin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The test plugin of planrs's plugin runtime (DR-0072)."
+license = "MIT"
+
+# A workspace of its own: plugins build for `wasm32-wasip2`, never with the
+# server's workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.64"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -496,13 +496,44 @@ pub trait DocumentRepository: Sync + Send {
     /// `None` when the document does not exist. One the document cannot run
     /// (removed, disabled, or without a schedule) fails with
     /// [`RepositoryError::InvalidCommand`], storing nothing. Who may write
-    /// the document is the caller's to check.
+    /// the document is the caller's to check. No plugin call is answered:
+    /// [`Self::run_scheduled_automation_with`] with none, by the catalog set
+    /// last ([`planrs_automation::plugins::catalog`]).
     async fn run_scheduled_automation(
         &self,
         id: DocumentId,
         automation_id: &str,
         actor_id: UserId,
         now: DateTime<Utc>,
+    ) -> RepositoryResult<Option<ScheduledRun>> {
+        let catalog = planrs_automation::plugins::catalog();
+        let answers = planrs_automation::plugins::PluginAnswers::new();
+        self.run_scheduled_automation_with(
+            id,
+            automation_id,
+            actor_id,
+            now,
+            planrs_automation::Answers {
+                catalog: &catalog,
+                answers: &answers,
+            },
+        )
+        .await
+    }
+    /// [`Self::run_scheduled_automation`], its plugin calls typed by
+    /// `plugins.catalog` and answered from `plugins.answers` (DR-0073): a
+    /// run that reaches a call it has no answer for
+    /// stores nothing and reports the call
+    /// ([`AutomationResult::NeedsCall`](crate::crdt::AutomationResult::NeedsCall)).
+    /// The document is not held once it returns: the caller makes the call
+    /// and runs it again with the answer (`FR-AUTO-135`).
+    async fn run_scheduled_automation_with(
+        &self,
+        id: DocumentId,
+        automation_id: &str,
+        actor_id: UserId,
+        now: DateTime<Utc>,
+        plugins: planrs_automation::Answers<'_>,
     ) -> RepositoryResult<Option<ScheduledRun>>;
     /// Records what the server's run of a scheduled automation at `at` came
     /// to; nothing when the document no longer schedules it
@@ -585,6 +616,8 @@ pub fn next_scheduled_run(
 /// The scheduled automations of `document` (`FR-AUTO-021`), in ascending
 /// order of id: those enabled, that can run, and that have a schedule. One
 /// removed, disabled, that cannot run, or without a schedule is not one.
+/// One that calls a plugin is one whatever plugins are loaded now
+/// (DR-0073): its run fails at a call of one that is off.
 ///
 /// Only the first [`MAX_AUTOMATIONS`] of the register, in ascending order of
 /// id, are the document's automations, as the core runs them
@@ -601,7 +634,7 @@ pub fn scheduled_automations(document: &CrdtDocument) -> Vec<ScheduledAutomation
             // is not scheduled; the others are.
             let read = planrs_automation::contained(|| {
                 let automation = planrs_automation::parse(&definition).ok()?;
-                let analysis = planrs_automation::analyze(&automation).ok()?;
+                let analysis = planrs_automation::analyze_stored(&automation).ok()?;
                 Some((automation, analysis))
             });
             let (automation, analysis) = match read {

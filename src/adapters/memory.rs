@@ -1956,12 +1956,13 @@ impl DocumentRepository for InMemoryDocumentRepository {
         Ok(rescheduled)
     }
 
-    async fn run_scheduled_automation(
+    async fn run_scheduled_automation_with(
         &self,
         id: DocumentId,
         automation_id: &str,
         actor_id: UserId,
         now: DateTime<Utc>,
+        plugins: planrs_automation::Answers<'_>,
     ) -> RepositoryResult<Option<ScheduledRun>> {
         let panics = self.panicking_runs.lock().unwrap().contains(automation_id);
         assert!(!panics, "the run of '{automation_id}' panicked");
@@ -1979,7 +1980,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
             None => document.restored()?,
         };
         let (run, delta) = match crdt.edit_and_encode_delta(|crdt| {
-            crdt.run_scheduled_automation(automation_id, now.timestamp_millis())
+            crdt.run_scheduled_automation_with(automation_id, now.timestamp_millis(), plugins)
         }) {
             (Ok(run), Some(delta)) => (run, delta),
             (Ok(run), None) => {

@@ -1,0 +1,539 @@
+//! The plugin endpoints (`plugins.spec.md`) through the full HTTP stack, with
+//! the in-memory repositories and a [`Plugins`] whose transport serves a
+//! signed index of the test plugin. No test reaches the network.
+
+use super::router::{AppState, Dependencies, app_with_state};
+use super::session::hash_session_token;
+use crate::{
+    adapters::{
+        memory::{
+            InMemoryAccessRepository, InMemoryDocumentBatchWriter, InMemoryDocumentRepository,
+            InMemoryInvitationRepository, InMemoryOnboardingRepository, InMemorySessionRepository,
+            InMemoryUserRepository,
+        },
+        memory_plugins::InMemoryPluginRepository,
+    },
+    plugins::{
+        CallContext, Plugins,
+        tests::{FIXTURE, FakeTransport, INDEX_URL, SECRET, index_bytes},
+    },
+    ports::repository::{SessionRepository, User, UserRepository},
+};
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{
+        Method, Request, StatusCode,
+        header::{CONTENT_TYPE, COOKIE},
+    },
+};
+use planrs_plugins::index::{generate_keypair, sign_index};
+use planrs_plugins::{SecretKey, sha256_hex};
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
+
+struct Workspace {
+    app: Router,
+    state: Arc<AppState>,
+    public_key: String,
+    admin: String,
+    member: String,
+    /// Every response body, to check that none holds a secret.
+    bodies: Mutex<Vec<String>>,
+}
+
+/// A response: its status and its body, as JSON when it is JSON.
+struct Answer {
+    status: StatusCode,
+    text: String,
+}
+
+impl Answer {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.text)
+            .unwrap_or_else(|_| panic!("not JSON ({}): {:?}", self.status, self.text))
+    }
+}
+
+impl Workspace {
+    /// `root` administers, `mia` is a member; plugins on or off.
+    async fn new(plugins_on: bool) -> Self {
+        let transport = Arc::new(FakeTransport::default());
+        let (signing_key, public_key) = generate_keypair();
+        let index = index_bytes(&sha256_hex(FIXTURE));
+        transport.put(
+            &format!("{INDEX_URL}.sig"),
+            sign_index(&index, &signing_key).unwrap(),
+        );
+        transport.put(INDEX_URL, index);
+        transport.put("https://plugins.test/fixture.wasm", FIXTURE);
+        let plugins = plugins_on.then(|| {
+            Arc::new(
+                Plugins::new(
+                    Arc::new(InMemoryPluginRepository::new()),
+                    transport.clone(),
+                    Some(SecretKey::parse(&SecretKey::generate_base64()).unwrap()),
+                    false,
+                )
+                .unwrap()
+                .publishing_catalog(false),
+            )
+        });
+
+        let users = Arc::new(InMemoryUserRepository::new());
+        let documents = Arc::new(InMemoryDocumentRepository::default());
+        let access = Arc::new(InMemoryAccessRepository::sharing(&users));
+        let sessions = Arc::new(InMemorySessionRepository::with_users(users.clone()));
+        let state = Arc::new(AppState::new(Dependencies {
+            user_repository: users.clone(),
+            document_repository: documents.clone(),
+            session_repository: sessions.clone(),
+            access_repository: access.clone(),
+            onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(
+                users.clone(),
+            )),
+            invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
+            document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(documents, access)),
+            oidc: None,
+            blob_store: super::tests::test_blob_store(),
+            link_previews: None,
+            plugins,
+        }));
+        crate::seed::seed_roles(users.as_ref()).await.unwrap();
+        let mut tokens = Vec::new();
+        for (name, role) in [("root", "admin"), ("mia", "member")] {
+            let user = User::new(name.to_owned(), "x".to_owned()).with_role(role);
+            users.create_user(&user).await.unwrap();
+            let token = format!("{name}-{}", Uuid::now_v7());
+            sessions
+                .create_session(&hash_session_token(&token), user.id, &user.password_hash)
+                .await
+                .unwrap();
+            tokens.push(token);
+        }
+        let member = tokens.pop().unwrap();
+        let admin = tokens.pop().unwrap();
+        Self {
+            app: app_with_state(state.clone()),
+            state,
+            public_key,
+            admin,
+            member,
+            bodies: Mutex::new(Vec::new()),
+        }
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        uri: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> Answer {
+        let mut request = Request::builder().method(method).uri(uri);
+        if let Some(token) = token {
+            request = request.header(COOKIE, format!("session={token}"));
+        }
+        let body = match body {
+            Some(body) => {
+                request = request.header(CONTENT_TYPE, "application/json");
+                Body::from(body.to_string())
+            }
+            None => Body::empty(),
+        };
+        let response = tower::ServiceExt::oneshot(self.app.clone(), request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        self.bodies.lock().unwrap().push(text.clone());
+        Answer { status, text }
+    }
+
+    async fn admin(&self, method: Method, uri: &str, body: Option<Value>) -> Answer {
+        self.send(method, uri, Some(&self.admin.clone()), body)
+            .await
+    }
+
+    /// Adds the test index and installs the test plugin as `fixture`, with
+    /// `extra` fields; the installation's answer.
+    async fn install(&self, extra: Value) -> Answer {
+        let index = self
+            .admin(
+                Method::POST,
+                "/api/admin/plugins/indexes",
+                Some(json!({ "url": INDEX_URL, "public_key": self.public_key })),
+            )
+            .await;
+        assert_eq!(index.status, StatusCode::CREATED, "{}", index.text);
+        let mut request = json!({
+            "index_id": index.json()["id"],
+            "plugin_id": "planrs-test.fixture",
+            "version": "0.1.0",
+            "alias": "fixture",
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            request[key] = value.clone();
+        }
+        self.admin(Method::POST, "/api/admin/plugins", Some(request))
+            .await
+    }
+
+    fn plugins(&self) -> Arc<Plugins> {
+        self.state.dependencies.plugins.clone().unwrap()
+    }
+}
+
+// FR-PLUGIN-001, FR-PLUGIN-070
+#[tokio::test]
+async fn plugin_endpoints_are_missing_and_the_catalog_empty_when_plugins_are_off() {
+    let workspace = Workspace::new(false).await;
+    let id = Uuid::now_v7();
+    for (method, uri) in [
+        (Method::GET, "/api/admin/plugins".to_owned()),
+        (Method::POST, "/api/admin/plugins".to_owned()),
+        (Method::GET, "/api/admin/plugins/indexes".to_owned()),
+        (Method::GET, "/api/admin/plugins/store".to_owned()),
+        (Method::PATCH, format!("/api/admin/plugins/{id}")),
+        (Method::GET, format!("/api/admin/plugins/{id}/logs")),
+    ] {
+        for token in [Some(workspace.admin.as_str()), None] {
+            let answer = workspace
+                .send(method.clone(), &uri, token, Some(json!({})))
+                .await;
+            assert_eq!(answer.status, StatusCode::NOT_FOUND, "{method} {uri}");
+            assert_eq!(answer.text, "", "{method} {uri}: an empty body");
+        }
+    }
+    let catalog = workspace
+        .send(
+            Method::GET,
+            "/api/plugins/catalog",
+            Some(&workspace.member),
+            None,
+        )
+        .await;
+    assert_eq!(catalog.status, StatusCode::OK);
+    assert_eq!(catalog.json(), json!({ "plugins": [] }));
+    let signed_out = workspace
+        .send(Method::GET, "/api/plugins/catalog", None, None)
+        .await;
+    assert_eq!(signed_out.status, StatusCode::UNAUTHORIZED);
+}
+
+// FR-PLUGIN-063
+#[tokio::test]
+async fn only_administrators_manage_plugins_and_read_their_logs() {
+    let workspace = Workspace::new(true).await;
+    let installed = workspace.install(json!({})).await.json();
+    let id = installed["id"].as_str().unwrap().to_owned();
+    for (method, uri) in [
+        (Method::GET, "/api/admin/plugins".to_owned()),
+        (Method::POST, "/api/admin/plugins".to_owned()),
+        (Method::GET, "/api/admin/plugins/indexes".to_owned()),
+        (Method::POST, "/api/admin/plugins/indexes".to_owned()),
+        (Method::GET, "/api/admin/plugins/store".to_owned()),
+        (Method::POST, "/api/admin/plugins/inspect".to_owned()),
+        (Method::PATCH, format!("/api/admin/plugins/{id}")),
+        (Method::DELETE, format!("/api/admin/plugins/{id}")),
+        (Method::DELETE, format!("/api/admin/plugins/{id}/storage")),
+        (Method::GET, format!("/api/admin/plugins/{id}/logs")),
+    ] {
+        let signed_out = workspace
+            .send(method.clone(), &uri, None, Some(json!({})))
+            .await;
+        assert_eq!(
+            signed_out.status,
+            StatusCode::UNAUTHORIZED,
+            "{method} {uri}"
+        );
+        let member = workspace
+            .send(
+                method.clone(),
+                &uri,
+                Some(&workspace.member),
+                Some(json!({})),
+            )
+            .await;
+        assert_eq!(member.status, StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+    let still = workspace
+        .admin(Method::GET, "/api/admin/plugins", None)
+        .await
+        .json();
+    assert_eq!(still["installations"][0]["alias"], "fixture");
+}
+
+// FR-PLUGIN-002, FR-PLUGIN-004, FR-PLUGIN-010, FR-PLUGIN-023, FR-PLUGIN-031,
+// FR-PLUGIN-033, FR-PLUGIN-070
+#[tokio::test]
+async fn an_administrator_installs_a_plugin_and_no_answer_holds_its_secret() {
+    let workspace = Workspace::new(true).await;
+    let index = workspace
+        .admin(
+            Method::POST,
+            "/api/admin/plugins/indexes",
+            Some(json!({ "url": INDEX_URL, "public_key": workspace.public_key })),
+        )
+        .await;
+    assert_eq!(index.status, StatusCode::CREATED);
+    let index_id = index.json()["id"].clone();
+    let indexes = workspace
+        .admin(Method::GET, "/api/admin/plugins/indexes", None)
+        .await
+        .json();
+    assert_eq!(indexes.as_array().unwrap().len(), 1);
+    assert_eq!(indexes[0]["name"], "Test plugins");
+
+    let store = workspace
+        .admin(Method::GET, "/api/admin/plugins/store", None)
+        .await
+        .json();
+    let plugin = &store["indexes"][0]["plugins"][0];
+    assert_eq!(plugin["id"], "planrs-test.fixture");
+    assert_eq!(plugin["installed"], json!([]));
+
+    let inspected = workspace
+        .admin(
+            Method::POST,
+            "/api/admin/plugins/inspect",
+            Some(json!({
+                "index_id": index_id,
+                "plugin_id": "planrs-test.fixture",
+                "version": "0.1.0",
+            })),
+        )
+        .await
+        .json();
+    assert_eq!(inspected["problems"], json!([]));
+    assert_eq!(inspected["sha256"], sha256_hex(FIXTURE));
+    assert!(!inspected["functions"].as_array().unwrap().is_empty());
+
+    let installed = workspace
+        .admin(
+            Method::POST,
+            "/api/admin/plugins",
+            Some(json!({
+                "index_id": index_id,
+                "plugin_id": "planrs-test.fixture",
+                "version": "0.1.0",
+                "alias": "fixture",
+                "settings": { "level": 2 },
+                "secrets": { "token": SECRET },
+            })),
+        )
+        .await;
+    assert_eq!(installed.status, StatusCode::CREATED, "{}", installed.text);
+    let installed = installed.json();
+    assert_eq!(installed["enabled"], true);
+    assert_eq!(installed["disabled_reason"], Value::Null);
+    assert_eq!(installed["secrets"], json!({ "token": true }));
+    assert_eq!(installed["settings"], json!({ "level": 2 }));
+    assert_eq!(installed["storage"]["limit"], 1024);
+
+    let listed = workspace
+        .admin(Method::GET, "/api/admin/plugins", None)
+        .await
+        .json();
+    assert_eq!(listed["secret_key"], true);
+    assert_eq!(
+        listed["installations"][0]["secrets"],
+        json!({ "token": true })
+    );
+    let store = workspace
+        .admin(Method::GET, "/api/admin/plugins/store", None)
+        .await
+        .json();
+    assert_eq!(
+        store["indexes"][0]["plugins"][0]["installed"],
+        json!(["fixture"])
+    );
+
+    let answer = workspace
+        .plugins()
+        .call("fixture", "leak", Vec::new(), &CallContext::default())
+        .await;
+    assert!(answer.is_err());
+    let id = installed["id"].as_str().unwrap();
+    let logs = workspace
+        .admin(Method::GET, &format!("/api/admin/plugins/{id}/logs"), None)
+        .await;
+    assert_eq!(logs.status, StatusCode::OK);
+    assert!(logs.text.contains("[secret]"), "{}", logs.text);
+
+    let catalog = workspace
+        .send(
+            Method::GET,
+            "/api/plugins/catalog",
+            Some(&workspace.member),
+            None,
+        )
+        .await
+        .json();
+    assert_eq!(catalog["plugins"][0]["alias"], "fixture");
+    assert!(catalog["plugins"][0].get("settings").is_none());
+
+    for body in workspace.bodies.lock().unwrap().iter() {
+        assert!(!body.contains(SECRET), "a secret was answered: {body}");
+    }
+}
+
+// FR-PLUGIN-014, FR-PLUGIN-015
+#[tokio::test]
+async fn what_cannot_be_saved_is_422_with_its_problems_by_field() {
+    let workspace = Workspace::new(true).await;
+    let refused = workspace
+        .install(json!({ "alias": "Bad Alias", "settings": { "level": 9 } }))
+        .await;
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let problems = refused.json()["problems"].as_array().unwrap().clone();
+    let fields: Vec<&str> = problems
+        .iter()
+        .map(|problem| problem["field"].as_str().unwrap())
+        .collect();
+    assert_eq!(fields, ["alias", "settings.level"]);
+    assert!(
+        problems
+            .iter()
+            .all(|problem| problem["message"].is_string())
+    );
+
+    let index = workspace
+        .admin(
+            Method::POST,
+            "/api/admin/plugins/indexes",
+            Some(json!({ "url": INDEX_URL, "public_key": generate_keypair().1 })),
+        )
+        .await;
+    assert_eq!(index.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(index.json()["problems"][0]["field"], "public_key");
+
+    let malformed = workspace
+        .admin(
+            Method::POST,
+            "/api/admin/plugins",
+            Some(json!({ "alias": 3 })),
+        )
+        .await;
+    assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
+}
+
+// FR-PLUGIN-017, FR-PLUGIN-018, FR-PLUGIN-023
+#[tokio::test]
+async fn an_installation_turned_off_says_an_administrator_did_it() {
+    let workspace = Workspace::new(true).await;
+    let installed = workspace.install(json!({})).await.json();
+    let id = installed["id"].as_str().unwrap().to_owned();
+    let off = workspace
+        .admin(
+            Method::PATCH,
+            &format!("/api/admin/plugins/{id}"),
+            Some(json!({ "enabled": false })),
+        )
+        .await;
+    assert_eq!(off.status, StatusCode::OK, "{}", off.text);
+    let off = off.json();
+    assert_eq!(off["enabled"], false);
+    assert_eq!(off["disabled_reason"], "admin");
+    assert!(off["revision"].as_i64() > installed["revision"].as_i64());
+    let catalog = workspace
+        .send(
+            Method::GET,
+            "/api/plugins/catalog",
+            Some(&workspace.member),
+            None,
+        )
+        .await
+        .json();
+    assert_eq!(catalog, json!({ "plugins": [] }));
+
+    let missing = workspace
+        .admin(
+            Method::PATCH,
+            &format!("/api/admin/plugins/{}", Uuid::now_v7()),
+            Some(json!({ "enabled": true })),
+        )
+        .await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+    assert!(missing.json()["error"].is_string());
+
+    let removed = workspace
+        .admin(Method::DELETE, &format!("/api/admin/plugins/{id}"), None)
+        .await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT);
+    let listed = workspace
+        .admin(Method::GET, "/api/admin/plugins", None)
+        .await
+        .json();
+    assert_eq!(listed["installations"], json!([]));
+}
+
+// FR-PLUGIN-058, FR-PLUGIN-064
+#[tokio::test]
+async fn the_log_is_paged_oldest_first_and_the_store_can_be_emptied() {
+    let workspace = Workspace::new(true).await;
+    let installed = workspace.install(json!({})).await.json();
+    let id = installed["id"].as_str().unwrap().to_owned();
+    for _ in 0..3 {
+        workspace
+            .plugins()
+            .call("fixture", "count", Vec::new(), &CallContext::default())
+            .await
+            .unwrap();
+    }
+    let workspace = &workspace;
+    let logs = |query: &str| {
+        let uri = format!("/api/admin/plugins/{id}/logs{query}");
+        async move { workspace.admin(Method::GET, &uri, None).await }
+    };
+    let newest = logs("?limit=2").await.json()["lines"].clone();
+    let newest = newest.as_array().unwrap();
+    assert_eq!(newest.len(), 2);
+    let (first, second) = (
+        newest[0]["id"].as_i64().unwrap(),
+        newest[1]["id"].as_i64().unwrap(),
+    );
+    assert!(first < second, "oldest first");
+    assert!(
+        newest[1]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("count called")
+    );
+    assert_eq!(newest[1]["source"], "host");
+
+    let earlier = logs(&format!("?before={first}&limit=1")).await.json()["lines"].clone();
+    assert!(earlier[0]["id"].as_i64().unwrap() < first);
+    let later = logs(&format!("?after={first}")).await.json()["lines"].clone();
+    assert_eq!(later[0]["id"].as_i64(), Some(second));
+    let errors = logs("?level=error").await.json()["lines"].clone();
+    assert!(
+        errors
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|line| line["level"] == "error")
+    );
+    assert_eq!(logs("?level=loud").await.status, StatusCode::BAD_REQUEST);
+
+    let listed = workspace
+        .admin(Method::GET, "/api/admin/plugins", None)
+        .await
+        .json();
+    assert!(listed["installations"][0]["storage"]["used"].as_u64() > Some(0));
+    let cleared = workspace
+        .admin(
+            Method::DELETE,
+            &format!("/api/admin/plugins/{id}/storage"),
+            None,
+        )
+        .await;
+    assert_eq!(cleared.status, StatusCode::NO_CONTENT);
+    let listed = workspace
+        .admin(Method::GET, "/api/admin/plugins", None)
+        .await
+        .json();
+    assert_eq!(listed["installations"][0]["storage"]["used"], 0);
+}

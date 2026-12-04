@@ -121,5 +121,10 @@ fn write_action(out: &mut String, indent: &str, action: &Action) {
             }
             writeln!(out, "{indent}}}")
         }
+        // A plugin's command, its answer named (DR-0073).
+        Action::Call { value, name } => match name {
+            Some(name) => writeln!(out, "{indent}let {} = {};", name.trim(), value.trim()),
+            None => writeln!(out, "{indent}{};", value.trim()),
+        },
     };
 }

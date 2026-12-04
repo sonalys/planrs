@@ -510,6 +510,14 @@ pub(super) fn test_state() -> Arc<AppState> {
 
 /// [`test_state`] over `documents`, for tests that look at what it served.
 pub(super) fn test_state_with(documents: Arc<InMemoryDocumentRepository>) -> Arc<AppState> {
+    test_state_with_plugins(documents, None)
+}
+
+/// [`test_state_with`], with `plugins`.
+pub(super) fn test_state_with_plugins(
+    documents: Arc<InMemoryDocumentRepository>,
+    plugins: Option<Arc<crate::plugins::Plugins>>,
+) -> Arc<AppState> {
     let users = Arc::new(InMemoryUserRepository::new());
     // Role levels written through the users fake reach access checks.
     let access = Arc::new(InMemoryAccessRepository::sharing(&users));
@@ -524,6 +532,7 @@ pub(super) fn test_state_with(documents: Arc<InMemoryDocumentRepository>) -> Arc
         oidc: None,
         blob_store: test_blob_store(),
         link_previews: None,
+        plugins,
     }))
 }
 
@@ -571,6 +580,7 @@ impl TestServer {
             oidc: None,
             blob_store: test_blob_store(),
             link_previews: None,
+            plugins: None,
         }));
         let app = app_with_state(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -831,6 +841,7 @@ async fn login_sets_persisted_session_only_after_password_verification() {
         oidc: None,
         blob_store: test_blob_store(),
         link_previews: None,
+        plugins: None,
     }));
     let response = login(
         State(state.clone()),
@@ -4868,6 +4879,7 @@ async fn two_websocket_sessions_share_inline_reference_updates() {
             oidc: None,
             blob_store: test_blob_store(),
             link_previews: None,
+            plugins: None,
         },
         std::env::temp_dir().join(format!("planrs-ws-{}", Uuid::now_v7())),
     );
@@ -5802,6 +5814,7 @@ async fn serves_built_frontend_beside_the_api() {
             oidc: None,
             blob_store: test_blob_store(),
             link_previews: None,
+            plugins: None,
         },
         &dir,
     );

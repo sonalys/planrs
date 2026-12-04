@@ -20,6 +20,7 @@ use super::times::parse_time;
 use super::tokens::{Chars, is_name_char};
 use crate::dsl::{Checked, Diagnostic, Env, Severity, Type};
 use crate::engine::{self, Bindings};
+use crate::plugins::{CatalogPlugin, PluginCatalog, PluginFunctionKind};
 
 const NOT_CHECKED: &str = "Not type-checked: this uses Rhai beyond what the checker reads";
 
@@ -91,21 +92,121 @@ impl Typed {
     }
 }
 
-/// Checks `expression` against `env`; `expected` is the type it must give.
+/// What the checker knows of plugins (DR-0073): the catalog, and whether an
+/// alias or a function it lacks is no problem (`lenient`: a stored
+/// automation read while its plugin is off; the run then fails at the
+/// call, FR-AUTO-137), the call giving a value not known.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Plugins<'a> {
+    pub(crate) catalog: &'a PluginCatalog,
+    pub(crate) lenient: bool,
+}
+
+/// One plugin call an expression makes, `alias.function(…)` (DR-0073).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PluginUse {
+    pub(crate) alias: String,
+    pub(crate) function: String,
+    /// What the catalog holds it as; none when it lacks it.
+    pub(crate) kind: Option<PluginFunctionKind>,
+    /// Where it is, in UTF-16 code units: from its alias, past its
+    /// function's name, and past its `)`.
+    from: usize,
+    name_to: usize,
+    to: usize,
+}
+
+/// What [`read`] found: what [`check`] tells, and the plugin calls.
+#[derive(Debug, Clone)]
+pub(crate) struct Read {
+    pub(crate) checked: Checked,
+    pub(crate) calls: Vec<PluginUse>,
+}
+
+/// What no expression may name: the language's own names, `__plugin`
+/// among them (DR-0073).
+const OWN_NAME: &str = "Names starting with __ are the language's own";
+
+/// What a Call action's value must be (FR-AUTO-131).
+const ONE_COMMAND: &str =
+    "A Call action's value is one call of a plugin's command: alias.function(…)";
+
+/// Checks `expression` against `env`, with the catalog set last
+/// ([`crate::plugins::catalog`]); `expected` is the type it must give.
 #[must_use]
 pub fn check(expression: &str, env: &Env, expected: Option<&Type>) -> Checked {
+    check_with(expression, env, expected, &crate::plugins::catalog())
+}
+
+/// [`check`] with the plugins of `catalog` (FR-AUTO-130).
+#[must_use]
+pub fn check_with(
+    expression: &str,
+    env: &Env,
+    expected: Option<&Type>,
+    catalog: &PluginCatalog,
+) -> Checked {
+    let plugins = Plugins {
+        catalog,
+        lenient: false,
+    };
+    read(expression, env, expected, plugins, false).checked
+}
+
+/// [`check`] for a Call action's value, with the catalog set last: one
+/// call of a plugin's command; a query, or anything else, is a problem
+/// (FR-AUTO-131).
+#[must_use]
+pub fn check_call(expression: &str, env: &Env) -> Checked {
+    check_call_with(expression, env, &crate::plugins::catalog())
+}
+
+/// [`check_call`] with the plugins of `catalog`.
+#[must_use]
+pub fn check_call_with(expression: &str, env: &Env, catalog: &PluginCatalog) -> Checked {
+    let plugins = Plugins {
+        catalog,
+        lenient: false,
+    };
+    read(expression, env, None, plugins, true).checked
+}
+
+/// [`check`], with the plugin calls it makes; `action` when it is a Call
+/// action's value, which is one call of a command (FR-AUTO-131).
+pub(crate) fn read(
+    expression: &str,
+    env: &Env,
+    expected: Option<&Type>,
+    plugins: Plugins<'_>,
+    action: bool,
+) -> Read {
     let length = Chars::new(expression).offset(usize::MAX);
-    if expression.trim().is_empty() {
-        return Checked {
+    let only = |diagnostic: Diagnostic, understood: bool| Read {
+        checked: Checked {
             ty: Type::Any,
-            understood: true,
-            diagnostics: vec![diagnostic(0, 0, Severity::Error, "Write an expression")],
-        };
+            understood,
+            diagnostics: vec![diagnostic],
+        },
+        calls: Vec::new(),
+    };
+    if expression.trim().is_empty() {
+        return only(
+            diagnostic(0, 0, Severity::Error, "Write an expression"),
+            true,
+        );
+    }
+    // DR-0073: what a run calls a plugin by, and every name like it, is
+    // the language's own, in Rhai the checker does not read too.
+    if let Some((from, to)) = own_name(expression) {
+        return only(diagnostic(from, to, Severity::Error, OWN_NAME), true);
     }
     // `time` is always in scope, as `now` and `today` are.
-    let names = env.keys().map(String::as_str).chain([TIME]);
-    let compiled = engine::compile(&Bindings::names(names), expression);
+    let names: Vec<&str> = env.keys().map(String::as_str).chain([TIME]).collect();
     let Some(tree) = parse(expression) else {
+        if action {
+            return only(diagnostic(0, length, Severity::Error, ONE_COMMAND), false);
+        }
+        let compiled = engine::compile(&Bindings::names(names), expression);
         // FR-AUTO-073: a lambda the checker cannot follow is refused: it
         // could read what its list function goes through.
         let diagnostic = match &compiled {
@@ -120,15 +221,27 @@ pub fn check(expression: &str, env: &Env, expected: Option<&Type>) -> Checked {
             Ok(_) => diagnostic(0, length, Severity::Warning, NOT_CHECKED),
             Err(message) => rhai_error(expression, message),
         };
-        return Checked {
-            ty: Type::Any,
-            understood: false,
-            diagnostics: vec![diagnostic],
-        };
+        return only(diagnostic, false);
     };
-    let refused = compiled.err();
-    let mut checker = Checker::new(env, true);
+    let mut checker = Checker::new(env, plugins, true);
+    if action {
+        checker.command_at = Some((tree.from, tree.to));
+    }
     let typed = checker.expr(&tree);
+    if action {
+        checker.call_action(&tree);
+    }
+    // A plugin's alias is a name Rhai reads `alias.function(…)` after.
+    let aliases: Vec<String> = checker
+        .calls
+        .iter()
+        .map(|call| call.alias.clone())
+        .collect();
+    let refused = engine::compile(
+        &Bindings::names(names.into_iter().chain(aliases.iter().map(String::as_str))),
+        expression,
+    )
+    .err();
     let failed = checker
         .diagnostics
         .iter()
@@ -139,55 +252,98 @@ pub fn check(expression: &str, env: &Env, expected: Option<&Type>) -> Checked {
         if !failed {
             checker.diagnostics = vec![rhai_error(expression, &message)];
         }
-        return Checked {
-            ty: Type::Any,
-            understood: true,
-            diagnostics: checker.diagnostics,
+        return Read {
+            checked: Checked {
+                ty: Type::Any,
+                understood: true,
+                diagnostics: checker.diagnostics,
+            },
+            calls: checker.calls,
         };
     }
     if let Some(expected) = expected {
         checker.expect(&tree, &typed, expected, (0, length));
     }
-    Checked {
-        ty: typed.ty,
-        understood: true,
-        diagnostics: checker.diagnostics,
+    Read {
+        checked: Checked {
+            ty: typed.ty,
+            understood: true,
+            diagnostics: checker.diagnostics,
+        },
+        calls: checker.calls,
     }
+}
+
+/// Where the first name of `expression`'s code starting with `__` is.
+fn own_name(expression: &str) -> Option<(usize, usize)> {
+    let chars = Chars::new(expression);
+    let mut found = None;
+    super::scan::names(&chars, |start, end| {
+        if found.is_none()
+            && chars
+                .chars
+                .get(start..end)
+                .is_some_and(|name| name.starts_with(&['_', '_']))
+        {
+            found = Some((chars.offset(start), chars.offset(end)));
+        }
+    });
+    found
 }
 
 /// What the checker reads `expression` as, nothing reported; anything when
 /// it does not read it.
-pub(super) fn type_of(expression: &str, env: &Env) -> Typed {
+pub(super) fn type_of(expression: &str, env: &Env, catalog: &PluginCatalog) -> Typed {
+    let plugins = Plugins {
+        catalog,
+        lenient: true,
+    };
     parse(expression).map_or(Typed::plain(Type::Any), |tree| {
-        Checker::new(env, false).expr(&tree)
+        Checker::new(env, plugins, false).expr(&tree)
     })
 }
 
-/// What a run compiles for `expression`, whose names have the types of
-/// `env` (FR-AUTO-102): each `sum` the checker types as a duration or a
-/// number is given the zero of that type last (`"duration"`, `"number"`),
-/// so an empty list sums to a zero duration or 0.0, not the whole number 0;
-/// the expression as it is when the checker does not read it. The marker
-/// is text, which no `sum` the checker accepts is given.
+/// The type `expression` gives, as far as the checker reads it, with the
+/// plugins of `catalog`.
+pub(crate) fn typed_with(expression: &str, env: &Env, catalog: &PluginCatalog) -> Type {
+    type_of(expression, env, catalog).ty
+}
+
+/// [`to_run_with`] with the catalog set last ([`crate::plugins::catalog`]).
 #[must_use]
 pub fn to_run(expression: &str, env: &Env) -> String {
+    to_run_with(expression, env, &crate::plugins::catalog())
+}
+
+/// What a run compiles for `expression`, whose names have the types of
+/// `env`, with the plugins of `catalog`: each `sum` the checker types as a
+/// duration or a number is given the zero of that type last (`"duration"`,
+/// `"number"`, FR-AUTO-102), so an empty list sums to a zero duration or
+/// 0.0, not the whole number 0; and each plugin call `alias.function(a, b)`
+/// is written `__plugin("alias", "function", [a, b])` (DR-0073), the call
+/// the run answers. The expression as it is when the checker does not read
+/// it. The marker is text, which no `sum` the checker accepts is given.
+#[must_use]
+pub fn to_run_with(expression: &str, env: &Env, catalog: &PluginCatalog) -> String {
     let Some(tree) = parse(expression) else {
         return expression.to_owned();
     };
-    let mut checker = Checker::new(env, false);
+    let plugins = Plugins {
+        catalog,
+        lenient: true,
+    };
+    let mut checker = Checker::new(env, plugins, false);
     let _ = checker.expr(&tree);
     let mut zeros = checker.zeros;
-    if zeros.is_empty() {
-        return expression.to_owned();
-    }
-    // From the last, so the places before stay where they are.
     zeros.sort_by_key(|zero| std::cmp::Reverse(zero.at));
     zeros.dedup_by_key(|zero| zero.at);
     let chars = Chars::new(expression);
-    let mut text = chars.chars.clone();
+    // Each edit replaces the characters `from..to` with its text; none
+    // overlaps another.
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
     for zero in zeros {
         let index = chars.index(zero.at);
-        if text.get(index) != Some(&')') {
+        if chars.get(index) != Some(')') {
             continue;
         }
         let marker = if zero.bare {
@@ -195,9 +351,87 @@ pub fn to_run(expression: &str, env: &Env) -> String {
         } else {
             format!(", \"{}\"", zero.kind)
         };
-        text.splice(index..index, marker.chars());
+        edits.push((index, index, marker));
+    }
+    for call in &checker.calls {
+        let start = chars.index(call.from);
+        let mut paren = chars.index(call.name_to);
+        while chars.get(paren).is_some_and(char::is_whitespace) {
+            paren += 1;
+        }
+        let close = chars.index(call.to.saturating_sub(1));
+        if chars.get(paren) != Some('(') || chars.get(close) != Some(')') || close < paren {
+            continue;
+        }
+        edits.push((
+            start,
+            paren + 1,
+            format!(
+                "{}({:?}, {:?}, [",
+                crate::plugins::CALL,
+                call.alias,
+                call.function
+            ),
+        ));
+        edits.push((close, close, "]".to_owned()));
+    }
+    if edits.is_empty() {
+        return expression.to_owned();
+    }
+    // From the last, so the places before stay where they are.
+    edits.sort_by_key(|(from, ..)| std::cmp::Reverse(*from));
+    let mut text = chars.chars;
+    for (from, to, with) in edits {
+        if from <= to && to <= text.len() {
+            text.splice(from..to, with.chars());
+        }
     }
     text.into_iter().collect()
+}
+
+/// Whether an argument of type `arg` fits a plugin's parameter of type
+/// `ty`: as a value fits where it is written (FR-AUTO-130), a value held as
+/// text where text is taken, and an object of `lat` and `lng` numbers
+/// where a place is.
+fn fits_plugin(arg: &Typed, ty: &Type) -> bool {
+    if arg.of != Of::Value {
+        return false;
+    }
+    match ty {
+        Type::String => matches!(arg.ty, Type::Any | Type::Nothing) || is_text(&arg.ty),
+        Type::Coordinates => match &arg.ty {
+            Type::Record { fields } => fields.iter().all(|(name, ty)| {
+                matches!(name.as_str(), "lat" | "lng")
+                    && matches!(ty, Type::Integer | Type::Float | Type::Any)
+            }),
+            other => matches!(
+                other,
+                Type::Coordinates | Type::Dict | Type::Any | Type::Nothing
+            ),
+        },
+        _ => fits(arg, ty),
+    }
+}
+
+/// "The plugin ‘weather’ has no ‘x’; it has current, forecast".
+fn no_function(plugin: &CatalogPlugin, name: &str) -> String {
+    let names: Vec<&str> = plugin
+        .functions
+        .iter()
+        .map(|function| function.name.as_str())
+        .collect();
+    if names.is_empty() {
+        format!(
+            "The plugin ‘{}’ has no ‘{name}’; it has no functions",
+            plugin.alias
+        )
+    } else {
+        format!(
+            "The plugin ‘{}’ has no ‘{name}’; it has {}",
+            plugin.alias,
+            names.join(", ")
+        )
+    }
 }
 
 /// Whether a value of `actual` fits where `expected` is needed. An object
@@ -556,12 +790,18 @@ fn no_field(name: &str, fields: &BTreeMap<String, Type>) -> String {
 
 struct Checker<'a> {
     env: &'a Env,
+    plugins: Plugins<'a>,
     /// Whether to ask the engine about a function the catalog lacks; only
     /// what is reported depends on it.
     ask_engine: bool,
     diagnostics: Vec<Diagnostic>,
     /// Each `sum` typed as a duration or a number (FR-AUTO-102).
     zeros: Vec<Zero>,
+    /// Each plugin call, in the order read (DR-0073).
+    calls: Vec<PluginUse>,
+    /// Where a command may be called: a Call action's whole value
+    /// (FR-AUTO-131).
+    command_at: Option<(usize, usize)>,
 }
 
 /// A `sum` call the checker types as a duration or a number: where its
@@ -581,12 +821,165 @@ pub(super) const DURATION_ZERO: &str = "duration";
 pub(super) const NUMBER_ZERO: &str = "number";
 
 impl<'a> Checker<'a> {
-    const fn new(env: &'a Env, ask_engine: bool) -> Self {
+    const fn new(env: &'a Env, plugins: Plugins<'a>, ask_engine: bool) -> Self {
         Self {
             env,
+            plugins,
             ask_engine,
             diagnostics: Vec::new(),
             zeros: Vec::new(),
+            calls: Vec::new(),
+            command_at: None,
+        }
+    }
+
+    /// Whether `name` written before `.function(…)` is a plugin's alias
+    /// (DR-0073): no value of the automation, no name every expression has,
+    /// no chip, and none of the language's own.
+    fn is_plugin_name(&self, name: &str) -> bool {
+        !name.starts_with("__")
+            && name != TIME
+            && name != engine::OLD
+            && builtin(name).is_none()
+            && !self.env.contains_key(name)
+            && !is_chip(name)
+    }
+
+    /// `alias.function(args)`: a call of a plugin's function, checked and
+    /// typed by the catalog (FR-AUTO-130); a command only where
+    /// [`Self::command_at`] is (FR-AUTO-131).
+    fn plugin_call(
+        &mut self,
+        expr: &Expr,
+        alias: &Ident,
+        function: &Ident,
+        rest: &[Expr],
+    ) -> Typed {
+        let args: Vec<Typed> = rest
+            .iter()
+            .map(|arg| {
+                if matches!(arg.kind, Kind::Lambda { .. }) {
+                    self.report(arg.from, arg.to, Severity::Error, AS_VALUE.to_owned());
+                    Typed::function()
+                } else {
+                    self.expr(arg)
+                }
+            })
+            .collect();
+        let named = format!("{}.{}", alias.text, function.text);
+        let catalog = self.plugins.catalog;
+        let lenient = self.plugins.lenient;
+        let (kind, returns) = match catalog.plugin(&alias.text) {
+            None => {
+                if !lenient {
+                    self.report(
+                        alias.from,
+                        alias.to,
+                        Severity::Error,
+                        format!(
+                            "‘{0}’ is not a value of this automation, and no plugin is installed as ‘{0}’",
+                            alias.text
+                        ),
+                    );
+                }
+                (None, Type::Any)
+            }
+            Some(plugin) => match plugin
+                .functions
+                .iter()
+                .find(|found| found.name == function.text)
+            {
+                None => {
+                    if !lenient {
+                        self.report(
+                            function.from,
+                            function.to,
+                            Severity::Error,
+                            no_function(plugin, &function.text),
+                        );
+                    }
+                    (None, Type::Any)
+                }
+                Some(found) => {
+                    if found.kind == PluginFunctionKind::Command
+                        && self.command_at != Some((expr.from, expr.to))
+                    {
+                        self.report(
+                            expr.from,
+                            expr.to,
+                            Severity::Error,
+                            format!("‘{named}’ acts: use it as a Call action"),
+                        );
+                    }
+                    let fitting = args.len() == found.params.len()
+                        && args
+                            .iter()
+                            .zip(&found.params)
+                            .all(|(arg, param)| fits_plugin(arg, &param.ty));
+                    if !fitting {
+                        let takes = if found.params.is_empty() {
+                            "nothing".to_owned()
+                        } else {
+                            found
+                                .params
+                                .iter()
+                                .map(|param| param.ty.name())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        };
+                        let got = if args.is_empty() {
+                            "nothing".to_owned()
+                        } else {
+                            args.iter()
+                                .map(|arg| match arg.of {
+                                    Of::Value => arg.ty.name(),
+                                    Of::Package => "the time package".to_owned(),
+                                    Of::Function => "a function".to_owned(),
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        };
+                        self.report(
+                            expr.from,
+                            expr.to,
+                            Severity::Error,
+                            format!("‘{named}’ takes {takes}; got {got}"),
+                        );
+                    }
+                    (Some(found.kind), found.returns.clone())
+                }
+            },
+        };
+        self.calls.push(PluginUse {
+            alias: alias.text.clone(),
+            function: function.text.clone(),
+            kind,
+            from: alias.from,
+            name_to: function.to,
+            to: expr.to,
+        });
+        Typed::plain(returns)
+    }
+
+    /// FR-AUTO-131: a Call action's value, `tree`, is one call of a
+    /// command.
+    fn call_action(&mut self, tree: &Expr) {
+        let top = self
+            .calls
+            .iter()
+            .find(|call| call.from == tree.from && call.to == tree.to)
+            .map(|call| (call.kind, format!("{}.{}", call.alias, call.function)));
+        match top {
+            None => self.report(tree.from, tree.to, Severity::Error, ONE_COMMAND.to_owned()),
+            Some((Some(PluginFunctionKind::Query), named)) => self.report(
+                tree.from,
+                tree.to,
+                Severity::Error,
+                format!(
+                    "‘{named}’ only reads: a Call action makes a command; read it in a value instead"
+                ),
+            ),
+            Some(_) => {}
         }
     }
 
@@ -615,7 +1008,7 @@ impl<'a> Checker<'a> {
 
     /// What `expr` gives, nothing reported.
     fn quietly(&self, expr: &Expr) -> Typed {
-        Checker::new(self.env, false).expr(expr)
+        Checker::new(self.env, self.plugins, false).expr(expr)
     }
 
     /// Reports what of `expr`, giving `typed`, does not fit `expected`: in
@@ -726,6 +1119,31 @@ impl<'a> Checker<'a> {
                 }
                 Type::Record { fields }
             }
+            // `alias.function` with no brackets: a plugin's function is
+            // called (DR-0073).
+            Kind::Field { receiver, field }
+                if matches!(
+                    &receiver.kind,
+                    Kind::Name(alias) if self.is_plugin_name(&alias.text)
+                        && self.plugins.catalog.is_alias(&alias.text)
+                ) =>
+            {
+                let Kind::Name(alias) = &receiver.kind else {
+                    return Typed::plain(Type::Any);
+                };
+                let catalog = self.plugins.catalog;
+                let message = match catalog.plugin(&alias.text) {
+                    Some(plugin) if catalog.function(&alias.text, &field.text).is_none() => {
+                        no_function(plugin, &field.text)
+                    }
+                    _ => format!(
+                        "‘{0}.{1}’ is a plugin's function: call it, as {0}.{1}(…)",
+                        alias.text, field.text
+                    ),
+                };
+                self.report(expr.from, expr.to, Severity::Error, message);
+                Type::Any
+            }
             Kind::Field { receiver, field } => {
                 let receiver = self.expr(receiver);
                 if receiver.of == Of::Package {
@@ -739,6 +1157,28 @@ impl<'a> Checker<'a> {
                 } else {
                     self.field(&receiver.ty, field)
                 }
+            }
+            // DR-0073: `alias.function(args)`, a plugin's function.
+            Kind::Call {
+                function,
+                args: arg_exprs,
+                method: true,
+            } if matches!(
+                arg_exprs.first(),
+                Some(Expr { kind: Kind::Name(alias), .. }) if self.is_plugin_name(&alias.text)
+            ) =>
+            {
+                let Some((
+                    Expr {
+                        kind: Kind::Name(alias),
+                        ..
+                    },
+                    rest,
+                )) = arg_exprs.split_first()
+                else {
+                    return Typed::plain(Type::Any);
+                };
+                return self.plugin_call(expr, alias, function, rest);
             }
             Kind::Call {
                 function,
@@ -980,12 +1420,32 @@ impl<'a> Checker<'a> {
         }
         // The engine's own names come last in its scope, so they win.
         if let Some(ty) = builtin(&name.text).or_else(|| self.env.get(&name.text).cloned()) {
+            // DR-0073: a plugin's alias is no value's name.
+            if !self.plugins.lenient
+                && self.env.contains_key(&name.text)
+                && self.plugins.catalog.is_alias(&name.text)
+            {
+                self.report(
+                    name.from,
+                    name.to,
+                    Severity::Error,
+                    format!(
+                        "‘{}’ is the name of a plugin: call this value something else",
+                        name.text
+                    ),
+                );
+            }
             return Typed::plain(ty);
         }
         // FR-AUTO-112 (DR-0070): a chip names a value by its ids; one the
         // documents no longer hold is a missing value.
         let message = if value_chip(&name.text).is_some() {
             MISSING.to_owned()
+        } else if self.plugins.catalog.is_alias(&name.text) {
+            format!(
+                "‘{0}’ is a plugin: call one of its functions, as {0}.function(…)",
+                name.text
+            )
         } else {
             format!("‘{}’ is not a value of this automation", name.text)
         };
@@ -1325,10 +1785,11 @@ impl<'a> Checker<'a> {
             }
             env.insert(param.text.clone(), ty.clone());
         }
-        let mut inner = Checker::new(&env, self.ask_engine);
+        let mut inner = Checker::new(&env, self.plugins, self.ask_engine);
         let typed = inner.expr(body);
         self.diagnostics.append(&mut inner.diagnostics);
         self.zeros.append(&mut inner.zeros);
+        self.calls.append(&mut inner.calls);
         if let Some(wanted) = wanted
             && !fits(&typed, wanted)
         {
@@ -3584,5 +4045,206 @@ mod tests {
                 "{expression}: {found:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod plugin_tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::plugins::fixture;
+
+    fn env() -> Env {
+        BTreeMap::from([
+            ("home".to_owned(), Type::Coordinates),
+            ("status".to_owned(), Type::String),
+        ])
+    }
+
+    fn checked(expression: &str) -> Checked {
+        check_with(expression, &env(), None, &fixture())
+    }
+
+    fn messages(expression: &str) -> Vec<String> {
+        checked(expression)
+            .diagnostics
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect()
+    }
+
+    // FR-AUTO-130
+    #[test]
+    fn a_plugin_call_is_typed_by_the_catalog() {
+        let found = checked("weather.current(home).temperature > 30");
+        assert_eq!(found.diagnostics, []);
+        assert_eq!(found.ty, Type::Boolean);
+        assert_eq!(checked("weather.current(home).observed_at").ty, Type::Time);
+        assert_eq!(
+            checked("weather.forecast(home, 3).map(|day| day.high)").ty,
+            Type::List {
+                item: Some(Box::new(Type::Float))
+            }
+        );
+        for clean in [
+            "weather.current(#{ lat: 1.5, lng: 2 }).summary",
+            "`${weather.current(home).summary}`",
+            "weather.since(home, \"2026-12-01\") > 0.5",
+        ] {
+            assert_eq!(checked(clean).diagnostics, [], "{clean}");
+        }
+    }
+
+    // FR-AUTO-130
+    #[test]
+    fn what_the_catalog_does_not_hold_or_take_is_a_problem_where_it_is() {
+        for (expression, message) in [
+            (
+                "weather.current(status)",
+                "‘weather.current’ takes a place; got text",
+            ),
+            (
+                "weather.forecast(home)",
+                "‘weather.forecast’ takes a place, a whole number; got a place",
+            ),
+            (
+                "weather.current(home).wind",
+                "This object has no ‘wind’; its fields are observed_at, summary, temperature",
+            ),
+            (
+                "weather.now()",
+                "The plugin ‘weather’ has no ‘now’; it has current, forecast, since",
+            ),
+            (
+                "sky.now()",
+                "‘sky’ is not a value of this automation, and no plugin is installed as ‘sky’",
+            ),
+            (
+                "weather",
+                "‘weather’ is a plugin: call one of its functions, as weather.function(…)",
+            ),
+            (
+                "weather.current",
+                "‘weather.current’ is a plugin's function: call it, as weather.current(…)",
+            ),
+        ] {
+            assert_eq!(messages(expression), [message], "{expression}");
+        }
+        let found = checked("1 + weather.current(status).temperature");
+        assert_eq!(
+            (found.diagnostics[0].from, found.diagnostics[0].to),
+            (4, 27)
+        );
+        // With no catalog, the writer is told no such plugin is installed.
+        let found = check_with(
+            "weather.current(home)",
+            &env(),
+            None,
+            &PluginCatalog::default(),
+        );
+        assert_eq!(
+            found.diagnostics[0].message,
+            "‘weather’ is not a value of this automation, and no plugin is installed as ‘weather’"
+        );
+        // An alias is no value's name.
+        let mut named = env();
+        named.insert("weather".to_owned(), Type::String);
+        let found = check_with("weather", &named, None, &fixture());
+        assert_eq!(
+            found.diagnostics[0].message,
+            "‘weather’ is the name of a plugin: call this value something else"
+        );
+    }
+
+    // FR-AUTO-131
+    #[test]
+    fn a_command_is_only_the_whole_value_of_a_call_action() {
+        assert_eq!(
+            messages("notes.add(status).id > 0"),
+            ["‘notes.add’ acts: use it as a Call action"]
+        );
+        let catalog = fixture();
+        let plugins = Plugins {
+            catalog: &catalog,
+            lenient: false,
+        };
+        let action = |expression: &str| -> Vec<String> {
+            read(expression, &env(), None, plugins, true)
+                .checked
+                .diagnostics
+                .into_iter()
+                .map(|diagnostic| diagnostic.message)
+                .collect()
+        };
+        assert_eq!(action("notes.add(status)"), Vec::<String>::new());
+        assert_eq!(
+            action("notes.add(weather.current(home).summary)"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            action("weather.current(home)"),
+            [
+                "‘weather.current’ only reads: a Call action makes a command; read it in a value instead"
+            ]
+        );
+        assert_eq!(action("status"), [ONE_COMMAND]);
+        assert_eq!(
+            action("notes.add(status).id"),
+            ["‘notes.add’ acts: use it as a Call action", ONE_COMMAND]
+        );
+    }
+
+    // FR-AUTO-021, FR-AUTO-137: read as stored, a plugin the catalog lacks
+    // is no problem; the call is still found.
+    #[test]
+    fn leniently_a_plugin_the_catalog_lacks_is_no_problem() {
+        let catalog = PluginCatalog::default();
+        let plugins = Plugins {
+            catalog: &catalog,
+            lenient: true,
+        };
+        let found = read("sky.now(home).x > 1", &env(), None, plugins, false);
+        assert_eq!(found.checked.diagnostics, []);
+        let calls: Vec<(&str, &str, Option<PluginFunctionKind>)> = found
+            .calls
+            .iter()
+            .map(|call| (call.alias.as_str(), call.function.as_str(), call.kind))
+            .collect();
+        assert_eq!(calls, [("sky", "now", None)]);
+    }
+
+    // DR-0073: what a run calls a plugin by is no name a writer writes.
+    #[test]
+    fn no_expression_names_what_a_run_calls_a_plugin_by() {
+        for expression in [
+            "__plugin(\"notes\", \"add\", [\"x\"])",
+            "\"notes\".__plugin(\"add\", [\"x\"])",
+            "__plugin(\"notes\", \"add\", [\"x\"]) == () || 1 % 2 == 0",
+        ] {
+            assert_eq!(messages(expression), [OWN_NAME], "{expression}");
+        }
+    }
+
+    // FR-AUTO-135
+    #[test]
+    fn a_run_calls_a_plugin_by_the_call_it_answers() {
+        let catalog = fixture();
+        let run = |expression: &str| to_run_with(expression, &env(), &catalog);
+        assert_eq!(
+            run("weather.current(home).temperature > 30"),
+            "__plugin(\"weather\", \"current\", [home]).temperature > 30"
+        );
+        assert_eq!(
+            run("weather . forecast ( home, 3 ).len()"),
+            "__plugin(\"weather\", \"forecast\", [ home, 3 ]).len()"
+        );
+        assert_eq!(
+            run("notes.add(`${weather.current(home).summary}`)"),
+            "__plugin(\"notes\", \"add\", [`${__plugin(\"weather\", \"current\", [home]).summary}`])"
+        );
+        assert_eq!(run("status.len()"), "status.len()");
+        // One the catalog lacks too: the run fails at it.
+        assert_eq!(run("sky.now()"), "__plugin(\"sky\", \"now\", [])");
     }
 }

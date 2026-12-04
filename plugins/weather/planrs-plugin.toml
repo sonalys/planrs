@@ -1,0 +1,48 @@
+# The manifest of the weather plugin (DR-0072). `planrs-plugin pack` stores
+# it in the component's `planrs-plugin` custom section, which the SHA-256 of
+# the file covers.
+
+[plugin]
+id = "planrs-examples.weather"
+name = "Weather"
+version = "0.1.0"
+summary = "The weather now and a forecast for any place, from Open-Meteo."
+publisher = "planrs examples"
+homepage = "https://open-meteo.com"
+license = "MIT"
+host = "planrs:plugin@0.1.0"
+
+[[config]]
+key = "units"
+kind = "choice"
+label = "Units"
+default = "metric"
+options = [
+    { value = "metric", label = "Metric (°C, km/h, mm)" },
+    { value = "imperial", label = "Imperial (°F, mph, inches)" },
+]
+
+[[config]]
+key = "cache_minutes"
+kind = "integer"
+label = "Reuse an answer for (minutes)"
+default = 10
+min = 0
+max = 120
+help = "Calls for the same place within this time read the stored answer instead of asking Open-Meteo again."
+
+[[config]]
+key = "api_key"
+kind = "secret"
+label = "Open-Meteo API key"
+help = "Only for a commercial Open-Meteo plan. Without one, the free API is used."
+
+[sandbox]
+network = [
+    { url = "https://api.open-meteo.com" },
+    { url = "https://customer-api.open-meteo.com" },
+]
+storage_bytes = 16384
+memory_mib = 16
+call_timeout_ms = 10000
+requests_per_call = 2

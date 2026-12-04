@@ -291,7 +291,7 @@ fn document_insert_error(
 /// A column of a row this adapter's own query selected. A failure means the
 /// query and the schema disagree or the stored value does not decode; the
 /// source names the column.
-fn column<'r, T>(row: &'r PgRow, name: &str) -> RepositoryResult<T>
+pub(super) fn column<'r, T>(row: &'r PgRow, name: &str) -> RepositoryResult<T>
 where
     T: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
 {
@@ -701,7 +701,7 @@ impl DocumentStore for PgDocumentStore {
 
 #[derive(Clone)]
 pub struct PostgresRepository {
-    pool: PgPool,
+    pub(super) pool: PgPool,
     /// Hot documents, decoded (DR-0050).
     documents: DocumentCache<PgDocumentStore>,
 }
@@ -2893,16 +2893,17 @@ impl DocumentRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn run_scheduled_automation(
+    async fn run_scheduled_automation_with(
         &self,
         id: DocumentId,
         automation_id: &str,
         actor_id: UserId,
         now: DateTime<Utc>,
+        plugins: planrs_automation::Answers<'_>,
     ) -> RepositoryResult<Option<ScheduledRun>> {
         let Some((outcome, run)) = self
             .documents
-            .run_automation(id, actor_id, automation_id, now.timestamp_millis())
+            .run_automation(id, actor_id, automation_id, now.timestamp_millis(), plugins)
             .await?
         else {
             return Ok(None);

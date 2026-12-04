@@ -1038,12 +1038,32 @@ pub struct AutomationRun {
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum AutomationResult {
     /// Every condition held; it wrote these properties (none when each
-    /// already held what it writes).
-    Ran { changed: Vec<String> },
+    /// already held what it writes). `made`: the plugin commands made for
+    /// it (FR-AUTO-138).
+    Ran {
+        changed: Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        made: Vec<planrs_automation::plugins::PluginCall>,
+    },
     /// The condition at this index did not hold; nothing was written.
-    Skipped { condition: usize },
+    /// `made`: the plugin commands made for it in an earlier round, before
+    /// the condition stopped holding (FR-AUTO-138).
+    Skipped {
+        condition: usize,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        made: Vec<planrs_automation::plugins::PluginCall>,
+    },
     /// It could not run; nothing was written.
     Failed { message: String },
+    /// A scheduled run reached `call`, in `part`, with no answer for it,
+    /// and wrote nothing: the server makes the call without holding the
+    /// document and runs it again with every answer so far (DR-0073,
+    /// FR-AUTO-135). Never the result of a run on a device.
+    NeedsCall {
+        call: planrs_automation::plugins::PluginCall,
+        #[serde(flatten)]
+        part: planrs_automation::Part,
+    },
 }
 
 /// A block inside another, as a list of the page reads it (DR-0066): its
@@ -3196,11 +3216,22 @@ impl CrdtDocument {
     /// with every problem found (FR-AUTO-007). Writing what it already is
     /// writes nothing.
     pub fn set_automation(&mut self, id: &str, value: &Value) -> Result<(), CrdtError> {
+        self.set_automation_with(id, value, &planrs_automation::plugins::catalog())
+    }
+
+    /// [`Self::set_automation`], its plugin calls checked by `catalog`
+    /// (FR-AUTO-130) rather than the catalog set last.
+    pub fn set_automation_with(
+        &mut self,
+        id: &str,
+        value: &Value,
+        catalog: &planrs_automation::plugins::PluginCatalog,
+    ) -> Result<(), CrdtError> {
         if id.trim().is_empty() {
             return Err(CrdtError::EmptyName("automation id"));
         }
         let automation = planrs_automation::parse(value).map_err(CrdtError::InvalidAutomation)?;
-        planrs_automation::analyze(&automation).map_err(|problems| {
+        planrs_automation::analyze_with(&automation, catalog).map_err(|problems| {
             CrdtError::InvalidAutomation(
                 problems
                     .iter()
@@ -3333,7 +3364,7 @@ impl CrdtDocument {
                     members,
                     before,
                 };
-                runs.push(self.run_automation(id, &automation, &fired, &inputs, now));
+                runs.push(self.run_automation(id, &automation, &fired, &inputs, now, None));
             }
         }
         runs
@@ -3346,10 +3377,37 @@ impl CrdtDocument {
     /// an entry naming a block that is no checklist or entry of the page,
     /// a view among them (FR-AUTO-090). What it writes runs no other
     /// automation (FR-AUTO-013).
+    ///
+    /// Plugin calls are answered from `answers`, by the catalog set last
+    /// ([`planrs_automation::plugins::catalog`]): a run that reaches one it
+    /// has no answer for writes nothing and says which
+    /// ([`AutomationResult::NeedsCall`], DR-0073). It holds nothing once it
+    /// returns: the caller makes the call, then runs it again with the
+    /// answer (FR-AUTO-135).
     pub fn run_scheduled_automation(
         &mut self,
         id: &str,
         now: i64,
+        answers: &planrs_automation::plugins::PluginAnswers,
+    ) -> Result<AutomationRun, CrdtError> {
+        let catalog = planrs_automation::plugins::catalog();
+        self.run_scheduled_automation_with(
+            id,
+            now,
+            planrs_automation::Answers {
+                catalog: &catalog,
+                answers,
+            },
+        )
+    }
+
+    /// [`Self::run_scheduled_automation`], plugins called by
+    /// `plugins.catalog`.
+    pub fn run_scheduled_automation_with(
+        &mut self,
+        id: &str,
+        now: i64,
+        plugins: planrs_automation::Answers<'_>,
     ) -> Result<AutomationRun, CrdtError> {
         let value = self
             .automations()
@@ -3413,6 +3471,7 @@ impl CrdtDocument {
             &planrs_automation::Fired::Schedule,
             &inputs,
             now,
+            Some(plugins),
         ))
     }
 
@@ -3576,6 +3635,10 @@ impl CrdtDocument {
     /// entry naming a block that is not the page's own checklist or entry
     /// (gone, a view, or a block of another type) fails it (FR-AUTO-081,
     /// FR-AUTO-090).
+    ///
+    /// `plugins` holds the catalog and the answers of a scheduled run on
+    /// the server (DR-0073); a device's run has none, and fails at a plugin
+    /// call, as only the server makes one.
     fn run_automation(
         &mut self,
         id: String,
@@ -3583,6 +3646,7 @@ impl CrdtDocument {
         fired: &planrs_automation::Fired,
         inputs: &RunInputs,
         now: i64,
+        plugins: Option<planrs_automation::Answers<'_>>,
     ) -> AutomationRun {
         let name = automation.name.trim().to_owned();
         let failed = |message: String| AutomationResult::Failed { message };
@@ -3595,8 +3659,15 @@ impl CrdtDocument {
         }
         // NFR-AUTO-002: a panic computing it is a failed run; nothing was
         // written yet, so the document is as it was.
+        let catalog = planrs_automation::plugins::catalog();
+        let none = planrs_automation::plugins::PluginAnswers::new();
+        let scheduled = plugins.is_some();
+        let plugins = plugins.unwrap_or(planrs_automation::Answers {
+            catalog: &catalog,
+            answers: &none,
+        });
         let outcome = planrs_automation::contained(|| {
-            planrs_automation::run_in(
+            planrs_automation::run_answered(
                 automation,
                 &inputs.stored,
                 &inputs.previous,
@@ -3604,26 +3675,37 @@ impl CrdtDocument {
                 &inputs.before,
                 fired,
                 now,
+                plugins,
             )
         })
         .and_then(|outcome| outcome.map_err(|failure| failure.to_string()));
         let result = match outcome {
             Err(message) => failed(message),
-            Ok(planrs_automation::Outcome::Skipped { condition }) => {
-                AutomationResult::Skipped { condition }
+            Ok(planrs_automation::Round::Needs { call, part }) if scheduled => {
+                AutomationResult::NeedsCall { call, part }
             }
-            Ok(planrs_automation::Outcome::Ran { writes }) => {
-                match self.write_automation_properties(&writes) {
-                    Ok(written) => AutomationResult::Ran {
-                        changed: written
-                            .into_iter()
-                            .filter_map(|index| writes.get(index))
-                            .map(|write| written_label(automation, &inputs.members, write))
-                            .collect(),
-                    },
-                    Err(error) => failed(error.to_string()),
-                }
-            }
+            Ok(planrs_automation::Round::Needs { call, .. }) => failed(format!(
+                "{}: a plugin is called only by the server, on a schedule",
+                call.name()
+            )),
+            Ok(planrs_automation::Round::Done {
+                outcome: planrs_automation::Outcome::Skipped { condition },
+                made,
+            }) => AutomationResult::Skipped { condition, made },
+            Ok(planrs_automation::Round::Done {
+                outcome: planrs_automation::Outcome::Ran { writes },
+                made,
+            }) => match self.write_automation_properties(&writes) {
+                Ok(written) => AutomationResult::Ran {
+                    changed: written
+                        .into_iter()
+                        .filter_map(|index| writes.get(index))
+                        .map(|write| written_label(automation, &inputs.members, write))
+                        .collect(),
+                    made,
+                },
+                Err(error) => failed(error.to_string()),
+            },
         };
         AutomationRun {
             automation: id,
@@ -5785,10 +5867,28 @@ mod wasm {
             .map_err(js_error)
     }
 
+    /// Makes `catalog_json`, the plugins' catalog (`GET
+    /// /api/plugins/catalog`: `{ plugins: [{ alias, name, summary?,
+    /// functions }] }`), the one every check, completion, and analysis of
+    /// this page reads, offline too (DR-0073, FR-AUTO-134).
+    #[wasm_bindgen(js_name = setPluginCatalog)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn set_plugin_catalog(catalog_json: &str) -> Result<(), JsValue> {
+        let catalog: planrs_automation::plugins::PluginCatalog =
+            serde_json::from_str(catalog_json).map_err(js_error)?;
+        planrs_automation::plugins::set_catalog(catalog);
+        Ok(())
+    }
+
     /// Checks an expression against the types of the names it may use
     /// (`env_json`: name to type) and the type it must give (`expected_json`,
     /// `null` for any): `{ type, type_name, understood, diagnostics }`,
-    /// positions in UTF-16 code units (FR-AUTO-047).
+    /// positions in UTF-16 code units (FR-AUTO-047). With `call` true, it is
+    /// a Call action's value, one call of a plugin's command, and
+    /// `expected_json` is not read (FR-AUTO-131).
     #[wasm_bindgen(js_name = checkExpression)]
     #[allow(
         unreachable_pub,
@@ -5798,12 +5898,14 @@ mod wasm {
         expression: &str,
         env_json: &str,
         expected_json: &str,
+        call: Option<bool>,
     ) -> Result<String, JsValue> {
-        let checked = planrs_automation::dsl::check(
-            expression,
-            &dsl_env(env_json)?,
-            dsl_expected(expected_json)?.as_ref(),
-        );
+        let env = dsl_env(env_json)?;
+        let checked = if call == Some(true) {
+            planrs_automation::dsl::check_call(expression, &env)
+        } else {
+            planrs_automation::dsl::check(expression, &env, dsl_expected(expected_json)?.as_ref())
+        };
         let type_name = checked.ty.name();
         let mut report = serde_json::to_value(&checked).map_err(js_error)?;
         if let Some(report) = report.as_object_mut() {
@@ -5866,6 +5968,7 @@ mod tests {
     //!   a page property.
 
     use super::*;
+    use planrs_automation::plugins::PluginAnswers;
     use serde_json::json;
 
     fn note_document() -> CrdtDocument {
@@ -8805,7 +8908,8 @@ mod tests {
                 automation: "a1".into(),
                 name: "Mark done".into(),
                 result: AutomationResult::Ran {
-                    changed: vec!["Status".into()]
+                    changed: vec!["Status".into()],
+                    made: vec![],
                 },
             }]
         );
@@ -8842,7 +8946,13 @@ mod tests {
             .set_property("Progress", &json!({ "type": "integer", "value": 40 }))
             .unwrap();
         let runs = document.run_triggered_automations(NOW);
-        assert_eq!(runs[0].result, AutomationResult::Skipped { condition: 0 });
+        assert_eq!(
+            runs[0].result,
+            AutomationResult::Skipped {
+                condition: 0,
+                made: vec![]
+            }
+        );
         assert_eq!(property(&document, "Status"), None);
 
         document
@@ -9111,11 +9221,14 @@ mod tests {
             )
             .unwrap();
         document.apply_update(&elsewhere.encode_state()).unwrap();
-        let run = document.run_scheduled_automation("a3", NOW).unwrap();
+        let run = document
+            .run_scheduled_automation("a3", NOW, &PluginAnswers::new())
+            .unwrap();
         assert_eq!(
             run.result,
             AutomationResult::Ran {
-                changed: vec!["Log".into(), "Status".into()]
+                changed: vec!["Log".into(), "Status".into()],
+                made: vec![],
             }
         );
         assert_eq!(
@@ -9126,13 +9239,119 @@ mod tests {
         assert!(document.run_triggered_automations(NOW).is_empty());
         assert_eq!(property(&document, "Flag"), None);
         assert!(matches!(
-            document.run_scheduled_automation("a1", NOW),
+            document.run_scheduled_automation("a1", NOW, &PluginAnswers::new()),
             Err(CrdtError::InvalidAutomation(_))
         ));
         assert!(matches!(
-            document.run_scheduled_automation("missing", NOW),
+            document.run_scheduled_automation("missing", NOW, &PluginAnswers::new()),
             Err(CrdtError::InvalidAutomation(_))
         ));
+    }
+
+    /// A catalog of one plugin, `weather`, whose query is `current(at:
+    /// place) -> { temperature: number, summary: text }` (DR-0073).
+    fn weather_catalog() -> planrs_automation::plugins::PluginCatalog {
+        serde_json::from_value(json!({ "plugins": [{
+            "alias": "weather",
+            "name": "Weather",
+            "functions": [{
+                "name": "current",
+                "wit_name": "current",
+                "kind": "query",
+                "params": [{ "name": "at", "type": { "type": "coordinates" } }],
+                "returns": { "type": "record", "fields": {
+                    "temperature": { "type": "float" },
+                    "summary": { "type": "string" }
+                } }
+            }]
+        }] }))
+        .unwrap()
+    }
+
+    // FR-AUTO-021, FR-AUTO-133, FR-AUTO-135: the server schedules an
+    // automation that calls a plugin whatever plugins it loaded; its run
+    // stops at the call, writing nothing, then writes with the answer.
+    #[test]
+    fn a_scheduled_run_stops_at_a_plugin_call_then_writes_with_its_answer() {
+        use planrs_automation::plugins::PluginCall;
+        let catalog = weather_catalog();
+        let mut document = CrdtDocument::new();
+        document
+            .set_property(
+                "Home",
+                &json!({ "type": "coordinates", "value": { "lat": 1.5, "lng": 2.5 } }),
+            )
+            .unwrap();
+        document
+            .set_automation_with(
+                "w",
+                &json!({
+                    "name": "Weather report",
+                    "context": {
+                        "home": { "kind": "property", "name": "Home", "type": "coordinates" },
+                        "report": { "kind": "property", "name": "Report", "type": "string" }
+                    },
+                    "when": [{ "kind": "schedule", "every_minutes": 60 }],
+                    "if": ["weather.current(home).temperature > 20"],
+                    "then": [{ "kind": "set", "handle": "report", "value": "weather.current(home).summary" }]
+                }),
+                &catalog,
+            )
+            .unwrap();
+        let scheduled = crate::ports::repository::scheduled_automations(&document);
+        assert_eq!(
+            scheduled
+                .iter()
+                .map(|automation| automation.id.as_str())
+                .collect::<Vec<_>>(),
+            ["w"]
+        );
+        let call = PluginCall {
+            alias: "weather".into(),
+            function: "current".into(),
+            args: vec![json!({ "lat": 1.5, "lng": 2.5 })],
+        };
+        let mut answers = PluginAnswers::new();
+        let run = document
+            .run_scheduled_automation_with(
+                "w",
+                NOW,
+                planrs_automation::Answers {
+                    catalog: &catalog,
+                    answers: &answers,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            run.result,
+            AutomationResult::NeedsCall {
+                call: call.clone(),
+                part: planrs_automation::Part::Condition(0),
+            }
+        );
+        assert_eq!(property(&document, "Report"), None);
+        answers.insert(call, Ok(json!({ "temperature": 25.0, "summary": "Sunny" })));
+        let run = document
+            .run_scheduled_automation_with(
+                "w",
+                NOW,
+                planrs_automation::Answers {
+                    catalog: &catalog,
+                    answers: &answers,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            run.result,
+            AutomationResult::Ran {
+                changed: vec!["Report".into()],
+                made: vec![],
+            }
+        );
+        assert_eq!(
+            property(&document, "Report"),
+            Some(json!({ "type": "string", "value": "Sunny" }))
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -9228,6 +9447,7 @@ mod tests {
             name: name.into(),
             result: AutomationResult::Ran {
                 changed: changed.iter().map(|label| (*label).to_owned()).collect(),
+                made: vec![],
             },
         }
     }
@@ -9463,8 +9683,9 @@ mod tests {
             .remove_block_trees(&["e1".to_owned(), "e2".to_owned(), "e3".to_owned()])
             .unwrap();
         assert!(device.run_triggered_automations(NOW).is_empty());
-        let (run, delta) =
-            device.edit_and_encode_delta(|document| document.run_scheduled_automation("s1", NOW));
+        let (run, delta) = device.edit_and_encode_delta(|document| {
+            document.run_scheduled_automation("s1", NOW, &PluginAnswers::new())
+        });
         let AutomationResult::Failed { message } = run.unwrap().result else {
             panic!("ran");
         };
@@ -9529,8 +9750,9 @@ mod tests {
             "{message}"
         );
         assert_eq!(runs[1], ran("a2", "Mark", &["Note"]));
-        let (run, delta) =
-            device.edit_and_encode_delta(|document| document.run_scheduled_automation("s1", NOW));
+        let (run, delta) = device.edit_and_encode_delta(|document| {
+            document.run_scheduled_automation("s1", NOW, &PluginAnswers::new())
+        });
         let AutomationResult::Failed { message } = run.unwrap().result else {
             panic!("ran");
         };
@@ -9556,8 +9778,9 @@ mod tests {
                 "{message}"
             );
         }
-        let (run, delta) =
-            device.edit_and_encode_delta(|document| document.run_scheduled_automation("s2", NOW));
+        let (run, delta) = device.edit_and_encode_delta(|document| {
+            document.run_scheduled_automation("s2", NOW, &PluginAnswers::new())
+        });
         let AutomationResult::Failed { message } = run.unwrap().result else {
             panic!("ran");
         };
@@ -9683,8 +9906,9 @@ mod tests {
         device.run_automations_for(&mut changes, NOW);
         assert!(changes.automations.is_empty());
 
-        let (run, delta) =
-            device.edit_and_encode_delta(|document| document.run_scheduled_automation("s1", NOW));
+        let (run, delta) = device.edit_and_encode_delta(|document| {
+            document.run_scheduled_automation("s1", NOW, &PluginAnswers::new())
+        });
         let AutomationResult::Failed { message } = run.unwrap().result else {
             panic!("ran");
         };
@@ -9713,14 +9937,16 @@ mod tests {
         server.set_automation("s2", &reset).unwrap();
         let mut reader = CrdtDocument::restore(&server.encode_state(), &[]).unwrap();
 
-        let (run, delta) =
-            server.edit_and_encode_delta(|document| document.run_scheduled_automation("s1", NOW));
+        let (run, delta) = server.edit_and_encode_delta(|document| {
+            document.run_scheduled_automation("s1", NOW, &PluginAnswers::new())
+        });
         assert_eq!(run.unwrap(), ran("s1", "Progress", &["Progress"]));
         reader.apply_update(&delta.unwrap()).unwrap();
         assert_eq!(property(&reader, "Progress"), Some(integer(33)));
 
-        let (run, delta) =
-            server.edit_and_encode_delta(|document| document.run_scheduled_automation("s2", NOW));
+        let (run, delta) = server.edit_and_encode_delta(|document| {
+            document.run_scheduled_automation("s2", NOW, &PluginAnswers::new())
+        });
         assert_eq!(
             run.unwrap(),
             ran("s2", "Reset", &["Tasks › Entry 2 › checked"])
@@ -10651,7 +10877,7 @@ mod tests {
             let _ = device.set_block_fields("e1", &json!({ "checked": true }));
             let _ = device.add_block(&entry("n", "New", false), None, Some("list"));
             let _ = device.run_triggered_automations(NOW);
-            let _ = device.run_scheduled_automation("s1", NOW);
+            let _ = device.run_scheduled_automation("s1", NOW, &PluginAnswers::new());
             let _ = device.mentioned_members();
             let _ = device.reconcile_mentions();
             device.snapshot().unwrap();
@@ -10839,7 +11065,9 @@ mod tests {
         server
             .set_block_fields("e3", &json!({ "checked": true }))
             .unwrap();
-        let run = server.run_scheduled_automation("s1", NOW).unwrap();
+        let run = server
+            .run_scheduled_automation("s1", NOW, &PluginAnswers::new())
+            .unwrap();
         assert!(
             matches!(run.result, AutomationResult::Ran { .. }),
             "{run:?}"

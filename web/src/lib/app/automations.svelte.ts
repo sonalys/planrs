@@ -142,16 +142,18 @@ export function pageAutomations(): PageAutomation[] {
 
 /**
  * FR-AUTO-047: the type an expression gives and what is wrong with it, by
- * position, as the core's language service reads it.
+ * position, as the core's language service reads it. With `call`, it is a
+ * Call action's value: one call of a plugin's command (FR-AUTO-131).
  */
 export function checkExpressionOf(
   expression: string,
   env: Record<string, DslType>,
   expected: DslType | null,
+  call = false,
 ): Checked {
   try {
     return JSON.parse(
-      checkExpression(expression, JSON.stringify(env), JSON.stringify(expected)),
+      checkExpression(expression, JSON.stringify(env), JSON.stringify(expected), call),
     ) as Checked
   } catch (error) {
     return {

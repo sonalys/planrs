@@ -1,0 +1,70 @@
+[package]
+name = "planrs-plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# WebAssembly plugins (DR-0072): the manifest and its custom section, reading
+# a component's WIT and typing its functions for automations, signed indexes,
+# encrypted secrets, the network guard, and the Wasmtime sandbox that runs a
+# call. Server only: no HTTP routes and no database. It builds as an empty
+# library for the browser's WASM target, which `make clippy` lints.
+[lib]
+
+# `pack`, `inspect`, `keygen`, and the index commands.
+[[bin]]
+name = "planrs-plugin"
+path = "src/bin/planrs-plugin.rs"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The catalog types the functions are given in, and the address rules the
+# link-preview fetcher already keeps (DR-0047).
+planrs-automation.workspace = true
+planrs-link-preview.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+bytes.workspace = true
+# Secret settings: XChaCha20-Poly1305, random nonces from the system.
+chacha20poly1305 = "0.10.1"
+# A panic while an installation loads fails that load only (FR-PLUGIN-021);
+# the version the server already uses.
+futures-util = "0.3.34"
+# Index signatures; the same version the single sign-on client already uses.
+ed25519-dalek = "3.0.0"
+# A text setting's `pattern`, with a bounded compiled size.
+regex = "1.13.2"
+# The same reqwest and TLS stack as the server: rustls with ring.
+reqwest = { workspace = true, features = ["rustls-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }
+# The manifest is written in TOML.
+toml = "1.2.1"
+# Wasmtime 51 with Cranelift, async calls, and the component model; WASI 0.2
+# linked locked down. The parser and WIT crates are the versions Wasmtime 51
+# itself builds with, so the tree holds one of each.
+wasmparser = { version = "0.263.0", default-features = false, features = ["std", "component-model"] }
+wasmtime = { version = "51.0.1", default-features = false, features = [
+    "async",
+    "component-model",
+    "cranelift",
+    "runtime",
+    "std",
+] }
+wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p2"] }
+wit-component = "0.263.0"
+wit-parser = "0.263.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+# Components written as text, with several core instances, memories, and
+# tables; the version `wit-component`'s dummy modules already build with.
+wat = "1.264.0"
+# The tests build components with forbidden types and imports from inline WIT.
+wit-component = { version = "0.263.0", features = ["dummy-module"] }
+
+[lints]
+workspace = true

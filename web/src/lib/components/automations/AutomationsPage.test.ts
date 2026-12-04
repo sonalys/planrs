@@ -1,7 +1,14 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+
+vi.mock('@/lib/app/pluginCatalog.svelte', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/app/pluginCatalog.svelte')>()
+  return { ...actual, refreshPluginCatalog: vi.fn(async () => {}) }
+})
+
 import { analyzeAutomation, checkExpression, completeExpression, initWasm } from '@/lib/api/wasm'
 import type { PageAutomation } from '@/lib/app/automations.svelte'
+import { refreshPluginCatalog } from '@/lib/app/pluginCatalog.svelte'
 import {
   type Automation,
   type AutomationDraft,
@@ -174,6 +181,17 @@ async function pick(group: string, name: string): Promise<void> {
 }
 
 describe('AutomationsPage', () => {
+  // FR-AUTO-134: what an administrator installed or removed since sign-in
+  // is known once the page or an editor opens.
+  it('reads the plugins catalog again when the page and an editor open', async () => {
+    const refresh = vi.mocked(refreshPluginCatalog)
+    refresh.mockClear()
+    const { rerender } = setup()
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await rerender({ draft: draftFromAutomation('a1', markDone) })
+    expect(refresh).toHaveBeenCalledTimes(2)
+  })
+
   // FR-AUTO-030
   it('lists each automation with where it runs and what it touches', async () => {
     const { ontoggle, onedit, onremove, onnew } = setup()

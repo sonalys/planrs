@@ -1,0 +1,718 @@
+//! [`PluginRepository`] on PostgreSQL (DR-0072,
+//! `migrations/202612050001_plugins.sql`).
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use planrs_plugins::secrets::Sealed;
+use serde_json::Value;
+use sqlx::{Row, postgres::PgRow, types::Json};
+use uuid::Uuid;
+
+use super::postgres::{PostgresRepository, column};
+use crate::ports::{
+    error::{RepositoryError, RepositoryResult},
+    plugins::{
+        DisabledReason, Installation, InstallationState, LogQuery, NewLogLine, PluginIndexRecord,
+        PluginRepository, SecretChange, StorageChange, StoredLoadError, StoredLogLine,
+        level_from_text, level_text, levels_from, source_from_text, source_text,
+    },
+};
+
+/// `SELECT` of an installation's columns, with its secret keys and how much
+/// its store holds, from `plugin_installations i`, then `$rest`.
+macro_rules! select_installations {
+    ($rest:literal) => {
+        concat!(
+            "SELECT i.id, i.alias, i.index_id, i.plugin_id, i.version, i.artifact_sha256, \
+                i.manifest, i.functions, i.settings, i.grants, i.limits, i.enabled, \
+                i.disabled_reason, i.load_error, i.revision, i.created_by, i.created_at, \
+                i.updated_at, \
+                ARRAY(SELECT s.key FROM plugin_secrets s \
+                      WHERE s.installation_id = i.id ORDER BY s.key) AS secret_keys, \
+                (SELECT COALESCE(SUM(octet_length(t.key) + octet_length(t.value)), 0)::BIGINT \
+                 FROM plugin_storage t WHERE t.installation_id = i.id) AS storage_used \
+             FROM plugin_installations i ",
+            $rest
+        )
+    };
+}
+
+fn is_unique_violation(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .is_some_and(sqlx::error::DatabaseError::is_unique_violation)
+}
+
+fn json_column<T: serde::de::DeserializeOwned>(row: &PgRow, name: &str) -> RepositoryResult<T> {
+    let Json(value) = column::<Json<Value>>(row, name)?;
+    serde_json::from_value(value).map_err(RepositoryError::corrupt(
+        "A stored plugin installation is invalid",
+    ))
+}
+
+fn to_json<T: serde::Serialize>(value: &T) -> RepositoryResult<Json<Value>> {
+    serde_json::to_value(value)
+        .map(Json)
+        .map_err(RepositoryError::corrupt(
+            "Failed to encode a plugin installation",
+        ))
+}
+
+fn index_from_row(row: &PgRow) -> RepositoryResult<PluginIndexRecord> {
+    Ok(PluginIndexRecord {
+        id: column(row, "id")?,
+        url: column(row, "url")?,
+        public_key: column(row, "public_key")?,
+        name: column(row, "name")?,
+        added_by: column(row, "added_by")?,
+        added_at: column(row, "added_at")?,
+        last_error: column(row, "last_error")?,
+    })
+}
+
+fn installation_from_row(row: &PgRow) -> RepositoryResult<Installation> {
+    let disabled_reason = column::<Option<String>>(row, "disabled_reason")?
+        .map(|text| {
+            DisabledReason::parse(&text).ok_or_else(|| {
+                RepositoryError::corrupt::<String>("A stored plugin state is invalid")(text)
+            })
+        })
+        .transpose()?;
+    let load_error = column::<Option<Json<Value>>>(row, "load_error")?
+        .map(|Json(value)| {
+            serde_json::from_value::<StoredLoadError>(value).map_err(RepositoryError::corrupt(
+                "A stored plugin load error is invalid",
+            ))
+        })
+        .transpose()?;
+    let storage_used = u64::try_from(column::<i64>(row, "storage_used")?).unwrap_or(0);
+    Ok(Installation {
+        id: column(row, "id")?,
+        alias: column(row, "alias")?,
+        index_id: column(row, "index_id")?,
+        plugin_id: column(row, "plugin_id")?,
+        version: column(row, "version")?,
+        sha256: column(row, "artifact_sha256")?,
+        manifest: json_column(row, "manifest")?,
+        functions: json_column(row, "functions")?,
+        settings: json_column(row, "settings")?,
+        grants: json_column(row, "grants")?,
+        limits: json_column(row, "limits")?,
+        enabled: column(row, "enabled")?,
+        disabled_reason,
+        load_error,
+        revision: column(row, "revision")?,
+        created_by: column(row, "created_by")?,
+        created_at: column(row, "created_at")?,
+        updated_at: column(row, "updated_at")?,
+        secret_keys: column(row, "secret_keys")?,
+        storage_used,
+    })
+}
+
+fn log_line_from_row(row: &PgRow) -> RepositoryResult<StoredLogLine> {
+    let corrupt = |text: String| {
+        RepositoryError::corrupt::<String>("A stored plugin log line is invalid")(text)
+    };
+    let level = column::<String>(row, "level")?;
+    let source = column::<String>(row, "source")?;
+    Ok(StoredLogLine {
+        id: column(row, "id")?,
+        at: column(row, "at")?,
+        level: level_from_text(&level).ok_or_else(|| corrupt(level.clone()))?,
+        source: source_from_text(&source).ok_or_else(|| corrupt(source.clone()))?,
+        message: column(row, "message")?,
+        call_id: column(row, "call_id")?,
+        automation_id: column(row, "automation_id")?,
+        document_id: column(row, "document_id")?,
+    })
+}
+
+#[async_trait::async_trait]
+impl PluginRepository for PostgresRepository {
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_indexes(&self) -> RepositoryResult<Vec<PluginIndexRecord>> {
+        let rows = sqlx::query(
+            "SELECT id, url, public_key, name, added_by, added_at, last_error \
+             FROM plugin_indexes ORDER BY added_at, id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to list plugin indexes"))?;
+        rows.iter().map(index_from_row).collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn get_index(&self, id: Uuid) -> RepositoryResult<Option<PluginIndexRecord>> {
+        let row = sqlx::query(
+            "SELECT id, url, public_key, name, added_by, added_at, last_error \
+             FROM plugin_indexes WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to load a plugin index"))?;
+        row.as_ref().map(index_from_row).transpose()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn add_index(&self, index: &PluginIndexRecord) -> RepositoryResult<()> {
+        sqlx::query(
+            "INSERT INTO plugin_indexes (id, url, public_key, name, added_by, added_at, last_error) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(index.id)
+        .bind(&index.url)
+        .bind(&index.public_key)
+        .bind(&index.name)
+        .bind(index.added_by)
+        .bind(index.added_at)
+        .bind(&index.last_error)
+        .execute(&self.pool)
+        .await
+        .map_err(|error| {
+            if is_unique_violation(&error) {
+                RepositoryError::PluginIndexTaken
+            } else {
+                RepositoryError::storage("Failed to add a plugin index")(error)
+            }
+        })?;
+        Ok(())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn set_index_status(
+        &self,
+        id: Uuid,
+        name: &str,
+        last_error: Option<&str>,
+    ) -> RepositoryResult<()> {
+        sqlx::query("UPDATE plugin_indexes SET name = $2, last_error = $3 WHERE id = $1")
+            .bind(id)
+            .bind(name)
+            .bind(last_error)
+            .execute(&self.pool)
+            .await
+            .map_err(RepositoryError::storage("Failed to update a plugin index"))?;
+        Ok(())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn delete_index(&self, id: Uuid) -> RepositoryResult<bool> {
+        let done = sqlx::query("DELETE FROM plugin_indexes WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(RepositoryError::storage("Failed to remove a plugin index"))?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn put_artifact(&self, sha256: &str, bytes: &[u8]) -> RepositoryResult<()> {
+        let size = i32::try_from(bytes.len()).map_err(RepositoryError::storage(
+            "A plugin file is too large to keep",
+        ))?;
+        sqlx::query(
+            "INSERT INTO plugin_artifacts (sha256, bytes, size) VALUES ($1, $2, $3) \
+             ON CONFLICT (sha256) DO NOTHING",
+        )
+        .bind(sha256)
+        .bind(bytes)
+        .bind(size)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to keep a plugin file"))?;
+        Ok(())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn get_artifact(&self, sha256: &str) -> RepositoryResult<Option<Vec<u8>>> {
+        let row = sqlx::query("SELECT bytes FROM plugin_artifacts WHERE sha256 = $1")
+            .bind(sha256)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(RepositoryError::storage("Failed to read a plugin file"))?;
+        row.as_ref().map(|row| column(row, "bytes")).transpose()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn delete_unreferenced_artifacts(&self) -> RepositoryResult<u64> {
+        let done = sqlx::query(
+            "DELETE FROM plugin_artifacts a WHERE NOT EXISTS \
+                (SELECT 1 FROM plugin_installations i WHERE i.artifact_sha256 = a.sha256)",
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to remove unused plugin files",
+        ))?;
+        Ok(done.rows_affected())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_installations(&self) -> RepositoryResult<Vec<Installation>> {
+        let rows = sqlx::query(select_installations!("ORDER BY i.alias"))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to list plugin installations",
+            ))?;
+        rows.iter().map(installation_from_row).collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn get_installation(&self, id: Uuid) -> RepositoryResult<Option<Installation>> {
+        let row = sqlx::query(select_installations!("WHERE i.id = $1"))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to load a plugin installation",
+            ))?;
+        row.as_ref().map(installation_from_row).transpose()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn get_installation_by_alias(
+        &self,
+        alias: &str,
+    ) -> RepositoryResult<Option<Installation>> {
+        let row = sqlx::query(select_installations!("WHERE i.alias = $1"))
+            .bind(alias)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to load a plugin installation",
+            ))?;
+        row.as_ref().map(installation_from_row).transpose()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn create_installation(
+        &self,
+        installation: &Installation,
+        secrets: &[(String, Sealed)],
+    ) -> RepositoryResult<()> {
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to start installing a plugin",
+        ))?;
+        sqlx::query(
+            "INSERT INTO plugin_installations \
+                (id, alias, index_id, plugin_id, version, artifact_sha256, manifest, functions, \
+                 settings, grants, limits, enabled, disabled_reason, load_error, revision, \
+                 created_by, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, \
+                     $17, $18)",
+        )
+        .bind(installation.id)
+        .bind(&installation.alias)
+        .bind(installation.index_id)
+        .bind(&installation.plugin_id)
+        .bind(&installation.version)
+        .bind(&installation.sha256)
+        .bind(to_json(&installation.manifest)?)
+        .bind(to_json(&installation.functions)?)
+        .bind(to_json(&installation.settings)?)
+        .bind(to_json(&installation.grants)?)
+        .bind(to_json(&installation.limits)?)
+        .bind(installation.enabled)
+        .bind(installation.disabled_reason.map(DisabledReason::as_str))
+        .bind(installation.load_error.as_ref().map(to_json).transpose()?)
+        .bind(installation.revision)
+        .bind(installation.created_by)
+        .bind(installation.created_at)
+        .bind(installation.updated_at)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| {
+            if is_unique_violation(&error) {
+                RepositoryError::PluginAliasTaken
+            } else {
+                RepositoryError::storage("Failed to install a plugin")(error)
+            }
+        })?;
+        for (key, sealed) in secrets {
+            sqlx::query(
+                "INSERT INTO plugin_secrets (installation_id, key, nonce, ciphertext) \
+                 VALUES ($1, $2, $3, $4)",
+            )
+            .bind(installation.id)
+            .bind(key)
+            .bind(&sealed.nonce)
+            .bind(&sealed.ciphertext)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to keep a plugin secret"))?;
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage("Failed to install a plugin"))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn update_installation(
+        &self,
+        installation: &Installation,
+        secrets: &[SecretChange],
+    ) -> RepositoryResult<Option<Installation>> {
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to start changing a plugin installation",
+        ))?;
+        let done = sqlx::query(
+            "UPDATE plugin_installations SET settings = $2, grants = $3, limits = $4, \
+                enabled = $5, disabled_reason = $6, load_error = $7, \
+                revision = revision + 1, updated_at = now() \
+             WHERE id = $1",
+        )
+        .bind(installation.id)
+        .bind(to_json(&installation.settings)?)
+        .bind(to_json(&installation.grants)?)
+        .bind(to_json(&installation.limits)?)
+        .bind(installation.enabled)
+        .bind(installation.disabled_reason.map(DisabledReason::as_str))
+        .bind(installation.load_error.as_ref().map(to_json).transpose()?)
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to change a plugin installation",
+        ))?;
+        if done.rows_affected() == 0 {
+            return Ok(None);
+        }
+        for (key, sealed) in secrets {
+            match sealed {
+                Some(sealed) => sqlx::query(
+                    "INSERT INTO plugin_secrets (installation_id, key, nonce, ciphertext) \
+                     VALUES ($1, $2, $3, $4) \
+                     ON CONFLICT (installation_id, key) \
+                     DO UPDATE SET nonce = EXCLUDED.nonce, ciphertext = EXCLUDED.ciphertext",
+                )
+                .bind(installation.id)
+                .bind(key)
+                .bind(&sealed.nonce)
+                .bind(&sealed.ciphertext),
+                None => sqlx::query(
+                    "DELETE FROM plugin_secrets WHERE installation_id = $1 AND key = $2",
+                )
+                .bind(installation.id)
+                .bind(key),
+            }
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to change a plugin secret"))?;
+        }
+        let row = sqlx::query(select_installations!("WHERE i.id = $1"))
+            .bind(installation.id)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to load a plugin installation",
+            ))?;
+        let saved = installation_from_row(&row)?;
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to change a plugin installation",
+            ))?;
+        Ok(Some(saved))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn delete_installation(&self, id: Uuid) -> RepositoryResult<bool> {
+        let done = sqlx::query("DELETE FROM plugin_installations WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to remove a plugin installation",
+            ))?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn secrets(&self, id: Uuid) -> RepositoryResult<Vec<(String, Sealed)>> {
+        let rows = sqlx::query(
+            "SELECT key, nonce, ciphertext FROM plugin_secrets \
+             WHERE installation_id = $1 ORDER BY key",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to read plugin secrets"))?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    column(row, "key")?,
+                    Sealed {
+                        nonce: column(row, "nonce")?,
+                        ciphertext: column(row, "ciphertext")?,
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn turn_off(
+        &self,
+        id: Uuid,
+        revision: Option<i64>,
+        reason: DisabledReason,
+        load_error: Option<&StoredLoadError>,
+    ) -> RepositoryResult<bool> {
+        let result = sqlx::query(
+            "UPDATE plugin_installations SET enabled = false, disabled_reason = $2, \
+                load_error = COALESCE($3, load_error), revision = revision + 1, \
+                updated_at = now() \
+             WHERE id = $1 AND ($4::bigint IS NULL OR revision = $4)",
+        )
+        .bind(id)
+        .bind(reason.as_str())
+        .bind(load_error.map(to_json).transpose()?)
+        .bind(revision)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to turn a plugin off"))?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn turn_on(&self, id: Uuid) -> RepositoryResult<()> {
+        sqlx::query(
+            "UPDATE plugin_installations SET enabled = true, disabled_reason = NULL, \
+                load_error = NULL, revision = revision + 1, updated_at = now() \
+             WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to turn a plugin on"))?;
+        Ok(())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn revision_and_state(&self, alias: &str) -> RepositoryResult<Option<InstallationState>> {
+        let row =
+            sqlx::query("SELECT id, revision, enabled FROM plugin_installations WHERE alias = $1")
+                .bind(alias)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(RepositoryError::storage("Failed to read a plugin's state"))?;
+        row.as_ref()
+            .map(|row| {
+                Ok(InstallationState {
+                    id: column(row, "id")?,
+                    revision: column(row, "revision")?,
+                    enabled: column(row, "enabled")?,
+                })
+            })
+            .transpose()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn storage(&self, id: Uuid) -> RepositoryResult<BTreeMap<String, Vec<u8>>> {
+        let rows = sqlx::query("SELECT key, value FROM plugin_storage WHERE installation_id = $1")
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(RepositoryError::storage("Failed to read a plugin's store"))?;
+        rows.iter()
+            .map(|row| Ok((column(row, "key")?, column(row, "value")?)))
+            .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn commit_storage(
+        &self,
+        id: Uuid,
+        change: &StorageChange,
+        quota: u64,
+    ) -> RepositoryResult<()> {
+        if change.is_empty() {
+            return Ok(());
+        }
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to start writing a plugin's store",
+        ))?;
+        // Writes to one store wait for each other, so the quota is checked
+        // against what the other wrote (FR-PLUGIN-057).
+        let exists = sqlx::query("SELECT 1 FROM plugin_installations WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to lock a plugin's store"))?;
+        if exists.is_none() {
+            return Ok(());
+        }
+        if !change.removed.is_empty() {
+            sqlx::query("DELETE FROM plugin_storage WHERE installation_id = $1 AND key = ANY($2)")
+                .bind(id)
+                .bind(&change.removed)
+                .execute(&mut *transaction)
+                .await
+                .map_err(RepositoryError::storage("Failed to write a plugin's store"))?;
+        }
+        for (key, value) in &change.set {
+            sqlx::query(
+                "INSERT INTO plugin_storage (installation_id, key, value) VALUES ($1, $2, $3) \
+                 ON CONFLICT (installation_id, key) DO UPDATE SET value = EXCLUDED.value",
+            )
+            .bind(id)
+            .bind(key)
+            .bind(value)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to write a plugin's store"))?;
+        }
+        let used: i64 = sqlx::query(
+            "SELECT COALESCE(SUM(octet_length(key) + octet_length(value)), 0)::BIGINT AS used \
+             FROM plugin_storage WHERE installation_id = $1",
+        )
+        .bind(id)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to measure a plugin's store",
+        ))?
+        .try_get("used")
+        .map_err(RepositoryError::corrupt("Failed to decode a stored column"))?;
+        if u64::try_from(used).unwrap_or(u64::MAX) > quota {
+            // Dropping the transaction rolls every write back.
+            return Err(RepositoryError::PluginStorageFull);
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage("Failed to write a plugin's store"))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn clear_storage(&self, id: Uuid) -> RepositoryResult<()> {
+        sqlx::query("DELETE FROM plugin_storage WHERE installation_id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(RepositoryError::storage("Failed to empty a plugin's store"))?;
+        Ok(())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn storage_used(&self, id: Uuid) -> RepositoryResult<u64> {
+        let used: i64 = sqlx::query(
+            "SELECT COALESCE(SUM(octet_length(key) + octet_length(value)), 0)::BIGINT AS used \
+             FROM plugin_storage WHERE installation_id = $1",
+        )
+        .bind(id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to measure a plugin's store",
+        ))?
+        .try_get("used")
+        .map_err(RepositoryError::corrupt("Failed to decode a stored column"))?;
+        Ok(u64::try_from(used).unwrap_or(0))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn append_logs(&self, id: Uuid, lines: &[NewLogLine]) -> RepositoryResult<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let levels: Vec<&str> = lines.iter().map(|line| level_text(line.level)).collect();
+        let sources: Vec<&str> = lines.iter().map(|line| source_text(line.source)).collect();
+        let messages: Vec<&str> = lines.iter().map(|line| line.message.as_str()).collect();
+        let call_ids: Vec<Option<Uuid>> = lines.iter().map(|line| line.call_id).collect();
+        let automation_ids: Vec<Option<&str>> = lines
+            .iter()
+            .map(|line| line.automation_id.as_deref())
+            .collect();
+        let document_ids: Vec<Option<Uuid>> = lines.iter().map(|line| line.document_id).collect();
+        sqlx::query(
+            "INSERT INTO plugin_logs \
+                (installation_id, level, source, message, call_id, automation_id, document_id) \
+             SELECT $1::UUID, l.level, l.source, l.message, l.call_id, l.automation_id, \
+                    l.document_id \
+             FROM UNNEST($2::text[], $3::text[], $4::text[], $5::uuid[], $6::text[], \
+                         $7::uuid[]) WITH ORDINALITY \
+                 AS l (level, source, message, call_id, automation_id, document_id, n) \
+             ORDER BY l.n",
+        )
+        .bind(id)
+        .bind(levels)
+        .bind(sources)
+        .bind(messages)
+        .bind(call_ids)
+        .bind(automation_ids)
+        .bind(document_ids)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to write a plugin's log"))?;
+        Ok(())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn log_page(&self, id: Uuid, query: &LogQuery) -> RepositoryResult<Vec<StoredLogLine>> {
+        let levels = levels_from(query.level);
+        let limit = i64::try_from(query.limit).unwrap_or(i64::MAX);
+        let rows = if let Some(after) = query.after {
+            sqlx::query(
+                "SELECT id, at, level, source, message, call_id, automation_id, document_id \
+                 FROM plugin_logs \
+                 WHERE installation_id = $1 AND id > $2 AND level = ANY($3) \
+                   AND ($4::BIGINT IS NULL OR id < $4) \
+                 ORDER BY id LIMIT $5",
+            )
+            .bind(id)
+            .bind(after)
+            .bind(&levels)
+            .bind(query.before)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+        } else {
+            sqlx::query(
+                "SELECT * FROM (\
+                    SELECT id, at, level, source, message, call_id, automation_id, document_id \
+                    FROM plugin_logs \
+                    WHERE installation_id = $1 AND level = ANY($2) \
+                      AND ($3::BIGINT IS NULL OR id < $3) \
+                    ORDER BY id DESC LIMIT $4) newest \
+                 ORDER BY id",
+            )
+            .bind(id)
+            .bind(&levels)
+            .bind(query.before)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+        }
+        .map_err(RepositoryError::storage("Failed to read a plugin's log"))?;
+        rows.iter().map(log_line_from_row).collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn trim_logs(&self, before: DateTime<Utc>, keep_newest: i64) -> RepositoryResult<u64> {
+        let old = sqlx::query("DELETE FROM plugin_logs WHERE at < $1")
+            .bind(before)
+            .execute(&self.pool)
+            .await
+            .map_err(RepositoryError::storage("Failed to trim plugin logs"))?;
+        let many = sqlx::query(
+            "DELETE FROM plugin_logs l USING (\
+                SELECT id FROM (\
+                    SELECT id, row_number() OVER \
+                        (PARTITION BY installation_id ORDER BY id DESC) AS n \
+                    FROM plugin_logs) ranked \
+                WHERE n > $1) past \
+             WHERE l.id = past.id",
+        )
+        .bind(keep_newest)
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to trim plugin logs"))?;
+        Ok(old.rows_affected() + many.rows_affected())
+    }
+}

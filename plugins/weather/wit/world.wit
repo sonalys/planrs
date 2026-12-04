@@ -1,0 +1,66 @@
+/// An example planrs plugin (DR-0072): the weather at a place, from
+/// Open-Meteo (https://open-meteo.com).
+package planrs-examples:weather@0.1.0;
+
+/// Reads the weather. Nothing here changes anything, so automations may use
+/// these in their conditions and values.
+interface queries {
+    use planrs:plugin/types@0.1.0.{place, time};
+
+    /// The weather at a place now.
+    record conditions {
+        /// The air temperature, in the units the settings choose.
+        temperature: f64,
+        /// How warm it feels, in the same units.
+        feels-like: f64,
+        /// The relative humidity, in percent.
+        humidity: s64,
+        /// Rain, showers, and snow in the last hour, in mm or inches.
+        precipitation: f64,
+        /// The wind speed 10 m above the ground, in km/h or mph.
+        wind-speed: f64,
+        /// The WMO weather code.
+        code: s64,
+        /// The weather in a few words, such as "Light rain".
+        summary: string,
+        /// An emoji for the weather.
+        icon: string,
+        /// Whether the sun is up.
+        is-day: bool,
+        /// When it was measured.
+        observed-at: time,
+    }
+
+    /// One day of a forecast.
+    record day {
+        /// The day, at midnight UTC.
+        date: time,
+        /// The highest temperature of the day.
+        high: f64,
+        /// The lowest temperature of the day.
+        low: f64,
+        /// The highest chance of rain during the day, in percent.
+        rain-chance: s64,
+        /// The WMO weather code of the day.
+        code: s64,
+        /// The day's weather in a few words.
+        summary: string,
+        /// An emoji for the day's weather.
+        icon: string,
+        /// When the sun rises.
+        sunrise: time,
+        /// When the sun sets.
+        sunset: time,
+    }
+
+    /// The weather at `at` now.
+    current: func(at: place) -> result<conditions, string>;
+
+    /// The forecast at `at` for the next `days` days (1 to 16), today first.
+    forecast: func(at: place, days: u8) -> result<list<day>, string>;
+}
+
+world plugin {
+    include planrs:plugin/imports@0.1.0;
+    export queries;
+}

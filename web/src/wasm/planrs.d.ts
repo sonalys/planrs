@@ -297,9 +297,11 @@ export function automationNextRun(automation_json: string, anchor: number | null
  * Checks an expression against the types of the names it may use
  * (`env_json`: name to type) and the type it must give (`expected_json`,
  * `null` for any): `{ type, type_name, understood, diagnostics }`,
- * positions in UTF-16 code units (FR-AUTO-047).
+ * positions in UTF-16 code units (FR-AUTO-047). With `call` true, it is
+ * a Call action's value, one call of a plugin's command, and
+ * `expected_json` is not read (FR-AUTO-131).
  */
-export function checkExpression(expression: string, env_json: string, expected_json: string): string;
+export function checkExpression(expression: string, env_json: string, expected_json: string, call?: boolean | null): string;
 
 /**
  * What can be written at `cursor` (a UTF-16 offset) of an expression:
@@ -352,6 +354,14 @@ export function runAutomation(definition_json: string, stored_json: string, memb
 export function scheduleNextRuns(trigger_json: string, now: number, count: number): string;
 
 /**
+ * Makes `catalog_json`, the plugins' catalog (`GET
+ * /api/plugins/catalog`: `{ plugins: [{ alias, name, summary?,
+ * functions }] }`), the one every check, completion, and analysis of
+ * this page reads, offline too (DR-0073, FR-AUTO-134).
+ */
+export function setPluginCatalog(catalog_json: string): void;
+
+/**
  * A property name trimmed as the core trims it (DR-0068 (l)): see
  * [`super::trim_property_name`].
  */
@@ -377,7 +387,7 @@ export interface InitOutput {
     readonly authModel: (a: number) => void;
     readonly automationFunctions: (a: number) => void;
     readonly automationNextRun: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
-    readonly checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly completeExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly createdproperty_id: (a: number, b: number) => void;
     readonly createdproperty_update: (a: number, b: number) => void;
@@ -385,6 +395,7 @@ export interface InitOutput {
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
     readonly scheduleNextRuns: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly setPluginCatalog: (a: number, b: number, c: number) => void;
     readonly trimPropertyName: (a: number, b: number, c: number) => void;
     readonly updateId: (a: number, b: number, c: number) => void;
     readonly verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;

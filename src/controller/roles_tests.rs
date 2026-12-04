@@ -52,6 +52,7 @@ impl Workspace {
             oidc: None,
             blob_store: super::tests::test_blob_store(),
             link_previews: None,
+            plugins: None,
         }));
         crate::seed::seed_roles(users.as_ref()).await.unwrap();
         let root = User::new("root".to_string(), "x".to_string()).with_role("admin");

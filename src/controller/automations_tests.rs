@@ -14,18 +14,30 @@ use chrono::{DateTime, Duration, Timelike as _, Utc};
 use serde_json::{Value, json};
 
 use super::automations::{
-    STOPPED_UNEXPECTEDLY, Ticked, list_automations, run_due_automations, spawn_scheduler,
+    PLUGINS_OFF, STOPPED_UNEXPECTEDLY, Ticked, list_automations, run_due_automations, run_one,
+    spawn_scheduler,
 };
 use super::events::subscribe_updates;
 use super::router::AppState;
 use super::session::AuthenticatedUser;
-use super::tests::test_state_with;
+use super::tests::test_state_with_plugins;
 use super::ws_session::{Persisted, persist_update};
 use crate::{
-    adapters::memory::InMemoryDocumentRepository,
-    crdt::CrdtDocument,
-    ports::repository::{AutomationSchedule, DocumentId, SubjectId, User, UserId},
+    adapters::{memory::InMemoryDocumentRepository, memory_plugins::InMemoryPluginRepository},
+    crdt::{AutomationResult, CrdtDocument},
+    plugins::{
+        AddIndexRequest, InstallRequest, LogsRequest, Plugins, UpdateRequest,
+        tests::{EXAMPLE_KEY, FIXTURE, FakeTransport, INDEX_URL, index_bytes},
+    },
+    ports::{
+        plugins::StoredLogLine,
+        repository::{AutomationSchedule, DocumentId, DueAutomation, SubjectId, User, UserId},
+    },
 };
+use planrs_automation::plugins::PluginCatalog;
+use planrs_plugins::index::{generate_keypair, sign_index};
+use planrs_plugins::{SecretKey, sha256_hex};
+use uuid::Uuid;
 
 /// An automation that stamps `Stamp` with the time of each run, every
 /// `every_minutes`.
@@ -60,8 +72,13 @@ struct Workspace {
 impl Workspace {
     /// A page and nobody who may read it yet.
     async fn new() -> Self {
+        Self::with_plugins(None).await
+    }
+
+    /// [`Workspace::new`], on a server with `plugins`.
+    async fn with_plugins(plugins: Option<Arc<Plugins>>) -> Self {
         let documents = Arc::new(InMemoryDocumentRepository::default());
-        let state = test_state_with(documents.clone());
+        let state = test_state_with_plugins(documents.clone(), plugins);
         let document = state
             .dependencies
             .document_repository
@@ -727,4 +744,361 @@ fn a_schedule_in_a_zone_the_core_does_not_know_has_no_next_run() {
             .set_automation("stamp", &definition)
             .is_err()
     );
+}
+
+// ---------------------------------------------------------------------------
+// Plugin calls (DR-0073): a run stops at a call, the server makes it with
+// the document free and runs it again with the answer.
+// ---------------------------------------------------------------------------
+
+/// Open-Meteo's answer for the weather now: a clear day at 21.5 °C.
+const OPEN_METEO: &str = r#"{"current":{"time":1796299200,"temperature_2m":21.5,"apparent_temperature":20.0,"relative_humidity_2m":40,"precipitation":0.0,"weather_code":0,"wind_speed_10m":5.0,"is_day":1}}"#;
+
+struct Installed {
+    plugins: Arc<Plugins>,
+    transport: Arc<FakeTransport>,
+    weather: Uuid,
+    fixture: Uuid,
+}
+
+/// A server's plugins: the example weather plugin as `weather`, from the
+/// example index read from disk, and the test plugin as `fixture`, from a
+/// signed index the fake transport serves. Open-Meteo is the fake too.
+async fn installed() -> Installed {
+    let transport = Arc::new(FakeTransport::default());
+    transport.put_prefix("https://api.open-meteo.com/v1/forecast?", OPEN_METEO);
+    let (signing_key, public_key) = generate_keypair();
+    let index = index_bytes(&sha256_hex(FIXTURE));
+    transport.put(
+        &format!("{INDEX_URL}.sig"),
+        sign_index(&index, &signing_key).unwrap(),
+    );
+    transport.put(INDEX_URL, index);
+    transport.put("https://plugins.test/fixture.wasm", FIXTURE);
+    let plugins = Arc::new(
+        Plugins::new(
+            Arc::new(InMemoryPluginRepository::new()),
+            transport.clone(),
+            Some(SecretKey::parse(&SecretKey::generate_base64()).unwrap()),
+            true,
+        )
+        .unwrap()
+        .publishing_catalog(false),
+    );
+    let example = plugins
+        .add_index(
+            AddIndexRequest {
+                url: format!(
+                    "file://{}/plugins/index/index.json",
+                    env!("CARGO_MANIFEST_DIR")
+                ),
+                public_key: EXAMPLE_KEY.to_owned(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let tests = plugins
+        .add_index(
+            AddIndexRequest {
+                url: INDEX_URL.to_owned(),
+                public_key,
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let request = |index: Uuid, plugin: &str, alias: &str| -> InstallRequest {
+        serde_json::from_value(json!({
+            "index_id": index,
+            "plugin_id": plugin,
+            "version": "0.1.0",
+            "alias": alias,
+        }))
+        .unwrap()
+    };
+    let weather = plugins
+        .install(
+            request(example.id, "planrs-examples.weather", "weather"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(weather.enabled, "{:?}", weather.load_error);
+    let fixture = plugins
+        .install(request(tests.id, "planrs-test.fixture", "fixture"), None)
+        .await
+        .unwrap();
+    assert!(fixture.enabled, "{:?}", fixture.load_error);
+    plugins.refresh_catalog().await.unwrap();
+    Installed {
+        plugins,
+        transport,
+        weather: weather.id,
+        fixture: fixture.id,
+    }
+}
+
+impl Installed {
+    /// The lines the server wrote about calls of `function` of `id`.
+    async fn calls(&self, id: Uuid, function: &str) -> Vec<StoredLogLine> {
+        self.plugins
+            .logs(id, LogsRequest::default())
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|line| line.message.starts_with(&format!("{function} called")))
+            .collect()
+    }
+}
+
+impl Workspace {
+    /// Sets the page's `Home` to a place.
+    async fn home(&self, actor: UserId) {
+        self.save(actor, |document| {
+            document
+                .set_property(
+                    "Home",
+                    &json!({ "type": "coordinates", "value": { "lat": 1.5, "lng": 2.5 } }),
+                )
+                .unwrap();
+        })
+        .await;
+    }
+
+    /// Saves `definition` as the automation `id`, checked by `catalog`.
+    async fn save_calling(
+        &self,
+        actor: UserId,
+        id: &str,
+        definition: &Value,
+        catalog: &PluginCatalog,
+    ) {
+        self.save(actor, |document| {
+            document
+                .set_automation_with(id, definition, catalog)
+                .unwrap();
+        })
+        .await;
+    }
+
+    /// What is due at `now`, claimed.
+    async fn claim(&self, now: DateTime<Utc>) -> Vec<DueAutomation> {
+        self.state
+            .dependencies
+            .document_repository
+            .claim_due_automations(now, 64)
+            .await
+            .unwrap()
+    }
+}
+
+/// Every hour, the weather at home: its summary and its temperature.
+fn weather_report() -> Value {
+    json!({
+        "name": "Weather report",
+        "context": {
+            "home": { "kind": "property", "name": "Home", "type": "coordinates" },
+            "report": { "kind": "property", "name": "Report", "type": "string" },
+            "temperature": { "kind": "property", "name": "Temperature", "type": "float" }
+        },
+        "when": [{ "kind": "schedule", "every_minutes": 60 }],
+        "then": [
+            { "kind": "set", "handle": "report", "value": "weather.current(home).summary" },
+            { "kind": "set", "handle": "temperature", "value": "weather.current(home).temperature" }
+        ]
+    })
+}
+
+// FR-AUTO-135, FR-AUTO-136, FR-PLUGIN-060: one tick makes the call, runs
+// again with its answer, and stores both values; the same call written
+// twice is made once.
+#[tokio::test]
+async fn a_scheduled_run_calls_a_plugin_once_and_writes_its_answer() {
+    let installed = installed().await;
+    let workspace = Workspace::with_plugins(Some(installed.plugins.clone())).await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.home(author).await;
+    workspace
+        .save_calling(author, "w", &weather_report(), &installed.plugins.catalog())
+        .await;
+    let next_run = workspace.next_run().await;
+
+    let mut subscriber = subscribe_updates(&workspace.state, workspace.document);
+    assert_eq!(
+        workspace.tick(next_run).await,
+        Ticked {
+            claimed: 1,
+            stored: 1,
+            failed: 0
+        }
+    );
+    assert!(subscriber.try_recv().is_ok(), "the run is relayed");
+    assert_eq!(
+        workspace.property("Report").await,
+        Some(json!({ "type": "string", "value": "Clear sky" }))
+    );
+    assert_eq!(
+        workspace.property("Temperature").await.unwrap()["value"],
+        json!(21.5)
+    );
+    let asked: Vec<String> = installed
+        .transport
+        .asked()
+        .into_iter()
+        .filter(|url| url.contains("open-meteo"))
+        .collect();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let calls = installed.calls(installed.weather, "current").await;
+    assert_eq!(calls.len(), 1, "identical calls are one call: {calls:?}");
+    assert!(
+        calls[0]
+            .message
+            .starts_with("current called by automation w")
+    );
+    assert_eq!(calls[0].document_id, Some(workspace.document.as_uuid()));
+    let result = workspace.schedule("w").await.last_result.unwrap();
+    assert_eq!(result["result"], "ran", "{result}");
+    assert_eq!(result["changed"], json!(["Report", "Temperature"]));
+}
+
+// FR-AUTO-132, FR-AUTO-136, FR-AUTO-138: a Call action makes its command
+// once a run; the next action reads its answer by its name, and the run
+// says which commands it made.
+#[tokio::test]
+async fn a_command_is_made_once_a_run_and_read_by_its_name() {
+    let installed = installed().await;
+    let workspace = Workspace::with_plugins(Some(installed.plugins.clone())).await;
+    let author = workspace.member("ann", Some("editor")).await;
+    let counter = json!({
+        "name": "Counter",
+        "context": { "count": { "kind": "property", "name": "Count", "type": "integer" } },
+        "when": [{ "kind": "schedule", "every_minutes": 60 }],
+        "then": [
+            { "kind": "call", "value": "fixture.count()", "as": "n" },
+            { "kind": "set", "handle": "count", "value": "n" }
+        ]
+    });
+    workspace
+        .save_calling(author, "c", &counter, &installed.plugins.catalog())
+        .await;
+    let next_run = workspace.next_run().await;
+
+    assert_eq!(workspace.tick(next_run).await.stored, 1);
+    assert_eq!(
+        workspace.property("Count").await,
+        Some(json!({ "type": "integer", "value": 1 }))
+    );
+    let result = workspace.schedule("c").await.last_result.unwrap();
+    assert_eq!(
+        result["made"],
+        json!([{ "alias": "fixture", "function": "count", "args": [] }]),
+        "{result}"
+    );
+    assert_eq!(
+        workspace
+            .tick(next_run + Duration::minutes(60))
+            .await
+            .stored,
+        1
+    );
+    assert_eq!(
+        workspace.property("Count").await,
+        Some(json!({ "type": "integer", "value": 2 })),
+        "one command a run"
+    );
+    assert_eq!(installed.calls(installed.fixture, "count").await.len(), 2);
+}
+
+// FR-AUTO-137, FR-PLUGIN-024: a run calling an installation that is off
+// fails, naming the call, and writes nothing: from this tick on, as the
+// tick reads the catalog again; and, with a catalog read before it was
+// turned off (another server's change), when the call itself is refused.
+#[tokio::test]
+async fn a_run_calling_a_plugin_that_is_off_fails_and_writes_nothing() {
+    let installed = installed().await;
+    let workspace = Workspace::with_plugins(Some(installed.plugins.clone())).await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.home(author).await;
+    let before = installed.plugins.catalog();
+    workspace
+        .save_calling(author, "w", &weather_report(), &before)
+        .await;
+    let next_run = workspace.next_run().await;
+    installed
+        .plugins
+        .update(
+            installed.weather,
+            UpdateRequest {
+                enabled: Some(false),
+                ..UpdateRequest::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        workspace.tick(next_run).await,
+        Ticked {
+            claimed: 1,
+            stored: 0,
+            failed: 1
+        }
+    );
+    // The run's failure names the part it is about first (`Action(0): `),
+    // as every failure the automation language reports does.
+    let result = workspace.schedule("w").await.last_result.unwrap();
+    assert_eq!(result["result"], "failed");
+    assert!(
+        result["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("weather.current: weather is not installed or is off"),
+        "{result}"
+    );
+
+    let later = next_run + Duration::minutes(60);
+    let due = workspace.claim(later).await;
+    let (run, stored) = run_one(&workspace.state, &due[0], later, &before)
+        .await
+        .unwrap();
+    assert!(!stored);
+    let AutomationResult::Failed { message } = run.result else {
+        panic!("the run fails: {:?}", run.result);
+    };
+    assert_eq!(message, "Action(0): weather.current: weather is off");
+    assert_eq!(message.matches("weather.current").count(), 1, "named once");
+    assert_eq!(workspace.property("Report").await, None);
+    assert!(
+        installed
+            .calls(installed.weather, "current")
+            .await
+            .is_empty()
+    );
+}
+
+// FR-AUTO-137: a server with plugins off makes no call; the run fails,
+// naming the call, and writes nothing.
+#[tokio::test]
+async fn a_run_reaching_a_plugin_call_fails_while_plugins_are_off() {
+    let catalog = installed().await.plugins.catalog();
+    let workspace = Workspace::new().await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.home(author).await;
+    workspace
+        .save_calling(author, "w", &weather_report(), &catalog)
+        .await;
+    let next_run = workspace.next_run().await;
+    let due = workspace.claim(next_run).await;
+    let (run, stored) = run_one(&workspace.state, &due[0], next_run, &catalog)
+        .await
+        .unwrap();
+    assert!(!stored);
+    assert_eq!(
+        run.result,
+        AutomationResult::Failed {
+            message: format!("weather.current: {PLUGINS_OFF}")
+        }
+    );
+    assert_eq!(workspace.property("Report").await, None);
 }
