@@ -324,6 +324,57 @@ export function derivedPropertyId(page_id: string, name: string): string;
 export function localCredentialVerifier(password: string, salt: string): string;
 
 /**
+ * DR-0068 (b): what a tree reads as in the format, or why its JSON is
+ * not read, as JSON: see [`crate::rich_text::conform`].
+ */
+export function richTextConform(tree_json: string): string;
+
+/**
+ * DR-0068 (b), (c): `ProseMirror` JSON read as a tree under the limits
+ * `limits`, or why it is not, as JSON: see
+ * [`crate::rich_text::from_pm`]. Throws only for a name of no limits.
+ */
+export function richTextFromPmJson(json: string, limits: string): string;
+
+/**
+ * DR-0068 (b): whether a tree lying where `scope` says (`value`,
+ * `body`, or `labels`) is the format exactly: see
+ * [`crate::rich_text::is_canonical_v1`]. Throws only for a name of no
+ * scope.
+ */
+export function richTextIsCanonicalV1(tree_json: string, scope: string): boolean;
+
+/**
+ * DR-0068 (i): the vocabulary, as `names.json` freezes it, as JSON.
+ */
+export function richTextNames(): string;
+
+/**
+ * DR-0068 (b): what a string a writer hands reads as under the limits
+ * `limits` (`root`, `body`, or `label`), as JSON: see
+ * [`crate::rich_text::parse`]. Throws only for a name of no limits.
+ */
+export function richTextParse(input: string, limits: string): string;
+
+/**
+ * DR-0068 (b): a tree's plain text, or why its JSON is not read, as
+ * JSON: see [`crate::rich_text::plain`].
+ */
+export function richTextPlain(tree_json: string): string;
+
+/**
+ * DR-0068 (b): a tree's XML text form, or why its JSON is not read,
+ * as JSON: see [`crate::rich_text::serialize_tree`].
+ */
+export function richTextSerialize(tree_json: string): string;
+
+/**
+ * DR-0068 (b), (c): a tree's `ProseMirror` JSON, or why its JSON is
+ * not read, as JSON: see [`crate::rich_text::to_pm`].
+ */
+export function richTextToPmJson(tree_json: string): string;
+
+/**
  * Runs an automation against values gathered from the documents it
  * names (FR-AUTO-044): `stored_json` is `[{ document?, block?, property,
  * value, changed?, old? }]` (`block` with `property` a field of a block
@@ -393,6 +444,14 @@ export interface InitOutput {
     readonly createdproperty_update: (a: number, b: number) => void;
     readonly derivedPropertyId: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly richTextConform: (a: number, b: number, c: number) => void;
+    readonly richTextFromPmJson: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly richTextIsCanonicalV1: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly richTextNames: (a: number) => void;
+    readonly richTextParse: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly richTextPlain: (a: number, b: number, c: number) => void;
+    readonly richTextSerialize: (a: number, b: number, c: number) => void;
+    readonly richTextToPmJson: (a: number, b: number, c: number) => void;
     readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
     readonly scheduleNextRuns: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly setPluginCatalog: (a: number, b: number, c: number) => void;

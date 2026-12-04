@@ -2863,6 +2863,7 @@ dependencies = [
  "planrs-link-preview",
  "planrs-local-graphql",
  "planrs-plugins",
+ "planrs-richtext",
  "postcard",
  "rand 0.10.4",
  "reqwest",

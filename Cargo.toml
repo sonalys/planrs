@@ -18,6 +18,7 @@ planrs-automation = { path = "crates/planrs-automation" }
 planrs-link-preview = { path = "crates/planrs-link-preview" }
 planrs-local-graphql = { path = "crates/planrs-local-graphql" }
 planrs-plugins = { path = "crates/planrs-plugins" }
+planrs-richtext = { path = "crates/planrs-richtext" }
 
 async-trait = "0.1.92"
 base64 = "0.23.1"
@@ -97,6 +98,9 @@ planrs-auth.workspace = true
 # Document automations (DR-0062): the core runs them on its own writes and
 # the server's schedules.
 planrs-automation.workspace = true
+# The rich-text format (DR-0068): its parser, serializer, readers, and
+# validator, exported to the browser through WASM (`src/rich_text.rs`).
+planrs-richtext.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 postcard.workspace = true

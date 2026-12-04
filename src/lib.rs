@@ -11,6 +11,8 @@ pub mod oidc;
 pub mod plugins;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ports;
+#[cfg(any(target_arch = "wasm32", test))]
+mod rich_text;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod seed;
 #[cfg(not(target_arch = "wasm32"))]
