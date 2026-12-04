@@ -572,6 +572,29 @@ describe('ValueTreePicker', () => {
       expect(drawn()?.inert).toBe(true)
     })
 
+    // FR-AUTO-093, FR-AUTO-098: on a narrow screen, Pick stays in sight
+    // whatever the details and the drawn block hold.
+    it('keeps Pick in sight on a narrow screen', async () => {
+      await page.viewport(390, 844)
+      render(ValueTreePicker, { variables: drawnVariables, blockOf, onpick: vi.fn() })
+      await open()
+      const inSightOfPane = (name: string) => {
+        const box = within(preview()).getByRole('button', { name }).getBoundingClientRect()
+        const pane = preview().getBoundingClientRect()
+        return box.top >= pane.top && box.bottom <= pane.bottom && box.bottom <= window.innerHeight
+      }
+      await userEvent.click(item('Table: Plan'))
+      await userEvent.keyboard('{ArrowRight}{ArrowDown}')
+      expect(document.activeElement).toBe(item('Row 1'))
+      await expect.poll(() => drawn()?.querySelectorAll('tbody tr').length).toBe(2)
+      expect(inSightOfPane('Pick Row 1')).toBe(true)
+      expect(within(preview()).getByRole('heading', { name: 'Row 1' }).getBoundingClientRect().height).toBeGreaterThan(0)
+      // A checklist lists its thirty entries in the details: Pick stays.
+      await userEvent.click(item('Checklist: Tasks'))
+      await expect.poll(() => drawn()?.querySelectorAll('.view-block-entry').length).toBe(COUNT)
+      expect(inSightOfPane('Pick Checklist: Tasks')).toBe(true)
+    })
+
     it('draws no block for a property', async () => {
       render(ValueTreePicker, { variables: drawnVariables, blockOf, onpick: vi.fn() })
       await open()

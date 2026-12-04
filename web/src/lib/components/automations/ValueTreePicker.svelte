@@ -109,17 +109,32 @@
   /** FR-AUTO-099: the value in focus as stored, or the dictionary holding it. */
   const drawnValue = $derived(previewNode.variable?.drawn ?? null)
 
+  /** How far a view from `from`, `size` long, moves to show `start`–`end`. */
+  function shift(start: number, end: number, from: number, size: number): number {
+    if (start < from) return start - from
+    if (end > from + size) return Math.min(end - (from + size), start - from)
+    return 0
+  }
+
   /**
    * FR-AUTO-098, FR-AUTO-099: the marked part of `container` in sight
    * whenever it is marked or drawn (scroll-target-on-load): at once, never
-   * by an animation that would lag behind the tree's keys. A block is read
-   * as it is drawn, so its parts come after its mark.
+   * by an animation that would lag behind the tree's keys, and by
+   * scrolling `container` alone, so a pane the writer scrolled stays where
+   * it is. A block is read as it is drawn, so its parts come after its mark.
    */
   function markInSight(container: HTMLElement) {
-    const bring = () =>
-      container
-        .querySelector<HTMLElement>('[data-marked]')
-        ?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+    const bring = () => {
+      const part = container.querySelector<HTMLElement>('[data-marked]')
+      if (!part) return
+      const view = container.getBoundingClientRect()
+      const box = part.getBoundingClientRect()
+      // The outline drawn around it too.
+      const ring = 4
+      const top = shift(box.top - ring, box.bottom + ring, view.top + container.clientTop, container.clientHeight)
+      const left = shift(box.left - ring, box.right + ring, view.left + container.clientLeft, container.clientWidth)
+      if (top !== 0 || left !== 0) container.scrollBy({ top, left, behavior: 'instant' })
+    }
     bring()
     const observer = new MutationObserver(bring)
     observer.observe(container, {
@@ -388,6 +403,9 @@
                   {/each}
                 </ul>
               {/if}
+            </div>
+            <!-- Out of the details' scrolling: always in sight. -->
+            <div class="value-tree-actions">
               {#if previewNode.variable}
                 {@const variable = previewNode.variable}
                 <button type="button" class="small value-tree-pick" onclick={() => pick(variable)}>

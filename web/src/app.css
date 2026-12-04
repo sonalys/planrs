@@ -9175,7 +9175,7 @@ button.automation-add:hover:not(:disabled) {
    changes. */
 .value-tree-panes {
   display: grid;
-  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1.25fr);
   gap: 10px;
   height: 100%;
 }
@@ -9288,21 +9288,30 @@ button.automation-add:hover:not(:disabled) {
   border-radius: 8px;
 }
 
-/* What the node in focus is; it scrolls apart from the block drawn under
-   it, and leaves that block at least half the pane. */
+/* What the node in focus is; it scrolls apart from what is drawn under
+   it, and leaves that at least half the pane, keeping room for its name. */
 .value-tree-details {
   display: flex;
   flex: 0 1 auto;
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
-  min-height: 0;
+  min-height: min(4.5em, 100%);
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-.value-tree-details:not(:only-child) {
+.value-tree-preview:has(.value-tree-value, .value-tree-drawn) > .value-tree-details {
   max-height: 50%;
+}
+
+/* Pick, never scrolled away with the details. */
+.value-tree-actions {
+  flex: none;
+}
+
+.value-tree-actions > p {
+  margin: 0;
 }
 
 /* FR-AUTO-099: the value in focus as the page's property table draws it. */
@@ -9327,7 +9336,7 @@ button.automation-add:hover:not(:disabled) {
   flex: 1 1 0;
   flex-direction: column;
   gap: 4px;
-  min-height: 96px;
+  min-height: 72px;
   padding: 8px;
   overflow: auto;
   overscroll-behavior: contain;
