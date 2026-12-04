@@ -1,0 +1,164 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "b": {}
+            },
+            "insert": "a"
+          }
+        ]
+      },
+      {
+        "element": "br"
+      },
+      {
+        "text": [
+          {
+            "attributes": {
+              "b": {}
+            },
+            "insert": "c"
+          },
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "b": {}
+            },
+            "insert": "d"
+          }
+        ]
+      },
+      {
+        "element": "br"
+      },
+      {
+        "text": [
+          {
+            "insert": "e "
+          },
+          {
+            "attributes": {
+              "i": {}
+            },
+            "insert": "f"
+          }
+        ]
+      },
+      {
+        "element": "br"
+      },
+      {
+        "text": [
+          {
+            "attributes": {
+              "u": {}
+            },
+            "insert": "g"
+          },
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "s": {}
+            },
+            "insert": "h"
+          }
+        ]
+      },
+      {
+        "element": "br"
+      },
+      {
+        "attrs": {
+          "label": "M",
+          "user": "u1"
+        },
+        "element": "mention"
+      },
+      {
+        "text": [
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "code": {}
+            },
+            "insert": "x"
+          }
+        ]
+      },
+      {
+        "element": "br"
+      },
+      {
+        "element": "br"
+      },
+      {
+        "text": [
+          {
+            "attributes": {
+              "code": {}
+            },
+            "insert": "y"
+          },
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "i": {},
+              "link": {
+                "href": "h",
+                "title": null
+              }
+            },
+            "insert": "p"
+          }
+        ]
+      },
+      {
+        "element": "br"
+      },
+      {
+        "text": [
+          {
+            "attributes": {
+              "link": {
+                "href": "h",
+                "title": null
+              }
+            },
+            "insert": "q"
+          }
+        ]
+      },
+      {
+        "element": "br"
+      },
+      {
+        "text": [
+          {
+            "insert": "r"
+          },
+          {
+            "attributes": {
+              "b": {}
+            },
+            "insert": "z"
+          }
+        ]
+      },
+      {
+        "element": "br"
+      }
+    ],
+    "element": "p"
+  }
+]

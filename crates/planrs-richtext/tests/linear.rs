@@ -198,9 +198,45 @@ fn the_canonical_form_fits_the_size_limit_and_reads_back() {
             other => assert_eq!(other, Err(TooLarge), "{} bytes", input.len()),
         }
     }
-    // A mark that elements part is spelled once, not once per run.
+    // A mark over many lines (runs that `br`s part) is spelled once, not
+    // once per run.
     let input = one_link_over_many_runs(5_000);
     assert!(serialize(&tree(&input)).len() <= input.len());
+}
+
+/// `n` mentions under one link of a 1,000-byte `href`, each between two
+/// linked letters.
+fn atoms_under_one_link(n: usize) -> String {
+    doc(&format!(
+        "<p><link href=\"{}\">a{}</link></p>",
+        "h".repeat(1_000),
+        "<mention label=\"\" user=\"u\"/>a".repeat(n)
+    ))
+}
+
+#[test]
+fn atoms_under_a_long_mark_cost_a_mark_each_and_meet_the_size_limit() {
+    // DR-0068 (b): an atom is spelled outside the marks, so the canonical
+    // form spells a mark again after each atom it spans: a 1,000-byte link
+    // over n mentions costs about 1 KB per mention, where the input spells
+    // it once. The size limit on the canonical form bounds it: the largest
+    // n whose canonical form fits is accepted, and n + 1 is refused.
+    let spelled = |n: usize| serialize(&tree(&atoms_under_one_link(n))).len();
+    let (first, step) = (spelled(0), spelled(1) - spelled(0));
+    assert_eq!(spelled(2) - spelled(1), step, "each atom costs the same");
+    assert!(step > 1_000, "a mention costs its link again: {step} bytes");
+    let most = (MAX_FIELD_BYTES - first) / step;
+    let accepted = atoms_under_one_link(most);
+    assert!(
+        accepted.len() < MAX_FIELD_BYTES / 4,
+        "the input stays small"
+    );
+    assert_eq!(spelled(most), first + most * step);
+    assert!(spelled(most) <= MAX_FIELD_BYTES);
+    assert_eq!(
+        parse(&atoms_under_one_link(most + 1), Limits::BODY),
+        Err(TooLarge)
+    );
 }
 
 /// A value before and after, built from `n` repetitions of a unit.

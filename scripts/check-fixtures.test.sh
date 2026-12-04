@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Test scripts/check-fixtures.sh, its append-only path included (enabled
+# here with FIXTURES_APPEND_ONLY=1 although it is off until DR-0068
+# package 5), against a temporary git repository holding a copy of the
+# script and a small fixture directory with the real names.json.
+# Called from scripts/check-specs.sh, so `make spec-check` runs it.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+root="$PWD"
+export LC_ALL=C
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+failures=0
+fail() {
+  printf 'check-fixtures.test: %s\n' "$*" >&2
+  failures=$((failures + 1))
+}
+
+repo="$work/repo"
+dir="fixtures/rich-text/v1"
+mkdir -p "$repo/scripts" "$repo/$dir"
+cp "$root/scripts/check-fixtures.sh" "$repo/scripts/"
+cp "$root/$dir/names.json" "$repo/$dir/"
+printf '<rich-text v="1"><p>a</p></rich-text>' > "$repo/$dir/a.xml"
+
+git_repo() {
+  git -C "$repo" -c user.name=fixtures-test -c user.email=fixtures-test@example.invalid \
+    -c commit.gpgsign=false "$@"
+}
+
+# Writes the manifest of the fixture directory, as the crate does.
+rehash() {
+  (cd "$repo/$dir" && find . -maxdepth 1 -type f ! -name MANIFEST.sha256 -printf '%f\n' \
+    | sort | xargs sha256sum > MANIFEST.sha256)
+}
+
+# Rewrites names.json with a jq program.
+names() {
+  jq "$1" "$repo/$dir/names.json" > "$work/names.json"
+  mv "$work/names.json" "$repo/$dir/names.json"
+}
+
+rehash
+git_repo init --quiet --initial-branch=main
+git_repo add --all
+git_repo commit --quiet -m base
+
+# Runs the check with the append-only path on, after `change`; expects it
+# to pass (`ok`) or to fail naming `message`. Every case starts from main.
+check() {
+  local name="$1" want="$2" message="${3:-}" output status
+  git_repo checkout --quiet --force main
+  git_repo clean --quiet -fdx
+  eval "$change"
+  rehash
+  git_repo add --all
+  set +e
+  output="$(FIXTURES_APPEND_ONLY=1 FIXTURES_BASE="${base:-main}" bash "$repo/scripts/check-fixtures.sh" 2>&1)"
+  status=$?
+  set -e
+  if [[ "$want" == ok && $status -ne 0 ]]; then
+    fail "$name: should pass, failed: $output"
+  elif [[ "$want" == fails && $status -eq 0 ]]; then
+    fail "$name: should fail, passed"
+  elif [[ "$want" == fails && "$output" != *"$message"* ]]; then
+    fail "$name: should fail with '$message', said: $output"
+  fi
+}
+
+change=':' check "unchanged" ok
+change='printf "<b>a</b>" > "$repo/$dir/b.xml"' check "a fixture added" ok
+change='printf x >> "$repo/$dir/a.xml"' check "a fixture changed" fails "a.xml changed or went"
+change='rm "$repo/$dir/a.xml"' check "a fixture removed" fails "a.xml changed or went"
+change='names ".elements.aside = {\"attributes\": {}, \"holds\": \"blocks\", \"kind\": \"block\"}"' \
+  check "an element added" ok
+change='names ".elements.p.attributes.dir = {\"type\": \"string\"}"' check "an attribute added" ok
+change='names ".markOrder |= [.[0], \"sup\"] + .[1:] | .marks.sup = {\"keys\": {}}"' \
+  check "a mark added among the others" ok
+change='names ".contentRules += [\"an aside holds blocks\"]"' check "a content rule appended" ok
+change='names "del(.elements.p.attributes.align)"' \
+  check "an attribute removed" fails "names.json drops or changes"
+change='names ".elements.h.attributes.level.default = 2"' \
+  check "a default changed" fails "names.json drops or changes"
+change='names ".markOrder |= [.[1], .[0]] + .[2:]"' \
+  check "marks reordered" fails "names.json drops or changes"
+change='names ".contentRules |= [\"first\"] + ."' \
+  check "a content rule inserted first" fails "names.json drops or changes"
+change=':' base=missing check "the base ref missing" fails "base ref 'missing' is missing"
+base=main
+
+# An untracked file fails even with the append-only path off.
+git_repo checkout --quiet --force main
+git_repo clean --quiet -fdx
+printf x > "$repo/$dir/stray.json"
+if output="$(bash "$repo/scripts/check-fixtures.sh" 2>&1)"; then
+  fail "an untracked file: should fail, passed"
+elif [[ "$output" != *"stray.json is untracked"* ]]; then
+  fail "an untracked file: said: $output"
+fi
+
+if ((failures)); then
+  printf 'check-fixtures.test: %d failed\n' "$failures" >&2
+  exit 1
+fi
+printf 'check-fixtures.test: ok\n'

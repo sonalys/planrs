@@ -37,10 +37,11 @@ append_only="${FIXTURES_APPEND_ONLY:-0}"
 base_ref="${FIXTURES_BASE:-main}"
 
 # Whether names.json on the base is kept in the one here: every key of an
-# object on the base is present and kept, every other value equal, and the
+# object on the base is present and kept, every other value equal; the
 # marks of `markOrder` on the base in the same order (a new mark may be
-# placed among them). A new element, attribute, or mark is additive
-# (DR-0068 (i)); anything else is a change of meaning.
+# placed among them); and the base's `contentRules` the first rules here (a
+# new rule is appended). A new element, attribute, mark, or rule is
+# additive (DR-0068 (i)); anything else is a change of meaning.
 names_kept() {
   jq -n --argjson base "$1" --argjson now "$2" '
     def kept($b; $n):
@@ -48,9 +49,10 @@ names_kept() {
         ($n | type) == "object"
         and all($b | keys[]; . as $k | ($n | has($k)) and kept($b[$k]; $n[$k]))
       else $b == $n end;
-    kept($base | del(.markOrder); $now | del(.markOrder))
+    kept($base | del(.markOrder, .contentRules); $now | del(.markOrder, .contentRules))
     and ([$now.markOrder[] | select(. as $m | any($base.markOrder[]; . == $m))]
          == $base.markOrder)
+    and ($now.contentRules[:($base.contentRules | length)] == $base.contentRules)
   ' | grep -qx true
 }
 
@@ -59,6 +61,10 @@ names_kept() {
 # (names_kept).
 check_append_only() {
   local dir="$1" manifest="$1/MANIFEST.sha256" base listed entry file
+  command -v jq >/dev/null || {
+    error "append-only: jq is required"
+    return
+  }
   if ! base="$(git rev-parse --verify --quiet "${base_ref}^{commit}")"; then
     error "append-only: the base ref '$base_ref' is missing (fetch it, or set FIXTURES_BASE)"
     return

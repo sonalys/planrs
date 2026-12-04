@@ -262,14 +262,25 @@ Settled with package 1 (the crate `planrs-richtext`):
   keeps the marks it was stored with (none), never those of the text
   before it: every element, an atom included, is spelled outside every
   mark, and an element spelled inside a mark element reads as holding no
-  mark. Only a `br`, a line break in the text, keeps the marks open, so a
-  mark over many lines is spelled once; the re-spelling around any other
+  mark. Only an empty `br`, a line break in the text, keeps open the marks
+  that the next text spelling anything (past further empty `br`s) carries
+  too, so a `br` lies inside a mark exactly when the texts on both sides
+  carry it, and a mark over many lines is spelled once: an open mark closes
+  at the next text whose marks lack it, before such a `br`, before every
+  other element, and at the end of its parent. The re-spelling around any other
   element is charged to the mark budget like any text's marks (below), so
   it stays bounded. (Settled after package 2's review: until then a mark
   stayed open across any element with nothing inside, which spelled a
   trailing atom inside the mark before it.) A `json` attribute is the
   value's compact JSON with the keys of each object in the order of their
-  bytes, whatever order the value's map keeps. An attribute the format
+  UTF-8 bytes (not their UTF-16 code units), whatever order the value's map
+  keeps; its numbers are JavaScript numbers, as Yjs stores them: each reads
+  as the nearest double, a whole one of magnitude at most 2^53 − 1 is held
+  and spelled as that integer (`2.0` is 2), and any other is spelled as
+  `JSON.stringify` spells it (`1e+300`), so a JavaScript implementation
+  spells the same. The size cost is pinned by a test: a 1,000-byte link
+  over 248 mentions spells 261,458 bytes from an 8,250-byte input and is
+  accepted, and one more mention is refused. An attribute the format
   lists is spelled as it reads: one of the wrong type as its default (an
   always-stored one) or not at all (an optional one), so a no-op round trip
   never turns `level: "2"` into 2 or `user: 5` into a mention, and handing
@@ -298,9 +309,13 @@ Settled with package 1 (the crate `planrs-richtext`):
   is a line break, and a tab, line break, or carriage return in an
   attribute value is a space (references are not normalized). XML
   whitespace around the root is allowed. Text
-  of only spaces, tabs, and line breaks in an element that holds blocks is
-  formatting and is not read; a stored run of only whitespace there is
-  spelled as character references (`&#x20;`), which are read.
+  of only spaces, tabs, line breaks, and carriage returns is formatting and
+  is not read at the top of a value or a root and in every element the
+  format lists whose `holds` is neither inline nor text (a list, an item, a
+  quote, a container, an element that holds nothing); in a `p`, an `h`, a
+  `pre`, and an element the format does not list it is text. A stored run
+  of only whitespace where it would not be read is spelled as character
+  references (`&#x20;`), which are read.
 - **Empty means absent; integers are whole.** An optional string attribute
   holding `""` (a `pre`'s `lang`, a `ref`'s `section`) is the same as none,
   and a link's `title` `""` the same as `null`; neither is spelled. An
@@ -660,8 +675,14 @@ them, unread; a root costs memory, not correctness.
   base's manifest must be in the manifest unchanged, but for
   `names.json`, which grows with the vocabulary: it is checked by its
   structure, every key the base lists present and every value equal, the
-  base's `markOrder` kept in its order. Already now the check fails when a
-  file under `fixtures/rich-text/` is untracked.
+  base's `markOrder` kept in its order and its `contentRules` kept as the
+  first rules, so a new element, attribute, mark, or rule is additive (the
+  strings of `names.json` speak of kinds and of `holds`, never listing
+  elements, so a new element changes none of them); it needs `jq` and
+  fails without it. `scripts/check-fixtures.test.sh`, run by
+  `make spec-check`, tests the check and its append-only path against a
+  temporary repository. Already now the check fails when a file under
+  `fixtures/rich-text/` is untracked.
 - The serializer's canonical form round-trips: canonical → tree →
   canonical is the identity, for every fixture, and tree → canonical →
   tree is the identity for every tree the parser gives; a fixture's
@@ -684,9 +705,10 @@ Settled with package 2 (the fixtures):
   writer stores for literal text.
 - **Each fixture states how it is checked**, in `<name>.meta.json`, never
   by its name: `input` (`xml` or `stored`), `scope` (`value`, `body`, or
-  `labels`: where its tree lies, for `is_canonical_v1`), `limits` (`value`,
+  `labels`: where its tree lies, for `is_canonical_v1`), `limits` (`root`,
   `body`, or `label`: what holds the input, nothing, a body's `section`, or
-  a label's `doc`, and so how deep it may nest), `richText` (whether the
+  a label's `doc`, and so how deep it may nest; the keys of `names.json`'s
+  `depth`), `richText` (whether the
   input is rich text rather than literal text), and `canonical` (whether
   its tree is canonical v1).
 - **Written by the crate, never by hand.**

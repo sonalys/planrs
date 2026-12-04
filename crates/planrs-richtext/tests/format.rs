@@ -637,7 +637,7 @@ fn names_json_lists_the_vocabulary() {
     assert_eq!(names["roots"]["text:labels"]["holds"], json!(["label"]));
     assert_eq!(
         names["holdsMeans"]["blocks"],
-        "elements of kind block; never li"
+        "elements of kind block; never one of kind list-item"
     );
     assert_eq!(names["depth"]["body"], 99);
     assert_eq!(names["depth"]["label"], 98);
@@ -993,7 +993,7 @@ fn a_well_formed_value_past_a_limit_is_refused() {
 
 #[test]
 fn what_parses_spells_back_as_itself() {
-    // A mark over many lines that elements part is counted once per run
+    // A mark over many lines that `br`s part is charged once per run
     // whatever the spelling, so the canonical form reads back.
     let href = "h".repeat(200);
     let padded = doc(&format!(

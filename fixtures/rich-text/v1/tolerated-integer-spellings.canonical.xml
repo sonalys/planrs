@@ -1,1 +1,1 @@
-<rich-text v="1"><h level="2">a</h><h level="1">b</h><h level="1">c</h><ol start="0"><li><p>x</p></li></ol><ol start="1"><li><p>y</p></li></ol></rich-text>
+<rich-text v="1"><h level="2">a</h><h level="1">b</h><h level="1">c</h><h level="3">twenty digits, zero-padded</h><h level="1">minus zero</h><ol start="0"><li><p>x</p></li></ol><ol start="1"><li><p>y</p></li></ol><ol start="9007199254740991"><li><p>z</p></li></ol><ol start="1"><li><p>twenty significant digits</p></li></ol></rich-text>

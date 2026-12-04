@@ -15,9 +15,9 @@
 //!
 //! `<name>.meta.json` states how the fixture is checked, never its name:
 //! `input` (`xml` or `stored`), `scope` (`value`, `body`, or `labels`: where
-//! its tree lies, for `is_canonical_v1`), `limits` (`value`, `body`, or
+//! its tree lies, for `is_canonical_v1`), `limits` (`root`, `body`, or
 //! `label`: what holds the input, nothing, a body's `section`, or a label's
-//! `doc`, and so how deep it may nest), `richText` (whether the input is
+//! `doc`, and so how deep it may nest; the keys of `names.json`'s `depth`), `richText` (whether the input is
 //! rich text rather than literal text), and `canonical` (whether its tree
 //! is canonical v1).
 //!
@@ -114,7 +114,7 @@ impl Input {
 /// tree), a body's `section`, or a label's `label` and `doc`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Room {
-    Value,
+    Root,
     Body,
     Label,
 }
@@ -122,7 +122,7 @@ enum Room {
 impl Room {
     fn limits(self) -> Limits {
         match self {
-            Self::Value => Limits {
+            Self::Root => Limits {
                 max_bytes: MAX_FIELD_BYTES,
                 max_depth: MAX_TYPE_DEPTH,
             },
@@ -133,7 +133,7 @@ impl Room {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Value => "value",
+            Self::Root => "root",
             Self::Body => "body",
             Self::Label => "label",
         }
@@ -191,7 +191,7 @@ impl Meta {
             other => panic!("scope {other}"),
         };
         let room = match text("limits").as_str() {
-            "value" => Room::Value,
+            "root" => Room::Root,
             "body" => Room::Body,
             "label" => Room::Label,
             other => panic!("limits {other}"),
@@ -216,14 +216,14 @@ impl Fixture {
     /// A page's body root: `section` and `widget` at the top.
     fn body(mut self) -> Self {
         self.meta.scope = Scope::Body;
-        self.meta.room = Room::Value;
+        self.meta.room = Room::Root;
         self
     }
 
     /// A page's labels root: `label` at the top.
     fn labels(mut self) -> Self {
         self.meta.scope = Scope::Labels;
-        self.meta.room = Room::Value;
+        self.meta.room = Room::Root;
         self
     }
 
@@ -422,6 +422,17 @@ fn definitions() -> Vec<Fixture> {
                 r#"<i>d<br/>e<br/></i></p>"#,
             ),
         ),
+        // A `br` lies inside a mark exactly when the texts on both sides
+        // carry it: followed by the same mark, by unmarked text, by another
+        // mark, by an atom, by further `br`s, and at the end.
+        value(
+            "mark-across-br",
+            concat!(
+                r#"<p><b>a<br/>c</b> <b>d</b><br/>e <i>f</i><br/><u>g</u> "#,
+                r#"<s>h</s><br/><mention label="M" user="u1"/> "#,
+                r#"<code>x<br/><br/>y</code> <link href="h"><i>p<br/></i>q<br/></link>r<b>z</b><br/></p>"#,
+            ),
+        ),
         // Content rules, kept.
         value(
             "content-code-excludes-marks",
@@ -538,6 +549,25 @@ fn definitions() -> Vec<Fixture> {
         value(
             "unknown-mark-json-unsorted-keys",
             r#"<p><_--o json="{&quot;b&quot;:1,&quot;a&quot;:{&quot;d&quot;:[2,{&quot;z&quot;:0,&quot;y&quot;:1}],&quot;c&quot;:3},&quot;B&quot;:null}">o</_--o></p>"#,
+        )
+        .not_canonical(),
+        // A `json` attribute's numbers are JavaScript numbers: a whole one
+        // up to 2^53 - 1 an integer, any other as JSON.stringify spells it.
+        value(
+            "unknown-mark-json-numbers",
+            r#"<p><_--n json="[2.0,-0.0,1.5,-2.5e-3,1E2,1e300,1e-7,0.000001,1.5e-7,123456789012345680000,1e21,9007199254740991,9007199254740993,0.1]">n</_--n></p>"#,
+        )
+        .not_canonical(),
+        // Keys in the order of their UTF-8 bytes, which is not their UTF-16
+        // order: U+FF61 (EF BD A1; FF61) before U+1F600 (F0 9F 98 80; D83D).
+        value(
+            "unknown-order-utf8-not-utf16",
+            concat!(
+                r#"<p _F0_9F_98_80="2" _EF_BD_A1="1">"#,
+                r#"<_-_F0_9F_98_80><_-_EF_BD_A1>marks</_-_EF_BD_A1></_-_F0_9F_98_80> "#,
+                r#"<_-m _F0_9F_98_80="x" _EF_BD_A1="y">a mark's attributes</_-m> "#,
+                "<_--k json=\"{&quot;\u{1F600}&quot;:1,&quot;\u{FF61}&quot;:2}\">json keys</_--k></p>",
+            ),
         )
         .not_canonical(),
         // A `b--XXXXXXXX` key, what the binding writes for overlapping marks.
@@ -808,7 +838,15 @@ fn definitions() -> Vec<Fixture> {
         // maximum reads as the default.
         value(
             "tolerated-integer-spellings",
-            r#"<h level="02">a</h><h level="+2">b</h><h level=" 2">c</h><ol start="00"><li><p>x</p></li></ol><ol start="9007199254740992"><li><p>y</p></li></ol>"#,
+            concat!(
+                r#"<h level="02">a</h><h level="+2">b</h><h level=" 2">c</h>"#,
+                r#"<h level="00000000000000000003">twenty digits, zero-padded</h>"#,
+                r#"<h level="-0">minus zero</h>"#,
+                r#"<ol start="00"><li><p>x</p></li></ol>"#,
+                r#"<ol start="9007199254740992"><li><p>y</p></li></ol>"#,
+                r#"<ol start="000000000000000000000009007199254740991"><li><p>z</p></li></ol>"#,
+                r#"<ol start="10000000000000000000"><li><p>twenty significant digits</p></li></ol>"#,
+            ),
         ),
         // Whitespace: kept in an element the format does not list, not
         // read where a `section`, a `label`, a `doc`, or a list holds
@@ -831,6 +869,17 @@ fn definitions() -> Vec<Fixture> {
         value(
             "whitespace-in-list",
             "<ol start=\"1\">\n  <li>\n    <p>a</p>\n  </li>\n</ol>",
+        ),
+        // Whitespace-only text by what holds it: not read where the holder's
+        // `holds` is neither inline nor text (a list, an item, a quote, an
+        // element that holds nothing), read as text in a `p`, an `h`, and a
+        // `pre`.
+        value(
+            "whitespace-by-holder",
+            concat!(
+                "<ul> <li> <p> a </p> </li>\t</ul><quote>\n<p>b</p>\r\n</quote><hr> </hr>",
+                r#"<p><br> </br><mention label="M" user="u1"> </mention> </p><h level="1"> </h><pre> </pre>"#,
+            ),
         ),
         // Inputs that are not rich text.
         raw(
@@ -1122,6 +1171,12 @@ fn every_fixture_reads_as_its_tree() {
             Input::Stored(_) => true,
         };
         assert_eq!(rich_text, fixture.meta.rich_text, "{name}: richText");
+        // `limits` names a key of names.json's `depth`, and its depth.
+        assert_eq!(
+            names_json()["depth"][fixture.meta.room.name()],
+            fixture.limits().max_depth,
+            "{name}: limits"
+        );
     }
 }
 
