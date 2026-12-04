@@ -930,11 +930,13 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   without a list document from the page's entries and reads it again when
   they change, keeping what it shows meanwhile (`shownBlocksInside` in
   `blocksInside.ts`, `viewSourceBlocksInside` in `viewSources.svelte.ts`,
-  `loadEntryChecklistPreview` in `viewPreviews.ts`). Not yet covered: the
-  live view in the page and on a canvas takes its rows from the checklist
-  store (`blockChecklistSource` in `blockChecklists.svelte.ts`,
-  `FR-CHECK-020`–`021` in `ChecklistBlock.spec.md`), which is still to read
-  them from `viewSourceBlocksInside`.
+  `loadEntryChecklistPreview` in `viewPreviews.ts`).
+  `checklistEntryBlockViews.test.ts` shows the live view in the page (the
+  checklist store the page and a canvas's view take their rows from,
+  `entryChecklistSource` in `blockChecklists.svelte.ts`) with the viewed
+  page's entries, follows a change of an entry's label and tick, shows a
+  page-pointing entry with its page's values, and writes nothing through it
+  (`FR-CHECK-020`–`021` in `ChecklistBlock.spec.md`).
 - `FR-SECTION-021` — `PageSections.selection.browser.test.ts` presses inside a
   table widget and asserts the page selection bridge stays non-editable and the
   page editor is not focused.

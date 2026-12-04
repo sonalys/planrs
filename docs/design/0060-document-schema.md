@@ -297,4 +297,19 @@ Each stage is merged by itself and leaves the product working.
   `pageBlockTypes`); `web/src/lib/collab/indexDocument.ts`
   (`shownBlocksOf`, `indexTreeOfSnapshot`); `web/src/lib/api/wasm.ts`
   (`readBlock`, `readBlocksInside`, `setBlockFields`).
+- Stage 2 (checklists): `web/src/lib/app/blockChecklists.svelte.ts`
+  (`entryChecklistSource`, `entryChecklists`, `writeEntryChecklist`,
+  `setChecklistEntryFields`, `setChecklistEntryPage`, `rememberEntryBlock`,
+  `watchEntryPages`); `web/src/lib/models/checklistView.ts`
+  (`checklistEntryItems`, `checklistEntryAnnotation`, `checklistEntryPages`);
+  `web/src/lib/models/checklist.ts` (`entryBlock` of a row,
+  `ENTRY_BLOCK_MAPPING`, `checklistEntryPage`);
+  `web/src/lib/app/pageDocument.svelte.ts` (`writePageBlocks`, and
+  `changesPageBlocks` watching the four roots);
+  `web/src/lib/collab/pageBlocks.ts` (`addPageBlocks`);
+  `web/src/lib/app/checklistEntries.svelte.ts` (`makeEntryBlock`),
+  `checklistItems.svelte.ts`, `checklistEntryEditor.svelte.ts`,
+  `checklistPaste.ts` (`newChecklistBlock`); the views of a checklist of
+  entry blocks in `web/src/lib/app/viewSources.svelte.ts`
+  (`viewSourceBlocksInside`) and `web/src/lib/collab/blocksInside.ts`.
 - Later stages: to be filled in as each lands.
