@@ -5,7 +5,7 @@
         "text": [
           {
             "attributes": {
-              "sup": {}
+              "x-sup": {}
             },
             "insert": "2"
           },
@@ -14,9 +14,9 @@
           },
           {
             "attributes": {
-              "hl": {
-                "color": "red",
-                "x": "1"
+              "x-mark": {
+                "x-color": "red",
+                "x-k": "1"
               }
             },
             "insert": "h"

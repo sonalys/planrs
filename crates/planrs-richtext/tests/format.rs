@@ -318,12 +318,10 @@ fn malformed_documents_read_whole_as_literal_text() {
         "<p><mark:x>x</mark:x></p>",
         "<_70>x</p>",
         "<_70>x</_70>",
-        "<p><_-b>x</_-b></p>",
         "<p><_-_>x</_-_></p>",
         "<p _61lign=\"center\">x</p>",
         "<xmlfoo>x</xmlfoo>",
         "<p xmlns=\"x\">x</p>",
-        "<p><_--b json=\"true\">x</_--b></p>",
         "<p><_--k json=\"{&quot;a&quot;:&quot;b&quot;}\">x</_--k></p>",
         "<p><_--k json=\"nope\">x</_--k></p>",
         "<p><_-k>x</_-K></p>",
@@ -989,6 +987,107 @@ fn a_well_formed_value_past_a_limit_is_refused() {
     // A canonical form past the size limit is refused too.
     let quotes = doc(&format!("<p>{}</p>", "\"".repeat(MAX_FIELD_BYTES / 2)));
     assert_eq!(parse(&quotes, Limits::BODY), Err(TooLarge));
+}
+
+#[test]
+fn a_stored_whole_float_reads_as_an_integer_and_spells_back() {
+    // DR-0068 (b): numbers read from the stored shape as JavaScript holds
+    // them, so tree → canonical form → tree is the identity.
+    let stored = json!([{ "element": "p", "attrs": { "x-attr": 2.0 }, "children": [{ "text": [
+        { "insert": "n", "attributes": { "x-n": [2.0, 3_000_000_000.0, 1.5, 9_007_199_254_740_993_u64] } },
+    ] }] }]);
+    let nodes = from_stored_json(&stored).expect("a stored tree");
+    let Some(Node::Element(p)) = nodes.first() else {
+        panic!("a paragraph");
+    };
+    assert_eq!(p.attrs["x-attr"], json!(2));
+    let Some(Node::Text(text)) = p.children.first() else {
+        panic!("a text");
+    };
+    assert_eq!(
+        text.runs[0].marks["x-n"],
+        json!([2, 3_000_000_000_u64, 1.5, 9_007_199_254_740_992.0])
+    );
+    assert_eq!(
+        tree(&serialize(&nodes))
+            .first()
+            .and_then(Node::as_element)
+            .map(|p| &p.children),
+        Some(&p.children)
+    );
+}
+
+#[test]
+fn numbers_are_spelled_as_javascript_spells_them() {
+    // DR-0068 (b): each literal is what `String(n)` gives in JavaScript
+    // (checked with bun), so a JavaScript implementation spells the same.
+    let table: &[(&str, &str)] = &[
+        ("5e-324", "5e-324"),
+        ("1.7976931348623157e+308", "1.7976931348623157e+308"),
+        ("999999999999999900000", "999999999999999900000"),
+        ("0.30000000000000004", "0.30000000000000004"),
+        ("9223372036854776000", "9223372036854776000"),
+        ("1e21", "1e+21"),
+        ("1e-7", "1e-7"),
+        ("0.000001", "0.000001"),
+        ("1.5e-7", "1.5e-7"),
+        ("2.5e-7", "2.5e-7"),
+        ("123456789012345680000", "123456789012345680000"),
+        ("1e300", "1e+300"),
+        ("0.1", "0.1"),
+        ("100", "100"),
+        ("2.0", "2"),
+        ("3000000000.0", "3000000000"),
+        ("9007199254740993", "9007199254740992"),
+        ("-1.5", "-1.5"),
+        ("-1e-7", "-1e-7"),
+        ("-1e21", "-1e+21"),
+        ("-0", "0"),
+        ("-0.0", "0"),
+    ];
+    for (input, javascript) in table {
+        let number: serde_json::Number = serde_json::from_str(input).expect("a number");
+        assert_eq!(
+            planrs_richtext::javascript_number_text(&number),
+            *javascript,
+            "{input}"
+        );
+    }
+}
+
+#[test]
+fn a_listed_mark_spelled_unlisted_reads_as_listed() {
+    // DR-0068 (b): every mark the format lists, spelled as a mark it does
+    // not list (`_-` with its value's strings, or `_--` with its JSON),
+    // reads as the listed mark and is spelled as listed; a value of the
+    // wrong type reads as no mark.
+    for mark in planrs_richtext::MARK_ORDER {
+        let (attrs, json) = match mark {
+            "link" => (
+                r#" href="h""#,
+                r"{&quot;href&quot;:&quot;h&quot;,&quot;title&quot;:null}",
+            ),
+            "color" => (
+                r##" value="#00ff00""##,
+                r"{&quot;value&quot;:&quot;#00ff00&quot;}",
+            ),
+            _ => ("", "{&quot;x&quot;:1}"),
+        };
+        let listed = tree(&doc(&format!("<p><{mark}{attrs}>x</{mark}></p>")));
+        let unlisted = tree(&doc(&format!("<p><_-{mark}{attrs}>x</_-{mark}></p>")));
+        assert_eq!(unlisted, listed, "{mark}");
+        assert_eq!(serialize(&unlisted), serialize(&listed), "{mark}");
+        if mark != "color" {
+            let as_json = tree(&doc(&format!(
+                r#"<p><_--{mark} json="{json}">x</_--{mark}></p>"#
+            )));
+            assert_eq!(as_json, listed, "{mark} as json");
+        }
+        let wrong = tree(&doc(&format!(
+            r#"<p><_--{mark} json="true">x</_--{mark}></p>"#
+        )));
+        assert_eq!(wrong, tree(&doc("<p>x</p>")), "{mark} of the wrong type");
+    }
 }
 
 #[test]

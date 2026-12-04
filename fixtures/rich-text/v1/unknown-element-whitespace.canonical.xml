@@ -1,2 +1,2 @@
-<rich-text v="1"><figure>  <p>x</p>
-</figure><p>a<aside> b </aside></p></rich-text>
+<rich-text v="1"><x-block>  <p>x</p>
+</x-block><p>a<x-inline> b </x-inline></p></rich-text>

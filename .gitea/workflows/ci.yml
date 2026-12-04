@@ -144,6 +144,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # The fixture check's test needs jq, which a runner image may lack.
+      - name: Install jq
+        run: |
+          if ! command -v jq >/dev/null; then
+            as_root=""
+            [ "$(id -u)" -eq 0 ] || as_root=sudo
+            $as_root apt-get update
+            $as_root apt-get install -y jq
+          fi
+
       - name: Check specifications
         run: make spec-check
 

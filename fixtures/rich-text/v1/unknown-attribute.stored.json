@@ -1,8 +1,8 @@
 [
   {
     "attrs": {
-      "data-x": "y",
-      "future": "1"
+      "x-attr": "y",
+      "x-future": "1"
     },
     "children": [
       {
@@ -17,8 +17,8 @@
   },
   {
     "attrs": {
-      "future": "2",
-      "level": 2
+      "level": 2,
+      "x-future": "2"
     },
     "children": [
       {
@@ -36,8 +36,8 @@
       {
         "attrs": {
           "label": "A",
-          "note": "n",
-          "user": "u1"
+          "user": "u1",
+          "x-note": "n"
         },
         "element": "mention"
       }

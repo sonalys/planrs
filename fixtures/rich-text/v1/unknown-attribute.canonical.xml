@@ -1,1 +1,1 @@
-<rich-text v="1"><p data-x="y" future="1">a</p><h future="2" level="2">t</h><p><mention label="A" note="n" user="u1"/></p></rich-text>
+<rich-text v="1"><p x-attr="y" x-future="1">a</p><h level="2" x-future="2">t</h><p><mention label="A" user="u1" x-note="n"/></p></rich-text>

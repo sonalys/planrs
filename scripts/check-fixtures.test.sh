@@ -6,9 +6,19 @@
 # Called from scripts/check-specs.sh, so `make spec-check` runs it.
 set -euo pipefail
 
+command -v jq >/dev/null || {
+  printf 'check-fixtures.test: jq is required (install jq; see README.md)\n' >&2
+  exit 1
+}
+
 cd "$(dirname "$0")/.."
 root="$PWD"
 export LC_ALL=C
+# Hermetic: no repository, configuration, or hook of the caller's (a git
+# hook runs with GIT_DIR and the like set) reaches the temporary one.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -27,8 +37,9 @@ cp "$root/$dir/names.json" "$repo/$dir/"
 printf '<rich-text v="1"><p>a</p></rich-text>' > "$repo/$dir/a.xml"
 
 git_repo() {
-  git -C "$repo" -c user.name=fixtures-test -c user.email=fixtures-test@example.invalid \
-    -c commit.gpgsign=false "$@"
+  GIT_AUTHOR_NAME=fixtures-test GIT_AUTHOR_EMAIL=fixtures-test@example.invalid \
+    GIT_COMMITTER_NAME=fixtures-test GIT_COMMITTER_EMAIL=fixtures-test@example.invalid \
+    git -C "$repo" -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@"
 }
 
 # Writes the manifest of the fixture directory, as the crate does.
@@ -47,6 +58,12 @@ rehash
 git_repo init --quiet --initial-branch=main
 git_repo add --all
 git_repo commit --quiet -m base
+
+# A base on which the version directory has no manifest.
+git_repo checkout --quiet -b no-manifest
+git_repo rm --quiet "$dir/MANIFEST.sha256"
+git_repo commit --quiet -m "no manifest"
+git_repo checkout --quiet main
 
 # Runs the check with the append-only path on, after `change`; expects it
 # to pass (`ok`) or to fail naming `message`. Every case starts from main.
@@ -88,8 +105,39 @@ change='names ".markOrder |= [.[1], .[0]] + .[2:]"' \
   check "marks reordered" fails "names.json drops or changes"
 change='names ".contentRules |= [\"first\"] + ."' \
   check "a content rule inserted first" fails "names.json drops or changes"
+change='names ".elements.p.holds = \"blocks\""' check "an element's holds changed" fails "names.json drops or changes"
+change='names ".depth.body = 98"' check "a depth changed" fails "names.json drops or changes"
+change='names ".escapes.text = \"changed\""' check "an escape changed" fails "names.json drops or changes"
+change='names "del(.elements.hr)"' check "an element removed" fails "names.json drops or changes"
+change='names "del(.marks.u)"' check "a mark removed" fails "names.json drops or changes"
+change='names ".contentRules |= .[1:]"' check "a content rule removed" fails "names.json drops or changes"
+change='names ".elements.pre.attributes.lang.pattern = \"^[a-z]+$\""' \
+  check "a constraint key added to an attribute" fails "names.json drops or changes"
+change='names ".marks.link.keys.href.pattern = \"^https?:\""' \
+  check "a constraint key added to a mark key" fails "names.json drops or changes"
+change='names ".elements.p.attributes.align.oneOf |= [\"justify\"] + ."' check "a oneOf grown" ok
+change='names ".roots[\"text:body\"].holds += [\"x-new\"]"' check "a root's holds grown" ok
+change='names ".kinds[\"x-kind\"] = \"a new kind\""' check "a kind added" ok
+change='rm "$repo/$dir/names.json"' check "names.json deleted" fails "names.json is missing"
+change='mkdir -p "$repo/fixtures/rich-text/v2" && printf x > "$repo/fixtures/rich-text/v2/a.xml" && (cd "$repo/fixtures/rich-text/v2" && sha256sum a.xml > MANIFEST.sha256)' \
+  check "a new version directory" ok
+change=':' base=no-manifest check "a base without the manifest" fails "without its MANIFEST.sha256"
 change=':' base=missing check "the base ref missing" fails "base ref 'missing' is missing"
 base=main
+
+# Without jq, the append-only path fails rather than passes.
+git_repo checkout --quiet --force main
+git_repo clean --quiet -fdx
+bin="$work/bin"
+mkdir -p "$bin"
+for tool in bash git sha256sum sort sed find grep comm wc cat dirname env; do
+  ln -s "$(command -v "$tool")" "$bin/$tool"
+done
+if output="$(PATH="$bin" FIXTURES_APPEND_ONLY=1 bash "$repo/scripts/check-fixtures.sh" 2>&1)"; then
+  fail "jq absent: should fail, passed"
+elif [[ "$output" != *"jq is required"* ]]; then
+  fail "jq absent: said: $output"
+fi
 
 # An untracked file fails even with the append-only path off.
 git_repo checkout --quiet --force main

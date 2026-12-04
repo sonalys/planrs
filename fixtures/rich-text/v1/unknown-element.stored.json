@@ -24,7 +24,7 @@
             ]
           }
         ],
-        "element": "aside"
+        "element": "x-inline"
       },
       {
         "text": [
@@ -51,9 +51,9 @@
         "element": "p"
       }
     ],
-    "element": "figure"
+    "element": "x-block"
   },
   {
-    "element": "x-y"
+    "element": "x-empty"
   }
 ]

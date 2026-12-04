@@ -1,0 +1,44 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "b": {}
+            },
+            "insert": "bold"
+          },
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "link": {
+                "href": "h",
+                "title": null
+              }
+            },
+            "insert": "link"
+          },
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "link": {
+                "href": "h2",
+                "title": null
+              }
+            },
+            "insert": "json link"
+          },
+          {
+            "insert": " wrong type no colour"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

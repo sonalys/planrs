@@ -1,0 +1,1 @@
+<rich-text v="1"><p><_-b>bold</_-b> <_-link href="h">link</_-link> <_--link json="{&quot;href&quot;:&quot;h2&quot;,&quot;title&quot;:null}">json link</_--link> <_--i json="true">wrong type</_--i> <_-color value="nope">no colour</_-color></p></rich-text>

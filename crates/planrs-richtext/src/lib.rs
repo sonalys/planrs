@@ -30,6 +30,7 @@
 mod canonical;
 mod cost;
 mod diff;
+mod number;
 mod pm;
 mod read;
 mod stored;
@@ -40,6 +41,7 @@ mod xml;
 pub use canonical::{Scope, conform, is_canonical_v1};
 pub use cost::diff_work;
 pub use diff::{ApplyError, Edit, MarkChanges, Path, align_bytes, apply, diff_plain, diff_rich};
+pub use number::{javascript_number, javascript_number_text, javascript_numbers};
 pub use pm::{PmError, from_pm_json, from_pm_json_str, to_pm_json};
 pub use read::{Reference, literal, mentions, plain_text, references};
 pub use stored::{StoredError, from_stored_json, to_stored_json};

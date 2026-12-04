@@ -36,8 +36,8 @@ use std::sync::OnceLock;
 
 use planrs_richtext::{
     Limits, MAX_FIELD_BYTES, MAX_TYPE_DEPTH, Node, Parsed, Reference, Scope, conform, from_pm_json,
-    from_stored_json, is_canonical_v1, literal, names_json, parse, references, serialize,
-    to_pm_json, to_stored_json,
+    from_stored_json, is_canonical_v1, javascript_number_text, literal, names_json, parse,
+    references, serialize, to_pm_json, to_stored_json,
 };
 use serde::Deserialize as _;
 use serde_json::{Value, json};
@@ -295,7 +295,7 @@ fn definitions() -> Vec<Fixture> {
         "</li></ul>".repeat(lists)
     );
     // 120 marks nested on one run: mark elements are no level of the tree.
-    let mark_keys: Vec<String> = (1..=120).map(|index| format!("k{index:03}")).collect();
+    let mark_keys: Vec<String> = (1..=120).map(|index| format!("x-k{index:03}")).collect();
     let mut nested_marks = String::from("<p>");
     for key in &mark_keys {
         let _ = write!(nested_marks, "<_-{key}>");
@@ -430,7 +430,11 @@ fn definitions() -> Vec<Fixture> {
             concat!(
                 r#"<p><b>a<br/>c</b> <b>d</b><br/>e <i>f</i><br/><u>g</u> "#,
                 r#"<s>h</s><br/><mention label="M" user="u1"/> "#,
-                r#"<code>x<br/><br/>y</code> <link href="h"><i>p<br/></i>q<br/></link>r<b>z</b><br/></p>"#,
+                r#"<code>x<br/><br/>y</code> "#,
+                // The next text shares an inner mark only: the br keeps
+                // open the outermost-first prefix both open, here none.
+                r#"<b>j</b><br/><link href="h"><b>k</b></link> <b><i>l</i></b><br/><i>m</i> "#,
+                r#"<link href="h"><i>p<br/></i>q<br/></link>r<b>z</b><br/></p>"#,
             ),
         ),
         // Content rules, kept.
@@ -522,40 +526,40 @@ fn definitions() -> Vec<Fixture> {
         // canonical.
         value(
             "unknown-element",
-            "<p>a<aside>inline <b>bold</b></aside>z</p><figure><p>x</p></figure><x-y/>",
+            "<p>a<x-inline>inline <b>bold</b></x-inline>z</p><x-block><p>x</p></x-block><x-empty/>",
         ).not_canonical(),
         value(
             "unknown-attribute",
-            r#"<p data-x="y" future="1">a</p><h future="2" level="2">t</h><p><mention label="A" note="n" user="u1"/></p>"#,
+            r#"<p x-attr="y" x-future="1">a</p><h x-future="2" level="2">t</h><p><mention label="A" x-note="n" user="u1"/></p>"#,
         ).not_canonical(),
         value(
             "unknown-names-escaped",
-            r#"<_62>an element named b</_62><_C3_A9t_C3_A9 _2Bplus="y" _78mlns="x">été</_C3_A9t_C3_A9><_/>"#,
+            r#"<_62>an element named b</_62><x-_C3_A9t_C3_A9 _2Bplus="y" _78mlns="x">été</x-_C3_A9t_C3_A9><_/>"#,
         ).not_canonical(),
         value(
             "unknown-mark-object",
-            r#"<p><_-sup>2</_-sup> <_-hl color="red" x="1">h</_-hl></p>"#,
+            r#"<p><_-x-sup>2</_-x-sup> <_-x-mark x-color="red" x-k="1">h</_-x-mark></p>"#,
         ).not_canonical(),
         value(
             "unknown-mark-json",
-            r#"<p><_--k json="true">t</_--k><_--n json="[1,{&quot;a&quot;:null}]">n</_--n><_--o json="{&quot;n&quot;:2}">o</_--o></p>"#,
+            r#"<p><_--x-k json="true">t</_--x-k><_--x-n json="[1,{&quot;a&quot;:null}]">n</_--x-n><_--x-o json="{&quot;n&quot;:2}">o</_--x-o></p>"#,
         ).not_canonical(),
         value(
             "unknown-mark-json-forbidden",
-            r#"<p><_--k json="&quot;a\ufffeb\uffff&quot;">x</_--k></p>"#,
+            r#"<p><_--x-k json="&quot;a\ufffeb\uffff&quot;">x</_--x-k></p>"#,
         ).not_canonical(),
         // A `json` attribute's keys in the order of their bytes, whatever
         // order the input wrote them in.
         value(
             "unknown-mark-json-unsorted-keys",
-            r#"<p><_--o json="{&quot;b&quot;:1,&quot;a&quot;:{&quot;d&quot;:[2,{&quot;z&quot;:0,&quot;y&quot;:1}],&quot;c&quot;:3},&quot;B&quot;:null}">o</_--o></p>"#,
+            r#"<p><_--x-o json="{&quot;b&quot;:1,&quot;a&quot;:{&quot;d&quot;:[2,{&quot;z&quot;:0,&quot;y&quot;:1}],&quot;c&quot;:3},&quot;B&quot;:null}">o</_--x-o></p>"#,
         )
         .not_canonical(),
         // A `json` attribute's numbers are JavaScript numbers: a whole one
         // up to 2^53 - 1 an integer, any other as JSON.stringify spells it.
         value(
             "unknown-mark-json-numbers",
-            r#"<p><_--n json="[2.0,-0.0,1.5,-2.5e-3,1E2,1e300,1e-7,0.000001,1.5e-7,123456789012345680000,1e21,9007199254740991,9007199254740993,0.1]">n</_--n></p>"#,
+            r#"<p><_--x-n json="[2.0,-0.0,1.5,-2.5e-3,1E2,1e300,1e-7,0.000001,1.5e-7,123456789012345680000,1e21,9007199254740991,9007199254740993,0.1]">n</_--x-n></p>"#,
         )
         .not_canonical(),
         // Keys in the order of their UTF-8 bytes, which is not their UTF-16
@@ -563,10 +567,10 @@ fn definitions() -> Vec<Fixture> {
         value(
             "unknown-order-utf8-not-utf16",
             concat!(
-                r#"<p _F0_9F_98_80="2" _EF_BD_A1="1">"#,
-                r#"<_-_F0_9F_98_80><_-_EF_BD_A1>marks</_-_EF_BD_A1></_-_F0_9F_98_80> "#,
-                r#"<_-m _F0_9F_98_80="x" _EF_BD_A1="y">a mark's attributes</_-m> "#,
-                "<_--k json=\"{&quot;\u{1F600}&quot;:1,&quot;\u{FF61}&quot;:2}\">json keys</_--k></p>",
+                r#"<p x-_F0_9F_98_80="2" x-_EF_BD_A1="1">"#,
+                r#"<_-x-_F0_9F_98_80><_-x-_EF_BD_A1>marks</_-x-_EF_BD_A1></_-x-_F0_9F_98_80> "#,
+                r#"<_-x-m x-_F0_9F_98_80="x" x-_EF_BD_A1="y">a mark's attributes</_-x-m> "#,
+                "<_--x-k json=\"{&quot;\u{1F600}&quot;:1,&quot;\u{FF61}&quot;:2}\">json keys</_--x-k></p>",
             ),
         )
         .not_canonical(),
@@ -577,8 +581,15 @@ fn definitions() -> Vec<Fixture> {
         ).not_canonical(),
         value(
             "unknown-in-list",
-            r#"<ul><figure future="3">loose</figure><li><p>x</p></li></ul>"#,
+            r#"<ul><x-block x-future="3">loose</x-block><li><p>x</p></li></ul>"#,
         ).not_canonical(),
+        // A listed mark spelled as a mark the format does not list (as a
+        // document written before it was listed spells it) reads as that
+        // listed mark, as its value reads, and is spelled as listed.
+        value(
+            "tolerated-listed-mark-in-unlisted-spelling",
+            r#"<p><_-b>bold</_-b> <_-link href="h">link</_-link> <_--link json="{&quot;href&quot;:&quot;h2&quot;,&quot;title&quot;:null}">json link</_--link> <_--i json="true">wrong type</_--i> <_-color value="nope">no colour</_-color></p>"#,
+        ),
         // Tolerated inputs: what readers accept and writers never produce.
         value(
             "tolerated-defaults-left-out",
@@ -673,6 +684,27 @@ fn definitions() -> Vec<Fixture> {
                 { "insert": "l", "attributes": { "link--Zz9": { "href": "h", "title": null } } },
             ] }] }]),
         ).not_canonical(),
+        // Numbers read from the stored shape as JavaScript holds them: a
+        // whole double as an integer, an integer past 2^53 - 1 as the
+        // nearest double, so the tree spells back as itself.
+        stored(
+            "unknown-stored-whole-floats",
+            json!([{ "element": "p", "children": [{ "text": [
+                { "insert": "n", "attributes": { "x-n": [2.0, 3_000_000_000.0, 1.5, 9_007_199_254_740_993_u64] } },
+            ] }] }]),
+        )
+        .not_canonical(),
+        // A json attribute's JSON nests at most 127 arrays and objects (the
+        // JSON reader's limit, which a JavaScript reader must keep too).
+        value(
+            "unknown-mark-json-nested-127",
+            &format!(
+                r#"<p><_--x-n json="{}{}">x</_--x-n></p>"#,
+                "[".repeat(127),
+                "]".repeat(127)
+            ),
+        )
+        .not_canonical(),
         // Not rich text: literal text, as a writer stores it.
         raw(
             "literal-plain-text",
@@ -809,17 +841,17 @@ fn definitions() -> Vec<Fixture> {
         // bytes of their stored name, not of their spelling.
         value(
             "unknown-marks-out-of-order",
-            "<p><_-zz><_-aa><s><b>x</b></s></_-aa></_-zz> <_-_C3_A9><_-b2>y</_-b2></_-_C3_A9></p>",
+            "<p><_-x-zz><_-x-aa><s><b>x</b></s></_-x-aa></_-x-zz> <_-x-_C3_A9><_-x-b2>y</_-x-b2></_-x-_C3_A9></p>",
         )
         .not_canonical(),
         value(
             "unknown-marks-mixed-prefixes",
-            r#"<p><_--n json="1"><i><_-m a="1"><link href="h">x</link></_-m></i></_--n></p>"#,
+            r#"<p><_--x-n json="1"><i><_-x-m x-a="1"><link href="h">x</link></_-x-m></i></_--x-n></p>"#,
         )
         .not_canonical(),
         value(
             "unknown-attribute-order-by-stored-bytes",
-            r#"<p A="1" b="2" _C3_A9="3" _2Dx="4">t</p>"#,
+            r#"<p x-A="1" x-b="2" x-_C3_A9="3" _2Dx="4">t</p>"#,
         )
         .not_canonical(),
         // Name escapes: a leading digit or `-`, `_` itself, `XML` in upper
@@ -853,7 +885,7 @@ fn definitions() -> Vec<Fixture> {
         // blocks.
         value(
             "unknown-element-whitespace",
-            "<figure>  <p>x</p>\n</figure><p>a<aside> b </aside></p>",
+            "<x-block>  <p>x</p>\n</x-block><p>a<x-inline> b </x-inline></p>",
         )
         .not_canonical(),
         value(
@@ -913,6 +945,22 @@ fn definitions() -> Vec<Fixture> {
         )
         .literal(),
         raw("literal-empty-string", "").literal(),
+        // A json attribute past what JSON reads: a number past the double
+        // range, and JSON nested past 127 arrays and objects.
+        raw(
+            "literal-json-number-out-of-range",
+            r#"<rich-text v="1"><p><_--x-n json="1e400">x</_--x-n></p></rich-text>"#,
+        )
+        .literal(),
+        raw(
+            "literal-json-nested-too-deep",
+            &format!(
+                r#"<rich-text v="1"><p><_--x-n json="{}{}">x</_--x-n></p></rich-text>"#,
+                "[".repeat(128),
+                "]".repeat(128)
+            ),
+        )
+        .literal(),
         // Depth: the label's limit, and too deep only as it reads (text
         // loose in a list reads two levels deeper, as an item's paragraph).
         value("nesting-quotes-deepest-in-label", &quotes(DEEPEST_QUOTES - 1)).in_label(),
@@ -931,34 +979,81 @@ fn definitions() -> Vec<Fixture> {
         // A character XML forbids in an attribute the format does not list.
         stored(
             "unknown-forbidden-character-in-attribute",
-            json!([{ "element": "p", "attrs": { "future": "a\u{1}b" }, "children": [{ "text": [{ "insert": "t" }] }] }]),
+            json!([{ "element": "p", "attrs": { "x-future": "a\u{1}b" }, "children": [{ "text": [{ "insert": "t" }] }] }]),
         )
         .not_canonical(),
     ]
 }
 
-/// JSON as the fixtures write it: pretty, keys in order, a line break at
-/// the end.
+/// JSON as the fixtures write it: pretty (two spaces), the keys of each
+/// object in the order of their bytes, a line break at the end, and
+/// numbers spelled by the crate, never by `serde_json`'s float formatter:
+/// an integer in decimal, any other as JavaScript spells it
+/// ([`javascript_number_text`]), with `.0` after a spelling of only digits
+/// so that it reads back as a double. A value read back is the value
+/// written.
 fn json_text(value: &Value) -> String {
-    fn sorted(value: &Value) -> Value {
-        match value {
-            Value::Object(object) => {
-                let ordered: BTreeMap<&String, Value> = object
-                    .iter()
-                    .map(|(key, value)| (key, sorted(value)))
-                    .collect();
-                Value::Object(
-                    ordered
-                        .into_iter()
-                        .map(|(key, value)| (key.clone(), value))
-                        .collect(),
-                )
-            }
-            Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
-            other => other.clone(),
+    fn number(out: &mut String, number: &serde_json::Number) {
+        if number.is_f64() {
+            let float = number.as_f64().unwrap_or(0.0);
+            let spelled = serde_json::Number::from_f64(float).map_or_else(
+                || "0".to_owned(),
+                |double| {
+                    // `javascript_number_text` holds a safe whole double
+                    // as an integer; spell the double itself.
+                    let text = javascript_number_text(&double);
+                    if text.contains(['.', 'e']) {
+                        text
+                    } else {
+                        format!("{text}.0")
+                    }
+                },
+            );
+            out.push_str(&spelled);
+        } else {
+            out.push_str(&number.to_string());
         }
     }
-    let mut text = serde_json::to_string_pretty(&sorted(value)).or_fail("JSON");
+    fn write(out: &mut String, value: &Value, indent: usize) {
+        let pad = |out: &mut String, depth: usize| {
+            out.push('\n');
+            out.push_str(&"  ".repeat(depth));
+        };
+        match value {
+            Value::Object(object) if !object.is_empty() => {
+                let mut keys: Vec<&String> = object.keys().collect();
+                keys.sort_unstable();
+                out.push('{');
+                for (index, key) in keys.into_iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    pad(out, indent + 1);
+                    out.push_str(&serde_json::to_string(key).or_fail("a key"));
+                    out.push_str(": ");
+                    write(out, &object[key.as_str()], indent + 1);
+                }
+                pad(out, indent);
+                out.push('}');
+            }
+            Value::Array(items) if !items.is_empty() => {
+                out.push('[');
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    pad(out, indent + 1);
+                    write(out, item, indent + 1);
+                }
+                pad(out, indent);
+                out.push(']');
+            }
+            Value::Number(value) => number(out, value),
+            other => out.push_str(&serde_json::to_string(other).or_fail("JSON")),
+        }
+    }
+    let mut text = String::new();
+    write(&mut text, value, 0);
     text.push('\n');
     text
 }
@@ -1066,8 +1161,13 @@ fn write_all(dir: &Path) {
             fs::remove_file(&path).or_fail("a stale fixture removed");
         }
     }
-    for (name, bytes) in &files {
+    // The manifest last, so an interrupted write leaves it disagreeing
+    // with the files rather than vouching for them.
+    for (name, bytes) in files.iter().filter(|(name, _)| *name != MANIFEST) {
         fs::write(dir.join(name), bytes).or_fail("a fixture written");
+    }
+    if let Some(manifest) = files.get(MANIFEST) {
+        fs::write(dir.join(MANIFEST), manifest).or_fail("the manifest written");
     }
 }
 

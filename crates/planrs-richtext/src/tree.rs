@@ -26,7 +26,8 @@ pub type Marks = BTreeMap<String, Value>;
 /// character.
 ///
 /// `Deserialize` reads trusted JSON only (the frozen fixtures' trees): it
-/// bounds no depth or size. Input from a member goes through
+/// bounds no depth or size, and reads numbers as written, not as
+/// JavaScript holds them ([`crate::javascript_numbers`]). Input from a member goes through
 /// [`crate::parse`], [`crate::from_pm_json`], or [`crate::from_stored_json`],
 /// which do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

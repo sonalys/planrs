@@ -254,20 +254,33 @@ Settled with package 1 (the crate `planrs-richtext`):
   is any element's spelling. `names.json` states this escape. No name
   holds a colon, so a namespace-aware parser reads the form; nothing stored
   is dropped or unwrapped when spelled. Only a name's canonical spelling is
-  read (`<_70>`, `<_-b>`, `_61lign` are malformed), and an end tag is its
-  start tag's name as written.
+  read (`<_70>`, `_61lign` are malformed), and an end tag is its start
+  tag's name as written, with one exception, so that a document written
+  before a mark was listed keeps its meaning: a mark the format lists,
+  spelled as a mark it does not list (`<_-b>`, `<_-link href="h">`,
+  `<_--link json="…">`), reads as that listed mark, as its value reads
+  (one of the wrong type as no mark), and the canonical form spells it as
+  listed (decided after package 2c's review). Names starting with `x-` are
+  reserved: the format never adopts one, and the fixtures and tests name
+  content the format does not list with them (`x-block`, `x-mark`,
+  `x-attr`), so a name the format adopts later never changes a frozen
+  fixture.
 - **Spelling.** An element with no children is written `<x/>`, and the
   empty value `<rich-text v="1"/>`; the root holds `v="1"` and nothing
   else. Marks are attributes of text and an element holds none, so an atom
   keeps the marks it was stored with (none), never those of the text
   before it: every element, an atom included, is spelled outside every
   mark, and an element spelled inside a mark element reads as holding no
-  mark. Only an empty `br`, a line break in the text, keeps open the marks
-  that the next text spelling anything (past further empty `br`s) carries
-  too, so a `br` lies inside a mark exactly when the texts on both sides
-  carry it, and a mark over many lines is spelled once: an open mark closes
-  at the next text whose marks lack it, before such a `br`, before every
-  other element, and at the end of its parent. The re-spelling around any other
+  mark. Marks nest in their order, so at a text the open marks stay open,
+  outermost first, up to the first one the text does not open at that
+  place with an equal value, and the others close. Only an empty `br`, a
+  line break in the text, keeps marks open across it: the open marks,
+  outermost first, up to the first one the next text spelling anything
+  (past further empty `br`s) does not open at that place with an equal
+  value; so a mark over many lines is spelled once, and a `br` between
+  `a` in `b` and `c` in `link` and `b`, or between `a` in `b` and `i` and
+  `c` in `i`, lies outside every mark. Every other element, and the end of
+  its parent, closes every open mark. The re-spelling around any other
   element is charged to the mark budget like any text's marks (below), so
   it stays bounded. (Settled after package 2's review: until then a mark
   stayed open across any element with nothing inside, which spelled a
@@ -278,16 +291,20 @@ Settled with package 1 (the crate `planrs-richtext`):
   as the nearest double, a whole one of magnitude at most 2^53 − 1 is held
   and spelled as that integer (`2.0` is 2), and any other is spelled as
   `JSON.stringify` spells it (`1e+300`), so a JavaScript implementation
-  spells the same. The size cost is pinned by a test: a 1,000-byte link
+  spells the same. A `json` attribute whose JSON holds a number past the
+  double range (`1e400`) or nests more than 127 arrays and objects (the
+  JSON reader's limit) is malformed, and the document reads as literal
+  text; a JavaScript reader checks both itself, since `JSON.parse` does
+  neither. The size cost is pinned by a test: a 1,000-byte link
   over 248 mentions spells 261,458 bytes from an 8,250-byte input and is
   accepted, and one more mention is refused. An attribute the format
   lists is spelled as it reads: one of the wrong type as its default (an
   always-stored one) or not at all (an optional one), so a no-op round trip
   never turns `level: "2"` into 2 or `user: 5` into a mention, and handing
   back what was read writes nothing. A known mark is spelled as it reads,
-  or not at all; any other attribute as stored (a value that is not a
-  string as its JSON, a whole number as an integer, so `2.0` is `2`, read
-  back as a string), and any other mark as stored (above). The parser reads the same way: a known attribute or mark as it
+  or not at all; any other attribute as stored (a number as
+  `JSON.stringify` spells it, so `2.0` is `2`, and any other value that is
+  not a string as its JSON, keys sorted, read back as a string), and any other mark as stored (above). The parser reads the same way: a known attribute or mark as it
   reads, and runs with equal marks as one run. So a value spells back as
   itself: `parse(serialize(t))` is `t` for every value `parse` or
   `from_pm_json` accepts, and `from_pm_json` gives what its JSON's XML
@@ -674,12 +691,23 @@ them, unread; a root costs memory, not correctness.
   the base holds without a readable manifest fails; each entry of the
   base's manifest must be in the manifest unchanged, but for
   `names.json`, which grows with the vocabulary: it is checked by its
-  structure, every key the base lists present and every value equal, the
-  base's `markOrder` kept in its order and its `contentRules` kept as the
-  first rules, so a new element, attribute, mark, or rule is additive (the
-  strings of `names.json` speak of kinds and of `holds`, never listing
-  elements, so a new element changes none of them); it needs `jq` and
-  fails without it. `scripts/check-fixtures.test.sh`, run by
+  structure, so a new element, attribute, mark, kind, root, or rule is
+  additive and anything else fails (the strings of `names.json` speak of
+  kinds and of `holds`, never listing elements, so a new element changes
+  none of them). The maps `elements`, each element's `attributes`, `marks`,
+  `kinds`, `holdsMeans`, `roots`, and `depth`, and the top level, may gain
+  keys and keep every key of the base. Everything else is exact: an
+  attribute's descriptor (so a new constraint key on it, `oneOf`,
+  `pattern`, `min`, fails), each element's `kind` and `holds`, each mark
+  with its keys' descriptors, each entry of `kinds`, `holdsMeans`, and
+  `depth`, and every other top-level value (`escapes`, `order`, ...). Two
+  lists may grow, the base's values a subset in any order since neither is
+  ordered by meaning: an attribute's `oneOf` (decided after package 2c's
+  review: a new allowed value reads as itself where it read as the default
+  before, which only a new writer writes) and a root's `holds`. The base's
+  `markOrder` keeps its order, a new mark placed among its marks, and its
+  `contentRules` stay the first rules, a new one appended. The check needs
+  `jq` and fails without it. `scripts/check-fixtures.test.sh`, run by
   `make spec-check`, tests the check and its append-only path against a
   temporary repository. Already now the check fails when a file under
   `fixtures/rich-text/` is untracked.
@@ -716,7 +744,11 @@ Settled with package 2 (the fixtures):
   writes every file, `names.json`, and `MANIFEST.sha256` (in `sha256sum`'s
   format) from the definitions in `crates/planrs-richtext/tests/fixtures.rs`;
   without it the tests read the files. The files are byte-exact data
-  (`-text -whitespace` in `.gitattributes`).
+  (`-text -whitespace` in `.gitattributes`), and their bytes depend on no
+  library's float formatter: a number in a fixture's JSON is spelled by
+  the crate, an integer in decimal and any other as JavaScript spells it
+  (`crates/planrs-richtext/src/number.rs`), with `.0` after a spelling of
+  only digits so that it reads back as the double it is.
 
 ### (j) Wire versions
 
