@@ -562,6 +562,9 @@ fn stored(rng: &mut Rng) -> BTreeMap<Location, Value> {
         (None, "Meta"),
         (Some("e1"), "done"),
         (Some("e1"), "title"),
+        // DR-0067: the page a pointing member names, anything in it.
+        (Some("p1"), "done"),
+        (Some("p1"), "label"),
     ] {
         if rng.chance(80) {
             let value = match rng.below(5) {
@@ -579,15 +582,21 @@ fn stored(rng: &mut Rng) -> BTreeMap<Location, Value> {
             stored.insert(place(document, property), value);
         }
     }
-    // DR-0066: the fields of the page's entries, plain values or anything.
+    // DR-0066, DR-0067 (FR-AUTO-091): the fields of the page's entries,
+    // members of its lists, plain values or arbitrary JSON of any kind, a
+    // typed value among them, which a block's field reads bare.
     for block in ["e1", "e2", "e3"] {
         for field in ["checked", "label", "indent"] {
             if rng.chance(70) {
-                let value = match rng.below(4) {
+                let value = match rng.below(5) {
                     0 => json!(rng.chance(50)),
                     1 => json!(random_expression(rng)),
                     2 => json!(random_time(rng)),
-                    _ => random_json(rng, 2),
+                    3 => json!({
+                        "type": *rng.pick(&["boolean", "string", "integer", "list", "dict"]),
+                        "value": random_json(rng, 2)
+                    }),
+                    _ => random_json(rng, 3),
                 };
                 stored.insert(Location::field(block.to_owned(), field.to_owned()), value);
             }

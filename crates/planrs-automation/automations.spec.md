@@ -880,8 +880,18 @@ and loses, is
   on); `a_malformed_entry_does_not_fail_a_run_over_its_list` in
   `src/crdt.rs` (a tick holding text in one entry, read inside the write
   and on a schedule); arbitrary JSON in members' fields in
-  `tests/robustness.rs`; on the device, the non-entry block inside a
-  checklist is no member in `web/src/lib/app/automationRunner.test.ts`.
+  `tests/robustness.rs` (typed values and arbitrary JSON in members'
+  fields and in the pages pointing members name);
+  `a_block_inside_a_checklist_that_is_no_entry_is_no_member` in
+  `src/crdt.rs` (the entries a list held before carry each block's type,
+  adding or removing a block that is no entry fires nothing, and an entry's
+  place counts entries only); `an_entry_whose_id_has_spaces_is_read_by_that_id`
+  in `src/crdt.rs`; `rich_text_breaks_lines_and_mentions_only_in_tags` in
+  `src/crdt.rs` (a label read as text breaks lines at a `<br>` and a
+  block's end, `'` is escaped when written, and a mention is read only from
+  a tag, `FR-AUTO-040`, `FR-COLLAB-039`); on the device, the non-entry block
+  inside a checklist is no member in
+  `web/src/lib/app/automationRunner.test.ts`.
 - `FR-AUTO-092` (DR-0067) — `a_list_above_the_cap_fails_without_comparing_members`
   in `src/lib.rs` (`fired_in` with more than 1,000 members now or before
   fails with the run's reason) and in `src/crdt.rs` (through

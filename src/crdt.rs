@@ -7353,6 +7353,11 @@ mod tests {
             field("e1|label", Any::String("<p>Two</p>".into())),
             field("e1|checked", Any::Bool(true)),
             field("e1|label", text(MAX_FIELD_BYTES)),
+            // FR-COLLAB-038 (DR-0067): a field of another kind than its
+            // block's type declares is any client's to store.
+            field("e1|checked", Any::String("yes".into())),
+            field("e1|indent", Any::String("deep".into())),
+            field("e1|label", json_to_any(&json!({ "html": [1, 2] })).unwrap()),
             // A field of a block the document does not hold is kept, and
             // not read.
             field("gone|checked", Any::Bool(true)),
@@ -10012,5 +10017,725 @@ mod tests {
             assert!(copy.run_triggered_automations(a_year_later).is_empty());
             assert_eq!(copy.snapshot().unwrap(), left.snapshot().unwrap());
         }
+    }
+
+    /// The update a peer makes by writing `entries` into the map `root` of
+    /// its copy of `document`, as any client may (DR-0067).
+    fn peer_writes(document: &CrdtDocument, root: &str, entries: &[(&str, Any)]) -> Vec<u8> {
+        let (peer, _) = raw_peer(document);
+        let before = peer.transact().state_vector();
+        {
+            let mut txn = peer.transact_mut();
+            let map = txn.get_or_insert_map(root);
+            for (key, value) in entries {
+                map.insert(&mut txn, *key, value.clone());
+            }
+        }
+        peer.transact().encode_state_as_update_v1(&before)
+    }
+
+    fn any(value: &Value) -> Any {
+        json_to_any(value).unwrap()
+    }
+
+    /// Whether the field `key` of `document` holds the text `text`, as
+    /// stored.
+    fn stores_text(document: &CrdtDocument, key: &str, text: &str) -> bool {
+        matches!(
+            document.fields.get(&document.doc.transact(), key),
+            Some(yrs::Out::Any(Any::String(stored))) if &*stored == text
+        )
+    }
+
+    // FR-COLLAB-038, FR-COLLAB-040, NFR-RELIABILITY-030 (DR-0067): a tick, a
+    // label, and an indent of another kind written by a peer are accepted by
+    // the server and a device, read as false, empty, and 0, and left as
+    // stored; a custom field is read as stored; the block read whole is
+    // written back, and re-added, without a refusal, and a tick then stores
+    // the right kind.
+    #[test]
+    fn a_field_of_another_kind_reads_as_its_zero_value() {
+        let (document, _) = checklist_pair(&[entry("e1", "One", true)]);
+        let update = peer_writes(
+            &document,
+            FIELDS_ROOT,
+            &[
+                ("e1|checked", any(&json!("yes"))),
+                ("e1|label", any(&json!({ "html": "<b>x</b>" }))),
+                ("e1|indent", any(&json!(1.5))),
+                ("e1|note", any(&json!([1, "two"]))),
+            ],
+        );
+        let mut server = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+        assert!(apply_delta(&mut server, &update).unwrap().is_some());
+        let mut device = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+        device.merge_trusted_update(&update).unwrap();
+        let read = json!({
+            "id": "e1", "type": "entry", "checked": false, "label": "", "indent": 0,
+            "note": [1, "two"], "parent": "list",
+        });
+        for reader in [&server, &device] {
+            assert_eq!(reader.block("e1").unwrap(), Some(read.clone()));
+            assert_eq!(reader.blocks_inside("list").unwrap(), [read.clone()]);
+            assert_eq!(reader.snapshot().unwrap().inside["list"], [read.clone()]);
+            assert!(stores_text(reader, "e1|checked", "yes"));
+        }
+        // The block as read is written back and re-added without a refusal.
+        device.set_block(&read, None).unwrap();
+        assert!(matches!(
+            device.fields.get(&device.doc.transact(), "e1|checked"),
+            Some(yrs::Out::Any(Any::Bool(false)))
+        ));
+        device
+            .add_blocks(&[NewBlock {
+                block: read,
+                parent: Some("list".into()),
+                before: None,
+            }])
+            .unwrap();
+        device
+            .set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        assert_eq!(field_of(&device, "e1", "checked"), Some(json!(true)));
+    }
+
+    // FR-COLLAB-041 (DR-0067, scenario A): a field never hides what the
+    // block holds: `a|value` does not hide a text block's text, nor `a|type`
+    // its type, nor `e1|id` an entry's id, and a declared field in the
+    // record is ignored; writing the block shows the edit.
+    #[test]
+    fn a_field_never_hides_what_the_block_holds() {
+        let (document, _) = checklist_pair(&[entry("e1", "One", false)]);
+        let mut device = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+        device
+            .merge_trusted_update(&peer_writes(
+                &document,
+                FIELDS_ROOT,
+                &[
+                    ("a|value", any(&json!("hidden"))),
+                    ("a|type", any(&json!("entry"))),
+                    ("a|level", any(&json!(9))),
+                    ("a|extra", any(&json!(true))),
+                    ("e1|id", any(&json!("other"))),
+                ],
+            ))
+            .unwrap();
+        device
+            .merge_trusted_update(&peer_writes(
+                &device,
+                PAGE_BLOCKS_ROOT,
+                &[(
+                    "e1",
+                    any(
+                        &json!({ "id": "e1", "type": "entry", "checked": true, "label": "Record" }),
+                    ),
+                )],
+            ))
+            .unwrap();
+        assert_eq!(
+            device.block("a").unwrap(),
+            Some(json!({ "id": "a", "type": "text", "value": "", "extra": true }))
+        );
+        let e1 = device.block("e1").unwrap().unwrap();
+        assert_eq!(
+            (e1["id"].clone(), e1["checked"].clone(), e1["label"].clone()),
+            (json!("e1"), json!(false), json!("One"))
+        );
+        device
+            .set_block(
+                &json!({ "id": "a", "type": "text", "value": "Edited" }),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            device.block("a").unwrap().unwrap()["value"],
+            json!("Edited")
+        );
+        assert_eq!(
+            device.get_page_blocks().unwrap()[0]["value"],
+            json!("Edited")
+        );
+    }
+
+    // FR-COLLAB-040, FR-COLLAB-041 (DR-0067, scenario B): a field named
+    // `page`, and a `page` that is no object or whose `$ref` is no text, is
+    // empty, or is blank, point at nothing in `block`, `blocks_inside`, and
+    // the entries a list reads; a page named points.
+    #[test]
+    fn a_field_named_page_points_nowhere() {
+        let pointing = |id: &str, page: Value| json!({ "id": id, "type": "entry", "page": page });
+        let (document, _) = checklist_pair(&[
+            entry("e1", "One", false),
+            pointing("e2", json!({ "$ref": "" })),
+            pointing("e3", json!({ "$ref": "   " })),
+            pointing("e4", json!("p4")),
+            pointing("e5", json!({ "$ref": 5 })),
+            pointing("e6", json!({ "$ref": "p6" })),
+        ]);
+        let mut device = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+        device
+            .merge_trusted_update(&peer_writes(
+                &document,
+                FIELDS_ROOT,
+                &[("e1|page", any(&json!({ "$ref": "p9" })))],
+            ))
+            .unwrap();
+        for id in ["e1", "e2", "e3", "e4", "e5"] {
+            assert!(
+                device.block(id).unwrap().unwrap().get("page").is_none(),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            device.block("e6").unwrap().unwrap()["page"],
+            json!({ "$ref": "p6" })
+        );
+        let inside = device.blocks_inside("list").unwrap();
+        assert_eq!(
+            inside
+                .iter()
+                .filter(|block| block.get("page").is_some())
+                .map(|block| block["id"].clone())
+                .collect::<Vec<_>>(),
+            [json!("e6")]
+        );
+        let view = device.read_entries_view();
+        assert_eq!(
+            view["list"]
+                .iter()
+                .filter(|entry| entry.page.is_some())
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["e6"]
+        );
+    }
+
+    // FR-COLLAB-042 (DR-0067, scenario C): a write that changes a block's
+    // type drops the fields its old type declares, by `patch_block`,
+    // `set_block`, and `set_page_block`; one that keeps it keeps them, and a
+    // block turned back reads them as zero.
+    #[test]
+    fn retyping_a_block_drops_its_old_fields() {
+        let (mut device, _) = checklist_pair(&[
+            entry("e1", "One", true),
+            entry("e2", "Two", true),
+            entry("e3", "Three", true),
+        ]);
+        assert!(
+            device
+                .patch_block("e1", &json!({ "type": "view", "view": { "$ref": "p" } }))
+                .unwrap()
+        );
+        device
+            .set_block(&json!({ "id": "e2", "type": "view" }), None)
+            .unwrap();
+        device
+            .set_block(&json!({ "id": "e3", "type": "entry" }), None)
+            .unwrap();
+        device
+            .insert_page_block(
+                0,
+                &json!({ "id": "t", "type": "entry", "checked": true, "label": "Top" }),
+            )
+            .unwrap();
+        device
+            .set_page_block(0, &json!({ "id": "t", "type": "text", "value": "x" }))
+            .unwrap();
+        {
+            let txn = device.doc.transact();
+            for id in ["e1", "e2", "t"] {
+                for name in ["checked", "label", "indent"] {
+                    assert!(
+                        device.fields.get(&txn, &field_key(id, name)).is_none(),
+                        "{id}|{name}"
+                    );
+                }
+            }
+        }
+        assert_eq!(field_of(&device, "e3", "checked"), Some(json!(true)));
+        device
+            .patch_block("e1", &json!({ "type": "entry" }))
+            .unwrap();
+        let e1 = device.block("e1").unwrap().unwrap();
+        assert_eq!(
+            (
+                e1["checked"].clone(),
+                e1["label"].clone(),
+                e1["indent"].clone()
+            ),
+            (json!(false), json!(""), json!(0))
+        );
+    }
+
+    /// A small seeded generator (xorshift), as `tests/robustness.rs` uses.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, bound: usize) -> usize {
+            usize::try_from(self.next() % bound as u64).unwrap()
+        }
+    }
+
+    /// An arbitrary JSON value: texts that look like HTML, mentions, and
+    /// ids, integers no JavaScript number holds, floats, lists, and objects
+    /// with the names a block uses.
+    fn random_json(rng: &mut Rng, depth: u32) -> Value {
+        const TEXTS: [&str; 12] = [
+            "",
+            "   ",
+            "yes",
+            "entry",
+            "checklist",
+            "view",
+            "list",
+            "e1",
+            "<p>a</p><br>b",
+            "<b data-user-id='u1'>@A</b>",
+            "data-user-id='u2'",
+            "é✓\u{0}&amp;<",
+        ];
+        const KEYS: [&str; 12] = [
+            "id", "type", "$ref", "page", "label", "done", "checked", "value", "objects", "view",
+            "$user", "x",
+        ];
+        match rng.below(if depth == 0 { 6 } else { 8 }) {
+            0 => Value::Null,
+            1 => json!(rng.next() % 2 == 0),
+            2 => json!([0i64, -1, 7, 9_007_199_254_740_993, i64::MAX, i64::MIN][rng.below(6)]),
+            3 => json!([0.5f64, -2.25, 1e300][rng.below(3)]),
+            4 => json!(TEXTS[rng.below(TEXTS.len())]),
+            5 => Value::String(
+                (0..rng.below(8))
+                    .map(|_| {
+                        char::from_u32(u32::try_from(rng.next() % 0x11_0000).unwrap())
+                            .unwrap_or('<')
+                    })
+                    .collect(),
+            ),
+            6 => Value::Array(
+                (0..rng.below(4))
+                    .map(|_| random_json(rng, depth - 1))
+                    .collect(),
+            ),
+            _ => Value::Object(
+                (0..rng.below(4))
+                    .map(|_| {
+                        (
+                            KEYS[rng.below(KEYS.len())].to_owned(),
+                            random_json(rng, depth - 1),
+                        )
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    // NFR-RELIABILITY-030, FR-COLLAB-040 (DR-0067): arbitrary values in
+    // every field and record of entry, checklist, view, and text blocks, in
+    // where they lie, and in the order list, written by a peer, never stop a
+    // read, a merge, encoding and restoring, a run inside the write or on a
+    // schedule, or reading who is mentioned. `PLANRS_FUZZ_ITERATIONS` raises
+    // the rounds.
+    #[test]
+    fn no_field_value_stops_a_read_or_a_merge() {
+        let rounds = std::env::var("PLANRS_FUZZ_ITERATIONS")
+            .ok()
+            .and_then(|rounds| rounds.parse().ok())
+            .unwrap_or(400);
+        let base = {
+            let mut device = checklist_device(
+                &[
+                    entry("e1", "One", false),
+                    entry("e2", "Two", true),
+                    json!({ "id": "e3", "type": "entry", "page": { "$ref": "p3" } }),
+                ],
+                &[("a1", progress()), ("a2", welcome())],
+            );
+            device
+                .set_block(
+                    &json!({ "id": "v", "type": "view", "view": { "$ref": "other" } }),
+                    None,
+                )
+                .unwrap();
+            let mut hourly = progress();
+            hourly["when"] = json!([{ "kind": "schedule", "every_minutes": 60 }]);
+            device.remove_automation("a1");
+            device.set_automation("s1", &hourly).unwrap();
+            device.set_automation("a1", &progress()).ok();
+            device.encode_state()
+        };
+        let fields = [
+            "e1|checked",
+            "e1|label",
+            "e1|indent",
+            "e1|page",
+            "e2|checked",
+            "e3|label",
+            "list|checked",
+            "list|value",
+            "v|view",
+            "a|value",
+            "a|type",
+            "b|x",
+        ];
+        let blocks = ["e1", "e2", "e3", "list", "v", "a"];
+        let types = ["entry", "checklist", "view", "text", "", "table"];
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        for round in 0..rounds {
+            let mut device = CrdtDocument::restore(&base, &[]).unwrap();
+            device.enable_update_recording();
+            let update = {
+                let (peer, _) = raw_peer(&device);
+                let before = peer.transact().state_vector();
+                {
+                    let mut txn = peer.transact_mut();
+                    for _ in 0..=rng.below(3) {
+                        match rng.below(4) {
+                            0 => {
+                                let map = txn.get_or_insert_map(FIELDS_ROOT);
+                                let key = fields[rng.below(fields.len())];
+                                map.insert(&mut txn, key, any(&random_json(&mut rng, 3)));
+                            }
+                            1 => {
+                                let map = txn.get_or_insert_map(PAGE_BLOCKS_ROOT);
+                                let id = blocks[rng.below(blocks.len())];
+                                let mut record = random_json(&mut rng, 2);
+                                if rng.below(2) == 0 {
+                                    let stored_id = if rng.below(4) == 0 {
+                                        random_json(&mut rng, 0)
+                                    } else {
+                                        json!(id)
+                                    };
+                                    record = json!({
+                                        "id": stored_id,
+                                        "type": types[rng.below(types.len())],
+                                        "page": random_json(&mut rng, 2),
+                                        "value": random_json(&mut rng, 1),
+                                    });
+                                }
+                                map.insert(&mut txn, id, any(&record));
+                            }
+                            2 => {
+                                let order = txn.get_or_insert_array(PAGE_BLOCK_ORDER_ROOT);
+                                order.push_back(&mut txn, any(&random_json(&mut rng, 1)));
+                            }
+                            _ => {
+                                let map = txn.get_or_insert_map(BLOCK_PARENTS_ROOT);
+                                let id = blocks[rng.below(blocks.len())];
+                                map.insert(&mut txn, id, any(&random_json(&mut rng, 0)));
+                            }
+                        }
+                    }
+                }
+                peer.transact().encode_state_as_update_v1(&before)
+            };
+            // The server may refuse it for the document's limits, never
+            // fail otherwise; what it takes it reads.
+            let mut server = CrdtDocument::restore(&base, &[]).unwrap();
+            if apply_delta(&mut server, &update).is_ok() {
+                server.snapshot().unwrap();
+            }
+            device.merge_trusted_update(&update).unwrap();
+            device
+                .snapshot()
+                .unwrap_or_else(|error| panic!("round {round}: {error}"));
+            device.get_page_blocks().unwrap();
+            for id in blocks {
+                device.block(id).unwrap();
+                device.blocks_inside(id).unwrap();
+            }
+            let restored = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+            restored.snapshot().unwrap();
+            let mut other = CrdtDocument::restore(&base, &[]).unwrap();
+            other.merge_trusted_update(&update).unwrap();
+            assert_eq!(other.snapshot().unwrap(), device.snapshot().unwrap());
+            let _ = device.set_block_fields("e1", &json!({ "checked": true }));
+            let _ = device.add_block(&entry("n", "New", false), None, Some("list"));
+            let _ = device.run_triggered_automations(NOW);
+            let _ = device.run_scheduled_automation("s1", NOW);
+            let _ = device.mentioned_members();
+            let _ = device.reconcile_mentions();
+            device.snapshot().unwrap();
+        }
+    }
+
+    // FR-AUTO-084, FR-COLLAB-038 (DR-0067): a tick holding text, which the
+    // document accepts from a peer, is written by an automation as true or
+    // false, never as text: the kind its block's type declares, whatever the
+    // editor saw or the field holds.
+    #[test]
+    fn an_automation_write_keeps_the_declared_kind_of_a_field() {
+        let with_text = |automations: &[(&str, Value)]| {
+            let mut device = checklist_device(&three_entries(), automations);
+            let update = peer_writes(&device, FIELDS_ROOT, &[("e1|checked", any(&json!("yes")))]);
+            device.merge_trusted_update(&update).unwrap();
+            device
+                .set_property("Done", &json!({ "type": "boolean", "value": true }))
+                .unwrap();
+            device
+        };
+        let mut device = with_text(&[("a1", close_all())]);
+        let runs = device.run_triggered_automations(NOW);
+        assert!(
+            matches!(&runs[0].result, AutomationResult::Ran { .. }),
+            "{runs:?}"
+        );
+        assert_eq!(field_of(&device, "e1", "checked"), Some(json!(true)));
+        let untyped = |value: &str| {
+            json!({
+                "name": "Untyped",
+                "context": {
+                    "first": { "kind": "property", "name": "checked", "block": "e1" },
+                    "done": { "kind": "property", "name": "Done", "type": "boolean" }
+                },
+                "when": [{ "kind": "changed", "handle": "done" }],
+                "then": [{ "kind": "set", "handle": "first", "value": value }]
+            })
+        };
+        let mut device = with_text(&[("a1", untyped("true"))]);
+        let runs = device.run_triggered_automations(NOW);
+        assert!(
+            matches!(&runs[0].result, AutomationResult::Ran { .. }),
+            "{runs:?}"
+        );
+        assert_eq!(field_of(&device, "e1", "checked"), Some(json!(true)));
+        let mut device = with_text(&[("a1", untyped("\"no\""))]);
+        let runs = device.run_triggered_automations(NOW);
+        assert!(
+            matches!(&runs[0].result, AutomationResult::Failed { message } if message.contains("true or false")),
+            "{runs:?}"
+        );
+        assert!(stores_text(&device, "e1|checked", "yes"));
+    }
+
+    // FR-AUTO-087 (DR-0067): undoing what an automation wrote is the
+    // device's own change: the editor's undo, merged as local, runs what
+    // watches the values it restores.
+    #[test]
+    fn undoing_an_automations_write_fires_what_watches_it() {
+        let mut device = checklist_device(&three_entries(), &[("a1", close_all())]);
+        device
+            .set_property("Done", &json!({ "type": "boolean", "value": true }))
+            .unwrap();
+        assert_eq!(device.run_triggered_automations(NOW).len(), 1);
+        assert_eq!(field_of(&device, "e1", "checked"), Some(json!(true)));
+        // The automation is replaced by one that counts the ticks.
+        assert!(device.remove_automation("a1"));
+        device.set_automation("a2", &progress()).unwrap();
+        assert!(device.run_triggered_automations(NOW).is_empty());
+        // The editor's undo of the tick the automation wrote.
+        let mut editor = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        editor.enable_update_recording();
+        editor
+            .set_block_fields("e1", &json!({ "checked": false }))
+            .unwrap();
+        let undo = editor.take_recorded_update().unwrap();
+        device.merge_local_update(&undo).unwrap();
+        assert_eq!(
+            device.run_triggered_automations(NOW),
+            [ran("a2", "Progress", &["Progress"])]
+        );
+        assert_eq!(property(&device, "Progress"), Some(integer(66)));
+    }
+
+    // FR-AUTO-013, FR-AUTO-087 (DR-0067): the core's own update merged back
+    // as local (the editor echoing it) changes nothing, runs nothing, and
+    // keeps what the device recorded since.
+    #[test]
+    fn the_cores_own_write_echoed_runs_nothing() {
+        let mut device = checklist_device(&three_entries(), &[("a1", progress())]);
+        let start = device.encode_state();
+        device
+            .set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        assert_eq!(device.run_triggered_automations(NOW).len(), 1);
+        let own = device.take_recorded_update().unwrap();
+        device
+            .set_block_fields("e3", &json!({ "checked": true }))
+            .unwrap();
+        assert!(!device.merge_local_update(&own).unwrap());
+        let changes = device.take_local_changes();
+        assert_eq!(changes.fields.keys().collect::<Vec<_>>(), ["e3"]);
+        assert!(changes.properties.is_empty() && changes.inside.is_empty());
+        let pending = device.take_recorded_update().unwrap();
+        let mut other = CrdtDocument::restore(&start, &[]).unwrap();
+        other.apply_update(&own).unwrap();
+        other.apply_update(&pending).unwrap();
+        assert_eq!(field_of(&other, "e3", "checked"), Some(json!(true)));
+        assert!(device.merge_local_update(&own).is_ok());
+        assert!(device.run_triggered_automations(NOW).is_empty());
+    }
+
+    // FR-AUTO-086, FR-AUTO-087 (DR-0067): an update the device refuses
+    // rebuilds its copy with the changes its own writes made and the
+    // entries a list held before them, so a local add and remove still
+    // fire.
+    #[test]
+    fn a_refused_update_rebuilds_with_the_devices_pending_changes() {
+        let mut device = checklist_device(&three_entries(), &[("a1", welcome())]);
+        device
+            .add_block(&entry("e4", "Four", false), None, Some("list"))
+            .unwrap();
+        let refused = peer_writes(
+            &device,
+            FIELDS_ROOT,
+            &[(
+                "e1|label",
+                Any::String("x".repeat(MAX_FIELD_BYTES + 1).into()),
+            )],
+        );
+        assert!(device.apply_update(&refused).is_err());
+        device.remove_block_trees(&["e2".into()]).unwrap();
+        let mut changes = device.take_local_changes();
+        assert_eq!(
+            changes.inside["list"]
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["e1", "e2", "e3"]
+        );
+        let runs = device.run_automations_for(&mut changes, NOW);
+        assert_eq!(runs, [ran("a1", "Welcome", &["Note"])]);
+        assert_eq!(
+            property(&device, "Note").unwrap()["value"],
+            json!("added Four")
+        );
+    }
+
+    // FR-AUTO-010, FR-AUTO-044 (DR-0067): an automation that uses only the
+    // page runs inside the write and leaves nothing to the device.
+    #[test]
+    fn a_page_only_run_leaves_nothing_to_the_device() {
+        let mut device = checklist_device(&three_entries(), &[("a1", progress())]);
+        device
+            .set_block_fields("e3", &json!({ "checked": true }))
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        let runs = device.run_automations_for(&mut changes, NOW);
+        assert_eq!(runs, [ran("a1", "Progress", &["Progress"])]);
+        assert!(changes.automations.is_empty());
+    }
+
+    // FR-AUTO-091 (DR-0067): one entry whose tick holds text is no tick, and
+    // does not fail the run over its list, inside the write and on a
+    // schedule.
+    #[test]
+    fn a_malformed_entry_does_not_fail_a_run_over_its_list() {
+        let mut device = checklist_device(&three_entries(), &[("a1", progress())]);
+        let update = peer_writes(&device, FIELDS_ROOT, &[("e2|checked", any(&json!("yes")))]);
+        device.merge_trusted_update(&update).unwrap();
+        device
+            .set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        assert_eq!(
+            device.run_triggered_automations(NOW),
+            [ran("a1", "Progress", &["Progress"])]
+        );
+        assert_eq!(property(&device, "Progress"), Some(integer(33)));
+        let mut server = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        assert!(server.remove_automation("a1"));
+        let mut hourly = progress();
+        hourly["when"] = json!([{ "kind": "schedule", "every_minutes": 60 }]);
+        server.set_automation("s1", &hourly).unwrap();
+        server
+            .set_block_fields("e3", &json!({ "checked": true }))
+            .unwrap();
+        let run = server.run_scheduled_automation("s1", NOW).unwrap();
+        assert!(
+            matches!(run.result, AutomationResult::Ran { .. }),
+            "{run:?}"
+        );
+        assert_eq!(property(&server, "Progress"), Some(integer(66)));
+    }
+
+    // FR-AUTO-092 (DR-0067): a checklist of more than 1,000 entries that
+    // gets or loses one fails its added or removed trigger with the run's
+    // reason, without comparing its members.
+    #[test]
+    fn a_list_above_the_cap_fails_without_comparing_members() {
+        let entries: Vec<Value> = (0..=1_000)
+            .map(|index| entry(&format!("e{index}"), "Task", false))
+            .collect();
+        let mut device = checklist_device(&entries, &[("a1", welcome())]);
+        device
+            .add_block(&entry("new", "New", false), None, Some("list"))
+            .unwrap();
+        let fails = |runs: &[AutomationRun]| matches!(runs, [run] if matches!(&run.result, AutomationResult::Failed { message } if message.contains("more than 1000")));
+        let runs = device.run_triggered_automations(NOW);
+        assert!(fails(&runs), "{runs:?}");
+        device.remove_block_trees(&["e0".into()]).unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        assert!(fails(&runs), "{runs:?}");
+        assert_eq!(property(&device, "Note"), None);
+    }
+
+    // FR-AUTO-091, FR-AUTO-054 (DR-0067): the entries a checklist held
+    // before a change name each block's type; a block inside it that is no
+    // entry is no member, so adding or removing one fires nothing, and an
+    // entry's place counts entries only.
+    #[test]
+    fn a_block_inside_a_checklist_that_is_no_entry_is_no_member() {
+        let mut device = checklist_device(&three_entries(), &[("a1", welcome())]);
+        device
+            .add_block(
+                &json!({ "id": "x", "type": "text", "value": "t" }),
+                Some("e1"),
+                Some("list"),
+            )
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        assert_eq!(
+            changes.inside["list"]
+                .iter()
+                .map(|block| (block.id.as_str(), block.block_type.as_str()))
+                .collect::<Vec<_>>(),
+            [("e1", "entry"), ("e2", "entry"), ("e3", "entry")]
+        );
+        assert!(device.run_automations_for(&mut changes, NOW).is_empty());
+        assert!(device.remove_automation("a1"));
+        device.set_automation("a2", &close_all()).unwrap();
+        device
+            .set_property("Done", &json!({ "type": "boolean", "value": true }))
+            .unwrap();
+        assert_eq!(
+            device.run_triggered_automations(NOW),
+            [ran(
+                "a2",
+                "Close all",
+                &["Tasks › Entry 1 › checked", "Tasks › Entry 3 › checked"]
+            )]
+        );
+        device.remove_block_trees(&["x".into()]).unwrap();
+        let changes = device.take_local_changes();
+        assert!(
+            changes.inside["list"]
+                .iter()
+                .any(|block| block.id == "x" && block.block_type == "text")
+        );
+    }
+
+    // FR-AUTO-041 (DR-0067): an entry whose id has spaces around it is read
+    // and written by the id the page holds, never a trimmed one.
+    #[test]
+    fn an_entry_whose_id_has_spaces_is_read_by_that_id() {
+        let mut device = checklist_device(
+            &[entry(" e1 ", "Spaced", false), entry("e2", "Two", true)],
+            &[("a1", progress())],
+        );
+        device
+            .set_block_fields(" e1 ", &json!({ "checked": true }))
+            .unwrap();
+        assert_eq!(
+            device.run_triggered_automations(NOW),
+            [ran("a1", "Progress", &["Progress"])]
+        );
+        assert_eq!(property(&device, "Progress"), Some(integer(100)));
     }
 }
