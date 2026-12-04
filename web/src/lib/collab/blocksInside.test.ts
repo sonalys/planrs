@@ -144,8 +144,63 @@ describe('blocks inside a block, read from the JavaScript copy', () => {
       roots.fields.set('hidden|label', 'Hidden')
     })
 
+    // A missing declared field, and one holding a shared type, read as
+    // their zero values (FR-COLLAB-040).
     expect(shownBlocksInsideBlock(doc, 'b2')).toEqual([
-      { id: 'e1', type: 'entry', label: 'One', parent: 'b2' },
+      {
+        id: 'e1',
+        type: 'entry',
+        checked: false,
+        label: 'One',
+        indent: 0,
+        parent: 'b2',
+      },
+    ])
+  })
+
+  // FR-COLLAB-040, FR-COLLAB-041, DR-0067
+  it('reads each name from one source and a declared field of another type as its zero value', () => {
+    const { doc } = page()
+    const roots = pageBlockRoots(doc)
+    doc.transact(() => {
+      roots.blocks.set('e1', {
+        id: 'e1',
+        type: 'entry',
+        // A copy of a declared field in the record is ignored.
+        checked: true,
+        label: 'from the record',
+        note: 'mine',
+      })
+      roots.order.push(['e1'])
+      roots.parents.set('e1', 'b2')
+      roots.fields.set('e1|checked', 'yes')
+      roots.fields.set('e1|label', 7)
+      roots.fields.set('e1|indent', 1.5)
+      // A field never supplies a name the record keeps or holds.
+      roots.fields.set('e1|page', { $ref: 'p' })
+      roots.fields.set('e1|value', 'hidden')
+      roots.fields.set('e1|note', 'not mine')
+      // Any other field is passed through.
+      roots.fields.set('e1|color', 'red')
+      roots.blocks.set('t1', { id: 't1', type: 'text', value: 'kept' })
+      roots.order.push(['t1'])
+      roots.parents.set('t1', 'b2')
+      roots.fields.set('t1|value', 'hidden')
+      roots.fields.set('t1|checked', true)
+    })
+
+    expect(shownBlocksInsideBlock(doc, 'b2')).toEqual([
+      {
+        id: 'e1',
+        type: 'entry',
+        checked: false,
+        label: '',
+        indent: 0,
+        note: 'mine',
+        color: 'red',
+        parent: 'b2',
+      },
+      { id: 't1', type: 'text', value: 'kept', checked: true, parent: 'b2' },
     ])
   })
 

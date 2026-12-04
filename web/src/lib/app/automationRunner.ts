@@ -18,6 +18,7 @@ import {
   slotsAt,
   usesOtherDocuments,
 } from '@/lib/models/automations'
+import { isEntryBlock } from '@/lib/models/blockFields'
 import type { DocumentId } from '@/lib/models/ids'
 import { accessState, canReadReference, canWriteLocally } from './access.svelte'
 import { entryMember, listMembers } from './automationValues.svelte'
@@ -128,10 +129,21 @@ function membersOf(
     const label = handle.source?.label ?? name
     if (handle.in_page) {
       const block = handle.block.trim()
-      // A view, or a block of another type, holds none (FR-AUTO-090).
-      const held = crdt && shownType(block) === 'checklist' ? readBlocksInside(crdt, block) : []
+      // A view, or a block of another type, holds none (FR-AUTO-090); a
+      // block inside the checklist that is no entry is no member
+      // (FR-AUTO-091, FR-CHECK-074).
+      const lying = crdt && shownType(block) === 'checklist' ? readBlocksInside(crdt, block) : []
+      const held = lying.filter(isEntryBlock)
+      // The core names what a block held before by id and page only: a
+      // block that is no entry now, or that says it was another type, is
+      // left out.
+      const foreign = new Set(lying.filter((entry) => !isEntryBlock(entry)).map(({ id }) => id))
+      const was = inside[block]?.filter((entry) => {
+        const type = (entry as { type?: unknown }).type
+        return !foreign.has(entry.id) && (type === undefined || type === 'entry')
+      })
       members[name] = held.map((entry) => entryMember(handle.fields, entry))
-      before[name] = (inside[block] ?? held).map((entry) => entryMember(handle.fields, entry))
+      before[name] = (was ?? held).map((entry) => entryMember(handle.fields, entry))
       if (held.length > MAX_MEMBERS) problem ??= `its list ${label} holds more than ${MAX_MEMBERS} items`
       continue
     }

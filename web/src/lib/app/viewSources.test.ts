@@ -512,18 +512,31 @@ describe('view sources', () => {
     })
     // The entries are not among the page's blocks.
     expect(viewSourceBlock(page, 'e1')).toBeNull()
+    // FR-COLLAB-040: a declared field that is missing reads as its zero
+    // value.
     expect(viewSourceBlocksInside(page, 'list')).toEqual([
       {
         id: 'e1',
         type: 'entry',
         checked: true,
         label: '<p>Buy milk</p>',
+        indent: 0,
         parent: 'list',
       },
-      { id: 'e2', type: 'entry', label: 'Call Ana', indent: 1, parent: 'list' },
+      {
+        id: 'e2',
+        type: 'entry',
+        checked: false,
+        label: 'Call Ana',
+        indent: 1,
+        parent: 'list',
+      },
       {
         id: 'e3',
         type: 'entry',
+        checked: false,
+        label: '',
+        indent: 0,
         page: { $ref: pointed, label: 'title', done: 'done' },
         parent: 'list',
       },
@@ -568,7 +581,7 @@ describe('view sources', () => {
     const ticked = viewSourceBlocksInside(page, 'list')
     expect(ticked).not.toBe(before)
     expect(ticked.map(({ id, checked, label }) => [id, checked, label])).toEqual([
-      ['e1', undefined, 'One'],
+      ['e1', false, 'One'],
       ['e2', true, 'Two, done'],
     ])
     // The entry left alone, the other checklist's entries, and the page's

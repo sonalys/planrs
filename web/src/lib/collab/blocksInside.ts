@@ -1,4 +1,5 @@
 import * as Y from 'yjs'
+import { APP_BLOCK_KEYS } from '@/lib/models/blockFields'
 import type { CoreBlock } from '@/lib/models/types'
 import {
   type PageBlock,
@@ -17,16 +18,43 @@ import {
  * its name, and `parent`, the block it lies inside. A block lies inside
  * another when its parent is shown and no loop of parents opens there
  * (FR-COLLAB-026, `shownBlockParents`); any other block is at the top and
- * not here. A field never replaces the block's `id`, `type`, or `parent`,
- * and a field of a block that is not shown is not read. This mirrors the
+ * not here. Each name has one source (FR-COLLAB-041, `wholeBlock`), and a
+ * field of a block that is not shown is not read. This mirrors the
  * snapshot's `inside` and `blocks_inside` in `src/crdt.rs`.
  */
 
 /** What separates a block's id from a field's name in a key of `map:fields`. */
 const FIELD_KEY_SEPARATOR = '|'
 
-/** The names a field never takes from its block. */
-const BLOCK_KEYS = new Set(['id', 'type', 'parent'])
+/**
+ * DR-0067, FR-COLLAB-041: the names a block keeps in its record, which a
+ * field never supplies or hides: its `id`, `type`, and `parent`, and the
+ * names the app owns of a page block. An entry also keeps `page` there.
+ */
+const RECORD_NAMES: ReadonlySet<string> = new Set([
+  'id',
+  'type',
+  'parent',
+  ...APP_BLOCK_KEYS,
+])
+const TYPE_RECORD_NAMES: Readonly<Record<string, readonly string[]>> = {
+  entry: ['page'],
+}
+
+/**
+ * DR-0060, DR-0067, FR-COLLAB-040: the fields each block type declares, as
+ * `block_fields` in `src/crdt.rs` names them, with the zero value a whole
+ * read gives one that is missing or holds another type.
+ */
+const DECLARED_FIELDS: Readonly<
+  Record<string, ReadonlyArray<readonly [string, unknown, (value: unknown) => boolean]>>
+> = {
+  entry: [
+    ['checked', false, (value) => typeof value === 'boolean'],
+    ['label', '', (value) => typeof value === 'string'],
+    ['indent', 0, (value) => typeof value === 'number' && Number.isInteger(value)],
+  ],
+}
 
 function rootsOf(source: Y.Doc | PageBlockRoots): PageBlockRoots {
   return source instanceof Y.Doc ? pageBlockRoots(source) : source
@@ -69,7 +97,14 @@ function fieldsOf(
   return byBlock
 }
 
-/** A block read whole: a copy of the block as stored, its fields, and `parent`. */
+/**
+ * A block read whole (FR-COLLAB-041): a copy of the block as stored, its
+ * fields, and `parent`, each name from one source. The fields its type
+ * declares come from its fields only, each its zero value when missing or of
+ * another type (FR-COLLAB-040), and a copy of one in the record is ignored;
+ * the names the record keeps (`RECORD_NAMES`) and any other name it holds
+ * come from the record; any other field is passed through.
+ */
 function wholeBlock(
   block: PageBlock,
   fields: ReadonlyArray<[string, unknown]>,
@@ -77,9 +112,25 @@ function wholeBlock(
 ): CoreBlock {
   const whole: CoreBlock = structuredClone(block)
   delete whole.parent
+  const type = typeof block.type === 'string' ? block.type : ''
+  const declared = DECLARED_FIELDS[type] ?? []
+  for (const [name] of declared) delete whole[name]
+  const recordNames = TYPE_RECORD_NAMES[type] ?? []
+  const held = new Set(Object.keys(whole))
+  const given = new Map<string, unknown>()
   for (const [name, value] of fields) {
-    if (BLOCK_KEYS.has(name)) continue
+    if (declared.some(([field]) => field === name)) {
+      given.set(name, value)
+      continue
+    }
+    if (RECORD_NAMES.has(name) || recordNames.includes(name) || held.has(name)) {
+      continue
+    }
     whole[name] = structuredClone(value)
+  }
+  for (const [name, zero, accepts] of declared) {
+    const value = given.get(name)
+    whole[name] = accepts(value) ? structuredClone(value) : zero
   }
   whole.parent = parent
   return whole

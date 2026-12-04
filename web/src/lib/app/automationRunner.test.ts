@@ -275,4 +275,40 @@ describe('the automations the device runs beside a write', () => {
     expect(property(elsewhere.documents.get(tally) as WasmCrdtDocument, 'Ticked')).toBeUndefined()
     expect(elsewhere.sent).toEqual([])
   })
+
+  // FR-AUTO-091, FR-CHECK-074 (DR-0067): a block inside the checklist that
+  // is no entry is no member of its list on the device either.
+  it('counts no block inside the checklist that is no entry among its members', async () => {
+    const tally = otherDocument({})
+    const page = openPage(
+      [
+        own('e1', 'Plan', true),
+        { block: { id: 'v1', type: 'view', checked: true }, parent: 'list' },
+        { block: { id: 'x1', type: 'poll' }, parent: 'list' },
+        own('e2', 'Ship', false),
+      ],
+      {
+        a1: {
+          name: 'Tally',
+          enabled: true,
+          context: {
+            tasks,
+            done: { kind: 'property', name: 'Done', type: 'boolean' },
+            ticked: { kind: 'property', name: 'Ticked', document: tally, type: 'integer' },
+          },
+          when: [{ kind: 'changed', handle: 'done' }],
+          if: [],
+          // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
+          then: [{ kind: 'set', handle: 'ticked', value: 'tasks.count() * 10 + tasks.count(|t| t.checked)' }],
+        },
+      },
+    )
+
+    page.setProperty('Done', JSON.stringify(boolean(true)))
+    await reportPage(page)
+
+    expect(told.errors).toEqual([])
+    expect(device.runs).toBe(1)
+    expect(property(elsewhere.documents.get(tally) as WasmCrdtDocument, 'Ticked')).toEqual(integer(21))
+  })
 })

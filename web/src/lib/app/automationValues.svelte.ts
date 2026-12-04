@@ -9,6 +9,7 @@ import {
   variableDescription,
   variableKey,
 } from '@/lib/models/automations'
+import { isEntryBlock } from '@/lib/models/blockFields'
 import { type ChecklistItemState, checklistEntryPage } from '@/lib/models/checklist'
 import { type DocumentId, isDocumentId } from '@/lib/models/ids'
 import { INTERNAL_PROPERTY_KEYS, propertyEntry, tableColumnType } from '@/lib/models/properties'
@@ -358,7 +359,9 @@ function checklistEntries(sectionId: string): {
   labels: Record<string, string>
 } {
   const checklist = blockChecklistForSection(sectionId)
-  const items = checklist?.items ?? []
+  // A block inside the checklist that is no entry is no member, and is not
+  // offered (FR-CHECK-074).
+  const items = (checklist?.items ?? []).filter((item) => !item.foreign)
   const labels: Record<string, string> = { checked: 'checked', label: 'label' }
   if (checklist?.entries && !checklist.entries.view) {
     const entries = items.map((item, entryIndex) => {
@@ -442,7 +445,10 @@ export function listMembers(list: {
     const checklist = blockChecklistForSection(list.block)
     // DR-0066: entries that are blocks of the page, in their order.
     if (checklist?.entries && !checklist.entries.view)
-      return checklist.entries.blocks.map((entry) => entryMember(list.fields, entry))
+      return checklist.entries.blocks
+        // A block inside the checklist that is no entry is no member (FR-CHECK-074).
+        .filter(isEntryBlock)
+        .map((entry) => entryMember(list.fields, entry))
     const items = checklist?.items ?? []
     return items.map((item) =>
       Object.fromEntries(
