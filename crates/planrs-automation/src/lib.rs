@@ -2214,7 +2214,7 @@ mod tests {
     /// A checklist of the page `c1` with ticks and labels, the entry `e1`'s
     /// tick, and properties an action sets `handle` to `value` of, run when
     /// `when` fires.
-    fn checklist_note(when: Value, handle: &str, value: &str) -> Automation {
+    fn checklist_note(when: &Value, handle: &str, value: &str) -> Automation {
         automation(json!({
             "name": "Note",
             "context": {
@@ -2257,7 +2257,7 @@ mod tests {
         ]);
         let members = entries("tasks", &["e1", "e2", "e3"]);
         let written = |handle: &str, value: &str| {
-            let automation = checklist_note(changed.clone(), handle, value);
+            let automation = checklist_note(&changed, handle, value);
             let Outcome::Ran { writes } = run_in(
                 &automation,
                 &stored,
@@ -2283,7 +2283,7 @@ mod tests {
         // A tick changing from one malformed value to another reads as no
         // change of the ticks.
         let ticks = checklist_note(
-            json!({ "kind": "changed", "handle": "tasks.checked" }),
+            &json!({ "kind": "changed", "handle": "tasks.checked" }),
             "note",
             "\"x\"",
         );
@@ -2305,7 +2305,7 @@ mod tests {
         let none = BTreeMap::new();
         for when in ["added", "removed", "changed"] {
             let automation =
-                checklist_note(json!({ "kind": when, "handle": "tasks" }), "note", "\"x\"");
+                checklist_note(&json!({ "kind": when, "handle": "tasks" }), "note", "\"x\"");
             let (now, was) = if when == "removed" {
                 (entries("tasks", &ids[1..]), entries("tasks", &ids))
             } else {
@@ -2327,7 +2327,7 @@ mod tests {
         // Below the cap the entry added is told, the others found by a set.
         let below = &ids[..MAX_MEMBERS];
         let automation = checklist_note(
-            json!({ "kind": "added", "handle": "tasks" }),
+            &json!({ "kind": "added", "handle": "tasks" }),
             "note",
             "\"x\"",
         );

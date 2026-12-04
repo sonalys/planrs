@@ -9672,7 +9672,7 @@ mod tests {
                 seed ^= seed << 17;
                 let piece = pieces[usize::try_from(seed % pieces.len() as u64).unwrap()];
                 html.push_str(piece);
-                if seed % 5 == 0 {
+                if seed.is_multiple_of(5) {
                     html.push(
                         char::from_u32(u32::try_from(seed % 0x11_0000).unwrap()).unwrap_or('x'),
                     );
@@ -10076,8 +10076,14 @@ mod tests {
         });
         for reader in [&server, &device] {
             assert_eq!(reader.block("e1").unwrap(), Some(read.clone()));
-            assert_eq!(reader.blocks_inside("list").unwrap(), [read.clone()]);
-            assert_eq!(reader.snapshot().unwrap().inside["list"], [read.clone()]);
+            assert_eq!(
+                reader.blocks_inside("list").unwrap(),
+                std::slice::from_ref(&read)
+            );
+            assert_eq!(
+                reader.snapshot().unwrap().inside["list"],
+                std::slice::from_ref(&read)
+            );
             assert!(stores_text(reader, "e1|checked", "yes"));
         }
         // The block as read is written back and re-added without a refusal.
@@ -10307,7 +10313,7 @@ mod tests {
         ];
         match rng.below(if depth == 0 { 6 } else { 8 }) {
             0 => Value::Null,
-            1 => json!(rng.next() % 2 == 0),
+            1 => json!(rng.next().is_multiple_of(2)),
             2 => json!([0i64, -1, 7, 9_007_199_254_740_993, i64::MAX, i64::MIN][rng.below(6)]),
             3 => json!([0.5f64, -2.25, 1e300][rng.below(3)]),
             4 => json!(TEXTS[rng.below(TEXTS.len())]),
