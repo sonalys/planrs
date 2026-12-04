@@ -75,12 +75,12 @@ the change's values in scope only under a header on that value, is
 - **Value** (slot) — a property of the page or of another document (a
   table row's, a page a checklist entry points at), or a field of a block
   of the page (an entry's `checked`, `label`, `indent`), with its type.
-  *On acceptance of `FR-CHECK-089` (DR-0068), no entry points at a page.*
+  *With `FR-CHECK-091` (DR-0068), no entry points at a page.*
 - **Checklist of the page** — a checklist block of the page whose entries
   are blocks inside it (DR-0060 stage 2); an entry either holds its tick
   and label as fields of its block or points at a page whose properties
   hold them.
-  *On acceptance of `FR-CHECK-089` (DR-0068), every entry holds its tick and label.*
+  *With `FR-CHECK-091` (DR-0068), every entry holds its tick and label.*
 - **Path** — how a trigger or an action names a value: a variable
   (`status`), or a field of an object (`task.checked`).
 - **Trigger** — `changed` (a change a device makes to the value a path
@@ -483,8 +483,9 @@ the change's values in scope only under a header on that value, is
   text), so a change of its formatting alone changes nothing they read,
   and write plain text to it, escaped, in place of its formatting, the
   text it already shows writing nothing (DR-0066).
-  *Its clause on an entry that points at a page, or one of a checklist of
-  other documents, is withdrawn on acceptance of `FR-CHECK-089` (DR-0068).*
+  *Its clause on an entry that points at a page is withdrawn with
+  `FR-CHECK-091` (DR-0068); its clause on one of a checklist of other
+  documents is withdrawn on acceptance of `FR-CHECK-089`.*
 - **FR-AUTO-041** The system shall read and write a value where it is
   stored: a property of the page, and an entry of a checklist of the page
   (its tick, label, and indent, fields of the entry's block), in the page,
@@ -492,7 +493,7 @@ the change's values in scope only under a header on that value, is
   the tick and label of an entry that points at a page in that page, each
   other document written by an update of its own.
   *Its clause on the tick and label of an entry that points at a page is
-  withdrawn on acceptance of `FR-CHECK-089` (DR-0068).*
+  withdrawn with `FR-CHECK-091` (DR-0068).*
 - **FR-AUTO-042** When an automation with a schedule uses a value of
   another document (a table's cell or row, a list of other documents), the
   system shall refuse it: a schedule uses the page's own values, its
@@ -517,9 +518,9 @@ the change's values in scope only under a header on that value, is
   only the page (its properties, its blocks' fields, a checklist of the
   page whose entries are all the page's) runs inside the change
   (`FR-AUTO-010`, `FR-AUTO-014`, DR-0066), and never again on the device.
-  *Its clauses on a list of other documents and on a checklist one of
-  whose entries points at a page are withdrawn on acceptance of
-  `FR-CHECK-089` (DR-0068).*
+  *Its clause on a checklist one of whose entries points at a page is
+  withdrawn with `FR-CHECK-091` (DR-0068); its clause on a list of other
+  documents is withdrawn on acceptance of `FR-CHECK-089`.*
   *On acceptance of DR-0071's package T2 (`FR-AUTO-155`, `FR-AUTO-158`,
   `FR-AUTO-199`), only a change of a value of the automation's own page
   starts a run, values of other documents being read and written beside
@@ -693,8 +694,8 @@ the change's values in scope only under a header on that value, is
   anything else (a `map` gives values, not the list's items), holds
   another, or calls its item by a name the automation has, shall be
   refused.
-  *Its clause on an entry that points at a page is withdrawn on
-  acceptance of `FR-CHECK-089` (DR-0068).*
+  *Its clause on an entry that points at a page is withdrawn with
+  `FR-CHECK-091` (DR-0068).*
   *On acceptance of DR-0071's package T2, a For each also goes through
   `added(#X)`, `removed(#X)`, and `edited(#X)` (`FR-AUTO-169`).*
 
@@ -743,8 +744,7 @@ the change's values in scope only under a header on that value, is
   page it uses holds an entry that points at a page, the system shall fail
   the run, writing nothing, and say why: the server runs a schedule on the
   page alone (`FR-AUTO-042`).
-  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no entry points at a
-  page.*
+  *Withdrawn with `FR-CHECK-091` (DR-0068): no entry points at a page.*
 - **FR-AUTO-089** When an automation that names a field of a block of the
   page is written, the system shall refuse it, naming the variable, when
   the field names a document beside the block, a block with no id, a value

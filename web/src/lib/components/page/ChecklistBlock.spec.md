@@ -1,6 +1,6 @@
 # Checklist Block Specification
 
-Status: implemented (2026-12-04)
+Status: implemented (2026-12-05)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -42,11 +42,11 @@ checked state, the indent, the entry itself, and its place are written
 separately, two people who change one checklist at once keep both changes.
 Writing an entry takes write access to the page.
 
-An entry may point at a page of its own instead of holding values: its label
-and checked state are that page's properties, read by a subscription to that
-page, and changing them writes that page, so write access to that page is a
-second gate. Only such an entry has a document; the redaction and offline rules
-for an entry's page (`FR-CHECK-062`–`FR-CHECK-065`) apply to it alone.
+An entry block holds its own values: no entry points at a page
+(`FR-CHECK-091`), and one stored before that points at a page reads as a
+plain entry, the page left unchanged (`FR-CHECK-092`). Only a document entry
+of a list document is a document of its own; the redaction and offline rules
+(`FR-CHECK-062`–`FR-CHECK-065`) apply to it alone.
 
 Checklists stored before DR-0060 keep how they were stored: a checklist block
 that names a list document (`checklist.$ref`, and every checklist object of a
@@ -70,17 +70,17 @@ remain references.
 ## Actors
 
 - **Writer** — a member with write access to the page that holds the checklist
-  (or to its list document) and, for an entry that points at a page, to that
-  page; may select, copy, cut, and paste entries.
+  (or to its list document) and, for a document entry of a list document, to
+  that entry's document; may select, copy, cut, and paste entries.
 - **Reader** — a member without one of those write grants; may read and copy
   label text but cannot change entries. Everyone is a reader of a checklist
   view, whatever their access to its source.
 
 ## Definitions
 
-- **Label value** — the rich text stored in the entry's label (its field, or
-  the property of the page it points at). It is copied as text and formatting,
-  not as a reference to the entry.
+- **Label value** — the rich text stored in the entry's label (its field, or,
+  for a document entry of a list document, a property of its document). It is
+  copied as text and formatting, not as a reference to the entry.
 - **Entry block** — an entry that is a block of the page inside its checklist
   block (DR-0060), as opposed to a document entry of a list document.
 - **Nested reference** — a document reference or user mention inside a label
@@ -92,8 +92,8 @@ remain references.
 
 ### Read-only behavior
 
-- **FR-CHECK-001** When the checklist source or an entry's referenced page is
-  not writable, the system shall disable that entry's checkbox and label
+- **FR-CHECK-001** When the checklist source, or a document entry's document,
+  is not writable, the system shall disable that entry's checkbox and label
   editing instead of accepting the change and reporting a read-only error.
 
 ### Selection and clipboard
@@ -208,33 +208,40 @@ remain references.
   change is saved; when the change cannot be written, the entry shall show
   its stored state again. An entry block stores the new state as its
   `checked` field in one update of the page.
-- **FR-CHECK-062** When the values of many entries that point at a page, or
-  of document entries, arrive while a checklist block is shown, the system
-  shall draw the rows that changed together, at most once per frame of the
-  screen, instead of rebuilding every row for each entry that arrived.
-  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no entry points at a page and no checklist lists documents.*
+- **FR-CHECK-062** When the values of many document entries of a list
+  document arrive while a checklist block is shown, the system shall draw
+  the rows that changed together, at most once per frame of the screen,
+  instead of rebuilding every row for each entry that arrived.
+  *Its clause on entries that point at a page is withdrawn with
+  `FR-CHECK-091` (DR-0068); the rest is withdrawn on acceptance of
+  `FR-CHECK-089`.*
 - **FR-CHECK-063** When the connection to the server closes, is lost, or is
-  slow to answer while an entry that points at a page, or a document entry,
-  shows its label and checked state, the system shall keep showing them. An
-  entry block that holds its own values shows them from the page's copy on
-  the device, whatever the connection.
-  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no entry points at a page and no checklist lists documents.*
-- **FR-CHECK-064** When the page an entry points at (or a document entry's
-  document) cannot be read and the entry has nothing to show, the system
-  shall show the entry as not available offline while the connection is
-  offline (`FR-ACCESS-012`) and as loading while it is online, until the
-  server answers. A page whose access the device does not know yet is such a
-  page: the system asks for what it needs to decide, shows the entry as not
-  loaded meanwhile, and decides again when it learns the access.
-  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no entry points at a page and no checklist lists documents.*
-- **FR-CHECK-065** The system shall redact a checklist entry that points at a
-  page, or a document entry, only when the server refuses that page, the
-  server ends the entry's subscription because the page is unavailable, or
-  the device's access model denies it; an entry block that holds its own
-  values is never redacted on its own: it is read with its page. Access the
-  device does not know yet is no denial (`FR-CHECK-064`).
-  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068), but for its rule that an entry
-  block is never redacted on its own: no entry points at a page.*
+  slow to answer while a document entry of a list document shows its label
+  and checked state, the system shall keep showing them. An entry block
+  shows its values from the page's copy on the device, whatever the
+  connection.
+  *Its clause on an entry that points at a page is withdrawn with
+  `FR-CHECK-091` (DR-0068); the rest is withdrawn on acceptance of
+  `FR-CHECK-089`.*
+- **FR-CHECK-064** When a document entry's document cannot be read and the
+  entry has nothing to show, the system shall show the entry as not
+  available offline while the connection is offline (`FR-ACCESS-012`) and
+  as loading while it is online, until the server answers. A document whose
+  access the device does not know yet is such a document: the system shows
+  the entry as not loaded meanwhile, and decides again when it learns the
+  access.
+  *Its clause on the page an entry points at is withdrawn with
+  `FR-CHECK-091` (DR-0068); the rest is withdrawn on acceptance of
+  `FR-CHECK-089`.*
+- **FR-CHECK-065** The system shall redact a document entry of a list
+  document only when the server refuses its document, the server ends the
+  entry's subscription because the document is unavailable, or the device's
+  access model denies it; an entry block is never redacted on its own: it is
+  read with its page. Access the device does not know yet is no denial
+  (`FR-CHECK-064`).
+  *Its clause on an entry that points at a page is withdrawn with
+  `FR-CHECK-091` (DR-0068); on acceptance of `FR-CHECK-089` it keeps only
+  its rule that an entry block is never redacted on its own.*
 - **FR-CHECK-055** When a writer presses Enter in the empty new-entry row at
   the end of a checklist block, after its last entry and that entry's
   indented entries, the system shall close the row and add an empty text
@@ -321,8 +328,9 @@ remain references.
   each label's text, indentation, and checked state; pasting them shall create
   new entries, independent of the entries they came from: an entry taken whole
   is a full copy of that entry's data, and a partly selected entry holds
-  exactly the selected text. An entry taken whole while it points at a page
-  is pasted as `FR-CHECK-071` says.
+  exactly the selected text. A copied entry that names a page (copied
+  before `FR-CHECK-091`) is pasted as a new entry with its copied label and
+  checked state; the page it names is not read or changed.
 - **FR-CHECK-041** A checklist created by pasting into the page text shall be
   presented and edited as a checklist of that page, not as a view of another
   page.
@@ -341,8 +349,8 @@ remain references.
   checklist: a checklist stored in a list document by copying the list and
   all of its entries with one all-or-nothing request; a checklist of entry
   blocks by writing copies of its entries, with their labels, checked
-  states, indentation, and the pages they point at, as entry blocks of the
-  page in one write of the page, making no document and leaving the viewed
+  states, and indentation, as entry blocks of the page in one write of the
+  page, making no document and leaving the viewed
   page unchanged.
 - **FR-CHECK-044** When this session changes the entries of a checklist, the
   system shall show the change at once and shall not replace it with an
@@ -362,9 +370,13 @@ remain references.
   on the label around it that is as tall as the row, the system shall leave
   the selection where it was, whether or not the pointer moves before it
   lifts.
-- **FR-CHECK-050** When a page whose checklist has an entry pointing at
-  another page is duplicated, the duplicate's entry shall point at that same
-  page, and that page shall not be copied.
+- **FR-CHECK-050** When a page whose checklist of a list document names a
+  document entry placed under another page is duplicated, the duplicate's
+  list shall name that same document, and that document shall not be
+  copied.
+  *Its clause on an entry block that points at a page is withdrawn with
+  `FR-CHECK-091` (DR-0068): such a stored entry comes with the copy of the
+  page and reads as a plain entry there too (`FR-CHECK-092`).*
 - **FR-CHECK-054** Each checklist block of a page shall hold its own entries:
   when a writer adds a checklist with the block menu or a slash command,
   pastes one, or unlinks a view of one, the system shall give that block
@@ -387,19 +399,20 @@ remain references.
   reorders an entry block, or points it at a page, the system shall record
   that change as one step of the page's history, which undo takes back and
   redo makes again, leaving what others changed meanwhile as they left it.
-  *Its clause on pointing an entry at a page is withdrawn on acceptance
-  of `FR-CHECK-089` (DR-0068).*
+  *Its clause on pointing an entry at a page is withdrawn with
+  `FR-CHECK-091` (DR-0068).*
 - **FR-CHECK-070** When a writer adds a checklist with the block menu or a
   slash command, the system shall add the checklist block alone, and every
   entry added to it shall be a block of the page inside that block, written
   with the page, with no document of its own; an entry that points at a page
   is the only entry with a document, that page.
-  *Its clause on an entry that points at a page is withdrawn on
-  acceptance of `FR-CHECK-089` (DR-0068): no entry has a document.*
+  *Its clause on an entry that points at a page is withdrawn with
+  `FR-CHECK-091` (DR-0068): no entry block has a document.*
 - **FR-CHECK-071** When a user copies or cuts a whole entry that points at a
   page and pastes it into a checklist or into page text, the pasted entry
   shall point at that same page, and the system shall not copy the page.
-  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no entry points at a page.*
+  *Withdrawn with `FR-CHECK-091` (DR-0068): no entry points at a page; a
+  copied entry that names one is pasted as `FR-CHECK-040` says.*
 - **FR-CHECK-072** When a writer stops an entry block pointing at a page from
   the entry's editor, the system shall keep the label and checked state the
   entry showed when the writer did so as the entry's own values, the label
@@ -407,7 +420,8 @@ remain references.
   entry, never as markup), in one write of the page and one step of its
   history, shall leave the page it pointed at unchanged, and shall offer that
   action only while the entry points at a page.
-  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no entry points at a page.*
+  *Withdrawn with `FR-CHECK-091` (DR-0068): no entry points at a page, and
+  one stored before reads as a plain entry (`FR-CHECK-092`).*
 - **FR-CHECK-073** When a field of an entry block holds a value of another
   type than its own, or is missing, the system shall show the entry with
   that field's zero value (not ticked, no label, not indented) and leave the
@@ -430,20 +444,21 @@ remain references.
 - **FR-CHECK-077** When a writer pastes entries that point at pages into a
   checklist stored in a list document, the system shall leave out each entry
   whose page the list already names or an earlier pasted entry names.
-  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no checklist is stored in a list document.*
+  *Withdrawn with `FR-CHECK-091` (DR-0068): only an entry that pointed at a
+  page was copied naming one, and a copied entry that names a page is
+  pasted as a new entry from its label (`FR-CHECK-040`).*
 - **FR-CHECK-078** When a writer removes, indents, moves, or stops pointing an
   entry block that points at a page the writer may read but not change, the
   system shall allow it when the writer may change the open page; ticking the
   entry or editing its label needs the writer to be able to change the page
   it points at.
-  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no entry points at a page.*
+  *Withdrawn with `FR-CHECK-091` (DR-0068): no entry points at a page.*
 
 ### Labels stored as rich text (proposed, DR-0068)
 
 These requirements are proposed. When they are accepted, an entry's `label`
 is no field of its block: `FR-CHECK-067` merges two relabels of one entry by
-their edits, `FR-CHECK-072` keeps the label it showed as the entry's own
-rich text, and `FR-CHECK-073` no longer reads a label of another type from a
+their edits, and `FR-CHECK-073` no longer reads a label of another type from a
 field (a label with no stored text reads as empty). `FR-CHECK-069` records a
 relabel as the steps of the label's own editor, taken as the label is typed
 (`FR-CHECK-087`), in the page's undo order; once the entry is removed and
@@ -485,26 +500,42 @@ it was when removed (DR-0068, settled by its spike).
   the system shall show the first in the labels root as the entry's label,
   and a label editor bound to another shall rebind to it.
 
-### Entries are plain blocks (proposed, DR-0068)
+### Entries are plain blocks (DR-0068)
 
-These requirements are proposed and are accepted by DR-0068's package 6a.
-Linking a page from an entry is removed: when they are accepted,
-`FR-CHECK-062`–`064`, `071`–`072`, and `077`–`078` are withdrawn,
+Linking a page from an entry is removed by DR-0068's package 6a-1a, which
+accepts `FR-CHECK-091` and `FR-CHECK-092`. With them `FR-CHECK-071`,
+`FR-CHECK-072`, `FR-CHECK-077`, and `FR-CHECK-078` are withdrawn,
+`FR-CHECK-062`–`065` keep only document entries of list documents,
+`FR-CHECK-050` keeps only list documents, `FR-CHECK-069`–`070` lose their
+clauses on an entry that points at a page, the automation requirements that
+read such entries lose those clauses (`FR-AUTO-040`, `FR-AUTO-041`,
+`FR-AUTO-044`, `FR-AUTO-083`; `FR-AUTO-088` is withdrawn, marked in
+[`automations.spec.md`](../../../../../crates/planrs-automation/automations.spec.md)),
+and `FR-COLLAB-040`–`041` lose their clauses on an entry's `page`
+([product.spec.md](../../../../../docs/specs/product.spec.md)).
+
+`FR-CHECK-089` and `FR-CHECK-090` stay proposed, narrowed to list
+documents: they wait for the user's answer on canvas checklist objects,
+which are checklists of list documents (convert them, remove them, or
+exempt them). When they are accepted, `FR-CHECK-062`–`064` are withdrawn,
 `FR-CHECK-065` keeps only its rule that an entry block is never redacted on
-its own, `FR-CHECK-069`–`070` lose their clauses on an entry that points at
-a page, the Definitions lose the page an entry points at and the document
-entry of a list document, and the automation requirements that read such
-entries lose those clauses (`FR-AUTO-040`–`042`, `FR-AUTO-044`,
-`FR-AUTO-083`, `FR-AUTO-088`, marked in
-[`automations.spec.md`](../../../../../crates/planrs-automation/automations.spec.md)).
+its own, the Definitions lose the document entry of a list document, and
+`FR-AUTO-040`, `FR-AUTO-042`, and `FR-AUTO-044` lose their clauses on a
+list of other documents.
 
-- **FR-CHECK-089** (proposed, DR-0068) A checklist entry shall be a block of
-  the page that holds its own tick and label: the system shall offer no way
-  to point an entry at a page or to keep a checklist in a list document.
-- **FR-CHECK-090** (proposed, DR-0068) When a page holds a checklist entry
-  stored before that points at a page, or a document entry of a list
-  document, the system shall not read it and shall leave the page it
-  pointed at unchanged.
+- **FR-CHECK-089** (proposed, DR-0068) The system shall offer no way to
+  keep a checklist in a list document. *Waits for the user's answer on
+  canvas checklist objects.*
+- **FR-CHECK-090** (proposed, DR-0068) When a page holds a checklist of a
+  list document stored before, the system shall not read its document
+  entries and shall leave their documents unchanged. *Waits for the user's
+  answer on canvas checklist objects.*
+- **FR-CHECK-091** (DR-0068) The system shall offer no way to point a
+  checklist entry at a page: an entry block holds its own tick and label.
+- **FR-CHECK-092** (DR-0068) When a page holds an entry block stored before
+  `FR-CHECK-091` that points at a page, the system shall read it as a plain
+  entry, with its own tick and label where it holds them and empty where it
+  does not, and shall leave the page it pointed at unchanged.
 
 ## Out of scope
 
@@ -589,9 +620,7 @@ entries lose those clauses (`FR-AUTO-040`–`042`, `FR-AUTO-044`,
   `blockChecklists.svelte.ts` listens to the source section and each item page so an open view follows the
   source without a reload. `checklistEntryBlockViews.test.ts` changes an
   entry's label and tick on the viewed page and finds the view's row
-  changed, with no reload, and an entry that points at a page showing that
-  page's values once they arrive (`viewSourceBlocksInside`,
-  `FR-SECTION-117`).
+  changed, with no reload (`viewSourceBlocksInside`, `FR-SECTION-117`).
 - `FR-CHECK-051` — `selectionStops.test.ts` walks a selection focus backward
   and forward over text blocks and labels, asserting the order, that a table is
   skipped, that an emoji of several code points and a reference each count as
@@ -650,8 +679,8 @@ entries lose those clauses (`FR-AUTO-040`–`042`, `FR-AUTO-044`,
   checked states, and indents (`pageSectionsFromClipboard`,
   `newChecklistEntryBlocks` in `checklistClipboard.ts`); the page editor adds
   them in the transaction that adds the block (`insertPageSections` in
-  `RichTextEditor.svelte`, `addPageBlocks` and `registerEntryPages` in
-  `pageBlocks.ts`), so one undo takes all of it back.
+  `RichTextEditor.svelte`, `addPageBlocks` in `pageBlocks.ts`), so one undo
+  takes all of it back.
 - `FR-CHECK-046` — `PageSections.view.browser.test.ts` renders a view for a
   writer of the page and the source and asserts disabled checkboxes,
   non-editable labels, no edit or remove action, that a real press on the
@@ -728,11 +757,6 @@ entries lose those clauses (`FR-AUTO-040`–`042`, `FR-AUTO-044`,
   `referenceAccessBatch.test.ts`: offline, an entry the member can read under
   the saved offline access snapshot is not redacted by the device's access
   model, and one under a page never shared with them is. DR-0054.
-  `FR-CHECK-062`–`FR-CHECK-065` for an entry block that points at a page:
-  the same subscriptions read that page (`watchEntryPages` and
-  `checklistEntryItems`, keyed by the page);
-  `checklistEntryBlockViews.test.ts` shows such an entry not loaded until its
-  page's values arrive, then with them.
 - `FR-CHECK-058` — `checklistEntries.test.ts` marks an entry while its write
   is held open and finds it marked at once with every row still shown, and
   still so once the write and the entry's reread are done; a write that
@@ -829,7 +853,7 @@ entries lose those clauses (`FR-AUTO-040`–`042`, `FR-AUTO-044`,
   `checklistPaste.ts`). `checklistPaste.test.ts` ("unlinking a view of a
   checklist of entry blocks") unlinks a view of a checklist of entry blocks
   and finds the block a checklist holding copies of the viewed entries under
-  new ids (one pointing at the same page, registered), sent as one update
+  new ids, sent as one update
   with no document batch, made a view again by one undo and a checklist again
   by redo (`unlinkEntryChecklist`).
 - `FR-CHECK-044` — verified in the running app: six of six pastes followed by
@@ -843,9 +867,9 @@ entries lose those clauses (`FR-AUTO-040`–`042`, `FR-AUTO-044`,
 - `FR-CHECK-048` — `deepClone.test.ts` clones the entries placed under the
   page and under its pasted list, once each however many blocks show the
   list; a page whose checklist holds entry blocks is planned as the page
-  alone, and its copy holds the same entries with their fields and the
-  register of the page an entry points at ("copies a checklist of entry
-  blocks with the page"), since the server clones the page's whole state.
+  alone, and its copy holds the same entries with their fields ("copies a
+  checklist of entry blocks with the page"), since the server clones the
+  page's whole state.
   An entry is placed under the checklist that receives it by
   `createChecklistEntry` in `checklistEntries.svelte.ts` and by
   `pasteChecklist` and `unlinkChecklistBlock` in `checklistPaste.ts`; the demo
@@ -869,10 +893,8 @@ entries lose those clauses (`FR-AUTO-040`–`042`, `FR-AUTO-044`,
   the checkbox and leave the selection alone, where a press that moved used
   to leave it in front of the checkbox (the `mousedown` listener in
   `ChecklistBlock.svelte`).
-- `FR-CHECK-050` — `deepClone.test.ts` leaves an entry that points at a
-  document placed elsewhere naming that document, for a list document's
-  entry and for an entry block that points at a page, and clones neither
-  page.
+- `FR-CHECK-050` — `deepClone.test.ts` leaves a list document's entry
+  placed elsewhere named by the duplicate's list, and does not clone it.
 - `FR-CHECK-054` — `checklistPaste.test.ts` makes two checklist blocks with
   `newChecklistBlock` and asserts each is a block of its own with no list
   (`FR-CHECK-070`), also on a page whose own `checklist` section holds
@@ -899,8 +921,7 @@ entries lose those clauses (`FR-AUTO-040`–`042`, `FR-AUTO-044`,
   entries") undoes and redoes an added entry, a tick and a label, the
   removal of a ticked and indented entry (back whole, in its place), a
   reorder, and an indent, each one step of the page's history
-  (`pushPageHistory`); pointing an entry at a page is a step too
-  (`saveChecklistEntryEditor` in `checklistEntryEditor.svelte.ts`).
+  (`pushPageHistory`).
 - `FR-CHECK-070` — `checklistPaste.test.ts` and `checklistEntryBlocks.test.ts`
   make a new checklist as the block alone with no document batch, and add its
   entries as blocks of the page inside it with no document of their own
@@ -909,37 +930,12 @@ entries lose those clauses (`FR-AUTO-040`–`042`, `FR-AUTO-044`,
   places and fields in one transaction of the editor's copy, as the core
   reads them, and takes them back with the editor's undo (`addPageBlocks` in
   `pageBlocks.ts`).
-- `FR-CHECK-071` — `checklistClipboard.test.ts` round-trips the page a
-  copied entry pointed at (`page` of `ChecklistClipboardEntry`, filled by
-  `clipboardEntries` in `ChecklistBlock.svelte` for a whole entry block that
-  points at a page) and makes an entry block pointing at it
-  (`clipboardEntryBlocks`); `checklistPaste.test.ts` pastes such an entry
-  into a checklist of entry blocks and finds a new entry pointing at the same
-  page, registered for its properties, with no document batch. A checklist
-  stored in a list document names the page itself
-  (`planPastedChecklistEntries` in `checklistPaste.ts`).
-- `FR-CHECK-072` — `checklistEntryBlocks.test.ts` ("an entry block that
-  points at a page") stops two entries pointing at one page from the entry
-  editor: each keeps the label and checked state it showed as its own
-  values, the page stays in the page's register while the other entry still
-  points at it and leaves it after, and one undo points the entry at the page
-  again (`unpointChecklistEntryEditor` in `checklistEntryEditor.svelte.ts`,
-  `unpointChecklistEntry` in `blockChecklists.svelte.ts`).
-  `PageChecklistEntryEditor.test.ts` renders the editor for an entry holding
-  its own values (no "Stop using page" button) and for one pointing at a
-  page, whose button (`type="button"`, `ChecklistEntryEditorPanel.svelte`)
-  makes it hold what it showed.
-  The label is the text the entry shows when the button is pressed, escaped
-  as rich text: `checklistEntryBlocks.test.ts` ("stops pointing with the
-  title as it reads") stops an entry whose page is titled `x <y> & z` and
-  finds that text as its label (`unpointChecklistEntryEditor`).
+- `FR-CHECK-071`, `FR-CHECK-072` — withdrawn with `FR-CHECK-091`; their
+  tests went with the code they covered.
 - `FR-CHECK-064`, `FR-CHECK-065` for access the device does not know yet:
-  `checklistEntryBlockViews.test.ts` ("an entry whose page's access is not
-  known yet") shows an entry pointing at such a page as not loaded and not
-  redacted, asks for that page's access, and shows its values once the
-  access is known, deciding access with the real model (`entryAccess` and
-  `syncBlockChecklistItemSockets` in `blockChecklists.svelte.ts`,
-  `ensureReferenceMetadata` in `access.svelte.ts`).
+  the test covered an entry that pointed at a page and went with
+  `FR-CHECK-091`; a document entry's access is decided by `entryAccess` in
+  `blockChecklists.svelte.ts`, with no test of its own for that case yet.
 - `FR-CHECK-073` — `checklistView.test.ts` ("shows an entry field of another
   type as its zero value"); `blockFields.test.ts` reads entries whose fields
   hold arbitrary values (a seeded generator, `web/src/test/arbitraryJson.ts`)
@@ -963,14 +959,8 @@ entries lose those clauses (`FR-AUTO-040`–`042`, `FR-AUTO-044`,
   it, each as one update of the page, and an automation watching the
   checklist runs once for each (`writeEntryChecklist` in
   `blockChecklists.svelte.ts`).
-- `FR-CHECK-077` — `checklistPaste.test.ts` ("leaves out pages the list names
-  already") pastes entries pointing at a page the list names and at one page
-  twice, and finds each page named once (`planPastedChecklistEntries` in
-  `checklistPaste.ts`).
-- `FR-CHECK-078` — `checklistEntryBlockViews.test.ts` ("an entry pointing at
-  a page the writer cannot change") removes, indents, moves, and stops
-  pointing such an entry, and cannot tick it or edit its label
-  (`checklistItemCanWrite`, `checklistItemCanTick` in `access.svelte.ts`).
+- `FR-CHECK-077`, `FR-CHECK-078` — withdrawn with `FR-CHECK-091`; their
+  tests went with the code they covered.
 - `FR-CHECK-083`–`FR-CHECK-084` (proposed, DR-0068) — tests to come with the
   record's packages 4 and 5: `ChecklistBlock.resilience.browser.test.ts` (a
   label holding an unknown element shows read-only as its text, the next
@@ -992,9 +982,25 @@ entries lose those clauses (`FR-AUTO-040`–`042`, `FR-AUTO-044`,
   `ChecklistBlock.focus.browser.test.ts` (typing writes without a blur, and
   an entry removed by a peer while its label is edited unmounts the editor
   and writes nothing).
-- `FR-CHECK-089`–`FR-CHECK-090` (proposed, DR-0068) — tests to come with
-  the record's package 6a: the entry's editor and the block menu offer no
-  link to a page (`FR-CHECK-089`); in `src/crdt.rs` and
-  `blockChecklists.svelte.test.ts`, a page holding an entry that points at
-  a page and a checklist of a list document shows its entry blocks only,
-  and the page pointed at is unchanged (`FR-CHECK-090`).
+- `FR-CHECK-089`–`FR-CHECK-090` (proposed, DR-0068) — tests to come when
+  the user answers on canvas checklist objects: no checklist of a list
+  document is offered, and one stored before is not read.
+- `FR-CHECK-091` — `ChecklistBlock.test.ts` ("offers no edit for an entry
+  block") draws an entry block's row with Remove and no "Edit entry", and a
+  document entry's row with both (`ChecklistRowContent.svelte`);
+  `checklistEntryBlocks.test.ts` ("opens no editor for an entry block")
+  finds that the entry editor does not open for one
+  (`openEditChecklistEntryEditor` in `checklistEntryEditor.svelte.ts`).
+- `FR-CHECK-092` — in `src/crdt.rs`, `an_entrys_page_is_never_read` reads
+  a stored `page`, in an entry's record (whatever it holds) or as a field,
+  in none of `block`, `blocks_inside`, and the entries an automation reads,
+  and the entry with its own tick and label or empty;
+  `an_entry_that_pointed_at_a_page_runs_inside_the_write` runs an
+  automation over a checklist holding one inside the write, and on a
+  schedule, writing this page only. On the web,
+  `checklistEntryBlocks.test.ts` ("an entry stored pointing at a page")
+  shows it as a plain row with its own values and ticks it as a field of
+  its block, the page it pointed at neither read nor written;
+  `checklistClipboard.test.ts` and `checklistPaste.test.ts` paste a copied
+  entry that names a page as a new entry with its label and tick, into a
+  checklist of entry blocks and into a list document, naming no page.
