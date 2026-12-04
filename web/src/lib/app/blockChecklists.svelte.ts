@@ -19,6 +19,7 @@ import {
   setBlockFields,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
+import { isEntryBlock } from '@/lib/models/blockFields'
 import {
   checklistEntryMapping,
   checklistEntryPage,
@@ -1045,8 +1046,10 @@ function writeEntryChecklist(
         },
       })
     }
-    // What keeps its order stays; the rest goes before what follows it,
-    // from the last entry up, so what follows is already in its place.
+    // What keeps its order stays; the rest of the entries already there goes
+    // before the one that follows it, from the last entry up, so what
+    // follows is already in its place. A run of entries that move together
+    // (one with the ones indented under it) is one move.
     const basePlace = new Map(base.map((annotation, at) => [annotation.$ref as string, at]))
     const stays = longestOrdered(
       shown.filter((entry) => !entry.add && basePlace.has(entry.id)),
@@ -1062,21 +1065,9 @@ function writeEntryChecklist(
     }
     for (let at = shown.length - 1; at >= 0; at -= 1) {
       const entry = shown[at]
-      if (!entry) continue
+      if (!entry || entry.add) continue
       if (stays.has(entry)) {
         move()
-      } else if (entry.add) {
-        move()
-        const { indent: _indent, parent: _parent, ...whole } = entry.add
-        made(
-          document.addBlock(
-            JSON.stringify(entry.indent > 0 ? { ...whole, indent: entry.indent } : whole),
-            following,
-            parent,
-          ),
-        )
-        const page = checklistEntryPage(whole.page)
-        if (page) made(document.setReference(page.$ref, 'properties'))
       } else {
         if (moving.length === 0) movingBefore = following
         moving.unshift(entry.id)
@@ -1084,6 +1075,29 @@ function writeEntryChecklist(
       following = entry.id
     }
     move()
+    // FR-CHECK-076: every entry the change adds is added in one write, so
+    // an automation that watches the checklist runs once for them. Each goes
+    // before the entry that follows it, the last first, so that one is there
+    // already.
+    const adds: Array<{ block: CoreBlock; parent: string; before: string | null }> = []
+    for (let at = shown.length - 1; at >= 0; at -= 1) {
+      const entry = shown[at]
+      if (!entry?.add) continue
+      const { indent: _indent, parent: _parent, ...whole } = entry.add
+      adds.push({
+        block: entry.indent > 0 ? { ...whole, indent: entry.indent } : whole,
+        parent,
+        before: shown[at + 1]?.id ?? null,
+      })
+    }
+    if (adds.length > 0) made(document.addBlocks(JSON.stringify(adds)))
+    const pages = new Set(
+      adds.flatMap(({ block }) => {
+        const page = isEntryBlock(block) ? checklistEntryPage(block.page) : null
+        return page ? [page.$ref] : []
+      }),
+    )
+    for (const page of pages) made(document.setReference(page, 'properties'))
     for (const entry of shown) {
       if (entry.add) continue
       const was = baseById.get(entry.id)

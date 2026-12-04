@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DocumentSocket } from '@/lib/api/socket'
 import {
   initWasm,
+  parseSnapshot,
   readBlock,
   readBlocksInside,
   WasmCrdtDocument,
@@ -10,6 +11,7 @@ import type {
   ChecklistEntryEditor,
   ChecklistItemState,
 } from '@/lib/models/checklist'
+import { moveChecklistSubtree } from '@/lib/models/checklistIndent'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import { type DocumentId, newDocumentId, newSectionId } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
@@ -61,7 +63,7 @@ const { handleChecklistReorderKeydown, indentChecklistItem } = await import(
 )
 const { stepPageHistory } = await import('./pageHistory')
 const { workspace } = await import('./connection.svelte')
-const { newChecklistBlock } = await import('./checklistPaste')
+const { newChecklistBlock, pasteChecklistEntries } = await import('./checklistPaste')
 const { noticesState, clearNotices } = await import('./notices.svelte')
 
 /** One device's copy of the page, and the updates it sent. */
@@ -454,5 +456,69 @@ describe('an entry block that points at a page', () => {
     await stepPageHistory('redo')
     expect(readBlock(copy.document, 'e2')?.page ?? null).toBeNull()
     expect(register()).toEqual({})
+  })
+})
+
+describe('one action is one update of the page', () => {
+  /**
+   * An automation of the page that counts its runs in `Runs` whenever the
+   * checklist's members change: they are got, lost, or moved.
+   */
+  function countRuns(copy: Copy): () => unknown {
+    const document = copy.document
+    document.setProperty('Runs', JSON.stringify({ type: 'integer', value: 0 }))
+    document.setAutomation(
+      'count',
+      JSON.stringify({
+        name: 'Count',
+        enabled: true,
+        context: {
+          tasks: {
+            kind: 'list',
+            block: checklist,
+            in_page: true,
+            fields: { checked: { name: 'checked', type: 'boolean' }, label: { name: 'label', type: 'string' } },
+          },
+          runs: { kind: 'property', name: 'Runs', type: 'integer' },
+        },
+        when: [{ kind: 'changed', handle: 'tasks' }],
+        if: [],
+        // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
+        then: [{ kind: 'set', handle: 'runs', value: 'runs + 1' }],
+      }),
+    )
+    document.takeAutomationRuns()
+    document.takeLocalChanges()
+    refreshSnapshot()
+    return () => (parseSnapshot(document).properties.Runs as { value?: unknown } | undefined)?.value
+  }
+
+  // FR-CHECK-076
+  it('pastes several entries and moves an entry with the ones under it, each as one update that runs a watching automation once', async () => {
+    const copy = checklistPage(['<p>One</p>', '<p>Two</p>'])
+    const runs = countRuns(copy)
+
+    pasteChecklistEntries(
+      row('e1'),
+      [
+        { html: '<p>A</p>', text: 'A' },
+        { html: '<p>B</p>', text: 'B', indent: 1 },
+        { html: '<p>C</p>', text: 'C', indent: 1 },
+      ],
+      checklist,
+    )
+    expect(labels(copy)).toEqual(['<p>One</p>', '<p>A</p>', '<p>B</p>', '<p>C</p>', '<p>Two</p>'])
+    expect(entries(copy).map((entry) => entry.indent)).toEqual([0, 0, 1, 1, 0])
+    expect(copy.sent).toHaveLength(1)
+    expect(runs()).toBe(1)
+
+    // A with B and C under it goes after Two.
+    const list = checklistListFor(checklist)
+    const moved = moveChecklistSubtree(list, 1, list.length)
+    if (!moved) throw new Error('no move')
+    expect(await setChecklistList(checklist, moved)).toBe(true)
+    expect(labels(copy)).toEqual(['<p>One</p>', '<p>Two</p>', '<p>A</p>', '<p>B</p>', '<p>C</p>'])
+    expect(copy.sent).toHaveLength(2)
+    expect(runs()).toBe(2)
   })
 })
