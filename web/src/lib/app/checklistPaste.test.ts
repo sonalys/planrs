@@ -26,9 +26,9 @@ import { routingState } from './routing.svelte'
 /*
  * FR-CHECK-054, FR-CHECK-070, DR-0060: every checklist block made from the
  * block menu or a slash command holds entries of its own: as blocks inside
- * it, in the page, so the block alone is the new checklist. On a page made
- * before FR-CHECK-054 whose own checklist section still holds entries, it
- * names an empty list of its own, a part of the page, as before.
+ * it, in the page, so the block alone is the new checklist, also on a page
+ * whose own `checklist` section still holds entries (DR-0037: no block shows
+ * that section).
  *
  * FR-CHECK-043, FR-CHECK-011: entries pasted into a checklist of entry
  * blocks are new entry blocks of the page, written with it, and one undo
@@ -134,8 +134,9 @@ describe('newChecklistBlock', () => {
     expect(batches).toEqual([])
   })
 
-  // FR-CHECK-054: a page that still shows its own checklist section.
-  it('gives each new checklist block a list of its own on a page whose own checklist holds entries', async () => {
+  // FR-CHECK-054, FR-CHECK-070: a page's own `checklist` section is shown by
+  // no block (DR-0037), so it changes nothing.
+  it('makes each new checklist block alone on a page whose own checklist section holds entries', async () => {
     routingState.selectedId = PAGE
     pageDocumentState.snapshot = {
       shape: null,
@@ -152,20 +153,10 @@ describe('newChecklistBlock', () => {
     const first = newChecklistBlock(newSectionId())
     const second = newChecklistBlock(newSectionId())
 
-    const firstList = first.checklist?.$ref
-    const secondList = second.checklist?.$ref
-    expect(firstList).toBeTruthy()
-    expect(secondList).toBeTruthy()
-    expect(firstList).not.toBe(secondList)
-
-    await vi.waitFor(() => expect(batches).toHaveLength(2))
-    // Each list is made with no entries, as a part of the open page.
-    for (const [index, list] of [firstList, secondList].entries()) {
-      const operations = batches[index] ?? []
-      expect(operations).toHaveLength(1)
-      expect(operations[0]?.id).toBe(list)
-      expect(operations[0]?.properties).toMatchObject({ parent: PAGE })
-    }
+    expect(first).toEqual({ id: first.id, type: 'checklist' })
+    expect(second).toEqual({ id: second.id, type: 'checklist' })
+    await Promise.resolve()
+    expect(batches).toEqual([])
   })
 })
 
