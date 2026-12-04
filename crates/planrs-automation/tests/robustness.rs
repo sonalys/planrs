@@ -188,6 +188,20 @@ const TOKENS: &[&str] = &[
     "before",
     "after",
     "hours",
+    // FR-AUTO-101–FR-AUTO-106: the list and number functions.
+    "sum",
+    "avg",
+    "median",
+    "percentile",
+    "sort",
+    "sort_by",
+    "reverse",
+    "unique",
+    "take",
+    "skip",
+    "ceil",
+    "clamp",
+    "mod",
     // spaces and odd characters
     " ",
     " ",
@@ -234,6 +248,13 @@ const VALID: &[&str] = &[
     "entry.checked && old.entry.label != entry.label",
     "trigger.added.len() > 0 && trigger.removed.len() == 0",
     "(trigger.added + trigger.removed)[0].label",
+    // FR-AUTO-101–FR-AUTO-106: aggregates, shaping, and number helpers.
+    "tasks.sum(|t| if t.checked { 1 } else { 0 }) > 0",
+    "tags.sort().reverse().take(2).count() + count.clamp(0, 3)",
+    "[count, 2.5, ()].max() ?? 0 > round(1.25, 1)",
+    "tasks.sort_by(|t| t.label).skip(1).map(|t| t.label).unique().count()",
+    "[now, today].min().before(now) && mod(count, 7) == floor(count / 7.0)",
+    "tasks.percentile(90, |t| t.label.len()) ?? 0.0 > tasks.median(|t| t.label.len()) ?? 0.0",
 ];
 
 fn random_expression(rng: &mut Rng) -> String {

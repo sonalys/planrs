@@ -568,6 +568,9 @@ fn extreme(values: &[Dynamic], largest: bool) -> Dynamic {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::time::{Duration, Instant};
+
     use rhai::Dynamic;
     use serde_json::{Value, json};
 
@@ -847,6 +850,130 @@ mod tests {
             ),
         ] {
             assert_eq!(value(expression), expected, "{expression}");
+        }
+    }
+
+    // NFR-AUTO-002, FR-AUTO-101–FR-AUTO-106: every list and number
+    // function, given extreme, mixed, missing, and wrong arguments (lambdas
+    // among them) in a seeded random order, ends soon with a value or an
+    // error, never a panic; nothing a member writes allocates by a number.
+    #[test]
+    fn random_arguments_never_panic_and_end() {
+        const NAMES: &[&str] = &[
+            "sum",
+            "avg",
+            "min",
+            "max",
+            "median",
+            "percentile",
+            "sort",
+            "sort_by",
+            "reverse",
+            "unique",
+            "take",
+            "skip",
+            "floor",
+            "ceil",
+            "abs",
+            "clamp",
+            "round",
+            "mod",
+        ];
+        const RECEIVERS: &[&str] = &[
+            "[]",
+            "()",
+            "[1, 2.5, -3, 0]",
+            "[9223372036854775807, 9223372036854775807, -9223372036854775807 - 1]",
+            "[1e308, 1e308 * 10, -1e308, 0.0 / 0.0]",
+            "[(), \"a\", today, time.hour, true, [1], #{ a: 1 }, 2]",
+            "[today, now, time.date(1, 1, 1), time.unix(253402300799)]",
+            "[time.hour * 2562047788015, -time.hour * 2562047788015, time.millisecond]",
+            "[\"b\", \"é\", \"😀\", \"\", \"a\"]",
+            "[[3, 1], [2], []]",
+            "[#{ n: 2 }, #{ n: 1 }, #{}]",
+            "7",
+            "-7.5",
+            "(-9223372036854775807 - 1)",
+            "(1e308 * 10)",
+            "(0.0 / 0.0)",
+            "\"a\"",
+        ];
+        const ARGS: &[&str] = &[
+            "()",
+            "0",
+            "-1",
+            "2",
+            "9223372036854775807",
+            "-9223372036854775807 - 1",
+            "1e18",
+            "1e308",
+            "1e308 * 10",
+            "-(1e308 * 10)",
+            "0.0 / 0.0",
+            "0.5",
+            "1000000000",
+            "-1000000000",
+            "\"a\"",
+            "today",
+            "time.hour",
+            "[1]",
+            "#{}",
+            "true",
+            "|x| x",
+            "|x| x * 2",
+            "|x| x * time.hour",
+            "|x| ()",
+            "|x| \"a\"",
+            "|x| x.n",
+            "|x| today",
+            "|a, b| a",
+        ];
+        let mut state: u64 = 0x5eed_1234_abcd_0004;
+        let mut below = |count: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % count as u64).unwrap()
+        };
+        // A list as long as the engine lets a list literal be, of mixed kinds.
+        let long = format!(
+            "[{}]",
+            (0..999)
+                .map(|index| match index % 4 {
+                    0 => format!("{}", 1_000 - index),
+                    1 => format!("{index}.5"),
+                    2 => format!("\"{}\"", index % 7),
+                    _ => "()".to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        // The longest list sorts, by itself and by a key, and loses its
+        // repeats.
+        assert_eq!(value(&format!("{long}.sort().count()")), json!(999));
+        assert_eq!(value(&format!("{long}.sort().first()")), json!(1.5));
+        assert_eq!(value(&format!("{long}.sort().last()")), json!("4"));
+        assert_eq!(value(&format!("{long}.sort_by(|x| x).count()")), json!(999));
+        assert_eq!(value(&format!("{long}.unique().count()")), json!(508));
+        assert_eq!(value(&format!("{long}.max()")), json!(1000.0));
+        let mut receivers: Vec<&str> = RECEIVERS.to_vec();
+        receivers.push(&long);
+        for _ in 0..3_000 {
+            let receiver = receivers[below(receivers.len())];
+            let name = NAMES[below(NAMES.len())];
+            let count = below(4);
+            let args: Vec<&str> = (0..count).map(|_| ARGS[below(ARGS.len())]).collect();
+            let expression = format!("{receiver}.{name}({})", args.join(", "));
+            let started = Instant::now();
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                run(&expression, &[]).map(|given| from_script(&given))
+            }));
+            assert!(outcome.is_ok(), "{expression} panicked");
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "{expression} took {:?}",
+                started.elapsed()
+            );
         }
     }
 }

@@ -1133,7 +1133,13 @@ and loses, is
   checklists of the page with entries that point at pages, members before
   and after a change (reordered, one added, one taken out), and a
   definition that writes only blocks' fields (10,000 rounds found none,
-  2026-12-04). `a_panic_is_contained_as_an_error` in the crate;
+  2026-12-04). The list and number functions (`FR-AUTO-101`–`FR-AUTO-106`)
+  are among the tokens and the sound expressions, and
+  `random_arguments_never_panic_and_end` in `src/dsl/service/lists.rs`
+  runs each with seeded extreme, mixed, missing, and wrong arguments and
+  lambdas (a 999-item list sorted, by a key, and without repeats among
+  them), each ending within two seconds without a panic.
+  `a_panic_is_contained_as_an_error` in the crate;
   the server reads and runs automations through `contained`
   (`src/ports/repository.rs`, `run_automation` in `src/crdt.rs`).
 - `NFR-AUTO-001` —
