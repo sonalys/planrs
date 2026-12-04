@@ -18,6 +18,7 @@ import {
   sectionIdAt,
   sectionRange,
   serializeFlowSections,
+  widgetKind,
 } from './virtualSections'
 
 /*
@@ -99,6 +100,41 @@ describe('flowDocumentJSON', () => {
     expect(heading?.type.name).toBe('heading')
     expect(heading?.attrs.level).toBe(3)
     expect(heading?.textContent).toBe('')
+  })
+})
+
+describe('stored values of another type', () => {
+  // FR-SECTION-120: another writer may store any value in a block; a text or
+  // heading block shows it as no text, and a level of another type as 2.
+  it('reads a value or level of another type as its zero value', () => {
+    const odd = [42, { html: '<p>x</p>' }, ['a'], null, true]
+    for (const value of odd) {
+      const page = documentFrom([
+        { id: 't', type: 'text', value } as unknown as FlowSectionInput,
+        {
+          id: 'h',
+          type: 'heading',
+          value,
+          level: value,
+        } as unknown as FlowSectionInput,
+      ])
+      expect(page.child(0).textContent).toBe('')
+      expect(page.child(1).textContent).toBe('')
+      expect(page.child(1).attrs.level).toBe(2)
+      expect(page.child(1).firstChild?.attrs.level).toBe(2)
+    }
+    for (const level of ['3', 0, 7, 2.5, Number.NaN]) {
+      const page = documentFrom([
+        {
+          id: 'h',
+          type: 'heading',
+          value: 'Title',
+          level,
+        } as unknown as FlowSectionInput,
+      ])
+      expect(page.child(0).attrs.level).toBe(2)
+      expect(page.child(0).textContent).toBe('Title')
+    }
   })
 })
 
@@ -218,6 +254,33 @@ describe('opaque section widgets', () => {
       id: 'w1',
       kind: 'checklist',
     })
+  })
+
+  // FR-SECTION-118
+  it('keeps a block of an unknown type apart, never as a checklist', () => {
+    const page = documentFrom([
+      { id: 'u1', type: 'widget', widget: 'future' },
+      { id: 'u2', type: 'widget', widget: 'entry' },
+      { id: 't1', type: 'text', value: '<p>After</p>' },
+    ])
+    expect(page.child(0).attrs).toEqual({ id: 'u1', kind: 'future' })
+    expect(page.child(1).attrs).toEqual({ id: 'u2', kind: 'entry' })
+    expect(serializeFlowSections(page).slice(0, 2)).toEqual([
+      { id: 'u1', type: 'widget', value: '', widget: 'future' },
+      { id: 'u2', type: 'widget', value: '', widget: 'entry' },
+    ])
+    // A type that is no text or is empty is still a widget, never text.
+    expect(widgetKind(undefined)).toBe('unknown')
+    expect(widgetKind('')).toBe('unknown')
+    expect(widgetKind(7)).toBe('unknown')
+    const container = document.createElement('div')
+    const element = document.createElement('section')
+    element.setAttribute('data-section-widget', 'future')
+    element.setAttribute('data-section-id', 'u3')
+    container.appendChild(element)
+    expect(
+      DOMParser.fromSchema(schema).parse(container).firstChild?.attrs,
+    ).toEqual({ id: 'u3', kind: 'future' })
   })
 
   // FR-EDITOR-017

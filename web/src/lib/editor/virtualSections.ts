@@ -20,7 +20,12 @@ import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHo
 
 type FlowSectionKind = 'text' | 'heading' | 'widget'
 
-/** Opaque page section kinds rendered as atom nodes in the page document. */
+/**
+ * Opaque page section kinds rendered as atom nodes in the page document. A
+ * block of a type the app does not know is an opaque section of its own kind:
+ * it is kept, moved, and removed like the others, and drawn as a placeholder
+ * (FR-SECTION-118).
+ */
 type WidgetSectionKind =
   | 'checklist'
   | 'table'
@@ -28,15 +33,30 @@ type WidgetSectionKind =
   | 'canvas'
   | 'image'
   | 'link'
+  | (string & {})
 
-function widgetKind(kind: unknown): WidgetSectionKind {
-  return kind === 'table' ||
-    kind === 'view' ||
-    kind === 'canvas' ||
-    kind === 'image' ||
-    kind === 'link'
-    ? kind
-    : 'checklist'
+/**
+ * The kind a widget node holds; another kind than the known ones stays apart.
+ * A type that is no text, or empty, is the kind `unknown`, never empty, so a
+ * widget is always told from a text section.
+ */
+export function widgetKind(kind: unknown): WidgetSectionKind {
+  return typeof kind === 'string' && kind !== '' ? kind : 'unknown'
+}
+
+/** A stored value of another type reads as no text (FR-SECTION-120). */
+function sectionText(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+/** A stored level of another type, or out of range, reads as the default. */
+function headingLevel(level: unknown): number {
+  return typeof level === 'number' &&
+    Number.isInteger(level) &&
+    level >= 1 &&
+    level <= 6
+    ? level
+    : 2
 }
 
 export const flowStructureUpdate = new PluginKey('flowStructureUpdate')
@@ -496,26 +516,30 @@ export function flowDocumentJSON(
           type: 'sectionWidget',
           attrs: {
             id: section.id,
-            kind: section.widget ?? 'checklist',
+            kind: widgetKind(section.widget),
           },
         }
       }
+      // The section's value and level come from a stored block another
+      // writer may have filled with any type: read them as their kind's zero.
+      const value = sectionText(section.value)
       if (section.type === 'heading') {
+        const level = headingLevel(section.level)
         return {
           type: 'flowSection',
           attrs: {
             id: section.id,
             kind: 'heading',
-            level: section.level ?? 2,
+            level,
           },
           content: [
             {
               type: 'heading',
-              attrs: { level: section.level ?? 2 },
-              ...((section.value ?? '').trim() === ''
+              attrs: { level },
+              ...(value.trim() === ''
                 ? {}
                 : {
-                    content: [{ type: 'text', text: section.value }],
+                    content: [{ type: 'text', text: value }],
                   }),
             },
           ],
@@ -524,7 +548,7 @@ export function flowDocumentJSON(
       return {
         type: 'flowSection',
         attrs: { id: section.id, kind: 'text', level: null },
-        content: textSectionContent(section.value ?? '', extensions),
+        content: textSectionContent(value, extensions),
       }
     }),
   }
