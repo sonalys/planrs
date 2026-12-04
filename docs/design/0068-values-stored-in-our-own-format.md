@@ -208,59 +208,116 @@ Rules that make this a format and not a description of Tiptap:
 
 Settled with package 1 (the crate `planrs-richtext`):
 
-- **Positions.** An edit addresses a place among an element's children by
-  position: a run counts its UTF-8 bytes, the offset unit of the core's Yrs
-  documents (`Doc::new()`, `OffsetKind::Bytes`), and an element counts one;
-  no position falls inside a character. A binding that counts UTF-16 (the
-  browser's Yjs) converts.
-- **Spelling.** A mark key the format does not list is spelled
-  `<mark:KEY …>` (a suffixed key too: `<mark:b--x1>`), never as an element;
-  a `mark:` tag without a key is malformed. An element with no children is
-  written `<x/>`, and the empty value `<rich-text v="1"/>`. The root holds
-  `v="1"` and nothing else. An attribute value of a type the vocabulary does
-  not pin is spelled as its JSON and reads back as a string.
+- **The tree is shaped as Yjs holds it.** An element holds elements and
+  texts; a text is one Yjs text, a list of runs, each with its marks, and is
+  one child of its element however many runs it holds. Adjacent and empty
+  texts are allowed and read as nothing more than their runs. The tree's
+  JSON is the stored shape (`{ "text": [{ "insert", "attributes" }] }`).
+- **Edits are addressed as Yrs addresses nodes.** A node is reached by a
+  path of child indexes from the value's top; an edit inserts or removes
+  children by index, or inserts, removes, or formats bytes of a text, an
+  offset counting UTF-8 bytes, the offset unit of the core's Yrs documents
+  (`Doc::new()`, `OffsetKind::Bytes`); no offset falls inside a character,
+  and a binding that counts UTF-16 (the browser's Yjs) converts. Characters
+  inserted where a text ends join that text; where a text starts and none
+  ends, they go at its start; anywhere else (between elements, into an
+  empty `p`) they make a new text. An element inserted inside a text splits
+  it: the text keeps what lies before, and what follows moves to a new text
+  after the inserted nodes. An edit that does not fit is refused and
+  changes nothing.
+- **Names are ASCII and escaped one way.** A name (of an element, an
+  attribute, or a mark key) is spelled as it is when it holds only ASCII
+  letters, digits, and `-` and starts with a letter; any other byte of its
+  UTF-8 is `_` and two upper-case hex digits (`_2B` for `+`, `_5F` for `_`),
+  a leading digit or `-` included, and the empty name is `_`. An element
+  named like a mark has its first byte escaped (`_62` is an element `b`). A
+  mark key the format does not list, a suffixed one too, is `_-` and its
+  escaped bytes (y-tiptap's `b--aB3+/x=Q` is `<_-b--aB3_2B_2Fx_3DQ>`), which
+  no element name spells. No name holds a colon, so a namespace-aware
+  parser reads the form; nothing stored is dropped or unwrapped when
+  spelled.
+- **Spelling.** An element with no children is written `<x/>`, and the
+  empty value `<rich-text v="1"/>`; the root holds `v="1"` and nothing
+  else. A mark stays open across an element with nothing inside, so a mark
+  over runs that elements part is spelled once. An attribute the format
+  lists is spelled as it reads: one of the wrong type as its default (an
+  always-stored one) or not at all (an optional one), so a no-op round trip
+  never turns `level: "2"` into 2 or `user: 5` into a mention, and handing
+  back what was read writes nothing. A known mark is spelled as it reads,
+  or not at all; any other attribute or mark as stored, a value of a type
+  the vocabulary does not pin as its JSON, read back as a string.
+- **XML any parser reads.** Text escapes `&`, `<`, `>`, `"`, and a carriage
+  return (`&#xD;`); an attribute value also a tab (`&#x9;`) and a line break
+  (`&#xA;`), which XML would read as spaces. The characters XML 1.0 forbids
+  (U+0000–U+001F but tab, line break, and carriage return; U+FFFE; U+FFFF)
+  are never stored by planrs's writers, never spelled, and left out by
+  readers; input holding one, raw or as a reference, is malformed and reads
+  as literal text without it.
 - **What the parser reads.** Elements, attributes in double or single
   quotes, text, the five named character references, and decimal and hex
   numeric ones; a comment, CDATA, a processing instruction, or a
-  declaration is malformed. XML whitespace around the root is allowed.
-  Text of only spaces, tabs, and line breaks in an element that holds
-  blocks is formatting and is not read; a stored run of only whitespace
-  there is spelled as character references (`&#x20;`), which are read.
+  declaration is malformed. XML whitespace around the root is allowed. Text
+  of only spaces, tabs, and line breaks in an element that holds blocks is
+  formatting and is not read; a stored run of only whitespace there is
+  spelled as character references (`&#x20;`), which are read.
+- **Empty means absent; integers are whole.** An optional string attribute
+  holding `""` (a `pre`'s `lang`, a `ref`'s `section`) is the same as none,
+  and a link's `title` `""` the same as `null`; neither is spelled. An
+  integer is canonical stored as an integer: `2.0` reads as 2 but is not
+  canonical, and the bridge to Yrs, whose numbers are `f64`, converts a
+  whole number to an integer when it reads one. `names.json` states that
+  ids are non-empty, the colour pattern `^#[0-9a-fA-F]{6}$`, which optional
+  strings an empty value leaves absent, and the name escape.
 - **The tree keeps unknown content.** The parser and the ProseMirror
-  reader keep unknown names, attributes, and mark keys, so the XML spells a
-  stored tree 1:1; closing an input to the format (`conform`) is the first
-  step of every core write, and the diff conforms what it is handed.
-- **Depth.** An element at the top of a value is at depth 1 and its text at
-  depth 2 (a Yjs text is a shared type): a value held by a body's `section`
-  may reach `MAX_TYPE_DEPTH` − 1, one held by a label's `doc`
-  `MAX_TYPE_DEPTH` − 2. Mark elements are no level of the stored tree and do
-  not count; they nest at most 64 deep around one text, which keeps parsing
-  linear.
+  reader keep unknown names, attributes, and mark keys; closing an input to
+  the format (`conform`) is the first step of every core write, and the
+  diff conforms what it is handed.
+- **Depth, as written and as it reads.** An element at the top of a value
+  is at depth 1 and its text at depth 2 (a Yjs text is a shared type): a
+  value held by a body's `section` may reach `MAX_TYPE_DEPTH` − 1, one held
+  by a label's `doc` `MAX_TYPE_DEPTH` − 2. Input is refused (literal text
+  for XML, an error for ProseMirror JSON) when it is deeper than that as
+  written or as `conform` reads it (text loose in a list reads two levels
+  deeper, as a list item's paragraph). Mark elements are no level of the
+  stored tree; they nest at most 64 deep around one text.
+- **A mark budget.** The mark values a parsed value's runs carry, all told,
+  may be at most 16 times the input plus 64 KiB (each run is charged the
+  bytes of the mark tags that cover it); past that the input reads as
+  literal text, so parsing, the canonical form, and every reader stay
+  linear in the input.
 - **Plain text.** Blocks are separated by one line break, so an empty `p` is
   an empty line; `hr` reads as nothing; inline nodes between blocks read as
-  a paragraph of their own; an unknown element reads as its blocks' text
-  when it holds a block and as its inline text otherwise, and adds no line
-  when that text is empty.
+  a paragraph of their own, and as nothing when they hold no character; an
+  unknown element reads as its blocks' text when it holds a block and as
+  its inline text otherwise, and adds no line when that text is empty.
 - **Mentions and references** are read from the `mention` and `ref` of a
   `p`, an `h`, or the inline nodes between blocks, never from a `pre` or an
   unknown element (both read as text), once each, in order; a `mention`
   needs a non-empty `user`, a `ref` a non-empty `doc`.
-- **Conform's content rules.** A `li` outside a list is wrapped in a `ul`; a
-  block other than `li` in a list becomes a `li` of its text (nothing when it
-  has none); a list item that starts with an `h` or a `pre` starts with a `p`
-  of the same text instead, and one that starts with anything else gets an
-  empty `p` first, the one place where conform reads as one more line.
+- **Conform's content rules.** A `li` outside a list reads as its blocks,
+  so a chain of them never nests deeper; a block other than `li` in a list
+  becomes a `li` of its text (nothing when it has none); a list item that
+  starts with an `h` or a `pre` starts with a `p` of the same text instead,
+  and one that starts with anything else gets an empty `p` first, the one
+  place where conform reads as one more line.
 - **Diff.** Inserted characters take the marks of the character before them
-  in the same block (none at its start or in a `pre`). An edit wholly inside
-  an unknown element that holds only runs is made inside it, as unmarked
-  text; one across its edge replaces the element whole. Mark changes leave
-  unknown keys alone and remove every key that reads as a removed mark (its
-  suffixed keys, and one a removed `code` was hiding). A plain-text change
-  across blocks keeps an ancestor of the last block that holds more after
-  it, with what it held before that block removed, so a list item may be
-  left without its first paragraph; readers tolerate it.
+  in the same block (none at its start or in a `pre`). Mark changes are
+  worked out once per span of characters that share their stored and new
+  marks; they leave unknown keys alone and remove every key that reads as a
+  removed mark (its suffixed keys, and one a removed `code` was hiding). An
+  inline unknown element is edited inside when the change lies wholly in
+  its runs, and replaced across its edge. An unknown block is never removed
+  by a diff that keeps a block in its place: one holding only runs takes
+  one line of plain text inside; a line break keeps it with the text before
+  the break and puts what follows in a new `p` after it; emptying leaves it
+  empty, with the empty line as a `p` after it; any other block in its
+  place empties it and follows it. A plain-text change across blocks
+  removes the blocks it covers and keeps an ancestor of the last block that
+  holds more after it, with what it held before that block removed, so a
+  list item may be left without its first paragraph; readers tolerate it.
 - **Diff cost.** Myers' trace keeps O(D²) memory, at most about 8 MB at the
-  1,000-edit cap, and the alignment takes O((N + M)·D) comparisons.
+  1,000-edit cap, and the alignment takes O((N + M)·D) comparisons; the
+  rest of a diff is linear in the values it reads.
 
 ### (c) Editors are adapters
 
@@ -547,7 +604,9 @@ DR-0060 stage 3 (table rows and cells) builds on:
   deletes and reinserts an item's content.
 - **Diffs are bounded**: the shortest edit script stops at 1,000 edits, so
   a diff's memory stays O(D²), at most about 8 MB, and its time
-  O((N + M)·D), whatever the value (package 1, (b)).
+  O((N + M)·D), whatever the value; marks are worked out once per run, and
+  a parsed value carries at most 16 times its input plus 64 KiB of marks,
+  so a diff's cost is bounded by what it reads (package 1, (b)).
 - **Per-update composition stays cheap**: `get_properties` runs after every
   applied update (`src/workspace_core.rs:134-165`), so composition is per
   changed prefix (an update recomposes only the properties whose paths it
