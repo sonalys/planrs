@@ -11,8 +11,9 @@ how changes made at once by several people merge.
 Implemented by: `ChecklistBlock.svelte`, the selection handle exposed by
 `RichTextEditor.svelte`, `checklistClipboard.ts`, `richTextSelection.ts`, the
 checklist paste handler in `web/src/lib/app/checklistPaste.ts`, the checklist
-store and its writers in `web/src/lib/app/blockChecklists.svelte.ts`, and
-`deepClone.ts` for which entries a duplicated page copies.
+store and its writers in `web/src/lib/app/blockChecklists.svelte.ts`,
+`web/src/lib/models/blockFields.ts` for how an entry block's fields are read,
+and `deepClone.ts` for which entries a duplicated page copies.
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-ACCESS`), [DR-0002](../../../../../docs/design/README.md) for
@@ -22,7 +23,10 @@ blocks of the page,
 [DR-0023](../../../../../docs/design/0023-part-ownership.md) for
 which checklist a document entry belongs to,
 [DR-0054](../../../../../docs/design/0054-redaction-means-denial.md) for why
-a lost connection does not redact an entry, and
+a lost connection does not redact an entry,
+[DR-0067](../../../../../docs/design/0067-blocks-are-read-tolerantly.md) for
+how an entry whose fields hold another type, and a block inside a checklist
+that is no entry, are read, and
 [PageSections.spec.md](PageSections.spec.md) (`FR-SECTION-117`) for how a
 view reads the entries of another page's checklist.
 
@@ -217,12 +221,15 @@ remain references.
   document) cannot be read and the entry has nothing to show, the system
   shall show the entry as not available offline while the connection is
   offline (`FR-ACCESS-012`) and as loading while it is online, until the
-  server answers.
+  server answers. A page whose access the device does not know yet is such a
+  page: the system asks for what it needs to decide, shows the entry as not
+  loaded meanwhile, and decides again when it learns the access.
 - **FR-CHECK-065** The system shall redact a checklist entry that points at a
   page, or a document entry, only when the server refuses that page, the
   server ends the entry's subscription because the page is unavailable, or
   the device's access model denies it; an entry block that holds its own
-  values is never redacted on its own: it is read with its page.
+  values is never redacted on its own: it is read with its page. Access the
+  device does not know yet is no denial (`FR-CHECK-064`).
 - **FR-CHECK-055** When a writer presses Enter in the empty new-entry row at
   the end of a checklist block, after its last entry and that entry's
   indented entries, the system shall close the row and add an empty text
@@ -385,9 +392,38 @@ remain references.
   shall point at that same page, and the system shall not copy the page.
 - **FR-CHECK-072** When a writer stops an entry block pointing at a page from
   the entry's editor, the system shall keep the label and checked state the
-  entry showed as the entry's own values, in one write of the page and one
-  step of its history, shall leave the page it pointed at unchanged, and
-  shall offer that action only while the entry points at a page.
+  entry showed when the writer did so as the entry's own values, the label
+  being that text as it reads (a page's title of `x <y> & z` reads so in the
+  entry, never as markup), in one write of the page and one step of its
+  history, shall leave the page it pointed at unchanged, and shall offer that
+  action only while the entry points at a page.
+- **FR-CHECK-073** When a field of an entry block holds a value of another
+  type than its own, or is missing, the system shall show the entry with
+  that field's zero value (not ticked, no label, not indented) and leave the
+  stored value as it is; ticking the entry or editing its label stores that
+  field with its own type, and writes no other field.
+- **FR-CHECK-074** When a block inside a checklist block is no entry, the
+  system shall show it as a row of its own that names its type and offers to
+  remove it, keep it in its place among the entries, move it with the rows
+  around it, give it no indent and no part in indenting the entries around
+  it (an entry after it is indented against the entry before it), and never
+  delete it unless a writer removes it.
+- **FR-CHECK-075** When a row of a checklist block cannot be drawn, the system
+  shall show in its place a row naming its type that offers to remove it,
+  draw every other row of the checklist, and log the error once.
+- **FR-CHECK-076** When one action of a writer changes several entries of a
+  checklist of entry blocks (a paste of several entries, a move of an entry
+  with the ones indented under it, a removal of several), the system shall
+  write the change as one update of the page, so an automation that watches
+  the checklist runs once for it.
+- **FR-CHECK-077** When a writer pastes entries that point at pages into a
+  checklist stored in a list document, the system shall leave out each entry
+  whose page the list already names or an earlier pasted entry names.
+- **FR-CHECK-078** When a writer removes, indents, moves, or stops pointing an
+  entry block that points at a page the writer may read but not change, the
+  system shall allow it when the writer may change the open page; ticking the
+  entry or editing its label needs the writer to be able to change the page
+  it points at.
 
 ## Out of scope
 
@@ -728,11 +764,14 @@ remain references.
   list; a page whose checklist holds entry blocks is planned as the page
   alone, and its copy holds the same entries with their fields and the
   register of the page an entry points at ("copies a checklist of entry
-  blocks with the page"), since the server clones the page's whole state. An entry is placed under the checklist that receives it by
-  `createChecklistEntry`, `pasteChecklist`,
-  and `unlinkChecklistBlock` in `checklistEntries.svelte.ts`, `checklistPaste.ts`, and by `DemoPlanner.checklistList`
-  in `web/src/lib/models/demoWorkspace.ts`, which places each seeded entry under
-  its block's own list (FR-CHECK-054); verified in the running app: duplicating a page with a
+  blocks with the page"), since the server clones the page's whole state.
+  An entry is placed under the checklist that receives it by
+  `createChecklistEntry` in `checklistEntries.svelte.ts` and by
+  `pasteChecklist` and `unlinkChecklistBlock` in `checklistPaste.ts`; the demo
+  planner writes each seeded entry as an entry block inside its own checklist
+  block (`checklistBlock` and `entryBlock` in
+  `web/src/lib/models/demoWorkspace.ts`, FR-CHECK-070); verified in the
+  running app: duplicating a page with a
   checklist and an unlinked one sends one `ApplyDocumentBatch` holding the
   page, the list, and every entry, and unticking an entry of the copy leaves
   the original ticked.
@@ -809,3 +848,44 @@ remain references.
   its own values (no "Stop using page" button) and for one pointing at a
   page, whose button (`type="button"`, `ChecklistEntryEditorPanel.svelte`)
   makes it hold what it showed.
+  The label is the text the entry shows when the button is pressed, escaped
+  as rich text: `checklistEntryBlocks.test.ts` ("stops pointing with the
+  title as it reads") stops an entry whose page is titled `x <y> & z` and
+  finds that text as its label (`unpointChecklistEntryEditor`).
+- `FR-CHECK-064`, `FR-CHECK-065` for access the device does not know yet:
+  `checklistEntryBlockViews.test.ts` ("an entry whose page's access is not
+  known yet") shows an entry pointing at such a page as not loaded and not
+  redacted, asks for that page's access, and shows its values once the
+  access is known (`syncBlockChecklistItemSockets` in
+  `blockChecklists.svelte.ts`, `referenceAccessKind` in `access.svelte.ts`).
+- `FR-CHECK-073` — `checklistView.test.ts` ("shows an entry field of another
+  type as its zero value"); `blockFields.test.ts` reads entries whose fields
+  hold arbitrary values (a seeded generator, `web/src/test/arbitraryJson.ts`)
+  without throwing (`normalizeEntry`); `checklistEntryBlocks.test.ts` ("an
+  entry whose fields hold another type") ticks and relabels such an entry and
+  finds each field stored with its own type and no other field written.
+- `FR-CHECK-074` — `checklistView.test.ts` ("keeps a block that is no entry as
+  a placeholder row in its place"): the row names its type, has no label,
+  tick, or indent, points at nothing, and stays among the list's rows
+  (`checklistEntryItems`, `checklistEntryAnnotation`);
+  `checklistIndent.test.ts` indents and moves entries around such a row
+  against the entry before it; `checklistEntryBlocks.test.ts` removes such a
+  row and an undo puts it back; `automationRunner.test.ts` counts it as no
+  member of its list. `ChecklistBlock.resilience.browser.test.ts` draws it as
+  a placeholder with Remove.
+- `FR-CHECK-075` — `ChecklistBlock.resilience.browser.test.ts` draws a row
+  that fails as a placeholder naming its type, with Remove, draws the other
+  rows, and logs the error once.
+- `FR-CHECK-076` — `checklistEntryBlocks.test.ts` ("one action is one update
+  of the page") pastes several entries and moves an entry with the ones under
+  it, each as one update of the page, and an automation watching the
+  checklist runs once for each (`writeEntryChecklist` in
+  `blockChecklists.svelte.ts`).
+- `FR-CHECK-077` — `checklistPaste.test.ts` ("leaves out pages the list names
+  already") pastes entries pointing at a page the list names and at one page
+  twice, and finds each page named once (`planPastedChecklistEntries` in
+  `checklistPaste.ts`).
+- `FR-CHECK-078` — `checklistEntryBlockViews.test.ts` ("an entry pointing at
+  a page the writer cannot change") removes, indents, moves, and stops
+  pointing such an entry, and cannot tick it or edit its label
+  (`checklistItemCanWrite`, `checklistItemCanTick` in `access.svelte.ts`).
