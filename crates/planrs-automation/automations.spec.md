@@ -15,7 +15,8 @@ Implemented by: `crates/planrs-automation/`, `src/crdt.rs` (the register,
 the device's runs, the scheduled run), the server's projection, scheduler,
 and status endpoint (`src/controller/automations.rs`,
 `migrations/202612030003_document_automations.sql`), and
-`web/src/lib/models/automations.ts`, `web/src/lib/app/automations.svelte.ts`,
+`web/src/lib/models/automations.ts`, `web/src/lib/models/valueTree.ts`,
+`web/src/lib/app/automations.svelte.ts`,
 `web/src/lib/app/automationRuns.ts`, `web/src/lib/app/automationValues.svelte.ts`,
 `web/src/lib/app/automationRunner.ts`, `web/src/lib/api/automationReports.ts`,
 `web/src/lib/components/automations/`. Related specs:
@@ -213,7 +214,7 @@ and loses, is
 - **FR-AUTO-072** The system shall let an expression give a list function
   (`filter`, `map`, `reduce`, `all`, `any`, `count`, `find`) a function
   written there (`|item| …`, `|total, item| …`), and type its parameters
-  from the list's items (and `reduce`'s initial value), its body (true or false
+  from the list's items (and `reduce`'s initial value), its body (a boolean
   for `filter`, `all`, `any`, `count`, `find`), and what the call gives.
 - **FR-AUTO-073** The system shall refuse to save an expression that writes
   a function anywhere other than as what a list function is given, that
@@ -238,7 +239,7 @@ and loses, is
   its parts: WHAT it works with (values picked from the page, each with
   the name expressions call it and its type), WHEN (a value or one of its
   fields, named first, changes, or on a schedule), IF (expressions that
-  give true or false), and THEN (set a value, or add to the list in a value,
+  give a boolean), and THEN (set a value, or add to the list in a value,
   to what an expression gives), and show where it runs and its Rhai
   listing as it is built.
 - **FR-AUTO-032** When a writer saves an automation that cannot run (a
@@ -341,11 +342,11 @@ and loses, is
   value by its path, refusing an action that names an object whole or a
   field it lacks.
 
-- **FR-AUTO-051** The system shall let a writer pick a variable from the
-  top down: the page's properties or one of its tables and checklists
-  first, then what lies in it (a table's rows, a row whole or one of its
-  cells, a checklist's entries), with a way back up and a search of
-  everything below where the writer is.
+- **FR-AUTO-051** The system shall let a writer pick a variable in a modal
+  dialog from a tree of the page's values: under "This page", its
+  properties (a dictionary's entries nested under it, at any depth), each
+  of its checklists (its entries, then each entry's fields), and each of
+  its tables (its rows, then each row's cells).
 
 - **FR-AUTO-052** When a writer renames a variable in the editor, the
   system shall rename it in the automation's triggers, conditions, and
@@ -384,6 +385,31 @@ and loses, is
   page for a variable the automation already has, keeping its name and
   what names it.
 
+#### Picking a value from the tree
+
+- **FR-AUTO-093** The system shall show beside the picker's tree, for the
+  node in focus, its name, its type in words (`list of { checked: true or
+  false, label: text }`), and what it holds now: a single value's value,
+  or, for a node that holds more, each node inside it with its value; each
+  value as a look of at most 40 characters (`FR-AUTO-054`).
+- **FR-AUTO-094** The system shall let a writer move through the picker's
+  tree by keyboard: Up and Down to the node shown above or below, Right to
+  expand a node or, when it is expanded, to the first node inside it, Left
+  to collapse a node or, when it is collapsed, to the node holding it,
+  Home and End to the first and last node shown, Enter to pick the node in
+  focus (a node that cannot be picked expands or collapses), and typed
+  characters to the next node whose name starts with them.
+- **FR-AUTO-095** When a writer searches the picker, the system shall show
+  only the nodes whose name, look, or description matches, each with every
+  node holding it, expanded, so where it lies stays visible; clearing the
+  search shall show the nodes expanded as they were before it.
+- **FR-AUTO-096** When a writer changes the value of a variable the
+  automation already has (`FR-AUTO-057`), the system shall open the picker
+  with that value's node in focus and every node holding it expanded.
+- **FR-AUTO-097** When a writer closes the picker without picking (Escape,
+  its Close button, or a press outside it), the system shall change
+  nothing and return the focus to the control that opened it.
+
 #### Values inside values (DR-0065)
 
 - **FR-AUTO-076** The system shall offer as a variable, besides those of
@@ -406,9 +432,10 @@ and loses, is
   block and the same field of every list, whose members are not known
   before it runs; the entries a checklist gets and loses overlap nothing an
   automation writes (DR-0066).
-- **FR-AUTO-080** The system shall let a writer, at each level of the
-  picker, pick a step that holds more (a row, an entry, a dictionary)
-  itself or open it to pick what lies in it, each by a control of its own.
+- **FR-AUTO-080** The system shall let a writer pick a node of the
+  picker's tree that holds more (a checklist, a table, a row, an entry, a
+  dictionary) itself or expand it to show what lies in it, each by a
+  control of its own.
 
 #### Whole checklists and tables (DR-0065)
 
@@ -521,7 +548,7 @@ and loses, is
 - **FR-AUTO-047** The system shall tell, for an expression and the types of
   the names it may use, the type it gives and each problem with where it
   is: a name or a field that is not there, a function given types it does
-  not take, a condition that does not give true or false, a written value that
+  not take, a condition that does not give a boolean, a written value that
   does not fit the type of what it is written to; Rhai the checker does not
   read shall run unchecked, with a warning.
 - **FR-AUTO-048** The system shall tell what can be written at a place in
@@ -551,7 +578,7 @@ and loses, is
   duration shall not be stored, and writing one shall be refused with what
   to write instead.
 - **FR-AUTO-059** The system shall type a value chosen by a condition
-  (`if c { a } else { b }`, `choose(c, a, b)`: the condition true or false,
+  (`if c { a } else { b }`, `choose(c, a, b)`: the condition a boolean,
   the result the type the branches share), a value with a fallback
   (`a ?? b`), and an object built in an expression (`#{ name: value }`,
   merged with `+`), which fits where an object is needed when every field
@@ -662,6 +689,24 @@ and loses, is
 - `FR-AUTO-056` — `a_list_and_a_dictionary_fire_on_what_they_get_and_lose`
   in the crate; `changeKinds` in `automations.test.ts`.
 - `FR-AUTO-057` — changing a value in `AutomationsPage.test.ts`.
+- `FR-AUTO-051`, `FR-AUTO-080`, `FR-AUTO-093`, `FR-AUTO-095`,
+  `FR-AUTO-096` — `web/src/lib/models/valueTree.test.ts` (the tree under
+  "This page", a value that holds more picked and expanded, two values of
+  one name, each node's type and value, the nodes shown and their place,
+  a search keeping each match's holders expanded, the path to a value) and
+  `automationValues.svelte.test.ts` (a dictionary's entries, a row's cells,
+  a checklist's entries and their fields in the tree, with what each holds
+  now). `FR-AUTO-051`, `FR-AUTO-057`, `FR-AUTO-080`, `FR-AUTO-090`,
+  `FR-AUTO-093`–`FR-AUTO-097` —
+  `web/src/lib/components/automations/ValueTreePicker.browser.test.ts` in
+  Chromium (`bun run test:browser`): a modal dialog with the page inert
+  and not scrolled under it; the preview of the node in focus; Up, Down,
+  Right, Left, Home, End, Enter, and type-ahead; a search showing a
+  match's holders and its clearing restoring the expansion; the Pick
+  button and Enter picking; Escape and Close picking nothing and focusing
+  the opener; a variable's own node in focus when it is changed; nothing
+  of a view of another page's checklist in the tree. Picking through the
+  tree in `AutomationsPage.test.ts`.
 - `FR-AUTO-055` — `replaying_the_updates_gives_what_the_automation_wrote_then`
   in `src/crdt.rs` (the stored updates read back a year later, in another
   order, and twice), with `an_update_from_elsewhere_runs_no_automation`.
@@ -673,8 +718,6 @@ and loses, is
 - `FR-AUTO-052` — `renameVariable` and `renameInExpression` in
   `automations.test.ts`; renaming through the editor in
   `AutomationsPage.test.ts`.
-- `FR-AUTO-051` — `pickerLevel` in `automations.test.ts` and picking
-  through groups in `AutomationsPage.test.ts`.
 - `FR-AUTO-020`–`FR-AUTO-025` — `src/controller/automations_tests.rs`:
   `a_saved_schedule_runs_when_due_as_its_author` (projected from a member's
   update, run once when due with the author as actor, stored and sent to a
@@ -768,10 +811,9 @@ and loses, is
   list's; a list's members against everything; watching a checklist of the
   page and another writing an entry's tick meet; watching entries added
   and ticking them do not) in `src/lib.rs`.
-- `FR-AUTO-080` — `goes down the page's values a level at a time` in
-  `web/src/lib/models/automations.test.ts` (a row picked or opened, its
-  count, a search across levels); `automationValues.svelte.test.ts` (a
-  dictionary, a row, and a cell's dictionary open).
+- `FR-AUTO-080` — `web/src/lib/models/valueTree.test.ts` (a row picked
+  itself or expanded); `automationValues.svelte.test.ts` (a dictionary, a
+  row, and a cell's dictionary expanded).
 - `FR-AUTO-081` — `a_whole_checklist_is_a_list_of_its_entries`,
   `a_list_is_read_whole_and_never_written_whole` in `src/lib.rs`;
   `automationValues.svelte.test.ts` (a table whole, its fields, and its
@@ -822,7 +864,7 @@ and loses, is
   and `a_blocks_field_keeps_its_kind` in `src/values.rs`; in `src/crdt.rs`,
   `a_write_to_an_entry_the_page_no_longer_shows_fails_the_run` and
   `an_automation_write_keeps_the_declared_kind_of_a_field` (a tick holding
-  text is written as true or false, never as text; the document accepts
+  text is written as a boolean, never as text; the document accepts
   the text from a peer).
 - `FR-AUTO-085`, `FR-AUTO-053` — `a_checklist_of_the_page_fires_on_what_it_reads`
   (a tick, a label, an indent, an entry added, removed, and reordered,

@@ -12,7 +12,12 @@ import {
 import { isEntryBlock } from '@/lib/models/blockFields'
 import { type ChecklistItemState, checklistEntryPage } from '@/lib/models/checklist'
 import { type DocumentId, isDocumentId } from '@/lib/models/ids'
-import { INTERNAL_PROPERTY_KEYS, propertyEntry, tableColumnType } from '@/lib/models/properties'
+import {
+  INTERNAL_PROPERTY_KEYS,
+  propertyEntry,
+  propertyInputValue,
+  tableColumnType,
+} from '@/lib/models/properties'
 import type { PageSectionEntry, TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
 import { tableCellConfig } from '@/lib/table/tableCells'
 import { blockChecklistForSection } from './blockChecklists.svelte'
@@ -28,7 +33,8 @@ import { isLocalTableRow, tableRowLabel } from './tableCells.svelte'
  * a dictionary, at any depth; each with where its values are stored and
  * their types. A row is an object with a field a column; an entry an
  * object with `checked` and `label`. What holds more lies above what it
- * holds, so a picker opens it (FR-AUTO-080). Cells are properties of their
+ * holds, so the picker's tree expands it (FR-AUTO-080); a single value
+ * says what it holds now (FR-AUTO-093). Cells are properties of their
  * row's documents today (DR-0060 stage 3 moves them into the page); an
  * entry of a checklist of the page is fields of its block, or, when it
  * points at a page, that page's properties (DR-0066). A view only points
@@ -51,6 +57,7 @@ interface Placed {
   name: string
   preview?: string
   hints?: string[]
+  value?: string
 }
 
 /**
@@ -60,6 +67,14 @@ interface Placed {
 function short(text: string, limit = 40): string {
   const chars = [...text]
   return chars.length > limit ? `${chars.slice(0, limit - 1).join('').trimEnd()}…` : text
+}
+
+/**
+ * What a single value holds now, as a short look (FR-AUTO-093); none for a
+ * dictionary, which holds values of its own.
+ */
+function look(stored: unknown): string | undefined {
+  return dictEntries(stored) ? undefined : short(propertyInputValue(stored))
 }
 
 function itemType(stored: unknown, type: ValueType): ValueType | undefined {
@@ -146,6 +161,7 @@ function insideValues(stored: unknown, inside: Inside, depth = 0): Placed[] {
       path: inside.path,
       hints: inside.hints,
       name: key,
+      value: look(inner),
       handle: {
         kind: 'property',
         ...slot(inside.document, inside.property, valueType(inner), inner, keys),
@@ -175,6 +191,7 @@ function propertyVariables(): Placed[] {
     {
       path,
       name: 'Title',
+      value: look(pagePropertiesState.pageProperties.title),
       handle: {
         kind: 'property',
         ...slot(null, 'title', 'string'),
@@ -187,6 +204,7 @@ function propertyVariables(): Placed[] {
     handles.push({
       path,
       name,
+      value: look(stored),
       handle: {
         kind: 'property',
         ...slot(null, name, valueType(stored), stored),
@@ -513,6 +531,7 @@ function blockVariables(): Placed[] {
             path: rowPath,
             hints,
             name: column.name,
+            value: look(stored),
             handle: {
               kind: 'property',
               ...cellSlot,
@@ -582,6 +601,7 @@ function blockVariables(): Placed[] {
             path: [...checklistPath, entryLabel],
             hints: ['', preview],
             name: fieldLabels[field],
+            value: field === 'checked' ? String(item.done) : preview,
             handle: {
               kind: 'property',
               ...fieldSlot,

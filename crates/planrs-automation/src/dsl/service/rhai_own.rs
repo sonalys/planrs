@@ -4,7 +4,7 @@
 //! feature, and looks a function up by a hash of its name and argument
 //! types it keeps to itself, so the engine is asked the one way it answers:
 //! the name is called with every kind of value an expression holds
-//! (nothing, a whole number, a number, true or false, text, a list, an object),
+//! (nothing, a whole number, a number, a boolean, text, a list, an object),
 //! up to three arguments. Anything but "function not found" for that name
 //! means the engine has one, whatever it then gives. The engine's limits
 //! bound every call, and none of its functions acts outside the call. What

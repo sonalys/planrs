@@ -222,7 +222,7 @@ const VALUE_TYPE_LABELS: Record<ValueType, string> = {
   user: 'member',
   integer: 'whole number',
   float: 'number',
-  boolean: 'true or false',
+  boolean: 'boolean',
   date: 'date',
   list: 'list',
   dict: 'dictionary',
@@ -363,77 +363,12 @@ export interface PageVariable {
   preview?: string
   /** The same for each step of `path`. */
   hints?: string[]
+  /**
+   * What a single value holds now, as a look of at most 40 characters
+   * (FR-AUTO-054, FR-AUTO-093); none for a value that holds more.
+   */
+  value?: string
   handle: AutomationHandle
-}
-
-/**
- * One step of a picker's level (FR-AUTO-051, FR-AUTO-080): a value to
- * pick, a step to open (a table, a checklist), or a value that holds more
- * (a row, an entry, a dictionary), picked itself or opened.
- */
-export interface PickerEntry {
-  /** What it is called here; in a search, its whole label. */
-  name: string
-  /** What picking it gives; none for a step that is only opened. */
-  variable?: PageVariable
-  /** How many values lie below it: none when it does not open. */
-  count: number
-  /** A short look at it: a row's first cell, an entry's label. */
-  hint?: string
-}
-
-/**
- * What a picker shows at `trail`, in the page's order: each value that
- * lies there and each step below, one entry where a value holds more.
- * With a `query`, every value below `trail` that matches it, whatever its
- * depth.
- */
-export function pickerLevel(
-  variables: readonly PageVariable[],
-  trail: readonly string[],
-  query = '',
-): PickerEntry[] {
-  const below = variables.filter((variable) =>
-    trail.every((step, index) => variable.path[index] === step),
-  )
-  const needle = query.trim().toLowerCase()
-  if (needle !== '') {
-    return below
-      .filter((variable) =>
-        `${variable.label} ${variable.description} ${variable.preview ?? ''} ${(variable.hints ?? []).join(' ')}`
-          .toLowerCase()
-          .includes(needle),
-      )
-      .map((variable) => ({ name: variable.label, variable, count: 0, hint: variable.preview }))
-  }
-  const entries: PickerEntry[] = []
-  const steps = new Map<string, PickerEntry>()
-  const step = (name: string): PickerEntry => {
-    let entry = steps.get(name)
-    if (!entry) {
-      entry = { name, count: 0 }
-      steps.set(name, entry)
-      entries.push(entry)
-    }
-    return entry
-  }
-  for (const variable of below) {
-    if (variable.path.length > trail.length) {
-      const entry = step(variable.path[trail.length])
-      entry.count += 1
-      entry.hint ??= variable.hints?.[trail.length] || undefined
-      continue
-    }
-    const entry = step(variable.name)
-    if (entry.variable) {
-      // Two values of one name: each its own entry.
-      entries.push({ name: variable.name, variable, count: 0, hint: variable.preview })
-      continue
-    }
-    entry.variable = variable
-    if (variable.preview) entry.hint = variable.preview
-  }
-  return entries
 }
 
 const SOURCE_KIND_LABELS: Record<ValueSource['kind'], string> = {
@@ -480,7 +415,7 @@ export interface Diagnostic {
 /** What the checker found of an expression (FR-AUTO-047). */
 export interface Checked {
   type: DslType
-  /** The type in words: "true or false", "a whole number". */
+  /** The type in words: "a boolean", "a whole number". */
   type_name: string
   /** Whether the checker read all of it; Rhai beyond it is not typed. */
   understood: boolean
@@ -491,7 +426,7 @@ export interface Checked {
 export interface Completion {
   label: string
   kind: 'value' | 'field' | 'function' | 'keyword'
-  /** Its types in a line: `text → true or false`. */
+  /** Its types in a line: `text → a boolean`. */
   detail: string
   /** One sentence on what it does. */
   info: string

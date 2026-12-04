@@ -120,7 +120,7 @@ impl Values<'_> {
         }
     }
 
-    /// What an expression reads of `slot`: [`Self::value`], a true or false
+    /// What an expression reads of `slot`: [`Self::value`], a boolean
     /// value that is not there false (FR-AUTO-046).
     fn read(&self, slot: &Slot, old: bool, member: bool) -> Value {
         present(slot, self.value(slot, old, member))
@@ -138,7 +138,7 @@ impl Values<'_> {
     }
 }
 
-/// A true or false value that is not there is false: `&&`, `||`, and `!` then
+/// A boolean that is not there is false: `&&`, `||`, and `!` then
 /// never fail on it (FR-AUTO-046).
 fn present(slot: &Slot, value: Value) -> Value {
     if value.is_null() && slot.value_type == Some(crate::ValueType::Boolean) {
@@ -553,7 +553,7 @@ fn run_checked(
             Value::Bool(true) => {}
             Value::Bool(false) => return Ok(Outcome::Skipped { condition: index }),
             other => {
-                return Err(Failure::one(part, format!("is {other}, not true or false")));
+                return Err(Failure::one(part, format!("is {other}, not a boolean")));
             }
         }
     }

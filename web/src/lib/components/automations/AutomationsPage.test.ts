@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/svelte'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { analyzeAutomation, checkExpression, completeExpression, initWasm } from '@/lib/api/wasm'
 import type { PageAutomation } from '@/lib/app/automations.svelte'
@@ -155,11 +155,21 @@ function setup(overrides: Record<string, unknown> = {}) {
   return { ...handlers, ...view }
 }
 
-/** Picks a value going down: the group it lies in, then the value. */
+/**
+ * Picks a value in the picker's tree (FR-AUTO-051, FR-AUTO-080): the group
+ * it lies in expanded by Right, then the value shown and picked by the
+ * preview's Pick button.
+ */
 async function pick(group: string, name: string): Promise<void> {
   await fireEvent.click(screen.getByRole('button', { name: 'Add a value…' }))
-  await fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${group}`) }))
-  await fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${name}`) }))
+  const dialog = screen.getByRole('dialog', { name: 'Pick a value' })
+  const tree = within(dialog).getByRole('tree', { name: 'Values of this page' })
+  const holder = within(tree).getByRole('treeitem', { name: new RegExp(`^${group}`) })
+  await fireEvent.click(holder)
+  await fireEvent.keyDown(holder, { key: 'ArrowRight' })
+  await fireEvent.click(within(tree).getByRole('treeitem', { name: new RegExp(`^${name}`) }))
+  await fireEvent.click(within(dialog).getByRole('button', { name: `Pick ${name}` }))
+  expect(screen.queryByRole('dialog')).toBeNull()
 }
 
 describe('AutomationsPage', () => {
@@ -204,7 +214,7 @@ describe('AutomationsPage', () => {
     await pick('Properties', 'Status')
     await pick('Checklist: Launch', 'Write spec')
     expect(screen.getByRole('textbox', { name: 'Value 2: name' })).toHaveValue('write_spec')
-    expect(screen.getByText('Checklist entry · { checked: true or false, label: text }')).toBeInTheDocument()
+    expect(screen.getByText('Checklist entry · { checked: boolean, label: text }')).toBeInTheDocument()
 
     await fireEvent.click(screen.getByRole('button', { name: 'Add a trigger' }))
     await fireEvent.change(screen.getByRole('combobox', { name: 'When 1: value' }), {
@@ -266,12 +276,21 @@ describe('AutomationsPage', () => {
     expect(saved.if).toEqual(['task.checked'])
   })
 
-  // FR-AUTO-057: another value of the page under the same name.
+  // FR-AUTO-057: another value of the page under the same name;
+  // FR-AUTO-096: the picker opens on the value the name stands for.
   it('changes which value a name stands for', async () => {
     const { onsave } = setup({ draft: draftFromAutomation('a1', hourly) })
     await fireEvent.click(screen.getByRole('button', { name: /^Value 1: Log.*Change$/ }))
-    await fireEvent.click(screen.getByRole('button', { name: /^Properties/ }))
-    await fireEvent.click(screen.getByRole('button', { name: /^Status/ }))
+    const tree = within(screen.getByRole('dialog', { name: 'Change the value' })).getByRole('tree')
+    const logNode = within(tree).getByRole('treeitem', { name: /^Log/ })
+    await waitFor(() => expect(document.activeElement).toBe(logNode))
+    expect(within(tree).getByRole('treeitem', { name: /^Properties/ })).toHaveAttribute('aria-expanded', 'true')
+    // FR-AUTO-094: Up to Status, Enter picks it.
+    await fireEvent.keyDown(logNode, { key: 'ArrowUp' })
+    const statusNode = within(tree).getByRole('treeitem', { name: /^Status/ })
+    expect(document.activeElement).toBe(statusNode)
+    await fireEvent.keyDown(statusNode, { key: 'Enter' })
+    expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.getByRole('textbox', { name: 'Value 1: name' })).toHaveValue('log')
     expect(screen.getByText('Page property · text')).toBeInTheDocument()
     await fireEvent.click(screen.getByRole('button', { name: 'Save automation' }))

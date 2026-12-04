@@ -48,7 +48,7 @@ pub(super) enum Class {
     /// The type of the argument before it.
     Same,
     /// One value, written as text where text is needed: text, a number,
-    /// true or false, a time, a duration; not a list or an object.
+    /// a boolean, a time, a duration; not a list or an object.
     Scalar,
     /// A lambda written there, `|item| …`, giving true or false for an item of
     /// the list (DR-0065).
@@ -67,7 +67,7 @@ impl Class {
             Self::Text => "text",
             Self::Number => "a number",
             Self::Integer => "a whole number",
-            Self::Boolean => "true or false",
+            Self::Boolean => "a boolean",
             Self::Time => "a time",
             Self::Duration => "a duration",
             Self::List => "a list",

@@ -90,7 +90,7 @@ impl FieldKind {
 
     const fn name(self) -> &'static str {
         match self {
-            Self::Bool => "true or false",
+            Self::Bool => "a boolean",
             Self::String => "a string",
             Self::Integer => "an integer",
         }
@@ -9172,10 +9172,7 @@ mod tests {
                 write(Some("gone"), "checked", Some(json!(false))),
                 "no longer shows",
             ),
-            (
-                write(Some("e1"), "checked", Some(json!("no"))),
-                "true or false",
-            ),
+            (write(Some("e1"), "checked", Some(json!("no"))), "a boolean"),
             (write(Some("e1"), "checked", None), "never removed"),
             (
                 write(Some("list"), "checked", Some(json!(false))),
@@ -10539,7 +10536,7 @@ mod tests {
         let mut device = with_text(&[("a1", untyped("\"no\""))]);
         let runs = device.run_triggered_automations(NOW);
         assert!(
-            matches!(&runs[0].result, AutomationResult::Failed { message } if message.contains("true or false")),
+            matches!(&runs[0].result, AutomationResult::Failed { message } if message.contains("a boolean")),
             "{runs:?}"
         );
         assert!(stores_text(&device, "e1|checked", "yes"));

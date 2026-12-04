@@ -2,7 +2,7 @@
   import { onMount, tick, untrack } from 'svelte'
   import ExpressionField from './ExpressionField.svelte'
   import ScheduleField from './ScheduleField.svelte'
-  import ValuePicker from './ValuePicker.svelte'
+  import ValueTreePicker from './ValueTreePicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/forms/Select.svelte'
   import {
@@ -340,8 +340,9 @@
       <div class="automation-group-body">
       {#each edited.variables as variable, index (index)}
         <div class="automation-row automation-item automation-variable">
-          <!-- FR-AUTO-057: the value itself is the control that changes it. -->
-          <ValuePicker
+          <!-- FR-AUTO-057, FR-AUTO-096: the value itself is the control that
+               changes it; the picker opens on its node. -->
+          <ValueTreePicker
             ariaLabel={`Value ${index + 1}: ${variable.handle.source?.label ?? variable.name}, ${variableDescription(variable.handle)}. Change`}
             variables={variables.filter(
               (entry) =>
@@ -350,6 +351,7 @@
                 ),
             )}
             disabled={!canEdit}
+            current={variableKey(variable.handle)}
             onpick={(key) => {
               // Another value under the same name: what names it stays.
               const picked = variables.find((entry) => entry.key === key)
@@ -362,7 +364,7 @@
               </strong>
               <span class="muted small">{variableDescription(variable.handle)}</span>
             </span>
-          </ValuePicker>
+          </ValueTreePicker>
           <span class="muted small automation-as" aria-hidden="true">as</span>
           <input
             class="automation-code automation-variable-name"
@@ -392,7 +394,7 @@
         {/if}
         {@render problem('context', index)}
       {/each}
-      <ValuePicker
+      <ValueTreePicker
         variables={addable}
         disabled={!canEdit}
         onpick={addPageVariable}
