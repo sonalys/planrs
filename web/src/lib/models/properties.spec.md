@@ -268,9 +268,12 @@ stores a list's item type in the property and its items one by one
   properties table, table cells, views, references, automations, the page
   listing), the same as a value stored whole.
 - **FR-PROP-085** (proposed, DR-0068) When a list or dictionary value is
-  still stored whole, the system shall read that value, and the first write
-  of the property shall store its items one by one and drop the whole value
-  in one update.
+  still stored whole, the system shall read that whole value.
+- **FR-PROP-087** (proposed, DR-0068) The first write of a list or
+  dictionary value still stored whole shall store its items one by one,
+  under ids derived from their content and order, and drop the whole value,
+  in one update, so two devices that make that first write at once end
+  with the same items.
 - **FR-PROP-086** (proposed, DR-0068) A text property shall hold plain text:
   the system shall show a stored text value as its characters, markup
   included, and never parse it.
@@ -611,13 +614,15 @@ stores a list's item type in the property and its items one by one
   copied link into a cell, adds the row's page as a referrer of its image,
   and asks for no new preview; `linkPreviews.test.ts` adds each reference once
   and reports one that fails.
-- `FR-PROP-080`–`FR-PROP-086` (proposed, DR-0068) — tests to come with the
+- `FR-PROP-080`–`FR-PROP-087` (proposed, DR-0068) — tests to come with the
   record's package 6: in `src/crdt.rs`, two copies that add, change, and
   remove different items of one list and of one dictionary, and that move
   an item while the other changes it, hold every change once merged
   (`FR-PROP-080`–`081`); a key renamed in one update at its place
-  (`FR-PROP-082`); a value stored whole read as it is and converted by its
-  first write (`FR-PROP-085`); `get_properties` composing the same value as
+  (`FR-PROP-082`); a value stored whole read as it is (`FR-PROP-085`); two
+  copies splitting one whole value at once holding the same items, a split
+  replayed over its result writing nothing, and the derived-id function
+  checked against its frozen fixture (`FR-PROP-087`); `get_properties` composing the same value as
   before (`FR-PROP-084`); `pageProperties.svelte.test.ts`,
   `ListValueEditor.test.ts`, and `DictValueEditor.test.ts`: saving an
   unchanged value makes no update and changing one item writes that item

@@ -113,15 +113,17 @@ access relations it installs.
 
 ### Stored layout (proposed, DR-0068)
 
-This requirement is proposed. When it is accepted, `FR-SEED-017` stores
+These requirements are proposed. When they are accepted, `FR-SEED-017` stores
 each entry's label in the page's labels root instead of a field.
 
-- **FR-SEED-019** (proposed, DR-0068) The demo shall be written in the
-  stored layout of DR-0068: each text and heading block's content in the
-  page body as the rich-text format, with no copy in the block's record,
-  each checklist entry's label in the page's labels root, each list and
-  dictionary property's items in the shared value roots, and no HTML stored
-  anywhere.
+- **FR-SEED-019** (proposed, DR-0068) The demo shall store each checklist
+  entry's label in its page's labels root, as the rich-text format, and in
+  no field.
+- **FR-SEED-020** (proposed, DR-0068) The demo shall store each list and
+  dictionary property's items one by one in the shared value roots.
+- **FR-SEED-021** (proposed, DR-0068) The demo shall store each text and
+  heading block's content in its page's body as the rich-text format, with
+  no copy in the block's record, and no HTML anywhere.
 
 ### Empty state
 
@@ -222,12 +224,13 @@ each entry's label in the page's labels root instead of a field.
 - `FR-SEED-016` — the guards at the top of `seedDemoWorkspace` and in its
   `listPages`; no automated test (`workspaceSeed.svelte.ts` has none of its
   own).
-- `FR-SEED-019` (proposed, DR-0068) — tests to come with the record's
-  packages 5, 6, and 8: `demoWorkspace.test.ts` decodes the planned batch
-  and finds every text and heading block's content in `text:body` as the
-  format's elements, no record `value` or `level`, every label in
-  `text:labels`, the `Tags` list's items in `map:values` and
-  `list:value-order`, and no string holding HTML markup.
+- `FR-SEED-019`–`FR-SEED-021` (proposed, DR-0068) — tests to come with the
+  record's packages 5, 6, and 8: `demoWorkspace.test.ts` decodes the planned
+  batch and finds every label in `text:labels` and no `label` field
+  (package 5), the `Tags` list's items in `map:values` and
+  `list:value-order` (package 6), and every text and heading block's
+  content in `text:body` as the format's elements, no record `value` or
+  `level`, and no string holding HTML markup (package 8).
 - `web/src/lib/components/page/seedPages.test.ts` parses every seeded page name,
   including the gallery and both read-only fixtures.
 - Running app: after setup the administrator sees the empty state with the

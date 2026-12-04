@@ -630,15 +630,18 @@ literal text), and `FR-SECTION-077` and `FR-SECTION-117` read a viewed
 block's text and labels as `FR-SECTION-124` says.
 
 - **FR-SECTION-122** (proposed, DR-0068) A text or heading block's content
-  shall come from the page body alone, and a heading's level from its
-  heading element alone; the block's record shall hold no copy of either,
-  and adding a text or heading block shall write its place in the body in
-  the same update.
+  shall come from the page body alone; the block's record shall hold no
+  copy of it, and adding a text or heading block shall write its place in
+  the body in the same update.
+- **FR-SECTION-125** (proposed, DR-0068) A heading's level shall come from
+  its heading element alone, for the editor and for every reader of it.
 - **FR-SECTION-123** (proposed, DR-0068) When a page's body was stored
   before the current format (under its old root and names), the system
-  shall open the page, show its text and heading blocks empty, accept
-  edits to them, and neither block the page nor ask the member to reload
-  because of that body.
+  shall open the page, accept edits to its text and heading blocks, and
+  neither block the page nor ask the member to reload because of that body.
+- **FR-SECTION-126** (proposed, DR-0068) When a page's body was stored
+  before the current format, its text and heading blocks shall show empty
+  until written, whatever copy their records hold.
 - **FR-SECTION-124** (proposed, DR-0068) Every reader of a text or heading
   block's content outside the editor (a view and its preview, the contents
   panel, a reference's label, the plain text an automation reads) shall read
@@ -1338,13 +1341,17 @@ block's text and labels as `FR-SECTION-124` says.
   runs handlers stored in an entry label") draws a label holding the same
   markup in a real browser and finds no handler run and none of the markup
   in the row.
-- `FR-SECTION-122`–`FR-SECTION-124` (proposed, DR-0068) — tests to come
-  with the record's packages 5 and 8: `pageBlocks.test.ts` and
+- `FR-SECTION-122`–`FR-SECTION-126` (proposed, DR-0068) — tests to come
+  with the record's packages 5, 8, and 9: `pageBlocks.test.ts` and
   `src/crdt.rs` (a text block added through the core writes its `section`
-  in the same update, and no record holds `value` or `level`; a heading's
-  level read from its `h`); `PageSections.resilience.browser.test.ts` (a
-  page whose body lies under `text:page-body` with old names opens, shows
-  its blocks empty, takes typing, and shows no reload notice);
+  in the same update, and no record holds `value` or `level`, package 8;
+  a heading's level read from its `h` by the editor, the contents panel,
+  and the core, package 5, `FR-SECTION-125`);
+  `PageSections.resilience.browser.test.ts` (package 5: a page whose body
+  lies under `text:page-body` with old names, and whose records hold no
+  HTML copy so the fill has nothing to restore, opens, takes typing, and
+  shows no reload notice, `FR-SECTION-123`; package 8: with records holding
+  an HTML copy, its blocks show empty, `FR-SECTION-126`);
   `sectionContent.test.ts`, `viewPreviews.test.ts`, `PageToc.test.ts`, and
   `references.svelte.test.ts` (a view, its preview, the contents panel, and
   a reference's label read the stored tree through the core, with no HTML

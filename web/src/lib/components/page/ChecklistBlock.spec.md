@@ -458,6 +458,12 @@ field (a label with no stored text reads as empty).
 - **FR-CHECK-084** (proposed, DR-0068) When a page holds entries whose
   labels were stored in a root of their own, the system shall open the page
   with no reload notice and never bind those roots.
+- **FR-CHECK-085** (proposed, DR-0068) When a writer adds an entry, the
+  system shall create its label in the same update, never on its first
+  typing.
+- **FR-CHECK-086** (proposed, DR-0068) When two labels carry one entry's id,
+  the system shall show the first in the labels root as the entry's label,
+  and a label editor bound to another shall rebind to it.
 
 ## Out of scope
 
@@ -930,6 +936,11 @@ field (a label with no stored text reads as empty).
   label still takes typing, and Repair makes it editable; a page whose
   entries have `text:checklist:<id>` roots with old names opens with no
   notice, and no such root is bound).
+- `FR-CHECK-085`–`FR-CHECK-086` (proposed, DR-0068) — tests to come with the
+  record's package 5: `checklistEntryBlocks.test.ts` (an entry added through
+  the core holds its `label` in the same update; two copies that each give
+  an old entry a label read the first one, and the editor bound to the
+  other rebinds).
 - `FR-CHECK-079`–`FR-CHECK-082` (proposed, DR-0068) — tests to come with the
   record's package 5: `checklistEntryBlocks.test.ts` (two copies editing
   different words of one label hold both edits; a removal takes the label in
