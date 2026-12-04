@@ -2,7 +2,6 @@ import { WasmCrdtDocument } from '@/lib/api/wasm'
 import type { RelationMutation } from '@/lib/api/workspaceQueue'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import type { CanvasValues } from './canvas'
-import { checklistDoneProperty } from './checklist'
 import {
   newColumnId,
   newDocumentId,
@@ -64,12 +63,13 @@ export interface DemoWorkspacePlan {
 type Block = Record<string, unknown>
 type Properties = Record<string, unknown>
 
-/** A checklist's entries: label and checked state, in order. */
+/** A checklist's entries: label (plain text) and checked state, in order. */
 type ChecklistItems = ReadonlyArray<readonly [string, boolean]>
 
 /**
- * A checklist block before its list exists. The planner makes the block's
- * own list with the page (FR-SEED-017, DR-0037).
+ * A checklist block and its entries. The planner writes each entry as an
+ * entry block inside the checklist block, with the page (FR-SEED-017,
+ * DR-0060).
  */
 class ChecklistBlockSpec {
   constructor(
@@ -103,8 +103,6 @@ interface CanvasObjectSpec {
 }
 
 const DOCS_URL = 'https://github.com/sonalys/planrs'
-/** The title of a seeded checklist block's list document. */
-const CHECKLIST_LIST_TITLE = '📋 Checklist'
 
 function escapeHtml(value: string): string {
   return value
@@ -137,6 +135,19 @@ function checklistBlock(
   id = newSectionId(),
 ): ChecklistBlockSpec {
   return new ChecklistBlockSpec(id, items)
+}
+
+/**
+ * A checklist entry held by the page (DR-0060, FR-CHECK-070): its label as
+ * rich text and its checked state; no indent, as no seeded entry has one.
+ */
+function entryBlock(label: string, checked: boolean): Block {
+  return {
+    id: newSectionId(),
+    type: 'entry',
+    checked,
+    label: escapeHtml(label),
+  }
 }
 
 /** A view of the block `block` of the page `source` (DR-0037). */
@@ -203,48 +214,22 @@ class DemoPlanner {
   }
 
   /**
-   * A checklist block's list (FR-SEED-017): a part of `page` whose
-   * `checklist` section lists the entries, each a part of the list. The
-   * list comes first, then its entries.
+   * A page and its blocks; each checklist block holds its entries as entry
+   * blocks inside it, with no document of their own (FR-SEED-017, DR-0060).
    */
-  private checklistList(page: DocumentId, items: ChecklistItems): DocumentId {
-    const list = newDocumentId()
-    const index = this.operations.length
-    const entries = items.map(([label, done]) => ({
-      $ref: this.part(list, {
-        title: label,
-        done: checklistDoneProperty(done),
-      }),
-      properties: { label: 'title', done: 'done' },
-    }))
-    const parts = this.operations.splice(index)
-    this.add(
-      list,
-      { content_type: this.options.pageContentType, parent: page },
-      (document) => {
-        document.defineShape('page', JSON.stringify(this.options.pageShape))
-        document.setProperty('title', JSON.stringify(CHECKLIST_LIST_TITLE))
-        document.setSection('checklist', JSON.stringify(entries))
-      },
-    )
-    this.operations.push(...parts)
-    return list
-  }
-
-  /** The page first, then each checklist block's list and its entries. */
   page(spec: PageSpec): void {
-    const index = this.operations.length
-    const blocks = spec.blocks.map(
-      (block): Block =>
-        block instanceof ChecklistBlockSpec
-          ? {
-              id: block.id,
-              type: 'checklist',
-              checklist: { $ref: this.checklistList(spec.id, block.items) },
-            }
-          : block,
-    )
-    const parts = this.operations.splice(index)
+    const blocks: Block[] = []
+    const entries: Array<{ block: Block; parent: string }> = []
+    for (const block of spec.blocks) {
+      if (!(block instanceof ChecklistBlockSpec)) {
+        blocks.push(block)
+        continue
+      }
+      blocks.push({ id: block.id, type: 'checklist' })
+      for (const [label, checked] of block.items) {
+        entries.push({ block: entryBlock(label, checked), parent: block.id })
+      }
+    }
     this.add(
       spec.id,
       { content_type: this.options.pageContentType, folder: spec.folder },
@@ -258,9 +243,9 @@ class DemoPlanner {
           document.setProperty(name, JSON.stringify(value))
         }
         document.setPageBlocks(JSON.stringify(blocks))
+        if (entries.length > 0) document.addBlocks(JSON.stringify(entries))
       },
     )
-    this.operations.push(...parts)
   }
 
   /** A canvas object or arrow: a part of the block `source` on `parent`. */
