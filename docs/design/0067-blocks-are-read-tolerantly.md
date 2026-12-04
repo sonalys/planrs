@@ -2,7 +2,9 @@
 
 Status: accepted (2026-12-04); proof of concept. Amends DR-0060 (stage 2:
 what a block's field may hold, and how a block is read whole) and DR-0066
-(what an automation reads of a field holding another type).
+(what an automation reads of a field holding another type). DR-0068
+(proposed) would amend its rich text: no HTML is parsed, a string is rich
+text only in the core's own format, and an entry's `label` is no field.
 
 ## Context
 

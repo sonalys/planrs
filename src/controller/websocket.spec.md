@@ -127,6 +127,11 @@ then the chunk's bytes.
   wire version, so a browser running an older schema is disconnected and
   reloads (`FR-WS-002`, `FR-WS-003`) before it can open a document written
   with the newer one (DR-0058).
+- **FR-WS-017** (proposed, DR-0068) A change to how documents are stored
+  (a root added or renamed, a value moved from one root to another, or the
+  rich-text format's vocabulary changed) shall raise the wire version, so a
+  browser that stores documents the older way is disconnected and reloads
+  (`FR-WS-002`, `FR-WS-003`) before it can write one.
 
 ## Non-functional requirements
 
@@ -208,6 +213,15 @@ then the chunk's bytes.
   `schemaFingerprint.json`, whose wire versions strictly increase and end
   at the version the build speaks, so a changed schema cannot be recorded
   without a higher wire version.
+- `FR-WS-017` (proposed, DR-0068) — tests to come with the record's
+  package 5: `schemaFingerprint.test.ts` extends the fingerprint to the
+  stored layout: a hand-kept layout manifest checked in beside
+  `schemaFingerprint.json` (every root the core and the browser write, with
+  its kind and what it holds) and the hash of
+  `fixtures/rich-text/v1/names.json`; a test fails when a root the code
+  names is missing from the manifest, and a changed manifest or vocabulary
+  without a higher wire version and a new `schemaFingerprint.json` entry
+  fails.
 - `FR-WS-015` — `subscriptions_in_one_frame_are_answered_together`,
   `a_document_that_does_not_decode_fails_alone_in_a_frame_of_subscriptions`,
   and `a_frame_of_more_subscriptions_than_a_batch_is_answered_a_batch_at_a_time`

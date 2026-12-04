@@ -425,6 +425,49 @@ remain references.
   entry or editing its label needs the writer to be able to change the page
   it points at.
 
+### Labels stored as rich text (proposed, DR-0068)
+
+These requirements are proposed. When they are accepted, an entry's `label`
+is no field of its block: `FR-CHECK-067` merges two relabels of one entry by
+their edits, `FR-CHECK-072` keeps the label it showed as the entry's own
+rich text, and `FR-CHECK-073` no longer reads a label of another type from a
+field (a label with no stored text reads as empty).
+
+- **FR-CHECK-079** (proposed, DR-0068) An entry's label shall be stored
+  once, as rich text in the page's labels root under the entry's id.
+- **FR-CHECK-087** (proposed, DR-0068) When a writer edits an entry's
+  label, the system shall write each edit as it is typed, and nothing when
+  the label loses focus.
+- **FR-CHECK-088** (proposed, DR-0068) When two people edit different words
+  of one entry's label at the same time, the system shall keep both edits
+  once each device has the other's.
+- **FR-CHECK-080** (proposed, DR-0068) When a writer removes an entry, the
+  system shall remove its label in the same update and the same step of the
+  page's history, and an undo of the removal shall bring both back. (Subject
+  to the spike in DR-0068: if the labels root cannot join the page's
+  history, the label is left unread and swept later, and this requirement
+  changes with it.)
+- **FR-CHECK-081** (proposed, DR-0068) When an entry's label is still stored
+  as HTML in a field of its block, the system shall show that field's
+  characters literally, markup included, and the label's first edit shall
+  store the label as rich text and remove the field in one update.
+- **FR-CHECK-082** (proposed, DR-0068) When another person removes an entry
+  while a writer is editing its label, the system shall remove the row and
+  close its label editor, and shall write nothing to the removed label.
+- **FR-CHECK-083** (proposed, DR-0068) When an entry's label holds content
+  the format does not list, the system shall show that label read-only as
+  its plain text, write nothing to it, keep the page and its other labels
+  editable, and offer a writer to repair that label.
+- **FR-CHECK-084** (proposed, DR-0068) When a page holds entries whose
+  labels were stored in a root of their own, the system shall open the page
+  with no reload notice and never bind those roots.
+- **FR-CHECK-085** (proposed, DR-0068) When a writer adds an entry, the
+  system shall create its label in the same update, never on its first
+  typing.
+- **FR-CHECK-086** (proposed, DR-0068) When two labels carry one entry's id,
+  the system shall show the first in the labels root as the entry's label,
+  and a label editor bound to another shall rebind to it.
+
 ## Out of scope
 
 - The layout of the row controls.
@@ -890,3 +933,24 @@ remain references.
   a page the writer cannot change") removes, indents, moves, and stops
   pointing such an entry, and cannot tick it or edit its label
   (`checklistItemCanWrite`, `checklistItemCanTick` in `access.svelte.ts`).
+- `FR-CHECK-083`–`FR-CHECK-084` (proposed, DR-0068) — tests to come with the
+  record's packages 4 and 5: `ChecklistBlock.resilience.browser.test.ts` (a
+  label holding an unknown element shows read-only as its text, the next
+  label still takes typing, and Repair makes it editable; a page whose
+  entries have `text:checklist:<id>` roots with old names opens with no
+  notice, and no such root is bound).
+- `FR-CHECK-085`–`FR-CHECK-086` (proposed, DR-0068) — tests to come with the
+  record's package 5: `checklistEntryBlocks.test.ts` (an entry added through
+  the core holds its `label` in the same update; two copies that each give
+  an old entry a label read the first one, and the editor bound to the
+  other rebinds).
+- `FR-CHECK-079`–`FR-CHECK-082`, `FR-CHECK-087`–`FR-CHECK-088` (proposed,
+  DR-0068) — tests to come with the record's package 5: `checklistEntryBlocks.test.ts` (two copies editing
+  different words of one label hold both edits; a removal takes the label in
+  one update and one undo step brings both back; an old HTML label field
+  read literally and replaced by the first edit in one update);
+  `RichTextEditor.roots.collab.test.ts` (labels bind to `label` elements of
+  one `text:labels` root, and no root is made per entry);
+  `ChecklistBlock.focus.browser.test.ts` (typing writes without a blur, and
+  an entry removed by a peer while its label is edited unmounts the editor
+  and writes nothing).

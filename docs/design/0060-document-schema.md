@@ -7,7 +7,8 @@ commands of DR-0056, and the `sections` subscription mode of DR-0052;
 builds on DR-0058; its invariant that the server writes to no document is
 amended by DR-0062 (the server writes one to run a scheduled automation,
 as its author); what a block's field may hold and how a block is read
-whole in stage 2 are amended by DR-0067
+whole in stage 2 are amended by DR-0067; DR-0068 (proposed) would amend
+stage 2 (an entry's `label` is no field) and supersede stage 7
 
 ## Context
 
@@ -256,7 +257,8 @@ Each stage is merged by itself and leaves the product working.
    superseded.
 6. Shape, sections, and the server's commands removed; `sections`
    subscriptions become `properties`; wire version 3.
-7. List and dictionary properties as blocks.
+7. List and dictionary properties as blocks (DR-0068, proposed, would
+   store their items by path in shared roots instead).
 8. The registers of references and of mentions, followed subscriptions,
    the controller, and what stays cached.
 

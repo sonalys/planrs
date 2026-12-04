@@ -1,0 +1,640 @@
+# DR-0068: Values are stored in planrs's own format: a closed rich-text vocabulary the core owns, one source per text, list and dictionary items in shared roots by path, and every write diffed into minimal operations; editors are adapters
+
+Status: proposed (2026-12-04); amends DR-0058 (what a `text:` root holds,
+the page body's root name, the schema gate), DR-0067 (rich text read from a
+field, and how unknown rich text is read), and DR-0060 stage 2 (an entry's
+`label` is no field); supersedes DR-0060 stage 7 (list and dictionary
+properties as blocks)
+
+## Context
+
+A page's values are stored the way each writer found convenient, and it
+shows:
+
+- **A text has two sources.** A text or heading block lives in the page
+  body's Yjs XML (`text:page-body`, one `flowSection` per block,
+  `web/src/lib/editor/sectionContent.ts`) and again as an HTML copy in its
+  block record's `value` (`src/crdt.rs`, written from `host.innerHTML` by
+  `serializeFlowSections` in `web/src/lib/editor/virtualSections.ts`). A
+  page whose body is empty is filled from that copy by the first tab to open
+  it, racing on claim flags in `map:collab` (`seedCollaborationFragment` in
+  `RichTextEditor.svelte`). A checklist entry's label is HTML in
+  `map:fields` (`<id>|label`) and again a root of its own,
+  `text:checklist:<id>`, saved as HTML on blur
+  (`ChecklistRowContent.svelte`, `blockChecklists.svelte.ts`). The two
+  drift, and every reader has to pick one.
+- **HTML is scraped in two languages.** Plain text, mentions, and
+  references are read from the HTML copies by Rust (`rich_text_to_plain`,
+  `plain_to_rich_text`, `mentioned_in_html` in `src/crdt.rs`) and by some
+  twenty TypeScript readers (`richText.ts`, `virtualSections.ts`,
+  `viewPreviews.ts`, `references.ts`, `references.svelte.ts`,
+  `checklistEntries.svelte.ts`, …), each with its own idea of a line break
+  or a tag. DR-0067 had to make them inert because stored HTML ran handlers.
+- **Whole-value writes lose concurrent edits.** A list or dictionary
+  property is one `{ type, value }` written whole on every keystroke that
+  commits (`DictValueEditor.svelte`, `ListValueEditor.svelte`,
+  `pageProperties.svelte.ts`); an automation rebuilds the whole value to
+  change one item (`with_value_at` in `crates/planrs-automation`); a label
+  is replaced whole on blur. Two people who change different items keep one
+  change, and each replacement leaves tombstones the size of the value.
+- **A root per label meets a cap that never frees.** Every root stays in
+  memory for as long as the document does, whatever became of its content,
+  and a document has at most 65,536 (`MAX_ROOTS`, DR-0058). A root per
+  entry label, or per list or dictionary value, spends that budget on data
+  that comes and goes. DR-0060 stage 7 planned list items as blocks, which
+  spends the block map instead and still writes values whole.
+- **Storage is shaped by the editor library.** The editor binding
+  (`@tiptap/y-tiptap`) stores a Yjs element named after the ProseMirror
+  node (`paragraph`, `bulletList`, `userMention`), a mark as a text
+  attribute keyed by the mark's name (or `name--hash` when marks of one type
+  may overlap) holding all its attributes, library defaults included (a
+  link's `target`, `rel`, `class`). The Rust readers read those names. A
+  library upgrade that renames a node, or a different editor, would leave
+  every stored document unreadable. The goal is that the stored
+  representation stays valid whatever edits it: Tiptap may be replaced, the
+  stored format may not move with it.
+
+The behavior is proposed in [`product.spec.md`](../specs/product.spec.md)
+(`FR-COLLAB-043`–`FR-COLLAB-064`, `NFR-RELIABILITY-031`–`039`),
+[`properties.spec.md`](../../web/src/lib/models/properties.spec.md)
+(`FR-PROP-080`–`087`),
+[`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md)
+(`FR-CHECK-079`–`088`),
+[`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md)
+(`FR-SECTION-122`–`126`),
+[`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md)
+(`FR-EDITOR-052`–`059`),
+[`websocket.spec.md`](../../src/controller/websocket.spec.md) (`FR-WS-017`),
+and [`workspaceSeed.spec.md`](../../web/src/lib/app/workspaceSeed.spec.md)
+(`FR-SEED-019`–`021`). No automation requirement is added now: in
+[`automations.spec.md`](../../crates/planrs-automation/automations.spec.md),
+`FR-AUTO-040`'s reading and writing of a label changes with the labels
+(package 5), and the requirement for automation writes of values (a path,
+an append flag) is added with package 7.
+
+## Decision
+
+### (a) The stored format is ours
+
+The Yjs tree at rest is planrs's rich-text format, version 1, specified
+here completely. It uses planrs's own short names, chosen independently of
+any editor, and stores nothing a library adds: no library node or mark name,
+no library default, no attribute the format does not list. The editor's
+schema is renamed to the same names (`.extend({ name })`), so the tree at
+rest, the editor's ProseMirror JSON, and the XML text form (b) use one set
+of names and the mapping between them is the identity.
+
+**Document containers.** These are the document's grammar around rich
+text, not part of a rich-text value.
+
+| Root or element | Where | Attributes (type, default) | Holds |
+| --- | --- | --- | --- |
+| `text:body` | a page's body root (renamed from `text:page-body`, see (h)) | — | `section` and `widget`, in page order |
+| `section` | a text or heading block of the page | `id` string, required (the block's id); `kind` string `text` or `heading`, default `text`, always stored (the block's `type` in `map:blocks` wins where they differ, DR-0067); no `level` | blocks; a `heading` section holds one `h` |
+| `widget` | an opaque block (checklist, table, view, canvas, image, link, …) | `id` string, required; `kind` string, default `checklist`, always stored (the block's `type` in `map:blocks` wins where they differ, DR-0067) | nothing |
+| `text:labels` | the page's labels root | — | `label` |
+| `label` | one checklist entry's label | `id` string, required (the entry block's id) | exactly one `doc` |
+| `doc` | the top node of a rich-text value held by an element (a label's text, the node a label editor binds to) | — | blocks |
+
+**Blocks and inline nodes.** A rich-text value is a sequence of blocks. "Always
+stored" marks an attribute whose default is a value; the others have no
+default and are stored only when they hold one. `names.json` pins the Yjs type
+of each (a number for an integer, a string for text).
+
+| Name | Is | Attributes (Yjs type, default) | Holds |
+| --- | --- | --- | --- |
+| `p` | paragraph | `align` string `center` or `right`; absent is left | inline |
+| `h` | heading | `level` number, integer 1–6, default 1, always stored; `align` as `p` | inline |
+| `ul` | bullet list | — | `li` |
+| `ol` | ordered list | `start` number, integer ≥ 0, default 1, always stored; `type` string, one of `a A i I`; absent is decimal | `li` |
+| `li` | list item | — | a `p`, then blocks |
+| `quote` | block quote | — | blocks |
+| `pre` | code block | `lang` string; absent is none | text without marks |
+| `hr` | horizontal rule | — | nothing |
+| `br` | line break (inline) | — | nothing |
+| `mention` | a member mentioned (inline) | `user` string, required (member id); `label` string, default empty, always stored (the name shown when written) | nothing |
+| `ref` | a reference to a page, its block, or its property (inline) | `doc` string, required (page id); `section` string (block id); `property` string (property name); `label` string, default empty, always stored | nothing |
+
+**Marks** are attributes of Yjs text, keyed by the mark's name. At most one
+mark of each name covers a character, so no key ever carries a suffix. A
+mark's stored value is a complete object holding every key the table lists,
+a key without a value as `null`, because the binding stores a mark's
+attributes whole (`y-tiptap:826`) and rewrites a partial object on the next
+edit (`y-tiptap:982-991`).
+
+| Key | Is | Stored value |
+| --- | --- | --- |
+| `b` | bold | `{}` |
+| `i` | italic | `{}` |
+| `u` | underline | `{}` |
+| `s` | strike-through | `{}` |
+| `code` | inline code; excludes every other mark | `{}` |
+| `link` | link | `{ "href": string, "title": string or null }` |
+| `color` | text colour | `{ "value": "#rrggbb" }` |
+
+Rules that make this a format and not a description of Tiptap:
+
+- **What is stored is complete and closed.** An attribute whose default is
+  a value is always stored, its default included (the binding stores
+  defaults, `y-tiptap:869,1102`); one with no default is stored only when it
+  holds a value; a mark's value lists every key. Nothing outside the tables
+  is stored by planrs's writers. So y-tiptap conforms by construction rather
+  than by being kept from writing.
+- **`doc` is the format's name for the top node.** The binding binds an
+  element as a document only when the element's name equals the schema's
+  top node (`y-tiptap:1092`), so the element a label editor binds must carry
+  the top node's name. The format names that node `doc`, as its own choice
+  (Tiptap happens to use the same word); any adapter must use it.
+- **What a library supplies is supplied when drawn.** A link's `target`,
+  `rel`, and `class` come from the adapter at render time (Tiptap's
+  `HTMLAttributes`), never from storage; the colour is drawn from `value`.
+- **The code block is `pre` and the inline code mark is `code`**, so no name
+  is both an element and a mark.
+- **Element names and mark keys are disjoint**, and the vocabulary is the
+  file `names.json` frozen with the fixtures (i).
+- **A heading's level has one source: its `h` element's `level`.** A
+  section holds no level and a block record holds none (today both the
+  `flowSection` and the record copy one). Every reader that needs a
+  heading's level (the contents panel, a view, plain text, automations)
+  reads the `h`; the editor's heading commands write only the `h`.
+
+### (b) The core owns the format
+
+- **One parser and serializer, in Rust** (crate `planrs-richtext`, free of
+  Yrs, built natively and for `wasm32`), shared with the browser through
+  WASM. It reads and writes the tree, the XML text form, and ProseMirror
+  JSON; the bridge to Yrs lives in `src/crdt.rs`.
+- **The XML text form is a 1:1 spelling of the stored tree**: a document
+  `<rich-text v="1">…</rich-text>` whose elements are the stored elements
+  and whose attributes are the stored attributes (typed by the vocabulary:
+  `level="2"` is the integer 2). Marks are spelled as elements around text
+  (`<b>`, `<link href="…">`, `<color value="…">`), nested in one canonical
+  order, outermost first: `link`, `color`, `b`, `i`, `u`, `s`, `code`. The
+  canonical form spells every attribute the tree stores (defaults included
+  where they are always stored), orders attributes by name, merges adjacent
+  runs with equal marks, and escapes `&`, `<`, `>`, and `"`. The parser
+  accepts input that leaves out an always-stored attribute and supplies its
+  default.
+- **Input never brings an unknown name into storage.** When the core reads
+  XML or ProseMirror JSON (a script, an automation, a paste through the
+  core), an element the format does not list becomes its text, and an
+  attribute or a mark it does not list is dropped, before anything is
+  written. So the core, like the editor, writes only the format.
+- **A strict validator.** The core exports `is_canonical_v1` over a stored
+  tree: only listed names, every required and always-stored attribute
+  present with its pinned type, complete mark objects, no suffixed mark key,
+  and the content rules of the tables (a `li` starts with a `p`, a heading
+  section holds one `h`, a `pre` holds unmarked text, `code` excludes other
+  marks). Adjacent and empty text nodes are allowed: they carry no meaning,
+  readers merge and skip them, and the canonical form has none.
+- **A string is rich text only when it is a `<rich-text v="1">` document.**
+  Anything else, HTML included, is literal text: its characters, never
+  parsed as markup.
+- **Plain text, mentions, and references are derived from the tree** by the
+  core: a `br` and the end of a block between content are a line break, a
+  `mention` reads as `@` and its `label`, a `ref` as its `label`. Nothing
+  scrapes HTML any more; `src/crdt.rs`'s HTML readers go in package 8 and
+  the browser's in package 9 (see the packages).
+- **Total, bounded, and all-or-nothing.** A string is parsed whole or not
+  at all: malformed XML (an unclosed element, a bad entity, a stray `<`),
+  even under a `<rich-text v="1">` root, and a tree nested deeper than
+  allowed, read whole as literal text. The depth allowed is
+  `MAX_TYPE_DEPTH` less the depth of the containers above the value (one
+  for a body's `section`, two for a label's `label` and `doc`), so a parsed
+  value always fits where it is written. Input over `MAX_FIELD_BYTES` is
+  refused: the write fails and nothing is stored, as markup or as text. The
+  parser never panics, never recurses, and runs in time linear in its
+  input.
+
+### (c) Editors are adapters
+
+- **Tiptap is configured to conform**: its nodes and marks are renamed to
+  the format's names; library strings that name nodes are overridden (the
+  flow section's content expression, the list item's content, the colour
+  extension's types, the alignment extension's types, the undo plugin's
+  protected nodes, the list keymaps); attributes are renamed (`textAlign` →
+  `align`, `language` → `lang`, `userId` → `user`, `docId` → `doc`,
+  `docSection` → `section`, `docProperty` → `property`, the colour's
+  `color` → `value`); the link mark declares only `href` and `title` (both
+  with a `null` default, so both are always in its stored object); no mark
+  is declared overlapping.
+- **Conformance is tested against the fixtures** (i), on the load path and
+  on the edit path. Load: for each fixture, the editor loaded from its
+  ProseMirror JSON writes exactly `.stored.json`, and an editor bound to
+  `.stored.json` writes nothing and reads back the same JSON. Edit: the
+  editor's commands (marks, headings and their levels, lists, links,
+  colour, alignment), its input rules, paste, and the binding's re-sync of
+  a node it edits each leave a tree `is_canonical_v1` accepts; the browser
+  suite runs the validator after every editor transaction.
+- **Content the editor cannot read is contained, not deleted and not
+  blocking.** Any client may store any element in a `text:` root (the
+  server checks only the grammar), so a tree with a name, an attribute, or a
+  mark the format lacks can reach any tab, whatever its version. The binding
+  throws on an unknown element name and strips unknown attributes when it
+  writes (`y-tiptap:693,793,1104`), so such a tree is never bound. The check
+  (`richTextMisfit`, `schemaFit.ts`) runs before binding and on every remote
+  change, per unit an editor binds:
+  - a label that misfits is shown read-only as its plain text, as the core
+    reads it; the page and its other labels stay editable;
+  - a body section that misfits makes the page's text read-only, shown as
+    the core reads it (an unknown element as its text); the page's other
+    blocks stay editable, and a writer is offered **Repair**;
+  - Repair is a core write that replaces only the offending section's (or
+    label's) content with its plain text, one update and one step of the
+    page's history; the text then binds again. No page stays blocked, and no
+    reload is asked for. This replaces FR-EDITOR-048's page-wide block.
+- **Replacing Tiptap is a new adapter** that passes the same fixtures; the
+  storage and the fixtures stay. If y-tiptap cannot be made to conform (a
+  fixture fails for a reason configuration cannot reach), or containment
+  proves impossible with it (the binding writes before the check can stop
+  it), planrs writes its own binding then, not before: that is the recorded
+  fallback.
+
+### (d) One source per text
+
+- **A page's text lives only in its body root** (`text:body`), one
+  `section` per text or heading block. The block record holds no copy:
+  `value` and `level` are no longer written or read for text and heading
+  blocks, and nothing fills a body from records. Adding a text block writes
+  its `section` in the same update, by the core (package 8).
+- **Labels share one root.** `text:labels` holds one
+  `<label id="<entry id>"><doc>…</doc></label>` per entry; the label editor
+  binds to the `doc` (Collaboration's `fragment` option), typing writes
+  only its edit, and nothing is saved on blur. `label` is no longer a field
+  of an entry (amends DR-0060 stage 2 and DR-0067's declared fields); an
+  entry with no `label` element reads as an empty label.
+- **A label is created with its entry, and a section with its block**, in
+  the same update, never on first typing, so two devices cannot each make
+  one for an entry they both see. Where two `label` elements (or two
+  `section`s) still carry one id (two devices relabelling an old entry
+  whose label was a field, or adding blocks offline), the first in the root
+  is the one read; an editor bound to another rebinds to it, and what was
+  typed into the other stays stored, unread, until the sweep.
+- **Text properties stay plain text**: a property of type text is a scalar
+  in `map:properties`, never rich text, and is shown as its characters.
+
+### (e) Dictionaries and lists in shared roots
+
+- **Items by path in `map:values`.** A list or dictionary property keeps a
+  header in `map:properties` (`{ type: 'list', item_type }` or
+  `{ type: 'dict' }`, without `value`); its items are entries of the shared
+  root `map:values`, keyed by path: `p/<property>/<segment>/…` (only
+  properties live there). The
+  property's name and a dictionary's key are escaped as in JSON Pointer
+  (`~` → `~0`, `/` → `~1`), since both may hold either character; a list
+  item's segment is `~i` followed by its generated id, which escaping never
+  produces, so a list's items and a dictionary's keys cannot be mistaken for
+  one another when a value changes kind. A path key holds a scalar (a typed
+  value, as today) or the header of a nested list or dictionary, whose items
+  follow under its path. A list item's id is short: 8 random base-62
+  characters, drawn again if its parent already holds it.
+- **Table cells get roots of their own.** Compound values in block fields
+  (DR-0060 stage 3, table cells) use the same layout in `map:cells` and
+  `list:cell-order`, keyed `<block>/<field>/…`, so a cell edit never touches
+  the roots properties are composed from.
+- **Order in `list:value-order`.** One shared list holds the path of every
+  list item and dictionary entry; the children of a value are shown in the
+  order their paths have there, each once, at its first place, and only when
+  `map:values` holds the path (the rule of DR-0058 for blocks). A move
+  changes only this list: it deletes every occurrence of the path and
+  inserts it once at its new place; a removal deletes every occurrence too.
+  Every write to a value also sweeps, in the same update, the order
+  elements under that value's path that `map:values` does not hold and the
+  repeated occurrences of a path, as a structural write does for blocks
+  (`FR-SECTION-114`).
+- **No root per value.** Two roots serve every value of the document,
+  however many there are.
+- **Readers are unchanged.** `get_properties` composes each compound value
+  whole, in the shape readers know (`{ type, item_type?, value }`), so the
+  property table, views, references, the listing projection, and the
+  offline GraphQL store read what they read today. A change under
+  `p/<property>` is a change of that property (`NFR-RELIABILITY-024`), and
+  `take_properties_changed` fires on the two new roots. Composition is per
+  changed prefix: an update recomposes only the properties whose paths it
+  touched, and reuses the rest.
+- **A header that still holds `value`** (stored before this record) reads
+  that value; nothing is converted on read. The first write of the property
+  splits it: the core diffs "make the items equal `value`, then drop
+  `value`" in one update. Ids for that split are derived, not drawn: an
+  item's id is a frozen function of its path, a hash of its content, and
+  how many equal items come before it (not its index), defined once in the
+  core with a fixture of its own. So two devices that split one value at
+  once write the same paths and converge, and the split is idempotent: a
+  split replayed over its own result writes nothing. This is an exception
+  to DR-0060's "nothing derives an id from a name or a place", limited to
+  this split. What can still be lost: when the first write also changes an
+  item, the other device's split writes that item's path with the old
+  content, and the last writer wins for that one item.
+- **A property created at once as two kinds** (one person makes a list,
+  another a dictionary of the same name) keeps one header, the last
+  written; the items the other wrote lie under segments its kind cannot
+  hold (`~i` under a dictionary, keys under a list), so they are not read,
+  and the next header written clears them.
+- **Readers tolerate whatever merging and other writers leave** (DR-0067):
+  - a path is read only when every ancestor holds a header of a kind that
+    can hold it: a `~i` segment under a list header, any other segment under
+    a dictionary header, the first under the property's header in
+    `map:properties`; anything else under a path is ignored;
+  - a path the order list does not name is not shown, and the order list's
+    elements that are not strings, or hold a segment with an invalid escape
+    (a `~` followed by anything but `0`, `1`, or `i` at a list segment's
+    start), are skipped;
+  - when a header holds `value` and items also lie under its path, `value`
+    wins and the items are not read; the next write splits it again;
+  - a path deeper than `MAX_VALUE_DEPTH` (32 segments below the property,
+    the nesting the server allows a value, `NFR-RELIABILITY-022`) is
+    ignored by readers and never written;
+  - composing and diffing walk paths iteratively, never by recursion, and
+    nothing they meet stops the core.
+- **A new header clears its path.** Writing a header where none was, or one
+  of another kind, removes everything under its path in the same update, so
+  items left there by an earlier value, or by a concurrent writer, never
+  come back under the new one.
+
+### (f) Every write is diffed into minimal operations
+
+Writers that hand a whole value (automations, scripts, the property editor,
+the core's own operations) go through one diff in the core, which writes
+only what differs. The editor already writes minimal operations through its
+binding and is not diffed.
+
+| Kind | The writer hands | The core writes |
+| --- | --- | --- |
+| Scalar (a property, a field, a path holding a scalar) | a value | nothing when equal by value; otherwise one set |
+| Dictionary | an object | the paths of both, flattened: each path whose value differs is set, each path the new value lacks is removed with everything under it, each new path is placed in the order list after its previous sibling. A renamed key is a removal and an insertion |
+| List | an array | a shortest edit script of old and new items by value (Myers, O(ND)), capped at D = 1,000 edits: matched items keep their ids; within each gap the unmatched items are paired in order and changed in place (same id, diffed recursively), the rest removed or inserted with new ids. When the script would pass the cap, the common prefix and suffix are kept and the middle removed and inserted. An editor that knows a gesture (move, insert at) writes it directly |
+| Rich text | a tree (XML text form or ProseMirror JSON) | the same capped edit script over blocks by equality; paired blocks of one name get the attributes that differ; a paired text block is diffed by characters (common prefix and suffix; marks set as formatting on the changed range and where they differ); a container is diffed recursively; a block of another name is replaced |
+| Plain text over rich text | text | a diff against the text's plain projection; only the changed range is edited: characters outside it keep their marks and elements; inserted characters take the marks of the character before them; a line break inserted inside a block is a `br`; a range that crosses a block boundary removes the blocks it covers and joins the rest into the first; a range that overlaps a `mention` or a `ref` (whose projection is its label) removes the atom whole and stores the new characters as plain text |
+
+### (g) Unknown content is read tolerantly and never deleted
+
+Following DR-0067: planrs's writers never store a name the vocabulary
+lacks (b), but another client may. What is already stored is kept: an
+element, attribute, or mark key the vocabulary lacks is never removed or
+renamed by a core write that does not remove the block holding it. An
+unknown element reads as its text, and a diff matches it by that text, so a
+writer who hands back what it read leaves it as stored, and an edit of that
+text is made inside it. An unknown attribute and an unknown mark key are
+ignored by readers; a key `<mark>--<suffix>` (what the binding writes for
+overlapping marks) reads as the mark `<mark>`. A known attribute or mark of
+the wrong type reads as its default (a `level` of `"two"` reads as 1, a
+`link` without a string `href` as no link, a `color` that is not `#rrggbb`
+as no colour). The editor cannot bind such content; it is contained to the
+unit that holds it, and Repair rewrites only that unit (c).
+
+### (h) Content stored before this record
+
+Nothing is converted: old content is reset, as the user chose. The
+containers and the body root are renamed with the vocabulary
+(`flowSection` → `section`, `sectionWidget` → `widget`, `text:page-body` →
+`text:body`), and that rename is how the reset works: a body stored before
+lies in a root no reader binds, so its blocks show as empty, and the editor
+never meets its old names, so FR-EDITOR-048 never blocks the page or asks
+for a reload because of them. The labels move in the same package as the
+rename (5): old label roots hold the old names too, and a label editor
+bound to one would misfit, so after package 5 no `text:checklist:<id>` root
+is bound again, and no throwaway root per label is made on the way (roots
+are never freed). What reads as what, and from which package:
+
+| Stored before | Reads as | From package |
+| --- | --- | --- |
+| A page body in `text:page-body` (editor names: `flowSection`, `paragraph`, …) | not read; the page opens with no notice and takes edits | 5 |
+| A text or heading block's HTML copy in its record (`value`, `level`) | until package 8, the existing fill of an empty `text:body` on first open (`FR-EDITOR-042`) still reads it, so a page opened in between shows that copy's text again; from package 8, not read, and the block reads as empty | 8 |
+| An entry's label root `text:checklist:<id>` | not read and never bound; the page opens with no notice | 5 |
+| An entry's HTML label in `map:fields` (`<id>\|label`) | literal text, the markup shown as characters, until the label's first edit, which writes its `label` element and removes the field in one update | 5 |
+| A text property holding HTML | literal text, until rewritten | 9, where a reader still parses it |
+| A list or dictionary stored whole (`value` in its header) | that value, until its first write (e) | 6 |
+
+Package 5 carries the test that an old page with labelled entries opens
+with no notice and its labels show their fields as literal text.
+
+Between packages 5 and 8 the fill makes the reset uneven: a page opened in
+that window is silently migrated from its record copies (its text comes
+back, parsed from HTML once more), while a page nobody opens until package
+8 is reset. This is accepted because no release is cut between the
+packages: a deployment sees the end state.
+
+No page crashes or is blocked for what it held before. The demo is reseeded
+in the new layout (`FR-SEED-019`–`021`). The old roots stay in documents that have
+them, unread; a root costs memory, not correctness.
+
+### (i) Frozen fixtures
+
+- `fixtures/rich-text/v1/<name>.xml` is an input; beside it
+  `<name>.tree.json` (the parsed tree), `<name>.canonical.xml` (the
+  serializer's form), and `<name>.stored.json` (the Yjs tree as stored:
+  elements, attributes, text deltas with their mark attributes).
+  `fixtures/rich-text/v1/names.json` lists the vocabulary with every
+  attribute's Yjs value type and default, and whether it is always stored.
+- **Coverage.** Every attribute appears at its default and at a value that
+  is not; every mark alone and nested; every content rule. Tolerated-input
+  fixtures hold what readers must accept and writers never produce:
+  adjacent and empty text nodes, an unknown element, attribute, and mark,
+  a `b--XXXXXXXX` key, a wrong-typed attribute, an incomplete mark object;
+  their `.tree.json` is what they read as.
+- A hash manifest lists every fixture file. `make spec-check` (through
+  `scripts/check-fixtures.sh`, called from `scripts/check-specs.sh`) fails
+  when a file and its hash disagree or a file is unlisted. From package 5,
+  where conformance is first tested, it also fails when an entry present on
+  `main` changed or went: the manifest is append-only against `main`.
+  Before that, fixtures may change as the adapter is made to conform.
+- The serializer's canonical form round-trips: canonical → tree →
+  canonical is the identity, for every fixture.
+- **The format is additive-only.** A new element, attribute, or mark is
+  added to `names.json` with fixtures of its own; changing or removing what
+  a name means takes a new version directory (`v2/`), a
+  `<rich-text v="2">` text form, and a record of its own.
+
+### (j) Wire versions
+
+Each package that changes the stored layout (a root added or renamed, a
+value moved between roots, the vocabulary changed) raises the wire version
+in `src/controller/websocket.protocol`, regenerates the codecs and vectors,
+and appends a `schemaFingerprint.json` entry, so a tab on the old layout is
+disconnected and reloads before it can write it (`FR-WS-002`–`003`,
+`FR-WS-017`). The fingerprint grows from the editor's schema to the layout:
+a hand-kept layout manifest checked in beside `schemaFingerprint.json`
+(every root the core and the browser write, its kind, and what it holds),
+which a test holds to the root names the code uses, and the hash of
+`names.json`.
+
+A reload does not drop what the device queued offline: updates made under
+the old layout are replayed after it (`FR-SYNC`'s offline queue). After each
+bump, what such an update wrote reads by these rules:
+
+| Replayed write under the old layout | After the bump |
+| --- | --- |
+| A label written as a field (`<id>\|label`), or into `text:checklist:<id>` | the entry's `label` element, when it has one, wins over the field; without one the field reads as literal text (h); the root is never read: an edit there is lost |
+| A list or dictionary written whole (a header with `value`) | `value` wins over the items (e), and the next write splits it again by the derived ids, so the replayed value is kept |
+| Text written into `text:page-body`, or a record's `value` | not read: the edit is lost |
+
+### (k) Growth and performance, carried into stage 3
+
+These hold for every value this record stores, and are the invariants
+DR-0060 stage 3 (table rows and cells) builds on:
+
+- **An update is proportional to its change**: one item, one key, one
+  character written sends that, never the value, the row, or the table;
+  tests assert update byte sizes.
+- **No root per value, row, cell, or label**: shared roots with path keys;
+  cells in roots of their own (`map:cells`, `list:cell-order`).
+- **Growth under repeated edits is bounded**: 1,000 edits of one item grow
+  the encoded document by a small bounded amount, not 1,000 times the value.
+- **Removal and moves cost a per-item budget, not the content.** A map key
+  is never freed (its tombstone keeps the key), and a move is a deletion and
+  an insertion of the path in the order list, so each removal or move
+  leaves about the path's length: at most the path's length plus 64 bytes,
+  whatever the item held. Short item ids keep paths short. Adding then
+  removing 100 items returns, after garbage collection, to the baseline plus
+  that budget per item.
+- **Reorders move ids**: a move changes the order list only and never
+  deletes and reinserts an item's content.
+- **Per-update composition stays cheap**: `get_properties` runs after every
+  applied update (`src/workspace_core.rs:134-165`), so composition is per
+  changed prefix (an update recomposes only the properties whose paths it
+  touched), linear in what those hold, and skipped when the value roots did
+  not change; a cell edit in stage 3 touches no property at all.
+- Stage 3 measures a 100-row × 10-column table (mixed types, lists,
+  members, references, long text) for opening, scrolling, one cell edit,
+  row add, remove, and reorder, a view's filter and sort, an automation over
+  every row, encoded size, and memory, and checks budgets for them in Rust
+  and browser tests.
+
+## Consequences
+
+- **Positive** — The stored representation no longer depends on an editor:
+  a Tiptap upgrade or a different editor is an adapter change checked by
+  fixtures, and old documents stay valid. One parser in one language reads
+  plain text, mentions, and references the same on the server, in WASM, and
+  in every view. Each text has one source, so nothing drifts and no fill
+  races. Concurrent edits to different items of a list or dictionary, and
+  to different words of a label, both stay. Updates shrink to the change,
+  and roots stop growing with entries and values.
+- **Negative** — Every stored body and label is left behind: because the
+  body root and its containers are renamed (`text:page-body` → `text:body`,
+  `flowSection` → `section`, `sectionWidget` → `widget`), a page stored
+  before shows its text and heading blocks empty (after package 8; until
+  then the fill brings back its HTML copy) instead of the reload notice of
+  FR-EDITOR-048, its old root stays in memory unread, and the demo is
+  reseeded. Moving a heading's level to its `h` changes the editor's
+  heading commands and every reader of a level. Renaming the editor's schema touches
+  about ninety references in nine files and the library strings that name
+  nodes, and a missed library default fails silently (a list keymap that
+  looks for `listItem`, an undo filter protecting `paragraph`); the rename
+  package must test list keys, undo protection, colour, and alignment.
+  Renaming a dictionary key is a removal and an insertion: when one person
+  renames a key while another changes its value, the renamed entry shows
+  with the value it had, and the other person's change stays stored under
+  the old key but is not shown, because the rename removed the old key's
+  place in the order list; it is lost to readers. Two devices splitting
+  one old whole value on their first write at once converge (derived ids),
+  but an item one of them also changed in that write can lose to the other
+  device's split. Updates queued offline under an old layout and replayed
+  after a bump lose their text written into `text:page-body`, a record's
+  `value`, or a label root (j). Composing compound values on every applied update costs time
+  the browser and the offline store pay. Containment makes a page's text
+  read-only until a writer repairs a misfit section, and Repair flattens
+  that section to plain text. Three wire version bumps (packages 5, 6, and
+  8), each reloading open tabs.
+- **Invariants** — The stored tree uses only the vocabulary of `names.json`
+  and stores no library-specific name, attribute, or key
+  (`FR-COLLAB-043`, `FR-COLLAB-052`); each text has one source
+  (`FR-COLLAB-044`, `FR-COLLAB-061`); derived values come from the tree (`FR-COLLAB-045`); a
+  value equal to the stored one writes nothing and a change writes only
+  itself (`FR-COLLAB-048`, `NFR-RELIABILITY-033`); unknown content is never
+  deleted by a diff (`FR-COLLAB-050`) and never blocks a page
+  (`FR-COLLAB-053`, `FR-EDITOR-058`, `FR-CHECK-083`); the core never stops
+  for any input (`NFR-RELIABILITY-031`, `NFR-RELIABILITY-036`); the roots of a document do not grow with its
+  values (`NFR-RELIABILITY-035`); the fixtures on `main` never change.
+- **Follow-up** — Typed (monomorphic) lists, record schemas, and typed
+  dictionaries are out of scope. Frozen encoded whole-document fixtures wait
+  for DR-0060 stage 4. A sweep of `label` elements and value paths no block
+  or header names. Each package updates the status lines of the records it
+  amends when it lands: DR-0019 (the body root and its fill), DR-0049 (the
+  alignment attribute is `align`), DR-0061 (mentions are `mention`
+  elements), DR-0058, DR-0060, and DR-0067.
+
+## Alternatives considered
+
+- **Editor names at rest, with a name table in the core** — the XML text
+  form would use short names and storage Tiptap's. Smaller, and every stored
+  body would have stayed readable, but storage would keep the library's
+  names, defaults, and attribute shapes, so replacing or upgrading the
+  editor would still mean converting documents: the goal this record exists
+  for.
+- **A custom binding instead of y-tiptap** — full control of what is
+  written, at the cost of a binding to write and maintain. Configuration
+  appears enough; the conformance fixtures tell, and the custom binding
+  remains the fallback.
+- **A root per value or per label** — the simplest binding, but roots are
+  never freed and capped, so documents with many entries or values would
+  approach the cap, and nothing would let them recover.
+- **Keep HTML with one shared sanitizer** — one sanitizer in two languages
+  is still two parsers of an open language, HTML's ambiguity stays in
+  storage, and it keeps two sources per text.
+- **Whole-value automation writes** — simple, and what runs today, but a
+  concurrent edit of another item is lost and each write leaves tombstones
+  the size of the value.
+- **List and dictionary items as blocks (DR-0060 stage 7)** — reuses the
+  block machinery, but a block is a record plus its fields, its parent, and
+  its place, for a value of a few bytes; path keys in one map are smaller,
+  and a dictionary's key is its identity, so two people adding one key
+  converge on one entry.
+
+## Implementation packages
+
+Each lands by itself, reviewed and gated, and leaves the product working.
+A requirement is accepted by exactly one package; one that spanned several
+was split so that each part is accepted where it becomes true.
+
+| # | Package | Raises the wire version | Requirements accepted |
+| --- | --- | --- | --- |
+| 0 | This record, its proposed requirements, and the index rows | no | — |
+| 1 | Crate `planrs-richtext`: the tree, the total, bounded parser (`MAX_FIELD_BYTES`, `MAX_TYPE_DEPTH`, literal text unless `<rich-text v="1">`), the canonical serializer, plain text, mentions, references, ProseMirror JSON both ways, and the diff of rich and plain text; unknown content per (g); unit tests and seeded never-panic and round-trip tests (the xorshift generator of `crates/planrs-automation/tests/robustness.rs`) | no | `NFR-RELIABILITY-032` |
+| 2 | The fixtures (with the coverage of (i)), `names.json`, the hash manifest, and `scripts/check-fixtures.sh` called from `scripts/check-specs.sh`; the manifest is not yet append-only | no | — |
+| 3 | WASM exports (`mod wasm` in `src/crdt.rs`, `web/src/lib/api/wasm.ts`), `is_canonical_v1` among them, and web parity: every fixture through WASM, and the JSON it gives passes the editor's schema | no | — |
+| 4 | Containment and Repair (c): the misfit check per bound unit before binding and on remote changes; a misfit label read-only as its plain text; a misfit body section making the page's text read-only with Repair; the core's Repair write; FR-EDITOR-048's page-wide block replaced | no | `FR-COLLAB-053`, `FR-EDITOR-058`, `FR-CHECK-083` |
+| 5 | The schema rename and the labels, together (h), after the spike below: the editor's nodes, marks, and attributes renamed to the format (c), library strings overridden, the link mark declaring only `href` and `title`; the body root `text:page-body` → `text:body` and the containers `flowSection` → `section`, `sectionWidget` → `widget`; the section loses `level`, heading commands write only the `h`, and readers of a heading's level (`sectionContent.ts`, `pageHeadings.ts`, `viewPreviews.ts`, the core) read the `h`; the readers by editor name in Rust and TypeScript (`src/crdt.rs`, `sectionContent.ts`, `schemaFit.ts`) changed. Labels in `text:labels`: the label editor binds the `doc`, no save on blur, the row keyed by its element, the old field read as literal text, old label roots never bound; `whole_block` gives the plain `label` from the tree; an automation reads a label from the tree and writes it as plain text over rich text (`automation_field_value` and `write_automation_properties` in `src/crdt.rs` leave the HTML readers), and `FR-AUTO-040` changes for that. Conformance tests over the fixtures, load and edit path, the validator after every transaction in the browser suite, tests of list keys, undo protection, colour, and alignment, and an old page with labelled entries opening with no notice; the manifest becomes append-only; demo reseeded | yes | `FR-COLLAB-043`–`046`, `FR-COLLAB-049`–`052`, `FR-COLLAB-060`, `FR-COLLAB-063`–`064`, `NFR-RELIABILITY-031`, `FR-CHECK-079`–`082`, `FR-CHECK-084`–`088`, `FR-SECTION-123`, `FR-SECTION-125`, `FR-EDITOR-052`–`056`, `FR-EDITOR-059`, `FR-WS-017`, `FR-SEED-019` |
+| 6 | Dictionaries and lists in `map:values` and `list:value-order`; `set_property` diffs; `get_properties` composes (a compound header loses `value`); `take_properties_changed` fires on the new roots; the property editor writes through the diff; demo (`demoWorkspace.ts`) | yes | `FR-COLLAB-047`–`048`, `FR-COLLAB-054`–`059`, `NFR-RELIABILITY-033`–`039`, `FR-PROP-080`–`087`, `FR-SEED-020` |
+| 7 | Automation writes of values carry a path and an append flag and are diffed by the core (`crates/planrs-automation/src/run.rs`, `values.rs`, `write_automation_properties` in `src/crdt.rs`, `automationRunner.ts`), with their `FR-AUTO` requirement | no | — (its `FR-AUTO` requirement is added then) |
+| 8 | Bodies with one source: no record `value` or `level` (a heading's level already lives on its `h` since package 5), the core writes the `section` when a text block is added, the fill and `map:collab` removed; mentions from the body's tree (`mentioned_members` in `src/crdt.rs` leaves the HTML readers), after which `rich_text_to_plain`, `plain_to_rich_text`, and `mentioned_in_html` are deleted. The riskiest package (the structure reconciliation of DR-0019 and DR-0026); lands last of the layout changes | yes | `FR-COLLAB-061`–`062`, `FR-SECTION-122`, `FR-SECTION-126`, `FR-EDITOR-057`, `FR-SEED-021` |
+| 9 | Sweep: `normalizeRichText` and the HTML branches removed; references from the core; final reseed | no | `FR-SECTION-124` |
+
+**Open spike, before package 5.** Does `text:labels` join the page's undo
+history (the page editor's undo manager covers the body and the block roots
+today, `RichTextEditor.svelte`), so that removing an entry and its `label`
+is one undo step and undo brings both back? The label editor's own undo is
+per bound `doc`. If it cannot join, the fallback is to leave the `label`
+element when its entry is removed: an entry reads its label by its id, so
+an orphan is never shown, and undo of the removal brings back the entry
+block with its id, which finds its label again. An orphan is swept only
+when no undo step can restore its entry. Undo steps are per tab (an undo
+manager reverts only its own tab's changes), so only the tab that removed
+the entry can restore it; that tab sweeps the label, as a write of its own,
+when the removal leaves its history (trimmed past its depth, or the page
+closed). A label orphaned by a tab that ended before sweeping stays stored,
+unread, until a general sweep.
+
+## Code anchors
+
+- `src/crdt.rs` — `MAX_ROOTS`, `set_property`, `get_properties`,
+  `take_properties_changed`, `whole_block`, `rich_text_to_plain`,
+  `plain_to_rich_text`, `mentioned_in_html`, `write_automation_properties`,
+  `mod wasm`; `src/update_skim.rs` — root kinds; `src/workspace_core.rs` —
+  properties read after every applied update.
+- `web/src/lib/editor/editorSchema.ts`, `virtualSections.ts`,
+  `sectionContent.ts`, `schemaFit.ts`, `schemaFingerprint.json`,
+  `richText.ts`; `web/src/lib/components/editor/RichTextEditor.svelte`
+  (the Collaboration binding, `seedCollaborationFragment`);
+  `web/src/lib/collab/pageBody.ts` (root names).
+- `web/src/lib/components/page/ChecklistRowContent.svelte`,
+  `web/src/lib/app/blockChecklists.svelte.ts`,
+  `web/src/lib/collab/blocksInside.ts` — labels.
+- `web/src/lib/components/page/DictValueEditor.svelte`,
+  `ListValueEditor.svelte`, `PropertyValueEditor.svelte`,
+  `web/src/lib/app/pageProperties.svelte.ts`,
+  `web/src/lib/models/compoundValues.ts` — compound values.
+- `crates/planrs-automation/src/run.rs`, `values.rs` — automation writes.
+- `src/controller/websocket.protocol` — the wire version.
+- The tests named in the acceptance criteria of the requirements above,
+  once their packages land — evidence.
