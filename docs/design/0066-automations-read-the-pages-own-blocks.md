@@ -156,4 +156,13 @@ The behavior is specified in
   (`FR-AUTO-041`, `FR-AUTO-042`, `FR-AUTO-079`, `FR-AUTO-084`–`FR-AUTO-086`,
   `FR-AUTO-089`); `tests/robustness.rs` — block fields and members before
   and after.
-- `src/crdt.rs` — to be filled in with the core's step.
+- `src/crdt.rs` — `LocalChanges` (`take_local_changes`,
+  `prune_local_changes`), the observers on properties, `map:fields`, and
+  the block roots recording a device's own changes, `merge_local_update`
+  (WASM `mergeLocalUpdate`), `run_automations_for` (members now and before
+  from the entry blocks, `fired_in`/`run_in` inside the write, the rest
+  left to the device), `automation_inputs`, `write_automation_properties`
+  (block fields checked first, then written in one transaction),
+  `run_scheduled_automation`; `web/src/lib/app/pageDocument.svelte.ts`
+  (the editor's update merged as local), `web/src/lib/api/automationReports.ts`
+  (`parseLocalChanges`).

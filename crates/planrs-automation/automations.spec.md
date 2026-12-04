@@ -787,14 +787,27 @@ and loses, is
   removed from one and added to the other, a list of other documents
   refused).
 - `FR-AUTO-010`, `FR-AUTO-044`, `FR-AUTO-081`–`FR-AUTO-083` for the page's
-  blocks, `FR-AUTO-087`, `FR-AUTO-088` — pending the core package
-  (`src/crdt.rs`): a tick and its automation's write in one update; For
-  each writing entries in that update; a remote update, and what an
-  automation wrote, run nothing; the editor's own update and its undo
-  merged as the device's own; a list holding an entry that points at a
-  page left to the device, and a scheduled run over it failing with why;
-  added and removed firing with objects, and a reorder firing the list
-  whole only; offline convergence and replay with entries (`FR-AUTO-055`).
+  blocks, `FR-AUTO-084`, `FR-AUTO-087`, `FR-AUTO-088` — in `src/crdt.rs`:
+  `a_tick_and_what_its_automation_writes_are_one_update`;
+  `for_each_writes_the_pages_entries_in_the_changes_update`;
+  `a_write_to_an_entry_the_page_no_longer_shows_fails_the_run`;
+  `a_change_of_the_pages_blocks_from_elsewhere_runs_nothing` (a tick, an
+  entry added, and one removed by an update from elsewhere);
+  `what_an_automation_writes_in_the_pages_blocks_runs_nothing`;
+  `a_checklist_with_an_entry_that_points_at_a_page_is_left_to_the_device`
+  (left to the device, and a scheduled run over it failing with why);
+  `a_scheduled_run_over_the_pages_checklist_writes_one_update`;
+  `entries_added_removed_moved_and_reordered_fire_as_they_read` (added and
+  removed with objects, a move between checklists, a reorder firing the
+  list whole only); `the_editors_own_change_and_its_undo_are_the_devices_own`
+  (the editor's update merged as the device's own, and its undo);
+  `entries_changed_offline_on_two_devices_converge_and_replay`
+  (`FR-AUTO-016`, `FR-AUTO-055`). In the browser,
+  [`automations.test.ts`](../../web/src/lib/models/automations.test.ts)
+  (a tick, the editor's removal of an entry merged as the device's own,
+  the same update from elsewhere running nothing) and
+  [`automationReports.test.ts`](../../web/src/lib/api/automationReports.test.ts)
+  (the changes' shape read).
 - `NFR-AUTO-002` — `crates/planrs-automation/tests/robustness.rs`: seeded
   rounds of hostile and mutated expressions, lambdas among them, and definitions with values inside dictionaries (checked, completed at any
   place, run with extreme times and values) and definitions and schedules
