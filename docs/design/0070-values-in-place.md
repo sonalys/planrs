@@ -127,11 +127,10 @@ The behavior is specified in
    so none of them is run as a stored one.
 7. **Copies and pastes.** Duplicating a page keeps its property ids and
    rewrites its automations' chips to the copy's document id (and block
-   ids, where the copy's blocks get new ones). A chip pasted into another
-   page's automation keeps pointing at its first page (`FR-AUTO-129`,
-   `FR-AUTO-117`): a read of another
-   document, which runs beside the write as DR-0063 says, and never a
-   trigger.
+   ids, where the copy's blocks get new ones; `FR-AUTO-129`). A chip
+   pasted into another page's automation keeps pointing at its first page
+   (`FR-AUTO-117`): a read of another document, which runs beside the
+   write as DR-0063 says, and never a trigger.
 8. **The field's chip is the page's reference chip.** The page's
    `documentReference` node moves to a module of its own (as
    `userMentionNode.ts`); the field extends it with the chip's name, its
