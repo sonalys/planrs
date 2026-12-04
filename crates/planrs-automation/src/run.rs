@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use crate::analysis::{Problem, analyze};
 use crate::engine::{self, Bindings};
-use crate::model::{Action, Automation, Location, Part};
+use crate::model::{
+    Action, Automation, Handle, Location, MAX_MEMBERS, Members, Part, Slot, split_path,
+};
 use crate::values;
 
 /// Why an automation ran.
@@ -42,7 +44,7 @@ impl Fired {
 
 /// The items of a list, or the keys of a dictionary, as an expression
 /// reads them; nothing for any other value.
-fn members(value: &Value) -> Vec<Value> {
+fn items_of(value: &Value) -> Vec<Value> {
     match value {
         Value::Array(items) => items.clone(),
         Value::Object(entries) => entries.keys().cloned().map(Value::String).collect(),
@@ -66,6 +68,32 @@ fn gained(before: &[Value], after: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+/// The values a path names: a list's in each of its `members` (DR-0065).
+fn slots_at(automation: &Automation, path: &str, members: &Members) -> Option<Vec<Slot>> {
+    let (name, field) = split_path(path);
+    match automation.context.get(name)? {
+        Handle::List { fields, .. } => {
+            if field.is_some_and(|field| !fields.contains_key(field)) {
+                return None;
+            }
+            Some(
+                members
+                    .get(name)
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|member| {
+                        member
+                            .iter()
+                            .filter(|(name, _)| field.is_none_or(|field| field == name.as_str()))
+                            .map(|(_, slot)| slot.clone())
+                    })
+                    .collect(),
+            )
+        }
+        _ => automation.slots_at(path),
+    }
+}
+
 /// Which of `automation`'s triggers a change fires, the first in its order
 /// (FR-AUTO-010, FR-AUTO-056): `previous` holds each changed value as it
 /// was stored before (`None`: nothing), `stored` the values now. None when
@@ -75,6 +103,18 @@ pub fn fired(
     automation: &Automation,
     stored: &BTreeMap<Location, Value>,
     previous: &BTreeMap<Location, Option<Value>>,
+) -> Option<Fired> {
+    fired_with(automation, stored, previous, &Members::new())
+}
+
+/// [`fired`], with the members of its lists (DR-0065): a change to a field
+/// of any member is a change to the list.
+#[must_use]
+pub fn fired_with(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+    members: &Members,
 ) -> Option<Fired> {
     use crate::model::Trigger;
     // A value inside a property changed when the property did and the value
@@ -87,8 +127,7 @@ pub fn fired(
         })
     };
     automation.when.iter().find_map(|trigger| match trigger {
-        Trigger::Changed { handle } => automation
-            .slots_at(handle)?
+        Trigger::Changed { handle } => slots_at(automation, handle, members)?
             .iter()
             .any(|slot| changed(&slot.location()))
             .then(|| Fired::Changed {
@@ -96,11 +135,11 @@ pub fn fired(
             }),
         Trigger::Added { handle } | Trigger::Removed { handle } => {
             let location = automation.slot_at(handle)?.location();
-            let before = members(&values::script_value(values::value_at(
+            let before = items_of(&values::script_value(values::value_at(
                 previous.get(&location.whole())?.as_ref(),
                 &location.path,
             )));
-            let after = members(&values::script_value(values::value_at(
+            let after = items_of(&values::script_value(values::value_at(
                 stored.get(&location.whole()),
                 &location.path,
             )));
@@ -191,12 +230,27 @@ pub fn run(
     fired: &Fired,
     now: i64,
 ) -> Result<Outcome, Failure> {
+    run_with(automation, stored, previous, &Members::new(), fired, now)
+}
+
+/// [`run`], with the members of its lists (DR-0065): each list reads as its
+/// members' objects, in order; a list not given is empty. Members that are
+/// not the list's fields, or too many, fail the run, which writes nothing.
+pub fn run_with(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+    members: &Members,
+    fired: &Fired,
+    now: i64,
+) -> Result<Outcome, Failure> {
     analyze(automation).map_err(|problems| Failure { problems })?;
+    check_members(automation, members)?;
     // A property reads as its bare value; an object as a map of its fields,
     // so `task.checked` navigates it.
     // A yes-or-no value that is not there is no: `&&`, `||`, and `!` then
     // never fail on it (FR-AUTO-046).
-    let present = |slot: &crate::model::Slot, value: Value| {
+    let present = |slot: &Slot, value: Value| {
         if value.is_null() && slot.value_type == Some(crate::ValueType::Boolean) {
             Value::Bool(false)
         } else {
@@ -205,7 +259,7 @@ pub fn run(
     };
     // A value inside a property is read from where its keys lead
     // (DR-0065).
-    let read = |slot: &crate::model::Slot| {
+    let read = |slot: &Slot| {
         let location = slot.location();
         present(
             slot,
@@ -215,7 +269,7 @@ pub fn run(
             )),
         )
     };
-    let read_old = |slot: &crate::model::Slot| {
+    let read_old = |slot: &Slot| {
         let location = slot.location();
         let whole = location.whole();
         let before = match previous.get(&whole) {
@@ -227,29 +281,38 @@ pub fn run(
             values::script_value(values::value_at(before, &location.path)),
         )
     };
-    let variable =
-        |handle: &crate::Handle, read: &dyn Fn(&crate::model::Slot) -> Value| match handle {
-            crate::Handle::Property { .. } => {
-                handle.slot(None).map_or(Value::Null, |slot| read(&slot))
-            }
-            crate::Handle::Object { fields, .. } => Value::Object(
-                fields
-                    .iter()
-                    .map(|(field, slot)| (field.clone(), read(slot)))
-                    .collect(),
-            ),
-        };
+    let object = |fields: &BTreeMap<String, Slot>, read: &dyn Fn(&Slot) -> Value| {
+        Value::Object(
+            fields
+                .iter()
+                .map(|(field, slot)| (field.clone(), read(slot)))
+                .collect(),
+        )
+    };
+    let variable = |name: &str, handle: &Handle, read: &dyn Fn(&Slot) -> Value| match handle {
+        Handle::Property { .. } => handle.slot(None).map_or(Value::Null, |slot| read(&slot)),
+        Handle::Object { fields, .. } => object(fields, read),
+        // Each member an object of its fields (DR-0065).
+        Handle::List { .. } => Value::Array(
+            members
+                .get(name)
+                .into_iter()
+                .flatten()
+                .map(|member| object(member, read))
+                .collect(),
+        ),
+    };
     let old = Value::Object(
         automation
             .context
             .iter()
-            .map(|(name, handle)| (name.clone(), variable(handle, &read_old)))
+            .map(|(name, handle)| (name.clone(), variable(name, handle, &read_old)))
             .collect(),
     );
     let handles = automation
         .context
         .iter()
-        .map(|(name, handle)| (name.clone(), variable(handle, &read), handle.ty()));
+        .map(|(name, handle)| (name.clone(), variable(name, handle, &read), handle.ty()));
     let old_type = crate::dsl::Type::Record {
         fields: automation
             .context
@@ -332,4 +395,46 @@ pub fn run(
         })
         .collect();
     Ok(Outcome::Ran { writes })
+}
+
+/// Refuses members that are not the lists' (DR-0065): a list the context
+/// does not hold, a member without the list's fields or with others, or
+/// more than [`MAX_MEMBERS`].
+fn check_members(automation: &Automation, members: &Members) -> Result<(), Failure> {
+    for (name, list) in members {
+        let Some((index, (_, handle))) = automation
+            .context
+            .iter()
+            .enumerate()
+            .find(|(_, (handle_name, _))| *handle_name == name)
+        else {
+            return Err(Failure::one(
+                Part::Definition,
+                format!("'{name}' is no list of this automation"),
+            ));
+        };
+        let Handle::List { fields, .. } = handle else {
+            return Err(Failure::one(
+                Part::Context(index),
+                format!("'{name}' is no list"),
+            ));
+        };
+        if list.len() > MAX_MEMBERS {
+            return Err(Failure::one(
+                Part::Context(index),
+                format!("'{name}' holds more than {MAX_MEMBERS} items"),
+            ));
+        }
+        for member in list {
+            if member.len() != fields.len()
+                || fields.keys().any(|field| !member.contains_key(field))
+            {
+                return Err(Failure::one(
+                    Part::Context(index),
+                    format!("an item of '{name}' has not the list's fields"),
+                ));
+            }
+        }
+    }
+    Ok(())
 }

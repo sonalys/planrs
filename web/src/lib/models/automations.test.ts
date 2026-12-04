@@ -482,6 +482,7 @@ describe('automations in the core', () => {
       runAutomation(
         JSON.stringify(automation),
         JSON.stringify(stored),
+        '{}',
         JSON.stringify({ kind: 'changed', handle: 'write_spec.checked' }),
         Date.UTC(2026, 11, 4),
       ),
@@ -654,6 +655,7 @@ describe('the expression language', () => {
             old: null,
           },
         ]),
+        '{}',
         JSON.stringify({ kind: 'changed', handle: 'write_spec.checked' }),
         0,
       ),

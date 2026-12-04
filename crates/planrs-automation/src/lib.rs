@@ -22,8 +22,11 @@ pub use analysis::{
 };
 pub use engine::MAX_OPERATIONS;
 pub use listing::listing;
-pub use model::{Action, Automation, Handle, Location, Part, Slot, Trigger, ValueType, split_path};
-pub use run::{Failure, Fired, Outcome, Write, fired, run};
+pub use model::{
+    Action, Automation, Handle, Location, MAX_MEMBERS, Members, Part, Slot, Trigger, ValueType,
+    split_path,
+};
+pub use run::{Failure, Fired, Outcome, Write, fired, fired_with, run, run_with};
 pub use schedule::{MAX_SCHEDULE_MINUTES, MIN_SCHEDULE_MINUTES, Schedule};
 
 /// NFR-AUTO-002: runs automation code that reads what a member wrote, and
@@ -792,6 +795,204 @@ mod tests {
             "then": [{ "kind": "set", "handle": "meta", "value": "#{}" }]
         }));
         let problems = conflicts("a2", &owner_watcher(), &[("a1".to_owned(), writer)]);
+        assert_eq!(problems[0].part, Part::Trigger(0));
+    }
+
+    /// A checklist whole: its entries' tick and label.
+    fn progress_of_tasks() -> Automation {
+        automation(json!({
+            "name": "Progress",
+            "context": {
+                "tasks": {
+                    "kind": "list",
+                    "block": "b1",
+                    "fields": {
+                        "checked": { "name": "done", "type": "boolean" },
+                        "label": { "name": "title", "type": "string" }
+                    }
+                },
+                "progress": { "kind": "property", "name": "Progress", "type": "integer" }
+            },
+            "when": [{ "kind": "changed", "handle": "tasks.checked" }],
+            "then": [{
+                "kind": "set",
+                "handle": "progress",
+                "value": "tasks.count(|t| t.checked) * 100 / max(tasks.count(), 1)"
+            }]
+        }))
+    }
+
+    /// The entries of the checklist, each a document of its own.
+    fn task_members(documents: &[&str]) -> Members {
+        let slot = |document: &str, property: &str, value_type: ValueType| Slot {
+            name: property.to_owned(),
+            document: Some(document.to_owned()),
+            value_type: Some(value_type),
+            item_type: None,
+            path: Vec::new(),
+        };
+        Members::from([(
+            "tasks".to_owned(),
+            documents
+                .iter()
+                .map(|document| {
+                    BTreeMap::from([
+                        (
+                            "checked".to_owned(),
+                            slot(document, "done", ValueType::Boolean),
+                        ),
+                        (
+                            "label".to_owned(),
+                            slot(document, "title", ValueType::String),
+                        ),
+                    ])
+                })
+                .collect(),
+        )])
+    }
+
+    // FR-AUTO-081, FR-AUTO-082 (DR-0065): a whole checklist is a list of
+    // its entries' objects, looked up when it runs; a change to a field of
+    // any entry is a change to the list; the list's values are its
+    // members'.
+    #[test]
+    fn a_whole_checklist_is_a_list_of_its_entries() {
+        let automation = progress_of_tasks();
+        let analysis = analyze(&automation).unwrap();
+        assert!(analysis.runs_offline);
+        assert_eq!(analysis.lists, ["b1".to_owned()].into());
+        let in_list = |property: &str| Location {
+            block: Some("b1".into()),
+            ..here(property)
+        };
+        assert_eq!(analysis.watches, [in_list("done")].into());
+        assert!(analysis.reads.contains(&in_list("title")));
+        assert!(automation.uses_other_documents());
+
+        let members = task_members(&["e1", "e2", "e3"]);
+        let stored = BTreeMap::from([
+            (there("e1", "done"), json!(true)),
+            (there("e2", "done"), json!(true)),
+            (there("e3", "done"), json!(false)),
+            (there("e1", "title"), json!("Plan")),
+        ]);
+        // A tick of an entry fires it; a new label does not.
+        let ticked = BTreeMap::from([(there("e2", "done"), Some(json!(false)))]);
+        let relabelled = BTreeMap::from([(there("e2", "title"), Some(json!("Old")))]);
+        assert_eq!(
+            fired_with(&automation, &stored, &relabelled, &members),
+            None
+        );
+        let fired_by = fired_with(&automation, &stored, &ticked, &members).unwrap();
+        let Outcome::Ran { writes } =
+            run_with(&automation, &stored, &ticked, &members, &fired_by, 0).unwrap()
+        else {
+            panic!("did not run");
+        };
+        assert_eq!(
+            writes[0].value,
+            Some(json!({ "type": "integer", "value": 66 }))
+        );
+        // A list given no members is empty.
+        let Outcome::Ran { writes } =
+            run_with(&automation, &stored, &ticked, &Members::new(), &fired_by, 0).unwrap()
+        else {
+            panic!("did not run");
+        };
+        assert_eq!(
+            writes[0].value,
+            Some(json!({ "type": "integer", "value": 0 }))
+        );
+        // `old` reads each member as it was.
+        let mut was = automation;
+        was.then[0] = Action::Set {
+            handle: "progress".into(),
+            value: "old.tasks.count(|t| t.checked)".into(),
+        };
+        let Outcome::Ran { writes } =
+            run_with(&was, &stored, &ticked, &members, &fired_by, 0).unwrap()
+        else {
+            panic!("did not run");
+        };
+        assert_eq!(
+            writes[0].value,
+            Some(json!({ "type": "integer", "value": 1 }))
+        );
+    }
+
+    // FR-AUTO-081: members that are not the list's, too many, a schedule
+    // with a list, and a write to a list or its field are refused.
+    #[test]
+    fn a_list_is_read_whole_and_never_written_whole() {
+        let automation = progress_of_tasks();
+        let mut members = task_members(&["e1"]);
+        members.get_mut("tasks").unwrap()[0].remove("label");
+        let failed = run_with(
+            &automation,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &members,
+            &Fired::Schedule,
+            0,
+        )
+        .unwrap_err();
+        assert_eq!(failed.problems[0].part, Part::Context(1));
+        let too_many = task_members(&vec!["e"; MAX_MEMBERS + 1]);
+        assert!(
+            run_with(
+                &automation,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &too_many,
+                &Fired::Schedule,
+                0
+            )
+            .is_err()
+        );
+
+        let mut scheduled = progress_of_tasks();
+        scheduled.when = vec![
+            serde_json::from_value(json!({ "kind": "schedule", "every_minutes": 5 })).unwrap(),
+        ];
+        assert!(
+            analyze(&scheduled).unwrap_err()[0]
+                .message
+                .contains("a schedule can use only")
+        );
+
+        for handle in ["tasks", "tasks.checked"] {
+            let mut writes = progress_of_tasks();
+            writes.then = vec![Action::Set {
+                handle: handle.into(),
+                value: "true".into(),
+            }];
+            let problems = analyze(&writes).unwrap_err();
+            assert!(
+                problems[0].message.contains("does not name as one value"),
+                "{problems:?}"
+            );
+        }
+    }
+
+    // FR-AUTO-079: a list overlaps each of its entries, whichever documents
+    // they are: watching the list and another writing an entry meet.
+    #[test]
+    fn a_list_overlaps_each_of_its_entries() {
+        let mut entry_writer = entry_done();
+        entry_writer.when = vec![Trigger::Changed {
+            handle: "count".into(),
+        }];
+        entry_writer.conditions.clear();
+        entry_writer.then = vec![Action::Set {
+            handle: "task.checked".into(),
+            value: "true".into(),
+        }];
+        let problems = conflicts(
+            "a2",
+            &progress_of_tasks(),
+            &[("a1".to_owned(), entry_writer)],
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
         assert_eq!(problems[0].part, Part::Trigger(0));
     }
 

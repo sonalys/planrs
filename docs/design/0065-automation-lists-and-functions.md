@@ -11,7 +11,7 @@ An automation's variables are a page property, a table cell, or one object
 checklist, a table, a row, a dictionary's keys) cannot be picked
 (DR-0063). Members want to pick any step: a property or a value inside it,
 a whole checklist or one entry or its field, a whole table, a row, a cell,
-or a value inside a cell (`FR-AUTO-072`–`FR-AUTO-080`).
+or a value inside a cell (`FR-AUTO-072`–`FR-AUTO-082`).
 
 A whole checklist or table is a list of objects. Reading one needs
 functions over its items; writing one needs a way to change some or all of

@@ -42,7 +42,7 @@ export interface Slot {
  * editor alone: nothing that checks or runs an automation reads it.
  */
 interface ValueSource {
-  kind: 'property' | 'cell' | 'row' | 'entry'
+  kind: 'property' | 'cell' | 'row' | 'entry' | 'checklist' | 'table'
   /** How people read it: `Status`, `Tasks › Write spec`. */
   label: string
   /** The block it is of: a table, a checklist. */
@@ -58,6 +58,12 @@ interface ValueSource {
 export type AutomationHandle =
   | ({ kind: 'property'; source?: ValueSource } & Slot)
   | { kind: 'object'; fields: Record<string, Slot>; source?: ValueSource }
+  /**
+   * A whole checklist or table (DR-0065): a list of objects, its members
+   * looked up when it runs; `fields` names each field's property in a
+   * member.
+   */
+  | { kind: 'list'; block: string; fields: Record<string, Slot>; source?: ValueSource }
 
 /** How a change fires: any change, or a list or dictionary gaining or losing an item or key. */
 export type ChangeKind = 'changed' | 'added' | 'removed'
@@ -97,6 +103,8 @@ interface Location {
   property: string
   /** The keys of a value inside the property (FR-AUTO-076). */
   path?: string[]
+  /** The property in every member of this block's list (DR-0065). */
+  block?: string
 }
 
 interface AutomationAnalysis {
@@ -107,6 +115,8 @@ interface AutomationAnalysis {
   reads: Location[]
   writes: Location[]
   documents: string[]
+  /** The blocks whose lists it uses (DR-0065). */
+  lists?: string[]
 }
 
 export type AutomationPart =
@@ -205,7 +215,8 @@ export function handleType(handle: AutomationHandle): DslType {
   if (handle.kind === 'property') return slotType(handle)
   const fields: Record<string, DslType> = {}
   for (const [name, slot] of Object.entries(handle.fields)) fields[name] = slotType(slot)
-  return { type: 'record', fields }
+  const record: DslType = { type: 'record', fields }
+  return handle.kind === 'list' ? { type: 'list', item: record } : record
 }
 
 /** A type in words, as the checker's messages say it. */
@@ -230,8 +241,12 @@ export function typeLabel(type: DslType): string {
   }
 }
 
-/** Every value a variable holds, with the field it is. */
+/**
+ * Every value a variable holds, with the field it is; none for a list,
+ * whose values are its members', looked up when it runs.
+ */
 export function handleSlots(handle: AutomationHandle): Array<{ field: string | null; slot: Slot }> {
+  if (handle.kind === 'list') return []
   if (handle.kind === 'property') {
     const { name, document, type, item_type, path } = handle
     return [{ field: null, slot: { name, document, type, item_type, ...(path?.length ? { path } : {}) } }]
@@ -260,6 +275,7 @@ export function slotsAt(context: Record<string, AutomationHandle>, path: string)
 /** Whether an automation uses a value of another document. */
 export function usesOtherDocuments(automation: Automation): boolean {
   return Object.values(automation.context ?? {}).some((handle) =>
+    handle.kind === 'list' ||
     handleSlots(handle).some(({ slot }) => !!slot.document),
   )
 }
@@ -366,6 +382,8 @@ const SOURCE_KIND_LABELS: Record<ValueSource['kind'], string> = {
   cell: 'Table cell',
   row: 'Table row',
   entry: 'Checklist entry',
+  checklist: 'Checklist',
+  table: 'Table',
 }
 
 /** The line a picker shows under a variable's label. */
@@ -376,6 +394,7 @@ export function variableDescription(handle: AutomationHandle): string {
 
 /** Where a variable's values are, to tell two variables apart. */
 export function variableKey(handle: AutomationHandle): string {
+  if (handle.kind === 'list') return `list=${handle.block}`
   return handleSlots(handle)
     .map(
       ({ field, slot }) =>
@@ -718,13 +737,15 @@ export function draftPaths(draft: AutomationDraft): PathOption[] {
   for (const { name, handle } of draft.variables) {
     const label = handle.source?.label ?? name
     paths.push({ path: name, label, type: handleType(handle), single: handle.kind === 'property' })
-    if (handle.kind !== 'object') continue
+    if (handle.kind === 'property') continue
+    // A list's field is its field in every member: watched, never written
+    // whole (DR-0065).
     for (const [field, slot] of Object.entries(handle.fields)) {
       paths.push({
         path: `${name}.${field}`,
         label: `${label} › ${handle.source?.fields?.[field] ?? field}`,
         type: slotType(slot),
-        single: true,
+        single: handle.kind === 'object',
       })
     }
   }
@@ -1128,8 +1149,16 @@ export function parseAutomations(json: string): Array<[string, Automation]> {
 export function locationLabels(automation: Automation, locations: readonly Location[]): string[] {
   return locations.map((location) => {
     for (const handle of Object.values(automation.context ?? {})) {
+      if (handle.kind === 'list') {
+        if (handle.block !== location.block) continue
+        const label = handle.source?.label ?? handle.block
+        const field = Object.entries(handle.fields).find(([, slot]) => slot.name === location.property)?.[0]
+        if (field) return `${label} › ${handle.source?.fields?.[field] ?? field}`
+        continue
+      }
       for (const { field, slot } of handleSlots(handle)) {
         if (
+          location.block !== undefined ||
           slot.name !== location.property ||
           (slot.document ?? undefined) !== location.document ||
           JSON.stringify(slot.path ?? []) !== JSON.stringify(location.path ?? [])

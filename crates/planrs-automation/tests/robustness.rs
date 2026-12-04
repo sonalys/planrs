@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use planrs_automation::{
-    Automation, Fired, Location, Schedule, Trigger, analyze, conflicts, dsl, fired, listing, parse,
-    run, schedule,
+    Automation, Fired, Location, Members, Schedule, Slot, Trigger, analyze, conflicts, dsl, fired,
+    fired_with, listing, parse, run, run_with, schedule,
 };
 use serde_json::{Value, json};
 
@@ -226,6 +226,8 @@ const VALID: &[&str] = &[
     "[|g| [g].filter(g).count() > 0].filter(|g| [g].filter(g).count() > 0).count() > 0",
     "tags.filter(|x| tags.count() > 1)",
     "tags.map(|x| |y| y)",
+    "tasks.filter(|t| !t.checked).map(|t| t.label).count() > 0",
+    "tasks.reduce(|n, t| n + if t.checked { 1 } else { 0 }, 0)",
 ];
 
 fn random_expression(rng: &mut Rng) -> String {
@@ -440,6 +442,15 @@ fn base(expression: &str, when: &Value) -> Value {
                     "checked": { "name": "done", "document": "e1", "type": "boolean" },
                     "label": { "name": "title", "document": "e1", "type": "string" }
                 }
+            },
+            // DR-0065: a whole checklist.
+            "tasks": {
+                "kind": "list",
+                "block": "b1",
+                "fields": {
+                    "checked": { "name": "done", "type": "boolean" },
+                    "label": { "name": "title", "type": "string" }
+                }
             }
         },
         "when": [when],
@@ -558,17 +569,47 @@ fn env() -> dsl::Env {
     env.insert("count".into(), dsl::Type::Integer);
     env.insert("tags".into(), dsl::Type::List { item: None });
     env.insert("meta".into(), dsl::Type::Dict);
+    let entry = dsl::Type::Record {
+        fields: [
+            ("checked".to_owned(), dsl::Type::Boolean),
+            ("label".to_owned(), dsl::Type::String),
+        ]
+        .into(),
+    };
+    env.insert("task".into(), entry.clone());
     env.insert(
-        "task".into(),
-        dsl::Type::Record {
-            fields: [
-                ("checked".to_owned(), dsl::Type::Boolean),
-                ("label".to_owned(), dsl::Type::String),
-            ]
-            .into(),
+        "tasks".into(),
+        dsl::Type::List {
+            item: Some(Box::new(entry)),
         },
     );
     env
+}
+
+/// Members for the list `tasks`: entries of documents the values may hold,
+/// now and then one that lacks a field.
+fn members(rng: &mut Rng) -> Members {
+    let slot = |document: &str, property: &str| Slot {
+        name: property.to_owned(),
+        document: Some(document.to_owned()),
+        value_type: None,
+        item_type: None,
+        path: Vec::new(),
+    };
+    let list = (0..rng.below(4))
+        .map(|_| {
+            let document = if rng.chance(50) { "e1" } else { "e2" };
+            let mut member = BTreeMap::from([
+                ("checked".to_owned(), slot(document, "done")),
+                ("label".to_owned(), slot(document, "title")),
+            ]);
+            if rng.chance(10) {
+                member.remove("label");
+            }
+            member
+        })
+        .collect();
+    Members::from([("tasks".to_owned(), list)])
 }
 
 // NFR-AUTO-002: an expression, however it is written, is checked, completed
@@ -612,6 +653,7 @@ fn no_expression_stops_the_language_service_or_a_run() {
         };
         let definition = base(&expression, &when);
         let values = stored(&mut rng);
+        let members = members(&mut rng);
         let now = random_time(&mut rng);
         contained(
             &mut findings,
@@ -625,6 +667,7 @@ fn no_expression_stops_the_language_service_or_a_run() {
                         .map(|(place, value)| (place.clone(), Some(value.clone())))
                         .collect();
                     let _ = fired(&automation, &values, &previous);
+                    let _ = fired_with(&automation, &values, &previous, &members);
                     for fire in [
                         Fired::Schedule,
                         Fired::Changed {
@@ -636,6 +679,7 @@ fn no_expression_stops_the_language_service_or_a_run() {
                         },
                     ] {
                         let _ = run(&automation, &values, &previous, &fire, now);
+                        let _ = run_with(&automation, &values, &previous, &members, &fire, now);
                     }
                 }
             },

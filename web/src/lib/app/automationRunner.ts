@@ -7,11 +7,13 @@ import {
   handleSlots,
   locationLabels,
   parseAutomations,
+  type Slot,
   slotsAt,
   usesOtherDocuments,
 } from '@/lib/models/automations'
 import type { DocumentId } from '@/lib/models/ids'
 import { accessState, canReadReference, canWriteLocally } from './access.svelte'
+import { listMembers } from './automationValues.svelte'
 import { showError, showNotice } from './notices.svelte'
 import { pageDocumentState, refreshSnapshot, sendPageUpdate } from './pageDocument.svelte'
 import { routingState } from './routing.svelte'
@@ -38,6 +40,29 @@ type Report =
   | { outcome: 'idle' }
   | { outcome: 'failed'; problems: Array<{ message: string }> }
 
+/** The members of an automation's lists as the page holds them now (DR-0065). */
+function membersOf(automation: Automation): Record<string, Array<Record<string, Slot>>> {
+  const members: Record<string, Array<Record<string, Slot>>> = {}
+  for (const [name, handle] of Object.entries(automation.context ?? {}))
+    if (handle.kind === 'list') members[name] = listMembers(handle.block) ?? []
+  return members
+}
+
+/** The values a path names: a list's field in each of its members. */
+function slotsWatched(
+  automation: Automation,
+  members: Record<string, Array<Record<string, Slot>>>,
+  path: string,
+): Slot[] {
+  const [name, field] = path.split('.', 2).map((part) => part.trim())
+  if (automation.context?.[name]?.kind !== 'list') return slotsAt(automation.context ?? {}, path)
+  return (members[name] ?? []).flatMap((member) =>
+    Object.entries(member)
+      .filter(([key]) => field === undefined || key === field)
+      .map(([, slot]) => slot),
+  )
+}
+
 /**
  * The open page's automations that use other documents and watch one of
  * `properties` of `document`, each with the handle that fired it.
@@ -54,7 +79,7 @@ function watching(
     if (automation.enabled === false || !usesOtherDocuments(automation)) continue
     for (const trigger of automation.when ?? []) {
       if (trigger.kind === 'schedule') continue
-      const watched = slotsAt(automation.context ?? {}, trigger.handle).some(
+      const watched = slotsWatched(automation, membersOf(automation), trigger.handle).some(
         (slot) => (slot.document ?? pageId) === document && properties.includes(slot.name),
       )
       if (!watched) continue
@@ -121,14 +146,19 @@ async function writeDocument(pageId: string, document: string, writes: Write[]):
  * every document it writes, the page through its open, writable copy. One
  * that the member may not run is left alone, without a word.
  */
-function mayRun(automation: Automation): boolean {
+function mayRun(
+  automation: Automation,
+  members: Record<string, Array<Record<string, Slot>>>,
+): boolean {
   const context = automation.context ?? {}
   const pageWritable =
     accessState.pageCanWrite && !accessState.pageSchemaBlocked && !!pageDocumentState.socket
-  for (const handle of Object.values(context)) {
-    for (const { slot } of handleSlots(handle)) {
-      if (slot.document && !canReadReference(slot.document as DocumentId)) return false
-    }
+  const read = [
+    ...Object.values(context).flatMap((handle) => handleSlots(handle).map(({ slot }) => slot)),
+    ...Object.values(members).flatMap((list) => list.flatMap((member) => Object.values(member))),
+  ]
+  for (const slot of read) {
+    if (slot.document && !canReadReference(slot.document as DocumentId)) return false
   }
   for (const action of automation.then ?? []) {
     for (const slot of slotsAt(context, action.handle)) {
@@ -145,14 +175,23 @@ async function run(
   changed: { document: string; before: Record<string, unknown> },
 ): Promise<void> {
   const name = automation.name || 'An automation'
-  if (!mayRun(automation)) return
+  // DR-0065: a list's members are the block's as it is when it runs.
+  const members = membersOf(automation)
+  if (!mayRun(automation, members)) return
   try {
-    const slots = Object.values(automation.context ?? {}).flatMap((entry) =>
-      handleSlots(entry).map(({ slot }) => slot),
+    const slots = [
+      ...Object.values(automation.context ?? {}).flatMap((entry) =>
+        handleSlots(entry).map(({ slot }) => slot),
+      ),
+      ...Object.values(members).flatMap((list) => list.flatMap((member) => Object.values(member))),
+    ]
+    // Each document through a copy of its own, side by side.
+    const documents = [...new Set(slots.map((slot) => slot.document ?? pageId))]
+    const read = new Map(
+      await Promise.all(
+        documents.map(async (document) => [document, await readProperties(pageId, document)] as const),
+      ),
     )
-    const read = new Map<string, Record<string, unknown>>()
-    for (const document of new Set(slots.map((slot) => slot.document ?? pageId)))
-      read.set(document, await readProperties(pageId, document))
     const stored = slots.map((slot) => ({
       ...(slot.document ? { document: slot.document } : {}),
       property: slot.name,
@@ -166,6 +205,7 @@ async function run(
       runAutomation(
         JSON.stringify(automation),
         JSON.stringify(stored),
+        JSON.stringify(members),
         JSON.stringify({ kind: 'changed', handle }),
         Date.now(),
       ),

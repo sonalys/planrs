@@ -375,6 +375,20 @@ uses other documents runs beside the write, is
   picker, pick a step that holds more (a row, an entry, a dictionary)
   itself or open it to pick what lies in it, each by a control of its own.
 
+#### Whole checklists and tables (DR-0065)
+
+- **FR-AUTO-081** The system shall offer a whole checklist or table as a
+  variable: a list of objects, one an entry (`checked` and, when every
+  entry's label is a property, `label`) or a row (a field a column), whose
+  members are the block's as they are when the automation runs; and shall
+  refuse an action that writes a list or one of its fields whole, a
+  schedule with a list, and members that are not the list's or more than
+  1,000, writing nothing of the run.
+- **FR-AUTO-082** When a member's device changes a field of an entry or a
+  row of a list an automation watches (the list, or that field of it), the
+  system shall run the automation on that device, as for a value of
+  another document (`FR-AUTO-044`), reading `old` as each member was.
+
 ### The expression language
 
 - **FR-AUTO-046** The system shall hold one catalog of the language's
@@ -624,6 +638,14 @@ uses other documents runs beside the write, is
   `web/src/lib/models/automations.test.ts` (a row picked or opened, its
   count, a search across levels); `automationValues.svelte.test.ts` (a
   dictionary, a row, and a cell's dictionary open).
+- `FR-AUTO-081` — `a_whole_checklist_is_a_list_of_its_entries`,
+  `a_list_is_read_whole_and_never_written_whole` in `src/lib.rs`;
+  `automationValues.svelte.test.ts` (a table whole, its fields, and its
+  members as the page holds them).
+- `FR-AUTO-082` — `a_whole_checklist_is_a_list_of_its_entries` (a tick of
+  any entry fires it, a new label does not, `old` as each was);
+  `a_list_overlaps_each_of_its_entries` for the loop rule. Running app: an
+  automation counting a checklist's ticked entries runs when one is ticked.
 - `NFR-AUTO-002` — `crates/planrs-automation/tests/robustness.rs`: seeded
   rounds of hostile and mutated expressions, lambdas among them, and definitions with values inside dictionaries (checked, completed at any
   place, run with extreme times and values) and definitions and schedules

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { pickerLevel } from '@/lib/models/automations'
 import { newColumnId, newDocumentId, newSectionId } from '@/lib/models/ids'
-import { pageVariables } from './automationValues.svelte'
+import { listMembers, pageVariables } from './automationValues.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
 import { pageSectionsState } from './pageSections.svelte'
 import { tableDataState } from './tableData.svelte'
@@ -93,6 +93,24 @@ describe('the page values an automation may use', () => {
       path: ['contact'],
       type: 'dict',
     })
+    // FR-AUTO-081: the table whole is a list of its rows, picked or opened.
+    const top = pickerLevel(variables, []).find((entry) => entry.name === 'Table: Table 1')
+    expect(top?.variable?.handle).toMatchObject({
+      kind: 'list',
+      fields: { name: { name: 'title', type: 'string' }, contact: { name: 'Info', path: ['contact'] } },
+      source: { kind: 'table', label: 'Table 1', fields: { name: 'Name', contact: 'Contact' } },
+    })
+    expect(top?.variable?.description).toBe('Table · list of { name: text, contact: dictionary }')
+    const handle = top?.variable?.handle
+    if (handle?.kind !== 'list') throw new Error('the table is no list')
+    const block = handle.block
+    expect(listMembers(block)).toEqual([
+      {
+        name: { name: 'title', document: row, type: 'string' },
+        contact: { name: 'Info', document: row, type: 'dict', path: ['contact'] },
+      },
+    ])
+    expect(listMembers('no-such-block')).toBeNull()
     const [city] = pickerLevel(variables, ['Table: Table 1', 'Row 1', 'Contact'])
     expect(city.variable?.handle).toMatchObject({
       name: 'Info',

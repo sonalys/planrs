@@ -52,6 +52,9 @@ pub struct Analysis {
     /// none runs inside the write that triggers it; one that does runs
     /// beside it, on the same device (DR-0063).
     pub documents: BTreeSet<String>,
+    /// The blocks whose lists it uses (DR-0065): their members are
+    /// documents of their own, looked up on the device when it runs.
+    pub lists: BTreeSet<String>,
 }
 
 /// One reason an automation cannot run.
@@ -85,7 +88,16 @@ fn holds_nul(automation: &Automation) -> bool {
     let nul = |text: &str| text.contains('\0');
     nul(&automation.name)
         || automation.context.iter().any(|(name, handle)| {
-            nul(name)
+            let list = match handle {
+                crate::Handle::List { block, fields, .. } => {
+                    nul(block)
+                        || fields.iter().any(|(field, slot)| {
+                            nul(field) || nul(&slot.name) || slot.path.iter().any(|key| nul(key))
+                        })
+                }
+                _ => false,
+            };
+            list || nul(name)
                 || handle.slots().iter().any(|(field, slot)| {
                     field.is_some_and(nul)
                         || nul(&slot.name)
@@ -110,12 +122,7 @@ fn holds_nul(automation: &Automation) -> bool {
 /// context does not name.
 fn watched(automation: &Automation, trigger: &Trigger) -> Vec<Location> {
     match trigger {
-        Trigger::Changed { handle } => automation
-            .slots_at(handle)
-            .unwrap_or_default()
-            .iter()
-            .map(crate::model::Slot::location)
-            .collect(),
+        Trigger::Changed { handle } => automation.locations_at(handle).unwrap_or_default(),
         Trigger::Added { handle } | Trigger::Removed { handle } => automation
             .slot_at(handle)
             .map_or_default(|slot| vec![slot.location()]),
@@ -279,6 +286,44 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
         } else if RESERVED_NAMES.contains(&name.as_str()) || !engine::usable_name(name) {
             problems.push(Problem::new(part, format!("'{name}' is a reserved word")));
         }
+        // A list: its block, and each field's property in a member.
+        if let crate::Handle::List { block, fields, .. } = handle {
+            if block.trim().is_empty() {
+                problems.push(Problem::new(part, format!("'{name}' names no block")));
+            } else {
+                analysis.lists.insert(block.trim().to_owned());
+            }
+            if fields.is_empty() {
+                problems.push(Problem::new(part, format!("'{name}' holds no field")));
+            }
+            for (field, slot) in fields {
+                let called = format!("'{name}.{field}'");
+                if !is_identifier(field) {
+                    problems.push(Problem::new(
+                        part,
+                        format!("{called} is no name: letters, digits, and _, not first a digit"),
+                    ));
+                }
+                let property = slot.name.trim();
+                if property.is_empty() {
+                    problems.push(Problem::new(part, format!("{called} names no property")));
+                } else if STRUCTURAL_PROPERTIES.contains(&property) {
+                    problems.push(Problem::new(
+                        part,
+                        format!("'{property}' is not content an automation may touch"),
+                    ));
+                } else if slot.path.iter().any(|key| key.trim().is_empty()) {
+                    problems.push(Problem::new(
+                        part,
+                        format!("{called} names an entry with no key"),
+                    ));
+                }
+            }
+            if let Some(locations) = handle.list_locations(None) {
+                analysis.reads.extend(locations);
+            }
+            continue;
+        }
         let slots = handle.slots();
         if slots.is_empty() {
             problems.push(Problem::new(part, format!("'{name}' holds no value")));
@@ -333,10 +378,8 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
         match trigger {
             Trigger::Changed { handle } => {
                 on_device += 1;
-                match automation.slots_at(handle) {
-                    Some(slots) => analysis
-                        .watches
-                        .extend(slots.iter().map(crate::model::Slot::location)),
+                match automation.locations_at(handle) {
+                    Some(locations) => analysis.watches.extend(locations),
                     None => problems.push(Problem::new(
                         part,
                         format!("watches '{handle}', which the context does not name"),
@@ -384,7 +427,7 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
         }
     }
     analysis.runs_offline = !automation.when.is_empty() && on_device == automation.when.len();
-    if !analysis.documents.is_empty() {
+    if !analysis.documents.is_empty() || !analysis.lists.is_empty() {
         // The server runs a schedule on the automation's own document;
         // values of other documents are read and written on the device.
         for (index, trigger) in automation.when.iter().enumerate() {

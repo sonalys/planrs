@@ -65,6 +65,9 @@ pub fn listing(automation: &Automation) -> String {
                     .collect();
                 writeln!(out, "let {name} = #{{ {} }};", fields.join(", "))
             }
+            (None, crate::Handle::List { block, .. }) => {
+                writeln!(out, "let {name} = list({block:?});")
+            }
             (None, crate::Handle::Property { .. }) => {
                 let value = handle
                     .slot(None)

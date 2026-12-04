@@ -88,6 +88,7 @@ impl Slot {
     #[must_use]
     pub fn location(&self) -> Location {
         Location {
+            block: None,
             document: self
                 .document
                 .as_deref()
@@ -136,11 +137,31 @@ pub enum Handle {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<serde_json::Value>,
     },
+    /// A whole checklist or table (DR-0065): a list of objects, one a
+    /// member (an entry, a row), each in a document of its own. The device
+    /// that runs the automation looks its members up ([`Members`]);
+    /// `fields` gives each field's property and type in a member.
+    List {
+        /// The block whose members it holds.
+        block: String,
+        fields: BTreeMap<String, Slot>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<serde_json::Value>,
+    },
 }
+
+/// The members of an automation's lists when it runs, by the list's name:
+/// each member's fields, where each is stored (DR-0065). A list not given is
+/// empty.
+pub type Members = BTreeMap<String, Vec<BTreeMap<String, Slot>>>;
+
+/// The most members a list holds in a run: the engine's array cap.
+pub const MAX_MEMBERS: usize = 1_000;
 
 /// Where a value is: a property of the automation's own document
 /// (`document` none) or of another, or a value inside it (`path`, the keys
-/// of dictionaries from the property in; DR-0065).
+/// of dictionaries from the property in; DR-0065); or the property in
+/// every member of a list (`block`), whichever documents they are.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Location {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,6 +169,8 @@ pub struct Location {
     pub property: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
 }
 
 impl Location {
@@ -158,6 +181,7 @@ impl Location {
             document,
             property,
             path: Vec::new(),
+            block: None,
         }
     }
 
@@ -168,10 +192,18 @@ impl Location {
     }
 
     /// Whether a write to one changes the other: the same value, or one
-    /// inside the other.
+    /// inside the other. A list's members are not known before it runs, so
+    /// its property overlaps the same property of its list and of any other
+    /// document (FR-AUTO-079).
     #[must_use]
     pub fn overlaps(&self, other: &Self) -> bool {
-        self.document == other.document
+        let same_place = match (&self.block, &other.block) {
+            (Some(mine), Some(theirs)) => mine == theirs,
+            (Some(_), None) => other.document.is_some(),
+            (None, Some(_)) => self.document.is_some(),
+            (None, None) => self.document == other.document,
+        };
+        same_place
             && self.property == other.property
             && self
                 .path
@@ -217,6 +249,8 @@ impl Handle {
                 .iter()
                 .map(|(name, slot)| (Some(name.as_str()), slot.clone()))
                 .collect(),
+            // Its values are its members', known when it runs.
+            Self::List { .. } => Vec::new(),
         }
     }
 
@@ -240,14 +274,42 @@ impl Handle {
                     .map(|(name, slot)| (name.clone(), slot.ty()))
                     .collect(),
             },
+            Self::List { fields, .. } => Type::List {
+                item: Some(Box::new(Type::Record {
+                    fields: fields
+                        .iter()
+                        .map(|(name, slot)| (name.clone(), slot.ty()))
+                        .collect(),
+                })),
+            },
         }
     }
 
     /// What the editor called it, when it said.
     #[must_use]
     pub fn label(&self) -> Option<&str> {
-        let (Self::Property { source, .. } | Self::Object { source, .. }) = self;
+        let (Self::Property { source, .. }
+        | Self::Object { source, .. }
+        | Self::List { source, .. }) = self;
         source.as_ref()?.get("label")?.as_str()
+    }
+
+    /// Where a field of a list is in each of its members: its property, in
+    /// every member of the block (DR-0065). None for a value that is no list.
+    #[must_use]
+    pub fn list_locations(&self, field: Option<&str>) -> Option<Vec<Location>> {
+        let Self::List { block, fields, .. } = self else {
+            return None;
+        };
+        let place = |slot: &Slot| Location {
+            block: Some(block.trim().to_owned()),
+            document: None,
+            ..slot.location()
+        };
+        match field {
+            None => Some(fields.values().map(place).collect()),
+            Some(field) => fields.get(field).map(|slot| vec![place(slot)]),
+        }
     }
 }
 
@@ -300,12 +362,30 @@ impl Automation {
 
     /// Whether it uses a value of another document: it then runs beside
     /// the write that triggers it, on the device, not inside it (DR-0063).
+    /// A list's members are documents of their own (DR-0065).
     #[must_use]
     pub fn uses_other_documents(&self) -> bool {
-        self.context
-            .values()
-            .flat_map(Handle::slots)
-            .any(|(_, slot)| slot.location().document.is_some())
+        self.context.values().any(|handle| {
+            matches!(handle, Handle::List { .. })
+                || handle
+                    .slots()
+                    .iter()
+                    .any(|(_, slot)| slot.location().document.is_some())
+        })
+    }
+
+    /// Where the values a path names are (the value, or each field of an
+    /// object or a list, a list's in every member): none when the context
+    /// does not name it.
+    #[must_use]
+    pub fn locations_at(&self, path: &str) -> Option<Vec<Location>> {
+        let (name, field) = split_path(path);
+        let handle = self.context.get(name)?;
+        if let Some(locations) = handle.list_locations(field) {
+            return Some(locations);
+        }
+        self.slots_at(path)
+            .map(|slots| slots.iter().map(Slot::location).collect())
     }
 }
 
