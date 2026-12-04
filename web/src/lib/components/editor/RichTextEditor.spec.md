@@ -214,9 +214,10 @@ These requirements are proposed. When they are accepted, `FR-EDITOR-042`
 and `FR-EDITOR-019` are retired (nothing fills a body from stored blocks;
 the core writes a new block's place in the body), `FR-EDITOR-016` binds the
 page editor to `text:body`, `FR-EDITOR-046` keeps alignment as the format's
-`align`, and `FR-EDITOR-048` stays for content the format lacks; the
-definition of an empty text section reads the stored tree, not serialized
-HTML.
+`align`, and `FR-EDITOR-048`'s page-wide block (no write until reopened, a
+reload asked for) is replaced by the containment of `FR-EDITOR-058` and
+`FR-CHECK-083`; the definition of an empty text section reads the stored
+tree, not serialized HTML.
 
 - **FR-EDITOR-052** (proposed, DR-0068) The editor shall write rich text
   exactly in the stored format: loading each frozen fixture into the editor
@@ -239,6 +240,16 @@ HTML.
 - **FR-EDITOR-057** (proposed, DR-0068) The editor shall never fill a
   page's body from the page's stored blocks, nor write a claim to do so;
   opening a page whose body is empty shows it empty.
+- **FR-EDITOR-058** (proposed, DR-0068) When a section of a page's body
+  holds content the format does not list, on opening or when a change
+  brings it, the system shall show the page's text read-only as the core
+  reads it, write nothing to it, keep the page's other blocks editable,
+  and offer a writer to repair that section, after which the text is
+  editable again without a reload.
+- **FR-EDITOR-059** (proposed, DR-0068) Every change the editor makes to
+  rich text (a command, an input rule, a paste, typing) shall leave the
+  stored tree in the canonical form of the format, as the core's validator
+  checks it.
 
 ## Non-functional requirements
 
@@ -410,8 +421,16 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   text, the trimmed sections, the caret, and that `Ctrl+Z` restores both; the
   running app repeats it, also across a covered heading and backwards, in
   Chromium and Firefox.
+- `FR-EDITOR-058`–`FR-EDITOR-059` (proposed, DR-0068) — tests to come with
+  the record's packages 4 and 5: `RichTextEditor.browser.test.ts` (a body
+  section holding an unknown element, on opening and arriving from a peer,
+  makes the text read-only with nothing written, a checklist beside it
+  stays editable, and Repair makes the text editable without a reload)
+  (`FR-EDITOR-058`); the browser suite runs `is_canonical_v1` after every
+  editor transaction, and a conformance test drives commands, input rules,
+  and paste over the fixtures (`FR-EDITOR-059`).
 - `FR-EDITOR-052`–`FR-EDITOR-057` (proposed, DR-0068) — tests to come with
-  the record's packages 4 and 8: a conformance test over every fixture in
+  the record's packages 5 and 8: a conformance test over every fixture in
   `fixtures/rich-text/v1/` (fixture → editor → stored tree equals
   `.stored.json`; `.stored.json` bound to the editor writes nothing and
   reads back the same JSON) (`FR-EDITOR-052`, `FR-EDITOR-055`);

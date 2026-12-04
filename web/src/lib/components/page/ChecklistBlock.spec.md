@@ -451,6 +451,13 @@ field (a label with no stored text reads as empty).
 - **FR-CHECK-082** (proposed, DR-0068) When another person removes an entry
   while a writer is editing its label, the system shall remove the row and
   close its label editor, and shall write nothing to the removed label.
+- **FR-CHECK-083** (proposed, DR-0068) When an entry's label holds content
+  the format does not list, the system shall show that label read-only as
+  its plain text, write nothing to it, keep the page and its other labels
+  editable, and offer a writer to repair that label.
+- **FR-CHECK-084** (proposed, DR-0068) When a page holds entries whose
+  labels were stored in a root of their own, the system shall open the page
+  with no reload notice and never bind those roots.
 
 ## Out of scope
 
@@ -917,8 +924,14 @@ field (a label with no stored text reads as empty).
   a page the writer cannot change") removes, indents, moves, and stops
   pointing such an entry, and cannot tick it or edit its label
   (`checklistItemCanWrite`, `checklistItemCanTick` in `access.svelte.ts`).
+- `FR-CHECK-083`–`FR-CHECK-084` (proposed, DR-0068) — tests to come with the
+  record's packages 4 and 5: `ChecklistBlock.resilience.browser.test.ts` (a
+  label holding an unknown element shows read-only as its text, the next
+  label still takes typing, and Repair makes it editable; a page whose
+  entries have `text:checklist:<id>` roots with old names opens with no
+  notice, and no such root is bound).
 - `FR-CHECK-079`–`FR-CHECK-082` (proposed, DR-0068) — tests to come with the
-  record's package 7: `checklistEntryBlocks.test.ts` (two copies editing
+  record's package 5: `checklistEntryBlocks.test.ts` (two copies editing
   different words of one label hold both edits; a removal takes the label in
   one update and one undo step brings both back; an old HTML label field
   read literally and replaced by the first edit in one update);

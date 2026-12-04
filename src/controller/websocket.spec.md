@@ -214,7 +214,7 @@ then the chunk's bytes.
   at the version the build speaks, so a changed schema cannot be recorded
   without a higher wire version.
 - `FR-WS-017` (proposed, DR-0068) — tests to come with the record's
-  package 4: `schemaFingerprint.test.ts` extends the fingerprint to the
+  package 5: `schemaFingerprint.test.ts` extends the fingerprint to the
   stored layout (the roots the core and the browser write, and the hash of
   `fixtures/rich-text/v1/names.json`), so a layout change without a higher
   wire version and a new `schemaFingerprint.json` entry fails.

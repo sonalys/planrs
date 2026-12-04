@@ -612,7 +612,7 @@ stores a list's item type in the property and its items one by one
   and asks for no new preview; `linkPreviews.test.ts` adds each reference once
   and reports one that fails.
 - `FR-PROP-080`–`FR-PROP-086` (proposed, DR-0068) — tests to come with the
-  record's package 5: in `src/crdt.rs`, two copies that add, change, and
+  record's package 6: in `src/crdt.rs`, two copies that add, change, and
   remove different items of one list and of one dictionary, and that move
   an item while the other changes it, hold every change once merged
   (`FR-PROP-080`–`081`); a key renamed in one update at its place

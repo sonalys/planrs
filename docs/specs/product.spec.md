@@ -511,11 +511,12 @@ text of its own, `FR-COLLAB-044`), `FR-COLLAB-041` loses a text block's
 `NFR-RELIABILITY-024` and `NFR-RELIABILITY-028` count the shared value roots
 as properties.
 
-- **FR-COLLAB-043** (proposed, DR-0068) Rich text shall be stored in
-  planrs's rich-text format: only the element names, attributes, and mark
-  keys the format lists, with the types and defaults it gives them, and no
-  name, attribute, key, or default that an editor library adds, whichever
-  writer (the editor, the core, a script) stores it.
+- **FR-COLLAB-043** (proposed, DR-0068) planrs's writers (the editor and
+  the core, also for a script or an automation) shall store rich text only
+  in planrs's rich-text format: the element names, attributes, and mark
+  keys the format lists, with the types it pins, every attribute whose
+  default is a value and every key of a mark's value stored, and no name,
+  attribute, or key an editor library adds.
 - **FR-COLLAB-044** (proposed, DR-0068) Each text shall have one stored
   source: a page's text and heading blocks only in the page's body root, and
   a checklist entry's label only in the page's labels root under the
@@ -542,15 +543,38 @@ as properties.
   text, the core shall change only the range that differs, keeping the marks
   and elements of every character outside it.
 - **FR-COLLAB-050** (proposed, DR-0068) An element, attribute, or mark key
-  the format does not list shall be kept as stored and never removed or
-  renamed by a write that does not remove the block holding it; an unknown
-  element shall read as its text, and a known attribute or mark of another
-  type as its default.
+  the format does not list that is already stored (another client wrote it)
+  shall be kept as stored and never removed or renamed by a core write that
+  does not remove the block holding it; an unknown element shall read as its
+  text, and a known attribute or mark of another type as its default.
 - **FR-COLLAB-051** (proposed, DR-0068) Text stored before the format (a
   page body under its old root and names, an entry's own label root, a
   block record's HTML copy) shall not be read: the blocks it held read as
   empty until written, and the page that holds it opens, takes edits, and is
   never blocked or broken by it.
+- **FR-COLLAB-052** (proposed, DR-0068) When the core reads rich text from
+  XML or ProseMirror JSON input, it shall turn an element the format does
+  not list into its text and drop an attribute or a mark the format does
+  not list, before it writes anything.
+- **FR-COLLAB-053** (proposed, DR-0068) When a writer repairs a body
+  section or a label that holds content the format does not list, the core
+  shall replace only that section's or that label's content with its plain
+  text, in one update and one step of the page's history.
+- **FR-COLLAB-054** (proposed, DR-0068) A path of the shared value roots
+  shall be read only when every ancestor holds a header of a kind that can
+  hold it (a list item under a list, a key under a dictionary); anything
+  else under a path shall be ignored.
+- **FR-COLLAB-055** (proposed, DR-0068) An item or entry whose path the
+  shared order list does not name shall not be shown.
+- **FR-COLLAB-056** (proposed, DR-0068) An element of the shared order list
+  that is not a string, or holds a segment with an invalid escape, shall be
+  skipped by readers.
+- **FR-COLLAB-057** (proposed, DR-0068) When a list or dictionary header
+  holds its whole value and items also lie under its path, the whole value
+  shall be read and the items ignored.
+- **FR-COLLAB-058** (proposed, DR-0068) Writing a list or dictionary header
+  where none was, or one of another kind, shall remove everything under its
+  path in the same update.
 
 ## Offline and synchronization
 
@@ -885,6 +909,11 @@ as properties.
 - **NFR-RELIABILITY-035** (proposed, DR-0068) The number of a document's
   roots shall not grow with the number of its values, list items, dictionary
   entries, or labels.
+- **NFR-RELIABILITY-036** (proposed, DR-0068) Composing and diffing list and
+  dictionary values shall walk their paths without recursion and never stop
+  the core, whatever the shared value roots hold, and shall ignore a path
+  more than 32 segments below its property. Measured by seeded randomized
+  tests over arbitrary keys and order elements.
 - **NFR-OBS-001** The server shall emit OpenTelemetry traces for HTTP, GraphQL,
   repository, CRDT, ReBAC, and WebSocket work, and shall include the active
   `trace_id` and `span_id` in console logs.
@@ -931,7 +960,7 @@ evidence is concentrated in these suites:
 | Offline download a link level at a time (`FR-SYNC-042`) | [`offline.svelte.test.ts`](../../web/src/lib/app/offline.svelte.test.ts): a page, its checklist list and table rows, then the list's entries, each level requested together and released together, the next level only after the whole level arrived; a level of 300 requested 256 then 44 |
 | Offline storage upgrades (`FR-SYNC-034`) | the upgrade, `stale`, and `blocked` cases of [`offline.test.ts`](../../web/src/lib/api/offline.test.ts) and the reload warning in [`connection.svelte.test.ts`](../../web/src/lib/app/connection.svelte.test.ts) |
 | Offline pages and trash (`FR-SYNC-019`–`023`) | the trash cases of the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); `core_imports_a_workspace_whose_relations_include_a_system_grant` (also `FR-SYNC-033`) in [`src/workspace_core.rs`](../../src/workspace_core.rs); verified in the running app with the network cut: a page created, a page duplicated with its entries, a page trashed, a page trashed online restored, and a trash-then-restore pair, all visible in a second session after reconnecting |
-| Stored values, proposed (`FR-COLLAB-043`–`051`, `NFR-RELIABILITY-031`–`035`, DR-0068) | Tests to come with the record's packages: the frozen fixtures under `fixtures/rich-text/v1/` and their manifest checked by `make spec-check` (`FR-COLLAB-043`); the unit, round-trip, and seeded never-panic tests of the crate `planrs-richtext` (`FR-COLLAB-045`–`046`, `FR-COLLAB-049`–`050`, `NFR-RELIABILITY-031`–`032`); tests in `src/crdt.rs` that two copies adding and changing different items of one list or dictionary merge, that a whole-value write equal to the stored one makes no update and one item changed makes an update bounded by it, that 1,000 edits of one item and 100 items added and removed keep the encoded size bounded, and that a document's roots stay two for any number of values (`FR-COLLAB-047`–`048`, `NFR-RELIABILITY-033`–`035`); `RichTextEditor.roots.collab.test.ts` (a body only in its root, labels in one root, no record copy, `FR-COLLAB-044`); a page stored in the old layout opened in `PageSections.resilience.browser.test.ts` (`FR-COLLAB-051`) |
+| Stored values, proposed (`FR-COLLAB-043`–`058`, `NFR-RELIABILITY-031`–`036`, DR-0068) | Tests to come with the record's packages: the frozen fixtures under `fixtures/rich-text/v1/` and their manifest checked by `make spec-check`, and `is_canonical_v1` run after every editor transaction in the browser suite (`FR-COLLAB-043`); the unit, round-trip, and seeded never-panic tests of the crate `planrs-richtext`, with XML and ProseMirror JSON input naming unknown elements, attributes, and marks (`FR-COLLAB-045`–`046`, `FR-COLLAB-049`–`050`, `FR-COLLAB-052`, `NFR-RELIABILITY-031`–`032`); a Repair of a misfit section and of a misfit label in `src/crdt.rs` (`FR-COLLAB-053`); value-root reader tests in `src/crdt.rs` over items under a header of another kind, paths the order list does not name, order elements that are no string or hold a bad escape, a header holding `value` beside items, a new header over stale items, and a seeded generator of arbitrary keys and order elements (`FR-COLLAB-054`–`058`, `NFR-RELIABILITY-036`); tests in `src/crdt.rs` that two copies adding and changing different items of one list or dictionary merge, that a whole-value write equal to the stored one makes no update and one item changed makes an update bounded by it, that 1,000 edits of one item and 100 items added and removed keep the encoded size bounded, and that a document's roots stay two for any number of values (`FR-COLLAB-047`–`048`, `NFR-RELIABILITY-033`–`035`); `RichTextEditor.roots.collab.test.ts` (a body only in its root, labels in one root, no record copy, `FR-COLLAB-044`); a page stored in the old layout opened in `PageSections.resilience.browser.test.ts` (`FR-COLLAB-051`) |
 | Sharing | Specs linked in the capability map |
 | Deployment | [`README.md`](../../README.md), [`Makefile`](../../Makefile), `.gitea/workflows/ci.yml` |
 

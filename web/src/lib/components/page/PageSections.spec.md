@@ -1339,7 +1339,7 @@ block's text and labels as `FR-SECTION-124` says.
   markup in a real browser and finds no handler run and none of the markup
   in the row.
 - `FR-SECTION-122`–`FR-SECTION-124` (proposed, DR-0068) — tests to come
-  with the record's packages 4 and 8: `pageBlocks.test.ts` and
+  with the record's packages 5 and 8: `pageBlocks.test.ts` and
   `src/crdt.rs` (a text block added through the core writes its `section`
   in the same update, and no record holds `value` or `level`; a heading's
   level read from its `h`); `PageSections.resilience.browser.test.ts` (a

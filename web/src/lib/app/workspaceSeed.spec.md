@@ -223,7 +223,7 @@ each entry's label in the page's labels root instead of a field.
   `listPages`; no automated test (`workspaceSeed.svelte.ts` has none of its
   own).
 - `FR-SEED-019` (proposed, DR-0068) — tests to come with the record's
-  packages 4, 5, 7, and 8: `demoWorkspace.test.ts` decodes the planned batch
+  packages 5, 6, and 8: `demoWorkspace.test.ts` decodes the planned batch
   and finds every text and heading block's content in `text:body` as the
   format's elements, no record `value` or `level`, every label in
   `text:labels`, the `Tags` list's items in `map:values` and
