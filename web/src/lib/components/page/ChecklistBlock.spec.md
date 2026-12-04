@@ -434,10 +434,13 @@ rich text, and `FR-CHECK-073` no longer reads a label of another type from a
 field (a label with no stored text reads as empty).
 
 - **FR-CHECK-079** (proposed, DR-0068) An entry's label shall be stored
-  once, as rich text in the page's labels root under the entry's id, and
-  editing it shall write each edit as it is typed, with nothing saved when
-  the label loses focus, so two people editing different words of one label
-  at once both keep their edit.
+  once, as rich text in the page's labels root under the entry's id.
+- **FR-CHECK-087** (proposed, DR-0068) When a writer edits an entry's
+  label, the system shall write each edit as it is typed, and nothing when
+  the label loses focus.
+- **FR-CHECK-088** (proposed, DR-0068) When two people edit different words
+  of one entry's label at the same time, the system shall keep both edits
+  once each device has the other's.
 - **FR-CHECK-080** (proposed, DR-0068) When a writer removes an entry, the
   system shall remove its label in the same update and the same step of the
   page's history, and an undo of the removal shall bring both back. (Subject
@@ -941,8 +944,8 @@ field (a label with no stored text reads as empty).
   the core holds its `label` in the same update; two copies that each give
   an old entry a label read the first one, and the editor bound to the
   other rebinds).
-- `FR-CHECK-079`–`FR-CHECK-082` (proposed, DR-0068) — tests to come with the
-  record's package 5: `checklistEntryBlocks.test.ts` (two copies editing
+- `FR-CHECK-079`–`FR-CHECK-082`, `FR-CHECK-087`–`FR-CHECK-088` (proposed,
+  DR-0068) — tests to come with the record's package 5: `checklistEntryBlocks.test.ts` (two copies editing
   different words of one label hold both edits; a removal takes the label in
   one update and one undo step brings both back; an old HTML label field
   read literally and replaced by the first edit in one update);

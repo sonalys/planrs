@@ -55,11 +55,11 @@ shows:
   stored format may not move with it.
 
 The behavior is proposed in [`product.spec.md`](../specs/product.spec.md)
-(`FR-COLLAB-043`–`FR-COLLAB-062`, `NFR-RELIABILITY-031`–`039`),
+(`FR-COLLAB-043`–`FR-COLLAB-064`, `NFR-RELIABILITY-031`–`039`),
 [`properties.spec.md`](../../web/src/lib/models/properties.spec.md)
 (`FR-PROP-080`–`087`),
 [`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md)
-(`FR-CHECK-079`–`086`),
+(`FR-CHECK-079`–`088`),
 [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md)
 (`FR-SECTION-122`–`126`),
 [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md)
@@ -453,7 +453,10 @@ in `src/controller/websocket.protocol`, regenerates the codecs and vectors,
 and appends a `schemaFingerprint.json` entry, so a tab on the old layout is
 disconnected and reloads before it can write it (`FR-WS-002`–`003`,
 `FR-WS-017`). The fingerprint grows from the editor's schema to the layout:
-the roots the core and the browser write and the hash of `names.json`.
+a hand-kept layout manifest checked in beside `schemaFingerprint.json`
+(every root the core and the browser write, its kind, and what it holds),
+which a test holds to the root names the code uses, and the hash of
+`names.json`.
 
 A reload does not drop what the device queued offline: updates made under
 the old layout are replayed after it (`FR-SYNC`'s offline queue). After each
@@ -591,7 +594,7 @@ was split so that each part is accepted where it becomes true.
 | 2 | The fixtures (with the coverage of (i)), `names.json`, the hash manifest, and `scripts/check-fixtures.sh` called from `scripts/check-specs.sh`; the manifest is not yet append-only | no | — |
 | 3 | WASM exports (`mod wasm` in `src/crdt.rs`, `web/src/lib/api/wasm.ts`), `is_canonical_v1` among them, and web parity: every fixture through WASM, and the JSON it gives passes the editor's schema | no | — |
 | 4 | Containment and Repair (c): the misfit check per bound unit before binding and on remote changes; a misfit label read-only as its plain text; a misfit body section making the page's text read-only with Repair; the core's Repair write; FR-EDITOR-048's page-wide block replaced | no | `FR-COLLAB-053`, `FR-EDITOR-058`, `FR-CHECK-083` |
-| 5 | The schema rename and the labels, together (h), after the spike below: the editor's nodes, marks, and attributes renamed to the format (c), library strings overridden, the link mark declaring only `href` and `title`; the body root `text:page-body` → `text:body` and the containers `flowSection` → `section`, `sectionWidget` → `widget`; the section loses `level`, heading commands write only the `h`, and readers of a heading's level (`sectionContent.ts`, `pageHeadings.ts`, `viewPreviews.ts`, the core) read the `h`; the readers by editor name in Rust and TypeScript (`src/crdt.rs`, `sectionContent.ts`, `schemaFit.ts`) changed. Labels in `text:labels`: the label editor binds the `doc`, no save on blur, the row keyed by its element, the old field read as literal text, old label roots never bound; `whole_block` gives the plain `label` from the tree; an automation reads a label from the tree and writes it as plain text over rich text (`automation_field_value` and `write_automation_properties` in `src/crdt.rs` leave the HTML readers), and `FR-AUTO-040` changes for that. Conformance tests over the fixtures, load and edit path, the validator after every transaction in the browser suite, tests of list keys, undo protection, colour, and alignment, and an old page with labelled entries opening with no notice; the manifest becomes append-only; demo reseeded | yes | `FR-COLLAB-043`–`046`, `FR-COLLAB-049`–`052`, `FR-COLLAB-060`, `NFR-RELIABILITY-031`, `FR-CHECK-079`–`082`, `FR-CHECK-084`–`086`, `FR-SECTION-123`, `FR-SECTION-125`, `FR-EDITOR-052`–`056`, `FR-EDITOR-059`, `FR-WS-017`, `FR-SEED-019` |
+| 5 | The schema rename and the labels, together (h), after the spike below: the editor's nodes, marks, and attributes renamed to the format (c), library strings overridden, the link mark declaring only `href` and `title`; the body root `text:page-body` → `text:body` and the containers `flowSection` → `section`, `sectionWidget` → `widget`; the section loses `level`, heading commands write only the `h`, and readers of a heading's level (`sectionContent.ts`, `pageHeadings.ts`, `viewPreviews.ts`, the core) read the `h`; the readers by editor name in Rust and TypeScript (`src/crdt.rs`, `sectionContent.ts`, `schemaFit.ts`) changed. Labels in `text:labels`: the label editor binds the `doc`, no save on blur, the row keyed by its element, the old field read as literal text, old label roots never bound; `whole_block` gives the plain `label` from the tree; an automation reads a label from the tree and writes it as plain text over rich text (`automation_field_value` and `write_automation_properties` in `src/crdt.rs` leave the HTML readers), and `FR-AUTO-040` changes for that. Conformance tests over the fixtures, load and edit path, the validator after every transaction in the browser suite, tests of list keys, undo protection, colour, and alignment, and an old page with labelled entries opening with no notice; the manifest becomes append-only; demo reseeded | yes | `FR-COLLAB-043`–`046`, `FR-COLLAB-049`–`052`, `FR-COLLAB-060`, `FR-COLLAB-063`–`064`, `NFR-RELIABILITY-031`, `FR-CHECK-079`–`082`, `FR-CHECK-084`–`088`, `FR-SECTION-123`, `FR-SECTION-125`, `FR-EDITOR-052`–`056`, `FR-EDITOR-059`, `FR-WS-017`, `FR-SEED-019` |
 | 6 | Dictionaries and lists in `map:values` and `list:value-order`; `set_property` diffs; `get_properties` composes (a compound header loses `value`); `take_properties_changed` fires on the new roots; the property editor writes through the diff; demo (`demoWorkspace.ts`) | yes | `FR-COLLAB-047`–`048`, `FR-COLLAB-054`–`059`, `NFR-RELIABILITY-033`–`039`, `FR-PROP-080`–`087`, `FR-SEED-020` |
 | 7 | Automation writes of values carry a path and an append flag and are diffed by the core (`crates/planrs-automation/src/run.rs`, `values.rs`, `write_automation_properties` in `src/crdt.rs`, `automationRunner.ts`), with their `FR-AUTO` requirement | no | — (its `FR-AUTO` requirement is added then) |
 | 8 | Bodies with one source: no record `value` or `level` (a heading's level already lives on its `h` since package 5), the core writes the `section` when a text block is added, the fill and `map:collab` removed; mentions from the body's tree (`mentioned_members` in `src/crdt.rs` leaves the HTML readers), after which `rich_text_to_plain`, `plain_to_rich_text`, and `mentioned_in_html` are deleted. The riskiest package (the structure reconciliation of DR-0019 and DR-0026); lands last of the layout changes | yes | `FR-COLLAB-061`–`062`, `FR-SECTION-122`, `FR-SECTION-126`, `FR-EDITOR-057`, `FR-SEED-021` |
@@ -602,9 +605,15 @@ history (the page editor's undo manager covers the body and the block roots
 today, `RichTextEditor.svelte`), so that removing an entry and its `label`
 is one undo step and undo brings both back? The label editor's own undo is
 per bound `doc`. If it cannot join, the fallback is to leave the `label`
-element when its entry is removed (an entry reads its label by its id, so
-an orphan is never shown), let undo of the removal find it again, and sweep
-orphans in a later structural write.
+element when its entry is removed: an entry reads its label by its id, so
+an orphan is never shown, and undo of the removal brings back the entry
+block with its id, which finds its label again. An orphan is swept only
+when no undo step can restore its entry. Undo steps are per tab (an undo
+manager reverts only its own tab's changes), so only the tab that removed
+the entry can restore it; that tab sweeps the label, as a write of its own,
+when the removal leaves its history (trimmed past its depth, or the page
+closed). A label orphaned by a tab that ended before sweeping stays stored,
+unread, until a general sweep.
 
 ## Code anchors
 

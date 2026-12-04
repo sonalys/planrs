@@ -223,10 +223,11 @@ tree, not serialized HTML.
   exactly in the stored format: loading each frozen fixture into the editor
   shall store that fixture's stored tree, and binding the editor to a
   stored tree shall write nothing and show the fixture's content.
-- **FR-EDITOR-053** (proposed, DR-0068) When a writer presses Enter, Tab,
-  Shift+Tab, or Backspace at the start of a list item, the system shall
-  split, indent, outdent, or lift the item as it did before the editor's
-  nodes took the format's names.
+- **FR-EDITOR-053** (proposed, DR-0068) In a list item, Enter shall split
+  the item at the caret into two items (in an empty item, take it out of
+  the list), Tab shall nest the item under the item before it, Shift+Tab
+  shall move a nested item out one level, and Backspace at the start of the
+  item shall turn its first paragraph into a paragraph outside the list.
 - **FR-EDITOR-054** (proposed, DR-0068) When a writer undoes a change that
   added a paragraph, and that paragraph holds text when the undo runs, the
   system shall keep the paragraph and its text.
