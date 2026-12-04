@@ -27,23 +27,17 @@ import { caretColumnX } from '@/lib/navigation/caretColumn'
 import {
   focusBlockEnd,
   focusChecklistDraftLabel,
-  focusChecklistLabel,
   focusSectionTarget,
 } from '@/lib/navigation/focusNavigation'
 import {
   checklistLabelEditor,
   focusAdjacentChecklistEntry as focusAdjacentChecklist,
 } from '@/lib/navigation/pageSectionFocus'
-import {
-  canWriteReference,
-  checklistSourceCanWrite,
-  requirePageWrite,
-} from './access.svelte'
+import { canWriteReference, requirePageWrite } from './access.svelte'
 import {
   blockChecklistForSection,
   blockChecklistItems,
   checklistListFor,
-  checklistListReady,
   noteRefusedChecklistEntry,
   rememberEntryBlock,
   seedBlockChecklistEntry,
@@ -51,18 +45,9 @@ import {
   writeBlockChecklist,
 } from './blockChecklists.svelte'
 import { isCanvasSection } from './canvasSections.svelte'
-import {
-  checklistItemsState,
-  removeChecklistItem,
-} from './checklistItems.svelte'
-import {
-  createChecklistDocument,
-  linkedChecklistState,
-  updateLinkedChecklistArray,
-} from './linkedChecklist.svelte'
+import { removeChecklistItem } from './checklistItems.svelte'
 import { documentsState, PAGE_CONTENT_TYPE } from './documents.svelte'
 import { noticesState, showWarning } from './notices.svelte'
-import { applySectionValues } from './pageDocument.svelte'
 import { pushPageHistory } from './pageHistory'
 import {
   addSectionAfter,
@@ -73,10 +58,8 @@ import {
   pageSectionsState,
   removeBlockAtEnd,
 } from './pageSections.svelte'
-import { routingState } from './routing.svelte'
 
 class ChecklistEntriesState {
-  pendingChecklistFocus = $state<string | null>(null)
   checklistDraft = $state<ChecklistDraft | null>(null)
 }
 
@@ -112,17 +95,14 @@ export function navigateChecklistDraft(
   const draft = checklistEntriesState.checklistDraft
   if (!draft || draft.creating) return
   if (isRichTextEmpty(draft.label)) checklistEntriesState.checklistDraft = null
+  const items = blockChecklistItems(sectionId)
   const anchor = draft.afterTargetId
-    ? checklistItemsState.checklistItems.findIndex(
-        (item) => item.targetId === draft.afterTargetId,
-      )
+    ? items.findIndex((item) => item.targetId === draft.afterTargetId)
     : -1
   const item =
     direction > 0
-      ? checklistItemsState.checklistItems[anchor + 1]
-      : checklistItemsState.checklistItems[
-          anchor >= 0 ? anchor : checklistItemsState.checklistItems.length - 1
-        ]
+      ? items[anchor + 1]
+      : items[anchor >= 0 ? anchor : items.length - 1]
   if (item) {
     const editor = checklistLabelEditor(sectionId, item.targetId)
     if (editor) {
@@ -214,30 +194,6 @@ export async function backspaceEmptyChecklistEntry(
   focusChecklistLabelEnd(sectionId, neighbor.targetId)
 }
 
-export function focusPendingChecklistEntry() {
-  const targetId = tryDocumentId(checklistEntriesState.pendingChecklistFocus)
-  if (!targetId) return
-  const item = checklistItemsState.checklistItems.find(
-    (entry) => entry.targetId === targetId,
-  )
-  if (!item?.loaded) return
-  let cancelled = false
-  let attempts = 120
-  const attempt = () => {
-    if (cancelled) return
-    if (focusChecklistLabel(targetId)) {
-      checklistEntriesState.pendingChecklistFocus = null
-      return
-    }
-    attempts -= 1
-    if (attempts > 0) requestAnimationFrame(attempt)
-  }
-  requestAnimationFrame(attempt)
-  return () => {
-    cancelled = true
-  }
-}
-
 export function focusChecklistDraft() {
   const draft = checklistEntriesState.checklistDraft
   if (!draft) return
@@ -311,7 +267,7 @@ export function beginChecklistDraft(
   if (!requirePageWrite()) return
   if (isReadOnlyView(sectionId)) return
   const block = blockChecklistForSection(sectionId)
-  if (block ? !canWriteReference(block.sourceId) : !checklistSourceCanWrite()) {
+  if (block && !canWriteReference(block.sourceId)) {
     showWarning('You have read-only access to this checklist.')
     return
   }
@@ -402,26 +358,12 @@ async function createChecklistEntry(
   if (isReadOnlyView(draft.sectionId)) return
   const plain = richTextToPlainText(html)
   const block = blockChecklistForSection(draft.sectionId)
-  // FR-CHECK-054: an entry is a part of its list, so a list that is still
-  // being made must exist before the entry is placed under it.
-  if (block && !(await checklistListReady(block.sourceId))) {
-    throw new Error('This checklist could not be created')
-  }
-  const made =
-    block && !block.entries
-      ? makeBlockChecklistEntry(draft.sectionId, block.sourceId, plain)
-      : null
-  const reference = block?.entries
-    ? makeEntryBlock(html)
-    : made
-      ? made.reference
-      : await createChecklistDocument(
-          plain,
-          false,
-          linkedChecklistState.checklistSourceId ||
-            routingState.selectedId ||
-            undefined,
-        )
+  // DR-0037: an entry is added to the checklist a block shows.
+  if (!block) throw new Error('The checklist could not be changed')
+  const made = block.entries
+    ? null
+    : makeBlockChecklistEntry(draft.sectionId, block.sourceId, plain)
+  const reference = made ? made.reference : makeEntryBlock(html)
   const entry = { ...reference, indent }
   const created = tryDocumentId(reference.$ref)
   // The entry follows the one the row followed when it was entered; redo
@@ -441,49 +383,34 @@ async function createChecklistEntry(
   }
   // What became of this entry, for its history step and its notice.
   const step = { refused: false, undone: false }
-  if (block) {
-    // FR-SYNC-011, FR-SYNC-038: the list names the new entry, so it waits
-    // for the entry's creation and goes with it if that is refused.
-    const written = await writeBlockChecklist(draft.sectionId, placed, {
-      requires: created ? [created] : [],
-      // FR-CHECK-027: the row moves on to the new entry in the step that
-      // shows the entry, so one render draws the entry above the row and
-      // the focused row is never moved.
-      applied: () => {
-        if (created) draft.afterTargetId = created
-      },
-    })
-    if (!written) throw new Error('The checklist could not be changed')
-    // FR-CHECK-057: a final refusal rolls the list back (FR-SYNC-037); say
-    // which entry went with it, unless it was already undone.
-    const refused = (reason: string) => {
-      step.refused = true
-      if (created) noteRefusedChecklistEntry(created)
-      if (!step.undone) {
-        noticesState.editorError = `Could not add "${plain}": ${reason}`
-      }
+  // FR-SYNC-011, FR-SYNC-038: the list names the new entry, so it waits
+  // for the entry's creation and goes with it if that is refused.
+  const written = await writeBlockChecklist(draft.sectionId, placed, {
+    requires: created ? [created] : [],
+    // FR-CHECK-027: the row moves on to the new entry in the step that
+    // shows the entry, so one render draws the entry above the row and
+    // the focused row is never moved.
+    applied: () => {
+      if (created) draft.afterTargetId = created
+    },
+  })
+  if (!written) throw new Error('The checklist could not be changed')
+  // FR-CHECK-057: a final refusal rolls the list back (FR-SYNC-037); say
+  // which entry went with it, unless it was already undone.
+  const refused = (reason: string) => {
+    step.refused = true
+    if (created) noteRefusedChecklistEntry(created)
+    if (!step.undone) {
+      noticesState.editorError = `Could not add "${plain}": ${reason}`
     }
-    void written.outcome.then((outcome) => {
-      if (outcome !== 'refused') return
-      if (written.key) claimRefusal(written.key)
-      refused('the server refused it')
-    })
-    // The device could not keep the entry's document (storage failed).
-    made?.created.catch((error: unknown) => refused(errorText(error)))
-  } else if (linkedChecklistState.checklistSourceId) {
-    await updateLinkedChecklistArray(
-      placed(linkedChecklistState.linkedChecklistAnnotations),
-    )
-  } else {
-    applySectionValues([
-      [
-        'checklist',
-        placed(
-          checklistItemsState.checklistRefs.map((item) => item.annotation),
-        ),
-      ],
-    ])
   }
+  void written.outcome.then((outcome) => {
+    if (outcome !== 'refused') return
+    if (written.key) claimRefusal(written.key)
+    refused('the server refused it')
+  })
+  // The device could not keep the entry's document (storage failed).
+  made?.created.catch((error: unknown) => refused(errorText(error)))
   if (created) draft.afterTargetId = created
   // FR-CHECK-039: a new entry is one step of the page history. The item
   // document is kept, so redo puts the same entry back. An entry the server

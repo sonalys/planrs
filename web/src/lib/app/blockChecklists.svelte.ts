@@ -46,17 +46,8 @@ import {
 import { canReadReference } from './access.svelte'
 import { canvasSectionEntry } from './canvasSections.svelte'
 import { connectionState } from './connection.svelte'
-import { checklistItemsState } from './checklistItems.svelte'
-import {
-  linkedChecklistState,
-  updateLinkedChecklistArray,
-} from './linkedChecklist.svelte'
 import { noticesState } from './notices.svelte'
-import {
-  applySectionValues,
-  pageDocumentState,
-  writePageBlocks,
-} from './pageDocument.svelte'
+import { pageDocumentState, writePageBlocks } from './pageDocument.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
 import { pageSectionsState } from './pageSections.svelte'
 import { routingState } from './routing.svelte'
@@ -92,14 +83,6 @@ function entryChecklistSource(
   if (section?.type === 'checklist') {
     const pageId = routingState.selectedId
     if (section.checklist || !pageId) return null
-    // A page made before FR-CHECK-054 shows its own `checklist` section in a
-    // block that names no list, while that block holds no entries.
-    if (
-      checklistItemsState.checklistRefs.length > 0 &&
-      (pageDocumentState.snapshot.inside?.[section.id]?.length ?? 0) === 0
-    ) {
-      return null
-    }
     return { pageId, blockId: section.id, view: false }
   }
   if (section?.type === 'view' && !section.draft && section.view) {
@@ -201,29 +184,6 @@ function blockChecklistSource(
     return list ? { sourceId: list, section: 'checklist' } : null
   }
   return null
-}
-
-// A list the `/checklist` command named before the server has it: the block
-// is placed at once, and reads and writes of its list wait for the list.
-const pendingChecklistLists = new Map<DocumentId, Promise<boolean>>()
-
-/** Hold reads and writes of `id` until `created` says whether it exists. */
-export function notePendingChecklistList(
-  id: DocumentId,
-  created: Promise<boolean>,
-): void {
-  const settled = created.catch(() => false)
-  pendingChecklistLists.set(id, settled)
-  void settled.then(() => {
-    if (pendingChecklistLists.get(id) === settled) {
-      pendingChecklistLists.delete(id)
-    }
-  })
-}
-
-/** Whether a list can be read and written: false while it failed to be made. */
-export async function checklistListReady(id: DocumentId): Promise<boolean> {
-  return (await pendingChecklistLists.get(id)) ?? true
 }
 
 interface BlockChecklistState {
@@ -498,17 +458,6 @@ function connectBlockChecklistSource(
   section: string,
 ): void {
   if (blockChecklistSourceSockets.has(key)) return
-  const pending = pendingChecklistLists.get(sourceId)
-  if (pending) {
-    // The list is still being made: listen once it exists, if the block is
-    // still shown.
-    void pending.then((created) => {
-      if (created && key in blockChecklistsState.blockChecklists) {
-        connectBlockChecklistSource(key, sourceId, section)
-      }
-    })
-    return
-  }
   const socket = new DocumentSocket(
     sourceId,
     { kind: 'sections', sections: [section] },
@@ -678,7 +627,6 @@ export async function loadBlockChecklist(
   blockChecklistLoads.add(key)
   try {
     const revision = blockChecklistRevisions.get(key) ?? 0
-    if (!(await checklistListReady(sourceId))) return
     const initial = await readPageState(sourceId)
     if ((blockChecklistRevisions.get(key) ?? 0) !== revision) {
       // The list was set while this read was under way (a paste primes it,
@@ -756,7 +704,7 @@ export function blockChecklistItems(sectionId: string): ChecklistItemState[] {
   const entries = entryChecklistFor(sectionId)
   if (entries) return entries.items
   const source = sectionChecklistSource(sectionId)
-  if (!source) return checklistItemsState.checklistItems
+  if (!source) return []
   return blockChecklist(source.sourceId, source.section)?.items ?? []
 }
 
@@ -767,6 +715,15 @@ export function blockChecklistForSection(
   if (entries) return entries
   const source = sectionChecklistSource(sectionId)
   return source ? blockChecklist(source.sourceId, source.section) : null
+}
+
+/** The checklist a page or canvas block shows whose rows hold row `key`. */
+export function checklistShowingEntry(key: string): BlockChecklistState | null {
+  for (const section of pageSectionsState.pageAndCanvasSections) {
+    const state = blockChecklistForSection(section.id)
+    if (state?.items.some((item) => item.key === key)) return state
+  }
+  return null
 }
 
 
@@ -867,10 +824,7 @@ function entryPageOf(
 
 export function checklistListFor(sectionId?: string): ReferenceAnnotation[] {
   const block = sectionId ? blockChecklistForSection(sectionId) : null
-  if (block) return block.annotations
-  if (linkedChecklistState.checklistSourceId)
-    return linkedChecklistState.linkedChecklistAnnotations
-  return checklistItemsState.checklistRefs.map((entry) => entry.annotation)
+  return block ? block.annotations : []
 }
 
 export async function setChecklistList(
@@ -919,12 +873,7 @@ export async function setChecklistList(
     )
     return written !== null
   }
-  if (linkedChecklistState.checklistSourceId) {
-    await updateLinkedChecklistArray(normalized)
-    return true
-  }
-  applySectionValues([['checklist', normalized]])
-  return true
+  return false
 }
 
 export async function updateBlockChecklistArray(
@@ -961,10 +910,6 @@ export async function writeBlockChecklist(
   }
   const key = blockChecklistKey(state.sourceId, state.section)
   try {
-    if (!(await checklistListReady(state.sourceId))) {
-      noticesState.editorError = 'This checklist could not be created'
-      return null
-    }
     const replica = blockChecklistReplica(key, state.sourceId)
     // Set by the change below; a closure assignment TypeScript cannot see.
     let next = null as ReferenceAnnotation[] | null
@@ -1251,13 +1196,8 @@ export function noteRefusedChecklistEntry(id: DocumentId): void {
 
 const blockChecklistReplicas = new Map<string, Replica>()
 
-/** Open a block's replica once its list exists, if the block is still shown. */
-async function openBlockChecklistReplica(
-  key: string,
-  sourceId: DocumentId,
-): Promise<void> {
-  if (blockChecklistReplicas.has(key)) return
-  if (!(await checklistListReady(sourceId))) return
+/** Open a block's replica, if the block is still shown. */
+function openBlockChecklistReplica(key: string, sourceId: DocumentId): void {
   if (blockChecklistReplicas.has(key)) return
   const shown = pageSectionsState.pageAndCanvasSections.some((section) => {
     const source = blockChecklistSource(section)
@@ -1313,7 +1253,7 @@ export function syncBlockChecklists() {
       section.type === 'checklist' &&
       !canvasSectionEntry(section.id)?.viewed
     ) {
-      void openBlockChecklistReplica(key, source.sourceId)
+      openBlockChecklistReplica(key, source.sourceId)
     }
     const state = blockChecklistsState.blockChecklists[key]
     if (state) {

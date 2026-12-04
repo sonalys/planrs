@@ -36,7 +36,6 @@ import { authState } from './auth.svelte'
 import { connectionState } from './connection.svelte'
 import { requestConfirm } from './dialogs.svelte'
 import { documentsState, documentSummary, pageTitle } from './documents.svelte'
-import { linkedChecklistState } from './linkedChecklist.svelte'
 import { showNotice } from './notices.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 import { pageSectionsState } from './pageSections.svelte'
@@ -359,7 +358,6 @@ function currentPageDependencies(): DocumentId[] {
   return linkedDocumentIds(
     pageDocumentState.snapshot,
     Object.values(referencesState.richTextReferences),
-    linkedChecklistState.linkedChecklistAnnotations,
     blockLinks,
     tableDataState.tableConfigs,
     tableDataState.viewTableConfigs,
@@ -372,7 +370,6 @@ export function trackOfflineDependencies() {
   // Track every input that can reveal a new linked document.
   void pageDocumentState.snapshot
   void referencesState.richTextReferences
-  void linkedChecklistState.linkedChecklistAnnotations
   void blockLinks
   void tableDataState.tableConfigs
   void tableDataState.viewTableConfigs

@@ -63,10 +63,7 @@ import { announceAutomationRuns } from './automationRuns'
 import { authState } from './auth.svelte'
 import { checklistEntriesState } from './checklistEntries.svelte'
 import { closeChecklistEntryEditor } from './checklistEntryEditor.svelte'
-import {
-  checklistReorderState,
-  endChecklistDrag,
-} from './checklistReorder.svelte'
+import { endChecklistDrag } from './checklistReorder.svelte'
 import { connectionState } from './connection.svelte'
 import {
   applySubscriptionActivity,
@@ -77,7 +74,6 @@ import {
   schedulePageMetaRefresh,
   touchSelectedDocument,
 } from './documents.svelte'
-import { linkedChecklistState } from './linkedChecklist.svelte'
 import { clearNotices, noticesState, showNotice } from './notices.svelte'
 import { offlinePolicyFor, recordOfflineAccess } from './offline.svelte'
 import {
@@ -782,9 +778,7 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   pagePropertiesState.newPropertyValue = ''
   pagePropertiesState.newPropertyType = 'string'
   closeChecklistEntryEditor()
-  linkedChecklistState.checklistMigrationPage = null
   checklistEntriesState.checklistDraft = null
-  checklistEntriesState.pendingChecklistFocus = null
   stopReferenceValueSubscriptions()
   referencesState.richTextReferences = {}
   stopReferenceResolvers(true)
@@ -813,7 +807,6 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     routingState.focusedSectionKey = null
     arrangeState.pageReorderMode = false
     arrangeState.arrangeActiveSection = null
-    checklistReorderState.pendingChecklistReorderFocus = null
     endChecklistDrag()
   }
   routingState.selectedId = id
@@ -1070,7 +1063,6 @@ export function closeSelectedPage(): void {
   routingState.focusedSectionKey = null
   arrangeState.pageReorderMode = false
   arrangeState.arrangeActiveSection = null
-  checklistReorderState.pendingChecklistReorderFocus = null
   endChecklistDrag()
   pageDocumentState.crdt = null
   pageDocumentState.initialLoaded = false
@@ -1098,9 +1090,7 @@ export function closeSelectedPage(): void {
   pagePropertiesState.newPropertyValue = ''
   pagePropertiesState.newPropertyType = 'string'
   closeChecklistEntryEditor()
-  linkedChecklistState.checklistMigrationPage = null
   checklistEntriesState.checklistDraft = null
-  checklistEntriesState.pendingChecklistFocus = null
   stopReferenceValueSubscriptions()
   stopReferenceResolvers(true)
   stopTableSubscriptions()

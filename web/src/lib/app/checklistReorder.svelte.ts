@@ -10,13 +10,11 @@ import {
   normalizeChecklistIndents,
 } from '@/lib/models/checklistIndent'
 import type { DocumentId } from '@/lib/models/ids'
-import { referenceKey } from '@/lib/models/references'
 import type { ReferenceAnnotation } from '@/lib/models/types'
 import {
   accessState,
   canWriteReference,
   checklistItemCanWrite,
-  checklistSourceCanWrite,
 } from './access.svelte'
 import {
   blockChecklistForSection,
@@ -25,13 +23,7 @@ import {
   setChecklistList,
 } from './blockChecklists.svelte'
 import { focusChecklistLabelEnd } from './checklistEntries.svelte'
-import { checklistItemsState } from './checklistItems.svelte'
-import {
-  linkedChecklistState,
-  updateLinkedChecklistArray,
-} from './linkedChecklist.svelte'
 import { showWarning } from './notices.svelte'
-import { applySectionValues } from './pageDocument.svelte'
 import { pageHistoryState, pushPageHistory } from './pageHistory'
 import { isReadOnlyView, type PageSectionKey } from './pageSections.svelte'
 
@@ -39,10 +31,6 @@ class ChecklistReorderState {
   checklistDragKey = $state<string | null>(null)
   checklistDragSection = $state<PageSectionKey | null>(null)
   checklistDrop = $state<{ index: number } | null>(null)
-  pendingChecklistReorderFocus = $state<{
-    targetId: string
-    key: string
-  } | null>(null)
   // Indenting and reordering happen outside the label editor, so the next undo
   // (and then redo) in that editor must reach the page history instead of the
   // editor's own text history. Typing, or any other page action, clears it.
@@ -51,38 +39,18 @@ class ChecklistReorderState {
 
 export const checklistReorderState = new ChecklistReorderState()
 
-export function restoreChecklistReorderFocus() {
-  // Linked checklists update from another document's socket. Wait for the
-  // moved row to reappear (its key includes the new index) before restoring
-  // focus, otherwise the re-render would drop it.
-  const pending = checklistReorderState.pendingChecklistReorderFocus
-  if (!pending) return
-  const ready = checklistItemsState.checklistItems.some(
-    (item) => item.key === pending.key && item.targetId === pending.targetId,
-  )
-  if (!ready) return
-  checklistReorderState.pendingChecklistReorderFocus = null
-  void tick().then(() => {
-    const row = document.querySelector<HTMLElement>(
-      `[data-checklist-target="${CSS.escape(pending.targetId)}"]`,
-    )
-    if (row && !row.contains(document.activeElement)) row.focus()
-  })
-}
-
 /**
  * Record one row reorder in the page history. Both orders are replayed
- * through the normal checklist write path so a linked source and a local
- * list stay consistent with what the reorder itself wrote.
+ * through the normal checklist write path so the list stays consistent with
+ * what the reorder itself wrote.
  */
 function recordChecklistReorder(
   before: ReferenceAnnotation[],
   after: ReferenceAnnotation[],
   moved: ReferenceAnnotation,
-  sectionId?: string,
+  sectionId: string,
 ): void {
   if (pageHistoryState.replayingPageHistory) return
-  const linked = linkedChecklistState.checklistSourceId !== null
   // The move carries the row's indented descendants with it.
   const movedRefs = new Set<string>([moved.$ref])
   const from = before.findIndex((entry) => entry.$ref === moved.$ref)
@@ -99,21 +67,8 @@ function recordChecklistReorder(
       replayChecklistMove(checklistListFor(sectionId), order, movedRefs),
     )
     await setChecklistList(sectionId, list)
-    if (sectionId) {
-      await tick()
-      focusChecklistLabelEnd(sectionId, moved.$ref as DocumentId)
-      return
-    }
-    // A row's key includes its index, so the moved row is rendered anew;
-    // follow it with focus as the reorder itself does.
-    const index = list.findIndex((annotation) => annotation.$ref === moved.$ref)
-    if (index < 0) return
-    checklistReorderState.pendingChecklistReorderFocus = {
-      targetId: moved.$ref,
-      key: linked
-        ? `linked:${index}:${moved.$ref}`
-        : referenceKey('checklist', index, moved),
-    }
+    await tick()
+    focusChecklistLabelEnd(sectionId, moved.$ref as DocumentId)
   }
   pushPageHistory({
     undo: () => apply(before),
@@ -124,9 +79,8 @@ function recordChecklistReorder(
 }
 
 /**
- * FR-CHECK-042: reorder a checklist that lives in its own list document (a
- * pasted checklist). Same moves as the page's own list, written to that
- * document.
+ * FR-CHECK-042: reorder the entries a checklist block shows, written to
+ * the page that holds them or to the list document the block names.
  */
 async function reorderBlockChecklist(
   sectionId: string,
@@ -168,61 +122,6 @@ function reorderChecklist(
     void reorderBlockChecklist(sectionId, sourceKey, (list, index) =>
       moveChecklistSubtree(list, index, insertIndex),
     )
-    return
-  }
-  if (!checklistSourceCanWrite()) {
-    showWarning('You have read-only access to this checklist.')
-    return
-  }
-  if (linkedChecklistState.checklistSourceId) {
-    const sourceIndex =
-      linkedChecklistState.linkedChecklistAnnotations.findIndex(
-        (annotation, index) =>
-          `linked:${index}:${annotation.$ref}` === sourceKey,
-      )
-    const moved = linkedChecklistState.linkedChecklistAnnotations[sourceIndex]
-    const items = moveChecklistSubtree(
-      linkedChecklistState.linkedChecklistAnnotations,
-      sourceIndex,
-      insertIndex,
-    )
-    if (!items || moved === undefined) return
-    void updateLinkedChecklistArray(items)
-    recordChecklistReorder(
-      linkedChecklistState.linkedChecklistAnnotations,
-      items,
-      moved,
-    )
-    const newIndex = items.findIndex(
-      (annotation) => annotation.$ref === moved.$ref,
-    )
-    if (newIndex >= 0) {
-      checklistReorderState.pendingChecklistReorderFocus = {
-        targetId: moved.$ref,
-        key: `linked:${newIndex}:${moved.$ref}`,
-      }
-    }
-    return
-  }
-  const sourceIndex = checklistItemsState.checklistRefs.findIndex(
-    (item) => item.key === sourceKey,
-  )
-  const moved = checklistItemsState.checklistRefs[sourceIndex]?.annotation
-  const current = checklistItemsState.checklistRefs.map(
-    (item) => item.annotation,
-  )
-  const items = moveChecklistSubtree(current, sourceIndex, insertIndex)
-  if (!items || moved === undefined) return
-  applySectionValues([['checklist', items]])
-  recordChecklistReorder(current, items, moved)
-  const newIndex = items.findIndex(
-    (annotation) => annotation.$ref === moved.$ref,
-  )
-  if (newIndex >= 0) {
-    checklistReorderState.pendingChecklistReorderFocus = {
-      targetId: moved.$ref,
-      key: referenceKey('checklist', newIndex, moved),
-    }
   }
 }
 
@@ -232,7 +131,7 @@ export async function indentChecklistItem(
   sectionId?: string,
 ): Promise<void> {
   if (isReadOnlyView(sectionId)) return
-  if (!checklistSourceCanWrite() || !checklistItemCanWrite(item)) {
+  if (!checklistItemCanWrite(item)) {
     showWarning('You have read-only access to this checklist.')
     return
   }
@@ -288,9 +187,7 @@ export function beginChecklistDrag(
 ): void {
   if (isReadOnlyView(sectionId)) return
   const block = blockChecklistForSection(sectionId)
-  if (block ? !canWriteReference(block.sourceId) : !checklistSourceCanWrite()) {
-    return
-  }
+  if (!block || !canWriteReference(block.sourceId)) return
   // Preview the entry row, not the grip that started the drag.
   if (event.currentTarget instanceof HTMLElement) {
     setDragPreview(event, event.currentTarget)
@@ -312,7 +209,7 @@ export function checklistDropAt(index: number): { index: number } | null {
   if (!checklistReorderState.checklistDragKey) return null
   const items = checklistReorderState.checklistDragSection
     ? blockChecklistItems(checklistReorderState.checklistDragSection)
-    : checklistItemsState.checklistItems
+    : []
   const sourceIndex = items.findIndex(
     (item) => item.key === checklistReorderState.checklistDragKey,
   )
@@ -368,54 +265,8 @@ async function moveChecklistItem(
     )
     return
   }
-  if (!accessState.pageCanWrite || !checklistSourceCanWrite()) {
+  if (!accessState.pageCanWrite) {
     showWarning('You have read-only access to this checklist.')
-    return
-  }
-  const targetId = checklistItemsState.checklistItems.find(
-    (item) => item.key === key,
-  )?.targetId
-  if (targetId === undefined) return
-  if (linkedChecklistState.checklistSourceId) {
-    const index = linkedChecklistState.linkedChecklistAnnotations.findIndex(
-      (_, itemIndex) => `linked:${itemIndex}:${targetId}` === key,
-    )
-    const moved = linkedChecklistState.linkedChecklistAnnotations[index]
-    const items = moveItemByOffset(
-      linkedChecklistState.linkedChecklistAnnotations,
-      index,
-      offset,
-    )
-    if (!items || moved === undefined) return
-    const current = linkedChecklistState.linkedChecklistAnnotations
-    await updateLinkedChecklistArray(items)
-    recordChecklistReorder(current, items, moved)
-    const newIndex = items.indexOf(moved)
-    if (newIndex >= 0) {
-      checklistReorderState.pendingChecklistReorderFocus = {
-        targetId,
-        key: `linked:${newIndex}:${targetId}`,
-      }
-    }
-  } else {
-    const index = checklistItemsState.checklistRefs.findIndex(
-      (item) => item.key === key,
-    )
-    const moved = checklistItemsState.checklistRefs[index]?.annotation
-    const current = checklistItemsState.checklistRefs.map(
-      (item) => item.annotation,
-    )
-    const items = moveItemByOffset(current, index, offset)
-    if (!items || moved === undefined) return
-    applySectionValues([['checklist', items]])
-    recordChecklistReorder(current, items, moved)
-    const newIndex = items.indexOf(moved)
-    if (newIndex >= 0) {
-      checklistReorderState.pendingChecklistReorderFocus = {
-        targetId,
-        key: referenceKey('checklist', newIndex, moved),
-      }
-    }
   }
 }
 

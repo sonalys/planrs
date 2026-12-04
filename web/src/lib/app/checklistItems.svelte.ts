@@ -3,24 +3,14 @@ import { errorText } from '@/lib/api/wasm'
 import { richTextToPlainText } from '@/lib/editor/richText'
 import {
   checklistDoneProperty,
-  checklistDoneState,
-  checklistEntryMapping,
   checklistEntryPathIsProperty,
   checklistEntryValue,
   type ChecklistItemState,
-  checklistLabelValue,
   checklistPropertyValue,
-  checklistValueIsProperty,
   checklistValueMatches,
 } from '@/lib/models/checklist'
-import { checklistIndent } from '@/lib/models/checklistIndent'
-import { REDACTED_REFERENCE, referenceKey } from '@/lib/models/references'
-import {
-  isChecklistView,
-  isReferenceAnnotation,
-  type Snapshot,
-} from '@/lib/models/types'
-import { checklistItemCanWrite, checklistSourceCanWrite } from './access.svelte'
+import { isChecklistView } from '@/lib/models/types'
+import { checklistItemCanWrite } from './access.svelte'
 import {
   checklistListFor,
   refreshBlockChecklist,
@@ -35,7 +25,6 @@ import {
 } from './checklistEntryEditor.svelte'
 import { checklistPasteState } from './checklistPaste'
 import { documentsState } from './documents.svelte'
-import { linkedChecklistState } from './linkedChecklist.svelte'
 import { noticesState, showWarning } from './notices.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 import {
@@ -45,13 +34,8 @@ import {
   pushPageHistoryBatched,
   stepPageHistory,
 } from './pageHistory'
-import { pagePropertiesState } from './pageProperties.svelte'
 import { isReadOnlyView, pageSectionsState } from './pageSections.svelte'
-import {
-  patchReference,
-  referencesState,
-  removeRichTextReferences,
-} from './references.svelte'
+import { removeRichTextReferences } from './references.svelte'
 import { sectionCommandsState } from './sectionCommands.svelte'
 import { viewSourceBlock } from './viewSources.svelte'
 
@@ -85,108 +69,9 @@ class ChecklistItemsState {
   checklistLabelName = $derived(
     checklistSection?.sections.label.name ?? 'Label',
   )
-  checklistRefs = $derived(
-    Array.isArray(pageDocumentState.snapshot.sections.checklist)
-      ? pageDocumentState.snapshot.sections.checklist.flatMap(
-          (value, index) => {
-            if (!isReferenceAnnotation(value) || value.section !== undefined) {
-              return []
-            }
-            return [
-              {
-                index,
-                annotation: value,
-                key: referenceKey('checklist', index, value),
-              },
-            ]
-          },
-        )
-      : [],
-  )
-  checklistItems = $derived(
-    linkedChecklistState.checklistSourceId
-      ? linkedChecklistItems
-      : localChecklistItems,
-  )
 }
 
 export const checklistItemsState = new ChecklistItemsState()
-
-let localChecklistItems = $derived.by(() =>
-  checklistItemsState.checklistRefs.map(({ index, annotation, key }) => {
-    const state = referencesState.references.find((item) => item.key === key)
-    const documentValue = state?.value as Snapshot | undefined
-    const values =
-      state?.values ??
-      (documentValue
-        ? {
-            ...documentValue.sections,
-            properties: documentValue.properties,
-          }
-        : undefined)
-    const mapping = checklistEntryMapping(annotation)
-    const label = checklistEntryValue(values, mapping.label)
-    const done = checklistEntryValue(values, mapping.done)
-    return {
-      key,
-      index,
-      indent: checklistIndent(annotation),
-      targetId: annotation.$ref,
-      mapping,
-      values,
-      labelIsProperty: checklistValueIsProperty(values, mapping.label),
-      ...(state?.redacted
-        ? { label: REDACTED_REFERENCE }
-        : checklistLabelValue(
-            label,
-            pagePropertiesState.propertyDocumentOptions,
-          )),
-      done: state?.redacted ? false : checklistDoneState(done),
-      loaded: values !== undefined || state?.redacted === true,
-      // FR-ACCESS-012: not available offline, not redacted.
-      ...(state?.offline && values === undefined ? { offline: true } : {}),
-      status: state?.status ?? ('connecting' as const),
-      error: state?.error,
-    }
-  }),
-)
-
-let linkedChecklistItems = $derived(
-  linkedChecklistState.linkedChecklistAnnotations.map((annotation, index) => {
-    const values =
-      linkedChecklistState.linkedChecklistItemValues[annotation.$ref]
-    const redacted =
-      linkedChecklistState.linkedChecklistItemRedacted[annotation.$ref] === true
-    // FR-ACCESS-012: not available offline, not redacted.
-    const offline =
-      !redacted &&
-      values === undefined &&
-      linkedChecklistState.linkedChecklistItemOffline[annotation.$ref] === true
-    const mapping = checklistEntryMapping(annotation)
-    const label = checklistEntryValue(values, mapping.label)
-    const done = checklistEntryValue(values, mapping.done)
-    return {
-      key: `linked:${index}:${annotation.$ref}`,
-      index,
-      indent: checklistIndent(annotation),
-      targetId: annotation.$ref,
-      mapping,
-      values,
-      labelIsProperty: checklistValueIsProperty(values, mapping.label),
-      ...(redacted
-        ? { label: REDACTED_REFERENCE }
-        : checklistLabelValue(
-            label,
-            pagePropertiesState.propertyDocumentOptions,
-          )),
-      done: redacted ? false : checklistDoneState(done),
-      loaded: values !== undefined || redacted,
-      ...(offline ? { offline: true } : {}),
-      status: values ? ('live' as const) : ('connecting' as const),
-      error: undefined,
-    }
-  }),
-)
 
 async function updateChecklistValue(
   item: ChecklistItemState,
@@ -212,32 +97,6 @@ async function updateChecklistValue(
         ? checklistPropertyValue(item, path, value)
         : value
   if (!force && checklistValueMatches(item, path, next)) return true
-  const resolver = isProperty
-    ? undefined
-    : referencesState.resolvers.get(item.key)
-  if (resolver && item.status === 'live') {
-    try {
-      resolver.send({
-        type: 'set_section',
-        operation: { section: path, value: next },
-      })
-      const current = referencesState.references.find(
-        (entry) => entry.key === item.key,
-      )
-      if (current) {
-        if (current.sections.length > 1) {
-          patchReference(item.key, {
-            values: { ...(current.values ?? {}), [path]: next },
-          })
-        } else if (current.sections.length === 1) {
-          patchReference(item.key, { value: next, present: true })
-        }
-      }
-      return true
-    } catch {
-      // Fall back to a one-off socket if the subscription is not writable.
-    }
-  }
   try {
     await withDocumentSocket(
       document,
@@ -391,7 +250,7 @@ export async function removeChecklistItem(
   sectionId?: string,
 ): Promise<void> {
   if (isReadOnlyView(sectionId)) return
-  if (!checklistSourceCanWrite() || !checklistItemCanWrite(item)) {
+  if (!checklistItemCanWrite(item)) {
     showWarning('You have read-only access to this checklist.')
     return
   }

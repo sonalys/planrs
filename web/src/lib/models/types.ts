@@ -416,7 +416,6 @@ export interface PageTemplateOptions {
   intro: string
   introHeading?: string
   introHeadingLevel?: HeadingLevel
-  checklist: Array<{ label: string; done: boolean }>
   extraText?: Array<{
     value: string
     heading?: string
@@ -425,8 +424,6 @@ export interface PageTemplateOptions {
   table?: TableSectionConfig
   tableHeading?: string
   tableHeadingLevel?: HeadingLevel
-  linkedChecklist?: { id: DocumentId; section: string }
-  includeChecklist?: boolean
   properties?: Record<string, string>
   userProperties?: Record<string, unknown>
 }

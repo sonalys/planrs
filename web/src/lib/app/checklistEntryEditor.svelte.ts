@@ -17,17 +17,14 @@ import {
   checklistItemCanWrite,
   requirePageWrite,
 } from './access.svelte'
-import { checklistItemsState } from './checklistItems.svelte'
 import { documentsState, pageTitle } from './documents.svelte'
 import {
-  linkedChecklistState,
-  updateLinkedChecklistArray,
-} from './linkedChecklist.svelte'
-import {
+  checklistShowingEntry,
   setChecklistEntryPage,
+  setChecklistList,
   unpointChecklistEntry,
 } from './blockChecklists.svelte'
-import { applySectionValues, pageDocumentState } from './pageDocument.svelte'
+import { pageDocumentState } from './pageDocument.svelte'
 import { pushPageHistory } from './pageHistory'
 import { loadReferenceTarget } from './references.svelte'
 import { routingState } from './routing.svelte'
@@ -38,7 +35,7 @@ class ChecklistEntryEditorState {
     const editor = this.checklistEntryEditor
     if (!editor) return []
     const existing = new Set(
-      checklistItemsState.checklistItems
+      editedChecklistItems(editor)
         .filter((item) => item.key !== editor.key)
         .map((item) => item.targetId),
     )
@@ -73,6 +70,11 @@ class ChecklistEntryEditorState {
 }
 
 export const checklistEntryEditorState = new ChecklistEntryEditorState()
+
+/** The rows of the checklist that shows the entry being edited. */
+function editedChecklistItems(editor: ChecklistEntryEditor): ChecklistItemState[] {
+  return editor.key ? (checklistShowingEntry(editor.key)?.items ?? []) : []
+}
 
 let checklistEntryLabelFields = $derived.by(() => {
   const editor = checklistEntryEditorState.checklistEntryEditor
@@ -195,12 +197,9 @@ export function unpointChecklistEntryEditor(): void {
 export function checklistEntryEditorUnpublished(
   editor: NonNullable<typeof checklistEntryEditorState.checklistEntryEditor>,
 ): boolean {
-  const item =
-    editor.index !== null
-      ? checklistItemsState.checklistItems[editor.index]
-      : checklistItemsState.checklistItems.find(
-          (entry) => entry.key === editor.key,
-        )
+  const item = editedChecklistItems(editor).find(
+    (entry) => entry.key === editor.key,
+  )
   if (editor.entryBlock !== undefined) {
     const page = storedEntryPage(editor.entryBlock)
     return (
@@ -383,19 +382,17 @@ export async function saveChecklistEntryEditor(): Promise<void> {
       done: editor.done,
     },
   }
+  // A document entry of a list document: the list names the chosen page.
+  const checklist = editor.key ? checklistShowingEntry(editor.key) : null
+  if (!checklist) {
+    editor.error = 'This checklist is no longer on the page.'
+    return
+  }
   try {
-    if (linkedChecklistState.checklistSourceId) {
-      const next = linkedChecklistState.linkedChecklistAnnotations.map(
-        (current, index) => (index === editor.index ? annotation : current),
-      )
-      await updateLinkedChecklistArray(next)
-    } else {
-      const next = checklistItemsState.checklistRefs.map(
-        ({ index, annotation: current }) =>
-          index === editor.index ? annotation : current,
-      )
-      await applySectionValues([['checklist', next]])
-    }
+    const next = checklist.annotations.map((current, index) =>
+      index === editor.index ? { ...current, ...annotation } : current,
+    )
+    if (!(await setChecklistList(checklist.sectionId, next))) return
     closeChecklistEntryEditor()
   } catch (error) {
     editor.error = errorText(error)

@@ -28,7 +28,6 @@ import type { AccessRelation, DocumentSummary } from '@/lib/models/types'
 import { parseRoute } from '@/lib/navigation/router'
 import { authState, handleUnauthorized } from './auth.svelte'
 import { blockChecklistsState } from './blockChecklists.svelte'
-import { checklistItemsState } from './checklistItems.svelte'
 import { connectionState, workspace } from './connection.svelte'
 import {
   documentsState,
@@ -36,10 +35,6 @@ import {
   isDocumentTrashed,
   PAGE_CONTENT_TYPE,
 } from './documents.svelte'
-import {
-  linkedChecklistState,
-  syncLinkedChecklistItemSockets,
-} from './linkedChecklist.svelte'
 import { showWarning } from './notices.svelte'
 import { offlineState, persistOfflineAccess } from './offline.svelte'
 import {
@@ -101,11 +96,6 @@ export function requirePageWrite(): boolean {
 
 function checklistAccessTargets(): DocumentId[] {
   const ids = new Set<DocumentId>()
-  for (const { annotation } of checklistItemsState.checklistRefs)
-    ids.add(annotation.$ref)
-  for (const annotation of linkedChecklistState.linkedChecklistAnnotations) {
-    ids.add(annotation.$ref)
-  }
   for (const state of Object.values(blockChecklistsState.blockChecklists)) {
     for (const annotation of state.annotations) ids.add(annotation.$ref)
   }
@@ -135,10 +125,7 @@ function accessDocumentMetas(
       id,
       documentMeta(id, {
         content_type: PAGE_CONTENT_TYPE,
-        parent:
-          linkedChecklistState.checklistSourceId ||
-          routingState.selectedId ||
-          undefined,
+        parent: routingState.selectedId || undefined,
       }),
     )
   }
@@ -195,7 +182,7 @@ export function rebuildAccessControl(): void {
 }
 
 /**
- * Decide again every reference and linked-checklist entry not yet resolved:
+ * Decide again every reference not yet resolved:
  * one redacted by an older access model, or shown as not available offline
  * (FR-ACCESS-012). Runs when the access model is rebuilt and when the
  * connection returns (FR-ACCESS-015), whichever comes first.
@@ -204,11 +191,6 @@ export function syncReferenceTargets(): void {
   if (pageDocumentState.snapshot.shape) {
     syncReferenceValueSubscriptions()
     syncReferences()
-  }
-  if (linkedChecklistState.checklistSourceId) {
-    syncLinkedChecklistItemSockets(
-      linkedChecklistState.linkedChecklistAnnotations,
-    )
   }
 }
 
@@ -659,28 +641,15 @@ export function checklistItemCanWrite(item: ChecklistItemState): boolean {
   if (item.entryBlock) {
     return item.entryBlock.page === null || canWriteReference(item.entryBlock.page)
   }
-  const parentId =
-    linkedChecklistState.checklistSourceId ||
-    routingState.selectedId ||
-    undefined
+  const parentId = routingState.selectedId || undefined
   const control = referenceAccessControl(item.targetId, parentId)
   if (control === undefined) return true
-  if (control === null) {
-    return linkedChecklistState.checklistSourceId
-      ? canWriteReference(linkedChecklistState.checklistSourceId)
-      : accessState.pageCanWrite
-  }
+  if (control === null) return accessState.pageCanWrite
   try {
     return control.canWriteDocumentById(item.targetId)
   } catch {
     return accessState.pageCanWrite
   }
-}
-
-export function checklistSourceCanWrite(): boolean {
-  return linkedChecklistState.checklistSourceId
-    ? canWriteReference(linkedChecklistState.checklistSourceId)
-    : accessState.pageCanWrite
 }
 
 export function canCreateFolderKey(key: string | null | undefined): boolean {

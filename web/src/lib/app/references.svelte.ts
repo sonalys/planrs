@@ -1,9 +1,5 @@
 import { readPageState } from '@/lib/api/documentSockets'
-import {
-  DOCUMENT_UNAVAILABLE,
-  DocumentSocket,
-  type SubscriptionMode,
-} from '@/lib/api/socket'
+import { DocumentSocket, type SubscriptionMode } from '@/lib/api/socket'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import { richTextToPlainText } from '@/lib/editor/richText'
 import { type DocumentId, isDocumentId, tryDocumentId } from '@/lib/models/ids'
@@ -45,12 +41,10 @@ import {
   referenceOfflineUnavailable,
   referenceReadState,
 } from './access.svelte'
-import { checklistItemsState } from './checklistItems.svelte'
 import { connectionState, workspace } from './connection.svelte'
 import { documentsState, documentSummary, pageTitle } from './documents.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 import { pagePropertiesState, propertyPathLabel } from './pageProperties.svelte'
-import { routingState } from './routing.svelte'
 
 class ReferencesState {
   richTextReferences = $state<Record<string, PageReference[]>>({})
@@ -526,6 +520,9 @@ export function syncReferences(): void {
   for (const [sourceSection, type] of Object.entries(
     pageDocumentState.snapshot.shape.sections,
   )) {
+    // DR-0037: a page's own `checklist` section is shown by no block; its
+    // checklists are blocks that read their entries themselves.
+    if (sourceSection === 'checklist') continue
     const value = pageDocumentState.snapshot.sections[sourceSection]
     if (type === 'reference' && isReferenceAnnotation(value)) {
       add(sourceSection, null, value)
@@ -552,7 +549,7 @@ export function syncReferences(): void {
   const pending: ReferenceState[] = []
   for (const [key, info] of found) {
     let state = referencesState.references.find((item) => item.key === key)
-    if (!state || state.redacted || (state.offline && !waitsOffline(state))) {
+    if (!state || state.redacted || state.offline) {
       const existing = referencesState.resolvers.get(key)
       if (existing) {
         existing.close()
@@ -592,94 +589,15 @@ export function patchReference(
   )
 }
 
-/** How long a checklist entry's subscription has to answer before it is judged. */
-const ENTRY_ANSWER_MS = 15_000
-
-/**
- * The page a checklist entry of the open page is placed under for the local
- * access model, or undefined for any other reference.
- */
-function checklistEntryParent(
-  state: Pick<ReferenceState, 'sourceSection' | 'targetId'>,
-): DocumentId | undefined {
-  return state.sourceSection === 'checklist' &&
-    checklistItemsState.checklistRefs.some(
-      (entry) => entry.annotation.$ref === state.targetId,
-    )
-    ? (routingState.selectedId ?? undefined)
-    : undefined
-}
-
-/**
- * FR-CHECK-064: a checklist entry not available offline keeps its
- * subscription while the network is offline. That subscription answers once
- * the connection returns, and opening it again on every change of the page
- * would show the entry loading each time. Back online, or denied by the local
- * access model meanwhile (FR-ACCESS-014), it is resolved again.
- */
-function waitsOffline(state: ReferenceState): boolean {
-  if (connectionState.networkOnline) return false
-  if (!referencesState.resolvers.has(state.key)) return false
-  const parent = checklistEntryParent(state)
-  return parent !== undefined && canReadReference(state.targetId, parent)
-}
-
-/**
- * FR-CHECK-065: whether a failed subscription is the server refusing the
- * document (gone, in the trash, or not readable). A connection that is down
- * or slow, or a document the device has no copy of offline, is not.
- */
-function entryRefused(error: unknown): boolean {
-  const message = errorText(error)
-  return message === DOCUMENT_UNAVAILABLE || /forbidden|not found/i.test(message)
-}
-
-/**
- * FR-CHECK-064, FR-CHECK-065: a checklist entry the local access model lets
- * the viewer read is judged by its subscription's first answer. The server
- * refusing it redacts it. No answer while the network is offline (the device
- * has no copy of it) shows it as not available offline. No answer yet while
- * online keeps it loading, and it waits again, so an entry still unanswered
- * when the network goes offline says so. A value that arrives later clears
- * it (`onSectionEvent`).
- */
-function awaitChecklistEntry(
-  key: string,
-  resolver: DocumentSocket,
-  epoch: number,
-  refuse: () => void,
-): void {
-  resolver.waitForInitial(ENTRY_ANSWER_MS).catch((error: unknown) => {
-    if (epoch !== referenceEpoch) return
-    if (referencesState.resolvers.get(key) !== resolver) return
-    const current = referencesState.references.find((item) => item.key === key)
-    if (!current || current.redacted || current.offline) return
-    if (entryRefused(error)) {
-      refuse()
-      return
-    }
-    if (current.value !== undefined || current.values !== undefined) return
-    if (!connectionState.networkOnline) {
-      patchReference(key, { offline: true })
-      return
-    }
-    awaitChecklistEntry(key, resolver, epoch, refuse)
-  })
-}
-
 function startReferenceResolver(state: ReferenceState): void {
   const epoch = referenceEpoch
   const key = state.key
   const targetId = state.targetId
-  const checklistParent = checklistEntryParent(state)
-  const read = referenceReadState(targetId, checklistParent)
+  const read = referenceReadState(targetId)
   if (read === 'offline') {
     // FR-ACCESS-012: offline, a target missing from the local snapshot is
     // not available offline, not redacted. `syncReferences` starts it again
-    // once the connection is back and the access model is rebuilt. Only a
-    // reference outside the checklist gets here: a checklist entry is placed
-    // under its page, so the local model always knows it, and its
-    // subscription's answer decides it instead (`awaitChecklistEntry`).
+    // once the connection is back and the access model is rebuilt.
     state.status = 'error'
     state.error = OFFLINE_REASON
     state.present = false
@@ -724,19 +642,8 @@ function startReferenceResolver(state: ReferenceState): void {
 
   const resolver = new DocumentSocket(targetId, subscription, {
     canWrite: () => false,
-    onStatus(status, detail) {
+    onStatus(status) {
       if (epoch !== referenceEpoch) return
-      // FR-CHECK-065: a closed connection is not a refusal; only the server
-      // dropping the entry's document is.
-      if (
-        checklistParent &&
-        status === 'closed' &&
-        detail === DOCUMENT_UNAVAILABLE &&
-        referencesState.resolvers.get(key) === resolver
-      ) {
-        refuse()
-        return
-      }
       if (status === 'error') patchReference(key, { status: 'error' })
       else if (status === 'closed') patchReference(key, { status: 'closed' })
     },
@@ -858,5 +765,4 @@ function startReferenceResolver(state: ReferenceState): void {
   })
   referencesState.resolvers.set(key, resolver)
   resolver.connect()
-  if (checklistParent) awaitChecklistEntry(key, resolver, epoch, refuse)
 }
