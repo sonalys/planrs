@@ -1,5 +1,5 @@
 /**
- * FR-LOADING-003–FR-LOADING-006: how much of the app's WASM core has arrived
+ * FR-LOADING-003–FR-LOADING-007: how much of the app's WASM core has arrived
  * while it downloads at startup.
  */
 export type WasmDownload = {

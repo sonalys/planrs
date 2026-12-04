@@ -6,9 +6,9 @@
   import { formatBytes } from '@/lib/utils/format'
 
   /*
-   * The startup screen (FR-LOADING-003–FR-LOADING-006): while the app's WASM
-   * core downloads, a progress bar and how much has arrived; after that, the
-   * workspace loading.
+   * The startup screen (FR-LOADING-003–FR-LOADING-007): while the app's WASM
+   * core downloads, a progress bar, how much has arrived, and the percentage;
+   * after that, the workspace loading.
    */
   const uid = $props.id()
 
@@ -20,13 +20,18 @@
 
   $effect(() => subscribeWasmDownload((next) => (download = next)))
 
-  const size = $derived(
-    download.total === null
-      ? download.loaded > 0
-        ? `${formatBytes(download.loaded)} downloaded`
-        : ''
-      : `${formatBytes(download.loaded)} of ${formatBytes(download.total)}`,
-  )
+  const size = $derived.by(() => {
+    const { loaded, total } = download
+    if (total === null) {
+      return loaded > 0 ? `${formatBytes(loaded)} downloaded` : ''
+    }
+    return `${formatBytes(loaded)} of ${formatBytes(total)} · ${percent(loaded, total)}%`
+  })
+
+  /** FR-LOADING-007: whole percent, rounded down, so 100 means all of it. */
+  function percent(loaded: number, total: number): number {
+    return Math.min(100, Math.floor((loaded / total) * 100))
+  }
 </script>
 
 <div class="splash">

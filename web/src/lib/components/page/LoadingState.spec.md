@@ -60,6 +60,11 @@ shared `.skeleton` rules in `web/src/app.css`; for the startup screen,
   the download failed, the startup screen shall replace the progress bar and
   sizes with its workspace loading message; a failure is reported as before
   (`FR-NOTICE`).
+- **FR-LOADING-007** While the app download is under way and its total size
+  is known, the startup screen shall show the percentage downloaded as a
+  whole number rounded down (for example "41%"), so that 100% shows only
+  once all of the app has arrived; without a known total it shall show no
+  percentage.
 
 ## Acceptance criteria
 
@@ -69,12 +74,13 @@ shared `.skeleton` rules in `web/src/app.css`; for the startup screen,
 - `FR-LOADING-002` — `ReferencePicker.test.ts` renders the picker in its
   loading state and asserts the skeleton rows are present, then renders the
   resolved rows and asserts the skeletons are gone.
-- `FR-LOADING-003`–`FR-LOADING-006` — `wasmDownload.test.ts` reads a tracked
+- `FR-LOADING-003`–`FR-LOADING-007` — `wasmDownload.test.ts` reads a tracked
   response and asserts the sizes reported chunk by chunk, the unchanged
   bytes, status, and headers, no total for a compressed transfer or a
   missing or outgrown length, and a failed response passed through;
   `StartupSplash.test.ts` asserts the labelled bar's value and maximum, the
-  "downloaded of total" text, the indeterminate bar with the downloaded size
-  alone, and the loading message once the download ends.
+  "downloaded of total" text with its percentage (99% one byte short, 100%
+  with all of it), the indeterminate bar with the downloaded size alone and
+  no percentage, and the loading message once the download ends.
 - Running-app check: with the network throttled, reloading the app shows the
-  bar filling and the sizes counting up, then the workspace.
+  bar filling and the sizes and percentage counting up, then the workspace.
