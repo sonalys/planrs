@@ -982,6 +982,9 @@ struct Level<'a> {
     marks: Vec<(String, String)>,
     close: Option<String>,
     blocks: bool,
+    /// Up to which node the marks a `br` keeps open are already decided:
+    /// the `br`s before it keep what the first of them kept.
+    decided: usize,
 }
 
 /// What the serializer spells next: a run of a text, or an element.
@@ -1000,6 +1003,39 @@ fn close_marks(out: &mut String, marks: &mut Vec<(String, String)>, keep: usize)
     }
 }
 
+/// How many of the open marks an empty `br` keeps open: those the next text
+/// that spells anything carries too, past the empty `br`s and the texts
+/// that spell nothing on the way; none when an element or the parent's end
+/// comes first. Also the index of that next node, before which every `br`
+/// keeps the same.
+fn kept_across_breaks(level: &Level<'_>) -> (usize, usize) {
+    let mut index = level.next;
+    while let Some(node) = level.nodes.get(index) {
+        match node {
+            Node::Element(element) if element.name == "br" && !has_content(&element.children) => {}
+            Node::Element(_) => return (0, index),
+            Node::Text(text) => {
+                if let Some(run) = text
+                    .runs
+                    .iter()
+                    .find(|run| run.text.chars().any(|c| !is_forbidden(c)))
+                {
+                    let wanted = spelled_marks(&run.marks);
+                    let keep = level
+                        .marks
+                        .iter()
+                        .zip(&wanted)
+                        .take_while(|(open, want)| open.0 == want.0)
+                        .count();
+                    return (keep, index);
+                }
+            }
+        }
+        index += 1;
+    }
+    (0, index)
+}
+
 /// Spells nodes with a stack of its own, however deep they nest.
 fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
     let mut stack = vec![Level {
@@ -1009,6 +1045,7 @@ fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
         marks: Vec::new(),
         close: None,
         blocks,
+        decided: 0,
     }];
     while let Some(level) = stack.last_mut() {
         let Some(node) = level.nodes.get(level.next) else {
@@ -1066,12 +1103,16 @@ fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
                 // Marks are attributes of text, and an element holds none:
                 // an atom keeps the marks it was stored with (none), never
                 // those of the text before it, so every element is spelled
-                // outside the marks. Only a `br`, a line break in the
-                // text, keeps them open: a mark over many lines is spelled
-                // once.
+                // outside the marks. Only an empty `br`, a line break in
+                // the text, keeps open the marks the next text carries
+                // too: a mark over many lines is spelled once.
                 let content = has_content(&element.children);
                 if content || element.name != "br" {
                     close_marks(out, &mut level.marks, 0);
+                } else if level.next > level.decided {
+                    let (keep, decided) = kept_across_breaks(level);
+                    close_marks(out, &mut level.marks, keep);
+                    level.decided = decided;
                 }
                 let name = spell_name(&element.name, true);
                 out.push('<');
@@ -1086,6 +1127,7 @@ fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
                         marks: Vec::new(),
                         blocks: holds_blocks(&element.name),
                         close: Some(name),
+                        decided: 0,
                     });
                 } else {
                     out.push_str("/>");

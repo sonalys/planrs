@@ -262,8 +262,12 @@ Settled with package 1 (the crate `planrs-richtext`):
   keeps the marks it was stored with (none), never those of the text
   before it: every element, an atom included, is spelled outside every
   mark, and an element spelled inside a mark element reads as holding no
-  mark. Only a `br`, a line break in the text, keeps the marks open, so a
-  mark over many lines is spelled once; the re-spelling around any other
+  mark. Only an empty `br`, a line break in the text, keeps open the marks
+  that the next text spelling anything (past further empty `br`s) carries
+  too, so a `br` lies inside a mark exactly when the texts on both sides
+  carry it, and a mark over many lines is spelled once: an open mark closes
+  at the next text whose marks lack it, before such a `br`, before every
+  other element, and at the end of its parent. The re-spelling around any other
   element is charged to the mark budget like any text's marks (below), so
   it stays bounded. (Settled after package 2's review: until then a mark
   stayed open across any element with nothing inside, which spelled a

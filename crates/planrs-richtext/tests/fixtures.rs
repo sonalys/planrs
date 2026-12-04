@@ -422,6 +422,17 @@ fn definitions() -> Vec<Fixture> {
                 r#"<i>d<br/>e<br/></i></p>"#,
             ),
         ),
+        // A `br` lies inside a mark exactly when the texts on both sides
+        // carry it: followed by the same mark, by unmarked text, by another
+        // mark, by an atom, by further `br`s, and at the end.
+        value(
+            "mark-across-br",
+            concat!(
+                r#"<p><b>a<br/>c</b> <b>d</b><br/>e <i>f</i><br/><u>g</u> "#,
+                r#"<s>h</s><br/><mention label="M" user="u1"/> "#,
+                r#"<code>x<br/><br/>y</code> <link href="h"><i>p<br/></i>q<br/></link>r<b>z</b><br/></p>"#,
+            ),
+        ),
         // Content rules, kept.
         value(
             "content-code-excludes-marks",
