@@ -15,6 +15,7 @@
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type RichTextEditorComponent from '@/lib/components/editor/RichTextEditor.svelte'
+  import BlockPlaceholder, { reportBlockError } from './BlockPlaceholder.svelte'
   import type { ChecklistRowState } from './checklistRowState.svelte'
 
   type RichTextEditorProps = ComponentProps<typeof RichTextEditorComponent>
@@ -71,7 +72,12 @@
 </script>
 
 <!-- The native task item owns the checkbox and row container. This component
-     provides the reference-backed label, row actions, and entry editor. -->
+     provides the reference-backed label, row actions, and entry editor.
+     FR-CHECK-075: a row that cannot be drawn shows a placeholder with Remove;
+     the other rows are drawn. -->
+<svelte:boundary
+  onerror={(error) => reportBlockError(row.item.targetId, 'entry', error)}
+>
 <div
   class="check-label-editor"
   data-focus-key={`checklist:${item.targetId}`}
@@ -200,3 +206,13 @@
 {#if row.editor?.mode === 'edit' && row.editor.key === item.key}
   <div class="checklist-row-editor">{@render editorPanel()}</div>
 {/if}
+{#snippet failed()}
+  <BlockPlaceholder
+    type="entry"
+    reason="failed"
+    onRemove={row.canWriteSource && row.itemCanWrite
+      ? () => onRemove(row.item)
+      : undefined}
+  />
+{/snippet}
+</svelte:boundary>

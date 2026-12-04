@@ -2984,6 +2984,16 @@ tr.property-editing td {
   flex: none;
 }
 
+.check-row-content > .block-placeholder {
+  flex: 1 1 auto;
+  padding-block: 2px;
+}
+
+/* FR-CHECK-075: a row that could not be drawn has no tick to offer. */
+.check-row:has(> .check-row-content > .block-placeholder) > label {
+  visibility: hidden;
+}
+
 /* FR-IMAGE-010: natural size, scaled down to the page width, aspect kept.
    The block is only as wide as the image is shown, so its highlight, focus
    border, and the caret after it follow the image's box. */
