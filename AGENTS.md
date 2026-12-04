@@ -41,6 +41,12 @@ move them into `docs/`; the index links to them.
    relevant Rust/web test target for behavior, and `make check` once before
    merging: in the worktree, after rebasing onto the current `main`. Do not
    re-run it on `main` after the merge (see "Merging: verify once").
+7. **Static analysis before review.** Before a change goes to a reviewer, an
+   agent or a person, run `make static` and fix every finding: formatting,
+   lints, type errors, unused dependencies, and dead code. Delete code the
+   change left unused rather than silencing the tool. A reviewer only ever
+   sees code that passes `make static`; findings it would have caught are not
+   review material.
 
 ## Token-efficient questions
 
@@ -298,6 +304,8 @@ already follows every rule below; they apply to anything else you start.
 - [ ] Design record added or superseded if a cross-cutting decision changed.
 - [ ] `docs/specs/README.md` and link targets updated.
 - [ ] `make spec-check` passes.
+- [ ] `make static` passed, with every finding fixed and dead code removed,
+      before the change went to review.
 - [ ] Touched code files report no new `lsp.get_diagnostics` errors or warnings.
 - [ ] Frontend changes were built from the `modern-web-guidance` guides retrieved
       for them, and the summary names the guide IDs applied (or the topics
