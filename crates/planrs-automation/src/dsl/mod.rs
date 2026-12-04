@@ -196,5 +196,5 @@ mod service;
 
 pub use service::{
     Function, check, complete, filtered_list, from_script, functions, register, time_package,
-    time_value, to_script,
+    time_value, to_run, to_script,
 };

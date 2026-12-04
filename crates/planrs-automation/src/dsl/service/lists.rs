@@ -148,6 +148,23 @@ fn register_reader(engine: &mut Engine, name: &'static str, read: fn(&[Dynamic])
 /// the logic package's (and `either`'s for nothing).
 pub(super) fn register(engine: &mut Engine) {
     register_reader(engine, "sum", sum);
+    // FR-AUTO-102: a run's `sum` the checker types as a duration or a
+    // number is given the zero of its type last (`check::to_run`).
+    engine.register_fn("sum", |list: Array, zero: ImmutableString| {
+        sum_or(&list, &zero)
+    });
+    engine.register_fn("sum", |(): (), zero: ImmutableString| sum_or(&[], &zero));
+    engine.register_fn(
+        "sum",
+        |context: NativeCallContext<'_>,
+         list: Array,
+         each: FnPtr,
+         zero: ImmutableString|
+         -> Outcome<Dynamic> { Ok(sum_or(&mapped(&context, &each, list)?, &zero)) },
+    );
+    engine.register_fn("sum", |(): (), _: FnPtr, zero: ImmutableString| {
+        sum_or(&[], &zero)
+    });
     register_reader(engine, "avg", avg);
     register_reader(engine, "min", |values| extreme(values, false));
     register_reader(engine, "max", |values| extreme(values, true));
@@ -481,6 +498,19 @@ fn sum(values: &[Dynamic]) -> Dynamic {
             Num::Float(_) => None,
         })
         .map_or(Dynamic::UNIT, Dynamic::from_int)
+}
+
+/// FR-AUTO-102: [`sum`], or, with no number and no duration to add, the
+/// zero `zero` names: no time for a duration, 0.0 for a number.
+fn sum_or(values: &[Dynamic], zero: &str) -> Dynamic {
+    if !gather(values, AMOUNTS).is_empty() {
+        return sum(values);
+    }
+    match zero {
+        super::check::DURATION_ZERO => Dynamic::from(Duration::from_millis(0)),
+        super::check::NUMBER_ZERO => Dynamic::from_float(0.0),
+        _ => Dynamic::from_int(ZERO),
+    }
 }
 
 /// FR-AUTO-101: the mean of the numbers, a number, or of the durations,

@@ -26,7 +26,7 @@ mod times;
 mod tokens;
 
 pub use catalog::{Function, functions};
-pub use check::check;
+pub use check::{check, to_run};
 pub use complete::complete;
 pub use functions::register;
 pub use parser::filtered_list;

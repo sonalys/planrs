@@ -247,9 +247,12 @@ and loses, is
   system shall read only the items of the kind of the first item it reads
   (numbers, whole or not, being one kind) and skip the rest: values that
   are not there, text, and items of another kind; with no item left (an
-  empty list, or one that is not there), `sum` shall give 0 and the others
-  nothing; and a result too large for a whole number, a number, or a
-  duration to hold shall be nothing rather than a failure of the run.
+  empty list, or one that is not there), `sum` shall give the zero of the
+  type the checker gives it (no time for a sum of durations, directly or
+  by a function, so `tasks.sum(|t| t.end - t.start).hours()` gives 0; 0.0
+  for a number; 0 otherwise) and the others nothing; and a result too large
+  for a whole number, a number, or a duration to hold shall be nothing
+  rather than a failure of the run.
 - **FR-AUTO-103** The system shall give an expression `median` and
   `percentile` of a list's numbers or durations, over the list itself
   (`scores.median()`, `scores.percentile(90)`) or over what a function
@@ -924,7 +927,10 @@ and loses, is
 - `FR-AUTO-075` — `inside_a_lambda_its_parameters_and_their_fields` in
   `src/dsl/service/complete.rs` (a parameter and its fields, `reduce`'s
   two, nested lambdas, none once the lambda is closed).
-- `FR-AUTO-101`, `FR-AUTO-105` — through WASM, "offers the list functions with their types" in `web/src/lib/models/automations.test.ts` (a list's `sum` and `take` offered with their types, `max` of mixed numbers typed as a number, `sum` of text refused).
+- `FR-AUTO-101`, `FR-AUTO-105` — through WASM, "offers the list functions
+  with their types" in `web/src/lib/models/automations.test.ts` (a list's
+  `sum` and `take` offered with their types, `max` of mixed numbers typed
+  as a number, `sum` of text refused).
 - `FR-AUTO-101` — `sums_means_and_extremes` in `src/dsl/service/lists.rs`
   (each over numbers, times, and durations, directly and by a lambda,
   whole numbers kept whole, the two-number `min` and `max`);
@@ -939,7 +945,14 @@ and loses, is
 - `FR-AUTO-102` — `items_of_another_kind_are_skipped` in
   `src/dsl/service/lists.rs` (nothing, text, other kinds, and a float that
   is no number skipped; empty lists and lists that are not there; whole,
-  number, and too-large results).
+  number, and too-large results);
+  `a_typed_sum_of_nothing_is_the_zero_of_its_type` in
+  `src/dsl/service/check.rs` (what a run compiles: each `sum` typed a
+  duration or a number given that zero, directly, by a lambda, nested, and
+  after wide characters; empty and non-empty lists, the `.hours()` chain,
+  and the whole number 0 as written failing it);
+  `an_empty_sum_of_durations_is_no_time_in_a_run` in `src/lib.rs` (a
+  condition and a value over an empty checklist and over one entry).
 - `FR-AUTO-103` — `medians_and_percentiles` in `src/dsl/service/lists.rs`
   (odd and even counts, numbers and durations, interpolation, `p` clamped,
   not there, and not finite, by a lambda, items skipped, empty lists);
@@ -1186,6 +1199,13 @@ and loses, is
   `GET /api/documents/{id}/automations` answers `404`
   to a caller who may not read the document. `PLANRS_AUTOMATION_TICK_SECS`
   takes 1 to 86,400.
+- A run compiles each expression through `dsl::to_run`
+  (`src/dsl/service/check.rs`): every `sum` the checker types as a duration
+  or a number is given a last, hidden argument naming that type's zero
+  (`"duration"`, `"number"`), which `sum` gives for an empty list
+  (`FR-AUTO-102`); at run time an empty list does not say what it would
+  hold. No `sum` the checker accepts is given text, so the marker cannot be
+  written.
 - The page's own blocks (DR-0066): a slot's `block` names a block of the
   automation's document and its `name` the field; a list's `in_page` says
   its members are the blocks inside its block. A `Location` names a

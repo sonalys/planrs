@@ -147,6 +147,43 @@ pub(super) fn type_of(expression: &str, env: &Env) -> Typed {
     })
 }
 
+/// What a run compiles for `expression`, whose names have the types of
+/// `env` (FR-AUTO-102): each `sum` the checker types as a duration or a
+/// number is given the zero of that type last (`"duration"`, `"number"`),
+/// so an empty list sums to a zero duration or 0.0, not the whole number 0;
+/// the expression as it is when the checker does not read it. The marker
+/// is text, which no `sum` the checker accepts is given.
+#[must_use]
+pub fn to_run(expression: &str, env: &Env) -> String {
+    let Some(tree) = parse(expression) else {
+        return expression.to_owned();
+    };
+    let mut checker = Checker::new(env, false);
+    let _ = checker.expr(&tree);
+    let mut zeros = checker.zeros;
+    if zeros.is_empty() {
+        return expression.to_owned();
+    }
+    // From the last, so the places before stay where they are.
+    zeros.sort_by_key(|zero| std::cmp::Reverse(zero.at));
+    zeros.dedup_by_key(|zero| zero.at);
+    let chars = Chars::new(expression);
+    let mut text = chars.chars.clone();
+    for zero in zeros {
+        let index = chars.index(zero.at);
+        if text.get(index) != Some(&')') {
+            continue;
+        }
+        let marker = if zero.bare {
+            format!("\"{}\"", zero.kind)
+        } else {
+            format!(", \"{}\"", zero.kind)
+        };
+        text.splice(index..index, marker.chars());
+    }
+    text.into_iter().collect()
+}
+
 /// Whether a value of `actual` fits where `expected` is needed. An object
 /// fits an object type when every field it has is one of the type's and
 /// fits it (it need not have them all), and fits a dictionary.
@@ -407,7 +444,25 @@ struct Checker<'a> {
     /// what is reported depends on it.
     ask_engine: bool,
     diagnostics: Vec<Diagnostic>,
+    /// Each `sum` typed as a duration or a number (FR-AUTO-102).
+    zeros: Vec<Zero>,
 }
+
+/// A `sum` call the checker types as a duration or a number: where its
+/// closing bracket is (a UTF-16 offset), whether it is written with no
+/// argument in its brackets, and the zero of its type, as the run's
+/// engine reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Zero {
+    at: usize,
+    bare: bool,
+    kind: &'static str,
+}
+
+/// What a run's `sum` is given last, by [`to_run`], for the zero of its
+/// type (FR-AUTO-102).
+pub(super) const DURATION_ZERO: &str = "duration";
+pub(super) const NUMBER_ZERO: &str = "number";
 
 impl<'a> Checker<'a> {
     const fn new(env: &'a Env, ask_engine: bool) -> Self {
@@ -415,6 +470,25 @@ impl<'a> Checker<'a> {
             env,
             ask_engine,
             diagnostics: Vec::new(),
+            zeros: Vec::new(),
+        }
+    }
+
+    /// Notes a call of `function`, typed `ty`, that gives the zero of a
+    /// duration or a number for an empty list (FR-AUTO-102).
+    fn zero(&mut self, function: &Function, ty: &Type, call: &Expr, method: bool, args: usize) {
+        let kind = match (function.returns, ty) {
+            (Returns::Sum, Type::Duration) => DURATION_ZERO,
+            (Returns::Sum, Type::Float) => NUMBER_ZERO,
+            _ => return,
+        };
+        let written = if method { args.saturating_sub(1) } else { args };
+        if let Some(at) = call.to.checked_sub(1) {
+            self.zeros.push(Zero {
+                at,
+                bare: written == 0,
+                kind,
+            });
         }
     }
 
@@ -570,7 +644,9 @@ impl<'a> Checker<'a> {
                             (expr.from, expr.to),
                         );
                         if let Some(chosen) = chosen {
-                            self.lambdas(chosen, &function.text, arg_exprs, &args, ty)
+                            let ty = self.lambdas(chosen, &function.text, arg_exprs, &args, ty);
+                            self.zero(chosen, &ty, expr, *method, args.len());
+                            ty
                         } else {
                             // Lambdas of a call that fits nothing are still
                             // read, for what is wrong in them; one given to
@@ -986,6 +1062,7 @@ impl<'a> Checker<'a> {
         let mut inner = Checker::new(&env, self.ask_engine);
         let typed = inner.expr(body);
         self.diagnostics.append(&mut inner.diagnostics);
+        self.zeros.append(&mut inner.zeros);
         if let Some(wanted) = wanted
             && !fits(&typed, wanted)
         {
@@ -2202,6 +2279,67 @@ mod tests {
             only("tasks.avg(|a, b| 1)", None).message,
             "The function given to ‘avg’ takes one item: |item| …"
         );
+    }
+
+    // FR-AUTO-102: what a run compiles gives each sum the checker types as
+    // a duration or a number the zero of that type last, directly and by a
+    // lambda, nested too, at the right place after text of any width; so
+    // an empty list sums to no time (its hours 0) or 0.0, and a list with
+    // items to what it did; a sum typed a whole number or not known, and
+    // what the checker does not read, run as written.
+    #[test]
+    fn a_typed_sum_of_nothing_is_the_zero_of_its_type() {
+        for (expression, run_as) in [
+            (
+                "[1, 2].map(|x| x * time.hour).sum()",
+                "[1, 2].map(|x| x * time.hour).sum(\"duration\")",
+            ),
+            (
+                "tasks.sum(|t| now - due).hours()",
+                "tasks.sum(|t| now - due, \"duration\").hours()",
+            ),
+            (
+                "sum(tasks.map(|t| now - due))",
+                "sum(tasks.map(|t| now - due), \"duration\")",
+            ),
+            ("[1.5].sum( )", "[1.5].sum( \"number\")"),
+            (
+                "tasks.map(|t| [score].sum()).sum()",
+                "tasks.map(|t| [score].sum(\"number\")).sum(\"number\")",
+            ),
+            (
+                "\"😀\" + text(tasks.sum(|t| now - due))",
+                "\"😀\" + text(tasks.sum(|t| now - due, \"duration\"))",
+            ),
+            ("[1, 2].sum()", "[1, 2].sum()"),
+            ("tags.sum(|t| t.length())", "tags.sum(|t| t.length())"),
+            ("sum(())", "sum(())"),
+            ("tags.count()", "tags.count()"),
+            ("`at ${progress}`", "`at ${progress}`"),
+        ] {
+            assert_eq!(to_run(expression, &env()), run_as, "{expression}");
+        }
+        for (expression, empty) in [
+            ("[].map(|x| x * time.hour).sum().hours()", json!(0.0)),
+            ("[].sum(|x| x * time.hour).hours()", json!(0.0)),
+            ("sum([].map(|x| x * time.hour)).minutes()", json!(0.0)),
+            ("[].sum(|x| x * time.hour) < time.minute", json!(true)),
+            ("[1.5].filter(|x| x > 2).sum()", json!(0.0)),
+            ("[1].filter(|x| x > 2).sum()", json!(0)),
+            ("[1, 2].sum(|x| x * time.hour).hours()", json!(3.0)),
+            ("[1, 2].map(|x| x * time.hour).sum().hours()", json!(3.0)),
+            ("[1.5, 2].sum()", json!(3.5)),
+        ] {
+            clean(expression);
+            let run_as = to_run(expression, &env());
+            let given = run(&run_as, &values()).unwrap_or_else(|error| panic!("{run_as}: {error}"));
+            assert_eq!(from_script(&given).unwrap(), empty, "{run_as}");
+        }
+        // As written, the empty sum is the whole number 0, which has no
+        // hours: the translation is what keeps the run.
+        assert!(run("[].sum(|x| x * time.hour).hours()", &values()).is_err());
+        // Text where a sum takes none is refused when written.
+        assert!(!checked("[1.5].sum(\"number\")").diagnostics.is_empty());
     }
 
     // FR-AUTO-103: median and percentile give a number for numbers and a

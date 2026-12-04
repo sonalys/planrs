@@ -999,6 +999,74 @@ mod tests {
         );
     }
 
+    // FR-AUTO-102: in a run, a sum the checker types as a duration is no
+    // time over an empty checklist, so a condition comparing it and a value
+    // reading its hours hold and give 0, never a failed run; over entries,
+    // their durations added.
+    #[test]
+    fn an_empty_sum_of_durations_is_no_time_in_a_run() {
+        let automation = automation(json!({
+            "name": "Hours",
+            "context": {
+                "tasks": {
+                    "kind": "list",
+                    "block": "b1",
+                    "fields": {
+                        "checked": { "name": "done", "type": "boolean" },
+                        "due": { "name": "due", "type": "date" }
+                    }
+                },
+                "hours": { "kind": "property", "name": "Hours", "type": "float" }
+            },
+            "when": [{ "kind": "changed", "handle": "tasks.checked" }],
+            "if": ["tasks.sum(|t| t.due - today) >= time.hour * 0"],
+            "then": [{
+                "kind": "set",
+                "handle": "hours",
+                "value": "tasks.sum(|t| t.due - today).hours()"
+            }]
+        }));
+        assert!(analyze(&automation).is_ok());
+        let fired = Fired::Changed {
+            handle: "tasks.checked".into(),
+        };
+        let ran = |members: &Members, stored: &BTreeMap<Location, Value>| {
+            let Outcome::Ran { writes } =
+                run_with(&automation, stored, &BTreeMap::new(), members, &fired, 0).unwrap()
+            else {
+                panic!("did not run");
+            };
+            writes[0].value.clone()
+        };
+        assert_eq!(
+            ran(&Members::new(), &BTreeMap::new()),
+            Some(json!({ "type": "float", "value": 0.0 }))
+        );
+        let slot = |property: &str, value_type: ValueType| Slot {
+            name: property.to_owned(),
+            document: Some("e1".to_owned()),
+            block: None,
+            value_type: Some(value_type),
+            item_type: None,
+            path: Vec::new(),
+        };
+        let members = Members::from([(
+            "tasks".to_owned(),
+            vec![BTreeMap::from([
+                ("checked".to_owned(), slot("done", ValueType::Boolean)),
+                ("due".to_owned(), slot("due", ValueType::Date)),
+            ])],
+        )]);
+        let stored = BTreeMap::from([
+            (there("e1", "done"), json!(false)),
+            (there("e1", "due"), json!("1970-01-02")),
+        ]);
+        assert_eq!(
+            ran(&members, &stored),
+            Some(json!({ "type": "float", "value": 24.0 }))
+        );
+    }
+
     // FR-AUTO-081: members that are not the list's, too many, a schedule
     // with a list, and a write to a list or its field are refused.
     #[test]

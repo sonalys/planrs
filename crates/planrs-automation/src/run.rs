@@ -542,13 +542,17 @@ fn run_checked(
     };
     let mut bindings = Bindings::values(handles, now, &fired.script_value(), (old, old_type))
         .map_err(|error| Failure::one(Part::Definition, error))?;
-    let compile = |bindings: &Bindings, part: Part, expression: &str| {
-        engine::compile(bindings, expression).map_err(|error| Failure::one(part, error))
+    // What runs is what the checker typed: a typed `sum` is given the zero
+    // of its type (FR-AUTO-102).
+    let env = automation.env();
+    let compile = |bindings: &Bindings, env: &crate::dsl::Env, part: Part, expression: &str| {
+        engine::compile(bindings, &crate::dsl::to_run(expression, env))
+            .map_err(|error| Failure::one(part, error))
     };
 
     for (index, condition) in automation.conditions.iter().enumerate() {
         let part = Part::Condition(index);
-        let ast = compile(&bindings, part, condition)?;
+        let ast = compile(&bindings, &env, part, condition)?;
         match engine::evaluate(&mut bindings, &ast).map_err(|error| Failure::one(part, error))? {
             Value::Bool(true) => {}
             Value::Bool(false) => return Ok(Outcome::Skipped { condition: index }),
@@ -566,7 +570,7 @@ fn run_checked(
         let part = Part::Action(index);
         match action {
             Action::Set { handle, value } | Action::Append { handle, value } => {
-                let ast = compile(&bindings, part, value)?;
+                let ast = compile(&bindings, &env, part, value)?;
                 let value = engine::evaluate(&mut bindings, &ast)
                     .map_err(|error| Failure::one(part, error))?;
                 let Some(slot) = automation.slot_at(handle) else {
@@ -595,10 +599,14 @@ fn run_checked(
                 let list_type = crate::dsl::Type::List {
                     item: Some(Box::new(item_type.clone())),
                 };
-                let kept_ast = compile(&bindings, part, list)?;
+                let kept_ast = compile(&bindings, &env, part, list)?;
+                let mut item_env = env.clone();
+                item_env.insert(item.clone(), item_type.clone());
                 let asts = bindings.with_name(item, |bindings| {
                     then.iter()
-                        .map(|inner| compile(bindings, part, inner.value().unwrap_or_default()))
+                        .map(|inner| {
+                            compile(bindings, &item_env, part, inner.value().unwrap_or_default())
+                        })
                         .collect::<Result<Vec<_>, _>>()
                 })?;
                 for (number, member) in members.get(&root).into_iter().flatten().enumerate() {
