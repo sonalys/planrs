@@ -3247,6 +3247,91 @@ mod tests {
         );
     }
 
+    // FR-AUTO-139–FR-AUTO-141: append and append_all keep the list's type,
+    // their items or list of its item type (whole numbers and numbers one
+    // type, values held as text one type), one to eight items; join of a
+    // list of text gives text, and of a list of other items is refused
+    // with how to write them as text first.
+    #[test]
+    fn appending_and_joining_are_typed() {
+        let texts = Type::List {
+            item: Some(Box::new(Type::String)),
+        };
+        let wholes = Type::List {
+            item: Some(Box::new(Type::Integer)),
+        };
+        for (expression, ty) in [
+            ("tags.append(\"blocked\")", texts.clone()),
+            ("tags.append(status, link, page, user, ())", texts.clone()),
+            (
+                "tags.append(\"a\", \"b\", \"c\", \"d\", \"e\", \"f\", \"g\", \"h\")",
+                texts.clone(),
+            ),
+            ("tags.append_all([\"a\"])", texts.clone()),
+            ("tags.append_all(tags)", texts.clone()),
+            ("tags.append_all(())", texts.clone()),
+            ("tags.append(\"a\").append_all(tags).first()", Type::String),
+            ("dates.append(\"2026-12-24\").last()", Type::Time),
+            ("[1, 2].append(2.5)", wholes.clone()),
+            ("[1, 2].append_all([2.5])", wholes),
+            (
+                "tasks.append(task)",
+                Type::List {
+                    item: Some(Box::new(checklist())),
+                },
+            ),
+            ("append((), \"a\")", Type::List { item: None }),
+            ("tags.join(\", \")", Type::String),
+            ("tags.join(())", Type::String),
+            ("join((), \", \")", Type::String),
+            ("[link, page, user].join(\"\")", Type::String),
+            ("tasks.map(|t| t.label).join(\", \")", Type::String),
+            ("[1, 2].map(|x| text(x)).join(\"+\")", Type::String),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+        }
+        assert_eq!(
+            stored("tags.append(\"b\", status).append_all(tasks.map(|t| t.label)).join(\", \")"),
+            json!("a, b, Doing, Ship, Plan, Test")
+        );
+        assert_eq!(
+            only("tags.append(1)", None).message,
+            "‘append’ takes []anything, one to eight items of the list; got []text, a whole number"
+        );
+        assert!(
+            only(
+                "tags.append(\"a\", \"b\", \"c\", \"d\", \"e\", \"f\", \"g\", \"h\", \"i\")",
+                None
+            )
+            .message
+            .starts_with("‘append’ takes []anything, one to eight items of the list; got")
+        );
+        assert!(
+            only("tags.append()", None)
+                .message
+                .starts_with("‘append’ takes")
+        );
+        assert_eq!(
+            only("tags.append_all([1])", None).message,
+            "‘append_all’ takes []anything, a list of the same items; got []text, []whole number"
+        );
+        assert!(
+            only("tags.append_all(\"a\")", None)
+                .message
+                .starts_with("‘append_all’ takes")
+        );
+        let hint = ": write each item as text first, .map(|x| text(x)).join(…)";
+        for expression in ["[1, 2].join(\", \")", "tasks.join(\", \")", "dates.join(\"\")"] {
+            let message = only(expression, None).message;
+            assert!(
+                message.starts_with("‘join’ takes []text, text; got") && message.ends_with(hint),
+                "{expression}: {message}"
+            );
+        }
+        let message = only("tags.join(1)", None).message;
+        assert_eq!(message, "‘join’ takes []text, text; got []text, a whole number");
+    }
+
     // FR-AUTO-073: a lambda anywhere but as what a list function is given,
     // one that reads the list it goes through, one whose body gives the
     // wrong type, or one with the wrong parameters is refused, at the

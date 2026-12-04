@@ -1059,6 +1059,108 @@ mod tests {
         }
     }
 
+    // FR-AUTO-139–FR-AUTO-141: append adds one to eight items and
+    // append_all a list's items, each to a new list, the lists read left as
+    // they were; join gives one text; a list that is not there reads as an
+    // empty one and a separator that is not there as empty text; past the
+    // engine's sizes, its own error.
+    #[test]
+    fn lists_are_appended_and_joined() {
+        for (expression, expected) in [
+            ("[1, 2].append(3)", json!([1, 2, 3])),
+            ("[\"a\"].append(\"b\", \"c\")", json!(["a", "b", "c"])),
+            (
+                "[].append(1, 2, 3, 4, 5, 6, 7, 8)",
+                json!([1, 2, 3, 4, 5, 6, 7, 8]),
+            ),
+            // A list given is one item, never its items.
+            ("[[1]].append([2])", json!([[1], [2]])),
+            ("[1].append([2], [3])", json!([1, [2], [3]])),
+            ("[1].append(())", json!([1, null])),
+            ("().append(\"a\")", json!(["a"])),
+            ("append((), [1], 2)", json!([[1], 2])),
+            ("[1, 2].append_all([3, 4])", json!([1, 2, 3, 4])),
+            ("[1].append_all([2.5])", json!([1, 2.5])),
+            ("[1].append_all([])", json!([1])),
+            ("[1].append_all(())", json!([1])),
+            ("().append_all([1])", json!([1])),
+            ("append_all((), ())", json!([])),
+            ("[\"a\", \"b\", \"c\"].join(\", \")", json!("a, b, c")),
+            ("[\"a\"].join(\"-\")", json!("a")),
+            ("[].join(\", \")", json!("")),
+            ("().join(\", \")", json!("")),
+            ("[\"a\", \"b\"].join(())", json!("ab")),
+            ("[\"a\", \"é\", \"😀\"].join(\"·\")", json!("a·é·😀")),
+            // Items, and a separator, whose type is not known until a run
+            // are written as `text` writes them.
+            (
+                "[1, (), true, 2.5, 'c', today].join(\"|\")",
+                json!("1||true|2.5|c|2026-12-03"),
+            ),
+            ("[\"a\", \"b\"].join(1)", json!("a1b")),
+            ("[1, 2].map(|x| text(x)).join(\"+\")", json!("1+2")),
+        ] {
+            assert_eq!(value(expression), expected, "{expression}");
+        }
+        // A bound list (a constant, as a run binds every value) gets the
+        // new list, not Rhai's in-place `append`, and is left as it was;
+        // the engine's own two-list `append` wins over the array
+        // package's, so a list given is one item.
+        let tags = Dynamic::from_array(vec!["a".into(), "b".into()]);
+        let given = run(
+            "[tags.append(\"x\"), append(tags, \"y\", \"z\"), tags.append([\"w\"]), \
+             tags.append_all([\"v\"]), tags.append_all(tags), tags.join(\",\"), tags]",
+            &[("tags", tags)],
+        )
+        .unwrap();
+        assert_eq!(
+            from_script(&given).unwrap(),
+            json!([
+                ["a", "b", "x"],
+                ["a", "b", "y", "z"],
+                ["a", "b", ["w"]],
+                ["a", "b", "v"],
+                ["a", "b", "a", "b"],
+                "a,b",
+                ["a", "b"]
+            ])
+        );
+        for expression in [
+            "[1].append()",
+            "append()",
+            "[].append(1, 2, 3, 4, 5, 6, 7, 8, 9)",
+            "[1].append_all(2)",
+            "().append_all(\"a\")",
+            "[\"a\"].join()",
+        ] {
+            assert!(fails(expression), "{expression}");
+        }
+        let failed = run("[1].append_all(2)", &[]).unwrap_err();
+        assert!(
+            failed.contains("‘append_all’ takes a list, not a whole number"),
+            "{failed}"
+        );
+        // Past the engine's 1,000 items, or 16 KiB of text: its own error.
+        // A literal holds at most 999.
+        let full = format!("[{}].append(0)", vec!["0"; 999].join(", "));
+        assert_eq!(value(&format!("{full}.append_all([]).count()")), json!(1_000));
+        for expression in [
+            format!("{full}.append(1)"),
+            format!("{full}.append_all([1])"),
+            format!("[1].append_all({full})"),
+        ] {
+            let failed = run(&expression, &[]).unwrap_err();
+            assert!(failed.contains("Size of array"), "{failed}");
+        }
+        let half = "x".repeat(9_000);
+        let failed = run(&format!("[\"{half}\", \"{half}\"].join(\"\")"), &[]).unwrap_err();
+        assert!(failed.contains("Length of string"), "{failed}");
+        assert_eq!(
+            value(&format!("[\"{half}\"].join(\"-\").len()")),
+            json!(9_000)
+        );
+    }
+
     // FR-AUTO-106: ascending and stable by the kind of the first item that
     // has an order: numbers whole and not together, text by code point,
     // times, durations, false before true; items of another kind, nothing,

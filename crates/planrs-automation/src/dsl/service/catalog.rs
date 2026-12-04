@@ -1831,6 +1831,22 @@ mod tests {
         }
     }
 
+    // FR-AUTO-139: `append` takes the list and one to eight items, and says
+    // so where it is named.
+    #[test]
+    fn append_takes_one_to_eight_items() {
+        let append = by_id("append");
+        assert_eq!(MAX_ITEMS, 8);
+        assert_eq!(Class::Items.name(), "one to eight items of the list");
+        assert!(append.about.contains("one to eight"));
+        for (count, taken) in [(1, false), (2, true), (9, true), (10, false)] {
+            assert_eq!(takes_count(append, count), taken, "{count}");
+        }
+        assert_eq!(param_at(append, 8).map(|param| param.class), Some(Class::Items));
+        assert_eq!(param_at(append, 9), None);
+        assert_eq!(param_at(by_id("take"), 2), None);
+    }
+
     #[test]
     fn ids_are_unique_and_overloads_have_their_own_labels() {
         let ids: BTreeSet<&str> = functions().iter().map(|function| function.id).collect();

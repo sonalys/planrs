@@ -1064,6 +1064,30 @@ mod tests {
         );
     }
 
+    // FR-AUTO-139–FR-AUTO-141: after a list, append with its item's type,
+    // append_all with its own, and join only after a list of text.
+    #[test]
+    fn appending_and_joining_are_offered_after_a_list() {
+        let offered = at_end("tags.", None);
+        assert_eq!(find(&offered, "append").detail, "text, … → []text");
+        assert_eq!(find(&offered, "append").insert, "append(");
+        assert_eq!(find(&offered, "append_all").detail, "[]text → []text");
+        assert_eq!(find(&offered, "join").detail, "text → text");
+        assert_eq!(find(&offered, "join").insert, "join(");
+        let entries = at_end("tasks.", None);
+        assert!(entries.iter().any(|offer| offer.label == "append"));
+        assert!(!entries.iter().any(|offer| offer.label == "join"));
+        assert!(
+            !at_end("status.", None)
+                .iter()
+                .any(|offer| offer.label == "append")
+        );
+        assert_eq!(
+            find(&at_end("appe", None), "append").detail,
+            "([]anything, one to eight items of the list) → the list"
+        );
+    }
+
     #[test]
     fn at_the_top_names_then_functions_matching_the_fragment() {
         let offered = at_end("1 + pro", None);
