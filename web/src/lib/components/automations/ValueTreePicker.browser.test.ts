@@ -580,4 +580,108 @@ describe('ValueTreePicker', () => {
       expect(drawn()).toBeNull()
     })
   })
+
+  // FR-AUTO-099: the value in focus drawn as the page's property table
+  // draws values.
+  describe('the value in focus', () => {
+    const PARENT = newDocumentId()
+    const valueLook = {
+      documents: [{ id: PARENT, title: 'Roadmap' }],
+      referenceAccess: () => 'readable' as const,
+    }
+    const tagsValue = { type: 'list', item_type: 'string', value: ['urgent', 'web', 'q3'] }
+    const metaValue = { type: 'dict', value: { stage: 'beta', owner: 'Ana' } }
+    const shownVariables: PageVariable[] = [
+      placed(
+        { kind: 'property', name: 'Tags', type: 'list', item_type: 'string', source: { kind: 'property', label: 'Tags' } },
+        ['Properties'],
+        'Tags',
+        { value: 'urgent, web, q3', drawn: { value: tagsValue } },
+      ),
+      placed(
+        { kind: 'property', name: 'Parent', type: 'reference', source: { kind: 'property', label: 'Parent' } },
+        ['Properties'],
+        'Parent',
+        { value: 'Roadmap', drawn: { value: { type: 'reference', value: { $ref: PARENT } } } },
+      ),
+      placed(
+        { kind: 'property', name: 'Meta', type: 'dict', source: { kind: 'property', label: 'Meta' } },
+        ['Properties'],
+        'Meta',
+        { drawn: { value: metaValue } },
+      ),
+      ...['stage', 'owner'].map((key) =>
+        placed(
+          {
+            kind: 'property',
+            name: 'Meta',
+            type: 'string',
+            path: [key],
+            source: { kind: 'property', label: `Meta › ${key}` },
+          },
+          ['Properties', 'Meta'],
+          key,
+          { value: metaValue.value[key as 'stage' | 'owner'], drawn: { value: metaValue, key } },
+        ),
+      ),
+      { ...cell, drawn: { value: 'Ana' } },
+    ]
+
+    function drawnValue(): HTMLElement | null {
+      return dialog().querySelector<HTMLElement>('.value-tree-value')
+    }
+
+    it('draws a list as its items and a reference as the page it names', async () => {
+      render(ValueTreePicker, { variables: shownVariables, valueLook, onpick: vi.fn() })
+      await open()
+      // "This page" and Properties draw no value.
+      await userEvent.click(item('This page'))
+      expect(drawnValue()).toBeNull()
+      await userEvent.click(item('Properties'))
+      expect(drawnValue()).toBeNull()
+      await userEvent.keyboard('{ArrowRight}{ArrowRight}')
+      expect(document.activeElement).toBe(item('Tags'))
+      const chips = drawnValue()?.querySelectorAll('.property-display-chip') ?? []
+      expect(Array.from(chips, (chip) => chip.textContent?.trim())).toEqual(['urgent', 'web', 'q3'])
+      // A picture: inert, and not read twice; the details still describe it.
+      expect(drawnValue()).toHaveAttribute('inert')
+      expect(drawnValue()).toHaveAttribute('aria-hidden', 'true')
+      expect(item('Tags')).toHaveAccessibleDescription(/Type\s*list of text\s*Now\s*urgent, web, q3/)
+      await userEvent.keyboard('{ArrowDown}')
+      expect(document.activeElement).toBe(item('Parent'))
+      expect(drawnValue()?.querySelector('.property-display-link')).toHaveTextContent('Roadmap')
+      // Tab never lands in it.
+      for (let press = 0; press < 4; press += 1) {
+        await userEvent.keyboard('{Tab}')
+        expect(drawnValue()?.contains(document.activeElement)).toBe(false)
+      }
+    })
+
+    it('draws a value inside a dictionary as the dictionary with its key marked', async () => {
+      render(ValueTreePicker, { variables: shownVariables, valueLook, onpick: vi.fn() })
+      await open()
+      await userEvent.click(item('Properties'))
+      await userEvent.keyboard('{ArrowRight}')
+      await userEvent.click(item('Meta'))
+      // The dictionary itself: its keys, none marked.
+      expect(Array.from(drawnValue()?.querySelectorAll('.property-display-key') ?? [], (key) => key.textContent)).toEqual([
+        'stage',
+        'owner',
+      ])
+      expect(drawnValue()?.querySelector('[data-marked]')).toBeNull()
+      await userEvent.keyboard('{ArrowRight}{ArrowRight}{ArrowDown}')
+      expect(document.activeElement).toBe(item('owner'))
+      const marked = Array.from(drawnValue()?.querySelectorAll('[data-marked]') ?? [], (part) => part.textContent?.trim())
+      expect(marked).toEqual(['owner', 'Ana'])
+    })
+
+    it('draws a cell’s value', async () => {
+      render(ValueTreePicker, { variables: shownVariables, valueLook, onpick: vi.fn() })
+      await open()
+      await userEvent.click(item('Table: Plan'))
+      await userEvent.keyboard('{ArrowRight}{ArrowRight}{ArrowRight}{ArrowRight}')
+      expect(document.activeElement).toBe(item('Owner'))
+      expect(drawnValue()).toHaveTextContent('Ana')
+    })
+  })
 })

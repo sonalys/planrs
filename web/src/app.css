@@ -2157,6 +2157,15 @@ button.folder-icon {
   color: var(--muted);
 }
 
+/* FR-AUTO-099: the key in focus in the value picker, and its value,
+   outlined as well as tinted. */
+.property-display-dict > [data-marked] {
+  border-radius: 3px;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  background: var(--accent-soft);
+}
+
 /* A table column can be much narrower than a dictionary's keys. The grid above
    would leave the value whatever the key column does not take, down to one
    character per line, so in a cell each entry flows as text and wraps at the
@@ -9294,6 +9303,19 @@ button.automation-add:hover:not(:disabled) {
 
 .value-tree-details:not(:only-child) {
   max-height: 50%;
+}
+
+/* FR-AUTO-099: the value in focus as the page's property table draws it. */
+.value-tree-value {
+  flex: 0 1 auto;
+  min-height: 2.5em;
+  max-height: 40%;
+  padding: 6px 4px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: 13px;
+  cursor: default;
+  user-select: none;
 }
 
 /* FR-AUTO-098: the checklist or table holding the node in focus, drawn as a

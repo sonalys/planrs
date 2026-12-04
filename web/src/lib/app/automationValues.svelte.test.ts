@@ -68,6 +68,19 @@ describe('the page values an automation may use', () => {
       ['owner', 1, undefined],
     ])
     expect(nodesAt(variables, ['Properties', 'Meta', 'owner'])[0]).toMatchObject({ label: 'email', value: 'a@x' })
+    // FR-AUTO-099: a property draws its value as stored; a value inside a
+    // dictionary draws the dictionary holding it, its key marked.
+    const stored = pagePropertiesState.pageProperties.Meta as { value: Record<string, unknown> }
+    expect(meta?.drawn).toEqual({ value: stored })
+    expect(variables.find((variable) => variable.label === 'Meta › stage')?.drawn).toEqual({
+      value: { type: 'dict', value: stored.value },
+      key: 'stage',
+    })
+    expect(email?.drawn).toEqual({
+      value: { type: 'dict', value: { email: { type: 'string', value: 'a@x' } } },
+      key: 'email',
+    })
+    expect(variables.find((variable) => variable.label === 'Title')?.place).toBeUndefined()
   })
 
   it('offers a row whole above its cells, and what lies inside a cell', () => {
@@ -148,6 +161,10 @@ describe('the page values an automation may use', () => {
     expect(top?.variable?.place).toEqual({ block })
     expect(table[0].variable?.place).toEqual({ block, row })
     expect(cells[1].variable?.place).toEqual({ block, row, column: info })
+    // FR-AUTO-099: a cell draws its value, read where its path leads.
+    expect(cells[0].variable?.drawn).toEqual({ value: 'Write spec' })
+    expect(cells[1].variable?.drawn).toEqual({ value: { type: 'dict', value: { city: 'Porto' } } })
+    expect(city.variable?.drawn).toEqual({ value: { type: 'dict', value: { city: 'Porto' } }, key: 'city' })
     expect(city.variable?.place).toEqual({ block, row, column: info })
     expect(city.variable?.handle).toMatchObject({
       name: 'Info',

@@ -374,6 +374,13 @@ export interface PageVariable {
    * with the automation.
    */
   place?: ValuePlace
+  /**
+   * Its value as stored, for the picker to draw as the page's property
+   * table does (FR-AUTO-099): the value itself, or, for a value inside a
+   * dictionary, the dictionary holding it and its key; never kept with the
+   * automation.
+   */
+  drawn?: { value: unknown; key?: string }
   handle: AutomationHandle
 }
 

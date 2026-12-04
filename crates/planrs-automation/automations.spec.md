@@ -417,6 +417,16 @@ and loses, is
   with the part in focus marked (the entry, its tick, its label, the row,
   the cell) and scrolled into sight within the preview, and nothing in it
   that takes the focus or a press.
+- **FR-AUTO-099** When the node in focus in the picker's tree is a property
+  of the page, a table cell, or a value inside a dictionary, the system
+  shall also show in the preview, under what `FR-AUTO-093` shows, its
+  value as the page's property table draws values
+  ([`properties.spec.md`](../../web/src/lib/models/properties.spec.md)): a
+  list as its items, a dictionary as its keys and values, a reference as
+  the page it names, a member, a link, a date, a place, or a colour; for a
+  value inside a dictionary, the dictionary holding it with that value's
+  key marked and scrolled into sight; and nothing in it that takes the
+  focus or a press.
 
 #### Values inside values (DR-0065)
 
@@ -725,6 +735,14 @@ and loses, is
   in the drawn block; a property draws no block; the dialog's height the
   same whatever is drawn), with where each value lies in its block in
   `automationValues.svelte.test.ts`.
+- `FR-AUTO-099` — `web/src/lib/components/page/PropertyValueDisplay.test.ts`
+  (a dictionary's key marked, and none without a mark),
+  `automationValues.svelte.test.ts` (the value each property, cell, and
+  value inside a dictionary draws), and `ValueTreePicker.browser.test.ts`
+  in Chromium (a list property drawn as its items, a value inside a
+  dictionary drawn as the dictionary with its key marked, a reference
+  drawn as the page it names, a cell drawn under the table, all inert;
+  "This page" and Properties draw no value).
 - `FR-AUTO-055` — `replaying_the_updates_gives_what_the_automation_wrote_then`
   in `src/crdt.rs` (the stored updates read back a year later, in another
   order, and twice), with `an_update_from_elsewhere_runs_no_automation`.

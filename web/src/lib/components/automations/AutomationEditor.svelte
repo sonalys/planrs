@@ -3,7 +3,10 @@
   import ExpressionField from './ExpressionField.svelte'
   import ScheduleField from './ScheduleField.svelte'
   import ValueTreePicker from './ValueTreePicker.svelte'
+  import { referenceDisplayAccess } from '@/lib/app/access.svelte'
   import { pageBlock } from '@/lib/app/automationValues.svelte'
+  import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
+  import { referencesState } from '@/lib/app/references.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/forms/Select.svelte'
   import {
@@ -82,6 +85,14 @@
     onsave,
     oncancel,
   }: Props = $props()
+
+  /** FR-AUTO-099: what the page's property table draws values with. */
+  const valueLook = $derived({
+    documents: pagePropertiesState.propertyDocumentOptions,
+    users: pagePropertiesState.propertyUserOptions,
+    referenceValues: referencesState.referenceValues,
+    referenceAccess: referenceDisplayAccess,
+  })
   const uid = $props.id()
 
   // The editor's own copy, taken once (the dialog mounts a new editor for
@@ -353,6 +364,7 @@
             )}
             disabled={!canEdit}
             blockOf={pageBlock}
+        {valueLook}
             current={variableKey(variable.handle)}
             onpick={(key) => {
               // Another value under the same name: what names it stays.
@@ -400,6 +412,7 @@
         variables={addable}
         disabled={!canEdit}
         blockOf={pageBlock}
+        {valueLook}
         onpick={addPageVariable}
         triggerClass="secondary small automation-add"
       />

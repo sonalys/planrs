@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { tick, type Snippet } from 'svelte'
+  import { type ComponentProps, tick, type Snippet } from 'svelte'
   import type { PageBlock } from '@/lib/app/automationValues.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import { modalDialog } from '@/lib/components/common/modalDialog'
+  import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
   import ViewBlockPreview from '@/lib/components/view/ViewBlockPreview.svelte'
   import type { PreviewLimits, PreviewMark } from '@/lib/components/view/viewPreviews'
   import type { PageVariable } from '@/lib/models/automations'
@@ -42,8 +43,18 @@
      * holding the node in focus (FR-AUTO-098); none draws no block.
      */
     blockOf?: (blockId: string) => PageBlock | null
+    /**
+     * What the page's property table draws values with, to draw the value
+     * in focus (FR-AUTO-099); none draws no value.
+     */
+    valueLook?: ValueLook
     onpick: (key: string) => void
   }
+
+  type ValueLook = Pick<
+    ComponentProps<typeof PropertyValueDisplay>,
+    'documents' | 'users' | 'referenceValues' | 'referenceAccess'
+  >
 
   let {
     variables,
@@ -54,6 +65,7 @@
     triggerClass = 'secondary small',
     current,
     blockOf,
+    valueLook,
     onpick,
   }: Props = $props()
   const uid = $props.id()
@@ -94,24 +106,30 @@
     const { block: _, ...where } = place
     return where
   })
-  let drawnElement = $state<HTMLElement | null>(null)
+  /** FR-AUTO-099: the value in focus as stored, or the dictionary holding it. */
+  const drawnValue = $derived(previewNode.variable?.drawn ?? null)
 
-  $effect(() => {
-    void mark
-    const container = drawnElement
-    if (!container) return
-    // scroll-target-on-load: the marked part in sight at once, never by an
-    // animation that would lag behind the tree's keys.
+  /**
+   * FR-AUTO-098, FR-AUTO-099: the marked part of `container` in sight
+   * whenever it is marked or drawn (scroll-target-on-load): at once, never
+   * by an animation that would lag behind the tree's keys. A block is read
+   * as it is drawn, so its parts come after its mark.
+   */
+  function markInSight(container: HTMLElement) {
     const bring = () =>
       container
         .querySelector<HTMLElement>('[data-marked]')
         ?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
     bring()
-    // The block is read as it is drawn: its parts come after the mark.
     const observer = new MutationObserver(bring)
-    observer.observe(container, { childList: true, subtree: true })
-    return () => observer.disconnect()
-  })
+    observer.observe(container, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-marked'],
+    })
+    return { destroy: () => observer.disconnect() }
+  }
 
   async function openPicker(): Promise<void> {
     query = ''
@@ -379,12 +397,26 @@
                 <p class="muted small">Expand it to pick a value inside it.</p>
               {/if}
             </div>
+            {#if drawnValue && valueLook}
+              <!-- FR-AUTO-099: the value as the page's property table draws
+                   it; a picture, as the block under it. -->
+              <div class="value-tree-value" inert aria-hidden="true" use:markInSight>
+                <PropertyValueDisplay
+                  value={drawnValue.value}
+                  markKey={drawnValue.key}
+                  {...valueLook}
+                  booleanLabel={previewNode.label}
+                  compactLinks
+                  onOpenDocument={() => {}}
+                />
+              </div>
+            {/if}
             {#if drawn}
               <!-- FR-AUTO-098: a picture of the block, as a view's preview
                    draws it; the details above describe the node in focus,
                    and nothing here takes the focus or a press. -->
               {#key drawn.block.id}
-                <div class="value-tree-drawn" inert aria-hidden="true" bind:this={drawnElement}>
+                <div class="value-tree-drawn" inert aria-hidden="true" use:markInSight>
                   <ViewBlockPreview
                     pageId={drawn.pageId}
                     block={drawn.block}

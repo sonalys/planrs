@@ -88,6 +88,11 @@
      * surface too small for a card, such as a canvas object.
      */
     compactLinks?: boolean
+    /**
+     * FR-AUTO-099: the key of a dictionary value to mark, the one the value
+     * picker's tree has in focus; none marks nothing.
+     */
+    markKey?: string
   }
 
   let {
@@ -106,6 +111,7 @@
     booleanLabel,
     linkLoading = false,
     compactLinks = false,
+    markKey,
   }: Props = $props()
 
   type PropertyType =
@@ -497,8 +503,9 @@
     {:else}
       <span class="property-display-dict">
         {#each entries as [key, item] (key)}
-          <span class="property-display-key">{key}</span>
-          <span>
+          {@const marked = markKey === key ? '' : undefined}
+          <span class="property-display-key" data-marked={marked}>{key}</span>
+          <span data-marked={marked}>
             {#if item && typeof item === 'object' && !Array.isArray(item) && 'type' in item}
               {@const child = entryOf(item)}
               {@render scalar(child.type, child.value, false)}

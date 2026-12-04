@@ -84,6 +84,7 @@ interface Placed {
   hints?: string[]
   value?: string
   place?: ValuePlace
+  drawn?: { value: unknown; key?: string }
 }
 
 /**
@@ -190,6 +191,8 @@ function insideValues(stored: unknown, inside: Inside, depth = 0): Placed[] {
       hints: inside.hints,
       name: key,
       value: look(inner),
+      // FR-AUTO-099: the dictionary holding it, typed or not, its key marked.
+      drawn: { value: { type: 'dict', value: entries }, key },
       ...(inside.place ? { place: inside.place } : {}),
       handle: {
         kind: 'property',
@@ -221,6 +224,7 @@ function propertyVariables(): Placed[] {
       path,
       name: 'Title',
       value: look(pagePropertiesState.pageProperties.title),
+      drawn: { value: pagePropertiesState.pageProperties.title },
       handle: {
         kind: 'property',
         ...slot(null, 'title', 'string'),
@@ -234,6 +238,7 @@ function propertyVariables(): Placed[] {
       path,
       name,
       value: look(stored),
+      drawn: { value: stored },
       handle: {
         kind: 'property',
         ...slot(null, name, valueType(stored), stored),
@@ -564,6 +569,7 @@ function blockVariables(): Placed[] {
             hints,
             name: column.name,
             value: look(stored),
+            drawn: { value: stored },
             place,
             handle: {
               kind: 'property',

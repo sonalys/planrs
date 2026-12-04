@@ -550,3 +550,28 @@ describe('PropertyValueDisplay colours', () => {
     expect(container.querySelectorAll('.color-swatch')).toHaveLength(2)
   })
 })
+
+describe('PropertyValueDisplay marks', () => {
+  // FR-AUTO-099: the value picker marks the key in focus of a dictionary;
+  // without a mark, the dictionary is drawn as before.
+  it('marks a dictionary key and its value, and nothing without a mark', () => {
+    const value = { type: 'dict', value: { stage: 'beta', owner: 'Ana' } }
+    const { container, unmount } = render(PropertyValueDisplay, {
+      value,
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+    expect(container.querySelector('[data-marked]')).toBeNull()
+    unmount()
+
+    const marked = render(PropertyValueDisplay, {
+      value,
+      documents: [],
+      markKey: 'owner',
+      onOpenDocument: vi.fn(),
+    })
+    const parts = Array.from(marked.container.querySelectorAll('[data-marked]'))
+    expect(parts.map((part) => part.textContent?.trim())).toEqual(['owner', 'Ana'])
+    expect(parts[0]).toHaveClass('property-display-key')
+  })
+})
