@@ -383,6 +383,75 @@ describe('ViewBlockPreview', () => {
     expect(loadTablePreview).toHaveBeenCalledTimes(1)
   })
 
+  // FR-AUTO-098: a part past what is drawn is still marked: an entry or a
+  // row by the line saying how many more there are, a cell by its row.
+  it('marks the line of more entries, of more rows, or the row of a cell not drawn', async () => {
+    vi.mocked(loadEntryChecklistPreview).mockImplementation(async (blocks, limits) => ({
+      entries: blocks.slice(0, limits?.entries ?? 4).map((block) => ({
+        id: block.id,
+        label: String(block.label),
+        done: false,
+      })),
+      total: blocks.length,
+    }))
+    const held: CoreBlock[] = Array.from({ length: 60 }, (_, index) => ({
+      id: `e${index + 1}`,
+      type: 'entry',
+      parent: 'c5',
+      label: `Task ${index + 1}`,
+    }))
+    const limits = { entries: 50, rows: 50, columns: 8 }
+    const checklist = previewMarking(
+      { block: { id: 'c5', type: 'checklist' } as PageSectionEntry, inside: held, limits },
+      { entry: 'e51' },
+    )
+    await waitFor(() =>
+      expect(checklist.container.querySelectorAll('.view-block-entry')).toHaveLength(50),
+    )
+    const markedIn = (container: Element) => Array.from(container.querySelectorAll('[data-marked]'))
+    const moreEntries = checklist.container.querySelector('.view-block-more')
+    expect(moreEntries).toHaveTextContent('+10 more')
+    expect(markedIn(checklist.container)).toEqual([moreEntries])
+    checklist.setMark({ entry: 'e50', field: 'checked' })
+    expect(markedIn(checklist.container)).toEqual([
+      checklist.container.querySelectorAll('.view-block-check')[49],
+    ])
+    checklist.unmount()
+
+    const rowIds = Array.from({ length: 60 }, (_, index) => id(100 + index))
+    const columnIds = Array.from({ length: 9 }, (_, index) => `c${index + 1}`)
+    vi.mocked(loadTablePreview).mockResolvedValue({
+      columns: columnIds.slice(0, 8),
+      rows: rowIds.slice(0, 50).map(() => columnIds.slice(0, 8)),
+      rowIds: rowIds.slice(0, 50),
+      columnIds: columnIds.slice(0, 8),
+    })
+    const block = {
+      id: 'tb3' as SectionId,
+      type: 'table',
+      table: {
+        columns: columnIds.map((column) => ({ id: column, name: column, type: 'string' })),
+        rows: rowIds.map(($ref) => ({ $ref })),
+        cells: {},
+      },
+    } as unknown as PageSectionEntry
+    const table = previewMarking({ block, limits }, { row: rowIds[50] })
+    await waitFor(() =>
+      expect(table.container.querySelectorAll('.view-block-grid tbody tr')).toHaveLength(50),
+    )
+    const moreRows = table.container.querySelector('.view-block-more')
+    expect(moreRows).toHaveTextContent('+10 more rows')
+    expect(markedIn(table.container)).toEqual([moreRows])
+    // A cell in the ninth column, past the eight drawn: its row.
+    table.setMark({ row: rowIds[0], column: 'c9' })
+    expect(markedIn(table.container)).toEqual([
+      table.container.querySelectorAll('.view-block-grid tbody tr')[0],
+    ])
+    // A cell of a row past the drawn ones: the line of more rows.
+    table.setMark({ row: rowIds[55], column: 'c2' })
+    expect(markedIn(table.container)).toEqual([moreRows])
+  })
+
   // FR-SECTION-078
   it('draws a canvas’s objects small', async () => {
     const shape = {

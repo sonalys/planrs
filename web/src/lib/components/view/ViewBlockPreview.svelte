@@ -182,6 +182,24 @@
   const moreRows = $derived(
     table ? (block.table?.rows?.length ?? 0) - table.rows.length : 0,
   )
+  /*
+   * FR-AUTO-098: the marked part when it is drawn. An entry or a row past
+   * what is drawn marks the line saying how many more there are; a cell in
+   * a column past them marks its row.
+   */
+  const entryDrawn = $derived.by(() => {
+    const wanted = mark?.entry
+    return wanted !== undefined && !!checklist?.entries.some((entry) => entry.id === wanted)
+  })
+  const rowDrawn = $derived.by(() => {
+    const wanted = mark?.row
+    return wanted !== undefined && !!table?.rowIds?.includes(wanted)
+  })
+  const columnDrawn = $derived.by(() => {
+    const wanted = mark?.column
+    return wanted !== undefined && !!table?.columnIds?.includes(wanted)
+  })
+
   /** What the preview shows, said in words for the option's name. */
   const summary = $derived.by(() => {
     if (heading) return heading.text
@@ -250,7 +268,7 @@
     {:else}
       <div class="view-block-entries">
         {#each checklist.entries as entry (entry.id)}
-          {@const marked = mark?.entry === entry.id}
+          {@const marked = mark?.entry !== undefined && mark.entry === entry.id}
           <div
             class="view-block-entry"
             class:done={entry.done}
@@ -270,7 +288,11 @@
         {/each}
       </div>
       {#if moreEntries > 0}
-        <span class="view-block-more">+{moreEntries} more</span>
+        <span
+          class="view-block-more"
+          data-marked={mark?.entry !== undefined && !entryDrawn ? '' : undefined}
+          >+{moreEntries} more</span
+        >
       {/if}
     {/if}
   {:else if table}
@@ -289,12 +311,12 @@
           {#each table.rows as row, rowIndex (rowIndex)}
             {@const marked =
               mark?.row !== undefined && table.rowIds?.[rowIndex] === mark.row}
-            <tr data-marked={marked && !mark?.column ? '' : undefined}>
+            <tr data-marked={marked && !columnDrawn ? '' : undefined}>
               {#each row as cell, cellIndex (cellIndex)}
                 <td
                   data-marked={marked &&
-                  mark?.column !== undefined &&
-                  table.columnIds?.[cellIndex] === mark.column
+                  columnDrawn &&
+                  table.columnIds?.[cellIndex] === mark?.column
                     ? ''
                     : undefined}>{cell}</td
                 >
@@ -304,7 +326,11 @@
         </tbody>
       </table>
       {#if moreRows > 0}
-        <span class="view-block-more">+{moreRows} more rows</span>
+        <span
+          class="view-block-more"
+          data-marked={mark?.row !== undefined && !rowDrawn ? '' : undefined}
+          >+{moreRows} more rows</span
+        >
       {/if}
     {/if}
   {:else if canvas}
