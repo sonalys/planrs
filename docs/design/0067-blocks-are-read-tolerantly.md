@@ -69,12 +69,13 @@ The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
   `page` that is no object, or whose `$ref` is not text, is empty, or is
   blank, points at nothing. The stored value is left as it is.
 - **Each name has one source.** `id`, `type`, and `parent` come from the
-  block and where it lies; the names its type keeps in its record (`page`
-  of an entry; `value`, `level`, `checklist`, `view`, `draft`, `table`,
-  `canvas`, `image`, `link`) and any name the stored record holds come from
-  the record; the fields its type declares (`checked`, `label`, `indent` of
-  an entry) come from `map:fields`; any other field is custom: kept, passed
-  through, and ignored by the app. The core, the device, and the browser's
+  block and where it lies; the fields its type declares (`checked`,
+  `label`, `indent` of an entry) always come from `map:fields`, and a copy
+  of such a name in the stored record is ignored; the names its type keeps
+  in its record (`page` of an entry; `value`, `level`, `checklist`, `view`,
+  `draft`, `table`, `canvas`, `image`, `link`) and any other name the stored
+  record holds come from the record, never from a field of the same name;
+  any other field is custom: kept, passed through, and ignored by the app. The core, the device, and the browser's
   Yjs reader apply the same rule, so they agree on what a block holds.
 
 ### Isolation

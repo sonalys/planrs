@@ -76,19 +76,33 @@ enum FieldKind {
 }
 
 impl FieldKind {
+    /// Whether `value` is of this kind: an integer one a JavaScript number
+    /// holds exactly.
     fn accepts(self, value: &Value) -> bool {
         match self {
             Self::Bool => value.is_boolean(),
             Self::String => value.is_string(),
-            Self::Integer => value.is_i64() || value.is_u64(),
+            Self::Integer => value
+                .as_i64()
+                .is_some_and(|integer| !encodes_as_bigint(integer)),
         }
     }
 
     const fn name(self) -> &'static str {
         match self {
-            Self::Bool => "a truth value",
+            Self::Bool => "true or false",
             Self::String => "a string",
             Self::Integer => "an integer",
+        }
+    }
+
+    /// What a field of this kind reads as when it holds another kind, or
+    /// nothing (FR-COLLAB-040): false, empty text, 0.
+    fn zero(self) -> Value {
+        match self {
+            Self::Bool => Value::Bool(false),
+            Self::String => Value::String(String::new()),
+            Self::Integer => Value::from(0),
         }
     }
 }
@@ -116,6 +130,36 @@ fn field_kind(block_type: &str, name: &str) -> Option<FieldKind> {
         .map(|(_, kind)| *kind)
 }
 
+/// The names a block of `block_type` keeps in its record, never in a
+/// field of the same name (FR-COLLAB-041, DR-0067): an entry's `page`, and
+/// the value of every other block.
+fn record_names(block_type: &str) -> &'static [&'static str] {
+    match block_type {
+        "entry" => &["page"],
+        _ => &[
+            "value",
+            "level",
+            "checklist",
+            "view",
+            "draft",
+            "table",
+            "canvas",
+            "image",
+            "link",
+        ],
+    }
+}
+
+/// The page an entry's `page` points at (FR-COLLAB-040): an object whose
+/// `$ref` is text that is not blank. Any other `page` points at nothing.
+fn entry_page(page: Option<&Value>) -> Option<&Value> {
+    page.filter(|page| {
+        page.get("$ref")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.trim().is_empty())
+    })
+}
+
 /// The key of a block's field in [`FIELDS_ROOT`].
 fn field_key(id: &str, name: &str) -> String {
     format!("{id}{FIELD_KEY_SEPARATOR}{name}")
@@ -132,23 +176,18 @@ fn split_field_key(key: &str) -> Option<(&str, &str)> {
 /// `None` to remove it.
 type FieldWrite = (String, Option<Any>);
 
-/// The write of the field `name` of a block of `block_type`: `null`
-/// removes it, and any other value must be of the field's kind, hold no
-/// integer a JavaScript number cannot, and fit [`MAX_FIELD_BYTES`].
-fn field_write(block_type: &str, name: &str, value: &Value) -> Result<FieldWrite, CrdtError> {
-    let Some(kind) = field_kind(block_type, name) else {
-        return Err(CrdtError::InvalidSnapshot(format!(
-            "'{name}' is no field of a block of type '{block_type}'"
-        )));
-    };
+/// The write of the field `name` of a block (FR-COLLAB-038, DR-0067):
+/// `null` removes it, and any other plain value is stored whatever its
+/// kind, when it holds no integer a JavaScript number cannot and fits
+/// [`MAX_FIELD_BYTES`]. A field has a name.
+fn field_write(name: &str, value: &Value) -> Result<FieldWrite, CrdtError> {
+    if name.is_empty() {
+        return Err(CrdtError::InvalidSnapshot(
+            "a block's field has a name".to_owned(),
+        ));
+    }
     if value.is_null() {
         return Ok((name.to_owned(), None));
-    }
-    if !kind.accepts(value) {
-        return Err(CrdtError::InvalidSnapshot(format!(
-            "the field '{name}' of a block of type '{block_type}' must be {}",
-            kind.name()
-        )));
     }
     let stored = json_to_any(value)?;
     check_js_integers(&stored, &format!("the field '{name}'"))?;
@@ -160,6 +199,17 @@ fn field_write(block_type: &str, name: &str, value: &Value) -> Result<FieldWrite
     Ok((name.to_owned(), Some(stored)))
 }
 
+/// The writes that remove the fields a block of `old_type` declares and
+/// one of `new_type` does not: what a change of its type drops
+/// (FR-COLLAB-042).
+fn retyped_fields(old_type: &str, new_type: &str) -> Vec<FieldWrite> {
+    block_fields(old_type)
+        .iter()
+        .filter(|(name, _)| field_kind(new_type, name).is_none())
+        .map(|(name, _)| ((*name).to_owned(), None))
+        .collect()
+}
+
 /// Whether the field `name` of a block holds rich text (HTML): an entry's
 /// label, the only such field ([`block_fields`]). Automations read it as
 /// plain text and write plain text to it (FR-AUTO-040, DR-0066).
@@ -167,13 +217,17 @@ fn is_rich_text_field(name: &str) -> bool {
     name == "label"
 }
 
-/// A block's field as an automation reads it (FR-AUTO-040): an entry's
-/// label as the plain text it shows, any other field as stored.
-fn automation_field_value(name: &str, value: Value) -> Value {
-    match value {
+/// A block's field as an automation reads it (FR-AUTO-040, FR-AUTO-091):
+/// a field an entry declares holding another kind is not there (`None`);
+/// an entry's label as the plain text it shows; any other field as stored.
+fn automation_field_value(name: &str, value: Value) -> Option<Value> {
+    if field_kind("entry", name).is_some_and(|kind| !kind.accepts(&value)) {
+        return None;
+    }
+    Some(match value {
         Value::String(html) if is_rich_text_field(name) => Value::String(rich_text_to_plain(&html)),
         value => value,
-    }
+    })
 }
 
 /// Drops from `previous` each entry's label a change left showing the same
@@ -500,6 +554,7 @@ type BlockFields = std::collections::HashMap<String, Vec<(String, Any)>>;
 struct BlockWrite {
     id: String,
     record: Any,
+    block_type: String,
     fields: Vec<FieldWrite>,
 }
 
@@ -521,30 +576,64 @@ impl ShownBlocks {
     }
 }
 
-/// A block read whole (FR-COLLAB-034): the block as stored, each of its
-/// fields under its name, and the block it lies inside as `parent` when it
-/// lies inside one. A field never replaces the block's `id`, `type`, or
-/// `parent`.
+/// A block read whole (FR-COLLAB-034, FR-COLLAB-040, FR-COLLAB-041): each
+/// name from one source. `id` and `type` from the record, `parent` from
+/// where the block lies; the fields its type declares from its fields
+/// alone, a copy in the record ignored, each holding another kind, or
+/// missing, read as its kind's zero value; the names its type keeps in its
+/// record, and any other name the record holds, from the record; any other
+/// field as stored. An entry's `page` that names no page is left out.
+/// Reading never fails for a value (NFR-RELIABILITY-030).
 fn whole_block(
     block: &Value,
     fields: Option<&Vec<(String, Any)>>,
     parent: Option<&String>,
-) -> Result<Value, CrdtError> {
+) -> Value {
     let mut whole = block.clone();
-    if let Some(object) = whole.as_object_mut() {
-        object.remove(BLOCK_PARENT_KEY);
-        for (name, value) in fields.into_iter().flatten() {
-            if matches!(name.as_str(), "id" | "type" | BLOCK_PARENT_KEY) {
-                continue;
-            }
-            check_js_integers(value, "a block's field")?;
-            object.insert(name.clone(), any_to_json(value.clone())?);
-        }
-        if let Some(parent) = parent {
-            object.insert(BLOCK_PARENT_KEY.to_owned(), Value::String(parent.clone()));
-        }
+    let Some(object) = whole.as_object_mut() else {
+        return whole;
+    };
+    object.remove(BLOCK_PARENT_KEY);
+    let block_type = object
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let declared = block_fields(&block_type);
+    for (name, _) in declared {
+        object.remove(*name);
     }
-    Ok(whole)
+    if block_type == "entry" && entry_page(object.get("page")).is_none() {
+        object.remove("page");
+    }
+    let owned = record_names(&block_type);
+    let mut read = Vec::new();
+    for (name, value) in fields.into_iter().flatten() {
+        let name = name.as_str();
+        if matches!(name, "id" | "type" | BLOCK_PARENT_KEY)
+            || owned.contains(&name)
+            || object.contains_key(name)
+        {
+            continue;
+        }
+        let Ok(value) = any_to_json(value.clone()) else {
+            continue;
+        };
+        if field_kind(&block_type, name).is_some_and(|kind| !kind.accepts(&value)) {
+            continue;
+        }
+        read.push((name.to_owned(), value));
+    }
+    object.extend(read);
+    for (name, kind) in declared {
+        object
+            .entry((*name).to_owned())
+            .or_insert_with(|| kind.zero());
+    }
+    if let Some(parent) = parent {
+        object.insert(BLOCK_PARENT_KEY.to_owned(), Value::String(parent.clone()));
+    }
+    whole
 }
 
 pub fn crdt_properties(value: &Value) -> Option<serde_json::Map<String, Value>> {
@@ -1007,7 +1096,7 @@ fn entry_slot(slot: &planrs_automation::Slot, entry: &EntryBlock) -> planrs_auto
             .to_owned()
     };
     let pointed = entry.page.as_ref().and_then(|page| {
-        let document = page.get("$ref")?.as_str()?.to_owned();
+        let document = entry_page(Some(page))?.get("$ref")?.as_str()?.to_owned();
         let property = match field {
             "checked" => named(page, "done", "done"),
             "label" => named(page, "label", "title"),
@@ -1703,13 +1792,17 @@ impl CrdtDocument {
             let Some(yrs::Out::Any(Any::Map(record))) = self.page_blocks.get(&txn, &id) else {
                 continue;
             };
-            if !matches!(record.get("type"), Some(Any::String(kind)) if &**kind == "entry") {
+            if !matches!(record.get("type"), Some(Any::String(kind)) if &**kind == "entry")
+                || !matches!(record.get("id"), Some(Any::String(stored)) if **stored == *id)
+            {
                 continue;
             }
+            // An entry whose `page` names no page is the page's own
+            // (FR-COLLAB-040).
             let page = record
                 .get("page")
-                .filter(|page| matches!(page, Any::Map(page) if matches!(page.get("$ref"), Some(Any::String(_)))))
-                .and_then(|page| any_to_json(page.clone()).ok());
+                .and_then(|page| any_to_json(page.clone()).ok())
+                .filter(|page| entry_page(Some(page)).is_some());
             view.entry(parent.clone())
                 .or_default()
                 .push(EntryBlock { id, page });
@@ -1908,15 +2001,15 @@ impl CrdtDocument {
     }
 
     /// The ids in the order list, as stored: an id two people moved at once
-    /// is there twice.
-    fn stored_block_order<T: ReadTxn>(&self, txn: &T) -> Result<Vec<String>, CrdtError> {
+    /// is there twice. An element that is no id reads as the empty id,
+    /// which names no block, so every other keeps its place (DR-0067); an
+    /// update that adds one is refused ([`Self::check_blocks_and_fields`]).
+    fn stored_block_order<T: ReadTxn>(&self, txn: &T) -> Vec<String> {
         self.page_block_order
             .iter(txn)
             .map(|value| match value {
-                yrs::Out::Any(Any::String(id)) => Ok(id.to_string()),
-                _ => Err(CrdtError::InvalidSnapshot(
-                    "the block order must be a list of ids".into(),
-                )),
+                yrs::Out::Any(Any::String(id)) => id.to_string(),
+                _ => String::new(),
             })
             .collect()
     }
@@ -1927,29 +2020,28 @@ impl CrdtDocument {
     /// skipped; a block whose id is not in the list is not shown. With
     /// them, the block each lies inside, as a reader takes it
     /// (FR-COLLAB-026).
-    fn shown_blocks<T: ReadTxn>(&self, txn: &T) -> Result<ShownBlocks, CrdtError> {
+    fn shown_blocks<T: ReadTxn>(&self, txn: &T) -> ShownBlocks {
         let mut seen = std::collections::HashSet::new();
         let mut blocks = Vec::new();
-        for (place, id) in (0u32..).zip(self.stored_block_order(txn)?) {
-            if !seen.insert(id.clone()) {
+        for (place, id) in (0u32..).zip(self.stored_block_order(txn)) {
+            if id.is_empty() || !seen.insert(id.clone()) {
                 continue;
             }
-            let Some(stored) = self.page_blocks.get(txn, &id) else {
+            // A block is a plain object under its own id, holding no
+            // integer a JavaScript number cannot (DR-0058): a read skips
+            // any other record, which an update is refused for
+            // (NFR-RELIABILITY-030, [`Self::check_blocks_and_fields`]).
+            let Some(yrs::Out::Any(record @ Any::Map(_))) = self.page_blocks.get(txn, &id) else {
                 continue;
             };
-            // A block is a plain value: the map holds no shared type
-            // (DR-0058).
-            let yrs::Out::Any(block) = stored else {
-                return Err(CrdtError::InvalidSnapshot(
-                    "a page block must be a plain object".into(),
-                ));
+            if holds_bigint(&record) {
+                continue;
+            }
+            let Ok(block) = any_to_json(record) else {
+                continue;
             };
-            check_js_integers(&block, "a page block")?;
-            let block = any_to_json(block)?;
             if page_block_id(&block) != Some(id.as_str()) {
-                return Err(CrdtError::InvalidSnapshot(format!(
-                    "the page block stored under '{id}' has another id"
-                )));
+                continue;
             }
             blocks.push((place, block));
         }
@@ -1960,14 +2052,14 @@ impl CrdtDocument {
                 .collect();
             self.shown_block_parents(txn, &shown)
         };
-        Ok(ShownBlocks { blocks, parents })
+        ShownBlocks { blocks, parents }
     }
 
     /// The page's blocks: the shown blocks at the top, in order, each read
     /// whole (FR-COLLAB-034, FR-COLLAB-036). What lies inside a block is
     /// read with [`Self::blocks_inside`].
-    fn page_blocks_value<T: ReadTxn>(&self, txn: &T) -> Result<Vec<Value>, CrdtError> {
-        let shown = self.shown_blocks(txn)?;
+    fn page_blocks_value<T: ReadTxn>(&self, txn: &T) -> Vec<Value> {
+        let shown = self.shown_blocks(txn);
         let fields = self.stored_fields(txn);
         shown
             .top()
@@ -1984,7 +2076,7 @@ impl CrdtDocument {
     /// The id of the page block shown at `index`: the `index`th block at
     /// the top.
     fn shown_block_id<T: ReadTxn>(&self, txn: &T, index: u32) -> Result<String, CrdtError> {
-        self.shown_blocks(txn)?
+        self.shown_blocks(txn)
             .top()
             .nth(index as usize)
             .and_then(|(_, block)| page_block_id(block))
@@ -1996,13 +2088,9 @@ impl CrdtDocument {
 
     /// Takes every place of `id` out of the order list and returns the
     /// first, if it had one.
-    fn remove_from_order(
-        &self,
-        txn: &mut yrs::TransactionMut<'_>,
-        id: &str,
-    ) -> Result<Option<u32>, CrdtError> {
+    fn remove_from_order(&self, txn: &mut yrs::TransactionMut<'_>, id: &str) -> Option<u32> {
         let places: Vec<u32> = (0u32..)
-            .zip(self.stored_block_order(txn)?)
+            .zip(self.stored_block_order(txn))
             .filter(|(_, stored)| stored == id)
             .map(|(place, _)| place)
             .collect();
@@ -2010,17 +2098,16 @@ impl CrdtDocument {
         for place in places.iter().rev() {
             self.page_block_order.remove(txn, *place);
         }
-        Ok(places.first().copied())
+        places.first().copied()
     }
 
     /// Where in the stored order list the page block shown at `index` is;
     /// the end of the list when fewer are shown at the top.
-    fn order_place<T: ReadTxn>(&self, txn: &T, index: u32) -> Result<u32, CrdtError> {
-        Ok(self
-            .shown_blocks(txn)?
+    fn order_place<T: ReadTxn>(&self, txn: &T, index: u32) -> u32 {
+        self.shown_blocks(txn)
             .top()
             .nth(index as usize)
-            .map_or_else(|| self.page_block_order.len(txn), |(place, _)| *place))
+            .map_or_else(|| self.page_block_order.len(txn), |(place, _)| *place)
     }
 
     /// Returns the page's blocks: the shown blocks at the top, in order,
@@ -2031,7 +2118,7 @@ impl CrdtDocument {
     )]
     pub fn get_page_blocks(&self) -> Result<Vec<Value>, CrdtError> {
         let txn = self.doc.transact();
-        self.page_blocks_value(&txn)
+        Ok(self.page_blocks_value(&txn))
     }
 
     /// A shown block read whole (FR-COLLAB-034): the block as stored, its
@@ -2039,7 +2126,7 @@ impl CrdtDocument {
     /// id as `parent`. `None` when the document does not show it.
     pub fn block(&self, id: &str) -> Result<Option<Value>, CrdtError> {
         let txn = self.doc.transact();
-        let shown = self.shown_blocks(&txn)?;
+        let shown = self.shown_blocks(&txn);
         let Some((_, block)) = shown
             .blocks
             .iter()
@@ -2048,7 +2135,11 @@ impl CrdtDocument {
             return Ok(None);
         };
         let fields = self.fields_of(&txn, id);
-        whole_block(block, Some(&fields), shown.parents.get(id)).map(Some)
+        Ok(Some(whole_block(
+            block,
+            Some(&fields),
+            shown.parents.get(id),
+        )))
     }
 
     /// The shown blocks that lie inside the block `parent`, in display
@@ -2057,10 +2148,10 @@ impl CrdtDocument {
     /// top, not here.
     pub fn blocks_inside(&self, parent: &str) -> Result<Vec<Value>, CrdtError> {
         let txn = self.doc.transact();
-        let shown = self.shown_blocks(&txn)?;
+        let shown = self.shown_blocks(&txn);
         let fields = self.stored_fields(&txn);
         let parent = parent.to_owned();
-        shown
+        Ok(shown
             .blocks
             .iter()
             .filter_map(|(_, block)| {
@@ -2068,7 +2159,7 @@ impl CrdtDocument {
                 (shown.parents.get(id) == Some(&parent)).then_some((id, block))
             })
             .map(|(id, block)| whole_block(block, fields.get(id), Some(&parent)))
-            .collect()
+            .collect())
     }
 
     /// The fields the document holds, by the id of their block, from one
@@ -2169,12 +2260,17 @@ impl CrdtDocument {
         let mut fields = Vec::new();
         for (name, _) in block_fields(&block_type) {
             if let Some(value) = record.remove(*name) {
-                fields.push(field_write(&block_type, name, &value)?);
+                fields.push(field_write(name, &value)?);
             }
         }
         let record = json_to_any(&Value::Object(record))?;
         check_js_integers(&record, "a page block")?;
-        Ok(BlockWrite { id, record, fields })
+        Ok(BlockWrite {
+            id,
+            record,
+            block_type,
+            fields,
+        })
     }
 
     /// Replaces the page block shown at `index`, in its place. A block of
@@ -2192,10 +2288,10 @@ impl CrdtDocument {
                 )));
             }
             // A place the list kept for a block that is gone.
-            self.remove_from_order(&mut txn, &write.id)?;
+            self.remove_from_order(&mut txn, &write.id);
             let replaced = self.with_insides(&txn, std::slice::from_ref(&shown));
             // Its place, once the places of what goes with it are out.
-            let order = self.stored_block_order(&txn)?;
+            let order = self.stored_block_order(&txn);
             let first = order.iter().position(|id| *id == shown).unwrap_or(0);
             let doomed: std::collections::HashSet<&str> =
                 replaced.iter().map(String::as_str).collect();
@@ -2204,15 +2300,19 @@ impl CrdtDocument {
                 .filter(|id| doomed.contains(id.as_str()))
                 .count();
             let place = u32::try_from(first - earlier).unwrap_or(u32::MAX);
-            self.remove_in(&mut txn, &replaced)?;
+            self.remove_in(&mut txn, &replaced);
             self.page_block_order
                 .insert(&mut txn, place, write.id.clone());
         }
         // Writing the block it already is changes nothing
         // (NFR-RELIABILITY-021).
-        self.page_blocks
-            .try_update(&mut txn, write.id.clone(), write.record);
-        self.write_fields(&mut txn, &write.id, write.fields);
+        self.store_block(
+            &mut txn,
+            &write.id,
+            write.record,
+            &write.block_type,
+            write.fields,
+        );
         Ok(())
     }
 
@@ -2222,7 +2322,7 @@ impl CrdtDocument {
         let write = Self::stored_page_block(value)?;
         let mut txn = self.doc.transact_mut();
         if self.page_blocks.get(&txn, &write.id).is_some()
-            && self.stored_block_order(&txn)?.contains(&write.id)
+            && self.stored_block_order(&txn).contains(&write.id)
         {
             return Err(CrdtError::InvalidSnapshot(format!(
                 "two page blocks have the id '{}'",
@@ -2231,13 +2331,17 @@ impl CrdtDocument {
         }
         // A place the list kept for a block that is gone is not this
         // block's: it goes where it was asked to.
-        self.remove_from_order(&mut txn, &write.id)?;
-        let place = self.order_place(&txn, index)?;
+        self.remove_from_order(&mut txn, &write.id);
+        let place = self.order_place(&txn, index);
         // A page block lies at the top.
         self.block_parents.remove(&mut txn, &write.id);
-        self.page_blocks
-            .try_update(&mut txn, write.id.clone(), write.record);
-        self.write_fields(&mut txn, &write.id, write.fields);
+        self.store_block(
+            &mut txn,
+            &write.id,
+            write.record,
+            &write.block_type,
+            write.fields,
+        );
         self.page_block_order.insert(&mut txn, place, write.id);
         Ok(())
     }
@@ -2248,7 +2352,7 @@ impl CrdtDocument {
         let mut txn = self.doc.transact_mut();
         let id = self.shown_block_id(&txn, index)?;
         let doomed = self.with_insides(&txn, &[id]);
-        self.remove_in(&mut txn, &doomed)?;
+        self.remove_in(&mut txn, &doomed);
         Ok(())
     }
 
@@ -2261,8 +2365,8 @@ impl CrdtDocument {
         if index == to {
             return Ok(());
         }
-        self.remove_from_order(&mut txn, &id)?;
-        let place = self.order_place(&txn, to)?;
+        self.remove_from_order(&mut txn, &id);
+        let place = self.order_place(&txn, to);
         self.page_block_order.insert(&mut txn, place, id);
         Ok(())
     }
@@ -2275,7 +2379,8 @@ impl CrdtDocument {
     pub fn set_block(&mut self, value: &Value, before: Option<&str>) -> Result<(), CrdtError> {
         let write = Self::stored_page_block(value)?;
         let mut txn = self.doc.transact_mut();
-        self.write_block(&mut txn, write, before)
+        self.write_block(&mut txn, write, before);
+        Ok(())
     }
 
     /// Adds a block inside the block `parent`, or at the top, in one
@@ -2296,7 +2401,8 @@ impl CrdtDocument {
         }
         let mut txn = self.doc.transact_mut();
         self.write_parent(&mut txn, &write.id, parent);
-        self.write_block(&mut txn, write, before)
+        self.write_block(&mut txn, write, before);
+        Ok(())
     }
 
     /// Writes where the block `id` lies: inside `parent`, or at the top.
@@ -2317,19 +2423,50 @@ impl CrdtDocument {
         txn: &mut yrs::TransactionMut<'_>,
         write: BlockWrite,
         before: Option<&str>,
-    ) -> Result<(), CrdtError> {
-        let BlockWrite { id, record, fields } = write;
-        let order = self.stored_block_order(txn)?;
+    ) {
+        let BlockWrite {
+            id,
+            record,
+            block_type,
+            fields,
+        } = write;
+        let order = self.stored_block_order(txn);
         let shown = order.contains(&id) && self.page_blocks.get(txn, &id).is_some();
-        self.page_blocks.try_update(txn, id.clone(), record);
-        self.write_fields(txn, &id, fields);
+        self.store_block(txn, &id, record, &block_type, fields);
         if !shown {
             // A place the list kept for a block that was gone is not its.
-            self.remove_from_order(txn, &id)?;
-            let place = self.place_before(txn, before)?;
+            self.remove_from_order(txn, &id);
+            let place = self.place_before(txn, before);
             self.page_block_order.insert(txn, place, id);
         }
-        Ok(())
+    }
+
+    /// Writes a block's record and the fields `fields` names; a write that
+    /// changes the block's type removes, in it, the fields its old type
+    /// declares and the new one does not (FR-COLLAB-042). Whether anything
+    /// was written.
+    fn store_block(
+        &self,
+        txn: &mut yrs::TransactionMut<'_>,
+        id: &str,
+        record: Any,
+        block_type: &str,
+        fields: Vec<FieldWrite>,
+    ) -> bool {
+        let old_type = self.page_blocks.get(txn, id).map(|stored| match stored {
+            yrs::Out::Any(Any::Map(entries)) => match entries.get("type") {
+                Some(Any::String(old)) => old.to_string(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        });
+        let mut written = self.page_blocks.try_update(txn, id, record);
+        if let Some(old_type) = old_type
+            && old_type != block_type
+        {
+            written |= self.write_fields(txn, id, retyped_fields(&old_type, block_type));
+        }
+        self.write_fields(txn, id, fields) || written
     }
 
     /// Adds several blocks in one transaction, each with its fields, inside
@@ -2345,7 +2482,7 @@ impl CrdtDocument {
             .collect::<Result<Vec<_>, _>>()?;
         let mut txn = self.doc.transact_mut();
         let mut shown: std::collections::HashSet<String> = self
-            .shown_blocks(&txn)?
+            .shown_blocks(&txn)
             .blocks
             .iter()
             .filter_map(|(_, block)| page_block_id(block))
@@ -2361,7 +2498,7 @@ impl CrdtDocument {
             }
             let id = write.id.clone();
             self.write_parent(&mut txn, &id, parent);
-            self.write_block(&mut txn, write, new.before.as_deref())?;
+            self.write_block(&mut txn, write, new.before.as_deref());
             shown.insert(id);
             added += 1;
         }
@@ -2380,7 +2517,7 @@ impl CrdtDocument {
         before: Option<&str>,
     ) -> Result<usize, CrdtError> {
         let mut txn = self.doc.transact_mut();
-        let ShownBlocks { blocks, parents } = self.shown_blocks(&txn)?;
+        let ShownBlocks { blocks, parents } = self.shown_blocks(&txn);
         let shown: std::collections::HashSet<&str> = blocks
             .iter()
             .filter_map(|(_, block)| page_block_id(block))
@@ -2409,7 +2546,7 @@ impl CrdtDocument {
         }
         // Their place: before `before`, unless that is one of them.
         let before = before.filter(|before| !moving.iter().any(|id| id.as_str() == *before));
-        let order = self.stored_block_order(&txn)?;
+        let order = self.stored_block_order(&txn);
         let target = before
             .filter(|before| shown.contains(before))
             .and_then(|before| order.iter().position(|other| other == before))
@@ -2496,15 +2633,11 @@ impl CrdtDocument {
     /// Removes blocks: every place of theirs in the order list, the blocks,
     /// where they lay, and their fields. Returns how many the document
     /// held or listed.
-    fn remove_in(
-        &self,
-        txn: &mut yrs::TransactionMut<'_>,
-        ids: &[String],
-    ) -> Result<usize, CrdtError> {
+    fn remove_in(&self, txn: &mut yrs::TransactionMut<'_>, ids: &[String]) -> usize {
         let doomed: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
         // The order list is read once, and its places removed from the
         // end, so earlier places stay what they were.
-        let order = self.stored_block_order(txn)?;
+        let order = self.stored_block_order(txn);
         let places: Vec<u32> = (0u32..)
             .zip(&order)
             .filter(|(_, id)| doomed.contains(id.as_str()))
@@ -2522,7 +2655,7 @@ impl CrdtDocument {
             removed += usize::from(held || listed.contains(id));
         }
         self.remove_fields(txn, &doomed);
-        Ok(removed)
+        removed
     }
 
     /// Removes blocks and every block inside them, with their fields, in
@@ -2531,7 +2664,7 @@ impl CrdtDocument {
     pub fn remove_block_trees(&mut self, ids: &[String]) -> Result<usize, CrdtError> {
         let mut txn = self.doc.transact_mut();
         let doomed = self.with_insides(&txn, ids);
-        self.remove_in(&mut txn, &doomed)
+        Ok(self.remove_in(&mut txn, &doomed))
     }
 
     /// Changes a shown block: each entry of `patch` replaces the value of
@@ -2548,7 +2681,7 @@ impl CrdtDocument {
         };
         let mut txn = self.doc.transact_mut();
         let Some((_, mut block)) = self
-            .shown_blocks(&txn)?
+            .shown_blocks(&txn)
             .blocks
             .into_iter()
             .find(|(_, block)| page_block_id(block) == Some(id))
@@ -2569,13 +2702,25 @@ impl CrdtDocument {
                     continue;
                 }
                 if field_kind(&block_type, name).is_some() {
-                    fields.push(field_write(&block_type, name, value)?);
+                    fields.push(field_write(name, value)?);
                 } else if value.is_null() {
                     stored.remove(name);
                 } else {
                     stored.insert(name.clone(), value.clone());
                 }
             }
+        }
+        // A change of type drops the old type's fields (FR-COLLAB-042).
+        let old_type = before
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if old_type != block_type {
+            fields.extend(
+                retyped_fields(old_type, &block_type)
+                    .into_iter()
+                    .filter(|(name, _)| !patch.contains_key(name)),
+            );
         }
         let mut changed = false;
         if block != before {
@@ -2590,10 +2735,10 @@ impl CrdtDocument {
     /// Changes fields of a shown block one by one (FR-COLLAB-033): each
     /// entry of `fields` replaces the field of its name, and `null` removes
     /// it; the block itself, and its other fields, are not written, so a
-    /// change someone else makes to them meanwhile stays. Every name must be
-    /// a field of the block's type and every value of the field's kind.
-    /// `false`, and nothing written, when the document does not show the
-    /// block.
+    /// change someone else makes to them meanwhile stays. A field may hold
+    /// any plain value within the document's limits, whatever its kind
+    /// (FR-COLLAB-038). `false`, and nothing written, when the document
+    /// does not show the block.
     pub fn set_block_fields(&mut self, id: &str, fields: &Value) -> Result<bool, CrdtError> {
         let Some(fields) = fields.as_object() else {
             return Err(CrdtError::InvalidSnapshot(
@@ -2601,26 +2746,17 @@ impl CrdtDocument {
             ));
         };
         let mut txn = self.doc.transact_mut();
-        let Some(yrs::Out::Any(block)) = self.page_blocks.get(&txn, id) else {
-            return Ok(false);
-        };
-        if !self
-            .stored_block_order(&txn)?
-            .iter()
-            .any(|other| other == id)
+        if self.page_blocks.get(&txn, id).is_none()
+            || !self
+                .stored_block_order(&txn)
+                .iter()
+                .any(|other| other == id)
         {
             return Ok(false);
         }
-        let block_type = match &block {
-            Any::Map(entries) => match entries.get("type") {
-                Some(Any::String(block_type)) => block_type.to_string(),
-                _ => String::new(),
-            },
-            _ => String::new(),
-        };
         let writes = fields
             .iter()
-            .map(|(name, value)| field_write(&block_type, name, value))
+            .map(|(name, value)| field_write(name, value))
             .collect::<Result<Vec<_>, _>>()?;
         self.write_fields(&mut txn, id, writes);
         Ok(true)
@@ -2630,7 +2766,7 @@ impl CrdtDocument {
     /// removes one. Returns how many the document held.
     pub fn remove_blocks(&mut self, ids: &[String]) -> Result<usize, CrdtError> {
         let mut txn = self.doc.transact_mut();
-        self.remove_in(&mut txn, ids)
+        Ok(self.remove_in(&mut txn, ids))
     }
 
     /// Removes a block, its place, where it lay, and its fields. `false`
@@ -2639,7 +2775,7 @@ impl CrdtDocument {
     /// them too when they are to go ([`Self::remove_block_trees`]).
     pub fn remove_block(&mut self, id: &str) -> Result<bool, CrdtError> {
         let mut txn = self.doc.transact_mut();
-        Ok(self.remove_in(&mut txn, &[id.to_owned()])? > 0)
+        Ok(self.remove_in(&mut txn, &[id.to_owned()]) > 0)
     }
 
     /// Moves a shown block before the block `before`, or last. Only the
@@ -2650,7 +2786,7 @@ impl CrdtDocument {
         if self.page_blocks.get(&txn, id).is_none() {
             return Ok(false);
         }
-        let order = self.stored_block_order(&txn)?;
+        let order = self.stored_block_order(&txn);
         if before == Some(id) {
             return Ok(order.iter().any(|other| other == id));
         }
@@ -2672,8 +2808,8 @@ impl CrdtDocument {
         if places.len() == 1 && first + 1 == target {
             return Ok(true);
         }
-        self.remove_from_order(&mut txn, id)?;
-        let place = self.place_before(&txn, before)?;
+        self.remove_from_order(&mut txn, id);
+        let place = self.place_before(&txn, before);
         self.page_block_order.insert(&mut txn, place, id);
         Ok(true)
     }
@@ -2693,16 +2829,16 @@ impl CrdtDocument {
 
     /// Where in the stored order list a block goes to be shown before
     /// `before`: that block's first place, or the end.
-    fn place_before<T: ReadTxn>(&self, txn: &T, before: Option<&str>) -> Result<u32, CrdtError> {
-        let order = self.stored_block_order(txn)?;
+    fn place_before<T: ReadTxn>(&self, txn: &T, before: Option<&str>) -> u32 {
+        let order = self.stored_block_order(txn);
         // A block that is not shown has no place to go before.
         let place = before
             .filter(|before| self.page_blocks.get(txn, before).is_some())
             .and_then(|before| order.iter().position(|id| id == before));
-        Ok(place.map_or_else(
+        place.map_or_else(
             || self.page_block_order.len(txn),
             |place| u32::try_from(place).unwrap_or(u32::MAX),
-        ))
+        )
     }
 
     /// The parent of each `shown` block that lies inside another shown
@@ -3229,11 +3365,14 @@ impl CrdtDocument {
                 else {
                     continue;
                 };
-                if blocks.contains(block) {
-                    stored.insert(
-                        Location::field(block.to_owned(), field.to_owned()),
-                        automation_field_value(field, any_to_json(value)?),
-                    );
+                // A field of another kind than its block's type declares
+                // is not there (FR-AUTO-091).
+                if blocks.contains(block)
+                    && let Some(value) = any_to_json(value)
+                        .ok()
+                        .and_then(|value| automation_field_value(field, value))
+                {
+                    stored.insert(Location::field(block.to_owned(), field.to_owned()), value);
                 }
             }
         }
@@ -3248,7 +3387,7 @@ impl CrdtDocument {
                     Location::field(block.clone(), field.clone()),
                     before
                         .clone()
-                        .map(|value| automation_field_value(field, value)),
+                        .and_then(|value| automation_field_value(field, value)),
                 );
             }
         }
@@ -3456,7 +3595,21 @@ impl CrdtDocument {
                             _ => None,
                         };
                         let value = rich.as_ref().unwrap_or(value);
-                        let (field, Some(value)) = field_write(&block_type, name, value)? else {
+                        // The kind the block's type declares is the
+                        // automation's to keep (FR-AUTO-084); the document
+                        // takes any (FR-COLLAB-038).
+                        let Some(kind) = field_kind(&block_type, name) else {
+                            return Err(CrdtError::InvalidSnapshot(format!(
+                                "'{name}' is no field of a block of type '{block_type}'"
+                            )));
+                        };
+                        if !kind.accepts(value) {
+                            return Err(CrdtError::InvalidSnapshot(format!(
+                                "the field '{name}' of a block of type '{block_type}' must be {}",
+                                kind.name()
+                            )));
+                        }
+                        let (field, Some(value)) = field_write(name, value)? else {
                             return Err(refused(format!(
                                 "'{name}' is a field of a block, which is set, never removed"
                             )));
@@ -3671,13 +3824,17 @@ impl CrdtDocument {
         for write in stored {
             // The page's blocks lie at the top.
             self.block_parents.remove(&mut txn, &write.id);
-            self.page_blocks
-                .try_update(&mut txn, write.id.clone(), write.record);
-            self.write_fields(&mut txn, &write.id, write.fields);
+            self.store_block(
+                &mut txn,
+                &write.id,
+                write.record,
+                &write.block_type,
+                write.fields,
+            );
         }
         // The order list, without the places of what lies inside a listed
         // block, is to be the order given.
-        let stored_order = self.stored_block_order(&txn)?;
+        let stored_order = self.stored_block_order(&txn);
         let at_top: Vec<&String> = stored_order
             .iter()
             .filter(|id| !inside.contains(*id))
@@ -3794,14 +3951,14 @@ impl CrdtDocument {
         let ShownBlocks {
             blocks: shown,
             parents,
-        } = self.shown_blocks(&txn)?;
+        } = self.shown_blocks(&txn);
         let fields = self.stored_fields(&txn);
         let mut blocks = Vec::new();
         let mut inside: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         for (_, block) in &shown {
             let id = page_block_id(block).unwrap_or_default();
             let parent = parents.get(id);
-            let whole = whole_block(block, fields.get(id), parent)?;
+            let whole = whole_block(block, fields.get(id), parent);
             match parent {
                 Some(parent) => inside.entry(parent.clone()).or_default().push(whole),
                 None => blocks.push(whole),
@@ -3825,6 +3982,35 @@ impl CrdtDocument {
     /// block. Read when an update changed the document's structure; a
     /// stored document is not refused for it when it is loaded.
     fn check_blocks_and_fields<T: ReadTxn>(&self, txn: &T) -> Result<(), CrdtError> {
+        // A read skips an element of the order that is no id and a listed
+        // block that is no plain object under its own id or holds an
+        // integer no JavaScript number holds (NFR-RELIABILITY-030); an
+        // update that makes one is refused here.
+        let mut listed = std::collections::HashSet::new();
+        for value in self.page_block_order.iter(txn) {
+            let yrs::Out::Any(Any::String(id)) = value else {
+                return Err(CrdtError::InvalidSnapshot(
+                    "the block order must be a list of ids".into(),
+                ));
+            };
+            if !listed.insert(id.clone()) {
+                continue;
+            }
+            let Some(yrs::Out::Any(record)) = self.page_blocks.get(txn, &id) else {
+                continue;
+            };
+            let Any::Map(entries) = &record else {
+                return Err(CrdtError::InvalidSnapshot(
+                    "a page block must be a plain object".into(),
+                ));
+            };
+            if !matches!(entries.get("id"), Some(Any::String(stored)) if **stored == *id) {
+                return Err(CrdtError::InvalidSnapshot(format!(
+                    "the page block stored under '{id}' has another id"
+                )));
+            }
+            check_js_integers(&record, "a page block")?;
+        }
         if self
             .page_blocks
             .keys(txn)
@@ -5270,7 +5456,8 @@ mod wasm {
         for entry in stored {
             // A block's field as a run reads it: an entry's label as text.
             let read = |value: serde_json::Value| match &entry.block {
-                Some(_) => automation_field_value(&entry.property, value),
+                Some(_) => automation_field_value(&entry.property, value)
+                    .unwrap_or(serde_json::Value::Null),
                 None => value,
             };
             let old = read(entry.old);
@@ -6467,7 +6654,6 @@ mod tests {
         let txn = document.doc.transact();
         document
             .shown_blocks(&txn)
-            .unwrap()
             .blocks
             .iter()
             .map(|(_, block)| block["id"].as_str().unwrap().to_owned())
@@ -6821,8 +7007,11 @@ mod tests {
         assert_eq!(right.block("e1").unwrap(), Some(merged));
 
         // One changes the block while the other changes a field: both stay.
-        left.set_block(&json!({ "id": "e1", "type": "entry", "page": "p1" }), None)
-            .unwrap();
+        left.set_block(
+            &json!({ "id": "e1", "type": "entry", "page": { "$ref": "p1" } }),
+            None,
+        )
+        .unwrap();
         right
             .set_block_fields("e1", &json!({ "indent": 2 }))
             .unwrap();
@@ -6830,7 +7019,7 @@ mod tests {
         let block = left.block("e1").unwrap().unwrap();
         assert_eq!(
             (block["page"].clone(), block["indent"].clone()),
-            (json!("p1"), json!(2))
+            (json!({ "$ref": "p1" }), json!(2))
         );
         assert_eq!(block["checked"], json!(true));
         assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
@@ -6877,38 +7066,24 @@ mod tests {
         assert_eq!(left.state_vector(), vector);
         left.set_block_fields("e2", &json!({ "indent": null }))
             .unwrap();
-        assert!(left.block("e2").unwrap().unwrap().get("indent").is_none());
+        assert!(left.fields.get(&left.doc.transact(), "e2|indent").is_none());
+        // FR-COLLAB-040: a declared field that is missing reads as zero.
+        assert_eq!(left.block("e2").unwrap().unwrap()["indent"], json!(0));
 
-        // A block that is not shown is left alone; a name that is no field
-        // of the block's type, a value of another kind, and a block's id
-        // holding the separator are refused, writing nothing.
+        // A block that is not shown is left alone; fields that are not an
+        // object, and a block's id holding the separator, are refused,
+        // writing nothing (FR-COLLAB-038).
         let vector = left.state_vector();
         assert!(
             !left
                 .set_block_fields("missing", &json!({ "checked": true }))
                 .unwrap()
         );
-        for (id, fields) in [
-            ("e2", json!({ "done": true })),
-            ("e2", json!({ "checked": "yes" })),
-            ("e2", json!({ "indent": 1.5 })),
-            ("e2", json!({ "label": "ok", "checked": 1 })),
-            ("a", json!({ "checked": true })),
-            ("e2", json!(["checked"])),
-        ] {
-            assert!(left.set_block_fields(id, &fields).is_err(), "{fields}");
-        }
+        assert!(left.set_block_fields("e2", &json!(["checked"])).is_err());
+        assert!(left.set_block_fields("e2", &json!({ "": true })).is_err());
         assert!(
             left.add_block(&entry("x|y", "bad", false), None, Some("list"))
                 .is_err()
-        );
-        assert!(
-            left.add_block(
-                &json!({ "id": "e9", "type": "entry", "checked": "no" }),
-                None,
-                Some("list")
-            )
-            .is_err()
         );
         assert_eq!(left.state_vector(), vector);
     }
@@ -7446,9 +7621,7 @@ mod tests {
         document.insert_page_block(0, &block("x")).unwrap();
         assert_eq!(ids(&document), ["x", "a", "b"]);
         assert_eq!(
-            document
-                .stored_block_order(&document.doc.transact())
-                .unwrap(),
+            document.stored_block_order(&document.doc.transact()),
             ["x", "a", "b"]
         );
 
@@ -7457,9 +7630,7 @@ mod tests {
             .push_back(&mut document.doc.transact_mut(), "y");
         document.set_page_block(1, &block("y")).unwrap();
         assert_eq!(
-            document
-                .stored_block_order(&document.doc.transact())
-                .unwrap(),
+            document.stored_block_order(&document.doc.transact()),
             ["x", "y", "b"]
         );
     }
@@ -8914,7 +9085,7 @@ mod tests {
             ),
             (
                 write(Some("e1"), "checked", Some(json!("no"))),
-                "truth value",
+                "true or false",
             ),
             (write(Some("e1"), "checked", None), "never removed"),
             (
@@ -9340,11 +9511,15 @@ mod tests {
         }
         assert_eq!(
             automation_field_value("label", json!("<b>x</b>")),
-            json!("x")
+            Some(json!("x"))
         );
+        // FR-AUTO-091: a tick holding text is not there; a field no entry
+        // declares is read as stored.
+        assert_eq!(automation_field_value("checked", json!("<b>x</b>")), None);
+        assert_eq!(automation_field_value("label", json!(3)), None);
         assert_eq!(
-            automation_field_value("checked", json!("<b>x</b>")),
-            json!("<b>x</b>")
+            automation_field_value("note", json!("<b>x</b>")),
+            Some(json!("<b>x</b>"))
         );
     }
 

@@ -486,11 +486,13 @@ members or public links.
   read as pointing at nothing; the stored value shall be left as it is
   (DR-0067).
 - **FR-COLLAB-041** When a block is read whole, each name shall have one
-  source: `id`, `type`, and `parent` the block and where it lies; the names
-  its type keeps in its record (an entry's `page`, a text block's `value`)
-  and any name the stored record holds the record, never a field of the
-  same name; the fields its type declares its fields; and any other field
-  shall be kept and read as it is stored (DR-0067).
+  source: `id`, `type`, and `parent` the block and where it lies; the
+  fields its type declares (an entry's `checked`, `label`, and `indent`)
+  its fields alone, a copy of such a name in the stored record ignored; the
+  names its type keeps in its record (an entry's `page`, a text block's
+  `value`) and any other name the stored record holds the record, never a
+  field of the same name; and any other field shall be kept and read as it
+  is stored (DR-0067).
 - **FR-COLLAB-042** A write that changes a block's type shall remove, in
   the same write, the fields the block's old type declares (DR-0067).
 - **FR-COLLAB-028** A document shall register the documents it depends on
