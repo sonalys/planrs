@@ -15,14 +15,15 @@
 //! `PLANRS_FUZZ_ITERATIONS` raises the rounds; a failure prints its input,
 //! so it reproduces with the same seed.
 
+use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use planrs_richtext::Edit;
 use planrs_richtext::{
-    Attrs, Limits, MARK_COPY_FACTOR, MAX_FIELD_BYTES, Marks, Node, Parsed, Scope, StoredError,
-    align_bytes, apply, conform, depth, diff_plain, diff_rich, from_pm_json, from_stored_json,
-    is_canonical_v1, mentions, normalize, parse, parse_work, plain_text, references, serialize,
-    to_pm_json, to_stored_json,
+    Attrs, Limits, MARK_COPY_FACTOR, MARK_OVERHEAD, MAX_FIELD_BYTES, Marks, Node, Parsed, Scope,
+    StoredError, align_bytes, apply, conform, depth, diff_plain, diff_rich, from_pm_json,
+    from_stored_json, is_canonical_v1, mentions, normalize, parse, parse_work, plain_text,
+    references, serialize, to_pm_json, to_stored_json,
 };
 use serde_json::{Value, json};
 
@@ -82,7 +83,7 @@ fn text(rng: &mut Rng) -> String {
 fn marks(rng: &mut Rng) -> Marks {
     let mut marks = Marks::new();
     for _ in 0..rng.below(4) {
-        let (key, value) = match rng.below(10) {
+        let (key, value) = match rng.below(11) {
             0 => ("b", json!({})),
             1 => ("i", json!({})),
             2 => ("u", json!({})),
@@ -98,7 +99,20 @@ fn marks(rng: &mut Rng) -> Marks {
             ),
             7 => ("sup", json!({})),
             8 => ("b--q1", json!({})),
-            _ => ("x-mark", json!({ "k": "v" })),
+            9 => ("x-mark", json!({ "k": "v" })),
+            // A value that is not an object of strings, spelled as JSON.
+            _ => (
+                *rng.pick(&["k", "-n", "x-json"]),
+                rng.pick(&[
+                    json!(true),
+                    json!(2),
+                    json!(null),
+                    json!("s\u{FFFE}"),
+                    json!(["\u{FFFF}", [], {}]),
+                    json!({ "a": 1, "\u{FFFE}": "b" }),
+                ])
+                .clone(),
+            ),
         };
         marks.insert(key.to_owned(), value);
     }
@@ -377,6 +391,8 @@ const TOKENS: &[&str] = &[
     "<b>",
     "</b>",
     "<_-",
+    "<_--k json=\"",
+    "\\ufffe",
     "<rich-text v=\"1\">",
     "</rich-text>",
     "<br/>",
@@ -697,7 +713,9 @@ fn json_value(rng: &mut Rng, depth: usize) -> Value {
         0 => Value::Null,
         1 => json!(rng.chance(50)),
         2 => json!(*rng.pick(&[0.0, 2.0, -1.5, 1e300, 9_007_199_254_740_993.0])),
-        3 => json!(*rng.pick(&["doc", "text", "p", "h", "b", "link", "", "x", "\u{1}", "😀"])),
+        3 => json!(*rng.pick(&[
+            "doc", "text", "p", "h", "b", "link", "", "x", "\u{1}", "😀", "\u{FFFE}", "\u{FFFF}"
+        ])),
         4 | 5 => Value::Array(
             (0..rng.below(4))
                 .map(|_| json_value(rng, depth + 1))
@@ -864,9 +882,19 @@ fn values_near_the_mark_budget_spell_back_or_are_refused() {
     // read as literal text.
     let mut rng = Rng(0x5eed_000c);
     let budget = MARK_COPY_FACTOR * MAX_FIELD_BYTES;
+    let (mut kept, mut refused) = (0, 0);
     for _ in 0..rounds(16).min(64) {
         let href = 1_000 + rng.below(3_000);
-        let lines = budget / (href + 40) * (90 + rng.below(20)) / 100;
+        // What one line's link takes: the mark, its key, its object, and
+        // its two entries.
+        let per_line = MARK_OVERHEAD
+            + "link".len()
+            + 3 * size_of::<Value>()
+            + 2 * size_of::<String>()
+            + "href".len()
+            + "title".len()
+            + href;
+        let lines = budget / per_line * (90 + rng.below(20)) / 100;
         let href_text = "h".repeat(href);
         let xml = format!(
             "<rich-text v=\"1\"><p><link href=\"{href_text}\">{}</link></p></rich-text>",
@@ -874,8 +902,14 @@ fn values_near_the_mark_budget_spell_back_or_are_refused() {
         );
         let from_xml = parse(&xml, Limits::BODY);
         match &from_xml {
-            Ok(Parsed::RichText(nodes)) => spells_back(nodes),
-            other => assert_eq!(other, &Err(planrs_richtext::TooLarge), "{href} x {lines}"),
+            Ok(Parsed::RichText(nodes)) => {
+                spells_back(nodes);
+                kept += 1;
+            }
+            other => {
+                assert_eq!(other, &Err(planrs_richtext::TooLarge), "{href} x {lines}");
+                refused += 1;
+            }
         }
         let mut content = Vec::new();
         for _ in 0..lines {
@@ -899,5 +933,67 @@ fn values_near_the_mark_budget_spell_back_or_are_refused() {
                 "{href} x {lines}"
             ),
         }
+    }
+    assert!(kept > 0 && refused > 0, "{kept} kept, {refused} refused");
+}
+
+/// A value's JSON as a `json` attribute's text: U+FFFE and U+FFFF as JSON
+/// escapes, which XML forbids raw, and the markup characters as XML
+/// references.
+fn json_attr(value: &Value) -> String {
+    serde_json::to_string(value)
+        .unwrap_or_default()
+        .replace('\u{FFFE}', "\\uFFFE")
+        .replace('\u{FFFF}', "\\uffff")
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;")
+}
+
+#[test]
+fn mark_values_spelled_as_json_read_back_as_written() {
+    // Unknown marks with any JSON value, written in XML: a value that is not
+    // an object of strings reads as the value its JSON spells and spells
+    // back; an object of strings under `_--` is malformed.
+    let mut rng = Rng(0x5eed_000d);
+    for _ in 0..rounds(2_000) {
+        let value = json_value(&mut rng, 0);
+        let key = *rng.pick(&["k", "x-y", "-z", "", "b--q1"]);
+        let mut tag = String::from("_--");
+        for (index, byte) in key.bytes().enumerate() {
+            let plain = byte.is_ascii_alphanumeric() || byte == b'-';
+            if plain && (index > 0 || byte.is_ascii_alphabetic()) {
+                tag.push(char::from(byte));
+            } else {
+                let _ = write!(tag, "_{byte:02X}");
+            }
+        }
+        let xml = format!(
+            r#"<rich-text v="1"><p>a<{tag} json="{}">b</{tag}></p></rich-text>"#,
+            json_attr(&value)
+        );
+        check("json mark", &xml, || {
+            let strings = value
+                .as_object()
+                .is_some_and(|object| object.values().all(Value::is_string));
+            match rich(&xml) {
+                Some(nodes) => {
+                    assert!(!strings, "an object of strings is spelled as attributes");
+                    let Some(Node::Element(p)) = nodes.first() else {
+                        panic!("a paragraph");
+                    };
+                    let Some(Node::Text(text)) = p.children.first() else {
+                        panic!("a text");
+                    };
+                    assert_eq!(
+                        text.runs.last().and_then(|run| run.marks.get(key)),
+                        Some(&value)
+                    );
+                    spells_back(&nodes);
+                    reads_consistently(&nodes);
+                }
+                None => assert!(strings, "a value spelled as JSON reads"),
+            }
+        });
     }
 }

@@ -169,7 +169,9 @@ Rules that make this a format and not a description of Tiptap:
   and whose attributes are the stored attributes (typed by the vocabulary:
   `level="2"` is the integer 2). Marks are spelled as elements around text
   (`<b>`, `<link href="…">`, `<color value="…">`), nested in one canonical
-  order, outermost first: `link`, `color`, `b`, `i`, `u`, `s`, `code`. The
+  order, outermost first: `link`, `color`, `b`, `i`, `u`, `s`, `code`, then
+  the marks the format does not list by key (as attributes are by name),
+  whichever prefix spells them (below). The
   canonical form spells every attribute the tree stores (defaults included
   where they are always stored), orders attributes by name, merges adjacent
   runs with equal marks, and escapes `&`, `<`, `>`, and `"`. The parser
@@ -230,17 +232,20 @@ Settled with package 1 (the crate `planrs-richtext`):
   changes nothing.
 - **Names are ASCII and escaped one way.** A name (of an element, an
   attribute, or a mark key) is spelled as it is when it holds only ASCII
-  letters, digits, and `-`, starts with a letter, and does not start with
-  `xml` in any case; any other byte of its UTF-8 is `_` and two upper-case
-  hex digits (`_2B` for `+`, `_5F` for `_`), a leading digit or `-`
-  included, and the empty name is `_`. An element named like a mark, and a
-  name starting with `xml` (`xmlns` too), has its first byte escaped (`_62`
+  letters, digits, and `-` and starts with a letter; any other byte of its
+  UTF-8 is `_` and two upper-case hex digits (`_2B` for `+`, `_5F` for
+  `_`), a leading digit or `-` included, and the empty name is `_`. An
+  element named like a mark, and an element or attribute name starting with
+  `xml` in any case (`xmlns` too), has its first byte escaped as well (`_62`
   is an element `b`, `_78mlns` an attribute `xmlns`). A mark key the format
-  does not list, a suffixed one too, is `_-` and its escaped bytes when its
-  value is an object of strings (y-tiptap's `b--aB3+/x=Q` is
-  `<_-b--aB3_2B_2Fx_3DQ>`), and `_--` and its escaped bytes with the value's
-  JSON as the one attribute `json` otherwise (`<_--k json="true">`), so it
-  reads back as stored; neither prefix is any element's spelling. No name
+  does not list, a suffixed one too, gets the byte escape only (behind its
+  prefix, a key starting with `xml` needs no other): it is `_-` and its
+  escaped bytes when its value is an object of strings, the strings as its
+  attributes (y-tiptap's `b--aB3+/x=Q` is `<_-b--aB3_2B_2Fx_3DQ>`), and
+  `_--` and its escaped bytes otherwise, with the value's JSON as the one
+  attribute `json` (`<_--k json="true">`), U+FFFE and U+FFFF in it as JSON
+  escapes (`\ufffe`, `\uffff`), so it reads back as stored; neither prefix
+  is any element's spelling. `names.json` states this escape. No name
   holds a colon, so a namespace-aware parser reads the form; nothing stored
   is dropped or unwrapped when spelled. Only a name's canonical spelling is
   read (`<_70>`, `<_-b>`, `_61lign` are malformed), and an end tag is its
@@ -254,8 +259,8 @@ Settled with package 1 (the crate `planrs-richtext`):
   never turns `level: "2"` into 2 or `user: 5` into a mention, and handing
   back what was read writes nothing. A known mark is spelled as it reads,
   or not at all; any other attribute as stored (a value that is not a
-  string as its JSON, read back as a string), and any other mark as stored
-  (above). The parser reads the same way: a known attribute or mark as it
+  string as its JSON, a whole number as an integer, so `2.0` is `2`, read
+  back as a string), and any other mark as stored (above). The parser reads the same way: a known attribute or mark as it
   reads, and runs with equal marks as one run. So a value spells back as
   itself: `parse(serialize(t))` is `t` for every value `parse` or
   `from_pm_json` accepts, and `from_pm_json` gives what its JSON's XML
@@ -264,9 +269,10 @@ Settled with package 1 (the crate `planrs-richtext`):
   return (`&#xD;`); an attribute value also a tab (`&#x9;`) and a line break
   (`&#xA;`), which XML would read as spaces. The characters XML 1.0 forbids
   (U+0000–U+001F but tab, line break, and carriage return; U+FFFE; U+FFFF)
-  are never stored by planrs's writers, never spelled, and left out by
-  readers; input holding one, raw or as a reference, is malformed and reads
-  as literal text without it.
+  are never stored by planrs's writers, never spelled (in a `json`
+  attribute they are JSON escapes, above), and left out by readers; input
+  holding one, raw or as a reference, is malformed and reads as literal
+  text without it.
 - **What the parser reads.** Elements, attributes in double or single
   quotes, text, the five named character references, and decimal and hex
   numeric ones with any number of leading zeros (the value checked); a
@@ -299,16 +305,28 @@ Settled with package 1 (the crate `planrs-richtext`):
   written or as `conform` reads it (text loose in a list reads two levels
   deeper, as a list item's paragraph). Mark elements are no level of the
   stored tree, and their nesting has no limit of its own: the mark budget
-  bounds what marks cost, so a run with any number of marks reads back.
+  bounds what marks cost, so a run with any number of marks reads back. A
+  document both too deep and too large (below) is decided by what is seen
+  first: too deep as written is seen while parsing and reads as literal
+  text; the sizes are checked next and refuse it; too deep only as it
+  reads is checked last.
 - **A mark budget.** The marks a value's runs carry, all told, may be at
-  most 16 times the size limit: each run is charged the bytes of its marks'
-  keys and values plus 16 for each mark, counted on the value read, not on
-  how it was written, so a value and its canonical form are charged alike.
-  A well-formed input past the budget is refused (the parser stops copying
-  marks there and only checks the rest), and so is one whose canonical form
-  is over the size limit. Every reader of a parsed value (its ProseMirror
-  JSON included, which repeats a mark on each run) stays within a fixed
-  multiple of the size limit.
+  most 16 times the size limit. The parser charges each text it reads
+  between two tags the marks over it, whether or not the text joins the
+  run before it: for each mark 16 bytes, its key, and what its value takes
+  in memory (each JSON node at least a JSON value's size, each object entry
+  its key and a string's size beside), so a value of many empty arrays is
+  charged what it takes, not the 3 bytes each spells. Charging per text is
+  what bounds the work of building runs, which compares each text's marks
+  with those of the run before it. A canonical form spells each run as one
+  such text, so it is charged no more than any spelling that reads as the
+  same value, and reads back. A well-formed input past the budget is
+  refused (the parser stops copying marks there and only checks the rest),
+  and so is one whose canonical form is over the size limit. Every reader
+  of a parsed value (its ProseMirror JSON included, which repeats a mark on
+  each run) stays within a fixed multiple of the size limit, and the
+  parser's work is linear in its input but for the marks it copies, which
+  the budget bounds.
 - **Plain text.** Blocks are separated by one line break, so an empty `p` is
   an empty line; `hr` reads as nothing; inline nodes between blocks read as
   a paragraph of their own, and as nothing when they hold no character; an
@@ -332,15 +350,19 @@ Settled with package 1 (the crate `planrs-richtext`):
   suffixed keys, and one a removed `code` was hiding); with `code` wanted,
   the marks that showed are removed, so the write is canonical. An inline
   unknown element is edited inside when the change lies wholly in its runs,
-  and replaced across its edge. An unknown block is never removed by a
-  diff: one holding only runs takes one line of plain text inside; a line
+  and replaced across its edge. An unknown block (an element of a value
+  that is neither a block nor inline: a name the format does not list, or
+  a container's, `section`, `doc`, …, out of its place; readers and both
+  diffs treat it alike) is never removed by a diff: one holding only runs
+  takes one line of plain text inside; a line
   break keeps it with the text before the break and puts what follows in a
   new `p` after it; emptying leaves it empty, with the empty line as a `p`
   after it; any other block in its place, a rewrite by the plain diff, and
   a range the diff removes (the extra blocks of a gap, the middle of a
   capped diff, the blocks a plain-text join covers) empty it and keep it,
   a new block following it. Only an unknown block nested in a known block
-  the diff removes goes with that block. A plain-text change across blocks
+  the diff removes, or in an unknown block the diff empties, goes with that
+  block. A plain-text change across blocks
   removes the known blocks it covers and keeps an ancestor of the last
   block that holds more after it, with what it held before that block
   removed, so a list item may be left without its first paragraph; readers
@@ -772,6 +794,17 @@ was split so that each part is accepted where it becomes true.
 | 7 | Automation writes of values carry a path and an append flag and are diffed by the core (`crates/planrs-automation/src/run.rs`, `values.rs`, `write_automation_properties` in `src/crdt.rs`, `automationRunner.ts`), with their `FR-AUTO` requirement | no | — (its `FR-AUTO` requirement is added then) |
 | 8 | Bodies with one source: no record `value` or `level` (a heading's level already lives on its `h` since package 5), the core writes the `section` when a text block is added, the fill and `map:collab` removed; mentions from the body's tree (`mentioned_members` in `src/crdt.rs` leaves the HTML readers), after which `rich_text_to_plain`, `plain_to_rich_text`, and `mentioned_in_html` are deleted. The riskiest package (the structure reconciliation of DR-0019 and DR-0026); lands last of the layout changes | yes | `FR-COLLAB-061`–`062`, `FR-SECTION-122`, `FR-SECTION-126`, `FR-EDITOR-057`, `FR-SEED-021` |
 | 9 | Sweep: `normalizeRichText` and the HTML branches removed; references from the core; final reseed | no | `FR-SECTION-124` |
+
+**Open items from the crate's review**, left for a later package (each
+costs a write or time, never content):
+
+- A write that hands back what was read, over a stored `li` outside a
+  list that holds several blocks, is not a no-op: the `li` reads as its
+  blocks, one unit aligned against several (`diff_blocks` in `diff.rs`),
+  so the diff replaces it with them. The value read stays the same.
+- Removing a range that holds many unknown blocks is quadratic in their
+  number (`delete_keeping_unknown` in `diff.rs`): each kept block splits
+  the removal, and each removal performed shifts the children after it.
 
 **Open spike, before package 5.** Does `text:labels` join the page's undo
 history (the page editor's undo manager covers the body and the block roots

@@ -34,8 +34,9 @@
 //! one deeper than its place allows as written or as it reads, reads whole
 //! as literal text, the forbidden characters removed. A well-formed one
 //! whose runs would carry more mark bytes than the mark budget, or whose
-//! canonical form is larger than the size limit, is refused. It walks the
-//! input once with stacks of its own.
+//! canonical form is larger than the size limit, is refused, unless it is
+//! too deep as written (seen first). It walks the input once with stacks of
+//! its own.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -59,12 +60,15 @@ const JSON_MARK_PREFIX: &str = "_--";
 
 const JSON_ATTR: &str = "json";
 
-/// How many times the size limit the mark values of a value's runs may
-/// carry, all told: a mark is counted once for each run it covers, with
-/// [`MARK_OVERHEAD`] bytes beside its own. The count is of the value read,
-/// not of how it was written, so a value and its canonical form count the
-/// same; a well-formed input past it is refused, and every reader of the
-/// value stays within a fixed multiple of the size limit.
+/// How many times the size limit the marks of a value may carry, all told:
+/// each text the parser reads between two tags is charged its marks' keys
+/// and values, with [`MARK_OVERHEAD`] bytes for each mark, whether or not
+/// it joins the run before it. That bounds the work of building the runs,
+/// which compares each text's marks with the run's before it. A canonical
+/// form spells each run as one such text, so it is charged no more than
+/// any spelling that reads as the same value and reads back; a well-formed
+/// input past the budget is refused, and every reader of the value stays
+/// within a fixed multiple of the size limit.
 pub const MARK_COPY_FACTOR: usize = 16;
 
 /// What one mark on one run counts beside the bytes of its key and value.
@@ -92,8 +96,10 @@ pub struct TooLarge;
 /// `<rich-text v="1">` document that fits `limits.max_depth`, as written
 /// and as it reads, and as literal text otherwise; refuses input past the
 /// size limit and a document past the mark budget or whose canonical form
-/// is past the size limit. What it reads spells back as itself:
-/// `parse(serialize(value))` is `value`. Nothing recurses.
+/// is past the size limit. Of a document both too deep and too large, one
+/// too deep as written reads as literal text, and one too deep only as it
+/// reads is refused. What it reads spells back as itself: `parse(serialize(value))`
+/// is `value`. Nothing recurses.
 pub fn parse(input: &str, limits: Limits) -> Result<Parsed, TooLarge> {
     parse_counting(input, limits).0
 }
@@ -116,20 +122,23 @@ fn parse_counting(input: &str, limits: Limits) -> (Result<Parsed, TooLarge>, usi
     let outcome = parser.run();
     let mut work = parser.work;
     let literal = || Ok(Parsed::Literal(without_forbidden(input)));
+    // Too deep as written is seen while parsing, and reads as literal text;
+    // the sizes are seen next, and refuse the input; too deep as it reads
+    // is seen last, and reads as literal text.
     let result = match outcome {
         Err(Malformed) => literal(),
         Ok(_) if parser.copied > parser.budget => Err(TooLarge),
         Ok(nodes) => {
-            let (deep, checked) =
-                crate::cost::diff_work(|| depth(&conform(&nodes)) > limits.max_depth);
-            work += checked;
-            if deep {
-                literal()
+            let spelled = serialize(&nodes).len();
+            work += spelled;
+            if spelled > limits.max_bytes {
+                Err(TooLarge)
             } else {
-                let spelled = serialize(&nodes).len();
-                work += spelled;
-                if spelled > limits.max_bytes {
-                    Err(TooLarge)
+                let (deep, checked) =
+                    crate::cost::diff_work(|| depth(&conform(&nodes)) > limits.max_depth);
+                work += checked;
+                if deep {
+                    literal()
                 } else {
                     Ok(Parsed::RichText(nodes))
                 }
@@ -850,11 +859,12 @@ fn write_attrs(out: &mut String, element: &Element) {
     }
 }
 
-/// The marks of a run as the XML spells them: start tag and tag name,
-/// ranked in the canonical order (the format's marks first, as they read,
-/// then the others by key, as stored).
+/// The marks of a run as the XML spells them, outermost first: start tag
+/// and tag name, in the canonical order (the format's marks first, in their
+/// order and as they read, then the others by key, as attributes are by
+/// name, and as stored).
 fn spelled_marks(marks: &Marks) -> Vec<(String, String)> {
-    let mut spelled: Vec<(usize, String, String)> = Vec::new();
+    let mut spelled: Vec<(usize, &String, String, String)> = Vec::new();
     for (key, value) in marks {
         let tag = spell_mark_tag(key, value);
         let mut start = format!("<{tag}");
@@ -871,22 +881,32 @@ fn spelled_marks(marks: &Marks) -> Vec<(String, String)> {
                 vocab::MARK_ORDER.len()
             }
             None => {
-                write_attr(
-                    &mut start,
-                    JSON_ATTR,
-                    &serde_json::to_string(value).unwrap_or_default(),
-                );
+                write_attr(&mut start, JSON_ATTR, &json_text(value));
                 vocab::MARK_ORDER.len()
             }
         };
         start.push('>');
-        spelled.push((rank, tag, start));
+        spelled.push((rank, key, tag, start));
     }
-    spelled.sort();
+    // Keys are unique, so the rank and the key order them.
+    spelled.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
     spelled
         .into_iter()
-        .map(|(_, tag, start)| (start, tag))
+        .map(|(_, _, tag, start)| (start, tag))
         .collect()
+}
+
+/// A value's JSON with U+FFFE and U+FFFF, which XML forbids and which JSON
+/// writes as they are, as JSON escapes, so the value spells back. Either
+/// can only stand in a string of the JSON, where the escape reads as it.
+fn json_text(value: &Value) -> String {
+    let json = serde_json::to_string(value).unwrap_or_default();
+    if json.contains(['\u{FFFE}', '\u{FFFF}']) {
+        json.replace('\u{FFFE}', "\\ufffe")
+            .replace('\u{FFFF}', "\\uffff")
+    } else {
+        json
+    }
 }
 
 /// A mark's object as attributes, by key; a `null` is no attribute.

@@ -6,13 +6,15 @@
 //! each shape is parsed at three sizes. Linear work costs the same per
 //! added byte between the small and middle sizes as between the middle and
 //! the large one; quadratic work would cost about nine times as much. The
-//! work per byte is also bounded outright.
+//! work per byte is also bounded outright, but for the marks copied onto
+//! runs: each copy is charged what the mark takes in memory, and the mark
+//! budget, a fixed multiple of the size limit, bounds them all told.
 
 use std::fmt::Write as _;
 
 use planrs_richtext::{
-    Limits, MAX_FIELD_BYTES, Node, Parsed, TooLarge, diff_plain, diff_rich, diff_work, parse,
-    parse_work, plain_text, serialize,
+    Limits, MARK_COPY_FACTOR, MAX_FIELD_BYTES, Node, Parsed, TooLarge, diff_plain, diff_rich,
+    diff_work, parse, parse_work, plain_text, serialize,
 };
 
 /// The most work the parser may do per byte of any input.
@@ -24,6 +26,9 @@ fn doc(inner: &str) -> String {
 
 /// An input built from `n` repetitions of a shape's unit.
 type Build = fn(usize) -> String;
+
+/// Whether a shape copies marks onto runs, which the mark budget bounds.
+const COPIES: bool = true;
 
 fn long_text(n: usize) -> String {
     doc(&format!("<p>{}</p>", "a&amp;b &#x263A; 😀 ".repeat(n)))
@@ -81,21 +86,21 @@ fn entities_without_end(n: usize) -> String {
     doc(&format!("<p>{}</p>", "&amp".repeat(n)))
 }
 
-const SHAPES: &[(&str, Build)] = &[
-    ("long text with references", long_text),
-    ("many sibling blocks", sibling_blocks),
-    ("many runs deep down", runs_deep_down),
-    ("many runs under many marks", runs_under_many_marks),
-    ("many attributes", many_attributes),
-    ("malformed at the very end", malformed_at_the_end),
-    ("literal text", literal_text),
-    ("references that never end", entities_without_end),
-    ("one link over many runs", one_link_over_many_runs),
+const SHAPES: &[(&str, Build, bool)] = &[
+    ("long text with references", long_text, !COPIES),
+    ("many sibling blocks", sibling_blocks, !COPIES),
+    ("many runs deep down", runs_deep_down, !COPIES),
+    ("many runs under many marks", runs_under_many_marks, COPIES),
+    ("many attributes", many_attributes, !COPIES),
+    ("malformed at the very end", malformed_at_the_end, !COPIES),
+    ("literal text", literal_text, !COPIES),
+    ("references that never end", entities_without_end, !COPIES),
+    ("one link over many runs", one_link_over_many_runs, COPIES),
 ];
 
 #[test]
 fn parsing_work_is_linear_in_the_input() {
-    for (name, build) in SHAPES {
+    for (name, build, copies) in SHAPES {
         let sizes = [700, 1_400, 700 * 16].map(|n| {
             let input = build(n);
             (input.len(), parse_work(&input, Limits::BODY))
@@ -115,8 +120,13 @@ fn parsing_work_is_linear_in_the_input() {
                 <= (middle_work - small_work) * (large - middle) * 11,
             "{name}: {sizes:?} (bytes, work)"
         );
+        let budget = if *copies {
+            MARK_COPY_FACTOR * Limits::BODY.max_bytes
+        } else {
+            0
+        };
         assert!(
-            large_work <= WORK_PER_BYTE * large,
+            large_work <= WORK_PER_BYTE * large + budget,
             "{name}: {large_work} for {large} bytes"
         );
     }

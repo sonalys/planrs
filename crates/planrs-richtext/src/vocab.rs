@@ -254,6 +254,14 @@ pub(crate) fn is_inline(name: &str) -> bool {
     matches!(name, "br" | "mention" | "ref")
 }
 
+/// An element of a value that is neither a block nor inline: a name the
+/// format does not list, or a container's (`section`, `doc`, …) out of its
+/// place. The readers and both diffs treat it alike, as an unknown block,
+/// and a diff never removes it (FR-COLLAB-050).
+pub(crate) fn is_unknown_block(name: &str) -> bool {
+    !is_block(name) && !is_inline(name)
+}
+
 /// A mark of the vocabulary.
 pub(crate) fn is_mark(key: &str) -> bool {
     MARK_ORDER.contains(&key)
@@ -362,6 +370,19 @@ pub(crate) fn mark_keys(mark: &str) -> &'static [&'static str] {
     }
 }
 
+/// How names are spelled in the XML, as `names.json` states it.
+const NAMES: &str = concat!(
+    "ASCII; in the XML, a byte other than a letter, a digit, or - (and a leading digit or -) ",
+    "is _HH (two upper-case hex digits), and the empty name is _; ",
+    "an element named like a mark, and an element or attribute name that starts with xml ",
+    "in any case, has its first byte escaped; ",
+    "a mark key the format does not list gets no other escape: it is _- and its escaped bytes, ",
+    "with its value's strings as attributes, when its value is an object of strings, ",
+    "and _-- and its escaped bytes otherwise, with the value's JSON as its one attribute json ",
+    "(U+FFFE and U+FFFF as JSON escapes); ",
+    "only a name's canonical spelling is read, and an end tag repeats its start tag",
+);
+
 /// The vocabulary as `names.json` freezes it (DR-0068 (i)): every element
 /// with each attribute's Yjs type, default, and whether it is always
 /// stored, and every mark with the keys of its value.
@@ -435,6 +456,6 @@ pub fn names_json() -> Value {
         "marks": marks,
         "markOrder": MARK_ORDER,
         "excludes": { "code": "every other mark" },
-        "names": "ASCII; in the XML, a byte other than a letter, a digit, or - (and a leading digit or -) is _HH, the empty name is _, an element named like a mark has its first byte escaped, and a mark key the format does not list is _- and its escaped bytes",
+        "names": NAMES,
     })
 }

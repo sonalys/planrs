@@ -581,3 +581,24 @@ fn a_diff_never_removes_a_block_the_format_does_not_list() {
         "the unknown block stays, emptied"
     );
 }
+
+#[test]
+fn a_container_name_inside_a_value_is_an_unknown_block_to_both_diffs() {
+    // FR-COLLAB-050: `section`, `doc`, and the other containers' names out
+    // of their place are unknown blocks to both diffs, as to the readers.
+    let (_, result) = plain("<section><p>x</p></section>", "xy");
+    assert_eq!(
+        serialize(&result),
+        doc(r#"<section kind="text"/><p>xy</p>"#)
+    );
+    let (_, result) = plain("<p>a</p><doc><p>x</p></doc><p>b</p>", "ab");
+    assert_eq!(serialize(&result), doc("<p>ab</p><doc/>"));
+    let (_, result) = rich(
+        "<p>a</p><label><p>x</p></label><widget>y</widget><p>b</p>",
+        "<p>a</p><p>b</p>",
+    );
+    assert_eq!(
+        result,
+        doc(r#"<p>a</p><label/><widget kind="checklist"/><p>b</p>"#)
+    );
+}

@@ -19,35 +19,38 @@ pub(crate) fn charge(amount: usize) {
 
 /// Runs `run` and counts the work the diff and conform do in it: every
 /// unit of text compared, every comparison of the edit script, every byte
-/// of a block's key, and every byte of marks read or compared. For the
-/// tests, not an API.
+/// of a block's key, and every byte of marks read or compared. The count
+/// is never reset, so a measure inside another adds to it. For the tests,
+/// not an API.
 #[doc(hidden)]
 pub fn diff_work<R>(run: impl FnOnce() -> R) -> (R, usize) {
-    WORK.with(|work| work.set(0));
+    let before = WORK.with(Cell::get);
     let result = run();
-    (result, WORK.with(Cell::get))
+    (result, WORK.with(Cell::get).saturating_sub(before))
 }
 
-/// About how many bytes a value takes, walked with a stack of its own.
+/// About how many bytes a value takes in memory, walked with a stack of
+/// its own: each JSON node at least a [`Value`], each object entry its key
+/// and a [`String`] beside the node it holds, so a value of many empty
+/// arrays or objects is charged what it takes, not what it spells.
 pub(crate) fn value_size(value: &Value) -> usize {
+    const NODE: usize = size_of::<Value>();
+    const KEY: usize = size_of::<String>();
     let mut size = 0;
     let mut stack = vec![value];
     while let Some(value) = stack.pop() {
-        size += match value {
-            Value::String(text) => text.len() + 2,
-            Value::Array(items) => {
-                stack.extend(items);
-                2
-            }
+        size += NODE;
+        match value {
+            Value::String(text) => size += text.len(),
+            Value::Array(items) => stack.extend(items),
             Value::Object(object) => {
                 for (key, value) in object {
-                    size += key.len() + 3;
+                    size += key.len() + KEY;
                     stack.push(value);
                 }
-                2
             }
-            _ => 8,
-        };
+            _ => {}
+        }
     }
     size
 }
