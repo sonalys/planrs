@@ -298,9 +298,9 @@ Settled with package 1 (the crate `planrs-richtext`):
   always-stored one) or not at all (an optional one), so a no-op round trip
   never turns `level: "2"` into 2 or `user: 5` into a mention, and handing
   back what was read writes nothing. A known mark is spelled as it reads,
-  or not at all; any other attribute as stored (a value that is not a
-  string as its JSON, a whole number as an integer, so `2.0` is `2`, read
-  back as a string), and any other mark as stored (above). The parser reads the same way: a known attribute or mark as it
+  or not at all; any other attribute as stored (a number as
+  `JSON.stringify` spells it, so `2.0` is `2`, and any other value that is
+  not a string as its JSON, keys sorted, read back as a string), and any other mark as stored (above). The parser reads the same way: a known attribute or mark as it
   reads, and runs with equal marks as one run. So a value spells back as
   itself: `parse(serialize(t))` is `t` for every value `parse` or
   `from_pm_json` accepts, and `from_pm_json` gives what its JSON's XML
@@ -740,7 +740,11 @@ Settled with package 2 (the fixtures):
   writes every file, `names.json`, and `MANIFEST.sha256` (in `sha256sum`'s
   format) from the definitions in `crates/planrs-richtext/tests/fixtures.rs`;
   without it the tests read the files. The files are byte-exact data
-  (`-text -whitespace` in `.gitattributes`).
+  (`-text -whitespace` in `.gitattributes`), and their bytes depend on no
+  library's float formatter: a number in a fixture's JSON is spelled by
+  the crate, an integer in decimal and any other as JavaScript spells it
+  (`crates/planrs-richtext/src/number.rs`), with `.0` after a spelling of
+  only digits so that it reads back as the double it is.
 
 ### (j) Wire versions
 

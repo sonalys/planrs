@@ -990,6 +990,44 @@ fn a_well_formed_value_past_a_limit_is_refused() {
 }
 
 #[test]
+fn numbers_are_spelled_as_javascript_spells_them() {
+    // DR-0068 (b): each literal is what `String(n)` gives in JavaScript
+    // (checked with bun), so a JavaScript implementation spells the same.
+    let table: &[(&str, &str)] = &[
+        ("5e-324", "5e-324"),
+        ("1.7976931348623157e+308", "1.7976931348623157e+308"),
+        ("999999999999999900000", "999999999999999900000"),
+        ("0.30000000000000004", "0.30000000000000004"),
+        ("9223372036854776000", "9223372036854776000"),
+        ("1e21", "1e+21"),
+        ("1e-7", "1e-7"),
+        ("0.000001", "0.000001"),
+        ("1.5e-7", "1.5e-7"),
+        ("2.5e-7", "2.5e-7"),
+        ("123456789012345680000", "123456789012345680000"),
+        ("1e300", "1e+300"),
+        ("0.1", "0.1"),
+        ("100", "100"),
+        ("2.0", "2"),
+        ("3000000000.0", "3000000000"),
+        ("9007199254740993", "9007199254740992"),
+        ("-1.5", "-1.5"),
+        ("-1e-7", "-1e-7"),
+        ("-1e21", "-1e+21"),
+        ("-0", "0"),
+        ("-0.0", "0"),
+    ];
+    for (input, javascript) in table {
+        let number: serde_json::Number = serde_json::from_str(input).expect("a number");
+        assert_eq!(
+            planrs_richtext::javascript_number_text(&number),
+            *javascript,
+            "{input}"
+        );
+    }
+}
+
+#[test]
 fn a_listed_mark_spelled_unlisted_reads_as_listed() {
     // DR-0068 (b): every mark the format lists, spelled as a mark it does
     // not list (`_-` with its value's strings, or `_--` with its JSON),

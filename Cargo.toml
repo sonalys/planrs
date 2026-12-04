@@ -27,6 +27,10 @@ gluesql = { version = "0.21", default-features = false, features = ["gluesql_mem
 juniper = { version = "0.18", default-features = false }
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 serde = { version = "1.0.229", features = ["derive"] }
+# `float_roundtrip` is load-bearing for the rich-text format (DR-0068,
+# crates/planrs-richtext/src/number.rs): a number in a stored value must
+# read as the double nearest it, as JavaScript reads it, or it spells back
+# differently from what a JavaScript implementation spells.
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false }

@@ -36,8 +36,8 @@ use std::sync::OnceLock;
 
 use planrs_richtext::{
     Limits, MAX_FIELD_BYTES, MAX_TYPE_DEPTH, Node, Parsed, Reference, Scope, conform, from_pm_json,
-    from_stored_json, is_canonical_v1, literal, names_json, parse, references, serialize,
-    to_pm_json, to_stored_json,
+    from_stored_json, is_canonical_v1, javascript_number_text, literal, names_json, parse,
+    references, serialize, to_pm_json, to_stored_json,
 };
 use serde::Deserialize as _;
 use serde_json::{Value, json};
@@ -948,28 +948,75 @@ fn definitions() -> Vec<Fixture> {
     ]
 }
 
-/// JSON as the fixtures write it: pretty, keys in order, a line break at
-/// the end.
+/// JSON as the fixtures write it: pretty (two spaces), the keys of each
+/// object in the order of their bytes, a line break at the end, and
+/// numbers spelled by the crate, never by `serde_json`'s float formatter:
+/// an integer in decimal, any other as JavaScript spells it
+/// ([`javascript_number_text`]), with `.0` after a spelling of only digits
+/// so that it reads back as a double. A value read back is the value
+/// written.
 fn json_text(value: &Value) -> String {
-    fn sorted(value: &Value) -> Value {
-        match value {
-            Value::Object(object) => {
-                let ordered: BTreeMap<&String, Value> = object
-                    .iter()
-                    .map(|(key, value)| (key, sorted(value)))
-                    .collect();
-                Value::Object(
-                    ordered
-                        .into_iter()
-                        .map(|(key, value)| (key.clone(), value))
-                        .collect(),
-                )
-            }
-            Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
-            other => other.clone(),
+    fn number(out: &mut String, number: &serde_json::Number) {
+        if number.is_f64() {
+            let float = number.as_f64().unwrap_or(0.0);
+            let spelled = serde_json::Number::from_f64(float).map_or_else(
+                || "0".to_owned(),
+                |double| {
+                    // `javascript_number_text` holds a safe whole double
+                    // as an integer; spell the double itself.
+                    let text = javascript_number_text(&double);
+                    if text.contains(['.', 'e']) {
+                        text
+                    } else {
+                        format!("{text}.0")
+                    }
+                },
+            );
+            out.push_str(&spelled);
+        } else {
+            out.push_str(&number.to_string());
         }
     }
-    let mut text = serde_json::to_string_pretty(&sorted(value)).or_fail("JSON");
+    fn write(out: &mut String, value: &Value, indent: usize) {
+        let pad = |out: &mut String, depth: usize| {
+            out.push('\n');
+            out.push_str(&"  ".repeat(depth));
+        };
+        match value {
+            Value::Object(object) if !object.is_empty() => {
+                let mut keys: Vec<&String> = object.keys().collect();
+                keys.sort_unstable();
+                out.push('{');
+                for (index, key) in keys.into_iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    pad(out, indent + 1);
+                    out.push_str(&serde_json::to_string(key).or_fail("a key"));
+                    out.push_str(": ");
+                    write(out, &object[key.as_str()], indent + 1);
+                }
+                pad(out, indent);
+                out.push('}');
+            }
+            Value::Array(items) if !items.is_empty() => {
+                out.push('[');
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    pad(out, indent + 1);
+                    write(out, item, indent + 1);
+                }
+                pad(out, indent);
+                out.push(']');
+            }
+            Value::Number(value) => number(out, value),
+            other => out.push_str(&serde_json::to_string(other).or_fail("JSON")),
+        }
+    }
+    let mut text = String::new();
+    write(&mut text, value, 0);
     text.push('\n');
     text
 }
