@@ -219,7 +219,7 @@ const VALUE_TYPE_LABELS: Record<ValueType, string> = {
   string: 'text',
   url: 'link',
   reference: 'page',
-  user: 'member',
+  user: 'user',
   integer: 'whole number',
   float: 'number',
   boolean: 'boolean',
@@ -474,40 +474,6 @@ export interface DslFunction {
   about: string
   params: Array<{ name: string; type: string }>
   returns: string
-}
-
-/** A run of an expression's text, marked when a diagnostic covers it. */
-export interface TextSegment {
-  text: string
-  severity: 'error' | 'warning' | null
-}
-
-/**
- * An expression's text cut where diagnostics start and end, each piece
- * with the worst diagnostic that covers it: what a browser without custom
- * highlights underlines piece by piece.
- */
-export function diagnosticSegments(text: string, diagnostics: readonly Diagnostic[]): TextSegment[] {
-  const cuts = new Set([0, text.length])
-  for (const { from, to } of diagnostics) {
-    cuts.add(Math.max(0, Math.min(text.length, from)))
-    cuts.add(Math.max(0, Math.min(text.length, to)))
-  }
-  const points = [...cuts].sort((left, right) => left - right)
-  const segments: TextSegment[] = []
-  for (let index = 0; index + 1 < points.length; index += 1) {
-    const [start, end] = [points[index], points[index + 1]]
-    const covering = diagnostics.filter((entry) => entry.from < end && entry.to > start)
-    segments.push({
-      text: text.slice(start, end),
-      severity: covering.some((entry) => entry.severity === 'error')
-        ? 'error'
-        : covering.length > 0
-          ? 'warning'
-          : null,
-    })
-  }
-  return segments
 }
 
 // ---------------------------------------------------------------------------

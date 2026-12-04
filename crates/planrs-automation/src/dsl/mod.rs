@@ -114,7 +114,7 @@ impl Type {
             Self::String => "text".into(),
             Self::Url => "link".into(),
             Self::Reference => "page".into(),
-            Self::User => "member".into(),
+            Self::User => "user".into(),
             Self::Integer => "whole number".into(),
             Self::Float => "number".into(),
             Self::Boolean => "boolean".into(),

@@ -19,6 +19,7 @@ import {
   variableDescription,
   variableKey,
 } from '@/lib/models/automations'
+import { expressionFieldText, loadedExpressionField, writeExpression } from '@/test/expressionField'
 import AutomationsPage from './AutomationsPage.svelte'
 
 /*
@@ -221,17 +222,13 @@ describe('AutomationsPage', () => {
       target: { value: 'write_spec.checked' },
     })
     await fireEvent.click(screen.getByRole('button', { name: 'Add a condition' }))
-    await fireEvent.input(screen.getByRole('textbox', { name: 'If 1' }), {
-      target: { value: 'write_spec.checked' },
-    })
+    await writeExpression(await loadedExpressionField('If 1'), 'write_spec.checked')
     await fireEvent.click(screen.getByRole('button', { name: 'Add an action' }))
     // Status is the first single value: the action starts on it.
     expect(screen.getByRole('combobox', { name: 'Then 1: value written' })).toHaveValue('status')
     // A text value is no list: nothing can be added to it.
     expect(screen.queryByRole('combobox', { name: 'Then 1: how' })).toBeNull()
-    await fireEvent.input(screen.getByRole('textbox', { name: 'Then 1: expression' }), {
-      target: { value: '"Done"' },
-    })
+    await writeExpression(await loadedExpressionField('Then 1: expression'), '"Done"')
     expect(screen.getByText(/Runs on the device that makes the change, offline too, right after/)).toBeInTheDocument()
 
     await fireEvent.click(screen.getByRole('button', { name: 'Save automation' }))
@@ -263,7 +260,8 @@ describe('AutomationsPage', () => {
     const watched = screen.getByRole('combobox', { name: 'When 1: value' })
     expect(watched).toHaveValue('task.checked')
     expect(within(watched).getByRole('option', { name: 'task.checked' })).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'If 1' })).toHaveValue('task.checked')
+    // DR-0069: the field shows the renamed expression.
+    expect(expressionFieldText('If 1')).toBe('task.checked')
 
     // A name another value has is not taken, and said.
     await fireEvent.change(name, { target: { value: 'status' } })
@@ -274,6 +272,21 @@ describe('AutomationsPage', () => {
     const saved = automationFromDraft(onsave.mock.calls[0][0])
     expect(Object.keys(saved.context).sort()).toEqual(['status', 'task'])
     expect(saved.if).toEqual(['task.checked'])
+  })
+
+  // FR-AUTO-031, DR-0069: the fields are kept by row; removing a row hands
+  // the next row's expression to the field above, which shows it and
+  // tells nothing back.
+  it('shows the next condition in the field of a removed one', async () => {
+    const draft = draftFromAutomation('a1', { ...markDone, if: ['write_spec.checked', 'status == "Done"'] })
+    const { onsave } = setup({ draft })
+    await loadedExpressionField('If 1')
+    await loadedExpressionField('If 2')
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove if 1' }))
+    expect(expressionFieldText('If 1')).toBe('status == "Done"')
+    expect(screen.queryByRole('textbox', { name: 'If 2' })).toBeNull()
+    await fireEvent.click(screen.getByRole('button', { name: 'Save automation' }))
+    expect(automationFromDraft(onsave.mock.calls[0][0]).if).toEqual(['status == "Done"'])
   })
 
   // FR-AUTO-057: another value of the page under the same name;
@@ -491,7 +504,8 @@ describe('AutomationsPage', () => {
     const { oncancel } = setup({ canEdit: false, draft: draftFromAutomation('a1', markDone) })
     expect(screen.queryByRole('button', { name: 'Save automation' })).toBeNull()
     expect(screen.getByRole('textbox', { name: 'Name' })).toBeDisabled()
-    expect(screen.getByRole('textbox', { name: 'If 1' })).toBeDisabled()
+    // DR-0069: a reader's expression is a static line, no editor.
+    expect(screen.getByRole('textbox', { name: 'If 1' })).toHaveAttribute('aria-disabled', 'true')
     await fireEvent.click(screen.getByRole('button', { name: 'Back to the list' }))
     expect(oncancel).toHaveBeenCalledOnce()
   })

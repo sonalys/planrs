@@ -43,6 +43,11 @@ pub fn register(engine: &mut Engine) {
         },
     );
     engine.register_fn("has", |(): (), _: Dynamic| false);
+    // FR-AUTO-108: `contains` on a list is the array package's, which `has`
+    // runs; on nothing it is the text test's false above.
+    // FR-AUTO-107: a user by their id; anything that is no user's id
+    // gives nothing.
+    engine.register_fn("user", |id: Dynamic| user(&id));
     engine.register_fn("count", |list: Array| count(list.len()));
     engine.register_fn("count", |(): ()| ZERO);
 
@@ -209,6 +214,25 @@ fn text_test(name: &str, text: &Dynamic, part: &Dynamic) -> Outcome<bool> {
             part.type_name()
         )
         .into()),
+    }
+}
+
+/// Whether `text` is written as a user's id: a UUID in lower case,
+/// `0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b` (FR-AUTO-107).
+pub(super) fn is_user_id(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        })
+}
+
+/// The user `id` names: the id itself, as a user variable holds it;
+/// nothing for anything that is no user's id.
+fn user(id: &Dynamic) -> Dynamic {
+    match id.as_immutable_string_ref() {
+        Ok(text) if is_user_id(text.as_str()) => Dynamic::from(text.clone()),
+        _ => Dynamic::UNIT,
     }
 }
 

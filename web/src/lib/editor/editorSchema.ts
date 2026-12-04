@@ -9,6 +9,7 @@ import Link from '@tiptap/extension-link'
 import { TextStyle } from '@tiptap/extension-text-style'
 import StarterKit from '@tiptap/starter-kit'
 import { TextAlign } from '@/lib/editor/textAlign'
+import { UserMentionNode } from '@/lib/editor/userMentionNode'
 import { FlowSectionNode, SectionWidgetNode } from '@/lib/editor/virtualSections'
 
 /**
@@ -113,43 +114,7 @@ export const DocumentReferenceNode = Node.create({
   },
 })
 
-/** A mention of a member. The editor extends it with the node view. */
-export const UserMentionNode = Node.create({
-  name: 'userMention',
-  group: 'inline',
-  inline: true,
-  atom: true,
-  selectable: true,
-  draggable: false,
-  addAttributes() {
-    return {
-      userId: {
-        default: null,
-        parseHTML: (element) => element.getAttribute('data-user-id'),
-        renderHTML: (attributes) =>
-          attributes.userId ? { 'data-user-id': attributes.userId } : {},
-      },
-      label: {
-        default: '',
-        parseHTML: (element) => element.textContent?.replace(/^@/, '') ?? '',
-        renderHTML: () => ({}),
-      },
-    }
-  },
-  parseHTML() {
-    return [{ tag: '[data-user-id]' }]
-  },
-  renderHTML({ HTMLAttributes }) {
-    const label =
-      typeof HTMLAttributes.label === 'string' ? HTMLAttributes.label : ''
-    const { label: _label, ...attributes } = HTMLAttributes
-    return [
-      'span',
-      mergeAttributes(attributes, { class: 'user-mention' }),
-      `@${label}`,
-    ]
-  },
-})
+export { UserMentionNode }
 
 export interface EditorSchemaOptions {
   /** A page body: its text is split into flow sections. */

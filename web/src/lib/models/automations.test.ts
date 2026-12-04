@@ -26,7 +26,6 @@ import {
   automationFromDraft,
   changeKinds,
   describeRun,
-  diagnosticSegments,
   draftEnv,
   draftFromAutomation,
   draftPaths,
@@ -198,6 +197,7 @@ describe('automation variables and drafts', () => {
   it("names a list's type as [] and its item's", () => {
     expect(typeLabel({ type: 'list' })).toBe('[]anything')
     expect(typeLabel({ type: 'list', item: { type: 'integer' } })).toBe('[]whole number')
+    expect(typeLabel({ type: 'list', item: { type: 'user' } })).toBe('[]user')
     expect(typeLabel({ type: 'list', item: { type: 'list', item: { type: 'string' } } })).toBe('[][]text')
     expect(
       typeLabel({
@@ -352,26 +352,6 @@ describe('automation variables and drafts', () => {
     expect(scheduleLabel(15)).toBe('every 15 minutes')
     expect(scheduleLabel(120)).toBe('every 2 hours')
     expect(scheduleLabel(1440)).toBe('every day')
-  })
-
-  // FR-AUTO-049: what a browser without custom highlights underlines.
-  it('cuts an expression where its problems are', () => {
-    expect(
-      diagnosticSegments('status > 3', [
-        { from: 0, to: 6, severity: 'warning', message: '' },
-        { from: 0, to: 10, severity: 'error', message: '' },
-      ]),
-    ).toEqual([
-      { text: 'status', severity: 'error' },
-      { text: ' > 3', severity: 'error' },
-    ])
-    expect(diagnosticSegments('a + b', [{ from: 4, to: 5, severity: 'warning', message: '' }])).toEqual(
-      [
-        { text: 'a + ', severity: null },
-        { text: 'b', severity: 'warning' },
-      ],
-    )
-    expect(diagnosticSegments('', [])).toEqual([])
   })
 })
 
@@ -892,6 +872,55 @@ describe('the expression language', () => {
     expect(offered.find((entry) => entry.label === 'take')?.detail).toBe('a whole number → []whole number')
     expect(check('[ticked, 2.5].max()', env, null).type).toEqual({ type: 'float' })
     expect(check('[status].sum()', env, null).diagnostics[0].severity).toBe('error')
+  })
+
+  // FR-AUTO-107, FR-AUTO-108: a user written by their id, refused at the
+  // argument otherwise; users compared by id and a list's contains, and the
+  // type named a user, through WASM.
+  it('names a user by their id and finds them in a list', () => {
+    const ana = '0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b'
+    const functions = JSON.parse(automationFunctions()) as DslFunction[]
+    expect(functions.find((entry) => entry.id === 'user')).toMatchObject({
+      name: 'user',
+      form: 'call',
+      returns: 'user',
+      params: [{ name: 'id', type: 'text' }],
+    })
+    expect(functions.find((entry) => entry.id === 'contains_item')).toMatchObject({
+      name: 'contains',
+      returns: 'boolean',
+      params: [{ type: 'list' }, { type: 'item' }],
+    })
+    const people: Record<string, DslType> = {
+      ...env,
+      owner: { type: 'user' },
+      assignees: { type: 'list', item: { type: 'user' } },
+    }
+    const written = `user("${ana}")`
+    expect(check(written, people, { type: 'user' })).toMatchObject({
+      type: { type: 'user' },
+      type_name: 'a user',
+      diagnostics: [],
+    })
+    for (const condition of [
+      `owner == ${written}`,
+      `owner != ${written}`,
+      `assignees.has(${written})`,
+      `!assignees.contains(${written})`,
+      'assignees.contains(owner)',
+      `().contains(${written})`,
+    ]) {
+      expect(check(condition, people, { type: 'boolean' }).diagnostics, condition).toEqual([])
+    }
+    const malformed = 'owner == user("Ana")'
+    const [problem] = check(malformed, people, null).diagnostics
+    expect(problem.message).toBe('‘Ana’ is no user\'s id: type @ and pick a user')
+    expect(malformed.slice(problem.from, problem.to)).toBe('"Ana"')
+    const offered = JSON.parse(
+      completeExpression('', 0, JSON.stringify(people), JSON.stringify({ type: 'user' })),
+    ) as Completion[]
+    expect(offered[0]).toMatchObject({ label: 'user', insert: 'user(' })
+    expect(complete('status.', 7, people).map((entry) => entry.label)).not.toContain('user')
   })
 
   // FR-AUTO-053: `old.<name>` is typed and completed like the value, and

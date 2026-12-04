@@ -19,7 +19,9 @@ and status endpoint (`src/controller/automations.rs`,
 `web/src/lib/app/automations.svelte.ts`,
 `web/src/lib/app/automationRuns.ts`, `web/src/lib/app/automationValues.svelte.ts`,
 `web/src/lib/app/automationRunner.ts`, `web/src/lib/api/automationReports.ts`,
-`web/src/lib/components/automations/`, and, for what the picker draws, a
+`web/src/lib/components/automations/`, `web/src/lib/models/expressionDocument.ts`
+and `web/src/lib/editor/userMentionNode.ts` (the expression field's
+document and mention, DR-0069), and, for what the picker draws, a
 view's block preview (`web/src/lib/components/view/ViewBlockPreview.svelte`,
 `viewPreviews.ts`) and the property table's value display
 (`web/src/lib/components/page/PropertyValueDisplay.svelte`). Related specs:
@@ -44,6 +46,9 @@ page a list of its blocks, both read and written inside the page's own
 update, and why a list fires on what it reads and on the entries it gets
 and loses, is
 [DR-0066](../../docs/design/0066-automations-read-the-pages-own-blocks.md).
+Why an expression names a user by their id, `user("<id>")`, shown in the
+expression field as the mention a page shows, is
+[DR-0069](../../docs/design/0069-users-in-expressions.md).
 
 ## Actors
 
@@ -684,7 +689,44 @@ and loses, is
   as `[]` followed by its item's type with no article (`[]text`,
   `[]whole number`, `[][]text`, `[]{ checked: boolean, label: text }`),
   and `[]anything` when its item's type is not known; every other type
-  keeps its words (`a whole number`, `text`, `an object`).
+  keeps its words (`a whole number`, `text`, `a user`, `an object`).
+- **FR-AUTO-107** The system shall give an expression `user("<id>")`, a
+  user of the workspace written by their id, as a user: of the type a
+  user variable has, fitting wherever one fits. The checker shall refuse
+  an id not written there as text in the form of a user's id (a UUID in
+  lower case), and say so at the argument, with how to write a user: by
+  picking one; a run given anything else (text that is no such id,
+  nothing) shall give nothing rather than fail. A value of the automation
+  named `user` stays a name (DR-0069).
+- **FR-AUTO-108** The system shall compare users by their id (`==`,
+  `!=`, a list's `has`), and give every list `contains`, meaning `has`
+  (`assignees.contains(user("<id>"))`, `!tags.contains("x")`); a value
+  that is not there contains nothing (DR-0069).
+
+### Users in the expression field (DR-0069)
+
+The expression field is an editor of the expression's text in which each
+`user("<id>")` is shown as the mention a page shows; what is stored stays
+the text (`FR-AUTO-107`).
+
+- **FR-AUTO-109** When a writer types `@` in an
+  expression, outside text and a comment, or picks the suggestion
+  `user(`, the system shall list the workspace's users, the writer first,
+  narrowed by the names that hold what is typed after the `@`; picking one
+  shall show the user as a mention, as a page shows one, and write
+  `user("<id>")` in the expression, in place of a `user(` written just
+  before the `@` and of a `)` just after what is typed.
+- **FR-AUTO-110** The system shall show each
+  `user("<id>")` of an expression, to a writer and a reader, as a mention
+  with the user's current name, or `@unknown user` for an id no user has:
+  a user's rename changes the mention and never the expression, copying and pasting a mention carries its id, and the
+  problems marked (`FR-AUTO-049`) and the suggestions offered land on the
+  same text across a mention as without one.
+- **FR-AUTO-111** When a writer's expression field cannot load its
+  editor, the system shall say so below the field, which keeps showing
+  the expression, with a way to try again, and try again when the device
+  is back online; when trying again fails too, it shall say to reload the
+  page and offer to reload it.
 
 ## Non-functional requirements
 
@@ -782,6 +824,65 @@ and loses, is
 - `FR-AUTO-049` — `ExpressionField.test.ts` (the list, the arrow keys,
   Enter, Escape kept from the dialog, no list on an empty place, problems
   marked and said after a pause or on leaving, nothing for a sound one).
+- `FR-AUTO-107` — `users_are_written_by_their_id` in
+  `src/dsl/service/check.rs` (a user's type and value, where a user and a
+  list of users are needed, a value named `user` beside the function; an
+  id that is no UUID, one in upper case, a name, nothing, and text built
+  there each refused at the argument; no argument and a number refused at
+  the call; each giving nothing when run anyway);
+  `every_entry_gives_what_the_catalog_says` and
+  `every_entry_takes_a_value_that_is_not_there` (refused, and nothing at
+  run time); `a_user_is_offered_by_their_id_first_where_one_is_expected`
+  in `src/dsl/service/complete.rs` (`user(` first where a user is
+  expected, never after a `.`).
+- `FR-AUTO-108` — `users_compare_by_id_and_lists_contain_them` in
+  `src/dsl/service/check.rs` (`==`, `!=`, `has`, and `contains` on users,
+  on text, times (one of the list and one parsed), numbers (a whole
+  number and the same as a decimal, both ways), and a mapped list, `!`, nothing containing
+  nothing, typed and run; a list given an item of another type refused);
+  `a_call_nothing_fits_is_an_error_on_the_call` (both forms of `contains`
+  named); `after_a_chain_its_type` and
+  `a_user_is_offered_by_their_id_first_where_one_is_expected` in
+  `src/dsl/service/complete.rs` (`contains` after a list).
+- `FR-AUTO-107`, `FR-AUTO-108` — through WASM, "names a user by their id
+  and finds them in a list" in `web/src/lib/models/automations.test.ts`
+  (both catalog entries, a user's type named `a user`, the comparisons and
+  `contains`, a malformed id refused at its text, `user(` offered first);
+  `[]user` in "names a list's type as [] and its item's" (`FR-AUTO-100`).
+- `FR-AUTO-109`, `FR-AUTO-110` (DR-0069) —
+  `web/src/lib/models/expressionDocument.test.ts` (an expression read
+  into mentions and back unchanged; `user(` inside text, a comment, after
+  a name character, or after a `.` kept as text; places before, inside,
+  and after a mention, measured by the call it writes; the `@` being
+  typed); `users.test.ts` (`userMentionOptions`: the writer first, names
+  only when asked); `ExpressionField.test.ts` (the behaviours of
+  `FR-AUTO-049` kept; `@` listing the users, the writer first, narrowed by
+  name and not by id, nothing said while one is picked, and Enter writing
+  `user("<id>")`; the suggestion `user(` and a typed `user(@` picking a
+  user; `user(@)` written as `user("<id>")`, and `myuser(@` and
+  `x.user(@` keeping their call; the arrows left to the caret when no user is found; a mention
+  from a stored expression, in the static line too, a rename changing the
+  mention and not the expression, `@unknown user` to a reader and a
+  writer, a problem marked on a mention and after it; a value the owner
+  hands it shown and not told back; the editor dropped when disabled and
+  loaded when enabled); `AutomationsPage.test.ts` (expressions written
+  through the field's editor, a reader's static line, a removed condition's
+  field showing the next one); and `ExpressionField.browser.test.ts` in
+  Chromium (`@`, a filter, the arrows, and Enter giving a mention and
+  `user("<id>")`; Backspace removing a mention whole and the arrows
+  stepping over it; a suggestion and a problem after a mention on the
+  right text; Escape closing the list only; a new line at the end; a
+  pasted `user("<id>")` becoming a mention and a copied one its id; a
+  pasted HTML mention one only with a user's id; pasted and dropped line
+  breaks kept; a mention dragged inside the field moved once; undo and
+  redo, and undo of a pick written over `user(`). Running app: a condition
+  `assignees.contains(@user)` written by picking, saved, and shown with
+  the user's new name after a rename.
+- `FR-AUTO-111` (DR-0069) — `ExpressionField.test.ts`: the expression
+  kept shown and Retry loading the editor, which takes the focus; a retry
+  that fails too offering Reload on the same, still focused, button; a
+  load again when back online; nothing said for a disabled field, which
+  loads its editor once enabled.
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration
@@ -1175,7 +1276,8 @@ and loses, is
   and after a change (reordered, one added, one taken out), and a
   definition that writes only blocks' fields (10,000 rounds found none,
   2026-12-04). The list and number functions (`FR-AUTO-101`–`FR-AUTO-106`)
-  are among the tokens and the sound expressions, and
+  and `user` with ids well and badly written (`FR-AUTO-107`,
+  `FR-AUTO-108`) are among the tokens and the sound expressions, and
   `random_arguments_never_panic_and_end` in `src/dsl/service/lists.rs`
   runs each with seeded extreme, mixed, missing, and wrong arguments and
   lambdas (a 999-item list sorted, by a key, and without repeats among

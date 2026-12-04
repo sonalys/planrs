@@ -30,7 +30,7 @@ pub(super) enum Form {
 pub(super) enum Class {
     /// Every type.
     Any,
-    /// Text, or a value held as text: a link, a colour, a page, a member.
+    /// Text, or a value held as text: a link, a colour, a page, a user.
     Text,
     /// A whole number or a number.
     Number,
@@ -144,6 +144,8 @@ pub(super) enum Returns {
     Mean,
     /// The smallest or largest of them: of their type (FR-AUTO-101).
     Extreme,
+    /// A user of the workspace (FR-AUTO-107).
+    User,
 }
 
 /// One parameter of a [`Function`].
@@ -280,6 +282,10 @@ const YMDHM: &[Param] = &[
     param("minute", Class::Integer),
 ];
 const SECONDS: &[Param] = &[param("seconds", Class::Integer)];
+
+/// The name and id of the function that gives a user by their id, which
+/// takes only an id written there (FR-AUTO-107).
+pub(super) const USER: &str = "user";
 
 static FUNCTIONS: &[Function] = &[
     entry(
@@ -686,6 +692,26 @@ static FUNCTIONS: &[Function] = &[
         "Whether the text contains the part.",
         TEXT_PART,
         Returns::Boolean,
+    ),
+    // FR-AUTO-108: `contains` on a list is `has`.
+    entry(
+        "contains_item",
+        "contains",
+        Form::Call,
+        "contains the item",
+        "Whether the list has the item: assignees.contains(user(\"…\")).",
+        LIST_ITEM,
+        Returns::Boolean,
+    ),
+    // FR-AUTO-107: a user by the id the field writes when one is picked.
+    entry(
+        USER,
+        USER,
+        Form::Call,
+        "the user",
+        "The user of that id, written by typing @ and picking one: user(\"…\").",
+        &[param("id", Class::Text)],
+        Returns::User,
     ),
     entry(
         "starts_with",
@@ -1565,6 +1591,7 @@ pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String 
         (Returns::Float | Returns::Number, _) => Type::Float.name(),
         (Returns::Time, _) => Type::Time.name(),
         (Returns::Duration, _) => Type::Duration.name(),
+        (Returns::User, _) => Type::User.name(),
         (Returns::Item, Some(Type::List { item: Some(item) })) => item.name(),
         (Returns::Item, _) => "an item".to_owned(),
         (Returns::Same, Some(first)) if value_index(function) == Some(0) && *first != Type::Any => {
