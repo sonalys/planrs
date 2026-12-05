@@ -695,6 +695,11 @@ style panel for the selection, and zoom controls in a corner.
   `FR-CANVAS-041`), the system shall show that page's entries of it, read
   only, and follow their changes, as a view of that checklist does, and
   shall write nothing to this page or that one through it.
+- **FR-CANVAS-207** When a writer adds the first entry of a checklist
+  object whose canvas the page no longer holds (another person removed it
+  meanwhile), the system shall refuse the entry, write nothing, and tell
+  the writer which entry could not be added (`FR-CHECK-057`), instead of
+  dropping it without a word.
 - **FR-CANVAS-188** While the viewer cannot write the page, or the canvas is
   shown in a view on another page, a block object's content shall change
   nothing: no cell, entry, value, address, or chosen block can be changed
@@ -1058,6 +1063,13 @@ style panel for the selection, and zoom controls in a corner.
   `pageSections.svelte.ts`); `deepClone.test.ts` keys a duplicated page's
   canvas checklist block to the copy of its object, with its entries, and
   leaves no empty checklist block of the original in the copy.
+- `FR-CANVAS-207` — in `src/crdt.rs`,
+  `a_first_entry_into_a_canvas_that_is_gone_is_refused`: `add_blocks`
+  refuses a call none of whose blocks can go where they are to lie
+  (`ParentNotShown`), writing nothing, and still leaves orphans out of a
+  call that adds others; `checklistEntryBlocks.test.ts` ("refuses a first
+  entry into a canvas the page no longer holds") shows "Could not add" with
+  the entry's text and sends no update.
 - `FR-CANVAS-206` — `checklistEntryBlocks.test.ts` ("reads an object
   another page owns from that page, read only, and writes nothing") reads
   it from its owner's page as a view and refuses a write

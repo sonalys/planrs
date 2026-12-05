@@ -343,6 +343,24 @@ describe('a canvas checklist object', () => {
     )
   })
 
+  // FR-CANVAS-207
+  it('refuses a first entry into a canvas the page no longer holds, and says which entry', async () => {
+    const object = newDocumentId()
+    const canvas = newSectionId()
+    const first = canvasPage(object, canvas)
+    // Another person removed the canvas: the device's copy no longer holds
+    // it, while the screen still shows it.
+    first.document.removeBlockTrees(JSON.stringify([canvas]))
+
+    addFirst(object, '<p>Late</p>')
+
+    await vi.waitFor(() =>
+      expect(noticesState.editorError).toContain('Could not add "Late"'),
+    )
+    expect(first.sent).toHaveLength(0)
+    expect(readBlock(first.document, object)).toBeNull()
+  })
+
   // FR-CANVAS-206
   it('reads an object another page owns from that page, read only, and writes nothing', async () => {
     const object = newDocumentId()
