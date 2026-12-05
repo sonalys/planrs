@@ -1011,6 +1011,38 @@ fn definitions() -> Vec<Fixture> {
             "tolerated-mark-over-blocks",
             "<b><p>x</p><ul><li><p>y</p></li></ul></b><i><p>z</p><quote><p>w</p></quote></i>",
         ),
+        // Whitespace-only text inside a mark is judged by the element
+        // around the mark: where that element holds blocks, it is
+        // formatting.
+        value(
+            "tolerated-mark-over-whitespace-and-blocks",
+            "<b> <p>x</p>\n\t<ul><li><p>y</p></li></ul> </b><quote><i>\n<p>z</p>\r\n</i></quote>",
+        ),
+        // Text inside a mark, loose beside a block, reads as a paragraph of
+        // its own, marked.
+        value(
+            "misfit-mark-over-loose-text-and-block",
+            "<b>loose<p>x</p>tail</b><quote><i>a<p>b</p></i></quote>",
+        )
+        .not_canonical(),
+        // An element the format does not list inside a mark is a child of
+        // the element around the mark, as if the mark were not there,
+        // holding no mark itself; the text inside it carries the mark.
+        value(
+            "unknown-mark-over-unlisted-element",
+            "<b><x-block>t</x-block><p>x</p></b><p><i>a<x-inline>b</x-inline>c</i></p>",
+        )
+        .not_canonical(),
+        // A mark of the wrong type over blocks reads as no mark, whatever
+        // it spans.
+        value(
+            "tolerated-wrong-type-mark-over-blocks",
+            concat!(
+                r#"<color value="red"><p>x</p></color>"#,
+                r#"<link title="t"><ul><li><p>y</p></li></ul></link>"#,
+                r#"<_--i json="1"><quote><p>z</p></quote></_--i>"#,
+            ),
+        ),
         // Depth: the label's limit, and too deep only as it reads (text
         // loose in a list reads two levels deeper, as an item's paragraph).
         value("nesting-quotes-deepest-in-label", &quotes(DEEPEST_QUOTES - 1)).in_label(),
