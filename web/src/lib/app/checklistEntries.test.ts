@@ -234,4 +234,3 @@ describe('Enter in an empty new-entry row', () => {
     expect(sections.added).toEqual([])
   })
 })
-

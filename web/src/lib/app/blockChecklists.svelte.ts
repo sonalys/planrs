@@ -423,4 +423,3 @@ export function setChecklistEntryFields(
     }).refused === null
   )
 }
-
