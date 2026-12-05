@@ -74,7 +74,6 @@ function setup(options: {
     draft: null,
     supported: true,
     labelName: 'Label',
-    editor: null,
     dragKey: null,
     drop: null,
     dropActive: false,
@@ -98,7 +97,6 @@ function setup(options: {
     }),
     onToggle: () => {},
     onSaveLabel: () => {},
-    onEdit: () => {},
     onRemove: () => {},
     onEnterItem: () => {},
     onDraftEnter: () => {},
@@ -113,7 +111,6 @@ function setup(options: {
     onSlotDragOver: () => {},
     onSlotDrop: () => {},
     onReorderKeydown: () => {},
-    editorPanel: undefined as never,
   })
 }
 

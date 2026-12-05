@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { CellContext, HeaderContext } from '@tanstack/svelte-table'
   import PageCanvas from './PageCanvas.svelte'
-  import PageChecklistEntryEditor from './PageChecklistEntryEditor.svelte'
   import PageTableAddColumn from './PageTableAddColumn.svelte'
   import PageTableCell from './PageTableCell.svelte'
   import PageTableCellSetup from './PageTableCellSetup.svelte'
@@ -31,10 +30,6 @@
     navigateChecklistDraft,
     setChecklistDraftLabel,
   } from '@/lib/app/checklistEntries.svelte'
-  import {
-    checklistEntryEditorState,
-    openEditChecklistEntryEditor,
-  } from '@/lib/app/checklistEntryEditor.svelte'
   import {
     addChecklistItemAfter,
     checklistItemsState,
@@ -200,7 +195,6 @@
 
 {#snippet viewSourceEditorPanel()}<PageViewSourceEditor />{/snippet}
 
-{#snippet checklistEntryEditorPanel()}<PageChecklistEntryEditor />{/snippet}
 
 {#snippet canvasBlock(section: PageSectionEntry)}<PageCanvas {section} />{/snippet}
 
@@ -304,8 +298,6 @@
   tableColumnEditor={tableColumnEditorPanel}
   tableCellSetup={tableCellSetupPanel}
   viewSourceEditor={viewSourceEditorPanel}
-  checklistEntryEditor={checklistEntryEditorState.checklistEntryEditor}
-  checklistEntryEditorPanel={checklistEntryEditorPanel}
   {addChecklistItemAfter}
   {addSectionAfter}
   {addSectionBefore}
@@ -336,7 +328,6 @@
     void backspaceEmptyChecklistEntry(sectionId, item)}
   {handleChecklistReorderKeydown}
   {handleNewSectionKeydown}
-  {openEditChecklistEntryEditor}
   {pageSectionLabel}
   {removeChecklistItem}
   {cutChecklistSelection}

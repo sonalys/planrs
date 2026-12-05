@@ -66,20 +66,6 @@ interface ChecklistEntryField {
   type: string
 }
 
-export interface ChecklistEntryEditor {
-  mode: 'new' | 'edit'
-  key: string | null
-  index: number | null
-  targetId: DocumentId | null
-  loading: boolean
-  fields: ChecklistEntryField[]
-  label: string
-  done: string
-  newPropertyOpen: boolean
-  newPropertyName: string
-  error: string
-}
-
 export function checklistEntryValue(
   values: Record<string, unknown> | undefined,
   path: string,
@@ -98,14 +84,6 @@ export function checklistEntryValue(
     if (value !== undefined) return value
   }
   return values[path]
-}
-
-/** Typed boolean property value written for a checklist checked state. */
-export function checklistDoneProperty(value: boolean): {
-  type: 'boolean'
-  value: boolean
-} {
-  return { type: 'boolean', value }
 }
 
 /** Whether an inline checklist edit would rewrite the value it already has. */

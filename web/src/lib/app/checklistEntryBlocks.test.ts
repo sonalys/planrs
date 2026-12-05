@@ -46,9 +46,6 @@ const {
   setChecklistEntryFields,
   setChecklistList,
 } = await import('./blockChecklists.svelte')
-const { checklistEntryEditorState, openEditChecklistEntryEditor } = await import(
-  './checklistEntryEditor.svelte'
-)
 const { checklistEntriesState, handleChecklistDraftEnter } = await import(
   './checklistEntries.svelte'
 )
@@ -548,14 +545,6 @@ describe('an entry stored pointing at a page', () => {
     expect(copy.sent).toHaveLength(1)
     expect(JSON.parse(copy.document.references())).toEqual({})
     expect(made).toEqual({ local: 0, batches: 0 })
-  })
-
-  // FR-CHECK-091: an entry block points at no page, so it has no editor.
-  it('opens no editor for an entry block', () => {
-    checklistPage(['<p>One</p>'])
-    checklistEntryEditorState.checklistEntryEditor = null
-    openEditChecklistEntryEditor(row('e1'))
-    expect(checklistEntryEditorState.checklistEntryEditor).toBeNull()
   })
 })
 

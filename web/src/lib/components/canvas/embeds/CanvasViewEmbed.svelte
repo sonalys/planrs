@@ -95,7 +95,6 @@
   <PageViewTableCell config={args.config} context={args.context} />
 {/snippet}
 
-{#snippet noPanel()}{/snippet}
 
 <div
   class="canvas-view-embed"
@@ -142,7 +141,6 @@
           draft={null}
           supported={checklistItemsState.checklistSupported}
           labelName={checklistItemsState.checklistLabelName}
-          editor={null}
           dragKey={null}
           drop={null}
           dropActive={false}
@@ -163,7 +161,6 @@
           onToggle={ignore}
           onIndent={ignore}
           onSaveLabel={ignore}
-          onEdit={ignore}
           onRemove={ignore}
           onEnterItem={() => undefined}
           onDraftEnter={() => undefined}
@@ -179,7 +176,6 @@
           onSlotDragOver={ignore}
           onSlotDrop={ignore}
           onReorderKeydown={ignore}
-          editorPanel={noPanel}
         />
       {:else if target.block.type === 'text' || target.block.type === 'heading'}
         <!-- FR-SECTION-080: a text block or heading of another page,

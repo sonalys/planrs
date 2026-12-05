@@ -1,10 +1,6 @@
 import { tick } from 'svelte'
 import { accessState, requirePageWrite } from './access.svelte'
 import { cellSetupState, closeTableCellSetup } from './cellSetup.svelte'
-import {
-  checklistEntryEditorState,
-  closeChecklistEntryEditor,
-} from './checklistEntryEditor.svelte'
 import { connectionState } from './connection.svelte'
 import { dialogsState, emojiDrawer } from './dialogs.svelte'
 import { layoutState } from './layout.svelte'
@@ -74,8 +70,6 @@ export function togglePageReorderMode(): void {
   }
   // Arrange mode makes section content inert; close any open inline editor
   // first so it does not stay half-active underneath the layout mode.
-  if (checklistEntryEditorState.checklistEntryEditor)
-    closeChecklistEntryEditor()
   if (tableColumnsState.tableColumnEditor) closeTableColumnEditor()
   tableColumnsState.tableColumnMenu = null
   if (cellSetupState.tableCellSetup) closeTableCellSetup()
@@ -273,7 +267,6 @@ export function arrangeShortcutsBlocked(): boolean {
       trashState.trashOpen ||
       pagePropertiesState.editingProperty ||
       viewSourceState.viewSourceEditor ||
-      checklistEntryEditorState.checklistEntryEditor ||
       tableColumnsState.tableColumnEditor ||
       cellSetupState.tableCellSetup ||
       tableCellsState.tableCellEdit ||

@@ -63,7 +63,6 @@ function setup(
   const onToggle = vi.fn()
   const onIndent = vi.fn()
   const onSaveLabel = vi.fn()
-  const onEdit = vi.fn()
   const onRemove = vi.fn()
   const onEnterItem = vi.fn()
   const onDraftEnter = vi.fn()
@@ -76,14 +75,12 @@ function setup(
   const onSlotDragOver = vi.fn()
   const onSlotDrop = vi.fn()
   const onDragStart = vi.fn()
-  const editorPanel = vi.fn()
 
   const result = render(ChecklistBlock, {
     items,
     draft: options.draft ?? null,
     supported: options.supported ?? true,
     labelName: 'Checklist item',
-    editor: null,
     dragKey: null,
     drop: null,
     dropActive: options.dropActive ?? false,
@@ -104,7 +101,6 @@ function setup(
     onToggle,
     onIndent,
     onSaveLabel,
-    onEdit,
     onRemove,
     onEnterItem,
     onDraftEnter,
@@ -122,7 +118,6 @@ function setup(
     onSlotDragOver,
     onSlotDrop,
     onReorderKeydown,
-    editorPanel,
   })
 
   return {
@@ -131,7 +126,6 @@ function setup(
     onToggle,
     onIndent,
     onSaveLabel,
-    onEdit,
     onRemove,
     onEnterItem,
     onDraftEnter,
@@ -144,7 +138,6 @@ function setup(
     onSlotDragOver,
     onSlotDrop,
     onDragStart,
-    editorPanel,
   }
 }
 
@@ -659,12 +652,11 @@ describe('ChecklistBlock', () => {
     expect(onToggle).toHaveBeenCalledWith(items[0])
   })
 
-  it('opens the entry editor and removes a row', async () => {
-    const { items, onEdit, onRemove } = setup()
+  // FR-CHECK-091: a row offers Remove and no Edit.
+  it('removes a row, and offers no entry editor', async () => {
+    const { items, onRemove } = setup()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Edit entry' }))
-    expect(onEdit).toHaveBeenCalledWith(items[0])
-
+    expect(screen.queryByRole('button', { name: 'Edit entry' })).toBeNull()
     await userEvent.click(
       screen.getByRole('button', { name: 'Remove checklist item' }),
     )
@@ -877,11 +869,10 @@ describe('ChecklistBlock', () => {
 
   // FR-CHECK-010
   it('routes a click in the hidden action area to the action under it', async () => {
-    const { onEdit, onRemove } = setup({
+    const { onRemove } = setup({
       items: [item({ loaded: true })],
     })
     const row = screen.getByRole('listitem')
-    const edit = screen.getByRole('button', { name: 'Edit entry' })
     const remove = screen.getByRole('button', {
       name: 'Remove checklist item',
     })
@@ -902,15 +893,13 @@ describe('ChecklistBlock', () => {
         left,
         toJSON: () => ({}),
       }) as DOMRect
-    vi.spyOn(edit, 'getBoundingClientRect').mockReturnValue(
-      rect(100, 122, 0, 22),
-    )
     vi.spyOn(remove, 'getBoundingClientRect').mockReturnValue(
       rect(122, 144, 0, 22),
     )
 
+    // Beside the action, nothing runs.
     await fireEvent.click(row, { clientX: 110, clientY: 10, detail: 1 })
-    expect(onEdit).toHaveBeenCalledOnce()
+    expect(onRemove).not.toHaveBeenCalled()
     await fireEvent.click(row, { clientX: 130, clientY: 10, detail: 1 })
     expect(onRemove).toHaveBeenCalledOnce()
 
@@ -1118,9 +1107,8 @@ describe('ChecklistBlock', () => {
     }
   })
 
-  // FR-CHECK-091: an entry block points at no page, so its row offers
-  // Remove and no Edit; a document entry of a list document keeps both.
-  it('offers no edit for an entry block', () => {
+  // FR-CHECK-091: an entry points at no page, so no row offers Edit.
+  it('offers no edit for any entry', () => {
     setup({
       items: [
         item({ label: 'Own', entryBlock: true }),
@@ -1128,7 +1116,7 @@ describe('ChecklistBlock', () => {
       ],
     })
 
-    expect(screen.getAllByRole('button', { name: 'Edit entry' })).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Edit entry' })).toBeNull()
     expect(
       screen.getAllByRole('button', { name: 'Remove checklist item' }),
     ).toHaveLength(2)

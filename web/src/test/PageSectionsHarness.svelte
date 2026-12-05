@@ -166,7 +166,6 @@
     | 'tableColumnEditor'
     | 'tableCellSetup'
     | 'viewSourceEditor'
-    | 'checklistEntryEditorPanel'
   >
 
   const pageProps: HarnessProps = {
@@ -243,7 +242,6 @@
     // svelte-ignore state_referenced_locally
     editorSectionCommands: editorCommands,
     availableNewSectionCommands: () => commands,
-    checklistEntryEditor: null,
     addChecklistItemAfter: () => {},
     addSectionAfter: async (id) => {
       onAddSectionAfter?.(id)
@@ -304,7 +302,6 @@
     handleChecklistReorderKeydown: () => {},
     handleNewSectionKeydown: () => {},
     navigateChecklistDraft: () => {},
-    openEditChecklistEntryEditor: () => {},
     pageSectionLabel: (section) =>
       typeof section === 'string' ? section : section.id,
     removeChecklistItem: async () => {},
@@ -332,7 +329,6 @@
 {#snippet tableColumnEditor()}{/snippet}
 {#snippet tableCellSetup()}{/snippet}
 {#snippet viewSourceEditor()}{/snippet}
-{#snippet checklistEntryEditorPanel()}{/snippet}
 {#snippet canvasBlock(section: PageSectionEntry)}
   <CanvasBlock
     sectionId={section.id}
@@ -372,7 +368,6 @@
   {tableColumnEditor}
   {tableCellSetup}
   {viewSourceEditor}
-  checklistEntryEditorPanel={checklistEntryEditorPanel}
   canvasBlock={realCanvas ? canvasBlock : undefined}
 />
 

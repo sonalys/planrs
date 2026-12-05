@@ -62,7 +62,6 @@ import { arrangeState } from './arrange.svelte'
 import { announceAutomationRuns } from './automationRuns'
 import { authState } from './auth.svelte'
 import { checklistEntriesState } from './checklistEntries.svelte'
-import { closeChecklistEntryEditor } from './checklistEntryEditor.svelte'
 import { endChecklistDrag } from './checklistReorder.svelte'
 import { connectionState } from './connection.svelte'
 import {
@@ -777,7 +776,6 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   pageDocumentState.newPropertyName = ''
   pagePropertiesState.newPropertyValue = ''
   pagePropertiesState.newPropertyType = 'string'
-  closeChecklistEntryEditor()
   checklistEntriesState.checklistDraft = null
   stopReferenceValueSubscriptions()
   referencesState.richTextReferences = {}
@@ -1115,7 +1113,6 @@ export function closeSelectedPage(): void {
   pageDocumentState.newPropertyName = ''
   pagePropertiesState.newPropertyValue = ''
   pagePropertiesState.newPropertyType = 'string'
-  closeChecklistEntryEditor()
   checklistEntriesState.checklistDraft = null
   stopReferenceValueSubscriptions()
   stopReferenceResolvers(true)

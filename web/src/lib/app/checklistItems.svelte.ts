@@ -12,10 +12,6 @@ import {
   setChecklistList,
 } from './blockChecklists.svelte'
 import { beginChecklistDraft } from './checklistEntries.svelte'
-import {
-  checklistEntryEditorState,
-  closeChecklistEntryEditor,
-} from './checklistEntryEditor.svelte'
 import { checklistPasteState } from './checklistPaste'
 import { noticesState, showWarning } from './notices.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
@@ -196,12 +192,6 @@ export async function removeChecklistItem(
         )
       },
     })
-  }
-  if (
-    checklistEntryEditorState.checklistEntryEditor?.mode === 'edit' &&
-    checklistEntryEditorState.checklistEntryEditor.key === item.key
-  ) {
-    closeChecklistEntryEditor()
   }
   // Keep the item document so undo can restore the reference without
   // recreating its label and checked state.

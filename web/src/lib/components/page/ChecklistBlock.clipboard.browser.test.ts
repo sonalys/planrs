@@ -52,7 +52,6 @@ function setup(options: {
     draft: null,
     supported: true,
     labelName: 'Checklist item',
-    editor: null,
     dragKey: null,
     drop: null,
     dropActive: false,
@@ -72,7 +71,6 @@ function setup(options: {
     onToggle: vi.fn(),
     onIndent: vi.fn(),
     onSaveLabel,
-    onEdit: vi.fn(),
     onRemove,
     onEnterItem: vi.fn(),
     onDraftEnter: vi.fn(),
@@ -88,7 +86,6 @@ function setup(options: {
     onSlotDragOver: vi.fn(),
     onSlotDrop: vi.fn(),
     onReorderKeydown: vi.fn(),
-    editorPanel: vi.fn(),
   })
   const editors = () => [
     ...result.container.querySelectorAll<HTMLElement>('.rich-text-content'),

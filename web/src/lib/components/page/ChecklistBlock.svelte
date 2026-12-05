@@ -4,13 +4,11 @@
     unmount,
     untrack,
     type ComponentProps,
-    type Snippet,
   } from 'svelte'
   import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
   import { richTextToPlainText } from '@/lib/editor/richText'
   import type {
     ChecklistDraft,
-    ChecklistEntryEditor,
     ChecklistItemState,
   } from '@/lib/models/checklist'
   import { REDACTED_REASON, REDACTED_REFERENCE } from '@/lib/models/references'
@@ -56,7 +54,6 @@
     draft: ChecklistDraft | null
     supported: boolean
     labelName: string
-    editor: ChecklistEntryEditor | null
     dragKey: string | null
     drop: { index: number } | null
     dropActive: boolean
@@ -84,7 +81,6 @@
     onToggle: (item: ChecklistItemState) => void
     onIndent: (item: ChecklistItemState, direction: -1 | 1) => void
     onSaveLabel: (item: ChecklistItemState, html: string) => void
-    onEdit: (item: ChecklistItemState) => void
     onRemove: (item: ChecklistItemState) => void
     /**
      * A cut removed whole entries and trimmed other labels. The page applies
@@ -120,7 +116,6 @@
     onSlotDragOver: (event: DragEvent, index: number) => void
     onSlotDrop: (event: DragEvent, index: number) => void
     onReorderKeydown: (event: KeyboardEvent, key: string) => void
-    editorPanel: Snippet
   }
 
   let {
@@ -128,7 +123,6 @@
     draft,
     supported,
     labelName,
-    editor,
     dragKey,
     drop,
     dropActive,
@@ -149,7 +143,6 @@
     onToggle,
     onIndent,
     onSaveLabel,
-    onEdit,
     onRemove,
     onCutSelection,
     onEnterItem,
@@ -168,7 +161,6 @@
     onSlotDragOver,
     onSlotDrop,
     onReorderKeydown,
-    editorPanel,
   }: Props = $props()
 
   let checklistElement = $state<HTMLDivElement | null>(null)
@@ -219,7 +211,6 @@
     drop: { index: number } | null
     dropActive: boolean
     reorderable: boolean
-    editor: ChecklistEntryEditor | null
   }
 
   let latest: LatestRows = {
@@ -232,7 +223,6 @@
     drop: null,
     dropActive: false,
     reorderable: true,
-    editor: null,
   }
 
   function refreshLatest(): void {
@@ -246,7 +236,6 @@
       drop,
       dropActive,
       reorderable,
-      editor,
     }
   }
 
@@ -266,7 +255,6 @@
     return {
       row: rowStates.get(item.key) as ChecklistRowState,
       onSaveLabel,
-      onEdit,
       onRemove,
       onEnterItem,
       onBackspaceEmptyItem,
@@ -274,7 +262,6 @@
       onPasteEntries,
       onFocusAdjacent,
       onRegisterSelectionHandle: registerSelectionHandle,
-      editorPanel,
     }
   }
 
@@ -340,7 +327,6 @@
         drop: latest.drop,
         dropActive: latest.dropActive,
         reorderable: latest.reorderable,
-        editor: latest.editor,
         remoteSelections: latest.remoteSelections,
         referenceValues: latest.referenceValues,
         config: rowConfig,
@@ -591,7 +577,6 @@
     if (state.reorderable !== latest.reorderable) {
       state.reorderable = latest.reorderable
     }
-    if (state.editor !== latest.editor) state.editor = latest.editor
   }
 
   function updateSlots(): void {
@@ -849,8 +834,7 @@
       }
       event.preventDefault()
       event.stopPropagation()
-      if (action.dataset.rowAction === 'edit') onEdit(item)
-      else if (action.dataset.rowAction === 'remove') onRemove(item)
+      if (action.dataset.rowAction === 'remove') onRemove(item)
       return
     }
   }

@@ -78,7 +78,6 @@ function setup(
     draft: null,
     supported: true,
     labelName: 'Checklist item',
-    editor: null,
     dragKey: null,
     drop: null,
     dropActive: false,
@@ -98,7 +97,6 @@ function setup(
     onToggle: vi.fn(),
     onIndent: vi.fn(),
     onSaveLabel: vi.fn(),
-    onEdit: vi.fn(),
     onRemove: vi.fn(),
     onEnterItem: vi.fn(),
     onDraftEnter: vi.fn(),
@@ -114,7 +112,6 @@ function setup(
     onSlotDragOver: vi.fn(),
     onSlotDrop: vi.fn(),
     onReorderKeydown: vi.fn(),
-    editorPanel: vi.fn(),
     ...overrides,
   }
   const result = render(ChecklistBlock, props)

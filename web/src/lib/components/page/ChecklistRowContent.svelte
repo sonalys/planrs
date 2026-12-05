@@ -1,6 +1,6 @@
 <script lang="ts">
   import { loadedRichTextEditor } from '@/lib/components/editor/lazyRichTextEditor.svelte'
-  import type { ComponentProps, Snippet } from 'svelte'
+  import type { ComponentProps } from 'svelte'
   import { remoteSelectionRects } from '@/lib/collab/textSelection'
   import { isRichTextEmpty } from '@/lib/editor/richText'
   import type { ChecklistItemState } from '@/lib/models/checklist'
@@ -23,7 +23,6 @@
   interface Props {
     row: ChecklistRowState
     onSaveLabel: (item: ChecklistItemState, html: string) => void
-    onEdit: (item: ChecklistItemState) => void
     onRemove: (item: ChecklistItemState) => void
     onEnterItem: (item: ChecklistItemState) => 'keep' | undefined
     onBackspaceEmptyItem?: (item: ChecklistItemState) => void
@@ -42,13 +41,11 @@
       key: string,
       handle: RichTextSelectionHandle | null,
     ) => void
-    editorPanel: Snippet
   }
 
   let {
     row,
     onSaveLabel,
-    onEdit,
     onRemove,
     onEnterItem,
     onBackspaceEmptyItem,
@@ -56,7 +53,6 @@
     onPasteEntries,
     onFocusAdjacent,
     onRegisterSelectionHandle,
-    editorPanel,
   }: Props = $props()
 
   const RichTextEditor = $derived(loadedRichTextEditor())
@@ -164,23 +160,8 @@
 </div>
 {#if editable}
   <div class="check-row-actions">
-    <!-- FR-CHECK-091: an entry block holds its own values and points at no
-         page, so it has nothing to edit; a document entry of a list
-         document (a canvas checklist object's) picks its page here. -->
-    {#if !item.entryBlock}
-      <button
-        type="button"
-        class="row-action check-entry-props"
-        class:active={row.editor?.mode === 'edit' && row.editor.key === item.key}
-        data-touch-drag-ignore
-        data-row-action="edit"
-        title="Edit entry"
-        aria-label="Edit entry"
-        onclick={() => onEdit(item)}
-      >
-        <Icon name="pencil" />
-      </button>
-    {/if}
+    <!-- FR-CHECK-091: an entry holds its own values and points at no page,
+         so it has nothing to edit but its label, in place. -->
     <button
       class="row-action"
       data-touch-drag-ignore
@@ -207,9 +188,6 @@
       </button>
     {/if}
   </div>
-{/if}
-{#if row.editor?.mode === 'edit' && row.editor.key === item.key}
-  <div class="checklist-row-editor">{@render editorPanel()}</div>
 {/if}
 {#snippet failed()}
   <BlockPlaceholder
