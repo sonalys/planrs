@@ -468,7 +468,7 @@ fn loaded_copy(entry: &mut Entry) -> LoadedDocument {
         .encoded
         .get_or_insert_with(|| entry.document.encode_state().into())
         .clone();
-    LoadedDocument::new(state, entry.last_event_id)
+    LoadedDocument::new(state, entry.last_event_id, entry.document.declared_page())
 }
 
 impl<S: DocumentStore> DocumentCache<S> {
