@@ -494,6 +494,10 @@ pub const SECTIONS_ROOT: &str = "map:sections";
 /// properties by id from DR-0068 package 6a ([`property_ids`]).
 pub const PROPERTIES_ROOT: &str = "map:properties";
 
+/// The bridge between Yrs and the rich-text format's tree (DR-0068 (b),
+/// package 4a).
+mod rich_text_bridge;
+
 mod property_ids;
 pub use property_ids::{
     PAGES_BY_ID, PROPERTY_ID_NAMESPACE, PROPERTY_NAMES_ROOT, PropertyById, SYSTEM_PROPERTY_KEYS,
