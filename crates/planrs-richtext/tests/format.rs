@@ -998,6 +998,13 @@ fn the_vocabulary_adopts_no_reserved_name() {
             every.push(("mark key", key));
         }
     }
+    // The walk reaches attributes and mark keys, not only the top names.
+    for (what, name) in [("attribute", "level"), ("mark key", "href")] {
+        assert!(
+            every.contains(&(what, name.to_owned())),
+            "{what} {name} is checked"
+        );
+    }
     for (what, name) in &every {
         assert!(!name.starts_with("x-"), "{what} {name:?} starts with x-");
         assert!(
@@ -1046,10 +1053,12 @@ fn the_vocabulary_adopts_no_reserved_name() {
         )]);
         assert!(xml.contains(&format!("<{mark}")), "{xml}");
     }
-    // `reserved` states both directions of the disjointness.
+    // `reserved` states each rule checked above, both directions of the
+    // disjointness included.
     let reserved = names["reserved"].as_str().unwrap_or_default();
     for rule in [
         "a name starting with x-",
+        "a name the XML spells with an escape",
         "an element named like a mark",
         "a mark named like an element",
         "a mark key holding --",
