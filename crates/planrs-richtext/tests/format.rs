@@ -954,6 +954,110 @@ fn reserved_and_odd_names_are_escaped() {
     assert_eq!(tree(&xml), stored);
 }
 
+/// Whether the XML spells a name with an escape, as `names.json`'s
+/// `names` states it: a byte other than an ASCII letter, digit, or `-`, a
+/// leading digit or `-`, the empty name, and a name starting with `xml` in
+/// any case.
+fn spelled_with_an_escape(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.is_empty()
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        || bytes[0].is_ascii_digit()
+        || bytes[0] == b'-'
+        || bytes
+            .get(..3)
+            .is_some_and(|start| start.eq_ignore_ascii_case(b"xml"))
+}
+
+#[test]
+fn the_vocabulary_adopts_no_reserved_name() {
+    // DR-0068 (b), (i): `names.json`'s `reserved` holds for every name the
+    // format lists, so the names fixtures and tests give content the format
+    // does not list never change meaning.
+    let names = names_json();
+    let keys = |value: &Value| -> Vec<String> {
+        value
+            .as_object()
+            .map_or_else(Vec::new, |object| object.keys().cloned().collect())
+    };
+    let elements = keys(&names["elements"]);
+    let marks = keys(&names["marks"]);
+    assert!(!elements.is_empty() && !marks.is_empty());
+    let mut every = Vec::new();
+    for element in &elements {
+        every.push(("element", element.clone()));
+        for attr in keys(&names["elements"][element]["attributes"]) {
+            every.push(("attribute", attr));
+        }
+    }
+    for mark in &marks {
+        every.push(("mark", mark.clone()));
+        for key in keys(&names["marks"][mark]["keys"]) {
+            every.push(("mark key", key));
+        }
+    }
+    for (what, name) in &every {
+        assert!(!name.starts_with("x-"), "{what} {name:?} starts with x-");
+        assert!(
+            !spelled_with_an_escape(name),
+            "{what} {name:?} is spelled with an escape"
+        );
+    }
+    for mark in &marks {
+        assert!(
+            !elements.contains(mark),
+            "a mark named like an element: {mark}"
+        );
+        assert!(!mark.contains("--"), "a mark key holding --: {mark}");
+    }
+    for element in &elements {
+        assert!(
+            !marks.contains(element),
+            "an element named like a mark: {element}"
+        );
+    }
+    // The serializer agrees: each listed name is spelled as itself (an
+    // attribute on an element the format does not list, which keeps every
+    // attribute as written).
+    for element in &elements {
+        let xml = serialize(&[Node::element(element, Attrs::new(), vec![])]);
+        assert!(xml.contains(&format!("<{element}")), "{xml}");
+        let attrs: Attrs = keys(&names["elements"][element]["attributes"])
+            .into_iter()
+            .map(|attr| (attr, json!("v")))
+            .collect();
+        let xml = serialize(&[Node::element("x-attrs", attrs.clone(), vec![])]);
+        for attr in attrs.keys() {
+            assert!(xml.contains(&format!(" {attr}=\"v\"")), "{xml}");
+        }
+    }
+    for mark in &marks {
+        let value = match mark.as_str() {
+            "link" => json!({ "href": "h", "title": null }),
+            "color" => json!({ "value": "#000000" }),
+            _ => json!({}),
+        };
+        let xml = serialize(&[Node::element(
+            "p",
+            Attrs::new(),
+            vec![Node::marked("t", [(mark.clone(), value)].into())],
+        )]);
+        assert!(xml.contains(&format!("<{mark}")), "{xml}");
+    }
+    // `reserved` states both directions of the disjointness.
+    let reserved = names["reserved"].as_str().unwrap_or_default();
+    for rule in [
+        "a name starting with x-",
+        "an element named like a mark",
+        "a mark named like an element",
+        "a mark key holding --",
+    ] {
+        assert!(reserved.contains(rule), "reserved states {rule:?}");
+    }
+}
+
 #[test]
 fn input_is_normalized_as_xml_normalizes_it() {
     assert_eq!(
