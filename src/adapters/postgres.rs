@@ -2386,6 +2386,12 @@ impl DocumentRepository for PostgresRepository {
         .map_err(RepositoryError::storage(
             "Failed to update document properties",
         ))?;
+        // DR-0068 6a-3b: a cached copy was declared from the content type
+        // it was loaded with; one that changed makes the next use load the
+        // document again and declare it from its row as it is now.
+        if properties.get("content_type").is_some() {
+            self.documents.discard([id]);
+        }
 
         row.map(|row| document_summary_from_row(&row)).transpose()
     }

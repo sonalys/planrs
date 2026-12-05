@@ -1677,6 +1677,12 @@ impl DocumentRepository for InMemoryDocumentRepository {
         }
         document.properties = Value::Object(merged);
         document.updated_at = Utc::now();
+        // DR-0068 6a-3b: the copy commands share was declared from the
+        // content type before; the next command restores one declared from
+        // the row as it is now.
+        if updates.contains_key("content_type") {
+            document.live = None;
+        }
         Ok(Some(DocumentSummary {
             id,
             created_at: document.created_at,

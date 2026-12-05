@@ -1011,6 +1011,55 @@ async fn a_page_read_by_id_lists_the_projection_of_its_properties() {
     .await;
 }
 
+// FR-PROP-094, FR-PROP-101 (DR-0068 6a-3b): a REST change of a cached
+// document's content type makes its next use declare it from its row as it
+// is now: a page then reads its properties by id, and a page that becomes
+// another content type by stored key again.
+#[tokio::test]
+async fn a_content_type_changed_while_cached_declares_the_document_again() {
+    with_database(|database| async move {
+        let repository = database.repository.clone().with_pages_by_id(true);
+        let author = UserId::new();
+        let id = DocumentId::new();
+        repository
+            .create_document_with_id(id, &json!({ "content_type": "note" }))
+            .await
+            .unwrap();
+        let (_, state) = page_edit(&first_update(&[("title", json!("Plan"))]), id, |device| {
+            device
+                .create_property(&id.to_string(), "Status", &json!("Open"), 10)
+                .unwrap();
+        });
+        repository.append_update(id, author, &state).await.unwrap();
+        let properties = |loaded: Option<LoadedDocument>| {
+            loaded.unwrap().document().get_properties().unwrap()
+        };
+        let read = properties(repository.load_document(id).await.unwrap());
+        assert!(!read.contains_key("Status"), "a note reads stored keys");
+
+        repository
+            .update_document_properties(id, &json!({ "content_type": "page" }))
+            .await
+            .unwrap();
+        let read = properties(repository.load_document(id).await.unwrap());
+        assert_eq!(read["Status"], json!("Open"));
+        let status = derived_property_id(&id.to_string(), "Status").unwrap();
+        let (update, _) = page_edit(&state, id, |device| {
+            device.set_property_value(&status, &json!("Done")).unwrap();
+        });
+        repository.append_update(id, author, &update).await.unwrap();
+        assert_eq!(listed(&repository, id).await["Status"], json!("Done"));
+
+        repository
+            .update_document_properties(id, &json!({ "content_type": "note" }))
+            .await
+            .unwrap();
+        let read = properties(repository.load_document(id).await.unwrap());
+        assert!(!read.contains_key("Status"));
+    })
+    .await;
+}
+
 // NFR-RELIABILITY-001, DR-0050: an acknowledged update is in the log. A
 // server that stops without writing anything back, as in a crash, loses
 // none of it.

@@ -1085,10 +1085,12 @@ impl<S: DocumentStore> DocumentCache<S> {
         flushed
     }
 
-    /// Forgets purged documents without writing them back
-    /// (`NFR-RELIABILITY-013`). A request still using one finds it gone in
-    /// the store; the store's `created_at` check keeps a stale copy off a
-    /// new document that reuses the id.
+    /// Forgets documents without writing them back: purged ones
+    /// (`NFR-RELIABILITY-013`), and one whose content type changed, which
+    /// the next use loads and declares again (DR-0068 6a-3b); every update
+    /// a cached copy holds is in the log already. A request still using one
+    /// finds a purged one gone in the store; the store's `created_at` check
+    /// keeps a stale copy off a new document that reuses the id.
     pub(crate) fn discard(&self, ids: impl IntoIterator<Item = DocumentId>) {
         let mut index = self.index();
         for id in ids {

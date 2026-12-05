@@ -127,6 +127,7 @@ impl WorkspaceCore {
         // document held rebuilds its row from it, even one that changes no
         // property.
         self.rows_replaced = self.documents.keys().cloned().collect();
+        self.redeclare_documents()?;
 
         // The projection answers document and folder queries only. Other
         // grants (a workspace admin's `system` relation, or a relation kind
@@ -149,6 +150,32 @@ impl WorkspaceCore {
         self.role = role;
         self.offline_set = offline_set;
         self.rebuild_access()?;
+        Ok(())
+    }
+
+    /// Builds again, from its state, each document held whose declaration
+    /// its row no longer gives (DR-0068 6a-3b): a row whose content type
+    /// changed is declared as it is now, or no longer.
+    fn redeclare_documents(&mut self) -> Result<(), String> {
+        for (id, document) in &mut self.documents {
+            let row = row_properties(self.graphql.document(id)?.as_ref());
+            if new_document(self.pages_by_id, id, &row)?.declared_page() == document.declared_page()
+            {
+                continue;
+            }
+            // Its own state, so applied as it is, unchecked.
+            let mut fresh = CrdtDocument::rebuild(&document.encode_state());
+            fresh
+                .declare_from_row(
+                    self.pages_by_id,
+                    id,
+                    row.get("content_type").and_then(Value::as_str),
+                )
+                .map_err(|error| error.to_string())?;
+            // The row is rebuilt at the next update (`rows_replaced`).
+            fresh.take_properties_changed();
+            *document = fresh;
+        }
         Ok(())
     }
 
@@ -916,6 +943,46 @@ mod tests {
         let mut dark = WorkspaceCore::new();
         assert!(dark.restore(&core.snapshot().unwrap()));
         assert!(!dark.documents[&page.to_string()].reads_properties_by_id());
+    }
+
+    // FR-PROP-094, FR-PROP-101 (DR-0068 6a-3b): an import that changes a
+    // held document's content type declares it again from its row as it is
+    // now, keeping its state; its next update rebuilds the row from it.
+    #[test]
+    fn an_import_that_changes_a_content_type_declares_the_document_again() {
+        let id = DocumentId::new();
+        let page_id = id.to_string();
+        let mut core = WorkspaceCore::new();
+        core.pages_by_id = true;
+        let import = |core: &mut WorkspaceCore, content_type: &str| {
+            core.import_workspace(
+                &serde_json::to_string(&[document(id, content_type)]).unwrap(),
+                "[]",
+                "member",
+                "[]",
+            )
+            .unwrap();
+        };
+        import(&mut core, "note");
+        let mut device = CrdtDocument::default();
+        device.declare_page(&page_id).unwrap();
+        let status = device
+            .create_property(&page_id, "Status", &json!("Open"), 10)
+            .unwrap();
+        core.apply_update(&page_id, &device.encode_state()).unwrap();
+        assert!(!core.documents[&page_id].reads_properties_by_id());
+        assert!(row(&core, id).get("Status").is_none());
+
+        import(&mut core, "page");
+        assert!(core.documents[&page_id].reads_properties_by_id());
+        let update = edit(&mut device, |device| {
+            device.set_property_value(&status, &json!("Done")).unwrap();
+        });
+        core.apply_update(&page_id, &update).unwrap();
+        assert_eq!(row(&core, id)["Status"], json!("Done"));
+
+        import(&mut core, "note");
+        assert!(!core.documents[&page_id].reads_properties_by_id());
     }
 
     // FR-PROP-094, FR-PROP-092, FR-PROP-101 (DR-0068 6a-3b): the cases the
