@@ -1073,7 +1073,9 @@ style panel for the selection, and zoom controls in a corner.
   checklist at the top of the page, the same on both.
 - `FR-CANVAS-188` — `CanvasBlock.test.ts` hands `canWrite` false to the
   content of a reader, a view, and a locked object; each embed's test draws
-  it read-only.
+  it read-only; `canvasSections.svelte.test.ts` finds a block object of a
+  canvas a view shows read only to the checklist writers
+  (`isReadOnlyView` in `pageSections.svelte.ts`).
 - `FR-CANVAS-189` — `CanvasBlock.test.ts` ignores Delete, Backspace, a tool
   letter, the arrows, Enter, and Ctrl+A inside the content, and returns the
   focus and the selection on an Escape the content does not use.

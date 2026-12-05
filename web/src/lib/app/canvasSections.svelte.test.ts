@@ -130,6 +130,7 @@ const { workspace } = await import('./connection.svelte')
 const { documentsState, documentSummary } = await import('./documents.svelte')
 const {
   findPageSection,
+  isReadOnlyView,
   pageSectionIndex,
   pageSectionsState,
   savePageSection,
@@ -396,6 +397,9 @@ describe('virtual sections of block objects', () => {
     }
     expect(canvasSectionEntry(s.viewedCanvasTable)).toBeNull()
     expect(canvasSectionEntry(s.viewedCanvasChecklist)?.viewed).toBe(true)
+    // FR-CANVAS-188: changes nothing, as a view does; this page's own do.
+    expect(isReadOnlyView(s.viewedCanvasChecklist)).toBe(true)
+    expect(isReadOnlyView(s.checklist)).toBe(false)
   })
 
   // DR-0057

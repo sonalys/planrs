@@ -174,10 +174,12 @@ export function pageSectionLabel(
  * FR-CHECK-046, DR-0037: a view presents another page's content and is
  * read-only for everyone, whatever their access to the source. A pasted or
  * unlinked checklist is a checklist block of this page (FR-CHECK-041) and
- * stays editable.
+ * stays editable. FR-CANVAS-141, FR-CANVAS-188: so is a block object of a
+ * canvas that a view of this page shows.
  */
 export function isReadOnlyView(sectionId: string | null | undefined): boolean {
   if (!sectionId) return false
+  if (canvasSectionEntry(sectionId)?.viewed) return true
   return findPageSection(sectionId)?.type === 'view'
 }
 
