@@ -1,4 +1,4 @@
-import { tick } from 'svelte'
+import { tick, untrack } from 'svelte'
 import {
   applyAwarenessUpdate,
   Awareness,
@@ -13,7 +13,7 @@ import {
   DocumentSocket,
   type SocketStatus,
 } from '@/lib/api/socket'
-import { loadedCopy } from '@/lib/api/pageDeclaration'
+import { declareFromRow, loadedCopy } from '@/lib/api/pageDeclaration'
 import {
   errorText,
   parseSnapshot,
@@ -904,6 +904,30 @@ function scheduleSnapshotRefresh(): void {
     refreshSnapshot()
   })
 }
+
+/**
+ * DR-0068 6a-3c: the open page declared from its row once the tab knows
+ * it. A page opened from this device's cache before its row arrived reads
+ * and writes its properties by name, which the server would never read;
+ * once the row says it is a page, the open copy is declared, so the next
+ * edit writes by id, and the page is shown again as declared.
+ */
+function declareOpenPageFromRow(): void {
+  const id = routingState.selectedId
+  const crdt = pageDocumentState.crdt
+  if (!id || !crdt) return
+  if (declareFromRow(crdt, id)) refreshSnapshot()
+}
+
+$effect.root(() => {
+  $effect(() => {
+    // The open page's row, as it arrives, and each copy installed for it.
+    const id = routingState.selectedId
+    void (id ? documentSummary(id)?.properties.content_type : undefined)
+    void pageDocumentState.initialLoaded
+    untrack(declareOpenPageFromRow)
+  })
+})
 
 export function refreshSnapshot(): void {
   if (snapshotRefreshFrame !== null) {

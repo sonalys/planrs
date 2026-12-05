@@ -8,7 +8,7 @@ import {
 import type { PageSectionEntry } from '@/lib/models/types'
 import { reportAutomationRuns, reportLocalChanges } from './automationReports'
 import { writePageProperty } from './pagePropertyWrites'
-import { loadedCopy } from './pageDeclaration'
+import { declareFromRow, loadedCopy } from './pageDeclaration'
 import type { WasmCrdtDocument } from './wasm'
 
 /**
@@ -70,6 +70,8 @@ function loadWriter(
   if (writer.document) {
     try {
       writer.document.loadSnapshot(state)
+      // A copy built before its row was known is declared once it is.
+      declareFromRow(writer.document, id)
       return writer.document
     } catch {
       // A copy that cannot take the server's state never blocks the document.

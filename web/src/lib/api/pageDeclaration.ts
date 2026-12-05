@@ -26,22 +26,31 @@ export function knowContentTypes(lookup: ContentTypeLookup): void {
   contentTypeOf = lookup
 }
 
+/** The copies declared here: a copy is declared once, never again. */
+const declared = new WeakSet<WasmCrdtDocument>()
+
 /**
  * Declares `document` the page `id` when pages are read by id and its
- * row's content type, `contentType` or the one the tab knows, is `page`.
- * A page id that is no UUID declares nothing rather than stop the load.
+ * row's content type, `contentType` or the one the tab knows, is `page`;
+ * whether it declared it now. A copy declared before is left as it is, so
+ * a copy built before its row was known can be declared once it is. A
+ * page id that is no UUID declares nothing rather than stop the load.
  */
 export function declareFromRow(
   document: WasmCrdtDocument,
   id: string,
   contentType: unknown = contentTypeOf(id),
-): void {
-  if (contentType !== 'page' || !pagesById()) return
+): boolean {
+  if (declared.has(document)) return false
+  if (contentType !== 'page' || !pagesById()) return false
   try {
     declarePage(document, id)
   } catch {
     // Not a page id the core takes: the copy reads by name.
+    return false
   }
+  declared.add(document)
+  return true
 }
 
 /**

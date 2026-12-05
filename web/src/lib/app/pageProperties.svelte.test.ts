@@ -455,6 +455,40 @@ describe('the properties of a page read by id', () => {
     documentsState.documentMetadata = {}
   })
 
+  // FR-COLLAB-065 (DR-0068 6a-3c review): a page opened from this
+  // device's cache before its row is known reads by name; once the row
+  // arrives it is declared, and the next edit writes by id.
+  it('declares a page opened before its row once the row arrives', async () => {
+    vi.spyOn(WasmAccessControl.prototype, 'canWriteDocumentById').mockReturnValue(
+      true,
+    )
+    const page = newDocumentId()
+    routingState.selectedId = page
+    pageDocumentState.crdt = new WasmCrdtDocument()
+    pageDocumentState.socket = {
+      sendUpdate: (update: Uint8Array) => sent.push(update),
+    } as unknown as DocumentSocket
+    refreshSnapshot()
+    expect(pageDocumentState.readsById).toBe(false)
+
+    documentsState.documentMetadata = {
+      [page]: {
+        id: page,
+        created_at: '2026-12-05T00:00:00Z',
+        updated_at: '2026-12-05T00:00:00Z',
+        deleted_at: null,
+        properties: { content_type: 'page', title: 'Plan' },
+      },
+    } as never
+    await vi.waitFor(() => expect(pageDocumentState.readsById).toBe(true))
+
+    await add('Status', 'Open')
+    expect(rows().map(({ key, name }) => ({ key, name }))).toEqual([
+      { key: derivedPropertyId(page, 'Status'), name: 'Status' },
+    ])
+    documentsState.documentMetadata = {}
+  })
+
   // FR-COLLAB-067: an entry with no name shows its id and can be renamed.
   it('shows an entry with no name by its id and renames it', async () => {
     openDeclaredPage()
