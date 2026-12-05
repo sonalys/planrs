@@ -35,9 +35,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use planrs_richtext::{
-    Limits, MAX_FIELD_BYTES, MAX_TYPE_DEPTH, Node, Parsed, Reference, Scope, conform, from_pm_json,
-    from_stored_json, is_canonical_v1, javascript_number_text, literal, names_json, parse,
-    references, serialize, to_pm_json, to_stored_json,
+    Embeds, Limits, Node, Parsed, Reference, Scope, conform, from_pm_json, from_pm_json_str,
+    from_stored_json, from_stored_json_str, is_canonical_v1, javascript_number_text, literal,
+    names_json, parse, references, serialize, to_pm_json, to_stored_json,
 };
 use serde::Deserialize as _;
 use serde_json::{Value, json};
@@ -122,10 +122,7 @@ enum Room {
 impl Room {
     fn limits(self) -> Limits {
         match self {
-            Self::Root => Limits {
-                max_bytes: MAX_FIELD_BYTES,
-                max_depth: MAX_TYPE_DEPTH,
-            },
+            Self::Root => Limits::ROOT,
             Self::Body => Limits::BODY,
             Self::Label => Limits::LABEL,
         }
@@ -184,12 +181,7 @@ impl Meta {
     fn read(value: &Value) -> (Self, String) {
         let text = |key: &str| value[key].as_str().or_fail(key).to_owned();
         let flag = |key: &str| value[key].as_bool().or_fail(key);
-        let scope = match text("scope").as_str() {
-            "value" => Scope::Value,
-            "body" => Scope::Body,
-            "labels" => Scope::Labels,
-            other => panic!("scope {other}"),
-        };
+        let scope = Scope::named(&text("scope")).or_fail("scope");
         let room = match text("limits").as_str() {
             "root" => Room::Root,
             "body" => Room::Body,
@@ -1271,12 +1263,59 @@ fn every_fixture_reads_as_its_tree() {
             Input::Stored(_) => true,
         };
         assert_eq!(rich_text, fixture.meta.rich_text, "{name}: richText");
-        // `limits` names a key of names.json's `depth`, and its depth.
+        // `limits` names a key of names.json's `depth`, and its depth, and
+        // the crate finds the limits and the scope by their names.
         assert_eq!(
             names_json()["depth"][fixture.meta.room.name()],
             fixture.limits().max_depth,
             "{name}: limits"
         );
+        assert_eq!(
+            Limits::named(fixture.meta.room.name()),
+            Some(fixture.limits()),
+            "{name}: limits by name"
+        );
+        assert_eq!(
+            Scope::named(scope_name(fixture.meta.scope)),
+            Some(fixture.meta.scope),
+            "{name}: scope by name"
+        );
+    }
+}
+
+#[test]
+fn every_fixture_reads_from_its_json_text() {
+    // DR-0068 (b): a tree and the editor's JSON read from their text, as a
+    // browser hands them through WASM: bounded, yet never short of the
+    // deepest tree a value may hold (`nesting-quotes-deepest`,
+    // `nesting-lists-deep`, `unknown-mark-json-nested-127`).
+    let text = |file: &str| fs::read_to_string(fixtures().join(file)).or_fail(file);
+    for fixture in frozen() {
+        let name = &fixture.name;
+        let tree = golden(&fixture);
+        for file in [format!("{name}.tree.json"), format!("{name}.stored.json")] {
+            assert_eq!(
+                from_stored_json_str(&text(&file), Embeds::Refuse).as_ref(),
+                Ok(&tree),
+                "{file}"
+            );
+        }
+        if let Input::Stored(input) = &fixture.input {
+            let file = format!("{name}.input.json");
+            assert_eq!(
+                from_stored_json_str(&text(&file), Embeds::Skip),
+                from_stored_json(input),
+                "{file}"
+            );
+        }
+        if fixture.meta.scope == Scope::Value {
+            let json = serde_json::to_string(&to_pm_json(&tree)).or_fail("JSON");
+            assert_eq!(
+                from_pm_json_str(&json, fixture.limits()),
+                Ok(conform(&tree)),
+                "{name}: its ProseMirror JSON text"
+            );
+        }
     }
 }
 

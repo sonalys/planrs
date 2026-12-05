@@ -20,6 +20,19 @@ pub enum Scope {
     Labels,
 }
 
+impl Scope {
+    /// The scope a fixture's `scope` names (DR-0068 (i)): `value`, `body`,
+    /// or `labels`; any other name names none.
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "value" => Some(Self::Value),
+            "body" => Some(Self::Body),
+            "labels" => Some(Self::Labels),
+            _ => None,
+        }
+    }
+}
+
 /// What a value reads as in the format, as the core writes it
 /// (FR-COLLAB-052, FR-COLLAB-063, FR-COLLAB-064): an element the format
 /// does not list becomes its text, an attribute or a mark it does not list

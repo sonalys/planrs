@@ -750,6 +750,69 @@ Settled with package 2 (the fixtures):
   (`crates/planrs-richtext/src/number.rs`), with `.0` after a spelling of
   only digits so that it reads back as the double it is.
 
+Settled with package 3 (the format through WASM):
+
+- **The exports.** `mod wasm` in `src/crdt.rs` exports `richTextParse`,
+  `richTextSerialize`, `richTextConform`, `richTextIsCanonicalV1`,
+  `richTextPlain`, `richTextToPmJson`, `richTextFromPmJson`, and
+  `richTextNames`, thin wrappers of `src/rich_text.rs` (built for `wasm32`
+  and for its native tests only), JSON text in and out. What a member
+  hands is answered, never thrown, as `scheduleNextRuns` answers: a string
+  reads as `{ kind: "richText", tree }`, `{ kind: "literal", text, tree }`,
+  or `{ kind: "refused" }`; a tree not read is `{ error: "malformed" }` or
+  `{ error: "tooDeep" }`, ProseMirror JSON also `{ error: "tooLarge" }`.
+  Only a name of limits or of a scope the format lacks throws. The
+  wrappers in `web/src/lib/api/wasm.ts` make one call per value, never per
+  node, a tree passed as its JSON text; there is no TypeScript parser or
+  serializer.
+- **Embeds.** `richTextIsCanonicalV1` reads strictly: a tree whose text
+  holds a Yjs embed is not canonical (`Embeds::Refuse`,
+  `StoredError::Embed`). The other exports leave an embed out, as
+  `from_stored_json` does, so none of them answers that error.
+- **Bounded JSON readers.** JSON text read as a tree
+  (`from_stored_json_str`, and `from_pm_json_str` after its size check) is
+  first scanned for its nesting, linearly and without recursion, and
+  refused as too deep past `MAX_JSON_NESTING`, 2 × `MAX_TYPE_DEPTH` + 3 +
+  127 = 330 levels: two per level of the tree, three for a text's runs and
+  marks, and a mark's or an attribute's value as deep as a `json`
+  attribute may nest. Then `serde_json` reads it with its depth limit
+  lifted (`unbounded_depth`, now a dependency of the crate). Its default
+  of 127 refused the deepest legal trees (`nesting-quotes-deepest` nests
+  200 levels), and an unbounded read would trap WASM on hostile nesting.
+  Tests read text exactly at the limit and refuse one level more, and
+  refuse 100,000 nested arrays on a 64 KiB stack. A tree argument takes no
+  size limit (it is what the core or a binding already holds) and is never
+  read by `Node`'s `Deserialize`, which bounds nothing.
+- **Limits and scopes by name**: `Limits::ROOT` (a root's own tree),
+  `Limits::named`, and `Scope::named` read the names of the fixtures'
+  metadata and of `names.json`'s `depth`.
+- **Web parity** (`web/src/lib/api/richTextFixtures.test.ts`, driven by
+  each fixture's metadata): every input reads as its `.tree.json`, rich or
+  literal as stated; the tree and `.stored.json` spell `.canonical.xml`
+  byte for byte, which reads back; `isCanonicalV1` holds exactly for the
+  fixtures called canonical; a value conforms to a canonical one; and
+  `richTextNames()` is `names.json`. JSON is compared by its parsed value,
+  never its bytes, since the fixtures spell a whole double with `.0`; one
+  check hands the stored shape through `JSON.parse` and `JSON.stringify`,
+  as a browser does, and it still spells the canonical form.
+- **The schema.** A value's ProseMirror JSON is checked against a schema
+  the test builds from `names.json` (each `holds` a content expression,
+  each kind a group, each attribute's type validated, the marks declared in
+  `markOrder`, `code` excluding the others), because the editor names its
+  nodes as Tiptap does until package 5 and its schema cannot read the
+  format's JSON yet; package 5 swaps the check to the editor's schema
+  (`editorSchemaExtensions`). The JSON also writes back unchanged from the
+  node ProseMirror reads, since ProseMirror sorts marks as it reads JSON
+  and its `check` alone would not see their order.
+- **The bridge from Yrs to the tree is package 4's**, with containment; this
+  package reads trees only from JSON text.
+- **Size.** The release build (`bun run build:wasm`) of
+  `web/src/wasm/planrs_bg.wasm` grows from 11,638,810 to 11,905,490 bytes
+  raw (+266,680, +2.3 %), from 3,228,816 to 3,304,566 with `gzip -9`
+  (+75,750, +2.3 %), and from 1,983,172 to 2,028,532 with `brotli -q 11`
+  (+45,360, +2.3 %), against `main` at `95d7ba1`. No ceiling is set; this
+  records it.
+
 ### (j) Wire versions
 
 Each package that changes the stored layout (a root added or renamed, a
@@ -1111,9 +1174,9 @@ was split so that each part is accepted where it becomes true.
 | 0 | This record, its proposed requirements, and the index rows | no | — |
 | 1 | Crate `planrs-richtext`: the tree, the total, bounded parser (`MAX_FIELD_BYTES`, `MAX_TYPE_DEPTH`, literal text unless `<rich-text v="1">`), the canonical serializer, plain text, mentions, references, ProseMirror JSON both ways, and the diff of rich and plain text; unknown content per (g); unit tests and seeded never-panic and round-trip tests (the xorshift generator of `crates/planrs-automation/tests/robustness.rs`) | no | `NFR-RELIABILITY-032` |
 | 2 | The fixtures (with the coverage of (i)), `names.json`, the hash manifest, and `scripts/check-fixtures.sh` called from `scripts/check-specs.sh`; the manifest is not yet append-only. Before the fixtures are written, the crate's vocabulary gives `ref` its `path` attribute (a), so `names.json` lists it and states that `property` holds a property id; the crate's `Reference` carries `path`, and `references()` gives each distinct page, block, property, and path once | no | `FR-COLLAB-069`, `FR-COLLAB-077` |
-| 3 | WASM exports (`mod wasm` in `src/crdt.rs`, `web/src/lib/api/wasm.ts`), `is_canonical_v1` among them, and web parity: every fixture through WASM, and the JSON it gives passes the editor's schema | no | — |
+| 3 | WASM exports (`mod wasm` in `src/crdt.rs`, `web/src/lib/api/wasm.ts`), `is_canonical_v1` among them, and web parity: every fixture through WASM, and the JSON it gives passes a ProseMirror schema built from `names.json` (the editor names its nodes as Tiptap does until package 5, so its own schema cannot read the format's JSON yet) | no | — |
 | 4 | Containment and Repair (c): the misfit check per bound unit before binding and on remote changes; a misfit label read-only as its plain text; a misfit body section making the page's text read-only with Repair; the core's Repair write; FR-EDITOR-048's page-wide block replaced | no | `FR-COLLAB-053`, `FR-EDITOR-058`, `FR-CHECK-083` |
-| 5 | The schema rename and the labels, together (h), after the spike below: the editor's nodes, marks, and attributes renamed to the format (c), library strings overridden, the link mark declaring only `href` and `title`; the body root `text:page-body` → `text:body` and the containers `flowSection` → `section`, `sectionWidget` → `widget`; the section loses `level`, heading commands write only the `h`, and readers of a heading's level (`sectionContent.ts`, `pageHeadings.ts`, `viewPreviews.ts`, the core) read the `h`; the readers by editor name in Rust and TypeScript (`src/crdt.rs`, `sectionContent.ts`, `schemaFit.ts`) changed. Labels in `text:labels`: the label editor binds the `doc`, no save on blur, the row keyed by its element, the old field read as literal text, old label roots never bound; `whole_block` gives the plain `label` from the tree; an automation reads a label from the tree and writes it as plain text over rich text (`automation_field_value` and `write_automation_properties` in `src/crdt.rs` leave the HTML readers), and `FR-AUTO-040` changes for that. Conformance tests over the fixtures, load and edit path, the validator after every transaction in the browser suite, tests of list keys, undo protection, colour, and alignment, and an old page with labelled entries opening with no notice; the manifest becomes append-only; demo reseeded | yes | `FR-COLLAB-043`–`046`, `FR-COLLAB-049`–`052`, `FR-COLLAB-060`, `FR-COLLAB-063`–`064`, `NFR-RELIABILITY-031`, `FR-CHECK-079`–`082`, `FR-CHECK-084`–`088`, `FR-CHECK-069` (amended, the spike below), `FR-SECTION-123`, `FR-SECTION-125`, `FR-EDITOR-052`–`056`, `FR-EDITOR-059`, `FR-WS-017`, `FR-SEED-019` |
+| 5 | The schema rename and the labels, together (h), after the spike below: the editor's nodes, marks, and attributes renamed to the format (c), library strings overridden, the link mark declaring only `href` and `title`; the body root `text:page-body` → `text:body` and the containers `flowSection` → `section`, `sectionWidget` → `widget`; the section loses `level`, heading commands write only the `h`, and readers of a heading's level (`sectionContent.ts`, `pageHeadings.ts`, `viewPreviews.ts`, the core) read the `h`; the readers by editor name in Rust and TypeScript (`src/crdt.rs`, `sectionContent.ts`, `schemaFit.ts`) changed. Labels in `text:labels`: the label editor binds the `doc`, no save on blur, the row keyed by its element, the old field read as literal text, old label roots never bound; `whole_block` gives the plain `label` from the tree; an automation reads a label from the tree and writes it as plain text over rich text (`automation_field_value` and `write_automation_properties` in `src/crdt.rs` leave the HTML readers), and `FR-AUTO-040` changes for that. Conformance tests over the fixtures, load and edit path, the validator after every transaction in the browser suite, the web parity test's schema check (`richTextFixtures.test.ts`) swapped from the schema built from `names.json` to the editor's (`editorSchemaExtensions`), tests of list keys, undo protection, colour, and alignment, and an old page with labelled entries opening with no notice; the manifest becomes append-only; demo reseeded | yes | `FR-COLLAB-043`–`046`, `FR-COLLAB-049`–`052`, `FR-COLLAB-060`, `FR-COLLAB-063`–`064`, `NFR-RELIABILITY-031`, `FR-CHECK-079`–`082`, `FR-CHECK-084`–`088`, `FR-CHECK-069` (amended, the spike below), `FR-SECTION-123`, `FR-SECTION-125`, `FR-EDITOR-052`–`056`, `FR-EDITOR-059`, `FR-WS-017`, `FR-SEED-019` |
 | 6 | Dictionaries and lists in `map:values` and `list:value-order`; `set_property` diffs; `get_properties` composes (a compound header loses `value`); `take_properties_changed` fires on the new roots; the property editor writes through the diff; demo (`demoWorkspace.ts`) | yes | `FR-COLLAB-047`–`048`, `FR-COLLAB-054`–`056`, `FR-COLLAB-058`–`059`, `FR-COLLAB-079`, `NFR-RELIABILITY-033`–`039`, `FR-PROP-080`–`084`, `FR-PROP-086`, `FR-SEED-020` |
 | 6a | Properties of pages by id (l), landing before 6 or with it (no release between them) and before the value-chips record's package 3 (DR-0070): the root `map:property-names`; a page's user property, its header, and its value paths keyed by its id; the id derived from the page and the name (the frozen namespace and byte form, with their fixture) or drawn when taken; a create in one update, a removal in one update leaving a tombstone; the core's API by id (`get_properties`, create, rename, value write, removal) in `src/crdt.rs`, `mod wasm`, and `wasm.ts`; the properties panel by id, refusing a name the page shows; `ref.property` resolved as an id with its `path`; a table cell linked to a page's property by its id; the by-name projection for the server's properties column and the offline GraphQL store (`crates/planrs-local-graphql`), one rule in both; duplicating a page keeps property ids; checklist entries plain blocks, linking a page from an entry removed (d); a page's user properties, references, and cells by name, and entries that point at a page, left unread (h); demo reseeded | yes | `FR-PROP-088`–`101`, `FR-COLLAB-065`–`067`, `FR-COLLAB-070`–`076`, `FR-COLLAB-078`, `FR-CHECK-089`–`090`, `NFR-RELIABILITY-040`–`041` |
 | 7 | Automation writes of values carry a path and an append flag and are diffed by the core (`crates/planrs-automation/src/run.rs`, `values.rs`, `write_automation_properties` in `src/crdt.rs`, `automationRunner.ts`), with their `FR-AUTO` requirement | no | — (its `FR-AUTO` requirement is added then) |
@@ -1269,6 +1332,9 @@ its tests take over what they keep of the spike's.
   `derived_property_id`, the tolerant names reader, `create_property`,
   `rename_property`, `set_property_value`, `remove_property_by_id`,
   `properties_by_id`, `project_by_name`.
+- `src/rich_text.rs`, the `richText*` exports of `mod wasm`, and their
+  wrappers in `web/src/lib/api/wasm.ts` — the format through WASM;
+  `crates/planrs-richtext/src/json.rs` — JSON text read as a tree.
 - `web/src/lib/editor/editorSchema.ts`, `virtualSections.ts`,
   `sectionContent.ts`, `schemaFit.ts`, `schemaFingerprint.json`,
   `richText.ts`; `web/src/lib/components/editor/RichTextEditor.svelte`

@@ -18,6 +18,7 @@ use serde_json::{Map, Value};
 
 use crate::Limits;
 use crate::canonical::conform;
+use crate::json::{self, JsonError};
 use crate::tree::{Attrs, Element, Marks, Node, Run, Text};
 use crate::vocab::{self, MARK_ORDER};
 use crate::xml::{Parsed, TooLarge, parse, serialize};
@@ -102,12 +103,18 @@ fn element_json(element: &Element) -> Value {
     Value::Object(object)
 }
 
-/// Reads `ProseMirror` JSON text as a value; see [`from_pm_json`].
+/// Reads `ProseMirror` JSON text as a value; see [`from_pm_json`]. Text
+/// over `limits.max_bytes` is too large; text nested deeper than
+/// [`crate::MAX_JSON_NESTING`] is too deep before it is parsed, so the
+/// deepest value a limit allows reads and no nesting stops the reader.
 pub fn from_pm_json_str(json: &str, limits: Limits) -> Result<Vec<Node>, PmError> {
     if json.len() > limits.max_bytes {
         return Err(PmError::TooLarge);
     }
-    let value: Value = serde_json::from_str(json).map_err(|_| PmError::Malformed)?;
+    let value = json::read(json).map_err(|error| match error {
+        JsonError::Malformed => PmError::Malformed,
+        JsonError::TooDeep => PmError::TooDeep,
+    })?;
     from_pm_json(&value, limits)
 }
 

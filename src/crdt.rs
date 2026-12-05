@@ -5937,6 +5937,106 @@ mod wasm {
         serde_json::to_string(&completions).map_err(js_error)
     }
 
+    /// DR-0068 (b): what a string a writer hands reads as under the limits
+    /// `limits` (`root`, `body`, or `label`), as JSON: see
+    /// [`crate::rich_text::parse`]. Throws only for a name of no limits.
+    #[wasm_bindgen(js_name = richTextParse)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn rich_text_parse(input: &str, limits: &str) -> Result<String, JsValue> {
+        crate::rich_text::parse(input, limits)
+            .map(|answer| answer.to_string())
+            .map_err(js_error)
+    }
+
+    /// DR-0068 (b): a tree's XML text form, or why its JSON is not read,
+    /// as JSON: see [`crate::rich_text::serialize_tree`].
+    #[wasm_bindgen(js_name = richTextSerialize)]
+    #[must_use]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn rich_text_serialize(tree_json: &str) -> String {
+        crate::rich_text::serialize_tree(tree_json).to_string()
+    }
+
+    /// DR-0068 (b): what a tree reads as in the format, or why its JSON is
+    /// not read, as JSON: see [`crate::rich_text::conform`].
+    #[wasm_bindgen(js_name = richTextConform)]
+    #[must_use]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn rich_text_conform(tree_json: &str) -> String {
+        crate::rich_text::conform(tree_json).to_string()
+    }
+
+    /// DR-0068 (b): whether a tree lying where `scope` says (`value`,
+    /// `body`, or `labels`) is the format exactly: see
+    /// [`crate::rich_text::is_canonical_v1`]. Throws only for a name of no
+    /// scope.
+    #[wasm_bindgen(js_name = richTextIsCanonicalV1)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn rich_text_is_canonical_v1(tree_json: &str, scope: &str) -> Result<bool, JsValue> {
+        crate::rich_text::is_canonical_v1(tree_json, scope).map_err(js_error)
+    }
+
+    /// DR-0068 (b): a tree's plain text, or why its JSON is not read, as
+    /// JSON: see [`crate::rich_text::plain`].
+    #[wasm_bindgen(js_name = richTextPlain)]
+    #[must_use]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn rich_text_plain(tree_json: &str) -> String {
+        crate::rich_text::plain(tree_json).to_string()
+    }
+
+    /// DR-0068 (b), (c): a tree's `ProseMirror` JSON, or why its JSON is
+    /// not read, as JSON: see [`crate::rich_text::to_pm`].
+    #[wasm_bindgen(js_name = richTextToPmJson)]
+    #[must_use]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn rich_text_to_pm_json(tree_json: &str) -> String {
+        crate::rich_text::to_pm(tree_json).to_string()
+    }
+
+    /// DR-0068 (b), (c): `ProseMirror` JSON read as a tree under the limits
+    /// `limits`, or why it is not, as JSON: see
+    /// [`crate::rich_text::from_pm`]. Throws only for a name of no limits.
+    #[wasm_bindgen(js_name = richTextFromPmJson)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn rich_text_from_pm_json(json: &str, limits: &str) -> Result<String, JsValue> {
+        crate::rich_text::from_pm(json, limits)
+            .map(|answer| answer.to_string())
+            .map_err(js_error)
+    }
+
+    /// DR-0068 (i): the vocabulary, as `names.json` freezes it, as JSON.
+    #[wasm_bindgen(js_name = richTextNames)]
+    #[must_use]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn rich_text_names() -> String {
+        crate::rich_text::names().to_string()
+    }
+
     fn js_error(error: impl std::fmt::Display) -> JsValue {
         JsValue::from_str(&error.to_string())
     }

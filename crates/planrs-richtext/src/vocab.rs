@@ -580,7 +580,7 @@ pub fn names_json() -> Value {
         "depth": {
             "counting": "an element at the top of a value is at depth 1 and the text inside it at depth 2; mark elements are no level",
             "maxTypeDepth": crate::MAX_TYPE_DEPTH,
-            "root": crate::MAX_TYPE_DEPTH,
+            "root": crate::Limits::ROOT.max_depth,
             "body": crate::Limits::BODY.max_depth,
             "label": crate::Limits::LABEL.max_depth,
             "rule": "a value deeper than its place allows, as written or as it reads, reads as literal text",

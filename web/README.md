@@ -118,6 +118,16 @@ than a Rust source or manifest, and returns at once otherwise. `bun run
 test`, `test:watch`, and `test:browser` also run `bun install` first when
 `node_modules` is missing.
 
+The rich-text format (DR-0068) has one implementation, the Rust crate
+`planrs-richtext`, which the package exports as `richText*` and
+`src/lib/api/wasm.ts` wraps (`parseRichText`, `serializeRichText`,
+`conformRichText`, `isCanonicalV1`, `richTextPlain`, `richTextToPm`,
+`richTextFromPm`, `richTextNames`): one call per value, a tree passed as
+its JSON text, and what a member hands answered rather than thrown. There
+is no TypeScript parser or serializer.
+`src/lib/api/richTextFixtures.test.ts` runs every frozen fixture under
+`../fixtures/rich-text/v1/` through it and expects the native goldens.
+
 ## Checks
 
 ```sh

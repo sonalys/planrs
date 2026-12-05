@@ -30,6 +30,7 @@
 mod canonical;
 mod cost;
 mod diff;
+mod json;
 mod number;
 mod pm;
 mod read;
@@ -41,10 +42,11 @@ mod xml;
 pub use canonical::{Scope, conform, is_canonical_v1};
 pub use cost::diff_work;
 pub use diff::{ApplyError, Edit, MarkChanges, Path, align_bytes, apply, diff_plain, diff_rich};
+pub use json::MAX_JSON_NESTING;
 pub use number::{javascript_number, javascript_number_text, javascript_numbers};
 pub use pm::{PmError, from_pm_json, from_pm_json_str, to_pm_json};
 pub use read::{Reference, literal, mentions, plain_text, references};
-pub use stored::{StoredError, from_stored_json, to_stored_json};
+pub use stored::{Embeds, StoredError, from_stored_json, from_stored_json_str, to_stored_json};
 pub use tree::{Attrs, Element, Marks, Node, Run, Text, depth, normalize};
 pub use vocab::{MARK_ORDER, MAX_PATH_SEGMENTS, names_json};
 pub use xml::{MARK_COPY_FACTOR, MARK_OVERHEAD, Parsed, TooLarge, parse, parse_work, serialize};
@@ -79,6 +81,13 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// A root's own tree, with nothing above it: a page's body or labels
+    /// root.
+    pub const ROOT: Self = Self {
+        max_bytes: MAX_FIELD_BYTES,
+        max_depth: MAX_TYPE_DEPTH,
+    };
+
     /// A value held by a body's `section` (one container above it).
     pub const BODY: Self = Self {
         max_bytes: MAX_FIELD_BYTES,
@@ -90,4 +99,15 @@ impl Limits {
         max_bytes: MAX_FIELD_BYTES,
         max_depth: MAX_TYPE_DEPTH - 2,
     };
+
+    /// The limits a key of `names.json`'s `depth` names (DR-0068 (i)):
+    /// `root`, `body`, or `label`; any other name names none.
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "root" => Some(Self::ROOT),
+            "body" => Some(Self::BODY),
+            "label" => Some(Self::LABEL),
+            _ => None,
+        }
+    }
 }
