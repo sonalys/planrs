@@ -26,11 +26,6 @@ export function knowContentTypes(lookup: ContentTypeLookup): void {
   contentTypeOf = lookup
 }
 
-/** The content type the tab knows for the document `id`, if any. */
-export function knownContentType(id: string): unknown {
-  return contentTypeOf(id)
-}
-
 /**
  * Declares `document` the page `id` when pages are read by id and its
  * row's content type, `contentType` or the one the tab knows, is `page`.
