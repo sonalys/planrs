@@ -96,9 +96,11 @@ async function createTableRowDocument(
     parent: pageId,
   })
   const binding = tableRowBinding(document.id, columns)
+  // `source` is written first, so the new row is never a page without one,
+  // which a declared page would read by id (DR-0068 6a-3b, FR-PROP-101).
   const properties: Record<string, unknown> = {
-    title: '',
     source: sectionId,
+    title: '',
     ...binding.properties,
   }
   await withDocumentSocket(
