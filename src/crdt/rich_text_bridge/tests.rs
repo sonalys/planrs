@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use yrs::updates::decoder::Decode as _;
 use yrs::{
     Any, Array as _, ArrayRef, Doc, Number, ReadTxn as _, Text as _, Transact, TransactionMut,
-    Xml as _,
-    XmlElementPrelim, XmlElementRef, XmlFragment as _, XmlFragmentRef, XmlOut, XmlTextPrelim,
+    Xml as _, XmlElementPrelim, XmlElementRef, XmlFragment as _, XmlFragmentRef, XmlOut,
+    XmlTextPrelim,
 };
 
 use super::{Unit, WriteError, read, write_edits, write_plain, write_tree};
@@ -54,8 +54,14 @@ fn write_shape(txn: &mut TransactionMut<'_>, holder: &XmlFragmentRef, shape: &Va
     for (index, node) in shape.as_array().unwrap().iter().enumerate() {
         let index = u32::try_from(index).unwrap();
         if let Some(name) = node.get("element") {
-            let element = holder.insert(txn, index, XmlElementPrelim::empty(name.as_str().unwrap()));
-            for (key, value) in node.get("attrs").and_then(Value::as_object).into_iter().flatten() {
+            let element =
+                holder.insert(txn, index, XmlElementPrelim::empty(name.as_str().unwrap()));
+            for (key, value) in node
+                .get("attrs")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+            {
                 element.insert_attribute(txn, key.as_str(), any_of(value));
             }
             if let Some(children) = node.get("children") {
@@ -188,11 +194,17 @@ fn every_fixture_stored_in_yrs_reads_as_its_tree() {
     for name in names {
         let meta = json(format!("{name}.meta.json"));
         let stored = json(format!("{name}.stored.json"));
-        let expected =
-            from_stored_json_str(&fs::read_to_string(fixtures().join(format!("{name}.tree.json"))).unwrap(), Embeds::Refuse)
-                .unwrap();
+        let expected = from_stored_json_str(
+            &fs::read_to_string(fixtures().join(format!("{name}.tree.json"))).unwrap(),
+            Embeds::Refuse,
+        )
+        .unwrap();
         let (doc, unit) = holding(meta["limits"].as_str().unwrap(), &stored);
-        assert_eq!(read_as(&doc, &unit, Embeds::Refuse), Ok(expected.clone()), "{name}");
+        assert_eq!(
+            read_as(&doc, &unit, Embeds::Refuse),
+            Ok(expected.clone()),
+            "{name}"
+        );
         assert_eq!(read_as(&doc, &unit, Embeds::Skip), Ok(expected), "{name}");
     }
 }
@@ -207,7 +219,9 @@ fn a_value_nested_past_127_levels_is_not_read() {
         let unit = unit_in(&doc, "body");
         {
             let mut txn = doc.transact_mut();
-            let p = unit.holder.insert(&mut txn, 0, XmlElementPrelim::empty("p"));
+            let p = unit
+                .holder
+                .insert(&mut txn, 0, XmlElementPrelim::empty("p"));
             p.insert_attribute(&mut txn, "x-attr", nested_any(levels));
             let text = p.insert(&mut txn, 0, XmlTextPrelim::new(""));
             let marks: yrs::types::Attrs = [("x-mark".into(), nested_any(levels))].into();
@@ -226,10 +240,15 @@ fn a_value_nested_past_127_levels_is_not_read() {
     assert_eq!(read_as(&doc, &unit, Embeds::Skip), Ok(read_whole));
 
     let (doc, unit) = shape(MAX_VALUE_NESTING + 1);
-    assert_eq!(read_as(&doc, &unit, Embeds::Refuse), Err(StoredError::TooDeep));
+    assert_eq!(
+        read_as(&doc, &unit, Embeds::Refuse),
+        Err(StoredError::TooDeep)
+    );
     assert_eq!(
         read_as(&doc, &unit, Embeds::Skip),
-        Ok(tree(&json!([{ "element": "p", "children": [{ "text": [{ "insert": "a" }] }] }])))
+        Ok(tree(
+            &json!([{ "element": "p", "children": [{ "text": [{ "insert": "a" }] }] }])
+        ))
     );
 }
 
@@ -243,11 +262,16 @@ fn an_embed_or_a_foreign_child_is_a_misfit() {
     let unit = unit_in(&doc, "label");
     {
         let mut txn = doc.transact_mut();
-        let p = unit.holder.insert(&mut txn, 0, XmlElementPrelim::empty("p"));
+        let p = unit
+            .holder
+            .insert(&mut txn, 0, XmlElementPrelim::empty("p"));
         let text = p.insert(&mut txn, 0, XmlTextPrelim::new("ab"));
         text.insert_embed(&mut txn, 1, Any::Bool(true));
     }
-    assert_eq!(read_as(&doc, &unit, Embeds::Refuse), Err(StoredError::Embed));
+    assert_eq!(
+        read_as(&doc, &unit, Embeds::Refuse),
+        Err(StoredError::Embed)
+    );
     let plain = tree(&json!([{ "element": "p", "children": [{ "text": [{ "insert": "ab" }] }] }]));
     assert_eq!(read_as(&doc, &unit, Embeds::Skip), Ok(plain.clone()));
 
@@ -256,11 +280,16 @@ fn an_embed_or_a_foreign_child_is_a_misfit() {
     let unit = unit_in(&doc, "root");
     {
         let mut txn = doc.transact_mut();
-        let p = unit.holder.insert(&mut txn, 0, XmlElementPrelim::empty("p"));
+        let p = unit
+            .holder
+            .insert(&mut txn, 0, XmlElementPrelim::empty("p"));
         p.insert(&mut txn, 0, XmlTextPrelim::new("ab"));
         AsRef::<ArrayRef>::as_ref(&unit.holder).insert(&mut txn, 1, "loose");
     }
-    assert_eq!(read_as(&doc, &unit, Embeds::Refuse), Err(StoredError::Malformed));
+    assert_eq!(
+        read_as(&doc, &unit, Embeds::Refuse),
+        Err(StoredError::Malformed)
+    );
     assert_eq!(read_as(&doc, &unit, Embeds::Skip), Ok(plain));
 }
 
@@ -272,11 +301,17 @@ fn numbers_read_as_javascript_holds_them() {
     let unit = unit_in(&doc, "body");
     {
         let mut txn = doc.transact_mut();
-        let h = unit.holder.insert(&mut txn, 0, XmlElementPrelim::empty("h"));
+        let h = unit
+            .holder
+            .insert(&mut txn, 0, XmlElementPrelim::empty("h"));
         h.insert_attribute(&mut txn, "level", Any::Number(Number::Float(2.0)));
         h.insert_attribute(&mut txn, "x-half", Any::Number(Number::Float(1.5)));
         h.insert_attribute(&mut txn, "x-zero", Any::Number(Number::Float(-0.0)));
-        h.insert_attribute(&mut txn, "x-past", Any::Number(Number::Int(9_007_199_254_740_993)));
+        h.insert_attribute(
+            &mut txn,
+            "x-past",
+            Any::Number(Number::Int(9_007_199_254_740_993)),
+        );
         h.insert_attribute(&mut txn, "x-nan", Any::Number(Number::Float(f64::NAN)));
         let nested = Any::Map(Arc::new(
             [("n".to_owned(), Any::Number(Number::Float(3.0)))].into(),
@@ -288,7 +323,10 @@ fn numbers_read_as_javascript_holds_them() {
         panic!("an element");
     };
     assert_eq!(h.attrs["level"], json!(2));
-    assert!(h.attrs["level"].is_i64(), "a whole double reads as an integer");
+    assert!(
+        h.attrs["level"].is_i64(),
+        "a whole double reads as an integer"
+    );
     assert_eq!(h.attrs["x-half"], json!(1.5));
     assert_eq!(h.attrs["x-zero"], json!(0));
     assert_eq!(h.attrs["x-past"], json!(9_007_199_254_740_992_f64));
@@ -317,7 +355,10 @@ fn a_hostile_tree_is_read_without_recursion() {
             }
         }
         let unit = Unit::root(root);
-        assert_eq!(read_as(&doc, &unit, Embeds::Skip), Err(StoredError::TooDeep));
+        assert_eq!(
+            read_as(&doc, &unit, Embeds::Skip),
+            Err(StoredError::TooDeep)
+        );
         let inner = Unit::element(&deepest.unwrap());
         assert_eq!(inner.depth, 10_000);
         assert_eq!(inner.allowed_depth(), 0);
@@ -335,9 +376,15 @@ fn a_hostile_tree_is_read_without_recursion() {
             element.insert_attribute(&mut txn, "x-attr", nested_any(1_000));
         }
         let unit = Unit::root(root);
-        assert_eq!(read_as(&doc, &unit, Embeds::Refuse), Err(StoredError::TooDeep));
+        assert_eq!(
+            read_as(&doc, &unit, Embeds::Refuse),
+            Err(StoredError::TooDeep)
+        );
         let read = read_as(&doc, &unit, Embeds::Skip).unwrap();
-        assert_eq!(planrs_richtext::depth(&read), planrs_richtext::MAX_TYPE_DEPTH);
+        assert_eq!(
+            planrs_richtext::depth(&read),
+            planrs_richtext::MAX_TYPE_DEPTH
+        );
     });
 }
 
@@ -411,10 +458,13 @@ fn every_value_fixture_round_trips_through_a_written_tree() {
 
         let (result, update) = written(&doc, |txn| write_tree(txn, &unit, &stored));
         assert_eq!(result, Ok(()), "{name}");
-        assert!(update.is_empty(), "{name}: handing back what was read writes nothing");
+        assert!(
+            update.is_empty(),
+            "{name}: handing back what was read writes nothing"
+        );
 
         let edits = diff_rich(&stored, next_tree).unwrap();
-        let mut expected = stored.clone();
+        let mut expected = stored;
         apply(&mut expected, &edits).unwrap();
         let (result, _) = written(&doc, |txn| write_tree(txn, &unit, next_tree));
         if result == Err(WriteError::TooDeep) {
@@ -540,14 +590,20 @@ fn plain_text_over_rich_text_keeps_what_it_does_not_change() {
     let Node::Element(first) = &read[0] else {
         panic!("a paragraph");
     };
-    assert!(first.children.iter().any(|node| node.name() == Some("mention")));
+    assert!(
+        first
+            .children
+            .iter()
+            .any(|node| node.name() == Some("mention"))
+    );
     let Node::Text(text) = &first.children[0] else {
         panic!("a text");
     };
-    assert!(text
-        .runs
-        .iter()
-        .any(|run| run.text == "world" && run.marks.contains_key("b")));
+    assert!(
+        text.runs
+            .iter()
+            .any(|run| run.text == "world" && run.marks.contains_key("b"))
+    );
 }
 
 /// A unit holding `count` paragraphs, written through the bridge.
@@ -577,7 +633,11 @@ fn an_update_is_proportional_to_the_change() {
     let plain = plain_text(&value).replace("number 200 ", "number two hundred ");
     let (result, update) = written(&doc, |txn| write_plain(txn, &unit, &plain));
     assert_eq!(result, Ok(()));
-    assert!(!update.is_empty() && update.len() < 120, "{} bytes", update.len());
+    assert!(
+        !update.is_empty() && update.len() < 120,
+        "{} bytes",
+        update.len()
+    );
 
     let mut formatted = read_as(&doc, &unit, Embeds::Refuse).unwrap();
     let Node::Element(p) = &mut formatted[300] else {
@@ -589,7 +649,11 @@ fn an_update_is_proportional_to_the_change() {
     text.runs[0].marks.insert("b".into(), json!({}));
     let (result, update) = written(&doc, |txn| write_tree(txn, &unit, &formatted));
     assert_eq!(result, Ok(()));
-    assert!(!update.is_empty() && update.len() < 120, "{} bytes", update.len());
+    assert!(
+        !update.is_empty() && update.len() < 120,
+        "{} bytes",
+        update.len()
+    );
     assert_eq!(read_as(&doc, &unit, Embeds::Refuse), Ok(formatted));
 }
 
@@ -602,15 +666,15 @@ fn a_refused_write_leaves_nothing_pending() {
     let updates = recorded(&doc);
     let before = read_as(&doc, &unit, Embeds::Refuse).unwrap();
     let state = doc.transact().state_vector();
-    let refused = |result: Result<(), WriteError>, expected: WriteError| {
-        assert_eq!(result, Err(expected));
-        assert!(updates.lock().unwrap().is_empty(), "{expected:?}: no update");
-        assert_eq!(doc.transact().state_vector(), state, "{expected:?}");
+    let refused = |result: Result<(), WriteError>, why: WriteError| {
+        assert_eq!(result, Err(why));
+        assert!(updates.lock().unwrap().is_empty(), "{why:?}: no update");
+        assert_eq!(doc.transact().state_vector(), state, "{why:?}");
         assert_eq!(read_as(&doc, &unit, Embeds::Refuse).as_ref(), Ok(&before));
     };
 
     // A valid edit, then one that does not fit: neither is written.
-    let unfit = vec![
+    let out_of_range = vec![
         Edit::InsertText {
             text: vec![0, 0],
             at: 3,
@@ -623,7 +687,7 @@ fn a_refused_write_leaves_nothing_pending() {
             len: 10,
         },
     ];
-    let result = write_edits(&mut doc.transact_mut(), &unit, &unfit);
+    let result = write_edits(&mut doc.transact_mut(), &unit, &out_of_range);
     refused(result, WriteError::Unfit(ApplyError::OutOfRange));
 
     // Nodes nested deeper than a label's `doc` may hold where they land.
@@ -647,7 +711,10 @@ fn a_refused_write_leaves_nothing_pending() {
     refused(result, WriteError::TooDeep);
     // One level less fits.
     let fits = tree(&json!([deep["children"][0]]));
-    assert_eq!(planrs_richtext::depth(&fits), planrs_richtext::MAX_TYPE_DEPTH - 2);
+    assert_eq!(
+        planrs_richtext::depth(&fits),
+        planrs_richtext::MAX_TYPE_DEPTH - 2
+    );
 
     // A value nested deeper than an update may carry: read when stored,
     // never written.

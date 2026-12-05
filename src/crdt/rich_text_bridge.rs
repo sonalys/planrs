@@ -220,11 +220,7 @@ fn attributes<T: ReadTxn>(
 
 /// A text's runs as read: its delta's strings, each with its formatting
 /// attributes as its marks.
-fn read_text<T: ReadTxn>(
-    txn: &T,
-    text: &XmlTextRef,
-    embeds: Embeds,
-) -> Result<Text, StoredError> {
+fn read_text<T: ReadTxn>(txn: &T, text: &XmlTextRef, embeds: Embeds) -> Result<Text, StoredError> {
     let mut runs: Vec<Run> = Vec::new();
     let mut bytes = 0_usize;
     for chunk in text.diff(txn, YChange::identity) {
@@ -238,7 +234,11 @@ fn read_text<T: ReadTxn>(
             continue;
         }
         let mut marks = Marks::new();
-        for (key, value) in chunk.attributes.iter().flat_map(|attributes| attributes.iter()) {
+        for (key, value) in chunk
+            .attributes
+            .iter()
+            .flat_map(|attributes| attributes.iter())
+        {
             match read_value(value) {
                 Some(value) => {
                     marks.insert(key.to_string(), value);
@@ -499,7 +499,11 @@ fn node_at<T: ReadTxn>(txn: &T, unit: &Unit, path: &[usize]) -> Option<XmlOut> {
     holder_at(txn, unit, parent)?.get(txn, u32::try_from(*last).ok()?)
 }
 
-fn element_at<T: ReadTxn>(txn: &T, unit: &Unit, path: &[usize]) -> Result<XmlElementRef, ApplyError> {
+fn element_at<T: ReadTxn>(
+    txn: &T,
+    unit: &Unit,
+    path: &[usize],
+) -> Result<XmlElementRef, ApplyError> {
     match node_at(txn, unit, path) {
         Some(XmlOut::Element(element)) => Ok(element),
         _ => Err(ApplyError::NoSuchNode),
@@ -519,7 +523,9 @@ fn offset(at: usize) -> Result<u32, ApplyError> {
 
 /// Marks as Yrs formatting attributes: each set to its value, or removed
 /// with `null`.
-fn formatting<'a>(marks: impl Iterator<Item = (&'a String, Option<&'a Value>)>) -> yrs::types::Attrs {
+fn formatting<'a>(
+    marks: impl Iterator<Item = (&'a String, Option<&'a Value>)>,
+) -> yrs::types::Attrs {
     marks
         .map(|(key, value)| {
             (
@@ -621,8 +627,8 @@ fn push_reversed<'a>(
     from: u32,
     nodes: &'a [Node],
 ) {
-    let places: Vec<(u32, &Node)> = (from..).zip(nodes).collect();
-    for (at, node) in places.into_iter().rev() {
+    for (offset, node) in nodes.iter().enumerate().rev() {
+        let at = from.saturating_add(u32::try_from(offset).unwrap_or(u32::MAX));
         stack.push((holder.clone(), at, node));
     }
 }
@@ -636,11 +642,7 @@ fn write_value(value: &Value) -> Any {
     /// convert.
     enum Open<'a> {
         List(std::slice::Iter<'a, Value>, Vec<Any>),
-        Map(
-            serde_json::map::Iter<'a>,
-            HashMap<String, Any>,
-            String,
-        ),
+        Map(serde_json::map::Iter<'a>, HashMap<String, Any>, String),
     }
     let mut stack: Vec<Open<'_>> = Vec::new();
     let mut next = Some(value);
