@@ -61,6 +61,7 @@ const { stepPageHistory } = await import('./pageHistory')
 const { workspace } = await import('./connection.svelte')
 const { newChecklistBlock, pasteChecklistEntries } = await import('./checklistPaste')
 const { noticesState, clearNotices } = await import('./notices.svelte')
+const { tableDataState } = await import('./tableData.svelte')
 
 /** One device's copy of the page, and the updates it sent. */
 interface Copy {
@@ -213,6 +214,96 @@ describe('a checklist whose entries are blocks of the page', () => {
     expect(row('e1').label).toBe('<p>Uno</p>')
     expect(labels(copy)).toEqual(['<p>Uno</p>'])
     expect(noticesState.editorError).toBe('')
+  })
+})
+
+describe('a canvas checklist object', () => {
+  /**
+   * A page holding a canvas that lists checklist object `object`, stored as
+   * it was before DR-0068 package 6a-1b, naming a list document.
+   */
+  function canvasPage(object: DocumentId, canvas: string): Copy {
+    const document = new WasmCrdtDocument()
+    document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
+    document.insertPageBlock(
+      0,
+      JSON.stringify({
+        id: canvas,
+        type: 'canvas',
+        canvas: { objects: [{ $ref: object }] },
+      }),
+    )
+    tableDataState.tableDocValues = {
+      [object]: {
+        shape: 'block',
+        block: { type: 'checklist', checklist: { $ref: newDocumentId() } },
+      },
+    }
+    const copy = copyOf(document)
+    open(copy)
+    return copy
+  }
+
+  function addFirst(object: DocumentId, label: string): void {
+    checklistEntriesState.checklistDraft = {
+      key: `draft-${label}`,
+      label: '',
+      creating: false,
+      afterTargetId: null,
+      indent: 0,
+      sectionId: object,
+    }
+    handleChecklistDraftEnter(object, label)
+  }
+
+  // FR-CANVAS-182, FR-CANVAS-205, FR-CHECK-089, FR-CHECK-090
+  it('keeps its entries in its checklist block inside the canvas, written with the first entry, and two first entries merge', async () => {
+    const object = newDocumentId()
+    const canvas = newSectionId()
+    const first = canvasPage(object, canvas)
+    const second = secondCopy(first)
+    // The list it names is not read: no entries yet.
+    expect(blockChecklistItems(object)).toEqual([])
+
+    addFirst(object, '<p>Mine</p>')
+    await vi.waitFor(() =>
+      expect(readBlocksInside(first.document, object)).toHaveLength(1),
+    )
+    // The checklist block and the entry in one update of the page, inside
+    // the canvas, and no page block or document of their own.
+    expect(first.sent).toHaveLength(1)
+    expect(readBlock(first.document, object)).toMatchObject({
+      type: 'checklist',
+      parent: canvas,
+    })
+    expect(
+      (parseSnapshot(first.document).blocks ?? []).map((block) => block.id),
+    ).toEqual([canvas])
+    expect(made.local).toBe(0)
+    expect(blockChecklistItems(object).map((item) => item.label)).toEqual([
+      '<p>Mine</p>',
+    ])
+
+    // The other device adds its own first entry before it has this one.
+    open(second)
+    addFirst(object, '<p>Theirs</p>')
+    await vi.waitFor(() =>
+      expect(readBlocksInside(second.document, object)).toHaveLength(1),
+    )
+    exchange(first, second)
+    for (const copy of [first, second]) {
+      expect(readBlocksInside(copy.document, canvas).map((block) => block.id)).toEqual([
+        object,
+      ])
+      expect(
+        readBlocksInside(copy.document, object)
+          .map((entry) => entry.label)
+          .toSorted(),
+      ).toEqual(['<p>Mine</p>', '<p>Theirs</p>'])
+    }
+    expect(readBlocksInside(first.document, object)).toEqual(
+      readBlocksInside(second.document, object),
+    )
   })
 })
 

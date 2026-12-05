@@ -14,6 +14,7 @@ import {
 import {
   errorText,
   parseSnapshot,
+  readBlock,
   readBlocksInside,
   setBlockFields,
   WasmCrdtDocument,
@@ -68,7 +69,8 @@ export const blockChecklistsState = new BlockChecklistsState()
 /**
  * DR-0060: a checklist whose entries are blocks inside a checklist block of
  * a page: a checklist block of the open page that names no list document,
- * or a view of such a block of another page.
+ * a checklist object of one of its canvases, or a view of such a block of
+ * another page.
  */
 interface EntryChecklistSource {
   /** The page that holds the entries. */
@@ -77,22 +79,54 @@ interface EntryChecklistSource {
   blockId: string
   /** A view of another page's checklist, read-only (FR-CHECK-046). */
   view: boolean
+  /**
+   * FR-CANVAS-182: for a checklist object of a canvas of the open page, the
+   * canvas block its checklist block lies inside. That block is written
+   * with the object's first entry (FR-CANVAS-205).
+   */
+  container: string | null
 }
 
 function entryChecklistSource(
   section: PageSectionEntry | undefined,
 ): EntryChecklistSource | null {
   if (section?.type === 'checklist') {
+    const canvas = canvasSectionEntry(section.id)
+    if (canvas?.viewed) {
+      // FR-CANVAS-141: a checklist object of a canvas that a view of this
+      // page shows, read from the viewed page, read only.
+      const view = pageSectionsState.pageSections.find(
+        (entry) => entry.id === canvas.canvasId,
+      )
+      const pageId = view?.type === 'view' ? view.view?.$ref : undefined
+      return pageId
+        ? { pageId, blockId: section.id, view: true, container: null }
+        : null
+    }
     const pageId = routingState.selectedId
-    if (section.checklist || !pageId) return null
-    return { pageId, blockId: section.id, view: false }
+    if (!pageId) return null
+    if (canvas) {
+      return {
+        pageId,
+        blockId: section.id,
+        view: false,
+        container: canvas.canvasId,
+      }
+    }
+    if (section.checklist) return null
+    return { pageId, blockId: section.id, view: false, container: null }
   }
   if (section?.type === 'view' && !section.draft && section.view) {
     // FR-SECTION-117: a view of a checklist whose entries are blocks of its
     // page reads them from that page.
     const target = viewSourceBlock(section.view.$ref, section.view.block)
     if (target?.type !== 'checklist' || target.checklist) return null
-    return { pageId: section.view.$ref, blockId: target.id, view: true }
+    return {
+      pageId: section.view.$ref,
+      blockId: target.id,
+      view: true,
+      container: null,
+    }
   }
   return null
 }
@@ -131,7 +165,12 @@ function entryChecklists(): Record<string, BlockChecklistState> {
       sectionId: section.id,
       annotations: blocks.map(checklistEntryAnnotation),
       items: checklistEntryItems(section.id, blocks),
-      entries: { blockId: source.blockId, view: source.view, blocks },
+      entries: {
+        blockId: source.blockId,
+        view: source.view,
+        container: source.container,
+        blocks,
+      },
     }
   }
   return checklists
@@ -178,7 +217,13 @@ interface BlockChecklistState {
    * DR-0060: set when the entries are blocks inside block `blockId` of the
    * page `sourceId`, in their order, each read whole.
    */
-  entries?: { blockId: string; view: boolean; blocks: readonly CoreBlock[] }
+  entries?: {
+    blockId: string
+    view: boolean
+    /** See `EntryChecklistSource.container`. */
+    container: string | null
+    blocks: readonly CoreBlock[]
+  }
 }
 
 export function blockChecklistKey(sourceId: DocumentId, section: string) {
@@ -964,6 +1009,7 @@ function writeEntryChecklist(
   const entries = state.entries
   if (!entries || entries.view) return { sent: false, refused: null }
   const parent = entries.blockId
+  const container = entries.container
   return writePageBlocksOutcome((document, made) => {
     const current = new Map(
       readBlocksInside(document, parent).map((entry) => [entry.id, entry]),
@@ -1041,6 +1087,20 @@ function writeEntryChecklist(
         block: entry.indent > 0 ? { ...whole, indent: entry.indent } : whole,
         parent,
         before: shown[at + 1]?.id ?? null,
+      })
+    }
+    // FR-CANVAS-182, FR-CANVAS-205: a canvas checklist object's checklist
+    // block is written with its first entry, under the object's id, so two
+    // first entries written at once make one block, which merges.
+    if (
+      adds.length > 0 &&
+      container !== null &&
+      readBlock(document, parent) === null
+    ) {
+      adds.unshift({
+        block: { id: parent, type: 'checklist' },
+        parent: container,
+        before: null,
       })
     }
     if (adds.length > 0) made(document.addBlocks(JSON.stringify(adds)))

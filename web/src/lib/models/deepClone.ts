@@ -229,15 +229,6 @@ function partCopier(
         ? { type: 'table', table: remapTableRows(table, copyOf) }
         : block
     }
-    if (block.type === 'checklist') {
-      const listId = block.checklist.$ref
-      if (!isDocumentId(listId)) return block
-      const list = await cloneList(listId, objectId)
-      if (list === null) return null
-      return list === listId
-        ? block
-        : { type: 'checklist', checklist: { $ref: list as DocumentId } }
-    }
     return block
   }
 

@@ -35,7 +35,7 @@ const EVERY_KIND: CanvasBlockValue[] = [
     type: 'table',
     table: { columns: [], rows: [{ $ref: row }] },
   } as unknown as CanvasBlockValue,
-  { type: 'checklist', checklist: { $ref: list } },
+  { type: 'checklist' },
   {
     type: 'view',
     view: { $ref: page, block: '0190a000-0000-7000-8000-00000000b005' },
@@ -111,11 +111,20 @@ describe('reading a block value', () => {
     ['a link without an address', { type: 'link', link: { title: 'x' } }],
     ['a table without rows', { type: 'table', table: { columns: [] } }],
     ['a table without columns', { type: 'table', table: { rows: [] } }],
-    ['a checklist without a list', { type: 'checklist', checklist: {} }],
-    ['a checklist that is a string', { type: 'checklist', checklist: list }],
     ['a view without a block', { type: 'view', view: { $ref: page } }],
   ])('reads %s as no block value', (_label, raw) => {
     expect(readCanvasBlock(raw)).toBeNull()
+  })
+
+  // FR-CANVAS-182, FR-CHECK-090: a checklist object stored naming a list
+  // document, or holding anything there, reads as a checklist of entry
+  // blocks; the list is not read.
+  it.each([
+    ['naming a list document', { type: 'checklist', checklist: { $ref: list } }],
+    ['without a list', { type: 'checklist', checklist: {} }],
+    ['whose list is a string', { type: 'checklist', checklist: list }],
+  ])('reads a checklist %s as a checklist of entry blocks', (_label, raw) => {
+    expect(readCanvasBlock(raw)).toEqual({ type: 'checklist' })
   })
 
   // FR-CANVAS-174

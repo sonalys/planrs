@@ -22,7 +22,10 @@ import type {
  * - `table` — the table block's config (FR-TABLE). Its rows are documents
  *   with `parent` the page and `source` the object's document id: the object
  *   is the block they are parts of (DR-0023).
- * - `checklist` — the checklist block's config (FR-CHECK): its list document.
+ * - `checklist` — nothing more: its entries are entry blocks of the page
+ *   inside a `checklist` block that carries the object's id and lies inside
+ *   the canvas block (FR-CANVAS-182, FR-CHECK-089). An object stored naming
+ *   a list document reads as this, the list unread (FR-CHECK-090).
  * - `view` — a view of one block of another page (FR-SECTION-077), or null
  *   until a source is chosen.
  * - `list`, `dict` — the value is the object's `text` property: a typed list
@@ -94,7 +97,7 @@ export type CanvasBlockValue =
   | { type: 'image'; image: ImageBlockConfig; fit?: 'fill' }
   | { type: 'link'; link: CanvasLinkConfig | null }
   | { type: 'table'; table: TableSectionConfig }
-  | { type: 'checklist'; checklist: { $ref: DocumentId } }
+  | { type: 'checklist' }
   | { type: 'view'; view: ViewBlockConfig | null }
   | { type: 'list' }
   | { type: 'dict' }
@@ -216,9 +219,8 @@ export function readCanvasBlock(raw: unknown): CanvasBlockValue | null {
         ? (raw as CanvasBlockValue)
         : null
     case 'checklist':
-      return isRecord(raw.checklist) && typeof raw.checklist.$ref === 'string'
-        ? (raw as CanvasBlockValue)
-        : null
+      // FR-CHECK-090: a list it names is not read.
+      return { type: 'checklist' }
     case 'view':
       return raw.view === null ||
         raw.view === undefined ||

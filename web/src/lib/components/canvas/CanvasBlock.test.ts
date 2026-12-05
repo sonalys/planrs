@@ -2320,7 +2320,7 @@ describe('CanvasBlock', () => {
 })
 
 const blockId = documentId('0190a000-0000-7000-8000-00000000d005')
-const CHECKLIST: CanvasBlockValue = { type: 'checklist', checklist: { $ref: page } }
+const CHECKLIST: CanvasBlockValue = { type: 'checklist' }
 
 /** A checklist object: its top bar is y 100–128, its content 128–300. */
 function blockObject(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject {

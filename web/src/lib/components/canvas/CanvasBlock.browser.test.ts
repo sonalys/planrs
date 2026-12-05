@@ -419,7 +419,7 @@ describe('CanvasBlock block objects with real input', () => {
       shape: 'block',
       width: 300,
       height: 200,
-      block: { type: 'checklist', checklist: { $ref: id } },
+      block: { type: 'checklist' },
       ...values,
     })
 

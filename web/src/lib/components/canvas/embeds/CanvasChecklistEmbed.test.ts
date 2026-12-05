@@ -28,7 +28,7 @@ function context(
   return {
     sectionId: 'canvas',
     objectId: OBJECT,
-    block: { type: 'checklist', checklist: { $ref: newDocumentId() } },
+    block: { type: 'checklist' },
     text: '',
     canWrite: true,
     inView: false,

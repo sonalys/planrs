@@ -1,5 +1,4 @@
-import * as Y from 'yjs'
-import { errorText, WasmCrdtDocument } from '@/lib/api/wasm'
+import { errorText } from '@/lib/api/wasm'
 import { readCanvasValue } from '@/lib/models/canvas'
 import {
   CANVAS_BLOCK_PROPERTY,
@@ -7,14 +6,9 @@ import {
   readCanvasBlock,
 } from '@/lib/models/canvasBlock'
 import {
-  PAGE_CONTENT_TYPE,
-  PAGE_TEMPLATE_SECTIONS,
-} from '@/lib/models/documentShapes'
-import {
   type DocumentId,
   isDocumentId,
   newColumnId,
-  newDocumentId,
   newLocalRowId,
   type SectionId,
 } from '@/lib/models/ids'
@@ -22,7 +16,6 @@ import { partSource } from '@/lib/models/properties'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
 import { canvasBlockObjects, saveCanvasBlock } from './canvas.svelte'
-import { workspace } from './connection.svelte'
 import { documentsState, documentSummary } from './documents.svelte'
 import { noticesState } from './notices.svelte'
 import { pageSectionsState } from './pageSections.svelte'
@@ -40,7 +33,10 @@ import { viewSourceBlock } from './viewSources.svelte'
  * instead of the page's blocks (`savePageSection`). The table and checklist
  * modules therefore work on a canvas table or checklist as on a page block,
  * and the rows of a canvas table are documents whose `parent` is the page and
- * whose `source` is the object's id: parts of the object (DR-0023).
+ * whose `source` is the object's id: parts of the object (DR-0023). The
+ * entries of a canvas checklist are entry blocks of the page inside the
+ * checklist block that carries the object's id, inside the canvas block
+ * (FR-CANVAS-182, DR-0068 package 6a-1b).
  */
 
 export interface CanvasSectionEntry {
@@ -68,7 +64,9 @@ export function canvasVirtualSection(
     case 'table':
       return { id, type: 'table', table: block.table }
     case 'checklist':
-      return { id, type: 'checklist', checklist: block.checklist }
+      // FR-CANVAS-182: its entries are blocks inside the checklist block of
+      // the page that carries the object's id.
+      return { id, type: 'checklist' }
     case 'view':
       // A view object shows nothing until its source is chosen.
       return block.view ? { id, type: 'view', view: block.view } : null
@@ -88,9 +86,7 @@ function canvasBlockOfSection(
         table: section.table ?? { columns: [], rows: [], cells: {} },
       }
     case 'checklist':
-      return section.checklist
-        ? { type: 'checklist', checklist: section.checklist }
-        : null
+      return { type: 'checklist' }
     case 'view':
       return { type: 'view', view: section.view ?? null }
     default:
@@ -235,60 +231,6 @@ export function newCanvasTableBlock(): CanvasBlockValue {
   }
 }
 
-const CHECKLIST_TITLE = '📋 Checklist'
-
-/**
- * FR-CANVAS-182: the value of new checklist object `objectId` (its id chosen
- * before it is made), after making its empty list under the page as a
- * checklist block's (FR-CHECK-054). The list's `source` names the object, so
- * it is a part of the object (FR-CANVAS-186), set in the same write that
- * makes it. Null when it could not be made.
- */
-export async function newCanvasChecklistBlock(
-  objectId: DocumentId,
-): Promise<CanvasBlockValue | null> {
-  const pageId = routingState.selectedId
-  if (!pageId) return null
-  const listId = newDocumentId()
-  const list = new WasmCrdtDocument()
-  const updates = [
-    list.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS)),
-    list.setProperty('title', JSON.stringify(CHECKLIST_TITLE)),
-    list.setProperty('source', JSON.stringify(objectId)),
-    list.setSection('checklist', JSON.stringify([])),
-  ].filter((update) => update.length > 0)
-  try {
-    const created = await workspace.applyDocumentBatch([
-      {
-        id: listId,
-        properties: { content_type: PAGE_CONTENT_TYPE, parent: pageId },
-        ...(updates.length > 0 ? { update: Y.mergeUpdates(updates) } : {}),
-      },
-    ])
-    const ids = new Set(created.map((document) => document.id))
-    // What the list is a part of, before its content is read back.
-    documentsState.documents = [
-      ...created.map((document) =>
-        document.id === listId
-          ? {
-              ...document,
-              properties: { ...document.properties, source: objectId },
-            }
-          : document,
-      ),
-      ...documentsState.documents.filter((document) => !ids.has(document.id)),
-    ]
-    documentsState.pageTitles = {
-      ...documentsState.pageTitles,
-      [listId]: CHECKLIST_TITLE,
-    }
-    return { type: 'checklist', checklist: { $ref: listId } }
-  } catch (error) {
-    noticesState.editorError = errorText(error)
-    return null
-  }
-}
-
 /**
  * Whether document `id` is a part of block object `objectId` on page
  * `pageId` (DR-0023): made for the object (its `source`) and placed under
@@ -308,10 +250,11 @@ function isObjectPart(
 }
 
 /**
- * FR-CANVAS-186, FR-CANVAS-187: the documents a table or checklist object
- * owns, which go to the trash and are copied with it: a table's row
- * documents and a checklist's list, each only when it was made for the
- * object (its `source` is the object) and is placed under the object's page.
+ * FR-CANVAS-186, FR-CANVAS-187: the documents a table object owns, which go
+ * to the trash and are copied with it: its row documents, each only when it
+ * was made for the object (its `source` is the object) and is placed under
+ * the object's page. A checklist object owns no document: its entries are
+ * blocks of the page (FR-CANVAS-203, FR-CANVAS-204).
  */
 export function canvasBlockPartIds(
   objectId: DocumentId,
@@ -331,12 +274,6 @@ export function canvasBlockPartIds(
       if (isObjectPart(document.id, objectId, pageId)) ids.add(document.id)
     }
     return [...ids]
-  }
-  if (block.type === 'checklist') {
-    const list = block.checklist.$ref
-    return isDocumentId(list) && isObjectPart(list, objectId, pageId)
-      ? [list]
-      : []
   }
   return []
 }
