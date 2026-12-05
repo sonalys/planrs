@@ -798,7 +798,20 @@ by its id and show its name, and the Context says so.
   `a_page_read_by_id_lists_the_projection_as_postgres_does` in
   `src/adapters/memory.rs`; in
   `web/src/lib/api/pagePropertyWrites.test.ts`, the helper by name and by
-  id (`FR-PROP-091`, `FR-PROP-094`, `FR-PROP-101`).
+  id, a name removed and written again, and a new table row writing
+  `source` before an integer-like column (`FR-PROP-091`, `FR-PROP-094`,
+  `FR-PROP-098`, `FR-PROP-101`). After its review: a content type changed
+  by REST or by an import declares the document again
+  (`a_content_type_changed_while_cached_declares_the_document_again` in
+  `tests/postgres_repository.rs`,
+  `an_import_that_changes_a_content_type_declares_the_document_again` in
+  `src/workspace_core.rs`); documents loaded at once after a restart are
+  declared from their rows
+  (`documents_loaded_at_once_after_a_restart_are_declared_from_their_rows`);
+  a loaded document is declared as its copy was
+  (`a_loaded_document_is_declared_as_its_copy_was` in
+  `src/ports/repository.rs`); and the demo writes a page by id when pages
+  are read by id (`pagesById`, `demoWorkspace.test.ts`).
 
 ## Open questions
 
