@@ -59,6 +59,8 @@ const { workspace } = await import('./connection.svelte')
 const { newChecklistBlock, pasteChecklistEntries } = await import('./checklistPaste')
 const { noticesState, clearNotices } = await import('./notices.svelte')
 const { tableDataState } = await import('./tableData.svelte')
+const { documentsState } = await import('./documents.svelte')
+const { blockChecklistForSection } = await import('./blockChecklists.svelte')
 
 /** One device's copy of the page, and the updates it sent. */
 interface Copy {
@@ -339,6 +341,33 @@ describe('a canvas checklist object', () => {
     expect(readBlocksInside(first.document, object)).toEqual(
       readBlocksInside(second.document, object),
     )
+  })
+
+  // FR-CANVAS-206
+  it('reads an object another page owns from that page, read only, and writes nothing', async () => {
+    const object = newDocumentId()
+    const owner = newDocumentId()
+    const first = canvasPage(object, newSectionId())
+    documentsState.documents = [
+      {
+        id: object,
+        created_at: '',
+        updated_at: '',
+        deleted_at: null,
+        properties: { parent: owner },
+      },
+    ]
+    try {
+      const state = blockChecklistForSection(object)
+      expect(state?.sourceId).toBe(owner)
+      expect(state?.entries.view).toBe(true)
+      expect(
+        await setChecklistList(object, [{ $ref: 'e1' as DocumentId }]),
+      ).toBe(false)
+      expect(first.sent).toHaveLength(0)
+    } finally {
+      documentsState.documents = []
+    }
   })
 })
 

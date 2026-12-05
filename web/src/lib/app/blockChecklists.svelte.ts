@@ -8,13 +8,14 @@ import {
   checklistEntryAnnotation,
   checklistEntryItems,
 } from '@/lib/models/checklistView'
-import type { DocumentId } from '@/lib/models/ids'
+import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
 import type {
   CoreBlock,
   PageSectionEntry,
   ReferenceAnnotation,
 } from '@/lib/models/types'
 import { canvasSectionEntry } from './canvasSections.svelte'
+import { documentSummary } from './documents.svelte'
 import {
   type PageBlocksWrite,
   pageDocumentState,
@@ -22,6 +23,7 @@ import {
 } from './pageDocument.svelte'
 import { pageSectionsState } from './pageSections.svelte'
 import { routingState } from './routing.svelte'
+import { tableDataState } from './tableData.svelte'
 import { viewSourceBlock, viewSourceBlocksInside } from './viewSources.svelte'
 
 /*
@@ -69,6 +71,12 @@ function entryChecklistSource(
     const pageId = routingState.selectedId
     if (!pageId) return null
     if (canvas) {
+      // FR-CANVAS-206: an object of another page that this canvas links is
+      // read from that page, read only, as a view reads it.
+      const linked = linkedChecklistPage(section.id)
+      if (linked) {
+        return { pageId: linked, blockId: section.id, view: true, container: null }
+      }
       return {
         pageId,
         blockId: section.id,
@@ -92,6 +100,24 @@ function entryChecklistSource(
     }
   }
   return null
+}
+
+/**
+ * FR-CANVAS-206: the page a checklist object listed by a canvas of the open
+ * page belongs to, when that is another page: an object the canvas links
+ * (one a pasted canvas shares with the page it came from) rather than one
+ * made for it. Null for an object of this page, or one whose page is not
+ * known yet.
+ */
+export function linkedChecklistPage(objectId: string): DocumentId | null {
+  const selected = routingState.selectedId
+  if (!selected) return null
+  const id = objectId as DocumentId
+  const parent =
+    documentSummary(id)?.properties.parent ??
+    tableDataState.tableDocValues[id]?.parent
+  const page = typeof parent === 'string' ? tryDocumentId(parent) : null
+  return page !== null && page !== selected ? page : null
 }
 
 /** The entries of `source`, in order, each read whole. */

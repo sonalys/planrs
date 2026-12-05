@@ -690,6 +690,11 @@ style panel for the selection, and zoom controls in a corner.
   objects, the system shall keep both changes: the checklist, its canvas
   gone, shall be shown as a checklist of the page, at the same place on
   every device.
+- **FR-CANVAS-206** When a canvas lists a checklist object that another
+  page owns (an object a pasted canvas shares with the page it came from,
+  `FR-CANVAS-041`), the system shall show that page's entries of it, read
+  only, and follow their changes, as a view of that checklist does, and
+  shall write nothing to this page or that one through it.
 - **FR-CANVAS-188** While the viewer cannot write the page, or the canvas is
   shown in a view on another page, a block object's content shall change
   nothing: no cell, entry, value, address, or chosen block can be changed
@@ -1052,6 +1057,12 @@ style panel for the selection, and zoom controls in a corner.
   (`canvasChecklistCopy` in `canvasBlock.ts`, `cloneCanvasForPaste` in
   `pageSections.svelte.ts`); `deepClone.test.ts` keys a duplicated page's
   canvas checklist block to the copy of its object, with its entries.
+- `FR-CANVAS-206` — `checklistEntryBlocks.test.ts` ("reads an object
+  another page owns from that page, read only, and writes nothing") reads
+  it from its owner's page as a view and refuses a write
+  (`linkedChecklistPage` in `blockChecklists.svelte.ts`);
+  `CanvasChecklistEmbed.svelte` keeps the owner's page open while the
+  object is shown and draws it read only.
 - `FR-CANVAS-205` — in `src/crdt.rs`,
   `two_first_entries_of_a_canvas_checklist_show_one_checklist`, and
   `checklistEntryBlocks.test.ts` ("a canvas checklist object") through the
