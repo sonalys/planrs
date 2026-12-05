@@ -865,7 +865,14 @@ changing; fixtures of a mark over whitespace and blocks, over loose text
 and a block, over an unlisted element, and of a wrong-typed mark over
 blocks; `from_stored_json` reading a hostile `Value` nested 100,000 levels
 on a small stack; and the web parity schema's constraints (the schema
-bullet above).
+bullet above). After 5a's review: `conform_inline` keeps an inline or
+atom element when every required attribute is among its `known_attrs`,
+one rule for what is kept and how; a test that every element of kind
+inline or atom reads as text; `listedLater` says the text inside an
+element in a mark carries the mark; and fixtures of an unlisted mark over
+a block, whitespace kept inside a mark, a marked whitespace run between
+blocks, and a mark around list items, `unknown-mark-over-unlisted-element`
+renamed `unknown-element-in-mark` before the freeze.
 
 ### (j) Wire versions
 
