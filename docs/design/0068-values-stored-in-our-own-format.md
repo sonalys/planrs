@@ -1363,18 +1363,27 @@ see it):
   previews, a pasted table's rows and canvas objects). A copy is declared
   after its state is loaded, so its changes are told from that state. A
   new page is declared from the content type it was created with, since
-  its row may not be in the tab's list yet.
+  its row may not be in the tab's list yet. A copy is declared once
+  (`declareFromRow` keeps the copies it declared); the open page and a
+  writer copy built before their row was known are declared when it
+  arrives, and the page is shown again. The local sections of a page
+  (`snapshotFromState`, given the document's id) read it declared, so
+  they give the projection by name, as the server's do.
 - **The properties table works by id.** On a page read by id its rows are
   the core's listing by id, oldest first, keyed by id (drafts, the open
-  row, and `data-property-*`), an entry with no name showing its id; a
+  row, and `data-property-*`), an entry with no name labelled "Unnamed
+  property", never by its id (`FR-PROP-102`–`103`); a
   rename goes through `renameProperty`, a create through `createProperty`
   (the name trimmed by `trimPropertyName`, created at `Date.now()`), a
   value or a type through `setPropertyValue`, and a removal through
   `removePropertyById`; a name the page shows is refused with "That
   property already exists." before the core is asked, and the core's own
   refusal reads the same. A document not read by id (a table row opened
-  as a page) keeps the table by name. Enter in the name field does nothing
-  while an IME is composing. A link to a property by name finds its row
+  as a page) keeps the table by name. An Enter that confirms an input
+  method's composition adds, saves, and renames nothing (`isImeEnter`,
+  `FR-PROP-104`). A title saved on a page read by id writes the title
+  alone, never the tab's listing merged in, which may hold names from
+  before the reset. A link to a property by name finds its row
   through the oldest property carrying the name until references move to
   ids (6a-4).
 - **Wire 3**, its `schemaFingerprint.json` entry carrying wire 2's
@@ -1387,8 +1396,11 @@ see it):
   (a page with a `source`) and every other document's listing keep their
   names; the documents' states are left as they are. The demo writes its
   pages' user properties by id (`FR-SEED-022`).
-- **Accepted**: `FR-PROP-088`–`092`, `094`–`095`, `097`–`101` (`FR-PROP-101`
-  amended: a table row and a canvas object are pages with a `source`),
+- **Accepted**: `FR-PROP-088`–`092`, `094`–`095`, `097`–`104` (`FR-PROP-101`
+  amended: a table row and a canvas object are pages with a `source`;
+  the reference clauses of `FR-PROP-088` and `FR-PROP-098` moved to
+  `FR-PROP-093` and `FR-PROP-096`; `FR-PROP-102`–`104` new: the table's
+  order, an unnamed property, and an IME-safe Enter),
   `FR-COLLAB-065`–`067`, `FR-COLLAB-070`–`074`, `NFR-RELIABILITY-040`–`041`,
   `FR-SEED-022`. The references by id (`FR-PROP-093`, `FR-PROP-096`,
   `FR-COLLAB-075`–`076`, `FR-COLLAB-078`) wait for 6a-4, and a header
@@ -1399,13 +1411,12 @@ see it):
     only `title` and `source`, which a page keeps by name, and a copy keeps
     its source's ids (`FR-PROP-092`).
   - `offline.ts` builds undeclared copies to merge states
-    (`mergedState`), read mentions (`membersOfState`), and read a cached
-    state (`snapshotFromState`, which has no id to declare from).
+    (`mergedState`) and read mentions (`membersOfState`), neither of which
+    reads properties.
   - The device's cached listing (`documents` in local storage) keeps a
     page's user properties by name until the server's listing replaces
     it; queued updates written by name before the bump are replayed and
     never read (j).
-  - A page whose row the tab does not know yet is read by name.
   - A refused rename or create is told by a notice, not on the field
     (`aria-invalid` with its message), as before this package.
 

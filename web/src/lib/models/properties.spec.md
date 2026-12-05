@@ -282,9 +282,8 @@ except the two that read a reference by id (`FR-PROP-093`, `FR-PROP-096`),
 which stay proposed until package 6a-4. They hold for documents of content
 type `page` that hold no `source`. The requirements of this spec that name
 a page's property by its name read it by its id and show its name: the
-properties table lists a page's properties by id, oldest first, an entry
-with no name showing its id, and renames, creates, edits, and removes them
-by id.
+properties table renames, creates, edits, and removes a page's properties
+by id (`FR-PROP-102`–`FR-PROP-104`).
 
 - **FR-PROP-088** (DR-0068) When a writer renames a property, the
   system shall change only its name, so its value and its id stay, and a
@@ -330,6 +329,17 @@ by id.
 - **FR-PROP-100** (DR-0068) When a writer creates or renames a
   property, the system shall refuse an empty name, a reserved name, and a
   name a property of the page already shows.
+- **FR-PROP-102** (DR-0068) The page properties table shall list a
+  page's properties oldest first: by the time each was created, one with
+  none after every one with one, and ties by id.
+- **FR-PROP-103** (DR-0068) A property of a page whose name is empty shall
+  be shown and named, on its row, its controls, and its delete
+  confirmation, as "Unnamed property", never by its id, and a writer shall
+  be able to rename it; leaving its emptied name field unchanged shall
+  leave it unnamed.
+- **FR-PROP-104** (DR-0068) When a writer presses Enter in a field of the
+  page properties table to confirm an input method's composition, the
+  system shall neither add, save, nor rename a property.
 - **FR-PROP-101** (DR-0068) The properties of a document that is part of
   a page (of content type `page` and holding a `source`: a table row, a
   canvas object), and of a document whose content type is not `page` (an
@@ -724,6 +734,16 @@ by id.
   create of the name makes a new id (`FR-PROP-098`); two tabs creating one
   name holding one property (`FR-PROP-089`); an entry with no name shown by
   its id and renamed).
+- `FR-PROP-102`–`FR-PROP-104` (DR-0068 6a-3c) — `pageProperties.svelte.test.ts`
+  ("the properties of a page read by id": properties created in turn listed
+  oldest first, `FR-PROP-102`; an entry with no name, its name field
+  empty, left unnamed when left empty, its removal asked without its id,
+  then renamed, `FR-PROP-103`); `PageBlocks.test.ts` ("labels a property
+  with no name without its id", `FR-PROP-103`; "leaves an Enter that
+  confirms a composition to the input method": the new name, value, and
+  checkbox and the rename ignore an Enter with `isComposing` or key code
+  229, `FR-PROP-104`); the core's order in `the_listing_is_oldest_first`
+  (`src/crdt/property_ids/tests.rs`, `FR-PROP-102`).
 - `FR-PROP-093`, `FR-PROP-096` (proposed, DR-0068) — tests to come with
   package 6a-4: a reference by id and path read through a rename
   (`FR-PROP-093`) and read as missing after a removal and at a key the

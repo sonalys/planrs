@@ -311,7 +311,7 @@ describe('the properties of a page read by id', () => {
     return noticesState.notices.map((notice) => notice.message)
   }
 
-  // FR-COLLAB-066, FR-COLLAB-072, NFR-RELIABILITY-041 (oldest first)
+  // FR-COLLAB-066, FR-COLLAB-072, FR-PROP-102 (oldest first)
   it('creates a property under its derived id in one update, oldest first', async () => {
     const page = openDeclaredPage()
 
@@ -490,7 +490,8 @@ describe('the properties of a page read by id', () => {
     documentsState.documentMetadata = {}
   })
 
-  // FR-COLLAB-067: an entry with no name shows its id and can be renamed.
+  // FR-COLLAB-067, FR-PROP-103: an entry with no name is labelled
+  // "Unnamed property" and can be renamed.
   it('shows an entry with no name by its id and renames it', async () => {
     openDeclaredPage()
     await add('Status', 'Open')
