@@ -290,7 +290,26 @@ fn an_embed_or_a_foreign_child_is_a_misfit() {
         read_as(&doc, &unit, Embeds::Refuse),
         Err(StoredError::Malformed)
     );
+    assert_eq!(read_as(&doc, &unit, Embeds::Skip), Ok(plain.clone()));
+
+    // An attribute holding a shared type: no value of the stored shape.
+    let doc = Doc::new();
+    let unit = unit_in(&doc, "body");
+    {
+        let mut txn = doc.transact_mut();
+        let p = unit
+            .holder
+            .insert(&mut txn, 0, XmlElementPrelim::empty("p"));
+        p.insert(&mut txn, 0, XmlTextPrelim::new("ab"));
+        p.insert_attribute(&mut txn, "x-attr", yrs::TextPrelim::new("shared"));
+    }
+    assert_eq!(
+        read_as(&doc, &unit, Embeds::Refuse),
+        Err(StoredError::Malformed)
+    );
     assert_eq!(read_as(&doc, &unit, Embeds::Skip), Ok(plain));
+    let result = write_plain(&mut doc.transact_mut(), &unit, "abc");
+    assert_eq!(result, Err(WriteError::Misfit(StoredError::Malformed)));
 }
 
 /// Plain content of several values in one item (Yjs's `ContentAny`),

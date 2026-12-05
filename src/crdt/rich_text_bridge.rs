@@ -136,8 +136,8 @@ fn children_of<T: ReadTxn>(holder: &XmlFragmentRef, txn: &T) -> Vec<Out> {
 /// a text, or other content its delta leaves out (refused as
 /// [`StoredError::Embed`]), and a child that is neither an element nor a
 /// text (refused as [`StoredError::Malformed`]); a tolerant read leaves
-/// each out. An attribute holding a shared type is no value and reads as
-/// absent under both, since it moves no index.
+/// each out. An attribute holding a shared type is no value: left out by a
+/// tolerant read, refused as [`StoredError::Malformed`] by a strict one.
 pub(crate) fn read<T: ReadTxn>(
     txn: &T,
     unit: &Unit,
@@ -204,7 +204,8 @@ pub(crate) fn read<T: ReadTxn>(
 }
 
 /// An element's attributes as read: each plain value, but one nested past
-/// [`MAX_VALUE_NESTING`] (left out, or refusing the tree when strict).
+/// [`MAX_VALUE_NESTING`] or a shared type (left out, or refusing the tree
+/// when strict).
 fn attributes<T: ReadTxn>(
     txn: &T,
     element: &XmlElementRef,
@@ -213,6 +214,11 @@ fn attributes<T: ReadTxn>(
     let mut attrs = Attrs::new();
     for (name, value) in element.attributes(txn) {
         let Out::Any(value) = value else {
+            // A shared type is no value the stored shape holds; a write
+            // that re-inserted the element would drop it.
+            if embeds == Embeds::Refuse {
+                return Err(StoredError::Malformed);
+            }
             continue;
         };
         match read_value(&value) {

@@ -895,8 +895,14 @@ Repair stay in package 4):
   value reads as null (Yjs's `undefined`; a `null` formatting attribute is
   a removal) is no mark, as `from_pm_json` drops one, so handing back what
   was read never writes a removal for it. An
-  attribute holding a shared type is no value and is read as absent by
-  both, since it moves no index.
+  attribute holding a shared type is no value: a tolerant read leaves it
+  out, and a strict one refuses the tree (`Malformed`), since a write that
+  re-inserted its element would drop it. Some plain values read as the
+  stored shape holds them rather than as Yjs holds them: a buffer as the
+  list of its bytes, `undefined` as `null`, and an integer past 2^53 as
+  the nearest double. This is inherent to the shape; such a value is left
+  as stored by a write that does not touch it, and rewritten as read by a
+  diff that re-inserts the block holding it.
 - **Writes.** The bridge writes a list of the crate's edits, a
   replacement tree (diffed by `diff_rich` against the unit as read), or
   plain text over the unit (diffed by `diff_plain`, so only the changed
