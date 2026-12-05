@@ -958,3 +958,108 @@ fn concurrent_writes_merge() {
     };
     assert!(text.runs.iter().all(|run| run.marks.contains_key("i")));
 }
+
+// DR-0068 (b), package 4a: a value nested deeper than an update may carry
+// (33 to 127 levels) reads, and a write that leaves its node in place
+// keeps it as stored; only a write that would insert it again is refused,
+// with nothing written.
+#[test]
+fn a_value_an_update_cannot_carry_is_kept_but_never_reinserted() {
+    let doc = Doc::new();
+    let unit = unit_in(&doc, "label");
+    {
+        let mut txn = doc.transact_mut();
+        let first = unit
+            .holder
+            .insert(&mut txn, 0, XmlElementPrelim::empty("p"));
+        first.insert(&mut txn, 0, XmlTextPrelim::new("first line"));
+        let second = unit
+            .holder
+            .insert(&mut txn, 1, XmlElementPrelim::empty("p"));
+        second.insert(&mut txn, 0, XmlTextPrelim::new("second "));
+        let mention = second.insert(&mut txn, 1, XmlElementPrelim::empty("mention"));
+        mention.insert_attribute(&mut txn, "user", "u1");
+        mention.insert_attribute(&mut txn, "label", "Ann");
+        mention.insert_attribute(
+            &mut txn,
+            "x-attr",
+            nested_any(crate::update_skim::MAX_VALUE_DEPTH + 8),
+        );
+        second.insert(&mut txn, 2, XmlTextPrelim::new(" end"));
+    }
+    let stored = read_as(&doc, &unit, Embeds::Refuse).unwrap();
+    assert_eq!(plain_text(&stored), "first line\nsecond @Ann end");
+    let deep = nested_json(crate::update_skim::MAX_VALUE_DEPTH + 8);
+
+    // Handing back what was read writes nothing.
+    let (result, update) = written(&doc, |txn| write_tree(txn, &unit, &stored));
+    assert_eq!(result, Ok(()));
+    assert!(update.is_empty());
+
+    // A change elsewhere is written, and the value stays as stored.
+    let (result, update) = written(&doc, |txn| {
+        write_plain(txn, &unit, "first line, edited\nsecond @Ann end")
+    });
+    assert_eq!(result, Ok(()));
+    assert!(!update.is_empty());
+    let read = read_as(&doc, &unit, Embeds::Refuse).unwrap();
+    let Node::Element(second) = &read[1] else {
+        panic!("a paragraph");
+    };
+    let Node::Element(mention) = &second.children[1] else {
+        panic!("the mention");
+    };
+    assert_eq!(mention.attrs["x-attr"], deep);
+
+    // Joining the lines moves the mention into the first paragraph: it
+    // would be inserted again, value and all, so nothing is written.
+    let updates = recorded(&doc);
+    let state = doc.transact().state_vector();
+    let result = write_plain(
+        &mut doc.transact_mut(),
+        &unit,
+        "first line, editedsecond @Ann end",
+    );
+    assert_eq!(result, Err(WriteError::TooDeep));
+    assert!(updates.lock().unwrap().is_empty());
+    assert_eq!(doc.transact().state_vector(), state);
+    assert_eq!(read_as(&doc, &unit, Embeds::Refuse), Ok(read));
+}
+
+// DR-0068 (b), package 4a: a unit below a fragment nested in another type
+// (which planrs never writes) lies at a depth the bridge cannot count, so
+// it takes no insert; an edit inside what it holds is still written.
+#[test]
+fn a_unit_of_unknown_depth_takes_no_insert() {
+    use yrs::Map as _;
+    let doc = Doc::new();
+    let map = doc.get_or_insert_map("map:foreign");
+    let unit = {
+        let mut txn = doc.transact_mut();
+        let fragment: XmlFragmentRef = map.insert(
+            &mut txn,
+            "nested",
+            yrs::XmlFragmentPrelim::new::<_, ()>([yrs::types::xml::XmlIn::from(
+                XmlElementPrelim::empty("doc"),
+            )]),
+        );
+        let Some(XmlOut::Element(element)) = fragment.get(&txn, 0) else {
+            panic!("the element");
+        };
+        let p = element.insert(&mut txn, 0, XmlElementPrelim::empty("p"));
+        p.insert(&mut txn, 0, XmlTextPrelim::new("ab"));
+        Unit::element(&element)
+    };
+    assert_eq!(unit.depth, planrs_richtext::MAX_TYPE_DEPTH);
+    assert_eq!(unit.allowed_depth(), 0);
+
+    let (result, update) = written(&doc, |txn| write_plain(txn, &unit, "abc"));
+    assert_eq!(result, Ok(()));
+    assert!(!update.is_empty());
+
+    // A line break is a `br` inserted into the paragraph.
+    let state = doc.transact().state_vector();
+    let result = write_plain(&mut doc.transact_mut(), &unit, "abc\nd");
+    assert_eq!(result, Err(WriteError::TooDeep));
+    assert_eq!(doc.transact().state_vector(), state);
+}
