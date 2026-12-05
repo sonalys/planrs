@@ -59,6 +59,13 @@ pub(crate) struct Unit {
 
 impl Unit {
     /// The value a rich-text root holds.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no root is written whole until the body's writers (DR-0068 packages 4 and 8)"
+        )
+    )]
     pub(crate) fn root(root: XmlFragmentRef) -> Self {
         Self {
             holder: root,
@@ -375,6 +382,13 @@ pub(crate) enum WriteError {
     Unfit(ApplyError),
     /// The unit no longer reads as the tree the edits were worked out
     /// against ([`write_edits`]).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "told by write_edits, which no writer calls until DR-0068 package 4"
+        )
+    )]
     Stale,
     /// What the write inserts would nest deeper than the unit may hold
     /// where it lies, or a value it writes deeper than an update may carry
@@ -393,6 +407,13 @@ pub(crate) enum WriteError {
 /// unit); when the unit no longer reads as it, the edits would land
 /// elsewhere than meant, and the write is refused as
 /// [`WriteError::Stale`].
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no writer hands edits until DR-0068 package 4 (Repair)"
+    )
+)]
 pub(crate) fn write_edits(
     txn: &mut TransactionMut<'_>,
     unit: &Unit,
@@ -409,6 +430,13 @@ pub(crate) fn write_edits(
 /// Makes the unit hold `tree` (as the format reads it): the edits of
 /// [`diff_rich`] against the unit as stored, written as
 /// [`write_edits`] writes them.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "no writer replaces a tree until DR-0068 package 4 (Repair)"
+    )
+)]
 pub(crate) fn write_tree(
     txn: &mut TransactionMut<'_>,
     unit: &Unit,
