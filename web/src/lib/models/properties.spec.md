@@ -1,6 +1,6 @@
 # Properties and Typed Values Specification
 
-Status: implemented (2026-12-04)
+Status: implemented (2026-12-05)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
@@ -275,56 +275,61 @@ stores a list's item type in the property and its items one by one
   the system shall show a stored text value as its characters, markup
   included, and never parse it.
 
-### Properties by id (proposed, DR-0068)
+### Properties by id (DR-0068)
 
-These requirements are proposed and are accepted by DR-0068's package 6a.
-They hold for documents of content type `page`. When they are accepted, the
-requirements of this spec that name a page's property by its name read it
-by its id and show its name, and the Context says so.
+These requirements were accepted with DR-0068's package 6a-3c (2026-12-05),
+except the two that read a reference by id (`FR-PROP-093`, `FR-PROP-096`),
+which stay proposed until package 6a-4. They hold for documents of content
+type `page` that hold no `source`. The requirements of this spec that name
+a page's property by its name read it by its id and show its name: the
+properties table lists a page's properties by id, oldest first, an entry
+with no name showing its id, and renames, creates, edits, and removes them
+by id.
 
-- **FR-PROP-088** (proposed, DR-0068) When a writer renames a property, the
+- **FR-PROP-088** (DR-0068) When a writer renames a property, the
   system shall change only its name, so its value, the references to it,
   and what names it by id stay, and a change another person makes to its
   value at the same time stays too.
-- **FR-PROP-089** (proposed, DR-0068) When two people add a property of the
+- **FR-PROP-089** (DR-0068) When two people add a property of the
   same name to one page at the same time, the system shall keep one
   property once each device has the other's.
-- **FR-PROP-090** (proposed, DR-0068) When a writer adds a property under a
+- **FR-PROP-090** (DR-0068) When a writer adds a property under a
   name that a property of the page, on the writer's device, was created
   with and has since been renamed from, the system shall add a new property
   and leave the renamed one unchanged.
-- **FR-PROP-091** (proposed, DR-0068) The system shall keep a page's system
+- **FR-PROP-091** (DR-0068) The system shall keep a page's system
   keys (`title`, `folder`, `parent`, `content_type`, `source`, `path`)
   under their reserved names and never give them an id.
-- **FR-PROP-092** (proposed, DR-0068) When a page is duplicated, the copy's
+- **FR-PROP-092** (DR-0068) When a page is duplicated, the copy's
   properties shall keep the original's ids and names.
 - **FR-PROP-093** (proposed, DR-0068) A reference to a property, or to a
   value inside a dictionary property, shall follow the property through
   renames.
-- **FR-PROP-094** (proposed, DR-0068) Where properties are read by name
+- **FR-PROP-094** (DR-0068) Where properties are read by name
   (the page listing's properties column on the server, the offline GraphQL
   store), a name that several user properties of one page carry shall read
   as the one with the smallest claimed creation time, the others after it
   and ties by id, the same on every device.
-- **FR-PROP-095** (proposed, DR-0068) A user property of a page stored
+- **FR-PROP-095** (DR-0068) A user property of a page stored
   under its name before properties had ids shall not be read.
 - **FR-PROP-096** (proposed, DR-0068) A reference to a property shall read
   as missing when the page holds no property read under its id, or the
   property's value holds nothing at the reference's path.
-- **FR-PROP-097** (proposed, DR-0068) A page's system keys shall read as
+- **FR-PROP-097** (DR-0068) A page's system keys shall read as
   they did before properties had ids.
-- **FR-PROP-098** (proposed, DR-0068) When a writer adds a property under
+- **FR-PROP-098** (DR-0068) When a writer adds a property under
   the name of a property removed from the page, the system shall add a new
   property, and references to the removed one shall stay missing.
-- **FR-PROP-099** (proposed, DR-0068) Where properties are read by name,
+- **FR-PROP-099** (DR-0068) Where properties are read by name,
   a page's system keys shall keep their names, and a user property named
   like a system key shall be left out.
-- **FR-PROP-100** (proposed, DR-0068) When a writer creates or renames a
+- **FR-PROP-100** (DR-0068) When a writer creates or renames a
   property, the system shall refuse an empty name, a reserved name, and a
   name a property of the page already shows.
-- **FR-PROP-101** (proposed, DR-0068) The properties of a document whose
-  content type is not `page` (canvas objects, table row documents, entry
-  pages, blob documents) shall stay keyed by their names.
+- **FR-PROP-101** (DR-0068) The properties of a document that is part of
+  a page (of content type `page` and holding a `source`: a table row, a
+  canvas object), and of a document whose content type is not `page` (an
+  entry page, a blob document), shall stay keyed by their names.
 
 ### Value validation
 
@@ -673,29 +678,52 @@ by its id and show its name, and the Context says so.
   unchanged value makes no update and changing one item writes that item
   (`FR-PROP-083`); `PropertyValueDisplay.test.ts` shows a text value
   holding `<b>x</b>` as those characters (`FR-PROP-086`).
-- `FR-PROP-088`–`FR-PROP-101` (proposed, DR-0068) — tests to come with the
-  record's package 6a: in `src/crdt.rs`, two copies where one renames a
-  property while the other changes its value hold the new name and the new
-  value once merged (`FR-PROP-088`); two copies that create one name at
-  once hold one property (`FR-PROP-089`); a create under the name a renamed
-  property was created with makes another property (`FR-PROP-090`); the
-  system keys stored by name with no names entry (`FR-PROP-091`) and read
-  as before (`FR-PROP-097`); a duplicated page holding the same ids
-  (`FR-PROP-092`); a reference by id and path read through a rename
+- `FR-PROP-088`–`FR-PROP-092`, `FR-PROP-094`, `FR-PROP-095`,
+  `FR-PROP-097`–`FR-PROP-101` (DR-0068, accepted with package 6a-3c) — in
+  [`src/crdt/property_ids/tests.rs`](../../../../src/crdt/property_ids/tests.rs):
+  `a_rename_writes_only_its_names_entry_and_keeps_created` (`FR-PROP-088`),
+  `concurrent_creates_of_one_name_merge_in_client_order` (`FR-PROP-089`),
+  `a_create_under_a_renamed_propertys_first_name_makes_another_property`
+  (`FR-PROP-090`), `only_a_property_both_roots_hold_under_its_id_is_read`
+  (`FR-PROP-091`, `FR-PROP-095`, `FR-PROP-097`),
+  `the_projection_maps_a_name_to_its_oldest_property` and
+  `the_listing_is_oldest_first` (`FR-PROP-094`),
+  `a_create_after_a_removal_makes_a_new_property` (`FR-PROP-098`),
+  `a_property_named_like_a_system_key_is_left_out_of_the_projection`
+  (`FR-PROP-099`), `a_create_and_a_rename_refuse_an_empty_a_reserved_and_a_shown_name`
+  and `a_name_is_trimmed_of_white_space_and_the_byte_order_mark_and_never_normalized`
+  (`FR-PROP-100`); in
+  [`tests/crdt_conflicts.rs`](../../../../tests/crdt_conflicts.rs):
+  `a_rename_and_a_concurrent_value_edit_both_stay` (`FR-PROP-088`),
+  `two_devices_creating_one_name_at_once_hold_one_property` (`FR-PROP-089`),
+  `a_rename_onto_a_name_another_device_creates_keeps_both_properties`
+  (`FR-PROP-094`), `a_value_written_for_a_removed_property_never_lands_in_its_successor`
+  (`FR-PROP-098`), and `a_declared_table_row_stays_by_name_across_devices`
+  (`FR-PROP-101`); the server's listing and loads by id in
+  `src/workspace_core.rs`
+  (`a_page_read_by_id_holds_the_projection_in_its_row_as_the_server_lists_it`,
+  `a_page_is_declared_from_its_row_and_its_row_holds_the_projection`),
+  `src/adapters/memory.rs`
+  (`a_page_read_by_id_lists_the_projection_as_postgres_does`), and the
+  PostgreSQL suites (`a_page_read_by_id_lists_the_projection_of_its_properties`
+  in `tests/postgres_repository.rs`, the batch's copy keeping ids in
+  `tests/postgres_document_batch.rs`) (`FR-PROP-092`, `FR-PROP-094`,
+  `FR-PROP-101`); the reset in
+  `the_reset_leaves_a_pages_listing_only_its_system_keys`
+  (`tests/postgres_repository.rs`: a page's listing keeps its system keys,
+  a table row's and a note's their names; `FR-PROP-095`, `FR-PROP-101`);
+  and the properties table in `pageProperties.svelte.test.ts` ("the
+  properties of a page read by id": a create under its derived id, oldest
+  first; a rename keeping the id and the value (`FR-PROP-088`); a name the
+  page shows refused on a rename and a create with "That property already
+  exists." (`FR-PROP-100`); a value saved by id; a removal, after which a
+  create of the name makes a new id (`FR-PROP-098`); two tabs creating one
+  name holding one property (`FR-PROP-089`); an entry with no name shown by
+  its id and renamed).
+- `FR-PROP-093`, `FR-PROP-096` (proposed, DR-0068) — tests to come with
+  package 6a-4: a reference by id and path read through a rename
   (`FR-PROP-093`) and read as missing after a removal and at a key the
-  value lacks (`FR-PROP-096`); a property stored by name before not read
-  (`FR-PROP-095`); remove then recreate one name giving a new id, the old
-  reference still missing, and a value write queued for the removed
-  property not landing in the new one (`FR-PROP-098`); a canvas object's
-  and a table row's properties still keyed by name (`FR-PROP-101`); the
-  by-name projection, in the server adapter and in
-  `crates/planrs-local-graphql` over the same cases with the same answers:
-  two ids carrying one name pick the smallest `created`, then the smaller
-  id, on both copies, a rename moving the page listing to the new name
-  (`FR-PROP-094`), and a names entry holding a reserved name left out while
-  the system key keeps it (`FR-PROP-099`); `pageProperties.svelte.test.ts`:
-  the panel renames and edits by id and refuses an empty, a reserved, and a
-  shown name on create and rename (`FR-PROP-100`).
+  value lacks (`FR-PROP-096`).
   Package 6a-2 landed the core these rest on, which nothing calls until
   the flip (6a-3), so the requirements stay proposed:
   `src/crdt/property_ids.rs` (`create_property`, `rename_property`,

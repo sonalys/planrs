@@ -1333,7 +1333,7 @@ at runtime yet, so users see no change):
   `PAGES_BY_ID`, so the demo declares a page it builds and writes its
   properties by id, as the server will read them.
 
-Left for 6a-3c by 6a-3b:
+Left for 6a-3c by 6a-3b (done with 6a-3c, below):
 
 - **The panel's rename moves to `renameProperty`.** Until then a rename
   is a removal and a create (the panel writes the whole map), which on a
@@ -1344,6 +1344,70 @@ Left for 6a-3c by 6a-3b:
 - **The list-document entries** (`checklistEntries`,
   `checklistEntryEditor`, `checklistItems`, `checklistPaste`) still write
   `done` and `checklist_label` by name; 6a-1b converts them first.
+
+Settled with package 6a-3c (the switch: pages are read by id, and users
+see it):
+
+- **The switch is on**: `PAGES_BY_ID` is true. The server's loaders, its
+  batch, and the browser's workspace core declare every `page` row; a test
+  that needs pages by name turns it off for its own repository or core
+  (`with_pages_by_id(false)`).
+- **The browser declares a copy as the server does.** One module,
+  `web/src/lib/api/pageDeclaration.ts`, declares a copy from its row's
+  content type (`declareFromRow`, `loadedCopy`), taken from the rows the
+  tab holds (`knowContentTypes`, set by `documents.svelte.ts`): the open
+  page and its rollback copy, the writer copy of `withDocumentSocket`, the
+  replicas and the content of a document made on the device, the listing
+  an offline batch plans, and the copies built to read a page (duplicate,
+  references, canvas trash checks, the offline dependency walk, view
+  previews, a pasted table's rows and canvas objects). A copy is declared
+  after its state is loaded, so its changes are told from that state. A
+  new page is declared from the content type it was created with, since
+  its row may not be in the tab's list yet.
+- **The properties table works by id.** On a page read by id its rows are
+  the core's listing by id, oldest first, keyed by id (drafts, the open
+  row, and `data-property-*`), an entry with no name showing its id; a
+  rename goes through `renameProperty`, a create through `createProperty`
+  (the name trimmed by `trimPropertyName`, created at `Date.now()`), a
+  value or a type through `setPropertyValue`, and a removal through
+  `removePropertyById`; a name the page shows is refused with "That
+  property already exists." before the core is asked, and the core's own
+  refusal reads the same. A document not read by id (a table row opened
+  as a page) keeps the table by name. Enter in the name field does nothing
+  while an IME is composing. A link to a property by name finds its row
+  through the oldest property carrying the name until references move to
+  ids (6a-4).
+- **Wire 3**, its `schemaFingerprint.json` entry carrying wire 2's
+  fingerprint (the layout changed, not the editor's schema), and the
+  browser's workspace core snapshot at version 3, so a device's store
+  built by name is discarded and imported again.
+- **The reset** (h): a migration
+  (`202612050002_page_properties_by_id.sql`) leaves a page's listing only
+  its system keys, its next update writing the projection; a table row's
+  (a page with a `source`) and every other document's listing keep their
+  names; the documents' states are left as they are. The demo writes its
+  pages' user properties by id (`FR-SEED-022`).
+- **Accepted**: `FR-PROP-088`–`092`, `094`–`095`, `097`–`101` (`FR-PROP-101`
+  amended: a table row and a canvas object are pages with a `source`),
+  `FR-COLLAB-065`–`067`, `FR-COLLAB-070`–`074`, `NFR-RELIABILITY-040`–`041`,
+  `FR-SEED-022`. The references by id (`FR-PROP-093`, `FR-PROP-096`,
+  `FR-COLLAB-075`–`076`, `FR-COLLAB-078`) wait for 6a-4, and a header
+  holding `value` (`FR-COLLAB-079`) for package 6.
+- **Left as follow-ups** (none loses a write: each reads by name a page
+  that only another copy writes):
+  - `deepClone.ts` reads its root, rows, and parts undeclared; it writes
+    only `title` and `source`, which a page keeps by name, and a copy keeps
+    its source's ids (`FR-PROP-092`).
+  - `offline.ts` builds undeclared copies to merge states
+    (`mergedState`), read mentions (`membersOfState`), and read a cached
+    state (`snapshotFromState`, which has no id to declare from).
+  - The device's cached listing (`documents` in local storage) keeps a
+    page's user properties by name until the server's listing replaces
+    it; queued updates written by name before the bump are replayed and
+    never read (j).
+  - A page whose row the tab does not know yet is read by name.
+  - A refused rename or create is told by a notice, not on the field
+    (`aria-invalid` with its message), as before this package.
 
 Settled with package 6a-1a (linking a page from an entry removed):
 
@@ -1838,6 +1902,13 @@ its tests take over what they keep of the spike's.
   (6a-3b).
 - `src/crdt/rich_text_bridge.rs` — the bridge between Yrs and the tree
   (package 4a).
+- The browser's declaration and the table by id (6a-3c):
+  `web/src/lib/api/pageDeclaration.ts` (`declareFromRow`, `loadedCopy`,
+  `knowContentTypes`); `web/src/lib/app/pageProperties.svelte.ts`
+  (`PanelProperty`, `savePropertyValue`, `renamePropertyById`,
+  `addPropertyById`, `confirmRemovePageProperty`) and
+  `web/src/lib/components/page/PageProperties.svelte`; the reset,
+  `migrations/202612050002_page_properties_by_id.sql`.
 - `src/rich_text.rs`, the `richText*` exports of `mod wasm`, and their
   wrappers in `web/src/lib/api/wasm.ts` — the format through WASM;
   `crates/planrs-richtext/src/json.rs` — JSON text read as a tree.
