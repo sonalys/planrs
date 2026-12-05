@@ -1,6 +1,6 @@
 # Demo workspace seed Specification
 
-Status: implemented (2026-12-04)
+Status: implemented (2026-12-05)
 
 Scope: how the client recognises an empty workspace, who may fill it with the
 demo content, what they and everyone else see, and which documents and access
@@ -125,6 +125,14 @@ each entry's label in the page's labels root instead of a field.
   heading block's content in its page's body as the rich-text format, with
   no copy in the block's record, and no HTML anywhere.
 
+### Properties by id (DR-0068)
+
+- **FR-SEED-022** The demo shall store each seeded page's user properties
+  by id, as the server and the properties panel read a page's properties
+  (`FR-COLLAB-065`), and shall keep the properties of the documents that
+  are parts of a page (canvas objects and arrows) by their names
+  (`FR-PROP-101`).
+
 ### Empty state
 
 - **FR-SEED-009** When a signed-in, online, non-guest session finds the
@@ -224,6 +232,14 @@ each entry's label in the page's labels root instead of a field.
 - `FR-SEED-016` — the guards at the top of `seedDemoWorkspace` and in its
   `listPages`; no automated test (`workspaceSeed.svelte.ts` has none of its
   own).
+- `FR-SEED-022` (DR-0068 6a-3c) — `demoWorkspace.test.ts` ("writes its
+  pages by id by default and its parts by name": the welcome page's
+  `Status` read by id once declared and not by name before; no part lists
+  a property by id), and "writes a page by id when pages are read by id"
+  (the projection of every page equal to what the demo wrote by name
+  before). The demo was reseeded with this package: a demo added before
+  it holds its user properties by name, which are no longer read
+  (`FR-PROP-095`).
 - `FR-SEED-019`–`FR-SEED-021` (proposed, DR-0068) — tests to come with the
   record's packages 5, 6, and 8: `demoWorkspace.test.ts` decodes the planned
   batch and finds every label in `text:labels` and no `label` field

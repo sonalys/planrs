@@ -53,7 +53,11 @@
   bind:newPropertyType
   bind:newPropertyValue
   bind:newPropertyReference
-  properties={Object.entries(properties)}
+  properties={Object.entries(properties).map(([name, value]) => ({
+    key: name,
+    name,
+    value,
+  }))}
   pageCanWrite={canWrite}
   propertiesOpen
   {editingProperty}
@@ -76,8 +80,8 @@
   }}
   renamePageProperty={async () => {}}
   changePropertyType={async () => {}}
-  savePageProperties={async (patch) => {
-    Object.assign(properties, patch)
+  savePropertyValue={async (key, value) => {
+    properties[key] = value
     return true
   }}
   confirmRemovePageProperty={() => {}}

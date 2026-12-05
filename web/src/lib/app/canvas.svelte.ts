@@ -1,3 +1,4 @@
+import { loadedCopy } from '@/lib/api/pageDeclaration'
 import * as Y from 'yjs'
 import { writeCanvasOverlay } from '@/lib/collab/canvasObjects'
 import {
@@ -1477,8 +1478,11 @@ export function unbindDeletedCanvasLinks(): void {
         const summary = await workspace.getDocument(target)
         // Missing or not readable is not the same as deleted: leave it.
         if (summary && summary.deleted_at != null) {
-          const document = new WasmCrdtDocument()
-          document.loadSnapshot(await readPageState(target))
+          const document = loadedCopy(
+            await readPageState(target),
+            target,
+            summary.properties.content_type,
+          )
           next = { state: 'deleted', last: parseSnapshot(document).properties }
         }
       } catch {

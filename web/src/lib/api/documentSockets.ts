@@ -8,7 +8,8 @@ import {
 import type { PageSectionEntry } from '@/lib/models/types'
 import { reportAutomationRuns, reportLocalChanges } from './automationReports'
 import { writePageProperty } from './pagePropertyWrites'
-import { WasmCrdtDocument } from './wasm'
+import { declareFromRow, loadedCopy } from './pageDeclaration'
+import type { WasmCrdtDocument } from './wasm'
 
 /**
  * NFR-RELIABILITY-027: the copy a tab makes its one-off writes to a document
@@ -56,19 +57,28 @@ function letGo(writer: Writer, document = writer.document): void {
   if (writer.waiting === 0) document.free()
 }
 
-/** The writer's copy with the server's `state` merged in. */
-function loadWriter(writer: Writer, state: Uint8Array): WasmCrdtDocument {
+/**
+ * The writer's copy of the document `id` with the server's `state` merged
+ * in; a new copy is declared from its row (DR-0068 6a-3c), so a page's
+ * properties are written by id as the server reads them.
+ */
+function loadWriter(
+  writer: Writer,
+  id: DocumentId,
+  state: Uint8Array,
+): WasmCrdtDocument {
   if (writer.document) {
     try {
       writer.document.loadSnapshot(state)
+      // A copy built before its row was known is declared once it is.
+      declareFromRow(writer.document, id)
       return writer.document
     } catch {
       // A copy that cannot take the server's state never blocks the document.
       letGo(writer)
     }
   }
-  const document = new WasmCrdtDocument()
-  document.loadSnapshot(state)
+  const document = loadedCopy(state, id)
   writer.document = document
   return document
 }
@@ -166,7 +176,7 @@ async function write(
   let unsent = false
   try {
     const initial = await pageSocket.waitForInitial(30_000)
-    document = loadWriter(writer, initial)
+    document = loadWriter(writer, id, initial)
     const send = pageSocket.sendUpdate
     if (typeof send === 'function') {
       pageSocket.sendUpdate = (update, options) => {

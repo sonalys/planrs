@@ -2412,7 +2412,8 @@ mod tests {
 
     #[tokio::test]
     async fn crdt_properties_are_projected_to_the_summary() {
-        let repository = InMemoryDocumentRepository::default();
+        // Properties by name: a page read by id is the test above.
+        let repository = InMemoryDocumentRepository::with_pages_by_id(false);
         let summary = repository
             .create_document(&json!({
                 "content_type": "page",
@@ -3384,7 +3385,8 @@ mod tests {
     // event log, and compaction must not change a member's activity totals.
     #[tokio::test]
     async fn compacting_historical_updates_keeps_state_and_recent_events() {
-        let repository = InMemoryDocumentRepository::default();
+        // Properties by name, so a plain copy writes them.
+        let repository = InMemoryDocumentRepository::with_pages_by_id(false);
         let document = repository
             .create_document(&json!({"content_type": "page"}))
             .await

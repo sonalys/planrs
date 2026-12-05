@@ -36,7 +36,7 @@
     handlePropertyRowFocusOut,
     pagePropertiesState,
     renamePageProperty,
-    savePageProperties,
+    savePropertyValue,
     startPropertyEdit,
     toggleProperties,
   } from '@/lib/app/pageProperties.svelte'
@@ -140,12 +140,12 @@
         {finishPropertyEdit}
         {renamePageProperty}
         {changePropertyType}
-        {savePageProperties}
+        {savePropertyValue}
         {confirmRemovePageProperty}
         {startPropertyEdit}
         {addPageProperty}
-        linkPreviewPending={(name) =>
-          linkPreviewPending(linkPreviewKey(pageId, name))}
+        linkPreviewPending={(key) =>
+          linkPreviewPending(linkPreviewKey(pageId, key))}
         onarrow={moveFromPageHeader}
       />
     {/if}

@@ -1,5 +1,6 @@
+import { loadedCopy } from '@/lib/api/pageDeclaration'
 import { readPageState } from '@/lib/api/documentSockets'
-import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import { errorText, parseSnapshot } from '@/lib/api/wasm'
 import { addFolders, type NewFolder } from '@/lib/collab/indexDocument'
 import { planDeepClone } from '@/lib/models/deepClone'
 import {
@@ -52,8 +53,7 @@ async function duplicatePage(
     )
   }
   const state = await readPageState(id)
-  const sourceDocument = new WasmCrdtDocument()
-  sourceDocument.loadSnapshot(state)
+  const sourceDocument = loadedCopy(state, id)
   const sourceSnapshot = parseSnapshot(sourceDocument)
   const sourceTitle =
     typeof sourceSnapshot.properties.title === 'string'
@@ -103,8 +103,7 @@ async function duplicatePage(
       if (sourceId !== id) {
         const part = await readPageState(sourceId).catch(() => null)
         if (!part) return true
-        const document = new WasmCrdtDocument()
-        document.loadSnapshot(part)
+        const document = loadedCopy(part, sourceId)
         properties = parseSnapshot(document).properties
       }
       return shareLinkImagesWith(propertyLinkImages(properties), operation.id)

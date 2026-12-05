@@ -46,7 +46,7 @@ import {
   readCachedState,
   readPendingUpdates,
   readRollbackMarker,
-  snapshotFromState,
+  snapshotFromState as snapshotOfDocument,
 } from './offline'
 import { indexTreeOf, indexStateWithFolder } from '@/test/crdtFixtures'
 import { renameResolvedFolders, treeStructureKey } from '@/lib/models/indexTree'
@@ -184,6 +184,12 @@ async function subscriptions(
 
 function titlePageReference(id: ReturnType<typeof documentId>): PageReference {
   return { id, section: null, property: null }
+}
+
+
+/** A snapshot of the index documents these tests use, none of them a page. */
+function snapshotFromState(state: Uint8Array) {
+  return snapshotOfDocument(state, 'index')
 }
 
 describe('document sockets', () => {

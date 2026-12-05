@@ -54,11 +54,11 @@ const NAME_SPACE: [char; 26] = [
 ];
 
 /// Whether a loader declares a page's document the page it is, so its
-/// properties are read by id (DR-0068 (l)): off until the switch to ids
-/// (package 6a-3c), which turns it on. The server's loaders and its batch
-/// create and copy, and the workspace core, start from it; a test turns it
-/// on for one repository or core of its own.
-pub const PAGES_BY_ID: bool = false;
+/// properties are read by id (DR-0068 (l)): on since the switch to ids
+/// (package 6a-3c). The server's loaders and its batch create and copy,
+/// and the workspace core, start from it; a test that needs pages read by
+/// name turns it off for one repository or core of its own.
+pub const PAGES_BY_ID: bool = true;
 
 /// How many random ids a create draws before it gives up; one is taken
 /// only by chance, so a second is never needed in practice.

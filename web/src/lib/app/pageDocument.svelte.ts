@@ -1,4 +1,4 @@
-import { tick } from 'svelte'
+import { tick, untrack } from 'svelte'
 import {
   applyAwarenessUpdate,
   Awareness,
@@ -13,7 +13,13 @@ import {
   DocumentSocket,
   type SocketStatus,
 } from '@/lib/api/socket'
-import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import { declareFromRow, loadedCopy } from '@/lib/api/pageDeclaration'
+import {
+  errorText,
+  parseSnapshot,
+  readsPropertiesById,
+  type WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import {
   type AwarenessBlockSelection,
   type AwarenessCanvasSelection,
@@ -110,6 +116,11 @@ class PageDocumentState {
   remoteSelections = $state.raw<Record<string, AwarenessBlockSelection[]>>({})
   crdt: WasmCrdtDocument | null = null
   socket: DocumentSocket | null = null
+  /**
+   * DR-0068 (l): whether the open document reads its properties by id (a
+   * page declared from its row, with no `source`), as of the last snapshot.
+   */
+  readsById = $state(false)
   initialLoaded = $state(false)
   snapshot = $state<Snapshot>({
     shape: null,
@@ -236,8 +247,8 @@ function resetPage(
   const focus = focusedBlock()
   try {
     // The old copy is freed by the bindings once nothing holds it.
-    const nextDocument = new WasmCrdtDocument()
-    nextDocument.loadSnapshot(state)
+    // Declared from its row as the copy it replaces was (DR-0068 6a-3c).
+    const nextDocument = loadedCopy(state, routingState.selectedId ?? '')
     pageDocumentState.crdt = nextDocument
     // Editors bound to the old Y.Doc remount on the new one (keyed on it).
     createCollaboration(state, token, pageSocket)
@@ -830,8 +841,9 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     const reset = pendingReset?.token === token ? pendingReset : null
     pendingReset = null
     const initial = reset ? reset.state : loaded
-    const nextDocument = new WasmCrdtDocument()
-    nextDocument.loadSnapshot(initial)
+    // DR-0068 6a-3c: a page is declared from its row, as the server's
+    // copy is, so its properties are read and written by id.
+    const nextDocument = loadedCopy(initial, id)
     // Reads/writes are decided by the same WASM model online and offline.
     // The server still enforces every subscription and update.
     const summary = documentSummary(id)
@@ -893,12 +905,49 @@ function scheduleSnapshotRefresh(): void {
   })
 }
 
+/**
+ * DR-0068 6a-3c: the open page declared from its row once the tab knows
+ * it. A page opened from this device's cache before its row arrived reads
+ * and writes its properties by name, which the server would never read;
+ * once the row says it is a page, the open copy is declared, so the next
+ * edit writes by id, and the page is shown again as declared.
+ */
+function declareOpenPageFromRow(): void {
+  const id = routingState.selectedId
+  const crdt = pageDocumentState.crdt
+  if (!id || !crdt) return
+  if (declareFromRow(crdt, id)) refreshSnapshot()
+}
+
+/**
+ * Watches the open page's row from the first snapshot shown, never while
+ * the modules load: the app's modules import one another, so one read at
+ * load may still be unset.
+ */
+let watchingOpenPageRow = false
+
+function watchOpenPageRow(): void {
+  if (watchingOpenPageRow) return
+  watchingOpenPageRow = true
+  $effect.root(() => {
+    $effect(() => {
+      // The open page's row, as it arrives, and each copy installed for it.
+      const id = routingState.selectedId
+      void (id ? documentSummary(id)?.properties.content_type : undefined)
+      void pageDocumentState.initialLoaded
+      untrack(declareOpenPageFromRow)
+    })
+  })
+}
+
 export function refreshSnapshot(): void {
+  watchOpenPageRow()
   if (snapshotRefreshFrame !== null) {
     cancelAnimationFrame(snapshotRefreshFrame)
     snapshotRefreshFrame = null
   }
   if (!pageDocumentState.crdt) {
+    pageDocumentState.readsById = false
     pageDocumentState.snapshot = {
       shape: null,
       sections: {},
@@ -909,6 +958,7 @@ export function refreshSnapshot(): void {
   }
   try {
     pageDocumentState.snapshot = parseSnapshot(pageDocumentState.crdt)
+    pageDocumentState.readsById = readsPropertiesById(pageDocumentState.crdt)
   } catch (error) {
     noticesState.editorError = errorText(error)
     return

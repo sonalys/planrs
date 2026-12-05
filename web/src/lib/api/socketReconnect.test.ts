@@ -131,7 +131,7 @@ describe('document socket reconnect', () => {
     const second = new DocumentSocket(id, { kind: 'document' }, {
       canWrite: () => false,
       onInitial(state) {
-        void snapshotFromState(state).then((snapshot) => {
+        void snapshotFromState(state, id).then((snapshot) => {
           initialTitles.push(String(snapshot.sections.title))
         })
       },

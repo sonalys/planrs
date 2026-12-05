@@ -70,7 +70,7 @@ describe('page property writes', () => {
       Object.fromEntries(
         propertiesById(document).map(({ id, value }) => [id, value]),
       ),
-    ).toEqual({ [older]: 'set', [status!.id]: 'Open' })
+    ).toEqual({ [older]: 'set', [status?.id ?? 'missing']: 'Open' })
 
     expect(removePageProperty(document, 'Status').length).toBeGreaterThan(0)
     expect(projectPropertiesByName(document)).toEqual({ Status: 'Open' })
@@ -97,7 +97,8 @@ describe('page property writes', () => {
     writePageProperty(document, PAGE, 'Status', 'Again', 20)
     const [second] = propertiesById(document)
     expect(second).toMatchObject({ name: 'Status', value: 'Again' })
-    expect(second!.id).not.toBe(first!.id)
+    expect(second?.id).toEqual(expect.any(String))
+    expect(second?.id).not.toBe(first?.id)
     expect(projectPropertiesByName(document)).toEqual({ Status: 'Again' })
     document.free()
   })

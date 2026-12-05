@@ -3020,7 +3020,8 @@ async fn document_batch_stores_nothing_when_an_operation_is_refused() {
 }
 
 /// The update a client sends after setting one property on a copy of
-/// the stored document `id`.
+/// the stored document `id`: on a page read by id, a user property is
+/// created by id (DR-0068 (l)).
 async fn edit_update(state: &AppState, id: DocumentId, name: &str, value: Value) -> Vec<u8> {
     let mut document = state
         .dependencies
@@ -3031,7 +3032,12 @@ async fn edit_update(state: &AppState, id: DocumentId, name: &str, value: Value)
         .unwrap()
         .into_document();
     let before = document.state_vector();
-    document.set_property(name, &value).unwrap();
+    match document.declared_page().map(str::to_owned) {
+        Some(page) if document.reads_properties_by_id() && name != "title" => {
+            document.create_property(&page, name, &value, 1).unwrap();
+        }
+        _ => document.set_property(name, &value).unwrap(),
+    }
     document.encode_state_since(&before)
 }
 

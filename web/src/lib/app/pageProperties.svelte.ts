@@ -12,7 +12,17 @@ import {
   removePageProperty,
   writePageProperty,
 } from '@/lib/api/pagePropertyWrites'
-import { errorText, parseSnapshot } from '@/lib/api/wasm'
+import {
+  createProperty,
+  errorText,
+  parseSnapshot,
+  propertiesById,
+  removePropertyById,
+  renameProperty,
+  setPropertyValue,
+  trimPropertyName,
+  type WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import { createDraft, sameRecord } from '@/lib/forms/draft.svelte'
 import { type DocumentId, tryDocumentId, tryUserId } from '@/lib/models/ids'
 import { linkText, parseLinkValue } from '@/lib/models/link'
@@ -23,6 +33,7 @@ import {
   parsePropertyValue,
   propertyEntry,
   propertyInputValue,
+  propertyRowLabels,
   type PropertyType,
   propertyValueAtPath,
   renamePropertyKey,
@@ -64,6 +75,22 @@ import { resolvePageTree } from './workspaceIndex.svelte'
 
 let flushingProperties = false
 
+/**
+ * A row of the page properties table: on a page read by id (DR-0068 (l)),
+ * keyed by the property's id and listed oldest first, an entry with no
+ * name showing its id; on any other document, keyed by its name.
+ */
+export interface PanelProperty {
+  key: string
+  name: string
+  value: unknown
+  /**
+   * Whether its names entry holds no name (FR-COLLAB-067): the core reads
+   * it as named by its id, which the table labels "Unnamed property".
+   */
+  unnamed: boolean
+}
+
 class PagePropertiesState {
   propertyDrafts = createDraft<Record<string, string>>({}, sameRecord)
   editingProperty = $state<string | null>(null)
@@ -85,11 +112,17 @@ class PagePropertiesState {
     }
     return stored
   })
-  userPageProperties = $derived(
-    Object.entries(this.pageProperties)
+  userPageProperties = $derived.by((): PanelProperty[] => {
+    if (pageDocumentState.readsById) {
+      return (pageDocumentState.snapshot.propertiesById ?? []).map(
+        ({ id, name, value }) => ({ key: id, name, value, unnamed: name === id }),
+      )
+    }
+    return Object.entries(this.pageProperties)
       .filter(([key]) => key !== 'title' && !INTERNAL_PROPERTY_KEYS.has(key))
-      .sort(([left], [right]) => left.localeCompare(right)),
-  )
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([name, value]) => ({ key: name, name, value, unnamed: false }))
+  })
   propertyDocumentOptions = $derived(
     [...documentsState.documentsById.values()]
       .filter((document) => canReadReference(document.id))
@@ -109,6 +142,33 @@ class PagePropertiesState {
 }
 
 export const pagePropertiesState = new PagePropertiesState()
+
+/** The row of the table under `key`, if the page shows it. */
+function panelProperty(key: string): PanelProperty | undefined {
+  return pagePropertiesState.userPageProperties.find(
+    (property) => property.key === key,
+  )
+}
+
+/**
+ * The key of the row that shows the property `name` (FR-PROP-094: the
+ * oldest carrying it), or `name` itself when none does.
+ */
+export function pagePropertyKey(name: string): string {
+  return (
+    pagePropertiesState.userPageProperties.find(
+      (property) => property.name === name,
+    )?.key ?? name
+  )
+}
+
+/** What a refused create or rename tells the writer (FR-PROP-100). */
+function propertyWriteError(error: unknown): string {
+  const text = errorText(error)
+  if (/already exists/.test(text)) return 'That property already exists.'
+  if (/is reserved/.test(text)) return 'That property name is reserved.'
+  return text
+}
 
 export function toggleProperties(): void {
   pagePropertiesState.propertiesOpen = !pagePropertiesState.propertiesOpen
@@ -216,13 +276,133 @@ export async function flushQueuedProperties(): Promise<boolean> {
 }
 
 /**
+ * After a write of the open page's properties: the page shows them, and
+ * the tab's listing of it holds what the page now reads by name, read back
+ * from WASM so local caches never diverge from the CRDT's property map.
+ */
+function showWrittenProperties(pageId: DocumentId, crdt: WasmCrdtDocument): void {
+  refreshSnapshot()
+  touchSelectedDocument()
+  const applied = parseSnapshot(crdt).properties
+  const apply = (document: DocumentSummary): DocumentSummary => {
+    const structural: Record<string, unknown> = {}
+    for (const key of STRUCTURAL_PROPERTY_KEYS) {
+      if (key in document.properties) {
+        structural[key] = document.properties[key]
+      }
+    }
+    return {
+      ...document,
+      properties: { ...structural, ...applied },
+    }
+  }
+  documentsState.documents = documentsState.documents.map((document) =>
+    document.id === pageId ? apply(document) : document,
+  )
+  if (documentsState.documentMetadata[pageId]) {
+    documentsState.documentMetadata = {
+      ...documentsState.documentMetadata,
+      [pageId]: apply(documentsState.documentMetadata[pageId]),
+    }
+  }
+}
+
+/**
+ * DR-0068 (l): one write of the open page's properties by id, `write`
+ * making its update; false when the page cannot be written. A refused
+ * write throws.
+ */
+function writeOpenPageById(
+  write: (crdt: WasmCrdtDocument, pageId: DocumentId) => Uint8Array,
+): boolean {
+  const pageId = routingState.selectedId
+  if (!pageId) return false
+  if (!requireLocalWrite()) return false
+  const crdt = pageDocumentState.crdt
+  if (!crdt || !pageDocumentState.socket) {
+    noticesState.editorError = 'Connect to a page before editing'
+    return false
+  }
+  const update = write(crdt, pageId)
+  if (update.length > 0) {
+    sendPageUpdate(update)
+    showWrittenProperties(pageId, crdt)
+  }
+  return true
+}
+
+/**
+ * Store `apply(current)` as the value of the property `id` of page
+ * `pageId`, unless it answers `undefined` or the page no longer shows the
+ * property (DR-0068 (l)): through the open page when it is still open, and
+ * otherwise through a connection to that page of its own.
+ */
+async function updateStoredPropertyById(
+  pageId: DocumentId,
+  id: string,
+  apply: (current: unknown) => unknown,
+): Promise<void> {
+  const write = (document: WasmCrdtDocument): Uint8Array | null => {
+    const current = propertiesById(document).find(
+      (property) => property.id === id,
+    )
+    if (!current) return null
+    const next = apply(current.value)
+    return next === undefined ? null : setPropertyValue(document, id, next)
+  }
+  if (routingState.selectedId === pageId && pageDocumentState.crdt) {
+    writeOpenPageById((crdt) => write(crdt) ?? new Uint8Array())
+    return
+  }
+  await withDocumentSocket(
+    pageId,
+    (document, socket) => {
+      const update = write(document)
+      if (update && update.length > 0) socket.sendUpdate(update)
+    },
+    'properties',
+  )
+}
+
+/**
+ * Store `value` as the value of the property the row `key` shows: by its
+ * id on a page read by id, by its name elsewhere. A `url` value saved with
+ * a new `href` asks for its preview (FR-PROP-068).
+ */
+export async function savePropertyValue(
+  key: string,
+  value: unknown,
+): Promise<boolean> {
+  if (!pageDocumentState.readsById) return savePageProperties({ [key]: value })
+  const current = panelProperty(key)
+  if (!current) return false
+  if (sameValue(current.value, value)) return true
+  const pageId = routingState.selectedId
+  try {
+    if (!writeOpenPageById((crdt) => setPropertyValue(crdt, key, value))) {
+      return false
+    }
+  } catch (error) {
+    noticesState.editorError = errorText(error)
+    return false
+  }
+  const href = newLinkHref(current.value, value)
+  if (href && pageId) {
+    void storeLinkPreview(href, pageId, linkPreviewKey(pageId, key), (apply) =>
+      updateStoredPropertyById(pageId, key, apply),
+    )
+  }
+  return true
+}
+
+/**
  * Write the page's property map. `askPreviews` asks for the preview of each
  * `url` value saved with a new `href` (FR-PROP-068); a rename, which only
  * moves values, does not. `wholeMap` removes the stored properties that
- * `properties` leaves out; without it only the given keys are written. A
- * rename is a removal of the old name and a value under the new one, which
- * on a declared page drops the property's id, until package 6a-3c moves it
- * to `renameProperty` (DR-0068 6a-3b).
+ * `properties` leaves out; without it only the given keys are written. On
+ * a page read by id the table writes through `savePropertyValue`,
+ * `renamePageProperty`, and `addPageProperty` instead (DR-0068 (l)); this
+ * writes the keys it keeps by name (`title`).
  */
 async function writePageProperties(
   properties: Record<string, unknown>,
@@ -256,34 +436,7 @@ async function writePageProperties(
     }
     const sent = updates.filter((update) => update.length > 0)
     for (const update of sent) sendPageUpdate(update)
-    if (sent.length > 0) {
-      refreshSnapshot()
-      touchSelectedDocument()
-      // Read the applied values back from WASM so local caches never diverge
-      // from the CRDT's property map.
-      const applied = parseSnapshot(pageDocumentState.crdt).properties
-      const apply = (document: DocumentSummary): DocumentSummary => {
-        const structural: Record<string, unknown> = {}
-        for (const key of STRUCTURAL_PROPERTY_KEYS) {
-          if (key in document.properties) {
-            structural[key] = document.properties[key]
-          }
-        }
-        return {
-          ...document,
-          properties: { ...structural, ...applied },
-        }
-      }
-      documentsState.documents = documentsState.documents.map((document) =>
-        document.id === pageId ? apply(document) : document,
-      )
-      if (documentsState.documentMetadata[pageId]) {
-        documentsState.documentMetadata = {
-          ...documentsState.documentMetadata,
-          [pageId]: apply(documentsState.documentMetadata[pageId]),
-        }
-      }
-    }
+    if (sent.length > 0) showWrittenProperties(pageId, pageDocumentState.crdt)
     // FR-PROP-068: the link is saved without a preview at once; its preview
     // follows when the server answers.
     for (const [key, href] of newLinks) {
@@ -351,6 +504,13 @@ export async function savePageProperties(
     )
     if (!updated) return false
   }
+  // DR-0068 6a-3c: on a page read by id only the keys given are written.
+  // The merged map holds the tab's listing, which may still carry names the
+  // page no longer reads (a listing from before the reset): written back,
+  // each would be created as a property by id.
+  if (pageDocumentState.readsById) {
+    return writePageProperties(properties, !replace, false)
+  }
   return writePageProperties(
     applyPropertyPatch(pagePropertiesState.pageProperties, properties, replace),
     !replace,
@@ -372,7 +532,11 @@ export async function startPropertyEdit(
 ): Promise<void> {
   if (!accessState.pageCanWrite) return
   pagePropertiesState.editingProperty = name
-  pagePropertiesState.propertyNameDraft = name
+  const property = panelProperty(name)
+  // An unnamed property's name field starts empty, not at its id.
+  pagePropertiesState.propertyNameDraft = property?.unnamed
+    ? ''
+    : (property?.name ?? name)
   await tick()
   if (focusName) {
     document
@@ -448,12 +612,23 @@ export function handlePropertyPointerDown(event: PointerEvent): void {
   finishPropertyEdit()
 }
 
+/**
+ * Rename the property the row `key` shows to `rawName`: on a page read by
+ * id, only its name, through `renameProperty`, so its value and id stay
+ * (FR-PROP-088); elsewhere its value moves to the new name. `keepEditing`
+ * keeps the row open; from Enter in the name, focus moves to its value.
+ */
 export async function renamePageProperty(
-  oldName: string,
+  key: string,
   rawName: string,
   keepEditing: boolean,
 ): Promise<void> {
   if (pagePropertiesState.propertyRenamePending !== null) return
+  if (pageDocumentState.readsById) {
+    await renamePropertyById(key, rawName, keepEditing)
+    return
+  }
+  const oldName = key
   const nextName = rawName.trim()
   if (nextName === oldName) {
     pagePropertiesState.propertyNameDraft = oldName
@@ -507,6 +682,71 @@ export async function renamePageProperty(
   } catch (error) {
     pagePropertiesState.propertyNameDraft = oldName
     showError(errorText(error))
+  } finally {
+    pagePropertiesState.propertyRenamePending = null
+  }
+}
+
+async function renamePropertyById(
+  key: string,
+  rawName: string,
+  keepEditing: boolean,
+): Promise<void> {
+  const property = panelProperty(key)
+  if (!property) return
+  const nextName = trimPropertyName(rawName)
+  const shown = property.unnamed ? '' : property.name
+  const keep = (): void => {
+    pagePropertiesState.propertyNameDraft = shown
+  }
+  // Left as it was: an unnamed property left empty stays unnamed.
+  if (nextName === shown || nextName === property.name) {
+    keep()
+    if (!keepEditing && pagePropertiesState.editingProperty === key) {
+      finishPropertyEdit()
+    }
+    return
+  }
+  if (nextName === '') {
+    keep()
+    showError('Property names cannot be empty.')
+    return
+  }
+  if (isReservedPropertyName(nextName)) {
+    keep()
+    showError('That property name is reserved.')
+    return
+  }
+  // FR-PROP-100: a name another property of the page shows.
+  if (
+    pagePropertiesState.userPageProperties.some(
+      (other) => other.key !== key && other.name === nextName,
+    )
+  ) {
+    keep()
+    showError('That property already exists.')
+    return
+  }
+  // Enter in the name leaves focus there; leaving it for another field of
+  // the row does not.
+  const fromName =
+    document.activeElement instanceof HTMLElement &&
+    document.activeElement.matches('[data-property-name-input]')
+  pagePropertiesState.propertyRenamePending = key
+  try {
+    if (!writeOpenPageById((crdt) => renameProperty(crdt, key, nextName))) {
+      keep()
+      return
+    }
+    pagePropertiesState.propertyNameDraft = nextName
+    if (keepEditing) {
+      if (fromName) await startPropertyEdit(key)
+    } else if (pagePropertiesState.editingProperty === key) {
+      finishPropertyEdit()
+    }
+  } catch (error) {
+    keep()
+    showError(propertyWriteError(error))
   } finally {
     pagePropertiesState.propertyRenamePending = null
   }
@@ -588,7 +828,9 @@ function linkLabel(value: unknown): string {
 function propertyValueFor(name: string, type: PropertyType): unknown {
   const raw =
     pagePropertiesState.propertyDrafts.value[name] ??
-    propertyInputValue(pagePropertiesState.pageProperties[name])
+    propertyInputValue(
+      panelProperty(name)?.value ?? pagePropertiesState.pageProperties[name],
+    )
   if (name === 'title') return raw
   if (type === 'list') {
     return { type, item_type: 'string', value: [] }
@@ -616,7 +858,7 @@ export async function changePropertyType(
   if (name === 'title') return
   try {
     const value = propertyValueFor(name, type)
-    if (!(await savePageProperties({ [name]: value }))) return
+    if (!(await savePropertyValue(name, value))) return
     const drafts = { ...pagePropertiesState.propertyDrafts.value }
     delete drafts[name]
     pagePropertiesState.propertyDrafts.value = drafts
@@ -626,6 +868,10 @@ export async function changePropertyType(
 }
 
 export async function addPageProperty(): Promise<void> {
+  if (pageDocumentState.readsById) {
+    await addPropertyById()
+    return
+  }
   const name = pageDocumentState.newPropertyName.trim()
   if (name === '') return
   if (isReservedPropertyName(name)) {
@@ -640,54 +886,115 @@ export async function addPageProperty(): Promise<void> {
     const value =
       name === 'title'
         ? pagePropertiesState.newPropertyValue
-        : pagePropertiesState.newPropertyType === 'list'
-          ? {
-              type: 'list',
-              item_type: 'string',
-              value: [],
-            }
-          : pagePropertiesState.newPropertyType === 'dict'
-            ? { type: 'dict', value: {} }
-            : pagePropertiesState.newPropertyType === 'reference'
-              ? {
-                  type: 'reference',
-                  value:
-                    pagePropertiesState.newPropertyReference ??
-                    (pagePropertiesState.newPropertyValue === ''
-                      ? null
-                      : { $ref: pagePropertiesState.newPropertyValue }),
-                }
-              : {
-                  type: pagePropertiesState.newPropertyType,
-                  value: parsePropertyValue(
-                    pagePropertiesState.newPropertyType,
-                    pagePropertiesState.newPropertyValue,
-                  ),
-                }
+        : newPropertyDraftValue()
     const saved = await savePageProperties({ [name]: value })
     if (!saved) return
-    pageDocumentState.newPropertyName = ''
-    pagePropertiesState.newPropertyValue = ''
-    pagePropertiesState.newPropertyReference = null
-    pagePropertiesState.newPropertyType = 'string'
+    clearNewProperty()
   } catch (error) {
     showError(errorText(error))
   }
 }
 
-export function confirmRemovePageProperty(name: string): void {
+/** The value the new-property row drafts; throws when it cannot be read. */
+function newPropertyDraftValue(): unknown {
+  const type = pagePropertiesState.newPropertyType
+  if (type === 'list') return { type: 'list', item_type: 'string', value: [] }
+  if (type === 'dict') return { type: 'dict', value: {} }
+  if (type === 'reference') {
+    return {
+      type: 'reference',
+      value:
+        pagePropertiesState.newPropertyReference ??
+        (pagePropertiesState.newPropertyValue === ''
+          ? null
+          : { $ref: pagePropertiesState.newPropertyValue }),
+    }
+  }
+  return {
+    type,
+    value: parsePropertyValue(type, pagePropertiesState.newPropertyValue),
+  }
+}
+
+function clearNewProperty(): void {
+  pageDocumentState.newPropertyName = ''
+  pagePropertiesState.newPropertyValue = ''
+  pagePropertiesState.newPropertyReference = null
+  pagePropertiesState.newPropertyType = 'string'
+}
+
+/**
+ * DR-0068 (l): create the drafted property through `createProperty`, in
+ * one update under the id the page and the trimmed name derive
+ * (FR-COLLAB-066, FR-COLLAB-072); a name the page shows is refused
+ * (FR-PROP-100).
+ */
+async function addPropertyById(): Promise<void> {
+  const name = trimPropertyName(pageDocumentState.newPropertyName)
+  if (name === '') return
+  if (isReservedPropertyName(name)) {
+    showError('That property name is reserved.')
+    return
+  }
+  if (
+    pagePropertiesState.userPageProperties.some(
+      (property) => property.name === name,
+    )
+  ) {
+    showError('That property already exists.')
+    return
+  }
+  const pageId = routingState.selectedId
+  const made = { id: '', value: undefined as unknown }
+  try {
+    made.value = newPropertyDraftValue()
+    const written = writeOpenPageById((crdt, page) => {
+      const created = createProperty(crdt, page, name, made.value, Date.now())
+      made.id = created.id
+      return created.update
+    })
+    if (!written) return
+  } catch (error) {
+    showError(propertyWriteError(error))
+    return
+  }
+  clearNewProperty()
+  const href = newLinkHref(undefined, made.value)
+  if (href && pageId && made.id !== '') {
+    void storeLinkPreview(href, pageId, linkPreviewKey(pageId, made.id), (apply) =>
+      updateStoredPropertyById(pageId, made.id, apply),
+    )
+  }
+}
+
+/**
+ * Ask, then remove the property the row `key` shows: on a page read by
+ * id, through `removePropertyById`, which leaves a tombstone, so a later
+ * create of its name makes a new property (FR-PROP-098).
+ */
+export function confirmRemovePageProperty(key: string): void {
+  const label =
+    propertyRowLabels(pagePropertiesState.userPageProperties).get(key) ?? key
   requestConfirm({
-    title: `Delete property "${name}"?`,
+    title: `Delete property "${label}"?`,
     message: 'The property and its value will be removed from this page.',
     confirmLabel: 'Delete property',
     action: async () => {
-      const next = { ...pagePropertiesState.pageProperties }
-      delete next[name]
       const drafts = { ...pagePropertiesState.propertyDrafts.value }
-      delete drafts[name]
+      delete drafts[key]
       pagePropertiesState.propertyDrafts.value = drafts
-      await writePageProperties(next)
-      if (pagePropertiesState.editingProperty === name) finishPropertyEdit()
+      if (pageDocumentState.readsById) {
+        try {
+          writeOpenPageById((crdt) => removePropertyById(crdt, key))
+        } catch (error) {
+          showError(errorText(error))
+        }
+      } else {
+        const next = { ...pagePropertiesState.pageProperties }
+        delete next[key]
+        await writePageProperties(next)
+      }
+      if (pagePropertiesState.editingProperty === key) finishPropertyEdit()
       // The row that opened the dialog is gone, so once the dialog has
       // closed focus continues at the add row instead of the page.
       setTimeout(() => {

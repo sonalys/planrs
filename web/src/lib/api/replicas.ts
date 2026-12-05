@@ -15,6 +15,7 @@ import {
   type UpdateOutcome,
 } from './socket'
 import { reportAutomationRuns, reportLocalChanges } from './automationReports'
+import { declareFromRow, loadedCopy } from './pageDeclaration'
 import { initWasm, isWasmLoaded, WasmCrdtDocument } from './wasm'
 import { encodeCreationContent, queueLocalCreation } from './workspaceSocket'
 
@@ -136,9 +137,8 @@ function install(entry: ReplicaEntry, state: Uint8Array, reset: boolean): void {
   apply(entry, () => {
     try {
       if (reset || !entry.doc) {
-        const doc = new WasmCrdtDocument()
-        doc.loadSnapshot(state)
-        entry.doc = doc
+        // DR-0068 6a-3c: declared from its row, as the server's copy is.
+        entry.doc = loadedCopy(state, entry.id)
       } else {
         entry.doc.mergeTrustedUpdate(state)
       }
@@ -336,11 +336,18 @@ export function openReplica(id: DocumentId): Replica {
   }
 }
 
-function buildContent(content: (doc: WasmCrdtDocument) => Uint8Array[]): {
+function buildContent(
+  content: (doc: WasmCrdtDocument) => Uint8Array[],
+  id: DocumentId,
+  contentType: unknown,
+): {
   update: Uint8Array | null
   state: Uint8Array
 } {
   const doc = new WasmCrdtDocument()
+  // DR-0068 6a-3c: a page is declared from the content type it is made
+  // with, so its content writes its user properties by id.
+  declareFromRow(doc, id, contentType)
   const updates = content(doc).filter((update) => update.length > 0)
   const [first] = updates
   const update =
@@ -383,7 +390,7 @@ export function createLocalDocument(
   if (isWasmLoaded()) {
     let built: { update: Uint8Array | null; state: Uint8Array }
     try {
-      built = buildContent(content)
+      built = buildContent(content, id, properties.content_type)
     } catch (error) {
       return Promise.reject(error)
     }
@@ -399,7 +406,11 @@ export function createLocalDocument(
   // names the document goes first, and give it its content once loaded.
   const summary = queueLocalCreation({ id, properties })
   return initWasm().then(async () => {
-    const { update, state } = buildContent(content)
+    const { update, state } = buildContent(
+      content,
+      id,
+      properties.content_type,
+    )
     if (update && !setDocumentMutationContent(id, encodeCreationContent(update))) {
       // Replayed meanwhile without it: the content follows as an update.
       await cacheLocalUpdate(id, newUpdateKey(), update)

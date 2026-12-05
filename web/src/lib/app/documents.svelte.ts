@@ -4,6 +4,7 @@ import {
   readJson,
   readJsonArray,
 } from '@/lib/api/offline'
+import { knowContentTypes } from '@/lib/api/pageDeclaration'
 import { type DocumentEventMessage, DocumentSocket } from '@/lib/api/socket'
 import { PAGE_CONTENT_TYPE } from '@/lib/models/documentShapes'
 import {
@@ -110,6 +111,11 @@ export function documentSummary(
       : null)
   )
 }
+
+// DR-0068 6a-3c: the loaders declare a page's copy from its row.
+knowContentTypes(
+  (id) => documentSummary(id as DocumentId)?.properties.content_type,
+)
 
 export function isDocumentTrashed(documentId: DocumentId): boolean {
   if (documentId in documentsState.documentDeletedAt) {

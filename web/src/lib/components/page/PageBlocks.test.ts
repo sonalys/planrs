@@ -83,7 +83,7 @@ type PropertyProps = ComponentProps<typeof PageProperties>
 
 function propertyProps(overrides: Partial<PropertyProps> = {}): PropertyProps {
   return {
-    properties: [['Status', 'Draft']] as Array<[string, unknown]>,
+    properties: [{ key: 'Status', name: 'Status', value: 'Draft' }],
     pageCanWrite: true,
     propertiesOpen: true,
     editingProperty: null,
@@ -105,7 +105,7 @@ function propertyProps(overrides: Partial<PropertyProps> = {}): PropertyProps {
     finishPropertyEdit: vi.fn(),
     renamePageProperty: vi.fn().mockResolvedValue(undefined),
     changePropertyType: vi.fn().mockResolvedValue(undefined),
-    savePageProperties: vi.fn().mockResolvedValue(true),
+    savePropertyValue: vi.fn().mockResolvedValue(true),
     confirmRemovePageProperty: vi.fn(),
     startPropertyEdit: vi.fn().mockResolvedValue(undefined),
     addPageProperty: vi.fn().mockResolvedValue(undefined),
@@ -145,6 +145,47 @@ describe('PageProperties', () => {
     await fireEvent.input(name, { target: { value: 'Owner' } })
     await fireEvent.keyDown(name, { key: 'Enter' })
     expect(addPageProperty).toHaveBeenCalledOnce()
+  })
+
+  // FR-PROP-104: an Enter that confirms an input method's composition
+  // (isComposing, or Safari's key code 229 after it ended) adds, saves,
+  // and renames nothing; the next Enter does.
+  it('leaves an Enter that confirms a composition to the input method', async () => {
+    const addPageProperty = vi.fn().mockResolvedValue(undefined)
+    const renamePageProperty = vi.fn().mockResolvedValue(undefined)
+    const { rerender } = render(
+      PageProperties,
+      propertyProps({ addPageProperty, renamePageProperty }),
+    )
+
+    const name = screen.getByLabelText('New property name')
+    await fireEvent.input(name, { target: { value: '状態' } })
+    await fireEvent.keyDown(name, { key: 'Enter', isComposing: true })
+    await fireEvent.keyDown(name, { key: 'Enter', keyCode: 229 })
+    const value = screen.getByLabelText('New property value')
+    await fireEvent.keyDown(value, { key: 'Enter', isComposing: true })
+    expect(addPageProperty).not.toHaveBeenCalled()
+    await fireEvent.keyDown(value, { key: 'Enter' })
+    expect(addPageProperty).toHaveBeenCalledOnce()
+
+    await rerender(
+      propertyProps({
+        addPageProperty,
+        renamePageProperty,
+        editingProperty: 'Status',
+        propertyNameDraft: 'Status',
+        newPropertyType: 'boolean',
+      }),
+    )
+    const checkbox = screen.getByRole('checkbox', { name: 'New property value' })
+    await fireEvent.keyDown(checkbox, { key: 'Enter', keyCode: 229 })
+    expect(addPageProperty).toHaveBeenCalledOnce()
+    const rename = screen.getByLabelText('Property name Status')
+    await fireEvent.keyDown(rename, { key: 'Enter', isComposing: true })
+    await fireEvent.keyDown(rename, { key: 'Enter', keyCode: 229 })
+    expect(renamePageProperty).not.toHaveBeenCalled()
+    await fireEvent.keyDown(rename, { key: 'Enter' })
+    expect(renamePageProperty).toHaveBeenCalledWith('Status', 'Status', true)
   })
 
   // FR-PROP-011
@@ -404,12 +445,66 @@ describe('PageProperties keyboard and errors', () => {
     expect(value).not.toHaveFocus()
   })
 
+  // FR-PROP-103: a property with no name is labelled "Unnamed property",
+  // never by its id, on the row and in the names of its controls.
+  it('labels a property with no name without its id', async () => {
+    const id = '3bc97b97-d2d8-5c47-b0c6-48f98cb33459'
+    const unnamed = [{ key: id, name: id, value: 'x', unnamed: true }]
+    const { rerender } = render(
+      PageProperties,
+      propertyProps({ properties: unnamed }),
+    )
+
+    expect(screen.getByText('Unnamed property')).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Edit Unnamed property' }),
+    ).toBeVisible()
+    expect(screen.queryByText(id)).toBeNull()
+
+    await rerender(
+      propertyProps({ properties: unnamed, editingProperty: id }),
+    )
+    expect(screen.getByLabelText('Property name Unnamed property')).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Delete property Unnamed property' }),
+    ).toBeVisible()
+    expect(document.body.innerHTML).not.toContain(`Edit ${id}`)
+  })
+
+  // FR-PROP-103: two properties with no name are told apart, in the
+  // table's order: "Unnamed property", then "Unnamed property 2".
+  it('numbers the properties with no name so their controls differ', () => {
+    const first = '3bc97b97-d2d8-5c47-b0c6-48f98cb33459'
+    const second = '0190a000-0000-7000-8000-0000000000aa'
+    render(
+      PageProperties,
+      propertyProps({
+        properties: [
+          { key: first, name: first, value: 'x', unnamed: true },
+          { key: 'Status', name: 'Status', value: 'Draft' },
+          { key: second, name: second, value: 'y', unnamed: true },
+        ],
+      }),
+    )
+
+    const edits = screen
+      .getAllByRole('button', { name: /^Edit / })
+      .map((button) => button.getAttribute('aria-label'))
+    expect(edits).toEqual([
+      'Edit Unnamed property',
+      'Edit Status',
+      'Edit Unnamed property 2',
+    ])
+    expect(new Set(edits).size).toBe(edits.length)
+    expect(screen.getByText('Unnamed property 2')).toBeVisible()
+  })
+
   // FR-PROP-018
   it('exposes the full property name as a tooltip', () => {
     const long = 'x'.repeat(120)
     render(
       PageProperties,
-      propertyProps({ properties: [[long, 'v']] as Array<[string, unknown]> }),
+      propertyProps({ properties: [{ key: long, name: long, value: 'v' }] }),
     )
 
     expect(screen.getByText(long)).toHaveAttribute('title', long)

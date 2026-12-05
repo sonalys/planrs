@@ -974,10 +974,12 @@ async fn batch_keeps_bytes_and_text_that_need_escaping() {
                 caller,
                 &[
                     entry(created, None, properties.clone(), None, &[]),
+                    // Properties by name: a page reads its own by id
+                    // (DR-0068 (l)).
                     entry(
                         edited,
                         None,
-                        json!({ "content_type": "page", "folder": FOLDER }),
+                        json!({ "content_type": "note", "folder": FOLDER }),
                         Some(update.clone()),
                         &[],
                     ),
@@ -1000,7 +1002,7 @@ async fn batch_keeps_bytes_and_text_that_need_escaping() {
         assert_eq!(
             documents[1].properties,
             json!({
-                "content_type": "page",
+                "content_type": "note",
                 "folder": FOLDER,
                 "title": awkward,
                 "note": [awkward]

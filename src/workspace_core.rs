@@ -39,7 +39,7 @@ const CORE_SNAPSHOT_MAGIC: &[u8] = b"planrs-core\0";
 /// Version of the layout that follows the magic bytes. Raise it when
 /// [`CoreSnapshot`] or its codec changes. The snapshot is a cache of server
 /// state, so an older one is discarded, not migrated.
-const CORE_SNAPSHOT_VERSION: u32 = 2;
+const CORE_SNAPSHOT_VERSION: u32 = 3;
 
 pub struct WorkspaceCore {
     /// Whether a page's document is declared one, reading its properties by
@@ -766,6 +766,8 @@ mod tests {
     fn a_property_removed_leaves_the_row() {
         let page = DocumentId::new();
         let mut core = imported(&[document(page, "page")]);
+        // Properties by name: a page read by id is the test below.
+        core.pages_by_id = false;
         let mut crdt = CrdtDocument::default();
         crdt.set_property("title", &json!("Plan")).unwrap();
         crdt.set_property("Status", &json!("Open")).unwrap();
@@ -866,6 +868,7 @@ mod tests {
     fn an_import_makes_the_next_update_rebuild_the_row() {
         let page = DocumentId::new();
         let mut core = imported(&[document(page, "page")]);
+        core.pages_by_id = false;
         let mut crdt = CrdtDocument::default();
         crdt.set_property("title", &json!("Plan")).unwrap();
         crdt.set_property("Status", &json!("Open")).unwrap();
@@ -899,14 +902,13 @@ mod tests {
     // FR-PROP-094, FR-PROP-101 (DR-0068 6a-3a): with pages read by id, a
     // page's document is declared from its row's content type, here and
     // when restored, and its row holds the projection; any other
-    // document keeps its properties by name. Off until the switch.
+    // document keeps its properties by name. On since the switch (6a-3c).
     #[test]
     fn a_page_is_declared_from_its_row_and_its_row_holds_the_projection() {
         let page = DocumentId::new();
         let table = DocumentId::new();
         let mut core = imported(&[document(page, "page"), document(table, "table")]);
-        assert!(!core.pages_by_id);
-        core.pages_by_id = true;
+        assert!(core.pages_by_id);
         let mut crdt = CrdtDocument::default();
         crdt.set_property("title", &json!("Plan")).unwrap();
         crdt.set_property("Old", &json!("by name")).unwrap();
@@ -941,6 +943,7 @@ mod tests {
         assert!(restored.documents[&page.to_string()].reads_properties_by_id());
         assert!(!restored.documents[&table.to_string()].reads_properties_by_id());
         let mut dark = WorkspaceCore::new();
+        dark.pages_by_id = false;
         assert!(dark.restore(&core.snapshot().unwrap()));
         assert!(!dark.documents[&page.to_string()].reads_properties_by_id());
     }

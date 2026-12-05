@@ -311,10 +311,25 @@ export interface CoreBlock {
   [field: string]: unknown
 }
 
+/** DR-0068 (l): a page's property as the core lists it, by its id. */
+export interface PagePropertyById {
+  id: string
+  /** Its trimmed name, or its id when it holds none (FR-COLLAB-067). */
+  name: string
+  /** ms since the epoch, as the creating device's clock told it. */
+  created?: number
+  value: unknown
+}
+
 export interface Snapshot {
   shape: Shape | null
   sections: Record<string, unknown>
   properties: Record<string, unknown>
+  /**
+   * DR-0068 (l): on a page read by id, its properties by id, oldest first;
+   * absent on any other document, and on a page with none.
+   */
+  propertiesById?: PagePropertyById[]
   /** The page's blocks: the shown blocks at the top, in order (FR-COLLAB-036). */
   blocks?: PageSectionEntry[] | null
   /** The shown block each shown block lies inside, by id (DR-0060). */
