@@ -83,6 +83,11 @@ export interface PanelProperty {
   key: string
   name: string
   value: unknown
+  /**
+   * Whether its names entry holds no name (FR-COLLAB-067): the core reads
+   * it as named by its id, which the table labels "Unnamed property".
+   */
+  unnamed: boolean
 }
 
 class PagePropertiesState {
@@ -109,13 +114,13 @@ class PagePropertiesState {
   userPageProperties = $derived.by((): PanelProperty[] => {
     if (pageDocumentState.readsById) {
       return (pageDocumentState.snapshot.propertiesById ?? []).map(
-        ({ id, name, value }) => ({ key: id, name, value }),
+        ({ id, name, value }) => ({ key: id, name, value, unnamed: name === id }),
       )
     }
     return Object.entries(this.pageProperties)
       .filter(([key]) => key !== 'title' && !INTERNAL_PROPERTY_KEYS.has(key))
       .sort(([left], [right]) => left.localeCompare(right))
-      .map(([name, value]) => ({ key: name, name, value }))
+      .map(([name, value]) => ({ key: name, name, value, unnamed: false }))
   })
   propertyDocumentOptions = $derived(
     [...documentsState.documentsById.values()]
@@ -526,7 +531,11 @@ export async function startPropertyEdit(
 ): Promise<void> {
   if (!accessState.pageCanWrite) return
   pagePropertiesState.editingProperty = name
-  pagePropertiesState.propertyNameDraft = panelProperty(name)?.name ?? name
+  const property = panelProperty(name)
+  // An unnamed property's name field starts empty, not at its id.
+  pagePropertiesState.propertyNameDraft = property?.unnamed
+    ? ''
+    : (property?.name ?? name)
   await tick()
   if (focusName) {
     document
@@ -685,10 +694,12 @@ async function renamePropertyById(
   const property = panelProperty(key)
   if (!property) return
   const nextName = trimPropertyName(rawName)
+  const shown = property.unnamed ? '' : property.name
   const keep = (): void => {
-    pagePropertiesState.propertyNameDraft = property.name
+    pagePropertiesState.propertyNameDraft = shown
   }
-  if (nextName === property.name) {
+  // Left as it was: an unnamed property left empty stays unnamed.
+  if (nextName === shown || nextName === property.name) {
     keep()
     if (!keepEditing && pagePropertiesState.editingProperty === key) {
       finishPropertyEdit()
@@ -961,9 +972,11 @@ async function addPropertyById(): Promise<void> {
  * create of its name makes a new property (FR-PROP-098).
  */
 export function confirmRemovePageProperty(key: string): void {
-  const name = panelProperty(key)?.name ?? key
+  const property = panelProperty(key)
   requestConfirm({
-    title: `Delete property "${name}"?`,
+    title: property?.unnamed
+      ? 'Delete this unnamed property?'
+      : `Delete property "${property?.name ?? key}"?`,
     message: 'The property and its value will be removed from this page.',
     confirmLabel: 'Delete property',
     action: async () => {

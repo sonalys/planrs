@@ -24,6 +24,8 @@
     key: string
     name: string
     value: unknown
+    /** A property whose name is empty: labelled "Unnamed property". */
+    unnamed?: boolean
   }
 
   const PROPERTY_TYPE_RESERVE = PROPERTY_TYPE_OPTIONS.reduce(
@@ -294,8 +296,10 @@
         </tr>
       </thead>
       <tbody>
-        {#each properties as { key, name, value } (key)}
+        {#each properties as { key, name, value, unnamed } (key)}
           {@const entry = propertyEntry(value)}
+          <!-- What names the row to people: never an unnamed one's id. -->
+          {@const label = unnamed ? 'Unnamed property' : name}
           <!-- The row is an arrow-key stop, not a Tab stop (FR-PROP-072);
                Enter opens it for a writer (FR-PROP-075). -->
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -320,7 +324,7 @@
                   data-property-name-input={key}
                   bind:value={propertyNameDraft}
                   size={Math.max(1, name.length)}
-                  aria-label={`Property name ${name}`}
+                  aria-label={`Property name ${label}`}
                   onfocusout={(event) => {
                     const related = event.relatedTarget as
                       | HTMLElement
@@ -357,7 +361,11 @@
                   }}
                 />
               {:else}
-                <code title={name}>{name}</code>
+                {#if unnamed}
+                  <span class="property-unnamed muted">Unnamed property</span>
+                {:else}
+                  <code title={name}>{name}</code>
+                {/if}
               {/if}
             </td>
             <td>
@@ -367,7 +375,7 @@
                 </span>
                 {#if editingProperty === key && pageCanWrite}
                   <Select
-                    ariaLabel={`Type of ${name}`}
+                    ariaLabel={`Type of ${label}`}
                     value={entry.type}
                     options={PROPERTY_TYPE_OPTIONS}
                     onchange={(value) =>
@@ -413,7 +421,7 @@
                   {referenceAccess}
                   {onOpenDocument}
                   {onOpenUser}
-                  booleanLabel={name}
+                  booleanLabel={label}
                   linkLoading={linkPreviewPending?.(key) ?? false}
                   onToggleBoolean={pageCanWrite
                     ? (next) =>
@@ -429,8 +437,8 @@
               {#if editingProperty === key && pageCanWrite}
                 <button
                   class="row-action property-row-delete"
-                  title={`Delete property ${name}`}
-                  aria-label={`Delete property ${name}`}
+                  title={`Delete property ${label}`}
+                  aria-label={`Delete property ${label}`}
                   onclick={() => confirmRemovePageProperty(key)}
                 >
                   <Icon name="trash" />
@@ -438,8 +446,8 @@
               {:else if pageCanWrite}
                 <button
                   class="row-action property-row-edit"
-                  title={`Edit ${name}`}
-                  aria-label={`Edit ${name}`}
+                  title={`Edit ${label}`}
+                  aria-label={`Edit ${label}`}
                   onclick={(event) => {
                     event.stopPropagation()
                     void startPropertyEdit(key)

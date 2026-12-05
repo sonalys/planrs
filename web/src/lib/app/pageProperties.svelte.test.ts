@@ -61,6 +61,7 @@ const {
   renamePageProperty,
   savePageProperties,
   savePropertyValue,
+  startPropertyEdit,
 } = await import('./pageProperties.svelte')
 const { dialogsState } = await import('./dialogs.svelte')
 const { documentsState } = await import('./documents.svelte')
@@ -503,9 +504,22 @@ describe('the properties of a page read by id', () => {
     crdt.applyUpdate(Y.encodeStateAsUpdate(replica, before))
     refreshSnapshot()
     expect(rows()).toEqual([{ ...status, name: status.key }])
+    expect(pagePropertiesState.userPageProperties[0]?.unnamed).toBe(true)
+    // FR-PROP-103: its name field starts empty, and left empty it stays
+    // unnamed; its removal names no id.
+    await startPropertyEdit(status.key)
+    expect(pagePropertiesState.propertyNameDraft).toBe('')
+    await renamePageProperty(status.key, '', false)
+    expect(errors()).toEqual([])
+    confirmRemovePageProperty(status.key)
+    expect(dialogsState.confirmDialog?.title).toBe(
+      'Delete this unnamed property?',
+    )
+    dialogsState.confirmDialog = null
 
     await renamePageProperty(status.key, 'Named', false)
 
     expect(rows()).toEqual([{ ...status, name: 'Named' }])
+    expect(pagePropertiesState.userPageProperties[0]?.unnamed).toBe(false)
   })
 })

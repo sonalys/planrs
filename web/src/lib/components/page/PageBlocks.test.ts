@@ -445,6 +445,32 @@ describe('PageProperties keyboard and errors', () => {
     expect(value).not.toHaveFocus()
   })
 
+  // FR-PROP-103: a property with no name is labelled "Unnamed property",
+  // never by its id, on the row and in the names of its controls.
+  it('labels a property with no name without its id', async () => {
+    const id = '3bc97b97-d2d8-5c47-b0c6-48f98cb33459'
+    const unnamed = [{ key: id, name: id, value: 'x', unnamed: true }]
+    const { rerender } = render(
+      PageProperties,
+      propertyProps({ properties: unnamed }),
+    )
+
+    expect(screen.getByText('Unnamed property')).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Edit Unnamed property' }),
+    ).toBeVisible()
+    expect(screen.queryByText(id)).toBeNull()
+
+    await rerender(
+      propertyProps({ properties: unnamed, editingProperty: id }),
+    )
+    expect(screen.getByLabelText('Property name Unnamed property')).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Delete property Unnamed property' }),
+    ).toBeVisible()
+    expect(document.body.innerHTML).not.toContain(`Edit ${id}`)
+  })
+
   // FR-PROP-018
   it('exposes the full property name as a tooltip', () => {
     const long = 'x'.repeat(120)
