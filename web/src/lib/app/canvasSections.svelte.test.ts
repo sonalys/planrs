@@ -119,7 +119,7 @@ vi.mock('./viewSources.svelte', async (importOriginal) => ({
       : null,
 }))
 
-const { syncBlockChecklists } = await import('./blockChecklists.svelte')
+const { blockChecklistItems } = await import('./blockChecklists.svelte')
 const {
   canvasBlockPartIds,
   canvasSectionEntry,
@@ -540,7 +540,8 @@ describe('a checklist object', () => {
   // written, its own or a viewed canvas's.
   it('reads no list document an object names', async () => {
     const s = setup()
-    syncBlockChecklists()
+    expect(blockChecklistItems(s.checklist)).toEqual([])
+    expect(blockChecklistItems(s.viewedCanvasChecklist)).toEqual([])
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(fake.reads).not.toContain(s.list)
     expect(fake.reads).not.toContain(s.viewedCanvasList)

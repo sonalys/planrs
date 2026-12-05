@@ -92,7 +92,6 @@ const {
   blockChecklistForSection,
   blockChecklistItems,
   setChecklistList,
-  syncBlockChecklists,
 } = await import('./blockChecklists.svelte')
 
 const POINTED = newDocumentId()
@@ -187,7 +186,6 @@ describe('a view of a checklist whose entries are blocks of its page', () => {
     })
 
     // FR-CHECK-092: nothing subscribes to the page an entry pointed at.
-    syncBlockChecklists()
     expect(fake.sockets.some((socket) => socket.documentId === POINTED)).toBe(false)
     expect(rows()[1]).toEqual({ id: 'e2', label: '', done: false, loaded: true })
 

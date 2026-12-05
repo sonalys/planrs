@@ -9,12 +9,10 @@ import {
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import { documentId, newSectionId } from '@/lib/models/ids'
-import type { ChecklistItemState } from '@/lib/models/checklist'
-import type { CoreBlock, PageSectionEntry, ReferenceAnnotation } from '@/lib/models/types'
+import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import { accessState } from './access.svelte'
-import { blockChecklistItems, blockChecklistsState } from './blockChecklists.svelte'
+import { blockChecklistItems } from './blockChecklists.svelte'
 import {
-  checklistPasteState,
   newChecklistBlock,
   pasteChecklistEntries,
   pasteChecklistSection,
@@ -404,76 +402,5 @@ describe('unlinking a view of a checklist of entry blocks', () => {
     await stepPageHistory('redo')
     expect(parseSnapshot(document).blocks).toEqual([{ id: view, type: 'checklist' }])
     expect(readBlocksInside(document, view).map(({ id }) => id)).toEqual(ids)
-  })
-})
-
-describe('pasting entries into a checklist stored in a list document', () => {
-  beforeAll(() => initWasm())
-
-  // FR-CHECK-092, FR-CHECK-040, FR-CHECK-043
-  it('makes a new entry from the label of each one copied while it pointed at a page', async () => {
-    const section = newSectionId()
-    const list = documentId('0190a000-0000-7000-8000-000000000c05')
-    const other = documentId('0190a000-0000-7000-8000-000000000c06')
-    const entry = documentId('0190a000-0000-7000-8000-000000000c07')
-    const document = new WasmCrdtDocument()
-    document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
-    const named: ReferenceAnnotation[] = [
-      { $ref: entry, properties: { label: 'checklist_label', done: 'done' } },
-      { $ref: POINTED, properties: { label: 'title', done: 'done' } },
-    ]
-    document.setSection('checklist', JSON.stringify(named))
-    lists.documents.set(list, document)
-    const refs = () =>
-      (JSON.parse(document.getSection('checklist')) as ReferenceAnnotation[]).map(
-        ({ $ref }) => $ref,
-      )
-    routingState.selectedId = PAGE
-    accessState.pageCanWrite = true
-    pageDocumentState.snapshot = {
-      shape: { name: 'page', sections: PAGE_TEMPLATE_SECTIONS } as never,
-      sections: {},
-      properties: {},
-      blocks: [{ id: section, type: 'checklist', checklist: { $ref: list } }] as never,
-    }
-    blockChecklistsState.blockChecklists = {
-      [`${list}|checklist`]: {
-        sourceId: list,
-        section: 'checklist',
-        sectionId: section,
-        annotations: named,
-        items: [],
-      },
-    }
-    const batches = spyBatches()
-    const pointing = (text: string, $ref: string) => ({
-      html: '',
-      text,
-      page: { $ref, label: 'title', done: 'done' },
-    })
-
-    pasteChecklistEntries(
-      { targetId: entry } as ChecklistItemState,
-      [pointing('Pointed', POINTED), pointing('Other', other), pointing('Other again', other)],
-      section,
-    )
-
-    // Each is a new entry of the list made from its label, after the
-    // receiving entry; no page an entry named is named or cloned.
-    await vi.waitFor(() => expect(refs()).toHaveLength(5))
-    expect(refs()[0]).toBe(entry)
-    expect(refs()[4]).toBe(POINTED)
-    expect(refs()).not.toContain(other)
-    expect(batches).toHaveLength(1)
-    expect(batches[0]?.map((operation) => operation.sourceId)).toEqual([
-      undefined,
-      undefined,
-      undefined,
-    ])
-    // The paste's undo takes away what it put in, and only that.
-    checklistPasteState.pendingChecklistPasteUndo?.()
-    await vi.waitFor(() => expect(refs()).toEqual([entry, POINTED]))
-    blockChecklistsState.blockChecklists = {}
-    lists.documents.clear()
   })
 })
