@@ -1454,6 +1454,102 @@ behaviour change, the requirements stay proposed):
   values (`vocab.rs`, `canonical.rs`), comments and specs keep the literal
   names.
 
+Settled with package 5 step 5c (the core's label readers and writers,
+dark: nothing writes `text:labels` until 5d; no wire bump, the
+requirements stay proposed):
+
+- **The root.** `LABELS_ROOT` (`text:labels`) in `src/crdt.rs`: `label`
+  elements naming their entry by `id`, each holding its rich text in one
+  `doc`. The update skim knows no root by name and takes it by its kind,
+  as every `text:` root (`src/update_skim.rs`'s test). The core makes the
+  root in every document it builds, as it makes its other roots, to
+  observe it; `MAX_ROOTS` is unchanged, but that root counts toward it, so
+  a document holds one root fewer of its own content than before.
+  Children are read as the bridge reads them (`children_of`), since
+  `XmlFragment::children` stops at the first child that is no element and
+  no text: a foreign client's value or map in the root, or in a label,
+  hides no label and no `doc` after it.
+- **Readers take a label from the root whenever it has one**, so they read
+  as before while it is empty. An entry's label is the plain text
+  (`planrs_richtext::plain_text`) of the first `label` naming it
+  (`FR-CHECK-086`), its `doc` read tolerantly by the bridge; with none
+  there, its field as today. `whole_block` (every block read: `block`,
+  `blocks_inside`, the page's blocks, the snapshot) and `automation_inputs`
+  read it so. A label with no `doc`, or one too deep to read, shows no
+  text. The mention scan already read every `text:` root, the labels root
+  among them.
+- **A label in the root is plain text and never meets the HTML reader.**
+  `automation_inputs` puts it in a run's values as read;
+  `automation_field_value` and its `rich_text_to_plain` read only a label
+  still in its field. A change of an entry's field is no change of what a
+  run reads once the entry has a label in the root. The wasm
+  `runAutomation` (the device's runner, for automations that use another
+  document) is handed `whole_block`'s label by the web and cannot tell
+  which source it came from; nothing writes the root before 5d, which reads
+  the old field as literal text (`FR-CHECK-081`), after which no label goes
+  through the HTML reader there either.
+- **A label's change is tracked from a projection.** A deep observer of
+  the labels root marks it touched; a copy that records its own edits keeps
+  the plain text of every label (`label_view`, beside `entries_view`), and
+  taking in its changes compares the two. Each entry whose label changed is
+  told in `LocalChanges::labels` with the plain text it showed before
+  (`None`: it had no label there, and a run reads its field's text, as the
+  field's change tells it). It merges, prunes (a label put back as it was
+  changed nothing), and reaches a `changed` trigger on the entry's `label`
+  as a field's change does; a change of formatting alone is no change,
+  since the plain text is compared. The web reads `fields` only; 5d reads
+  `labels` there too.
+- **Writers, behind `LABELS_IN_ROOT` (off; a test turns it on per
+  thread).** An automation's write of a label is plain text over it
+  (`write_plain`): only the changed range is touched, and the bold outside
+  it stays. The label is made with an empty `doc` when the entry has none,
+  and the field is removed in the same update (`FR-CHECK-081`). The text it
+  already shows writes nothing, and a label holding what the format does
+  not list refuses the write before anything is written (`FR-CHECK-083`).
+  An added entry gets its label in the same update (`FR-CHECK-085`): the
+  text its `label` names as plain text, in place of the field, or, naming
+  none, an empty `doc` (the `labels-label` fixture's empty label). An entry
+  added under an id the root already has a label for takes that label (its
+  text written over it, or the label kept when it names none; no second
+  label is made), and one naming text over a label the format does not
+  list is refused before anything is written (`adds_labels`).
+  Removing blocks removes every label naming them in the same transaction
+  (`remove_in`, `FR-CHECK-080`), each run of adjacent labels at once; this
+  runs unflagged, since there is nothing to remove before 5d.
+- **Bridge writes are guarded as `apply_update`.** A write that may write a
+  label (an automation run writing one; an add of an entry the document
+  does not show yet, with the flag on) first takes in the copy's own
+  changes, holds its transaction in `ManuallyDrop`, and runs whole in
+  `catch_unwind`, so a panic anywhere in it, not only in the bridge,
+  commits nothing. On a panic or an error the transaction is left behind,
+  never committed, and the document rebuilt from its state before the
+  write, keeping the copy's local changes, views, page, and update
+  recorder (`rebuild_keeping`, which `apply_update`'s refusal now shares).
+  The whole write is refused: an automation run's other writes are not
+  kept. Any other write runs in a plain transaction as before, which a
+  panic commits as it unwinds, so no write lock is ever left held. The
+  state is encoded only for a guarded write.
+- **Left for 5d.** Flipping `LABELS_IN_ROOT`; a block's other writers of
+  `label` (`set_block_fields`, `patch_block`, a retype to or from an entry)
+  still write the field, which a label in the root hides; the web's
+  readers of `LocalChanges::labels`; the undo re-add of an entry with its
+  label's rich text (the add takes plain text). An old client that sets an
+  entry's field concurrently with its first edit into the root leaves that
+  field as an orphan no reader takes while the label is in the root.
+- **Costs, for 5e to measure.** The labels root's projection reads every
+  label on each change taken in, and `blocks_inside` and `get_page_blocks`
+  read every label on each call; a lookup of one label (`label_element`)
+  lists the root's children once; a removal costs one Yrs call per run of
+  adjacent labels, so a scattered removal of k labels is O(k·n); a guarded
+  write encodes the whole state first.
+- **Evidence:** `src/crdt.rs`'s tests from
+  `a_label_is_read_from_the_labels_root_and_the_field_otherwise` to
+  `a_mention_in_a_root_label_is_found`, the guard's
+  (`a_panic_in_an_unguarded_write_leaves_the_document_usable`,
+  `a_panic_in_a_guarded_add_discards_it`,
+  `a_discarded_write_keeps_the_copys_own_state`), and every earlier test
+  unchanged with the flag off.
+
 ## Consequences
 
 - **Positive** — The stored representation no longer depends on an editor:
@@ -1714,7 +1810,10 @@ its tests take over what they keep of the spike's.
   `mod wasm`; a declared page's readers and writers (l): `PAGE_KEYS_BY_NAME`,
   `writable_property_name`, `CrdtSnapshot::properties_by_id`, and its
   changes by name (`property_view`, `changed_names`,
-  `absorb_local_changes`, `forget_tracked`, `prune_local_changes`);
+  `absorb_local_changes`, `forget_tracked`, `prune_local_changes`); the
+  labels (h, 5c): `LABELS_ROOT`, `LABELS_IN_ROOT`, `root_labels`,
+  `label_plain_text`, `write_label_plain`, `remove_labels`, `label_view`,
+  `LocalChanges::labels`, `transact_guarded`, `discard_failed_write`;
   `src/update_skim.rs` — root kinds; `src/workspace_core.rs` — a row's
   properties rebuilt when they changed (`BLOB_ROW_KEYS`, `rows_replaced`, `row_properties`), a
   page declared from its row behind `pages_by_id` (`new_document`).
