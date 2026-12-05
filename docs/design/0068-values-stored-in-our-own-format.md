@@ -1266,6 +1266,40 @@ list documents):
   (`FR-CANVAS-203`). Only the automation editor's offering of canvas
   checklists waits for DR-0071's T-packages.
 
+Settled with package 5 step 5b (the stored names as constants; no
+behaviour change, the requirements stay proposed):
+
+- **One module names what is stored.** `web/src/lib/editor/storedNames.ts`
+  holds a constant per node, attribute and root name the editor stores,
+  each still holding today's name, with the format name it becomes: the
+  section `flowSection` (`section`), the widget `sectionWidget` (`widget`),
+  the reference `documentReference` (`ref`) with `docId`, `docSection` and
+  `docProperty` (`doc`, `section`, `property`), the mention `userMention`
+  (`mention`) with `userId` (`user`), `paragraph` (`p`), `heading` (`h`),
+  the alignment `textAlign` (`align`), and the body root `page-body`
+  (`body`; `pageBody.ts` re-exports `PAGE_BODY_ROOT`). Every writer and
+  reader of stored rich text names them through it: the schema's nodes,
+  `virtualSections.ts`, `RichTextEditor.svelte`, `richTextClipboard.ts`,
+  `sectionContent.ts`, `checklistList.ts`, `textAlign.ts`, and the
+  automation expression field, which extends the same mention node.
+  `schemaFit.ts` and `schemaFingerprint.ts` read names from the schema and
+  named none. The core's mention reader names its constants the same way
+  (`MENTION_NODE`, `MENTION_USER_ATTR` in `src/crdt.rs`). Step 5d changes
+  only the values; the schema fingerprint is unchanged by 5b.
+- **Left for 5d.** The section's `kind` values (`'heading'`, `'text'`),
+  stored on the section and read by `virtualSections.ts`,
+  `sectionContent.ts` and `RichTextEditor.svelte`, are 5d's decision with
+  the section's `level`. Not stored editor names, and kept as literals: a
+  block's `type` (`'heading'` in the page's block list, `viewPreviews.ts`,
+  `PageSections.svelte`), the `nodes` option keys of
+  `EditorSchemaOptions` and local variable names, the expression field's
+  own `paragraph` (it stores text, not a tree), the library's own names
+  (StarterKit's nodes and marks, overridden in 5d), DOM names
+  (`dataset.sectionWidgetFrame`) and CSS classes. Tests, the core's test
+  fixtures (`src/update_skim.rs`, `src/crdt.rs`), the format crate's `kind`
+  values (`vocab.rs`, `canonical.rs`), comments and specs keep the literal
+  names.
+
 ## Consequences
 
 - **Positive** — The stored representation no longer depends on an editor:
