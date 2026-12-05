@@ -12656,10 +12656,10 @@ mod tests {
     fn an_entry_added_under_an_id_with_a_label_takes_it() {
         let mut device = checklist_device(&[], &[]);
         let update = peer_labels(&device, |txn, root| {
+            use yrs::{Text as _, XmlFragment as _};
             push_label(txn, root, "e4", &[("Old ", false), ("bold", true)]);
             push_label(txn, root, "e5", &[("Keep", false)]);
             push_label(txn, root, "e6", &[("Odd", false)]);
-            use yrs::{Text as _, XmlFragment as _};
             let label = label_element(&*txn, "e6").unwrap();
             let doc = label_doc(&*txn, &label).unwrap();
             let Some(yrs::XmlOut::Element(paragraph)) = doc.get(&*txn, 0) else {
