@@ -293,9 +293,19 @@ Settled with package 1 (the crate `planrs-richtext`):
   `JSON.stringify` spells it (`1e+300`), so a JavaScript implementation
   spells the same. A `json` attribute whose JSON holds a number past the
   double range (`1e400`) or nests more than 127 arrays and objects (the
-  JSON reader's limit) is malformed, and the document reads as literal
-  text; a JavaScript reader checks both itself, since `JSON.parse` does
-  neither. The size cost is pinned by a test: a 1,000-byte link
+  JSON reader's limit), or holds a string escape of a lone surrogate
+  (`\ud800`), is malformed, and the document reads as literal text; a
+  JavaScript reader checks all three itself, since `JSON.parse` checks
+  none. In the stored shape, a mark's or an attribute's value that nests
+  more than 127 arrays and objects is not read (decided after package 2d's
+  review): the mark reads as no mark, as one of the wrong type does, and
+  the attribute as absent, so the tree never holds a value whose spelling
+  would read as literal text. An element named like a mark the format
+  lists later is spelled with that name and so reads as that mark: the
+  mark spans the text inside, and block content inside reads as those
+  blocks, their text carrying the mark. The JSON of the fixtures is
+  compared by value, never by its bytes; only the canonical XML is
+  compared byte for byte. The size cost is pinned by a test: a 1,000-byte link
   over 248 mentions spells 261,458 bytes from an 8,250-byte input and is
   accepted, and one more mention is refused. An attribute the format
   lists is spelled as it reads: one of the wrong type as its default (an

@@ -262,6 +262,15 @@ fn stored(name: &str, tree: Value) -> Fixture {
     }
 }
 
+/// `depth` arrays, each holding the next.
+fn nested(depth: usize) -> Value {
+    let mut value = json!([]);
+    for _ in 1..depth {
+        value = json!([value]);
+    }
+    value
+}
+
 /// `depth` quotes around a paragraph.
 fn quotes(depth: usize) -> String {
     format!(
@@ -695,6 +704,17 @@ fn definitions() -> Vec<Fixture> {
                 "[".repeat(127),
                 "]".repeat(127)
             ),
+        )
+        .not_canonical(),
+        // A stored mark's or attribute's value nested past 127 arrays and
+        // objects is not read: the mark reads as no mark, the attribute as
+        // absent; at 127 both are kept.
+        stored(
+            "unknown-stored-values-nested-too-deep",
+            json!([{ "element": "p", "attrs": { "x-ok": nested(127), "x-deep": nested(128) }, "children": [{ "text": [
+                { "insert": "a", "attributes": { "x-k": nested(127) } },
+                { "insert": "b", "attributes": { "x-n": nested(128), "b": {} } },
+            ] }] }]),
         )
         .not_canonical(),
         // Not rich text: literal text, as a writer stores it.

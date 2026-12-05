@@ -3,6 +3,8 @@
 //! `{ "text": [{ "insert", "attributes" }] }`, whose formatting attributes
 //! are its runs' marks. Each text of the tree is one Yjs text.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value};
 
 use crate::json::{self, JsonError};
@@ -109,11 +111,21 @@ pub fn from_stored_json_str(json: &str, embeds: Embeds) -> Result<Vec<Node>, Sto
     children(&value, 0, embeds)
 }
 
-/// A value with its numbers as JavaScript holds them.
-fn as_javascript(value: &Value) -> Value {
-    let mut value = value.clone();
-    crate::javascript_numbers(&mut value);
-    value
+/// An element's attributes or a run's marks as read: each value with its
+/// numbers as JavaScript holds them, and none that nests deeper than
+/// [`crate::MAX_VALUE_NESTING`] (DR-0068 (b)): such a mark reads as no mark,
+/// as one of the wrong type does, and such an attribute as absent, so the
+/// tree never holds a value its spelling could not read back.
+fn readable(entries: &Map<String, Value>) -> BTreeMap<String, Value> {
+    entries
+        .iter()
+        .filter(|(_, value)| !json::value_nests_deeper(value, crate::MAX_VALUE_NESTING))
+        .map(|(key, value)| {
+            let mut value = value.clone();
+            crate::javascript_numbers(&mut value);
+            (key.clone(), value)
+        })
+        .collect()
 }
 
 /// The nodes of a list at `depth` (the top list at 0): each is a shared
@@ -131,10 +143,7 @@ fn children(value: &Value, depth: usize, embeds: Embeds) -> Result<Vec<Node>, St
             let name = name.as_str().ok_or(StoredError::Malformed)?;
             let attrs: Attrs = match object.get("attrs") {
                 None => Attrs::new(),
-                Some(Value::Object(attrs)) => attrs
-                    .iter()
-                    .map(|(key, value)| (key.clone(), as_javascript(value)))
-                    .collect(),
+                Some(Value::Object(attrs)) => readable(attrs),
                 Some(_) => return Err(StoredError::Malformed),
             };
             let children = match object.get("children") {
@@ -161,10 +170,7 @@ fn children(value: &Value, depth: usize, embeds: Embeds) -> Result<Vec<Node>, St
                 };
                 let marks: Marks = match insert.get("attributes") {
                     None => Marks::new(),
-                    Some(Value::Object(attributes)) => attributes
-                        .iter()
-                        .map(|(key, value)| (key.clone(), as_javascript(value)))
-                        .collect(),
+                    Some(Value::Object(attributes)) => readable(attributes),
                     Some(_) => return Err(StoredError::Malformed),
                 };
                 runs.push(Run {
