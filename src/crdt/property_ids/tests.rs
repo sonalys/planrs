@@ -1731,3 +1731,47 @@ fn a_removal_then_a_value_of_one_name_in_one_run_lands_where_the_removal_left_it
     assert_eq!(stored_value(&page, &newer), Some(json!(9)));
     assert_eq!(page.get_properties().unwrap()["C"], json!(9));
 }
+
+// FR-AUTO-087 (DR-0066, DR-0068 6a-3a review): a declared page keeps its
+// view of the properties only when it records its own edits: one that
+// does not (the server's) tells no property change, and one that starts
+// recording later tells them from then. The changes told by name before
+// the declaration are dropped. A refused update leaves the copy declared,
+// its view kept, so a later write is told by name.
+#[test]
+fn a_declared_page_keeps_its_view_only_when_recording_and_through_a_refused_update() {
+    let mut server = CrdtDocument::new();
+    server.declare_page(PAGE).unwrap();
+    let id = server
+        .create_property(PAGE, "Status", &json!("Open"), 1)
+        .unwrap();
+    assert!(server.property_view.is_none());
+    assert_eq!(changed(&mut server), []);
+    server.enable_update_recording();
+    server.set_property_value(&id, &json!("Done")).unwrap();
+    assert_eq!(
+        changed(&mut server),
+        [before("Status", Some(json!("Open")))]
+    );
+
+    let mut page = CrdtDocument::new();
+    page.enable_update_recording();
+    page.set_property("Old", &json!("by name")).unwrap();
+    page.declare_page(PAGE).unwrap();
+    let id = page
+        .create_property(PAGE, "Status", &json!("Open"), 1)
+        .unwrap();
+    let other = CrdtDocument::new();
+    other
+        .properties
+        .insert(&mut other.doc.transact_mut(), "folder", Any::from("x"));
+    assert_eq!(
+        page.apply_update(&other.encode_state()),
+        Err(CrdtError::StructuralProperty("folder".into()))
+    );
+    assert_eq!(page.declared_page(), Some(PAGE));
+    assert!(page.reads_properties_by_id());
+    assert_eq!(changed(&mut page), [before("Status", None)]);
+    page.set_property_value(&id, &json!("Done")).unwrap();
+    assert_eq!(changed(&mut page), [before("Status", Some(json!("Open")))]);
+}

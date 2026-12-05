@@ -221,8 +221,11 @@ impl CrdtDocument {
     /// written by id ([`Self::reads_properties_by_id`]), and a create an
     /// automation makes derives its id from this page. A document never
     /// declared, any other content type's, keeps its properties by name
-    /// (`FR-PROP-101`). What this copy's own writes changed before is kept
-    /// as it was told.
+    /// (`FR-PROP-101`). The changes of properties this copy's own writes
+    /// made before are dropped: they were told by stored key, which a page
+    /// read by id does not read, and a loader declares a page before any
+    /// write. A copy that records its own edits tells its properties'
+    /// changes by name from here on; one that does not tells none.
     ///
     /// # Errors
     ///
@@ -232,8 +235,13 @@ impl CrdtDocument {
             return Err(CrdtError::InvalidPageId(page_id.to_owned()));
         }
         self.absorb_local_changes();
+        self.local_changes.properties.clear();
         self.page = Some(page_id.to_ascii_lowercase());
-        self.property_view = self.get_properties().ok();
+        self.property_view = if self.entries_view.is_some() {
+            self.get_properties().ok()
+        } else {
+            None
+        };
         Ok(())
     }
 

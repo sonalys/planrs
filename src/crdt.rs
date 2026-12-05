@@ -1441,8 +1441,9 @@ pub struct CrdtDocument {
     page: Option<String>,
     /// The properties by name as [`CrdtDocument::get_properties`] read them
     /// when the local changes were last taken in, which a local write's are
-    /// compared to (DR-0066, DR-0068 (l)); kept on a declared page only,
-    /// whose stored keys are ids, not the names automations watch.
+    /// compared to (DR-0066, DR-0068 (l)); kept on a declared page that
+    /// records its own edits only (a device's, as `entries_view`), whose
+    /// stored keys are ids, not the names automations watch.
     property_view: Option<serde_json::Map<String, Value>>,
 }
 
@@ -1808,6 +1809,11 @@ impl CrdtDocument {
         if self.entries_view.is_none() {
             self.absorb_local_changes();
             self.entries_view = Some(self.read_entries_view());
+            // A declared page tells its properties' changes by name from
+            // here on (DR-0068 (l)).
+            if self.page.is_some() {
+                self.property_view = self.get_properties().ok();
+            }
         }
     }
 
@@ -1835,6 +1841,15 @@ impl CrdtDocument {
             },
             Some(before) => {
                 self.property_view = Some(before);
+                BTreeMap::new()
+            }
+            // A declared copy keeps no view unless it records its own
+            // edits, as the server's does not: it tells no property change.
+            // A device's copy whose view could not be read takes it now.
+            None if self.page.is_some() => {
+                if self.entries_view.is_some() {
+                    self.property_view = self.get_properties().ok();
+                }
                 BTreeMap::new()
             }
             None => tracked.properties,
@@ -4559,8 +4574,8 @@ impl CrdtDocument {
             // declared (DR-0068 (l)).
             let page = self.page.take();
             std::mem::forget(std::mem::take(self));
+            // It records nothing, so it keeps no view of its properties.
             self.page = page;
-            self.property_view = self.page.is_some().then(serde_json::Map::new);
             return Err(CrdtError::InvalidUpdate(
                 "the update cannot be applied".to_string(),
             ));
@@ -5211,7 +5226,11 @@ mod wasm {
         /// nothing.
         #[wasm_bindgen(js_name = declarePage)]
         pub fn declare_page(&mut self, page_id: &str) -> Result<(), JsValue> {
-            self.document.declare_page(page_id).map_err(js_error)
+            self.document.declare_page(page_id).map_err(js_error)?;
+            // The changes of properties told before, by stored key, are
+            // dropped, as the core drops its own.
+            self.local_changes.properties.clear();
+            Ok(())
         }
 
         /// Creates the property `name` on the page `page_id` (DR-0068 (l)):
