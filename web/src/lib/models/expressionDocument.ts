@@ -10,6 +10,8 @@
  * as one, from the start of the field's one paragraph.
  */
 
+import { MENTION_NODE, MENTION_USER_ATTR } from '@/lib/editor/storedNames'
+
 /** A piece of an expression: text, or a user written by their id. */
 export type ExpressionSegment = { kind: 'text'; text: string } | { kind: 'user'; id: string }
 
@@ -135,7 +137,7 @@ export function expressionDocument(text: string): {
   const content: ExpressionNodeJson[] = expressionSegments(text).map((segment) =>
     segment.kind === 'text'
       ? { type: 'text', text: segment.text }
-      : { type: 'userMention', attrs: { userId: segment.id, label: '' } },
+      : { type: MENTION_NODE, attrs: { [MENTION_USER_ATTR]: segment.id, label: '' } },
   )
   return { type: 'doc', content: [content.length > 0 ? { type: 'paragraph', content } : { type: 'paragraph' }] }
 }
@@ -144,8 +146,8 @@ export function expressionDocument(text: string): {
 export function nodeSegments(nodes: readonly ExpressionNodeJson[]): ExpressionSegment[] {
   const segments: ExpressionSegment[] = []
   for (const node of nodes) {
-    const id = node.attrs?.userId
-    if (node.type === 'userMention' && typeof id === 'string') segments.push({ kind: 'user', id })
+    const id = node.attrs?.[MENTION_USER_ATTR]
+    if (node.type === MENTION_NODE && typeof id === 'string') segments.push({ kind: 'user', id })
     else if (node.type === 'text' && node.text) {
       const previous = segments.at(-1)
       if (previous?.kind === 'text') previous.text += node.text

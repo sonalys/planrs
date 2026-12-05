@@ -164,6 +164,18 @@
     UserMentionNode,
   } from '@/lib/editor/editorSchema'
   import { richTextMisfit } from '@/lib/editor/schemaFit'
+  import {
+    HEADING_NODE,
+    MENTION_NODE,
+    MENTION_USER_ATTR,
+    PARAGRAPH_NODE,
+    REF_DOC_ATTR,
+    REF_NODE,
+    REF_PROPERTY_ATTR,
+    REF_SECTION_ATTR,
+    SECTION_NODE,
+    WIDGET_NODE,
+  } from '@/lib/editor/storedNames'
   import { showError } from '@/lib/app/notices.svelte'
   import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHostContext'
   import type { DocumentId, UserId } from '@/lib/models/ids'
@@ -232,7 +244,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         let hideTimer: ReturnType<typeof setTimeout> | null = null
         const referenceTitle = (current: typeof node): string => {
           const id =
-            typeof current.attrs.docId === 'string' ? current.attrs.docId : ''
+            typeof current.attrs[REF_DOC_ATTR] === 'string' ? current.attrs[REF_DOC_ATTR] : ''
           const option = referenceOptions.find((entry) => entry.id === id)
           return (
             option?.title ||
@@ -244,15 +256,15 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         }
         const referenceMeta = (current: typeof node): string => {
           const property =
-            typeof current.attrs.docProperty === 'string'
-              ? current.attrs.docProperty
+            typeof current.attrs[REF_PROPERTY_ATTR] === 'string'
+              ? current.attrs[REF_PROPERTY_ATTR]
               : ''
           if (property !== '' && property !== 'title') {
             return `Property · ${property}`
           }
           const section =
-            typeof current.attrs.docSection === 'string'
-              ? current.attrs.docSection
+            typeof current.attrs[REF_SECTION_ATTR] === 'string'
+              ? current.attrs[REF_SECTION_ATTR]
               : ''
           return section === '' ? 'Page' : `Section · ${section}`
         }
@@ -383,9 +395,9 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         }
         function referenceTarget(current: typeof node) {
           return {
-            docId: isDocumentId(current.attrs.docId) ? current.attrs.docId : null,
-            section: typeof current.attrs.docSection === 'string' ? current.attrs.docSection : null,
-            property: typeof current.attrs.docProperty === 'string' ? current.attrs.docProperty : null,
+            docId: isDocumentId(current.attrs[REF_DOC_ATTR]) ? current.attrs[REF_DOC_ATTR] : null,
+            section: typeof current.attrs[REF_SECTION_ATTR] === 'string' ? current.attrs[REF_SECTION_ATTR] : null,
+            property: typeof current.attrs[REF_PROPERTY_ATTR] === 'string' ? current.attrs[REF_PROPERTY_ATTR] : null,
           }
         }
         const render = (current: typeof node) => {
@@ -397,14 +409,14 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           showReferenceLabel(
             label,
             referenceValues[
-              `${current.attrs.docId ?? ''}|${current.attrs.docSection ?? ''}|${current.attrs.docProperty ?? ''}`
+              `${current.attrs[REF_DOC_ATTR] ?? ''}|${current.attrs[REF_SECTION_ATTR] ?? ''}|${current.attrs[REF_PROPERTY_ATTR] ?? ''}`
             ] === OFFLINE_REFERENCE,
           )
           updateTooltip?.(current)
           for (const [name, value] of [
-            ['data-doc-ref', current.attrs.docId],
-            ['data-doc-section', current.attrs.docSection],
-            ['data-doc-property', current.attrs.docProperty],
+            ['data-doc-ref', current.attrs[REF_DOC_ATTR]],
+            ['data-doc-section', current.attrs[REF_SECTION_ATTR]],
+            ['data-doc-property', current.attrs[REF_PROPERTY_ATTR]],
           ] as const) {
             if (typeof value === 'string' && value !== '') {
               dom.setAttribute(name, value)
@@ -484,7 +496,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         dom.contentEditable = 'false'
         const render = (current: typeof node) => {
           const id =
-            typeof current.attrs.userId === 'string' ? current.attrs.userId : ''
+            typeof current.attrs[MENTION_USER_ATTR] === 'string' ? current.attrs[MENTION_USER_ATTR] : ''
           const label =
             typeof current.attrs.label === 'string' ? current.attrs.label : ''
           const username = users.find((user) => user.id === id)?.username
@@ -583,8 +595,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             newState.doc.descendants((node, position) => {
               if (
                 node.marks.length > 0 &&
-                (node.type.name === 'documentReference' ||
-                  node.type.name === 'userMention')
+                (node.type.name === REF_NODE ||
+                  node.type.name === MENTION_NODE)
               ) {
                 positions.push(position)
               }
@@ -816,16 +828,16 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     node: ProseMirrorNode,
     index: number,
   ): AwarenessOpaqueReference | null {
-    if (node.type.name === 'documentReference') {
-      const docId = node.attrs.docId
+    if (node.type.name === REF_NODE) {
+      const docId = node.attrs[REF_DOC_ATTR]
       if (!isDocumentId(docId)) return null
       const section =
-        typeof node.attrs.docSection === 'string'
-          ? node.attrs.docSection.trim()
+        typeof node.attrs[REF_SECTION_ATTR] === 'string'
+          ? node.attrs[REF_SECTION_ATTR].trim()
           : ''
       const property =
-        typeof node.attrs.docProperty === 'string'
-          ? node.attrs.docProperty.trim()
+        typeof node.attrs[REF_PROPERTY_ATTR] === 'string'
+          ? node.attrs[REF_PROPERTY_ATTR].trim()
           : ''
       return {
         kind: 'document',
@@ -835,8 +847,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         ...(property ? { property } : {}),
       }
     }
-    if (node.type.name === 'userMention') {
-      const userId = node.attrs.userId
+    if (node.type.name === MENTION_NODE) {
+      const userId = node.attrs[MENTION_USER_ATTR]
       if (!isUserId(userId)) return null
       return { kind: 'user', index, userId }
     }
@@ -927,8 +939,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     let index = 0
     view.state.doc.nodesBetween(blockFrom, blockTo, (node, position) => {
       if (
-        node.type.name !== 'documentReference' &&
-        node.type.name !== 'userMention'
+        node.type.name !== REF_NODE &&
+        node.type.name !== MENTION_NODE
       ) {
         return true
       }
@@ -1087,7 +1099,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     }
     view.state.doc.forEach((section, offset) => {
       if (parts.length >= MAX_SELECTION_PARTS) return
-      if (section.type.name !== 'flowSection') return
+      if (section.type.name !== SECTION_NODE) return
       const block = String(section.attrs.id ?? '')
       if (block === '') return
       const contentFrom = offset + 1
@@ -1650,7 +1662,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
 
   function isHeading(level: number): boolean {
     revision
-    return editor?.isActive('heading', { level }) ?? false
+    return editor?.isActive(HEADING_NODE, { level }) ?? false
   }
 
   function currentColor(): string {
@@ -2426,8 +2438,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       const id = String(section.attrs.id ?? '')
       if (!prune.has(id)) return
       if (
-        section.type.name !== 'flowSection' &&
-        section.type.name !== 'sectionWidget'
+        section.type.name !== SECTION_NODE &&
+        section.type.name !== WIDGET_NODE
       ) {
         return
       }
@@ -2696,7 +2708,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     const within =
       !replaced &&
       target !== null &&
-      target.node.type.name === 'flowSection' &&
+      target.node.type.name === SECTION_NODE &&
       caret > target.from &&
       caret < target.to
     // The drop preview of image files stands where this puts them
@@ -2815,10 +2827,10 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     const section = resolved.node(1)
     const paragraph = resolved.parent
     if (
-      section.type.name !== 'flowSection' ||
+      section.type.name !== SECTION_NODE ||
       section.attrs.kind !== 'text' ||
       !section.attrs.id ||
-      paragraph.type.name !== 'paragraph'
+      paragraph.type.name !== PARAGRAPH_NODE
     ) {
       return null
     }
@@ -2845,7 +2857,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     if (!place || !page || !editor) return null
     const view = editor.view
     const { doc, schema } = view.state
-    const { flowSection, sectionWidget } = schema.nodes
+    const flowSection = schema.nodes[SECTION_NODE]
+    const sectionWidget = schema.nodes[WIDGET_NODE]
     if (!flowSection || !sectionWidget) return null
     const { section, paragraph } = place
     const sectionId = String(section.attrs.id)
@@ -2949,7 +2962,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     if (!page || !editor || readOnly || !editor.view.editable) return false
     const view = editor.view
     const { schema } = view.state
-    const { flowSection, paragraph } = schema.nodes
+    const flowSection = schema.nodes[SECTION_NODE]
+    const paragraph = schema.nodes[PARAGRAPH_NODE]
     const linkType = schema.marks.link
     const range = sectionRange(view.state.doc, id)
     if (!range?.atom || !flowSection || !paragraph || !linkType) return false
@@ -3391,7 +3405,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   function emptyTextSection(doc: ProseMirrorNode, id: string): boolean {
     const range = sectionRange(doc, id)
     const node = range && !range.atom ? doc.nodeAt(range.from) : null
-    if (node?.type.name !== 'flowSection' || node.attrs.kind === 'heading') {
+    if (node?.type.name !== SECTION_NODE || node.attrs.kind === 'heading') {
       return false
     }
     const host = document.createElement('div')
@@ -3661,8 +3675,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     const ids: string[] = []
     view.state.doc.forEach((node) => {
       if (
-        node.type.name === 'flowSection' ||
-        node.type.name === 'sectionWidget'
+        node.type.name === SECTION_NODE ||
+        node.type.name === WIDGET_NODE
       ) {
         ids.push(String(node.attrs.id))
       }
@@ -3755,7 +3769,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       bottom: number
     }> = []
     doc.forEach((section, offset) => {
-      if (section.type.name !== 'flowSection') return
+      if (section.type.name !== SECTION_NODE) return
       const dom = view.nodeDOM(offset)
       if (!(dom instanceof HTMLElement)) return
       const rect = dom.getBoundingClientRect()
@@ -3900,7 +3914,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   function syncReferenceLabels(): void {
     if (!ready || !editor) return
     const { state } = editor
-    const nodeType = state.schema.nodes.documentReference
+    const nodeType = state.schema.nodes[REF_NODE]
     if (!nodeType) return
     const replacements: Array<{
       position: number
@@ -3908,15 +3922,15 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     }> = []
     state.doc.descendants((node, position) => {
       if (node.type !== nodeType) return
-      const docId = typeof node.attrs.docId === 'string' ? node.attrs.docId : ''
+      const docId = typeof node.attrs[REF_DOC_ATTR] === 'string' ? node.attrs[REF_DOC_ATTR] : ''
       const docSection =
-        typeof node.attrs.docSection === 'string' && node.attrs.docSection !== ''
-          ? node.attrs.docSection
+        typeof node.attrs[REF_SECTION_ATTR] === 'string' && node.attrs[REF_SECTION_ATTR] !== ''
+          ? node.attrs[REF_SECTION_ATTR]
           : null
       const docProperty =
-        typeof node.attrs.docProperty === 'string' &&
-        node.attrs.docProperty !== ''
-          ? node.attrs.docProperty
+        typeof node.attrs[REF_PROPERTY_ATTR] === 'string' &&
+        node.attrs[REF_PROPERTY_ATTR] !== ''
+          ? node.attrs[REF_PROPERTY_ATTR]
           : null
       if (docId === '') return
       const next =
@@ -4010,8 +4024,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     { from, to }: { from: number; to: number } = state.selection,
   ): boolean {
     const atomTypes = [
-      state.schema.nodes.documentReference,
-      state.schema.nodes.userMention,
+      state.schema.nodes[REF_NODE],
+      state.schema.nodes[MENTION_NODE],
     ].filter((type) => type !== undefined)
     if (atomTypes.length === 0) return false
     let found = false
@@ -4659,8 +4673,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       .deleteRange({ from: start, to: end })
       .insertContent([
         {
-          type: 'userMention',
-          attrs: { userId: user.id, label: user.username },
+          type: MENTION_NODE,
+          attrs: { [MENTION_USER_ATTR]: user.id, label: user.username },
         },
         ...(needsSpace ? [{ type: 'text' as const, text: ' ' }] : []),
       ])
@@ -4700,11 +4714,11 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       }
     }
     if (!editor) return
-    const referenceNodeType = editor.state.schema.nodes.documentReference
+    const referenceNodeType = editor.state.schema.nodes[REF_NODE]
     if (!referenceNodeType) return
     if (editing) {
       const node = editor.state.doc.nodeAt(start)
-      if (node?.type !== referenceNodeType || node.attrs.docId !== option.id) {
+      if (node?.type !== referenceNodeType || node.attrs[REF_DOC_ATTR] !== option.id) {
         return
       }
     } else {
@@ -4726,11 +4740,11 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       if (!query.startsWith('#')) return
     }
     const reference = {
-      type: 'documentReference' as const,
+      type: REF_NODE,
       attrs: {
-        docId: option.id,
-        docSection: section,
-        docProperty: property,
+        [REF_DOC_ATTR]: option.id,
+        [REF_SECTION_ATTR]: section,
+        [REF_PROPERTY_ATTR]: property,
         label: text,
       },
     }
@@ -4834,7 +4848,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           : []),
         Placeholder.configure({
           placeholder: ({ node }) =>
-            flowMode && node.type.name === 'heading'
+            flowMode && node.type.name === HEADING_NODE
               ? 'Heading'
               : placeholder,
         }),
@@ -5807,7 +5821,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         }
         if (readOnly) return
         const current = editor
-        const nodeType = current.state.schema.nodes.documentReference
+        const nodeType = current.state.schema.nodes[REF_NODE]
         if (nodeType) {
           const position = current.view.posAtDOM(reference, 0)
           const candidate = current.state.doc.nodeAt(position)
@@ -5852,7 +5866,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         clientY: number
       }>).detail
       if (!detail || typeof detail.position !== 'number') return
-      const nodeType = editor.state.schema.nodes.documentReference
+      const nodeType = editor.state.schema.nodes[REF_NODE]
       let start = detail.position
       let node = editor.state.doc.nodeAt(start)
       for (const offset of [-1, 1, -2, 2, -3, 3]) {
