@@ -1,9 +1,10 @@
 /**
  * The section key of a page's authored body. Every live page editor binds to
  * this section; per-run fragments are no longer used. Its Yjs root is
- * `richTextRoot(PAGE_BODY_ROOT)`.
+ * `richTextRoot(PAGE_BODY_ROOT)`. It is a stored name, kept with the others
+ * in `storedNames.ts` (DR-0068 package 5).
  */
-export const PAGE_BODY_ROOT = 'page-body'
+export { PAGE_BODY_ROOT } from '@/lib/editor/storedNames'
 
 /**
  * The name of the Yjs root that holds one section's rich text, such as

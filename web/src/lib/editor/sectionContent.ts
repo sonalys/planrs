@@ -3,6 +3,7 @@ import { yXmlFragmentToProsemirrorJSON } from '@tiptap/y-tiptap'
 import * as Y from 'yjs'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { normalizeRichText } from './richText'
+import { PARAGRAPH_NODE, SECTION_NODE } from './storedNames'
 
 type HeadingLevel = 1 | 2 | 3
 
@@ -22,8 +23,6 @@ export type SectionContent =
     }
   | { kind: 'heading'; level: HeadingLevel; text: string }
 
-const FLOW_SECTION = 'flowSection'
-
 function headingLevel(value: unknown): HeadingLevel | null {
   const level = Number(value)
   return level === 1 || level === 2 || level === 3 ? level : null
@@ -34,7 +33,7 @@ function flowSection(body: Y.XmlFragment, id: string): Y.XmlElement | null {
   for (const node of body.toArray()) {
     if (
       node instanceof Y.XmlElement &&
-      node.nodeName === FLOW_SECTION &&
+      node.nodeName === SECTION_NODE &&
       node.getAttribute('id') === id
     ) {
       return node
@@ -69,7 +68,7 @@ function textDocument(section: Y.XmlElement): JSONContent {
   }
   return {
     type: 'doc',
-    content: content.length > 0 ? content : [{ type: 'paragraph' }],
+    content: content.length > 0 ? content : [{ type: PARAGRAPH_NODE }],
   }
 }
 
@@ -92,7 +91,7 @@ function storedSectionContent(
 
 /**
  * The content of the text or heading block `id`, read from the page's text
- * (`body`, the `page-body` fragment, DR-0019).
+ * (`body`, the `PAGE_BODY_ROOT` fragment, DR-0019).
  *
  * `page_blocks` is not rewritten when text is edited, so the fragment is what
  * the block holds now. A page whose text has never been opened in an editor

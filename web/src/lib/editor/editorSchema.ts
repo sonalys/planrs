@@ -8,6 +8,12 @@ import { Color } from '@tiptap/extension-color'
 import Link from '@tiptap/extension-link'
 import { TextStyle } from '@tiptap/extension-text-style'
 import StarterKit from '@tiptap/starter-kit'
+import {
+  REF_DOC_ATTR,
+  REF_NODE,
+  REF_PROPERTY_ATTR,
+  REF_SECTION_ATTR,
+} from '@/lib/editor/storedNames'
 import { TextAlign } from '@/lib/editor/textAlign'
 import { UserMentionNode } from '@/lib/editor/userMentionNode'
 import { FlowSectionNode, SectionWidgetNode } from '@/lib/editor/virtualSections'
@@ -59,7 +65,7 @@ const LinkWithTitle = Link.extend({
  * properties. The editor extends it with the node view that shows it.
  */
 export const DocumentReferenceNode = Node.create({
-  name: 'documentReference',
+  name: REF_NODE,
   group: 'inline',
   inline: true,
   atom: true,
@@ -68,27 +74,27 @@ export const DocumentReferenceNode = Node.create({
   marks: '',
   addAttributes() {
     return {
-      docId: {
+      [REF_DOC_ATTR]: {
         default: null,
         parseHTML: (element) => element.getAttribute('data-doc-ref'),
         renderHTML: (attributes) => ({
-          'data-doc-ref': attributes.docId,
+          'data-doc-ref': attributes[REF_DOC_ATTR],
         }),
       },
-      docSection: {
+      [REF_SECTION_ATTR]: {
         default: null,
         parseHTML: (element) => element.getAttribute('data-doc-section'),
         renderHTML: (attributes) =>
-          attributes.docSection
-            ? { 'data-doc-section': attributes.docSection }
+          attributes[REF_SECTION_ATTR]
+            ? { 'data-doc-section': attributes[REF_SECTION_ATTR] }
             : {},
       },
-      docProperty: {
+      [REF_PROPERTY_ATTR]: {
         default: null,
         parseHTML: (element) => element.getAttribute('data-doc-property'),
         renderHTML: (attributes) =>
-          attributes.docProperty
-            ? { 'data-doc-property': attributes.docProperty }
+          attributes[REF_PROPERTY_ATTR]
+            ? { 'data-doc-property': attributes[REF_PROPERTY_ATTR] }
             : {},
       },
       label: {

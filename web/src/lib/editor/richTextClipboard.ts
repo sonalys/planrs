@@ -4,6 +4,12 @@ import type {
   ResolvedPos,
   Schema,
 } from '@tiptap/pm/model'
+import {
+  HEADING_NODE,
+  MENTION_NODE,
+  MENTION_USER_ATTR,
+  REF_NODE,
+} from './storedNames'
 
 /**
  * Lossless clipboard flavour written alongside text/html and text/plain when
@@ -39,14 +45,14 @@ export function clipboardTextFromSlice(
     slice.content.size,
     '\n\n',
     (node: ProseMirrorNode) => {
-      if (node.type.name === 'documentReference') {
+      if (node.type.name === REF_NODE) {
         return typeof node.attrs.label === 'string' ? node.attrs.label : ''
       }
-      if (node.type.name === 'userMention') {
+      if (node.type.name === MENTION_NODE) {
         const label =
           typeof node.attrs.label === 'string' ? node.attrs.label : ''
-        const userId =
-          typeof node.attrs.userId === 'string' ? node.attrs.userId : ''
+        const user = node.attrs[MENTION_USER_ATTR]
+        const userId = typeof user === 'string' ? user : ''
         const name = resolveMention?.(userId, label) || label || 'user'
         return `@${name}`
       }
@@ -67,7 +73,7 @@ export function mentionifySlice(
   users: readonly ClipboardMentionUser[],
 ): Slice | null {
   const schema = slice.content.firstChild?.type.schema
-  const mentionType = schema?.nodes.userMention
+  const mentionType = schema?.nodes[MENTION_NODE]
   if (!schema || !mentionType || users.length === 0) return null
 
   const byName = new Map<string, ClipboardMentionUser>()
@@ -94,7 +100,12 @@ export function mentionifySlice(
       if (start > cursor) {
         parts.push(schema.text(text.slice(cursor, start), node.marks))
       }
-      parts.push(mentionType.create({ userId: user.id, label: user.username }))
+      parts.push(
+        mentionType.create({
+          [MENTION_USER_ATTR]: user.id,
+          label: user.username,
+        }),
+      )
       cursor = start + 1 + token.length
       matched = true
     }
@@ -140,7 +151,7 @@ export function mentionifySlice(
 export function sliceAt(slice: Slice, position: ResolvedPos): Slice {
   const only = slice.content.childCount === 1 ? slice.content.firstChild : null
   if (
-    only?.type.name === 'heading' &&
+    only?.type.name === HEADING_NODE &&
     slice.openStart === 0 &&
     slice.openEnd === 0 &&
     position.parent.type === only.type

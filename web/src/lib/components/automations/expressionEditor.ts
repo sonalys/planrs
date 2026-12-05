@@ -13,6 +13,7 @@ import { history, redo, undo } from '@tiptap/pm/history'
 import { Fragment, type Node as ProseMirrorNode, type Schema, Slice } from '@tiptap/pm/model'
 import { type EditorState, Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import { MENTION_NODE, MENTION_USER_ATTR } from '@/lib/editor/storedNames'
 import { UserMentionNode } from '@/lib/editor/userMentionNode'
 import type { Diagnostic } from '@/lib/models/automations'
 import {
@@ -90,7 +91,7 @@ function textFragment(schema: Schema, text: string): Fragment {
     expressionSegments(text).map((segment) =>
       segment.kind === 'text'
         ? schema.text(segment.text)
-        : schema.nodes.userMention.create({ userId: segment.id, label: '' }),
+        : schema.nodes[MENTION_NODE].create({ [MENTION_USER_ATTR]: segment.id, label: '' }),
     ),
   )
 }
@@ -153,7 +154,7 @@ export function createExpressionEditor(options: ExpressionEditorOptions): Expres
   // its text, copied, is `user("<id>")`.
   const ExpressionUserMention = UserMentionNode.extend({
     renderText({ node }) {
-      return userCall(String(node.attrs.userId ?? ''))
+      return userCall(String(node.attrs[MENTION_USER_ATTR] ?? ''))
     },
     // A mention pasted or dropped as HTML whose id is no user's id (a
     // UUID in lower case) is read as its text, never as a mention.
@@ -173,7 +174,8 @@ export function createExpressionEditor(options: ExpressionEditorOptions): Expres
         dom.contentEditable = 'false'
         let current = node
         const draw = (): void => {
-          const id = typeof current.attrs.userId === 'string' ? current.attrs.userId : ''
+          const user = current.attrs[MENTION_USER_ATTR]
+          const id = typeof user === 'string' ? user : ''
           const username = users.find((user) => user.id === id)?.username
           dom.textContent = username ? `@${username}` : '@unknown user'
           dom.dataset.userId = id

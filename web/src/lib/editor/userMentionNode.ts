@@ -1,4 +1,5 @@
 import { mergeAttributes, Node } from '@tiptap/core'
+import { MENTION_NODE, MENTION_USER_ATTR } from './storedNames'
 
 /**
  * A mention of a user. Each editor extends it with the node view that draws
@@ -8,7 +9,7 @@ import { mergeAttributes, Node } from '@tiptap/core'
  * page's other extensions.
  */
 export const UserMentionNode = Node.create({
-  name: 'userMention',
+  name: MENTION_NODE,
   group: 'inline',
   inline: true,
   atom: true,
@@ -16,11 +17,13 @@ export const UserMentionNode = Node.create({
   draggable: false,
   addAttributes() {
     return {
-      userId: {
+      [MENTION_USER_ATTR]: {
         default: null,
         parseHTML: (element) => element.getAttribute('data-user-id'),
         renderHTML: (attributes) =>
-          attributes.userId ? { 'data-user-id': attributes.userId } : {},
+          attributes[MENTION_USER_ATTR]
+            ? { 'data-user-id': attributes[MENTION_USER_ATTR] }
+            : {},
       },
       label: {
         default: '',

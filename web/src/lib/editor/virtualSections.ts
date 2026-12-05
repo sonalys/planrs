@@ -17,6 +17,12 @@ import {
 import { mount, unmount } from 'svelte'
 import PageSectionHost from '@/lib/components/page/PageSectionHost.svelte'
 import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHostContext'
+import {
+  HEADING_NODE,
+  PARAGRAPH_NODE,
+  SECTION_NODE,
+  WIDGET_NODE,
+} from './storedNames'
 
 type FlowSectionKind = 'text' | 'heading' | 'widget'
 
@@ -136,7 +142,7 @@ function mountSectionHost(
 }
 
 export const FlowSectionNode = Node.create<SectionChromeOptions>({
-  name: 'flowSection',
+  name: SECTION_NODE,
   group: 'block',
   content:
     '(paragraph | heading | bulletList | orderedList | blockquote | codeBlock | horizontalRule)+',
@@ -276,7 +282,7 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
       const setLevel = (level: number): void => {
         const position = getPos?.()
         if (typeof position !== 'number') return
-        if (current.firstChild?.type.name !== 'heading') return
+        if (current.firstChild?.type.name !== HEADING_NODE) return
         const transaction = editor.state.tr
         transaction.setNodeMarkup(position, undefined, {
           ...current.attrs,
@@ -372,8 +378,8 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
       const result: string[] = []
       doc.forEach((section) => {
         if (
-          section.type.name === 'flowSection' ||
-          section.type.name === 'sectionWidget'
+          section.type.name === SECTION_NODE ||
+          section.type.name === WIDGET_NODE
         ) {
           result.push(String(section.attrs.id ?? ''))
         }
@@ -413,7 +419,7 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
  * mirrors its updates.
  */
 export const SectionWidgetNode = Node.create<SectionChromeOptions>({
-  name: 'sectionWidget',
+  name: WIDGET_NODE,
   group: 'block',
   atom: true,
   selectable: false,
@@ -490,16 +496,16 @@ export const SectionWidgetNode = Node.create<SectionChromeOptions>({
 })
 
 function textSectionContent(value: string, extensions: Extensions): unknown[] {
-  if (value.trim() === '') return [{ type: 'paragraph' }]
+  if (value.trim() === '') return [{ type: PARAGRAPH_NODE }]
   try {
     const doc = generateJSON(value, extensions) as {
       content?: unknown[]
     }
     return doc.content && doc.content.length > 0
       ? doc.content
-      : [{ type: 'paragraph' }]
+      : [{ type: PARAGRAPH_NODE }]
   } catch {
-    return [{ type: 'paragraph' }]
+    return [{ type: PARAGRAPH_NODE }]
   }
 }
 
@@ -513,7 +519,7 @@ export function flowDocumentJSON(
     content: sections.map((section) => {
       if (section.type === 'widget') {
         return {
-          type: 'sectionWidget',
+          type: WIDGET_NODE,
           attrs: {
             id: section.id,
             kind: widgetKind(section.widget),
@@ -526,7 +532,7 @@ export function flowDocumentJSON(
       if (section.type === 'heading') {
         const level = headingLevel(section.level)
         return {
-          type: 'flowSection',
+          type: SECTION_NODE,
           attrs: {
             id: section.id,
             kind: 'heading',
@@ -534,7 +540,7 @@ export function flowDocumentJSON(
           },
           content: [
             {
-              type: 'heading',
+              type: HEADING_NODE,
               attrs: { level },
               ...(value.trim() === ''
                 ? {}
@@ -546,7 +552,7 @@ export function flowDocumentJSON(
         }
       }
       return {
-        type: 'flowSection',
+        type: SECTION_NODE,
         attrs: { id: section.id, kind: 'text', level: null },
         content: textSectionContent(value, extensions),
       }
@@ -572,7 +578,7 @@ export function serializeFlowSections(
   const serializer = DOMSerializer.fromSchema(doc.type.schema)
   const sections: SerializedFlowSection[] = []
   doc.forEach((section) => {
-    if (section.type.name === 'sectionWidget') {
+    if (section.type.name === WIDGET_NODE) {
       const id = String(section.attrs.id ?? '')
       if (id === '') return
       const kind = section.attrs.kind
@@ -584,7 +590,7 @@ export function serializeFlowSections(
       })
       return
     }
-    if (section.type.name !== 'flowSection') return
+    if (section.type.name !== SECTION_NODE) return
     const id = String(section.attrs.id ?? '')
     if (id === '') return
     if (section.attrs.kind === 'heading') {
@@ -624,13 +630,13 @@ export function sectionAt(
 ): FlowSectionAt | null {
   let found: FlowSectionAt | null = null
   doc.forEach((section, offset) => {
-    if (section.type.name === 'sectionWidget') {
+    if (section.type.name === WIDGET_NODE) {
       if (offset <= position) {
         found = { id: String(section.attrs.id ?? ''), kind: 'widget' }
       }
       return
     }
-    if (section.type.name !== 'flowSection') return
+    if (section.type.name !== SECTION_NODE) return
     if (offset <= position) {
       found = {
         id: String(section.attrs.id ?? ''),
@@ -662,8 +668,8 @@ export function sectionRange(
   let found: SectionRange | null = null
   doc.forEach((section, offset) => {
     if (found) return
-    const isWidget = section.type.name === 'sectionWidget'
-    if (!isWidget && section.type.name !== 'flowSection') return
+    const isWidget = section.type.name === WIDGET_NODE
+    if (!isWidget && section.type.name !== SECTION_NODE) return
     if (String(section.attrs.id ?? '') !== id) return
     found = {
       from: offset,
@@ -721,7 +727,7 @@ export function sliceWithinSection(slice: Slice): Slice {
   })
   if (
     sections.length === 0 ||
-    sections.some((node) => node.type.name !== 'flowSection')
+    sections.some((node) => node.type.name !== SECTION_NODE)
   ) {
     return slice
   }
@@ -740,7 +746,7 @@ export function sliceWithinSection(slice: Slice): Slice {
   if (!section) return slice
   const only =
     section.content.childCount === 1 ? section.content.firstChild : null
-  if (only?.type.name === 'heading') return new Slice(section.content, 0, 0)
+  if (only?.type.name === HEADING_NODE) return new Slice(section.content, 0, 0)
   return new Slice(
     section.content,
     Math.max(openStart - 1, 0),
@@ -787,7 +793,7 @@ export function pageRangeSections(
     if (end <= from || offset >= to) return
     const id = String(section.attrs.id ?? '')
     if (id === '') return
-    if (section.type.name === 'sectionWidget') {
+    if (section.type.name === WIDGET_NODE) {
       if (offset < from || end > to) return
       const kind = section.attrs.kind
       sections.push({
@@ -797,7 +803,7 @@ export function pageRangeSections(
       })
       return
     }
-    if (section.type.name !== 'flowSection') return
+    if (section.type.name !== SECTION_NODE) return
     const whole = offset >= from && end <= to
     const start = Math.max(from, offset + 1)
     const stop = Math.min(to, end - 1)
@@ -846,7 +852,7 @@ export function replaceAcrossSections(
   const covered: string[] = []
   for (let index = first; index <= last; index += 1) {
     const section = doc.child(index)
-    if (section.type.name !== 'flowSection') return null
+    if (section.type.name !== SECTION_NODE) return null
     if (index > first && index < last) {
       covered.push(String(section.attrs.id ?? ''))
     }
@@ -894,8 +900,8 @@ export function deleteTextAcrossSections(
   let outside = 0
   doc.forEach((section, offset) => {
     const end = offset + section.nodeSize
-    const isWidget = section.type.name === 'sectionWidget'
-    const isText = section.type.name === 'flowSection'
+    const isWidget = section.type.name === WIDGET_NODE
+    const isText = section.type.name === SECTION_NODE
     if (end <= from || offset >= to) {
       if (isWidget || isText) outside += 1
       return
@@ -933,7 +939,8 @@ export function deleteTextAcrossSections(
   // original block is reported, so the app restores each one with its own
   // content and nothing depends on this editor's history for it.
   if (outside === 0) {
-    const { flowSection, paragraph } = doc.type.schema.nodes
+    const flowSection = doc.type.schema.nodes[SECTION_NODE]
+    const paragraph = doc.type.schema.nodes[PARAGRAPH_NODE]
     if (!newSectionId || !flowSection || !paragraph) return null
     const placeholder = newSectionId()
     transaction.insert(
