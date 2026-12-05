@@ -875,6 +875,25 @@ mod tests {
         state(&doc)
     }
 
+    // DR-0068 (h), FR-CHECK-079: the labels root is a rich-text root like
+    // any other, taken by its kind: `label` elements naming their entry,
+    // each holding a `doc` of rich text.
+    #[test]
+    fn the_labels_root_is_taken_by_its_kind() {
+        let doc = Doc::with_client_id(5);
+        let labels = doc.get_or_insert_xml_fragment("text:labels");
+        {
+            let mut txn = doc.transact_mut();
+            let label = labels.insert(&mut txn, 0, XmlElementPrelim::empty("label"));
+            label.insert_attribute(&mut txn, "id", "e1");
+            let body = label.insert(&mut txn, 0, XmlElementPrelim::empty("doc"));
+            let paragraph = body.insert(&mut txn, 0, XmlElementPrelim::empty("p"));
+            paragraph.insert(&mut txn, 0, XmlTextPrelim::new("Buy milk"));
+        }
+        let skimmed = skim(&state(&doc)).unwrap();
+        assert_eq!(skimmed.new_type_depth, 4);
+    }
+
     // NFR-RELIABILITY-022
     #[test]
     fn the_depth_of_new_types_is_counted_through_parents_and_siblings() {

@@ -494,6 +494,13 @@ pub const SECTIONS_ROOT: &str = "map:sections";
 /// properties by id from DR-0068 package 6a ([`property_ids`]).
 pub const PROPERTIES_ROOT: &str = "map:properties";
 
+/// The root that holds every entry's label (DR-0068 (h), FR-CHECK-079): a
+/// rich-text root of `label` elements, each naming its entry by its `id`
+/// attribute and holding the label's rich text in one `doc` element. Like
+/// every `text:` root it is typing, not structure: the update skim takes
+/// it by its kind, and a change inside it sets no structure flag.
+pub const LABELS_ROOT: &str = "text:labels";
+
 /// The bridge between Yrs and the rich-text format's tree (DR-0068 (b),
 /// package 4a).
 mod rich_text_bridge;
