@@ -1827,18 +1827,17 @@ impl CrdtDocument {
         // A declared page's stored keys are ids: what changed by name is
         // read from its projection, before and now (DR-0068 (l)).
         let properties = match self.property_view.take() {
-            Some(before) if touched => match self.get_properties() {
-                Ok(after) => {
-                    let changed = changed_names(&before, &after);
-                    self.property_view = Some(after);
-                    changed
-                }
+            Some(before) if touched => {
                 // Unreadable now: the view stays, and nothing is told.
-                Err(_) => {
-                    self.property_view = Some(before);
-                    BTreeMap::new()
-                }
-            },
+                let (view, changed) = if let Ok(after) = self.get_properties() {
+                    let changed = changed_names(&before, &after);
+                    (after, changed)
+                } else {
+                    (before, BTreeMap::new())
+                };
+                self.property_view = Some(view);
+                changed
+            }
             Some(before) => {
                 self.property_view = Some(before);
                 BTreeMap::new()
