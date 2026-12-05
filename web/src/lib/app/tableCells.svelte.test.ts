@@ -69,6 +69,7 @@ vi.mock('@/lib/api/documentSockets', () => ({
         document: {
           getSection: (name: string) => string
           setProperty: (path: string, json: string) => Uint8Array
+          readsPropertiesById: () => boolean
         },
         socket: { sendUpdate: (update: Uint8Array) => void },
       ) => void,
@@ -83,6 +84,8 @@ vi.mock('@/lib/api/documentSockets', () => ({
             stored.writes.push({ id, path, value })
             return new Uint8Array([1])
           },
+          // A row's page is written by name (DR-0068 6a-3b).
+          readsPropertiesById: () => false,
         },
         { sendUpdate: vi.fn() },
       )
