@@ -79,7 +79,8 @@ describe('page property writes', () => {
     // A name no property shows writes nothing.
     expect(removePageProperty(document, 'Status')).toEqual(new Uint8Array())
 
-    writePageProperty(document, PAGE, 'title', 'Plan')
+    // A system key padded with U+FEFF is that key, written by name.
+    writePageProperty(document, PAGE, '\uFEFFtitle ', 'Plan')
     expect(projectPropertiesByName(document)).toEqual({ title: 'Plan' })
     expect(propertiesById(document)).toEqual([])
     document.free()

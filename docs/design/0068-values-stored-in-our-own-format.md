@@ -1222,10 +1222,33 @@ at runtime yet, so users see no change):
   an automation writes: the name resolves to the oldest property
   carrying it, which is set or removed (a tombstone), and a value for a
   name none shows creates one; `title`, `source`, and `path` stay by
-  name. A rename in the panel still writes a removal and a value until
-  6a-3c moves the panel to `renameProperty`.
-- **A new table row writes `source` before `title`**, so a row is never
-  briefly a page without one.
+  name, padded or not. The canvas writes an object's and a linked page's
+  properties through it too.
+- **A new table row writes `source` first**, in a statement of its own
+  before any column (`writeTableRowProperties`): `Object.entries` lists
+  an integer-like key such as `2024` first, which a row not yet holding
+  its `source` would write by id.
+- **A content type that changes declares the document again**: a REST
+  change of `content_type` drops the server's cached copy, so its next
+  use loads and declares it from its row as it is now (the memory
+  repository drops its command copy); an import that changes a held
+  document's content type rebuilds it in the workspace core from its
+  state, declared as its row now says.
+- **The browser knows the constant**: `pagesById()`, a WASM export of
+  `PAGES_BY_ID`, so the demo declares a page it builds and writes its
+  properties by id, as the server will read them.
+
+Left for 6a-3c by 6a-3b:
+
+- **The panel's rename moves to `renameProperty`.** Until then a rename
+  is a removal and a create (the panel writes the whole map), which on a
+  declared page gives the property a new id (`FR-PROP-088`).
+- **The browser's loaders declare a page** (`pageDocument.svelte.ts`,
+  `documentSockets.ts`, and the copies built to read a page: duplicate,
+  references, offline, canvas trash checks, view previews).
+- **The list-document entries** (`checklistEntries`,
+  `checklistEntryEditor`, `checklistItems`, `checklistPaste`) still write
+  `done` and `checklist_label` by name; 6a-1b converts them first.
 
 Settled with package 6a-1a (linking a page from an entry removed):
 

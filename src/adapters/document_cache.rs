@@ -477,6 +477,11 @@ impl<S: DocumentStore> DocumentCache<S> {
         Self::with_state_limit(store, capacity, MAX_DOCUMENT_STATE_BYTES)
     }
 
+    /// How many documents not in use it keeps at most.
+    pub(crate) fn capacity(&self) -> usize {
+        self.inner.capacity
+    }
+
     /// [`Self::new`] with another limit to a document's encoded state.
     pub(crate) fn with_state_limit(store: S, capacity: usize, max_state_bytes: usize) -> Self {
         Self {

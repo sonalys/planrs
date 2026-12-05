@@ -17,14 +17,15 @@ import {
  * property carrying it, whose value is set or which is removed; a value for
  * a name no property shows creates one. The keys a declared page keeps by
  * name (`title`, `source`, `path`) are written by name there too.
+ *
+ * A rename is still a removal and a create here (the panel writes the
+ * whole map, `writePageProperties`), which on a declared page drops the
+ * property's id; package 6a-3c moves the panel's rename to
+ * `renameProperty`, which keeps it (FR-PROP-088).
  */
 
 /** The keys a declared page still writes by name (FR-PROP-091). */
 const PAGE_KEYS_BY_NAME = new Set(['title', 'source', 'path'])
-
-function writesByName(document: WasmCrdtDocument, name: string): boolean {
-  return PAGE_KEYS_BY_NAME.has(name) || !readsPropertiesById(document)
-}
 
 /** The id of the oldest property the page shows under `name`. */
 function oldestCarrying(
@@ -48,8 +49,13 @@ export function writePageProperty(
   value: unknown,
   now: number = Date.now(),
 ): Uint8Array {
-  if (writesByName(document, name)) {
+  if (!readsPropertiesById(document)) {
     return document.setProperty(name, JSON.stringify(value))
+  }
+  // A system key, padded or not, is that key, written by name.
+  const trimmed = trimPropertyName(name)
+  if (PAGE_KEYS_BY_NAME.has(trimmed)) {
+    return document.setProperty(trimmed, JSON.stringify(value))
   }
   const id = oldestCarrying(document, name)
   return id === undefined
@@ -87,7 +93,9 @@ export function removePageProperty(
   document: WasmCrdtDocument,
   name: string,
 ): Uint8Array {
-  if (writesByName(document, name)) return document.removeProperty(name)
+  if (!readsPropertiesById(document)) return document.removeProperty(name)
+  const trimmed = trimPropertyName(name)
+  if (PAGE_KEYS_BY_NAME.has(trimmed)) return document.removeProperty(trimmed)
   const id = oldestCarrying(document, name)
   return id === undefined
     ? new Uint8Array()

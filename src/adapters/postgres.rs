@@ -809,7 +809,7 @@ impl PostgresRepository {
     /// and copy declare a page's document the page it is. For the tests of
     /// the switch until package 6a-3c turns it on for everyone. Call it
     /// before the repository serves anything: documents the previous cache
-    /// holds are not written back.
+    /// holds are not written back. The cache keeps its capacity.
     #[must_use]
     pub fn with_pages_by_id(self, pages_by_id: bool) -> Self {
         Self {
@@ -818,7 +818,7 @@ impl PostgresRepository {
                     pool: self.pool.clone(),
                     pages_by_id,
                 },
-                document_cache::DEFAULT_CAPACITY,
+                self.documents.capacity(),
             ),
             pool: self.pool,
             pages_by_id,

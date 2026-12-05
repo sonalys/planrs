@@ -219,7 +219,10 @@ export async function flushQueuedProperties(): Promise<boolean> {
  * Write the page's property map. `askPreviews` asks for the preview of each
  * `url` value saved with a new `href` (FR-PROP-068); a rename, which only
  * moves values, does not. `wholeMap` removes the stored properties that
- * `properties` leaves out; without it only the given keys are written.
+ * `properties` leaves out; without it only the given keys are written. A
+ * rename is a removal of the old name and a value under the new one, which
+ * on a declared page drops the property's id, until package 6a-3c moves it
+ * to `renameProperty` (DR-0068 6a-3b).
  */
 async function writePageProperties(
   properties: Record<string, unknown>,
