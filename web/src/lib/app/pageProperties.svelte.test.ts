@@ -1,6 +1,15 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as Y from 'yjs'
 import type { DocumentSocket } from '@/lib/api/socket'
-import { initWasm, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  createProperty,
+  declarePage,
+  derivedPropertyId,
+  initWasm,
+  parseSnapshot,
+  propertiesById,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import { type DocumentId, newDocumentId } from '@/lib/models/ids'
 import type { LinkPreview } from '@/lib/models/link'
 
@@ -43,9 +52,17 @@ vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
   ),
 }))
 
-const { propertyPathLabel, savePageProperties } = await import(
-  './pageProperties.svelte'
-)
+const {
+  addPageProperty,
+  confirmRemovePageProperty,
+  pagePropertiesState,
+  propertyPathLabel,
+  renamePageProperty,
+  savePageProperties,
+  savePropertyValue,
+} = await import('./pageProperties.svelte')
+const { dialogsState } = await import('./dialogs.svelte')
+const { noticesState } = await import('./notices.svelte')
 const { pageDocumentState, refreshSnapshot } = await import(
   './pageDocument.svelte'
 )
@@ -233,5 +250,198 @@ describe('propertyPathLabel', () => {
         'Links',
       ),
     ).toBe('Example Domain, https://b.test/')
+  })
+})
+
+/*
+ * DR-0068 6a-3c: on a page read by id the panel lists its properties by id,
+ * oldest first, and creates, renames, and removes them through the core's
+ * calls by id.
+ */
+describe('the properties of a page read by id', () => {
+  beforeAll(() => initWasm())
+
+  let clock = 0
+  let sent: Uint8Array[] = []
+
+  beforeEach(() => {
+    accessState.pageCanWrite = true
+    noticesState.notices = []
+    sent = []
+    clock = 1_000
+    vi.spyOn(Date, 'now').mockImplementation(() => (clock += 10))
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  /** Open a page declared as its loader declares it; returns its id. */
+  function openDeclaredPage(): DocumentId {
+    const id = newDocumentId()
+    const document = new WasmCrdtDocument()
+    declarePage(document, id)
+    routingState.selectedId = id
+    pageDocumentState.crdt = document
+    pageDocumentState.socket = {
+      sendUpdate: (update: Uint8Array) => sent.push(update),
+    } as unknown as DocumentSocket
+    refreshSnapshot()
+    return id
+  }
+
+  /** Add `name` holding the text `value` from the new-property row. */
+  async function add(name: string, value = ''): Promise<void> {
+    pageDocumentState.newPropertyName = name
+    pagePropertiesState.newPropertyType = 'string'
+    pagePropertiesState.newPropertyValue = value
+    await addPageProperty()
+  }
+
+  function rows(): Array<{ key: string; name: string; value: unknown }> {
+    return pagePropertiesState.userPageProperties.map(
+      ({ key, name, value }) => ({ key, name, value }),
+    )
+  }
+
+  function errors(): string[] {
+    return noticesState.notices.map((notice) => notice.message)
+  }
+
+  // FR-COLLAB-066, FR-COLLAB-072, NFR-RELIABILITY-041 (oldest first)
+  it('creates a property under its derived id in one update, oldest first', async () => {
+    const page = openDeclaredPage()
+
+    await add(' Status ', 'Open')
+    await add('Area', 'Docs')
+
+    expect(rows()).toEqual([
+      {
+        key: derivedPropertyId(page, 'Status'),
+        name: 'Status',
+        value: { type: 'string', value: 'Open' },
+      },
+      {
+        key: derivedPropertyId(page, 'Area'),
+        name: 'Area',
+        value: { type: 'string', value: 'Docs' },
+      },
+    ])
+    expect(sent).toHaveLength(2)
+    expect(pageDocumentState.newPropertyName).toBe('')
+  })
+
+  // FR-PROP-088, FR-COLLAB-070
+  it('renames only the name, keeping the id and the value', async () => {
+    openDeclaredPage()
+    await add('Status', 'Open')
+    const [status] = rows()
+    if (!status) throw new Error('no property')
+
+    await renamePageProperty(status.key, ' State ', false)
+
+    expect(rows()).toEqual([{ ...status, name: 'State' }])
+    expect(pageDocumentState.snapshot.properties.State).toEqual(status.value)
+    expect(pageDocumentState.snapshot.properties.Status).toBeUndefined()
+    expect(errors()).toEqual([])
+  })
+
+  // FR-PROP-100
+  it('refuses a name the page already shows, on a rename and on a create', async () => {
+    openDeclaredPage()
+    await add('Status', 'Open')
+    await add('Area', 'Docs')
+    const before = rows()
+    const area = before[1]
+    if (!area) throw new Error('no property')
+    sent = []
+
+    await renamePageProperty(area.key, 'Status', false)
+    expect(errors()).toEqual(['That property already exists.'])
+    noticesState.notices = []
+    await add('Status', 'Closed')
+    expect(errors()).toEqual(['That property already exists.'])
+
+    expect(rows()).toEqual(before)
+    expect(sent).toEqual([])
+  })
+
+  // FR-PROP-012: a value is written by the property's id.
+  it('saves a value by the id the row shows', async () => {
+    openDeclaredPage()
+    await add('Status', 'Open')
+    const [status] = rows()
+    if (!status) throw new Error('no property')
+
+    expect(
+      await savePropertyValue(status.key, { type: 'string', value: 'Done' }),
+    ).toBe(true)
+
+    expect(rows()).toEqual([
+      { ...status, value: { type: 'string', value: 'Done' } },
+    ])
+  })
+
+  // FR-PROP-098, FR-COLLAB-073
+  it('removes a property, and a create of its name then makes a new one', async () => {
+    const page = openDeclaredPage()
+    await add('Status', 'Open')
+    const [removed] = rows()
+    if (!removed) throw new Error('no property')
+
+    confirmRemovePageProperty(removed.key)
+    expect(dialogsState.confirmDialog?.title).toBe('Delete property "Status"?')
+    await dialogsState.confirmDialog?.action()
+    expect(rows()).toEqual([])
+
+    await add('Status', 'Again')
+    const [created] = rows()
+    expect(created?.name).toBe('Status')
+    expect(created?.key).not.toBe(removed.key)
+    expect(removed.key).toBe(derivedPropertyId(page, 'Status'))
+  })
+
+  // FR-PROP-089
+  it('keeps one property when two tabs create one name at once', async () => {
+    const page = openDeclaredPage()
+    const other = new WasmCrdtDocument()
+    declarePage(other, page)
+    const theirs = createProperty(
+      other,
+      page,
+      'Status',
+      { type: 'string', value: 'Theirs' },
+      5,
+    )
+
+    await add('Status', 'Mine')
+    pageDocumentState.crdt?.applyUpdate(theirs.update)
+    for (const update of sent) other.applyUpdate(update)
+    refreshSnapshot()
+
+    expect(rows().map(({ key, name }) => ({ key, name }))).toEqual([
+      { key: theirs.id, name: 'Status' },
+    ])
+    expect(propertiesById(other).map(({ id }) => id)).toEqual([theirs.id])
+  })
+
+  // FR-COLLAB-067: an entry with no name shows its id and can be renamed.
+  it('shows an entry with no name by its id and renames it', async () => {
+    openDeclaredPage()
+    await add('Status', 'Open')
+    const [status] = rows()
+    const crdt = pageDocumentState.crdt
+    if (!status || !crdt) throw new Error('no property')
+    const replica = new Y.Doc()
+    Y.applyUpdate(replica, crdt.encodeState())
+    const before = Y.encodeStateVector(replica)
+    replica.getMap('map:property-names').set(status.key, { created: 1 })
+    crdt.applyUpdate(Y.encodeStateAsUpdate(replica, before))
+    refreshSnapshot()
+    expect(rows()).toEqual([{ ...status, name: status.key }])
+
+    await renamePageProperty(status.key, 'Named', false)
+
+    expect(rows()).toEqual([{ ...status, name: 'Named' }])
   })
 })
