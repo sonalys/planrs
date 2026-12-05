@@ -725,6 +725,52 @@ by its id and show its name, and the Context says so.
   (`FR-PROP-094`), and
   `a_value_written_for_a_removed_property_never_lands_in_its_successor`
   (`FR-PROP-098`).
+  Package 6a-3a landed the core's page mode, dark until a loader declares
+  a page (6a-3b, 6a-3c), so the requirements stay proposed. A document is
+  read by id once `declare_page` names it a page and while its `source` is
+  no non-empty string (`reads_properties_by_id` in
+  `src/crdt/property_ids.rs`); `get_properties`, the `properties` section,
+  and the snapshot then read the projection, the snapshot also listing
+  `properties_by_id`; `set_property` and `remove_property` accept only
+  `PAGE_KEYS_BY_NAME` (`title`, `source`, `path`) and refuse a user
+  property by name (`PropertyById`); `write_automation_properties`
+  resolves a name to its oldest id (`plan_write_by_id`, `write_by_id`);
+  the local changes are told by name from the projection
+  (`property_view`, `changed_names` in `src/crdt.rs`). The browser reaches
+  it through `declarePage`, `createProperty`, `renameProperty`,
+  `setPropertyValue`, `removePropertyById`, `propertiesById`,
+  `projectPropertiesByName`, `trimPropertyName`, and `derivedPropertyId`
+  in `web/src/lib/api/wasm.ts`. Its tests, in
+  `src/crdt/property_ids/tests.rs`:
+  `a_declared_page_reads_its_properties_through_the_projection` (a
+  property stored by name before not read, the system keys read as
+  before, a table row and an undeclared document by name: `FR-PROP-095`,
+  `FR-PROP-097`, `FR-PROP-101`),
+  `a_page_read_by_id_refuses_a_user_property_written_by_name`
+  (`FR-PROP-091`), `a_declared_page_tells_its_changes_by_name` (a rename,
+  a removal, and a name moving to an older property: `FR-PROP-088`,
+  `FR-PROP-094`),
+  `an_automation_on_a_declared_page_follows_renames_and_removals_by_name`
+  and `an_automation_write_on_a_declared_page_resolves_a_name_to_its_oldest_id`
+  (`FR-PROP-094`, `FR-PROP-098`),
+  `a_removal_then_a_value_of_one_name_in_one_run_lands_where_the_removal_left_it`
+  (`FR-PROP-094`, `FR-PROP-098`),
+  `an_automation_write_trims_a_system_key_as_a_propertys_name_is_trimmed`
+  (`FR-PROP-091`), and
+  `a_declared_page_keeps_its_view_only_when_recording_and_through_a_refused_update`
+  (the changes told before the declaration dropped); in
+  `tests/crdt_conflicts.rs`:
+  `declared_pages_read_a_rename_and_a_concurrent_value_edit_by_name`
+  (`FR-PROP-088`, `FR-PROP-097`),
+  `automations_creating_one_name_on_two_declared_devices_hold_one_property`
+  (`FR-PROP-089`), `an_automation_write_and_a_concurrent_rename_both_stay`
+  (`FR-PROP-088`), and `a_declared_table_row_stays_by_name_across_devices`
+  (`FR-PROP-101`); in `src/workspace_core.rs`:
+  `a_page_is_declared_from_its_row_and_its_row_holds_the_projection`
+  (behind `pages_by_id`, off until 6a-3c: `FR-PROP-094`, `FR-PROP-101`);
+  in `web/src/lib/api/propertiesById.test.ts`, the wrappers through WASM
+  (`FR-PROP-088`, `FR-PROP-091`, `FR-PROP-094`, `FR-PROP-098`,
+  `FR-PROP-100`).
 
 ## Open questions
 

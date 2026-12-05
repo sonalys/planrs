@@ -51,6 +51,7 @@ export const wasmcrdtdocument_automations: (a: number, b: number) => void;
 export const wasmcrdtdocument_block: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_blocksInside: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_createProperty: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
+export const wasmcrdtdocument_declarePage: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_encodeState: (a: number, b: number) => void;
 export const wasmcrdtdocument_getSection: (a: number, b: number, c: number, d: number) => void;

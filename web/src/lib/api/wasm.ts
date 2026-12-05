@@ -4,6 +4,7 @@ import init, {
   automationNextRun,
   checkExpression,
   completeExpression,
+  derivedPropertyId,
   richTextConform,
   richTextFromPmJson,
   richTextIsCanonicalV1,
@@ -15,6 +16,7 @@ import init, {
   runAutomation,
   scheduleNextRuns,
   setPluginCatalog,
+  trimPropertyName,
   updateId,
   WasmAccessControl,
   WasmCrdtDocument,
@@ -78,11 +80,122 @@ export {
    * computed from the update's bytes by the same Rust code.
    */
   updateId,
+  /**
+   * DR-0068 (l): a property name trimmed as the core trims it (White_Space
+   * and U+FEFF, never normalized), and the id a create of a name on a page
+   * derives.
+   */
+  trimPropertyName,
+  derivedPropertyId,
   WasmAccessControl,
   WasmCrdtDocument,
   WorkspaceCore,
   localCredentialVerifier,
   verifyLocalCredential,
+}
+
+/** DR-0068 (l): a page's property as the core lists it, by its id. */
+type PropertyById = {
+  id: string
+  name: string
+  /** ms since the epoch, as the creating device's clock told it. */
+  created?: number
+  value: unknown
+}
+
+/**
+ * A property's value as the JSON text the core takes; `undefined`, a
+ * function, or a symbol, which JSON cannot spell, is refused here rather
+ * than handed to the core as no text.
+ */
+function propertyValueJson(value: unknown): string {
+  const json: string | undefined = JSON.stringify(value)
+  if (json === undefined) {
+    throw new TypeError('A property value must be a JSON value')
+  }
+  return json
+}
+
+/**
+ * DR-0068 (l): declares the document the page `pageId`. While it holds no
+ * `source`, the core reads its properties through the projection by name
+ * and writes its user properties by id; `setProperty` then refuses any
+ * name but `title`, `source`, and `path`. Writes nothing.
+ */
+export function declarePage(document: WasmCrdtDocument, pageId: string): void {
+  document.declarePage(pageId)
+}
+
+/**
+ * DR-0068 (l), FR-PROP-100: creates the property `name` on the page
+ * `pageId` holding `value`, created at `now` (`Date.now()`): its id and the
+ * update that writes it. Throws for an empty, a reserved, or a shown name.
+ */
+export function createProperty(
+  document: WasmCrdtDocument,
+  pageId: string,
+  name: string,
+  value: unknown,
+  now: number,
+): { id: string; update: Uint8Array } {
+  const created = document.createProperty(
+    pageId,
+    name,
+    propertyValueJson(value),
+    now,
+  )
+  try {
+    return { id: created.id, update: created.update }
+  } finally {
+    created.free()
+  }
+}
+
+/** DR-0068 (l), FR-PROP-088: renames the property `id`; its update. */
+export function renameProperty(
+  document: WasmCrdtDocument,
+  id: string,
+  name: string,
+): Uint8Array {
+  return document.renameProperty(id, name)
+}
+
+/** DR-0068 (l): writes the value of the property `id`; its update. */
+export function setPropertyValue(
+  document: WasmCrdtDocument,
+  id: string,
+  value: unknown,
+): Uint8Array {
+  return document.setPropertyValue(id, propertyValueJson(value))
+}
+
+/**
+ * DR-0068 (l), FR-PROP-098: removes the property `id`, leaving a
+ * tombstone that keeps its id taken; its update.
+ */
+export function removePropertyById(
+  document: WasmCrdtDocument,
+  id: string,
+): Uint8Array {
+  return document.removePropertyById(id)
+}
+
+/** DR-0068 (l): the page's properties by id, oldest first, in one call. */
+export function propertiesById(document: WasmCrdtDocument): PropertyById[] {
+  return JSON.parse(document.propertiesById()) as PropertyById[]
+}
+
+/**
+ * DR-0068 (l), FR-PROP-094, FR-PROP-099: the page's properties by name:
+ * the system keys, and each name mapped to the oldest property carrying it.
+ */
+export function projectPropertiesByName(
+  document: WasmCrdtDocument,
+): Record<string, unknown> {
+  return JSON.parse(document.projectPropertiesByName()) as Record<
+    string,
+    unknown
+  >
 }
 
 export function parseSnapshot(document: WasmCrdtDocument): Snapshot {

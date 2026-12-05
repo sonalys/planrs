@@ -1097,6 +1097,67 @@ Settled with package 6a-2 (the core, which nothing calls until 6a-3):
   another property shows; a write by an id the page does not read is
   refused.
 
+Settled with package 6a-3a (the core's page mode, dark: nothing declares
+a page yet, so users see no change):
+
+- **A document is a page by declaration.** `declare_page` names the page
+  a copy is; its properties are read by id while it is declared and its
+  `source` is no non-empty string, read from the document at each use and
+  never kept, so a table row (a page with a `source`) stays by name
+  (`FR-PROP-101`). A copy never declared reads by name, as before. The
+  declaration survives a refused update's rebuild and the empty copy a
+  panic leaves; a copy built from a stored state is declared by its
+  loader (6a-3b, 6a-3c).
+- **On a declared page the readers by name read the projection**:
+  `get_properties`, the `properties` section, and the snapshot, which
+  also lists the properties by id (`properties_by_id`, absent when
+  empty). What is checked on an update is still the stored map; the
+  projection keeps the system keys under their names, so the structural
+  keys are refused there as before.
+- **Writers by name refuse a user property** on a declared page:
+  `set_property` and `remove_property` accept only `title`, `source`, and
+  `path` there, and refuse any other name (`PropertyById`), so a writer not
+  yet moved to ids fails loudly rather than writing a key no reader reads.
+- **An automation writes a property by its name through the projection**:
+  the name resolves to the oldest property carrying it, which is set or
+  removed (a tombstone); a value for a name no property shows creates it
+  under the id a create derives from the declared page, with the run's
+  time as `created`, once however many writes of the run name it; a
+  removal of a name none shows writes nothing. A run's later write of a
+  name lands where its earlier ones left it: after a removal, in the next
+  property carrying the name, or a new one. A name is trimmed as a
+  property's is, so a system key padded with U+FEFF is that system key,
+  written by name. Its inputs are read by name through the projection.
+- **A declared page tells its own changes by name**, as the entries are
+  told (DR-0066): it keeps the projection as it was when its changes were
+  last taken in; a change of the names root only marks it touched, and the
+  projection read again is compared with it, each name whose value
+  differs recorded with its value before. So a rename is a change of both
+  names, a removal of its name, and a name moving to an older property a
+  change of that name. A value put back is compared with the projection
+  now. Only a copy that records its own edits (a device's) keeps the
+  view; a declared copy that does not (the server's) tells no property
+  change, and a projection that cannot be read keeps the view as it was
+  and tells nothing. The property changes a copy told before it was
+  declared are dropped, not kept by name: they were told by stored key,
+  and a loader declares a page before any write. Other documents keep the
+  observer of each key.
+- **The flag that the properties changed is read in the browser too**,
+  by its workspace core; the section changes stay the server's.
+- **The workspace core rebuilds a row's properties only when they
+  changed**, or when an import replaced the row of a document it holds
+  (its next update rebuilds it, whatever it changed): the structural keys
+  (`content_type`, `folder`, `parent`), a blob's `referrers` and the
+  metadata the server recorded of its bytes (for a blob only, so a page's
+  removed `path` leaves its row), then the properties as the document
+  reads them by name. This fix is live now: before, the merge only
+  inserted, so a property removed or renamed by name stayed in the offline
+  store's row. Declaring a page from its row's content type, when a
+  document is created and when the core is restored, sits behind
+  `pages_by_id`, off until package 6a-3c turns it on.
+- **The browser's wrappers** (`wasm.ts`) make one call per value: the
+  listing and the projection each come as one JSON string.
+
 Settled with package 6a-1a (linking a page from an entry removed):
 
 - **6a-1 is split.** 6a-1a removes entries that point at a page and
@@ -1379,13 +1440,24 @@ its tests take over what they keep of the spike's.
 - `src/crdt.rs` — `MAX_ROOTS`, `set_property`, `get_properties`,
   `take_properties_changed`, `whole_block`, `rich_text_to_plain`,
   `plain_to_rich_text`, `mentioned_in_html`, `write_automation_properties`,
-  `mod wasm`; `src/update_skim.rs` — root kinds; `src/workspace_core.rs` —
-  properties read after every applied update.
+  `mod wasm`; a declared page's readers and writers (l): `PAGE_KEYS_BY_NAME`,
+  `writable_property_name`, `CrdtSnapshot::properties_by_id`, and its
+  changes by name (`property_view`, `changed_names`,
+  `absorb_local_changes`, `forget_tracked`, `prune_local_changes`);
+  `src/update_skim.rs` — root kinds; `src/workspace_core.rs` — a row's
+  properties rebuilt when they changed (`BLOB_ROW_KEYS`, `rows_replaced`, `row_properties`), a
+  page declared from its row behind `pages_by_id` (`new_document`).
 - `src/crdt/property_ids.rs` — properties by id (l): `PROPERTY_NAMES_ROOT`,
   `SYSTEM_PROPERTY_KEYS`, `PROPERTY_ID_NAMESPACE`, `trim_property_name`,
   `derived_property_id`, the tolerant names reader, `create_property`,
   `rename_property`, `set_property_value`, `remove_property_by_id`,
-  `properties_by_id`, `project_by_name`.
+  `properties_by_id`, `project_by_name`; `declare_page`,
+  `reads_properties_by_id`, `oldest_property_id`, `plan_write_by_id`,
+  `write_by_id`.
+- `web/src/lib/api/wasm.ts` — `declarePage`, `createProperty`,
+  `renameProperty`, `setPropertyValue`, `removePropertyById`,
+  `propertiesById`, `projectPropertiesByName`, `trimPropertyName`,
+  `derivedPropertyId` (l).
 - `src/rich_text.rs`, the `richText*` exports of `mod wasm`, and their
   wrappers in `web/src/lib/api/wasm.ts` — the format through WASM;
   `crates/planrs-richtext/src/json.rs` — JSON text read as a tree.

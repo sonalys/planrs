@@ -3,16 +3,18 @@
 //! [`PROPERTY_NAMES_ROOT`], so a rename writes only the names entry and a
 //! concurrent value edit stays (`FR-COLLAB-065`, `FR-COLLAB-070`).
 //!
-//! Nothing calls this yet (DR-0068 package 6a-2): `get_properties` and the
-//! by-name writers stay as they are until the flip (6a-3) moves the readers
-//! and writers of a page onto it.
+//! A document is read this way once [`CrdtDocument::declare_page`] names
+//! it a page (DR-0068 package 6a-3a): its readers by name then read the
+//! projection, and its writers by name accept only the system keys a
+//! writer sets. Nothing declares a page until the loaders do (6a-3b,
+//! 6a-3c).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
-use yrs::{Any, Map, Number, Out, ReadTxn, Transact, types::ToJson};
+use yrs::{Any, Map, Number, Out, ReadTxn, Transact, TransactionMut, types::ToJson};
 
 use super::{
     CrdtDocument, CrdtError, any_to_json, check_js_integers, encodes_as_bigint, json_to_any,
@@ -121,7 +123,7 @@ fn is_uuid_text(text: &str, any_case: bool) -> bool {
 }
 
 /// A property of a page as the by-id listing reads it (DR-0068 (l)).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PropertyById {
     pub id: String,
     /// Its trimmed name, or its id when its names entry holds no name
@@ -214,6 +216,80 @@ struct ReadProperty<'a> {
 }
 
 impl CrdtDocument {
+    /// Declares this document the page `page_id` (DR-0068 (l)), accepted in
+    /// either case: while it holds no `source`, its properties are read and
+    /// written by id ([`Self::reads_properties_by_id`]), and a create an
+    /// automation makes derives its id from this page. A document never
+    /// declared, any other content type's, keeps its properties by name
+    /// (`FR-PROP-101`). The changes of properties this copy's own writes
+    /// made before are dropped: they were told by stored key, which a page
+    /// read by id does not read, and a loader declares a page before any
+    /// write. A copy that records its own edits tells its properties'
+    /// changes by name from here on; one that does not tells none.
+    ///
+    /// # Errors
+    ///
+    /// [`CrdtError::InvalidPageId`] when `page_id` is no hyphenated UUID.
+    pub fn declare_page(&mut self, page_id: &str) -> Result<(), CrdtError> {
+        if !is_uuid_text(page_id, true) {
+            return Err(CrdtError::InvalidPageId(page_id.to_owned()));
+        }
+        self.absorb_local_changes();
+        self.local_changes.properties.clear();
+        self.page = Some(page_id.to_ascii_lowercase());
+        self.property_view = if self.entries_view.is_some() {
+            self.get_properties().ok()
+        } else {
+            None
+        };
+        Ok(())
+    }
+
+    /// The page this document was declared, lower-cased.
+    #[must_use]
+    pub fn declared_page(&self) -> Option<&str> {
+        self.page.as_deref()
+    }
+
+    /// Whether this document's properties are read and written by id
+    /// (DR-0068 (l)): it was declared a page and its `source` is no
+    /// non-empty string, a table row being a page with a `source`
+    /// (`FR-PROP-101`). Read from the document at each use, never kept.
+    #[must_use]
+    pub fn reads_properties_by_id(&self) -> bool {
+        self.page.is_some()
+            && !matches!(
+                self.properties.get(&self.doc.transact(), "source"),
+                Some(Out::Any(Any::String(source))) if !source.is_empty()
+            )
+    }
+
+    /// The id of the oldest property read under `name` ([`age_order`]), the
+    /// one the projection maps the name to (`FR-PROP-094`), the ids in
+    /// `removed` left out.
+    pub(super) fn oldest_property_id<T: ReadTxn>(
+        &self,
+        txn: &T,
+        name: &str,
+        removed: &HashSet<String>,
+    ) -> Option<String> {
+        let mut oldest: Option<(String, Option<f64>)> = None;
+        self.visit_properties_by_id(txn, &mut 0, |property| {
+            if property.name.as_deref().unwrap_or(property.id) != name
+                || removed.contains(property.id)
+            {
+                return;
+            }
+            let older = oldest.as_ref().is_none_or(|(id, created)| {
+                age_order(property.created, property.id, *created, id).is_lt()
+            });
+            if older {
+                oldest = Some((property.id.to_owned(), property.created));
+            }
+        });
+        oldest.map(|(id, _)| id)
+    }
+
     /// Visits every property read under its id (`FR-COLLAB-071`): a names
     /// entry under a property id that is no tombstone, beside a value or
     /// header in `map:properties`. One pass over the names root; `steps`
@@ -399,14 +475,7 @@ impl CrdtDocument {
         let derived = derived_property_id(page_id, name)?;
         let value = json_to_any(value)?;
         check_js_integers(&value, &format!("property '{name}'"))?;
-        let mut entry = serde_json::Map::new();
-        entry.insert("name".to_owned(), Value::from(name));
-        // A clock before the epoch, or past what a JavaScript number holds
-        // exactly, is not stored: readers would read it as absent.
-        if (0..=Number::I64_MAX_SAFE_INTEGER).contains(&now) {
-            entry.insert("created".to_owned(), Value::from(now));
-        }
-        let entry = json_to_any(&Value::Object(entry))?;
+        let entry = new_names_entry(name, now)?;
         let mut txn = self.doc.transact_mut();
         let id = if self.property_names.contains_key(&txn, &derived) {
             self.random_property_id(&txn, |bytes| getrandom::getrandom(bytes))?
@@ -501,14 +570,141 @@ impl CrdtDocument {
         {
             return Err(CrdtError::UnknownProperty(id.to_owned()));
         }
+        self.write_removal(&mut txn, id);
+        Ok(())
+    }
+
+    /// Writes the removal of the property `id` in `txn` (`FR-COLLAB-073`):
+    /// the tombstone, and the value or header deleted.
+    fn write_removal(&self, txn: &mut TransactionMut<'_>, id: &str) {
         let tombstone = Any::from(HashMap::from([("removed".to_owned(), Any::Bool(true))]));
-        self.property_names.try_update(&mut txn, id, tombstone);
-        self.properties.remove(&mut txn, id);
+        self.property_names.try_update(txn, id, tombstone);
+        self.properties.remove(txn, id);
         // DR-0068 package 6 (FR-COLLAB-073): remove here, in this
         // transaction, every path under `p/<id>/` in `map:values` and those
         // paths' elements of `list:value-order`.
-        Ok(())
     }
+
+    /// Where an automation's write of the user property `name` lands on a
+    /// page read by id (DR-0068 (l)), planned before anything is written:
+    /// the oldest property read under the name, the one the projection
+    /// reads (`FR-PROP-094`), as the run's earlier writes in `run` left the
+    /// page: a property they created, and none they removed; or, for a
+    /// value, a property created under the id [`Self::create_property`]
+    /// would give it, `now` its creation time. So a name removed and then
+    /// set in one run lands in the next property carrying it, or a new one.
+    /// Removing a name no property shows writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// An empty name; a system key's name, which is written by name; a
+    /// document declared no page; no id could be drawn.
+    pub(super) fn plan_write_by_id<T: ReadTxn>(
+        &self,
+        txn: &T,
+        name: &str,
+        removes: bool,
+        run: &mut ByIdRun,
+        now: i64,
+    ) -> Result<WriteById, CrdtError> {
+        let name = trim_property_name(name);
+        if name.is_empty() {
+            return Err(CrdtError::EmptyName("property name"));
+        }
+        // A system key is written by its name, never by id (`FR-PROP-091`).
+        if SYSTEM_PROPERTY_KEYS.contains(&name) {
+            return Err(CrdtError::ReservedPropertyName(name.to_owned()));
+        }
+        let current = run
+            .created
+            .get(name)
+            .filter(|id| !run.removed.contains(*id))
+            .cloned()
+            .or_else(|| self.oldest_property_id(txn, name, &run.removed));
+        if let Some(id) = current {
+            if removes {
+                run.removed.insert(id.clone());
+            }
+            return Ok(WriteById::Existing(id));
+        }
+        if removes {
+            return Ok(WriteById::Absent);
+        }
+        let page = self
+            .page
+            .as_deref()
+            .ok_or_else(|| CrdtError::InvalidPageId(String::new()))?;
+        let derived = derived_property_id(page, name)?;
+        let id = if self.property_names.contains_key(txn, &derived)
+            || run.removed.contains(&derived)
+            || run.created.values().any(|id| *id == derived)
+        {
+            self.random_property_id(txn, |bytes| getrandom::getrandom(bytes))?
+        } else {
+            derived
+        };
+        run.created.insert(name.to_owned(), id.clone());
+        Ok(WriteById::Created(id, new_names_entry(name, now)?))
+    }
+
+    /// Writes `value` where [`Self::plan_write_by_id`] planned it in `txn`,
+    /// `None` removing the property; whether it changed what is read.
+    pub(super) fn write_by_id(
+        &self,
+        txn: &mut TransactionMut<'_>,
+        write: WriteById,
+        value: Option<Any>,
+    ) -> bool {
+        match (write, value) {
+            (WriteById::Existing(id), Some(value)) => {
+                self.properties.try_update(txn, id.as_str(), value)
+            }
+            (WriteById::Existing(id), None) => {
+                // A removal of a property created earlier in the run, or
+                // read now: either way, something read is gone.
+                self.write_removal(txn, &id);
+                true
+            }
+            (WriteById::Created(id, entry), Some(value)) => {
+                self.property_names.insert(txn, id.as_str(), entry);
+                self.properties.insert(txn, id.as_str(), value);
+                true
+            }
+            (WriteById::Created(..) | WriteById::Absent, _) => false,
+        }
+    }
+}
+
+/// What one automation run's writes planned so far on a page read by id
+/// (DR-0068 (l)), so a later write of a name lands where the earlier ones
+/// left it: the properties they create, by name, and the ids they remove.
+#[derive(Default)]
+pub(super) struct ByIdRun {
+    created: HashMap<String, String>,
+    removed: HashSet<String>,
+}
+
+/// Where an automation's write of a page's user property lands (DR-0068
+/// (l)), as [`CrdtDocument::plan_write_by_id`] planned it.
+pub(super) enum WriteById {
+    /// The property read under this id: its value set, or it removed.
+    Existing(String),
+    /// A property created under this id with this names entry.
+    Created(String, Any),
+    /// The removal of a name no property shows: nothing is written.
+    Absent,
+}
+
+/// The names entry a create writes (`FR-COLLAB-074`): `{ name, created:
+/// now }`, without `created` when `now` lies before the epoch or past what
+/// a JavaScript number holds exactly, which readers would read as absent.
+fn new_names_entry(name: &str, now: i64) -> Result<Any, CrdtError> {
+    let mut entry = serde_json::Map::new();
+    entry.insert("name".to_owned(), Value::from(name));
+    if (0..=Number::I64_MAX_SAFE_INTEGER).contains(&now) {
+        entry.insert("created".to_owned(), Value::from(now));
+    }
+    json_to_any(&Value::Object(entry))
 }
 
 #[cfg(test)]

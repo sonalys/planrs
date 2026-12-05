@@ -1310,3 +1310,468 @@ fn a_create_meeting_a_concurrent_removal_follows_client_order() {
         assert!(listed(&copy).is_empty());
     }
 }
+
+/// A page as a device holds it (DR-0068 package 6a-3a): recording its own
+/// edits, declared.
+fn device_page() -> CrdtDocument {
+    let mut page = CrdtDocument::new();
+    page.enable_update_recording();
+    page.declare_page(PAGE).unwrap();
+    page
+}
+
+fn changed(page: &mut CrdtDocument) -> Vec<(String, Option<Value>)> {
+    page.take_local_changes().properties.into_iter().collect()
+}
+
+fn before(name: &str, value: Option<Value>) -> (String, Option<Value>) {
+    (name.to_owned(), value)
+}
+
+// FR-PROP-095, FR-PROP-097, FR-PROP-101 (DR-0068 6a-3a): a declared page
+// holding no `source` reads its properties through the projection, in
+// `get_properties`, the `properties` section, and the snapshot, which also
+// lists them by id; a user property stored by name before is not read. A
+// `source` makes it a table row, read by name; a document never declared
+// reads by name.
+#[test]
+fn a_declared_page_reads_its_properties_through_the_projection() {
+    let mut page = CrdtDocument::new();
+    page.set_property("title", &json!("Plan")).unwrap();
+    page.set_property("Old", &json!("by name")).unwrap();
+    assert!(!page.reads_properties_by_id());
+    assert_eq!(page.get_properties().unwrap()["Old"], json!("by name"));
+    assert_eq!(
+        page.declare_page("nope"),
+        Err(CrdtError::InvalidPageId("nope".into()))
+    );
+    page.declare_page(&PAGE.to_ascii_uppercase()).unwrap();
+    assert_eq!(page.declared_page(), Some(PAGE));
+    assert!(page.reads_properties_by_id());
+    let id = page
+        .create_property(PAGE, "Status", &json!("Open"), 5)
+        .unwrap();
+    let projected = json!({ "title": "Plan", "Status": "Open" });
+    assert_eq!(Value::Object(page.get_properties().unwrap()), projected);
+    assert_eq!(
+        page.get_section(PROPERTIES_SECTION).unwrap(),
+        Some(projected.clone())
+    );
+    let snapshot = page.snapshot().unwrap();
+    assert_eq!(Value::Object(snapshot.properties.clone()), projected);
+    assert_eq!(snapshot.properties_by_id, page.properties_by_id().unwrap());
+    assert_eq!(snapshot.properties_by_id[0].id, id);
+    let read: crate::crdt::CrdtSnapshot =
+        serde_json::from_value(serde_json::to_value(&snapshot).unwrap()).unwrap();
+    assert_eq!(read, snapshot);
+    page.validate().unwrap();
+
+    page.set_property("source", &json!("table-1")).unwrap();
+    assert!(!page.reads_properties_by_id());
+    assert_eq!(page.get_properties().unwrap()["Old"], json!("by name"));
+    let snapshot = serde_json::to_value(page.snapshot().unwrap()).unwrap();
+    assert!(snapshot.get("properties_by_id").is_none(), "{snapshot}");
+    page.set_property("source", &json!("")).unwrap();
+    assert!(page.reads_properties_by_id());
+
+    let undeclared = copy(&page);
+    assert!(!undeclared.reads_properties_by_id());
+    assert_eq!(
+        undeclared.get_properties().unwrap()["Old"],
+        json!("by name")
+    );
+}
+
+// FR-PROP-091 (DR-0068 6a-3a): on a page read by id only the system keys a
+// writer sets (`title`, `source`, `path`) are written by name; a user
+// property named by its name is refused, so a writer not yet moved to ids
+// fails loudly. The structural keys stay refused, and a document never
+// declared writes by name.
+#[test]
+fn a_page_read_by_id_refuses_a_user_property_written_by_name() {
+    let mut page = CrdtDocument::new();
+    page.declare_page(PAGE).unwrap();
+    for name in ["title", "path"] {
+        page.set_property(name, &json!("x")).unwrap();
+        page.remove_property(name).unwrap();
+    }
+    page.set_property("source", &json!("x")).unwrap();
+    page.remove_property("source").unwrap();
+    assert!(page.reads_properties_by_id());
+    assert_eq!(
+        page.set_property(" Status ", &json!("Open")),
+        Err(CrdtError::PropertyById("Status".into()))
+    );
+    assert_eq!(
+        page.remove_property("Status"),
+        Err(CrdtError::PropertyById("Status".into()))
+    );
+    assert_eq!(
+        page.set_property("folder", &json!("x")),
+        Err(CrdtError::StructuralProperty("folder".into()))
+    );
+    let mut undeclared = CrdtDocument::new();
+    undeclared.set_property("Status", &json!("Open")).unwrap();
+    undeclared.remove_property("Status").unwrap();
+}
+
+// FR-AUTO-087, FR-COLLAB-070 (DR-0066, DR-0068 6a-3a): a declared page
+// tells its own changes by name, from its projection: a create, a value
+// edit, a rename (both names), a removal, and a name moving to an older
+// property; a value written back to what it was changed nothing, and an
+// update from elsewhere is no change of this copy's.
+#[test]
+fn a_declared_page_tells_its_changes_by_name() {
+    let mut page = device_page();
+    let id = page
+        .create_property(PAGE, "Status", &json!("Open"), 1)
+        .unwrap();
+    assert_eq!(changed(&mut page), [before("Status", None)]);
+    page.set_property_value(&id, &json!("Done")).unwrap();
+    assert_eq!(changed(&mut page), [before("Status", Some(json!("Open")))]);
+    page.rename_property(&id, "State").unwrap();
+    assert_eq!(
+        changed(&mut page),
+        [before("State", None), before("Status", Some(json!("Done")))]
+    );
+    page.remove_property_by_id(&id).unwrap();
+    assert_eq!(changed(&mut page), [before("State", Some(json!("Done")))]);
+
+    let newer = page.create_property(PAGE, "A", &json!(2), 20).unwrap();
+    let older = page.create_property(PAGE, "B", &json!(1), 10).unwrap();
+    changed(&mut page);
+    // A merge gives the older property the name "A" too.
+    write_names_entry(
+        &page,
+        &older,
+        Any::from(HashMap::from([
+            ("name".to_owned(), Any::from("A")),
+            ("created".to_owned(), Any::from(10)),
+        ])),
+    );
+    assert_eq!(
+        changed(&mut page),
+        [before("A", Some(json!(2))), before("B", Some(json!(1)))]
+    );
+    page.set_property_value(&older, &json!(5)).unwrap();
+    page.set_property_value(&older, &json!(1)).unwrap();
+    assert_eq!(changed(&mut page), []);
+
+    let mut other = copy(&page);
+    other.declare_page(PAGE).unwrap();
+    other.rename_property(&newer, "C").unwrap();
+    other.set_property_value(&older, &json!(9)).unwrap();
+    page.apply_update(&other.encode_state()).unwrap();
+    assert_eq!(changed(&mut page), []);
+    page.set_property_value(&older, &json!(10)).unwrap();
+    assert_eq!(changed(&mut page), [before("A", Some(json!(9)))]);
+}
+
+/// An automation that watches Status and sets Flag.
+fn flag_status() -> Value {
+    json!({
+        "name": "Flag status",
+        "context": {
+            "status": { "kind": "property", "name": "Status" },
+            "flag": { "kind": "property", "name": "Flag" }
+        },
+        "when": [{ "kind": "changed", "handle": "status" }],
+        "then": [{ "kind": "set", "handle": "flag", "value": "status != \"\"" }]
+    })
+}
+
+fn ran(runs: &[crate::crdt::AutomationRun]) -> Vec<Vec<String>> {
+    runs.iter()
+        .map(|run| match &run.result {
+            crate::crdt::AutomationResult::Ran { changed, .. } => changed.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+// FR-AUTO-010, FR-AUTO-087, FR-COLLAB-070 (DR-0068 6a-3a): on a declared
+// page an automation reads and watches a property by its name through the
+// projection: a create of the watched name runs it, its write creates the
+// property it names under the derived id with `now`; a rename of the
+// watched property is a change of its name, and a write after a removal
+// creates another property.
+#[test]
+fn an_automation_on_a_declared_page_follows_renames_and_removals_by_name() {
+    let mut page = device_page();
+    page.set_automation("a1", &flag_status()).unwrap();
+    changed(&mut page);
+    let status = page
+        .create_property(PAGE, "Status", &json!("Open"), 1)
+        .unwrap();
+    let mut changes = page.take_local_changes();
+    let runs = page.run_automations_for(&mut changes, 7);
+    assert_eq!(ran(&runs), [vec!["Flag".to_owned()]]);
+    let flag = derived_property_id(PAGE, "Flag").unwrap();
+    let written = page
+        .properties_by_id()
+        .unwrap()
+        .into_iter()
+        .find(|property| property.name == "Flag")
+        .unwrap();
+    assert_eq!(
+        (written.id.as_str(), written.created, written.value),
+        (
+            flag.as_str(),
+            Some(7.0),
+            json!({ "type": "boolean", "value": true })
+        )
+    );
+    // What the automation wrote is no change of this copy's.
+    assert_eq!(changed(&mut page), []);
+
+    page.remove_property_by_id(&flag).unwrap();
+    page.rename_property(&status, "State").unwrap();
+    let mut changes = page.take_local_changes();
+    assert_eq!(
+        changes.properties.keys().collect::<Vec<_>>(),
+        ["Flag", "State", "Status"]
+    );
+    let runs = page.run_automations_for(&mut changes, 8);
+    assert_eq!(ran(&runs), [vec!["Flag".to_owned()]]);
+    let again = page
+        .properties_by_id()
+        .unwrap()
+        .into_iter()
+        .find(|property| property.name == "Flag")
+        .unwrap();
+    assert_ne!(again.id, flag, "the removed property's id stays taken");
+    assert_eq!(again.value, json!({ "type": "boolean", "value": true }));
+}
+
+fn property_write(name: &str, value: Option<Value>) -> planrs_automation::Write {
+    planrs_automation::Write {
+        document: None,
+        block: None,
+        property: name.to_owned(),
+        value,
+    }
+}
+
+// FR-PROP-094, FR-PROP-098, FR-AUTO-084 (DR-0068 6a-3a): on a declared
+// page an automation's write of a name lands in the oldest property
+// carrying it; one of a name none shows creates it, once however many
+// writes of the run name it; a removal leaves a tombstone, and a removal
+// of a name none shows writes nothing. A system key is written by name.
+#[test]
+fn an_automation_write_on_a_declared_page_resolves_a_name_to_its_oldest_id() {
+    let mut page = device_page();
+    let newer = page.create_property(PAGE, "A", &json!(2), 20).unwrap();
+    let older = page.create_property(PAGE, "B", &json!(1), 10).unwrap();
+    page.rename_property(&older, "C").unwrap();
+    write_names_entry(
+        &page,
+        &older,
+        Any::from(HashMap::from([
+            ("name".to_owned(), Any::from("A")),
+            ("created".to_owned(), Any::from(10)),
+        ])),
+    );
+    let written = page
+        .write_automation_properties(
+            &[
+                property_write("A", Some(json!(3))),
+                property_write("New", Some(json!("x"))),
+                property_write("New", Some(json!("y"))),
+                property_write("Gone", None),
+                property_write("title", Some(json!("T"))),
+            ],
+            42,
+        )
+        .unwrap();
+    assert_eq!(written, [0, 1, 2, 4]);
+    assert_eq!(stored_value(&page, &older), Some(json!(3)));
+    assert_eq!(stored_value(&page, &newer), Some(json!(2)));
+    let created = derived_property_id(PAGE, "New").unwrap();
+    assert_eq!(stored_value(&page, &created), Some(json!("y")));
+    assert_eq!(
+        names_entry(&page, &created),
+        Some(json!({ "name": "New", "created": 42 }))
+    );
+    assert_eq!(page.get_properties().unwrap()["title"], json!("T"));
+
+    let written = page
+        .write_automation_properties(&[property_write("A", None)], 43)
+        .unwrap();
+    assert_eq!(written, [0]);
+    assert_eq!(names_entry(&page, &older), Some(json!({ "removed": true })));
+    assert_eq!(stored_value(&page, &older), None);
+    assert_eq!(page.get_properties().unwrap()["A"], json!(2));
+}
+
+// NFR-RELIABILITY-041 (DR-0068 6a-3a): a declared page's readers by name
+// are the projection, whose work is counted above, and its snapshot lists
+// every property by id; a local change re-reads the projection once.
+#[test]
+fn a_declared_page_reads_by_name_through_the_counted_projection() {
+    let mut rng = Rng(0x5eed_0068_6a03_0041);
+    let mut page = page_of(1_000, &mut rng);
+    page.enable_update_recording();
+    page.declare_page(PAGE).unwrap();
+    let projected = page.project_by_name().unwrap();
+    assert_eq!(projected.len(), 500);
+    assert_eq!(page.get_properties().unwrap(), projected);
+    let snapshot = page.snapshot().unwrap();
+    assert_eq!(snapshot.properties, projected);
+    assert_eq!(snapshot.properties_by_id.len(), 1_000);
+    let id = page
+        .oldest_property_id(&page.doc.transact(), "P7", &HashSet::new())
+        .unwrap();
+    page.set_property_value(&id, &json!("changed")).unwrap();
+    assert_eq!(
+        changed(&mut page),
+        [before("P7", projected.get("P7").cloned())]
+    );
+}
+
+// FR-PROP-091 (DR-0068 6a-3a review): on a declared page an automation's
+// write names a property trimmed as a property's name is, so a system
+// key padded with U+FEFF is that system key: `title` written by name,
+// `folder` refused as structural, never a user property; a system key
+// never reaches a write by id.
+#[test]
+fn an_automation_write_trims_a_system_key_as_a_propertys_name_is_trimmed() {
+    let mut page = device_page();
+    assert_eq!(
+        page.write_automation_properties(
+            &[property_write("\u{FEFF}title\u{FEFF}", Some(json!("T")))],
+            1
+        ),
+        Ok(vec![0])
+    );
+    assert_eq!(page.get_properties().unwrap()["title"], json!("T"));
+    assert_eq!(
+        page.write_automation_properties(&[property_write("\u{FEFF}folder", Some(json!("x")))], 1),
+        Err(CrdtError::StructuralProperty("folder".into()))
+    );
+    assert!(page.properties_by_id().unwrap().is_empty());
+    let planned = page.plan_write_by_id(
+        &page.doc.transact(),
+        "\u{FEFF}source",
+        false,
+        &mut ByIdRun::default(),
+        1,
+    );
+    assert_eq!(
+        planned.err(),
+        Some(CrdtError::ReservedPropertyName("source".into()))
+    );
+}
+
+// FR-PROP-094, FR-PROP-098, FR-AUTO-084 (DR-0068 6a-3a review): writes of
+// one name in one run land where the earlier ones left it: a removal then
+// a value creates another property, as does a create, a removal, and a
+// value; with two properties carrying the name, a removal of the oldest
+// then a value lands in the next.
+#[test]
+fn a_removal_then_a_value_of_one_name_in_one_run_lands_where_the_removal_left_it() {
+    let mut page = device_page();
+    let first = page.create_property(PAGE, "A", &json!(1), 10).unwrap();
+    assert_eq!(
+        page.write_automation_properties(
+            &[
+                property_write("A", None),
+                property_write("A", Some(json!(2)))
+            ],
+            50
+        ),
+        Ok(vec![0, 1])
+    );
+    assert_eq!(names_entry(&page, &first), Some(json!({ "removed": true })));
+    let again = listed(&page)
+        .into_iter()
+        .find(|property| property.name == "A")
+        .unwrap();
+    assert_ne!(again.id, first);
+    assert_eq!((again.created, again.value), (Some(50.0), json!(2)));
+
+    let derived = derived_property_id(PAGE, "B").unwrap();
+    assert_eq!(
+        page.write_automation_properties(
+            &[
+                property_write("B", Some(json!(1))),
+                property_write("B", None),
+                property_write("B", Some(json!(3))),
+            ],
+            60
+        ),
+        Ok(vec![0, 1, 2])
+    );
+    assert_eq!(
+        names_entry(&page, &derived),
+        Some(json!({ "removed": true }))
+    );
+    assert_eq!(page.get_properties().unwrap()["B"], json!(3));
+
+    let older = page.create_property(PAGE, "C", &json!("old"), 1).unwrap();
+    let newer = page.create_property(PAGE, "D", &json!("new"), 2).unwrap();
+    write_names_entry(
+        &page,
+        &newer,
+        Any::from(HashMap::from([
+            ("name".to_owned(), Any::from("C")),
+            ("created".to_owned(), Any::from(2)),
+        ])),
+    );
+    assert_eq!(
+        page.write_automation_properties(
+            &[
+                property_write("C", None),
+                property_write("C", Some(json!(9)))
+            ],
+            70
+        ),
+        Ok(vec![0, 1])
+    );
+    assert_eq!(names_entry(&page, &older), Some(json!({ "removed": true })));
+    assert_eq!(stored_value(&page, &newer), Some(json!(9)));
+    assert_eq!(page.get_properties().unwrap()["C"], json!(9));
+}
+
+// FR-AUTO-087 (DR-0066, DR-0068 6a-3a review): a declared page keeps its
+// view of the properties only when it records its own edits: one that
+// does not (the server's) tells no property change, and one that starts
+// recording later tells them from then. The changes told by name before
+// the declaration are dropped. A refused update leaves the copy declared,
+// its view kept, so a later write is told by name.
+#[test]
+fn a_declared_page_keeps_its_view_only_when_recording_and_through_a_refused_update() {
+    let mut server = CrdtDocument::new();
+    server.declare_page(PAGE).unwrap();
+    let id = server
+        .create_property(PAGE, "Status", &json!("Open"), 1)
+        .unwrap();
+    assert!(server.property_view.is_none());
+    assert_eq!(changed(&mut server), []);
+    server.enable_update_recording();
+    server.set_property_value(&id, &json!("Done")).unwrap();
+    assert_eq!(
+        changed(&mut server),
+        [before("Status", Some(json!("Open")))]
+    );
+
+    let mut page = CrdtDocument::new();
+    page.enable_update_recording();
+    page.set_property("Old", &json!("by name")).unwrap();
+    page.declare_page(PAGE).unwrap();
+    let id = page
+        .create_property(PAGE, "Status", &json!("Open"), 1)
+        .unwrap();
+    let other = CrdtDocument::new();
+    other
+        .properties
+        .insert(&mut other.doc.transact_mut(), "folder", Any::from("x"));
+    assert_eq!(
+        page.apply_update(&other.encode_state()),
+        Err(CrdtError::StructuralProperty("folder".into()))
+    );
+    assert_eq!(page.declared_page(), Some(PAGE));
+    assert!(page.reads_properties_by_id());
+    assert_eq!(changed(&mut page), [before("Status", None)]);
+    page.set_property_value(&id, &json!("Done")).unwrap();
+    assert_eq!(changed(&mut page), [before("Status", Some(json!("Open")))]);
+}

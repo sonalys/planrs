@@ -29,6 +29,11 @@ pub const PROPERTIES_SECTION: &str = "properties";
 /// `properties` section.
 pub const STRUCTURAL_PROPERTY_KEYS: [&str; 3] = ["content_type", "folder", "parent"];
 
+/// The keys a writer sets by name on a page read by id (DR-0068 (l)): the
+/// system keys that are not structural. Every other property of the page
+/// is written by its id.
+pub const PAGE_KEYS_BY_NAME: [&str; 3] = ["title", "source", "path"];
+
 /// A page's blocks: a flat map from a block's id to the block, a plain
 /// object the server never interprets (text, headings, checklists, tables,
 /// and views alike). Two people changing one block resolve to one value;
@@ -939,12 +944,18 @@ pub struct ObjectShape {
     pub sections: BTreeMap<String, SectionType>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrdtSnapshot {
     pub shape: Option<ObjectShape>,
     pub sections: BTreeMap<String, Value>,
+    /// The properties by name: on a page read by id, the projection
+    /// (DR-0068 (l)); otherwise as stored.
     #[serde(default)]
     pub properties: serde_json::Map<String, Value>,
+    /// On a page read by id, its properties by id, oldest first (DR-0068
+    /// (l)); empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties_by_id: Vec<PropertyById>,
     /// The page's blocks: the shown blocks at the top, in display order,
     /// each read whole (FR-COLLAB-034, FR-COLLAB-036).
     #[serde(default)]
@@ -1004,6 +1015,10 @@ pub enum CrdtError {
     /// No property is read under this id (DR-0068 (l)).
     #[error("no property has the id '{0}'")]
     UnknownProperty(String),
+    /// A user property of a page read by id, written by its name: only the
+    /// system keys a writer sets are written by name there (DR-0068 (l)).
+    #[error("the page's property '{0}' is written by its id, not its name")]
+    PropertyById(String),
     /// A page id that is no UUID, which no property id is derived from.
     #[error("'{0}' is no page id")]
     InvalidPageId(String),
@@ -1139,9 +1154,36 @@ impl LocalChanges {
 /// value before, and whether a block was added, removed, changed, or moved.
 #[derive(Debug, Default)]
 struct Tracked {
+    /// By stored key: a name, or on a declared page an id, which only says
+    /// the properties were touched (DR-0068 (l)).
     properties: BTreeMap<String, Option<Value>>,
     fields: BTreeMap<String, BTreeMap<String, Option<Value>>>,
     moved: bool,
+    /// Whether the names root changed: a rename, a create, or a removal
+    /// (DR-0068 (l)).
+    renamed: bool,
+}
+
+impl Tracked {
+    /// Whether a property's value or name may have changed.
+    fn touched_properties(&self) -> bool {
+        self.renamed || !self.properties.is_empty()
+    }
+}
+
+/// Each name whose value differs between two views of the properties by
+/// name, with its value in `before` (`None`: it had none): a rename, a
+/// removal, and a name moving to another property among them (DR-0068 (l)).
+fn changed_names(
+    before: &serde_json::Map<String, Value>,
+    after: &serde_json::Map<String, Value>,
+) -> BTreeMap<String, Option<Value>> {
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|name| before.get(*name) != after.get(*name))
+        .map(|name| (name.clone(), before.get(name).cloned()))
+        .collect()
 }
 
 /// The value a map entry held before a change, as JSON; `None` when it
@@ -1383,8 +1425,7 @@ pub struct CrdtDocument {
     shape_stale: Arc<AtomicBool>,
     /// Set whenever anything below the `properties` root changes, a value
     /// nested in a property included: the listing projection is rebuilt
-    /// only then.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// only then, on the server and in the browser's workspace core.
     properties_changed: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     section_changes: Arc<Mutex<BTreeSet<String>>>,
@@ -1392,6 +1433,18 @@ pub struct CrdtDocument {
     /// unless [`CrdtDocument::enable_update_recording`] turns it on, so the
     /// server never pays for it.
     update_recorder: Option<UpdateRecorder>,
+    /// The page this document is, lower-cased, once
+    /// [`CrdtDocument::declare_page`] said so (DR-0068 (l)): its properties
+    /// are read by id while it holds no `source`
+    /// ([`CrdtDocument::reads_properties_by_id`]). `None`: a document read by
+    /// name.
+    page: Option<String>,
+    /// The properties by name as [`CrdtDocument::get_properties`] read them
+    /// when the local changes were last taken in, which a local write's are
+    /// compared to (DR-0066, DR-0068 (l)); kept on a declared page that
+    /// records its own edits only (a device's, as `entries_view`), whose
+    /// stored keys are ids, not the names automations watch.
+    property_view: Option<serde_json::Map<String, Value>>,
 }
 
 /// Records the update each committed transaction on a document makes: the
@@ -1602,6 +1655,12 @@ impl CrdtDocument {
         page_block_order.observe_deep("tracked_order", move |_txn, _events| {
             lock(&observed).moved = true;
         });
+        // A declared page tells what changed by name from its projection
+        // (DR-0068 (l)); a change of the names root only marks it touched.
+        let observed = tracked.clone();
+        property_names.observe_deep("tracked_property_names", move |_txn, _events| {
+            lock(&observed).renamed = true;
+        });
         #[cfg(not(target_arch = "wasm32"))]
         let section_changes = Arc::new(Mutex::new(BTreeSet::new()));
         #[cfg(not(target_arch = "wasm32"))]
@@ -1618,31 +1677,27 @@ impl CrdtDocument {
                 }
             }
         });
-        #[cfg(not(target_arch = "wasm32"))]
+        // The flag is read on the server and by the browser's workspace core
+        // (DR-0068 6a-3a); the section change only on the server.
         let properties_changed = Arc::new(AtomicBool::new(false));
-        #[cfg(not(target_arch = "wasm32"))]
-        let observed_properties = properties_changed.clone();
-        #[cfg(not(target_arch = "wasm32"))]
-        let observed_property_changes = section_changes.clone();
-        #[cfg(not(target_arch = "wasm32"))]
-        properties.observe_deep("property_changes", move |_txn, events| {
-            observed_properties.store(true, Ordering::Relaxed);
-            if events.iter().any(|event| matches!(event, Event::Map(_))) {
-                lock(&observed_property_changes).insert(PROPERTIES_SECTION.to_string());
-            }
-        });
         // A rename is a change of its property (DR-0068 (e), (l)).
-        #[cfg(not(target_arch = "wasm32"))]
-        let observed_properties = properties_changed.clone();
-        #[cfg(not(target_arch = "wasm32"))]
-        let observed_property_changes = section_changes.clone();
-        #[cfg(not(target_arch = "wasm32"))]
-        property_names.observe_deep("property_name_changes", move |_txn, events| {
-            observed_properties.store(true, Ordering::Relaxed);
-            if events.iter().any(|event| matches!(event, Event::Map(_))) {
-                lock(&observed_property_changes).insert(PROPERTIES_SECTION.to_string());
-            }
-        });
+        for (root, key) in [
+            (&properties, "property_changes"),
+            (&property_names, "property_name_changes"),
+        ] {
+            let observed_properties = properties_changed.clone();
+            #[cfg(not(target_arch = "wasm32"))]
+            let observed_property_changes = section_changes.clone();
+            root.observe_deep(key, move |_txn, events| {
+                observed_properties.store(true, Ordering::Relaxed);
+                #[cfg(not(target_arch = "wasm32"))]
+                if events.iter().any(|event| matches!(event, Event::Map(_))) {
+                    lock(&observed_property_changes).insert(PROPERTIES_SECTION.to_string());
+                }
+                #[cfg(target_arch = "wasm32")]
+                let _ = events;
+            });
+        }
         Self {
             doc,
             shape,
@@ -1668,11 +1723,12 @@ impl CrdtDocument {
             structure_changed,
             shape_cache: Mutex::new(None),
             shape_stale,
-            #[cfg(not(target_arch = "wasm32"))]
             properties_changed,
             #[cfg(not(target_arch = "wasm32"))]
             section_changes,
             update_recorder: None,
+            page: None,
+            property_view: None,
         }
     }
 
@@ -1753,6 +1809,11 @@ impl CrdtDocument {
         if self.entries_view.is_none() {
             self.absorb_local_changes();
             self.entries_view = Some(self.read_entries_view());
+            // A declared page tells its properties' changes by name from
+            // here on (DR-0068 (l)).
+            if self.page.is_some() {
+                self.property_view = self.get_properties().ok();
+            }
         }
     }
 
@@ -1762,8 +1823,38 @@ impl CrdtDocument {
     /// with those it held.
     fn absorb_local_changes(&mut self) {
         let tracked = std::mem::take(&mut *lock(&self.tracked));
+        let touched = tracked.touched_properties();
+        // A declared page's stored keys are ids: what changed by name is
+        // read from its projection, before and now (DR-0068 (l)).
+        let properties = match self.property_view.take() {
+            Some(before) if touched => {
+                // Unreadable now: the view stays, and nothing is told.
+                let (view, changed) = if let Ok(after) = self.get_properties() {
+                    let changed = changed_names(&before, &after);
+                    (after, changed)
+                } else {
+                    (before, BTreeMap::new())
+                };
+                self.property_view = Some(view);
+                changed
+            }
+            Some(before) => {
+                self.property_view = Some(before);
+                BTreeMap::new()
+            }
+            // A declared copy keeps no view unless it records its own
+            // edits, as the server's does not: it tells no property change.
+            // A device's copy whose view could not be read takes it now.
+            None if self.page.is_some() => {
+                if self.entries_view.is_some() {
+                    self.property_view = self.get_properties().ok();
+                }
+                BTreeMap::new()
+            }
+            None => tracked.properties,
+        };
         let mut later = LocalChanges {
-            properties: tracked.properties,
+            properties,
             fields: tracked.fields,
             ..LocalChanges::default()
         };
@@ -1790,9 +1881,16 @@ impl CrdtDocument {
     /// (FR-AUTO-012, FR-AUTO-013). The entries each block holds are read
     /// again when blocks moved, so a later local write is compared to them.
     fn forget_tracked(&mut self) {
-        let moved = std::mem::take(&mut *lock(&self.tracked)).moved;
-        if moved && self.entries_view.is_some() {
+        let tracked = std::mem::take(&mut *lock(&self.tracked));
+        if tracked.moved && self.entries_view.is_some() {
             self.entries_view = Some(self.read_entries_view());
+        }
+        // A view that cannot be read again stays as it was.
+        if tracked.touched_properties()
+            && self.property_view.is_some()
+            && let Ok(view) = self.get_properties()
+        {
+            self.property_view = Some(view);
         }
     }
 
@@ -1810,14 +1908,27 @@ impl CrdtDocument {
 
     /// Drops from `changes` what the document holds again as it was.
     pub fn prune_local_changes(&self, changes: &mut LocalChanges) {
+        // A declared page's properties are compared by name, with its
+        // projection now (DR-0068 (l)).
+        // Unreadable, they are left as they were told.
+        if self.page.is_some()
+            && !changes.properties.is_empty()
+            && let Ok(view) = self.get_properties()
+        {
+            changes
+                .properties
+                .retain(|name, before| view.get(name) != before.as_ref());
+        }
         let txn = self.doc.transact();
         let plain = |value: Option<yrs::Out>| match value {
             Some(yrs::Out::Any(value)) => any_to_json(value).ok(),
             _ => None,
         };
-        changes
-            .properties
-            .retain(|name, before| plain(self.properties.get(&txn, name)) != *before);
+        if self.page.is_none() {
+            changes
+                .properties
+                .retain(|name, before| plain(self.properties.get(&txn, name)) != *before);
+        }
         changes.fields.retain(|block, fields| {
             fields.retain(|field, before| {
                 plain(self.fields.get(&txn, &field_key(block, field))) != *before
@@ -2027,14 +2138,11 @@ impl CrdtDocument {
 
     /// Properties live in a reserved Yrs map outside the shaped sections so
     /// they can be edited per key and merged offline.
+    /// On a page read by id, only the system keys a writer sets
+    /// ([`PAGE_KEYS_BY_NAME`]) are written here; a user property is written
+    /// by its id (DR-0068 (l)).
     pub fn set_property(&mut self, name: &str, value: &Value) -> Result<(), CrdtError> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(CrdtError::EmptyName("property name"));
-        }
-        if STRUCTURAL_PROPERTY_KEYS.contains(&name) {
-            return Err(CrdtError::StructuralProperty(name.to_string()));
-        }
+        let name = self.writable_property_name(name)?;
         let value = json_to_any(value)?;
         check_js_integers(&value, &format!("property '{name}'"))?;
         // An unchanged value makes no update (NFR-RELIABILITY-021), and
@@ -2045,7 +2153,20 @@ impl CrdtDocument {
         Ok(())
     }
 
+    /// On a page read by id, as [`Self::set_property`], only a system key
+    /// a writer sets.
     pub fn remove_property(&mut self, name: &str) -> Result<(), CrdtError> {
+        let name = self.writable_property_name(name)?;
+        self.properties.remove(&mut self.doc.transact_mut(), name);
+        Ok(())
+    }
+
+    /// `name` trimmed, as a key [`Self::set_property`] and
+    /// [`Self::remove_property`] write: refused when empty or structural,
+    /// and, on a page read by id, when it is no key of
+    /// [`PAGE_KEYS_BY_NAME`], so a writer still naming a user property by
+    /// its name fails loudly (DR-0068 (l)).
+    fn writable_property_name<'a>(&self, name: &'a str) -> Result<&'a str, CrdtError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(CrdtError::EmptyName("property name"));
@@ -2053,11 +2174,18 @@ impl CrdtDocument {
         if STRUCTURAL_PROPERTY_KEYS.contains(&name) {
             return Err(CrdtError::StructuralProperty(name.to_string()));
         }
-        self.properties.remove(&mut self.doc.transact_mut(), name);
-        Ok(())
+        if !PAGE_KEYS_BY_NAME.contains(&name) && self.reads_properties_by_id() {
+            return Err(CrdtError::PropertyById(name.to_string()));
+        }
+        Ok(name)
     }
 
+    /// The properties by name: on a page read by id, the projection
+    /// ([`Self::project_by_name`], DR-0068 (l)); otherwise as stored.
     pub fn get_properties(&self) -> Result<serde_json::Map<String, Value>, CrdtError> {
+        if self.reads_properties_by_id() {
+            return self.project_by_name();
+        }
         let txn = self.doc.transact();
         let value = any_to_json(self.properties.to_json(&txn))?;
         Ok(value.as_object().cloned().unwrap_or_default())
@@ -3614,7 +3742,7 @@ impl CrdtDocument {
             Ok(planrs_automation::Round::Done {
                 outcome: planrs_automation::Outcome::Ran { writes },
                 made,
-            }) => match self.write_automation_properties(&writes) {
+            }) => match self.write_automation_properties(&writes, now) {
                 Ok(written) => AutomationResult::Ran {
                     changed: written
                         .into_iter()
@@ -3642,18 +3770,26 @@ impl CrdtDocument {
     /// field, writes nothing. An entry's label is written as the plain text
     /// given, escaped, in place of its formatting; text it already shows
     /// writes nothing (FR-AUTO-040). The writes run no automation
-    /// (FR-AUTO-013).
+    /// (FR-AUTO-013). On a page read by id, a property's name is resolved
+    /// to the oldest property carrying it, which is set or removed, or, for
+    /// a value, created, `now` its creation time (DR-0068 (l)).
     pub fn write_automation_properties(
         &mut self,
         writes: &[planrs_automation::Write],
+        now: i64,
     ) -> Result<Vec<usize>, CrdtError> {
         enum Planned<'a> {
             Property(&'a str, Option<Any>),
+            ById(property_ids::WriteById, Option<Any>),
             Field(String, Any),
             Unchanged,
         }
         let refused = |message: String| CrdtError::InvalidAutomation(message);
         let mut planned = Vec::with_capacity(writes.len());
+        let by_id = self.reads_properties_by_id();
+        // What the run's earlier writes create and remove, so a later write
+        // of a name lands where they left it.
+        let mut run = property_ids::ByIdRun::default();
         {
             let txn = self.doc.transact();
             for write in writes {
@@ -3721,6 +3857,14 @@ impl CrdtDocument {
                         planned.push(Planned::Field(field_key(block, &field), value));
                     }
                     (None, None) => {
+                        // On a page read by id a name is trimmed as a
+                        // property's name is, the system keys' included
+                        // (DR-0068 (l)).
+                        let name = if by_id {
+                            trim_property_name(&write.property)
+                        } else {
+                            name
+                        };
                         if name.is_empty() {
                             return Err(CrdtError::EmptyName("property name"));
                         }
@@ -3731,7 +3875,13 @@ impl CrdtDocument {
                         if let Some(value) = &value {
                             check_js_integers(value, &format!("property '{name}'"))?;
                         }
-                        planned.push(Planned::Property(name, value));
+                        if by_id && !PAGE_KEYS_BY_NAME.contains(&name) {
+                            let write =
+                                self.plan_write_by_id(&txn, name, value.is_none(), &mut run, now)?;
+                            planned.push(Planned::ById(write, value));
+                        } else {
+                            planned.push(Planned::Property(name, value));
+                        }
                     }
                 }
             }
@@ -3750,6 +3900,7 @@ impl CrdtDocument {
                     Planned::Property(name, None) => {
                         self.properties.remove(&mut txn, name).is_some()
                     }
+                    Planned::ById(write, value) => self.write_by_id(&mut txn, write, value),
                     Planned::Field(key, value) => self.fields.try_update(&mut txn, key, value),
                     Planned::Unchanged => false,
                 };
@@ -4016,6 +4167,13 @@ impl CrdtDocument {
 
     fn read_snapshot(&self, check_integers: bool) -> Result<CrdtSnapshot, CrdtError> {
         let shape = self.shape_snapshot()?;
+        // A page read by id gives the projection and its properties by id
+        // (DR-0068 (l)); what is checked below is the stored map, whose
+        // system keys the projection keeps under their names.
+        let by_id = self
+            .reads_properties_by_id()
+            .then(|| Ok::<_, CrdtError>((self.project_by_name()?, self.properties_by_id()?)))
+            .transpose()?;
         let txn = self.doc.transact();
         // Maps hold plain values: a shared type is never an entry (DR-0058).
         // Read entry by entry, so nothing is serialized by recursion first.
@@ -4048,10 +4206,11 @@ impl CrdtDocument {
         let sections = serde_json::from_value(sections_value)
             .map_err(|error| CrdtError::InvalidSnapshot(error.to_string()))?;
         let properties_value = any_to_json(properties_any)?;
-        let properties = properties_value
+        let stored = properties_value
             .as_object()
             .cloned()
             .ok_or_else(|| CrdtError::InvalidSnapshot("properties must be a map".to_string()))?;
+        let (properties, properties_by_id) = by_id.unwrap_or((stored, Vec::new()));
         let ShownBlocks {
             blocks: shown,
             parents,
@@ -4072,6 +4231,7 @@ impl CrdtDocument {
             shape,
             sections,
             properties,
+            properties_by_id,
             blocks,
             parents,
             inside,
@@ -4263,8 +4423,8 @@ impl CrdtDocument {
     }
 
     /// Whether anything below the `properties` root changed since this was
-    /// last asked, a value nested in a property included.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// last asked, a value nested in a property included, or the names
+    /// root (DR-0068 (l)).
     pub(crate) fn take_properties_changed(&self) -> bool {
         self.properties_changed.swap(false, Ordering::Relaxed)
     }
@@ -4409,7 +4569,12 @@ impl CrdtDocument {
             // caller, who must not keep this document after an error, gets
             // an empty one in its place.
             tracing::error!("Yrs panicked applying an update; the update is refused");
+            // The empty document in its place is still the page it was
+            // declared (DR-0068 (l)).
+            let page = self.page.take();
             std::mem::forget(std::mem::take(self));
+            // It records nothing, so it keeps no view of its properties.
+            self.page = page;
             return Err(CrdtError::InvalidUpdate(
                 "the update cannot be applied".to_string(),
             ));
@@ -4486,10 +4651,15 @@ impl CrdtDocument {
             let recorder = self.update_recorder.take();
             let local_changes = std::mem::take(&mut self.local_changes);
             let entries_view = self.entries_view.take();
+            let page = self.page.take();
+            let property_view = self.property_view.take();
             *self = Self::rebuild(&backup);
-            // The backup is the document the changes and the view were of.
+            // The backup is the document the changes and the views were of,
+            // and the page it was declared (DR-0068 (l)).
             self.local_changes = local_changes;
             self.entries_view = entries_view;
+            self.page = page;
+            self.property_view = property_view;
             if let Some(recorder) = recorder {
                 // The refused update is not a local edit: forget it, and
                 // record the rebuilt document's later edits.
@@ -5007,7 +5177,7 @@ mod wasm {
             let writes: Vec<planrs_automation::Write> =
                 serde_json::from_str(writes_json).map_err(js_error)?;
             self.document
-                .write_automation_properties(&writes)
+                .write_automation_properties(&writes, chrono::Utc::now().timestamp_millis())
                 .map_err(js_error)?;
             self.document.take_recorded_update().map_err(js_error)
         }
@@ -5047,6 +5217,19 @@ mod wasm {
         pub fn remove_property(&mut self, name: &str) -> Result<Vec<u8>, JsValue> {
             self.document.remove_property(name).map_err(js_error)?;
             self.take_update()
+        }
+
+        /// Declares this document the page `page_id` (DR-0068 (l)): while
+        /// it holds no `source`, its properties are read through the
+        /// projection and its user properties written by id. Writes
+        /// nothing.
+        #[wasm_bindgen(js_name = declarePage)]
+        pub fn declare_page(&mut self, page_id: &str) -> Result<(), JsValue> {
+            self.document.declare_page(page_id).map_err(js_error)?;
+            // The changes of properties told before, by stored key, are
+            // dropped, as the core drops its own.
+            self.local_changes.properties.clear();
+            Ok(())
         }
 
         /// Creates the property `name` on the page `page_id` (DR-0068 (l)):
@@ -9585,7 +9768,7 @@ mod tests {
             (named_document, "a document and a block"),
         ] {
             let error = device
-                .write_automation_properties(&[note.clone(), refused])
+                .write_automation_properties(&[note.clone(), refused], 0)
                 .unwrap_err()
                 .to_string();
             assert!(error.contains(says), "{error}");
@@ -10140,7 +10323,7 @@ mod tests {
         // The text it shows: nothing written, its formatting kept.
         assert_eq!(
             device
-                .write_automation_properties(&[write("e2", "Ask @bob")])
+                .write_automation_properties(&[write("e2", "Ask @bob")], 0)
                 .unwrap(),
             Vec::<usize>::new()
         );
@@ -10153,7 +10336,7 @@ mod tests {
         // Other text: escaped, in place of the label's formatting.
         assert_eq!(
             device
-                .write_automation_properties(&[write("e2", "Ask <bob> & \"ann\"")])
+                .write_automation_properties(&[write("e2", "Ask <bob> & \"ann\"")], 0)
                 .unwrap(),
             [0]
         );
