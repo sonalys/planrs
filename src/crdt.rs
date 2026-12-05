@@ -626,9 +626,9 @@ struct BlockWrite {
 }
 
 impl BlockWrite {
-    /// Whether writing it may write a label through the bridge: an entry
-    /// added while [`LABELS_IN_ROOT`] holds (FR-CHECK-085).
-    fn adds_label(&self) -> bool {
+    /// Whether writing it, when the document does not show it yet, makes
+    /// its label (FR-CHECK-085): an entry, while [`LABELS_IN_ROOT`] holds.
+    fn may_add_label(&self) -> bool {
         self.block_type == "entry" && labels_in_root()
     }
 }
@@ -2869,8 +2869,52 @@ impl CrdtDocument {
     /// fields the value names are written one by one; the others stay.
     pub fn set_block(&mut self, value: &Value, before: Option<&str>) -> Result<(), CrdtError> {
         let write = Self::stored_page_block(value)?;
-        let guarded = write.adds_label();
+        let guarded = self.adds_labels([&write])?;
         self.transact_guarded(guarded, |this, txn| this.write_block(txn, write, before))
+    }
+
+    /// Whether writing `writes` adds an entry the document does not show
+    /// yet, and so its label, while [`LABELS_IN_ROOT`] holds: such a write
+    /// is guarded ([`Self::transact_guarded`]), and no other is. An added
+    /// entry naming a label over one the root already holds, whose content
+    /// the format does not list, refuses the write before anything is
+    /// written (FR-CHECK-083).
+    fn adds_labels<'a>(
+        &self,
+        writes: impl IntoIterator<Item = &'a BlockWrite>,
+    ) -> Result<bool, CrdtError> {
+        if !labels_in_root() {
+            return Ok(false);
+        }
+        let txn = self.doc.transact();
+        let order: std::collections::HashSet<String> =
+            self.stored_block_order(&txn).into_iter().collect();
+        let mut adds = false;
+        for write in writes {
+            if !write.may_add_label()
+                || (order.contains(&write.id) && self.page_blocks.get(&txn, &write.id).is_some())
+            {
+                continue;
+            }
+            adds = true;
+            let names_label = write.fields.iter().any(|(name, _)| name == LABEL_FIELD);
+            if names_label
+                && let Some(label) = label_element(&txn, &write.id)
+                && let Some(doc) = label_doc(&txn, &label)
+                && rich_text_bridge::read(
+                    &txn,
+                    &rich_text_bridge::Unit::element(&doc),
+                    planrs_richtext::Embeds::Refuse,
+                )
+                .is_err()
+            {
+                return Err(CrdtError::InvalidSnapshot(format!(
+                    "the label of '{}' holds what the format does not list",
+                    write.id
+                )));
+            }
+        }
+        Ok(adds)
     }
 
     /// Adds a block inside the block `parent`, or at the top, in one
@@ -2889,7 +2933,7 @@ impl CrdtDocument {
                 "a block cannot lie inside itself".to_string(),
             ));
         }
-        let guarded = write.adds_label();
+        let guarded = self.adds_labels([&write])?;
         self.transact_guarded(guarded, |this, txn| {
             this.write_parent(txn, &write.id, parent);
             this.write_block(txn, write, before)
@@ -3006,7 +3050,7 @@ impl CrdtDocument {
             .iter()
             .map(|new| Self::stored_page_block(&new.block))
             .collect::<Result<Vec<_>, _>>()?;
-        let guarded = stored.iter().any(BlockWrite::adds_label);
+        let guarded = self.adds_labels(&stored)?;
         self.transact_guarded(guarded, |this, txn| {
             let mut shown: std::collections::HashSet<String> = this
                 .shown_blocks(&*txn)
@@ -12185,7 +12229,8 @@ mod tests {
         peer.transact().encode_state_as_update_v1(&before)
     }
 
-    /// The labels root of `document` as the bridge reads it, strictly.
+    /// The labels root of `document` as the bridge reads it, what the
+    /// format cannot hold left out.
     fn labels_tree(document: &CrdtDocument) -> Vec<planrs_richtext::Node> {
         let txn = document.doc.transact();
         txn.get_xml_fragment(LABELS_ROOT)
@@ -12193,7 +12238,7 @@ mod tests {
                 rich_text_bridge::read(
                     &txn,
                     &rich_text_bridge::Unit::root(root),
-                    planrs_richtext::Embeds::Refuse,
+                    planrs_richtext::Embeds::Skip,
                 )
                 .unwrap()
             })
@@ -12526,6 +12571,151 @@ mod tests {
             .add_block(&entry("e4", "Four", false), None, Some("list"))
             .unwrap();
         assert_eq!(field_of(&device, "e4", "label"), Some(json!("Four")));
+    }
+
+    // DR-0068 (settled with package 4a), FR-AUTO-087: a discarded write
+    // keeps what the copy held beside its document: its own changes made
+    // before (taken in first), the entries it compares to, its labels'
+    // projection, the page it was declared, and its recording.
+    #[test]
+    fn a_discarded_write_keeps_the_copys_own_state() {
+        let mut device = checklist_device(&three_entries(), &[]);
+        let page = "01a24223-0aeb-76e9-8b37-c011d5f64fcc";
+        device.declare_page(page).unwrap();
+        let _on = LabelsInRoot::on();
+        device
+            .set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        let recorded_before = recorded(&device);
+        PANIC_WHILE_WRITING_BLOCK.with(|panic| panic.set(true));
+        let failed = device.add_block(&entry("e4", "Four", false), None, Some("list"));
+        PANIC_WHILE_WRITING_BLOCK.with(|panic| panic.set(false));
+        assert!(failed.is_err());
+        assert_eq!(recorded(&device), recorded_before);
+        assert_eq!(device.page.as_deref(), Some(page));
+        device
+            .add_block(&entry("e4", "Four", false), None, Some("list"))
+            .unwrap();
+        assert_eq!(recorded(&device), recorded_before + 1);
+        let changes = device.take_local_changes();
+        // The change made before the discarded write.
+        assert!(changes.fields["e1"].contains_key("checked"));
+        // The entries before, from the view kept through the discard.
+        assert_eq!(
+            changes.inside["list"]
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["e1", "e2", "e3"]
+        );
+        // The label made, from the projection kept through the discard.
+        assert_eq!(changes.labels, BTreeMap::from([("e4".to_owned(), None)]));
+    }
+
+    // DR-0068 (h): a `label` with no `id` names no entry; one with no `doc`
+    // shows no text, and a write over it adds its `doc`.
+    #[test]
+    fn a_label_without_an_id_or_a_doc() {
+        use yrs::{Xml as _, XmlElementPrelim, XmlFragment as _};
+        let mut device =
+            checklist_device(&[entry("e1", "One", false), entry("e2", "Two", false)], &[]);
+        let update = peer_labels(&device, |txn, root| {
+            let nameless = root.insert(txn, 0, XmlElementPrelim::empty(LABEL_ELEMENT));
+            nameless.insert(txn, 0, XmlElementPrelim::empty(LABEL_DOC_ELEMENT));
+            let bare = root.insert(txn, 1, XmlElementPrelim::empty(LABEL_ELEMENT));
+            bare.insert_attribute(txn, LABEL_ID_ATTR, "e1");
+        });
+        device.merge_trusted_update(&update).unwrap();
+        assert_eq!(field_of(&device, "e1", "label"), Some(json!("")));
+        assert_eq!(field_of(&device, "e2", "label"), Some(json!("Two")));
+        let _on = LabelsInRoot::on();
+        let write = planrs_automation::Write {
+            document: None,
+            block: Some("e1".into()),
+            property: "label".into(),
+            value: Some(json!("Uno")),
+        };
+        assert_eq!(
+            device.write_automation_properties(&[write], 0).unwrap(),
+            [0]
+        );
+        assert_eq!(field_of(&device, "e1", "label"), Some(json!("Uno")));
+        let txn = device.doc.transact();
+        let label = label_element(&txn, "e1").unwrap();
+        let docs =
+            rich_text_bridge::children_of(AsRef::<yrs::XmlFragmentRef>::as_ref(&label), &txn);
+        assert_eq!(docs.len(), 1);
+    }
+
+    // FR-CHECK-085, FR-CHECK-086, FR-CHECK-083 (DR-0068 (h)): an entry
+    // added under an id the root already has a label for takes that label:
+    // its text written over it when it names one, kept when it names
+    // none, and no second label made; a label the format does not list
+    // refuses the add before anything is written.
+    #[test]
+    fn an_entry_added_under_an_id_with_a_label_takes_it() {
+        let mut device = checklist_device(&[], &[]);
+        let update = peer_labels(&device, |txn, root| {
+            push_label(txn, root, "e4", &[("Old ", false), ("bold", true)]);
+            push_label(txn, root, "e5", &[("Keep", false)]);
+            push_label(txn, root, "e6", &[("Odd", false)]);
+            use yrs::{Text as _, XmlFragment as _};
+            let label = label_element(&*txn, "e6").unwrap();
+            let doc = label_doc(&*txn, &label).unwrap();
+            let Some(yrs::XmlOut::Element(paragraph)) = doc.get(&*txn, 0) else {
+                panic!("the label holds a paragraph");
+            };
+            let Some(yrs::XmlOut::Text(text)) = paragraph.get(&*txn, 0) else {
+                panic!("the paragraph holds text");
+            };
+            text.insert_embed(txn, 1, Any::Bool(true));
+        });
+        device.merge_trusted_update(&update).unwrap();
+        let _on = LabelsInRoot::on();
+        device
+            .add_blocks(&[
+                NewBlock {
+                    block: entry("e4", "New bold", false),
+                    parent: Some("list".into()),
+                    before: None,
+                },
+                NewBlock {
+                    block: json!({ "id": "e5", "type": "entry", "checked": false }),
+                    parent: Some("list".into()),
+                    before: None,
+                },
+            ])
+            .unwrap();
+        assert_eq!(field_of(&device, "e4", "label"), Some(json!("New bold")));
+        assert_eq!(field_of(&device, "e5", "label"), Some(json!("Keep")));
+        let ids: Vec<String> = label_elements(&device.doc.transact())
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(ids, ["e4", "e5", "e6"]);
+        // Only the changed range was written: the bold stays.
+        assert_eq!(
+            labels_tree(&device)[..1],
+            stored_tree(&json!([{
+                "element": "label",
+                "attrs": { "id": "e4" },
+                "children": [{ "element": "doc", "children": [{
+                    "element": "p",
+                    "children": [{ "text": [
+                        { "insert": "New " },
+                        { "insert": "bold", "attributes": { "b": {} } }
+                    ] }]
+                }] }]
+            }]))[..]
+        );
+        // A misfit label refuses the add whole, before anything is written.
+        let state = device.state_vector();
+        assert!(matches!(
+            device.add_block(&entry("e6", "X", false), None, Some("list")),
+            Err(CrdtError::InvalidSnapshot(_))
+        ));
+        assert_eq!(device.state_vector(), state);
+        assert_eq!(device.block("e6").unwrap(), None);
     }
 
     // FR-CHECK-085 (DR-0068 (h)): adding an entry makes its label in the
