@@ -984,6 +984,7 @@ async fn a_page_read_by_id_lists_the_projection_of_its_properties() {
             !database
                 .restarted()
                 .await
+                .with_pages_by_id(false)
                 .load_document(page)
                 .await
                 .unwrap()
@@ -1126,9 +1127,11 @@ async fn a_content_type_changed_while_cached_declares_the_document_again() {
 #[tokio::test]
 async fn an_acknowledged_update_survives_a_restart_without_a_write_back() {
     with_database(|database| async move {
+        // Properties by name, so a plain copy writes them: a page reads its
+        // own by id (DR-0068 (l)).
         let author = UserId::new();
         let id = database
-            .seed(author, json!({ "content_type": "page" }))
+            .seed(author, json!({ "content_type": "note" }))
             .await;
         let mut last = 0;
         for status in ["one", "two", "three"] {
@@ -1180,9 +1183,11 @@ async fn an_acknowledged_update_survives_a_restart_without_a_write_back() {
 #[tokio::test]
 async fn a_write_back_stores_an_update_committed_while_it_waited() {
     with_database(|database| async move {
+        // Properties by name, so a plain copy writes them: a page reads its
+        // own by id (DR-0068 (l)).
         let author = UserId::new();
         let id = database
-            .seed(author, json!({ "content_type": "page" }))
+            .seed(author, json!({ "content_type": "note" }))
             .await;
         assert!(
             !database.document_row(id).await.1,
@@ -1250,9 +1255,11 @@ async fn a_write_back_stores_an_update_committed_while_it_waited() {
 #[tokio::test]
 async fn two_servers_appending_at_once_lose_no_update() {
     with_database(|database| async move {
+        // Properties by name, so a plain copy writes them: a page reads its
+        // own by id (DR-0068 (l)).
         let author = UserId::new();
         let id = database
-            .seed(author, json!({ "content_type": "page" }))
+            .seed(author, json!({ "content_type": "note" }))
             .await;
         let state = database.state(id).await;
         let other = database.restarted().await;
@@ -1629,9 +1636,11 @@ async fn a_purged_document_is_neither_served_nor_written_back() {
 #[tokio::test]
 async fn a_load_reads_the_row_and_its_tail_from_one_snapshot() {
     with_database(|database| async move {
+        // Properties by name, so a plain copy writes them: a page reads its
+        // own by id (DR-0068 (l)).
         let actor = UserId::new();
         let id = database
-            .seed(actor, json!({ "content_type": "page" }))
+            .seed(actor, json!({ "content_type": "note" }))
             .await;
         let edit = edit_of(&database.state(id).await, "status", json!("tail"));
         let event = database
@@ -1700,14 +1709,16 @@ async fn a_load_reads_the_row_and_its_tail_from_one_snapshot() {
 #[tokio::test]
 async fn summaries_and_documents_are_read_as_a_batch() {
     with_database(|database| async move {
+        // Properties by name, so a plain copy writes them: a page reads its
+        // own by id (DR-0068 (l)).
         let author = UserId::new();
         let behind = database
-            .seed(author, json!({ "content_type": "page" }))
+            .seed(author, json!({ "content_type": "note" }))
             .await;
         let current = database
-            .seed(author, json!({ "content_type": "page" }))
+            .seed(author, json!({ "content_type": "note" }))
             .await;
-        let blank = database.insert(json!({ "content_type": "page" })).await;
+        let blank = database.insert(json!({ "content_type": "note" })).await;
         database.flush().await;
         let edit = edit_of(&database.state(behind).await, "status", json!("tail"));
         database
@@ -1849,11 +1860,13 @@ async fn compaction_does_not_change_the_author() {
             .created_at;
 
         // The second member writes under a CRDT client of their own.
+        // A page reads its properties by id (DR-0068 (l)).
         let mut client = CrdtDocument::restore(&database.state(id).await, &[]).unwrap();
+        client.declare_page(&id.to_string()).unwrap();
         client.enable_update_recording();
         for index in 0..5 {
             client
-                .set_property(&format!("p{index}"), &json!(index))
+                .create_property(&id.to_string(), &format!("p{index}"), &json!(index), 1)
                 .unwrap();
             let update = client.take_recorded_update().unwrap();
             database
@@ -2395,7 +2408,7 @@ async fn a_lock_wait_ends_at_the_lock_timeout() {
     with_configured_database(config, |database| async move {
         let actor = UserId::new();
         let id = database
-            .seed(actor, json!({ "content_type": "page" }))
+            .seed(actor, json!({ "content_type": "note" }))
             .await;
         let state = database.state(id).await;
         let mut holder = database.pool.begin().await.unwrap();
