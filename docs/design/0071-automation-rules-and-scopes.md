@@ -71,7 +71,7 @@ applies.
 
 The behavior is specified in
 [`automations.spec.md`](../../crates/planrs-automation/automations.spec.md)
-(`FR-AUTO-150`–`FR-AUTO-203`, proposed).
+(`FR-AUTO-150`–`FR-AUTO-205`, proposed).
 
 ## Decision
 
@@ -174,7 +174,8 @@ record's choice, confirmed; the user decided a zone for every schedule.
 - `#X.<key>….changed` names a value inside a dictionary property by its
   keys after X's chip, at any depth (`#Meta.owner.changed`), and is true
   when the value at that place reads otherwise after the change, as
-  `FR-AUTO-077` reads a value inside a property today (question 13). It is
+  `FR-AUTO-077` reads a value inside a property today (question 13,
+  `FR-AUTO-205`). It is
   an event on X for the scope rule (decision 4), and such a value has no
   `.added` or `.removed`. Values side by side in one dictionary do not
   overlap (`FR-AUTO-079`), so `on #Meta.owner.changed` beside a write to
@@ -461,7 +462,7 @@ as a field the item lacks. Every hidden name's places are mapped back
   - Package T3b changes `FR-AUTO-005` (a formula with a midnight check or a
     wake-up needs the server), `FR-AUTO-016` (the server recomputes a
     formula after a merge, `FR-AUTO-204`), `FR-AUTO-020` (the server runs
-    it then), `FR-AUTO-021` (it learns a formula's watched values and
+    a formula at its midnight check and at each wake-up), `FR-AUTO-021` (it learns a formula's watched values and
     wake-ups from the stored update, their instants from the values),
     `FR-AUTO-022` (one whose author can no longer write fails and waits for
     the next), and `FR-AUTO-030` (the list shows them).
@@ -646,7 +647,7 @@ Each package leaves `main` working, and is accepted with its requirements
 when it lands; the questions it touches are decided (below). A note on an
 existing requirement names the package whose acceptance changes it.
 
-- **T0** — this record and `FR-AUTO-150`–`FR-AUTO-204`, proposed; the
+- **T0** — this record and `FR-AUTO-150`–`FR-AUTO-205`, proposed; the
   record accepted with the user's decisions (2026-12-05).
 - **L1 truthiness** (independent of the rest) — `truthy` in the catalog,
   the `to_run` rewrite, the root conversion, the checker no longer asking
@@ -684,7 +685,7 @@ existing requirement names the package whose acceptance changes it.
   Schedules in headers: at most one distinct schedule over an
   automation's headers, and no zone on `every`, until T3, that schedule
   run as today (an interval on DR-0064's anchor) (question 12). Accepts
-  `FR-AUTO-150`–`FR-AUTO-152`, `FR-AUTO-158`–`FR-AUTO-161`,
+  `FR-AUTO-150`–`FR-AUTO-152`, `FR-AUTO-158`–`FR-AUTO-161`, `FR-AUTO-205`,
   `FR-AUTO-171`–`FR-AUTO-175`, `FR-AUTO-182`, `FR-AUTO-183`,
   `FR-AUTO-186`–`FR-AUTO-188`, `FR-AUTO-197`–`FR-AUTO-199`,
   `FR-AUTO-202`; changes `FR-AUTO-004`, `FR-AUTO-005`, `FR-AUTO-007`,
@@ -820,7 +821,9 @@ scripts/cargo run -p planrs-automation --features poc-scopes --example poc_repor
   and wake-ups and recomputations make the server evaluate formulas on
   stored updates. `every` moves an interval's runs to the clock: an
   existing interval's next run can come up to one interval sooner than
-  before, and an interval that divides no day is refused. A run that uses
+  before, and an interval shorter than a day that divides no day, or
+  longer than a day and no whole number of days, is refused. A run that
+  uses
   another document takes the page's writes out of the change's update, so
   undoing the change leaves them. A formula's value is stale on the
   devices between an offline merge and the server's recomputation (two
@@ -990,7 +993,8 @@ proposed until their package lands.
     `FR-AUTO-077` reads a value inside a property today; it is an event on
     the property for the scope rule, has no `.added` or `.removed`, and
     does not overlap a value beside it in the dictionary (`FR-AUTO-079`).
-    Settles `FR-AUTO-153`, `FR-AUTO-076`, `FR-AUTO-077`. Packages T1 (the
+    Settles `FR-AUTO-153`, `FR-AUTO-205` (new), `FR-AUTO-076`,
+    `FR-AUTO-077`. Packages T1 (the
     header) and T2 (the event run).
 
 ## Other open questions

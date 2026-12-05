@@ -654,7 +654,8 @@ the change's values in scope only under a header on that value, is
   place inside it as it was, the system shall not run an automation for
   that trigger.
   *On acceptance of DR-0071's package T2, said of a header's event on a
-  value inside a dictionary (`#Meta.owner.changed`, `FR-AUTO-153`).*
+  value inside a dictionary (`#Meta.owner.changed`, `FR-AUTO-153`,
+  `FR-AUTO-205`).*
 - **FR-AUTO-078** The system shall give expressions a dictionary's entries
   as their values, at any depth (`meta.owner.email`), not as they are
   stored.
@@ -747,8 +748,8 @@ the change's values in scope only under a header on that value, is
   *On acceptance of DR-0071's package T2 (`FR-AUTO-160`, `FR-AUTO-164`),
   said of a header's `.added` and `.removed` and of `added(#X)` and
   `removed(#X)`, a table's rows included, so its refusal of such a trigger
-  on a list of other documents is withdrawn; of T5, `trigger.added` and
-  `trigger.removed` are withdrawn.*
+  on a list of other documents is withdrawn for a table; of T5,
+  `trigger.added` and `trigger.removed` are withdrawn.*
 - **FR-AUTO-087** The system shall run an automation for a change of the
   page's blocks (a field changed; an entry added, removed with its fields,
   moved to another checklist, or reordered) only on the device whose own
@@ -1029,9 +1030,11 @@ then they stand as written.
 ### Rules and their headers (proposed, DR-0071)
 
 These requirements are proposed; each is accepted with the package of
-DR-0071 that delivers it (L1, T1–T5). The record is accepted: the user
-confirmed its own choices and decided its questions (DR-0071, "Decided
-after review"), and the requirements below state those decisions. An
+DR-0071 that delivers it (L1, L2, T1–T5). The record is accepted: the
+user confirmed its choices 1–9 and decided its questions 1–13 (DR-0071,
+"Decided after review"), and the requirements below state those
+decisions; choice 10 (`FR-AUTO-204`) and open question 14 (package L2)
+wait for the user, and say so. An
 automation
 is a list of **rules**; a rule's **header** (`on …`) is its **events**,
 separated by commas, each a change of a value of the page or a schedule;
@@ -1111,8 +1114,9 @@ each carries a note naming that package, and until then stands as written:
   system shall refuse it as one that cannot run and name the part.
   *Until DR-0071's package T3 lands, package T2 refuses more than one
   distinct schedule over an automation's headers, and a zone on `every`,
-  and runs the one schedule as `FR-AUTO-020`–`FR-AUTO-069` say (an
-  interval from DR-0064's anchor).*
+  and runs the one schedule as `FR-AUTO-020`–`FR-AUTO-025` and
+  `FR-AUTO-065`–`FR-AUTO-069` say (an interval from DR-0064's anchor), a
+  `schedule(…)` or an `at(…)` that names no zone read in UTC.*
 - **FR-AUTO-153** (proposed, DR-0071) The system shall read a header as
   events separated by commas, each `#X.changed`, `#X.<field>.changed` (a
   checklist's `checked` or `label`, or a table's column chip),
@@ -1156,6 +1160,12 @@ each carries a note naming that package, and until then stands as written:
   it holds a value in that field (false and empty text included, so an
   entry added unticked counts for `checked`), and not when the field is
   not there.
+- **FR-AUTO-205** (proposed, DR-0071) The system shall make
+  `#X.<key>….changed` true when the value inside the dictionary property X
+  at the place its keys name reads otherwise after a change: a value there
+  replaced, given where there was none, or removed, and not a change that
+  leaves the value at that place as it was, a change beside it in the
+  dictionary included (`FR-AUTO-077`).
 - **FR-AUTO-162** (proposed, DR-0071) The system shall accept `old(#X)`,
   `added(#X)`, `removed(#X)`, and `edited(#X)` in a rule only when every
   event of its header is an event on X, and refuse each anywhere else (in a
@@ -1659,7 +1669,7 @@ by their installation's alias.
   `AutomationsPage.test.ts`, and `tests/postgres_repository.rs`, and a
   duplicated page's automations naming the copy (package 6: `FR-AUTO-115`,
   `FR-AUTO-129`).
-- `FR-AUTO-150`–`FR-AUTO-204` (proposed, DR-0071) — tests to come with the
+- `FR-AUTO-150`–`FR-AUTO-205` (proposed, DR-0071) — tests to come with the
   record's packages. The table test: `the_worked_examples_come_to_what_the_design_says`
   in the crate's `src/lib.rs`, the proof of concept's worked examples (1–9,
   8b, 10a, 10b, and 11–15) and refusals (each automation, its changes and
@@ -1702,7 +1712,7 @@ by their installation's alias.
   `old(<item>.<field>)`, a column chip's included) read by
   `chips_are_found_where_code_is`; and `a_rules_time_is_warned_of` in
   `src/lib.rs` (`FR-AUTO-200`, `FR-AUTO-201`). Rules and runs (T2:
-  `FR-AUTO-150`–`FR-AUTO-152`, `FR-AUTO-158`–`FR-AUTO-161`,
+  `FR-AUTO-150`–`FR-AUTO-152`, `FR-AUTO-158`–`FR-AUTO-161`, `FR-AUTO-205`,
   `FR-AUTO-171`–`FR-AUTO-175`, `FR-AUTO-182`, `FR-AUTO-183`,
   `FR-AUTO-186`–`FR-AUTO-188`, `FR-AUTO-197`–`FR-AUTO-199`,
   `FR-AUTO-202`): `rules_are_data`,
@@ -1726,7 +1736,11 @@ by their installation's alias.
   list it writes, a formula watching nothing);
   `a_change_runs_each_matching_rule_once`,
   `only_the_pages_own_values_start_a_run` (a table's rows added and
-  removed, a value inside a dictionary changed and left as it was), and
+  removed), `a_value_inside_a_dictionary_starts_its_rule` (`FR-AUTO-205`:
+  `on #Meta.owner.changed` run when the owner is replaced, given where
+  there was none, or removed, and not when `#Meta.status` changes beside
+  it or the owner is written with the value it holds; `old(#Meta)` in
+  scope), and
   `a_merge_leaves_a_formula_as_each_device_wrote_it` (two devices ticking
   one task each offline; the merge on a device runs nothing,
   `FR-AUTO-016`) in `src/crdt.rs`; through WASM, `automations.test.ts`
@@ -1738,8 +1752,12 @@ by their installation's alias.
   `rules_due_tells_which_schedules_are_due` in `src/schedule.rs` (on the
   hour, at midnight, every 90 minutes from midnight, weeks on Mondays,
   every two days from 1970-01-01, a zone's midnight in winter and summer,
-  the days the clocks change); until T3, one schedule only and no zone on
-  `every` in `rules_are_data` (T2, `FR-AUTO-152`);
+  the days the clocks change); until T3 (T2, `FR-AUTO-152`'s note), one
+  schedule only and no zone on `every` in `rules_are_data`, and
+  `a_schedule_with_no_zone_runs_in_utc` in
+  `src/controller/automations_tests.rs` (`schedule("0 9 * * *")` and
+  `at("2026-12-07 09:00")` naming no zone run at 09:00 UTC; an interval
+  on DR-0064's anchor);
   `schedules_due_in_one_minute_make_one_run`,
   `missed_schedules_run_each_of_their_rules_once`, and
   `the_status_tells_each_schedule` in `src/controller/automations_tests.rs`;
