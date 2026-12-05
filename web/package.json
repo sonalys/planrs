@@ -12,7 +12,7 @@
     "test": "vitest run",
     "pretest:watch": "test -d node_modules || bun install --frozen-lockfile",
     "test:watch": "vitest",
-    "check": "svelte-check --tsgo --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json && tsc -p tsconfig.scripts.json",
+    "check": "node scripts/prune-svelte-check.mjs && svelte-check --tsgo --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json && tsc -p tsconfig.scripts.json",
     "lint": "biome lint .",
     "lint:cache": "node scripts/check-unsafe-json.mjs",
     "lint:fix": "biome lint --write .",
