@@ -1,9 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SocketHandlers } from '@/lib/api/socket'
-import {
-  type CanvasBlockValue,
-  readCanvasBlock,
-} from '@/lib/models/canvasBlock'
+import { readCanvasBlock } from '@/lib/models/canvasBlock'
 import {
   type DocumentId,
   newColumnId,
@@ -22,8 +19,9 @@ import type {
  * section whose id is the object's id (DR-0057). Looking it up finds it and
  * saving it writes the object's block value, refused for a canvas another
  * page's view shows (FR-CANVAS-188). A canvas table's new rows are parts of
- * the object (FR-CANVAS-181); a canvas checklist's list is read and written
- * as a block's (FR-CANVAS-182); a view object's table is keyed by its id
+ * the object (FR-CANVAS-181); a canvas checklist object stored naming a
+ * list document reads no list (FR-CANVAS-182, FR-CHECK-090) and owns no
+ * document; a view object's table is keyed by its id
  * (FR-CANVAS-183); the parts of an object are listed for removal and copies
  * (FR-CANVAS-186, FR-CANVAS-187).
  */
@@ -121,21 +119,18 @@ vi.mock('./viewSources.svelte', async (importOriginal) => ({
       : null,
 }))
 
-const { syncBlockChecklists } = await import('./blockChecklists.svelte')
+const { blockChecklistItems } = await import('./blockChecklists.svelte')
 const {
   canvasBlockPartIds,
   canvasSectionEntry,
   canvasVirtualSections,
-  newCanvasChecklistBlock,
   newCanvasTableBlock,
 } = await import('./canvasSections.svelte')
-const { initWasm, parseSnapshot, WasmCrdtDocument } = await import(
-  '@/lib/api/wasm'
-)
 const { workspace } = await import('./connection.svelte')
 const { documentsState, documentSummary } = await import('./documents.svelte')
 const {
   findPageSection,
+  isReadOnlyView,
   pageSectionIndex,
   pageSectionsState,
   savePageSection,
@@ -245,7 +240,8 @@ function setup(): Setup {
       },
     ],
   }
-  const blocks: Record<string, CanvasBlockValue> = {
+  // Checklist objects stored before DR-0068 package 6a-1b, naming a list.
+  const blocks: Record<string, unknown> = {
     [table]: { type: 'table', table: tableValue },
     [checklist]: { type: 'checklist', checklist: { $ref: list } },
     [view]: { type: 'view', view: { $ref: sourcePage, block: sourceTable } },
@@ -401,6 +397,9 @@ describe('virtual sections of block objects', () => {
     }
     expect(canvasSectionEntry(s.viewedCanvasTable)).toBeNull()
     expect(canvasSectionEntry(s.viewedCanvasChecklist)?.viewed).toBe(true)
+    // FR-CANVAS-188: changes nothing, as a view does; this page's own do.
+    expect(isReadOnlyView(s.viewedCanvasChecklist)).toBe(true)
+    expect(isReadOnlyView(s.checklist)).toBe(false)
   })
 
   // DR-0057
@@ -540,66 +539,30 @@ describe('a view object', () => {
 })
 
 describe('a checklist object', () => {
-  // FR-CANVAS-182, FR-CANVAS-183
-  it('reads its list, and a viewed list, as a checklist block does', async () => {
+  // FR-CANVAS-182, FR-CHECK-090: its entries are blocks of the page; the
+  // list document an object stored before names is neither read nor
+  // written, its own or a viewed canvas's.
+  it('reads no list document an object names', async () => {
     const s = setup()
-    syncBlockChecklists()
-    await vi.waitFor(() =>
-      expect(fake.reads).toEqual(
-        expect.arrayContaining([s.list, s.viewedList, s.viewedCanvasList]),
-      ),
-    )
-    // Its own list is written through a replica; a view's and a viewed
-    // canvas's are read only (FR-CANVAS-188).
-    expect(fake.replicas).toContain(s.list)
-    expect(fake.replicas).not.toContain(s.viewedList)
+    expect(blockChecklistItems(s.checklist)).toEqual([])
+    expect(blockChecklistItems(s.viewedCanvasChecklist)).toEqual([])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fake.reads).not.toContain(s.list)
+    expect(fake.reads).not.toContain(s.viewedCanvasList)
+    expect(fake.replicas).not.toContain(s.list)
     expect(fake.replicas).not.toContain(s.viewedCanvasList)
-  })
-
-  // FR-CANVAS-182, FR-CANVAS-186
-  it('makes its list under the page as a part of the object, in one write', async () => {
-    await initWasm()
-    const s = setup()
-    const objectId = newDocumentId()
-    const batch = vi
-      .spyOn(workspace, 'applyDocumentBatch')
-      .mockImplementation(async (operations) =>
-        operations.map(({ id, properties }) => summary(id, properties)),
-      )
-    const block = await newCanvasChecklistBlock(objectId)
-    expect(batch).toHaveBeenCalledTimes(1)
-    const [operation] = batch.mock.calls[0]?.[0] ?? []
-    expect(block).toEqual({
-      type: 'checklist',
-      checklist: { $ref: operation?.id },
-    })
-    expect(operation?.properties).toMatchObject({ parent: s.page })
-    const list = new WasmCrdtDocument()
-    list.applyUpdate(operation?.update ?? new Uint8Array())
-    const snapshot = parseSnapshot(list)
-    expect(snapshot.properties).toMatchObject({
-      source: objectId,
-      title: '📋 Checklist',
-    })
-    expect(snapshot.sections.checklist).toEqual([])
-    // Known as the object's part before it is read back.
-    expect(block && canvasBlockPartIds(objectId, block)).toEqual([
-      operation?.id,
-    ])
-    batch.mockRestore()
   })
 })
 
 describe('the parts of a block object', () => {
   // FR-CANVAS-186, FR-CANVAS-187
-  it('lists the rows made for a table object and its own list', () => {
+  it('lists the rows made for a table object, and nothing for a checklist object', () => {
     const s = setup()
     const own = newDocumentId()
     const other = newDocumentId()
     const unlisted = newDocumentId()
     const elsewhere = newDocumentId()
     const ownList = newDocumentId()
-    const movedList = newDocumentId()
     tableDataState.tableDocValues = {
       ...tableDataState.tableDocValues,
       [own]: { source: s.table },
@@ -611,11 +574,8 @@ describe('the parts of a block object', () => {
       summary(unlisted, { parent: s.page, source: s.table }),
       // Made for the object, but placed under another page.
       summary(elsewhere, { parent: newDocumentId(), source: s.table }),
-      // A checklist block of the page keeps its list under the page too.
-      summary(s.list, { parent: s.page }),
+      // A list made for a checklist object before DR-0068 package 6a-1b.
       summary(ownList, { parent: s.page, source: s.checklist }),
-      summary(movedList, { parent: newDocumentId(), source: s.checklist }),
-      summary(s.viewedList, { parent: newDocumentId() }),
     ]
     expect(
       canvasBlockPartIds(s.table, {
@@ -623,22 +583,9 @@ describe('the parts of a block object', () => {
         table: tableConfig([own, other, elsewhere, s.localRow]),
       }),
     ).toEqual([own, unlisted])
-    expect(
-      canvasBlockPartIds(s.checklist, {
-        type: 'checklist',
-        checklist: { $ref: ownList },
-      }),
-    ).toEqual([ownList])
-    // A list under the page that was not made for the object (a page
-    // checklist's), one moved elsewhere, and another page's, are not its.
-    for (const list of [s.list, movedList, s.viewedList]) {
-      expect(
-        canvasBlockPartIds(s.checklist, {
-          type: 'checklist',
-          checklist: { $ref: list },
-        }),
-      ).toEqual([])
-    }
+    // FR-CANVAS-186, FR-CANVAS-203: a checklist object's entries are
+    // blocks of the page; a list once made for it is not its part.
+    expect(canvasBlockPartIds(s.checklist, { type: 'checklist' })).toEqual([])
     expect(
       canvasBlockPartIds(s.image, {
         type: 'image',

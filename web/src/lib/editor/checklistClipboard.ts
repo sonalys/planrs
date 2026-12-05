@@ -37,30 +37,6 @@ export interface ChecklistClipboardEntry {
   indent?: number
   /** Whether the copied row was checked. */
   done?: boolean
-  /** Existing item document copied or cut from a checklist block. */
-  reference?: {
-    $ref: string
-    label: string
-    done: string
-  }
-}
-
-/**
- * A `reference` of an untrusted entry, or undefined. A `page` a copied
- * entry names (copied before FR-CHECK-091) is not read: the entry pastes
- * from its label and tick (FR-CHECK-040).
- */
-function parseEntryTarget(
-  value: unknown,
-): { $ref: string; label: string; done: string } | undefined {
-  if (!value || typeof value !== 'object') return undefined
-  const target = value as Record<string, unknown>
-  return typeof target.$ref === 'string' &&
-    target.$ref !== '' &&
-    typeof target.label === 'string' &&
-    typeof target.done === 'string'
-    ? { $ref: target.$ref, label: target.label, done: target.done }
-    : undefined
 }
 
 /**
@@ -185,13 +161,13 @@ export function parseChecklistClipboard(
         entry.indent >= 0
           ? entry.indent
           : undefined
-      const parsedReference = parseEntryTarget(entry.reference)
+      // A `reference` or `page` an entry copied before names is not read:
+      // the entry pastes from its label and tick (FR-CHECK-040).
       entries.push({
         html,
         text,
         ...(indent !== undefined ? { indent } : {}),
         ...(typeof entry.done === 'boolean' ? { done: entry.done } : {}),
-        ...(parsedReference ? { reference: parsedReference } : {}),
       })
     }
     return entries.length > 0 ? entries : null

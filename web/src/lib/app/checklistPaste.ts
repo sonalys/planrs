@@ -1,13 +1,4 @@
-import * as Y from 'yjs'
-import { readPageState } from '@/lib/api/documentSockets'
-import {
-  errorText,
-  parseSnapshot,
-  readBlock,
-  readBlocksInside,
-  WasmCrdtDocument,
-} from '@/lib/api/wasm'
-import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
+import { readBlock, readBlocksInside } from '@/lib/api/wasm'
 import {
   type ChecklistClipboardEntry,
   clipboardEntryBlocks,
@@ -16,43 +7,26 @@ import {
   removeChecklistEntries,
 } from '@/lib/editor/checklistClipboard'
 import { onClipboardCommand } from '@/lib/editor/clipboardCommands'
-import { richTextToPlainText } from '@/lib/editor/richText'
-import {
-  checklistDoneProperty,
-  type ChecklistItemState,
-} from '@/lib/models/checklist'
+import type { ChecklistItemState } from '@/lib/models/checklist'
 import { normalizeChecklistIndents } from '@/lib/models/checklistIndent'
 import { checklistEntryAnnotation } from '@/lib/models/checklistView'
 import {
   type DocumentId,
-  newDocumentId,
   newSectionId,
   type SectionId,
-  tryDocumentId,
 } from '@/lib/models/ids'
-import {
-  type CoreBlock,
-  type DocumentSummary,
-  isReferenceAnnotation,
-  type PageSectionEntry,
-  type ReferenceAnnotation,
+import type {
+  CoreBlock,
+  PageSectionEntry,
+  ReferenceAnnotation,
 } from '@/lib/models/types'
-import {
-  canReadReference,
-  canWriteReference,
-  requirePageWrite,
-} from './access.svelte'
+import { requirePageWrite } from './access.svelte'
 import {
   blockChecklistForSection,
-  blockChecklistKey,
-  buildBlockChecklistItems,
-  primeBlockChecklist,
   rememberEntryBlock,
   updateBlockChecklistArray,
 } from './blockChecklists.svelte'
-import { workspace } from './connection.svelte'
-import { documentsState, PAGE_CONTENT_TYPE } from './documents.svelte'
-import { noticesState, showWarning } from './notices.svelte'
+import { showWarning } from './notices.svelte'
 import { writePageBlocks } from './pageDocument.svelte'
 import { pushPageHistory } from './pageHistory'
 import {
@@ -61,7 +35,6 @@ import {
   pageSectionIndex,
   type PageSectionKey,
   pageSectionsState,
-  savePageSection,
 } from './pageSections.svelte'
 import { routingState } from './routing.svelte'
 import {
@@ -79,124 +52,6 @@ class ChecklistPasteState {
 }
 
 export const checklistPasteState = new ChecklistPasteState()
-
-/** Fold the updates one document received into the single one a batch carries. */
-function mergedUpdate(updates: Uint8Array[]): Uint8Array | undefined {
-  const present = updates.filter((update) => update.length > 0)
-  if (present.length === 0) return undefined
-  return present.length === 1 ? present[0] : Y.mergeUpdates(present)
-}
-
-/**
- * The documents a pasted set of entries needs, and the list entries that
- * will point at them. Nothing is sent: the caller applies the operations as
- * one all-or-nothing batch (FR-SYNC-014), with the list itself when it is
- * new. With `cloneWhole` off every entry is recreated from its copied label.
- * A copied entry that names a page is made from its label like any other
- * (FR-CHECK-040, FR-CHECK-092).
- */
-function planPastedChecklistEntries(
-  entries: ChecklistClipboardEntry[],
-  parentId: string | undefined,
-  cloneWhole = true,
-): {
-  operations: DocumentBatchOperation[]
-  annotations: ReferenceAnnotation[]
-  titles: Array<[DocumentId, string]>
-} {
-  const operations: DocumentBatchOperation[] = []
-  const annotations: ReferenceAnnotation[] = []
-  const titles: Array<[DocumentId, string]> = []
-  const placement = {
-    content_type: PAGE_CONTENT_TYPE,
-    ...(parentId ? { parent: parentId } : {}),
-  }
-  for (const entry of entries) {
-    const indent = entry.indent ?? 0
-    const indentFields = indent > 0 ? { indent } : {}
-    const rich = entry.html.trim() !== '' ? entry.html : entry.text
-    const plain = richTextToPlainText(rich)
-    if (plain.trim() === '') continue
-    const id = newDocumentId()
-    titles.push([id, plain])
-    const source = entry.reference ? tryDocumentId(entry.reference.$ref) : null
-    if (cloneWhole && entry.reference && source && canReadReference(source)) {
-      // FR-CHECK-040: an entry copied or cut whole is cloned with all of
-      // its data, so the pasted entry shares nothing with it.
-      operations.push({ id, sourceId: source, properties: placement })
-      annotations.push({
-        $ref: id,
-        properties: {
-          label: entry.reference.label,
-          done: entry.reference.done,
-        },
-        ...indentFields,
-      })
-      continue
-    }
-    // A partly selected entry, or one whose item cannot be cloned.
-    const item = new WasmCrdtDocument()
-    const update = mergedUpdate([
-      item.setProperty('title', JSON.stringify(plain)),
-      item.setProperty('checklist_label', JSON.stringify(rich)),
-      item.setProperty(
-        'done',
-        JSON.stringify(checklistDoneProperty(entry.done === true)),
-      ),
-    ])
-    operations.push({
-      id,
-      properties: placement,
-      ...(update ? { update } : {}),
-    })
-    annotations.push({
-      $ref: id,
-      properties: { label: 'checklist_label', done: 'done' },
-      ...indentFields,
-    })
-  }
-  return { operations, annotations, titles }
-}
-
-/** Record documents a batch made, as the single-document paths do. */
-function adoptBatchDocuments(
-  created: DocumentSummary[],
-  titles: Array<[DocumentId, string]>,
-): void {
-  const ids = new Set(created.map((document) => document.id))
-  documentsState.documents = [
-    ...created,
-    ...documentsState.documents.filter((document) => !ids.has(document.id)),
-  ]
-  documentsState.pageTitles = {
-    ...documentsState.pageTitles,
-    ...Object.fromEntries(titles),
-  }
-}
-
-/**
- * Make the item documents for entries pasted into an existing list, as one
- * all-or-nothing request (FR-CHECK-043).
- */
-async function createPastedChecklistEntries(
-  entries: ChecklistClipboardEntry[],
-  parentId?: string,
-): Promise<ReferenceAnnotation[]> {
-  let plan = planPastedChecklistEntries(entries, parentId, true)
-  // Every entry was empty: nothing to make.
-  if (plan.operations.length === 0) return plan.annotations
-  let created: DocumentSummary[]
-  try {
-    created = await workspace.applyDocumentBatch(plan.operations)
-  } catch {
-    // A source could not be cloned (gone, unreadable, or not on this device
-    // while offline): recreate every entry from its copied label instead.
-    plan = planPastedChecklistEntries(entries, parentId, false)
-    created = await workspace.applyDocumentBatch(plan.operations)
-  }
-  adoptBatchDocuments(created, plan.titles)
-  return plan.annotations
-}
 
 /**
  * Recreate copied checklist entries after the row that received the paste.
@@ -282,103 +137,19 @@ export function pasteChecklistSection(
 }
 
 /**
- * Turn a checklist view into a checklist of this page by cloning the list it
- * shows and every entry (FR-CHECK-045). The block becomes a checklist block
- * naming the copy (FR-CHECK-054); the original list and every other block
- * that shows it stay untouched.
+ * Turn a checklist view into a checklist of this page holding copies of the
+ * viewed checklist's entries (FR-CHECK-045, `unlinkEntryChecklist`). The
+ * original and every other block that shows it stay untouched.
  */
 export async function unlinkChecklistBlock(
   sectionId: PageSectionKey,
 ): Promise<void> {
   const section = findPageSection(sectionId)
   if (section?.type !== 'view' || !section.view) return
-  // DR-0037: a view names a block of its page; clone that block's list.
+  // DR-0037: a view names a block of its page; copy that block's entries.
   const target = viewSourceBlock(section.view.$ref, section.view.block)
-  if (target?.type === 'checklist' && !target.checklist) {
-    unlinkEntryChecklist(section, section.view.$ref, target.id)
-    return
-  }
-  const sourceList =
-    target?.type === 'checklist' ? (target.checklist?.$ref ?? null) : null
-  if (!sourceList) return
-  if (!requirePageWrite()) return
-  if (!canWriteReference(sourceList)) {
-    showWarning('You have read-only access to this checklist.')
-    return
-  }
-  try {
-    // FR-CHECK-045: the list and every entry are cloned in one
-    // all-or-nothing request. Cloning goes through the server, so each copy
-    // keeps its source author and direct grants (DR-0016). The entries are
-    // read from the list itself, so a view that has not loaded yet is not
-    // copied as an empty list.
-    const list = new WasmCrdtDocument()
-    list.loadSnapshot(await readPageState(sourceList))
-    const stored = parseSnapshot(list).sections.checklist
-    const annotations = Array.isArray(stored)
-      ? stored.filter(isReferenceAnnotation)
-      : []
-    const listId = newDocumentId()
-    const cloned: ReferenceAnnotation[] = []
-    const entries: DocumentBatchOperation[] = []
-    for (const annotation of annotations) {
-      const id = newDocumentId()
-      entries.push({
-        id,
-        sourceId: annotation.$ref,
-        properties: { content_type: PAGE_CONTENT_TYPE, parent: listId },
-      })
-      // Keep the original mapping paths; only the target document changes.
-      cloned.push({ ...annotation, $ref: id })
-    }
-    const update = mergedUpdate([
-      list.setSection('checklist', JSON.stringify(cloned)),
-    ])
-    const created = await workspace.applyDocumentBatch([
-      {
-        id: listId,
-        sourceId: sourceList,
-        properties: {
-          content_type: PAGE_CONTENT_TYPE,
-          ...(routingState.selectedId
-            ? { parent: routingState.selectedId }
-            : {}),
-        },
-        ...(update ? { update } : {}),
-      },
-      ...entries,
-    ])
-    const createdIds = new Set(created.map((document) => document.id))
-    documentsState.documents = [
-      ...created,
-      ...documentsState.documents.filter(
-        (document) => !createdIds.has(document.id),
-      ),
-    ]
-    const clonedItems = await buildBlockChecklistItems(
-      sectionId,
-      cloned,
-      blockChecklistKey(listId, 'checklist'),
-    )
-    primeBlockChecklist(listId, 'checklist', sectionId, cloned, clonedItems)
-    const unlinked: PageSectionEntry = {
-      id: section.id,
-      type: 'checklist',
-      checklist: { $ref: listId },
-    }
-    const saved = await savePageSection(unlinked)
-    if (!saved) return
-    pushPageHistory({
-      undo: async () => {
-        if (findPageSection(sectionId)) await savePageSection(section)
-      },
-      redo: async () => {
-        if (findPageSection(sectionId)) await savePageSection(unlinked)
-      },
-    })
-  } catch (error) {
-    noticesState.editorError = errorText(error)
-  }
+  if (target?.type !== 'checklist') return
+  unlinkEntryChecklist(section, section.view.$ref, target.id)
 }
 
 /**
@@ -450,72 +221,10 @@ function pasteChecklist(
   if (!requirePageWrite()) return
   if (isReadOnlyView(target.sectionId)) return
   if (!pageSectionsState.isTemplatePage) return
-  const pageId = routingState.selectedId
   const sectionId = target.sectionId
-  const blockState = sectionId ? blockChecklistForSection(sectionId) : null
   // DR-0037: entries are pasted into the checklist a block shows.
-  if (!sectionId || !blockState) return
-  if (blockState.entries) {
-    pasteEntryBlocks(sectionId, entries, target.afterItem)
-    return
-  }
-  const sameChecklist = () => routingState.selectedId === pageId
-  let undone = false
-
-  const work = (async () => {
-    // FR-CHECK-048: an entry is placed under the checklist that receives it,
-    // which for a checklist stored in a list document is that list.
-    const created = await createPastedChecklistEntries(
-      entries,
-      blockState.sourceId,
-    )
-    if (undone || !sameChecklist() || created.length === 0) return []
-    // What the paste put in the list, so its undo takes away only that: the
-    // list the write changes may name a pasted page by now.
-    let inserted: ReferenceAnnotation[] = []
-    await updateBlockChecklistArray(sectionId, (current) => {
-      const there = new Set(current.map((annotation) => annotation.$ref))
-      inserted = created.filter((annotation) => !there.has(annotation.$ref))
-      return normalizeChecklistIndents(
-        insertChecklistEntriesAfter(current, target.afterItem, inserted),
-      )
-    })
-    return inserted
-  })()
-
-  const undo = (): void => {
-    checklistPasteState.pendingChecklistPasteUndo = null
-    undone = true
-    void work
-      .then(async (created) => {
-        if (!sameChecklist() || !requirePageWrite()) return
-        if (created.length > 0) {
-          const ids = new Set(created.map((entry) => entry.$ref))
-          await updateBlockChecklistArray(sectionId, (current) =>
-            removeChecklistEntries(current, ids),
-          )
-        }
-      })
-      .catch((error) => {
-        noticesState.editorError = errorText(error)
-      })
-  }
-  sectionCommandsState.pendingSectionCommandUndo = null
-  checklistPasteState.pendingChecklistPasteUndo = undo
-  void work.then(
-    (created) => {
-      if (
-        created.length === 0 &&
-        checklistPasteState.pendingChecklistPasteUndo === undo
-      )
-        checklistPasteState.pendingChecklistPasteUndo = null
-    },
-    (error) => {
-      if (checklistPasteState.pendingChecklistPasteUndo === undo)
-        checklistPasteState.pendingChecklistPasteUndo = null
-      noticesState.editorError = errorText(error)
-    },
-  )
+  if (!sectionId || !blockChecklistForSection(sectionId)) return
+  pasteEntryBlocks(sectionId, entries, target.afterItem)
 }
 
 /**

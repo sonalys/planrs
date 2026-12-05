@@ -9,11 +9,11 @@ import type { ViewSourceEditorState } from '@/lib/table/tableEditors'
 
 vi.mock('@/lib/app/viewSources.svelte', () => ({
   viewSourceSectionContent: () => null,
+  viewSourceBlocksInside: () => [],
 }))
 
 vi.mock('./viewPreviews', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./viewPreviews')>()),
-  loadChecklistPreview: vi.fn(() => new Promise(() => {})),
   loadTablePreview: vi.fn(() => new Promise(() => {})),
   loadCanvasPreview: vi.fn(() => new Promise(() => {})),
 }))

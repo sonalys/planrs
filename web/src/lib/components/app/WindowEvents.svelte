@@ -12,10 +12,6 @@
     cellSetupState,
     closeTableCellSetup,
   } from '@/lib/app/cellSetup.svelte'
-  import {
-    checklistEntryEditorState,
-    closeChecklistEntryEditor,
-  } from '@/lib/app/checklistEntryEditor.svelte'
   import { checklistPasteState } from '@/lib/app/checklistPaste'
   import { checklistReorderState } from '@/lib/app/checklistReorder.svelte'
   import { connectionState } from '@/lib/app/connection.svelte'
@@ -203,10 +199,6 @@
       }
       if (connectionState.connectionMenuOpen) {
         connectionState.connectionMenuOpen = false
-        return
-      }
-      if (checklistEntryEditorState.checklistEntryEditor) {
-        closeChecklistEntryEditor()
         return
       }
       if (tableColumnsState.tableColumnMenu) {

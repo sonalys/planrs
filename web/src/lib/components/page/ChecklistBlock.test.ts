@@ -5,8 +5,6 @@ import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
 import type { ChecklistDraft, ChecklistItemState } from '@/lib/models/checklist'
 import { newDocumentId } from '@/lib/models/ids'
 import {
-  OFFLINE_REASON,
-  OFFLINE_REFERENCE,
   REDACTED_REASON,
   REDACTED_REFERENCE,
 } from '@/lib/models/references'
@@ -63,7 +61,6 @@ function setup(
   const onToggle = vi.fn()
   const onIndent = vi.fn()
   const onSaveLabel = vi.fn()
-  const onEdit = vi.fn()
   const onRemove = vi.fn()
   const onEnterItem = vi.fn()
   const onDraftEnter = vi.fn()
@@ -76,14 +73,12 @@ function setup(
   const onSlotDragOver = vi.fn()
   const onSlotDrop = vi.fn()
   const onDragStart = vi.fn()
-  const editorPanel = vi.fn()
 
   const result = render(ChecklistBlock, {
     items,
     draft: options.draft ?? null,
     supported: options.supported ?? true,
     labelName: 'Checklist item',
-    editor: null,
     dragKey: null,
     drop: null,
     dropActive: options.dropActive ?? false,
@@ -104,7 +99,6 @@ function setup(
     onToggle,
     onIndent,
     onSaveLabel,
-    onEdit,
     onRemove,
     onEnterItem,
     onDraftEnter,
@@ -122,7 +116,6 @@ function setup(
     onSlotDragOver,
     onSlotDrop,
     onReorderKeydown,
-    editorPanel,
   })
 
   return {
@@ -131,7 +124,6 @@ function setup(
     onToggle,
     onIndent,
     onSaveLabel,
-    onEdit,
     onRemove,
     onEnterItem,
     onDraftEnter,
@@ -144,7 +136,6 @@ function setup(
     onSlotDragOver,
     onSlotDrop,
     onDragStart,
-    editorPanel,
   }
 }
 
@@ -604,36 +595,6 @@ describe('ChecklistBlock', () => {
   })
 
   // FR-LOADING-001
-  it('shows a skeleton while a checklist entry is still loading', () => {
-    setup({ items: [item({ loaded: false })] })
-
-    const skeleton = document.querySelector(
-      '.check-row .check-label-editor .rich-text-loading',
-    )
-    expect(skeleton).toBeInTheDocument()
-    expect(skeleton).toHaveClass('skeleton')
-    expect(
-      screen.queryByRole('textbox', { name: 'Checklist item' }),
-    ).not.toBeInTheDocument()
-  })
-
-  // FR-CHECK-064: an entry with no copy on the device while offline shows
-  // as not available offline: visible text, no placeholder, no redaction.
-  it('shows an entry not available offline instead of a skeleton', () => {
-    setup({ items: [item({ label: '', loaded: false, offline: true })] })
-
-    const label = screen.getByText(OFFLINE_REFERENCE)
-    expect(label).toHaveClass('offline-checklist-label')
-    expect(label).toHaveAttribute('title', OFFLINE_REASON)
-    expect(screen.queryByText(REDACTED_REFERENCE)).not.toBeInTheDocument()
-    expect(
-      document.querySelector('.check-row .check-label-editor .rich-text-loading'),
-    ).not.toBeInTheDocument()
-    expect(
-      screen.queryByRole('textbox', { name: 'Checklist item' }),
-    ).not.toBeInTheDocument()
-  })
-
   // FR-CHECK-001: a read-only target disables the checkbox and the label.
   it('keeps both the checkbox and the label read-only without item write access', async () => {
     setup({ items: [item({ loaded: true })], itemCanWrite: false })
@@ -659,12 +620,11 @@ describe('ChecklistBlock', () => {
     expect(onToggle).toHaveBeenCalledWith(items[0])
   })
 
-  it('opens the entry editor and removes a row', async () => {
-    const { items, onEdit, onRemove } = setup()
+  // FR-CHECK-091: a row offers Remove and no Edit.
+  it('removes a row, and offers no entry editor', async () => {
+    const { items, onRemove } = setup()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Edit entry' }))
-    expect(onEdit).toHaveBeenCalledWith(items[0])
-
+    expect(screen.queryByRole('button', { name: 'Edit entry' })).toBeNull()
     await userEvent.click(
       screen.getByRole('button', { name: 'Remove checklist item' }),
     )
@@ -733,9 +693,10 @@ describe('ChecklistBlock', () => {
         sectionId: 'section-one',
       },
     })
-    const editor = await screen.findByRole('textbox', {
-      name: 'Checklist item',
-    })
+    // The draft row's editor, after the entries' own.
+    const editor = (
+      await screen.findAllByRole('textbox', { name: 'Checklist item' })
+    ).at(-1) as HTMLElement
 
     await userEvent.click(editor)
     await userEvent.keyboard('{Enter}')
@@ -759,9 +720,10 @@ describe('ChecklistBlock', () => {
       },
     })
     onDraftEnter.mockReturnValue('clear')
-    const editor = await screen.findByRole('textbox', {
-      name: 'Checklist item',
-    })
+    // The draft row's editor, after the entries' own.
+    const editor = (
+      await screen.findAllByRole('textbox', { name: 'Checklist item' })
+    ).at(-1) as HTMLElement
 
     await userEvent.click(editor)
     await userEvent.keyboard('Buy milk{Enter}')
@@ -831,9 +793,10 @@ describe('ChecklistBlock', () => {
         sectionId: 'section-one',
       },
     })
-    const editor = await screen.findByRole('textbox', {
-      name: 'Checklist item',
-    })
+    // The draft row's editor, after the entries' own.
+    const editor = (
+      await screen.findAllByRole('textbox', { name: 'Checklist item' })
+    ).at(-1) as HTMLElement
 
     await userEvent.click(editor)
     await userEvent.keyboard('{ArrowDown}')
@@ -877,11 +840,10 @@ describe('ChecklistBlock', () => {
 
   // FR-CHECK-010
   it('routes a click in the hidden action area to the action under it', async () => {
-    const { onEdit, onRemove } = setup({
+    const { onRemove } = setup({
       items: [item({ loaded: true })],
     })
     const row = screen.getByRole('listitem')
-    const edit = screen.getByRole('button', { name: 'Edit entry' })
     const remove = screen.getByRole('button', {
       name: 'Remove checklist item',
     })
@@ -902,15 +864,13 @@ describe('ChecklistBlock', () => {
         left,
         toJSON: () => ({}),
       }) as DOMRect
-    vi.spyOn(edit, 'getBoundingClientRect').mockReturnValue(
-      rect(100, 122, 0, 22),
-    )
     vi.spyOn(remove, 'getBoundingClientRect').mockReturnValue(
       rect(122, 144, 0, 22),
     )
 
+    // Beside the action, nothing runs.
     await fireEvent.click(row, { clientX: 110, clientY: 10, detail: 1 })
-    expect(onEdit).toHaveBeenCalledOnce()
+    expect(onRemove).not.toHaveBeenCalled()
     await fireEvent.click(row, { clientX: 130, clientY: 10, detail: 1 })
     expect(onRemove).toHaveBeenCalledOnce()
 
@@ -1047,22 +1007,15 @@ describe('ChecklistBlock', () => {
     })
   })
 
-  it('renders unreadable references as redacted checklist labels', () => {
-    setup({
-      items: [item({ label: REDACTED_REFERENCE })],
-      itemCanWrite: false,
-    })
+  // FR-CHECK-093: an entry is read with its page and never redacted on its
+  // own; a label that reads like the redaction mark is just its text.
+  it('never marks an entry redacted, whatever its label reads', () => {
+    setup({ items: [item({ label: REDACTED_REFERENCE })] })
 
-    const redacted = screen.getByText(REDACTED_REFERENCE)
-    expect(redacted).toHaveAttribute('title', REDACTED_REASON)
-    expect(
-      screen.getByRole('checkbox', {
-        name: `Mark ${REDACTED_REFERENCE} complete`,
-      }),
-    ).toBeDisabled()
-    expect(
-      screen.queryByRole('button', { name: 'Edit entry' }),
-    ).not.toBeInTheDocument()
+    const row = screen.getByRole('listitem')
+    expect(row).not.toHaveClass('redacted')
+    expect(row).not.toHaveAttribute('title', REDACTED_REASON)
+    expect(document.querySelector('.redacted-checklist-label')).toBeNull()
   })
 
   it('explains unsupported checklist formats', () => {
@@ -1118,17 +1071,16 @@ describe('ChecklistBlock', () => {
     }
   })
 
-  // FR-CHECK-091: an entry block points at no page, so its row offers
-  // Remove and no Edit; a document entry of a list document keeps both.
-  it('offers no edit for an entry block', () => {
+  // FR-CHECK-091: an entry points at no page, so no row offers Edit.
+  it('offers no edit for any entry', () => {
     setup({
       items: [
-        item({ label: 'Own', entryBlock: true }),
+        item({ label: 'Own' }),
         item({ label: 'Listed', index: 1 }),
       ],
     })
 
-    expect(screen.getAllByRole('button', { name: 'Edit entry' })).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Edit entry' })).toBeNull()
     expect(
       screen.getAllByRole('button', { name: 'Remove checklist item' }),
     ).toHaveLength(2)

@@ -484,18 +484,16 @@ the change's values in scope only under a header on that value, is
 - **FR-AUTO-040** The system shall offer as variables of an automation the
   open page's properties, every cell and every row of its tables (a row an
   object with a field a column), and every entry of its checklists (an
-  object with `checked` and `label`), each with its type: an entry of the
-  page as the fields of its block, and an entry that points at a page, or
-  one of a checklist of other documents, as that page's properties (its
-  `label` when that is plain text). An entry's label of the page is rich
+  object with `checked` and `label`), each with its type: an entry as the
+  fields of its block. An entry's label of the page is rich
   text: automations read it as the plain text it shows (tags dropped,
   character references unescaped, a mention or a reference as its visible
   text), so a change of its formatting alone changes nothing they read,
   and write plain text to it, escaped, in place of its formatting, the
   text it already shows writing nothing (DR-0066).
   *Its clause on an entry that points at a page is withdrawn with
-  `FR-CHECK-091` (DR-0068); its clause on one of a checklist of other
-  documents is withdrawn on acceptance of `FR-CHECK-089`.*
+  `FR-CHECK-091` (DR-0068), and its clause on one of a checklist of other
+  documents with `FR-CHECK-089` (DR-0068).*
 - **FR-AUTO-041** The system shall read and write a value where it is
   stored: a property of the page, and an entry of a checklist of the page
   (its tick, label, and indent, fields of the entry's block), in the page,
@@ -505,11 +503,10 @@ the change's values in scope only under a header on that value, is
   *Its clause on the tick and label of an entry that points at a page is
   withdrawn with `FR-CHECK-091` (DR-0068).*
 - **FR-AUTO-042** When an automation with a schedule uses a value of
-  another document (a table's cell or row, a list of other documents), the
-  system shall refuse it: a schedule uses the page's own values, its
+  another document (a table's cell or row), the system shall refuse it: a schedule uses the page's own values, its
   properties and its blocks' fields, a checklist of the page whole
   included (DR-0066).
-  *Its clause on a list of other documents is withdrawn on acceptance of
+  *Its clause on a list of other documents is withdrawn with
   `FR-CHECK-089` (DR-0068).*
   *On acceptance of DR-0071's package T3, said of a rule with a schedule;
   of T3b, of a formula the server runs (`FR-AUTO-184`, `FR-AUTO-185`).*
@@ -518,19 +515,18 @@ the change's values in scope only under a header on that value, is
   nothing that checks or runs the automation shall depend on it.
 - **FR-AUTO-044** When a member's device changes a value that an automation
   of the open page watches, and the automation uses a value of another
-  document (a cell, a list of other documents, or a checklist of the page
-  one of whose entries points at a page when it runs), the system shall
+  document (a cell), the system shall
   run it on that device right after the change, once a change, one run
   after another, offline too, reading and writing each document through a
   copy of its own, and only when the member may read and write what it
   reads and writes, a checklist of the page read with the entries it held
   before the change as well as those it holds; an automation that uses
   only the page (its properties, its blocks' fields, a checklist of the
-  page whose entries are all the page's) runs inside the change
+  page) runs inside the change
   (`FR-AUTO-010`, `FR-AUTO-014`, DR-0066), and never again on the device.
   *Its clause on a checklist one of whose entries points at a page is
-  withdrawn with `FR-CHECK-091` (DR-0068); its clause on a list of other
-  documents is withdrawn on acceptance of `FR-CHECK-089`.*
+  withdrawn with `FR-CHECK-091` (DR-0068), and its clause on a list of
+  other documents with `FR-CHECK-089` (DR-0068).*
   *On acceptance of DR-0071's package T2 (`FR-AUTO-155`, `FR-AUTO-158`,
   `FR-AUTO-199`), only a change of a value of the automation's own page
   starts a run, values of other documents being read and written beside

@@ -9,10 +9,6 @@ import { CANVAS_BLOCK_KINDS, canvasBlockRect } from '@/lib/models/canvasBlock'
 
 const made = vi.hoisted(() => ({
   table: { type: 'table', table: { columns: [], rows: [] } },
-  checklist: { type: 'checklist', checklist: { $ref: 'list' } } as {
-    type: 'checklist'
-    checklist: { $ref: string }
-  } | null,
   view: { type: 'view', view: null },
   listText: { type: 'list', item_type: 'string', value: [] },
   dictText: { type: 'dict', value: {} },
@@ -27,7 +23,6 @@ vi.mock('./canvasMediaObjects.svelte', () => ({
   pickCanvasImages: vi.fn(),
 }))
 vi.mock('./canvasSections.svelte', () => ({
-  newCanvasChecklistBlock: vi.fn(async () => made.checklist),
   newCanvasTableBlock: vi.fn(() => made.table),
 }))
 vi.mock('./canvasViewObjects.svelte', () => ({
@@ -36,16 +31,11 @@ vi.mock('./canvasViewObjects.svelte', () => ({
   ),
   newCanvasViewBlock: vi.fn(() => made.view),
 }))
-vi.mock('./connection.svelte', () => ({
-  workspace: { deleteDocument: vi.fn(async () => undefined) },
-}))
 
 const { insertCanvasBlock, pasteCanvasImages, pasteCanvasLink } = await import(
   './canvasBlocks.svelte'
 )
 const { createCanvasBlockObject } = await import('./canvas.svelte')
-const { newCanvasChecklistBlock } = await import('./canvasSections.svelte')
-const { workspace } = await import('./connection.svelte')
 const media = await import('./canvasMediaObjects.svelte')
 
 const at = { x: 400, y: 300 }
@@ -53,13 +43,13 @@ const at = { x: 400, y: 300 }
 describe('inserting a block object', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    made.checklist = { type: 'checklist', checklist: { $ref: 'list' } }
   })
 
   // FR-CANVAS-173
   it.each([
     ['table', () => made.table, undefined],
-    ['checklist', () => made.checklist, { id: expect.any(String) }],
+    // FR-CANVAS-182, FR-CHECK-089: no list document is made.
+    ['checklist', () => ({ type: 'checklist' }), undefined],
     ['view', () => made.view, undefined],
     ['list', () => ({ type: 'list' }), { text: made.listText }],
     ['dict', () => ({ type: 'dict' }), { text: made.dictText }],
@@ -76,31 +66,6 @@ describe('inserting a block object', () => {
       )
     },
   )
-
-  // FR-CANVAS-173
-  it('adds no checklist object when its list could not be made', async () => {
-    made.checklist = null
-    await insertCanvasBlock('canvas', 'checklist', at)
-    expect(createCanvasBlockObject).not.toHaveBeenCalled()
-  })
-
-  // FR-CANVAS-182, FR-CANVAS-186
-  it('makes a checklist list for the object id it then creates', async () => {
-    await insertCanvasBlock('canvas', 'checklist', at)
-    const id = vi.mocked(newCanvasChecklistBlock).mock.calls[0]?.[0]
-    expect(id).toEqual(expect.any(String))
-    expect(vi.mocked(createCanvasBlockObject).mock.calls[0]?.[3]).toEqual({
-      id,
-    })
-    expect(workspace.deleteDocument).not.toHaveBeenCalled()
-  })
-
-  // FR-CANVAS-182
-  it('trashes the list it made when the checklist object is not created', async () => {
-    vi.mocked(createCanvasBlockObject).mockResolvedValueOnce(null)
-    await insertCanvasBlock('canvas', 'checklist', at)
-    expect(workspace.deleteDocument).toHaveBeenCalledWith('list')
-  })
 
   // FR-CANVAS-173, FR-CANVAS-179
   it('asks for the image files first, with the creator of this canvas', async () => {

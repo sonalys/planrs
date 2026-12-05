@@ -64,7 +64,6 @@ describe('clipboard HTML', () => {
           text: 'ignored',
           indent: 1,
           done: true,
-          reference: { $ref: 'r', label: 'title', done: 'done' },
         },
         { html: '', text: '<img src=x onerror=steal()> 2 < 3' },
       ],
@@ -76,7 +75,6 @@ describe('clipboard HTML', () => {
         text: 'Buy milk',
         indent: 1,
         done: true,
-        reference: { $ref: 'r', label: 'title', done: 'done' },
       },
       {
         html: '&lt;img src=x onerror=steal()&gt; 2 &lt; 3',

@@ -7,7 +7,6 @@ import {
   referenceAccess,
   referenceVisible,
 } from '@/lib/app/access.svelte'
-import { connectionState } from '@/lib/app/connection.svelte'
 import { inertHtml, richTextToPlainText } from '@/lib/editor/richText'
 import {
   arrowPath,
@@ -26,22 +25,15 @@ import {
   type CanvasBlockKind,
   readCanvasBlock,
 } from '@/lib/models/canvasBlock'
-import {
-  checklistDoneState,
-  checklistEntryMapping,
-  checklistEntryValue,
-  checklistLabelValue,
-} from '@/lib/models/checklist'
 import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
 import { linkText, parseLinkValue } from '@/lib/models/link'
 import { propertyEntry, propertyValueAtPath } from '@/lib/models/properties'
 import { OFFLINE_REFERENCE } from '@/lib/models/references'
-import {
-  type CanvasSectionConfig,
-  type CoreBlock,
-  isReferenceAnnotation,
-  type PageSectionEntry,
-  type TableSectionConfig,
+import type {
+  CanvasSectionConfig,
+  CoreBlock,
+  PageSectionEntry,
+  TableSectionConfig,
 } from '@/lib/models/types'
 import { tableCellKey } from '@/lib/table/tableCells'
 
@@ -241,63 +233,6 @@ export function loadEntryChecklistPreview(
     done: entry.checked === true,
   }))
   return Promise.resolve({ entries, total: all.length })
-}
-
-/**
- * The first entries of a checklist block that names a list document of its
- * own (a list made before DR-0060, or a canvas's checklist), label and
- * checked state.
- */
-export async function loadChecklistPreview(
-  pageId: DocumentId,
-  listId: DocumentId,
-  limits: PreviewLimits = VIEW_PREVIEW_LIMITS,
-): Promise<ChecklistPreview> {
-  const list = await previewDocument(listId, pageId)
-  const raw = list?.sections.checklist
-  // An entry the list names twice is one entry, at its first place, as a
-  // canvas's objects are (DR-0067).
-  const seen = new Set<string>()
-  const annotations = (Array.isArray(raw) ? raw.filter(isReferenceAnnotation) : []).filter(
-    (annotation) => {
-      if (seen.has(annotation.$ref)) return false
-      seen.add(annotation.$ref)
-      return true
-    },
-  )
-  const shown = annotations.slice(0, limits.entries)
-  // An entry is judged under its list, as a linked checklist judges it
-  // (`syncBlockChecklistItemSockets`).
-  const values = await Promise.all(
-    shown.map((annotation) => previewDocument(annotation.$ref, listId)),
-  )
-  const entries = shown.flatMap((annotation, index) => {
-    const entry = values[index]
-    if (!entry) {
-      // FR-ACCESS-012: one readable under its list that the device holds no
-      // copy of while offline says it is not available offline.
-      // FR-ACCESS-014: one the local model denies under its list, or any
-      // unread one while online, is left out of the preview.
-      return !connectionState.networkOnline &&
-        canReadReference(annotation.$ref, listId)
-        ? [{ id: annotation.$ref, label: OFFLINE_REFERENCE, done: false }]
-        : []
-    }
-    const record = { ...entry.sections, properties: entry.properties }
-    const mapping = checklistEntryMapping(annotation)
-    const label = checklistLabelValue(
-      checklistEntryValue(record, mapping.label),
-      [],
-    ).label
-    return [
-      {
-        id: annotation.$ref,
-        label: richTextToPlainText(label).trim(),
-        done: checklistDoneState(checklistEntryValue(record, mapping.done)),
-      },
-    ]
-  })
-  return { entries, total: annotations.length }
 }
 
 export interface TablePreview {

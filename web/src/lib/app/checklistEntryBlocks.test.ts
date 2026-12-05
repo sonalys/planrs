@@ -46,9 +46,6 @@ const {
   setChecklistEntryFields,
   setChecklistList,
 } = await import('./blockChecklists.svelte')
-const { checklistEntryEditorState, openEditChecklistEntryEditor } = await import(
-  './checklistEntryEditor.svelte'
-)
 const { checklistEntriesState, handleChecklistDraftEnter } = await import(
   './checklistEntries.svelte'
 )
@@ -61,6 +58,9 @@ const { stepPageHistory } = await import('./pageHistory')
 const { workspace } = await import('./connection.svelte')
 const { newChecklistBlock, pasteChecklistEntries } = await import('./checklistPaste')
 const { noticesState, clearNotices } = await import('./notices.svelte')
+const { tableDataState } = await import('./tableData.svelte')
+const { documentsState } = await import('./documents.svelte')
+const { blockChecklistForSection } = await import('./blockChecklists.svelte')
 
 /** One device's copy of the page, and the updates it sent. */
 interface Copy {
@@ -161,8 +161,8 @@ describe('a checklist whose entries are blocks of the page', () => {
   it('shows the entries the page holds, and adds typed ones inside the block at once', async () => {
     const copy = checklistPage(['<p>One</p>'])
     const rows = () => blockChecklistItems(checklist)
-    expect(rows().map((item) => [item.label, item.loaded, item.entryBlock])).toEqual([
-      ['<p>One</p>', true, true],
+    expect(rows().map((item) => [item.label, item.loaded])).toEqual([
+      ['<p>One</p>', true],
     ])
     checklistEntriesState.checklistDraft = {
       key: 'draft',
@@ -213,6 +213,179 @@ describe('a checklist whose entries are blocks of the page', () => {
     expect(row('e1').label).toBe('<p>Uno</p>')
     expect(labels(copy)).toEqual(['<p>Uno</p>'])
     expect(noticesState.editorError).toBe('')
+  })
+})
+
+describe('a checklist of a list document stored before', () => {
+  // FR-CHECK-090, FR-CHECK-089
+  it('shows the entry blocks inside it, none at first, adds one inside it, and makes no document', async () => {
+    const document = new WasmCrdtDocument()
+    document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
+    document.insertPageBlock(
+      0,
+      JSON.stringify({
+        id: checklist,
+        type: 'checklist',
+        checklist: { $ref: newDocumentId() },
+      }),
+    )
+    const copy = copyOf(document)
+    open(copy)
+    const batch = vi.spyOn(workspace, 'applyDocumentBatch')
+    expect(blockChecklistItems(checklist)).toEqual([])
+
+    checklistEntriesState.checklistDraft = {
+      key: 'draft',
+      label: '',
+      creating: false,
+      afterTargetId: null,
+      indent: 0,
+      sectionId: checklist,
+    }
+    handleChecklistDraftEnter(checklist, '<p>New</p>')
+
+    await vi.waitFor(() => expect(labels(copy)).toEqual(['<p>New</p>']))
+    expect(blockChecklistItems(checklist).map((item) => item.label)).toEqual([
+      '<p>New</p>',
+    ])
+    expect(made.local).toBe(0)
+    expect(batch).not.toHaveBeenCalled()
+    batch.mockRestore()
+  })
+})
+
+describe('a canvas checklist object', () => {
+  /**
+   * A page holding a canvas that lists checklist object `object`, stored as
+   * it was before DR-0068 package 6a-1b, naming a list document.
+   */
+  function canvasPage(object: DocumentId, canvas: string): Copy {
+    const document = new WasmCrdtDocument()
+    document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
+    document.insertPageBlock(
+      0,
+      JSON.stringify({
+        id: canvas,
+        type: 'canvas',
+        canvas: { objects: [{ $ref: object }] },
+      }),
+    )
+    tableDataState.tableDocValues = {
+      [object]: {
+        shape: 'block',
+        block: { type: 'checklist', checklist: { $ref: newDocumentId() } },
+      },
+    }
+    const copy = copyOf(document)
+    open(copy)
+    return copy
+  }
+
+  function addFirst(object: DocumentId, label: string): void {
+    checklistEntriesState.checklistDraft = {
+      key: `draft-${label}`,
+      label: '',
+      creating: false,
+      afterTargetId: null,
+      indent: 0,
+      sectionId: object,
+    }
+    handleChecklistDraftEnter(object, label)
+  }
+
+  // FR-CANVAS-182, FR-CANVAS-205, FR-CHECK-089, FR-CHECK-090
+  it('keeps its entries in its checklist block inside the canvas, written with the first entry, and two first entries merge', async () => {
+    const object = newDocumentId()
+    const canvas = newSectionId()
+    const first = canvasPage(object, canvas)
+    const second = secondCopy(first)
+    // The list it names is not read: no entries yet.
+    expect(blockChecklistItems(object)).toEqual([])
+
+    addFirst(object, '<p>Mine</p>')
+    await vi.waitFor(() =>
+      expect(readBlocksInside(first.document, object)).toHaveLength(1),
+    )
+    // The checklist block and the entry in one update of the page, inside
+    // the canvas, and no page block or document of their own.
+    expect(first.sent).toHaveLength(1)
+    expect(readBlock(first.document, object)).toMatchObject({
+      type: 'checklist',
+      parent: canvas,
+    })
+    expect(
+      (parseSnapshot(first.document).blocks ?? []).map((block) => block.id),
+    ).toEqual([canvas])
+    expect(made.local).toBe(0)
+    expect(blockChecklistItems(object).map((item) => item.label)).toEqual([
+      '<p>Mine</p>',
+    ])
+
+    // The other device adds its own first entry before it has this one.
+    open(second)
+    addFirst(object, '<p>Theirs</p>')
+    await vi.waitFor(() =>
+      expect(readBlocksInside(second.document, object)).toHaveLength(1),
+    )
+    exchange(first, second)
+    for (const copy of [first, second]) {
+      expect(readBlocksInside(copy.document, canvas).map((block) => block.id)).toEqual([
+        object,
+      ])
+      expect(
+        readBlocksInside(copy.document, object)
+          .map((entry) => entry.label)
+          .toSorted(),
+      ).toEqual(['<p>Mine</p>', '<p>Theirs</p>'])
+    }
+    expect(readBlocksInside(first.document, object)).toEqual(
+      readBlocksInside(second.document, object),
+    )
+  })
+
+  // FR-CANVAS-207
+  it('refuses a first entry into a canvas the page no longer holds, and says which entry', async () => {
+    const object = newDocumentId()
+    const canvas = newSectionId()
+    const first = canvasPage(object, canvas)
+    // Another person removed the canvas: the device's copy no longer holds
+    // it, while the screen still shows it.
+    first.document.removeBlockTrees(JSON.stringify([canvas]))
+
+    addFirst(object, '<p>Late</p>')
+
+    await vi.waitFor(() =>
+      expect(noticesState.editorError).toContain('Could not add "Late"'),
+    )
+    expect(first.sent).toHaveLength(0)
+    expect(readBlock(first.document, object)).toBeNull()
+  })
+
+  // FR-CANVAS-206
+  it('reads an object another page owns from that page, read only, and writes nothing', async () => {
+    const object = newDocumentId()
+    const owner = newDocumentId()
+    const first = canvasPage(object, newSectionId())
+    documentsState.documents = [
+      {
+        id: object,
+        created_at: '',
+        updated_at: '',
+        deleted_at: null,
+        properties: { parent: owner },
+      },
+    ]
+    try {
+      const state = blockChecklistForSection(object)
+      expect(state?.sourceId).toBe(owner)
+      expect(state?.entries.view).toBe(true)
+      expect(
+        await setChecklistList(object, [{ $ref: 'e1' as DocumentId }]),
+      ).toBe(false)
+      expect(first.sent).toHaveLength(0)
+    } finally {
+      documentsState.documents = []
+    }
   })
 })
 
@@ -405,12 +578,11 @@ describe('an entry stored pointing at a page', () => {
         item.label,
         item.done,
         item.loaded,
-        item.entryBlock,
       ]),
     ).toEqual([
-      ['e1', '<p>One</p>', false, true, true],
-      ['e2', '<p>Own</p>', true, true, true],
-      ['e3', '', false, true, true],
+      ['e1', '<p>One</p>', false, true],
+      ['e2', '<p>Own</p>', true, true],
+      ['e3', '', false, true],
     ])
 
     await toggleChecklist(row('e3'), checklist)
@@ -419,14 +591,6 @@ describe('an entry stored pointing at a page', () => {
     expect(copy.sent).toHaveLength(1)
     expect(JSON.parse(copy.document.references())).toEqual({})
     expect(made).toEqual({ local: 0, batches: 0 })
-  })
-
-  // FR-CHECK-091: an entry block points at no page, so it has no editor.
-  it('opens no editor for an entry block', () => {
-    checklistPage(['<p>One</p>'])
-    checklistEntryEditorState.checklistEntryEditor = null
-    openEditChecklistEntryEditor(row('e1'))
-    expect(checklistEntryEditorState.checklistEntryEditor).toBeNull()
   })
 })
 

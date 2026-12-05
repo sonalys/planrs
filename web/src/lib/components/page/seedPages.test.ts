@@ -212,7 +212,6 @@ describe('seed page rendering', () => {
       draft: null,
       supported: true,
       labelName: 'Checklist item',
-      editor: null,
       dragKey: null,
       drop: null,
       dropActive: false,
@@ -232,7 +231,6 @@ describe('seed page rendering', () => {
       onToggle: vi.fn(),
       onIndent: vi.fn(),
       onSaveLabel: vi.fn(),
-      onEdit: vi.fn(),
       onRemove: vi.fn(),
       onEnterItem: vi.fn(),
       onDraftEnter: vi.fn(),
@@ -248,7 +246,6 @@ describe('seed page rendering', () => {
       onSlotDragOver: vi.fn(),
       onSlotDrop: vi.fn(),
       onReorderKeydown: vi.fn(),
-      editorPanel: vi.fn(),
     })
 
     expect(

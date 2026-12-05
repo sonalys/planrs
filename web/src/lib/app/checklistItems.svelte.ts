@@ -1,30 +1,18 @@
-import { withDocumentSocket } from '@/lib/api/documentSockets'
 import { errorText } from '@/lib/api/wasm'
-import { richTextToPlainText } from '@/lib/editor/richText'
 import {
-  checklistDoneProperty,
-  checklistEntryPathIsProperty,
   checklistEntryValue,
   type ChecklistItemState,
-  checklistPropertyValue,
   checklistValueMatches,
 } from '@/lib/models/checklist'
 import { isChecklistView } from '@/lib/models/types'
 import { checklistItemCanWrite } from './access.svelte'
 import {
   checklistListFor,
-  refreshBlockChecklist,
-  setBlockChecklistEntryValue,
   setChecklistEntryFields,
   setChecklistList,
 } from './blockChecklists.svelte'
 import { beginChecklistDraft } from './checklistEntries.svelte'
-import {
-  checklistEntryEditorState,
-  closeChecklistEntryEditor,
-} from './checklistEntryEditor.svelte'
 import { checklistPasteState } from './checklistPaste'
-import { documentsState } from './documents.svelte'
 import { noticesState, showWarning } from './notices.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 import {
@@ -73,46 +61,17 @@ class ChecklistItemsState {
 
 export const checklistItemsState = new ChecklistItemsState()
 
-async function updateChecklistValue(
+function updateChecklistValue(
   item: ChecklistItemState,
   path: string,
   value: unknown,
   force = false,
-  booleanProperty = false,
-): Promise<boolean> {
+): boolean {
   if (path === '') return false
   if (!checklistItemCanWrite(item)) return false
-  if (item.entryBlock) {
-    // DR-0060: a field of the entry's block, in one update of the page.
-    if (!force && checklistValueMatches(item, path, value)) return true
-    return setChecklistEntryFields(item.targetId, { [path]: value })
-  }
-  // A document entry writes its document.
-  const document = item.targetId
-  const isProperty = checklistEntryPathIsProperty(item, path)
-  const next =
-    isProperty && booleanProperty
-      ? checklistDoneProperty(value === true)
-      : isProperty
-        ? checklistPropertyValue(item, path, value)
-        : value
-  if (!force && checklistValueMatches(item, path, next)) return true
-  try {
-    await withDocumentSocket(
-      document,
-      (checklistDocument, checklistSocket) => {
-        const update = isProperty
-          ? checklistDocument.setProperty(path, JSON.stringify(next))
-          : checklistDocument.setSection(path, JSON.stringify(next))
-        if (update.length > 0) checklistSocket.sendUpdate(update)
-      },
-      isProperty ? 'properties' : path,
-    )
-    return true
-  } catch (error) {
-    noticesState.editorError = errorText(error)
-    return false
-  }
+  // DR-0060: a field of the entry's block, in one update of the page.
+  if (!force && checklistValueMatches(item, path, value)) return true
+  return setChecklistEntryFields(item.targetId, { [path]: value })
 }
 
 export function addChecklistItemAfter(
@@ -133,35 +92,16 @@ export async function toggleChecklist(
 ): Promise<void> {
   if (item.mapping.done === '' || isReadOnlyView(sectionId)) return
   const path = item.mapping.done
-  // FR-CHECK-058: the row shows its new state at once; the write follows.
-  const show = (done: boolean) => {
-    if (!sectionId || !checklistItemCanWrite(item)) return
-    const isProperty = checklistEntryPathIsProperty(item, path)
-    setBlockChecklistEntryValue(
-      sectionId,
-      item.targetId,
-      path,
-      isProperty ? checklistDoneProperty(done) : done,
-      isProperty,
-    )
-  }
-  const set = async (done: boolean, force: boolean): Promise<boolean> => {
-    show(done)
-    if (await updateChecklistValue(item, path, done, force, true)) {
-      if (sectionId) await refreshBlockChecklist(sectionId, [item.targetId])
-      return true
-    }
-    // Not written: show what the entry holds again.
-    show(!done)
-    return false
-  }
-  if (await set(!item.done, false)) {
+  // FR-CHECK-058: the entry's field changes with the page, shown at once.
+  const set = (done: boolean, force: boolean): boolean =>
+    updateChecklistValue(item, path, done, force)
+  if (set(!item.done, false)) {
     pushPageHistory({
-      undo: async () => {
-        await set(item.done, true)
+      undo: () => {
+        set(item.done, true)
       },
-      redo: async () => {
-        await set(!item.done, true)
+      redo: () => {
+        set(!item.done, true)
       },
     })
   }
@@ -196,51 +136,22 @@ async function writeChecklistLabel(
   ) {
     return
   }
-  // DR-0060: an entry block holds its label as rich text, like
-  // `checklist_label`.
-  const ownLabel = item.entryBlock === true
-  const isProperty = checklistEntryPathIsProperty(item, item.mapping.label)
-  const next =
-    isProperty && !ownLabel && item.mapping.label !== 'checklist_label'
-      ? richTextToPlainText(value)
-      : value
-  // The editor reports HTML, so compare what would be stored: an untouched
-  // plain-text label must not be saved, refreshed, and pushed to history.
-  if (next === item.label) return
+  // DR-0060: an entry block holds its label as rich text.
+  const next = value
   const previous = item.values
     ? checklistEntryValue(item.values, item.mapping.label)
     : undefined
-  if (!(await updateChecklistValue(item, item.mapping.label, next))) return
-  const entry = [item.targetId]
-  if (sectionId) await refreshBlockChecklist(sectionId, entry)
+  if (!updateChecklistValue(item, item.mapping.label, next)) return
   if (previous !== undefined) {
     const path = item.mapping.label
     pushPageHistory({
-      undo: async () => {
-        await updateChecklistValue(item, path, previous, true)
-        if (sectionId) await refreshBlockChecklist(sectionId, entry)
+      undo: () => {
+        updateChecklistValue(item, path, previous, true)
       },
-      redo: async () => {
-        await updateChecklistValue(item, path, next, true)
-        if (sectionId) await refreshBlockChecklist(sectionId, entry)
+      redo: () => {
+        updateChecklistValue(item, path, next, true)
       },
     })
-  }
-  if (isProperty && !ownLabel && item.mapping.label === 'title') {
-    const title = typeof next === 'string' ? next : ''
-    const document = item.targetId
-    documentsState.pageTitles = {
-      ...documentsState.pageTitles,
-      [document]: title,
-    }
-    documentsState.documents = documentsState.documents.map((summary) =>
-      summary.id === document
-        ? {
-            ...summary,
-            properties: { ...summary.properties, title },
-          }
-        : summary,
-    )
   }
 }
 
@@ -281,12 +192,6 @@ export async function removeChecklistItem(
         )
       },
     })
-  }
-  if (
-    checklistEntryEditorState.checklistEntryEditor?.mode === 'edit' &&
-    checklistEntryEditorState.checklistEntryEditor.key === item.key
-  ) {
-    closeChecklistEntryEditor()
   }
   // Keep the item document so undo can restore the reference without
   // recreating its label and checked state.

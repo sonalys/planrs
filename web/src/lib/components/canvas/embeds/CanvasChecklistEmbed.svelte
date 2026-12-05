@@ -1,9 +1,12 @@
 <script lang="ts">
-  import PageChecklistEntryEditor from '@/lib/components/app/PageChecklistEntryEditor.svelte'
   import ChecklistBlock from '@/lib/components/page/ChecklistBlock.svelte'
   import { accessState, checklistItemCanWrite } from '@/lib/app/access.svelte'
   import { authState } from '@/lib/app/auth.svelte'
-  import { blockChecklistItems } from '@/lib/app/blockChecklists.svelte'
+  import {
+    blockChecklistItems,
+    linkedChecklistPage,
+  } from '@/lib/app/blockChecklists.svelte'
+  import { retainViewSource } from '@/lib/app/viewSources.svelte'
   import {
     backspaceEmptyChecklistEntry,
     beginChecklistDraft,
@@ -15,10 +18,6 @@
     navigateChecklistDraft,
     setChecklistDraftLabel,
   } from '@/lib/app/checklistEntries.svelte'
-  import {
-    checklistEntryEditorState,
-    openEditChecklistEntryEditor,
-  } from '@/lib/app/checklistEntryEditor.svelte'
   import {
     addChecklistItemAfter,
     checklistItemsState,
@@ -54,7 +53,7 @@
     openUserProfile,
   } from '@/lib/app/routing.svelte'
   import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
-  import { keepWheelInContent, liftToTopLayer } from './embedScroll'
+  import { keepWheelInContent } from './embedScroll'
 
   /**
    * The content of a checklist block object on a canvas (FR-CANVAS-182,
@@ -68,7 +67,13 @@
   let { ctx }: { ctx: CanvasEmbedContext } = $props()
 
   const id = $derived(ctx.objectId as string)
-  const readOnly = $derived(!ctx.canWrite)
+  // FR-CANVAS-206: an object another page owns is read from that page, kept
+  // open while it is shown, and is read only here.
+  const linkedPage = $derived(ctx.inView ? null : linkedChecklistPage(id))
+  $effect(() => {
+    if (linkedPage) return retainViewSource(linkedPage)
+  })
+  const readOnly = $derived(!ctx.canWrite || linkedPage !== null)
   const items = $derived(blockChecklistItems(id))
   const draft = $derived(
     checklistEntriesState.checklistDraft?.sectionId === id
@@ -85,14 +90,6 @@
     beginChecklistDraft(items.at(-1)?.targetId ?? null, id)
   }
 </script>
-
-{#snippet editorPanel()}
-  <!-- The entry editor is placed against the window; in the canvas's scaled
-       world it is lifted into the top layer to be (DR-0057). -->
-  <div class="canvas-embed-layer" use:liftToTopLayer>
-    <PageChecklistEntryEditor />
-  </div>
-{/snippet}
 
 <!-- The scroll box is a named region the keyboard can reach and scroll; the
      element names the virtual section, so moves between entries stay inside
@@ -111,7 +108,6 @@
     {draft}
     supported={checklistItemsState.checklistSupported}
     labelName={checklistItemsState.checklistLabelName}
-    editor={checklistEntryEditorState.checklistEntryEditor}
     dragKey={checklistReorderState.checklistDragKey}
     drop={checklistReorderState.checklistDrop}
     dropActive={!readOnly && checklistReorderState.checklistDragSection === id}
@@ -134,7 +130,6 @@
     {loadReferenceTarget}
     onToggle={(item) => void toggleChecklist(item, id)}
     onSaveLabel={(item, html) => void saveChecklistLabel(item, html, id)}
-    onEdit={openEditChecklistEntryEditor}
     onRemove={(item) => void removeChecklistItem(item, id)}
     onCutSelection={(removed, trimmed) =>
       cutChecklistSelection(removed, trimmed, id)}
@@ -157,7 +152,6 @@
     onSlotDrop={(event, slotIndex) => dropChecklistSlot(event, id, slotIndex)}
     onReorderKeydown={(event, key) =>
       handleChecklistReorderKeydown(event, key, id)}
-    {editorPanel}
   />
   {#if canAdd}
     <!-- FR-CANVAS-182: the box has no line after it to press Enter on, so
@@ -223,19 +217,5 @@
   .canvas-checklist-add:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
-  }
-
-  /* A zero-sized anchor in the top layer: the panel inside it places itself
-     against the window. */
-  .canvas-embed-layer:global([popover]) {
-    position: fixed;
-    inset: 0 auto auto 0;
-    inline-size: 0;
-    block-size: 0;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    background: none;
-    overflow: visible;
   }
 </style>

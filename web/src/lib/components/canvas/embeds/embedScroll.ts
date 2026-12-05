@@ -37,21 +37,3 @@ export function keepWheelInContent(node: HTMLElement) {
     },
   }
 }
-
-/**
- * DR-0057: a panel a block's content opens (the checklist entry editor) is
- * placed against the window with fixed positioning. Inside the canvas's
- * scaled world that would place it against the world instead, so the
- * element is lifted into the top layer, where it is drawn against the
- * window again. Without the Popover API it stays where it is.
- */
-export function liftToTopLayer(node: HTMLElement) {
-  if (typeof node.showPopover !== 'function') return {}
-  node.setAttribute('popover', 'manual')
-  try {
-    node.showPopover()
-  } catch {
-    node.removeAttribute('popover')
-  }
-  return {}
-}

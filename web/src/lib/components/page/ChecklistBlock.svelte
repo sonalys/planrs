@@ -4,16 +4,13 @@
     unmount,
     untrack,
     type ComponentProps,
-    type Snippet,
   } from 'svelte'
   import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
   import { richTextToPlainText } from '@/lib/editor/richText'
   import type {
     ChecklistDraft,
-    ChecklistEntryEditor,
     ChecklistItemState,
   } from '@/lib/models/checklist'
-  import { REDACTED_REASON, REDACTED_REFERENCE } from '@/lib/models/references'
   import {
     CHECKLIST_CLIPBOARD_MIME,
     type ChecklistClipboardEntry,
@@ -56,7 +53,6 @@
     draft: ChecklistDraft | null
     supported: boolean
     labelName: string
-    editor: ChecklistEntryEditor | null
     dragKey: string | null
     drop: { index: number } | null
     dropActive: boolean
@@ -84,7 +80,6 @@
     onToggle: (item: ChecklistItemState) => void
     onIndent: (item: ChecklistItemState, direction: -1 | 1) => void
     onSaveLabel: (item: ChecklistItemState, html: string) => void
-    onEdit: (item: ChecklistItemState) => void
     onRemove: (item: ChecklistItemState) => void
     /**
      * A cut removed whole entries and trimmed other labels. The page applies
@@ -120,7 +115,6 @@
     onSlotDragOver: (event: DragEvent, index: number) => void
     onSlotDrop: (event: DragEvent, index: number) => void
     onReorderKeydown: (event: KeyboardEvent, key: string) => void
-    editorPanel: Snippet
   }
 
   let {
@@ -128,7 +122,6 @@
     draft,
     supported,
     labelName,
-    editor,
     dragKey,
     drop,
     dropActive,
@@ -149,7 +142,6 @@
     onToggle,
     onIndent,
     onSaveLabel,
-    onEdit,
     onRemove,
     onCutSelection,
     onEnterItem,
@@ -168,7 +160,6 @@
     onSlotDragOver,
     onSlotDrop,
     onReorderKeydown,
-    editorPanel,
   }: Props = $props()
 
   let checklistElement = $state<HTMLDivElement | null>(null)
@@ -219,7 +210,6 @@
     drop: { index: number } | null
     dropActive: boolean
     reorderable: boolean
-    editor: ChecklistEntryEditor | null
   }
 
   let latest: LatestRows = {
@@ -232,7 +222,6 @@
     drop: null,
     dropActive: false,
     reorderable: true,
-    editor: null,
   }
 
   function refreshLatest(): void {
@@ -246,7 +235,6 @@
       drop,
       dropActive,
       reorderable,
-      editor,
     }
   }
 
@@ -258,15 +246,10 @@
     return canWriteSource() && itemCanWrite(item)
   }
 
-  function isRedacted(item: ChecklistItemState): boolean {
-    return item.label === REDACTED_REFERENCE
-  }
-
   function rowProps(item: ChecklistItemState) {
     return {
       row: rowStates.get(item.key) as ChecklistRowState,
       onSaveLabel,
-      onEdit,
       onRemove,
       onEnterItem,
       onBackspaceEmptyItem,
@@ -274,7 +257,6 @@
       onPasteEntries,
       onFocusAdjacent,
       onRegisterSelectionHandle: registerSelectionHandle,
-      editorPanel,
     }
   }
 
@@ -305,11 +287,8 @@
     if (writable && latest.reorderable) li.dataset.touchDrag = 'hold'
     li.dataset.checked = String(item.done)
     li.classList.toggle('done', item.done)
-    li.classList.toggle('redacted', isRedacted(item))
     li.classList.toggle('dragging', dragKey === item.key)
-    li.title = isRedacted(item)
-      ? REDACTED_REASON
-      : item.error ?? ''
+    li.title = item.error ?? ''
 
     const checkbox = li.querySelector<HTMLInputElement>(
       ':scope > label > input[type="checkbox"]',
@@ -340,7 +319,6 @@
         drop: latest.drop,
         dropActive: latest.dropActive,
         reorderable: latest.reorderable,
-        editor: latest.editor,
         remoteSelections: latest.remoteSelections,
         referenceValues: latest.referenceValues,
         config: rowConfig,
@@ -552,9 +530,8 @@
     else delete li.dataset.touchDrag
     li.dataset.checked = String(item.done)
     li.classList.toggle('done', item.done)
-    li.classList.toggle('redacted', isRedacted(item))
     li.classList.toggle('dragging', dragging)
-    li.title = isRedacted(item) ? REDACTED_REASON : item.error ?? ''
+    li.title = item.error ?? ''
     if (checkbox) {
       checkbox.checked = item.done
       checkbox.disabled = !writable
@@ -591,7 +568,6 @@
     if (state.reorderable !== latest.reorderable) {
       state.reorderable = latest.reorderable
     }
-    if (state.editor !== latest.editor) state.editor = latest.editor
   }
 
   function updateSlots(): void {
@@ -849,8 +825,7 @@
       }
       event.preventDefault()
       event.stopPropagation()
-      if (action.dataset.rowAction === 'edit') onEdit(item)
-      else if (action.dataset.rowAction === 'remove') onRemove(item)
+      if (action.dataset.rowAction === 'remove') onRemove(item)
       return
     }
   }
@@ -941,17 +916,6 @@
         html: value.html,
         text: value.text,
         ...(item ? { indent: item.indent, done: item.done } : {}),
-        // FR-CHECK-040: an entry taken whole names its item so a paste can
-        // clone all of its data; a partly selected one pastes as its text.
-        ...(item && part.full && !item.entryBlock
-          ? {
-              reference: {
-                $ref: item.targetId,
-                label: item.mapping.label,
-                done: item.mapping.done,
-              },
-            }
-          : {}),
       }
     })
   }
@@ -997,7 +961,7 @@
     const parts = checklistClipboardParts()
     if (!parts) return false
     const writable = parts.filter((part) =>
-      part.writable && (part.full || !part.item?.labelIsReference),
+      part.writable,
     )
     if (writable.length === 0) return false
     if (!writeChecklistClipboard(data, parts)) return false
@@ -1040,7 +1004,7 @@
     removeCutParts(
       selectedLabelParts(range).filter(
         (part) =>
-          part.writable && (part.full || !part.item?.labelIsReference),
+          part.writable,
       ),
     )
   }

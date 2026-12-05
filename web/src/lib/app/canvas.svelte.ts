@@ -1,9 +1,18 @@
 import * as Y from 'yjs'
 import { writeCanvasOverlay } from '@/lib/collab/canvasObjects'
-import { PAGE_STRUCTURE_ORIGIN } from '@/lib/collab/pageBlocks'
+import {
+  type NewPageBlock,
+  PAGE_STRUCTURE_ORIGIN,
+} from '@/lib/collab/pageBlocks'
 import { ApiError } from '@/lib/api/client'
 import { readPageState, withDocumentSocket } from '@/lib/api/documentSockets'
-import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  errorText,
+  parseSnapshot,
+  readBlock,
+  readBlocksInside,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import {
   CANVAS_DEFAULTS,
@@ -36,6 +45,7 @@ import {
   CANVAS_BLOCK_PROPERTY,
   type CanvasBlockValue,
   canvasBlockStoredValue,
+  canvasChecklistCopy,
   readCanvasBlock,
 } from '@/lib/models/canvasBlock'
 import { planCanvasBlockCopy } from '@/lib/models/deepClone'
@@ -44,10 +54,15 @@ import {
   type DocumentId,
   isDocumentId,
   newDocumentId,
+  newSectionId,
   tryDocumentId,
 } from '@/lib/models/ids'
 import { partSource, propertyLabel } from '@/lib/models/properties'
-import type { CanvasSectionConfig, PageSectionEntry } from '@/lib/models/types'
+import type {
+  CanvasSectionConfig,
+  CoreBlock,
+  PageSectionEntry,
+} from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
 import {
   accessState,
@@ -67,7 +82,11 @@ import {
 } from './documents.svelte'
 import { canvasBlockPartIds } from './canvasSections.svelte'
 import { noticesState } from './notices.svelte'
-import { flushCollabUpdates, pageDocumentState } from './pageDocument.svelte'
+import {
+  flushCollabUpdates,
+  pageDocumentState,
+  writePageBlocks,
+} from './pageDocument.svelte'
 import { pushPageHistory } from './pageHistory'
 import {
   findPageSection,
@@ -548,24 +567,89 @@ interface DetachedObject {
   order: number
   trashed?: boolean
   parts?: DocumentId[]
+  /**
+   * FR-CANVAS-203: the blocks of the page a checklist object took with it
+   * (its checklist block and entries), read whole, to add back.
+   */
+  blocks?: NewPageBlock[]
 }
 
 /**
- * FR-CANVAS-186: `entries` with the block object parts a later removal of
- * the same objects trashed added to theirs, so the next undo brings back
- * those as well.
+ * FR-CANVAS-186, FR-CANVAS-203: `entries` with the block object parts a
+ * later removal of the same objects trashed added to theirs, and the blocks
+ * of the page it took as they were then, so the next undo brings back those
+ * as well.
  */
 function withParts(
   entries: readonly DetachedObject[],
   again: readonly DetachedObject[],
 ): DetachedObject[] {
-  const later = new Map(again.map(({ id, parts }) => [id, parts ?? []]))
+  const later = new Map(again.map((entry) => [entry.id, entry]))
   return entries.map((entry) => {
+    const next = later.get(entry.id)
     const parts = [
-      ...new Set([...(entry.parts ?? []), ...(later.get(entry.id) ?? [])]),
+      ...new Set([...(entry.parts ?? []), ...(next?.parts ?? [])]),
     ]
-    return parts.length > 0 ? { ...entry, parts } : entry
+    const blocks = next?.blocks ?? entry.blocks
+    return {
+      ...entry,
+      ...(parts.length > 0 ? { parts } : {}),
+      ...(blocks ? { blocks } : {}),
+    }
   })
+}
+
+/**
+ * A block of the page and every block inside it, read whole, as `addBlocks`
+ * adds them back: each before what lies inside it, in order.
+ */
+function blockTree(
+  document: WasmCrdtDocument,
+  block: CoreBlock,
+  parent: string,
+): NewPageBlock[] {
+  const { parent: _parent, ...whole } = block
+  return [
+    { block: whole, parent },
+    ...readBlocksInside(document, block.id).flatMap((inner) =>
+      blockTree(document, inner, block.id),
+    ),
+  ]
+}
+
+/**
+ * FR-CANVAS-203: take the checklist blocks of checklist objects `ids` of the
+ * canvas `sectionId` out of the page, each with its entries, in one update.
+ * Resolves to the blocks each took, read whole, to add back.
+ */
+function removeObjectChecklists(
+  sectionId: string,
+  ids: readonly DocumentId[],
+): Map<DocumentId, NewPageBlock[]> {
+  const taken = new Map<DocumentId, NewPageBlock[]>()
+  const document = pageDocumentState.crdt
+  if (!document) return taken
+  for (const id of ids) {
+    const block = readBlock(document, id)
+    if (block?.type !== 'checklist' || block.parent !== sectionId) continue
+    taken.set(id, blockTree(document, block, sectionId))
+  }
+  if (taken.size === 0) return taken
+  const removed = writePageBlocks((page, made) =>
+    made(page.removeBlockTrees(JSON.stringify([...taken.keys()]))),
+  )
+  return removed ? taken : new Map()
+}
+
+/**
+ * FR-CANVAS-203, FR-CANVAS-204: add blocks to the page in one update: the
+ * checklist blocks and entries of checklist objects put back or copied.
+ */
+function addObjectBlocks(blocks: readonly NewPageBlock[]): void {
+  if (blocks.length === 0) return
+  writePageBlocks((page, made) =>
+    made(page.addBlocks(JSON.stringify(blocks))),
+  )
 }
 
 /** List objects in a canvas again, restoring the ones that were deleted. */
@@ -589,6 +673,8 @@ async function attachObjects(
     sectionId,
     Object.fromEntries(entries.map(({ id, order }) => [id, order])),
   )
+  // FR-CANVAS-203: a checklist object's entries come back with it.
+  addObjectBlocks(entries.flatMap(({ blocks }) => blocks ?? []))
 }
 
 /**
@@ -627,6 +713,16 @@ async function detachObjects(
     Object.fromEntries(entries.map(({ id }) => [id, null])),
   )
   if (!saved) return []
+  // FR-CANVAS-203: a checklist object's entries go with it, in the same
+  // step of the page's history.
+  const taken = removeObjectChecklists(
+    sectionId,
+    entries.map(({ id }) => id),
+  )
+  for (const entry of entries) {
+    const blocks = taken.get(entry.id)
+    if (blocks) entry.blocks = blocks
+  }
   if (canvasState.linkEditor?.objectId && gone.has(canvasState.linkEditor.objectId))
     canvasState.linkEditor = null
   for (const part of parts) {
@@ -664,11 +760,14 @@ async function detachObjects(
 /**
  * FR-CANVAS-187: the documents made with copies of block objects, in the
  * same batch: their clone operations, and the `source` of each that names
- * the object it is a part of (a row of a table object).
+ * the object it is a part of (a row of a table object). FR-CANVAS-204: the
+ * blocks of the page that give copies of checklist objects their entries,
+ * added once the copies are listed.
  */
 interface ObjectParts {
   operations: DocumentBatchOperation[]
   sources: ReadonlyMap<DocumentId, string>
+  blocks?: readonly NewPageBlock[]
 }
 
 /**
@@ -763,6 +862,9 @@ async function createObjects(
     tableDataState.tableDocValues = values
     return []
   }
+  // FR-CANVAS-204: the copies of checklist objects get their entries; the
+  // undo of the creation takes them with the objects (FR-CANVAS-203).
+  addObjectBlocks(parts.blocks ?? [])
   let entries: DetachedObject[] = planned.map(({ id }, offset) => ({
     id,
     order: first + offset + 1,
@@ -868,6 +970,7 @@ export async function duplicateCanvasObjects(
   const parts = {
     operations: [] as DocumentBatchOperation[],
     sources: new Map<DocumentId, string>(),
+    blocks: [] as NewPageBlock[],
   }
   const groupCopies = new Map<string, string>()
   for (const ref of sources) {
@@ -919,10 +1022,24 @@ export async function duplicateCanvasObjects(
       copy[axis] = canvasStoredValue(axis, value + offset)
     }
     const copyId = copyOf.get(ref) as DocumentId
-    // FR-CANVAS-187: the copy of a table or checklist object gets copies of
-    // the documents that are parts of the original, made with it.
+    // FR-CANVAS-187: the copy of a table object gets copies of the
+    // documents that are parts of the original, made with it.
     const block = readCanvasBlock(properties[CANVAS_BLOCK_PROPERTY])
-    if (block?.type === 'table' || block?.type === 'checklist') {
+    if (block?.type === 'checklist') {
+      // FR-CANVAS-204: and a checklist object's copy copies of its entries,
+      // inside a checklist block of its own on this canvas.
+      copy[CANVAS_BLOCK_PROPERTY] = canvasBlockStoredValue(block)
+      const page = pageDocumentState.crdt
+      parts.blocks.push(
+        ...canvasChecklistCopy(
+          page ? readBlocksInside(page, ref) : [],
+          copyId,
+          sectionId,
+          newSectionId,
+        ),
+      )
+    }
+    if (block?.type === 'table') {
       const planned = await planBlockPartsCopy(ref, copyId, block)
       if (!planned) {
         noticesState.editorError = 'A block object could not be copied'

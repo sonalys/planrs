@@ -1,6 +1,10 @@
 # DR-0054: Redaction means a denial; a lost connection is not one
 
-Status: accepted (2026-12-03); supersedes the offline rule of DR-0011
+Status: accepted (2026-12-03); supersedes the offline rule of DR-0011. Its
+checklist-entry rules (`FR-CHECK-063`–`065`) are withdrawn by
+[DR-0068](0068-values-stored-in-our-own-format.md) package 6a-1b: no entry
+is a document of its own, and an entry block is never redacted on its own
+(`FR-CHECK-093`)
 
 ## Context
 
@@ -182,7 +186,9 @@ stands.
   `PageViewTableCell.svelte`, `web/src/lib/components/editor/RichTextEditor.svelte`,
   and `.reference-offline`, `.property-reference-offline`, and
   `.offline-checklist-label` in `web/src/app.css` — how the state is drawn,
-  at 4.5:1 contrast or more in both themes.
+  at 4.5:1 contrast or more in both themes. (History: the checklist entry's
+  offline label and `.offline-checklist-label` were removed with DR-0068
+  package 6a-1b, when no entry was a document left, `FR-CHECK-093`.)
 - `web/src/lib/models/referenceAccess.test.ts`,
   `web/src/lib/app/referenceMetadata.svelte.test.ts`,
   `web/src/lib/app/blockChecklists.svelte.test.ts`,

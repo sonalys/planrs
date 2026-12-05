@@ -25,7 +25,6 @@ import { authState, handleUnauthorized, loadInvitation } from './auth.svelte'
 import { automationsRoute, showAutomations } from './automations.svelte'
 import { cellSetupState } from './cellSetup.svelte'
 import { checklistEntriesState } from './checklistEntries.svelte'
-import { closeChecklistEntryEditor } from './checklistEntryEditor.svelte'
 import { connectionState, workspace } from './connection.svelte'
 import { documentsState, pageTitle, userLabel } from './documents.svelte'
 import { layoutState } from './layout.svelte'
@@ -450,7 +449,6 @@ export function syncRouteHash() {
 export async function selectPage(id: DocumentId): Promise<void> {
   const folderId = workspaceIndexState.pageFolderMap[id]
   if (folderId) routingState.selectedFolderId = folderId
-  closeChecklistEntryEditor()
   checklistEntriesState.checklistDraft = null
   tableCellsState.tableCellEdit = null
   tableColumnsState.tableColumnEditor = null

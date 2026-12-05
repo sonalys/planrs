@@ -45,7 +45,6 @@ const blocks: PageClipboardBlock[] = [
         text: 'First',
         indent: 0,
         done: true,
-        reference: { $ref: ROW, label: 'title', done: 'done' },
       },
       { html: 'Sec', text: 'Sec', indent: 1, done: false },
     ],
@@ -180,7 +179,10 @@ describe('a copied canvas', () => {
         cloneTable: async (source) => source,
         cloneCanvas: async (source, sectionId) => {
           asked.push(source, sectionId)
-          return { ...source, objects: [{ $ref: copy }, { $ref: SOURCE }] }
+          return {
+            canvas: { ...source, objects: [{ $ref: copy }, { $ref: SOURCE }] },
+            inside: [],
+          }
         },
       },
     )

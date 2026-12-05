@@ -55,11 +55,6 @@
     login,
     submitSetup,
   } from './lib/app/auth.svelte'
-  import {
-    refreshBlockChecklistsOnNetworkChange,
-    stopBlockChecklistsOnPageChange,
-    syncBlockChecklists,
-  } from './lib/app/blockChecklists.svelte'
   import { installPageLifecycle, startApp } from './lib/app/boot'
   import { focusChecklistDraft } from './lib/app/checklistEntries.svelte'
   import { watchClipboardPaste } from './lib/app/checklistPaste'
@@ -160,10 +155,6 @@
   $effect(scheduleWorkspaceCache)
   $effect(paintRemoteSectionFocus)
   installPageLifecycle()
-  $effect(syncBlockChecklists)
-  // FR-CHECK-063: not available offline only while the network is offline.
-  $effect(refreshBlockChecklistsOnNetworkChange)
-  $effect(stopBlockChecklistsOnPageChange)
   $effect(focusChecklistDraft)
   $effect(syncTableData)
   $effect(stopTableDataOnPageChange)

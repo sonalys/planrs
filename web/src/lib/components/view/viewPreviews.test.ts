@@ -46,7 +46,6 @@ const {
   blockCountLabel,
   blockKindLabel,
   loadCanvasPreview,
-  loadChecklistPreview,
   loadEntryChecklistPreview,
   loadTablePreview,
   textPreviewLines,
@@ -63,86 +62,6 @@ function store(id: DocumentId, build: (document: WasmCrdtDocument) => void): voi
 describe('view source previews while offline', () => {
   beforeAll(async () => {
     await initWasm()
-  })
-
-  // FR-ACCESS-012
-  it('shows a checklist entry unknown offline as not available offline, and leaves out an unreadable one', async () => {
-    const page = newDocumentId()
-    const list = newDocumentId()
-    const [readable, offline, unreadable] = [newDocumentId(), newDocumentId(), newDocumentId()]
-    store(list, (document) =>
-      document.setSection(
-        'checklist',
-        JSON.stringify(
-          [readable, offline, unreadable].map(($ref) => ({
-            $ref,
-            properties: { label: 'title', done: 'done' },
-          })),
-        ),
-      ),
-    )
-    store(readable, (document) => document.setProperty('title', JSON.stringify('Read')))
-    access.visibility.set(readable, { visible: true, request: false, offline: false })
-    access.visibility.set(offline, { visible: false, request: false, offline: true })
-    access.visibility.set(unreadable, { visible: false, request: false, offline: false })
-    access.deniedUnderParent.add(unreadable)
-
-    const preview = await loadChecklistPreview(page, list)
-
-    expect(preview.entries.map((entry) => [entry.id, entry.label])).toEqual([
-      [readable, 'Read'],
-      [offline, OFFLINE_REFERENCE],
-    ])
-    expect(preview.total).toBe(3)
-  })
-
-  // DR-0067: an entry the list names twice is previewed once, at its first
-  // place, as a canvas's objects are.
-  it('previews an entry its list names twice once', async () => {
-    const page = newDocumentId()
-    const list = newDocumentId()
-    const [first, second] = [newDocumentId(), newDocumentId()]
-    const entry = ($ref: DocumentId) => ({ $ref, properties: { label: 'title', done: 'done' } })
-    store(list, (document) =>
-      document.setSection('checklist', JSON.stringify([entry(first), entry(second), entry(first)])),
-    )
-    for (const [id, title] of [
-      [first, 'First'],
-      [second, 'Second'],
-    ] as const) {
-      store(id, (document) => document.setProperty('title', JSON.stringify(title)))
-      access.visibility.set(id, { visible: true, request: false, offline: false })
-    }
-
-    const preview = await loadChecklistPreview(page, list)
-
-    expect(preview.entries.map((item) => [item.id, item.label])).toEqual([
-      [first, 'First'],
-      [second, 'Second'],
-    ])
-    expect(preview.total).toBe(2)
-  })
-
-  // FR-ACCESS-014
-  it('leaves out a checklist entry the local model denies under its list, not shown as not available offline', async () => {
-    const page = newDocumentId()
-    const list = newDocumentId()
-    const denied = newDocumentId()
-    store(list, (document) =>
-      document.setSection(
-        'checklist',
-        JSON.stringify([{ $ref: denied, properties: { label: 'title', done: 'done' } }]),
-      ),
-    )
-    // Unknown on its own, which offline alone would read as not available
-    // offline; under its list the local model denies it.
-    access.visibility.set(denied, { visible: false, request: false, offline: true })
-    access.deniedUnderParent.add(denied)
-
-    const preview = await loadChecklistPreview(page, list)
-
-    expect(preview.entries).toEqual([])
-    expect(preview.total).toBe(1)
   })
 
   // FR-ACCESS-012
@@ -391,7 +310,7 @@ describe('previews of blocks holding arbitrary values', () => {
   })
 
   // FR-SECTION-078, FR-SECTION-120 (DR-0067)
-  it('previews a list document, a table, a canvas, and text holding anything', async () => {
+  it('previews a table, a canvas, and text holding anything', async () => {
     const random = seededRandom(0x5eed0120)
     const [list, entry, object] = [
       newDocumentId(),
@@ -402,24 +321,6 @@ describe('previews of blocks holding arbitrary values', () => {
     for (let round = 0; round < 40; round += 1) {
       storeArbitrary(entry, next)
       storeArbitrary(object, next)
-      store(list, (document) => {
-        try {
-          document.setSection(
-            'checklist',
-            JSON.stringify([
-              { $ref: entry, properties: next() },
-              next(),
-              next(),
-            ]),
-          )
-        } catch {
-          document.setSection('checklist', JSON.stringify([{ $ref: entry }]))
-        }
-      })
-      const checklist = await loadChecklistPreview(newDocumentId(), list)
-      for (const shown of checklist.entries)
-        expect(typeof shown.label).toBe('string')
-
       for (const type of [
         'text',
         'heading',

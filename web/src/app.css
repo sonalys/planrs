@@ -6188,11 +6188,6 @@ progress.image-upload-spinner:indeterminate::-moz-progress-bar {
   align-items: center;
 }
 
-.checklist-row-editor {
-  flex: 1 0 100%;
-  width: 100%;
-}
-
 .check-row:hover {
   background: var(--hover);
 }
@@ -6282,26 +6277,10 @@ progress.image-upload-spinner:indeterminate::-moz-progress-bar {
   text-decoration: line-through;
 }
 
-.redacted-checklist-label {
-  padding: 3px 2px;
-  color: #2563eb;
-  font-size: 15px;
-  text-decoration: underline dotted;
-  cursor: help;
-}
-
 /* FR-CHECK-063: muted, not the redacted look; the text is the DOM's own. */
 .property-reference-offline {
   /* FR-ACCESS-012: muted, but at least 4.5:1 on the page in both themes. */
   color: color-mix(in oklab, var(--muted), var(--text) 20%);
-  cursor: help;
-}
-
-.offline-checklist-label {
-  padding: 3px 2px;
-  /* FR-ACCESS-012: muted, but at least 4.5:1 on the page in both themes. */
-  color: color-mix(in oklab, var(--muted), var(--text) 20%);
-  font-size: 15px;
   cursor: help;
 }
 
@@ -6343,77 +6322,6 @@ progress.image-upload-spinner:indeterminate::-moz-progress-bar {
 .row-action:hover {
   background: var(--hover);
   color: var(--bad);
-}
-
-.check-entry-props {
-  display: inline-grid;
-  place-items: center;
-}
-
-.check-row .row-action.check-entry-props:hover {
-  background: var(--hover);
-  color: var(--text);
-  opacity: 1;
-}
-
-.check-entry-props.active {
-  background: var(--accent-soft);
-  color: var(--accent);
-  opacity: 1;
-}
-
-.check-entry-mapping {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 8px;
-  margin: 2px 0 6px 40px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--page);
-}
-
-.check-entry-mapping.floating {
-  position: fixed;
-  z-index: 30;
-  margin: 0;
-  overflow: visible;
-  box-shadow: var(--shadow);
-}
-
-.check-entry-mapping label,
-.check-entry-mapping .checklist-page-field {
-  flex: 1 1 170px;
-  min-width: 170px;
-}
-
-.check-entry-mapping label {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  color: var(--muted);
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.check-entry-mapping .checklist-page-actions,
-.check-entry-mapping .checklist-page-new-property {
-  width: 100%;
-}
-
-.check-entry-mapping select {
-  min-width: 170px;
-  padding: 4px 6px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-  font-size: 12px;
-  text-transform: none;
-  letter-spacing: 0;
 }
 
 .table-add-column {

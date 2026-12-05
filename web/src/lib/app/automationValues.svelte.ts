@@ -418,34 +418,21 @@ function checklistEntries(sectionId: string): {
   // offered (FR-CHECK-074).
   const items = (checklist?.items ?? []).filter((item) => !item.foreign)
   const labels: Record<string, string> = { checked: 'checked', label: 'label' }
-  if (checklist?.entries && !checklist.entries.view) {
-    const entries = items.map((item, entryIndex) => ({
-      entryIndex,
-      item,
-      fields: {
-        checked: blockSlot(item.targetId, 'checked', 'boolean'),
-        label: blockSlot(item.targetId, 'label', 'string'),
-      },
-    }))
-    return { inPage: true, entries, template: { ...ENTRY_FIELDS }, labels }
+  // DR-0066: the entries of a checklist of the page, by the fields of their
+  // blocks; a view's are another page's and offered as none (FR-CHECK-089:
+  // no checklist is a list of other documents).
+  if (!checklist || checklist.entries.view) {
+    return { inPage: false, entries: [], template: { ...ENTRY_FIELDS }, labels }
   }
-  const loaded = items.filter((item) => item.loaded)
-  const withLabel = loaded.length > 0 && loaded.every((item) => item.labelIsProperty)
-  const entries = items.map((item, entryIndex) => {
-    const checked = slot(item.targetId, item.mapping.done, 'boolean')
-    const label = slot(item.targetId, item.mapping.label, 'string')
-    return {
-      entryIndex,
-      item,
-      fields: { checked, ...(item.labelIsProperty ? { label } : {}) },
-    }
-  })
-  const first = items[0]?.mapping ?? { done: 'done', label: 'title' }
-  const template: Record<string, Slot> = {
-    checked: slot(null, first.done, 'boolean'),
-    ...(withLabel ? { label: slot(null, first.label, 'string') } : {}),
-  }
-  return { inPage: false, entries, template, labels }
+  const entries = items.map((item, entryIndex) => ({
+    entryIndex,
+    item,
+    fields: {
+      checked: blockSlot(item.targetId, 'checked', 'boolean'),
+      label: blockSlot(item.targetId, 'label', 'string'),
+    },
+  }))
+  return { inPage: true, entries, template: { ...ENTRY_FIELDS }, labels }
 }
 
 /** The same place in a document: one property, and the same keys in it. */
@@ -494,7 +481,7 @@ export function listMembers(list: {
   if (section?.type === 'checklist') {
     const checklist = blockChecklistForSection(list.block)
     // DR-0066: entries that are blocks of the page, in their order.
-    if (checklist?.entries && !checklist.entries.view)
+    if (checklist && !checklist.entries.view)
       return checklist.entries.blocks
         // A block inside the checklist that is no entry is no member (FR-CHECK-074).
         .filter(isEntryBlock)

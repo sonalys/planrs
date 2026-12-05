@@ -55,10 +55,9 @@ objects; they build on
 
 ## Context
 
-A table keeps each row in a document of its own and a checklist does the same
-with each entry, so a row or an entry can carry properties, be shared, and be
-edited by two people without one overwriting the other. A canvas follows the
-same rule: the block only lists its objects, and every object is a document
+A table keeps each row in a document of its own, so a row can carry
+properties, be shared, and be edited by two people without one overwriting
+the other. A canvas follows the same rule: the block only lists its objects, and every object is a document
 that holds its own position, size, and looks. Because those are ordinary
 properties, any of them can instead be a reference to a property of another
 document, which is how an existing page appears on a canvas.
@@ -435,7 +434,8 @@ style panel for the selection, and zoom controls in a corner.
   shall leave the others as they are.
 - **FR-CANVAS-141** When a view on another page shows a canvas
   (`FR-SECTION-077`), the system shall draw that canvas's objects in its
-  stacking order at its height, and redraw them when the canvas changes, and
+  stacking order at its height, a checklist object with the entries the
+  viewed page holds for it, and redraw them when the canvas changes, and
   shall treat every viewer of the view as a reader (`FR-CANVAS-004`): no
   object can be added, moved, resized, restyled, edited, linked, or removed
   through the view, and the canvas's height cannot be changed from it.
@@ -462,8 +462,9 @@ style panel for the selection, and zoom controls in a corner.
 ### Copies
 
 - **FR-CANVAS-040** When a page is duplicated, the system shall give the copy
-  its own copies of the objects that are parts of its canvases, and shall keep
-  any other listed document shared.
+  its own copies of the objects that are parts of its canvases, with the
+  entries of their checklist objects (`FR-CANVAS-204`), and shall keep any
+  other listed document shared.
 - **FR-CANVAS-041** When a selection that wholly covers a canvas is copied and
   pasted, the system shall insert a canvas with its own copies of the parts of
   the copied canvas; a canvas only partly inside a selection shall not be
@@ -639,7 +640,11 @@ style panel for the selection, and zoom controls in a corner.
   inside the object when it does not fit.
 - **FR-CANVAS-182** A checklist object shall be a checklist a writer edits
   in place as a checklist block (`FR-CHECK`), scrolling inside the object
-  when it does not fit.
+  when it does not fit. Its entries shall be entry blocks of the page inside
+  a `checklist` block that carries the object's id and lies inside the
+  canvas block, made with the object's first entry; the object's value
+  names no list (`FR-CHECK-089`), and an object stored naming one shows the
+  entry blocks inside its checklist block, none at first (`FR-CHECK-090`).
 - **FR-CANVAS-183** A view object shall show one block of another page, read
   only and following its changes, as a view block does (`FR-SECTION-077`);
   until its block is chosen it shall offer a writer the view's block picker.
@@ -653,13 +658,48 @@ style panel for the selection, and zoom controls in a corner.
   whose value is linked to that property (`FR-CANVAS-052`), shown and edited
   as in `FR-CANVAS-184`, read only when the viewer cannot write that page.
 - **FR-CANVAS-186** When a block object is taken off a canvas, the system
-  shall move the documents that are parts of it (a table's rows, a
-  checklist's list) to the trash in the same step, and undo shall bring them
-  back.
+  shall move the documents that are parts of it (a table's rows) to the
+  trash in the same step, and undo shall bring them back; a checklist
+  object's entries go as `FR-CANVAS-203` says.
 - **FR-CANVAS-187** When a block object is duplicated, its canvas is copied
   and pasted, or its page is duplicated, the copy shall get its own copies of
-  the documents that are parts of it, and shall share the image, the link,
+  the documents that are parts of it (a table's rows) and of a checklist
+  object's entries (`FR-CANVAS-204`), and shall share the image, the link,
   and the viewed block with the original.
+- **FR-CANVAS-203** When a writer takes a checklist object off a canvas,
+  the system shall remove its checklist block and entries from the page in
+  the same step of the page's history, and an undo of that step shall bring
+  them back with their labels, checked states, indentation, and order.
+  When another person changes the checklist at the same time, the system
+  shall keep both changes and drop no entry: an entry another person adds
+  while the object is removed shall be shown at the top of the page, on
+  both devices, until an undo of the removal brings the checklist back with
+  that entry inside it; and a checklist block that reaches the remover only
+  after the removal (made with the object's first entry, offline or not yet
+  heard) shall stay inside the canvas, which no longer lists the object, so
+  no canvas draws it, while the page's automations still read it as a
+  checklist of the page.
+- **FR-CANVAS-204** When a checklist object is duplicated, its canvas is
+  copied and pasted, or its page is duplicated, the copy shall get entries
+  of its own, with the original's labels, checked states, indentation, and
+  order, and changing an entry of one shall leave the other unchanged.
+- **FR-CANVAS-205** When two people add the first entry of one checklist
+  object at the same time, the system shall show one checklist holding both
+  entries once each device has the other's. When one person removes the
+  canvas while another adds the first entry of one of its checklist
+  objects, the system shall keep both changes: the checklist, its canvas
+  gone, shall be shown as a checklist of the page, at the same place on
+  every device.
+- **FR-CANVAS-206** When a canvas lists a checklist object that another
+  page owns (an object a pasted canvas shares with the page it came from,
+  `FR-CANVAS-041`), the system shall show that page's entries of it, read
+  only, and follow their changes, as a view of that checklist does, and
+  shall write nothing to this page or that one through it.
+- **FR-CANVAS-207** When a writer adds the first entry of a checklist
+  object whose canvas the page no longer holds (another person removed it
+  meanwhile), the system shall refuse the entry, write nothing, and tell
+  the writer which entry could not be added (`FR-CHECK-057`), instead of
+  dropping it without a word.
 - **FR-CANVAS-188** While the viewer cannot write the page, or the canvas is
   shown in a view on another page, a block object's content shall change
   nothing: no cell, entry, value, address, or chosen block can be changed
@@ -972,8 +1012,14 @@ style panel for the selection, and zoom controls in a corner.
   typed into a link object shows its preview.
 - `FR-CANVAS-181`, `FR-CANVAS-182` — `canvasSections.svelte.test.ts` makes
   table and checklist objects sections of their own, routes their saves to
-  the object, makes a canvas table's new row a part of the object, and syncs
-  a canvas checklist's list; `CanvasTableEmbed.test.ts` and
+  the object, makes a canvas table's new row a part of the object, and reads
+  no list an old checklist object names; `checklistEntryBlocks.test.ts` ("a
+  canvas checklist object") shows no entries for an object stored naming a
+  list, writes its first entry with its checklist block, inside the canvas,
+  in one update and with no document, and reads the entries from that
+  block; `canvasBlocks.svelte.test.ts` adds a checklist object as
+  `{ type: 'checklist' }`; `canvasBlock.test.ts` reads that value and an
+  object stored naming a list as it; `CanvasTableEmbed.test.ts` and
   `CanvasChecklistEmbed.test.ts` offer a writer the table's and the
   checklist's controls; running app: a cell edited in a canvas table is kept
   after a reload.
@@ -988,16 +1034,61 @@ style panel for the selection, and zoom controls in a corner.
   locks a linked value the viewer cannot write; `canvas.svelte.test.ts` stores
   an own and a linked value and adds a list object from a page's list
   property; running app: items added to a list object.
-- `FR-CANVAS-186` — `canvas.svelte.test.ts` trashes a table object's rows and
-  a checklist object's list with it and restores them on undo and redo;
+- `FR-CANVAS-186` — `canvas.svelte.test.ts` trashes a table object's rows
+  with it and restores them on undo and redo;
   `canvasSections.svelte.test.ts` lists the parts.
 - `FR-CANVAS-187` — `canvas.svelte.test.ts` (duplicate, and a pasted canvas
   through `pastePageBlocks`) and `deepClone.test.ts` (page duplication) copy
-  a table object's rows and a checklist object's list in the batch that
-  copies the object, and share the rest.
+  a table object's rows in the batch that copies the object, and share the
+  rest.
+- `FR-CANVAS-203` — `canvas.svelte.test.ts` ("removes a checklist object's
+  entries with it in one step") removes the object's checklist block and
+  entries in the removal's one step, an undo puts them back as they were
+  (labels, ticks, indents, order), a redo removes them again; the undo of a
+  duplicate takes the copy's entries (`removeObjectChecklists` and
+  `addObjectBlocks` in `canvas.svelte.ts`). In `src/crdt.rs`,
+  `a_canvas_checklist_holds_entries_and_is_no_page_block` removes them with
+  the canvas block's tree; with another person's change at the same time,
+  `an_entry_added_to_a_removed_canvas_checklist_surfaces_until_undo` shows
+  the added entry at the top of the page until the undo puts it back inside
+  the checklist, and
+  `a_checklist_made_while_its_object_is_removed_stays_unlisted_in_the_canvas`
+  keeps the checklist inside the canvas, read by the page's automations
+  (`read_entries_view`).
+- `FR-CANVAS-204` — `canvas.svelte.test.ts` gives a duplicated checklist
+  object copies of its entries under new ids inside a checklist block keyed
+  to the copy, the original unchanged, and gives the checklist object of a
+  pasted canvas copies of the entries read from the page it was copied from
+  (`canvasChecklistCopy` in `canvasBlock.ts`, `cloneCanvasForPaste` in
+  `pageSections.svelte.ts`); `deepClone.test.ts` keys a duplicated page's
+  canvas checklist block to the copy of its object, with its entries, and
+  leaves no empty checklist block of the original in the copy.
+- `FR-CANVAS-207` — `checklistEntryBlocks.test.ts` ("refuses a first
+  entry into a canvas the page no longer holds") shows "Could not add" with
+  the entry's text and sends no update: `writeEntryChecklist` in
+  `blockChecklists.svelte.ts` refuses the write when the page's copy does
+  not show the canvas. The core's `add_blocks` keeps leaving a block whose
+  parent is not shown out without a refusal, which the workspace index
+  relies on (`FR-INDEX-019`).
+- `FR-CANVAS-206` — `checklistEntryBlocks.test.ts` ("reads an object
+  another page owns from that page, read only, and writes nothing") reads
+  it from its owner's page as a view and refuses a write
+  (`linkedChecklistPage` in `blockChecklists.svelte.ts`);
+  `CanvasChecklistEmbed.svelte` keeps the owner's page open while the
+  object is shown and draws it read only.
+- `FR-CANVAS-205` — in `src/crdt.rs`,
+  `two_first_entries_of_a_canvas_checklist_show_one_checklist`, and
+  `checklistEntryBlocks.test.ts` ("a canvas checklist object") through the
+  app's writers: two devices that each add the checklist block with their
+  first entry show one checklist holding both entries. In `src/crdt.rs`,
+  `a_first_entry_into_a_removed_canvas_surfaces_as_a_page_checklist`: a
+  first entry written while another device removes the canvas shows its
+  checklist at the top of the page, the same on both.
 - `FR-CANVAS-188` — `CanvasBlock.test.ts` hands `canWrite` false to the
   content of a reader, a view, and a locked object; each embed's test draws
-  it read-only.
+  it read-only; `canvasSections.svelte.test.ts` finds a block object of a
+  canvas a view shows read only to the checklist writers
+  (`isReadOnlyView` in `pageSections.svelte.ts`).
 - `FR-CANVAS-189` — `CanvasBlock.test.ts` ignores Delete, Backspace, a tool
   letter, the arrows, Enter, and Ctrl+A inside the content, and returns the
   focus and the selection on an Escape the content does not use.

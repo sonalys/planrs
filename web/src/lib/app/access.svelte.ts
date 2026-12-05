@@ -27,7 +27,6 @@ import { LINK_UNAVAILABLE } from '@/lib/models/references'
 import type { AccessRelation, DocumentSummary } from '@/lib/models/types'
 import { parseRoute } from '@/lib/navigation/router'
 import { authState, handleUnauthorized } from './auth.svelte'
-import { blockChecklistsState } from './blockChecklists.svelte'
 import { connectionState, workspace } from './connection.svelte'
 import {
   documentsState,
@@ -94,18 +93,9 @@ export function requirePageWrite(): boolean {
   return false
 }
 
-function checklistAccessTargets(): DocumentId[] {
-  const ids = new Set<DocumentId>()
-  for (const state of Object.values(blockChecklistsState.blockChecklists)) {
-    for (const annotation of state.annotations) ids.add(annotation.$ref)
-  }
-  return [...ids]
-}
-
 function accessDocumentMetas(
   source: DocumentSummary[] = documentsState.documents,
   extra: DocumentMetaJson[] = [],
-  checklists = true,
 ): DocumentMetaJson[] {
   const metas = new Map<string, DocumentMetaJson>()
   for (const document of source) {
@@ -118,15 +108,6 @@ function accessDocumentMetas(
         documentsState.selectedDocument.id,
         documentsState.selectedDocument.properties,
       ),
-    )
-  }
-  for (const id of checklists ? checklistAccessTargets() : []) {
-    metas.set(
-      id,
-      documentMeta(id, {
-        content_type: PAGE_CONTENT_TYPE,
-        parent: routingState.selectedId || undefined,
-      }),
     )
   }
   // Pages fetched on demand are fresh from the server, so they beat the
@@ -171,7 +152,7 @@ const folderAccessControl = $derived.by(() =>
   createDocumentAccessControl(
     authState.session?.role ?? (authState.publicMode ? 'public' : 'member'),
     accessState.accessRelations,
-    accessDocumentMetas(undefined, [], false),
+    accessDocumentMetas(undefined, []),
   ),
 )
 
@@ -421,57 +402,14 @@ function computeReferenceAccessControl(
       return undefined
     }
   }
-  const batch = parentId ? referenceAccessBatch(id, parentId) : []
-  const fresh = createAccessControl(
-    undefined,
-    undefined,
-    batch.length > 0
-      ? batch.map((other) =>
-          documentMeta(other, { content_type: PAGE_CONTENT_TYPE, parent: parentId }),
-        )
-      : extra,
-  )
+  const fresh = createAccessControl(undefined, undefined, extra)
   if (!fresh) return undefined
-  for (const other of batch) {
-    if (other !== id) referenceAccessCache.set(`${other}|${parentId}`, fresh)
-  }
   try {
     if (fresh.hasDocument(id)) return fresh
   } catch {
     return undefined
   }
   return null
-}
-
-/**
- * NFR-WS-004: the checklist entries a model placed under `parentId` decides
- * at once, so a checklist of hundreds of entries builds one model instead of
- * one per entry, each serializing every document. An entry's decision
- * follows its own place, its parent, and the parent's ancestors: the engine
- * adds a document's place only as edges into that document. So placing the
- * other entries changes it only when one of them is `parentId` or one of
- * its ancestors; those are left out, and when `id` is one, it is decided
- * alone, as before.
- */
-function referenceAccessBatch(id: DocumentId, parentId: DocumentId): DocumentId[] {
-  const parents = new Map<string, string | null>()
-  for (const meta of accessDocumentMetas()) parents.set(meta.id, meta.parent)
-  const ancestors = new Set<string>()
-  for (
-    let current: string | null | undefined = parentId;
-    current && !ancestors.has(current);
-    current = parents.get(current)
-  ) {
-    ancestors.add(current)
-  }
-  if (ancestors.has(id)) return [id]
-  const batch = new Set<DocumentId>([id])
-  for (const other of checklistAccessTargets()) {
-    if (!ancestors.has(other) && !referenceAccessCache.has(`${other}|${parentId}`)) {
-      batch.add(other)
-    }
-  }
-  return [...batch]
 }
 
 /**
@@ -636,27 +574,12 @@ export function canWriteReference(
 
 /**
  * Whether the writer may change a checklist row: tick it, edit its label,
- * remove, indent, or move it. An entry block holds its own values and is a
- * block of the open page, so that needs only the open page (DR-0060,
- * FR-CHECK-091); a document entry needs its document.
+ * remove, indent, or move it. Every entry is a block of the open page that
+ * holds its own values, so that needs only the open page (DR-0060,
+ * FR-CHECK-089, FR-CHECK-091).
  */
-export function checklistItemCanWrite(item: ChecklistItemState): boolean {
-  if (!accessState.pageCanWrite) return false
-  if (item.entryBlock) return true
-  return documentEntryCanWrite(item)
-}
-
-/** Whether the writer may change a document entry's document. */
-function documentEntryCanWrite(item: ChecklistItemState): boolean {
-  const parentId = routingState.selectedId || undefined
-  const control = referenceAccessControl(item.targetId, parentId)
-  if (control === undefined) return true
-  if (control === null) return accessState.pageCanWrite
-  try {
-    return control.canWriteDocumentById(item.targetId)
-  } catch {
-    return accessState.pageCanWrite
-  }
+export function checklistItemCanWrite(_item: ChecklistItemState): boolean {
+  return accessState.pageCanWrite
 }
 
 export function canCreateFolderKey(key: string | null | undefined): boolean {

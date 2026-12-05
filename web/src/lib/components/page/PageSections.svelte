@@ -283,8 +283,6 @@
     tableColumnEditor: Snippet<[]>
     tableCellSetup: Snippet<[]>
     viewSourceEditor: Snippet<[]>
-    checklistEntryEditor: ChecklistProps['editor']
-    checklistEntryEditorPanel: Snippet<[]>
     addChecklistItemAfter: (
       item: ChecklistItemState,
       sectionId: string,
@@ -371,7 +369,6 @@
       sectionId?: string,
     ) => void
     handleNewSectionKeydown: (event: KeyboardEvent) => void
-    openEditChecklistEntryEditor: (item: ChecklistItemState) => void
     pageSectionLabel: (section: PageSectionEntry | PageSectionKey) => string
     removeChecklistItem: (
       item: ChecklistItemState,
@@ -502,8 +499,6 @@
     tableColumnEditor,
     tableCellSetup,
     viewSourceEditor,
-    checklistEntryEditor,
-    checklistEntryEditorPanel,
     addChecklistItemAfter,
     addSectionAfter,
     addSectionBefore,
@@ -533,7 +528,6 @@
     backspaceEmptyChecklistEntry,
     handleChecklistReorderKeydown,
     handleNewSectionKeydown,
-    openEditChecklistEntryEditor,
     pageSectionLabel,
     removeChecklistItem,
     cutChecklistSelection,
@@ -3357,7 +3351,6 @@
               : null}
             supported={checklistSupported}
             labelName={checklistLabelName}
-            editor={checklistEntryEditor}
             dragKey={checklistDragKey}
             drop={checklistDrop}
             dropActive={!readOnlyView && checklistDragSection === section.id}
@@ -3383,7 +3376,6 @@
             onToggle={(item) => void toggleChecklist(item, section.id)}
             onSaveLabel={(item, html) =>
               void saveChecklistLabel(item, html, section.id)}
-            onEdit={openEditChecklistEntryEditor}
             onRemove={(item) =>
               void removeChecklistItem(item, section.id)}
             onCutSelection={(removed, trimmed) =>
@@ -3417,7 +3409,6 @@
               dropChecklistSlot(event, section.id, slotIndex)}
             onReorderKeydown={(event, key) =>
               handleChecklistReorderKeydown(event, key, section.id)}
-            editorPanel={checklistEntryEditorPanel}
           />
         </div>
         {#snippet failed()}

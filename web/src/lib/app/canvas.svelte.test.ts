@@ -1,7 +1,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import type { DocumentSocket, SectionEventMessage } from '@/lib/api/socket'
-import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  initWasm,
+  readBlock,
+  readBlocksInside,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import { readCanvasOverlays } from '@/lib/collab/canvasObjects'
 import {
   type DocumentId,
@@ -491,6 +496,7 @@ describe('block objects', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     pageDocumentState.collabDoc = null
+    pageDocumentState.crdt = null
     pageDocumentState.socket = null
     pageDocumentState.canvasOverlays = {}
     documentsState.documents = []
@@ -846,28 +852,15 @@ describe('block objects', () => {
   })
 
   /**
-   * Document `id` as the server holds it, with `properties` (and a list of
-   * `checklist` entries), placed under `parent`.
+   * Document `id` as the server holds it, with `properties`, placed under
+   * `parent`.
    */
   function serverDocument(
     id: DocumentId,
     parent: DocumentId,
     properties: Record<string, unknown> = {},
-    checklist?: DocumentId[],
   ): void {
     const document = new WasmCrdtDocument()
-    if (checklist) {
-      document.defineShape('page', JSON.stringify({ checklist: 'array' }))
-      document.setSection(
-        'checklist',
-        JSON.stringify(
-          checklist.map(($ref) => ({
-            $ref,
-            properties: { label: 'title', done: 'done' },
-          })),
-        ),
-      )
-    }
     for (const [path, value] of Object.entries(properties)) {
       document.setProperty(path, JSON.stringify(value))
     }
@@ -903,8 +896,46 @@ describe('block objects', () => {
     if (operation.update) document.applyUpdate(operation.update)
     return {
       properties: JSON.parse(document.getSection('properties')),
-      checklist: JSON.parse(document.getSection('checklist') || '[]'),
     }
+  }
+
+  /**
+   * A page holding canvas `sectionId` (and the page's other blocks), with
+   * the checklist block of checklist object `id` inside it holding entries
+   * `labels`, the first ticked and the second indented (FR-CANVAS-182).
+   */
+  function pageWithChecklist(
+    sectionId: string,
+    id: DocumentId,
+    labels: string[],
+  ): WasmCrdtDocument {
+    const page = new WasmCrdtDocument()
+    page.setPageBlocks(JSON.stringify(pageDocumentState.snapshot.blocks ?? []))
+    page.addBlocks(
+      JSON.stringify([
+        { block: { id, type: 'checklist' }, parent: sectionId },
+        ...labels.map((label, at) => ({
+          block: {
+            id: `${id}-${at}`,
+            type: 'entry',
+            label,
+            checked: at === 0,
+            indent: at,
+          },
+          parent: id,
+        })),
+      ]),
+    )
+    return page
+  }
+
+  /** The label, tick, and indent of each entry inside `id`, in order. */
+  function entriesOf(page: WasmCrdtDocument, id: string): unknown[] {
+    return readBlocksInside(page, id).map((entry) => [
+      entry.label,
+      entry.checked,
+      entry.indent,
+    ])
   }
 
   // FR-CANVAS-187
@@ -969,62 +1000,54 @@ describe('block objects', () => {
     expect(actual.canvasBlockPartIds(id, block as never)).toEqual([row])
   })
 
-  // FR-CANVAS-187
-  it('gives the copy of a checklist object a copy of its list and entries', async () => {
-    connectPage()
-    const list = newDocumentId()
-    const entry = newDocumentId()
-    const { id, sectionId, pageId } = placeBlock({
-      type: 'checklist',
-      checklist: { $ref: list },
-    })
-    // The list is made for the object and placed under the page, its entry
-    // under the list.
-    serverDocument(list, pageId, { title: 'Checklist', source: id }, [entry])
-    placeUnder(entry, list)
+  // FR-CANVAS-204, FR-CANVAS-203
+  it('gives the copy of a checklist object copies of its entries, which the undo of the copy takes', async () => {
+    const doc = connectPage()
+    const { id, sectionId } = placeBlock({ type: 'checklist' })
+    const page = pageWithChecklist(sectionId, id, ['One', 'Two'])
+    pageDocumentState.crdt = page
     const batch = acceptBatch()
 
     const [copy] = await duplicateCanvasObjects(sectionId, [id])
 
     if (!copy) throw new Error('nothing was copied')
-    expect(batch).toHaveBeenCalledTimes(1)
+    // One document, the object's: its entries are blocks of the page.
+    expect(batch.mock.calls[0]?.[0]).toHaveLength(1)
+    expect(createdProperties(batch)[0]?.block).toEqual({ type: 'checklist' })
     expect(history.steps).toHaveLength(1)
-    const [operations] = batch.mock.calls[0] ?? []
-    expect(operations?.map((operation) => operation.sourceId)).toEqual([
-      undefined,
-      list,
-      entry,
+    expect(readBlock(page, copy)).toMatchObject({
+      type: 'checklist',
+      parent: sectionId,
+    })
+    expect(entriesOf(page, copy)).toEqual([
+      ['One', true, 0],
+      ['Two', false, 1],
     ])
-    const [, listCopy, entryCopy] = operations ?? []
-    if (!listCopy || !entryCopy) throw new Error('the list was not copied')
-    expect(listCopy.properties).toMatchObject({ parent: pageId })
-    expect(entryCopy.properties).toMatchObject({ parent: listCopy.id })
-    expect(cloned(listCopy).checklist).toMatchObject([{ $ref: entryCopy.id }])
-    expect(createdProperties(batch)[0]?.block).toEqual({
-      type: 'checklist',
-      checklist: { $ref: listCopy.id },
-    })
+    // New entries: the original keeps its own.
+    const originals = readBlocksInside(page, id).map((entry) => entry.id)
+    for (const entry of readBlocksInside(page, copy)) {
+      expect(originals).not.toContain(entry.id)
+    }
+    expect(entriesOf(page, id)).toEqual(entriesOf(page, copy))
+
+    // The undo of the copy takes its entries with it, and the redo puts
+    // them back.
+    pageDocumentState.canvasOverlays = readCanvasOverlays(doc)
+    vi.spyOn(workspace, 'deleteDocument').mockResolvedValue()
+    vi.spyOn(workspace, 'restoreDocument').mockResolvedValue({} as DocumentSummary)
+    await history.steps[0]?.undo()
+    expect(readBlock(page, copy)).toBeNull()
+    expect(entriesOf(page, id)).toEqual([
+      ['One', true, 0],
+      ['Two', false, 1],
+    ])
+    await history.steps[0]?.redo()
+    expect(entriesOf(page, copy)).toEqual(entriesOf(page, id))
   })
 
   // FR-CANVAS-187
-  it('copies nothing when the list of a checklist object cannot be read', async () => {
-    connectPage()
-    const list = newDocumentId()
-    const { id, sectionId, pageId } = placeBlock({
-      type: 'checklist',
-      checklist: { $ref: list },
-    })
-    // A part of the page that the server cannot give.
-    placeUnder(list, pageId)
-    const batch = acceptBatch()
-
-    expect(await duplicateCanvasObjects(sectionId, [id])).toEqual([])
-    expect(batch).not.toHaveBeenCalled()
-    expect(history.steps).toHaveLength(0)
-  })
-
-  // FR-CANVAS-187
-  it('gives the block objects of a pasted canvas copies of their rows and list, in the same batch', async () => {
+  // FR-CANVAS-204
+  it('gives the block objects of a pasted canvas copies of their rows and entries, in the same batch', async () => {
     // A canvas copied from one page, pasted into another.
     const from = newDocumentId()
     const to = newDocumentId()
@@ -1036,7 +1059,6 @@ describe('block objects', () => {
       newDocumentId(),
     ]
     const row = newDocumentId()
-    const list = newDocumentId()
     const column = newColumnId()
     const tableBlock = {
       type: 'table',
@@ -1056,17 +1078,39 @@ describe('block objects', () => {
       block,
     })
     serverDocument(table, from, object(tableBlock))
-    serverDocument(
-      checklist,
-      from,
-      object({ type: 'checklist', checklist: { $ref: list } }),
-    )
+    serverDocument(checklist, from, object({ type: 'checklist' }))
     serverDocument(image, from, object(imageBlock))
     serverDocument(row, from, { source: table, title: 'First' })
-    serverDocument(list, from, { title: 'Checklist', source: checklist }, [])
+    // The page the canvas was copied from holds the checklist's entries.
+    const fromPage = new WasmCrdtDocument()
+    fromPage.setPageBlocks(
+      JSON.stringify([
+        {
+          id: canvasSection,
+          type: 'canvas',
+          canvas: { objects: [{ $ref: checklist }] },
+        },
+      ]),
+    )
+    fromPage.addBlocks(
+      JSON.stringify([
+        { block: { id: checklist, type: 'checklist' }, parent: canvasSection },
+        {
+          block: { id: 'e1', type: 'entry', label: 'One', checked: true },
+          parent: checklist,
+        },
+      ]),
+    )
+    server.documents.set(from, fromPage)
     const batch = acceptBatch()
     const insert = vi.fn(
-      (_sections: unknown[], _replaceEmpty: boolean) => ({ replaced: false }),
+      (
+        _sections: unknown[],
+        _replaceEmpty: boolean,
+        _inside: readonly unknown[],
+      ) => ({
+        replaced: false,
+      }),
     )
 
     pastePageBlocks(
@@ -1092,11 +1136,9 @@ describe('block objects', () => {
       checklist,
       image,
       row,
-      list,
     ])
-    const [tableCopy, checklistCopy, imageCopy, rowCopy, listCopy] =
-      operations ?? []
-    if (!tableCopy || !checklistCopy || !imageCopy || !rowCopy || !listCopy) {
+    const [tableCopy, checklistCopy, imageCopy, rowCopy] = operations ?? []
+    if (!tableCopy || !checklistCopy || !imageCopy || !rowCopy) {
       throw new Error('the canvas was not copied')
     }
     for (const operation of operations ?? []) {
@@ -1111,7 +1153,7 @@ describe('block objects', () => {
       documentsState.documents.find((document) => document.id === rowCopy.id)
         ?.properties.source,
     ).toBe(tableCopy.id)
-    // The copied objects name the copied row and list; an image is shared.
+    // The copied table names the copied row; an image is shared.
     expect(cloned(tableCopy).properties.block).toEqual({
       type: 'table',
       table: {
@@ -1124,9 +1166,29 @@ describe('block objects', () => {
     })
     expect(cloned(checklistCopy).properties.block).toEqual({
       type: 'checklist',
-      checklist: { $ref: listCopy.id },
     })
     expect(cloned(imageCopy).properties.block).toEqual(imageBlock)
+    // The checklist object's copy gets copies of its entries, inside a
+    // checklist block of its own in the pasted canvas.
+    const pastedCanvas = (
+      insert.mock.calls[0]?.[0] as Array<{ id: string }> | undefined
+    )?.[0]?.id
+    expect(insert.mock.calls[0]?.[2]).toEqual([
+      {
+        block: { id: checklistCopy.id, type: 'checklist' },
+        parent: pastedCanvas,
+      },
+      {
+        block: {
+          id: expect.not.stringMatching(/^e1$/),
+          type: 'entry',
+          label: 'One',
+          checked: true,
+          indent: 0,
+        },
+        parent: checklistCopy.id,
+      },
+    ])
     // The pasted canvas lists the copies.
     expect(insert.mock.calls[0]?.[0]).toMatchObject([
       {
@@ -1183,15 +1245,43 @@ describe('block objects', () => {
     )
   })
 
+  // FR-CANVAS-203
+  it('removes a checklist object\'s entries with it in one step, and undo puts them back as they were', async () => {
+    connectPage()
+    const { id, sectionId } = placeBlock({ type: 'checklist' })
+    const page = pageWithChecklist(sectionId, id, ['One', 'Two'])
+    pageDocumentState.crdt = page
+    const before = readBlocksInside(page, id)
+    vi.spyOn(workspace, 'deleteDocument').mockResolvedValue()
+    vi.spyOn(workspace, 'restoreDocument').mockResolvedValue({} as DocumentSummary)
+
+    await removeCanvasObjects(sectionId, [id])
+
+    expect(readBlock(page, id)).toBeNull()
+    expect(readBlocksInside(page, id)).toEqual([])
+    expect(history.steps).toHaveLength(1)
+    await history.steps[0]?.undo()
+    expect(readBlock(page, id)).toMatchObject({
+      type: 'checklist',
+      parent: sectionId,
+    })
+    expect(readBlocksInside(page, id)).toEqual(before)
+    // Redo takes them again, and the next undo brings them back again.
+    await history.steps[0]?.redo()
+    expect(readBlock(page, id)).toBeNull()
+    await history.steps[0]?.undo()
+    expect(readBlocksInside(page, id)).toEqual(before)
+  })
+
   // FR-CANVAS-186, FR-CANVAS-032
   it('leaves the parts of an object whose document stays', async () => {
     connectPage()
-    const list = newDocumentId()
+    const row = newDocumentId()
     const { id, sectionId } = placeBlock({
-      type: 'checklist',
-      checklist: { $ref: list },
+      type: 'table',
+      table: { columns: [], rows: [{ $ref: row }] },
     })
-    blockParts.ids.set(id, [list])
+    blockParts.ids.set(id, [row])
     // The object's document belongs to another page: it is not trashed.
     documentsState.documents = documentsState.documents.map((document) => ({
       ...document,
