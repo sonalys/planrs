@@ -47,6 +47,7 @@ describe('properties by id through wasm.ts', () => {
       { id, name: 'Status', created: 5, value: 'Open' },
     ])
     expect(() => createProperty(theirs, PAGE, 'Status', 'x', 6)).toThrow()
+    expect(() => setPropertyValue(theirs, id, undefined)).toThrow(TypeError)
 
     theirs.applyUpdate(renameProperty(mine, id, 'State'))
     theirs.applyUpdate(setPropertyValue(mine, id, 'Done'))
@@ -69,7 +70,7 @@ describe('properties by id through wasm.ts', () => {
   })
 
   it('trims a name of White_Space and the byte order mark only', () => {
-    expect(trimPropertyName('\u0085﻿ Status　')).toBe('Status')
-    expect(trimPropertyName('​Status')).toBe('​Status')
+    expect(trimPropertyName('\u0085\uFEFF Status\u3000')).toBe('Status')
+    expect(trimPropertyName('\u200BStatus')).toBe('\u200BStatus')
   })
 })

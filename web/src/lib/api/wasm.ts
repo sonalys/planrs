@@ -104,6 +104,19 @@ type PropertyById = {
 }
 
 /**
+ * A property's value as the JSON text the core takes; `undefined`, a
+ * function, or a symbol, which JSON cannot spell, is refused here rather
+ * than handed to the core as no text.
+ */
+function propertyValueJson(value: unknown): string {
+  const json: string | undefined = JSON.stringify(value)
+  if (json === undefined) {
+    throw new TypeError('A property value must be a JSON value')
+  }
+  return json
+}
+
+/**
  * DR-0068 (l): declares the document the page `pageId`. While it holds no
  * `source`, the core reads its properties through the projection by name
  * and writes its user properties by id; `setProperty` then refuses any
@@ -128,7 +141,7 @@ export function createProperty(
   const created = document.createProperty(
     pageId,
     name,
-    JSON.stringify(value),
+    propertyValueJson(value),
     now,
   )
   try {
@@ -153,7 +166,7 @@ export function setPropertyValue(
   id: string,
   value: unknown,
 ): Uint8Array {
-  return document.setPropertyValue(id, JSON.stringify(value))
+  return document.setPropertyValue(id, propertyValueJson(value))
 }
 
 /**
