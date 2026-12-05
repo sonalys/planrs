@@ -1163,6 +1163,78 @@ fn json_text_nested_past_any_tree_is_refused_without_recursion() {
 }
 
 #[test]
+fn a_stored_value_nested_past_any_tree_is_read_on_a_small_stack() {
+    // NFR-RELIABILITY-031: a hostile `Value`, handed as it is (no text, so
+    // no text bound applies), is read with recursion bounded by the
+    // tree's depth limit, never by its nesting: 100,000 nested elements are
+    // too deep, 100,000 nested lists are no tree, and a mark's and an
+    // attribute's value nested 100,000 levels are left out, on a stack far
+    // too small for a frame per level. Dropping such a `Value` recurses
+    // once per level, so each is held in `ManuallyDrop`, never dropped; and
+    // each is built by moving values in, as `json!` would copy one
+    // recursively.
+    let levels = 100_000;
+    let object = |entries: Vec<(&str, Value)>| {
+        Value::Object(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+        )
+    };
+    let arrays = || {
+        let mut value = json!([]);
+        for _ in 1..levels {
+            value = Value::Array(vec![value]);
+        }
+        value
+    };
+    let mut elements = json!([]);
+    for _ in 0..levels {
+        elements = Value::Array(vec![object(vec![
+            ("element", json!("quote")),
+            ("children", elements),
+        ])]);
+    }
+    let run = object(vec![
+        ("insert", json!("a")),
+        (
+            "attributes",
+            object(vec![("x-n", arrays()), ("b", json!({}))]),
+        ),
+    ]);
+    let values = Value::Array(vec![object(vec![
+        ("element", json!("p")),
+        ("attrs", object(vec![("x-attr", arrays())])),
+        (
+            "children",
+            Value::Array(vec![object(vec![("text", Value::Array(vec![run]))])]),
+        ),
+    ])]);
+    // Never dropped, even when a read panics and the thread unwinds.
+    let inputs = std::mem::ManuallyDrop::new(vec![elements, arrays(), values]);
+    let outcomes = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || inputs.iter().map(from_stored_json).collect::<Vec<_>>())
+        .expect("a thread")
+        .join()
+        .expect("no overflow");
+    let paragraph = Node::element(
+        "p",
+        Attrs::new(),
+        vec![Node::marked("a", [("b".to_owned(), json!({}))].into())],
+    );
+    assert_eq!(
+        outcomes,
+        vec![
+            Err(StoredError::TooDeep),
+            Err(StoredError::Malformed),
+            Ok(vec![paragraph]),
+        ]
+    );
+}
+
+#[test]
 fn a_strict_read_refuses_an_embed() {
     // DR-0068 (b): a Yjs embed (an insert that is not a string) is left out
     // by a tolerant read, so its text reads short of Yrs's offsets; a strict

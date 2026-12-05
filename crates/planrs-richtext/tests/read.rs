@@ -2,8 +2,8 @@
 //! editor's `ProseMirror` JSON both ways (DR-0068 (a), (b), (g)).
 
 use planrs_richtext::{
-    Limits, Node, Parsed, PmError, Reference, conform, from_pm_json, from_pm_json_str, literal,
-    mentions, parse, plain_text, references, serialize, to_pm_json,
+    Attrs, Limits, Node, Parsed, PmError, Reference, conform, from_pm_json, from_pm_json_str,
+    literal, mentions, names_json, parse, plain_text, references, serialize, to_pm_json,
 };
 use serde_json::{Value, json};
 
@@ -48,6 +48,48 @@ fn atoms_read_as_what_they_show() {
         plain_text(&tree(r#"<p><mention user="u1"/><ref doc="d"/></p>"#)),
         "@"
     );
+}
+
+#[test]
+fn every_element_of_kind_inline_or_atom_reads_as_text() {
+    // The plain-text reader names each element of kind inline or atom (a
+    // mention shows `@` before its label): one the vocabulary gains without
+    // a reading there would read as nothing, as an unlisted element that
+    // holds nothing does. Each, its attributes of their type, also stays
+    // itself through conform.
+    let names = names_json();
+    let elements = names["elements"].as_object().expect("elements");
+    let paragraph = |name: &str, attrs: Attrs| {
+        vec![Node::element(
+            "p",
+            Attrs::new(),
+            vec![Node::element(name, attrs, vec![])],
+        )]
+    };
+    let mut inline = 0;
+    for (name, element) in elements {
+        if !matches!(element["kind"].as_str(), Some("inline" | "atom")) {
+            continue;
+        }
+        inline += 1;
+        let attrs: Attrs = element["attributes"]
+            .as_object()
+            .expect("attributes")
+            .iter()
+            .map(|(key, attr)| {
+                let value = match attr["type"].as_str() {
+                    Some("number") => attr["min"].clone(),
+                    _ => attr["oneOf"].get(0).cloned().unwrap_or_else(|| json!("L")),
+                };
+                (key.clone(), value)
+            })
+            .collect();
+        let value = paragraph(name, attrs);
+        assert!(!plain_text(&value).is_empty(), "{name} reads as nothing");
+        assert_eq!(conform(&value), value, "{name}");
+    }
+    assert_eq!(inline, 3, "br, mention, ref");
+    assert_eq!(plain_text(&paragraph("x-atom", Attrs::new())), "");
 }
 
 #[test]

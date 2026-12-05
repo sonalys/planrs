@@ -1,0 +1,1 @@
+<rich-text v="1"><b><x-block>t</x-block><p>x</p></b><p><i>a<x-inline>b</x-inline>c</i></p></rich-text>

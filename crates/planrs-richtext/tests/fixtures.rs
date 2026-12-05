@@ -1011,6 +1011,72 @@ fn definitions() -> Vec<Fixture> {
             "tolerated-mark-over-blocks",
             "<b><p>x</p><ul><li><p>y</p></li></ul></b><i><p>z</p><quote><p>w</p></quote></i>",
         ),
+        // Whitespace-only text inside a mark is judged by the element
+        // around the mark: where that element holds blocks, it is
+        // formatting.
+        value(
+            "tolerated-mark-over-whitespace-and-blocks",
+            "<b> <p>x</p>\n\t<ul><li><p>y</p></li></ul> </b><quote><i>\n<p>z</p>\r\n</i></quote>",
+        ),
+        // Text inside a mark, loose beside a block, stays loose text in
+        // the tree, carrying the mark: a misfit, which readers and conform
+        // take as a paragraph of its own.
+        value(
+            "misfit-mark-over-loose-text-and-block",
+            "<b>loose<p>x</p>tail</b><quote><i>a<p>b</p></i></quote>",
+        )
+        .not_canonical(),
+        // An element the format does not list inside a mark is a child of
+        // the element around the mark, as if the mark were not there,
+        // holding no mark itself; the text inside it carries the mark.
+        value(
+            "unknown-element-in-mark",
+            "<b><x-block>t</x-block><p>x</p></b><p><i>a<x-inline>b</x-inline>c</i></p>",
+        )
+        .not_canonical(),
+        // A mark the format does not list over a block spans the text
+        // inside it, as a listed one does.
+        value(
+            "unknown-mark-over-blocks",
+            r#"<_-x-m x-a="1"><p>x</p></_-x-m>"#,
+        )
+        .not_canonical(),
+        // Whitespace-only text inside a mark where the element around the
+        // mark holds inline content, or is one the format does not list,
+        // is text, kept and marked.
+        value("whitespace-in-mark-kept", "<p><b> </b></p>"),
+        value(
+            "unknown-element-whitespace-in-mark-kept",
+            "<x-block><b> </b></x-block>",
+        )
+        .not_canonical(),
+        // A marked whitespace run between blocks: raw, it is formatting
+        // and not read; as character references, it is loose text carrying
+        // the mark, a misfit.
+        value(
+            "tolerated-marked-whitespace-between-blocks",
+            "<p>a</p><b> </b><p>b</p><i>\n\t</i><p>c</p>",
+        ),
+        value(
+            "misfit-marked-whitespace-run-between-blocks",
+            "<p>a</p><b>&#x20;&#x9;</b><p>b</p>",
+        )
+        .not_canonical(),
+        // A mark around list items spans the text inside them.
+        value(
+            "tolerated-mark-around-list-items",
+            r#"<ul><b><li><p>x</p></li><li><p>y</p></li></b></ul><ol start="1"><i><li><p>z</p></li></i></ol>"#,
+        ),
+        // A mark of the wrong type over blocks reads as no mark, whatever
+        // it spans.
+        value(
+            "tolerated-wrong-type-mark-over-blocks",
+            concat!(
+                r#"<color value="red"><p>x</p></color>"#,
+                r#"<link title="t"><ul><li><p>y</p></li></ul></link>"#,
+                r#"<_--i json="1"><quote><p>z</p></quote></_--i>"#,
+            ),
+        ),
         // Depth: the label's limit, and too deep only as it reads (text
         // loose in a list reads two levels deeper, as an item's paragraph).
         value("nesting-quotes-deepest-in-label", &quotes(DEEPEST_QUOTES - 1)).in_label(),

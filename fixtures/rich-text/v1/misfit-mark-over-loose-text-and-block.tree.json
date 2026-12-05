@@ -1,0 +1,67 @@
+[
+  {
+    "text": [
+      {
+        "attributes": {
+          "b": {}
+        },
+        "insert": "loose"
+      }
+    ]
+  },
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "b": {}
+            },
+            "insert": "x"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "text": [
+      {
+        "attributes": {
+          "b": {}
+        },
+        "insert": "tail"
+      }
+    ]
+  },
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "i": {}
+            },
+            "insert": "a"
+          }
+        ]
+      },
+      {
+        "children": [
+          {
+            "text": [
+              {
+                "attributes": {
+                  "i": {}
+                },
+                "insert": "b"
+              }
+            ]
+          }
+        ],
+        "element": "p"
+      }
+    ],
+    "element": "quote"
+  }
+]

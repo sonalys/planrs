@@ -829,7 +829,20 @@ Settled with package 3 (the format through WASM):
   format's JSON yet; package 5 swaps the check to the editor's schema
   (`editorSchemaExtensions`). The JSON also writes back unchanged from the
   node ProseMirror reads, since ProseMirror sorts marks as it reads JSON
-  and its `check` alone would not see their order.
+  and its `check` alone would not see their order. Since package 5a each
+  attribute's and mark key's constraints (`oneOf`, `min`, `max`,
+  `integer`, `nonEmpty`, `emptyIsAbsent`, `pattern`) and the characters
+  XML forbids (`forbidden.characters`, in every string) are `validate`
+  functions, tested to refuse a value outside each one, and building the
+  schema fails on an `excludes` rule other than "every other mark", a
+  descriptor key it does not model, or a constraint on a type it does not
+  belong to (`min` on a string, `oneOf` on a number) or of a shape it does
+  not read (`min: "1"`), so none is skipped; the editor's schema must carry the
+  same constraints when package 5 swaps the check to it. ProseMirror
+  cannot check the depth limits, a value's completeness (it fills a
+  missing attribute with its default, which the write-back comparison
+  catches), or a `path` past `maxSegments` (stored as written, naming no
+  value); the core's validator and the fixtures' other checks hold those.
 - **The bridge from Yrs to the tree is package 4's**, with containment; this
   package reads trees only from JSON text.
 - **Size.** The release build (`bun run build:wasm`) of
@@ -840,6 +853,26 @@ Settled with package 3 (the format through WASM):
   before the package was rebased onto `e03334a` (DR-0072 and DR-0073's
   WebAssembly plugins), which changes the absolute sizes; the growth was
   not measured again after the rebase. No ceiling is set; this records it.
+
+Settled with package 5a (the freeze checklist, before package 5 makes the
+manifest append-only; no wire bump, no change users see), each item from
+the last fixture review done: a test that the vocabulary adopts no name
+`names.json`'s `reserved` rules out (`x-`, an escaped spelling, a name both
+an element's and a mark's, `--` in a mark key), whose text now names a
+mark named like an element too; `is_inline` and `conform_inline` dispatch
+by an element's kind, as `is_block` and `is_line_break` do, no fixture
+changing; fixtures of a mark over whitespace and blocks, over loose text
+and a block, over an unlisted element, and of a wrong-typed mark over
+blocks; `from_stored_json` reading a hostile `Value` nested 100,000 levels
+on a small stack; and the web parity schema's constraints (the schema
+bullet above). After 5a's review: `conform_inline` keeps an inline or
+atom element when every required attribute is among its `known_attrs`,
+one rule for what is kept and how; a test that every element of kind
+inline or atom reads as text; `listedLater` says the text inside an
+element in a mark carries the mark; and fixtures of an unlisted mark over
+a block, whitespace kept inside a mark, a marked whitespace run between
+blocks, and a mark around list items, `unknown-mark-over-unlisted-element`
+renamed `unknown-element-in-mark` before the freeze.
 
 ### (j) Wire versions
 
