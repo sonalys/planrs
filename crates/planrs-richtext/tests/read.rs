@@ -296,6 +296,37 @@ fn pm_json_of_unknown_content_is_what_it_reads_as() {
 }
 
 #[test]
+fn a_pm_value_nested_too_deep_reads_as_no_mark_or_no_attribute() {
+    // DR-0068 (b): inside the text bound, a mark's attributes or an
+    // attribute's value nested past 127 levels read as the stored shape
+    // reads them: no mark, an absent attribute; at 127 they are kept.
+    let nested = |depth: usize| {
+        let mut value = json!([]);
+        for _ in 1..depth {
+            value = json!([value]);
+        }
+        value
+    };
+    let doc = |depth: usize| {
+        json!({ "type": "doc", "content": [{ "type": "p",
+            "attrs": { "x-attr": nested(depth) },
+            "content": [{ "type": "text", "text": "a",
+                "marks": [{ "type": "x-mark", "attrs": { "v": nested(depth - 1) } }, { "type": "b" }] }] }] })
+    };
+    let deep = from_pm_json(&doc(128), Limits::BODY).expect("read");
+    assert_eq!(deep, tree("<p><b>a</b></p>"));
+    let kept = from_pm_json(&doc(127), Limits::BODY).expect("read");
+    let Some(Node::Element(p)) = kept.first() else {
+        panic!("a paragraph");
+    };
+    assert!(p.attrs.contains_key("x-attr"));
+    let Some(Node::Text(text)) = p.children.first() else {
+        panic!("a text");
+    };
+    assert!(text.runs[0].marks.contains_key("x-mark"));
+}
+
+#[test]
 fn pm_json_input_keeps_unknown_content_until_conformed() {
     // FR-COLLAB-052: read as written; conform drops it before a write.
     let json = json!({ "type": "doc", "content": [

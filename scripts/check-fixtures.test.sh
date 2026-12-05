@@ -22,6 +22,8 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/home/.config"
+export HOME="$work/home" XDG_CONFIG_HOME="$work/home/.config"
 
 failures=0
 fail() {
@@ -93,7 +95,8 @@ change='printf x >> "$repo/$dir/a.xml"' check "a fixture changed" fails "a.xml c
 change='rm "$repo/$dir/a.xml"' check "a fixture removed" fails "a.xml changed or went"
 change='names ".elements.aside = {\"attributes\": {}, \"holds\": \"blocks\", \"kind\": \"block\"}"' \
   check "an element added" ok
-change='names ".elements.p.attributes.dir = {\"type\": \"string\"}"' check "an attribute added" ok
+change='names ".elements.p.attributes.dir = {\"type\": \"string\"}"' \
+  check "an attribute added without saying it is optional" fails "names.json drops or changes"
 change='names ".markOrder |= [.[0], \"sup\"] + .[1:] | .marks.sup = {\"keys\": {}}"' \
   check "a mark added among the others" ok
 change='names ".contentRules += [\"an aside holds blocks\"]"' check "a content rule appended" ok
@@ -121,6 +124,35 @@ change='names ".kinds[\"x-kind\"] = \"a new kind\""' check "a kind added" ok
 change='rm "$repo/$dir/names.json"' check "names.json deleted" fails "names.json is missing"
 change='mkdir -p "$repo/fixtures/rich-text/v2" && printf x > "$repo/fixtures/rich-text/v2/a.xml" && (cd "$repo/fixtures/rich-text/v2" && sha256sum a.xml > MANIFEST.sha256)' \
   check "a new version directory" ok
+change='names ".elements.p.attributes.align.oneOf |= .[1:]"' check "a oneOf shrunk" fails "names.json drops or changes"
+change='names ".elements.pre.attributes.lang.oneOf = [\"rust\"]"' check "a oneOf added" fails "names.json drops or changes"
+change='names "del(.elements.p.attributes.align.oneOf)"' check "a oneOf removed" fails "names.json drops or changes"
+change='names ".roots[\"text:body\"].holds |= .[1:]"' check "a root's holds shrunk" fails "names.json drops or changes"
+change='names "del(.roots[\"text:labels\"])"' check "a root removed" fails "names.json drops or changes"
+change='names ".roots[\"text:body\"].is = \"changed\""' check "a root's is changed" fails "names.json drops or changes"
+change='names ".kinds.atom = \"changed\""' check "a kind changed" fails "names.json drops or changes"
+change='names ".holdsMeans.inline = \"changed\""' check "a holds meaning changed" fails "names.json drops or changes"
+change='names "del(.escapes)"' check "a top-level key removed" fails "names.json drops or changes"
+change='names ".reserved = \"changed\""' check "reserved changed" fails "names.json drops or changes"
+change='names ".listedLater = \"changed\""' check "listedLater changed" fails "names.json drops or changes"
+change='names ".markOrder |= map(select(. != \"u\"))"' check "a mark dropped from markOrder" fails "names.json drops or changes"
+change='names ".excludes.code = \"changed\""' check "an excludes entry changed" fails "names.json drops or changes"
+change='names ".excludes.link = \"code\""' \
+  check "an exclusion between marks the base lists" fails "names.json drops or changes"
+change='names ".marks[\"x-new\"] = {\"keys\": {}} | .markOrder += [\"x-new\"] | .excludes[\"x-new\"] = \"every other mark\""' \
+  check "an exclusion for a new mark" ok
+change='names ".marks.link.keys.rel = {\"type\": \"string or null\"}"' \
+  check "a nullable key added to a mark" fails "names.json drops or changes"
+change='names ".marks.link.keys.rel = {\"type\": \"string\"}"' \
+  check "a required key added to a mark" fails "names.json drops or changes"
+change='names ".elements.p.attributes.x = {\"type\": \"string\", \"required\": false, \"alwaysStored\": false, \"default\": null}"' \
+  check "an optional attribute added" ok
+change='names ".elements[\"x-new\"] = {\"attributes\": {\"id\": {\"type\": \"string\", \"required\": true, \"alwaysStored\": false, \"default\": null}}, \"holds\": \"nothing\", \"kind\": \"block\"}"' \
+  check "a new element with a required attribute" ok
+change='names ".elements.p.attributes.x = {\"type\": \"string\", \"required\": true, \"alwaysStored\": false, \"default\": null}"' \
+  check "a required attribute added" fails "names.json drops or changes"
+change='names ".elements.p.attributes.x = {\"type\": \"string\", \"required\": false, \"alwaysStored\": true, \"default\": \"\"}"' \
+  check "an always-stored attribute added" fails "names.json drops or changes"
 change=':' base=no-manifest check "a base without the manifest" fails "without its MANIFEST.sha256"
 change=':' base=missing check "the base ref missing" fails "base ref 'missing' is missing"
 base=main

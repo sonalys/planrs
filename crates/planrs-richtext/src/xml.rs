@@ -1038,7 +1038,8 @@ fn kept_across_breaks(level: &Level<'_>) -> (usize, usize) {
     let mut index = level.next;
     while let Some(node) = level.nodes.get(index) {
         match node {
-            Node::Element(element) if element.name == "br" && !has_content(&element.children) => {}
+            Node::Element(element)
+                if vocab::is_line_break(&element.name) && !has_content(&element.children) => {}
             Node::Element(_) => return (0, index),
             Node::Text(text) => {
                 if let Some(run) = text
@@ -1133,7 +1134,7 @@ fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
                 // the text, keeps open the marks the next text carries
                 // too: a mark over many lines is spelled once.
                 let content = has_content(&element.children);
-                if content || element.name != "br" {
+                if content || !vocab::is_line_break(&element.name) {
                     close_marks(out, &mut level.marks, 0);
                 } else if level.next > level.decided {
                     let (keep, decided) = kept_across_breaks(level);

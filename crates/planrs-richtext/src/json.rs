@@ -19,7 +19,31 @@ use crate::MAX_TYPE_DEPTH;
 /// list, a run, and the run's marks), and a mark's or an attribute's value
 /// as deep as a `json` attribute may nest (127 levels, the JSON reader's
 /// default limit). Deeper text is refused as too deep before it is parsed.
-pub const MAX_JSON_NESTING: usize = 2 * MAX_TYPE_DEPTH + 3 + 127;
+pub const MAX_JSON_NESTING: usize = 2 * MAX_TYPE_DEPTH + 3 + MAX_VALUE_NESTING;
+
+/// How deeply a mark's or an attribute's value may nest arrays and objects:
+/// the JSON reader's default limit, so a value a `json` attribute spells
+/// always reads back. A stored value nested deeper is not read (DR-0068
+/// (b)): the mark reads as no mark, the attribute as absent.
+pub const MAX_VALUE_NESTING: usize = 127;
+
+/// Whether a value nests more than `most` arrays and objects, walked with a
+/// stack of its own.
+pub(crate) fn value_nests_deeper(value: &Value, most: usize) -> bool {
+    let mut stack = vec![(value, 0_usize)];
+    while let Some((value, depth)) = stack.pop() {
+        let children: Box<dyn Iterator<Item = &Value>> = match value {
+            Value::Array(items) => Box::new(items.iter()),
+            Value::Object(object) => Box::new(object.values()),
+            _ => continue,
+        };
+        if depth + 1 > most {
+            return true;
+        }
+        stack.extend(children.map(|child| (child, depth + 1)));
+    }
+    false
+}
 
 /// Why JSON text is not read.
 pub(crate) enum JsonError {
@@ -73,4 +97,20 @@ fn nests_deeper(text: &str, most: usize) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nests_deeper;
+
+    #[test]
+    fn brackets_after_a_string_ending_in_an_escaped_backslash_count() {
+        // `"a\\"` is a string ending in an escaped backslash: the quote
+        // after it closes the string, so the brackets after it are counted.
+        let text = r#"["a\\", [[["#;
+        assert!(nests_deeper(text, 3));
+        assert!(!nests_deeper(text, 4));
+        // An escaped quote does not close the string: what follows is in it.
+        assert!(!nests_deeper(r#"["a\" [[[ "]"#, 1));
+    }
 }

@@ -262,6 +262,15 @@ fn stored(name: &str, tree: Value) -> Fixture {
     }
 }
 
+/// `depth` arrays, each holding the next.
+fn nested(depth: usize) -> Value {
+    let mut value = json!([]);
+    for _ in 1..depth {
+        value = json!([value]);
+    }
+    value
+}
+
 /// `depth` quotes around a paragraph.
 fn quotes(depth: usize) -> String {
     format!(
@@ -697,6 +706,17 @@ fn definitions() -> Vec<Fixture> {
             ),
         )
         .not_canonical(),
+        // A stored mark's or attribute's value nested past 127 arrays and
+        // objects is not read: the mark reads as no mark, the attribute as
+        // absent; at 127 both are kept.
+        stored(
+            "unknown-stored-values-nested-too-deep",
+            json!([{ "element": "p", "attrs": { "x-ok": nested(127), "x-deep": nested(128) }, "children": [{ "text": [
+                { "insert": "a", "attributes": { "x-k": nested(127) } },
+                { "insert": "b", "attributes": { "x-n": nested(128), "b": {} } },
+            ] }] }]),
+        )
+        .not_canonical(),
         // Not rich text: literal text, as a writer stores it.
         raw(
             "literal-plain-text",
@@ -953,6 +973,44 @@ fn definitions() -> Vec<Fixture> {
             ),
         )
         .literal(),
+        // A json attribute holding a string escape of a lone surrogate.
+        raw(
+            "literal-json-lone-surrogate",
+            r#"<rich-text v="1"><p><_--x-k json="&quot;a\ud800b&quot;">x</_--x-k></p></rich-text>"#,
+        )
+        .literal(),
+        // An unlisted mark spelled other than canonically: `_--` with a
+        // value that is an object of strings (spelled `_-`), `_--` without
+        // its `json` attribute, and `_--` with JSON that does not read.
+        raw(
+            "literal-json-mark-object-of-strings",
+            r#"<rich-text v="1"><p><_--x-k json="{&quot;a&quot;:&quot;b&quot;}">x</_--x-k></p></rich-text>"#,
+        )
+        .literal(),
+        raw(
+            "literal-json-mark-without-json",
+            r#"<rich-text v="1"><p><_--x-k>x</_--x-k></p></rich-text>"#,
+        )
+        .literal(),
+        raw(
+            "literal-json-mark-invalid-json",
+            r#"<rich-text v="1"><p><_--x-k json="nope">x</_--x-k></p></rich-text>"#,
+        )
+        .literal(),
+        // An end tag repeats its start tag as written: `<_-b>` read as the
+        // listed `b` still ends with `</_-b>`.
+        raw(
+            "literal-end-tag-not-start-tag",
+            r#"<rich-text v="1"><p><_-b>x</b></p></rich-text>"#,
+        )
+        .literal(),
+        // A mark spans the text inside it, whatever elements lie in it:
+        // block content inside reads as those blocks, their text marked (so
+        // an element named like a mark listed later reads as that mark).
+        value(
+            "tolerated-mark-over-blocks",
+            "<b><p>x</p><ul><li><p>y</p></li></ul></b><i><p>z</p><quote><p>w</p></quote></i>",
+        ),
         // Depth: the label's limit, and too deep only as it reads (text
         // loose in a list reads two levels deeper, as an item's paragraph).
         value("nesting-quotes-deepest-in-label", &quotes(DEEPEST_QUOTES - 1)).in_label(),
@@ -1235,7 +1293,15 @@ fn frozen() -> Vec<Frozen> {
             }
         })
         .collect();
-    assert!(found.len() >= 80, "the fixtures are found");
+    // Every fixture is found by its metadata: one whose `.meta.json` is
+    // missing fails here rather than going unchecked.
+    let trees: Vec<&str> = files
+        .keys()
+        .filter_map(|file| file.strip_suffix(".tree.json"))
+        .collect();
+    let metas: Vec<&str> = found.iter().map(|fixture| fixture.name.as_str()).collect();
+    assert_eq!(metas, trees, "each fixture has its .meta.json");
+    assert!(!found.is_empty(), "the fixtures are found");
     found
 }
 

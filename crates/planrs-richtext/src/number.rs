@@ -33,7 +33,8 @@ pub fn javascript_number(number: &Number) -> Value {
 /// ([`javascript_number`]), however deep the value nests. The core applies
 /// it to every value it reads from XML or the stored shape; a bridge from
 /// Yrs must apply it to what it reads too, so that tree → canonical form →
-/// tree is the identity.
+/// tree is the identity for a mark's value (an attribute the format does
+/// not list reads back as text).
 pub fn javascript_numbers(value: &mut Value) {
     let mut stack = vec![value];
     while let Some(value) = stack.pop() {

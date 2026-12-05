@@ -3,6 +3,8 @@
 //! `{ "text": [{ "insert", "attributes" }] }`, whose formatting attributes
 //! are its runs' marks. Each text of the tree is one Yjs text.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value};
 
 use crate::json::{self, JsonError};
@@ -26,7 +28,10 @@ pub enum StoredError {
 pub enum Embeds {
     /// Leave it out, as [`from_stored_json`] does.
     Skip,
-    /// Refuse the tree: [`StoredError::Embed`].
+    /// Refuse the tree: [`StoredError::Embed`]. A strict read refuses a
+    /// mark's or an attribute's value nested past
+    /// [`crate::MAX_VALUE_NESTING`] too ([`StoredError::TooDeep`]), where a
+    /// tolerant one leaves it out: the tree is not the format as stored.
     Refuse,
 }
 
@@ -89,8 +94,9 @@ fn stored_children(nodes: &[Node], depth: usize) -> Vec<Value> {
 /// (an embed) is not read. Every number of an attribute or a mark's value
 /// reads as JavaScript holds it ([`crate::javascript_numbers`]: `2.0` is 2,
 /// 9007199254740993 the double 9007199254740992), as from XML, so that
-/// tree → canonical form → tree is the identity; the bridge from Yrs
-/// (package 4) must read its values the same way.
+/// tree → canonical form → tree is the identity for a mark's value (an
+/// attribute the format does not list reads back as text); the bridge from
+/// Yrs (package 4) must read its values the same way.
 pub fn from_stored_json(value: &Value) -> Result<Vec<Node>, StoredError> {
     children(value, 0, Embeds::Skip)
 }
@@ -108,11 +114,29 @@ pub fn from_stored_json_str(json: &str, embeds: Embeds) -> Result<Vec<Node>, Sto
     children(&value, 0, embeds)
 }
 
-/// A value with its numbers as JavaScript holds them.
-fn as_javascript(value: &Value) -> Value {
-    let mut value = value.clone();
-    crate::javascript_numbers(&mut value);
-    value
+/// An element's attributes or a run's marks as read: each value with its
+/// numbers as JavaScript holds them, and none that nests deeper than
+/// [`crate::MAX_VALUE_NESTING`] (DR-0068 (b)): a tolerant read leaves it
+/// out (such a mark reads as no mark, as one of the wrong type does, and
+/// such an attribute as absent), so the tree never holds a value its
+/// spelling could not read back; a strict read refuses the tree.
+fn readable(
+    entries: &Map<String, Value>,
+    embeds: Embeds,
+) -> Result<BTreeMap<String, Value>, StoredError> {
+    let mut read = BTreeMap::new();
+    for (key, value) in entries {
+        if json::value_nests_deeper(value, crate::MAX_VALUE_NESTING) {
+            if embeds == Embeds::Refuse {
+                return Err(StoredError::TooDeep);
+            }
+            continue;
+        }
+        let mut value = value.clone();
+        crate::javascript_numbers(&mut value);
+        read.insert(key.clone(), value);
+    }
+    Ok(read)
 }
 
 /// The nodes of a list at `depth` (the top list at 0): each is a shared
@@ -130,10 +154,7 @@ fn children(value: &Value, depth: usize, embeds: Embeds) -> Result<Vec<Node>, St
             let name = name.as_str().ok_or(StoredError::Malformed)?;
             let attrs: Attrs = match object.get("attrs") {
                 None => Attrs::new(),
-                Some(Value::Object(attrs)) => attrs
-                    .iter()
-                    .map(|(key, value)| (key.clone(), as_javascript(value)))
-                    .collect(),
+                Some(Value::Object(attrs)) => readable(attrs, embeds)?,
                 Some(_) => return Err(StoredError::Malformed),
             };
             let children = match object.get("children") {
@@ -160,10 +181,7 @@ fn children(value: &Value, depth: usize, embeds: Embeds) -> Result<Vec<Node>, St
                 };
                 let marks: Marks = match insert.get("attributes") {
                     None => Marks::new(),
-                    Some(Value::Object(attributes)) => attributes
-                        .iter()
-                        .map(|(key, value)| (key.clone(), as_javascript(value)))
-                        .collect(),
+                    Some(Value::Object(attributes)) => readable(attributes, embeds)?,
                     Some(_) => return Err(StoredError::Malformed),
                 };
                 runs.push(Run {

@@ -42,16 +42,26 @@ base_ref="${FIXTURES_BASE:-main}"
 # Whether names.json on the base is kept in the one here, so a new
 # element, attribute, mark, kind, root, or rule is additive (DR-0068 (i))
 # and anything else, a change of meaning, fails:
-# - `elements`, each element's `attributes`, `marks`, `kinds`,
-#   `holdsMeans`, `roots`, `depth`, and the top level may gain keys; every
-#   key of the base must stay;
+# - `elements`, each element's `attributes`, `marks`, `excludes`,
+#   `kinds`, `holdsMeans`, `roots`, `depth`, and the top level may gain
+#   keys; every key of the base must stay;
+# - a listed mark stays exactly as the base lists it, its `keys` included:
+#   a mark's value is complete, so a new key, even a nullable one, would
+#   make every stored value of that mark not canonical (decided after
+#   package 2e's review, reversing 2d's);
+# - a new key of `excludes` names a mark the base does not list: an
+#   exclusion between two marks the base lists would change what stored
+#   runs mean;
+# - a new attribute of an element the base lists is optional: neither
+#   `required` nor `alwaysStored`, so what is stored without it stays
+#   canonical;
 # - an attribute's descriptor stays exactly equal, but its `oneOf` may
 #   grow (the base's values a subset, in any order: the list is no order
 #   of meaning); a new constraint key (`oneOf`, `pattern`, `min`, ...) on
 #   it fails;
-# - each element's keys but `attributes` (`kind`, `holds`), each mark (its
-#   keys' descriptors), each entry of `kinds`, `holdsMeans`, and `depth`,
-#   and every other top-level value (`escapes`, `order`, ...) stay exactly
+# - each element's keys but `attributes` (`kind`, `holds`), each entry of
+#   `excludes`, `kinds`, `holdsMeans`, and `depth`, and every other
+#   top-level value (`escapes`, `order`, `reserved`, ...) stay exactly
 #   equal; a root's `holds` may grow (a subset, in any order), its other
 #   keys equal;
 # - the marks of the base's `markOrder` keep their order (a new mark may be
@@ -70,7 +80,9 @@ names_kept() {
       and ($b | del(.attributes)) == ($n | del(.attributes))
       and (($n.attributes // {}) | type) == "object"
       and all(($b.attributes // {}) | keys[];
-        . as $a | ($n.attributes | has($a)) and attr_kept($b.attributes[$a]; $n.attributes[$a]));
+        . as $a | ($n.attributes | has($a)) and attr_kept($b.attributes[$a]; $n.attributes[$a]))
+      and all(($n.attributes // {}) | keys[] | select(. as $a | ($b.attributes // {}) | has($a) | not);
+        . as $a | $n.attributes[$a].required == false and $n.attributes[$a].alwaysStored == false);
     def root_kept($b; $n):
       ($n | type) == "object"
       and ($b | del(.holds)) == ($n | del(.holds))
@@ -82,6 +94,9 @@ names_kept() {
     and all(($base.elements // {}) | keys[];
       . as $e | (($now.elements // {}) | has($e)) and element_kept($base.elements[$e]; $now.elements[$e]))
     and entries_kept($base.marks // {}; $now.marks // {})
+    and entries_kept($base.excludes // {}; $now.excludes // {})
+    and all(($now.excludes // {}) | keys[] | select(. as $k | ($base.excludes // {}) | has($k) | not);
+      . as $k | ($base.marks // {}) | has($k) | not)
     and entries_kept($base.kinds // {}; $now.kinds // {})
     and entries_kept($base.holdsMeans // {}; $now.holdsMeans // {})
     and entries_kept($base.depth // {}; $now.depth // {})
@@ -91,8 +106,8 @@ names_kept() {
          == ($base.markOrder // []))
     and (($now.contentRules // [])[:(($base.contentRules // []) | length)] == ($base.contentRules // []))
     and all($base | keys[]
-            | select(IN("elements", "marks", "kinds", "holdsMeans", "depth", "roots",
-                        "markOrder", "contentRules") | not);
+            | select(IN("elements", "marks", "excludes", "kinds", "holdsMeans", "depth",
+                        "roots", "markOrder", "contentRules") | not);
       . as $k | $base[$k] == $now[$k])
   ' | grep -qx true
 }
