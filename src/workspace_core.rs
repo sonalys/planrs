@@ -671,14 +671,26 @@ mod tests {
     }
 
     fn row(core: &WorkspaceCore, id: DocumentId) -> Value {
-        serde_json::from_str(&core.graphql.document(&id.to_string()).unwrap().unwrap().properties)
-            .unwrap()
+        serde_json::from_str(
+            &core
+                .graphql
+                .document(&id.to_string())
+                .unwrap()
+                .unwrap()
+                .properties,
+        )
+        .unwrap()
     }
 
     fn imported(documents: &[ApiDocumentSummary]) -> WorkspaceCore {
         let mut core = WorkspaceCore::new();
-        core.import_workspace(&serde_json::to_string(documents).unwrap(), "[]", "member", "[]")
-            .unwrap();
+        core.import_workspace(
+            &serde_json::to_string(documents).unwrap(),
+            "[]",
+            "member",
+            "[]",
+        )
+        .unwrap();
         core
     }
 
@@ -796,7 +808,9 @@ mod tests {
             })
         );
         assert_eq!(row(&core, table)["Old"], json!("by name"));
-        let update = edit(&mut crdt, |crdt| crdt.rename_property(&id, "State").unwrap());
+        let update = edit(&mut crdt, |crdt| {
+            crdt.rename_property(&id, "State").unwrap()
+        });
         core.apply_update(&page.to_string(), &update).unwrap();
         assert_eq!(row(&core, page)["State"], json!("Open"));
         assert!(row(&core, page).get("Status").is_none());

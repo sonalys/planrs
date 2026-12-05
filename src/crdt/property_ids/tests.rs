@@ -1376,7 +1376,10 @@ fn a_declared_page_reads_its_properties_through_the_projection() {
 
     let undeclared = copy(&page);
     assert!(!undeclared.reads_properties_by_id());
-    assert_eq!(undeclared.get_properties().unwrap()["Old"], json!("by name"));
+    assert_eq!(
+        undeclared.get_properties().unwrap()["Old"],
+        json!("by name")
+    );
 }
 
 // FR-PROP-091 (DR-0068 6a-3a): on a page read by id only the system keys a
