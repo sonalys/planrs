@@ -198,8 +198,8 @@ describe('planDeepClone', () => {
     ])
   })
 
-  // FR-CHECK-048, FR-CHECK-050, DR-0060
-  it('copies a checklist of entry blocks with the page, pointing entries still at their pages', async () => {
+  // FR-CHECK-048, FR-CHECK-092, DR-0060
+  it('copies a checklist of entry blocks with the page, one stored pointing at a page read as a plain entry', async () => {
     const checklist = newSectionId()
     const root = new WasmCrdtDocument()
     root.defineShape('page', JSON.stringify({ checklist: 'array' }))
@@ -224,7 +224,6 @@ describe('planDeepClone', () => {
         },
       ]),
     )
-    root.setReference(linkedPage, 'properties')
     const states = new Map<DocumentId, Uint8Array>([[page, root.encodeState()]])
     const parents = new Map<DocumentId, string>([[linkedPage, otherPage]])
     let next = 0
@@ -242,10 +241,10 @@ describe('planDeepClone', () => {
 
     if (!plan) throw new Error('no plan')
     // The page alone: its entries are blocks of it, not documents, and the
-    // page an entry points at is a link, not a part.
+    // page an entry pointed at is not cloned.
     expect(plan.operations.map((operation) => operation.sourceId)).toEqual([page])
     // The copy is the page's state as the server clones it, with the plan's
-    // update: the entries, their fields, and the register come with it.
+    // update: the entries and their fields come with it.
     const copy = new WasmCrdtDocument()
     copy.loadSnapshot(root.encodeState())
     const update = plan.operations[0]?.update
@@ -256,15 +255,11 @@ describe('planDeepClone', () => {
     expect(readBlocksInside(copy, checklist).map(({ label, checked }) => [label, checked])).toEqual([
       ['<p>One</p>', true],
       ['Two', false],
-      // A pointing entry's own fields read as their zero values (FR-COLLAB-040).
+      // FR-CHECK-092: one stored pointing at a page reads as a plain entry.
       ['', false],
     ])
-    expect(readBlocksInside(copy, checklist)[2]?.page).toEqual({
-      $ref: linkedPage,
-      label: 'title',
-      done: 'done',
-    })
-    expect(JSON.parse(copy.references())).toEqual({ [linkedPage]: 'properties' })
+    expect(readBlocksInside(copy, checklist)[2]?.page).toBeUndefined()
+    expect(JSON.parse(copy.references())).toEqual({})
   })
 
   // FR-CHECK-054, FR-CHECK-049

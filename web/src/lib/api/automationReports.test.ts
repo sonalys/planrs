@@ -20,7 +20,7 @@ describe('local changes', () => {
       inside: {
         list: [
           { id: 'e1' },
-          { id: 'e2', page: { $ref: 'p', label: 'title', done: 'done' } },
+          { id: 'e2', type: 'entry' },
           7,
         ],
       },
@@ -32,7 +32,7 @@ describe('local changes', () => {
       inside: {
         list: [
           { id: 'e1' },
-          { id: 'e2', page: { $ref: 'p', label: 'title', done: 'done' } },
+          { id: 'e2', type: 'entry' },
         ],
       },
       automations: ['a2'],

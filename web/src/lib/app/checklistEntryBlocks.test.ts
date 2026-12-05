@@ -9,10 +9,7 @@ import {
   readBlocksInside,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
-import type {
-  ChecklistEntryEditor,
-  ChecklistItemState,
-} from '@/lib/models/checklist'
+import type { ChecklistItemState } from '@/lib/models/checklist'
 import { moveChecklistSubtree } from '@/lib/models/checklistIndent'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import { type DocumentId, newDocumentId, newSectionId } from '@/lib/models/ids'
@@ -46,17 +43,12 @@ const { accessState } = await import('./access.svelte')
 const {
   blockChecklistItems,
   checklistListFor,
-  setBlockChecklistEntryValue,
   setChecklistEntryFields,
-  setChecklistEntryPage,
   setChecklistList,
-  unpointChecklistEntry,
 } = await import('./blockChecklists.svelte')
-const {
-  checklistEntryEditorPointing,
-  checklistEntryEditorState,
-  unpointChecklistEntryEditor,
-} = await import('./checklistEntryEditor.svelte')
+const { checklistEntryEditorState, openEditChecklistEntryEditor } = await import(
+  './checklistEntryEditor.svelte'
+)
 const { checklistEntriesState, handleChecklistDraftEnter } = await import(
   './checklistEntries.svelte'
 )
@@ -170,7 +162,7 @@ describe('a checklist whose entries are blocks of the page', () => {
     const copy = checklistPage(['<p>One</p>'])
     const rows = () => blockChecklistItems(checklist)
     expect(rows().map((item) => [item.label, item.loaded, item.entryBlock])).toEqual([
-      ['<p>One</p>', true, { page: null }],
+      ['<p>One</p>', true, true],
     ])
     checklistEntriesState.checklistDraft = {
       key: 'draft',
@@ -230,22 +222,11 @@ describe('entries changed on two devices at once', () => {
     const first = checklistPage(['<p>A</p>', '<p>B</p>', '<p>C</p>'])
     const second = secondCopy(first)
 
-    // This device ticks A, indents B under A, and pastes D, an entry that
-    // points at a page, after C.
+    // This device ticks A, indents B under A, and pastes D after C.
     await toggleChecklist(row('e1'), checklist)
     await indentChecklistItem(row('e2'), 1, checklist)
-    pasteChecklistEntries(
-      row('e3'),
-      [
-        {
-          html: '',
-          text: 'D',
-          page: { $ref: 'f0000000-0000-7000-8000-00000000000d', label: 'title', done: 'done' },
-        },
-      ],
-      checklist,
-    )
-    const pointing = entries(first).at(-1)
+    pasteChecklistEntries(row('e3'), [{ html: '', text: 'D' }], checklist)
+    const pasted = entries(first).at(-1)
 
     // The other relabels A, moves C to the top, and adds E first.
     open(second)
@@ -260,12 +241,10 @@ describe('entries changed on two devices at once', () => {
 
     const merged = entries(first)
     expect(entries(second)).toEqual(merged)
-    expect(merged.map((entry) => entry.id)).toEqual(['e3', 'e1', 'e2', pointing?.id])
+    expect(merged.map((entry) => entry.id)).toEqual(['e3', 'e1', 'e2', pasted?.id])
     expect(merged[1]).toMatchObject({ label: '<p>Alpha</p>', checked: true })
     expect(merged[2]?.indent).toBe(1)
-    expect(pointing?.page).toMatchObject({
-      $ref: 'f0000000-0000-7000-8000-00000000000d',
-    })
+    expect(pasted).toMatchObject({ label: 'D', checked: false })
     open(first)
     expect(blockChecklistItems(checklist).map((item) => item.targetId)).toEqual(
       merged.map((entry) => entry.id),
@@ -402,95 +381,52 @@ describe('the page history of entries', () => {
   })
 })
 
-describe('an entry block that points at a page', () => {
-  /** The entry editor open on entry `id`, which showed `shown`. */
-  function editEntry(
-    id: string,
-    pointed: DocumentId,
-    shown: { label: string; checked: boolean },
-  ): ChecklistEntryEditor {
-    const editor: ChecklistEntryEditor = {
-      mode: 'edit',
-      key: `block:${checklist}:${id}`,
-      index: 0,
-      entryBlock: id,
-      shown,
-      targetId: pointed,
-      loading: false,
-      fields: [],
-      label: 'title',
-      done: 'done',
-      newPropertyOpen: false,
-      newPropertyName: '',
-      error: '',
-    }
-    checklistEntryEditorState.checklistEntryEditor = editor
-    return editor
-  }
-
-  // FR-CHECK-072, FR-CHECK-069
-  it('stops pointing at its page keeping what it showed, leaves the register only when no entry uses the page, and undoes as one step', async () => {
-    const copy = checklistPage(['<p>One</p>', '<p>Two</p>'])
-    const pointed = newDocumentId()
-    const page = { $ref: pointed, label: 'title', done: 'done' }
-    expect(setChecklistEntryPage('e1', page).sent).toBe(true)
-    expect(setChecklistEntryPage('e2', page).sent).toBe(true)
-    const register = () => JSON.parse(copy.document.references())
-    expect(register()).toEqual({ [pointed]: 'properties' })
-
-    // What the page the entries point at holds, as its subscription brings
-    // it.
-    const showPage = (title: string, done: boolean) => {
-      setBlockChecklistEntryValue(checklist, 'e1' as DocumentId, 'title', title, true)
-      setBlockChecklistEntryValue(
-        checklist,
-        'e1' as DocumentId,
-        'done',
-        { type: 'boolean', value: done },
-        true,
-      )
-    }
-    showPage('Plan', true)
-
-    // Offered only while the entry points at a page.
-    expect(checklistEntryEditorPointing(editEntry('e1', pointed, { label: 'Plan', checked: true }))).toBe(true)
-    unpointChecklistEntryEditor()
-
-    expect(readBlock(copy.document, 'e1')?.page ?? null).toBeNull()
-    expect(readBlock(copy.document, 'e1')).toMatchObject({ label: 'Plan', checked: true })
-    expect(checklistEntryEditorState.checklistEntryEditor).toBeNull()
-    expect([row('e1').label, row('e1').done, row('e1').entryBlock]).toEqual([
-      'Plan',
-      true,
-      { page: null },
-    ])
-    // The other entry still points at the page: it stays registered.
-    expect(register()).toEqual({ [pointed]: 'properties' })
-    expect(checklistEntryEditorPointing(editEntry('e1', pointed, { label: 'Plan', checked: true }))).toBe(false)
-
-    // The page is renamed and unticked while the editor is open: the entry
-    // keeps what it shows when the button is pressed.
-    editEntry('e2', pointed, { label: 'Plan', checked: true })
-    setBlockChecklistEntryValue(checklist, 'e2' as DocumentId, 'title', 'Other', true)
-    setBlockChecklistEntryValue(
-      checklist,
-      'e2' as DocumentId,
-      'done',
-      { type: 'boolean', value: false },
-      true,
+describe('an entry stored pointing at a page', () => {
+  // FR-CHECK-092: an entry block stored before FR-CHECK-091 that points at
+  // a page reads as a plain entry of the page, with its own tick and label
+  // or empty; ticking it writes a field of its block, and the page it
+  // pointed at is neither registered nor written, and no document is made.
+  it('is shown and ticked as a plain entry, the page it pointed at untouched', async () => {
+    const copy = checklistPage(['<p>One</p>'])
+    const page = { $ref: newDocumentId(), label: 'title', done: 'done' }
+    copy.document.addBlocks(
+      JSON.stringify([
+        {
+          block: { id: 'e2', type: 'entry', checked: true, label: '<p>Own</p>', page },
+          parent: checklist,
+        },
+        { block: { id: 'e3', type: 'entry', page }, parent: checklist },
+      ]),
     )
-    unpointChecklistEntryEditor()
-    expect(readBlock(copy.document, 'e2')).toMatchObject({ label: 'Other', checked: false })
-    // No entry uses the page any more: it leaves the register.
-    expect(register()).toEqual({})
+    refreshSnapshot()
+    expect(
+      blockChecklistItems(checklist).map((item) => [
+        item.targetId,
+        item.label,
+        item.done,
+        item.loaded,
+        item.entryBlock,
+      ]),
+    ).toEqual([
+      ['e1', '<p>One</p>', false, true, true],
+      ['e2', '<p>Own</p>', true, true, true],
+      ['e3', '', false, true, true],
+    ])
 
-    // One step of the page's history points it at the page again.
-    await stepPageHistory('undo')
-    expect(readBlock(copy.document, 'e2')?.page).toEqual(page)
-    expect(register()).toEqual({ [pointed]: 'properties' })
-    await stepPageHistory('redo')
-    expect(readBlock(copy.document, 'e2')?.page ?? null).toBeNull()
-    expect(register()).toEqual({})
+    await toggleChecklist(row('e3'), checklist)
+    expect(readBlock(copy.document, 'e3')).toMatchObject({ checked: true })
+    expect(readBlock(copy.document, 'e3')?.page).toBeUndefined()
+    expect(copy.sent).toHaveLength(1)
+    expect(JSON.parse(copy.document.references())).toEqual({})
+    expect(made).toEqual({ local: 0, batches: 0 })
+  })
+
+  // FR-CHECK-091: an entry block points at no page, so it has no editor.
+  it('opens no editor for an entry block', () => {
+    checklistPage(['<p>One</p>'])
+    checklistEntryEditorState.checklistEntryEditor = null
+    openEditChecklistEntryEditor(row('e1'))
+    expect(checklistEntryEditorState.checklistEntryEditor).toBeNull()
   })
 })
 
@@ -558,66 +494,17 @@ describe('one action is one update of the page', () => {
   })
 })
 
-describe('stopping an entry pointing at a page', () => {
-  // FR-CHECK-072: the label is the title as it reads, never markup.
-  it('stops pointing with the title as it reads', () => {
-    const copy = checklistPage(['<p>One</p>'])
-    const pointed = newDocumentId()
-    expect(setChecklistEntryPage('e1', { $ref: pointed, label: 'title', done: 'done' }).sent).toBe(true)
-    setBlockChecklistEntryValue(checklist, 'e1' as DocumentId, 'title', 'x <y> & z', true)
-    expect(row('e1').label).toBe('x <y> & z')
-    checklistEntryEditorState.checklistEntryEditor = {
-      mode: 'edit',
-      key: `block:${checklist}:e1`,
-      index: 0,
-      entryBlock: 'e1',
-      shown: { label: '', checked: false },
-      targetId: pointed,
-      loading: false,
-      fields: [],
-      label: 'title',
-      done: 'done',
-      newPropertyOpen: false,
-      newPropertyName: '',
-      error: '',
-    }
-
-    unpointChecklistEntryEditor()
-
-    expect(readBlock(copy.document, 'e1')).toMatchObject({
-      label: 'x &lt;y&gt; &amp; z',
-      checked: false,
-    })
-    expect(readBlock(copy.document, 'e1')?.page ?? null).toBeNull()
-    // The entry reads the same text it showed.
-    const shown = new DOMParser().parseFromString(row('e1').label, 'text/html').body
-    expect(shown.textContent).toBe('x <y> & z')
-    expect(shown.children).toHaveLength(0)
-  })
-})
-
 describe('a write of the page that changes nothing, or is refused in part', () => {
   it('is no failure and no step when it changes nothing', async () => {
     const copy = checklistPage(['<p>One</p>', '<p>Two</p>'])
-    const pointed = newDocumentId()
     clearNotices()
     expect(writePageBlocksOutcome(() => {})).toEqual({ sent: false, refused: null })
     expect(writePageBlocks(() => {})).toBe(false)
     // Fields that hold these values already: success, nothing sent.
     expect(setChecklistEntryFields('e1', { checked: false })).toBe(true)
-    // An entry that points at no page: stopping it is no failure.
-    expect(unpointChecklistEntry('e1', { label: 'x', checked: true })).toEqual({
-      sent: false,
-      refused: null,
-    })
-    // Pointing an entry where it points already sends nothing.
-    expect(setChecklistEntryPage('e2', { $ref: pointed, label: 'title', done: 'done' }).sent).toBe(
-      true,
-    )
-    expect(setChecklistEntryPage('e2', { $ref: pointed, label: 'title', done: 'done' })).toEqual({
-      sent: false,
-      refused: null,
-    })
+    // Writing what a field holds after a change sends nothing more.
+    expect(setChecklistEntryFields('e2', { checked: true })).toBe(true)
+    expect(setChecklistEntryFields('e2', { checked: true })).toBe(true)
     expect(copy.sent).toHaveLength(1)
     expect(noticesState.editorError).toBe('')
     // A forced undo of a tick the entry holds already reports success.
@@ -644,57 +531,6 @@ describe('a write of the page that changes nothing, or is refused in part', () =
     expect(writePageBlocksOutcome(() => {}).refused).not.toBeNull()
     expect(setChecklistEntryFields('e1', { checked: false })).toBe(false)
     accessState.pageCanWrite = true
-  })
-})
-
-describe('the pages the entry editor offers', () => {
-  // FR-CHECK-072: an entry block offers no page another entry points at.
-  it('leaves out the pages the other entries point at, not their ids', async () => {
-    const { authState } = await import('./auth.svelte')
-    const { documentsState } = await import('./documents.svelte')
-    const { resetReferenceAccessOnChange } = await import('./access.svelte')
-    checklistPage(['<p>One</p>', '<p>Two</p>'])
-    const taken = newDocumentId()
-    const free = newDocumentId()
-    const me = newDocumentId()
-    authState.session = { user_id: me, role: 'member' } as never
-    documentsState.documents = [taken, free].map((id) => ({
-      id,
-      created_at: '',
-      updated_at: '',
-      deleted_at: null,
-      properties: { content_type: 'page', title: id === taken ? 'Taken' : 'Free' },
-    }))
-    accessState.accessRelations = [taken, free].map((id) => ({
-      subject_id: me,
-      object_type: 'document',
-      object_id: id,
-      relation: 'viewer',
-    })) as typeof accessState.accessRelations
-    resetReferenceAccessOnChange()
-    expect(setChecklistEntryPage('e1', { $ref: taken, label: 'title', done: 'done' }).sent).toBe(true)
-    checklistEntryEditorState.checklistEntryEditor = {
-      mode: 'edit',
-      key: `block:${checklist}:e2`,
-      index: 1,
-      entryBlock: 'e2',
-      shown: { label: '<p>Two</p>', checked: false },
-      targetId: null,
-      loading: false,
-      fields: [],
-      label: '',
-      done: '',
-      newPropertyOpen: false,
-      newPropertyName: '',
-      error: '',
-    }
-
-    expect(checklistEntryEditorState.checklistEntryPageOptions.map(({ id }) => id)).toEqual([free])
-
-    checklistEntryEditorState.checklistEntryEditor = null
-    authState.session = null
-    accessState.accessRelations = []
-    documentsState.documents = []
   })
 })
 

@@ -1117,4 +1117,20 @@ describe('ChecklistBlock', () => {
       expect(checkbox).toBeDisabled()
     }
   })
+
+  // FR-CHECK-091: an entry block points at no page, so its row offers
+  // Remove and no Edit; a document entry of a list document keeps both.
+  it('offers no edit for an entry block', () => {
+    setup({
+      items: [
+        item({ label: 'Own', entryBlock: true }),
+        item({ label: 'Listed', index: 1 }),
+      ],
+    })
+
+    expect(screen.getAllByRole('button', { name: 'Edit entry' })).toHaveLength(1)
+    expect(
+      screen.getAllByRole('button', { name: 'Remove checklist item' }),
+    ).toHaveLength(2)
+  })
 })

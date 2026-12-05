@@ -29,7 +29,8 @@ const FIELD_KEY_SEPARATOR = '|'
 /**
  * DR-0067, FR-COLLAB-041: the names a block keeps in its record, which a
  * field never supplies or hides: its `id`, `type`, and `parent`, and the
- * names the app owns of a page block. An entry also keeps `page` there.
+ * names the app owns of a page block. An entry keeps `page` there too, and
+ * it is never read (FR-CHECK-092).
  */
 const RECORD_NAMES: ReadonlySet<string> = new Set([
   'id',
@@ -103,7 +104,8 @@ function fieldsOf(
  * declares come from its fields only, each its zero value when missing or of
  * another type (FR-COLLAB-040), and a copy of one in the record is ignored;
  * the names the record keeps (`RECORD_NAMES`) and any other name it holds
- * come from the record; any other field is passed through.
+ * come from the record, but an entry's `page`, which is not read; any other
+ * field is passed through.
  */
 function wholeBlock(
   block: PageBlock,
@@ -113,6 +115,8 @@ function wholeBlock(
   const whole: CoreBlock = structuredClone(block)
   delete whole.parent
   const type = typeof block.type === 'string' ? block.type : ''
+  // FR-CHECK-092: an entry stored pointing at a page reads as a plain entry.
+  if (type === 'entry') delete whole.page
   const declared = DECLARED_FIELDS[type] ?? []
   for (const [name] of declared) delete whole[name]
   const recordNames = TYPE_RECORD_NAMES[type] ?? []

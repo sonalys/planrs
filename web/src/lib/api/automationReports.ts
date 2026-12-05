@@ -5,10 +5,9 @@
  * automations of other documents to run.
  */
 
-/** An entry inside a block as the core names it: its id, and the page it points at. */
+/** An entry inside a block as the core names it: its id. */
 interface EntryBlock {
   id: string
-  page?: { $ref: string; label?: string; done?: string }
 }
 
 /**

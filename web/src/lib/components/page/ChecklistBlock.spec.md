@@ -1004,3 +1004,13 @@ list of other documents.
   `checklistClipboard.test.ts` and `checklistPaste.test.ts` paste a copied
   entry that names a page as a new entry with its label and tick, into a
   checklist of entry blocks and into a list document, naming no page.
+  `checklistEntryBlockViews.test.ts` shows one in a view as a plain row and
+  opens no subscription to its page; `viewSources.test.ts` reads it
+  without its `page` from a page's JavaScript copy (`wholeBlock` in
+  `blocksInside.ts`); `viewPreviews.test.ts` previews it with its own label
+  and tick; `deepClone.test.ts` duplicates a page holding one as the page
+  alone, the copy reading it as a plain entry and naming no page;
+  `automationRunner.test.ts` ("writes each entry in the page and names it
+  by its place") ticks one in the page on the device, the page it pointed
+  at unwritten, and `automationValues.svelte.test.ts` offers its fields as
+  its block's.

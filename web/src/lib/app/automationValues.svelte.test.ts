@@ -4,7 +4,6 @@ import { type DocumentId, newColumnId, newDocumentId, newSectionId } from '@/lib
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import { type ValueNode, valueTree } from '@/lib/models/valueTree'
 import { listMembers, pageBlock, pageVariables } from './automationValues.svelte'
-import { seedBlockChecklistEntry } from './blockChecklists.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
 import { pageSectionsState } from './pageSections.svelte'
@@ -223,21 +222,24 @@ describe('the page values an automation may use', () => {
     })
   })
 
-  // FR-AUTO-040, FR-AUTO-081, DR-0066: an entry of a checklist of the page
-  // is the fields of its block; one that points at a page is that page's
-  // properties; the checklist whole is a list of the page's blocks.
+  // FR-AUTO-040, FR-AUTO-081, FR-CHECK-092, DR-0066: an entry of a
+  // checklist of the page is the fields of its block, one stored pointing
+  // at a page too; the checklist whole is a list of the page's blocks.
   it('offers a checklist of the page as fields of its entry blocks', () => {
     const [checklist, own, pointing] = [newSectionId(), newSectionId(), newSectionId()]
     const pointed = newDocumentId()
     openPage([{ id: checklist, type: 'checklist' }], {
       [checklist]: [
         { id: own, type: 'entry', parent: checklist, checked: true, label: '<p>Write <b>spec</b></p>' },
-        { id: pointing, type: 'entry', parent: checklist, page: { $ref: pointed, label: 'title', done: 'Shipped' } },
+        {
+          id: pointing,
+          type: 'entry',
+          parent: checklist,
+          label: 'Own',
+          page: { $ref: pointed, label: 'title', done: 'Shipped' },
+        },
       ],
     })
-    seedBlockChecklistEntry(checklist, pointed, { properties: { title: 'Release', Shipped: false } })
-    // What arrived for the page an entry points at shows on the next read.
-    pageDocumentState.snapshot = { ...pageDocumentState.snapshot }
     const variables = pageVariables()
     const top = nodesAt(variables, []).find((node) => node.label === 'Checklist: Checklist 1')
     expect(top?.variable?.handle).toEqual({
@@ -256,7 +258,7 @@ describe('the page values an automation may use', () => {
     const entries = nodesAt(variables, ['Checklist: Checklist 1'])
     expect(entries.map((node) => [node.label, node.hint, node.children.length])).toEqual([
       ['Entry 1', 'Write spec', 2],
-      ['Entry 2', 'Release', 2],
+      ['Entry 2', 'Own', 2],
     ])
     expect(entries[0].variable?.handle).toMatchObject({
       kind: 'object',
@@ -269,8 +271,8 @@ describe('the page values an automation may use', () => {
     expect(entries[1].variable?.handle).toMatchObject({
       kind: 'object',
       fields: {
-        checked: { name: 'Shipped', document: pointed, type: 'boolean' },
-        label: { name: 'title', document: pointed, type: 'string' },
+        checked: { name: 'checked', block: pointing, type: 'boolean' },
+        label: { name: 'label', block: pointing, type: 'string' },
       },
     })
     // An entry's field is a field of its block, never the entry's document.
@@ -279,7 +281,7 @@ describe('the page values an automation may use', () => {
     expect([checkedField.value, labelField.value]).toEqual(['true', 'Write spec'])
     expect(nodesAt(variables, ['Checklist: Checklist 1', 'Entry 2']).map((node) => node.value)).toEqual([
       'false',
-      'Release',
+      'Own',
     ])
     expect(checkedField.variable?.handle).toEqual({
       kind: 'property',
@@ -313,8 +315,8 @@ describe('the page values an automation may use', () => {
         label: { name: 'label', block: own, type: 'string' },
       },
       {
-        checked: { name: 'Shipped', document: pointed, type: 'boolean' },
-        label: { name: 'title', document: pointed, type: 'string' },
+        checked: { name: 'checked', block: pointing, type: 'boolean' },
+        label: { name: 'label', block: pointing, type: 'string' },
       },
     ])
   })

@@ -513,7 +513,7 @@ describe('view sources', () => {
     // The entries are not among the page's blocks.
     expect(viewSourceBlock(page, 'e1')).toBeNull()
     // FR-COLLAB-040: a declared field that is missing reads as its zero
-    // value.
+    // value; FR-CHECK-092: the page an entry points at is not read.
     expect(viewSourceBlocksInside(page, 'list')).toEqual([
       {
         id: 'e1',
@@ -537,7 +537,6 @@ describe('view sources', () => {
         checked: false,
         label: '',
         indent: 0,
-        page: { $ref: pointed, label: 'title', done: 'done' },
         parent: 'list',
       },
     ])

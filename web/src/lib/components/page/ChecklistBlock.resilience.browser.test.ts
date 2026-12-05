@@ -44,7 +44,7 @@ function entry(label: string, key: string): ChecklistItemState {
     done: false,
     loaded: true,
     status: 'live',
-    entryBlock: { page: null },
+    entryBlock: true,
   }
 }
 

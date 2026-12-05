@@ -2007,11 +2007,11 @@ by their installation's alias.
   read back) and `an_entrys_label_is_read_and_written_as_plain_text` (a
   change of formatting alone fires nothing, a list reads each label as
   text, the text the label shows writes nothing, other text is written
-  escaped); through WASM, `runs a checklist with a pointing entry on the
-  device, with its members before` in `automations.test.ts`. The values
+  escaped); through WASM, `runs a checklist of the page on the device,
+  with its members before` in `automations.test.ts`. The values
   offered: `offers a checklist of the page as fields of its entry blocks`
-  (an entry of the page as its block's `checked` and `label`, a pointing
-  one as its page's properties, the list whole with its members) and
+  (an entry of the page as its block's `checked` and `label`, one stored
+  pointing at a page too, `FR-CHECK-092`, the list whole with its members) and
   `offers an empty checklist of the page whole` in
   `web/src/lib/app/automationValues.svelte.test.ts`.
 - `FR-AUTO-042` — `a_schedule_uses_only_its_own_documents_values` and
@@ -2055,20 +2055,20 @@ by their installation's alias.
   (`FR-AUTO-016`, `FR-AUTO-055`). In the browser,
   [`automations.test.ts`](../../web/src/lib/models/automations.test.ts)
   (a tick, the editor's removal of an entry merged as the device's own,
-  the same update from elsewhere running nothing; a checklist with a
-  pointing entry run through `runAutomation` with its members before) and
+  the same update from elsewhere running nothing; a checklist of the page
+  run through `runAutomation` with its members before) and
   [`automationReports.test.ts`](../../web/src/lib/api/automationReports.test.ts)
   (the changes' shape read). The device's runs, `FR-AUTO-044`, in
   [`automationRunner.test.ts`](../../web/src/lib/app/automationRunner.test.ts)
   over a page copy of the core: `never runs again an automation the core
   ran inside the write` (the core's run inside the tick, the one writing
   another document run once on the device, a change firing nothing left
-  running nothing); `runs a checklist with a pointing entry with its
-  members before` (a removed entry told as it was, its label as text,
-  `old` counting the members before); `writes each entry where it is and
-  names it by its place` (For each writing an entry of the page in the
-  page and a pointing one in its page, the notice naming
-  `Tasks › Entry 1 › checked` and only what changed).
+  running nothing); `runs a checklist on the device with its members
+  before` (a removed entry told as it was, its label as text, `old`
+  counting the members before); `writes each entry in the page and names
+  it by its place` (For each writing every entry in the page, one stored
+  pointing at a page included and that page left alone, `FR-CHECK-092`,
+  the notice naming `Tasks › Entry 1 › checked` and only what changed).
 - `FR-AUTO-087` (DR-0067) — `undoing_an_automations_write_fires_what_watches_it`
   in `src/crdt.rs` (an automation's write undone by the device runs what
   watches the field it restores);

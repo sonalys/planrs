@@ -36,8 +36,6 @@ const PAGE_BLOCKS_ROOT = mapRoot('blocks')
 const PAGE_BLOCK_ORDER_ROOT = listRoot('display-order')
 const BLOCK_PARENTS_ROOT = mapRoot('parents')
 const FIELDS_ROOT = mapRoot('fields')
-/** DR-0060: the documents the page depends on, by id (`REFERENCES_ROOT`). */
-const REFERENCES_ROOT = mapRoot('references')
 
 /** What separates a block's id from a field's name in a key of `map:fields`. */
 const FIELD_KEY_SEPARATOR = '|'
@@ -470,22 +468,6 @@ export function addPageBlocks(
     added += 1
   }
   return added
-}
-
-/**
- * DR-0060: register document `id` in the page's register of what it depends
- * on, for `need`, as `set_reference` in `src/crdt.rs` does: the key is the
- * target's id and the value its need, written only when it differs. The
- * caller makes it part of its transaction.
- */
-export function setPageReference(
-  doc: Y.Doc,
-  id: string,
-  need: 'all' | 'properties',
-): void {
-  if (id === '') throw new Error('a reference names a document')
-  const references = doc.getMap<unknown>(REFERENCES_ROOT)
-  if (references.get(id) !== need) references.set(id, need)
 }
 
 /**
