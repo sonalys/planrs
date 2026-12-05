@@ -3730,3 +3730,56 @@ async fn plugin_installations_cascade_and_unused_files_are_deleted() {
     })
     .await;
 }
+
+// FR-PROP-095, FR-PROP-101 (DR-0068 6a-3c): the reset migration leaves a
+// page's listing only its system keys, and keeps a table row's (a page
+// with a `source`) and any other document's properties by name.
+#[tokio::test]
+async fn the_reset_leaves_a_pages_listing_only_its_system_keys() {
+    with_database(|database| async move {
+        let repository = &database.repository;
+        let mut ids = Vec::new();
+        for properties in [
+            json!({"content_type": "page", "title": "Plan", "folder": "f", "Status": "Open"}),
+            json!({"content_type": "page", "title": "Row", "parent": "p", "source": "b", "Status": "Open"}),
+            json!({"content_type": "page", "title": "Odd", "source": "", "path": "a/b", "Old": 1}),
+            json!({"content_type": "note", "title": "Note", "Status": "Open"}),
+        ] {
+            let id = repository.create_document(&json!({"content_type": "note"})).await.unwrap().id;
+            sqlx::query("UPDATE documents SET properties = $2 WHERE id = $1")
+                .bind(id.as_uuid())
+                .bind(&properties)
+                .execute(&database.pool)
+                .await
+                .unwrap();
+            ids.push(id);
+        }
+
+        sqlx::raw_sql(include_str!(
+            "../migrations/202612050002_page_properties_by_id.sql"
+        ))
+        .execute(&database.pool)
+        .await
+        .unwrap();
+
+        let mut listed = Vec::new();
+        for id in &ids {
+            let row = sqlx::query("SELECT properties FROM documents WHERE id = $1")
+                .bind(id.as_uuid())
+                .fetch_one(&database.pool)
+                .await
+                .unwrap();
+            listed.push(row.get::<Value, _>("properties"));
+        }
+        assert_eq!(
+            listed,
+            [
+                json!({"content_type": "page", "title": "Plan", "folder": "f"}),
+                json!({"content_type": "page", "title": "Row", "parent": "p", "source": "b", "Status": "Open"}),
+                json!({"content_type": "page", "title": "Odd", "source": "", "path": "a/b"}),
+                json!({"content_type": "note", "title": "Note", "Status": "Open"}),
+            ]
+        );
+    })
+    .await;
+}
