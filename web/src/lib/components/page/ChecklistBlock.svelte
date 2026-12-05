@@ -936,9 +936,7 @@
     return values.map(({ part, value }) => {
       const item = part.item
       // DR-0060: an entry block is no document; its label and checked
-      // state are all of it. One that points at a page, taken whole, names
-      // that page, and a paste points at it too (FR-CHECK-050).
-      const page = item?.entryBlock?.page
+      // state are all of it (FR-CHECK-091).
       return {
         html: value.html,
         text: value.text,
@@ -949,15 +947,6 @@
           ? {
               reference: {
                 $ref: item.targetId,
-                label: item.mapping.label,
-                done: item.mapping.done,
-              },
-            }
-          : {}),
-        ...(item && part.full && page
-          ? {
-              page: {
-                $ref: page,
                 label: item.mapping.label,
                 done: item.mapping.done,
               },

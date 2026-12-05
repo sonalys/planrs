@@ -22,10 +22,7 @@ import {
   type ChecklistItemState,
 } from '@/lib/models/checklist'
 import { normalizeChecklistIndents } from '@/lib/models/checklistIndent'
-import {
-  checklistEntryAnnotation,
-  checklistEntryPages,
-} from '@/lib/models/checklistView'
+import { checklistEntryAnnotation } from '@/lib/models/checklistView'
 import {
   type DocumentId,
   newDocumentId,
@@ -95,14 +92,13 @@ function mergedUpdate(updates: Uint8Array[]): Uint8Array | undefined {
  * will point at them. Nothing is sent: the caller applies the operations as
  * one all-or-nothing batch (FR-SYNC-014), with the list itself when it is
  * new. With `cloneWhole` off every entry is recreated from its copied label.
- * An entry that points at a page `named` holds, or that an earlier pasted
- * entry points at, is left out: a list names a page once (FR-CHECK-077).
+ * A copied entry that names a page is made from its label like any other
+ * (FR-CHECK-040, FR-CHECK-092).
  */
 function planPastedChecklistEntries(
   entries: ChecklistClipboardEntry[],
   parentId: string | undefined,
   cloneWhole = true,
-  named: ReadonlySet<string> = new Set(),
 ): {
   operations: DocumentBatchOperation[]
   annotations: ReferenceAnnotation[]
@@ -115,23 +111,9 @@ function planPastedChecklistEntries(
     content_type: PAGE_CONTENT_TYPE,
     ...(parentId ? { parent: parentId } : {}),
   }
-  const pages = new Set(named)
   for (const entry of entries) {
     const indent = entry.indent ?? 0
     const indentFields = indent > 0 ? { indent } : {}
-    // FR-CHECK-050: an entry that pointed at a page points at the same page;
-    // the page is not a part of the checklist and is not cloned.
-    const page = entry.page ? tryDocumentId(entry.page.$ref) : null
-    if (entry.page && page) {
-      if (pages.has(page)) continue
-      pages.add(page)
-      annotations.push({
-        $ref: page,
-        properties: { label: entry.page.label, done: entry.page.done },
-        ...indentFields,
-      })
-      continue
-    }
     const rich = entry.html.trim() !== '' ? entry.html : entry.text
     const plain = richTextToPlainText(rich)
     if (plain.trim() === '') continue
@@ -199,10 +181,9 @@ function adoptBatchDocuments(
 async function createPastedChecklistEntries(
   entries: ChecklistClipboardEntry[],
   parentId?: string,
-  named: ReadonlySet<string> = new Set(),
 ): Promise<ReferenceAnnotation[]> {
-  let plan = planPastedChecklistEntries(entries, parentId, true, named)
-  // Entries that point at pages need no document.
+  let plan = planPastedChecklistEntries(entries, parentId, true)
+  // Every entry was empty: nothing to make.
   if (plan.operations.length === 0) return plan.annotations
   let created: DocumentSummary[]
   try {
@@ -210,7 +191,7 @@ async function createPastedChecklistEntries(
   } catch {
     // A source could not be cloned (gone, unreadable, or not on this device
     // while offline): recreate every entry from its copied label instead.
-    plan = planPastedChecklistEntries(entries, parentId, false, named)
+    plan = planPastedChecklistEntries(entries, parentId, false)
     created = await workspace.applyDocumentBatch(plan.operations)
   }
   adoptBatchDocuments(created, plan.titles)
@@ -280,9 +261,6 @@ export function pasteChecklistSection(
           ]),
         ),
       )
-      for (const page of checklistEntryPages(inside)) {
-        made(document.setReference(page.$ref, 'properties'))
-      }
     })
   if (!add()) return
   pushPageHistory({
@@ -408,8 +386,7 @@ export async function unlinkChecklistBlock(
  * of entry blocks inside block `blockId` of page `pageId` into a checklist of
  * this page. In one update of this page the view's block becomes a
  * checklist block holding copies of the entries the view shows, under new
- * ids, with their labels, checked states, indents, and the pages they point
- * at. Reading the viewed page and writing this one is all it takes; the
+ * ids, with their labels, checked states, and indents. Reading the viewed page and writing this one is all it takes; the
  * viewed page is not written, and its grants are not copied. One step of the
  * page's history makes the block the view again; redo copies the entries as
  * they were when it was undone. A view on a canvas, which has no page block
@@ -444,9 +421,6 @@ function unlinkEntryChecklist(
           ),
         ),
       )
-      for (const page of checklistEntryPages(copies)) {
-        made(document.setReference(page.$ref, 'properties'))
-      }
     })
   if (!unlink()) return
   pushPageHistory({
@@ -491,11 +465,9 @@ function pasteChecklist(
   const work = (async () => {
     // FR-CHECK-048: an entry is placed under the checklist that receives it,
     // which for a checklist stored in a list document is that list.
-    // FR-CHECK-077: a page the list names already is not named again.
     const created = await createPastedChecklistEntries(
       entries,
       blockState.sourceId,
-      new Set(blockState.annotations.map((annotation) => annotation.$ref)),
     )
     if (undone || !sameChecklist() || created.length === 0) return []
     // What the paste put in the list, so its undo takes away only that: the

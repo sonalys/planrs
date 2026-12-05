@@ -18,13 +18,11 @@ import {
   pageBlockRoots,
   pageBlockTypes,
   REMOTE_ORIGIN,
-  registerEntryPages,
   removePageBlock,
   removePageBlockTrees,
   repairPageBlocks,
   setPageBlock,
   setPageBlocks,
-  setPageReference,
   shownBlockParents,
   shownPageBlocks,
 } from './pageBlocks'
@@ -565,44 +563,6 @@ describe('blocks inside a block', () => {
       ['e1', 'Again'],
       ['e2', 'Two'],
     ])
-  })
-
-  it('registers the pages added entries point at as the core does, and the core reads the register', () => {
-    // FR-CHECK-071, FR-CHECK-047, DR-0060: the register written beside the
-    // entries in the editor's transaction.
-    const { doc, write, wasm, sent } = checklistPage()
-    const before = wasm.encodeState()
-    const pointed = '0190a000-0000-7000-8000-000000000e01'
-    const blocks = [
-      {
-        block: {
-          id: 'e3',
-          type: 'entry',
-          page: { $ref: pointed, label: 'title', done: 'done' },
-        },
-        parent: 'b2',
-      },
-      { block: { id: 'e4', type: 'entry', label: 'Own' }, parent: 'b2' },
-    ]
-    write((current) => {
-      addPageBlocks(current, blocks)
-      registerEntryPages(doc, blocks)
-    })
-    expect(JSON.parse(wasm.references())).toEqual({ [pointed]: 'properties' })
-    expect(readBlock(wasm, 'e3')?.page).toEqual({
-      $ref: pointed,
-      label: 'title',
-      done: 'done',
-    })
-    // A copy that checks what it takes, as the server does, takes it too.
-    const checked = new WasmCrdtDocument()
-    checked.loadSnapshot(before)
-    for (const update of sent) checked.applyUpdate(update)
-    expect(JSON.parse(checked.references())).toEqual({ [pointed]: 'properties' })
-    // The same need again writes nothing.
-    const count = sent.length
-    write(() => setPageReference(doc, pointed, 'properties'))
-    expect(sent).toHaveLength(count)
   })
 
   it('keeps what lies inside a listed block, with its fields and order, when the page blocks are set', () => {

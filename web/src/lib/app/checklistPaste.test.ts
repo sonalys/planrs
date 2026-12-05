@@ -267,13 +267,15 @@ describe('pasting entries into a checklist of entry blocks', () => {
     const batches = spyBatches()
     const top = () => parseSnapshot(document).blocks?.map((block) => block.id)
 
+    // FR-CHECK-092: an entry copied while it pointed at a page.
+    const copiedPointing = {
+      html: 'Plan',
+      text: 'Plan',
+      page: { $ref: POINTED, label: 'title', done: 'done' },
+    }
     pasteChecklistSection(first, [
       { html: '<p>Pack</p>', text: 'Pack', indent: 1, done: true },
-      {
-        html: 'Plan',
-        text: 'Plan',
-        page: { $ref: POINTED, label: 'title', done: 'done' },
-      },
+      copiedPointing,
     ])
 
     const [, pasted] = top() ?? []
@@ -285,16 +287,12 @@ describe('pasting entries into a checklist of entry blocks', () => {
     const entries = readBlocksInside(document, pasted ?? '')
     expect(entries.map(({ checked, label, page }) => ({ checked, label, page }))).toEqual([
       { checked: true, label: '<p>Pack</p>', page: undefined },
-      {
-        // FR-COLLAB-040: a pointing entry's own fields read as zero values.
-        checked: false,
-        label: '',
-        page: { $ref: POINTED, label: 'title', done: 'done' },
-      },
+      // A plain entry with its copied label; the page is not named.
+      { checked: false, label: 'Plan', page: undefined },
     ])
     // A checklist of its own: its first entry at the top.
     expect(entries[0]?.indent ?? 0).toBe(0)
-    expect(JSON.parse(document.references())).toEqual({ [POINTED]: 'properties' })
+    expect(JSON.parse(document.references())).toEqual({})
     expect(sent).toHaveLength(1)
     expect(batches).toEqual([])
 
@@ -308,34 +306,27 @@ describe('pasting entries into a checklist of entry blocks', () => {
     )
   })
 
-  // FR-CHECK-050, FR-CHECK-043
-  it('points a pasted entry copied while it pointed at a page at that same page', () => {
+  // FR-CHECK-092, FR-CHECK-040, FR-CHECK-043
+  it('pastes an entry copied while it pointed at a page as a plain entry', () => {
     const checklist = newSectionId()
     const { document } = openChecklistPage(checklist, ['<p>One</p>'])
     const batches = spyBatches()
     const receiving = blockChecklistItems(checklist)[0]
     if (!receiving) throw new Error('no row')
+    const copiedPointing = {
+      html: 'Plan',
+      text: 'Plan',
+      done: true,
+      page: { $ref: POINTED, label: 'title', done: 'done' },
+    }
 
-    pasteChecklistEntries(
-      receiving,
-      [
-        {
-          html: 'Plan',
-          text: 'Plan',
-          page: { $ref: POINTED, label: 'title', done: 'done' },
-        },
-      ],
-      checklist,
-    )
+    pasteChecklistEntries(receiving, [copiedPointing], checklist)
 
     const [, pasted] = readBlocksInside(document, checklist)
-    expect(pasted).toMatchObject({
-      type: 'entry',
-      page: { $ref: POINTED, label: 'title', done: 'done' },
-    })
-    expect(pasted?.id).not.toBe(POINTED)
-    // The page is what the page depends on for its properties, not a copy.
-    expect(JSON.parse(document.references())).toEqual({ [POINTED]: 'properties' })
+    expect(pasted).toMatchObject({ type: 'entry', label: 'Plan', checked: true })
+    expect(pasted?.page).toBeUndefined()
+    // The page is neither named nor copied.
+    expect(JSON.parse(document.references())).toEqual({})
     expect(batches).toEqual([])
   })
 })
@@ -343,7 +334,7 @@ describe('pasting entries into a checklist of entry blocks', () => {
 describe('unlinking a view of a checklist of entry blocks', () => {
   beforeAll(() => initWasm())
 
-  // FR-CHECK-045, FR-SECTION-014, FR-CHECK-054, FR-CHECK-071
+  // FR-CHECK-045, FR-SECTION-014, FR-CHECK-054, FR-CHECK-092
   it('makes the view a checklist of this page holding copies of the entries, in one update, and undo makes it the view again', async () => {
     const view = newSectionId()
     const source = newSectionId()
@@ -395,19 +386,15 @@ describe('unlinking a view of a checklist of entry blocks', () => {
     expect(parseSnapshot(document).blocks).toEqual([{ id: view, type: 'checklist' }])
     expect(copied()).toEqual([
       { checked: true, label: '<p>One</p>', indent: 0, page: undefined },
-      {
-        checked: false,
-        label: '',
-        indent: 1,
-        page: { $ref: POINTED, label: 'title', done: 'done' },
-      },
+      // FR-CHECK-092: one stored pointing at a page is copied as a plain entry.
+      { checked: false, label: '', indent: 1, page: undefined },
     ])
     // Copies under ids of their own: the viewed entries stay the viewed
     // page's, and nothing of that page is written or cloned.
     const ids = readBlocksInside(document, view).map(({ id }) => id)
     expect(ids).not.toContain('s1')
     expect(ids).not.toContain('s2')
-    expect(JSON.parse(document.references())).toEqual({ [POINTED]: 'properties' })
+    expect(JSON.parse(document.references())).toEqual({})
     expect(sent).toHaveLength(1)
     expect(batches).toEqual([])
 
@@ -423,8 +410,8 @@ describe('unlinking a view of a checklist of entry blocks', () => {
 describe('pasting entries into a checklist stored in a list document', () => {
   beforeAll(() => initWasm())
 
-  // FR-CHECK-077, FR-CHECK-050
-  it('leaves out pages the list names already', async () => {
+  // FR-CHECK-092, FR-CHECK-040, FR-CHECK-043
+  it('makes a new entry from the label of each one copied while it pointed at a page', async () => {
     const section = newSectionId()
     const list = documentId('0190a000-0000-7000-8000-000000000c05')
     const other = documentId('0190a000-0000-7000-8000-000000000c06')
@@ -471,10 +458,18 @@ describe('pasting entries into a checklist stored in a list document', () => {
       section,
     )
 
-    // The page the list names, and the second entry naming the same page,
-    // are left out; no document is made for a page an entry points at.
-    await vi.waitFor(() => expect(refs()).toEqual([entry, other, POINTED]))
-    expect(batches).toEqual([])
+    // Each is a new entry of the list made from its label, after the
+    // receiving entry; no page an entry named is named or cloned.
+    await vi.waitFor(() => expect(refs()).toHaveLength(5))
+    expect(refs()[0]).toBe(entry)
+    expect(refs()[4]).toBe(POINTED)
+    expect(refs()).not.toContain(other)
+    expect(batches).toHaveLength(1)
+    expect(batches[0]?.map((operation) => operation.sourceId)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+    ])
     // The paste's undo takes away what it put in, and only that.
     checklistPasteState.pendingChecklistPasteUndo?.()
     await vi.waitFor(() => expect(refs()).toEqual([entry, POINTED]))

@@ -75,12 +75,12 @@ the change's values in scope only under a header on that value, is
 - **Value** (slot) — a property of the page or of another document (a
   table row's, a page a checklist entry points at), or a field of a block
   of the page (an entry's `checked`, `label`, `indent`), with its type.
-  *On acceptance of `FR-CHECK-089` (DR-0068), no entry points at a page.*
+  *With `FR-CHECK-091` (DR-0068), no entry points at a page.*
 - **Checklist of the page** — a checklist block of the page whose entries
   are blocks inside it (DR-0060 stage 2); an entry either holds its tick
   and label as fields of its block or points at a page whose properties
   hold them.
-  *On acceptance of `FR-CHECK-089` (DR-0068), every entry holds its tick and label.*
+  *With `FR-CHECK-091` (DR-0068), every entry holds its tick and label.*
 - **Path** — how a trigger or an action names a value: a variable
   (`status`), or a field of an object (`task.checked`).
 - **Trigger** — `changed` (a change a device makes to the value a path
@@ -483,8 +483,9 @@ the change's values in scope only under a header on that value, is
   text), so a change of its formatting alone changes nothing they read,
   and write plain text to it, escaped, in place of its formatting, the
   text it already shows writing nothing (DR-0066).
-  *Its clause on an entry that points at a page, or one of a checklist of
-  other documents, is withdrawn on acceptance of `FR-CHECK-089` (DR-0068).*
+  *Its clause on an entry that points at a page is withdrawn with
+  `FR-CHECK-091` (DR-0068); its clause on one of a checklist of other
+  documents is withdrawn on acceptance of `FR-CHECK-089`.*
 - **FR-AUTO-041** The system shall read and write a value where it is
   stored: a property of the page, and an entry of a checklist of the page
   (its tick, label, and indent, fields of the entry's block), in the page,
@@ -492,7 +493,7 @@ the change's values in scope only under a header on that value, is
   the tick and label of an entry that points at a page in that page, each
   other document written by an update of its own.
   *Its clause on the tick and label of an entry that points at a page is
-  withdrawn on acceptance of `FR-CHECK-089` (DR-0068).*
+  withdrawn with `FR-CHECK-091` (DR-0068).*
 - **FR-AUTO-042** When an automation with a schedule uses a value of
   another document (a table's cell or row, a list of other documents), the
   system shall refuse it: a schedule uses the page's own values, its
@@ -517,9 +518,9 @@ the change's values in scope only under a header on that value, is
   only the page (its properties, its blocks' fields, a checklist of the
   page whose entries are all the page's) runs inside the change
   (`FR-AUTO-010`, `FR-AUTO-014`, DR-0066), and never again on the device.
-  *Its clauses on a list of other documents and on a checklist one of
-  whose entries points at a page are withdrawn on acceptance of
-  `FR-CHECK-089` (DR-0068).*
+  *Its clause on a checklist one of whose entries points at a page is
+  withdrawn with `FR-CHECK-091` (DR-0068); its clause on a list of other
+  documents is withdrawn on acceptance of `FR-CHECK-089`.*
   *On acceptance of DR-0071's package T2 (`FR-AUTO-155`, `FR-AUTO-158`,
   `FR-AUTO-199`), only a change of a value of the automation's own page
   starts a run, values of other documents being read and written beside
@@ -693,8 +694,8 @@ the change's values in scope only under a header on that value, is
   anything else (a `map` gives values, not the list's items), holds
   another, or calls its item by a name the automation has, shall be
   refused.
-  *Its clause on an entry that points at a page is withdrawn on
-  acceptance of `FR-CHECK-089` (DR-0068).*
+  *Its clause on an entry that points at a page is withdrawn with
+  `FR-CHECK-091` (DR-0068).*
   *On acceptance of DR-0071's package T2, a For each also goes through
   `added(#X)`, `removed(#X)`, and `edited(#X)` (`FR-AUTO-169`).*
 
@@ -743,8 +744,7 @@ the change's values in scope only under a header on that value, is
   page it uses holds an entry that points at a page, the system shall fail
   the run, writing nothing, and say why: the server runs a schedule on the
   page alone (`FR-AUTO-042`).
-  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no entry points at a
-  page.*
+  *Withdrawn with `FR-CHECK-091` (DR-0068): no entry points at a page.*
 - **FR-AUTO-089** When an automation that names a field of a block of the
   page is written, the system shall refuse it, naming the variable, when
   the field names a document beside the block, a block with no id, a value
@@ -2007,11 +2007,11 @@ by their installation's alias.
   read back) and `an_entrys_label_is_read_and_written_as_plain_text` (a
   change of formatting alone fires nothing, a list reads each label as
   text, the text the label shows writes nothing, other text is written
-  escaped); through WASM, `runs a checklist with a pointing entry on the
-  device, with its members before` in `automations.test.ts`. The values
+  escaped); through WASM, `runs a checklist of the page on the device,
+  with its members before` in `automations.test.ts`. The values
   offered: `offers a checklist of the page as fields of its entry blocks`
-  (an entry of the page as its block's `checked` and `label`, a pointing
-  one as its page's properties, the list whole with its members) and
+  (an entry of the page as its block's `checked` and `label`, one stored
+  pointing at a page too, `FR-CHECK-092`, the list whole with its members) and
   `offers an empty checklist of the page whole` in
   `web/src/lib/app/automationValues.svelte.test.ts`.
 - `FR-AUTO-042` — `a_schedule_uses_only_its_own_documents_values` and
@@ -2036,15 +2036,16 @@ by their installation's alias.
   removed from one and added to the other, a list of other documents
   refused).
 - `FR-AUTO-010`, `FR-AUTO-044`, `FR-AUTO-081`–`FR-AUTO-083` for the page's
-  blocks, `FR-AUTO-084`, `FR-AUTO-087`, `FR-AUTO-088` — in `src/crdt.rs`:
+  blocks, `FR-AUTO-084`, `FR-AUTO-087` — in `src/crdt.rs`:
   `a_tick_and_what_its_automation_writes_are_one_update`;
   `for_each_writes_the_pages_entries_in_the_changes_update`;
   `a_write_to_an_entry_the_page_no_longer_shows_fails_the_run`;
   `a_change_of_the_pages_blocks_from_elsewhere_runs_nothing` (a tick, an
   entry added, and one removed by an update from elsewhere);
   `what_an_automation_writes_in_the_pages_blocks_runs_nothing`;
-  `a_checklist_with_an_entry_that_points_at_a_page_is_left_to_the_device`
-  (left to the device, and a scheduled run over it failing with why);
+  `an_entry_that_pointed_at_a_page_runs_inside_the_write` (`FR-CHECK-092`:
+  a checklist holding an entry stored pointing at a page runs inside the
+  write and on a schedule, as the page's own);
   `a_scheduled_run_over_the_pages_checklist_writes_one_update`;
   `entries_added_removed_moved_and_reordered_fire_as_they_read` (added and
   removed with objects, a move between checklists, a reorder firing the
@@ -2054,20 +2055,20 @@ by their installation's alias.
   (`FR-AUTO-016`, `FR-AUTO-055`). In the browser,
   [`automations.test.ts`](../../web/src/lib/models/automations.test.ts)
   (a tick, the editor's removal of an entry merged as the device's own,
-  the same update from elsewhere running nothing; a checklist with a
-  pointing entry run through `runAutomation` with its members before) and
+  the same update from elsewhere running nothing; a checklist of the page
+  run through `runAutomation` with its members before) and
   [`automationReports.test.ts`](../../web/src/lib/api/automationReports.test.ts)
   (the changes' shape read). The device's runs, `FR-AUTO-044`, in
   [`automationRunner.test.ts`](../../web/src/lib/app/automationRunner.test.ts)
   over a page copy of the core: `never runs again an automation the core
   ran inside the write` (the core's run inside the tick, the one writing
   another document run once on the device, a change firing nothing left
-  running nothing); `runs a checklist with a pointing entry with its
-  members before` (a removed entry told as it was, its label as text,
-  `old` counting the members before); `writes each entry where it is and
-  names it by its place` (For each writing an entry of the page in the
-  page and a pointing one in its page, the notice naming
-  `Tasks › Entry 1 › checked` and only what changed).
+  running nothing); `runs a checklist on the device with its members
+  before` (a removed entry told as it was, its label as text, `old`
+  counting the members before); `writes each entry in the page and names
+  it by its place` (For each writing every entry in the page, one stored
+  pointing at a page included and that page left alone, `FR-CHECK-092`,
+  the notice naming `Tasks › Entry 1 › checked` and only what changed).
 - `FR-AUTO-087` (DR-0067) — `undoing_an_automations_write_fires_what_watches_it`
   in `src/crdt.rs` (an automation's write undone by the device runs what
   watches the field it restores);

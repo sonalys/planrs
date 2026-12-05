@@ -57,37 +57,18 @@ function checklistViewItemState(
 /**
  * DR-0060: an entry block as the list writers read a checklist: an entry
  * named by its block's id, where it holds its label and checked state, and
- * its indent. An entry that points at a page reads them from that page's
- * properties. A block that is no entry (FR-CHECK-074) is named too, at the
+ * its indent. A block that is no entry (FR-CHECK-074) is named too, at the
  * top level, so moving and removing the rows around it, and it, work as for
  * any row; it has no indent of its own.
  */
 export function checklistEntryAnnotation(entry: CoreBlock): ChecklistRowAnnotation {
   if (!isEntryBlock(entry)) return { $ref: entry.id as DocumentId, foreign: true }
-  const { page, indent } = normalizeEntry(entry)
+  const { indent } = normalizeEntry(entry)
   return {
     $ref: entry.id as DocumentId,
-    properties: page
-      ? { label: page.label, done: page.done }
-      : { ...ENTRY_BLOCK_MAPPING },
+    properties: { ...ENTRY_BLOCK_MAPPING },
     ...(indent > 0 ? { indent } : {}),
   }
-}
-
-/**
- * DR-0060: the pages the entries point at, as the subscriptions that read
- * their label and checked state name them. A block that is no entry points
- * at nothing.
- */
-export function checklistEntryPages(
-  entries: readonly CoreBlock[],
-): ReferenceAnnotation[] {
-  return entries.flatMap((entry) => {
-    const page = isEntryBlock(entry) ? normalizeEntry(entry).page : null
-    return page
-      ? [{ $ref: page.$ref, properties: { label: page.label, done: page.done } }]
-      : []
-  })
 }
 
 /**
@@ -113,7 +94,7 @@ function foreignItem(
     status: 'live' as const,
     error: undefined,
     // A block of the page: removing or moving it writes the page only.
-    entryBlock: { page: null },
+    entryBlock: true,
     foreign: { type: typeof block.type === 'string' ? block.type : '' },
   }
 }
@@ -121,43 +102,20 @@ function foreignItem(
 /**
  * DR-0060: the rows of a checklist whose entries are blocks inside its
  * block, in their order. An entry holds its label (HTML) and checked state
- * itself, so its row is loaded at once; one that points at a page shows that
- * page's values, received by its subscription and keyed by the page, and is
- * redacted, not loaded, or not available offline as a document entry is
- * (FR-CHECK-062–065). The key is the entry's id, so a row stays attached to
- * its entry when others are added, removed, or moved (FR-CHECK-016). A
- * field of another type shows its zero value (FR-CHECK-073), and a block
- * that is no entry is a placeholder row, kept in its place (FR-CHECK-074).
+ * itself, so its row is loaded at once; one stored pointing at a page is
+ * read so too (FR-CHECK-092). The key is the entry's id, so a row stays
+ * attached to its entry when others are added, removed, or moved
+ * (FR-CHECK-016). A field of another type shows its zero value
+ * (FR-CHECK-073), and a block that is no entry is a placeholder row, kept in
+ * its place (FR-CHECK-074).
  */
 export function checklistEntryItems(
   sectionId: string,
   entries: readonly CoreBlock[],
-  values: ReadonlyMap<DocumentId, Record<string, unknown>>,
-  redacted: ReadonlySet<DocumentId>,
-  documents: ReadonlyArray<{ id: DocumentId; title: string }>,
-  offline: ReadonlySet<DocumentId> = new Set(),
 ): ChecklistItemState[] {
   return entries.map((entry, index) => {
     if (!isEntryBlock(entry)) return foreignItem(sectionId, index, entry)
-    const annotation = checklistEntryAnnotation(entry)
     const fields = normalizeEntry(entry)
-    const page = fields.page
-    if (page) {
-      return {
-        ...checklistViewItemState(
-          sectionId,
-          index,
-          { ...annotation, $ref: page.$ref },
-          values.get(page.$ref),
-          redacted.has(page.$ref),
-          documents,
-          offline.has(page.$ref),
-        ),
-        key: `block:${sectionId}:${entry.id}`,
-        targetId: entry.id as DocumentId,
-        entryBlock: { page: page.$ref },
-      }
-    }
     const held = { label: fields.label, checked: fields.checked }
     return {
       key: `block:${sectionId}:${entry.id}`,
@@ -174,7 +132,7 @@ export function checklistEntryItems(
       loaded: true,
       status: 'live' as const,
       error: undefined,
-      entryBlock: { page: null },
+      entryBlock: true,
     }
   })
 }

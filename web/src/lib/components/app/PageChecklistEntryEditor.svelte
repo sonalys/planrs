@@ -2,7 +2,6 @@
   import ChecklistEntryEditorPanel from '@/lib/components/page/ChecklistEntryEditorPanel.svelte'
   import { canWriteReference } from '@/lib/app/access.svelte'
   import {
-    checklistEntryEditorPointing,
     checklistEntryEditorState,
     checklistEntryEditorUnpublished,
     chooseChecklistEntryPage,
@@ -11,7 +10,6 @@
     createChecklistEntryBooleanProperty,
     openChecklistEntryNewProperty,
     saveChecklistEntryEditor,
-    unpointChecklistEntryEditor,
   } from '@/lib/app/checklistEntryEditor.svelte'
 </script>
 
@@ -29,8 +27,5 @@
     onCloseNewProperty={closeChecklistEntryNewProperty}
     onCreateProperty={() => void createChecklistEntryBooleanProperty()}
     onSave={() => void saveChecklistEntryEditor()}
-    onUnpoint={checklistEntryEditorPointing(checklistEntryEditorState.checklistEntryEditor)
-      ? unpointChecklistEntryEditor
-      : undefined}
   />
 {/if}

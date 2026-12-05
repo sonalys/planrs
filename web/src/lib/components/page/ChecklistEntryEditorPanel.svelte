@@ -21,11 +21,6 @@
     onCloseNewProperty: () => void
     onCreateProperty: () => void
     onSave: () => void
-    /**
-     * FR-CHECK-072: stop the entry pointing at its page, keeping what it
-     * shows. Given only while the entry points at a page.
-     */
-    onUnpoint?: () => void
   }
 
   let {
@@ -41,7 +36,6 @@
     onCloseNewProperty,
     onCreateProperty,
     onSave,
-    onUnpoint,
   }: Props = $props()
 
   function floatPanel(node: HTMLElement) {
@@ -145,11 +139,6 @@
     {/if}
   {/if}
   <div class="checklist-page-actions">
-    {#if onUnpoint}
-      <button type="button" class="secondary small" onclick={onUnpoint}>
-        Stop using page
-      </button>
-    {/if}
     <button type="button" class="secondary small" onclick={onclose}>
       Cancel
     </button>

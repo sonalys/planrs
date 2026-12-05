@@ -10,7 +10,7 @@ import {
   checklistValueMatches,
 } from '@/lib/models/checklist'
 import { isChecklistView } from '@/lib/models/types'
-import { checklistItemCanTick, checklistItemCanWrite } from './access.svelte'
+import { checklistItemCanWrite } from './access.svelte'
 import {
   checklistListFor,
   refreshBlockChecklist,
@@ -81,16 +81,14 @@ async function updateChecklistValue(
   booleanProperty = false,
 ): Promise<boolean> {
   if (path === '') return false
-  // FR-CHECK-078: a tick or a label of an entry pointing at a page is that
-  // page's value.
-  if (!checklistItemCanTick(item)) return false
-  if (item.entryBlock && item.entryBlock.page === null) {
+  if (!checklistItemCanWrite(item)) return false
+  if (item.entryBlock) {
     // DR-0060: a field of the entry's block, in one update of the page.
     if (!force && checklistValueMatches(item, path, value)) return true
     return setChecklistEntryFields(item.targetId, { [path]: value })
   }
-  // An entry that points at a page writes that page.
-  const document = item.entryBlock?.page ?? item.targetId
+  // A document entry writes its document.
+  const document = item.targetId
   const isProperty = checklistEntryPathIsProperty(item, path)
   const next =
     isProperty && booleanProperty
@@ -137,7 +135,7 @@ export async function toggleChecklist(
   const path = item.mapping.done
   // FR-CHECK-058: the row shows its new state at once; the write follows.
   const show = (done: boolean) => {
-    if (!sectionId || !checklistItemCanTick(item)) return
+    if (!sectionId || !checklistItemCanWrite(item)) return
     const isProperty = checklistEntryPathIsProperty(item, path)
     setBlockChecklistEntryValue(
       sectionId,
@@ -200,7 +198,7 @@ async function writeChecklistLabel(
   }
   // DR-0060: an entry block holds its label as rich text, like
   // `checklist_label`.
-  const ownLabel = item.entryBlock?.page === null
+  const ownLabel = item.entryBlock === true
   const isProperty = checklistEntryPathIsProperty(item, item.mapping.label)
   const next =
     isProperty && !ownLabel && item.mapping.label !== 'checklist_label'
@@ -230,8 +228,7 @@ async function writeChecklistLabel(
   }
   if (isProperty && !ownLabel && item.mapping.label === 'title') {
     const title = typeof next === 'string' ? next : ''
-    // An entry that points at a page renames that page.
-    const document = item.entryBlock?.page ?? item.targetId
+    const document = item.targetId
     documentsState.pageTitles = {
       ...documentsState.pageTitles,
       [document]: title,

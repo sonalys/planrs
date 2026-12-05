@@ -260,7 +260,6 @@ describe('normalizeEntry with arbitrary values', () => {
     if (except !== 'checked') expect(shown.checked).toBe(false)
     if (except !== 'label') expect(shown.label).toBe('')
     if (except !== 'indent') expect(shown.indent).toBe(0)
-    if (except !== 'page') expect(shown.page).toBeNull()
   }
 
   // FR-CHECK-073, FR-COLLAB-040 (DR-0067)
@@ -298,14 +297,8 @@ describe('normalizeEntry with arbitrary values', () => {
             )
             break
           default:
-            if (isRecord(stored) && isName(stored.$ref)) {
-              expect(shown.page?.$ref).toBe(stored.$ref)
-              expect(typeof shown.page?.label).toBe('string')
-              expect(typeof shown.page?.done).toBe('string')
-            } else {
-              // A page that is no object, or names no page, points nowhere.
-              expect(shown.page).toBeNull()
-            }
+            // FR-CHECK-092: a page it holds, whatever it is, is not read.
+            expect(shown).not.toHaveProperty('page')
         }
         // The stored block keeps every name, the unknown one included.
         expect(JSON.stringify(block)).toBe(before)

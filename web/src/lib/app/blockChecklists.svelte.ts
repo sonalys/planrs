@@ -14,16 +14,12 @@ import {
 import {
   errorText,
   parseSnapshot,
-  readBlock,
   readBlocksInside,
   setBlockFields,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
-import { isEntryBlock } from '@/lib/models/blockFields'
 import {
   checklistEntryMapping,
-  checklistEntryPage,
-  type ChecklistEntryPage,
   type ChecklistItemState,
 } from '@/lib/models/checklist'
 import {
@@ -34,7 +30,6 @@ import { rebaseChecklistList } from '@/lib/models/checklistRebase'
 import {
   checklistEntryAnnotation,
   checklistEntryItems,
-  checklistEntryPages,
   checklistViewItems,
 } from '@/lib/models/checklistView'
 import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
@@ -45,10 +40,7 @@ import {
   type ReferenceAnnotation,
 } from '@/lib/models/types'
 import {
-  accessState,
   canReadReference,
-  ensureReferenceMetadata,
-  referenceAccess,
 } from './access.svelte'
 import { canvasSectionEntry } from './canvasSections.svelte'
 import { connectionState } from './connection.svelte'
@@ -114,23 +106,9 @@ function entryChecklistBlocks(
     : (pageDocumentState.snapshot.inside?.[source.blockId] ?? [])
 }
 
-/** The key of an entry-block checklist's values, by the block showing it. */
-function entryChecklistKey(pageId: DocumentId, sectionId: string): string {
-  return blockChecklistKey(pageId, `${ENTRY_SECTION_PREFIX}${sectionId}`)
-}
-
 const ENTRY_SECTION_PREFIX = 'entries:'
 
-function isEntryChecklistKey(key: string): boolean {
-  return key.includes(`|${ENTRY_SECTION_PREFIX}`)
-}
-
 class EntryChecklistsState {
-  /**
-   * Bumped when values of the pages entries point at arrive, at most once
-   * per frame of the screen (FR-CHECK-062).
-   */
-  revision = $state(0)
   /**
    * DR-0060: every checklist the page shows whose entries are blocks, by the
    * block that shows it, read from the page document (or, for a view, the
@@ -142,28 +120,17 @@ class EntryChecklistsState {
 const entryChecklistsState = new EntryChecklistsState()
 
 function entryChecklists(): Record<string, BlockChecklistState> {
-  void entryChecklistsState.revision
   const checklists: Record<string, BlockChecklistState> = {}
   for (const section of pageSectionsState.pageAndCanvasSections) {
     const source = entryChecklistSource(section)
     if (!source) continue
     const blocks = entryChecklistBlocks(source)
-    const { values, redacted, unanswered } = blockChecklistMaps(
-      entryChecklistKey(source.pageId, section.id),
-    )
     checklists[section.id] = {
       sourceId: source.pageId,
       section: `${ENTRY_SECTION_PREFIX}${section.id}`,
       sectionId: section.id,
       annotations: blocks.map(checklistEntryAnnotation),
-      items: checklistEntryItems(
-        section.id,
-        blocks,
-        values,
-        redacted,
-        pagePropertiesState.propertyDocumentOptions,
-        shownOffline(unanswered),
-      ),
+      items: checklistEntryItems(section.id, blocks),
       entries: { blockId: source.blockId, view: source.view, blocks },
     }
   }
@@ -307,21 +274,15 @@ function queueBlockChecklistRefresh(key: string): void {
 const NONE: ReadonlySet<DocumentId> = new Set()
 
 /**
- * FR-CHECK-064, FR-CHECK-065: what the device knows of its access to the
- * document `id` an entry shows, placed under `parentId` when it is a part of
- * a list: `read` when it may read it (or cannot tell, the core being
- * unavailable), `denied` when its access model or the server says no, and
- * `unknown` when it has no metadata for it yet, which is no denial.
+ * FR-CHECK-065: whether the device may read the document `id` a document
+ * entry shows, placed under its list `parentId`: `read` when it may (or
+ * cannot tell, the core being unavailable), `denied` when its access model
+ * says no. The model is built with the entry in that place, so it always
+ * knows the entry; only a page an entry pointed at could be unknown
+ * (FR-CHECK-091).
  */
-function entryAccess(
-  id: DocumentId,
-  parentId: DocumentId | undefined,
-): 'read' | 'denied' | 'unknown' {
-  if (canReadReference(id, parentId)) return 'read'
-  return referenceAccess(id, parentId) === 'unknown' &&
-    accessState.deniedReferenceIds[id] !== true
-    ? 'unknown'
-    : 'denied'
+function entryAccess(id: DocumentId, parentId: DocumentId): 'read' | 'denied' {
+  return canReadReference(id, parentId) ? 'read' : 'denied'
 }
 
 /**
@@ -351,11 +312,6 @@ export function refreshBlockChecklistsOnNetworkChange(): void {
 
 /** Recompute a view's rows from the item values already received. */
 function refreshBlockChecklistItems(key: string): void {
-  if (isEntryChecklistKey(key)) {
-    // DR-0060: the rows are derived from the page and these values.
-    entryChecklistsState.revision += 1
-    return
-  }
   const state = blockChecklistsState.blockChecklists[key]
   if (!state) return
   const { values, redacted, unanswered } = blockChecklistMaps(key)
@@ -380,8 +336,8 @@ function refreshBlockChecklistItems(key: string): void {
  */
 function syncBlockChecklistItemSockets(
   key: string,
-  /** The list the entries are parts of; none for pages entries point at. */
-  sourceId: DocumentId | undefined,
+  /** The list the entries are parts of. */
+  sourceId: DocumentId,
   annotations: ReferenceAnnotation[],
 ): void {
   const { values, redacted, unanswered } = blockChecklistMaps(key)
@@ -403,13 +359,6 @@ function syncBlockChecklistItemSockets(
     const id = annotation.$ref
     if (sockets.has(id)) continue
     const access = entryAccess(id, sourceId)
-    if (access === 'unknown') {
-      // FR-CHECK-064: ask the server what it is; the entry shows as not
-      // loaded meanwhile, and the block is synced again once the device
-      // knows (`syncBlockChecklists` tracks the access it decides).
-      ensureReferenceMetadata(id)
-      continue
-    }
     if (access === 'denied') {
       redacted.add(id)
       values.set(id, {})
@@ -590,7 +539,6 @@ function stopBlockChecklist(key: string): void {
   blockChecklistItemValues.delete(key)
   blockChecklistItemRedacted.delete(key)
   blockChecklistItemUnanswered.delete(key)
-  entryPagesAsked.delete(key)
   if (key in blockChecklistsState.blockChecklists) {
     const next = { ...blockChecklistsState.blockChecklists }
     delete next[key]
@@ -603,7 +551,6 @@ function stopAllBlockChecklists(): void {
     ...blockChecklistSourceSockets.keys(),
     ...blockChecklistReplicas.keys(),
     ...blockChecklistItemSockets.keys(),
-    ...entryPagesAsked.keys(),
     ...Object.keys(blockChecklistsState.blockChecklists),
   ])) {
     stopBlockChecklist(key)
@@ -777,15 +724,9 @@ export async function refreshBlockChecklist(
   const state = blockChecklistForSection(sectionId)
   if (!state) return
   const key = blockChecklistKey(state.sourceId, state.section)
-  // DR-0060: an entry block shows what the page holds; only the page an
-  // entry points at is read again.
-  const documents = state.entries
-    ? entryIds.flatMap((id) => {
-        const page = entryPageOf(state, id)
-        return page ? [page.$ref] : []
-      })
-    : entryIds
-  if (state.entries && documents.length === 0) return
+  // DR-0060: an entry block shows what the page holds: nothing is read.
+  if (state.entries) return
+  const documents = entryIds
   if (documents.length === 0) {
     await loadBlockChecklist(sectionId, state.sourceId, state.section)
     return
@@ -826,10 +767,9 @@ export function setBlockChecklistEntryValue(
   const state = blockChecklistForSection(sectionId)
   // A nested path is left to the entry's subscription.
   if (!state || path === '' || path.includes('.')) return
-  // DR-0060: an entry block's own values change with the page at once; the
-  // values of a page an entry points at are kept by that page's id.
-  const document = state.entries ? entryPageOf(state, entryId)?.$ref : entryId
-  if (!document) return
+  // DR-0060: an entry block's own values change with the page at once.
+  if (state.entries) return
+  const document = entryId
   const key = blockChecklistKey(state.sourceId, state.section)
   const { values } = blockChecklistMaps(key)
   const current = values.get(document) ?? {}
@@ -844,18 +784,6 @@ export function setBlockChecklistEntryValue(
       : { ...current, [path]: value },
   )
   refreshBlockChecklistItems(key)
-}
-
-/** DR-0060: the page entry `entryId` of an entry-block checklist points at. */
-function entryPageOf(
-  state: BlockChecklistState,
-  entryId: string,
-): ChecklistEntryPage | null {
-  const item = state.items.find((entry) => entry.targetId === entryId)
-  const page = item?.entryBlock?.page
-  return page && item
-    ? { $ref: page, label: item.mapping.label, done: item.mapping.done }
-    : null
 }
 
 export function checklistListFor(sectionId?: string): ReferenceAnnotation[] {
@@ -977,8 +905,8 @@ export async function writeBlockChecklist(
 /**
  * DR-0060: the last whole value this session knew of an entry block it made
  * or removed, by its id, so that adding it, and an undo or a redo that puts
- * it back, writes it as it was: its label, its checked state, and the page
- * it points at.
+ * it back, writes it as it was: its label, its checked state, and its
+ * indent.
  */
 const knownEntryBlocks = new Map<string, CoreBlock>()
 
@@ -1116,13 +1044,6 @@ function writeEntryChecklist(
       })
     }
     if (adds.length > 0) made(document.addBlocks(JSON.stringify(adds)))
-    const pages = new Set(
-      adds.flatMap(({ block }) => {
-        const page = isEntryBlock(block) ? checklistEntryPage(block.page) : null
-        return page ? [page.$ref] : []
-      }),
-    )
-    for (const page of pages) made(document.setReference(page, 'properties'))
     for (const entry of shown) {
       if (entry.add) continue
       const was = baseById.get(entry.id)
@@ -1153,52 +1074,6 @@ export function setChecklistEntryFields(
       made(setBlockFields(document, entryId, fields))
     }).refused === null
   )
-}
-
-/**
- * DR-0060: point the entry block `entryId` of the open page at a page, whose
- * properties then give its label and checked state, or, with null, back at
- * the values it holds itself. The page goes into the register of what the
- * page depends on, for its properties. Nothing is sent when it points there
- * already.
- */
-export function setChecklistEntryPage(
-  entryId: string,
-  page: ChecklistEntryPage | null,
-): PageBlocksWrite {
-  return writePageBlocksOutcome((document, made) => {
-    made(document.patchBlock(entryId, JSON.stringify({ page })))
-    if (page) made(document.setReference(page.$ref, 'properties'))
-  })
-}
-
-/**
- * DR-0060, FR-CHECK-072: stop the entry block `entryId` of the open page
- * pointing at a page. In one update of the page it holds `own`, the label
- * and checked state it showed, as values of its own. The page it pointed at
- * leaves the page's register when the register holds it for its properties,
- * which only entries ask for, and no other entry of the page points at it;
- * a register entry left behind is harmless (a register can lag, DR-0060).
- * An entry that points at no page any more is left as it is: nothing is
- * sent, and that is no failure.
- */
-export function unpointChecklistEntry(
-  entryId: string,
-  own: { label: string; checked: boolean },
-): PageBlocksWrite {
-  return writePageBlocksOutcome((document, made) => {
-    const page = checklistEntryPage(readBlock(document, entryId)?.page)
-    if (!page) return
-    made(document.patchBlock(entryId, JSON.stringify({ page: null })))
-    made(setBlockFields(document, entryId, own))
-    const register = JSON.parse(document.references()) as Record<string, unknown>
-    if (register[page.$ref] !== 'properties') return
-    const inside = parseSnapshot(document).inside ?? {}
-    const named = Object.values(inside).some((blocks) =>
-      blocks.some((block) => checklistEntryPage(block.page)?.$ref === page.$ref),
-    )
-    if (!named) made(document.setReference(page.$ref, null))
-  })
 }
 
 /**
@@ -1309,59 +1184,14 @@ export function syncBlockChecklists() {
     }
     void loadBlockChecklist(section.id, source.sourceId, source.section)
   }
-  // DR-0060: an entry block holds its values; one that points at a page
-  // reads them from that page, by a subscription of its own (FR-CHECK-062–065).
-  for (const state of Object.values(entryChecklistsState.checklists)) {
-    const key = blockChecklistKey(state.sourceId, state.section)
-    wanted.add(key)
-    const pages = checklistEntryPages(state.entries?.blocks ?? [])
-    // FR-CHECK-064: tracked, so a page whose access the device learns (its
-    // metadata arrives, or the access model is rebuilt) is decided again.
-    for (const page of pages) entryAccess(page.$ref, undefined)
-    untrack(() => watchEntryPages(key, pages))
-  }
   const stale = [
     ...new Set([
       ...Object.keys(blockChecklistsState.blockChecklists),
       ...blockChecklistReplicas.keys(),
       ...blockChecklistItemSockets.keys(),
-      ...entryPagesAsked.keys(),
     ]),
   ].filter((key) => !wanted.has(key))
   for (const key of stale) stopBlockChecklist(key)
-}
-
-/** The pages entries point at whose first values were asked for, by key. */
-const entryPagesAsked = new Map<string, Set<DocumentId>>()
-
-/**
- * Subscribe to the pages the entries of an entry-block checklist point at,
- * and read each one's first values once; the rows follow what arrives.
- */
-function watchEntryPages(key: string, pages: ReferenceAnnotation[]): void {
-  const { redacted } = blockChecklistMaps(key)
-  const refused = redacted.size
-  // A page an entry points at is a page of its own, not a part of this one.
-  syncBlockChecklistItemSockets(key, undefined, pages)
-  let asked = entryPagesAsked.get(key)
-  if (!asked) {
-    asked = new Set()
-    entryPagesAsked.set(key, asked)
-  }
-  const current = new Set(pages.map((page) => page.$ref))
-  for (const id of asked) if (!current.has(id)) asked.delete(id)
-  const fresh = pages.filter((page) => !asked.has(page.$ref))
-  for (const page of fresh) asked.add(page.$ref)
-  // A page the device may not read is redacted without a subscription.
-  if (fresh.length === 0) {
-    if (redacted.size !== refused) queueBlockChecklistRefresh(key)
-    return
-  }
-  void readBlockChecklistItemValues(key, fresh)
-    .then(() => queueBlockChecklistRefresh(key))
-    .catch((error) => {
-      noticesState.editorError = errorText(error)
-    })
 }
 
 export function stopBlockChecklistsOnPageChange() {

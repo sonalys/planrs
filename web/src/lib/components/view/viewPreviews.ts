@@ -52,7 +52,7 @@ import { tableCellKey } from '@/lib/table/tableCells'
  * preview reads a few of them, at most its limits each (a view's few lines,
  * or as many as the value picker draws, FR-AUTO-098), and never writes
  * anything. A checklist's entries that are blocks of its page (DR-0060) are
- * read with the page, and only a page an entry points at is read apart.
+ * read with the page.
  */
 
 const TEXT_PREVIEW_LINES = 3
@@ -223,86 +223,24 @@ export interface ChecklistPreview {
 }
 
 /**
- * The page an entry block points at (DR-0060): its label and tick are that
- * page's properties named by `label` and `done`, not the entry's fields.
- */
-interface EntryPage {
-  id: DocumentId
-  label: string
-  done: string
-}
-
-function entryPage(entry: CoreBlock): EntryPage | null {
-  const page = entry.page
-  if (!page || typeof page !== 'object' || Array.isArray(page)) return null
-  const { $ref, label, done } = page as Record<string, unknown>
-  const id = typeof $ref === 'string' ? tryDocumentId($ref) : null
-  if (!id) return null
-  return {
-    id,
-    label: typeof label === 'string' ? label : '',
-    done: typeof done === 'string' ? done : '',
-  }
-}
-
-/**
  * FR-SECTION-117: the first entries of a checklist whose entries are blocks
  * of its page (DR-0060), as that page holds them (`viewSourceBlocksInside`):
- * each entry's label and tick, or, for one that points at a page, that
- * page's, read as an entry of a list document reads it.
+ * each entry's label and tick. An entry stored pointing at a page reads as
+ * one of the page's own (FR-CHECK-092).
  */
-export async function loadEntryChecklistPreview(
+export function loadEntryChecklistPreview(
   blocks: readonly CoreBlock[],
   limits: PreviewLimits = VIEW_PREVIEW_LIMITS,
 ): Promise<ChecklistPreview> {
   const all = blocks.filter((block) => block.type === 'entry')
-  const shown = all.slice(0, limits.entries)
-  const pages = shown.map(entryPage)
-  // A page an entry points at keeps its own access (DR-0060), so it is
-  // judged by its own metadata, as a table cell's page is.
-  const values = await Promise.all(
-    pages.map((page) => (page ? previewDocument(page.id) : null)),
-  )
-  const entries = shown.flatMap((entry, index): ChecklistPreviewEntry[] => {
-    const page = pages[index]
-    if (!page) {
-      const label = typeof entry.label === 'string' ? entry.label : ''
-      return [
-        {
-          id: entry.id,
-          label: richTextToPlainText(label).trim(),
-          done: entry.checked === true,
-        },
-      ]
-    }
-    const read = values[index]
-    if (!read) {
-      // FR-ACCESS-012: a page unknown offline, or one readable that the
-      // device holds no copy of while offline, is not available offline.
-      // FR-ACCESS-014: one the viewer cannot read, or any unread one while
-      // online, is left out of the preview.
-      const access = previewAccess(page.id)
-      const offline =
-        access === 'offline' ||
-        (access === 'readable' && !connectionState.networkOnline)
-      return offline
-        ? [{ id: entry.id, label: OFFLINE_REFERENCE, done: false }]
-        : []
-    }
-    const record = { properties: read.properties }
-    const label = checklistLabelValue(
-      checklistEntryValue(record, page.label),
-      [],
-    ).label
-    return [
-      {
-        id: entry.id,
-        label: richTextToPlainText(label).trim(),
-        done: checklistDoneState(checklistEntryValue(record, page.done)),
-      },
-    ]
-  })
-  return { entries, total: all.length }
+  const entries = all.slice(0, limits.entries).map((entry) => ({
+    id: entry.id,
+    label: richTextToPlainText(
+      typeof entry.label === 'string' ? entry.label : '',
+    ).trim(),
+    done: entry.checked === true,
+  }))
+  return Promise.resolve({ entries, total: all.length })
 }
 
 /**

@@ -240,8 +240,8 @@ describe('pasting page blocks', () => {
     expect(asked).toEqual([table])
   })
 
-  // FR-CHECK-054, FR-CHECK-071
-  it('makes new entries for each paste of a whole checklist block, pointing ones at the same page', async () => {
+  // FR-CHECK-054, FR-CHECK-092
+  it('makes new entries for each paste of a whole checklist block, one copied pointing at a page as a plain entry', async () => {
     // Only the copied entries are on the clipboard, never the block.
     const entries = [
       { html: 'Pack', text: 'Pack', indent: 2, done: true },
@@ -266,15 +266,10 @@ describe('pasting page blocks', () => {
     const secondIds = second.inside.map(({ block }) => (block as { id: string }).id)
     expect(firstIds.some((id) => secondIds.includes(id))).toBe(false)
     // A checklist of its own: the first entry at the top, the next at most
-    // one deeper; the one that pointed at a page points at it again.
+    // one deeper; the one copied pointing at a page is a plain entry.
     expect(first.inside.map(({ block }) => block)).toEqual([
       { id: firstIds[0], type: 'entry', checked: true, label: 'Pack' },
-      {
-        id: firstIds[1],
-        type: 'entry',
-        page: { $ref: ROW, label: 'title', done: 'done' },
-        indent: 1,
-      },
+      { id: firstIds[1], type: 'entry', checked: false, label: 'Plan', indent: 1 },
     ])
   })
 

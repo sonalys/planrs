@@ -171,21 +171,25 @@ describe('the automations the device runs beside a write', () => {
     expect(device.runs).toBe(1)
   })
 
-  // FR-AUTO-044, FR-AUTO-086, FR-AUTO-040 (DR-0066): a checklist holding an
-  // entry that points at a page is left to the device, which runs it with
-  // the members it held before the change: a removed entry is told as it
-  // was, its label as the text it showed.
-  it('runs a checklist with a pointing entry with its members before', async () => {
-    const release = otherDocument({ title: 'Release', done: boolean(false) })
+  // FR-AUTO-044, FR-AUTO-086, FR-AUTO-040 (DR-0066): an automation over a
+  // checklist that also reads another document is left to the device, which
+  // runs it with the members it held before the change: a removed entry is
+  // told as it was, its label as the text it showed.
+  it('runs a checklist on the device with its members before', async () => {
+    const other = otherDocument({ title: 'Elsewhere' })
     const page = openPage(
-      [own('e1', 'Plan', false), pointing('e2', release), own('e3', '<p>Ship &amp; <b>go</b></p>', false)],
+      [own('e1', 'Plan', false), own('e2', 'Build', false), own('e3', '<p>Ship &amp; <b>go</b></p>', false)],
       {
         a1: {
           name: 'Farewell',
           enabled: true,
-          context: { tasks, note: { kind: 'property', name: 'Note', type: 'string' } },
+          context: {
+            tasks,
+            note: { kind: 'property', name: 'Note', type: 'string' },
+            other: { kind: 'property', name: 'title', document: other, type: 'string' },
+          },
           when: [{ kind: 'removed', handle: 'tasks' }],
-          if: [],
+          if: ['other != ""'],
           // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
           then: [
             {
@@ -205,22 +209,28 @@ describe('the automations the device runs beside a write', () => {
 
     expect(device.runs).toBe(1)
     expect(told.errors).toEqual([])
-    expect(property(page, 'Note')).toEqual({ type: 'string', value: 'Ship & go of 3, Plan and Release left' })
+    expect(property(page, 'Note')).toEqual({ type: 'string', value: 'Ship & go of 3, Plan and Build left' })
     expect(told.notices).toEqual(['Automation “Farewell” changed Note'])
   })
 
-  // FR-AUTO-083, FR-AUTO-054 (DR-0066): For each over such a checklist
-  // writes an entry of the page in the page and a pointing one in its
-  // page; the notice names each by its place.
-  it('writes each entry where it is and names it by its place', async () => {
+  // FR-AUTO-083, FR-AUTO-054, FR-CHECK-092 (DR-0066, DR-0068): For each
+  // over such a checklist writes every entry in the page, one stored
+  // pointing at a page included, and leaves that page alone; the notice
+  // names each by its place.
+  it('writes each entry in the page and names it by its place', async () => {
     const release = otherDocument({ title: 'Release', done: boolean(false) })
+    const other = otherDocument({ title: 'Elsewhere' })
     const page = openPage([own('e1', 'Plan', false), pointing('e2', release), own('e3', 'Ship', true)], {
       a1: {
         name: 'Close all',
         enabled: true,
-        context: { tasks, done: { kind: 'property', name: 'Done', type: 'boolean' } },
+        context: {
+          tasks,
+          done: { kind: 'property', name: 'Done', type: 'boolean' },
+          other: { kind: 'property', name: 'title', document: other, type: 'string' },
+        },
         when: [{ kind: 'changed', handle: 'done' }],
-        if: ['done'],
+        if: ['done', 'other != ""'],
         // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
         then: [
           {
@@ -239,7 +249,11 @@ describe('the automations the device runs beside a write', () => {
 
     expect(told.errors).toEqual([])
     expect(JSON.parse(page.block('e1'))).toMatchObject({ checked: true })
-    expect(property(elsewhere.documents.get(release) as WasmCrdtDocument, 'done')).toEqual(boolean(true))
+    expect(JSON.parse(page.block('e2'))).toMatchObject({ checked: true })
+    expect(JSON.parse(page.block('e2')).page).toBeUndefined()
+    // The page the entry pointed at is not written.
+    expect(property(elsewhere.documents.get(release) as WasmCrdtDocument, 'done')).toEqual(boolean(false))
+    expect(elsewhere.sent).toEqual([])
     // Ship was ticked already: only what changed is told.
     expect(told.notices).toEqual(['Automation “Close all” changed Tasks › Entry 1 › checked, Tasks › Entry 2 › checked'])
   })
@@ -316,22 +330,26 @@ describe('the automations the device runs beside a write', () => {
   // checklist held before with its type then; only one that was an entry
   // was a member, as the core reads it.
   it('counts no block that was no entry among the members before', async () => {
-    const release = otherDocument({ title: 'Release', done: boolean(false) })
+    const other = otherDocument({ title: 'Elsewhere' })
     const page = openPage(
       [
         { block: { id: 'x1', type: 'poll' }, parent: 'list' },
         own('e1', 'Plan', false),
         { block: { id: 'v1', type: 'view', checked: true }, parent: 'list' },
-        pointing('e2', release),
+        own('e2', 'Build', false),
         own('e3', 'Ship', false),
       ],
       {
         a1: {
           name: 'Farewell',
           enabled: true,
-          context: { tasks, note: { kind: 'property', name: 'Note', type: 'string' } },
+          context: {
+            tasks,
+            note: { kind: 'property', name: 'Note', type: 'string' },
+            other: { kind: 'property', name: 'title', document: other, type: 'string' },
+          },
           when: [{ kind: 'removed', handle: 'tasks' }],
-          if: [],
+          if: ['other != ""'],
           // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
           then: [
             {
@@ -357,22 +375,26 @@ describe('the automations the device runs beside a write', () => {
   // place among the checklist's entries, as the picker numbers them: a
   // block inside it that is no entry takes no number and is not written.
   it('numbers only entries in the notice of a write', async () => {
-    const release = otherDocument({ title: 'Release', done: boolean(false) })
+    const other = otherDocument({ title: 'Elsewhere' })
     const page = openPage(
       [
         { block: { id: 'x1', type: 'poll' }, parent: 'list' },
         own('e1', 'Plan', false),
         { block: { id: 'v1', type: 'view' }, parent: 'list' },
-        pointing('e2', release),
+        own('e2', 'Build', false),
         own('e3', 'Ship', true),
       ],
       {
         a1: {
           name: 'Close all',
           enabled: true,
-          context: { tasks, done: { kind: 'property', name: 'Done', type: 'boolean' } },
+          context: {
+            tasks,
+            done: { kind: 'property', name: 'Done', type: 'boolean' },
+            other: { kind: 'property', name: 'title', document: other, type: 'string' },
+          },
           when: [{ kind: 'changed', handle: 'done' }],
-          if: ['done'],
+          if: ['done', 'other != ""'],
           // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
           then: [
             {

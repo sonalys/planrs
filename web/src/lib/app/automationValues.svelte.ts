@@ -11,7 +11,7 @@ import {
   variableKey,
 } from '@/lib/models/automations'
 import { isEntryBlock } from '@/lib/models/blockFields'
-import { type ChecklistItemState, checklistEntryPage } from '@/lib/models/checklist'
+import type { ChecklistItemState } from '@/lib/models/checklist'
 import { type DocumentId, isDocumentId } from '@/lib/models/ids'
 import {
   INTERNAL_PROPERTY_KEYS,
@@ -39,8 +39,8 @@ import { isLocalTableRow, tableRowLabel } from './tableCells.svelte'
  * holds, so the picker's tree expands it (FR-AUTO-080); a single value
  * says what it holds now (FR-AUTO-093). Cells are properties of their
  * row's documents today (DR-0060 stage 3 moves them into the page); an
- * entry of a checklist of the page is fields of its block, or, when it
- * points at a page, that page's properties (DR-0066). A view only points
+ * entry of a checklist of the page is fields of its block (DR-0066), one
+ * stored pointing at a page too (FR-CHECK-092). A view only points
  * at a block of another page and is never a variable (FR-AUTO-090).
  */
 export function pageVariables(): PageVariable[] {
@@ -380,35 +380,18 @@ const ENTRY_FIELDS: Readonly<Record<string, Slot>> = {
 
 /**
  * Where a list's fields are in an entry block of the page (DR-0066, as the
- * core's `entry_slot` finds them when it runs): an entry of the page's own
- * `checked` and `label` are fields of its block; one that points at a page
- * has its tick as that page's `done` property and its label as its `label`
- * property (`done` and `title` when the entry does not say), values of
- * another document.
+ * core's `entry_slot` finds them when it runs): `checked` and `label` are
+ * fields of its block. An entry stored pointing at a page is the page's own
+ * too (FR-CHECK-092).
  */
 export function entryMember(
   fields: Record<string, Slot>,
-  entry: { id: string; page?: unknown },
+  entry: { id: string },
 ): Record<string, Slot> {
-  const page = checklistEntryPage(entry.page)
   return Object.fromEntries(
     Object.entries(fields).map(([field, saved]): [string, Slot] => {
-      const name = saved.name.trim()
-      const { document: _, block: __, path, ...kept } = saved
-      if (page && (name === 'checked' || name === 'label')) {
-        const property = name === 'checked' ? page.done : page.label
-        const fallback = name === 'checked' ? 'done' : 'title'
-        return [
-          field,
-          {
-            ...kept,
-            name: property.trim() ? property : fallback,
-            document: page.$ref,
-            ...(path?.length ? { path } : {}),
-          },
-        ]
-      }
-      return [field, { ...kept, name, block: entry.id }]
+      const { document: _, block: __, path: ___, ...kept } = saved
+      return [field, { ...kept, name: saved.name.trim(), block: entry.id }]
     }),
   )
 }
@@ -417,9 +400,8 @@ export function entryMember(
  * A checklist's entries as objects (FR-AUTO-040, DR-0065): each entry's
  * tick, and its label when that is a property; and the list's fields, its
  * label when every loaded entry's is. A checklist of the page whose
- * entries are blocks (DR-0060, DR-0066) names an entry of its own by the
- * fields of its block and one that points at a page by that page's
- * properties; its list holds both (`inPage`).
+ * entries are blocks (DR-0060, DR-0066) names each entry by the fields of
+ * its block (`inPage`).
  */
 function checklistEntries(sectionId: string): {
   inPage: boolean
@@ -437,19 +419,14 @@ function checklistEntries(sectionId: string): {
   const items = (checklist?.items ?? []).filter((item) => !item.foreign)
   const labels: Record<string, string> = { checked: 'checked', label: 'label' }
   if (checklist?.entries && !checklist.entries.view) {
-    const entries = items.map((item, entryIndex) => {
-      const page = item.entryBlock?.page
-      const fields: Record<string, Slot> = page
-        ? {
-            checked: slot(page, item.mapping.done, 'boolean'),
-            ...(item.labelIsProperty ? { label: slot(page, item.mapping.label, 'string') } : {}),
-          }
-        : {
-            checked: blockSlot(item.targetId, 'checked', 'boolean'),
-            label: blockSlot(item.targetId, 'label', 'string'),
-          }
-      return { entryIndex, item, fields }
-    })
+    const entries = items.map((item, entryIndex) => ({
+      entryIndex,
+      item,
+      fields: {
+        checked: blockSlot(item.targetId, 'checked', 'boolean'),
+        label: blockSlot(item.targetId, 'label', 'string'),
+      },
+    }))
     return { inPage: true, entries, template: { ...ENTRY_FIELDS }, labels }
   }
   const loaded = items.filter((item) => item.loaded)

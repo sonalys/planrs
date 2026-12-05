@@ -113,43 +113,43 @@ describe('checklist clipboard entries', () => {
     ])
   })
 
-  // FR-CHECK-050
-  it('keeps the page a copied entry pointed at, and drops a malformed one', () => {
-    const page = { $ref: POINTED, label: 'title', done: 'done' }
-    const raw = serializeChecklistClipboard([
-      { html: 'Plan', text: 'Plan', page },
-      {
-        html: 'Bad',
-        text: 'Bad',
-        page: { $ref: '', label: 'title', done: 'done' },
-      },
-    ])
+  // FR-CHECK-092, FR-CHECK-040
+  it('drops the page an entry copied before FR-CHECK-091 named', () => {
+    const raw = JSON.stringify({
+      version: 1,
+      entries: [
+        {
+          html: 'Plan',
+          text: 'Plan',
+          done: true,
+          page: { $ref: POINTED, label: 'title', done: 'done' },
+        },
+      ],
+    })
 
-    expect(parseChecklistClipboard(raw)?.map((e) => e.page)).toEqual([
-      page,
-      undefined,
+    expect(parseChecklistClipboard(raw)).toEqual([
+      { html: 'Plan', text: 'Plan', done: true },
     ])
   })
 })
 
 describe('clipboardEntryBlocks', () => {
-  // FR-CHECK-043, FR-CHECK-040, FR-CHECK-050
-  it('makes new entry blocks holding the copied values, or pointing at the same page', () => {
+  // FR-CHECK-043, FR-CHECK-040, FR-CHECK-092
+  it('makes new entry blocks holding the copied values, one copied pointing at a page included', () => {
     let next = 0
+    const copiedPointing = {
+      html: 'Plan',
+      text: 'Plan',
+      done: true,
+      indent: 1,
+      page: { $ref: POINTED, label: 'title', done: 'shipped' },
+    }
     const blocks = clipboardEntryBlocks(
       [
         { html: '<p>One <em>a</em></p>', text: 'One a', done: true },
         { html: '', text: 'Two', indent: 2 },
         { html: '<p> </p>', text: ' ' },
-        {
-          html: 'Plan',
-          text: 'Plan',
-          done: true,
-          indent: 1,
-          page: { $ref: POINTED, label: 'title', done: 'shipped' },
-        },
-        // Only a document id names a page; the label is pasted instead.
-        { html: 'Odd', text: 'Odd', page: { $ref: 'x', label: 'a', done: 'b' } },
+        copiedPointing,
       ],
       () => {
         next += 1
@@ -160,13 +160,7 @@ describe('clipboardEntryBlocks', () => {
     expect(blocks).toEqual([
       { id: 'n1', type: 'entry', checked: true, label: '<p>One <em>a</em></p>' },
       { id: 'n2', type: 'entry', checked: false, label: 'Two', indent: 2 },
-      {
-        id: 'n3',
-        type: 'entry',
-        page: { $ref: POINTED, label: 'title', done: 'shipped' },
-        indent: 1,
-      },
-      { id: 'n4', type: 'entry', checked: false, label: 'Odd' },
+      { id: 'n3', type: 'entry', checked: true, label: 'Plan', indent: 1 },
     ])
   })
 })

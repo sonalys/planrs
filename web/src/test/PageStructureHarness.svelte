@@ -211,7 +211,7 @@
       done: entry.checked === true,
       loaded: true,
       status: 'live',
-      entryBlock: { page: null },
+      entryBlock: true,
     }))
   }
 

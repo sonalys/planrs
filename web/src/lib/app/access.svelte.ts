@@ -635,28 +635,14 @@ export function canWriteReference(
 }
 
 /**
- * Whether the writer may change a checklist row as a row: remove, indent, or
- * move it, or stop it pointing at a page. FR-CHECK-078: an entry block is a
- * block of the open page, so that needs only the open page, whatever page
- * the entry points at; a document entry needs its document.
+ * Whether the writer may change a checklist row: tick it, edit its label,
+ * remove, indent, or move it. An entry block holds its own values and is a
+ * block of the open page, so that needs only the open page (DR-0060,
+ * FR-CHECK-091); a document entry needs its document.
  */
 export function checklistItemCanWrite(item: ChecklistItemState): boolean {
   if (!accessState.pageCanWrite) return false
   if (item.entryBlock) return true
-  return documentEntryCanWrite(item)
-}
-
-/**
- * Whether the writer may tick a checklist row or edit its label. FR-CHECK-078:
- * an entry block that points at a page writes that page's values, so it
- * needs that page too; one that holds its own values needs only the open
- * page (DR-0060).
- */
-export function checklistItemCanTick(item: ChecklistItemState): boolean {
-  if (!accessState.pageCanWrite) return false
-  if (item.entryBlock) {
-    return item.entryBlock.page === null || canWriteReference(item.entryBlock.page)
-  }
   return documentEntryCanWrite(item)
 }
 

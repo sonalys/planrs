@@ -28,8 +28,8 @@ import type {
  * its own copy, so the duplicate shares nothing editable with the original.
  * Pages that the original merely links to are left shared. A checklist whose
  * entries are blocks of the page (DR-0060) needs nothing here: its entries
- * come with the page's state, and an entry that points at a page keeps
- * pointing at it (FR-CHECK-048, FR-CHECK-050).
+ * come with the page's state (FR-CHECK-048), one stored pointing at a page
+ * among them, read there as a plain entry too (FR-CHECK-092).
  *
  * A document is a part of the one it is placed under, and of no other
  * (DR-0023): a view of another page's checklist is a link. A table row also

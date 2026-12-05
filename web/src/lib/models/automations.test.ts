@@ -696,10 +696,9 @@ describe('automations in the core', () => {
   })
 
   // FR-AUTO-044, FR-AUTO-086, FR-AUTO-040 (DR-0066): the device runs a
-  // checklist of the page holding an entry that points at a page with its
-  // members now and as they were, an entry's label read as the text it
-  // shows.
-  it('runs a checklist with a pointing entry on the device, with its members before', () => {
+  // checklist of the page with its members now and as they were, an
+  // entry's label read as the text it shows.
+  it('runs a checklist of the page on the device, with its members before', () => {
     const tasks: AutomationHandle = {
       kind: 'list',
       block: 'list',
@@ -727,31 +726,27 @@ describe('automations in the core', () => {
       checked: { name: 'checked', block: id, type: 'boolean' },
       label: { name: 'label', block: id, type: 'string' },
     })
-    const pointing = {
-      checked: { name: 'done', document: 'p1', type: 'boolean' },
-      label: { name: 'title', document: 'p1', type: 'string' },
-    }
     const stored = [
       { block: 'e1', property: 'checked', value: false },
       { block: 'e1', property: 'label', value: '<p>Plan</p>' },
       // Removed: nothing now, and what it held before the change.
       { block: 'e2', property: 'checked', value: null, changed: true, old: true },
       { block: 'e2', property: 'label', value: null, changed: true, old: '<p>Build &amp; <b>test</b></p>' },
-      { document: 'p1', property: 'done', value: { type: 'boolean', value: true } },
-      { document: 'p1', property: 'title', value: 'Release' },
+      { block: 'e3', property: 'checked', value: true },
+      { block: 'e3', property: 'label', value: '<p>Release</p>' },
     ]
     const run = (before: unknown) =>
       JSON.parse(
         runAutomation(
           JSON.stringify(welcome),
           JSON.stringify(stored),
-          JSON.stringify({ tasks: [own('e1'), pointing] }),
+          JSON.stringify({ tasks: [own('e1'), own('e3')] }),
           JSON.stringify(before),
           JSON.stringify({ kind: 'changed', handle: 'tasks' }),
           0,
         ),
       ) as { outcome: string; writes?: unknown[] }
-    expect(run({ tasks: [own('e1'), own('e2'), pointing] })).toEqual({
+    expect(run({ tasks: [own('e1'), own('e2'), own('e3')] })).toEqual({
       outcome: 'ran',
       writes: [{ property: 'Note', value: { type: 'string', value: 'Build & test of 3' } }],
     })
