@@ -917,4 +917,82 @@ mod tests {
         assert!(dark.restore(&core.snapshot().unwrap()));
         assert!(!dark.documents[&page.to_string()].reads_properties_by_id());
     }
+
+    // FR-PROP-094, FR-PROP-092, FR-PROP-101 (DR-0068 6a-3b): the cases the
+    // server's PostgreSQL tests prove, here for parity: with pages read by
+    // id, a rename moves the row's key, a removal drops it, of two
+    // properties carrying one name the oldest is in the row, and a table
+    // row keeps its properties by name.
+    #[test]
+    fn a_page_read_by_id_holds_the_projection_in_its_row_as_the_server_lists_it() {
+        let page = DocumentId::new();
+        let table_row = DocumentId::new();
+        let mut core = WorkspaceCore::new();
+        core.pages_by_id = true;
+        core.import_workspace(
+            &serde_json::to_string(&[document(page, "page"), document(table_row, "page")])
+                .unwrap(),
+            "[]",
+            "member",
+            "[]",
+        )
+        .unwrap();
+        let page_id = page.to_string();
+        let mut device = CrdtDocument::default();
+        device.set_property("title", &json!("Plan")).unwrap();
+        device.declare_page(&page_id).unwrap();
+        let status = device
+            .create_property(&page_id, "Status", &json!("Open"), 10)
+            .unwrap();
+        core.apply_update(&page_id, &device.encode_state()).unwrap();
+        assert_eq!(row(&core, page)["Status"], json!("Open"));
+
+        let update = edit(&mut device, |device| {
+            device.rename_property(&status, "State").unwrap();
+        });
+        core.apply_update(&page_id, &update).unwrap();
+        assert_eq!(row(&core, page)["State"], json!("Open"));
+        assert!(row(&core, page).get("Status").is_none());
+
+        let update = edit(&mut device, |device| {
+            device.remove_property_by_id(&status).unwrap();
+        });
+        core.apply_update(&page_id, &update).unwrap();
+        assert!(row(&core, page).get("State").is_none());
+
+        let mut other = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        other.declare_page(&page_id).unwrap();
+        let newer = edit(&mut device, |device| {
+            device
+                .create_property(&page_id, "Due", &json!("newer"), 30)
+                .unwrap();
+        });
+        let older = edit(&mut other, |other| {
+            let was = other
+                .create_property(&page_id, "Was", &json!("older"), 20)
+                .unwrap();
+            other.rename_property(&was, "Due").unwrap();
+        });
+        core.apply_update(&page_id, &newer).unwrap();
+        core.apply_update(&page_id, &older).unwrap();
+        assert_eq!(row(&core, page)["Due"], json!("older"));
+        assert_eq!(
+            row(&core, page),
+            json!({
+                "title": "Plan",
+                "Due": "older",
+                "content_type": "page",
+                "folder": ROOT_FOLDER
+            })
+        );
+
+        let mut table_device = CrdtDocument::default();
+        table_device
+            .set_property("source", &json!(ROOT_FOLDER))
+            .unwrap();
+        table_device.set_property("Done", &json!(true)).unwrap();
+        core.apply_update(&table_row.to_string(), &table_device.encode_state())
+            .unwrap();
+        assert_eq!(row(&core, table_row)["Done"], json!(true));
+    }
 }
