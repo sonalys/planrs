@@ -189,6 +189,9 @@ the change's values in scope only under a header on that value, is
   (milliseconds since the Unix epoch), `today` (the UTC date,
   `YYYY-MM-DD`), and `trigger` (`#{ kind: "changed", handle }` or
   `#{ kind: "schedule" }`), as they were when the run started.
+  *On acceptance of DR-0071's package L2, `today` is a date that prints
+  as `YYYY-MM-DD` only if DR-0071's open question 14 is answered as it
+  recommends; otherwise it prints with its time (question 6).*
   *On acceptance of DR-0071's package T5, its `trigger` is withdrawn: the
   change is read through `old`, `added`, `removed`, and `edited`
   (`FR-AUTO-162`).*
@@ -830,10 +833,12 @@ the change's values in scope only under a header on that value, is
   keep its day and written to text be its date or RFC 3339 form; a
   duration shall not be stored, and writing one shall be refused with what
   to write instead.
-  *On acceptance of DR-0071's package L1 (its question 6), a time written
+  *On acceptance of DR-0071's package L2 (its question 6), a time written
   to text, by `text()`, a template, or a write to text, is always its RFC
   3339 form, at midnight too (`2026-12-05T00:00:00Z`); a time written to a
-  date still keeps its day.*
+  date still keeps its day; how a date (`today`, a date property, a date
+  read with `time.parse`) is written to text waits for DR-0071's open
+  question 14, which recommends its date alone.*
 - **FR-AUTO-059** The system shall type a value chosen by a condition
   (`if c { a } else { b }`, `choose(c, a, b)`: the condition a boolean,
   the result the type the branches share), a value with a fallback
@@ -866,8 +871,9 @@ the change's values in scope only under a header on that value, is
   checked and typed as any other, one giving a number, a boolean, a time,
   a duration, text, or nothing written as `text()` writes it (nothing as no
   text) (DR-0070).
-  *On acceptance of DR-0071's package L1 (`FR-AUTO-058`), a time with its
-  time always, at midnight too.*
+  *On acceptance of DR-0071's package L2 (`FR-AUTO-058`), a time with its
+  time always, at midnight too; a date as DR-0071's open question 14
+  decides.*
 - **FR-AUTO-125** When a template's `${…}` gives a user or a page, the
   system shall warn there that it writes the id (DR-0070).
 - **FR-AUTO-126** When a template's `${…}` gives a list, a dictionary, an
@@ -1037,8 +1043,10 @@ When a package is accepted, the requirements it changes change with it;
 each carries a note naming that package, and until then stands as written:
 
 - L1 (any value as a condition, `FR-AUTO-189`): `FR-AUTO-011`,
-  `FR-AUTO-047`, `FR-AUTO-059`, `FR-AUTO-072`; and a time written as text
-  always with its time: `FR-AUTO-058`, `FR-AUTO-119`.
+  `FR-AUTO-047`, `FR-AUTO-059`, `FR-AUTO-072`.
+- L2 (a time written as text always with its time; waits for DR-0071's
+  open question 14, how a date prints): `FR-AUTO-017`, `FR-AUTO-058`,
+  `FR-AUTO-119`.
 - T1 (headers and scope): `FR-AUTO-002` (an event its value's kind no
   longer has makes the automation one that cannot run); `FR-AUTO-053` and
   `FR-AUTO-113` (`old` only in its value's scope, `FR-AUTO-162`,
@@ -1664,12 +1672,15 @@ by their installation's alias.
   `truthy` in `every_entry_gives_what_the_catalog_says` and
   `every_entry_takes_a_value_that_is_not_there`, and
   `a_condition_the_checker_cannot_read_is_read_by_its_value` in
-  `src/lib.rs`; a time as text (L1, `FR-AUTO-058`, `FR-AUTO-119`):
-  `times_are_written_as_dates_at_midnight_else_rfc_3339` in
-  `src/dsl/service/times.rs`, renamed `times_are_written_with_their_time`
-  (midnight written `2026-12-05T00:00:00Z`; a time written to a date
-  keeping its day), and a template's `${now}` at midnight in
-  `src/lib.rs`. Headers and scope (T1: `FR-AUTO-153`–`FR-AUTO-157`,
+  `src/lib.rs`. A time as text (L2, `FR-AUTO-017`, `FR-AUTO-058`,
+  `FR-AUTO-119`): `times_are_written_as_dates_at_midnight_else_rfc_3339`
+  in `src/dsl/service/times.rs`, renamed `times_are_written_with_their_time`
+  (`now` at midnight written `2026-12-05T00:00:00Z`; a time written to a
+  date keeping its day; and, as open question 14 decides, `today`, a date
+  read with `time.parse`, a date moved by whole days, and a date moved by
+  an hour), and in `src/lib.rs` a template's `${now}` and `${today}` at
+  midnight, `text(today)`, and a date property written into a template
+  and to a text property. Headers and scope (T1: `FR-AUTO-153`–`FR-AUTO-157`,
   `FR-AUTO-162`–`FR-AUTO-170`, `FR-AUTO-178`, `FR-AUTO-180`,
   `FR-AUTO-200`, `FR-AUTO-201`): `headers_read_their_events` in
   `src/dsl/service/header.rs` (every form with chips, zones, and durations;

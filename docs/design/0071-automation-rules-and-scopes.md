@@ -1,12 +1,14 @@
 # DR-0071: An automation is rules, each starting with an `on` header of events on the page's own values or of schedules, or one formula of assignments; the change's values are in scope only under a header on that value; any value counts where a boolean is needed
 
 Status: accepted (2026-12-05); proposed 2026-12-04. The user confirmed
-this record's own choices and decided its open questions as each
-recommended (below, "Decided after review"). Each requirement is still
-accepted with the package that delivers it, and stays proposed until that
-package lands. It amends DR-0062 (one WHEN list of triggers, stored beside
-the conditions), DR-0063
-(a condition must give a boolean; `trigger` and `old` of every value),
+this record's own choices 1–9 and decided its questions 1–13 as each
+recommended (below, "Decided after review"); choice 10 (the lead's, after
+the review) and open question 14 (how a date prints) wait for the user,
+and only package T3b's recomputation and package L2 wait on them. Each
+requirement is still accepted with the package that delivers it, and
+stays proposed until that package lands. It amends DR-0062 (one WHEN list
+of triggers, stored beside the conditions), DR-0063 (a condition must
+give a boolean; `trigger` and `old` of every value),
 DR-0064 (one anchor per interval, counted from when the server learnt it;
 one status per automation), DR-0065 (a test function's body a boolean; a
 For each through a list value only), DR-0066 ("What fires it": triggers
@@ -504,8 +506,12 @@ as a field the item lacks. Every hidden name's places are mapped back
   its day. Clock-aligned schedules make midnight common, and
   `` `hourly at ${now}` `` must not print a date alone. This changes
   `FR-AUTO-058` and `FR-AUTO-119`, outside this record's requirements; it is
-  a small change of the language, independent of rules as truthiness is,
-  so package L1 carries it.
+  a small change of the language, independent of rules. Applied as written,
+  it would also print a date as a time: a date is a time at midnight
+  (`FR-AUTO-058`), so `${today}`, `text(today)`, a date property in a
+  template, and `today` written to text would all give
+  `2026-12-05T00:00:00Z`. How a date prints is open question 14, and
+  package L2 carries this change once it is answered.
 
 ### 9. Loop rules computed from the scripts
 
@@ -644,10 +650,13 @@ existing requirement names the package whose acceptance changes it.
   record accepted with the user's decisions (2026-12-05).
 - **L1 truthiness** (independent of the rest) — `truthy` in the catalog,
   the `to_run` rewrite, the root conversion, the checker no longer asking
-  for a boolean; with it, a time always written as text with its time
-  (question 6). Accepts `FR-AUTO-189`–`FR-AUTO-191`; changes
-  `FR-AUTO-011`, `FR-AUTO-047`, `FR-AUTO-058`, `FR-AUTO-059`,
-  `FR-AUTO-072`, `FR-AUTO-119`.
+  for a boolean. Accepts `FR-AUTO-189`–`FR-AUTO-191`; changes
+  `FR-AUTO-011`, `FR-AUTO-047`, `FR-AUTO-059`, `FR-AUTO-072`.
+- **L2 a time as text** (independent of the rest; waits for open
+  question 14) — `text()` of a time, a template's `${…}`, and a time
+  written to text always with its time (question 6), a date printing as
+  question 14 decides. Changes `FR-AUTO-017`, `FR-AUTO-058`,
+  `FR-AUTO-119`.
 - **T1 header and scope** (after DR-0070 package 1) — the scanner and
   `scan-vectors.json` learning headers, `added(`, `removed(`, `edited(`,
   and `old(<item>.<field>)`; `dsl/service/header.rs` with a clock handed
@@ -829,7 +838,9 @@ scripts/cargo run -p planrs-automation --features poc-scopes --example poc_repor
   run together (question 3). `today` is the UTC date: a rule on
   `every(time.day, "Europe/Berlin")` runs at 23:00 UTC and reads the day
   before (`FR-AUTO-201` warns). Reacting to a change on another page has
-  no form (example 10).
+  no form (example 10). A time written as text changes form at midnight
+  (`2026-12-05T00:00:00Z` where `2026-12-05` was written), and how a date
+  prints waits for question 14, so package L2 waits too.
 - **Invariants** — Only a header's events start a rule, and only values
   of the automation's own page start anything; what an automation writes
   runs nothing (`FR-AUTO-013`); a run reads one snapshot and writes
@@ -838,7 +849,7 @@ scripts/cargo run -p planrs-automation --features poc-scopes --example poc_repor
   literals the server reads without running the script; every place told to
   a writer is in the written text.
 - **Follow-up** — The packages, each accepting its requirements as it
-  lands; a zoned `today`; a `changed_rows(#X)` (edited and added rows
+  lands; choice 10 and question 14, for the user; a zoned `today`; a `changed_rows(#X)` (edited and added rows
   together), if members need it, as a new requirement (question 2);
   reacting to another page (example 10) needs a decision of its own (a
   read on the server, or a cross-page trigger with its access rules).
@@ -926,10 +937,11 @@ proposed until their package lands.
 6. **`${now}` at midnight prints a date.** Decided: `text()` of a time
    always includes its time, in RFC 3339 form at midnight too
    (`2026-12-05T00:00:00Z`); a template's `${…}` and a time written to text
-   follow it, and a time written to a date keeps its day. Settles
-   `FR-AUTO-058`, `FR-AUTO-119`, outside this record's requirements.
-   Package L1: a small change of the language, independent of rules as
-   truthiness is, so L1 carries it rather than a package of its own.
+   follow it, and a time written to a date keeps its day. How a date
+   prints: open question 14. Settles `FR-AUTO-058`, `FR-AUTO-119`, outside
+   this record's requirements, and touches `FR-AUTO-017`. Package L2, which
+   waits for question 14 (after the review it moved out of L1: applied as
+   written, it would print every date as a time).
 7. **Rhai's own `append`.** Decided: `append` of a list adds it as one
    item, and `append_all` spreads its items. `main` already does so: the
    engine's own two-list `append` comes before the array package's
@@ -981,6 +993,27 @@ proposed until their package lands.
     Settles `FR-AUTO-153`, `FR-AUTO-076`, `FR-AUTO-077`. Packages T1 (the
     header) and T2 (the event run).
 
+## Other open questions
+
+Raised by the review after the decisions above; the user has not seen
+it, and package L2 waits for it.
+
+14. **How a date prints.** Question 6 makes a time written as text always
+    include its time, but a date is a time at midnight (`FR-AUTO-058`), so
+    `${today}`, `text(today)`, a date property in a template, and `today`
+    written to text would all give `2026-12-05T00:00:00Z` where
+    `2026-12-05` is written today, and `today` is told as `YYYY-MM-DD`
+    (`FR-AUTO-017`). Should a date (`today`, a date property, a date read
+    with `time.parse` of a date) print as its date, with only times always
+    printing their time? **Recommended**: yes. A time value carries
+    whether it is a date: `today`, a date property, and `time.parse` or
+    `time.date` of a date give one; arithmetic of whole days (`add_date`,
+    adding `time.day` or `time.week`) keeps it; adding or subtracting a
+    duration that is no whole number of days makes it a time. A date
+    prints as `2026-12-05`, a time always as RFC 3339, `now` at midnight
+    included. Touches `FR-AUTO-017`, `FR-AUTO-058`, `FR-AUTO-119`; package
+    L2.
+
 ## Code anchors
 
 - Reference implementation (never merged): branch `planrs-poc-scopes`,
@@ -992,7 +1025,7 @@ proposed until their package lands.
 - To come: `crates/planrs-automation/src/dsl/service/header.rs`,
   `reads.rs`, `scan.rs` and `tests/scan-vectors.json` (the change's
   functions and the item form), `check.rs` (`to_run`, the scope check),
-  `catalog.rs` (`truthy`), `times.rs` (a time as text, question 6),
+  `catalog.rs` (`truthy`), `times.rs` (a time as text and whether it is a date, package L2),
   `src/model.rs` (`rules`, the derived WHEN), `src/run.rs` (`fired_in`,
   `run_in`), `src/analysis.rs` (`conflicts`, two rules setting one
   value), `src/schedule.rs` (`every` on the clock, `rules_due`),
