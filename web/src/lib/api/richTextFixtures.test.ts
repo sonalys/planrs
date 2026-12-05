@@ -41,11 +41,14 @@ import {
  * this check to the editor's own schema (`editorSchemaExtensions`), which
  * must then carry the same constraints.
  *
- * What the schema checks: each attribute's and mark key's type, and its
+ * What the schema checks: each attribute's and mark key's type, no
+ * character XML forbids in a string (`forbidden.characters`), and its
  * constraints (`oneOf`, `min`, `max`, `integer`, `nonEmpty`,
  * `emptyIsAbsent`, `pattern`) as `validate` functions; `excludes` as
- * ProseMirror spells it, a rule other than "every other mark" failing the
- * build of the schema, as does a descriptor key it does not model. What it
+ * ProseMirror spells it. A rule other than "every other mark", a
+ * descriptor key it does not model, and a constraint on a type it does not
+ * belong to or of a shape it does not read fail the build of the schema,
+ * never skipped. What it
  * cannot check, the core's validator and the fixtures' other checks hold:
  * the depth limits, which ProseMirror has none of; a value's completeness
  * (ProseMirror fills a missing attribute with its default, so the JSON is
@@ -146,17 +149,65 @@ const GROUP: Record<string, string | undefined> = {
 /** An attribute or a mark's key as `names.json` describes it. */
 type Descriptor = { type: string; [constraint: string]: unknown }
 
-/** The keys of a descriptor a `validate` function checks. */
-const CHECKED = new Set([
-  'type',
-  'min',
-  'max',
-  'integer',
-  'oneOf',
-  'nonEmpty',
-  'emptyIsAbsent',
-  'pattern',
-])
+/** The types a descriptor may have, and the type its value is checked as. */
+const TYPES: Record<string, 'number' | 'string'> = {
+  number: 'number',
+  string: 'string',
+  'string or null': 'string',
+}
+
+/** Whether a regular expression compiles. */
+function compiles(source: string): boolean {
+  try {
+    new RegExp(source, 'u')
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The constraint keys a `validate` function checks, by the type they
+ * belong to, each with the shape it reads: a key on another type, or of
+ * another shape, fails the build of the schema rather than being skipped.
+ */
+const CONSTRAINTS: Record<
+  'number' | 'string',
+  Record<string, (value: unknown) => boolean>
+> = {
+  number: {
+    min: (value) => typeof value === 'number' && Number.isFinite(value),
+    max: (value) => typeof value === 'number' && Number.isFinite(value),
+    integer: (value) => value === true,
+  },
+  string: {
+    oneOf: (value) =>
+      Array.isArray(value) &&
+      value.length > 0 &&
+      value.every((option) => typeof option === 'string'),
+    nonEmpty: (value) => value === true,
+    emptyIsAbsent: (value) => value === true,
+    pattern: (value) => typeof value === 'string' && compiles(value),
+  },
+}
+
+/**
+ * The characters a stored string never holds, from `names.json`'s
+ * `forbidden.characters` (`U+0000-U+0008, U+000B, …`), as a character
+ * class. A part it cannot read fails.
+ */
+function forbiddenOf(names: Names): RegExp {
+  const forbidden = names.forbidden as { characters?: unknown } | undefined
+  const text = forbidden?.characters
+  if (typeof text !== 'string') throw new Error('forbidden.characters')
+  const parts = text.split(', ').map((part) => {
+    const found = /^U\+([0-9A-F]{4,6})(?:-U\+([0-9A-F]{4,6}))?$/.exec(part)
+    if (!found) throw new Error(`forbidden.characters: ${part}`)
+    const [, from, to] = found
+    return to === undefined ? `\\u{${from}}` : `\\u{${from}}-\\u{${to}}`
+  })
+  return new RegExp(`[${parts.join('')}]`, 'u')
+}
 
 /**
  * The keys of a descriptor `validate` leaves alone: presence and default,
@@ -174,29 +225,45 @@ const UNCHECKED = new Set([
 
 /**
  * A `validate` function for a descriptor: its type (null only where
- * `nullable` or its type allows it), and each constraint of `names.json`
- * on it. A key the schema does not model fails, so a constraint added to
- * the vocabulary is never silently left unchecked here.
+ * `nullable` or its type allows it), no character `forbidden` in a string,
+ * and each constraint of `names.json` on it. A key the schema does not
+ * model, a constraint on a type it does not belong to, or one of a shape
+ * it does not read fails, so the vocabulary is never silently left
+ * unchecked here.
  */
 function validator(
   name: string,
   spec: Descriptor,
   nullable: boolean,
+  forbidden: RegExp,
 ): (value: unknown) => void {
-  for (const key of Object.keys(spec)) {
-    if (!CHECKED.has(key) && !UNCHECKED.has(key)) {
+  const type = TYPES[spec.type]
+  if (type === undefined) throw new Error(`${name}: type ${spec.type}`)
+  for (const [key, given] of Object.entries(spec)) {
+    if (key === 'type' || UNCHECKED.has(key)) continue
+    const shape = CONSTRAINTS[type][key]
+    if (shape === undefined) {
       throw new Error(
-        `${name}: ${key}, a constraint this schema does not model`,
+        `${name}: ${key} on a ${spec.type}, a constraint this schema does not model`,
+      )
+    }
+    if (!shape(given)) {
+      throw new Error(
+        `${name}: ${key} ${JSON.stringify(given)}, not a shape this schema reads`,
       )
     }
   }
-  const type = spec.type === 'string or null' ? 'string' : spec.type
-  if (type !== 'string' && type !== 'number') {
-    throw new Error(`${name}: type ${spec.type}`)
-  }
-  const nullOk = nullable || spec.type === 'string or null'
+  // Each read only as its shape was checked above.
+  const min = spec.min as number | undefined
+  const max = spec.max as number | undefined
+  const oneOf = spec.oneOf as string[] | undefined
   const pattern =
-    typeof spec.pattern === 'string' ? new RegExp(spec.pattern, 'u') : undefined
+    spec.pattern === undefined
+      ? undefined
+      : new RegExp(spec.pattern as string, 'u')
+  // An empty id is none, and an optional "" is absent: neither is stored.
+  const nonEmpty = spec.nonEmpty === true || spec.emptyIsAbsent === true
+  const nullOk = nullable || spec.type === 'string or null'
   return (value) => {
     const fail = (why: string): never => {
       throw new RangeError(`${name}: ${JSON.stringify(value)} ${why}`)
@@ -208,23 +275,15 @@ function validator(
     if (typeof value === 'number' && type === 'number') {
       if (spec.integer === true && !Number.isInteger(value))
         fail('is not an integer')
-      if (typeof spec.min === 'number' && value < spec.min)
-        fail(`is below ${spec.min}`)
-      if (typeof spec.max === 'number' && value > spec.max)
-        fail(`is above ${spec.max}`)
+      if (min !== undefined && value < min) fail(`is below ${min}`)
+      if (max !== undefined && value > max) fail(`is above ${max}`)
     } else if (typeof value === 'string' && type === 'string') {
-      if (Array.isArray(spec.oneOf) && !spec.oneOf.includes(value)) {
-        fail(`is not one of ${JSON.stringify(spec.oneOf)}`)
+      if (forbidden.test(value)) fail('holds a character XML forbids')
+      if (oneOf && !oneOf.includes(value)) {
+        fail(`is not one of ${JSON.stringify(oneOf)}`)
       }
-      // An empty id is none, and an optional "" is absent: neither is stored.
-      if (
-        (spec.nonEmpty === true || spec.emptyIsAbsent === true) &&
-        value === ''
-      ) {
-        fail('is empty')
-      }
-      if (pattern && !pattern.test(value))
-        fail(`does not match ${spec.pattern}`)
+      if (nonEmpty && value === '') fail('is empty')
+      if (pattern && !pattern.test(value)) fail(`does not match ${pattern}`)
     } else {
       fail(`is not a ${type}`)
     }
@@ -236,12 +295,21 @@ function validator(
  * always-stored one present, any other null when absent; each of its type
  * and within its constraints.
  */
-function attribute(name: string, attr: Attribute): AttributeSpec {
-  if (attr.required) return { validate: validator(name, attr, false) }
-  if (attr.alwaysStored) {
-    return { default: attr.default, validate: validator(name, attr, false) }
+function attribute(
+  name: string,
+  attr: Attribute,
+  forbidden: RegExp,
+): AttributeSpec {
+  if (attr.required) {
+    return { validate: validator(name, attr, false, forbidden) }
   }
-  return { default: null, validate: validator(name, attr, true) }
+  if (attr.alwaysStored) {
+    return {
+      default: attr.default,
+      validate: validator(name, attr, false, forbidden),
+    }
+  }
+  return { default: null, validate: validator(name, attr, true, forbidden) }
 }
 
 /**
@@ -252,6 +320,7 @@ const EXCLUDES: Record<string, string> = { 'every other mark': '_' }
 
 /** A ProseMirror schema of the format, from its vocabulary. */
 function schemaOf(names: Names): Schema {
+  const forbidden = forbiddenOf(names)
   const nodes: Record<string, NodeSpec> = { text: { group: 'inline' } }
   for (const [name, element] of Object.entries(names.elements)) {
     const content = CONTENT[element.holds]
@@ -267,7 +336,7 @@ function schemaOf(names: Names): Schema {
       attrs: Object.fromEntries(
         Object.entries(element.attributes).map(([key, attr]) => [
           key,
-          attribute(`${name}.${key}`, attr),
+          attribute(`${name}.${key}`, attr, forbidden),
         ]),
       ),
     }
@@ -289,7 +358,12 @@ function schemaOf(names: Names): Schema {
       attrs: Object.fromEntries(
         Object.entries(keys).map(([key, spec]) => {
           const nullable = spec.type === 'string or null'
-          const validate = validator(`${name}.${key}`, spec, nullable)
+          const validate = validator(
+            `${name}.${key}`,
+            spec,
+            nullable,
+            forbidden,
+          )
           return [key, nullable ? { default: null, validate } : { validate }]
         }),
       ),
@@ -385,10 +459,10 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
       attrs: { align: null },
       content: [{ type: 'text', text: 'x', marks }],
     })
-    const mention = (user: string) => ({
+    const mention = (user: string, label = '') => ({
       type: 'p',
       attrs: { align: null },
-      content: [{ type: 'mention', attrs: { user, label: '' } }],
+      content: [{ type: 'mention', attrs: { user, label } }],
     })
     // Each pair differs only in one value: the first is held, the second
     // breaks the constraint named.
@@ -429,12 +503,83 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
         marked([{ type: 'link', attrs: { href: 'h', title: null } }]),
         marked([{ type: 'link', attrs: { href: 'h', title: '' } }]),
       ],
+      [
+        'a character XML forbids, in an attribute',
+        mention('u1', 'A'),
+        mention('u1', 'A\u0001'),
+      ],
+      [
+        'a character XML forbids, in a mark key',
+        marked([{ type: 'link', attrs: { href: 'h', title: null } }]),
+        marked([{ type: 'link', attrs: { href: 'h￾', title: null } }]),
+      ],
     ]
     const doc = (node: unknown) => () =>
       Node.fromJSON(schema, { type: 'doc', content: [node] }).check()
     for (const [constraint, held, broken] of pairs) {
       expect(doc(held), constraint).not.toThrow()
       expect(doc(broken), constraint).toThrow(RangeError)
+    }
+  })
+
+  it('fails to build the schema for a constraint it would not check as written', () => {
+    const fresh = () => JSON.parse(read('names.json')) as Names
+    const descriptor = (names: Names, element: string, key: string) => {
+      const found = names.elements[element]?.attributes[key]
+      if (!found) throw new Error(`${element}.${key}`)
+      return found
+    }
+    expect(() => schemaOf(fresh())).not.toThrow()
+    const changes: [string, (names: Names) => void][] = [
+      [
+        'oneOf on a number',
+        (names) => {
+          descriptor(names, 'h', 'level').oneOf = ['1']
+        },
+      ],
+      [
+        'min on a string',
+        (names) => {
+          descriptor(names, 'pre', 'lang').min = 1
+        },
+      ],
+      [
+        'min of another shape',
+        (names) => {
+          descriptor(names, 'h', 'level').min = '1'
+        },
+      ],
+      [
+        'oneOf of another shape',
+        (names) => {
+          descriptor(names, 'ol', 'type').oneOf = 'a'
+        },
+      ],
+      [
+        'a pattern that does not compile',
+        (names) => {
+          descriptor(names, 'pre', 'lang').pattern = '('
+        },
+      ],
+      [
+        'a key it does not model',
+        (names) => {
+          descriptor(names, 'p', 'align').maxLength = 6
+        },
+      ],
+      [
+        'an excludes rule it does not model',
+        (names) => {
+          names.excludes.b = 'code'
+        },
+      ],
+    ]
+    for (const [what, change] of changes) {
+      const names = fresh()
+      change(names)
+      expect(() => schemaOf(names), what).toThrow(
+        /does not model|not a shape this schema reads/,
+      )
     }
   })
 

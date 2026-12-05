@@ -831,10 +831,13 @@ Settled with package 3 (the format through WASM):
   node ProseMirror reads, since ProseMirror sorts marks as it reads JSON
   and its `check` alone would not see their order. Since package 5a each
   attribute's and mark key's constraints (`oneOf`, `min`, `max`,
-  `integer`, `nonEmpty`, `emptyIsAbsent`, `pattern`) are `validate`
+  `integer`, `nonEmpty`, `emptyIsAbsent`, `pattern`) and the characters
+  XML forbids (`forbidden.characters`, in every string) are `validate`
   functions, tested to refuse a value outside each one, and building the
-  schema fails on an `excludes` rule other than "every other mark" or a
-  descriptor key it does not model; the editor's schema must carry the
+  schema fails on an `excludes` rule other than "every other mark", a
+  descriptor key it does not model, or a constraint on a type it does not
+  belong to (`min` on a string, `oneOf` on a number) or of a shape it does
+  not read (`min: "1"`), so none is skipped; the editor's schema must carry the
   same constraints when package 5 swaps the check to it. ProseMirror
   cannot check the depth limits, a value's completeness (it fills a
   missing attribute with its default, which the write-back comparison
