@@ -1821,12 +1821,18 @@ impl CrdtDocument {
         // A declared page's stored keys are ids: what changed by name is
         // read from its projection, before and now (DR-0068 (l)).
         let properties = match self.property_view.take() {
-            Some(before) if touched => {
-                let after = self.read_property_view();
-                let changed = changed_names(&before, &after);
-                self.property_view = Some(after);
-                changed
-            }
+            Some(before) if touched => match self.get_properties() {
+                Ok(after) => {
+                    let changed = changed_names(&before, &after);
+                    self.property_view = Some(after);
+                    changed
+                }
+                // Unreadable now: the view stays, and nothing is told.
+                Err(_) => {
+                    self.property_view = Some(before);
+                    BTreeMap::new()
+                }
+            },
             Some(before) => {
                 self.property_view = Some(before);
                 BTreeMap::new()
@@ -1865,8 +1871,12 @@ impl CrdtDocument {
         if tracked.moved && self.entries_view.is_some() {
             self.entries_view = Some(self.read_entries_view());
         }
-        if tracked.touched_properties() && self.property_view.is_some() {
-            self.property_view = Some(self.read_property_view());
+        // A view that cannot be read again stays as it was.
+        if tracked.touched_properties()
+            && self.property_view.is_some()
+            && let Ok(view) = self.get_properties()
+        {
+            self.property_view = Some(view);
         }
     }
 
@@ -1886,8 +1896,11 @@ impl CrdtDocument {
     pub fn prune_local_changes(&self, changes: &mut LocalChanges) {
         // A declared page's properties are compared by name, with its
         // projection now (DR-0068 (l)).
-        if self.page.is_some() && !changes.properties.is_empty() {
-            let view = self.read_property_view();
+        // Unreadable, they are left as they were told.
+        if self.page.is_some()
+            && !changes.properties.is_empty()
+            && let Ok(view) = self.get_properties()
+        {
             changes
                 .properties
                 .retain(|name, before| view.get(name) != before.as_ref());

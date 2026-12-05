@@ -233,7 +233,7 @@ impl CrdtDocument {
         }
         self.absorb_local_changes();
         self.page = Some(page_id.to_ascii_lowercase());
-        self.property_view = Some(self.read_property_view());
+        self.property_view = self.get_properties().ok();
         Ok(())
     }
 
@@ -254,12 +254,6 @@ impl CrdtDocument {
                 self.properties.get(&self.doc.transact(), "source"),
                 Some(Out::Any(Any::String(source))) if !source.is_empty()
             )
-    }
-
-    /// The properties by name, as [`Self::get_properties`] reads them; none
-    /// when they cannot be read as JSON.
-    pub(super) fn read_property_view(&self) -> serde_json::Map<String, Value> {
-        self.get_properties().unwrap_or_default()
     }
 
     /// The id of the oldest property read under `name` ([`age_order`]), the
