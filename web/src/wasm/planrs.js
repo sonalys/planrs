@@ -1057,6 +1057,15 @@ export class WasmCrdtDocument {
         }
     }
     /**
+     * Whether this document's properties are read and written by id
+     * (DR-0068 (l)): it was declared a page and holds no `source`.
+     * @returns {boolean}
+     */
+    readsPropertiesById() {
+        const ret = wasm.wasmcrdtdocument_readsPropertiesById(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * Brings the register of the members this document tags in line
      * with the members it mentions (FR-COLLAB-032); the update is empty
      * when the register already was.

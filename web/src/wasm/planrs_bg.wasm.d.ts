@@ -69,6 +69,7 @@ export const wasmcrdtdocument_patchBlock: (a: number, b: number, c: number, d: n
 export const wasmcrdtdocument_placeInList: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
 export const wasmcrdtdocument_projectPropertiesByName: (a: number, b: number) => void;
 export const wasmcrdtdocument_propertiesById: (a: number, b: number) => void;
+export const wasmcrdtdocument_readsPropertiesById: (a: number) => number;
 export const wasmcrdtdocument_reconcileMentions: (a: number, b: number) => void;
 export const wasmcrdtdocument_references: (a: number, b: number) => void;
 export const wasmcrdtdocument_removeAutomation: (a: number, b: number, c: number, d: number) => void;

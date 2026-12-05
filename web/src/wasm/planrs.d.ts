@@ -156,6 +156,11 @@ export class WasmCrdtDocument {
      */
     propertiesById(): string;
     /**
+     * Whether this document's properties are read and written by id
+     * (DR-0068 (l)): it was declared a page and holds no `source`.
+     */
+    readsPropertiesById(): boolean;
+    /**
      * Brings the register of the members this document tags in line
      * with the members it mentions (FR-COLLAB-032); the update is empty
      * when the register already was.
@@ -505,6 +510,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_placeInList: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly wasmcrdtdocument_projectPropertiesByName: (a: number, b: number) => void;
     readonly wasmcrdtdocument_propertiesById: (a: number, b: number) => void;
+    readonly wasmcrdtdocument_readsPropertiesById: (a: number) => number;
     readonly wasmcrdtdocument_reconcileMentions: (a: number, b: number) => void;
     readonly wasmcrdtdocument_references: (a: number, b: number) => void;
     readonly wasmcrdtdocument_removeAutomation: (a: number, b: number, c: number, d: number) => void;
