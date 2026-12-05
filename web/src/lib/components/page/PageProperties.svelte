@@ -14,6 +14,7 @@
     type PropertyType,
   } from '@/lib/models/properties'
   import type { ReferenceTargetDetails } from '@/lib/models/referencePicker'
+  import { isImeEnter } from '@/lib/utils/keyboard'
 
   /**
    * A row of the table: keyed by the property's id on a page read by id
@@ -340,7 +341,7 @@
                       event.preventDefault()
                       // An Enter that confirms an IME composition is not a
                       // rename: the name is still being typed.
-                      if (event.isComposing || event.keyCode === 229) return
+                      if (isImeEnter(event)) return
                       void renamePageProperty(
                         key,
                         event.currentTarget.value,
@@ -469,7 +470,8 @@
                 onkeydown={(event) => {
                   if (event.key === 'Enter') {
                     event.preventDefault()
-                    void addDraftProperty(true)
+                    // An Enter that confirms an IME composition adds nothing.
+                    if (!isImeEnter(event)) void addDraftProperty(true)
                     return
                   }
                   leaveNewRow(event)
@@ -556,7 +558,7 @@
                       // adds the property like the text fields do.
                       if (event.key === 'Enter') {
                         event.preventDefault()
-                        void addDraftProperty(true)
+                        if (!isImeEnter(event)) void addDraftProperty(true)
                         return
                       }
                       // Nor for the arrows: they move between rows
@@ -602,7 +604,8 @@
                   onkeydown={(event) => {
                     if (event.key === 'Enter') {
                       event.preventDefault()
-                      void addDraftProperty(true)
+                      // An Enter that confirms an IME composition adds nothing.
+                      if (!isImeEnter(event)) void addDraftProperty(true)
                       return
                     }
                     // A date field steps its value with the arrows; a text

@@ -147,6 +147,47 @@ describe('PageProperties', () => {
     expect(addPageProperty).toHaveBeenCalledOnce()
   })
 
+  // FR-PROP-104: an Enter that confirms an input method's composition
+  // (isComposing, or Safari's key code 229 after it ended) adds, saves,
+  // and renames nothing; the next Enter does.
+  it('leaves an Enter that confirms a composition to the input method', async () => {
+    const addPageProperty = vi.fn().mockResolvedValue(undefined)
+    const renamePageProperty = vi.fn().mockResolvedValue(undefined)
+    const { rerender } = render(
+      PageProperties,
+      propertyProps({ addPageProperty, renamePageProperty }),
+    )
+
+    const name = screen.getByLabelText('New property name')
+    await fireEvent.input(name, { target: { value: '状態' } })
+    await fireEvent.keyDown(name, { key: 'Enter', isComposing: true })
+    await fireEvent.keyDown(name, { key: 'Enter', keyCode: 229 })
+    const value = screen.getByLabelText('New property value')
+    await fireEvent.keyDown(value, { key: 'Enter', isComposing: true })
+    expect(addPageProperty).not.toHaveBeenCalled()
+    await fireEvent.keyDown(value, { key: 'Enter' })
+    expect(addPageProperty).toHaveBeenCalledOnce()
+
+    await rerender(
+      propertyProps({
+        addPageProperty,
+        renamePageProperty,
+        editingProperty: 'Status',
+        propertyNameDraft: 'Status',
+        newPropertyType: 'boolean',
+      }),
+    )
+    const checkbox = screen.getByRole('checkbox', { name: 'New property value' })
+    await fireEvent.keyDown(checkbox, { key: 'Enter', keyCode: 229 })
+    expect(addPageProperty).toHaveBeenCalledOnce()
+    const rename = screen.getByLabelText('Property name Status')
+    await fireEvent.keyDown(rename, { key: 'Enter', isComposing: true })
+    await fireEvent.keyDown(rename, { key: 'Enter', keyCode: 229 })
+    expect(renamePageProperty).not.toHaveBeenCalled()
+    await fireEvent.keyDown(rename, { key: 'Enter' })
+    expect(renamePageProperty).toHaveBeenCalledWith('Status', 'Status', true)
+  })
+
   // FR-PROP-011
   it('adds the drafted property when focus leaves the new property row', async () => {
     const addPageProperty = vi.fn().mockResolvedValue(undefined)
