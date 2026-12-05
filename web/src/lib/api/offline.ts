@@ -1,6 +1,7 @@
 import * as Y from 'yjs'
 import { isDocumentId, type DocumentId } from '@/lib/models/ids'
 import type { Snapshot } from '@/lib/models/types'
+import { loadedCopy } from './pageDeclaration'
 import { WasmCrdtDocument, initWasm, normalizeSnapshot } from './wasm'
 
 /**
@@ -1208,11 +1209,24 @@ export function queuedBlobCount(): Promise<number> {
   )
 }
 
-export async function snapshotFromState(state: Uint8Array): Promise<Snapshot> {
+/**
+ * The snapshot of the document `id` held in `state`, read from a copy
+ * declared from its row (DR-0068 6a-3c), so a page's `properties` are the
+ * projection by name the server sends.
+ */
+export async function snapshotFromState(
+  state: Uint8Array,
+  id: string,
+): Promise<Snapshot> {
   await initWasm()
-  const document = new WasmCrdtDocument()
-  document.loadSnapshot(state)
-  return normalizeSnapshot(JSON.parse(document.snapshot()) as Partial<Snapshot>)
+  const document = loadedCopy(state, id)
+  try {
+    return normalizeSnapshot(
+      JSON.parse(document.snapshot()) as Partial<Snapshot>,
+    )
+  } finally {
+    document.free()
+  }
 }
 
 /** The local-storage key a JSON cache is stored under. */

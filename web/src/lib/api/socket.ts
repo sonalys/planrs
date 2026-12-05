@@ -1313,7 +1313,10 @@ class DocumentHub {
           this.localSectionEpoch.set(documentId, epoch)
           let snapshot: Snapshot
           try {
-            snapshot = await snapshotFromState(Y.encodeStateAsUpdate(replica))
+            snapshot = await snapshotFromState(
+              Y.encodeStateAsUpdate(replica),
+              documentId,
+            )
           } catch {
             return
           }
@@ -1398,7 +1401,7 @@ class DocumentHub {
 
     let snapshot: Snapshot
     try {
-      snapshot = await snapshotFromState(state)
+      snapshot = await snapshotFromState(state, documentId)
     } catch {
       return
     }
@@ -2834,7 +2837,7 @@ export class DocumentSocket {
           if (!bytes) {
             throw new Error('This page is not cached for offline use')
           }
-          return snapshotFromState(bytes)
+          return snapshotFromState(bytes, this.documentId)
         })
         .then((snapshot) => {
           const entry = snapshotSection(snapshot, section)
@@ -3193,7 +3196,7 @@ export class DocumentSocket {
 
   private async emitSectionSnapshot(state: Uint8Array): Promise<void> {
     if (this.mode.kind !== 'sections') return
-    const snapshot = await snapshotFromState(state)
+    const snapshot = await snapshotFromState(state, this.documentId)
     this.handlers.onSubscribed?.('sections')
     for (const section of this.mode.sections) {
       const entry = snapshotSection(snapshot, section)
