@@ -381,7 +381,8 @@ export function viewSourceBlock(
 /**
  * FR-SECTION-117: the blocks inside block `blockId` of the page (a
  * checklist's entries), in order, each read whole with its fields: an
- * entry's `checked`, `label`, and `indent`, or the page it points at. Empty
+ * entry's `checked`, `label`, and `indent`, never the page one stored before
+ * points at (FR-CHECK-092). Empty
  * while the page is not read or the block holds nothing. Reactive: it changes
  * when those blocks change on their page, and returns the same list for as
  * long as they stay the same.

@@ -30,10 +30,9 @@ import { tableDataState } from './tableData.svelte'
 /**
  * DR-0063, DR-0066, FR-AUTO-044: the device runs, beside a write it made,
  * the open page's automations that use values of other documents (its
- * tables' cells, a list of other documents, a checklist of the page one of
- * whose entries points at a page) and watch a value that write changed.
- * The core runs the ones that use only the page (its properties, its
- * blocks' fields, a checklist whose entries are all the page's) inside the
+ * tables' cells, a list of other documents) and watch a value that write
+ * changed. The core runs the ones that use only the page (its properties,
+ * its blocks' fields, its checklists) inside the
  * write itself, and names the rest of the page's in the changes it hands
  * on: the device runs those, and never one the core ran. Each document is
  * read from, and written through, a copy of its own; what the automation
@@ -150,11 +149,6 @@ function membersOf(
   return { members, before, problem }
 }
 
-/** Whether an automation has a checklist of the page among its lists (DR-0066). */
-function hasPageList(automation: Automation): boolean {
-  return Object.values(automation.context ?? {}).some((handle) => handle.kind === 'list' && !!handle.in_page)
-}
-
 /** The list variable a For each's list starts from, as the core reads it. */
 function forEachRoot(list: string): string {
   return /^[\s(]*([A-Za-z_][A-Za-z0-9_]*)/.exec(list)?.[1] ?? ''
@@ -183,8 +177,7 @@ interface Fired {
 /**
  * The open page's automations that watch one of `properties` of
  * `document`, another document than the page: each that uses other
- * documents, a checklist of the page holding an entry that points at
- * `document` among them (DR-0066).
+ * documents (DR-0066).
  */
 function watching(document: string, properties: readonly string[]): Fired[] {
   const crdt = pageDocumentState.crdt
@@ -192,7 +185,7 @@ function watching(document: string, properties: readonly string[]): Fired[] {
   const fired: Fired[] = []
   for (const [id, automation] of parseAutomations(crdt.automations())) {
     if (automation.enabled === false) continue
-    if (!usesOtherDocuments(automation) && !hasPageList(automation)) continue
+    if (!usesOtherDocuments(automation)) continue
     // A list that is gone watches nothing; one with too many items fires,
     // and its run says why.
     const { members } = membersOf(automation)

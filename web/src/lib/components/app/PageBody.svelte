@@ -17,7 +17,7 @@
     TableRowConfig,
     TableSectionConfig,
   } from '@/lib/models/types'
-  import { accessState, checklistItemCanTick } from '@/lib/app/access.svelte'
+  import { accessState, checklistItemCanWrite } from '@/lib/app/access.svelte'
   import { arrangeState, togglePageReorderMode } from '@/lib/app/arrange.svelte'
   import { authState } from '@/lib/app/auth.svelte'
   import { blockChecklistItems } from '@/lib/app/blockChecklists.svelte'
@@ -239,7 +239,7 @@
   checklistDragKey={checklistReorderState.checklistDragKey}
   checklistDrop={checklistReorderState.checklistDrop}
   checklistDragSection={checklistReorderState.checklistDragSection}
-  checklistItemCanWrite={checklistItemCanTick}
+  {checklistItemCanWrite}
   checklistPasteEntries={pasteChecklistEntries}
   {pastePageBlocks}
   {pasteImageFiles}

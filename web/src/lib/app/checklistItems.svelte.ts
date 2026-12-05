@@ -10,7 +10,7 @@ import {
   checklistValueMatches,
 } from '@/lib/models/checklist'
 import { isChecklistView } from '@/lib/models/types'
-import { checklistItemCanTick, checklistItemCanWrite } from './access.svelte'
+import { checklistItemCanWrite } from './access.svelte'
 import {
   checklistListFor,
   refreshBlockChecklist,
@@ -81,7 +81,7 @@ async function updateChecklistValue(
   booleanProperty = false,
 ): Promise<boolean> {
   if (path === '') return false
-  if (!checklistItemCanTick(item)) return false
+  if (!checklistItemCanWrite(item)) return false
   if (item.entryBlock) {
     // DR-0060: a field of the entry's block, in one update of the page.
     if (!force && checklistValueMatches(item, path, value)) return true
@@ -135,7 +135,7 @@ export async function toggleChecklist(
   const path = item.mapping.done
   // FR-CHECK-058: the row shows its new state at once; the write follows.
   const show = (done: boolean) => {
-    if (!sectionId || !checklistItemCanTick(item)) return
+    if (!sectionId || !checklistItemCanWrite(item)) return
     const isProperty = checklistEntryPathIsProperty(item, path)
     setBlockChecklistEntryValue(
       sectionId,

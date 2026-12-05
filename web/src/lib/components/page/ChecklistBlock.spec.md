@@ -226,21 +226,20 @@ remain references.
 - **FR-CHECK-064** When a document entry's document cannot be read and the
   entry has nothing to show, the system shall show the entry as not
   available offline while the connection is offline (`FR-ACCESS-012`) and
-  as loading while it is online, until the server answers. A document whose
-  access the device does not know yet is such a document: the system shows
-  the entry as not loaded meanwhile, and decides again when it learns the
-  access.
-  *Its clause on the page an entry points at is withdrawn with
-  `FR-CHECK-091` (DR-0068); the rest is withdrawn on acceptance of
+  as loading while it is online, until the server answers.
+  *Its clauses on the page an entry points at and on access the device
+  does not know yet are withdrawn with `FR-CHECK-091` (DR-0068): only such
+  a page could be unknown, and a document entry's access is decided with
+  its place in its list. The rest is withdrawn on acceptance of
   `FR-CHECK-089`.*
 - **FR-CHECK-065** The system shall redact a document entry of a list
   document only when the server refuses its document, the server ends the
   entry's subscription because the document is unavailable, or the device's
   access model denies it; an entry block is never redacted on its own: it is
-  read with its page. Access the device does not know yet is no denial
-  (`FR-CHECK-064`).
-  *Its clause on an entry that points at a page is withdrawn with
-  `FR-CHECK-091` (DR-0068); on acceptance of `FR-CHECK-089` it keeps only
+  read with its page.
+  *Its clauses on an entry that points at a page and on access the device
+  does not know yet are withdrawn with `FR-CHECK-091` (DR-0068); on
+  acceptance of `FR-CHECK-089` it keeps only
   its rule that an entry block is never redacted on its own.*
 - **FR-CHECK-055** When a writer presses Enter in the empty new-entry row at
   the end of a checklist block, after its last entry and that entry's
@@ -934,10 +933,10 @@ list of other documents.
   `pageBlocks.ts`).
 - `FR-CHECK-071`, `FR-CHECK-072` — withdrawn with `FR-CHECK-091`; their
   tests went with the code they covered.
-- `FR-CHECK-064`, `FR-CHECK-065` for access the device does not know yet:
-  the test covered an entry that pointed at a page and went with
-  `FR-CHECK-091`; a document entry's access is decided by `entryAccess` in
-  `blockChecklists.svelte.ts`, with no test of its own for that case yet.
+- `FR-CHECK-064`, `FR-CHECK-065` for access the device does not know yet —
+  withdrawn with `FR-CHECK-091`: `entryAccess` in `blockChecklists.svelte.ts`
+  decides a document entry's access with the entry placed under its list,
+  which the access model then always holds.
 - `FR-CHECK-073` — `checklistView.test.ts` ("shows an entry field of another
   type as its zero value"); `blockFields.test.ts` reads entries whose fields
   hold arbitrary values (a seeded generator, `web/src/test/arbitraryJson.ts`)

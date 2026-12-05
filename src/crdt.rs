@@ -1075,8 +1075,8 @@ type EntriesView = BTreeMap<String, Vec<EntryBlock>>;
 /// What a device's own writes changed (DR-0066, FR-AUTO-087): each property
 /// and each field of a block with its value before the first change (`None`:
 /// there was none), and, for each block whose entries changed (an entry
-/// added, removed, moved in or out, or reordered, or pointed elsewhere), the
-/// entries it held before. What an update from elsewhere changed, and what
+/// added, removed, moved in or out, or reordered), the entries it held
+/// before. What an update from elsewhere changed, and what
 /// an automation wrote, is never here.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct LocalChanges {
@@ -3248,10 +3248,9 @@ impl CrdtDocument {
 
     /// Runs, inside the write, the automations of this document that
     /// `changes` fire and that use only this document (DR-0066): its
-    /// properties, its blocks' fields, and its checklists. The others it
-    /// may fire use another
-    /// document and run beside the write, on the device (FR-AUTO-044): their
-    /// ids are added to `changes.automations`.
+    /// properties, its blocks' fields, and its checklists. The others it may
+    /// fire use another document and run beside the write, on the device
+    /// (FR-AUTO-044): their ids are added to `changes.automations`.
     pub fn run_automations_for(
         &mut self,
         changes: &mut LocalChanges,

@@ -628,7 +628,8 @@ fn stored(rng: &mut Rng) -> BTreeMap<Location, Value> {
         (None, "Meta"),
         (Some("e1"), "done"),
         (Some("e1"), "title"),
-        // DR-0067: the page a pointing member names, anything in it.
+        // DR-0067: another document a member names, anything in it (no
+        // entry of the page names one any more, FR-CHECK-092).
         (Some("p1"), "done"),
         (Some("p1"), "label"),
     ] {
@@ -771,7 +772,8 @@ fn members(rng: &mut Rng) -> Members {
 }
 
 /// A member of the page's checklist (DR-0066): fields of one of the page's
-/// entries, now and then one pointing at a page, or lacking a field.
+/// entries, now and then one naming another document's properties (which
+/// the core no longer makes, FR-CHECK-092), or lacking a field.
 fn page_member(rng: &mut Rng) -> BTreeMap<String, Slot> {
     let block = *rng.pick(&["e1", "e2", "e3"]);
     let field = |name: &str| Slot {
@@ -787,7 +789,8 @@ fn page_member(rng: &mut Rng) -> BTreeMap<String, Slot> {
         ("label".to_owned(), field("label")),
     ]);
     if rng.chance(15) {
-        // An entry that points at a page reads that page's properties.
+        // Another document's properties, as an entry pointing at a page
+        // once read them: a run stays robust to such a member.
         for (name, property) in [("checked", "done"), ("label", "title")] {
             member.insert(
                 name.to_owned(),

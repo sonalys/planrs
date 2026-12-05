@@ -438,8 +438,8 @@ impl Automation {
     /// Whether it uses a value of another document: it then runs beside
     /// the write that triggers it, on the device, not inside it (DR-0063).
     /// A list's members are documents of their own (DR-0065), unless they
-    /// are blocks of the page (DR-0066); a page one of those points at is
-    /// found when it runs.
+    /// are blocks of the page (DR-0066), which are the page's own, an entry
+    /// stored pointing at a page among them (FR-CHECK-092).
     #[must_use]
     pub fn uses_other_documents(&self) -> bool {
         self.context.values().any(|handle| {

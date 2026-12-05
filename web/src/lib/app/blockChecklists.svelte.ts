@@ -40,10 +40,7 @@ import {
   type ReferenceAnnotation,
 } from '@/lib/models/types'
 import {
-  accessState,
   canReadReference,
-  ensureReferenceMetadata,
-  referenceAccess,
 } from './access.svelte'
 import { canvasSectionEntry } from './canvasSections.svelte'
 import { connectionState } from './connection.svelte'
@@ -277,21 +274,15 @@ function queueBlockChecklistRefresh(key: string): void {
 const NONE: ReadonlySet<DocumentId> = new Set()
 
 /**
- * FR-CHECK-064, FR-CHECK-065: what the device knows of its access to the
- * document `id` an entry shows, placed under `parentId` when it is a part of
- * a list: `read` when it may read it (or cannot tell, the core being
- * unavailable), `denied` when its access model or the server says no, and
- * `unknown` when it has no metadata for it yet, which is no denial.
+ * FR-CHECK-065: whether the device may read the document `id` a document
+ * entry shows, placed under its list `parentId`: `read` when it may (or
+ * cannot tell, the core being unavailable), `denied` when its access model
+ * says no. The model is built with the entry in that place, so it always
+ * knows the entry; only a page an entry pointed at could be unknown
+ * (FR-CHECK-091).
  */
-function entryAccess(
-  id: DocumentId,
-  parentId: DocumentId | undefined,
-): 'read' | 'denied' | 'unknown' {
-  if (canReadReference(id, parentId)) return 'read'
-  return referenceAccess(id, parentId) === 'unknown' &&
-    accessState.deniedReferenceIds[id] !== true
-    ? 'unknown'
-    : 'denied'
+function entryAccess(id: DocumentId, parentId: DocumentId): 'read' | 'denied' {
+  return canReadReference(id, parentId) ? 'read' : 'denied'
 }
 
 /**
@@ -345,8 +336,8 @@ function refreshBlockChecklistItems(key: string): void {
  */
 function syncBlockChecklistItemSockets(
   key: string,
-  /** The list the entries are parts of; none for pages entries point at. */
-  sourceId: DocumentId | undefined,
+  /** The list the entries are parts of. */
+  sourceId: DocumentId,
   annotations: ReferenceAnnotation[],
 ): void {
   const { values, redacted, unanswered } = blockChecklistMaps(key)
@@ -368,13 +359,6 @@ function syncBlockChecklistItemSockets(
     const id = annotation.$ref
     if (sockets.has(id)) continue
     const access = entryAccess(id, sourceId)
-    if (access === 'unknown') {
-      // FR-CHECK-064: ask the server what it is; the entry shows as not
-      // loaded meanwhile, and the block is synced again once the device
-      // knows (`syncBlockChecklists` tracks the access it decides).
-      ensureReferenceMetadata(id)
-      continue
-    }
     if (access === 'denied') {
       redacted.add(id)
       values.set(id, {})
@@ -921,8 +905,8 @@ export async function writeBlockChecklist(
 /**
  * DR-0060: the last whole value this session knew of an entry block it made
  * or removed, by its id, so that adding it, and an undo or a redo that puts
- * it back, writes it as it was: its label, its checked state, and the page
- * it points at.
+ * it back, writes it as it was: its label, its checked state, and its
+ * indent.
  */
 const knownEntryBlocks = new Map<string, CoreBlock>()
 

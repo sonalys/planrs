@@ -39,8 +39,8 @@ import { isLocalTableRow, tableRowLabel } from './tableCells.svelte'
  * holds, so the picker's tree expands it (FR-AUTO-080); a single value
  * says what it holds now (FR-AUTO-093). Cells are properties of their
  * row's documents today (DR-0060 stage 3 moves them into the page); an
- * entry of a checklist of the page is fields of its block, or, when it
- * points at a page, that page's properties (DR-0066). A view only points
+ * entry of a checklist of the page is fields of its block (DR-0066), one
+ * stored pointing at a page too (FR-CHECK-092). A view only points
  * at a block of another page and is never a variable (FR-AUTO-090).
  */
 export function pageVariables(): PageVariable[] {
