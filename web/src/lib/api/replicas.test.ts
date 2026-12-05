@@ -580,8 +580,10 @@ describe('replicas', () => {
     setCreationFlush(flush)
     const id = documentId('0190a000-0000-7000-8000-000000000407')
 
+    // A document read by name: a page writes its user properties by id
+    // (DR-0068 (l)).
     const made = createLocalDocument(
-      { content_type: 'page' },
+      { content_type: 'note' },
       (doc) => [doc.setProperty('title', '"Milk"'), doc.setProperty('done', 'false')],
       id,
     )
@@ -596,7 +598,7 @@ describe('replicas', () => {
     const summary = await made
     expect(summary).toMatchObject({ id, properties: { title: 'Milk' } })
     expect(readDocumentMutations()).toMatchObject([
-      { kind: 'create', id, properties: { content_type: 'page' } },
+      { kind: 'create', id, properties: { content_type: 'note' } },
     ])
     expect(readDocumentMutations()[0]?.update).toEqual(expect.any(String))
     expect(await readCachedState(id)).not.toBeNull()
