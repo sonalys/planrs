@@ -7592,10 +7592,7 @@ mod tests {
             entries.sort();
             assert_eq!(entries, ["e1", "e2"]);
         }
-        assert_eq!(
-            inside_ids(&left, "object"),
-            inside_ids(&right, "object")
-        );
+        assert_eq!(inside_ids(&left, "object"), inside_ids(&right, "object"));
     }
 
     // FR-COLLAB-033: a block's fields are stored one by one, apart from the

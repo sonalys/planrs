@@ -29,11 +29,11 @@ import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
 import { linkText, parseLinkValue } from '@/lib/models/link'
 import { propertyEntry, propertyValueAtPath } from '@/lib/models/properties'
 import { OFFLINE_REFERENCE } from '@/lib/models/references'
-import {
-  type CanvasSectionConfig,
-  type CoreBlock,
-  type PageSectionEntry,
-  type TableSectionConfig,
+import type {
+  CanvasSectionConfig,
+  CoreBlock,
+  PageSectionEntry,
+  TableSectionConfig,
 } from '@/lib/models/types'
 import { tableCellKey } from '@/lib/table/tableCells'
 
