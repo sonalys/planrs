@@ -311,6 +311,12 @@ pub(crate) fn is_inline(name: &str) -> bool {
     matches!(name, "br" | "mention" | "ref")
 }
 
+/// An element of kind inline (a line break, `br`): the one element marks
+/// stay open across.
+pub(crate) fn is_line_break(name: &str) -> bool {
+    spec(name).is_some_and(|spec| spec.role == Role::Inline)
+}
+
 /// An element of a value that is neither a block nor inline: a name the
 /// format does not list, or a container's (`section`, `doc`, …) out of its
 /// place. The readers and both diffs treat it alike, as an unknown block,
@@ -523,7 +529,7 @@ pub fn names_json() -> Value {
             "block": "a block of a value, held where blocks are held",
             "list-item": "an item of a list, held only by an element whose holds is li, never where blocks are held",
             "inline": "an inline node among the characters of a text, holding nothing and read as what it stands for",
-            "atom": "an inline node that holds nothing and reads as its label",
+            "atom": "an inline node that holds nothing and stands for something outside the text (a member, a page), read as text its attributes give",
             "container": "the document's grammar around a value, held by a root or by another container: never inside a value",
         },
         "holdsMeans": {
@@ -538,11 +544,11 @@ pub fn names_json() -> Value {
         "roots": {
             "text:body": {
                 "holds": ["section", "widget"],
-                "is": "a page's body: its text and heading blocks as section, its other blocks as widget, in page order",
+                "is": "a page's body: one element per block, in page order",
             },
             "text:labels": {
                 "holds": ["label"],
-                "is": "a page's labels: one label per checklist entry",
+                "is": "a page's labels: one label per labelled entry",
             },
         },
         "contentRules": [
@@ -560,12 +566,12 @@ pub fn names_json() -> Value {
         "order": {
             "attributes": "by the bytes (UTF-8) of each attribute's stored name, not of its spelling",
             "marks": "nested outermost first: the marks of markOrder in that order, then the marks the format does not list by the bytes (UTF-8) of their stored key",
-            "runs": "adjacent runs with equal marks are one run; marks are spelled around text only, an element holding none, nested in their order: at a text, the open marks stay open, outermost first, up to the first one the text does not open at that place with an equal value, and the others close, the text's other marks opening inside; an empty br keeps open the open marks, outermost first, up to the first one the next text that spells anything (past further empty brs) does not open at that place with an equal value, and closes the others; every other element, an atom included, closes every open mark, and so does the end of its parent",
-            "json": "a json attribute's JSON is compact, the keys of each object in the order of their bytes (UTF-8), not of their UTF-16 code units; its numbers are JavaScript numbers, as Yjs stores them, read so from XML and from the stored shape alike: each reads as the nearest double, so an integer past 2^53 - 1 reads as the double nearest it (9007199254740993 as 9007199254740992); a whole one of magnitude at most 2^53 - 1 is held and spelled as that integer (2.0 is 2, -0 is 0), and any other is spelled as JSON.stringify spells it (1.5, 1e+300, 1e-7, 0.000001); a json attribute whose JSON holds a number past the double range (1e400) or nests more than 127 arrays and objects is malformed, and the document reads as literal text (a JavaScript reader must check both, as JSON.parse does neither)",
+            "runs": "adjacent runs with equal marks are one run; marks are spelled around text only, an element holding none, nested in their order: at a text, the open marks stay open, outermost first, up to the first one the text does not open at that place with an equal value, and the others close, the text's other marks opening inside; an empty element of kind inline (a line break) keeps open the open marks, outermost first, up to the first one the next text that spells anything (past further such elements) does not open at that place with an equal value, and closes the others; every other element, an atom included, closes every open mark, and so does the end of its parent",
+            "json": "a json attribute's JSON is compact, the keys of each object in the order of their bytes (UTF-8), not of their UTF-16 code units; its numbers are JavaScript numbers, as Yjs stores them, read so from XML and from the stored shape alike: each reads as the nearest double, so an integer past 2^53 - 1 reads as the double nearest it (9007199254740993 as 9007199254740992); a whole one of magnitude at most 2^53 - 1 is held and spelled as that integer (2.0 is 2, -0 is 0), and any other is spelled as JSON.stringify spells it (1.5, 1e+300, 1e-7, 0.000001); a json attribute whose JSON holds a number past the double range (1e400) or nests more than 127 arrays and objects, or holds a string escape of a lone surrogate (\\ud800), is malformed, and the document reads as literal text (a JavaScript reader must check all three, as JSON.parse checks none)",
         },
         "names": NAMES,
-        "reserved": "a name starting with x- (an element's, an attribute's, or a mark key) is never adopted by the format: fixtures and tests name content the format does not list with it, so their meaning never changes",
-        "listedLater": "a mark the format lists, spelled as a mark it does not list (_- with its value's strings as attributes, or _-- with its JSON), reads as that listed mark, as its value reads (one of the wrong type as no mark), and the canonical form spells it as listed; so a document written before a mark was listed keeps its meaning",
+        "reserved": "never adopted by the format, as an element's, an attribute's, or a mark's name: a name starting with x-; a name the XML spells with an escape (a byte other than an ASCII letter, digit, or -, a leading digit or -, the empty name, a name starting with xml in any case); an element named like a mark, since element names and mark keys are disjoint; and a mark key holding --, the binding's suffix for overlapping marks. Fixtures and tests name content the format does not list with these, so their meaning never changes",
+        "listedLater": "a mark the format lists, spelled as a mark it does not list (_- with its value's strings as attributes, or _-- with its JSON), reads as that listed mark, as its value reads (one of the wrong type as no mark), and the canonical form spells it as listed; likewise an element named like a mark listed later is spelled with that name and reads as that mark: the mark spans the text inside, and block content inside reads as those blocks, their text carrying the mark; so a document written before a mark was listed keeps its meaning",
         "escapes": {
             "text": "& < > \" as &amp; &lt; &gt; &quot;, a carriage return as &#xD;",
             "attribute": "as text, and a tab as &#x9; and a line break as &#xA;",

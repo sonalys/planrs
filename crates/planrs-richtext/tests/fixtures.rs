@@ -953,6 +953,44 @@ fn definitions() -> Vec<Fixture> {
             ),
         )
         .literal(),
+        // A json attribute holding a string escape of a lone surrogate.
+        raw(
+            "literal-json-lone-surrogate",
+            r#"<rich-text v="1"><p><_--x-k json="&quot;a\ud800b&quot;">x</_--x-k></p></rich-text>"#,
+        )
+        .literal(),
+        // An unlisted mark spelled other than canonically: `_--` with a
+        // value that is an object of strings (spelled `_-`), `_--` without
+        // its `json` attribute, and `_--` with JSON that does not read.
+        raw(
+            "literal-json-mark-object-of-strings",
+            r#"<rich-text v="1"><p><_--x-k json="{&quot;a&quot;:&quot;b&quot;}">x</_--x-k></p></rich-text>"#,
+        )
+        .literal(),
+        raw(
+            "literal-json-mark-without-json",
+            r#"<rich-text v="1"><p><_--x-k>x</_--x-k></p></rich-text>"#,
+        )
+        .literal(),
+        raw(
+            "literal-json-mark-invalid-json",
+            r#"<rich-text v="1"><p><_--x-k json="nope">x</_--x-k></p></rich-text>"#,
+        )
+        .literal(),
+        // An end tag repeats its start tag as written: `<_-b>` read as the
+        // listed `b` still ends with `</_-b>`.
+        raw(
+            "literal-end-tag-not-start-tag",
+            r#"<rich-text v="1"><p><_-b>x</b></p></rich-text>"#,
+        )
+        .literal(),
+        // A mark spans the text inside it, whatever elements lie in it:
+        // block content inside reads as those blocks, their text marked (so
+        // an element named like a mark listed later reads as that mark).
+        value(
+            "tolerated-mark-over-blocks",
+            "<b><p>x</p><ul><li><p>y</p></li></ul></b><i><p>z</p><quote><p>w</p></quote></i>",
+        ),
         // Depth: the label's limit, and too deep only as it reads (text
         // loose in a list reads two levels deeper, as an item's paragraph).
         value("nesting-quotes-deepest-in-label", &quotes(DEEPEST_QUOTES - 1)).in_label(),

@@ -1,0 +1,14 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "<rich-text v=\"1\"><p><_--x-k json=\"&quot;a\\ud800b&quot;\">x</_--x-k></p></rich-text>"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]
