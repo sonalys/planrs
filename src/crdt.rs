@@ -496,7 +496,7 @@ pub const PROPERTIES_ROOT: &str = "map:properties";
 
 mod property_ids;
 pub use property_ids::{
-    PROPERTY_ID_NAMESPACE, PROPERTY_NAMES_ROOT, PropertyById, SYSTEM_PROPERTY_KEYS,
+    PAGES_BY_ID, PROPERTY_ID_NAMESPACE, PROPERTY_NAMES_ROOT, PropertyById, SYSTEM_PROPERTY_KEYS,
     created_from_js_clock, derived_property_id, is_property_id, trim_property_name,
 };
 

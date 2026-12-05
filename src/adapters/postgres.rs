@@ -22,7 +22,7 @@ use super::{
     postgres_copy::{BinaryCopy, CopyError},
 };
 use crate::{
-    crdt::CrdtDocument,
+    crdt::{CrdtDocument, PAGES_BY_ID},
     ports::repository::{
         AccessRelation, AccessRepository, AutomationSchedule, ClientOwners, DocumentActivity,
         DocumentBatchEntry, DocumentBatchError, DocumentBatchSource, DocumentBatchWriter,
@@ -438,6 +438,9 @@ const APPEND_UPDATE: &str = concat!(
 #[derive(Clone)]
 struct PgDocumentStore {
     pool: PgPool,
+    /// Whether a load declares a page's document the page it is
+    /// ([`PAGES_BY_ID`], DR-0068 6a-3b).
+    pages_by_id: bool,
 }
 
 #[async_trait::async_trait]
@@ -454,7 +457,8 @@ impl DocumentStore for PgDocumentStore {
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         let row = sqlx::query(
-            "SELECT snapshot, snapshot_event_id, state_current, created_at, crdt_clients \
+            "SELECT snapshot, snapshot_event_id, state_current, created_at, crdt_clients, \
+                    properties->>'content_type' AS content_type \
              FROM documents WHERE id = $1",
         )
         .bind(id.as_uuid())
@@ -473,7 +477,7 @@ impl DocumentStore for PgDocumentStore {
             .commit()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        stored_document(&row, tail).map(Some)
+        stored_document(&row, id, tail, self.pages_by_id).map(Some)
     }
 
     /// `load` for several documents in one read-only snapshot: one query for
@@ -500,7 +504,8 @@ impl DocumentStore for PgDocumentStore {
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         let rows = sqlx::query(
-            "SELECT id, snapshot, snapshot_event_id, state_current, created_at, crdt_clients \
+            "SELECT id, snapshot, snapshot_event_id, state_current, created_at, crdt_clients, \
+                    properties->>'content_type' AS content_type \
              FROM documents WHERE id = ANY($1)",
         )
         .bind(&uuids)
@@ -544,7 +549,8 @@ impl DocumentStore for PgDocumentStore {
         for row in &rows {
             let id: Uuid = column(row, "id")?;
             let tail = tails.remove(&id).unwrap_or_default();
-            loaded.insert(DocumentId::from(id), stored_document(row, tail));
+            let id = DocumentId::from(id);
+            loaded.insert(id, stored_document(row, id, tail, self.pages_by_id));
         }
         Ok(loaded)
     }
@@ -704,6 +710,9 @@ pub struct PostgresRepository {
     pub(super) pool: PgPool,
     /// Hot documents, decoded (DR-0050).
     documents: DocumentCache<PgDocumentStore>,
+    /// Whether a batch declares a page's document the page it is
+    /// ([`PAGES_BY_ID`]), as the cache's loads do.
+    pages_by_id: bool,
 }
 
 impl PostgresRepository {
@@ -748,10 +757,14 @@ impl PostgresRepository {
                 Ok(pool) => {
                     return Ok(Self {
                         documents: DocumentCache::new(
-                            PgDocumentStore { pool: pool.clone() },
+                            PgDocumentStore {
+                                pool: pool.clone(),
+                                pages_by_id: PAGES_BY_ID,
+                            },
                             document_cache::DEFAULT_CAPACITY,
                         ),
                         pool,
+                        pages_by_id: PAGES_BY_ID,
                     });
                 }
                 Err(error)
@@ -782,10 +795,33 @@ impl PostgresRepository {
             documents: DocumentCache::new(
                 PgDocumentStore {
                     pool: self.pool.clone(),
+                    pages_by_id: self.pages_by_id,
                 },
                 capacity,
             ),
             pool: self.pool,
+            pages_by_id: self.pages_by_id,
+        }
+    }
+
+    /// The same repository with pages read by id or not, whatever
+    /// [`PAGES_BY_ID`] says (DR-0068 6a-3b): its loads and its batch create
+    /// and copy declare a page's document the page it is. For the tests of
+    /// the switch until package 6a-3c turns it on for everyone. Call it
+    /// before the repository serves anything: documents the previous cache
+    /// holds are not written back.
+    #[must_use]
+    pub fn with_pages_by_id(self, pages_by_id: bool) -> Self {
+        Self {
+            documents: DocumentCache::new(
+                PgDocumentStore {
+                    pool: self.pool.clone(),
+                    pages_by_id,
+                },
+                document_cache::DEFAULT_CAPACITY,
+            ),
+            pool: self.pool,
+            pages_by_id,
         }
     }
 
@@ -3396,7 +3432,7 @@ impl DocumentBatchWriter for PostgresRepository {
         let mut positions = HashMap::new();
         for (index, entry) in entries.iter().enumerate() {
             let plan = match entry.source {
-                None => plan_batch_document(index, entry, actor_id, None)?,
+                None => plan_batch_document(index, entry, actor_id, None, self.pages_by_id)?,
                 Some(source) => {
                     let source = match positions.get(&source) {
                         Some(position) => {
@@ -3408,7 +3444,7 @@ impl DocumentBatchWriter for PostgresRepository {
                             .ok_or(DocumentBatchError::SourceMissing(source))?
                             .as_source(),
                     };
-                    plan_batch_document(index, entry, actor_id, Some(source))?
+                    plan_batch_document(index, entry, actor_id, Some(source), self.pages_by_id)?
                 }
             };
             // Checked per entry, so the first entry at fault decides the
@@ -3578,20 +3614,35 @@ fn tail_update_from_row(row: &PgRow) -> RepositoryResult<TailUpdate> {
     })
 }
 
-/// A document row (`snapshot`, `snapshot_event_id`, `state_current`,
-/// `created_at`) with the events of its log after the snapshot, oldest first.
-fn stored_document(row: &PgRow, tail: Vec<TailUpdate>) -> RepositoryResult<StoredDocument> {
+/// The document `id`'s row (`snapshot`, `snapshot_event_id`,
+/// `state_current`, `created_at`, `content_type`) with the events of its log
+/// after the snapshot, oldest first; with `pages_by_id`, a page's document
+/// is declared the page it is (DR-0068 6a-3b).
+fn stored_document(
+    row: &PgRow,
+    id: DocumentId,
+    tail: Vec<TailUpdate>,
+    pages_by_id: bool,
+) -> RepositoryResult<StoredDocument> {
     let snapshot: Vec<u8> = column(row, "snapshot")?;
     let newest_update_at = tail.last().map(|update| update.created_at);
     let (events, updates): (Vec<i64>, Vec<Vec<u8>>) = tail
         .into_iter()
         .map(|update| (update.id, update.update))
         .unzip();
+    let mut document = CrdtDocument::restore(&snapshot, &updates)
+        .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+    document
+        .declare_from_row(
+            pages_by_id,
+            &id.to_string(),
+            column::<Option<String>>(row, "content_type")?.as_deref(),
+        )
+        .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
     // A load stores nothing (`NFR-RELIABILITY-006`); a snapshot behind the
     // log is written back with the next flush.
     Ok(StoredDocument {
-        document: CrdtDocument::restore(&snapshot, &updates)
-            .map_err(RepositoryError::corrupt("Stored document is invalid"))?,
+        document,
         created_at: column(row, "created_at")?,
         snapshot_event_id: column(row, "snapshot_event_id")?,
         tail: events,

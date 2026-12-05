@@ -16,7 +16,7 @@ use planrs_local_graphql::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::crdt::{CrdtDocument, STRUCTURAL_PROPERTY_KEYS};
+use crate::crdt::{CrdtDocument, PAGES_BY_ID, STRUCTURAL_PROPERTY_KEYS};
 
 /// The keys of a blob's row that only the row holds, kept when the row is
 /// rebuilt from the document beside the structural keys: who refers to it
@@ -43,7 +43,8 @@ const CORE_SNAPSHOT_VERSION: u32 = 2;
 
 pub struct WorkspaceCore {
     /// Whether a page's document is declared one, reading its properties by
-    /// id (DR-0068 (l)); off until the switch to ids (package 6a-3c).
+    /// id (DR-0068 (l)): [`PAGES_BY_ID`], which a test turns on for a core
+    /// of its own.
     pages_by_id: bool,
     graphql: LocalGraphql,
     documents: HashMap<String, CrdtDocument>,
@@ -70,7 +71,7 @@ struct CoreSnapshot {
 impl WorkspaceCore {
     pub fn new() -> Self {
         Self {
-            pages_by_id: false,
+            pages_by_id: PAGES_BY_ID,
             graphql: LocalGraphql::new(),
             documents: HashMap::new(),
             rows_replaced: HashSet::new(),
@@ -343,11 +344,13 @@ fn new_document(
     row: &serde_json::Map<String, Value>,
 ) -> Result<CrdtDocument, String> {
     let mut document = CrdtDocument::default();
-    if pages_by_id && row.get("content_type").and_then(Value::as_str) == Some("page") {
-        document
-            .declare_page(id)
-            .map_err(|error| error.to_string())?;
-    }
+    document
+        .declare_from_row(
+            pages_by_id,
+            id,
+            row.get("content_type").and_then(Value::as_str),
+        )
+        .map_err(|error| error.to_string())?;
     Ok(document)
 }
 

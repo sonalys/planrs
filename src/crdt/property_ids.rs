@@ -53,6 +53,13 @@ const NAME_SPACE: [char; 26] = [
     '\u{3000}', '\u{FEFF}',
 ];
 
+/// Whether a loader declares a page's document the page it is, so its
+/// properties are read by id (DR-0068 (l)): off until the switch to ids
+/// (package 6a-3c), which turns it on. The server's loaders and its batch
+/// create and copy, and the workspace core, start from it; a test turns it
+/// on for one repository or core of its own.
+pub const PAGES_BY_ID: bool = false;
+
 /// How many random ids a create draws before it gives up; one is taken
 /// only by chance, so a second is never needed in practice.
 const RANDOM_ID_TRIES: usize = 8;
@@ -242,6 +249,29 @@ impl CrdtDocument {
         } else {
             None
         };
+        Ok(())
+    }
+
+    /// Declares this copy the page `id`, as [`Self::declare_page`] does,
+    /// when `pages_by_id` and `content_type`, its row's, is `page`: how a
+    /// loader declares a copy it builds from a stored state (DR-0068
+    /// 6a-3b). A page with a `source`, a table row, is declared too: its
+    /// `source` is read at each use, so it keeps its properties by name
+    /// (`FR-PROP-101`); any other content type is left undeclared.
+    ///
+    /// # Errors
+    ///
+    /// [`CrdtError::InvalidPageId`] when it is declared and `id` is no
+    /// hyphenated UUID.
+    pub fn declare_from_row(
+        &mut self,
+        pages_by_id: bool,
+        id: &str,
+        content_type: Option<&str>,
+    ) -> Result<(), CrdtError> {
+        if pages_by_id && content_type == Some("page") {
+            self.declare_page(id)?;
+        }
         Ok(())
     }
 
