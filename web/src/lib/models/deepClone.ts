@@ -1,6 +1,7 @@
 import * as Y from 'yjs'
 import {
   parseSnapshot,
+  readBlock,
   readBlocksInside,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
@@ -258,15 +259,14 @@ export async function planDeepClone(
         // FR-CANVAS-204: a copied checklist object's entries come with the
         // page's state, inside the checklist block of the original object:
         // that block is keyed to the object's copy.
-        if (value?.type === 'checklist') {
+        // An empty checklist block goes too: the copy writes its own with
+        // its first entry (FR-CANVAS-182).
+        if (value?.type === 'checklist' && readBlock(root, id) !== null) {
           const entries = readBlocksInside(root, id)
-          if (entries.length > 0) {
-            updates.push(root.removeBlockTrees(JSON.stringify([id])))
-            updates.push(
-              root.addBlocks(
-                JSON.stringify(canvasChecklistCopy(entries, copyOf(id), block.id)),
-              ),
-            )
+          updates.push(root.removeBlockTrees(JSON.stringify([id])))
+          const copied = canvasChecklistCopy(entries, copyOf(id), block.id)
+          if (copied.length > 0) {
+            updates.push(root.addBlocks(JSON.stringify(copied)))
           }
         }
       }

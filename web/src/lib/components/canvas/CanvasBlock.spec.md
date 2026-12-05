@@ -1056,7 +1056,8 @@ style panel for the selection, and zoom controls in a corner.
   pasted canvas copies of the entries read from the page it was copied from
   (`canvasChecklistCopy` in `canvasBlock.ts`, `cloneCanvasForPaste` in
   `pageSections.svelte.ts`); `deepClone.test.ts` keys a duplicated page's
-  canvas checklist block to the copy of its object, with its entries.
+  canvas checklist block to the copy of its object, with its entries, and
+  leaves no empty checklist block of the original in the copy.
 - `FR-CANVAS-206` — `checklistEntryBlocks.test.ts` ("reads an object
   another page owns from that page, read only, and writes nothing") reads
   it from its owner's page as a view and refuses a write

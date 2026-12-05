@@ -497,6 +497,53 @@ describe('planDeepClone', () => {
     expect(readBlock(copied, checklistObject)).toBeNull()
   })
 
+  // FR-CANVAS-204
+  it('leaves no empty checklist block of the original in the copy', async () => {
+    const canvasBlock = newSectionId()
+    const object = id('0a321')
+    const root = new WasmCrdtDocument()
+    root.setPageBlocks(
+      JSON.stringify([
+        { id: canvasBlock, type: 'canvas', canvas: { objects: [{ $ref: object }] } },
+      ] satisfies PageSectionEntry[]),
+    )
+    // Its last entry was removed: the checklist block is left empty.
+    root.addBlocks(
+      JSON.stringify([
+        { block: { id: object, type: 'checklist' }, parent: canvasBlock },
+      ]),
+    )
+    const objectDocument = new WasmCrdtDocument()
+    objectDocument.setProperty('source', JSON.stringify(canvasBlock))
+    objectDocument.setProperty('block', JSON.stringify({ type: 'checklist' }))
+    const states = new Map<DocumentId, Uint8Array>([
+      [page, root.encodeState()],
+      [object, objectDocument.encodeState()],
+    ])
+    let next = 0
+    const plan = await planDeepClone({
+      rootId: page,
+      rootProperties: {},
+      state: async (documentId) => states.get(documentId) ?? null,
+      parentOf: async () => page,
+      newId: () => {
+        next += 1
+        return id(`0e${String(next + 500).padStart(3, '0')}`)
+      },
+    })
+
+    if (!plan) throw new Error('no plan')
+    const objectCopy = plan.operations.find(
+      (operation) => operation.sourceId === object,
+    )?.id
+    const copied = new WasmCrdtDocument()
+    copied.loadSnapshot(root.encodeState())
+    const pageUpdate = plan.operations[0]?.update
+    if (pageUpdate) copied.applyUpdate(pageUpdate)
+    expect(readBlock(copied, object)).toBeNull()
+    expect(objectCopy && readBlock(copied, objectCopy)).toBeNull()
+  })
+
   // FR-CANVAS-187
   it('plans nothing when a part of a block object cannot be read', async () => {
     const canvasBlock = newSectionId()
