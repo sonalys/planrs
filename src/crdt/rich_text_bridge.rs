@@ -381,6 +381,9 @@ pub(crate) enum WriteError {
     Misfit(StoredError),
     /// An edit does not fit the unit.
     Unfit(ApplyError),
+    /// The unit no longer reads as the tree the edits were worked out
+    /// against ([`write_edits`]).
+    Stale,
     /// What the write inserts would nest deeper than the unit may hold
     /// where it lies, or a value it writes deeper than an update may carry
     /// (`MAX_VALUE_DEPTH`): the server would refuse the update.
@@ -393,13 +396,21 @@ pub(crate) enum WriteError {
 }
 
 /// Writes the crate's edits into the unit, in the caller's transaction:
-/// all of them, or none when any is refused ([`WriteError`]).
+/// all of them, or none when any is refused ([`WriteError`]). `base` is
+/// the tree the edits were worked out against (a strict [`read`] of the
+/// unit); when the unit no longer reads as it, the edits would land
+/// elsewhere than meant, and the write is refused as
+/// [`WriteError::Stale`].
 pub(crate) fn write_edits(
     txn: &mut TransactionMut<'_>,
     unit: &Unit,
+    base: &[Node],
     edits: &[Edit],
 ) -> Result<(), WriteError> {
     let stored = read(txn, unit, Embeds::Refuse).map_err(WriteError::Misfit)?;
+    if stored != base {
+        return Err(WriteError::Stale);
+    }
     checked_write(txn, unit, stored, edits)
 }
 

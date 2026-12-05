@@ -909,7 +909,11 @@ Repair stay in package 4):
   range is touched), into the caller's one transaction. Yrs cannot roll a
   transaction back, so the write is dropped by checking everything before
   the first change: the unit is read strictly (a misfit refuses the
-  write), the edits are performed on that tree by `apply` (one that does
+  write), a list of edits is written only over the tree it was worked out
+  against, which the caller hands with it (`Stale` when the unit no longer
+  reads as that tree, so no edit lands elsewhere than meant; a replacement
+  tree and plain text are diffed against the read itself), the edits are
+  performed on that tree by `apply` (one that does
   not fit refuses the write), each inserted node's depth is checked
   against what the unit may hold where it lies (`MAX_TYPE_DEPTH` less the
   unit's own depth in the document, counted from its root; a unit whose

@@ -672,9 +672,10 @@ fn edits_are_performed_as_on_the_tree() {
             count: 1,
         },
     ];
-    let mut expected = read_as(&doc, &unit, Embeds::Refuse).unwrap();
+    let base = read_as(&doc, &unit, Embeds::Refuse).unwrap();
+    let mut expected = base.clone();
     apply(&mut expected, &edits).unwrap();
-    let (result, _) = written(&doc, |txn| write_edits(txn, &unit, &edits));
+    let (result, _) = written(&doc, |txn| write_edits(txn, &unit, &base, &edits));
     assert_eq!(result, Ok(()));
     let read = read_as(&doc, &unit, Embeds::Refuse).unwrap();
     assert_eq!(merged(read.clone()), merged(expected));
@@ -816,7 +817,7 @@ fn a_refused_write_leaves_nothing_pending() {
             len: 10,
         },
     ];
-    let result = write_edits(&mut doc.transact_mut(), &unit, &out_of_range);
+    let result = write_edits(&mut doc.transact_mut(), &unit, &before, &out_of_range);
     refused(result, WriteError::Unfit(ApplyError::OutOfRange));
 
     // Nodes nested deeper than a label's `doc` may hold where they land.
@@ -836,7 +837,7 @@ fn a_refused_write_leaves_nothing_pending() {
             nodes: tree(&json!([deep])),
         },
     ];
-    let result = write_edits(&mut doc.transact_mut(), &unit, &too_deep);
+    let result = write_edits(&mut doc.transact_mut(), &unit, &before, &too_deep);
     refused(result, WriteError::TooDeep);
     // One level less fits.
     let fits = tree(&json!([deep["children"][0]]));
@@ -852,8 +853,19 @@ fn a_refused_write_leaves_nothing_pending() {
         name: "x-attr".into(),
         value: nested_json(crate::update_skim::MAX_VALUE_DEPTH + 1),
     }];
-    let result = write_edits(&mut doc.transact_mut(), &unit, &deep_value);
+    let result = write_edits(&mut doc.transact_mut(), &unit, &before, &deep_value);
     refused(result, WriteError::TooDeep);
+
+    // Edits worked out against a tree the unit no longer reads as.
+    let mut older = before.clone();
+    older.pop();
+    let stale = vec![Edit::RemoveNodes {
+        parent: vec![],
+        index: 0,
+        count: 1,
+    }];
+    let result = write_edits(&mut doc.transact_mut(), &unit, &older, &stale);
+    refused(result, WriteError::Stale);
 
     // A misfit unit: an embed in its text refuses every write.
     {
