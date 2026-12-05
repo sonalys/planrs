@@ -7595,6 +7595,112 @@ mod tests {
         assert_eq!(inside_ids(&left, "object"), inside_ids(&right, "object"));
     }
 
+    /// A page whose canvas holds checklist object `object` with entry `e1`,
+    /// on two devices.
+    fn canvas_checklist_pair() -> (CrdtDocument, CrdtDocument) {
+        let (mut left, _) = synced_pair(&json!([
+            { "id": "canvas", "type": "canvas", "canvas": { "objects": [] } },
+        ]));
+        left.add_blocks(&first_canvas_entry("object", entry("e1", "One", false)))
+            .unwrap();
+        let right = CrdtDocument::restore(&left.encode_state(), &[]).unwrap();
+        (left, right)
+    }
+
+    // FR-CANVAS-203: one person removes a checklist object while another
+    // adds an entry to it. Both writes are kept: the added entry, whose
+    // checklist is gone, is shown at the top of the page until an undo of
+    // the removal puts the checklist back, and the entry with it.
+    #[test]
+    fn an_entry_added_to_a_removed_canvas_checklist_surfaces_until_undo() {
+        let (mut left, mut right) = canvas_checklist_pair();
+        let removed = left.blocks_inside("object").unwrap();
+        left.remove_block_trees(&["object".into()]).unwrap();
+        right
+            .add_blocks(&[NewBlock {
+                block: entry("e2", "Two", false),
+                parent: Some("object".into()),
+                before: None,
+            }])
+            .unwrap();
+        sync(&mut left, &mut right);
+        for document in [&left, &right] {
+            assert_eq!(shown_ids(document), ["canvas", "e2"]);
+            assert!(inside_ids(document, "canvas").is_empty());
+        }
+
+        // The undo adds the checklist block and its entry back, as
+        // `attachObjects` does: the added entry lies inside it again.
+        let mut back = first_canvas_entry("object", entry("e1", "One", false));
+        back[1].block = removed[0].clone();
+        left.add_blocks(&back).unwrap();
+        sync(&mut left, &mut right);
+        for document in [&left, &right] {
+            assert_eq!(shown_ids(document), ["canvas"]);
+            let mut entries = inside_ids(document, "object");
+            entries.sort();
+            assert_eq!(entries, ["e1", "e2"]);
+        }
+    }
+
+    // FR-CANVAS-205: one person removes the canvas while another adds the
+    // first entry of one of its checklist objects. Both writes are kept:
+    // the checklist, whose canvas is gone, is a checklist of the page.
+    #[test]
+    fn a_first_entry_into_a_removed_canvas_surfaces_as_a_page_checklist() {
+        let (mut left, mut right) = synced_pair(&json!([
+            { "id": "a", "type": "text", "value": "" },
+            { "id": "canvas", "type": "canvas", "canvas": { "objects": [] } },
+        ]));
+        left.set_page_blocks(&json!([{ "id": "a", "type": "text", "value": "" }]))
+            .unwrap();
+        right
+            .add_blocks(&first_canvas_entry("object", entry("e1", "One", false)))
+            .unwrap();
+        sync(&mut left, &mut right);
+        // Where it surfaces is the same on both devices.
+        assert_eq!(shown_ids(&left), shown_ids(&right));
+        for document in [&left, &right] {
+            let mut top = shown_ids(document);
+            top.sort();
+            assert_eq!(top, ["a", "object"]);
+            assert_eq!(
+                document.block("object").unwrap().unwrap()["type"],
+                "checklist"
+            );
+            assert_eq!(inside_ids(document, "object"), ["e1"]);
+        }
+    }
+
+    // FR-CANVAS-203: one person removes a checklist object before its
+    // checklist block reaches them (another person made it with the
+    // object's first entry, offline or not yet heard). Both writes are kept:
+    // the checklist stays inside the canvas, which no longer lists the
+    // object, so nothing draws it; automations of the page still read it.
+    #[test]
+    fn a_checklist_made_while_its_object_is_removed_stays_unlisted_in_the_canvas() {
+        let (mut left, mut right) = synced_pair(&json!([
+            { "id": "canvas", "type": "canvas", "canvas": { "objects": [] } },
+        ]));
+        // The removal finds no checklist block on this device: nothing of
+        // the page's blocks is written (the canvas's list is the overlay's).
+        assert_eq!(left.remove_block_trees(&[]).unwrap(), 0);
+        right
+            .add_blocks(&first_canvas_entry("object", entry("e1", "One", false)))
+            .unwrap();
+        sync(&mut left, &mut right);
+        for document in [&left, &right] {
+            assert_eq!(shown_ids(document), ["canvas"]);
+            assert_eq!(inside_ids(document, "canvas"), ["object"]);
+            assert_eq!(inside_ids(document, "object"), ["e1"]);
+            let view = document.read_entries_view();
+            assert_eq!(
+                view.get("object").map(|entries| entries[0].id.as_str()),
+                Some("e1")
+            );
+        }
+    }
+
     // FR-COLLAB-033: a block's fields are stored one by one, apart from the
     // block, so what two people change in different fields of one block,
     // or in a field and in the block, all stays.

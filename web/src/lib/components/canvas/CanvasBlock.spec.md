@@ -670,13 +670,26 @@ style panel for the selection, and zoom controls in a corner.
   the system shall remove its checklist block and entries from the page in
   the same step of the page's history, and an undo of that step shall bring
   them back with their labels, checked states, indentation, and order.
+  When another person changes the checklist at the same time, the system
+  shall keep both changes and drop no entry: an entry another person adds
+  while the object is removed shall be shown at the top of the page, on
+  both devices, until an undo of the removal brings the checklist back with
+  that entry inside it; and a checklist block that reaches the remover only
+  after the removal (made with the object's first entry, offline or not yet
+  heard) shall stay inside the canvas, which no longer lists the object, so
+  no canvas draws it, while the page's automations still read it as a
+  checklist of the page.
 - **FR-CANVAS-204** When a checklist object is duplicated, its canvas is
   copied and pasted, or its page is duplicated, the copy shall get entries
   of its own, with the original's labels, checked states, indentation, and
   order, and changing an entry of one shall leave the other unchanged.
 - **FR-CANVAS-205** When two people add the first entry of one checklist
   object at the same time, the system shall show one checklist holding both
-  entries once each device has the other's.
+  entries once each device has the other's. When one person removes the
+  canvas while another adds the first entry of one of its checklist
+  objects, the system shall keep both changes: the checklist, its canvas
+  gone, shall be shown as a checklist of the page, at the same place on
+  every device.
 - **FR-CANVAS-188** While the viewer cannot write the page, or the canvas is
   shown in a view on another page, a block object's content shall change
   nothing: no cell, entry, value, address, or chosen block can be changed
@@ -1025,7 +1038,13 @@ style panel for the selection, and zoom controls in a corner.
   duplicate takes the copy's entries (`removeObjectChecklists` and
   `addObjectBlocks` in `canvas.svelte.ts`). In `src/crdt.rs`,
   `a_canvas_checklist_holds_entries_and_is_no_page_block` removes them with
-  the canvas block's tree.
+  the canvas block's tree; with another person's change at the same time,
+  `an_entry_added_to_a_removed_canvas_checklist_surfaces_until_undo` shows
+  the added entry at the top of the page until the undo puts it back inside
+  the checklist, and
+  `a_checklist_made_while_its_object_is_removed_stays_unlisted_in_the_canvas`
+  keeps the checklist inside the canvas, read by the page's automations
+  (`read_entries_view`).
 - `FR-CANVAS-204` — `canvas.svelte.test.ts` gives a duplicated checklist
   object copies of its entries under new ids inside a checklist block keyed
   to the copy, the original unchanged, and gives the checklist object of a
@@ -1037,7 +1056,10 @@ style panel for the selection, and zoom controls in a corner.
   `two_first_entries_of_a_canvas_checklist_show_one_checklist`, and
   `checklistEntryBlocks.test.ts` ("a canvas checklist object") through the
   app's writers: two devices that each add the checklist block with their
-  first entry show one checklist holding both entries.
+  first entry show one checklist holding both entries. In `src/crdt.rs`,
+  `a_first_entry_into_a_removed_canvas_surfaces_as_a_page_checklist`: a
+  first entry written while another device removes the canvas shows its
+  checklist at the top of the page, the same on both.
 - `FR-CANVAS-188` — `CanvasBlock.test.ts` hands `canWrite` false to the
   content of a reader, a view, and a locked object; each embed's test draws
   it read-only.
