@@ -29,6 +29,11 @@ pub const PROPERTIES_SECTION: &str = "properties";
 /// `properties` section.
 pub const STRUCTURAL_PROPERTY_KEYS: [&str; 3] = ["content_type", "folder", "parent"];
 
+/// The keys a writer sets by name on a page read by id (DR-0068 (l)): the
+/// system keys that are not structural. Every other property of the page
+/// is written by its id.
+pub const PAGE_KEYS_BY_NAME: [&str; 3] = ["title", "source", "path"];
+
 /// A page's blocks: a flat map from a block's id to the block, a plain
 /// object the server never interprets (text, headings, checklists, tables,
 /// and views alike). Two people changing one block resolve to one value;
@@ -939,12 +944,18 @@ pub struct ObjectShape {
     pub sections: BTreeMap<String, SectionType>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CrdtSnapshot {
     pub shape: Option<ObjectShape>,
     pub sections: BTreeMap<String, Value>,
+    /// The properties by name: on a page read by id, the projection
+    /// (DR-0068 (l)); otherwise as stored.
     #[serde(default)]
     pub properties: serde_json::Map<String, Value>,
+    /// On a page read by id, its properties by id, oldest first (DR-0068
+    /// (l)); empty otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties_by_id: Vec<PropertyById>,
     /// The page's blocks: the shown blocks at the top, in display order,
     /// each read whole (FR-COLLAB-034, FR-COLLAB-036).
     #[serde(default)]
@@ -1004,6 +1015,10 @@ pub enum CrdtError {
     /// No property is read under this id (DR-0068 (l)).
     #[error("no property has the id '{0}'")]
     UnknownProperty(String),
+    /// A user property of a page read by id, written by its name: only the
+    /// system keys a writer sets are written by name there (DR-0068 (l)).
+    #[error("the page's property '{0}' is written by its id, not its name")]
+    PropertyById(String),
     /// A page id that is no UUID, which no property id is derived from.
     #[error("'{0}' is no page id")]
     InvalidPageId(String),
@@ -2040,14 +2055,11 @@ impl CrdtDocument {
 
     /// Properties live in a reserved Yrs map outside the shaped sections so
     /// they can be edited per key and merged offline.
+    /// On a page read by id, only the system keys a writer sets
+    /// ([`PAGE_KEYS_BY_NAME`]) are written here; a user property is written
+    /// by its id (DR-0068 (l)).
     pub fn set_property(&mut self, name: &str, value: &Value) -> Result<(), CrdtError> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(CrdtError::EmptyName("property name"));
-        }
-        if STRUCTURAL_PROPERTY_KEYS.contains(&name) {
-            return Err(CrdtError::StructuralProperty(name.to_string()));
-        }
+        let name = self.writable_property_name(name)?;
         let value = json_to_any(value)?;
         check_js_integers(&value, &format!("property '{name}'"))?;
         // An unchanged value makes no update (NFR-RELIABILITY-021), and
@@ -2058,7 +2070,20 @@ impl CrdtDocument {
         Ok(())
     }
 
+    /// On a page read by id, as [`Self::set_property`], only a system key
+    /// a writer sets.
     pub fn remove_property(&mut self, name: &str) -> Result<(), CrdtError> {
+        let name = self.writable_property_name(name)?;
+        self.properties.remove(&mut self.doc.transact_mut(), name);
+        Ok(())
+    }
+
+    /// `name` trimmed, as a key [`Self::set_property`] and
+    /// [`Self::remove_property`] write: refused when empty or structural,
+    /// and, on a page read by id, when it is no key of
+    /// [`PAGE_KEYS_BY_NAME`], so a writer still naming a user property by
+    /// its name fails loudly (DR-0068 (l)).
+    fn writable_property_name<'a>(&self, name: &'a str) -> Result<&'a str, CrdtError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(CrdtError::EmptyName("property name"));
@@ -2066,11 +2091,18 @@ impl CrdtDocument {
         if STRUCTURAL_PROPERTY_KEYS.contains(&name) {
             return Err(CrdtError::StructuralProperty(name.to_string()));
         }
-        self.properties.remove(&mut self.doc.transact_mut(), name);
-        Ok(())
+        if !PAGE_KEYS_BY_NAME.contains(&name) && self.reads_properties_by_id() {
+            return Err(CrdtError::PropertyById(name.to_string()));
+        }
+        Ok(name)
     }
 
+    /// The properties by name: on a page read by id, the projection
+    /// ([`Self::project_by_name`], DR-0068 (l)); otherwise as stored.
     pub fn get_properties(&self) -> Result<serde_json::Map<String, Value>, CrdtError> {
+        if self.reads_properties_by_id() {
+            return self.project_by_name();
+        }
         let txn = self.doc.transact();
         let value = any_to_json(self.properties.to_json(&txn))?;
         Ok(value.as_object().cloned().unwrap_or_default())
@@ -3627,7 +3659,7 @@ impl CrdtDocument {
             Ok(planrs_automation::Round::Done {
                 outcome: planrs_automation::Outcome::Ran { writes },
                 made,
-            }) => match self.write_automation_properties(&writes) {
+            }) => match self.write_automation_properties(&writes, now) {
                 Ok(written) => AutomationResult::Ran {
                     changed: written
                         .into_iter()
@@ -3655,18 +3687,26 @@ impl CrdtDocument {
     /// field, writes nothing. An entry's label is written as the plain text
     /// given, escaped, in place of its formatting; text it already shows
     /// writes nothing (FR-AUTO-040). The writes run no automation
-    /// (FR-AUTO-013).
+    /// (FR-AUTO-013). On a page read by id, a property's name is resolved
+    /// to the oldest property carrying it, which is set or removed, or, for
+    /// a value, created, `now` its creation time (DR-0068 (l)).
     pub fn write_automation_properties(
         &mut self,
         writes: &[planrs_automation::Write],
+        now: i64,
     ) -> Result<Vec<usize>, CrdtError> {
         enum Planned<'a> {
             Property(&'a str, Option<Any>),
+            ById(property_ids::WriteById, Option<Any>),
             Field(String, Any),
             Unchanged,
         }
         let refused = |message: String| CrdtError::InvalidAutomation(message);
         let mut planned = Vec::with_capacity(writes.len());
+        let by_id = self.reads_properties_by_id();
+        // The properties this run creates, by name, so a later write of the
+        // name lands in the same one.
+        let mut created = std::collections::HashMap::new();
         {
             let txn = self.doc.transact();
             for write in writes {
@@ -3744,7 +3784,18 @@ impl CrdtDocument {
                         if let Some(value) = &value {
                             check_js_integers(value, &format!("property '{name}'"))?;
                         }
-                        planned.push(Planned::Property(name, value));
+                        if by_id && !PAGE_KEYS_BY_NAME.contains(&name) {
+                            let write = self.plan_write_by_id(
+                                &txn,
+                                &write.property,
+                                value.is_none(),
+                                &mut created,
+                                now,
+                            )?;
+                            planned.push(Planned::ById(write, value));
+                        } else {
+                            planned.push(Planned::Property(name, value));
+                        }
                     }
                 }
             }
@@ -3763,6 +3814,7 @@ impl CrdtDocument {
                     Planned::Property(name, None) => {
                         self.properties.remove(&mut txn, name).is_some()
                     }
+                    Planned::ById(write, value) => self.write_by_id(&mut txn, write, value),
                     Planned::Field(key, value) => self.fields.try_update(&mut txn, key, value),
                     Planned::Unchanged => false,
                 };
@@ -4029,6 +4081,13 @@ impl CrdtDocument {
 
     fn read_snapshot(&self, check_integers: bool) -> Result<CrdtSnapshot, CrdtError> {
         let shape = self.shape_snapshot()?;
+        // A page read by id gives the projection and its properties by id
+        // (DR-0068 (l)); what is checked below is the stored map, whose
+        // system keys the projection keeps under their names.
+        let by_id = self
+            .reads_properties_by_id()
+            .then(|| Ok::<_, CrdtError>((self.project_by_name()?, self.properties_by_id()?)))
+            .transpose()?;
         let txn = self.doc.transact();
         // Maps hold plain values: a shared type is never an entry (DR-0058).
         // Read entry by entry, so nothing is serialized by recursion first.
@@ -4061,10 +4120,11 @@ impl CrdtDocument {
         let sections = serde_json::from_value(sections_value)
             .map_err(|error| CrdtError::InvalidSnapshot(error.to_string()))?;
         let properties_value = any_to_json(properties_any)?;
-        let properties = properties_value
+        let stored = properties_value
             .as_object()
             .cloned()
             .ok_or_else(|| CrdtError::InvalidSnapshot("properties must be a map".to_string()))?;
+        let (properties, properties_by_id) = by_id.unwrap_or((stored, Vec::new()));
         let ShownBlocks {
             blocks: shown,
             parents,
@@ -4085,6 +4145,7 @@ impl CrdtDocument {
             shape,
             sections,
             properties,
+            properties_by_id,
             blocks,
             parents,
             inside,
@@ -5030,7 +5091,7 @@ mod wasm {
             let writes: Vec<planrs_automation::Write> =
                 serde_json::from_str(writes_json).map_err(js_error)?;
             self.document
-                .write_automation_properties(&writes)
+                .write_automation_properties(&writes, chrono::Utc::now().timestamp_millis())
                 .map_err(js_error)?;
             self.document.take_recorded_update().map_err(js_error)
         }
@@ -9608,7 +9669,7 @@ mod tests {
             (named_document, "a document and a block"),
         ] {
             let error = device
-                .write_automation_properties(&[note.clone(), refused])
+                .write_automation_properties(&[note.clone(), refused], 0)
                 .unwrap_err()
                 .to_string();
             assert!(error.contains(says), "{error}");
@@ -10163,7 +10224,7 @@ mod tests {
         // The text it shows: nothing written, its formatting kept.
         assert_eq!(
             device
-                .write_automation_properties(&[write("e2", "Ask @bob")])
+                .write_automation_properties(&[write("e2", "Ask @bob")], 0)
                 .unwrap(),
             Vec::<usize>::new()
         );
@@ -10176,7 +10237,7 @@ mod tests {
         // Other text: escaped, in place of the label's formatting.
         assert_eq!(
             device
-                .write_automation_properties(&[write("e2", "Ask <bob> & \"ann\"")])
+                .write_automation_properties(&[write("e2", "Ask <bob> & \"ann\"")], 0)
                 .unwrap(),
             [0]
         );

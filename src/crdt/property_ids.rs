@@ -9,10 +9,10 @@
 
 use std::collections::HashMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
-use yrs::{Any, Map, Number, Out, ReadTxn, Transact, types::ToJson};
+use yrs::{Any, Map, Number, Out, ReadTxn, Transact, TransactionMut, types::ToJson};
 
 use super::{
     CrdtDocument, CrdtError, any_to_json, check_js_integers, encodes_as_bigint, json_to_any,
@@ -121,7 +121,7 @@ fn is_uuid_text(text: &str, any_case: bool) -> bool {
 }
 
 /// A property of a page as the by-id listing reads it (DR-0068 (l)).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PropertyById {
     pub id: String,
     /// Its trimmed name, or its id when its names entry holds no name
@@ -463,14 +463,7 @@ impl CrdtDocument {
         let derived = derived_property_id(page_id, name)?;
         let value = json_to_any(value)?;
         check_js_integers(&value, &format!("property '{name}'"))?;
-        let mut entry = serde_json::Map::new();
-        entry.insert("name".to_owned(), Value::from(name));
-        // A clock before the epoch, or past what a JavaScript number holds
-        // exactly, is not stored: readers would read it as absent.
-        if (0..=Number::I64_MAX_SAFE_INTEGER).contains(&now) {
-            entry.insert("created".to_owned(), Value::from(now));
-        }
-        let entry = json_to_any(&Value::Object(entry))?;
+        let entry = new_names_entry(name, now)?;
         let mut txn = self.doc.transact_mut();
         let id = if self.property_names.contains_key(&txn, &derived) {
             self.random_property_id(&txn, |bytes| getrandom::getrandom(bytes))?
@@ -565,14 +558,118 @@ impl CrdtDocument {
         {
             return Err(CrdtError::UnknownProperty(id.to_owned()));
         }
+        self.write_removal(&mut txn, id);
+        Ok(())
+    }
+
+    /// Writes the removal of the property `id` in `txn` (`FR-COLLAB-073`):
+    /// the tombstone, and the value or header deleted.
+    fn write_removal(&self, txn: &mut TransactionMut<'_>, id: &str) {
         let tombstone = Any::from(HashMap::from([("removed".to_owned(), Any::Bool(true))]));
-        self.property_names.try_update(&mut txn, id, tombstone);
-        self.properties.remove(&mut txn, id);
+        self.property_names.try_update(txn, id, tombstone);
+        self.properties.remove(txn, id);
         // DR-0068 package 6 (FR-COLLAB-073): remove here, in this
         // transaction, every path under `p/<id>/` in `map:values` and those
         // paths' elements of `list:value-order`.
-        Ok(())
     }
+
+    /// Where an automation's write of the user property `name` lands on a
+    /// page read by id (DR-0068 (l)), planned before anything is written:
+    /// the oldest property read under the name, the one the projection
+    /// reads (`FR-PROP-094`); a property created earlier in the same run,
+    /// listed in `created`; or, for a value, a property created under the
+    /// id [`Self::create_property`] would give it, `now` its creation time.
+    /// Removing a name no property shows writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// An empty name; a document declared no page; no id could be drawn.
+    pub(super) fn plan_write_by_id<T: ReadTxn>(
+        &self,
+        txn: &T,
+        name: &str,
+        removes: bool,
+        created: &mut HashMap<String, String>,
+        now: i64,
+    ) -> Result<WriteById, CrdtError> {
+        let name = trim_property_name(name);
+        if name.is_empty() {
+            return Err(CrdtError::EmptyName("property name"));
+        }
+        if let Some(id) = created.get(name) {
+            return Ok(WriteById::Existing(id.clone()));
+        }
+        if let Some(id) = self.oldest_property_id(txn, name) {
+            return Ok(WriteById::Existing(id));
+        }
+        if removes {
+            return Ok(WriteById::Absent);
+        }
+        let page = self
+            .page
+            .as_deref()
+            .ok_or_else(|| CrdtError::InvalidPageId(String::new()))?;
+        let derived = derived_property_id(page, name)?;
+        let id = if self.property_names.contains_key(txn, &derived)
+            || created.values().any(|id| *id == derived)
+        {
+            self.random_property_id(txn, |bytes| getrandom::getrandom(bytes))?
+        } else {
+            derived
+        };
+        created.insert(name.to_owned(), id.clone());
+        Ok(WriteById::Created(id, new_names_entry(name, now)?))
+    }
+
+    /// Writes `value` where [`Self::plan_write_by_id`] planned it in `txn`,
+    /// `None` removing the property; whether it changed what is read.
+    pub(super) fn write_by_id(
+        &self,
+        txn: &mut TransactionMut<'_>,
+        write: WriteById,
+        value: Option<Any>,
+    ) -> bool {
+        match (write, value) {
+            (WriteById::Existing(id), Some(value)) => {
+                self.properties.try_update(txn, id.as_str(), value)
+            }
+            (WriteById::Existing(id), None) => {
+                // A removal of a property created earlier in the run, or
+                // read now: either way, something read is gone.
+                self.write_removal(txn, &id);
+                true
+            }
+            (WriteById::Created(id, entry), Some(value)) => {
+                self.property_names.insert(txn, id.as_str(), entry);
+                self.properties.insert(txn, id.as_str(), value);
+                true
+            }
+            (WriteById::Created(..) | WriteById::Absent, _) => false,
+        }
+    }
+}
+
+/// Where an automation's write of a page's user property lands (DR-0068
+/// (l)), as [`CrdtDocument::plan_write_by_id`] planned it.
+pub(super) enum WriteById {
+    /// The property read under this id: its value set, or it removed.
+    Existing(String),
+    /// A property created under this id with this names entry.
+    Created(String, Any),
+    /// The removal of a name no property shows: nothing is written.
+    Absent,
+}
+
+/// The names entry a create writes (`FR-COLLAB-074`): `{ name, created:
+/// now }`, without `created` when `now` lies before the epoch or past what
+/// a JavaScript number holds exactly, which readers would read as absent.
+fn new_names_entry(name: &str, now: i64) -> Result<Any, CrdtError> {
+    let mut entry = serde_json::Map::new();
+    entry.insert("name".to_owned(), Value::from(name));
+    if (0..=Number::I64_MAX_SAFE_INTEGER).contains(&now) {
+        entry.insert("created".to_owned(), Value::from(now));
+    }
+    json_to_any(&Value::Object(entry))
 }
 
 #[cfg(test)]
