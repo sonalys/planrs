@@ -180,7 +180,10 @@ describe('a copied canvas', () => {
         cloneTable: async (source) => source,
         cloneCanvas: async (source, sectionId) => {
           asked.push(source, sectionId)
-          return { ...source, objects: [{ $ref: copy }, { $ref: SOURCE }] }
+          return {
+            canvas: { ...source, objects: [{ $ref: copy }, { $ref: SOURCE }] },
+            inside: [],
+          }
         },
       },
     )

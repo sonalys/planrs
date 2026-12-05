@@ -979,13 +979,14 @@ A checklist stored in a list document before is reset, not converted
   offers no "Edit entry" on any row; `checklistPaste.test.ts` makes every
   checklist block, pasted, unlinked, or from a command, a checklist of entry
   blocks (`FR-CHECK-070`).
-- `FR-CHECK-090` — `blockChecklists.svelte.test.ts` ("a checklist of a list
+- `FR-CHECK-090` — `checklistEntryBlocks.test.ts` ("a checklist of a list
   document stored before") shows the entry blocks inside a checklist block
   that names a list document, none at first, adds an entry inside it, and
-  neither reads nor subscribes to the list or its entries;
-  `canvasBlock.test.ts` reads a canvas checklist object stored naming a
-  list as `{ type: 'checklist' }`, and `canvasSections.svelte.test.ts` shows
-  its entry blocks.
+  makes no document; `canvasBlock.test.ts` reads a canvas checklist object
+  stored naming a list as `{ type: 'checklist' }`;
+  `canvasSections.svelte.test.ts` reads no list such an object names, and
+  `checklistEntryBlocks.test.ts` ("a canvas checklist object") shows its
+  entry blocks.
 - `FR-CHECK-093` — `checklistEntryBlocks.test.ts` shows an entry block's
   values from the page's copy, whatever the connection; no code marks an
   entry block redacted, loading, or not available offline

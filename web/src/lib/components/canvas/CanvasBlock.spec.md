@@ -989,12 +989,14 @@ style panel for the selection, and zoom controls in a corner.
   typed into a link object shows its preview.
 - `FR-CANVAS-181`, `FR-CANVAS-182` — `canvasSections.svelte.test.ts` makes
   table and checklist objects sections of their own, routes their saves to
-  the object, and makes a canvas table's new row a part of the object;
-  `blockChecklists.svelte.test.ts` ("a canvas checklist object") reads its
-  entries from the checklist block inside the canvas, and writes its first
-  entry with that block, inside the canvas, in one update;
-  `canvasBlock.test.ts` reads `{ type: 'checklist' }` and an object stored
-  naming a list as it; `CanvasTableEmbed.test.ts` and
+  the object, makes a canvas table's new row a part of the object, and reads
+  no list an old checklist object names; `checklistEntryBlocks.test.ts` ("a
+  canvas checklist object") shows no entries for an object stored naming a
+  list, writes its first entry with its checklist block, inside the canvas,
+  in one update and with no document, and reads the entries from that
+  block; `canvasBlocks.svelte.test.ts` adds a checklist object as
+  `{ type: 'checklist' }`; `canvasBlock.test.ts` reads that value and an
+  object stored naming a list as it; `CanvasTableEmbed.test.ts` and
   `CanvasChecklistEmbed.test.ts` offer a writer the table's and the
   checklist's controls; running app: a cell edited in a canvas table is kept
   after a reload.
@@ -1016,20 +1018,26 @@ style panel for the selection, and zoom controls in a corner.
   through `pastePageBlocks`) and `deepClone.test.ts` (page duplication) copy
   a table object's rows in the batch that copies the object, and share the
   rest.
-- `FR-CANVAS-203` — `canvas.svelte.test.ts` removes a checklist object's
-  checklist block and entries with it, in one step, and an undo puts them
-  back as they were, a redo removes them again; in `src/crdt.rs`,
+- `FR-CANVAS-203` — `canvas.svelte.test.ts` ("removes a checklist object's
+  entries with it in one step") removes the object's checklist block and
+  entries in the removal's one step, an undo puts them back as they were
+  (labels, ticks, indents, order), a redo removes them again; the undo of a
+  duplicate takes the copy's entries (`removeObjectChecklists` and
+  `addObjectBlocks` in `canvas.svelte.ts`). In `src/crdt.rs`,
   `a_canvas_checklist_holds_entries_and_is_no_page_block` removes them with
   the canvas block's tree.
 - `FR-CANVAS-204` — `canvas.svelte.test.ts` gives a duplicated checklist
-  object, and the objects of a pasted canvas (`canvasBlockCopies` in
-  `canvasSections.svelte.ts`), copies of its entries under the copy's id;
-  `deepClone.test.ts` re-keys a duplicated page's canvas checklists to the
-  copies of their objects.
+  object copies of its entries under new ids inside a checklist block keyed
+  to the copy, the original unchanged, and gives the checklist object of a
+  pasted canvas copies of the entries read from the page it was copied from
+  (`canvasChecklistCopy` in `canvasBlock.ts`, `cloneCanvasForPaste` in
+  `pageSections.svelte.ts`); `deepClone.test.ts` keys a duplicated page's
+  canvas checklist block to the copy of its object, with its entries.
 - `FR-CANVAS-205` — in `src/crdt.rs`,
-  `two_first_entries_of_a_canvas_checklist_show_one_checklist`: two devices
-  that each add the checklist block with their first entry show one
-  checklist holding both entries.
+  `two_first_entries_of_a_canvas_checklist_show_one_checklist`, and
+  `checklistEntryBlocks.test.ts` ("a canvas checklist object") through the
+  app's writers: two devices that each add the checklist block with their
+  first entry show one checklist holding both entries.
 - `FR-CANVAS-188` — `CanvasBlock.test.ts` hands `canWrite` false to the
   content of a reader, a view, and a locked object; each embed's test draws
   it read-only.

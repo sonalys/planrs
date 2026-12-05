@@ -324,13 +324,14 @@ export interface PageBlockPasteTools {
   ) => Promise<TableSectionConfig>
   /**
    * Give a pasted canvas its own copies of the objects made for the copied
-   * canvas. `sectionId` is the pasted canvas's block. Without it the pasted
-   * canvas lists the copied one's objects.
+   * canvas, with the blocks to add inside it (copies of its checklist
+   * objects' entries, FR-CANVAS-204). `sectionId` is the pasted canvas's
+   * block. Without it the pasted canvas lists the copied one's objects.
    */
   cloneCanvas?: (
     canvas: CanvasSectionConfig,
     sectionId: SectionId,
-  ) => Promise<CanvasSectionConfig>
+  ) => Promise<{ canvas: CanvasSectionConfig; inside: NewPageBlock[] }>
 }
 
 /** What a paste of page blocks adds to the page. */
@@ -397,13 +398,11 @@ export async function pageSectionsFromClipboard(
     }
     if (block.type === 'canvas') {
       const id = tools.newSectionId()
-      sections.push({
-        id,
-        type: 'canvas',
-        canvas: tools.cloneCanvas
-          ? await tools.cloneCanvas(block.canvas, id)
-          : block.canvas,
-      })
+      const cloned = tools.cloneCanvas
+        ? await tools.cloneCanvas(block.canvas, id)
+        : { canvas: block.canvas, inside: [] }
+      sections.push({ id, type: 'canvas', canvas: cloned.canvas })
+      inside.push(...cloned.inside)
       continue
     }
     if (!tools.checklists) continue

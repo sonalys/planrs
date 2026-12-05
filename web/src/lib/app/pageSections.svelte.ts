@@ -1,7 +1,12 @@
 import { tick } from 'svelte'
 import * as Y from 'yjs'
 import { readPageState } from '@/lib/api/documentSockets'
-import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  errorText,
+  parseSnapshot,
+  readBlocksInside,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import { canvasOrders, remappedArrowEnds } from '@/lib/models/canvas'
 import {
   insertPageBlocks,
@@ -29,6 +34,7 @@ import {
   CANVAS_BLOCK_PROPERTY,
   type CanvasBlockValue,
   canvasBlockStoredValue,
+  canvasChecklistCopy,
   readCanvasBlock,
 } from '@/lib/models/canvasBlock'
 import { normalizePageBlock } from '@/lib/models/blockFields'
@@ -45,6 +51,7 @@ import { partSource } from '@/lib/models/properties'
 import { planTableClone } from '@/lib/models/tableClone'
 import type {
   CanvasSectionConfig,
+  CoreBlock,
   PageSectionEntry,
   TableSectionConfig,
 } from '@/lib/models/types'
@@ -601,17 +608,43 @@ async function cloneTableForPaste(
 }
 
 /**
+ * FR-CANVAS-204: the entries of checklist object `objectId`, read whole from
+ * the page it is on (the open page as it is now, or another page as the
+ * device or the server holds it). Null when that page cannot be read.
+ */
+async function objectChecklistEntries(
+  objectId: DocumentId,
+): Promise<CoreBlock[] | null> {
+  try {
+    const from = await documentParent(objectId)
+    if (!from || !isDocumentId(from)) return null
+    const open = pageDocumentState.crdt
+    if (from === routingState.selectedId && open) {
+      return readBlocksInside(open, objectId)
+    }
+    const page = new WasmCrdtDocument()
+    page.loadSnapshot(await readPageState(from))
+    return readBlocksInside(page, objectId)
+  } catch {
+    return null
+  }
+}
+
+/**
  * FR-CANVAS-041: give a pasted canvas its own copies of the objects made for
  * the copied one. Each copy is placed under this page and names the pasted
  * canvas; a copied arrow joins the copies of its objects (FR-CANVAS-095). An
- * object that is not a part of the copied canvas stays shared.
+ * object that is not a part of the copied canvas stays shared. With the
+ * canvas, the blocks that go inside it: copies of its checklist objects'
+ * entries (FR-CANVAS-204).
  */
 async function cloneCanvasForPaste(
   canvas: CanvasSectionConfig,
   pageId: DocumentId | null,
   sectionId: string,
-): Promise<CanvasSectionConfig> {
-  if (!pageId) return canvas
+): Promise<{ canvas: CanvasSectionConfig; inside: NewPageBlock[] }> {
+  const unchanged = { canvas, inside: [] }
+  if (!pageId) return unchanged
   const parts = new Map<DocumentId, WasmCrdtDocument>()
   for (const object of canvas.objects) {
     if (parts.has(object.$ref)) continue
@@ -624,23 +657,38 @@ async function cloneCanvasForPaste(
       // An unreadable object stays a link to the original.
     }
   }
-  if (parts.size === 0) return canvas
+  if (parts.size === 0) return unchanged
   const copies = new Map<DocumentId, DocumentId>(
     [...parts.keys()].map((id) => [id, newDocumentId()]),
   )
-  // FR-CANVAS-187: the copy of a table or checklist object gets copies of
-  // the documents that are parts of the original, made in the same batch.
-  // One whose parts cannot be read stays a link to the original, as an
-  // unreadable object does.
+  // FR-CANVAS-187: the copy of a table object gets copies of the documents
+  // that are parts of the original, made in the same batch, and the copy of
+  // a checklist object copies of its entries (FR-CANVAS-204). One whose
+  // parts cannot be read stays a link to the original, as an unreadable
+  // object does.
   const blocks = new Map<DocumentId, CanvasBlockValue>()
   const partOperations: DocumentBatchOperation[] = []
   const partSources = new Map<DocumentId, string>()
+  const inside: NewPageBlock[] = []
   for (const [id, document] of parts) {
     const block = readCanvasBlock(
       parseSnapshot(document).properties[CANVAS_BLOCK_PROPERTY],
     )
-    if (block?.type !== 'table' && block?.type !== 'checklist') continue
     const copyId = copies.get(id) as DocumentId
+    if (block?.type === 'checklist') {
+      const entries = await objectChecklistEntries(id)
+      if (!entries) {
+        parts.delete(id)
+        copies.delete(id)
+        continue
+      }
+      blocks.set(id, block)
+      inside.push(
+        ...canvasChecklistCopy(entries, copyId, sectionId, newSectionId),
+      )
+      continue
+    }
+    if (block?.type !== 'table') continue
     const planned = await planPastedBlockParts(id, copyId, block, pageId)
     if (!planned) {
       parts.delete(id)
@@ -654,7 +702,7 @@ async function cloneCanvasForPaste(
       partSources.set(operation.id, copyId)
     }
   }
-  if (parts.size === 0) return canvas
+  if (parts.size === 0) return unchanged
   const operations = [...parts].map(([id, document]) => {
     const block = blocks.get(id)
     const changes = {
@@ -703,14 +751,17 @@ async function cloneCanvasForPaste(
       ...documentsState.documents.filter((document) => !ids.has(document.id)),
     ]
     return {
-      ...canvas,
-      objects: canvas.objects.map((object) => ({
-        $ref: copies.get(object.$ref) ?? object.$ref,
-      })),
+      canvas: {
+        ...canvas,
+        objects: canvas.objects.map((object) => ({
+          $ref: copies.get(object.$ref) ?? object.$ref,
+        })),
+      },
+      inside,
     }
   } catch {
     // The objects could not be copied: the pasted canvas shows the originals.
-    return canvas
+    return unchanged
   }
 }
 

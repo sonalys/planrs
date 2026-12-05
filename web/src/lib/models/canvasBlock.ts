@@ -1,5 +1,7 @@
+import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import type { DocumentId } from './ids'
 import type {
+  CoreBlock,
   ImageBlockConfig,
   LinkBlockConfig,
   TableSectionConfig,
@@ -236,6 +238,30 @@ export function readCanvasBlock(raw: unknown): CanvasBlockValue | null {
     default:
       return null
   }
+}
+
+/**
+ * FR-CANVAS-204: the blocks that give the copy `copyId` of a checklist
+ * object on the canvas block `canvasId` copies of the original's entries
+ * (`entries`, read whole, in order): its checklist block first, then each
+ * entry inside it with its fields, under a new id when `newId` is given.
+ * Nothing when the original has no entries: the copy's checklist block is
+ * written with its first entry, as a new object's is (FR-CANVAS-182).
+ */
+export function canvasChecklistCopy(
+  entries: readonly CoreBlock[],
+  copyId: string,
+  canvasId: string,
+  newId?: () => string,
+): NewPageBlock[] {
+  if (entries.length === 0) return []
+  return [
+    { block: { id: copyId, type: 'checklist' }, parent: canvasId },
+    ...entries.map(({ parent: _parent, ...whole }) => ({
+      block: newId ? { ...whole, id: newId() } : whole,
+      parent: copyId,
+    })),
+  ]
 }
 
 /** The value stored in the `block` property: a deep copy, plain JSON. */

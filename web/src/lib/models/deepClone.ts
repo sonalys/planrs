@@ -1,5 +1,9 @@
 import * as Y from 'yjs'
-import { parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  parseSnapshot,
+  readBlocksInside,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import {
   readCanvasOverlays,
@@ -11,6 +15,7 @@ import {
   CANVAS_BLOCK_PROPERTY,
   type CanvasBlockValue,
   canvasBlockStoredValue,
+  canvasChecklistCopy,
   readCanvasBlock,
 } from './canvasBlock'
 import { isDocumentId, type DocumentId } from './ids'
@@ -355,6 +360,20 @@ export async function planDeepClone(
           ),
         )
         if (update) operation.update = update
+        // FR-CANVAS-204: a copied checklist object's entries come with the
+        // page's state, inside the checklist block of the original object:
+        // that block is keyed to the object's copy.
+        if (value?.type === 'checklist') {
+          const entries = readBlocksInside(root, id)
+          if (entries.length > 0) {
+            updates.push(root.removeBlockTrees(JSON.stringify([id])))
+            updates.push(
+              root.addBlocks(
+                JSON.stringify(canvasChecklistCopy(entries, copyOf(id), block.id)),
+              ),
+            )
+          }
+        }
       }
       // The copy lists the copies in the places of their originals, which
       // it no longer lists.

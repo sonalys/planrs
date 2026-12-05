@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import {
   initWasm,
   parseSnapshot,
+  readBlock,
   readBlocksInside,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
@@ -443,16 +444,14 @@ describe('planDeepClone', () => {
     ])
   })
 
-  // FR-CANVAS-187
-  it('copies the parts of the block objects of a canvas and keeps the image shared', async () => {
+  // FR-CANVAS-187, FR-CANVAS-204
+  it('copies the parts of the block objects of a canvas, keys a checklist object\'s entries to its copy, and keeps the image shared', async () => {
     const canvasBlock = newSectionId()
     const column = newColumnId()
     const tableObject = id('0a301')
     const checklistObject = id('0a302')
     const imageObject = id('0a303')
     const objectRow = id('0a304')
-    const objectList = id('0a305')
-    const objectEntry = id('0a306')
     const tableValue = {
       type: 'table',
       table: {
@@ -480,6 +479,17 @@ describe('planDeepClone', () => {
         },
       ] satisfies PageSectionEntry[]),
     )
+    // The checklist object's entries: blocks of the page inside its
+    // checklist block, inside the canvas (FR-CANVAS-182).
+    root.addBlocks(
+      JSON.stringify([
+        { block: { id: checklistObject, type: 'checklist' }, parent: canvasBlock },
+        {
+          block: { id: 'entry-1', type: 'entry', label: 'One', checked: true },
+          parent: checklistObject,
+        },
+      ]),
+    )
     const documentWith = (properties: Record<string, unknown>): Uint8Array => {
       const document = new WasmCrdtDocument()
       for (const [name, value] of Object.entries(properties)) {
@@ -487,38 +497,22 @@ describe('planDeepClone', () => {
       }
       return document.encodeState()
     }
-    const listDocument = new WasmCrdtDocument()
-    listDocument.defineShape('page', JSON.stringify({ checklist: 'array' }))
-    listDocument.setSection(
-      'checklist',
-      JSON.stringify([
-        { $ref: objectEntry, properties: { label: 'title', done: 'done' } },
-      ]),
-    )
-    // The list was made for the checklist object (FR-CANVAS-186).
-    listDocument.setProperty('source', JSON.stringify(checklistObject))
     const rowState = documentWith({ source: tableObject, title: 'Row' })
     const states = new Map<DocumentId, Uint8Array>([
       [page, root.encodeState()],
       [tableObject, documentWith({ source: canvasBlock, block: tableValue })],
       [
         checklistObject,
-        documentWith({
-          source: canvasBlock,
-          block: { type: 'checklist', checklist: { $ref: objectList } },
-        }),
+        documentWith({ source: canvasBlock, block: { type: 'checklist' } }),
       ],
       [imageObject, documentWith({ source: canvasBlock, block: imageValue })],
       [objectRow, rowState],
-      [objectList, listDocument.encodeState()],
     ])
     const parents = new Map<DocumentId, string>([
       [tableObject, page],
       [checklistObject, page],
       [imageObject, page],
       [objectRow, page],
-      [objectList, page],
-      [objectEntry, objectList],
       [linkedPage, otherPage],
     ])
     let next = 0
@@ -538,22 +532,17 @@ describe('planDeepClone', () => {
       plan.operations.map((operation) => [operation.sourceId, operation]),
     )
     const copy = (source: DocumentId) => bySource.get(source)?.id
-    // The page, its objects, then the parts of the objects: a list before
-    // its entries. The page a row links to is not copied.
+    // The page, its objects, then the parts of the objects. The page a row
+    // links to is not copied, and a checklist object's entries are no
+    // documents.
     expect(plan.operations.map((operation) => operation.sourceId)).toEqual([
       page,
       tableObject,
       checklistObject,
       imageObject,
       objectRow,
-      objectList,
-      objectEntry,
     ])
     expect(bySource.get(objectRow)?.properties).toEqual({ parent: plan.rootId })
-    expect(bySource.get(objectList)?.properties).toEqual({ parent: plan.rootId })
-    expect(bySource.get(objectEntry)?.properties).toEqual({
-      parent: copy(objectList),
-    })
     // The copied row is made for the copy of its table object.
     expect(
       applied(rowState, bySource.get(objectRow)?.update).properties,
@@ -574,15 +563,30 @@ describe('planDeepClone', () => {
         },
       },
     })
-    expect(blockOf(checklistObject)).toEqual({
-      type: 'checklist',
-      checklist: { $ref: copy(objectList) },
-    })
+    expect(blockOf(checklistObject)).toEqual({ type: 'checklist' })
     expect(blockOf(imageObject)).toEqual(imageValue)
-    expect(
-      applied(listDocument.encodeState(), bySource.get(objectList)?.update)
-        .sections.checklist,
-    ).toMatchObject([{ $ref: copy(objectEntry) }])
+    // FR-CANVAS-204: the copy of the page keys the checklist block to the
+    // copy of its object, with the entry as it was.
+    const copied = new WasmCrdtDocument()
+    copied.loadSnapshot(root.encodeState())
+    const pageUpdate = bySource.get(page)?.update
+    if (pageUpdate) copied.applyUpdate(pageUpdate)
+    const checklistCopy = copy(checklistObject) as string
+    expect(readBlock(copied, checklistCopy)).toMatchObject({
+      type: 'checklist',
+      parent: canvasBlock,
+    })
+    expect(readBlocksInside(copied, checklistCopy)).toEqual([
+      {
+        id: 'entry-1',
+        type: 'entry',
+        label: 'One',
+        checked: true,
+        indent: 0,
+        parent: checklistCopy,
+      },
+    ])
+    expect(readBlock(copied, checklistObject)).toBeNull()
   })
 
   // FR-CANVAS-187
@@ -597,9 +601,13 @@ describe('planDeepClone', () => {
     )
     const objectDocument = new WasmCrdtDocument()
     objectDocument.setProperty('source', JSON.stringify(canvasBlock))
+    // A table object whose row the server cannot give.
     objectDocument.setProperty(
       'block',
-      JSON.stringify({ type: 'checklist', checklist: { $ref: list } }),
+      JSON.stringify({
+        type: 'table',
+        table: { columns: [], rows: [{ $ref: row }], cells: {} },
+      }),
     )
     const states = new Map<DocumentId, Uint8Array>([
       [page, root.encodeState()],
@@ -740,88 +748,14 @@ describe('planCanvasBlockCopy', () => {
     })
   })
 
-  // FR-CANVAS-187
-  it('makes a copy of the list of a checklist object with its entries', async () => {
-    const listDocument = new WasmCrdtDocument()
-    listDocument.defineShape('page', JSON.stringify({ checklist: 'array' }))
-    listDocument.setSection(
-      'checklist',
-      JSON.stringify([
-        { $ref: listEntry, properties: { label: 'title', done: 'done' } },
-      ]),
-    )
-    listDocument.setProperty('source', JSON.stringify(object))
-    const parents = new Map<DocumentId, string>([
-      [list, otherPage],
-      [listEntry, list],
-    ])
-    const planned = await planCanvasBlockCopy({
-      objectId: object,
-      copyId: objectCopy,
-      // Pasted from another page.
-      from: otherPage,
-      to: page,
-      block: { type: 'checklist', checklist: { $ref: list } },
-      placement,
-      state: async (documentId) =>
-        documentId === list ? listDocument.encodeState() : null,
-      parentOf: async (documentId) => parents.get(documentId) ?? null,
-      newId: fresh(),
-    })
-
-    if (!planned) throw new Error('no plan')
-    const [listCopy, entryCopy] = planned.operations
-    expect(planned.operations.map((operation) => operation.sourceId)).toEqual([
-      list,
-      listEntry,
-    ])
-    expect(listCopy?.properties).toEqual({ content_type: 'page', parent: page })
-    expect(entryCopy?.properties).toEqual({
-      content_type: 'page',
-      parent: listCopy?.id,
-    })
-    expect(planned.block).toEqual({
-      type: 'checklist',
-      checklist: { $ref: listCopy?.id },
-    })
-    expect(
-      applied(listDocument.encodeState(), listCopy?.update).sections.checklist,
-    ).toMatchObject([{ $ref: entryCopy?.id }])
-  })
-
-  // FR-CANVAS-186, FR-CANVAS-187
-  it('shares a list under the page that was not made for the checklist object', async () => {
-    // A page checklist block's list: under the page, but not the object's.
-    const listDocument = new WasmCrdtDocument()
-    listDocument.defineShape('page', JSON.stringify({ checklist: 'array' }))
-    const block: CanvasBlockValue = {
-      type: 'checklist',
-      checklist: { $ref: list },
-    }
-    const planned = await planCanvasBlockCopy({
-      objectId: object,
-      copyId: objectCopy,
-      from: page,
-      to: page,
-      block,
-      placement,
-      state: async (documentId) =>
-        documentId === list ? listDocument.encodeState() : null,
-      parentOf: async (documentId) => (documentId === list ? page : null),
-      newId: fresh(),
-    })
-
-    expect(planned?.operations).toEqual([])
-    expect(planned?.block).toEqual(block)
-  })
-
-  // FR-CANVAS-187
-  it('shares the image, the link, the viewed block, and a list of another page', async () => {
+  // FR-CANVAS-187, FR-CANVAS-204: a checklist object's entries are blocks
+  // of the page, which its copier copies; it owns no document.
+  it('shares the image, the link, and the viewed block, and copies no document for a checklist', async () => {
     const shared: CanvasBlockValue[] = [
       { type: 'image', image: { blob: 'blob-1' as DocumentId } },
       { type: 'link', link: { href: 'https://example.com' } },
       { type: 'view', view: { $ref: otherPage, block: newSectionId() } },
-      { type: 'checklist', checklist: { $ref: otherList } },
+      { type: 'checklist' },
     ]
     for (const block of shared) {
       const planned = await planCanvasBlockCopy({
@@ -838,21 +772,6 @@ describe('planCanvasBlockCopy', () => {
     }
   })
 
-  // FR-CANVAS-187
-  it('plans nothing when the list of a checklist object cannot be read', async () => {
-    expect(
-      await planCanvasBlockCopy({
-        objectId: object,
-        copyId: objectCopy,
-        from: page,
-        to: page,
-        block: { type: 'checklist', checklist: { $ref: list } },
-        state: async () => null,
-        parentOf: async () => page,
-        newId: fresh(),
-      }),
-    ).toBeNull()
-  })
 })
 
 /*

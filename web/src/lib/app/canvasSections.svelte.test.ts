@@ -1,9 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SocketHandlers } from '@/lib/api/socket'
-import {
-  type CanvasBlockValue,
-  readCanvasBlock,
-} from '@/lib/models/canvasBlock'
+import { readCanvasBlock } from '@/lib/models/canvasBlock'
 import {
   type DocumentId,
   newColumnId,
