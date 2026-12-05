@@ -993,12 +993,11 @@ A checklist stored in a list document before is reset, not converted
   values from the page's copy, whatever the connection; no code marks an
   entry block redacted, loading, or not available offline
   (`checklistEntryItems` in `checklistView.ts`).
-- `FR-CHECK-091` — `ChecklistBlock.test.ts` ("offers no edit for an entry
-  block") draws an entry block's row with Remove and no "Edit entry", and a
-  document entry's row with both (`ChecklistRowContent.svelte`);
-  `checklistEntryBlocks.test.ts` ("opens no editor for an entry block")
-  finds that the entry editor does not open for one
-  (`openEditChecklistEntryEditor` in `checklistEntryEditor.svelte.ts`).
+- `FR-CHECK-091` — `ChecklistBlock.test.ts` ("offers no edit for any
+  entry", "removes a row, and offers no entry editor") draws every row with
+  Remove and no "Edit entry" (`ChecklistRowContent.svelte`); the entry
+  editor and its panel are deleted with package 6a-1b, so nothing can point
+  an entry at a page.
 - `FR-CHECK-092` — in `src/crdt.rs`, `an_entrys_page_is_never_read` reads
   a stored `page`, in an entry's record (whatever it holds) or as a field,
   in none of `block`, `blocks_inside`, and the entries an automation reads,

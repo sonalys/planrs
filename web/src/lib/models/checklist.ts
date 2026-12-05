@@ -60,12 +60,6 @@ export interface ChecklistDraft {
   sectionId: string
 }
 
-interface ChecklistEntryField {
-  path: string
-  label: string
-  type: string
-}
-
 export function checklistEntryValue(
   values: Record<string, unknown> | undefined,
   path: string,
