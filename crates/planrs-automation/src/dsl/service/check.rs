@@ -484,7 +484,8 @@ pub(super) fn fits_param(class: Class, arg: &Typed, first: &Typed, previous: &Ty
         Class::Text => is_text(&arg.ty),
         Class::Number => matches!(arg.ty, Type::Integer | Type::Float),
         Class::Integer => arg.ty == Type::Integer,
-        Class::Boolean => arg.ty == Type::Boolean,
+        // FR-AUTO-189 (DR-0071): any value is read as true or false.
+        Class::Condition => true,
         Class::Time => arg.ty == Type::Time || arg.time,
         Class::Duration => arg.ty == Type::Duration,
         Class::List => matches!(arg.ty, Type::List { .. }),
@@ -3219,7 +3220,8 @@ mod tests {
             (_, Class::Text) => &["\"abc\"", "status"],
             (_, Class::Number) => &["2", "2.5"],
             (_, Class::Integer) => &["3"],
-            (_, Class::Boolean) => &["true", "false"],
+            // FR-AUTO-189: any value, each zero value among them.
+            (_, Class::Condition) => &["true", "false", "0", "2.5", "\"a\"", "[]", "today"],
             (_, Class::Time) => &["today", "now", "\"2026-12-03\""],
             (_, Class::Duration) => &["time.hour", "time.duration(\"90m\")"],
             (_, Class::List) => &["[1, 2]", "[\"a\", \"b\"]", "[1.5]", "[today]"],
