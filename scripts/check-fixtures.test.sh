@@ -137,7 +137,10 @@ change='names ".reserved = \"changed\""' check "reserved changed" fails "names.j
 change='names ".listedLater = \"changed\""' check "listedLater changed" fails "names.json drops or changes"
 change='names ".markOrder |= map(select(. != \"u\"))"' check "a mark dropped from markOrder" fails "names.json drops or changes"
 change='names ".excludes.code = \"changed\""' check "an excludes entry changed" fails "names.json drops or changes"
-change='names ".excludes.link = \"code\""' check "an excludes entry added" ok
+change='names ".excludes.link = \"code\""' \
+  check "an exclusion between marks the base lists" fails "names.json drops or changes"
+change='names ".marks[\"x-new\"] = {\"keys\": {}} | .markOrder += [\"x-new\"] | .excludes[\"x-new\"] = \"every other mark\""' \
+  check "an exclusion for a new mark" ok
 change='names ".marks.link.keys.rel = {\"type\": \"string or null\"}"' \
   check "a nullable key added to a mark" fails "names.json drops or changes"
 change='names ".marks.link.keys.rel = {\"type\": \"string\"}"' \

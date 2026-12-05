@@ -49,6 +49,9 @@ base_ref="${FIXTURES_BASE:-main}"
 #   a mark's value is complete, so a new key, even a nullable one, would
 #   make every stored value of that mark not canonical (decided after
 #   package 2e's review, reversing 2d's);
+# - a new key of `excludes` names a mark the base does not list: an
+#   exclusion between two marks the base lists would change what stored
+#   runs mean;
 # - a new attribute of an element the base lists is optional: neither
 #   `required` nor `alwaysStored`, so what is stored without it stays
 #   canonical;
@@ -92,6 +95,8 @@ names_kept() {
       . as $e | (($now.elements // {}) | has($e)) and element_kept($base.elements[$e]; $now.elements[$e]))
     and entries_kept($base.marks // {}; $now.marks // {})
     and entries_kept($base.excludes // {}; $now.excludes // {})
+    and all(($now.excludes // {}) | keys[] | select(. as $k | ($base.excludes // {}) | has($k) | not);
+      . as $k | ($base.marks // {}) | has($k) | not)
     and entries_kept($base.kinds // {}; $now.kinds // {})
     and entries_kept($base.holdsMeans // {}; $now.holdsMeans // {})
     and entries_kept($base.depth // {}; $now.depth // {})

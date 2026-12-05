@@ -711,7 +711,9 @@ them, unread; a root costs memory, not correctness.
   none of them). The maps `elements`, each element's `attributes`, `marks`,
   `excludes`, `kinds`,
   `holdsMeans`, `roots`, and `depth`, and the top level, may gain keys and
-  keep every key of the base; a new attribute of an element the base lists
+  keep every key of the base, but a new key of `excludes` names a mark the
+  base does not list (an exclusion between two listed marks would change
+  what stored runs mean); a new attribute of an element the base lists
   is neither `required` nor `alwaysStored`, so what is stored without it
   stays canonical. Everything else is exact: an attribute's descriptor (so
   a new constraint key on it, `oneOf`, `pattern`, `min`, fails), each
