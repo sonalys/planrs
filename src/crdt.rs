@@ -725,8 +725,7 @@ fn label_plain_text<T: ReadTxn>(txn: &T, label: &yrs::XmlElementRef) -> String {
             )
             .ok()
         })
-        .map(|nodes| planrs_richtext::plain_text(&nodes))
-        .unwrap_or_default()
+        .map_or_else(String::new, |nodes| planrs_richtext::plain_text(&nodes))
 }
 
 /// Whether the core writes an entry's label into [`LABELS_ROOT`]: an
@@ -5150,13 +5149,12 @@ impl CrdtDocument {
     fn discard_failed_write(&mut self, backup: Option<(Vec<u8>, Option<usize>)>) {
         #[cfg(not(target_arch = "wasm32"))]
         tracing::error!("an entry's label could not be written; the write is discarded");
-        match backup {
-            Some((state, recorded_count)) => self.rebuild_keeping(&state, recorded_count, true),
-            None => {
-                let page = self.page.take();
-                std::mem::forget(std::mem::take(self));
-                self.page = page;
-            }
+        if let Some((state, recorded_count)) = backup {
+            self.rebuild_keeping(&state, recorded_count, true);
+        } else {
+            let page = self.page.take();
+            std::mem::forget(std::mem::take(self));
+            self.page = page;
         }
     }
 
@@ -5176,19 +5174,15 @@ impl CrdtDocument {
     ) -> Result<R, CrdtError> {
         let backup = guarded.then(|| self.write_backup());
         let mut txn = std::mem::ManuallyDrop::new(self.doc.transact_mut());
-        match write(self, &mut txn) {
-            Ok(written) => {
-                drop(std::mem::ManuallyDrop::into_inner(txn));
-                Ok(written)
-            }
-            Err(_) => {
-                std::mem::forget(std::mem::ManuallyDrop::into_inner(txn));
-                self.discard_failed_write(backup);
-                Err(CrdtError::InvalidSnapshot(
-                    "an entry's label could not be written".to_owned(),
-                ))
-            }
+        if let Ok(written) = write(self, &mut txn) {
+            drop(std::mem::ManuallyDrop::into_inner(txn));
+            return Ok(written);
         }
+        std::mem::forget(std::mem::ManuallyDrop::into_inner(txn));
+        self.discard_failed_write(backup);
+        Err(CrdtError::InvalidSnapshot(
+            "an entry's label could not be written".to_owned(),
+        ))
     }
 
     /// Merges an update the log already holds, as `restore` replays a tail:
@@ -12368,6 +12362,33 @@ mod tests {
         );
         let txn = device.doc.transact();
         assert!(device.fields.get(&txn, "e2|label").is_none());
+        drop(txn);
+
+        // FR-CHECK-083: a label holding what the format does not list (an
+        // embed) is written nothing, and the run's write refused whole.
+        let misfit = peer_labels(&device, |txn, _| {
+            use yrs::{Text as _, XmlFragment as _};
+            let label = label_element(&*txn, "e1").unwrap();
+            let doc = label_doc(&*txn, &label).unwrap();
+            let Some(yrs::XmlOut::Element(paragraph)) = doc.get(&*txn, 0) else {
+                panic!("the label holds a paragraph");
+            };
+            let Some(yrs::XmlOut::Text(text)) = paragraph.get(&*txn, 0) else {
+                panic!("the paragraph holds text");
+            };
+            text.insert_embed(txn, 1, Any::Bool(true));
+        });
+        device.merge_trusted_update(&misfit).unwrap();
+        let state = device.state_vector();
+        assert!(matches!(
+            device.write_automation_properties(&[write("e2", "Deux"), write("e1", "Other")], 0),
+            Err(CrdtError::InvalidAutomation(_))
+        ));
+        assert_eq!(device.state_vector(), state);
+        assert_eq!(
+            field_of(&device, "e2", "label"),
+            Some(json!("Two & <three>"))
+        );
     }
 
     // DR-0068 (settled with package 4a): a bridge write that fails part way

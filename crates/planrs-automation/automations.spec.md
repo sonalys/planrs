@@ -2111,6 +2111,17 @@ by their installation's alias.
   pointing at a page too, `FR-CHECK-092`, the list whole with its members) and
   `offers an empty checklist of the page whole` in
   `web/src/lib/app/automationValues.svelte.test.ts`.
+  The label in `text:labels` (DR-0068 package 5 step 5c, the core, dark
+  until 5d flips `LABELS_IN_ROOT`; the clause changes with 5d): a run reads
+  a label in the root as its plain text, never through the HTML reader, and
+  a local edit of it fires a `changed` trigger with the text it showed
+  before, a change of formatting alone firing nothing
+  (`a_root_label_is_read_as_its_text_and_its_changes_are_tracked`); with
+  the flag on, an automation writes plain text over the rich label, the
+  bold outside the change kept and the old field removed in the same update
+  (`an_automation_writes_plain_text_over_a_rich_label`), and a label write
+  that fails part way discards the run's whole write
+  (`a_label_write_that_fails_part_way_is_discarded`), in `src/crdt.rs`.
 - `FR-AUTO-042` — `a_schedule_uses_only_its_own_documents_values` and
   `a_schedule_uses_the_pages_own_entries` (a checklist of the page and an
   entry of the page scheduled and run; a list of other documents refused)

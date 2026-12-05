@@ -977,6 +977,23 @@ A checklist stored in a list document before is reset, not converted
   `ChecklistBlock.focus.browser.test.ts` (typing writes without a blur, and
   an entry removed by a peer while its label is edited unmounts the editor
   and writes nothing).
+- Package 5 step 5c, the core's half of `FR-CHECK-079`–`FR-CHECK-081`,
+  `FR-CHECK-083`, `FR-CHECK-085`–`FR-CHECK-086` (still proposed; dark until
+  5d flips `LABELS_IN_ROOT` in `src/crdt.rs`, so nothing writes
+  `text:labels` yet): an entry's label is read as the plain text of the
+  first `label` naming it in the root and from its field otherwise
+  (`a_label_is_read_from_the_labels_root_and_the_field_otherwise`); with the
+  flag on, an added entry holds its label in the same update, empty as the
+  `labels-label` fixture's when it names no text
+  (`an_added_entry_holds_its_label_in_the_same_update`), and an automation's
+  write moves a label still in its field into the root and removes the
+  field in one update, refusing a label the format does not list
+  (`an_automation_writes_plain_text_over_a_rich_label`); unflagged, a
+  removal takes every label naming its entries in the same update
+  (`removing_an_entry_removes_its_label_in_the_same_update`), all in
+  `src/crdt.rs`. The core's add takes the label's text as plain text; the
+  undo re-add with its rich text, the labels' undo step, and the old field
+  read literally come with 5d.
 - `FR-CHECK-089` — `canvasBlocks.svelte.test.ts` adds a checklist object
   whose value names no list and makes no document; `ChecklistBlock.test.ts`
   offers no "Edit entry" on any row; `checklistPaste.test.ts` makes every
