@@ -504,6 +504,39 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
         marked([{ type: 'link', attrs: { href: 'h', title: '' } }]),
       ],
       [
+        "the pattern's end anchor",
+        marked([{ type: 'color', attrs: { value: '#00ff00' } }]),
+        marked([{ type: 'color', attrs: { value: '#00ff00\n' } }]),
+      ],
+      [
+        'excludes: code with another mark',
+        marked([{ type: 'b' }, { type: 'i' }]),
+        marked([{ type: 'b' }, { type: 'code' }]),
+      ],
+      [
+        'null in a required attribute',
+        mention('u1'),
+        {
+          type: 'p',
+          attrs: { align: null },
+          content: [{ type: 'mention', attrs: { user: null, label: '' } }],
+        },
+      ],
+      [
+        'a required attribute missing',
+        mention('u1'),
+        {
+          type: 'p',
+          attrs: { align: null },
+          content: [{ type: 'mention', attrs: { label: '' } }],
+        },
+      ],
+      [
+        'a value of the wrong type',
+        { type: 'h', attrs: { align: null, level: 2 } },
+        { type: 'h', attrs: { align: null, level: '2' } },
+      ],
+      [
         'a character XML forbids, in an attribute',
         mention('u1', 'A'),
         mention('u1', 'A\u0001'),
