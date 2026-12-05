@@ -752,7 +752,14 @@ by its id and show its name, and the Context says so.
   `FR-PROP-094`),
   `an_automation_on_a_declared_page_follows_renames_and_removals_by_name`
   and `an_automation_write_on_a_declared_page_resolves_a_name_to_its_oldest_id`
-  (`FR-PROP-094`, `FR-PROP-098`); in `tests/crdt_conflicts.rs`:
+  (`FR-PROP-094`, `FR-PROP-098`),
+  `a_removal_then_a_value_of_one_name_in_one_run_lands_where_the_removal_left_it`
+  (`FR-PROP-094`, `FR-PROP-098`),
+  `an_automation_write_trims_a_system_key_as_a_propertys_name_is_trimmed`
+  (`FR-PROP-091`), and
+  `a_declared_page_keeps_its_view_only_when_recording_and_through_a_refused_update`
+  (the changes told before the declaration dropped); in
+  `tests/crdt_conflicts.rs`:
   `declared_pages_read_a_rename_and_a_concurrent_value_edit_by_name`
   (`FR-PROP-088`, `FR-PROP-097`),
   `automations_creating_one_name_on_two_declared_devices_hold_one_property`

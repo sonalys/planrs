@@ -1123,8 +1123,11 @@ a page yet, so users see no change):
   removed (a tombstone); a value for a name no property shows creates it
   under the id a create derives from the declared page, with the run's
   time as `created`, once however many writes of the run name it; a
-  removal of a name none shows writes nothing. Its inputs are read by
-  name through the projection.
+  removal of a name none shows writes nothing. A run's later write of a
+  name lands where its earlier ones left it: after a removal, in the next
+  property carrying the name, or a new one. A name is trimmed as a
+  property's is, so a system key padded with U+FEFF is that system key,
+  written by name. Its inputs are read by name through the projection.
 - **A declared page tells its own changes by name**, as the entries are
   told (DR-0066): it keeps the projection as it was when its changes were
   last taken in; a change of the names root only marks it touched, and the
@@ -1132,13 +1135,22 @@ a page yet, so users see no change):
   differs recorded with its value before. So a rename is a change of both
   names, a removal of its name, and a name moving to an older property a
   change of that name. A value put back is compared with the projection
-  now. Other documents keep the observer of each key.
+  now. Only a copy that records its own edits (a device's) keeps the
+  view; a declared copy that does not (the server's) tells no property
+  change, and a projection that cannot be read keeps the view as it was
+  and tells nothing. The property changes a copy told before it was
+  declared are dropped, not kept by name: they were told by stored key,
+  and a loader declares a page before any write. Other documents keep the
+  observer of each key.
 - **The flag that the properties changed is read in the browser too**,
   by its workspace core; the section changes stay the server's.
 - **The workspace core rebuilds a row's properties only when they
-  changed**: the keys only the row holds (`content_type`, `folder`,
-  `parent`, a blob's `referrers` and `path`), then the properties as the
-  document reads them by name. This fix is live now: before, the merge only
+  changed**, or when an import replaced the row of a document it holds
+  (its next update rebuilds it, whatever it changed): the structural keys
+  (`content_type`, `folder`, `parent`), a blob's `referrers` and the
+  metadata the server recorded of its bytes (for a blob only, so a page's
+  removed `path` leaves its row), then the properties as the document
+  reads them by name. This fix is live now: before, the merge only
   inserted, so a property removed or renamed by name stayed in the offline
   store's row. Declaring a page from its row's content type, when a
   document is created and when the core is restored, sits behind
@@ -1433,7 +1445,7 @@ its tests take over what they keep of the spike's.
   changes by name (`property_view`, `changed_names`,
   `absorb_local_changes`, `forget_tracked`, `prune_local_changes`);
   `src/update_skim.rs` — root kinds; `src/workspace_core.rs` — a row's
-  properties rebuilt when they changed (`ROW_KEYS`, `row_properties`), a
+  properties rebuilt when they changed (`BLOB_ROW_KEYS`, `rows_replaced`, `row_properties`), a
   page declared from its row behind `pages_by_id` (`new_document`).
 - `src/crdt/property_ids.rs` — properties by id (l): `PROPERTY_NAMES_ROOT`,
   `SYSTEM_PROPERTY_KEYS`, `PROPERTY_ID_NAMESPACE`, `trim_property_name`,
