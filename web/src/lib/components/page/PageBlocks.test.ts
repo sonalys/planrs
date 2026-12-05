@@ -471,6 +471,34 @@ describe('PageProperties keyboard and errors', () => {
     expect(document.body.innerHTML).not.toContain(`Edit ${id}`)
   })
 
+  // FR-PROP-103: two properties with no name are told apart, in the
+  // table's order: "Unnamed property", then "Unnamed property 2".
+  it('numbers the properties with no name so their controls differ', () => {
+    const first = '3bc97b97-d2d8-5c47-b0c6-48f98cb33459'
+    const second = '0190a000-0000-7000-8000-0000000000aa'
+    render(
+      PageProperties,
+      propertyProps({
+        properties: [
+          { key: first, name: first, value: 'x', unnamed: true },
+          { key: 'Status', name: 'Status', value: 'Draft' },
+          { key: second, name: second, value: 'y', unnamed: true },
+        ],
+      }),
+    )
+
+    const edits = screen
+      .getAllByRole('button', { name: /^Edit / })
+      .map((button) => button.getAttribute('aria-label'))
+    expect(edits).toEqual([
+      'Edit Unnamed property',
+      'Edit Status',
+      'Edit Unnamed property 2',
+    ])
+    expect(new Set(edits).size).toBe(edits.length)
+    expect(screen.getByText('Unnamed property 2')).toBeVisible()
+  })
+
   // FR-PROP-018
   it('exposes the full property name as a tooltip', () => {
     const long = 'x'.repeat(120)

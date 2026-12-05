@@ -334,9 +334,10 @@ by id (`FR-PROP-102`–`FR-PROP-104`).
   none after every one with one, and ties by id.
 - **FR-PROP-103** (DR-0068) A property of a page whose name is empty shall
   be shown and named, on its row, its controls, and its delete
-  confirmation, as "Unnamed property", never by its id, and a writer shall
-  be able to rename it; leaving its emptied name field unchanged shall
-  leave it unnamed.
+  confirmation, as "Unnamed property", never by its id, numbered from the
+  second such property in the table's order ("Unnamed property 2"), and a
+  writer shall be able to rename it; leaving its emptied name field
+  unchanged shall leave it unnamed.
 - **FR-PROP-104** (DR-0068) When a writer presses Enter in a field of the
   page properties table to confirm an input method's composition, the
   system shall neither add, save, nor rename a property.
@@ -739,7 +740,8 @@ by id (`FR-PROP-102`–`FR-PROP-104`).
   oldest first, `FR-PROP-102`; an entry with no name, its name field
   empty, left unnamed when left empty, its removal asked without its id,
   then renamed, `FR-PROP-103`); `PageBlocks.test.ts` ("labels a property
-  with no name without its id", `FR-PROP-103`; "leaves an Enter that
+  with no name without its id" and "numbers the properties with no name so
+  their controls differ", `FR-PROP-103`; "leaves an Enter that
   confirms a composition to the input method": the new name, value, and
   checkbox and the rename ignore an Enter with `isComposing` or key code
   229, `FR-PROP-104`); the core's order in `the_listing_is_oldest_first`

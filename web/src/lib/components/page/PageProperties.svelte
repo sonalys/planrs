@@ -10,6 +10,7 @@
     newPropertyProblem,
     PROPERTY_TYPE_OPTIONS,
     propertyEntry,
+    propertyRowLabels,
     type NewPropertyProblem,
     type PropertyType,
   } from '@/lib/models/properties'
@@ -110,6 +111,9 @@
     linkPreviewPending,
     onarrow,
   }: Props = $props()
+
+  /** FR-PROP-103: each row's name for people, unnamed ones numbered. */
+  const rowLabels = $derived(propertyRowLabels(properties))
 
   let section = $state<HTMLElement | null>(null)
   let newNameInput = $state<HTMLInputElement | null>(null)
@@ -299,7 +303,7 @@
         {#each properties as { key, name, value, unnamed } (key)}
           {@const entry = propertyEntry(value)}
           <!-- What names the row to people: never an unnamed one's id. -->
-          {@const label = unnamed ? 'Unnamed property' : name}
+          {@const label = rowLabels.get(key) ?? name}
           <!-- The row is an arrow-key stop, not a Tab stop (FR-PROP-072);
                Enter opens it for a writer (FR-PROP-075). -->
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -362,7 +366,7 @@
                 />
               {:else}
                 {#if unnamed}
-                  <span class="property-unnamed muted">Unnamed property</span>
+                  <span class="property-unnamed muted">{label}</span>
                 {:else}
                   <code title={name}>{name}</code>
                 {/if}

@@ -514,7 +514,7 @@ describe('the properties of a page read by id', () => {
     expect(errors()).toEqual([])
     confirmRemovePageProperty(status.key)
     expect(dialogsState.confirmDialog?.title).toBe(
-      'Delete this unnamed property?',
+      'Delete property "Unnamed property"?',
     )
     dialogsState.confirmDialog = null
 

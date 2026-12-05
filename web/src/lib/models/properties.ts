@@ -326,6 +326,31 @@ export interface NewPropertyProblem {
 }
 
 /** Names a writer cannot give a property: the page title and internal keys. */
+/**
+ * FR-PROP-103: what names each row of the page properties table to people,
+ * by its key: its name, or, for a property with no name, "Unnamed
+ * property", numbered from the second in the table's order ("Unnamed
+ * property 2"), so no two rows' controls share a name and none shows an id.
+ */
+export function propertyRowLabels(
+  rows: ReadonlyArray<{ key: string; name: string; unnamed?: boolean }>,
+): Map<string, string> {
+  const labels = new Map<string, string>()
+  let unnamed = 0
+  for (const row of rows) {
+    if (!row.unnamed) {
+      labels.set(row.key, row.name)
+      continue
+    }
+    unnamed += 1
+    labels.set(
+      row.key,
+      unnamed === 1 ? 'Unnamed property' : `Unnamed property ${unnamed}`,
+    )
+  }
+  return labels
+}
+
 export function isReservedPropertyName(name: string): boolean {
   return name === 'title' || INTERNAL_PROPERTY_KEYS.has(name)
 }

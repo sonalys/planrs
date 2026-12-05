@@ -33,6 +33,7 @@ import {
   parsePropertyValue,
   propertyEntry,
   propertyInputValue,
+  propertyRowLabels,
   type PropertyType,
   propertyValueAtPath,
   renamePropertyKey,
@@ -972,11 +973,10 @@ async function addPropertyById(): Promise<void> {
  * create of its name makes a new property (FR-PROP-098).
  */
 export function confirmRemovePageProperty(key: string): void {
-  const property = panelProperty(key)
+  const label =
+    propertyRowLabels(pagePropertiesState.userPageProperties).get(key) ?? key
   requestConfirm({
-    title: property?.unnamed
-      ? 'Delete this unnamed property?'
-      : `Delete property "${property?.name ?? key}"?`,
+    title: `Delete property "${label}"?`,
     message: 'The property and its value will be removed from this page.',
     confirmLabel: 'Delete property',
     action: async () => {
