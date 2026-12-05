@@ -930,8 +930,7 @@ mod tests {
         let mut core = WorkspaceCore::new();
         core.pages_by_id = true;
         core.import_workspace(
-            &serde_json::to_string(&[document(page, "page"), document(table_row, "page")])
-                .unwrap(),
+            &serde_json::to_string(&[document(page, "page"), document(table_row, "page")]).unwrap(),
             "[]",
             "member",
             "[]",

@@ -2137,7 +2137,9 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                 return Err(DocumentBatchError::IdTaken(entry.id));
             }
             let plan = match entry.source {
-                None => plan_batch_document(index, entry, actor_id, None, self.documents.pages_by_id)?,
+                None => {
+                    plan_batch_document(index, entry, actor_id, None, self.documents.pages_by_id)?
+                }
                 Some(source) => {
                     if let Some(position) = positions.get(&source) {
                         let earlier: &PlannedDocument = &planned[*position];
@@ -2355,7 +2357,10 @@ mod tests {
             json!({"content_type": "page", "State": "Open"})
         );
         let loaded = repository.load_document(page).await.unwrap().unwrap();
-        assert_eq!(loaded.document().get_properties().unwrap()["State"], json!("Open"));
+        assert_eq!(
+            loaded.document().get_properties().unwrap()["State"],
+            json!("Open")
+        );
     }
 
     #[tokio::test]

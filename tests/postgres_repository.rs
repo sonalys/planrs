@@ -916,7 +916,10 @@ async fn a_page_read_by_id_lists_the_projection_of_its_properties() {
                 .create_property(&page.to_string(), "Status", &json!("Open"), 10)
                 .unwrap();
         });
-        repository.append_update(page, author, &state).await.unwrap();
+        repository
+            .append_update(page, author, &state)
+            .await
+            .unwrap();
         assert_eq!(
             listed(&repository, page).await,
             json!({ "content_type": "page", "title": "Plan", "Status": "Open" })
@@ -926,7 +929,10 @@ async fn a_page_read_by_id_lists_the_projection_of_its_properties() {
         let (update, state) = page_edit(&state, page, |device| {
             device.rename_property(&id, "State").unwrap();
         });
-        repository.append_update(page, author, &update).await.unwrap();
+        repository
+            .append_update(page, author, &update)
+            .await
+            .unwrap();
         assert_eq!(
             listed(&repository, page).await,
             json!({ "content_type": "page", "title": "Plan", "State": "Open" })
@@ -935,7 +941,10 @@ async fn a_page_read_by_id_lists_the_projection_of_its_properties() {
         let (update, state) = page_edit(&state, page, |device| {
             device.remove_property_by_id(&id).unwrap();
         });
-        repository.append_update(page, author, &update).await.unwrap();
+        repository
+            .append_update(page, author, &update)
+            .await
+            .unwrap();
         assert_eq!(
             listed(&repository, page).await,
             json!({ "content_type": "page", "title": "Plan" })
@@ -954,14 +963,23 @@ async fn a_page_read_by_id_lists_the_projection_of_its_properties() {
                 .unwrap();
             device.rename_property(&id, "Due").unwrap();
         });
-        repository.append_update(page, author, &newer).await.unwrap();
-        repository.append_update(page, author, &older).await.unwrap();
+        repository
+            .append_update(page, author, &newer)
+            .await
+            .unwrap();
+        repository
+            .append_update(page, author, &older)
+            .await
+            .unwrap();
         assert_eq!(listed(&repository, page).await["Due"], json!("older"));
 
         // Loaded again from the tables, the page is declared from its row.
         let restarted = database.restarted().await.with_pages_by_id(true);
         let loaded = restarted.load_document(page).await.unwrap().unwrap();
-        assert_eq!(loaded.document().get_properties().unwrap()["Due"], json!("older"));
+        assert_eq!(
+            loaded.document().get_properties().unwrap()["Due"],
+            json!("older")
+        );
         assert!(
             !database
                 .restarted()
@@ -984,7 +1002,10 @@ async fn a_page_read_by_id_lists_the_projection_of_its_properties() {
             .await
             .unwrap();
         let update = first_update(&[("source", json!(page.to_string())), ("Done", json!(true))]);
-        repository.append_update(row, author, &update).await.unwrap();
+        repository
+            .append_update(row, author, &update)
+            .await
+            .unwrap();
         assert_eq!(listed(&repository, row).await["Done"], json!(true));
     })
     .await;

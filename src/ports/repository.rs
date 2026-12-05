@@ -935,7 +935,10 @@ pub fn plan_batch_document(
         .declare_from_row(
             pages_by_id,
             &entry.id.to_string(),
-            planned.properties.get("content_type").and_then(Value::as_str),
+            planned
+                .properties
+                .get("content_type")
+                .and_then(Value::as_str),
         )
         .map_err(|error| DocumentBatchError::InvalidUpdate {
             index,
@@ -1170,10 +1173,7 @@ impl LoadedDocument {
     /// state does not move with it.
     pub fn into_document(self) -> CrdtDocument {
         let mut loaded = self;
-        loaded
-            .document
-            .take()
-            .unwrap_or_else(|| loaded.rebuilt())
+        loaded.document.take().unwrap_or_else(|| loaded.rebuilt())
     }
 }
 
