@@ -579,7 +579,8 @@ impl CrdtDocument {
     ///
     /// # Errors
     ///
-    /// An empty name; a document declared no page; no id could be drawn.
+    /// An empty name; a system key's name, which is written by name; a
+    /// document declared no page; no id could be drawn.
     pub(super) fn plan_write_by_id<T: ReadTxn>(
         &self,
         txn: &T,
@@ -591,6 +592,10 @@ impl CrdtDocument {
         let name = trim_property_name(name);
         if name.is_empty() {
             return Err(CrdtError::EmptyName("property name"));
+        }
+        // A system key is written by its name, never by id (`FR-PROP-091`).
+        if SYSTEM_PROPERTY_KEYS.contains(&name) {
+            return Err(CrdtError::ReservedPropertyName(name.to_owned()));
         }
         if let Some(id) = created.get(name) {
             return Ok(WriteById::Existing(id.clone()));

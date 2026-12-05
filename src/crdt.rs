@@ -3843,6 +3843,14 @@ impl CrdtDocument {
                         planned.push(Planned::Field(field_key(block, &field), value));
                     }
                     (None, None) => {
+                        // On a page read by id a name is trimmed as a
+                        // property's name is, the system keys' included
+                        // (DR-0068 (l)).
+                        let name = if by_id {
+                            trim_property_name(&write.property)
+                        } else {
+                            name
+                        };
                         if name.is_empty() {
                             return Err(CrdtError::EmptyName("property name"));
                         }
@@ -3856,7 +3864,7 @@ impl CrdtDocument {
                         if by_id && !PAGE_KEYS_BY_NAME.contains(&name) {
                             let write = self.plan_write_by_id(
                                 &txn,
-                                &write.property,
+                                name,
                                 value.is_none(),
                                 &mut created,
                                 now,

@@ -1625,3 +1625,37 @@ fn a_declared_page_reads_by_name_through_the_counted_projection() {
         [before("P7", projected.get("P7").cloned())]
     );
 }
+
+// FR-PROP-091 (DR-0068 6a-3a review): on a declared page an automation's
+// write names a property trimmed as a property's name is, so a system
+// key padded with U+FEFF is that system key: `title` written by name,
+// `folder` refused as structural, never a user property; a system key
+// never reaches a write by id.
+#[test]
+fn an_automation_write_trims_a_system_key_as_a_propertys_name_is_trimmed() {
+    let mut page = device_page();
+    assert_eq!(
+        page.write_automation_properties(
+            &[property_write("\u{FEFF}title\u{FEFF}", Some(json!("T")))],
+            1
+        ),
+        Ok(vec![0])
+    );
+    assert_eq!(page.get_properties().unwrap()["title"], json!("T"));
+    assert_eq!(
+        page.write_automation_properties(&[property_write("\u{FEFF}folder", Some(json!("x")))], 1),
+        Err(CrdtError::StructuralProperty("folder".into()))
+    );
+    assert!(page.properties_by_id().unwrap().is_empty());
+    let planned = page.plan_write_by_id(
+        &page.doc.transact(),
+        "\u{FEFF}source",
+        false,
+        &mut HashMap::new(),
+        1,
+    );
+    assert_eq!(
+        planned.err(),
+        Some(CrdtError::ReservedPropertyName("source".into()))
+    );
+}
