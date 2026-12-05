@@ -1,11 +1,13 @@
 import { Extension } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { EditorState } from '@tiptap/pm/state'
+import { ALIGN_ATTR, HEADING_NODE, PARAGRAPH_NODE } from './storedNames'
 
 /**
  * Paragraph and heading alignment (FR-EDITOR-045–FR-EDITOR-047, DR-0049):
- * a `textAlign` attribute, `center` or `right`, kept as the `text-align`
- * style. Left is where text starts, so it is the absence of the attribute.
+ * an alignment attribute (`ALIGN_ATTR`), `center` or `right`, kept as the
+ * `text-align` style. Left is where text starts, so it is the absence of the
+ * attribute.
  */
 
 /** Where a writer can align text. */
@@ -15,7 +17,7 @@ export type TextAlignChoice = 'left' | 'center' | 'right'
 type StoredTextAlign = 'center' | 'right'
 
 /** The nodes that can be aligned. */
-const ALIGNED_TYPES: readonly string[] = ['paragraph', 'heading']
+const ALIGNED_TYPES: readonly string[] = [PARAGRAPH_NODE, HEADING_NODE]
 
 /** The alignment choices, in the order the toolbar offers them. */
 export const TEXT_ALIGN_CHOICES: ReadonlyArray<{
@@ -49,7 +51,7 @@ export function selectionTextAlign(state: EditorState): TextAlignChoice {
   const { $from, from, to } = state.selection
   for (let depth = $from.depth; depth > 0; depth -= 1) {
     const node = $from.node(depth)
-    if (alignedNode(node)) return storedTextAlign(node.attrs.textAlign) ?? 'left'
+    if (alignedNode(node)) return storedTextAlign(node.attrs[ALIGN_ATTR]) ?? 'left'
   }
   // A selection can sit after the document's last block: nothing to read.
   const end = Math.min(state.doc.content.size, Math.max(to, from + 1))
@@ -58,7 +60,7 @@ export function selectionTextAlign(state: EditorState): TextAlignChoice {
   state.doc.nodesBetween(from, end, (node) => {
     if (found !== null) return false
     if (!alignedNode(node)) return true
-    found = storedTextAlign(node.attrs.textAlign) ?? 'left'
+    found = storedTextAlign(node.attrs[ALIGN_ATTR]) ?? 'left'
     return false
   })
   return found ?? 'left'
@@ -76,7 +78,7 @@ declare module '@tiptap/core' {
   }
 }
 
-/** The `textAlign` attribute and its command, for every page schema. */
+/** The alignment attribute and its command, for every page schema. */
 export const TextAlign = Extension.create({
   name: 'textAlign',
 
@@ -85,12 +87,12 @@ export const TextAlign = Extension.create({
       {
         types: [...ALIGNED_TYPES],
         attributes: {
-          textAlign: {
+          [ALIGN_ATTR]: {
             default: null,
             parseHTML: (element: HTMLElement) =>
               storedTextAlign(element.style.textAlign),
             renderHTML: (attributes: Record<string, unknown>) => {
-              const align = storedTextAlign(attributes.textAlign)
+              const align = storedTextAlign(attributes[ALIGN_ATTR])
               return align ? { style: `text-align: ${align}` } : {}
             },
           },
@@ -111,8 +113,8 @@ export const TextAlign = Extension.create({
               if (!alignedNode(node)) return true
               touched = true
               // TipTap dispatches `tr` itself once every command has run.
-              if (dispatch && storedTextAlign(node.attrs.textAlign) !== value) {
-                tr.setNodeMarkup(pos, undefined, { ...node.attrs, textAlign: value })
+              if (dispatch && storedTextAlign(node.attrs[ALIGN_ATTR]) !== value) {
+                tr.setNodeMarkup(pos, undefined, { ...node.attrs, [ALIGN_ATTR]: value })
               }
               // Text sits inside; nothing else to align there.
               return false
