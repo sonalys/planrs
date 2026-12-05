@@ -29,7 +29,7 @@
 
 #![cfg_attr(
     not(test),
-    allow(
+    expect(
         dead_code,
         reason = "dark until DR-0068 package 5 reads labels and writes plain text through it"
     )
