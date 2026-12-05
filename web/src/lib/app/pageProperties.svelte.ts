@@ -498,6 +498,13 @@ export async function savePageProperties(
     )
     if (!updated) return false
   }
+  // DR-0068 6a-3c: on a page read by id only the keys given are written.
+  // The merged map holds the tab's listing, which may still carry names the
+  // page no longer reads (a listing from before the reset): written back,
+  // each would be created as a property by id.
+  if (pageDocumentState.readsById) {
+    return writePageProperties(properties, !replace, false)
+  }
   return writePageProperties(
     applyPropertyPatch(pagePropertiesState.pageProperties, properties, replace),
     !replace,

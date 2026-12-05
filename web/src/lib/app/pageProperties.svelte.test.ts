@@ -8,6 +8,7 @@ import {
   initWasm,
   parseSnapshot,
   propertiesById,
+  WasmAccessControl,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import { type DocumentId, newDocumentId } from '@/lib/models/ids'
@@ -62,6 +63,7 @@ const {
   savePropertyValue,
 } = await import('./pageProperties.svelte')
 const { dialogsState } = await import('./dialogs.svelte')
+const { documentsState } = await import('./documents.svelte')
 const { noticesState } = await import('./notices.svelte')
 const { pageDocumentState, refreshSnapshot } = await import(
   './pageDocument.svelte'
@@ -423,6 +425,34 @@ describe('the properties of a page read by id', () => {
       { key: theirs.id, name: 'Status' },
     ])
     expect(propertiesById(other).map(({ id }) => id)).toEqual([theirs.id])
+  })
+
+  // FR-PROP-095 (DR-0068 6a-3c review): a title saved on a page read by id
+  // writes the title alone; a name only the tab's listing still holds (a
+  // listing from before the reset) is never created as a property.
+  it('saves a title without creating what a stale listing holds', async () => {
+    const page = openDeclaredPage()
+    // A row the tab holds brings the access model in; this member writes.
+    vi.spyOn(WasmAccessControl.prototype, 'canWriteDocumentById').mockReturnValue(
+      true,
+    )
+    documentsState.documentMetadata = {
+      [page]: {
+        id: page,
+        created_at: '2026-12-05T00:00:00Z',
+        updated_at: '2026-12-05T00:00:00Z',
+        deleted_at: null,
+        properties: { content_type: 'page', title: 'Old', Stale: 'by name' },
+      },
+    } as never
+    expect(pagePropertiesState.pageProperties.Stale).toBe('by name')
+
+    expect(await savePageProperties({ title: 'New' })).toBe(true)
+
+    expect(rows()).toEqual([])
+    expect(pageDocumentState.snapshot.properties).toEqual({ title: 'New' })
+    expect(sent).toHaveLength(1)
+    documentsState.documentMetadata = {}
   })
 
   // FR-COLLAB-067: an entry with no name shows its id and can be renamed.
