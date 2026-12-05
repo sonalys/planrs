@@ -2043,8 +2043,9 @@ by their installation's alias.
   `a_change_of_the_pages_blocks_from_elsewhere_runs_nothing` (a tick, an
   entry added, and one removed by an update from elsewhere);
   `what_an_automation_writes_in_the_pages_blocks_runs_nothing`;
-  `a_checklist_with_an_entry_that_points_at_a_page_is_left_to_the_device`
-  (left to the device, and a scheduled run over it failing with why);
+  `an_entry_that_pointed_at_a_page_runs_inside_the_write` (`FR-CHECK-092`:
+  a checklist holding an entry stored pointing at a page runs inside the
+  write and on a schedule, as the page's own);
   `a_scheduled_run_over_the_pages_checklist_writes_one_update`;
   `entries_added_removed_moved_and_reordered_fire_as_they_read` (added and
   removed with objects, a move between checklists, a reorder firing the

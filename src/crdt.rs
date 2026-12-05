@@ -131,8 +131,9 @@ fn field_kind(block_type: &str, name: &str) -> Option<FieldKind> {
 }
 
 /// The names a block of `block_type` keeps in its record, never in a
-/// field of the same name (FR-COLLAB-041, DR-0067): an entry's `page`, and
-/// the value of every other block.
+/// field of the same name (FR-COLLAB-041, DR-0067): an entry's `page`,
+/// which is read from neither (FR-CHECK-092), and the value of every other
+/// block.
 fn record_names(block_type: &str) -> &'static [&'static str] {
     match block_type {
         "entry" => &["page"],
@@ -148,16 +149,6 @@ fn record_names(block_type: &str) -> &'static [&'static str] {
             "link",
         ],
     }
-}
-
-/// The page an entry's `page` points at (FR-COLLAB-040): an object whose
-/// `$ref` is text that is not blank. Any other `page` points at nothing.
-fn entry_page(page: Option<&Value>) -> Option<&Value> {
-    page.filter(|page| {
-        page.get("$ref")
-            .and_then(Value::as_str)
-            .is_some_and(|id| !id.trim().is_empty())
-    })
 }
 
 /// The key of a block's field in [`FIELDS_ROOT`].
@@ -628,7 +619,8 @@ impl ShownBlocks {
 /// alone, a copy in the record ignored, each holding another kind, or
 /// missing, read as its kind's zero value; the names its type keeps in its
 /// record, and any other name the record holds, from the record; any other
-/// field as stored. An entry's `page` that names no page is left out.
+/// field as stored. An entry's `page` is never read: one stored before
+/// FR-CHECK-091 that points at a page reads as a plain entry (FR-CHECK-092).
 /// Reading never fails for a value (NFR-RELIABILITY-030).
 fn whole_block(
     block: &Value,
@@ -649,7 +641,7 @@ fn whole_block(
     for (name, _) in declared {
         object.remove(*name);
     }
-    if block_type == "entry" && entry_page(object.get("page")).is_none() {
+    if block_type == "entry" {
         object.remove("page");
     }
     let owned = record_names(&block_type);
@@ -1067,16 +1059,13 @@ pub enum AutomationResult {
 }
 
 /// A block inside another, as a list of the page reads it (DR-0066): its
-/// id, its type, and, for an entry, the page it points at (`{ $ref,
-/// label, done }`, as stored) when it points at one. A block that is no
-/// entry is no member of its list (FR-AUTO-091).
+/// id and its type. A block that is no entry is no member of its list
+/// (FR-AUTO-091); an entry's `page` is not read (FR-CHECK-092).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EntryBlock {
     pub id: String,
     #[serde(rename = "type")]
     pub block_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub page: Option<Value>,
 }
 
 /// The entry blocks inside each shown block that holds any, in display
@@ -1167,42 +1156,16 @@ fn value_before(change: &EntryChange) -> Option<Value> {
     }
 }
 
-/// Where the field a list names is in `entry` (DR-0066): an entry of the
-/// page's own field of its block; for one that points at a page, its tick
-/// that page's `done` property and its label that page's `label` property
-/// (`done` and `title` when the entry does not say).
+/// Where the field a list names is in `entry` (DR-0066): a field of the
+/// entry's block. An entry stored pointing at a page is the page's own
+/// too (FR-CHECK-092).
 fn entry_slot(slot: &planrs_automation::Slot, entry: &EntryBlock) -> planrs_automation::Slot {
-    let field = slot.name.trim();
-    let named = |page: &Value, key: &str, default: &str| {
-        page.get(key)
-            .and_then(Value::as_str)
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or(default)
-            .to_owned()
-    };
-    let pointed = entry.page.as_ref().and_then(|page| {
-        let document = entry_page(Some(page))?.get("$ref")?.as_str()?.to_owned();
-        let property = match field {
-            "checked" => named(page, "done", "done"),
-            "label" => named(page, "label", "title"),
-            _ => return None,
-        };
-        Some((document, property))
-    });
-    match pointed {
-        Some((document, name)) => planrs_automation::Slot {
-            name,
-            document: Some(document),
-            block: None,
-            ..slot.clone()
-        },
-        None => planrs_automation::Slot {
-            name: field.to_owned(),
-            document: None,
-            block: Some(entry.id.clone()),
-            path: Vec::new(),
-            ..slot.clone()
-        },
+    planrs_automation::Slot {
+        name: slot.name.trim().to_owned(),
+        document: None,
+        block: Some(entry.id.clone()),
+        path: Vec::new(),
+        ..slot.clone()
     }
 }
 
@@ -1252,15 +1215,6 @@ fn page_list_members(
         before.insert(name.clone(), members(was));
     }
     (now, before)
-}
-
-/// Whether a member of these lists points at a page: its values are
-/// another document's.
-fn points_at_pages(members: &planrs_automation::Members) -> bool {
-    members
-        .values()
-        .flatten()
-        .any(|member| member.values().any(|slot| slot.document.is_some()))
 }
 
 /// Whether `changes` reach a value a trigger of `automation` watches,
@@ -1879,9 +1833,8 @@ impl CrdtDocument {
     }
 
     /// The entry blocks inside each shown block that holds any, in display
-    /// order, each with the page it points at (DR-0066): read from the
-    /// order, the blocks, and where each lies, without reading a block
-    /// whole.
+    /// order (DR-0066): read from the order, the blocks, and where each
+    /// lies, without reading a block whole.
     fn read_entries_view(&self) -> EntriesView {
         let txn = self.doc.transact();
         let mut seen = std::collections::HashSet::new();
@@ -1913,18 +1866,9 @@ impl CrdtDocument {
                 Some(Any::String(kind)) => kind.to_string(),
                 _ => String::new(),
             };
-            // An entry whose `page` names no page is the page's own
-            // (FR-COLLAB-040); a block of another type points at nothing.
-            let page = record
-                .get("page")
-                .filter(|_| block_type == "entry")
-                .and_then(|page| any_to_json(page.clone()).ok())
-                .filter(|page| entry_page(Some(page)).is_some());
-            view.entry(parent.clone()).or_default().push(EntryBlock {
-                id,
-                block_type,
-                page,
-            });
+            view.entry(parent.clone())
+                .or_default()
+                .push(EntryBlock { id, block_type });
         }
         view
     }
@@ -3304,8 +3248,8 @@ impl CrdtDocument {
 
     /// Runs, inside the write, the automations of this document that
     /// `changes` fire and that use only this document (DR-0066): its
-    /// properties, its blocks' fields, and checklists of the page whose
-    /// entries are all the page's. The others it may fire use another
+    /// properties, its blocks' fields, and its checklists. The others it
+    /// may fire use another
     /// document and run beside the write, on the device (FR-AUTO-044): their
     /// ids are added to `changes.automations`.
     pub fn run_automations_for(
@@ -3339,10 +3283,7 @@ impl CrdtDocument {
             } else {
                 Default::default()
             };
-            if automation.uses_other_documents()
-                || points_at_pages(&members)
-                || points_at_pages(&before)
-            {
+            if automation.uses_other_documents() {
                 if touched_by(&automation, changes, &members, &before) {
                     changes.automations.insert(id);
                 }
@@ -3372,10 +3313,9 @@ impl CrdtDocument {
 
     /// Runs one automation because its schedule came due (FR-AUTO-020): the
     /// server's run, over the page's properties and its own blocks
-    /// (FR-AUTO-042). A checklist of the page holding an entry that points
-    /// at a page fails it, writing nothing (FR-AUTO-088), as does a list or
-    /// an entry naming a block that is no checklist or entry of the page,
-    /// a view among them (FR-AUTO-090). What it writes runs no other
+    /// (FR-AUTO-042). A list or an entry naming a block that is no
+    /// checklist or entry of the page, a view among them, fails it, writing
+    /// nothing (FR-AUTO-090). What it writes runs no other
     /// automation (FR-AUTO-013).
     ///
     /// Plugin calls are answered from `answers`, by the catalog set last
@@ -3437,26 +3377,6 @@ impl CrdtDocument {
             &BTreeMap::new(),
             |block| self.is_page_checklist(block),
         );
-        if let Some(list) = members.iter().find_map(|(name, list)| {
-            list.iter()
-                .any(|member| member.values().any(|slot| slot.document.is_some()))
-                .then_some(name)
-        }) {
-            let label = automation
-                .context
-                .get(list)
-                .and_then(planrs_automation::Handle::label)
-                .unwrap_or(list);
-            return Ok(AutomationRun {
-                automation: id.to_owned(),
-                name: automation.name.trim().to_owned(),
-                result: AutomationResult::Failed {
-                    message: format!(
-                        "the checklist ‘{label}’ holds an entry that points at a page, and a schedule runs on this page alone"
-                    ),
-                },
-            });
-        }
         let (stored, previous) =
             self.automation_inputs(&automation, &LocalChanges::default(), [&members, &members])?;
         let inputs = RunInputs {
@@ -7460,7 +7380,7 @@ mod tests {
 
         // One changes the block while the other changes a field: both stay.
         left.set_block(
-            &json!({ "id": "e1", "type": "entry", "page": { "$ref": "p1" } }),
+            &json!({ "id": "e1", "type": "entry", "note": "kept" }),
             None,
         )
         .unwrap();
@@ -7470,8 +7390,8 @@ mod tests {
         sync(&mut left, &mut right);
         let block = left.block("e1").unwrap().unwrap();
         assert_eq!(
-            (block["page"].clone(), block["indent"].clone()),
-            (json!({ "$ref": "p1" }), json!(2))
+            (block["note"].clone(), block["indent"].clone()),
+            (json!("kept"), json!(2))
         );
         assert_eq!(block["checked"], json!(true));
         assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
@@ -9964,23 +9884,25 @@ mod tests {
         assert_eq!(device.take_local_changes(), LocalChanges::default());
     }
 
-    /// An entry of the checklist that points at the page `page`.
+    /// An entry stored before FR-CHECK-091 that points at the page `page`,
+    /// ticked as a field of its own block, with no label of its own.
     fn pointing_entry(id: &str, page: &str) -> Value {
         json!({
             "id": id,
             "type": "entry",
             "page": { "$ref": page, "label": "title", "done": "done" },
+            "checked": true,
             "indent": 0
         })
     }
 
-    // FR-AUTO-044, FR-AUTO-088 (DR-0066): a checklist of the page holding
-    // an entry that points at a page uses that page: a tick of the page's
-    // own entry runs it beside the write, on the device (its id handed on
-    // with the change), and a scheduled run over it fails, writing nothing,
-    // saying why.
+    // FR-CHECK-092, FR-AUTO-044 (DR-0068): a checklist of the page holding
+    // an entry stored pointing at a page is the page's own: a scheduled run
+    // over it counts the stored entry's own tick and writes this page only,
+    // and a tick of another entry runs its automation inside the write,
+    // handing nothing to the device. Nothing reads the page it pointed at.
     #[test]
-    fn a_checklist_with_an_entry_that_points_at_a_page_is_left_to_the_device() {
+    fn an_entry_that_pointed_at_a_page_runs_inside_the_write() {
         let mut scheduled = progress();
         scheduled["name"] = json!("Hourly progress");
         scheduled["when"] = json!([{ "kind": "schedule", "every_minutes": 60 }]);
@@ -9991,33 +9913,24 @@ mod tests {
         let mut elsewhere = CrdtDocument::new();
         elsewhere.set_automation("s1", &scheduled).unwrap();
         device.apply_update(&elsewhere.encode_state()).unwrap();
-        device
-            .set_block_fields("e1", &json!({ "checked": true }))
-            .unwrap();
-        let mut changes = device.take_local_changes();
-        assert!(device.run_automations_for(&mut changes, NOW).is_empty());
-        assert_eq!(changes.automations, BTreeSet::from(["a1".to_owned()]));
-        assert_eq!(property(&device, "Progress"), None);
-        // A change it does not watch leaves it alone.
-        device
-            .set_property("Other", &json!({ "type": "string", "value": "x" }))
-            .unwrap();
-        let mut changes = device.take_local_changes();
-        device.run_automations_for(&mut changes, NOW);
-        assert!(changes.automations.is_empty());
+        assert_eq!(device.block("e2").unwrap().unwrap().get("page"), None);
+        assert_eq!(field_of(&device, "e2", "checked"), Some(json!(true)));
 
         let (run, delta) = device.edit_and_encode_delta(|document| {
             document.run_scheduled_automation("s1", NOW, &PluginAnswers::new())
         });
-        let AutomationResult::Failed { message } = run.unwrap().result else {
-            panic!("ran");
-        };
-        assert!(
-            message.contains("‘Tasks’ holds an entry that points at a page"),
-            "{message}"
-        );
-        assert_eq!(delta, None);
-        assert_eq!(property(&device, "Progress"), None);
+        assert_eq!(run.unwrap(), ran("s1", "Hourly progress", &["Progress"]));
+        assert!(delta.is_some());
+        assert_eq!(property(&device, "Progress"), Some(integer(50)));
+
+        device
+            .set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        let runs = device.run_automations_for(&mut changes, NOW);
+        assert_eq!(runs, [ran("a1", "Progress", &["Progress"])]);
+        assert!(changes.automations.is_empty());
+        assert_eq!(property(&device, "Progress"), Some(integer(100)));
     }
 
     // FR-AUTO-042, FR-AUTO-020 (DR-0066): a scheduled run reads and writes
@@ -10675,13 +10588,16 @@ mod tests {
         );
     }
 
-    // FR-COLLAB-040, FR-COLLAB-041 (DR-0067, scenario B): a field named
-    // `page`, and a `page` that is no object or whose `$ref` is no text, is
-    // empty, or is blank, point at nothing in `block`, `blocks_inside`, and
-    // the entries a list reads; a page named points.
+    // FR-CHECK-092, FR-COLLAB-040, FR-COLLAB-041 (DR-0068, DR-0067): an
+    // entry's `page` is never read, whatever it holds and wherever it is
+    // stored: a field named `page`, and a `page` in the record that is no
+    // object, names no page, or names one. Each entry reads as a plain
+    // entry in `block`, `blocks_inside`, and the entries a list reads, with
+    // its own tick and label, or empty; the stored `page` is left as it is.
     #[test]
-    fn a_field_named_page_points_nowhere() {
+    fn an_entrys_page_is_never_read() {
         let pointing = |id: &str, page: Value| json!({ "id": id, "type": "entry", "page": page });
+        let ids = ["e1", "e2", "e3", "e4", "e5", "e6", "e7"];
         let (document, _) = checklist_pair(&[
             entry("e1", "One", false),
             pointing("e2", json!({ "$ref": "" })),
@@ -10689,6 +10605,13 @@ mod tests {
             pointing("e4", json!("p4")),
             pointing("e5", json!({ "$ref": 5 })),
             pointing("e6", json!({ "$ref": "p6" })),
+            json!({
+                "id": "e7",
+                "type": "entry",
+                "page": { "$ref": "p7", "label": "title", "done": "done" },
+                "checked": true,
+                "label": "<p>Own</p>"
+            }),
         ]);
         let mut device = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
         device
@@ -10698,33 +10621,50 @@ mod tests {
                 &[("e1|page", any(&json!({ "$ref": "p9" })))],
             ))
             .unwrap();
-        for id in ["e1", "e2", "e3", "e4", "e5"] {
+        for id in ids {
             assert!(
                 device.block(id).unwrap().unwrap().get("page").is_none(),
                 "{id}"
             );
         }
         assert_eq!(
-            device.block("e6").unwrap().unwrap()["page"],
-            json!({ "$ref": "p6" })
+            device.block("e6").unwrap(),
+            Some(json!({
+                "id": "e6", "type": "entry", "checked": false, "label": "",
+                "indent": 0, "parent": "list",
+            }))
+        );
+        assert_eq!(
+            (
+                field_of(&device, "e7", "checked"),
+                field_of(&device, "e7", "label")
+            ),
+            (Some(json!(true)), Some(json!("<p>Own</p>")))
         );
         let inside = device.blocks_inside("list").unwrap();
         assert_eq!(
             inside
                 .iter()
-                .filter(|block| block.get("page").is_some())
                 .map(|block| block["id"].clone())
                 .collect::<Vec<_>>(),
-            [json!("e6")]
+            ids.map(|id| json!(id))
         );
+        assert!(inside.iter().all(|block| block.get("page").is_none()));
         let view = device.read_entries_view();
         assert_eq!(
             view["list"]
                 .iter()
-                .filter(|entry| entry.page.is_some())
                 .map(|entry| entry.id.as_str())
                 .collect::<Vec<_>>(),
-            ["e6"]
+            ids
+        );
+        let txn = device.doc.transact();
+        let Some(yrs::Out::Any(stored)) = device.page_blocks.get(&txn, "e6") else {
+            panic!("e6 is stored");
+        };
+        assert_eq!(
+            any_to_json(stored).unwrap()["page"],
+            json!({ "$ref": "p6" })
         );
     }
 
