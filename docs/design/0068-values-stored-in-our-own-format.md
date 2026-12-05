@@ -886,7 +886,9 @@ Repair stay in package 4):
   text. A tolerant read (`Embeds::Skip`) leaves each out, as
   `from_stored_json` leaves out an embed; a strict read
   (`Embeds::Refuse`) refuses the tree: `StoredError::Embed` for a text,
-  `Malformed` for a child, and `TooDeep` for a value past 127. An
+  `Malformed` for a child, and `TooDeep` for a value past 127. A text's
+  adjacent runs with equal marks read as one run (Yrs's delta may split
+  them where a format item lies), which moves no offset. An
   attribute holding a shared type is no value and is read as absent by
   both, since it moves no index.
 - **Writes.** The bridge writes a list of the crate's edits, a
@@ -898,8 +900,13 @@ Repair stay in package 4):
   write), the edits are performed on that tree by `apply` (one that does
   not fit refuses the write), each inserted node's depth is checked
   against what the unit may hold where it lies (`MAX_TYPE_DEPTH` less the
-  unit's own depth in the document, counted from its root), and each
-  value written against `MAX_VALUE_DEPTH`, the update reader's limit. A
+  unit's own depth in the document, counted from its root; a unit whose
+  depth cannot be counted, below a fragment nested in another type, takes
+  no insert), and each value written against `MAX_VALUE_DEPTH` (32), the
+  update reader's limit, so the bridge never sends an update the server
+  would refuse: a value nested 33 to 127 levels deep reads, and a write
+  that hands it back unchanged leaves it as stored, but one that inserts
+  or sets it is refused. A
   refused write changes nothing, so its transaction raises no update; a
   checked one cannot fail part way, since each Yrs call was checked on
   the same tree in the same transaction.

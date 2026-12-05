@@ -96,7 +96,8 @@ fn stored_children(nodes: &[Node], depth: usize) -> Vec<Value> {
 /// 9007199254740993 the double 9007199254740992), as from XML, so that
 /// tree → canonical form → tree is the identity for a mark's value (an
 /// attribute the format does not list reads back as text); the bridge from
-/// Yrs (package 4) must read its values the same way.
+/// Yrs (`src/crdt/rich_text_bridge.rs`, package 4a) reads its values the
+/// same way.
 pub fn from_stored_json(value: &Value) -> Result<Vec<Node>, StoredError> {
     children(value, 0, Embeds::Skip)
 }
