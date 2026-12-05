@@ -55,10 +55,9 @@ objects; they build on
 
 ## Context
 
-A table keeps each row in a document of its own and a checklist does the same
-with each entry, so a row or an entry can carry properties, be shared, and be
-edited by two people without one overwriting the other. A canvas follows the
-same rule: the block only lists its objects, and every object is a document
+A table keeps each row in a document of its own, so a row can carry
+properties, be shared, and be edited by two people without one overwriting
+the other. A canvas follows the same rule: the block only lists its objects, and every object is a document
 that holds its own position, size, and looks. Because those are ordinary
 properties, any of them can instead be a reference to a property of another
 document, which is how an existing page appears on a canvas.
@@ -435,7 +434,8 @@ style panel for the selection, and zoom controls in a corner.
   shall leave the others as they are.
 - **FR-CANVAS-141** When a view on another page shows a canvas
   (`FR-SECTION-077`), the system shall draw that canvas's objects in its
-  stacking order at its height, and redraw them when the canvas changes, and
+  stacking order at its height, a checklist object with the entries the
+  viewed page holds for it, and redraw them when the canvas changes, and
   shall treat every viewer of the view as a reader (`FR-CANVAS-004`): no
   object can be added, moved, resized, restyled, edited, linked, or removed
   through the view, and the canvas's height cannot be changed from it.
@@ -462,8 +462,9 @@ style panel for the selection, and zoom controls in a corner.
 ### Copies
 
 - **FR-CANVAS-040** When a page is duplicated, the system shall give the copy
-  its own copies of the objects that are parts of its canvases, and shall keep
-  any other listed document shared.
+  its own copies of the objects that are parts of its canvases, with the
+  entries of their checklist objects (`FR-CANVAS-204`), and shall keep any
+  other listed document shared.
 - **FR-CANVAS-041** When a selection that wholly covers a canvas is copied and
   pasted, the system shall insert a canvas with its own copies of the parts of
   the copied canvas; a canvas only partly inside a selection shall not be
@@ -639,7 +640,11 @@ style panel for the selection, and zoom controls in a corner.
   inside the object when it does not fit.
 - **FR-CANVAS-182** A checklist object shall be a checklist a writer edits
   in place as a checklist block (`FR-CHECK`), scrolling inside the object
-  when it does not fit.
+  when it does not fit. Its entries shall be entry blocks of the page inside
+  a `checklist` block that carries the object's id and lies inside the
+  canvas block, made with the object's first entry; the object's value
+  names no list (`FR-CHECK-089`), and an object stored naming one shows the
+  entry blocks inside its checklist block, none at first (`FR-CHECK-090`).
 - **FR-CANVAS-183** A view object shall show one block of another page, read
   only and following its changes, as a view block does (`FR-SECTION-077`);
   until its block is chosen it shall offer a writer the view's block picker.
@@ -653,13 +658,25 @@ style panel for the selection, and zoom controls in a corner.
   whose value is linked to that property (`FR-CANVAS-052`), shown and edited
   as in `FR-CANVAS-184`, read only when the viewer cannot write that page.
 - **FR-CANVAS-186** When a block object is taken off a canvas, the system
-  shall move the documents that are parts of it (a table's rows, a
-  checklist's list) to the trash in the same step, and undo shall bring them
-  back.
+  shall move the documents that are parts of it (a table's rows) to the
+  trash in the same step, and undo shall bring them back; a checklist
+  object's entries go as `FR-CANVAS-203` says.
 - **FR-CANVAS-187** When a block object is duplicated, its canvas is copied
   and pasted, or its page is duplicated, the copy shall get its own copies of
-  the documents that are parts of it, and shall share the image, the link,
+  the documents that are parts of it (a table's rows) and of a checklist
+  object's entries (`FR-CANVAS-204`), and shall share the image, the link,
   and the viewed block with the original.
+- **FR-CANVAS-203** When a writer takes a checklist object off a canvas,
+  the system shall remove its checklist block and entries from the page in
+  the same step of the page's history, and an undo of that step shall bring
+  them back with their labels, checked states, indentation, and order.
+- **FR-CANVAS-204** When a checklist object is duplicated, its canvas is
+  copied and pasted, or its page is duplicated, the copy shall get entries
+  of its own, with the original's labels, checked states, indentation, and
+  order, and changing an entry of one shall leave the other unchanged.
+- **FR-CANVAS-205** When two people add the first entry of one checklist
+  object at the same time, the system shall show one checklist holding both
+  entries once each device has the other's.
 - **FR-CANVAS-188** While the viewer cannot write the page, or the canvas is
   shown in a view on another page, a block object's content shall change
   nothing: no cell, entry, value, address, or chosen block can be changed
@@ -972,8 +989,12 @@ style panel for the selection, and zoom controls in a corner.
   typed into a link object shows its preview.
 - `FR-CANVAS-181`, `FR-CANVAS-182` — `canvasSections.svelte.test.ts` makes
   table and checklist objects sections of their own, routes their saves to
-  the object, makes a canvas table's new row a part of the object, and syncs
-  a canvas checklist's list; `CanvasTableEmbed.test.ts` and
+  the object, and makes a canvas table's new row a part of the object;
+  `blockChecklists.svelte.test.ts` ("a canvas checklist object") reads its
+  entries from the checklist block inside the canvas, and writes its first
+  entry with that block, inside the canvas, in one update;
+  `canvasBlock.test.ts` reads `{ type: 'checklist' }` and an object stored
+  naming a list as it; `CanvasTableEmbed.test.ts` and
   `CanvasChecklistEmbed.test.ts` offer a writer the table's and the
   checklist's controls; running app: a cell edited in a canvas table is kept
   after a reload.
@@ -988,13 +1009,27 @@ style panel for the selection, and zoom controls in a corner.
   locks a linked value the viewer cannot write; `canvas.svelte.test.ts` stores
   an own and a linked value and adds a list object from a page's list
   property; running app: items added to a list object.
-- `FR-CANVAS-186` — `canvas.svelte.test.ts` trashes a table object's rows and
-  a checklist object's list with it and restores them on undo and redo;
+- `FR-CANVAS-186` — `canvas.svelte.test.ts` trashes a table object's rows
+  with it and restores them on undo and redo;
   `canvasSections.svelte.test.ts` lists the parts.
 - `FR-CANVAS-187` — `canvas.svelte.test.ts` (duplicate, and a pasted canvas
   through `pastePageBlocks`) and `deepClone.test.ts` (page duplication) copy
-  a table object's rows and a checklist object's list in the batch that
-  copies the object, and share the rest.
+  a table object's rows in the batch that copies the object, and share the
+  rest.
+- `FR-CANVAS-203` — `canvas.svelte.test.ts` removes a checklist object's
+  checklist block and entries with it, in one step, and an undo puts them
+  back as they were, a redo removes them again; in `src/crdt.rs`,
+  `a_canvas_checklist_holds_entries_and_is_no_page_block` removes them with
+  the canvas block's tree.
+- `FR-CANVAS-204` — `canvas.svelte.test.ts` gives a duplicated checklist
+  object, and the objects of a pasted canvas (`canvasBlockCopies` in
+  `canvasSections.svelte.ts`), copies of its entries under the copy's id;
+  `deepClone.test.ts` re-keys a duplicated page's canvas checklists to the
+  copies of their objects.
+- `FR-CANVAS-205` — in `src/crdt.rs`,
+  `two_first_entries_of_a_canvas_checklist_show_one_checklist`: two devices
+  that each add the checklist block with their first entry show one
+  checklist holding both entries.
 - `FR-CANVAS-188` — `CanvasBlock.test.ts` hands `canWrite` false to the
   content of a reader, a view, and a locked object; each embed's test draws
   it read-only.

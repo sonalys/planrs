@@ -1,6 +1,11 @@
 # DR-0057: A canvas block object keeps its block in the object's document
 
-Status: accepted (2026-12-03)
+Status: accepted (2026-12-03); amended by
+[DR-0068](0068-values-stored-in-our-own-format.md) package 6a-1b: a
+checklist object's value is `{ type: 'checklist' }`, and its entries are
+entry blocks of the page inside a `checklist` block that carries the
+object's id and lies inside the canvas block, not a list document that is a
+part of the object (`FR-CANVAS-182`, `FR-CANVAS-203`–`205`)
 
 ## Context
 
