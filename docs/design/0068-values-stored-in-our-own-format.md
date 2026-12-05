@@ -793,7 +793,7 @@ Settled with package 3 (the format through WASM):
   `from_stored_json` does, so none of them answers that error.
 - **Bounded JSON readers.** The text bound belongs to the exports that
   take JSON text, and is checked first, before anything is parsed; the
-  bridge from Yrs (package 4) reads no JSON text, so it applies only the
+  bridge from Yrs (package 4a) reads no JSON text, so it applies only the
   127 rule to each mark's and attribute's value, with a walk of its own.
   JSON text read as a tree
   (`from_stored_json_str`, and `from_pm_json_str` after its size check) is
@@ -853,6 +853,70 @@ Settled with package 3 (the format through WASM):
   before the package was rebased onto `e03334a` (DR-0072 and DR-0073's
   WebAssembly plugins), which changes the absolute sizes; the growth was
   not measured again after the rebase. No ceiling is set; this records it.
+
+Settled with package 4a (the bridge to Yrs, split out of package 4 so that
+it lands before package 5, whose core half needs it; containment and
+Repair stay in package 4):
+
+- **Where it lives.** `src/crdt/rich_text_bridge.rs`, a module of
+  `src/crdt.rs`, built natively and for `wasm32`. It ships dark: nothing
+  calls it until package 5 (`whole_block` reading a label from
+  `text:labels`, an automation reading a label as plain text and writing
+  plain text over it), so its items allow dead code until then.
+- **A unit is a root or an element.** The bridge reads and writes the
+  value a rich-text root holds (`text:body`, `text:labels`) or an element
+  of one holds (a body's `section`, a label's `doc`): the unit's children
+  are the value's top.
+- **Read as `from_stored_json` reads the stored shape.** An element reads
+  as its name, its attributes, and its children; a text as the runs of its
+  delta, each with its formatting attributes as its marks. A value nested
+  deeper than `MAX_TYPE_DEPTH` below the unit is not read (too deep); an
+  attribute's or a mark's value is read with its numbers as JavaScript
+  holds them (`javascript_number`: a whole double of magnitude at most
+  2^53 − 1 is that integer), and one that nests more than 127 arrays and
+  objects is not read: left out by a tolerant read, refusing the tree in a
+  strict one, as `Embeds` says. Every walk, of the tree and of a value,
+  has a stack of its own and no recursion, and a value's nesting is
+  counted before it is converted. Offsets are UTF-8 bytes, the offset unit
+  of the core's documents.
+- **Misfits.** What the stored shape cannot hold shifts Yrs's indexes or
+  offsets away from the tree's: an embed in a text (one position of it),
+  any other content a text's delta leaves out (its length then differs
+  from its runs'), and a child of a unit that is neither an element nor a
+  text. A tolerant read (`Embeds::Skip`) leaves each out, as
+  `from_stored_json` leaves out an embed; a strict read
+  (`Embeds::Refuse`) refuses the tree: `StoredError::Embed` for a text,
+  `Malformed` for a child, and `TooDeep` for a value past 127. An
+  attribute holding a shared type is no value and is read as absent by
+  both, since it moves no index.
+- **Writes.** The bridge writes a list of the crate's edits, a
+  replacement tree (diffed by `diff_rich` against the unit as read), or
+  plain text over the unit (diffed by `diff_plain`, so only the changed
+  range is touched), into the caller's one transaction. Yrs cannot roll a
+  transaction back, so the write is dropped by checking everything before
+  the first change: the unit is read strictly (a misfit refuses the
+  write), the edits are performed on that tree by `apply` (one that does
+  not fit refuses the write), each inserted node's depth is checked
+  against what the unit may hold where it lies (`MAX_TYPE_DEPTH` less the
+  unit's own depth in the document, counted from its root), and each
+  value written against `MAX_VALUE_DEPTH`, the update reader's limit. A
+  refused write changes nothing, so its transaction raises no update; a
+  checked one cannot fail part way, since each Yrs call was checked on
+  the same tree in the same transaction.
+- **How edits are performed.** An inserted node is built level by level
+  with a stack of its own: an element inserted empty, then its attributes,
+  then its children; a text inserted empty, then its runs. Characters are
+  inserted with `insert_with_attributes`, the run's marks given whole and
+  every mark of the character before them that they lack given as `null`,
+  so they take exactly their marks; formatting sets a mark's value and
+  removes one with `null`. A number is written as JavaScript holds it: an
+  integer of magnitude at most 2^53 − 1 as that integer, any other as a
+  double, so no write holds an integer a JavaScript number cannot
+  (NFR-RELIABILITY-020).
+- **No requirement is accepted by this package**; its tests are the
+  evidence the bridge reads every fixture's stored shape as its tree and
+  writes minimal, all-or-nothing updates (`src/crdt/rich_text_bridge.rs`'s
+  tests).
 
 Settled with package 5a (the freeze checklist, before package 5 makes the
 manifest append-only; no wire bump, no change users see), each item from
@@ -1465,7 +1529,8 @@ was split so that each part is accepted where it becomes true.
 | 1 | Crate `planrs-richtext`: the tree, the total, bounded parser (`MAX_FIELD_BYTES`, `MAX_TYPE_DEPTH`, literal text unless `<rich-text v="1">`), the canonical serializer, plain text, mentions, references, ProseMirror JSON both ways, and the diff of rich and plain text; unknown content per (g); unit tests and seeded never-panic and round-trip tests (the xorshift generator of `crates/planrs-automation/tests/robustness.rs`) | no | `NFR-RELIABILITY-032` |
 | 2 | The fixtures (with the coverage of (i)), `names.json`, the hash manifest, and `scripts/check-fixtures.sh` called from `scripts/check-specs.sh`; the manifest is not yet append-only. Before the fixtures are written, the crate's vocabulary gives `ref` its `path` attribute (a), so `names.json` lists it and states that `property` holds a property id; the crate's `Reference` carries `path`, and `references()` gives each distinct page, block, property, and path once | no | `FR-COLLAB-069`, `FR-COLLAB-077` |
 | 3 | WASM exports (`mod wasm` in `src/crdt.rs`, `web/src/lib/api/wasm.ts`), `is_canonical_v1` among them, and web parity: every fixture through WASM, and the JSON it gives passes a ProseMirror schema built from `names.json` (the editor names its nodes as Tiptap does until package 5, so its own schema cannot read the format's JSON yet) | no | — |
-| 4 | The Yrs bridge (a stored tree read from Yrs into the crate's tree as `from_stored_json` reads one: numbers as JavaScript holds them, a value nested past 127 levels not read; the JSON-text bound is the text exports' and checked first by them, while the bridge applies only the 127 rule, with a walk of its own) and containment and Repair (c): the misfit check per bound unit before binding and on remote changes; a misfit label read-only as its plain text; a misfit body section making the page's text read-only with Repair; the core's Repair write; FR-EDITOR-048's page-wide block replaced | no | `FR-COLLAB-053`, `FR-EDITOR-058`, `FR-CHECK-083` |
+| 4 | The Yrs bridge moved to package 4a, which lands before 5. Containment and Repair (c), on that bridge: the misfit check per bound unit before binding and on remote changes; a misfit label read-only as its plain text; a misfit body section making the page's text read-only with Repair; the core's Repair write; FR-EDITOR-048's page-wide block replaced | no | `FR-COLLAB-053`, `FR-EDITOR-058`, `FR-CHECK-083` |
+| 4a | The Yrs bridge, split out of package 4 to land before package 5, which needs it; dark until then: a stored tree read from Yrs into the crate's tree as `from_stored_json` reads one (numbers as JavaScript holds them, a value nested past 127 levels not read; the JSON-text bound is the text exports' and checked first by them, while the bridge applies only the 127 rule, with a walk of its own), strictly or tolerantly; the crate's edits, a replacement tree, or plain text over rich text written in one transaction, all checked before the first change (see "Settled with package 4a") | no | — |
 | 5 | The schema rename and the labels, together (h), after the spike below: the editor's nodes, marks, and attributes renamed to the format (c), library strings overridden, the link mark declaring only `href` and `title`; the body root `text:page-body` → `text:body` and the containers `flowSection` → `section`, `sectionWidget` → `widget`; the section loses `level`, heading commands write only the `h`, and readers of a heading's level (`sectionContent.ts`, `pageHeadings.ts`, `viewPreviews.ts`, the core) read the `h`; the readers by editor name in Rust and TypeScript (`src/crdt.rs`, `sectionContent.ts`, `schemaFit.ts`) changed. Labels in `text:labels`: the label editor binds the `doc`, no save on blur, the row keyed by its element, the old field read as literal text, old label roots never bound; `whole_block` gives the plain `label` from the tree; an automation reads a label from the tree and writes it as plain text over rich text (`automation_field_value` and `write_automation_properties` in `src/crdt.rs` leave the HTML readers), and `FR-AUTO-040` changes for that. Conformance tests over the fixtures, load and edit path, the validator after every transaction in the browser suite, the web parity test's schema check (`richTextFixtures.test.ts`) swapped from the schema built from `names.json` to the editor's (`editorSchemaExtensions`), tests of list keys, undo protection, colour, and alignment, and an old page with labelled entries opening with no notice; the manifest becomes append-only; demo reseeded | yes | `FR-COLLAB-043`–`046`, `FR-COLLAB-049`–`052`, `FR-COLLAB-060`, `FR-COLLAB-063`–`064`, `NFR-RELIABILITY-031`, `FR-CHECK-079`–`082`, `FR-CHECK-084`–`088`, `FR-CHECK-069` (amended, the spike below), `FR-SECTION-123`, `FR-SECTION-125`, `FR-EDITOR-052`–`056`, `FR-EDITOR-059`, `FR-WS-017`, `FR-SEED-019` |
 | 6 | Dictionaries and lists in `map:values` and `list:value-order`; `set_property` diffs; `get_properties` composes (a compound header loses `value`); `take_properties_changed` fires on the new roots; the property editor writes through the diff; demo (`demoWorkspace.ts`) | yes | `FR-COLLAB-047`–`048`, `FR-COLLAB-054`–`056`, `FR-COLLAB-058`–`059`, `FR-COLLAB-079`, `NFR-RELIABILITY-033`–`039`, `FR-PROP-080`–`084`, `FR-PROP-086`, `FR-SEED-020` |
 | 6a | Properties of pages by id (l), landing before 6 or with it (no release between them) and before the value-chips record's package 3 (DR-0070): the root `map:property-names`; a page's user property, its header, and its value paths keyed by its id; the id derived from the page and the name (the frozen namespace and byte form, with their fixture) or drawn when taken; a create in one update, a removal in one update leaving a tombstone; the core's API by id (`get_properties`, create, rename, value write, removal) in `src/crdt.rs`, `mod wasm`, and `wasm.ts`; the properties panel by id, refusing a name the page shows; `ref.property` resolved as an id with its `path`; a table cell linked to a page's property by its id; the by-name projection for the server's properties column and the offline GraphQL store (`crates/planrs-local-graphql`), one rule in both; duplicating a page keeps property ids; checklist entries plain blocks, linking a page from an entry removed (d, package 6a-1a below), and canvas checklist objects holding entry blocks with list documents unread (d, package 6a-1b); a page's user properties, references, and cells by name left unread (h); demo reseeded | yes | `FR-PROP-088`–`101`, `FR-COLLAB-065`–`067`, `FR-COLLAB-070`–`076`, `FR-COLLAB-078`, `FR-CHECK-091`–`092` (6a-1a), `NFR-RELIABILITY-040`–`041`; `FR-CHECK-089`–`090`, `FR-CHECK-093`, `FR-CANVAS-203`–`205` (6a-1b) |
@@ -1641,6 +1706,8 @@ its tests take over what they keep of the spike's.
   `web/src/lib/api/pagePropertyWrites.ts` — `writePageProperty`,
   `removePageProperty`, the one way a page's property is written by name
   (6a-3b).
+- `src/crdt/rich_text_bridge.rs` — the bridge between Yrs and the tree
+  (package 4a).
 - `src/rich_text.rs`, the `richText*` exports of `mod wasm`, and their
   wrappers in `web/src/lib/api/wasm.ts` — the format through WASM;
   `crates/planrs-richtext/src/json.rs` — JSON text read as a tree.
