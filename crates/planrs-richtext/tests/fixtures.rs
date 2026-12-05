@@ -1018,8 +1018,9 @@ fn definitions() -> Vec<Fixture> {
             "tolerated-mark-over-whitespace-and-blocks",
             "<b> <p>x</p>\n\t<ul><li><p>y</p></li></ul> </b><quote><i>\n<p>z</p>\r\n</i></quote>",
         ),
-        // Text inside a mark, loose beside a block, reads as a paragraph of
-        // its own, marked.
+        // Text inside a mark, loose beside a block, stays loose text in
+        // the tree, carrying the mark: a misfit, which readers and conform
+        // take as a paragraph of its own.
         value(
             "misfit-mark-over-loose-text-and-block",
             "<b>loose<p>x</p>tail</b><quote><i>a<p>b</p></i></quote>",
@@ -1029,8 +1030,15 @@ fn definitions() -> Vec<Fixture> {
         // the element around the mark, as if the mark were not there,
         // holding no mark itself; the text inside it carries the mark.
         value(
-            "unknown-mark-over-unlisted-element",
+            "unknown-element-in-mark",
             "<b><x-block>t</x-block><p>x</p></b><p><i>a<x-inline>b</x-inline>c</i></p>",
+        )
+        .not_canonical(),
+        // A mark the format does not list over a block spans the text
+        // inside it, as a listed one does.
+        value(
+            "unknown-mark-over-blocks",
+            r#"<_-x-m x-a="1"><p>x</p></_-x-m>"#,
         )
         .not_canonical(),
         // A mark of the wrong type over blocks reads as no mark, whatever

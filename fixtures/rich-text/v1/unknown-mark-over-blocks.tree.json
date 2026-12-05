@@ -1,0 +1,19 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "x-m": {
+                "x-a": "1"
+              }
+            },
+            "insert": "x"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]
