@@ -669,20 +669,21 @@ const LABEL_DOC_ELEMENT: &str = "doc";
 /// entry: a `label` element whose `id` is a non-empty string. Nothing when
 /// the document has no labels root.
 fn label_elements<T: ReadTxn>(txn: &T) -> Vec<(String, yrs::XmlElementRef)> {
-    use yrs::XmlFragment as _;
     let Some(root) = txn.get_xml_fragment(LABELS_ROOT) else {
         return Vec::new();
     };
-    root.children(txn)
+    rich_text_bridge::children_of(&root, txn)
+        .into_iter()
         .filter_map(|node| label_named(txn, node))
         .collect()
 }
 
 /// A child of the labels root as a label: the id of the entry it names
 /// and the element, when it is a `label` whose `id` is a non-empty string.
-fn label_named<T: ReadTxn>(txn: &T, node: yrs::XmlOut) -> Option<(String, yrs::XmlElementRef)> {
+/// Any other child, a foreign client's value or type among them, is none.
+fn label_named<T: ReadTxn>(txn: &T, node: yrs::Out) -> Option<(String, yrs::XmlElementRef)> {
     use yrs::Xml as _;
-    let yrs::XmlOut::Element(label) = node else {
+    let yrs::Out::YXmlElement(label) = node else {
         return None;
     };
     if label.tag().as_ref() != LABEL_ELEMENT {
@@ -697,18 +698,25 @@ fn label_named<T: ReadTxn>(txn: &T, node: yrs::XmlOut) -> Option<(String, yrs::X
 /// The label of the entry `id`: the first label in [`LABELS_ROOT`] that
 /// names it (FR-CHECK-086).
 fn label_element<T: ReadTxn>(txn: &T, id: &str) -> Option<yrs::XmlElementRef> {
-    label_elements(txn)
+    let root = txn.get_xml_fragment(LABELS_ROOT)?;
+    rich_text_bridge::children_of(&root, txn)
         .into_iter()
-        .find_map(|(named, label)| (named == id).then_some(label))
+        .find_map(|node| {
+            label_named(txn, node)
+                .filter(|(named, _)| named == id)
+                .map(|(_, label)| label)
+        })
 }
 
-/// The `doc` of a label: its first child of that name.
+/// The `doc` of a label: its first child of that name, whatever lies
+/// before it.
 fn label_doc<T: ReadTxn>(txn: &T, label: &yrs::XmlElementRef) -> Option<yrs::XmlElementRef> {
-    use yrs::XmlFragment as _;
-    label.children(txn).find_map(|node| match node {
-        yrs::XmlOut::Element(doc) if doc.tag().as_ref() == LABEL_DOC_ELEMENT => Some(doc),
-        _ => None,
-    })
+    rich_text_bridge::children_of(AsRef::<yrs::XmlFragmentRef>::as_ref(label), txn)
+        .into_iter()
+        .find_map(|node| match node {
+            yrs::Out::YXmlElement(doc) if doc.tag().as_ref() == LABEL_DOC_ELEMENT => Some(doc),
+            _ => None,
+        })
 }
 
 /// The plain text a label shows (FR-AUTO-040, FR-COLLAB-045): its `doc`
@@ -803,16 +811,24 @@ fn remove_labels(txn: &mut yrs::TransactionMut<'_>, ids: &std::collections::Hash
     let Some(root) = txn.get_xml_fragment(LABELS_ROOT) else {
         return;
     };
+    // Every child is counted, an element or not, as the root's places are.
     let places: Vec<u32> = (0u32..)
-        .zip(root.children(&*txn))
+        .zip(rich_text_bridge::children_of(&root, &*txn))
         .filter_map(|(place, node)| {
             let (id, _) = label_named(&*txn, node)?;
             ids.contains(id.as_str()).then_some(place)
         })
         .collect();
-    // From the end, so earlier places stay what they were.
-    for place in places.into_iter().rev() {
-        root.remove_range(txn, place, 1);
+    // Each run of adjacent places at once, from the end, so earlier places
+    // stay what they were.
+    let mut end = places.len();
+    while end > 0 {
+        let mut start = end - 1;
+        while start > 0 && places[start - 1] + 1 == places[start] {
+            start -= 1;
+        }
+        root.remove_range(txn, places[start], places[end - 1] - places[start] + 1);
+        end = start;
     }
 }
 
@@ -12435,6 +12451,42 @@ mod tests {
             [0, 1]
         );
         assert_eq!(field_of(&device, "e1", "label"), Some(json!("Two")));
+    }
+
+    // DR-0068 (g): a child of the labels root, or of a label, that is no
+    // element (a foreign client's value or map) hides no label and no
+    // `doc` after it, and a removal counts it among the root's places.
+    #[test]
+    fn a_foreign_child_hides_no_label() {
+        let mut device =
+            checklist_device(&[entry("e1", "One", false), entry("e2", "Two", false)], &[]);
+        let update = peer_labels(&device, |txn, root| {
+            AsRef::<ArrayRef>::as_ref(root).insert(txn, 0, Any::Bool(true));
+            push_label(txn, root, "e1", &[("Uno", false)]);
+            push_label(txn, root, "e2", &[("Dos", false)]);
+            let label = label_element(&*txn, "e2").unwrap();
+            AsRef::<ArrayRef>::as_ref(AsRef::<yrs::XmlFragmentRef>::as_ref(&label)).insert(
+                txn,
+                0,
+                yrs::MapPrelim::from([("k", 1)]),
+            );
+        });
+        device.merge_trusted_update(&update).unwrap();
+        assert_eq!(field_of(&device, "e1", "label"), Some(json!("Uno")));
+        assert_eq!(field_of(&device, "e2", "label"), Some(json!("Dos")));
+        device.remove_block_trees(&["e1".into()]).unwrap();
+        let txn = device.doc.transact();
+        let root = txn.get_xml_fragment(LABELS_ROOT).unwrap();
+        let children = rich_text_bridge::children_of(&root, &txn);
+        assert_eq!(children.len(), 2);
+        assert!(matches!(children[0], yrs::Out::Any(Any::Bool(true))));
+        assert_eq!(
+            label_elements(&txn)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            ["e2"]
+        );
     }
 
     // DR-0068 5c: a write that writes no label runs in a plain transaction,

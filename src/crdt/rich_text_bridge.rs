@@ -116,7 +116,9 @@ impl Unit {
 
 /// Every child of a holder, an element and a text as much as anything
 /// else a foreign client put there, in order.
-fn children_of<T: ReadTxn>(holder: &XmlFragmentRef, txn: &T) -> Vec<Out> {
+/// (`XmlFragment::children` stops at the first child that is no element
+/// and no text, so it is not used to find one.)
+pub(crate) fn children_of<T: ReadTxn>(holder: &XmlFragmentRef, txn: &T) -> Vec<Out> {
     AsRef::<ArrayRef>::as_ref(holder).iter(txn).collect()
 }
 
