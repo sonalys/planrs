@@ -5236,6 +5236,14 @@ mod wasm {
             Ok(())
         }
 
+        /// Whether this document's properties are read and written by id
+        /// (DR-0068 (l)): it was declared a page and holds no `source`.
+        #[wasm_bindgen(js_name = readsPropertiesById)]
+        #[must_use]
+        pub fn reads_properties_by_id(&self) -> bool {
+            self.document.reads_properties_by_id()
+        }
+
         /// Creates the property `name` on the page `page_id` (DR-0068 (l)):
         /// its id and the update that writes it.
         #[wasm_bindgen(js_name = createProperty)]

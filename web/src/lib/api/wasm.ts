@@ -127,6 +127,15 @@ export function declarePage(document: WasmCrdtDocument, pageId: string): void {
 }
 
 /**
+ * DR-0068 (l): whether the document's user properties are written by id:
+ * it was declared a page and holds no `source` (a table row keeps its
+ * properties by name, FR-PROP-101).
+ */
+export function readsPropertiesById(document: WasmCrdtDocument): boolean {
+  return document.readsPropertiesById()
+}
+
+/**
  * DR-0068 (l), FR-PROP-100: creates the property `name` on the page
  * `pageId` holding `value`, created at `now` (`Date.now()`): its id and the
  * update that writes it. Throws for an empty, a reserved, or a shown name.
