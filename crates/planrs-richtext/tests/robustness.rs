@@ -1170,8 +1170,9 @@ fn a_stored_value_nested_past_any_tree_is_read_on_a_small_stack() {
     // too deep, 100,000 nested lists are no tree, and a mark's and an
     // attribute's value nested 100,000 levels are left out, on a stack far
     // too small for a frame per level. Dropping such a `Value` recurses
-    // once per level, so each is forgotten, never dropped; and each is
-    // built by moving values in, as `json!` would copy one recursively.
+    // once per level, so each is held in `ManuallyDrop`, never dropped; and
+    // each is built by moving values in, as `json!` would copy one
+    // recursively.
     let levels = 100_000;
     let object = |entries: Vec<(&str, Value)>| {
         Value::Object(
@@ -1210,14 +1211,11 @@ fn a_stored_value_nested_past_any_tree_is_read_on_a_small_stack() {
             Value::Array(vec![object(vec![("text", Value::Array(vec![run]))])]),
         ),
     ])]);
-    let inputs = vec![elements, arrays(), values];
+    // Never dropped, even when a read panics and the thread unwinds.
+    let inputs = std::mem::ManuallyDrop::new(vec![elements, arrays(), values]);
     let outcomes = std::thread::Builder::new()
         .stack_size(256 * 1024)
-        .spawn(move || {
-            let outcomes: Vec<_> = inputs.iter().map(from_stored_json).collect();
-            std::mem::forget(inputs);
-            outcomes
-        })
+        .spawn(move || inputs.iter().map(from_stored_json).collect::<Vec<_>>())
         .expect("a thread")
         .join()
         .expect("no overflow");
