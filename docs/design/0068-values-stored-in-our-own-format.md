@@ -750,6 +750,69 @@ Settled with package 2 (the fixtures):
   (`crates/planrs-richtext/src/number.rs`), with `.0` after a spelling of
   only digits so that it reads back as the double it is.
 
+Settled with package 3 (the format through WASM):
+
+- **The exports.** `mod wasm` in `src/crdt.rs` exports `richTextParse`,
+  `richTextSerialize`, `richTextConform`, `richTextIsCanonicalV1`,
+  `richTextPlain`, `richTextToPmJson`, `richTextFromPmJson`, and
+  `richTextNames`, thin wrappers of `src/rich_text.rs` (built for `wasm32`
+  and for its native tests only), JSON text in and out. What a member
+  hands is answered, never thrown, as `scheduleNextRuns` answers: a string
+  reads as `{ kind: "richText", tree }`, `{ kind: "literal", text, tree }`,
+  or `{ kind: "refused" }`; a tree not read is `{ error: "malformed" }` or
+  `{ error: "tooDeep" }`, ProseMirror JSON also `{ error: "tooLarge" }`.
+  Only a name of limits or of a scope the format lacks throws. The
+  wrappers in `web/src/lib/api/wasm.ts` make one call per value, never per
+  node, a tree passed as its JSON text; there is no TypeScript parser or
+  serializer.
+- **Embeds.** `richTextIsCanonicalV1` reads strictly: a tree whose text
+  holds a Yjs embed is not canonical (`Embeds::Refuse`,
+  `StoredError::Embed`). The other exports leave an embed out, as
+  `from_stored_json` does, so none of them answers that error.
+- **Bounded JSON readers.** JSON text read as a tree
+  (`from_stored_json_str`, and `from_pm_json_str` after its size check) is
+  first scanned for its nesting, linearly and without recursion, and
+  refused as too deep past `MAX_JSON_NESTING`, 2 × `MAX_TYPE_DEPTH` + 3 +
+  127 = 330 levels: two per level of the tree, three for a text's runs and
+  marks, and a mark's or an attribute's value as deep as a `json`
+  attribute may nest. Then `serde_json` reads it with its depth limit
+  lifted (`unbounded_depth`, now a dependency of the crate). Its default
+  of 127 refused the deepest legal trees (`nesting-quotes-deepest` nests
+  200 levels), and an unbounded read would trap WASM on hostile nesting.
+  Tests read text exactly at the limit and refuse one level more, and
+  refuse 100,000 nested arrays on a 64 KiB stack. A tree argument takes no
+  size limit (it is what the core or a binding already holds) and is never
+  read by `Node`'s `Deserialize`, which bounds nothing.
+- **Limits and scopes by name**: `Limits::ROOT` (a root's own tree),
+  `Limits::named`, and `Scope::named` read the names of the fixtures'
+  metadata and of `names.json`'s `depth`.
+- **Web parity** (`web/src/lib/api/richTextFixtures.test.ts`, driven by
+  each fixture's metadata): every input reads as its `.tree.json`, rich or
+  literal as stated; the tree and `.stored.json` spell `.canonical.xml`
+  byte for byte, which reads back; `isCanonicalV1` holds exactly for the
+  fixtures called canonical; a value conforms to a canonical one; and
+  `richTextNames()` is `names.json`. JSON is compared by its parsed value,
+  never its bytes, since the fixtures spell a whole double with `.0`; one
+  check hands the stored shape through `JSON.parse` and `JSON.stringify`,
+  as a browser does, and it still spells the canonical form.
+- **The schema.** A value's ProseMirror JSON is checked against a schema
+  the test builds from `names.json` (each `holds` a content expression,
+  each kind a group, each attribute's type validated, the marks declared in
+  `markOrder`, `code` excluding the others), because the editor names its
+  nodes as Tiptap does until package 5 and its schema cannot read the
+  format's JSON yet; package 5 swaps the check to the editor's schema
+  (`editorSchemaExtensions`). The JSON also writes back unchanged from the
+  node ProseMirror reads, since ProseMirror sorts marks as it reads JSON
+  and its `check` alone would not see their order.
+- **The bridge from Yrs to the tree is package 4's**, with containment; this
+  package reads trees only from JSON text.
+- **Size.** The release build (`bun run build:wasm`) of
+  `web/src/wasm/planrs_bg.wasm` grows from 11,638,810 to 11,905,490 bytes
+  raw (+266,680, +2.3 %), from 3,228,816 to 3,304,566 with `gzip -9`
+  (+75,750, +2.3 %), and from 1,983,172 to 2,028,532 with `brotli -q 11`
+  (+45,360, +2.3 %), against `main` at `95d7ba1`. No ceiling is set; this
+  records it.
+
 ### (j) Wire versions
 
 Each package that changes the stored layout (a root added or renamed, a
@@ -1269,6 +1332,9 @@ its tests take over what they keep of the spike's.
   `derived_property_id`, the tolerant names reader, `create_property`,
   `rename_property`, `set_property_value`, `remove_property_by_id`,
   `properties_by_id`, `project_by_name`.
+- `src/rich_text.rs`, the `richText*` exports of `mod wasm`, and their
+  wrappers in `web/src/lib/api/wasm.ts` — the format through WASM;
+  `crates/planrs-richtext/src/json.rs` — JSON text read as a tree.
 - `web/src/lib/editor/editorSchema.ts`, `virtualSections.ts`,
   `sectionContent.ts`, `schemaFit.ts`, `schemaFingerprint.json`,
   `richText.ts`; `web/src/lib/components/editor/RichTextEditor.svelte`
