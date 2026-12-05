@@ -776,28 +776,23 @@ fn ensure_label_doc(txn: &mut yrs::TransactionMut<'_>, id: &str) -> yrs::XmlElem
 /// `write_plain`: only the changed range is touched, and what lies
 /// outside it keeps its marks and elements (FR-AUTO-040).
 ///
-/// A panic inside it is caught and told as [`rich_text_bridge::WriteError::Broken`].
-/// On any error the transaction may be part written: the caller holds it
-/// in `ManuallyDrop`, leaves it behind, and rebuilds the document, as
-/// `apply_update` does (DR-0068, settled with package 4a;
-/// [`CrdtDocument::discard_failed_write`]).
+/// On an error or a panic the transaction may be part written: the caller
+/// runs it guarded ([`CrdtDocument::transact_guarded`]), which leaves the
+/// transaction behind and rebuilds the document, as `apply_update` does
+/// (DR-0068, settled with package 4a).
 fn write_label_plain(
     txn: &mut yrs::TransactionMut<'_>,
     id: &str,
     text: &str,
 ) -> Result<(), rich_text_bridge::WriteError> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let doc = ensure_label_doc(txn, id);
-        let written =
-            rich_text_bridge::write_plain(txn, &rich_text_bridge::Unit::element(&doc), text);
-        #[cfg(test)]
-        assert!(
-            !tests::PANIC_WHILE_WRITING_LABEL.with(std::cell::Cell::get),
-            "a panic inside Yrs, for the test"
-        );
-        written
-    }))
-    .unwrap_or(Err(rich_text_bridge::WriteError::Broken))
+    let doc = ensure_label_doc(txn, id);
+    let written = rich_text_bridge::write_plain(txn, &rich_text_bridge::Unit::element(&doc), text);
+    #[cfg(test)]
+    assert!(
+        !tests::PANIC_WHILE_WRITING_LABEL.with(std::cell::Cell::get),
+        "a panic inside Yrs, for the test"
+    );
+    written
 }
 
 /// Removes from [`LABELS_ROOT`] every label naming one of `ids`, in the
@@ -2934,6 +2929,11 @@ impl CrdtDocument {
             text
         });
         self.store_block(txn, &id, record, &block_type, fields);
+        #[cfg(test)]
+        assert!(
+            !tests::PANIC_WHILE_WRITING_BLOCK.with(std::cell::Cell::get),
+            "a panic inside Yrs, for the test"
+        );
         match label {
             Some(Some(text)) => write_label_plain(txn, &id, &text)?,
             // No text named: its label as it is, made empty when missing.
@@ -4269,34 +4269,26 @@ impl CrdtDocument {
         // What this copy's own writes changed before stays theirs; what the
         // automation writes is forgotten below.
         self.absorb_local_changes();
-        let mut changed = Vec::new();
         // A label written through the bridge is written as `apply_update`
-        // applies an update: a failure discards the whole run's write.
+        // applies an update: an error or a panic discards the whole run's
+        // write. With none, the run writes in a plain transaction.
         let guarded = planned
             .iter()
             .any(|planned| matches!(planned, Planned::Label(..)));
-        let backup = guarded.then(|| self.write_backup());
-        let mut broken = false;
-        {
-            let mut txn = std::mem::ManuallyDrop::new(self.doc.transact_mut());
+        let write = |txn: &mut yrs::TransactionMut<'_>| {
+            let mut changed = Vec::new();
             for (index, planned) in planned.into_iter().enumerate() {
                 let wrote = match planned {
                     Planned::Property(name, Some(value)) => {
-                        self.properties.try_update(&mut txn, name, value)
+                        self.properties.try_update(txn, name, value)
                     }
-                    Planned::Property(name, None) => {
-                        self.properties.remove(&mut txn, name).is_some()
-                    }
-                    Planned::ById(write, value) => self.write_by_id(&mut txn, write, value),
-                    Planned::Field(key, value) => self.fields.try_update(&mut txn, key, value),
+                    Planned::Property(name, None) => self.properties.remove(txn, name).is_some(),
+                    Planned::ById(write, value) => self.write_by_id(txn, write, value),
+                    Planned::Field(key, value) => self.fields.try_update(txn, key, value),
                     Planned::Label(block, text) => {
-                        if write_label_plain(&mut txn, &block, &text).is_err() {
-                            broken = true;
-                            break;
-                        }
+                        write_label_plain(txn, &block, &text)?;
                         // The label lives in one place (FR-CHECK-081).
-                        self.fields
-                            .remove(&mut txn, &field_key(&block, LABEL_FIELD));
+                        self.fields.remove(txn, &field_key(&block, LABEL_FIELD));
                         true
                     }
                     Planned::Unchanged => false,
@@ -4305,16 +4297,25 @@ impl CrdtDocument {
                     changed.push(index);
                 }
             }
-            if broken {
-                std::mem::forget(std::mem::ManuallyDrop::into_inner(txn));
-            } else {
+            Ok::<_, rich_text_bridge::WriteError>(changed)
+        };
+        let changed = if guarded {
+            let backup = self.write_backup();
+            let mut txn = std::mem::ManuallyDrop::new(self.doc.transact_mut());
+            let written =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write(&mut txn)));
+            if let Ok(Ok(changed)) = written {
                 drop(std::mem::ManuallyDrop::into_inner(txn));
+                changed
+            } else {
+                std::mem::forget(std::mem::ManuallyDrop::into_inner(txn));
+                self.discard_failed_write(backup);
+                return Err(refused("an entry's label could not be written".to_owned()));
             }
-        }
-        if broken {
-            self.discard_failed_write(backup);
-            return Err(refused("an entry's label could not be written".to_owned()));
-        }
+        } else {
+            let mut txn = self.doc.transact_mut();
+            write(&mut txn).map_err(|_| refused("an entry's label could not be written".into()))?
+        };
         self.forget_tracked();
         Ok(changed)
     }
@@ -5140,30 +5141,26 @@ impl CrdtDocument {
         )
     }
 
-    /// Discards a write whose transaction a failed bridge write left part
-    /// written (DR-0068, settled with package 4a): the transaction was
-    /// left behind, never committed, and the document is rebuilt from
-    /// `backup`, its state before the write; with no backup, an empty one
-    /// takes its place, as after a panic applying an update. The caller
-    /// reports the write refused: nothing of it is kept.
-    fn discard_failed_write(&mut self, backup: Option<(Vec<u8>, Option<usize>)>) {
+    /// Discards a guarded write that failed or panicked part way (DR-0068,
+    /// settled with package 4a): its transaction was left behind, never
+    /// committed, and the document is rebuilt from `backup`, its state
+    /// before the write. The caller reports the write refused: nothing of
+    /// it is kept.
+    fn discard_failed_write(&mut self, backup: (Vec<u8>, Option<usize>)) {
         #[cfg(not(target_arch = "wasm32"))]
         tracing::error!("an entry's label could not be written; the write is discarded");
-        if let Some((state, recorded_count)) = backup {
-            self.rebuild_keeping(&state, recorded_count, true);
-        } else {
-            let page = self.page.take();
-            std::mem::forget(std::mem::take(self));
-            self.page = page;
-        }
+        let (state, recorded_count) = backup;
+        self.rebuild_keeping(&state, recorded_count, true);
     }
 
     /// Runs `write` in one transaction. When `guarded`, because it may
     /// write a label through the bridge, it runs as `apply_update` applies
-    /// an update: the transaction in `ManuallyDrop`, so a failed write never
-    /// commits it, and on an error the write discarded
-    /// ([`Self::discard_failed_write`]). A write that is not guarded writes
-    /// no label and never fails.
+    /// an update: what this copy's own writes changed so far taken in, the
+    /// transaction in `ManuallyDrop` and the write in `catch_unwind`, so
+    /// neither an error nor a panic commits it, and either discards the
+    /// write ([`Self::discard_failed_write`]). A write that is not guarded
+    /// writes no label and runs in a plain transaction, which a panic
+    /// commits as it unwinds, as every other write does.
     fn transact_guarded<R>(
         &mut self,
         guarded: bool,
@@ -5172,17 +5169,26 @@ impl CrdtDocument {
             &mut yrs::TransactionMut<'_>,
         ) -> Result<R, rich_text_bridge::WriteError>,
     ) -> Result<R, CrdtError> {
-        let backup = guarded.then(|| self.write_backup());
+        let unwritten =
+            || CrdtError::InvalidSnapshot("an entry's label could not be written".into());
+        if !guarded {
+            let mut txn = self.doc.transact_mut();
+            return write(self, &mut txn).map_err(|_| unwritten());
+        }
+        // What this copy's own writes changed before stays theirs, kept
+        // through a discard (as `apply_update` keeps it).
+        self.absorb_local_changes();
+        let backup = self.write_backup();
         let mut txn = std::mem::ManuallyDrop::new(self.doc.transact_mut());
-        if let Ok(written) = write(self, &mut txn) {
+        let written =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write(self, &mut txn)));
+        if let Ok(Ok(written)) = written {
             drop(std::mem::ManuallyDrop::into_inner(txn));
             return Ok(written);
         }
         std::mem::forget(std::mem::ManuallyDrop::into_inner(txn));
         self.discard_failed_write(backup);
-        Err(CrdtError::InvalidSnapshot(
-            "an entry's label could not be written".to_owned(),
-        ))
+        Err(unwritten())
     }
 
     /// Merges an update the log already holds, as `restore` replays a tail:
@@ -9043,6 +9049,10 @@ mod tests {
         /// Yrs would, after its changes are made (DR-0068 5c).
         pub(super) static PANIC_WHILE_WRITING_LABEL: std::cell::Cell<bool> =
             const { std::cell::Cell::new(false) };
+        /// Makes the next block written panic where Yrs would, after its
+        /// record and fields are written (DR-0068 5c).
+        pub(super) static PANIC_WHILE_WRITING_BLOCK: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
     }
 
     /// Adds `count` elements to `peer`'s rich text, each inside the one
@@ -12425,6 +12435,45 @@ mod tests {
             [0, 1]
         );
         assert_eq!(field_of(&device, "e1", "label"), Some(json!("Two")));
+    }
+
+    // DR-0068 5c: a write that writes no label runs in a plain transaction,
+    // which a panic commits as it unwinds: the document stays usable.
+    #[test]
+    fn a_panic_in_an_unguarded_write_leaves_the_document_usable() {
+        let mut device = checklist_device(&three_entries(), &[]);
+        PANIC_WHILE_WRITING_BLOCK.with(|panic| panic.set(true));
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            device.add_block(&entry("e4", "Four", false), None, Some("list"))
+        }));
+        PANIC_WHILE_WRITING_BLOCK.with(|panic| panic.set(false));
+        assert!(panicked.is_err());
+        // The next transaction is not blocked by one left open.
+        device
+            .add_block(&entry("e5", "Five", false), None, Some("list"))
+            .unwrap();
+        assert_eq!(field_of(&device, "e5", "label"), Some(json!("Five")));
+    }
+
+    // DR-0068 (settled with package 4a): a guarded write that panics part
+    // way, outside the bridge too, is discarded whole and the document
+    // stays usable.
+    #[test]
+    fn a_panic_in_a_guarded_add_discards_it() {
+        let mut device = checklist_device(&three_entries(), &[]);
+        let _on = LabelsInRoot::on();
+        let state = device.state_vector();
+        PANIC_WHILE_WRITING_BLOCK.with(|panic| panic.set(true));
+        let failed = device.add_block(&entry("e4", "Four", false), None, Some("list"));
+        PANIC_WHILE_WRITING_BLOCK.with(|panic| panic.set(false));
+        assert!(failed.is_err());
+        assert_eq!(device.state_vector(), state);
+        assert_eq!(device.block("e4").unwrap(), None);
+        assert!(labels_tree(&device).is_empty());
+        device
+            .add_block(&entry("e4", "Four", false), None, Some("list"))
+            .unwrap();
+        assert_eq!(field_of(&device, "e4", "label"), Some(json!("Four")));
     }
 
     // FR-CHECK-085 (DR-0068 (h)): adding an entry makes its label in the
