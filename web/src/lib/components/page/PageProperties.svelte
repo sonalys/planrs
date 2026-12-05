@@ -15,6 +15,16 @@
   } from '@/lib/models/properties'
   import type { ReferenceTargetDetails } from '@/lib/models/referencePicker'
 
+  /**
+   * A row of the table: keyed by the property's id on a page read by id
+   * (DR-0068 (l)), by its name elsewhere; `name` is what it shows.
+   */
+  interface PanelProperty {
+    key: string
+    name: string
+    value: unknown
+  }
+
   const PROPERTY_TYPE_RESERVE = PROPERTY_TYPE_OPTIONS.reduce(
     (widest, option) =>
       option.label.length > widest.length ? option.label : widest,
@@ -22,7 +32,7 @@
   )
 
   interface Props {
-    properties: Array<[string, unknown]>
+    properties: PanelProperty[]
     pageCanWrite: boolean
     propertiesOpen: boolean
     editingProperty: string | null
@@ -42,24 +52,22 @@
       id: DocumentId,
     ) => Promise<ReferenceTargetDetails>
     toggleProperties: () => void
-    beginPropertyRowEdit: (event: MouseEvent, name: string) => void
-    handlePropertyRowFocusOut: (event: FocusEvent, name: string) => void
+    beginPropertyRowEdit: (event: MouseEvent, key: string) => void
+    handlePropertyRowFocusOut: (event: FocusEvent, key: string) => void
     finishPropertyEdit: () => void
     renamePageProperty: (
-      oldName: string,
+      key: string,
       rawName: string,
       keepEditing: boolean,
     ) => Promise<void>
-    changePropertyType: (name: string, type: PropertyType) => Promise<void>
-    savePageProperties: (
-      properties: Record<string, unknown>,
-      replace?: boolean,
-    ) => Promise<boolean>
-    confirmRemovePageProperty: (name: string) => void
-    startPropertyEdit: (name: string, focusName?: boolean) => Promise<void>
+    changePropertyType: (key: string, type: PropertyType) => Promise<void>
+    /** Stores the value of the property the row `key` shows. */
+    savePropertyValue: (key: string, value: unknown) => Promise<boolean>
+    confirmRemovePageProperty: (key: string) => void
+    startPropertyEdit: (key: string, focusName?: boolean) => Promise<void>
     addPageProperty: () => Promise<void>
-    /** Whether the `url` property `name` is waiting for its preview (FR-PROP-068). */
-    linkPreviewPending?: (name: string) => boolean
+    /** Whether the `url` property of row `key` waits for its preview (FR-PROP-068). */
+    linkPreviewPending?: (key: string) => boolean
     /**
      * An arrow key on a row of the table (FR-PROP-072, FR-PROP-073): move
      * from `from` to the next or previous row, the page title, or the page's
@@ -92,7 +100,7 @@
     finishPropertyEdit,
     renamePageProperty,
     changePropertyType,
-    savePageProperties,
+    savePropertyValue,
     confirmRemovePageProperty,
     startPropertyEdit,
     addPageProperty,
@@ -115,7 +123,7 @@
       newPropertyName,
       newPropertyType,
       newPropertyValue,
-      properties.map(([name]) => name),
+      properties.map((property) => property.name),
     )
     await addPageProperty()
     // A cleared draft means the property was added; the next name goes here.
@@ -143,23 +151,23 @@
     }, 0)
   }
 
-  function propertyRow(name: string): HTMLElement | undefined {
+  function propertyRow(key: string): HTMLElement | undefined {
     return [
       ...(section?.querySelectorAll<HTMLElement>('tr[data-property-row]') ??
         []),
-    ].find((row) => row.dataset.propertyRow === name)
+    ].find((row) => row.dataset.propertyRow === key)
   }
 
   /** Close the row from the keyboard and keep focus on it. */
-  async function closePropertyEdit(name: string): Promise<void> {
+  async function closePropertyEdit(key: string): Promise<void> {
     finishPropertyEdit()
     await tick()
-    propertyRow(name)
+    propertyRow(key)
       ?.querySelector<HTMLElement>('.property-row-edit')
       ?.focus()
   }
 
-  function handleRowFocusOut(event: FocusEvent, name: string): void {
+  function handleRowFocusOut(event: FocusEvent, key: string): void {
     const row = event.currentTarget as HTMLElement
     const related = event.relatedTarget as Node | null
     const field = invalidValueField
@@ -175,7 +183,7 @@
       }
       invalidValueField = null
     }
-    handlePropertyRowFocusOut(event, name)
+    handlePropertyRowFocusOut(event, key)
   }
 
   /** ArrowUp or ArrowDown without a modifier, as a row move; else null. */
@@ -214,10 +222,10 @@
     }
   }
 
-  function handleRowKeydown(event: KeyboardEvent, name: string): void {
-    if (editingProperty === name && event.key === 'Escape') {
+  function handleRowKeydown(event: KeyboardEvent, key: string): void {
+    if (editingProperty === key && event.key === 'Escape') {
       event.preventDefault()
-      void closePropertyEdit(name)
+      void closePropertyEdit(key)
       return
     }
     const row = event.currentTarget as HTMLElement
@@ -247,11 +255,11 @@
       !event.ctrlKey &&
       !event.metaKey &&
       pageCanWrite &&
-      editingProperty !== name
+      editingProperty !== key
     ) {
       // FR-PROP-075: Enter opens the row, as a press on its value does.
       event.preventDefault()
-      void startPropertyEdit(name)
+      void startPropertyEdit(key)
     }
   }
 </script>
@@ -285,30 +293,30 @@
         </tr>
       </thead>
       <tbody>
-        {#each properties as [name, value] (name)}
+        {#each properties as { key, name, value } (key)}
           {@const entry = propertyEntry(value)}
           <!-- The row is an arrow-key stop, not a Tab stop (FR-PROP-072);
                Enter opens it for a writer (FR-PROP-075). -->
           <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
           <tr
-            data-property-row={name}
+            data-property-row={key}
             data-property-stop
             tabindex="-1"
-            aria-keyshortcuts={pageCanWrite && editingProperty !== name
+            aria-keyshortcuts={pageCanWrite && editingProperty !== key
               ? 'Enter'
               : undefined}
-            class:property-editing={editingProperty === name}
+            class:property-editing={editingProperty === key}
             class:property-row-editable={pageCanWrite &&
-              editingProperty !== name}
-            onclick={(event) => beginPropertyRowEdit(event, name)}
-            onfocusout={(event) => handleRowFocusOut(event, name)}
-            onkeydown={(event) => handleRowKeydown(event, name)}
+              editingProperty !== key}
+            onclick={(event) => beginPropertyRowEdit(event, key)}
+            onfocusout={(event) => handleRowFocusOut(event, key)}
+            onkeydown={(event) => handleRowKeydown(event, key)}
           >
             <td data-property-name-cell>
-              {#if editingProperty === name && pageCanWrite}
+              {#if editingProperty === key && pageCanWrite}
                 <input
                   class="property-name-input"
-                  data-property-name-input={name}
+                  data-property-name-input={key}
                   bind:value={propertyNameDraft}
                   size={Math.max(1, name.length)}
                   aria-label={`Property name ${name}`}
@@ -322,7 +330,7 @@
                         .closest('tr')
                         ?.contains(related) === true
                     void renamePageProperty(
-                      name,
+                      key,
                       event.currentTarget.value,
                       keepEditing,
                     )
@@ -330,8 +338,11 @@
                   onkeydown={(event) => {
                     if (event.key === 'Enter') {
                       event.preventDefault()
+                      // An Enter that confirms an IME composition is not a
+                      // rename: the name is still being typed.
+                      if (event.isComposing || event.keyCode === 229) return
                       void renamePageProperty(
-                        name,
+                        key,
                         event.currentTarget.value,
                         true,
                       )
@@ -353,14 +364,14 @@
                 <span class="property-type-reserve" aria-hidden="true">
                   {PROPERTY_TYPE_RESERVE}
                 </span>
-                {#if editingProperty === name && pageCanWrite}
+                {#if editingProperty === key && pageCanWrite}
                   <Select
                     ariaLabel={`Type of ${name}`}
                     value={entry.type}
                     options={PROPERTY_TYPE_OPTIONS}
                     onchange={(value) =>
                       void changePropertyType(
-                        name,
+                        key,
                         value as PropertyType,
                       )}
                   />
@@ -372,10 +383,10 @@
               </span>
             </td>
             <td class="property-value-cell">
-              {#if editingProperty === name && pageCanWrite}
+              {#if editingProperty === key && pageCanWrite}
                 <div
                   class="property-editor-shell"
-                  data-property-editor={name}
+                  data-property-editor={key}
                 >
                   <PropertyValueEditor
                     value={value}
@@ -385,12 +396,11 @@
                     showType={false}
                     commitInPlace
                     linkDisplayToggle
-                    ondone={() => void closePropertyEdit(name)}
+                    ondone={() => void closePropertyEdit(key)}
                     oninvalid={(field) => (invalidValueField = field)}
                     loadReferenceTarget={(id) =>
                       loadReferenceTarget(id as DocumentId)}
-                    onchange={(next) =>
-                      void savePageProperties({ [name]: next })}
+                    onchange={(next) => void savePropertyValue(key, next)}
                   />
                 </div>
               {:else}
@@ -403,23 +413,24 @@
                   {onOpenDocument}
                   {onOpenUser}
                   booleanLabel={name}
-                  linkLoading={linkPreviewPending?.(name) ?? false}
+                  linkLoading={linkPreviewPending?.(key) ?? false}
                   onToggleBoolean={pageCanWrite
                     ? (next) =>
-                        void savePageProperties({
-                          [name]: { type: 'boolean', value: next },
+                        void savePropertyValue(key, {
+                          type: 'boolean',
+                          value: next,
                         })
                     : undefined}
                 />
               {/if}
             </td>
             <td>
-              {#if editingProperty === name && pageCanWrite}
+              {#if editingProperty === key && pageCanWrite}
                 <button
                   class="row-action property-row-delete"
                   title={`Delete property ${name}`}
                   aria-label={`Delete property ${name}`}
-                  onclick={() => confirmRemovePageProperty(name)}
+                  onclick={() => confirmRemovePageProperty(key)}
                 >
                   <Icon name="trash" />
                 </button>
@@ -430,7 +441,7 @@
                   aria-label={`Edit ${name}`}
                   onclick={(event) => {
                     event.stopPropagation()
-                    void startPropertyEdit(name)
+                    void startPropertyEdit(key)
                   }}
                 >
                   <Icon name="pencil" />

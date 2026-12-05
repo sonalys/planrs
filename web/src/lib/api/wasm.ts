@@ -25,7 +25,11 @@ import init, {
   localCredentialVerifier,
   verifyLocalCredential,
 } from '@/wasm/planrs.js'
-import type { CoreBlock, Snapshot } from '@/lib/models/types'
+import type {
+  CoreBlock,
+  PagePropertyById,
+  Snapshot,
+} from '@/lib/models/types'
 
 let ready: Promise<void> | null = null
 let loaded = false
@@ -101,14 +105,6 @@ export {
   verifyLocalCredential,
 }
 
-/** DR-0068 (l): a page's property as the core lists it, by its id. */
-type PropertyById = {
-  id: string
-  name: string
-  /** ms since the epoch, as the creating device's clock told it. */
-  created?: number
-  value: unknown
-}
 
 /**
  * A property's value as the JSON text the core takes; `undefined`, a
@@ -197,8 +193,10 @@ export function removePropertyById(
 }
 
 /** DR-0068 (l): the page's properties by id, oldest first, in one call. */
-export function propertiesById(document: WasmCrdtDocument): PropertyById[] {
-  return JSON.parse(document.propertiesById()) as PropertyById[]
+export function propertiesById(
+  document: WasmCrdtDocument,
+): PagePropertyById[] {
+  return JSON.parse(document.propertiesById()) as PagePropertyById[]
 }
 
 /**
@@ -222,11 +220,16 @@ export function parseSnapshot(document: WasmCrdtDocument): Snapshot {
  * Normalizes a raw snapshot so callers always get the current shape and can
  * ignore caches written by older builds.
  */
-export function normalizeSnapshot(raw: Partial<Snapshot>): Snapshot {
+export function normalizeSnapshot(
+  raw: Partial<Snapshot> & { properties_by_id?: PagePropertyById[] },
+): Snapshot {
   return {
     shape: raw.shape ?? null,
     sections: raw.sections ?? {},
     properties: raw.properties ?? {},
+    // DR-0068 (l): the core lists a page's properties by id only when it
+    // reads them so, and has some.
+    ...(raw.properties_by_id ? { propertiesById: raw.properties_by_id } : {}),
     blocks: raw.blocks ?? null,
     parents: raw.parents ?? {},
     inside: raw.inside ?? {},

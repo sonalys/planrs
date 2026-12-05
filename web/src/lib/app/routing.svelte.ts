@@ -35,7 +35,7 @@ import {
   connectDocument,
   pageDocumentState,
 } from './pageDocument.svelte'
-import { pagePropertiesState } from './pageProperties.svelte'
+import { pagePropertiesState, pagePropertyKey } from './pageProperties.svelte'
 import { isFocusKeyAllowed } from './pageSections.svelte'
 import { restoreFocusKey } from './presence.svelte'
 import { openSettings, settingsState } from './settings.svelte'
@@ -489,8 +489,9 @@ async function focusPropertyReference(path: string): Promise<void> {
     cacheJson('propertiesOpen', pagePropertiesState.propertiesOpen)
   }
   await tick()
+  // DR-0068 (l): a row is keyed by its property's id on a page read by id.
   const row = document.querySelector<HTMLElement>(
-    `[data-property-row="${CSS.escape(name)}"]`,
+    `[data-property-row="${CSS.escape(pagePropertyKey(name))}"]`,
   )
   if (!row) return
   row.scrollIntoView({ block: 'center', behavior: 'smooth' })

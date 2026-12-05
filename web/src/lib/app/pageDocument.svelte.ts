@@ -14,7 +14,12 @@ import {
   type SocketStatus,
 } from '@/lib/api/socket'
 import { loadedCopy } from '@/lib/api/pageDeclaration'
-import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  errorText,
+  parseSnapshot,
+  readsPropertiesById,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import {
   type AwarenessBlockSelection,
   type AwarenessCanvasSelection,
@@ -111,6 +116,11 @@ class PageDocumentState {
   remoteSelections = $state.raw<Record<string, AwarenessBlockSelection[]>>({})
   crdt: WasmCrdtDocument | null = null
   socket: DocumentSocket | null = null
+  /**
+   * DR-0068 (l): whether the open document reads its properties by id (a
+   * page declared from its row, with no `source`), as of the last snapshot.
+   */
+  readsById = $state(false)
   initialLoaded = $state(false)
   snapshot = $state<Snapshot>({
     shape: null,
@@ -901,6 +911,7 @@ export function refreshSnapshot(): void {
     snapshotRefreshFrame = null
   }
   if (!pageDocumentState.crdt) {
+    pageDocumentState.readsById = false
     pageDocumentState.snapshot = {
       shape: null,
       sections: {},
@@ -911,6 +922,7 @@ export function refreshSnapshot(): void {
   }
   try {
     pageDocumentState.snapshot = parseSnapshot(pageDocumentState.crdt)
+    pageDocumentState.readsById = readsPropertiesById(pageDocumentState.crdt)
   } catch (error) {
     noticesState.editorError = errorText(error)
     return

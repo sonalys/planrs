@@ -83,7 +83,7 @@ type PropertyProps = ComponentProps<typeof PageProperties>
 
 function propertyProps(overrides: Partial<PropertyProps> = {}): PropertyProps {
   return {
-    properties: [['Status', 'Draft']] as Array<[string, unknown]>,
+    properties: [{ key: 'Status', name: 'Status', value: 'Draft' }],
     pageCanWrite: true,
     propertiesOpen: true,
     editingProperty: null,
@@ -105,7 +105,7 @@ function propertyProps(overrides: Partial<PropertyProps> = {}): PropertyProps {
     finishPropertyEdit: vi.fn(),
     renamePageProperty: vi.fn().mockResolvedValue(undefined),
     changePropertyType: vi.fn().mockResolvedValue(undefined),
-    savePageProperties: vi.fn().mockResolvedValue(true),
+    savePropertyValue: vi.fn().mockResolvedValue(true),
     confirmRemovePageProperty: vi.fn(),
     startPropertyEdit: vi.fn().mockResolvedValue(undefined),
     addPageProperty: vi.fn().mockResolvedValue(undefined),
@@ -409,7 +409,7 @@ describe('PageProperties keyboard and errors', () => {
     const long = 'x'.repeat(120)
     render(
       PageProperties,
-      propertyProps({ properties: [[long, 'v']] as Array<[string, unknown]> }),
+      propertyProps({ properties: [{ key: long, name: long, value: 'v' }] }),
     )
 
     expect(screen.getByText(long)).toHaveAttribute('title', long)
