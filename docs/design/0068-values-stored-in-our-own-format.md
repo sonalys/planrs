@@ -1225,8 +1225,13 @@ list documents):
   list document.
 - **Automations** keep the stored handle of a list of other documents
   (`Handle::List { in_page: false }` in `planrs-automation`), which stored
-  automations carry; the editor no longer offers one. Offering a canvas
-  checklist's entries to automations waits for DR-0071's T-packages.
+  automations carry; the editor no longer offers one. A canvas checklist
+  block is a checklist of the page to the core: a stored automation that
+  names one, its list or an entry, already reads and runs on it, and its
+  entries are among those a run of the page sees (`read_entries_view`,
+  `misnamed_block`), also when the canvas no longer lists the object
+  (`FR-CANVAS-203`). Only the automation editor's offering of canvas
+  checklists waits for DR-0071's T-packages.
 
 ## Consequences
 

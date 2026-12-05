@@ -186,7 +186,9 @@ stands.
   `PageViewTableCell.svelte`, `web/src/lib/components/editor/RichTextEditor.svelte`,
   and `.reference-offline`, `.property-reference-offline`, and
   `.offline-checklist-label` in `web/src/app.css` — how the state is drawn,
-  at 4.5:1 contrast or more in both themes.
+  at 4.5:1 contrast or more in both themes. (History: the checklist entry's
+  offline label and `.offline-checklist-label` were removed with DR-0068
+  package 6a-1b, when no entry was a document left, `FR-CHECK-093`.)
 - `web/src/lib/models/referenceAccess.test.ts`,
   `web/src/lib/app/referenceMetadata.svelte.test.ts`,
   `web/src/lib/app/blockChecklists.svelte.test.ts`,

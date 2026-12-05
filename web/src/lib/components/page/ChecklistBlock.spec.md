@@ -873,7 +873,7 @@ A checklist stored in a list document before is reset, not converted
   `createChecklistEntry` in `checklistEntries.svelte.ts` and by
   `pasteChecklist` and `unlinkChecklistBlock` in `checklistPaste.ts`; the demo
   planner writes each seeded entry as an entry block inside its own checklist
-  block (`checklistBlock` and `entryBlock` in
+  block (the planner's functions `checklistBlock` and `entryBlock` in
   `web/src/lib/models/demoWorkspace.ts`, FR-CHECK-070); verified in the
   running app: duplicating a page with a
   checklist and an unlinked one sends one `ApplyDocumentBatch` holding the
