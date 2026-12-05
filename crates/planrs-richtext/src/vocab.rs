@@ -306,9 +306,9 @@ pub(crate) fn is_block(name: &str) -> bool {
     spec(name).is_some_and(|spec| matches!(spec.role, Role::Block | Role::ListItem))
 }
 
-/// An inline element: `br`, `mention`, `ref`.
+/// An inline element, of kind inline or atom: `br`, `mention`, `ref`.
 pub(crate) fn is_inline(name: &str) -> bool {
-    matches!(name, "br" | "mention" | "ref")
+    spec(name).is_some_and(|spec| matches!(spec.role, Role::Inline | Role::Atom))
 }
 
 /// An element of kind inline (a line break, `br`): the one element marks

@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::WALK_DEPTH;
 use crate::read::{self, Unit, block_units, inline_text, text_nodes, text_of};
 use crate::tree::{Attrs, Element, Marks, Node, merge_runs};
-use crate::vocab::{self, Holds};
+use crate::vocab::{self, Holds, Role, Spec};
 use crate::xml::{is_forbidden, without_forbidden};
 
 /// Where a stored tree lies, for [`is_canonical_v1`].
@@ -245,13 +245,12 @@ pub(crate) fn conform_inline(nodes: &[Node], depth: usize) -> Vec<Node> {
                     }
                 }
             }
-            Node::Element(element) => match element.name.as_str() {
-                "br" => out.push(Node::element("br", Attrs::new(), Vec::new())),
-                "mention" if read::mentioned(element).is_some() => {
-                    out.push(Node::element("mention", known_attrs(element), Vec::new()));
-                }
-                "ref" if read::referenced(element).is_some() => {
-                    out.push(Node::element("ref", known_attrs(element), Vec::new()));
+            Node::Element(element) => match vocab::spec(&element.name) {
+                Some(spec)
+                    if spec.role == Role::Inline
+                        || (spec.role == Role::Atom && required_attrs_read(element, spec)) =>
+                {
+                    out.push(Node::element(spec.name, known_attrs(element), Vec::new()));
                 }
                 _ => {
                     let mut text = String::new();
@@ -263,6 +262,18 @@ pub(crate) fn conform_inline(nodes: &[Node], depth: usize) -> Vec<Node> {
     }
     merge_runs(&mut out);
     out
+}
+
+/// Whether every required attribute of an element reads: of its type, and
+/// a string holding a character readers keep. An atom without one (a
+/// `mention` without its member, a `ref` without its page) reads as its
+/// text, as `read::mentioned` and `read::referenced` read it.
+fn required_attrs_read(element: &Element, spec: &Spec) -> bool {
+    spec.attrs.iter().filter(|attr| attr.required).all(|attr| {
+        element.attrs.get(attr.name).is_some_and(|value| {
+            vocab::fits(attr.kind, value) && value.as_str().is_none_or(read::readable)
+        })
+    })
 }
 
 /// The marks a run reads as: the format's marks with values of the right
