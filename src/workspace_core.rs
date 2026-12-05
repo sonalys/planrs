@@ -809,7 +809,7 @@ mod tests {
         );
         assert_eq!(row(&core, table)["Old"], json!("by name"));
         let update = edit(&mut crdt, |crdt| {
-            crdt.rename_property(&id, "State").unwrap()
+            crdt.rename_property(&id, "State").unwrap();
         });
         core.apply_update(&page.to_string(), &update).unwrap();
         assert_eq!(row(&core, page)["State"], json!("Open"));
