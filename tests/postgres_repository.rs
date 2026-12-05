@@ -1092,9 +1092,8 @@ async fn a_content_type_changed_while_cached_declares_the_document_again() {
                 .unwrap();
         });
         repository.append_update(id, author, &state).await.unwrap();
-        let properties = |loaded: Option<LoadedDocument>| {
-            loaded.unwrap().document().get_properties().unwrap()
-        };
+        let properties =
+            |loaded: Option<LoadedDocument>| loaded.unwrap().document().get_properties().unwrap();
         let read = properties(repository.load_document(id).await.unwrap());
         assert!(!read.contains_key("Status"), "a note reads stored keys");
 
