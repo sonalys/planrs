@@ -1011,6 +1011,67 @@ async fn a_page_read_by_id_lists_the_projection_of_its_properties() {
     .await;
 }
 
+// FR-PROP-094, FR-PROP-101 (DR-0068 6a-3b): with pages read by id, a
+// server that loads several documents at once after a restart declares
+// each page from its row: a page reads its properties through the
+// projection, a table row (a page with a `source`) by name, and a document
+// of another content type by stored key.
+#[tokio::test]
+async fn documents_loaded_at_once_after_a_restart_are_declared_from_their_rows() {
+    with_database(|database| async move {
+        let author = UserId::new();
+        let ids = [DocumentId::new(), DocumentId::new(), DocumentId::new()];
+        let [page, row, note] = ids;
+        for (id, content_type) in [(page, "page"), (row, "page"), (note, "note")] {
+            database
+                .repository
+                .create_document_with_id(id, &json!({ "content_type": content_type }))
+                .await
+                .unwrap();
+        }
+        for id in [page, note] {
+            let (_, state) = page_edit(&first_update(&[("title", json!("Plan"))]), id, |device| {
+                device
+                    .create_property(&id.to_string(), "Status", &json!("Open"), 10)
+                    .unwrap();
+            });
+            database
+                .repository
+                .append_update(id, author, &state)
+                .await
+                .unwrap();
+        }
+        let update = first_update(&[("source", json!(page.to_string())), ("Done", json!(true))]);
+        database
+            .repository
+            .append_update(row, author, &update)
+            .await
+            .unwrap();
+
+        let restarted = database.restarted().await.with_pages_by_id(true);
+        let loaded = restarted.load_documents(&ids).await.unwrap();
+        let properties = |id: DocumentId| {
+            loaded[&id]
+                .as_ref()
+                .unwrap()
+                .document()
+                .get_properties()
+                .unwrap()
+        };
+        assert_eq!(properties(page)["Status"], json!("Open"));
+        assert_eq!(properties(row)["Done"], json!(true));
+        let status = derived_property_id(&note.to_string(), "Status").unwrap();
+        assert!(!properties(note).contains_key("Status"));
+        assert_eq!(properties(note)[&status], json!("Open"));
+        let row_alone = restarted.load_document(row).await.unwrap().unwrap();
+        assert_eq!(
+            row_alone.document().get_properties().unwrap()["Done"],
+            json!(true)
+        );
+    })
+    .await;
+}
+
 // FR-PROP-094, FR-PROP-101 (DR-0068 6a-3b): a REST change of a cached
 // document's content type makes its next use declare it from its row as it
 // is now: a page then reads its properties by id, and a page that becomes

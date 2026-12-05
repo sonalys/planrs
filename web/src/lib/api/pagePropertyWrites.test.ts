@@ -86,6 +86,22 @@ describe('page property writes', () => {
     document.free()
   })
 
+  // FR-PROP-098: a name removed and written again is a new property, its
+  // first id kept taken by the removal's tombstone.
+  it('creates a new property for a name removed and written again', () => {
+    const document = declared()
+    writePageProperty(document, PAGE, 'Status', 'Open', 10)
+    const [first] = propertiesById(document)
+    removePageProperty(document, 'Status')
+    expect(propertiesById(document)).toEqual([])
+    writePageProperty(document, PAGE, 'Status', 'Again', 20)
+    const [second] = propertiesById(document)
+    expect(second).toMatchObject({ name: 'Status', value: 'Again' })
+    expect(second!.id).not.toBe(first!.id)
+    expect(projectPropertiesByName(document)).toEqual({ Status: 'Again' })
+    document.free()
+  })
+
   it('writes a new table row source first, before an integer-like column', () => {
     const document = declared()
     const updates = writeTableRowProperties(document, {

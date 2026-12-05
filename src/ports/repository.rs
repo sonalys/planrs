@@ -1316,3 +1316,45 @@ use serde_json::Value;
 use crate::crdt::{
     AutomationRun, CrdtDocument, CrdtError, MAX_AUTOMATIONS, SectionType, SetSection,
 };
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const PAGE: &str = "01a24223-0aeb-76e9-8b37-c011d5f64fcc";
+
+    /// A page's state holding `Status` by id and `title` by name.
+    fn page_state() -> Arc<[u8]> {
+        let mut device = CrdtDocument::new();
+        device.set_property("title", &json!("Plan")).unwrap();
+        device.declare_page(PAGE).unwrap();
+        device
+            .create_property(PAGE, "Status", &json!("Open"), 10)
+            .unwrap();
+        device.encode_state().into()
+    }
+
+    // FR-PROP-094 (DR-0068 6a-3b): a document a reader builds from a loaded
+    // state is declared as the repository's copy was, whether read in place
+    // or taken as a copy of its own; one whose copy was not declared reads
+    // its properties by stored key.
+    #[test]
+    fn a_loaded_document_is_declared_as_its_copy_was() {
+        let declared = LoadedDocument::new(page_state(), 1, Some(PAGE));
+        assert_eq!(
+            declared.document().get_properties().unwrap()["Status"],
+            json!("Open")
+        );
+        let taken = LoadedDocument::new(page_state(), 1, Some(PAGE)).into_document();
+        assert_eq!(taken.declared_page(), Some(PAGE));
+        assert_eq!(taken.get_properties().unwrap()["Status"], json!("Open"));
+
+        let undeclared = LoadedDocument::new(page_state(), 1, None);
+        let properties = undeclared.document().get_properties().unwrap();
+        assert!(!properties.contains_key("Status"));
+        assert_eq!(properties["title"], json!("Plan"));
+        assert_eq!(undeclared.into_document().declared_page(), None);
+    }
+}
