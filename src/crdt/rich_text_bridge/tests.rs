@@ -356,6 +356,53 @@ fn a_strict_read_refuses_a_text_holding_anything_but_strings() {
     }
 }
 
+// DR-0068 (b): a mark whose value reads as null (Yjs's `undefined`; a
+// `null` formatting attribute is a removal) is no mark, so handing back
+// what was read never writes a removal for it.
+#[test]
+fn a_mark_whose_value_reads_as_null_is_no_mark() {
+    let doc = Doc::new();
+    let unit = unit_in(&doc, "body");
+    {
+        let mut txn = doc.transact_mut();
+        let p = unit
+            .holder
+            .insert(&mut txn, 0, XmlElementPrelim::empty("p"));
+        let text = p.insert(&mut txn, 0, XmlTextPrelim::new(""));
+        let marks: yrs::types::Attrs = [
+            ("x-mark".into(), Any::Undefined),
+            (
+                "b".into(),
+                Any::Map(Arc::new(std::collections::HashMap::new())),
+            ),
+        ]
+        .into();
+        text.insert_with_attributes(&mut txn, 0, "ab", marks);
+        let delta = text.diff(&txn, yrs::types::text::YChange::identity);
+        assert_eq!(
+            delta[0]
+                .attributes
+                .as_ref()
+                .map(|marks| marks.get("x-mark")),
+            Some(Some(&Any::Undefined)),
+            "Yrs keeps the mark"
+        );
+    }
+    let expected = tree(&json!([{
+        "element": "p",
+        "children": [{ "text": [{ "insert": "ab", "attributes": { "b": {} } }] }],
+    }]));
+    for embeds in [Embeds::Refuse, Embeds::Skip] {
+        assert_eq!(read_as(&doc, &unit, embeds), Ok(expected.clone()));
+    }
+    let (result, update) = written(&doc, |txn| write_tree(txn, &unit, &expected));
+    assert_eq!(result, Ok(()));
+    assert!(
+        update.is_empty(),
+        "handing back what was read writes nothing"
+    );
+}
+
 // DR-0068 (b): Yrs's numbers are doubles; a whole one of magnitude at most
 // 2^53 − 1 reads as that integer, any other as JavaScript holds it.
 #[test]

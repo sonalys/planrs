@@ -248,6 +248,10 @@ fn read_text<T: ReadTxn>(txn: &T, text: &XmlTextRef, embeds: Embeds) -> Result<T
             .flat_map(|attributes| attributes.iter())
         {
             match read_value(value) {
+                // A mark whose value reads as null (Yjs's `undefined`) is
+                // no mark: written back, `null` would remove it, so it is
+                // dropped as `from_pm_json` drops one.
+                Some(Value::Null) => {}
                 Some(value) => {
                     marks.insert(key.to_string(), value);
                 }

@@ -891,7 +891,10 @@ Repair stay in package 4):
   (`Embeds::Refuse`) refuses the tree: `StoredError::Embed` for a text,
   `Malformed` for a child, and `TooDeep` for a value past 127. A text's
   adjacent runs with equal marks read as one run (Yrs's delta may split
-  them where a format item lies), which moves no offset. An
+  them where a format item lies), which moves no offset. A mark whose
+  value reads as null (Yjs's `undefined`; a `null` formatting attribute is
+  a removal) is no mark, as `from_pm_json` drops one, so handing back what
+  was read never writes a removal for it. An
   attribute holding a shared type is no value and is read as absent by
   both, since it moves no index.
 - **Writes.** The bridge writes a list of the crate's edits, a
