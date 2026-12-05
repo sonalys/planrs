@@ -159,7 +159,6 @@ describe('planDemoWorkspace', () => {
   // declared and its properties written by id, so the server, declaring
   // it, reads what the demo wrote by name before.
   it('writes a page by id when pages are read by id', () => {
-    expect(pagesById()).toBe(false)
     const byName = plan()
     const byId = plan(true)
     let statuses = 0
@@ -188,6 +187,49 @@ describe('planDemoWorkspace', () => {
       }
     }
     expect(statuses).toBeGreaterThan(0)
+  })
+
+  // FR-SEED-022 (DR-0068 6a-3c): pages are read by id, so the demo writes
+  // a page's user properties by id by default, and its parts by name.
+  it('writes its pages by id by default and its parts by name', () => {
+    expect(pagesById()).toBe(true)
+    const planned = planDemoWorkspace(
+      {
+        owner: { id: OWNER, username: 'admin' },
+        pageContentType: 'page',
+        pageShape: { checklist: 'array', scratch: 'string' },
+      },
+      FOLDERS,
+    )
+    const welcome = planned.operations.find(
+      ({ id }) => id === planned.welcomeId,
+    )
+    const document = new WasmCrdtDocument()
+    try {
+      if (welcome?.update) document.applyUpdate(welcome.update)
+      // Undeclared, the copy reads the stored keys: no user property by name.
+      expect(parseSnapshot(document).properties.Status).toBeUndefined()
+      declarePage(document, planned.welcomeId)
+      expect(
+        propertiesById(document).find(({ name }) => name === 'Status')?.value,
+      ).toEqual({ type: 'string', value: 'Ready' })
+    } finally {
+      document.free()
+    }
+    const parts = planned.operations.filter(
+      ({ properties }) => typeof properties.parent === 'string',
+    )
+    expect(parts.length).toBeGreaterThan(0)
+    for (const part of parts) {
+      const copy = new WasmCrdtDocument()
+      try {
+        if (part.update) copy.applyUpdate(part.update)
+        expect(propertiesById(copy)).toEqual([])
+        expect(parseSnapshot(copy).properties.source).toEqual(expect.any(String))
+      } finally {
+        copy.free()
+      }
+    }
   })
 
   // FR-SEED-002, FR-SEED-017
