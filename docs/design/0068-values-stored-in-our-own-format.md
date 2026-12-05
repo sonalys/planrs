@@ -1191,6 +1191,42 @@ a page yet, so users see no change):
 - **The browser's wrappers** (`wasm.ts`) make one call per value: the
   listing and the projection each come as one JSON string.
 
+Settled with package 6a-3b (the adapters, dark: nothing declares a page
+at runtime yet, so users see no change):
+
+- **One constant switches pages to ids**: `PAGES_BY_ID` in
+  `src/crdt/property_ids.rs`, off until 6a-3c turns it on. The server's
+  repositories and the workspace core start from it (`pages_by_id`);
+  a test turns it on for one repository (`with_pages_by_id`) or core of
+  its own, never for the process, so the tests beside it keep their
+  pages by name.
+- **A loader declares from the row's content type**
+  (`declare_from_row`): every `page` row, a table row included, whose
+  `source` the core reads at each use and so keeps by name
+  (`FR-PROP-101`); the row's `source` is not consulted, so the server,
+  the memory repository, and the workspace core declare alike. The
+  PostgreSQL load reads `properties->>'content_type'` beside the
+  snapshot, in the same statement.
+- **A loaded document is declared as its copy was**: `LoadedDocument`
+  keeps the page its cached copy was declared, so the document a reader
+  builds from its state (a section subscription, a `GetSection`) reads
+  the projection as the cache does.
+- **A batch declares from the properties a document is created with**,
+  before the entry's update, so the listing is the projection the
+  update writes by id; a copy keeps its source's state and so its ids
+  (`FR-PROP-092`).
+- **Every browser writer of a page's property by name goes through one
+  helper** (`writePageProperty`, `removePageProperty` in
+  `pagePropertyWrites.ts`): by name until the document reads its
+  properties by id (`readsPropertiesById`, a new binding), then by id as
+  an automation writes: the name resolves to the oldest property
+  carrying it, which is set or removed (a tombstone), and a value for a
+  name none shows creates one; `title`, `source`, and `path` stay by
+  name. A rename in the panel still writes a removal and a value until
+  6a-3c moves the panel to `renameProperty`.
+- **A new table row writes `source` before `title`**, so a row is never
+  briefly a page without one.
+
 Settled with package 6a-1a (linking a page from an entry removed):
 
 - **6a-1 is split.** 6a-1a removes entries that point at a page and
@@ -1569,11 +1605,19 @@ its tests take over what they keep of the spike's.
   `rename_property`, `set_property_value`, `remove_property_by_id`,
   `properties_by_id`, `project_by_name`; `declare_page`,
   `reads_properties_by_id`, `oldest_property_id`, `plan_write_by_id`,
-  `write_by_id`.
-- `web/src/lib/api/wasm.ts` — `declarePage`, `createProperty`,
-  `renameProperty`, `setPropertyValue`, `removePropertyById`,
-  `propertiesById`, `projectPropertiesByName`, `trimPropertyName`,
-  `derivedPropertyId` (l).
+  `write_by_id`; `PAGES_BY_ID` and `declare_from_row` (6a-3b).
+- The loaders that declare a page (6a-3b): `stored_document` and
+  `with_pages_by_id` in `src/adapters/postgres.rs`, `declared` in
+  `src/adapters/memory.rs`, `loaded_copy` in
+  `src/adapters/document_cache.rs`, `LoadedDocument` and
+  `plan_batch_document` in `src/ports/repository.rs`.
+- `web/src/lib/api/wasm.ts` — `declarePage`, `readsPropertiesById`,
+  `createProperty`, `renameProperty`, `setPropertyValue`,
+  `removePropertyById`, `propertiesById`, `projectPropertiesByName`,
+  `trimPropertyName`, `derivedPropertyId` (l);
+  `web/src/lib/api/pagePropertyWrites.ts` — `writePageProperty`,
+  `removePageProperty`, the one way a page's property is written by name
+  (6a-3b).
 - `src/rich_text.rs`, the `richText*` exports of `mod wasm`, and their
   wrappers in `web/src/lib/api/wasm.ts` — the format through WASM;
   `crates/planrs-richtext/src/json.rs` — JSON text read as a tree.
