@@ -162,8 +162,15 @@ fn every_fixture_stored_in_yrs_reads_as_its_tree() {
         .collect();
     names.sort();
     assert!(names.len() > 100, "the fixtures are found");
+    // The deepest fixtures nest past serde_json's default limit of 127
+    // levels; they are trusted, and read as written (`2.0` stays a double).
     let json = |file: String| -> Value {
-        serde_json::from_str(&fs::read_to_string(fixtures().join(file)).unwrap()).unwrap()
+        let text = fs::read_to_string(fixtures().join(file)).unwrap();
+        let mut reader = serde_json::Deserializer::from_str(&text);
+        reader.disable_recursion_limit();
+        let value = serde::Deserialize::deserialize(&mut reader).unwrap();
+        reader.end().unwrap();
+        value
     };
     for name in names {
         let meta = json(format!("{name}.meta.json"));
