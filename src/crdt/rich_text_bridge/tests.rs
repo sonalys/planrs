@@ -332,13 +332,16 @@ impl yrs::block::Prelim for MixedAny {
     fn integrate(self, _txn: &mut TransactionMut<'_>, _inner_ref: yrs::branch::BranchPtr) {}
 }
 
+/// Adds content to a text that holds "ab".
+type AddContent = fn(&mut TransactionMut<'_>, &yrs::XmlTextRef);
+
 // DR-0068 (b), "Notes for the bridge": a strict read takes a text only
 // when every position of it is a string's byte. An embed holding a string
 // shows in the delta as a string, and plain content the delta leaves out
 // takes positions; neither is read strictly, however their counts balance.
 #[test]
 fn a_strict_read_refuses_a_text_holding_anything_but_strings() {
-    let cases: [(&str, fn(&mut TransactionMut<'_>, &yrs::XmlTextRef)); 3] = [
+    let cases: [(&str, AddContent); 3] = [
         ("an embed of \"xy\" and one of \"\"", |txn, text| {
             text.insert_embed(txn, 1, Any::String("xy".into()));
             text.insert_embed(txn, 1, Any::String("".into()));
@@ -859,12 +862,12 @@ fn a_refused_write_leaves_nothing_pending() {
     // Edits worked out against a tree the unit no longer reads as.
     let mut older = before.clone();
     older.pop();
-    let stale = vec![Edit::RemoveNodes {
+    let remove_first = vec![Edit::RemoveNodes {
         parent: vec![],
         index: 0,
         count: 1,
     }];
-    let result = write_edits(&mut doc.transact_mut(), &unit, &older, &stale);
+    let result = write_edits(&mut doc.transact_mut(), &unit, &older, &remove_first);
     refused(result, WriteError::Stale);
 
     // A misfit unit: an embed in its text refuses every write.
