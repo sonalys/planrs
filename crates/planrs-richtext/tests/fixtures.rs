@@ -1041,6 +1041,32 @@ fn definitions() -> Vec<Fixture> {
             r#"<_-x-m x-a="1"><p>x</p></_-x-m>"#,
         )
         .not_canonical(),
+        // Whitespace-only text inside a mark where the element around the
+        // mark holds inline content, or is one the format does not list,
+        // is text, kept and marked.
+        value("whitespace-in-mark-kept", "<p><b> </b></p>"),
+        value(
+            "unknown-element-whitespace-in-mark-kept",
+            "<x-block><b> </b></x-block>",
+        )
+        .not_canonical(),
+        // A marked whitespace run between blocks: raw, it is formatting
+        // and not read; as character references, it is loose text carrying
+        // the mark, a misfit.
+        value(
+            "tolerated-marked-whitespace-between-blocks",
+            "<p>a</p><b> </b><p>b</p><i>\n\t</i><p>c</p>",
+        ),
+        value(
+            "misfit-marked-whitespace-run-between-blocks",
+            "<p>a</p><b>&#x20;&#x9;</b><p>b</p>",
+        )
+        .not_canonical(),
+        // A mark around list items spans the text inside them.
+        value(
+            "tolerated-mark-around-list-items",
+            r#"<ul><b><li><p>x</p></li><li><p>y</p></li></b></ul><ol start="1"><i><li><p>z</p></li></i></ol>"#,
+        ),
         // A mark of the wrong type over blocks reads as no mark, whatever
         // it spans.
         value(

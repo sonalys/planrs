@@ -1,0 +1,75 @@
+[
+  {
+    "children": [
+      {
+        "children": [
+          {
+            "children": [
+              {
+                "text": [
+                  {
+                    "attributes": {
+                      "b": {}
+                    },
+                    "insert": "x"
+                  }
+                ]
+              }
+            ],
+            "element": "p"
+          }
+        ],
+        "element": "li"
+      },
+      {
+        "children": [
+          {
+            "children": [
+              {
+                "text": [
+                  {
+                    "attributes": {
+                      "b": {}
+                    },
+                    "insert": "y"
+                  }
+                ]
+              }
+            ],
+            "element": "p"
+          }
+        ],
+        "element": "li"
+      }
+    ],
+    "element": "ul"
+  },
+  {
+    "attrs": {
+      "start": 1
+    },
+    "children": [
+      {
+        "children": [
+          {
+            "children": [
+              {
+                "text": [
+                  {
+                    "attributes": {
+                      "i": {}
+                    },
+                    "insert": "z"
+                  }
+                ]
+              }
+            ],
+            "element": "p"
+          }
+        ],
+        "element": "li"
+      }
+    ],
+    "element": "ol"
+  }
+]
