@@ -177,6 +177,9 @@ remain references.
 - **FR-CHECK-012** When a checklist label is mapped to a document reference,
   the system shall render and copy it as a reference to the original target,
   subject to access, and shall keep the mapped value out of inline text editing.
+  *Withdrawn with `FR-CHECK-089` (DR-0068): only a document entry's label
+  could be mapped to a property holding a reference; an entry block's label
+  is rich text, whose nested references stay references (`FR-CHECK-003`).*
 - **FR-CHECK-013** When a pointer press on a checklist label ends without
   crossing an editor boundary, the system shall keep that entry in place and
   place the caret in the label that was pressed.
@@ -608,9 +611,8 @@ A checklist stored in a list document before is reset, not converted
   (only the pasted entries go) and a paste into the page text that made a
   checklist block (the block goes with its entries, and redo brings both
   back; `pasteChecklistSection`).
-- `FR-CHECK-012` — `checklist.test.ts` covers mapped reference and text values;
-  `ChecklistBlock.clipboard.browser.test.ts` covers copying a mapped reference
-  from the read-only label editor.
+- `FR-CHECK-012` — withdrawn with `FR-CHECK-089`; its `checklist.test.ts`
+  case went with the mapped labels it covered.
 - `FR-CHECK-013` — `PageSections.selection.browser.test.ts` clicks a label in
   the single page root, asserts the row's top edge does not move, and types into
   that label.

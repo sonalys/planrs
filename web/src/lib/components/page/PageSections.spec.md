@@ -108,7 +108,9 @@ that cannot be drawn costs.
   unchanged. For a checklist stored in a list document, the system shall
   clone its list and entry documents, keep the source author as creator,
   and copy the source access grants, and a writer without write access to
-  the source shall not unlink it. For a checklist of entry blocks (DR-0060),
+  the source shall not unlink it. *That clause is withdrawn with
+  `FR-CHECK-089` (DR-0068): a list document is not read (`FR-CHECK-090`).*
+  For a checklist of entry blocks (DR-0060),
   the copies become entries of this page with no grants of their own, so
   read access to the source and write access to this page suffice, and only
   a view that is a block of the page offers it. The unlink action is offered

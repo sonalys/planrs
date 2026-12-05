@@ -227,8 +227,11 @@ describe('the documents the canvases of a page name', () => {
       vi.advanceTimersByTime(200)
       stop()
       expect(offlineState.offlineDependencyIds).toEqual(
-        expect.arrayContaining([list, viewed]),
+        expect.arrayContaining([viewed]),
       )
+      // FR-CHECK-090: a list document an old checklist object names is
+      // not read.
+      expect(offlineState.offlineDependencyIds).not.toContain(list)
     } finally {
       vi.useRealTimers()
     }

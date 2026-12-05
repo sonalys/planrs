@@ -10,7 +10,6 @@ import type { ViewSourceEditorState } from '@/lib/table/tableEditors'
 import {
   accessState,
   canReadReference,
-  canWriteReference,
   requirePageWrite,
 } from './access.svelte'
 import { canvasVirtualSections } from './canvasSections.svelte'
@@ -300,28 +299,24 @@ function viewEditorLink(editor: ViewSourceEditorState): ViewBlockConfig | null {
 }
 
 /**
- * FR-SECTION-014: unlinking is offered while the view shows a checklist. A
- * checklist stored in a list document is cloned, which takes write access to
- * the list. A checklist of entry blocks (DR-0060) is copied from what the
- * view reads into this page's own blocks, which takes reading the viewed page
- * and writing this one, and a page block to hold the entries: a view on a
- * canvas is not offered it.
+ * FR-SECTION-014: unlinking is offered while the view shows a checklist. Its
+ * entry blocks (DR-0060) are copied from what the view reads into this
+ * page's own blocks, which takes reading the viewed page and writing this
+ * one, and a page block to hold the entries: a view on a canvas is not
+ * offered it.
  */
 export function viewSourceCanUnlink(editor: ViewSourceEditorState): boolean {
   const link = viewEditorLink(editor)
   if (!link) return false
   const target = viewSourceBlock(link.$ref, link.block)
   if (target?.type !== 'checklist') return false
-  if (!target.checklist) {
-    return (
-      accessState.pageCanWrite &&
-      canReadReference(link.$ref) &&
-      pageSectionsState.pageSections.some(
-        (section) => section.id === editor.sectionId,
-      )
+  return (
+    accessState.pageCanWrite &&
+    canReadReference(link.$ref) &&
+    pageSectionsState.pageSections.some(
+      (section) => section.id === editor.sectionId,
     )
-  }
-  return canWriteReference(target.checklist.$ref)
+  )
 }
 
 /**

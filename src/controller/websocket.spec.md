@@ -147,11 +147,14 @@ then the chunk's bytes.
   generated codec differs from what the definition produces. Measured by
   `make wire-check` (in `make check` and CI).
 - **NFR-WS-004** The number of frames the browser sends to open a page shall
-  not grow with the number of its checklist entries, table rows, or the
-  documents those link to, up to the frame limit (about 3,000 subscriptions
-  in one frame). It grows only with how many link levels the page has: the
-  page, the documents its blocks name, and the documents those name
-  (`DR-0053`).
+  not grow with the number of its table rows, or the documents those link
+  to, up to the frame limit (about 3,000 subscriptions in one frame). It
+  grows only with how many link levels the page has: the page, the
+  documents its blocks name, and the documents those name (`DR-0053`).
+  *Its clause on checklist entries, and the access model that decided a
+  checklist's document entries at once, are withdrawn with `FR-CHECK-089`
+  (DR-0068 package 6a-1b): no entry is a document left, so a checklist's
+  entries come with its page and open no subscription.*
 - **NFR-WS-005** For the consecutive `subscribe` messages of one frame, the
   server shall read the documents' summaries, the member's grants, the
   documents' ancestors, and the documents themselves with a number of
@@ -228,9 +231,7 @@ then the chunk's bytes.
   in `src/controller/tests.rs`; `a_document_that_does_not_decode_fails_alone_in_a_batch`
   in `src/adapters/document_cache.rs`; the undecodable row of
   `summaries_and_documents_are_read_as_a_batch` in `tests/postgres_repository.rs`.
-- `NFR-WS-004` — `web/src/lib/app/blockChecklists.svelte.test.ts` (a
-  checklist reads its entries from their subscriptions and reads no entry's
-  state), `web/src/lib/app/offline.svelte.test.ts` (`FR-SYNC-042`), and the
+- `NFR-WS-004` — `web/src/lib/app/offline.svelte.test.ts` (`FR-SYNC-042`), and the
   "messages sent together" suite above; verified in the running app on a page
   with a 300-entry checklist and a 200-row table (DR-0053 has the numbers).
 - `NFR-WS-005` — `a_frame_of_subscriptions_reads_storage_a_fixed_number_of_times`

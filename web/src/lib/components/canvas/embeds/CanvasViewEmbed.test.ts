@@ -33,6 +33,7 @@ vi.mock('@/lib/app/viewSources.svelte', () => ({
     }
   },
   viewSourceSectionContent: () => null,
+  viewSourceBlocksInside: () => [],
 }))
 vi.mock('@/lib/app/canvasViewObjects.svelte', () => ({
   openCanvasViewPicker: (objectId: string, view: unknown) => {
@@ -203,11 +204,7 @@ describe('view object with a source', () => {
     const block = newSectionId()
     fake.targets[block] = {
       status: 'ready',
-      block: {
-        id: block,
-        type: 'checklist',
-        checklist: { $ref: newDocumentId() },
-      },
+      block: { id: block, type: 'checklist' },
       content: null,
     }
     const { container } = render(CanvasViewEmbed, {

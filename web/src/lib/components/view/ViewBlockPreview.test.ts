@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/svelte'
+import { render, waitFor } from '@testing-library/svelte'
 import { flushSync } from 'svelte'
 import { SvelteMap } from 'svelte/reactivity'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,7 +8,6 @@ import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import ViewBlockPreview from './ViewBlockPreview.svelte'
 import {
   loadCanvasPreview,
-  loadChecklistPreview,
   loadEntryChecklistPreview,
   loadTablePreview,
   type PreviewMark,
@@ -35,7 +34,6 @@ vi.mock('@/lib/app/viewSources.svelte', async () => {
 
 vi.mock('./viewPreviews', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./viewPreviews')>()),
-  loadChecklistPreview: vi.fn(),
   loadEntryChecklistPreview: vi.fn(),
   loadTablePreview: vi.fn(),
   loadCanvasPreview: vi.fn(),
@@ -80,7 +78,6 @@ function previewMarking(props: Record<string, unknown>, first?: PreviewMark) {
 beforeEach(() => {
   contents.clear()
   inside.blocks?.clear()
-  vi.mocked(loadChecklistPreview).mockReset()
   vi.mocked(loadEntryChecklistPreview).mockReset()
   vi.mocked(loadTablePreview).mockReset()
   vi.mocked(loadCanvasPreview).mockReset()
@@ -146,41 +143,6 @@ describe('ViewBlockPreview', () => {
     )
   })
 
-  // FR-SECTION-078
-  it('shows a checklist’s first entries and how many more there are', async () => {
-    vi.mocked(loadChecklistPreview).mockResolvedValue({
-      entries: [
-        { id: id(10), label: 'Buy milk', done: true },
-        { id: id(11), label: 'Call Ana', done: false },
-      ],
-      total: 7,
-    })
-    const { container } = preview({
-      id: 'c1' as SectionId,
-      type: 'checklist',
-      checklist: { $ref: id(9) },
-    })
-
-    expect(container.querySelector('.skeleton')).not.toBeNull()
-    await waitFor(() =>
-      expect(container.querySelectorAll('.view-block-entry')).toHaveLength(2),
-    )
-    expect(loadChecklistPreview).toHaveBeenCalledWith(PAGE, id(9))
-    const [first, second] = container.querySelectorAll('.view-block-entry')
-    expect(first).toHaveClass('done')
-    expect(first).toHaveTextContent('Buy milk')
-    expect(second).not.toHaveClass('done')
-    expect(container.querySelector('.view-block-more')).toHaveTextContent(
-      '+5 more',
-    )
-    expect(container.querySelector('.view-block-caption')).toHaveTextContent(
-      'Checklist 7 entries',
-    )
-    expect(screen.getByText('Buy milk, Call Ana')).toHaveClass(
-      'view-block-summary',
-    )
-  })
-
   // FR-SECTION-117
   it('previews a checklist whose entries are blocks of its page, and follows a change to them', async () => {
     const entry = (id: string, label: string, checked = false): CoreBlock => ({
@@ -206,7 +168,6 @@ describe('ViewBlockPreview', () => {
     await waitFor(() =>
       expect(container.querySelectorAll('.view-block-entry')).toHaveLength(2),
     )
-    expect(loadChecklistPreview).not.toHaveBeenCalled()
     expect(loadEntryChecklistPreview).toHaveBeenLastCalledWith(first)
     const labels = () =>
       Array.from(container.querySelectorAll('.view-block-entry'), (row) => [

@@ -20,7 +20,6 @@
     type CanvasPreview,
     type ChecklistPreview,
     loadCanvasPreview,
-    loadChecklistPreview,
     loadEntryChecklistPreview,
     loadTablePreview,
     type HeldValues,
@@ -84,15 +83,10 @@
   ): Promise<Loaded> | null {
     // A view's preview is read with the loaders' own limits.
     const limited = limit ? ([limit] as const) : ([] as const)
-    if (current.type === 'checklist' && current.checklist?.$ref) {
-      // A checklist that names a list document of its own.
-      return loadChecklistPreview(page, current.checklist.$ref, ...limited).then(
-        (value) => ({ kind: 'checklist', value }),
-      )
-    }
     if (current.type === 'checklist') {
       // FR-SECTION-117: its entries are blocks of its page (DR-0060), read
-      // live with the page; a change to them reads the preview again.
+      // live with the page; a change to them reads the preview again. A
+      // list document it names is not read (FR-CHECK-090).
       return loadEntryChecklistPreview(
         held ?? viewSourceBlocksInside(page, current.id),
         ...limited,

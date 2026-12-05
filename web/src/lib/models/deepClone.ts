@@ -21,20 +21,18 @@ import {
 import { isDocumentId, type DocumentId } from './ids'
 import { partSource } from './properties'
 import { remapTableRows } from './tableClone'
-import type {
-  PageSectionEntry,
-  ReferenceAnnotation,
-} from './types'
+import type { PageSectionEntry } from './types'
 
 /**
  * Plan a copy of a page together with the documents that exist only as parts
- * of it (FR-DOC-011): its checklist entries, the list of each checklist block
- * with its entries (FR-CHECK-054), and the rows of its tables. Each of those gets
- * its own copy, so the duplicate shares nothing editable with the original.
- * Pages that the original merely links to are left shared. A checklist whose
- * entries are blocks of the page (DR-0060) needs nothing here: its entries
+ * of it (FR-DOC-011): the rows of its tables and the objects of its
+ * canvases. Each of those gets its own copy, so the duplicate shares nothing
+ * editable with the original. Pages that the original merely links to are
+ * left shared. A checklist's entries are blocks of the page (DR-0060): they
  * come with the page's state (FR-CHECK-048), one stored pointing at a page
- * among them, read there as a plain entry too (FR-CHECK-092).
+ * among them, read there as a plain entry too (FR-CHECK-092). A list
+ * document a checklist stored before names is not read or copied
+ * (FR-CHECK-090).
  *
  * A document is a part of the one it is placed under, and of no other
  * (DR-0023): a view of another page's checklist is a link. A table row also
@@ -72,16 +70,6 @@ function merged(updates: Uint8Array[]): Uint8Array | undefined {
   return present.length === 1 ? present[0] : Y.mergeUpdates(present)
 }
 
-function annotationsOf(value: unknown): ReferenceAnnotation[] {
-  if (!Array.isArray(value)) return []
-  return value.filter(
-    (entry): entry is ReferenceAnnotation =>
-      typeof entry === 'object' &&
-      entry !== null &&
-      typeof (entry as { $ref?: unknown }).$ref === 'string',
-  )
-}
-
 /**
  * Copies documents that are parts of `from` (DR-0023) as parts of `to`.
  * `copies` maps each original to its copy, starting with `from` itself;
@@ -117,26 +105,6 @@ function partCopier(
     return operation
   }
   /**
-   * FR-CHECK-048: clone the entries placed under `list`. An entry that points
-   * at another page is a link and keeps pointing at it (FR-CHECK-050).
-   */
-  const cloneEntries = async (
-    annotations: ReferenceAnnotation[],
-    list: DocumentId,
-  ): Promise<ReferenceAnnotation[]> => {
-    const refs = annotations
-      .map((annotation): string => annotation.$ref)
-      .filter(isDocumentId)
-    const parents = await Promise.all(refs.map((ref) => reader.parentOf(ref)))
-    for (const [index, ref] of refs.entries()) {
-      if (parents[index] === list && !copies.has(ref)) clonePart(ref, list)
-    }
-    return annotations.map((annotation) => ({
-      ...annotation,
-      $ref: copyOf(annotation.$ref) as DocumentId,
-    }))
-  }
-  /**
    * FR-TABLE-061: clone the rows made for the table `block` of `from`. A row
    * that is a page of its own, or was made for another table, is a link.
    * `renamed` is the table the copies are made for, when it is not `block`
@@ -165,49 +133,6 @@ function partCopier(
       if (update) operation.update = update
     }
     return true
-  }
-  /**
-   * FR-CHECK-048, FR-CHECK-054: clone the list of a checklist with its
-   * entries, when the list is placed under `from`. Resolves to what the
-   * copy of a block naming the list names: the list's copy, or the list
-   * itself when it is not a part of `from` (a link). Null when the list
-   * cannot be read: a copy that kept showing the original's list would not
-   * be a copy. With `owner`, the list of a checklist object: it is a part
-   * only when its `source` names that object (FR-CANVAS-186, FR-CANVAS-187).
-   */
-  const cloneList = async (
-    listId: DocumentId,
-    owner?: DocumentId,
-  ): Promise<string | null> => {
-    // A second block naming a list that was already copied.
-    const earlier = copies.get(listId)
-    if (earlier) return earlier
-    // DR-0023: only a list placed under `from` is a part of it.
-    if ((await reader.parentOf(listId)) !== from) return listId
-    const listState = await reader.state(listId)
-    if (!listState) return null
-    const list = new WasmCrdtDocument()
-    list.loadSnapshot(listState)
-    const snapshot = parseSnapshot(list)
-    if (owner !== undefined && partSource(snapshot.properties) !== owner) {
-      return listId
-    }
-    // The list goes before its entries: it is their parent.
-    const operation = clonePart(listId, from)
-    const copied = await cloneEntries(
-      annotationsOf(snapshot.sections.checklist),
-      listId,
-    )
-    // A list made for a block object names the object's copy.
-    const source = partSource(snapshot.properties)
-    const update = merged([
-      list.setSection('checklist', JSON.stringify(copied)),
-      ...(source !== null && copies.has(source)
-        ? [list.setProperty('source', JSON.stringify(copyOf(source)))]
-        : []),
-    ])
-    if (update) operation.update = update
-    return operation.id
   }
   /**
    * FR-CANVAS-187: copy the documents that are parts of block object
@@ -241,9 +166,7 @@ function partCopier(
     copies,
     children,
     copyOf,
-    cloneEntries,
     cloneRows,
-    cloneList,
     cloneBlockParts,
   }
 }
@@ -268,14 +191,6 @@ export async function planDeepClone(
   if (input.rootTitle !== undefined) {
     updates.push(root.setProperty('title', JSON.stringify(input.rootTitle)))
   }
-  const ownList = annotationsOf(snapshot.sections.checklist)
-  if (ownList.length > 0) {
-    const copied = await parts.cloneEntries(ownList, input.rootId)
-    if (copied.some((entry, index) => entry.$ref !== ownList[index]?.$ref)) {
-      updates.push(root.setSection('checklist', JSON.stringify(copied)))
-    }
-  }
-
   const blocks: readonly unknown[] = snapshot.blocks ?? []
   for (const [index, stored] of blocks.entries()) {
     // DR-0067: each block is read as the app draws it, a name holding
@@ -283,26 +198,6 @@ export async function planDeepClone(
     // other name as stored.
     const block = normalizePageBlock(stored)
     if (!block) continue
-    // FR-CHECK-048, FR-CHECK-054: a checklist block's list is a part of the
-    // page, so the copy gets a list of its own. A view is a link to another
-    // page's content and is never cloned (FR-CHECK-049).
-    if (block.type === 'checklist' && block.checklist) {
-      const listId = block.checklist.$ref
-      if (!isDocumentId(listId)) continue
-      const list = await parts.cloneList(listId)
-      if (list === null) return null
-      if (list === listId) continue
-      updates.push(
-        root.setPageBlock(
-          index,
-          JSON.stringify({
-            ...(stored as PageSectionEntry),
-            checklist: { $ref: list },
-          }),
-        ),
-      )
-      continue
-    }
     if (block.type === 'table' && block.table) {
       const table = block.table
       const read = await parts.cloneRows(

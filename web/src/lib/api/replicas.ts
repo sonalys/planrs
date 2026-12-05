@@ -27,7 +27,7 @@ import { encodeCreationContent, queueLocalCreation } from './workspaceSocket'
  */
 
 /** A write to a replica: its pending record and the server's answer. */
-export interface ReplicaWrite {
+interface ReplicaWrite {
   /** The key of the stored update, or null when the change wrote nothing. */
   key: string | null
   /**
