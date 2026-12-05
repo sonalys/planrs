@@ -1461,9 +1461,14 @@ requirements stay proposed):
 - **The root.** `LABELS_ROOT` (`text:labels`) in `src/crdt.rs`: `label`
   elements naming their entry by `id`, each holding its rich text in one
   `doc`. The update skim knows no root by name and takes it by its kind,
-  as every `text:` root (`src/update_skim.rs`'s test); `MAX_ROOTS` is a
-  count and is unchanged. The core makes the root in every document it
-  builds, as it makes its other roots, to observe it.
+  as every `text:` root (`src/update_skim.rs`'s test). The core makes the
+  root in every document it builds, as it makes its other roots, to
+  observe it; `MAX_ROOTS` is unchanged, but that root counts toward it, so
+  a document holds one root fewer of its own content than before.
+  Children are read as the bridge reads them (`children_of`), since
+  `XmlFragment::children` stops at the first child that is no element and
+  no text: a foreign client's value or map in the root, or in a label,
+  hides no label and no `doc` after it.
 - **Readers take a label from the root whenever it has one**, so they read
   as before while it is empty. An entry's label is the plain text
   (`planrs_richtext::plain_text`) of the first `label` naming it
@@ -1503,28 +1508,47 @@ requirements stay proposed):
   not list refuses the write before anything is written (`FR-CHECK-083`).
   An added entry gets its label in the same update (`FR-CHECK-085`): the
   text its `label` names as plain text, in place of the field, or, naming
-  none, an empty `doc` (the `labels-label` fixture's empty label).
+  none, an empty `doc` (the `labels-label` fixture's empty label). An entry
+  added under an id the root already has a label for takes that label (its
+  text written over it, or the label kept when it names none; no second
+  label is made), and one naming text over a label the format does not
+  list is refused before anything is written (`adds_labels`).
   Removing blocks removes every label naming them in the same transaction
-  (`remove_in`, `FR-CHECK-080`); this runs unflagged, since there is
-  nothing to remove before 5d.
-- **Bridge writes are guarded as `apply_update`.** The transaction is held
-  in `ManuallyDrop` and the bridge write runs in `catch_unwind`; on a panic
-  or any error of it the transaction is left behind, never committed, and
-  the document rebuilt from its state before the write, keeping the
-  copy's local changes, views, page, and update recorder
-  (`rebuild_keeping`, which `apply_update`'s refusal now shares). The
-  whole write is refused: an automation run's other writes are not kept.
-  The state is encoded for this only when a label is written.
+  (`remove_in`, `FR-CHECK-080`), each run of adjacent labels at once; this
+  runs unflagged, since there is nothing to remove before 5d.
+- **Bridge writes are guarded as `apply_update`.** A write that may write a
+  label (an automation run writing one; an add of an entry the document
+  does not show yet, with the flag on) first takes in the copy's own
+  changes, holds its transaction in `ManuallyDrop`, and runs whole in
+  `catch_unwind`, so a panic anywhere in it, not only in the bridge,
+  commits nothing. On a panic or an error the transaction is left behind,
+  never committed, and the document rebuilt from its state before the
+  write, keeping the copy's local changes, views, page, and update
+  recorder (`rebuild_keeping`, which `apply_update`'s refusal now shares).
+  The whole write is refused: an automation run's other writes are not
+  kept. Any other write runs in a plain transaction as before, which a
+  panic commits as it unwinds, so no write lock is ever left held. The
+  state is encoded only for a guarded write.
 - **Left for 5d.** Flipping `LABELS_IN_ROOT`; a block's other writers of
   `label` (`set_block_fields`, `patch_block`, a retype to or from an entry)
   still write the field, which a label in the root hides; the web's
   readers of `LocalChanges::labels`; the undo re-add of an entry with its
-  label's rich text (the add takes plain text). The labels root's
-  projection reads every label on each change taken in; 5e measures it.
+  label's rich text (the add takes plain text). An old client that sets an
+  entry's field concurrently with its first edit into the root leaves that
+  field as an orphan no reader takes while the label is in the root.
+- **Costs, for 5e to measure.** The labels root's projection reads every
+  label on each change taken in, and `blocks_inside` and `get_page_blocks`
+  read every label on each call; a lookup of one label (`label_element`)
+  lists the root's children once; a removal costs one Yrs call per run of
+  adjacent labels, so a scattered removal of k labels is O(k·n); a guarded
+  write encodes the whole state first.
 - **Evidence:** `src/crdt.rs`'s tests from
   `a_label_is_read_from_the_labels_root_and_the_field_otherwise` to
-  `a_mention_in_a_root_label_is_found`, and every earlier test unchanged
-  with the flag off.
+  `a_mention_in_a_root_label_is_found`, the guard's
+  (`a_panic_in_an_unguarded_write_leaves_the_document_usable`,
+  `a_panic_in_a_guarded_add_discards_it`,
+  `a_discarded_write_keeps_the_copys_own_state`), and every earlier test
+  unchanged with the flag off.
 
 ## Consequences
 
