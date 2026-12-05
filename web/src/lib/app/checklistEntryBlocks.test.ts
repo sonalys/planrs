@@ -217,6 +217,44 @@ describe('a checklist whose entries are blocks of the page', () => {
   })
 })
 
+describe('a checklist of a list document stored before', () => {
+  // FR-CHECK-090, FR-CHECK-089
+  it('shows the entry blocks inside it, none at first, adds one inside it, and makes no document', async () => {
+    const document = new WasmCrdtDocument()
+    document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
+    document.insertPageBlock(
+      0,
+      JSON.stringify({
+        id: checklist,
+        type: 'checklist',
+        checklist: { $ref: newDocumentId() },
+      }),
+    )
+    const copy = copyOf(document)
+    open(copy)
+    const batch = vi.spyOn(workspace, 'applyDocumentBatch')
+    expect(blockChecklistItems(checklist)).toEqual([])
+
+    checklistEntriesState.checklistDraft = {
+      key: 'draft',
+      label: '',
+      creating: false,
+      afterTargetId: null,
+      indent: 0,
+      sectionId: checklist,
+    }
+    handleChecklistDraftEnter(checklist, '<p>New</p>')
+
+    await vi.waitFor(() => expect(labels(copy)).toEqual(['<p>New</p>']))
+    expect(blockChecklistItems(checklist).map((item) => item.label)).toEqual([
+      '<p>New</p>',
+    ])
+    expect(made.local).toBe(0)
+    expect(batch).not.toHaveBeenCalled()
+    batch.mockRestore()
+  })
+})
+
 describe('a canvas checklist object', () => {
   /**
    * A page holding a canvas that lists checklist object `object`, stored as
