@@ -851,6 +851,19 @@ Settled with package 3 (the format through WASM):
   WebAssembly plugins), which changes the absolute sizes; the growth was
   not measured again after the rebase. No ceiling is set; this records it.
 
+Settled with package 5a (the freeze checklist, before package 5 makes the
+manifest append-only; no wire bump, no change users see), each item from
+the last fixture review done: a test that the vocabulary adopts no name
+`names.json`'s `reserved` rules out (`x-`, an escaped spelling, a name both
+an element's and a mark's, `--` in a mark key), whose text now names a
+mark named like an element too; `is_inline` and `conform_inline` dispatch
+by an element's kind, as `is_block` and `is_line_break` do, no fixture
+changing; fixtures of a mark over whitespace and blocks, over loose text
+and a block, over an unlisted element, and of a wrong-typed mark over
+blocks; `from_stored_json` reading a hostile `Value` nested 100,000 levels
+on a small stack; and the web parity schema's constraints (the schema
+bullet above).
+
 ### (j) Wire versions
 
 Each package that changes the stored layout (a root added or renamed, a
