@@ -336,6 +336,13 @@ export function derivedPropertyId(page_id: string, name: string): string;
 export function localCredentialVerifier(password: string, salt: string): string;
 
 /**
+ * Whether the loaders declare a page's document the page it is
+ * (DR-0068 6a-3b): [`super::PAGES_BY_ID`], so a page the browser
+ * builds is declared as the server will read it.
+ */
+export function pagesById(): boolean;
+
+/**
  * DR-0068 (b): what a tree reads as in the format, or why its JSON is
  * not read, as JSON: see [`crate::rich_text::conform`].
  */
@@ -456,6 +463,7 @@ export interface InitOutput {
     readonly createdproperty_update: (a: number, b: number) => void;
     readonly derivedPropertyId: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly pagesById: () => number;
     readonly richTextConform: (a: number, b: number, c: number) => void;
     readonly richTextFromPmJson: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly richTextIsCanonicalV1: (a: number, b: number, c: number, d: number, e: number) => void;

@@ -5716,6 +5716,19 @@ mod wasm {
         super::trim_property_name(name).to_owned()
     }
 
+    /// Whether the loaders declare a page's document the page it is
+    /// (DR-0068 6a-3b): [`super::PAGES_BY_ID`], so a page the browser
+    /// builds is declared as the server will read it.
+    #[wasm_bindgen(js_name = pagesById)]
+    #[must_use]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn pages_by_id() -> bool {
+        super::PAGES_BY_ID
+    }
+
     /// The id a create of `name` on the page `page_id` derives (DR-0068
     /// (l)): see [`super::derived_property_id`].
     #[wasm_bindgen(js_name = derivedPropertyId)]

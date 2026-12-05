@@ -15,6 +15,7 @@ export const createdproperty_id: (a: number, b: number) => void;
 export const createdproperty_update: (a: number, b: number) => void;
 export const derivedPropertyId: (a: number, b: number, c: number, d: number, e: number) => void;
 export const localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
+export const pagesById: () => number;
 export const richTextConform: (a: number, b: number, c: number) => void;
 export const richTextFromPmJson: (a: number, b: number, c: number, d: number, e: number) => void;
 export const richTextIsCanonicalV1: (a: number, b: number, c: number, d: number, e: number) => void;

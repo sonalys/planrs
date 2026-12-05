@@ -1,5 +1,5 @@
 import { writePageProperty } from '@/lib/api/pagePropertyWrites'
-import { WasmCrdtDocument } from '@/lib/api/wasm'
+import { declarePage, pagesById, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { RelationMutation } from '@/lib/api/workspaceQueue'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import type { CanvasValues } from './canvas'
@@ -30,6 +30,12 @@ export interface DemoWorkspaceOptions {
   pageContentType: string
   /** The sections a page document declares. */
   pageShape: Record<string, SectionType>
+  /**
+   * Whether a page is declared and its properties written by id, as the
+   * server reads them once it declares pages (DR-0068 6a-3b); the core's
+   * `pagesById()` when not given.
+   */
+  pagesById?: boolean
 }
 
 /**
@@ -235,6 +241,9 @@ class DemoPlanner {
       spec.id,
       { content_type: this.options.pageContentType, folder: spec.folder },
       (document) => {
+        if (this.options.pagesById ?? pagesById()) {
+          declarePage(document, spec.id)
+        }
         document.defineShape('page', JSON.stringify(this.options.pageShape))
         writePageProperty(
           document,

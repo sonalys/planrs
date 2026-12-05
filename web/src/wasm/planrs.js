@@ -2339,6 +2339,17 @@ export function localCredentialVerifier(password, salt) {
 }
 
 /**
+ * Whether the loaders declare a page's document the page it is
+ * (DR-0068 6a-3b): [`super::PAGES_BY_ID`], so a page the browser
+ * builds is declared as the server will read it.
+ * @returns {boolean}
+ */
+export function pagesById() {
+    const ret = wasm.pagesById();
+    return ret !== 0;
+}
+
+/**
  * DR-0068 (b): what a tree reads as in the format, or why its JSON is
  * not read, as JSON: see [`crate::rich_text::conform`].
  * @param {string} tree_json
