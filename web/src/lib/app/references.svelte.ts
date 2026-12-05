@@ -1,7 +1,7 @@
 import { loadedCopy } from '@/lib/api/pageDeclaration'
 import { readPageState } from '@/lib/api/documentSockets'
 import { DocumentSocket, type SubscriptionMode } from '@/lib/api/socket'
-import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import { errorText, parseSnapshot, type WasmCrdtDocument } from '@/lib/api/wasm'
 import { inertHtml, richTextToPlainText } from '@/lib/editor/richText'
 import { type DocumentId, isDocumentId, tryDocumentId } from '@/lib/models/ids'
 import {

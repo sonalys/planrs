@@ -18,7 +18,7 @@ import {
   errorText,
   parseSnapshot,
   readsPropertiesById,
-  WasmCrdtDocument,
+  type WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import {
   type AwarenessBlockSelection,

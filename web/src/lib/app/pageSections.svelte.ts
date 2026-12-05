@@ -6,7 +6,7 @@ import {
   errorText,
   parseSnapshot,
   readBlocksInside,
-  WasmCrdtDocument,
+  type WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import { canvasOrders, remappedArrowEnds } from '@/lib/models/canvas'
 import {
