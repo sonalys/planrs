@@ -18,10 +18,19 @@ use serde_json::Value;
 
 use crate::crdt::{CrdtDocument, STRUCTURAL_PROPERTY_KEYS};
 
-/// The keys of a document's row that only the row holds, kept when the
-/// row is rebuilt from the document: the structural keys, and a blob's
-/// `referrers` and `path`.
-const ROW_KEYS: [&str; 5] = ["content_type", "folder", "parent", "referrers", "path"];
+/// The keys of a blob's row that only the row holds, kept when the row is
+/// rebuilt from the document beside the structural keys: who refers to it
+/// and what the server recorded of its bytes (`FR-BLOB-004`,
+/// `FR-BLOB-007`). Another document's row keeps only the structural keys.
+const BLOB_ROW_KEYS: [&str; 7] = [
+    "referrers",
+    "path",
+    "state",
+    "media_type",
+    "size",
+    "sha256",
+    "name",
+];
 
 /// Leading bytes of a core snapshot. They sit outside the codec, so bytes in
 /// any other layout are refused before anything is decoded.
@@ -38,6 +47,10 @@ pub struct WorkspaceCore {
     pages_by_id: bool,
     graphql: LocalGraphql,
     documents: HashMap<String, CrdtDocument>,
+    /// The documents held whose rows an import replaced since their last
+    /// update: the next update rebuilds the row from the document, whatever
+    /// it changed.
+    rows_replaced: HashSet<String>,
     relations: Vec<ApiAccessRelation>,
     access: AccessControl,
     role: Role,
@@ -60,6 +73,7 @@ impl WorkspaceCore {
             pages_by_id: false,
             graphql: LocalGraphql::new(),
             documents: HashMap::new(),
+            rows_replaced: HashSet::new(),
             relations: Vec::new(),
             access: AccessControl::new(Role::Member, Vec::new(), []),
             role: Role::Member,
@@ -108,6 +122,10 @@ impl WorkspaceCore {
             })
             .collect::<Vec<_>>();
         self.graphql.replace_documents(document_inputs)?;
+        // Every row was replaced by the server's: the next update of a
+        // document held rebuilds its row from it, even one that changes no
+        // property.
+        self.rows_replaced = self.documents.keys().cloned().collect();
 
         // The projection answers document and folder queries only. Other
         // grants (a workspace admin's `system` relation, or a relation kind
@@ -149,17 +167,24 @@ impl WorkspaceCore {
         document
             .apply_update(update)
             .map_err(|error| error.to_string())?;
-        // The row is rebuilt only when the properties changed: the keys
-        // only the row holds (the structural keys, a blob's `referrers` and
-        // `path`), then the properties as the document reads them by name,
-        // so a property removed or renamed leaves the row (DR-0068 6a-3a).
-        let properties_json = if document.take_properties_changed() {
+        // The row is rebuilt only when the properties changed, or an import
+        // replaced it: the keys only the row holds (the structural keys, a
+        // blob's referrers and metadata), then the properties as the
+        // document reads them by name, so a property removed or renamed
+        // leaves the row (DR-0068 6a-3a).
+        let changed = document.take_properties_changed();
+        let replaced = self.rows_replaced.remove(document_id);
+        let properties_json = if changed || replaced {
             let properties = document
                 .get_properties()
                 .map_err(|error| error.to_string())?;
+            let blob = row.get("content_type").and_then(Value::as_str) == Some("blob");
             let mut next: serde_json::Map<String, Value> = row
                 .into_iter()
-                .filter(|(key, _)| ROW_KEYS.contains(&key.as_str()))
+                .filter(|(key, _)| {
+                    STRUCTURAL_PROPERTY_KEYS.contains(&key.as_str())
+                        || (blob && BLOB_ROW_KEYS.contains(&key.as_str()))
+                })
                 .collect();
             next.extend(
                 properties
@@ -242,6 +267,7 @@ impl WorkspaceCore {
         }
         self.graphql = graphql;
         self.documents = documents;
+        self.rows_replaced.clear();
         self.relations = snapshot.relations;
         self.role = Role::parse(&snapshot.role);
         self.offline_set = snapshot.offline_set;
@@ -759,6 +785,8 @@ mod tests {
         let mut summary = document(blob, "blob");
         summary.properties["referrers"] = json!([ROOT_FOLDER]);
         summary.properties["path"] = json!("ab12");
+        summary.properties["media_type"] = json!("image/png");
+        summary.properties["size"] = json!(3);
         let mut core = imported(&[summary]);
         let mut crdt = CrdtDocument::default();
         crdt.set_property("title", &json!("photo.png")).unwrap();
@@ -771,9 +799,71 @@ mod tests {
                 "content_type": "blob",
                 "folder": ROOT_FOLDER,
                 "referrers": [ROOT_FOLDER],
-                "path": "ab12"
+                "path": "ab12",
+                "media_type": "image/png",
+                "size": 3
             })
         );
+    }
+
+    // FR-SYNC-003 (DR-0068 6a-3a): another document's row keeps only the
+    // structural keys, so a `path` its document removed leaves the row.
+    #[test]
+    fn a_rebuilt_row_keeps_a_blobs_keys_only_for_a_blob() {
+        let page = DocumentId::new();
+        let mut summary = document(page, "page");
+        summary.properties["path"] = json!("stale");
+        summary.properties["referrers"] = json!([ROOT_FOLDER]);
+        let mut core = imported(&[summary]);
+        let mut crdt = CrdtDocument::default();
+        crdt.set_property("path", &json!("a/b")).unwrap();
+        core.apply_update(&page.to_string(), &crdt.encode_state())
+            .unwrap();
+        assert_eq!(row(&core, page)["path"], json!("a/b"));
+        assert!(row(&core, page).get("referrers").is_none());
+        let update = edit(&mut crdt, |crdt| crdt.remove_property("path").unwrap());
+        core.apply_update(&page.to_string(), &update).unwrap();
+        assert_eq!(
+            row(&core, page),
+            json!({ "content_type": "page", "folder": ROOT_FOLDER })
+        );
+    }
+
+    // FR-SYNC-003 (DR-0068 6a-3a): an import replaces the rows of the
+    // documents the core holds; the next update of one rebuilds its row
+    // from the document, even one that changes no property.
+    #[test]
+    fn an_import_makes_the_next_update_rebuild_the_row() {
+        let page = DocumentId::new();
+        let mut core = imported(&[document(page, "page")]);
+        let mut crdt = CrdtDocument::default();
+        crdt.set_property("title", &json!("Plan")).unwrap();
+        crdt.set_property("Status", &json!("Open")).unwrap();
+        core.apply_update(&page.to_string(), &crdt.encode_state())
+            .unwrap();
+        let mut stale = document(page, "page");
+        stale.properties["Gone"] = json!("x");
+        core.import_workspace(
+            &serde_json::to_string(&[stale]).unwrap(),
+            "[]",
+            "member",
+            "[]",
+        )
+        .unwrap();
+        assert_eq!(row(&core, page)["Gone"], json!("x"));
+        let update = edit(&mut crdt, |crdt| {
+            crdt.define_shape("page".into(), std::collections::BTreeMap::new())
+                .unwrap();
+        });
+        core.apply_update(&page.to_string(), &update).unwrap();
+        let rebuilt = json!({
+            "title": "Plan",
+            "Status": "Open",
+            "content_type": "page",
+            "folder": ROOT_FOLDER
+        });
+        assert_eq!(row(&core, page), rebuilt);
+        assert!(core.rows_replaced.is_empty());
     }
 
     // FR-PROP-094, FR-PROP-101 (DR-0068 6a-3a): with pages read by id, a
