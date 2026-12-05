@@ -406,16 +406,26 @@ as a field the item lacks. Every hidden name's places are mapped back
 - **The server recomputes a formula on a stored update** (question 10,
   package T3b). When the server stores an update from a member's device
   that changes a value a formula watches, it runs the formula on the stored
-  document as the automation's author, writing only the values that differ
-  from those the document holds, as one stored update; its write runs
-  nothing (`FR-AUTO-013`), and after a device's own run it usually writes
-  nothing. So two devices that each tick one of two tasks offline, each
-  writing Progress 50, leave Progress 100 once the server has stored both
-  updates; the server already evaluates parts of formulas on stored updates
-  for wake-ups. It recomputes only a formula that uses the page's values
-  alone, as it runs a schedule (`FR-AUTO-042`); one whose author can no
-  longer write the document writes nothing and is recorded as failed
-  (`FR-AUTO-022`). The devices' merge itself still runs nothing
+  document after that update as the automation's author, writing only the
+  values that differ from those the document holds, as one stored update;
+  its write runs nothing (`FR-AUTO-013`). So two devices that each tick one
+  of two tasks offline, each writing Progress 50, leave Progress 100 once
+  the server has stored both updates; the server already evaluates parts of
+  formulas on stored updates for wake-ups. It recomputes only a formula
+  that uses the page's values alone, as it runs a schedule (`FR-AUTO-042`),
+  and (choice 10, the lead's, for the user to confirm) only one whose
+  assignments read neither their own targets nor the time (`now`, `today`,
+  `time.now()`, `time.since`, `time.till`): such a formula's result depends
+  only on the page's watched values, so the recomputation is idempotent
+  and writes nothing after a device's own run. A formula reading its own
+  target (`else { #Priority }`, question 4) or the time could otherwise
+  write another value than the device did for the same values. Another
+  formula catches up at its next local change, and its midnight check and
+  wake-ups stay as below. A recomputation reads the stored document after
+  the update, and its `now` is the moment the server stores it, which
+  matters only to wake-ups (`FR-AUTO-055`, `FR-AUTO-172`). One whose author
+  can no longer write the document writes nothing and is recorded as
+  failed (`FR-AUTO-022`). The devices' merge itself still runs nothing
   (`FR-AUTO-016`, `FR-AUTO-204`).
 - **`today` → a midnight check in UTC** (`FR-AUTO-184`, this record's
   choice, confirmed). `today` is the UTC date (`FR-AUTO-017`, `FR-AUTO-058`), so it
@@ -683,10 +693,12 @@ existing requirement names the package whose acceptance changes it.
   `FR-AUTO-068`.
 - **T3b time in formulas** — the midnight check, wake-ups with their
   bookkeeping column, and the server's recomputation of a formula on a
-  stored update that changes what it watches (question 10). Accepts
+  stored update that changes what it watches, for a formula that reads
+  neither its own targets nor the time (question 10, choice 10). Accepts
   `FR-AUTO-184`, `FR-AUTO-185`, `FR-AUTO-203`, `FR-AUTO-204`; changes
   `FR-AUTO-005`, `FR-AUTO-016`, `FR-AUTO-020`, `FR-AUTO-021`,
-  `FR-AUTO-022`, `FR-AUTO-030`, `FR-AUTO-042`, `FR-AUTO-183`.
+  `FR-AUTO-022`, `FR-AUTO-030`, `FR-AUTO-042`, `FR-AUTO-055`,
+  `FR-AUTO-172`, `FR-AUTO-183`.
 - **T4 editor** (replaces DR-0070 package 4's trigger picker; targets still
   pick values there) — rule cards, the formula's assignments and "Runs
   when", the mode at creation, and the help on a line written only when
@@ -728,6 +740,17 @@ unsaid, and the user confirmed each as written:
 8. The wake-ups' details: the comparison shapes, nothing arming none, the
    first whole minute, and the bookkeeping column (`FR-AUTO-185`).
 9. Reports by rule (`FR-AUTO-202`).
+
+One more was chosen after the review, by the lead, as a technical choice;
+the user has not yet confirmed it:
+
+10. **For the user to confirm:** the server recomputes on a stored update
+    (question 10) only a formula whose assignments read neither their own
+    targets nor the time (`now`, `today`, `time.now()`, `time.since`,
+    `time.till`), so its run depends only on the page's watched values and
+    writes nothing after the device's own run; another formula catches up
+    at its next local change, its midnight check and wake-ups unchanged
+    (`FR-AUTO-204`).
 
 ## Proof of concept
 
@@ -794,8 +817,10 @@ scripts/cargo run -p planrs-automation --features poc-scopes --example poc_repor
   devices between an offline merge and the server's recomputation (two
   devices each tick one of two tasks; each writes Progress 50, and the
   merge holds 50 until the server stores the second update and writes
-  100), and a formula that reads another document is not recomputed at
-  all, catching up at the next local change (question 10). A value derived
+  100), and a formula that reads another document, its own target
+  (`else { #Priority }`), or the time (`now`, `today`) is not recomputed
+  on the server at all, catching up at the next local change (question
+  10, choice 10). A value derived
   from a derived value has no form: an assignment reading another's target
   is refused, so the writer writes the other's expression in its place
   (question 11); another formula may not watch what this one writes
@@ -927,11 +952,15 @@ proposed until their package lands.
     automation's author, writing only the values that differ (so nothing
     after a device's own run, and its write runs nothing, `FR-AUTO-013`).
     It recomputes only a formula that uses the page's values alone, as it
-    runs a schedule (`FR-AUTO-042`); one whose author can no longer write
-    writes nothing and is recorded as failed (`FR-AUTO-022`). Settles
-    `FR-AUTO-204` (new), `FR-AUTO-183` (a note), and `FR-AUTO-016` (a
-    note: the merge itself still runs nothing). Package T3b, which already
-    evaluates formulas on stored updates for wake-ups.
+    runs a schedule (`FR-AUTO-042`), and, after the review, only one whose
+    assignments read neither their own targets nor the time, so the
+    recomputation is idempotent (choice 10, the lead's, for the user to
+    confirm); one whose author can no longer write writes nothing and is
+    recorded as failed (`FR-AUTO-022`). Settles `FR-AUTO-204` (new),
+    `FR-AUTO-183` (a note), `FR-AUTO-016` (a note: the merge itself still
+    runs nothing), and `FR-AUTO-055` and `FR-AUTO-172` (notes: the stored
+    document after the update, `now` the moment it is stored). Package
+    T3b, which already evaluates formulas on stored updates for wake-ups.
 11. **An assignment reading another's target.** Decided: refused at the
     read, with the other's expression written in its place as the hint
     (`#C = #B * 2 + 1` for `#A = #B * 2` beside `#C = #A + 1`); the one

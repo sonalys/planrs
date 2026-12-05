@@ -572,6 +572,10 @@ the change's values in scope only under a header on that value, is
   wrote as part of the document: reading or replaying a document's stored
   updates, at any time and in any order, shall run no automation and give
   the same document.
+  *On acceptance of DR-0071's package T3b, for a formula recomputed on a
+  stored update (`FR-AUTO-204`), `now` is the moment the server stores
+  the update; it matters only to the formula's wake-ups (`FR-AUTO-185`),
+  since a formula the server recomputes reads no time.*
 
 - **FR-AUTO-056** The system shall let a trigger fire, besides on any
   change to a value, when a change a device makes leaves a list with an
@@ -1073,8 +1077,10 @@ each carries a note naming that package, and until then stands as written:
 - T3b (time in formulas): `FR-AUTO-005`, `FR-AUTO-020`, `FR-AUTO-021`,
   `FR-AUTO-022`, `FR-AUTO-030`, `FR-AUTO-042` (a formula's midnight check
   and wake-ups need and run on the server, `FR-AUTO-184`, `FR-AUTO-185`);
-  `FR-AUTO-016` and `FR-AUTO-183` (the server recomputes a formula on a
-  stored update, `FR-AUTO-204`).
+  `FR-AUTO-016`, `FR-AUTO-055`, `FR-AUTO-172`, and `FR-AUTO-183` (the
+  server recomputes a formula that reads neither its own targets nor the
+  time on a stored update, reading the stored document after it,
+  `FR-AUTO-204`).
 - T4 (the editor): `FR-AUTO-030`, `FR-AUTO-031`, `FR-AUTO-070`,
   `FR-AUTO-120` (rule cards, a formula, a schedule built as an event, an
   old value in text only in scope); the trigger clause of `FR-AUTO-118` is
@@ -1199,6 +1205,9 @@ each carries a note naming that package, and until then stands as written:
   write, as the device's copy of the page holds them when the run starts;
   another document's values as the device's copy of it holds them then;
   and, on the server, the stored document's at the due minute.
+  *On acceptance of DR-0071's package T3b, a formula recomputed on a
+  stored update (`FR-AUTO-204`) reads the stored document after that
+  update.*
 - **FR-AUTO-197** (proposed, DR-0071) The system shall make the writes of
   a run's rules in the order of the rules, each on what the earlier ones
   wrote, so two rules that add to one list both add.
@@ -1282,12 +1291,19 @@ each carries a note naming that package, and until then stands as written:
   server also runs it when it stores a device's update (`FR-AUTO-204`).*
 - **FR-AUTO-204** (proposed, DR-0071) When the server stores an update
   from a member's device that changes a value of the page a formula
-  watches (`FR-AUTO-183`), and the formula uses the page's values alone,
-  the system shall run the formula on the stored document as the
-  automation's author, writing only the values that differ from those the
-  document holds, as one stored update sent to every subscriber; when the
-  author can no longer write the document it shall write nothing and
-  record the run as failed with why (`FR-AUTO-022`).
+  watches (`FR-AUTO-183`), and the formula uses the page's values alone
+  and no assignment of it reads its own target or the time (`now`,
+  `today`, or a function of `time` that reads the clock: `time.now()`,
+  `time.since`, `time.till`), the system shall run the formula on the
+  stored document as the automation's author, writing only the values
+  that differ from those the document holds, as one stored update sent to
+  every subscriber.
+  *Such a formula's result depends only on the page's watched values, so
+  the server's run writes nothing after the device's own. Another formula
+  catches up at its next local change; its midnight check and wake-ups
+  stay as `FR-AUTO-184` and `FR-AUTO-185` say. An author who can no longer
+  write: `FR-AUTO-022`'s note for package T3b. The condition is choice 10
+  of DR-0071, the lead's, for the user to confirm.*
 - **FR-AUTO-184** (proposed, DR-0071) When a formula reads `today`, the
   system shall also run it on the server at midnight UTC.
 - **FR-AUTO-185** (proposed, DR-0071) When a formula compares `now` with a
@@ -1721,9 +1737,13 @@ by their installation's alias.
   `FR-AUTO-204`): `a_stored_update_recomputes_a_formula` in
   `src/controller/automations_tests.rs` (`FR-AUTO-204`: two devices'
   offline updates each writing Progress 50, stored one after the other,
-  leaving 100; an update after a device's own run writing nothing; the
-  server's write running nothing; a formula reading another document not
-  recomputed; an author who can no longer write recorded as failed);
+  leaving 100; a formula that reads neither its own target nor the time
+  recomputed, writing nothing after the device's own run; a formula
+  reading its own target (`else { #Priority }`), one reading `now` or
+  `today`, and one reading another document not recomputed; the
+  recomputation reading the stored document after the update; the
+  server's write running nothing; an author who can no longer write
+  recorded as failed);
   `a_formula_reading_today_runs_at_midnight_utc` and
   `a_wake_up_fires_once_at_its_minute` in
   `src/controller/automations_tests.rs` (each comparison shape; the minute
