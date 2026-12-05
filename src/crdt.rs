@@ -1425,8 +1425,7 @@ pub struct CrdtDocument {
     shape_stale: Arc<AtomicBool>,
     /// Set whenever anything below the `properties` root changes, a value
     /// nested in a property included: the listing projection is rebuilt
-    /// only then.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// only then, on the server and in the browser's workspace core.
     properties_changed: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     section_changes: Arc<Mutex<BTreeSet<String>>>,
@@ -1677,31 +1676,27 @@ impl CrdtDocument {
                 }
             }
         });
-        #[cfg(not(target_arch = "wasm32"))]
+        // The flag is read on the server and by the browser's workspace core
+        // (DR-0068 6a-3a); the section change only on the server.
         let properties_changed = Arc::new(AtomicBool::new(false));
-        #[cfg(not(target_arch = "wasm32"))]
-        let observed_properties = properties_changed.clone();
-        #[cfg(not(target_arch = "wasm32"))]
-        let observed_property_changes = section_changes.clone();
-        #[cfg(not(target_arch = "wasm32"))]
-        properties.observe_deep("property_changes", move |_txn, events| {
-            observed_properties.store(true, Ordering::Relaxed);
-            if events.iter().any(|event| matches!(event, Event::Map(_))) {
-                lock(&observed_property_changes).insert(PROPERTIES_SECTION.to_string());
-            }
-        });
         // A rename is a change of its property (DR-0068 (e), (l)).
-        #[cfg(not(target_arch = "wasm32"))]
-        let observed_properties = properties_changed.clone();
-        #[cfg(not(target_arch = "wasm32"))]
-        let observed_property_changes = section_changes.clone();
-        #[cfg(not(target_arch = "wasm32"))]
-        property_names.observe_deep("property_name_changes", move |_txn, events| {
-            observed_properties.store(true, Ordering::Relaxed);
-            if events.iter().any(|event| matches!(event, Event::Map(_))) {
-                lock(&observed_property_changes).insert(PROPERTIES_SECTION.to_string());
-            }
-        });
+        for (root, key) in [
+            (&properties, "property_changes"),
+            (&property_names, "property_name_changes"),
+        ] {
+            let observed_properties = properties_changed.clone();
+            #[cfg(not(target_arch = "wasm32"))]
+            let observed_property_changes = section_changes.clone();
+            root.observe_deep(key, move |_txn, events| {
+                observed_properties.store(true, Ordering::Relaxed);
+                #[cfg(not(target_arch = "wasm32"))]
+                if events.iter().any(|event| matches!(event, Event::Map(_))) {
+                    lock(&observed_property_changes).insert(PROPERTIES_SECTION.to_string());
+                }
+                #[cfg(target_arch = "wasm32")]
+                let _ = events;
+            });
+        }
         Self {
             doc,
             shape,
@@ -1727,7 +1722,6 @@ impl CrdtDocument {
             structure_changed,
             shape_cache: Mutex::new(None),
             shape_stale,
-            #[cfg(not(target_arch = "wasm32"))]
             properties_changed,
             #[cfg(not(target_arch = "wasm32"))]
             section_changes,
@@ -4399,8 +4393,8 @@ impl CrdtDocument {
     }
 
     /// Whether anything below the `properties` root changed since this was
-    /// last asked, a value nested in a property included.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// last asked, a value nested in a property included, or the names
+    /// root (DR-0068 (l)).
     pub(crate) fn take_properties_changed(&self) -> bool {
         self.properties_changed.swap(false, Ordering::Relaxed)
     }
