@@ -3,15 +3,21 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
-use planrs_richtext::{Embeds, MAX_VALUE_NESTING, Node, StoredError, from_stored_json_str};
+use planrs_richtext::{
+    ApplyError, Edit, Embeds, MAX_VALUE_NESTING, Marks, Node, StoredError, apply, conform,
+    diff_plain, diff_rich, from_stored_json_str, plain_text,
+};
 use serde_json::{Value, json};
+use yrs::updates::decoder::Decode as _;
 use yrs::{
-    Any, Array as _, ArrayRef, Doc, Number, Text as _, Transact, TransactionMut, Xml as _,
-    XmlElementPrelim, XmlElementRef, XmlFragment as _, XmlFragmentRef, XmlTextPrelim,
+    Any, Array as _, ArrayRef, Doc, Number, ReadTxn as _, Text as _, Transact, TransactionMut,
+    Xml as _,
+    XmlElementPrelim, XmlElementRef, XmlFragment as _, XmlFragmentRef, XmlOut, XmlTextPrelim,
 };
 
-use super::{Unit, read};
+use super::{Unit, WriteError, read, write_edits, write_plain, write_tree};
 
 /// The frozen fixtures of the format, version 1.
 fn fixtures() -> PathBuf {
@@ -31,7 +37,7 @@ fn any_of(value: &Value) -> Any {
         },
         Value::String(text) => Any::String(text.as_str().into()),
         Value::Array(items) => Any::Array(items.iter().map(any_of).collect::<Vec<_>>().into()),
-        Value::Object(entries) => Any::Map(std::sync::Arc::new(
+        Value::Object(entries) => Any::Map(Arc::new(
             entries
                 .iter()
                 .map(|(key, value)| (key.clone(), any_of(value)))
@@ -66,7 +72,7 @@ fn write_shape(txn: &mut TransactionMut<'_>, holder: &XmlFragmentRef, shape: &Va
                     .flatten()
                     .map(|(key, value)| (key.as_str().into(), any_of(value)))
                     .collect();
-                let end = yrs::Text::len(&text, txn);
+                let end = text.len(txn);
                 match &run["insert"] {
                     Value::String(insert) => {
                         text.insert_with_attributes(txn, end, insert, attributes);
@@ -119,6 +125,13 @@ fn read_as(doc: &Doc, unit: &Unit, embeds: Embeds) -> Result<Vec<Node>, StoredEr
 /// A tree read from its stored JSON by the crate.
 fn tree(shape: &Value) -> Vec<Node> {
     from_stored_json_str(&shape.to_string(), Embeds::Refuse).unwrap()
+}
+
+/// A tree with adjacent runs of equal marks merged, as a read gives them
+/// (a merge moves no offset).
+fn merged(mut nodes: Vec<Node>) -> Vec<Node> {
+    planrs_richtext::normalize(&mut nodes);
+    nodes
 }
 
 /// `levels` arrays, nested.
@@ -265,7 +278,7 @@ fn numbers_read_as_javascript_holds_them() {
         h.insert_attribute(&mut txn, "x-zero", Any::Number(Number::Float(-0.0)));
         h.insert_attribute(&mut txn, "x-past", Any::Number(Number::Int(9_007_199_254_740_993)));
         h.insert_attribute(&mut txn, "x-nan", Any::Number(Number::Float(f64::NAN)));
-        let nested = Any::Map(std::sync::Arc::new(
+        let nested = Any::Map(Arc::new(
             [("n".to_owned(), Any::Number(Number::Float(3.0)))].into(),
         ));
         h.insert_attribute(&mut txn, "x-nested", nested);
@@ -326,4 +339,414 @@ fn a_hostile_tree_is_read_without_recursion() {
         let read = read_as(&doc, &unit, Embeds::Skip).unwrap();
         assert_eq!(planrs_richtext::depth(&read), planrs_richtext::MAX_TYPE_DEPTH);
     });
+}
+
+/// Every update `doc` raises from now on.
+fn recorded(doc: &Doc) -> Arc<Mutex<Vec<Vec<u8>>>> {
+    let updates = Arc::new(Mutex::new(Vec::new()));
+    let sink = updates.clone();
+    doc.observe_update_v1("bridge-test", move |_, event| {
+        sink.lock().unwrap().push(event.update.clone());
+    })
+    .unwrap();
+    updates
+}
+
+/// What `write` does in one transaction of `doc`, and the update it
+/// raised (empty when it changed nothing).
+fn written<R>(doc: &Doc, write: impl FnOnce(&mut TransactionMut<'_>) -> R) -> (R, Vec<u8>) {
+    let before = doc.transact().state_vector();
+    let result = write(&mut doc.transact_mut());
+    let after = doc.transact().state_vector();
+    let update = if after == before {
+        Vec::new()
+    } else {
+        doc.transact().encode_state_as_update_v1(&before)
+    };
+    (result, update)
+}
+
+fn value_fixtures() -> Vec<(String, String, Vec<Node>)> {
+    let mut found: Vec<(String, String, Vec<Node>)> = fs::read_dir(fixtures())
+        .unwrap()
+        .filter_map(|entry| {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            name.strip_suffix(".meta.json").map(str::to_owned)
+        })
+        .filter_map(|name| {
+            let meta: Value = serde_json::from_str(
+                &fs::read_to_string(fixtures().join(format!("{name}.meta.json"))).unwrap(),
+            )
+            .unwrap();
+            if meta["scope"] != "value" {
+                return None;
+            }
+            let text = fs::read_to_string(fixtures().join(format!("{name}.tree.json"))).unwrap();
+            let tree = from_stored_json_str(&text, Embeds::Refuse).unwrap();
+            Some((name, meta["limits"].as_str().unwrap().to_owned(), tree))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
+// DR-0068 (b), (f), package 4a: a replacement tree written into a unit
+// reads back as what the format reads it as; handing back what was read
+// writes nothing; and writing the next fixture's tree over it reads as
+// that tree, every edit of the diff performed on Yrs as on the tree.
+#[test]
+fn every_value_fixture_round_trips_through_a_written_tree() {
+    let fixtures = value_fixtures();
+    assert!(fixtures.len() > 50, "the fixtures are found");
+    for pair in fixtures.windows(2) {
+        let [(name, limits, tree), (next, _, next_tree)] = pair else {
+            continue;
+        };
+        let doc = Doc::new();
+        let unit = unit_in(&doc, limits);
+        let (result, _) = written(&doc, |txn| write_tree(txn, &unit, tree));
+        assert_eq!(result, Ok(()), "{name}");
+        let stored = read_as(&doc, &unit, Embeds::Refuse).unwrap();
+        assert_eq!(stored, conform(tree), "{name}");
+
+        let (result, update) = written(&doc, |txn| write_tree(txn, &unit, &stored));
+        assert_eq!(result, Ok(()), "{name}");
+        assert!(update.is_empty(), "{name}: handing back what was read writes nothing");
+
+        let edits = diff_rich(&stored, next_tree).unwrap();
+        let mut expected = stored.clone();
+        apply(&mut expected, &edits).unwrap();
+        let (result, _) = written(&doc, |txn| write_tree(txn, &unit, next_tree));
+        if result == Err(WriteError::TooDeep) {
+            // The next value may nest deeper than this unit holds.
+            continue;
+        }
+        assert_eq!(result, Ok(()), "{name} → {next}");
+        let read = read_as(&doc, &unit, Embeds::Refuse).unwrap();
+        assert_eq!(merged(read), merged(expected), "{name} → {next}");
+    }
+}
+
+fn paragraph(text: &str) -> Value {
+    json!({ "element": "p", "children": [{ "text": [{ "insert": text }] }] })
+}
+
+fn bold() -> Value {
+    json!({ "b": {} })
+}
+
+// DR-0068 (b), "Notes for the bridge": the crate's edits are performed as
+// they are on the tree; characters take exactly their marks, not their
+// neighbour's.
+#[test]
+fn edits_are_performed_as_on_the_tree() {
+    let shape = json!([{
+        "element": "p",
+        "children": [{ "text": [
+            { "insert": "bold", "attributes": bold() },
+            { "insert": " plain" },
+        ] }],
+    }]);
+    let (doc, unit) = holding("body", &shape);
+    let edits = vec![
+        Edit::InsertText {
+            text: vec![0, 0],
+            at: 4,
+            insert: "!".into(),
+            marks: Marks::new(),
+        },
+        Edit::InsertText {
+            text: vec![0, 0],
+            at: 0,
+            insert: "»".into(),
+            marks: [("i".to_owned(), json!({}))].into(),
+        },
+        Edit::Format {
+            text: vec![0, 0],
+            at: 11,
+            len: 2,
+            marks: [("u".to_owned(), Some(json!({})))].into(),
+        },
+        Edit::SetAttr {
+            node: vec![0],
+            name: "align".into(),
+            value: json!("center"),
+        },
+        Edit::InsertNodes {
+            parent: vec![],
+            index: 1,
+            nodes: tree(&json!([
+                { "element": "ul", "children": [
+                    { "element": "li", "children": [
+                        { "element": "p", "attrs": { "x-n": 2.0 }, "children": [{ "text": [
+                            { "insert": "one", "attributes": { "link": { "href": "h", "title": null } } },
+                            { "insert": " two" },
+                        ] }] },
+                    ] },
+                ] },
+                { "element": "hr" },
+            ])),
+        },
+        Edit::RemoveNodes {
+            parent: vec![],
+            index: 2,
+            count: 1,
+        },
+    ];
+    let mut expected = read_as(&doc, &unit, Embeds::Refuse).unwrap();
+    apply(&mut expected, &edits).unwrap();
+    let (result, _) = written(&doc, |txn| write_edits(txn, &unit, &edits));
+    assert_eq!(result, Ok(()));
+    let read = read_as(&doc, &unit, Embeds::Refuse).unwrap();
+    assert_eq!(merged(read.clone()), merged(expected));
+    assert_eq!(
+        read[0],
+        tree(&json!([{
+            "element": "p",
+            "attrs": { "align": "center" },
+            "children": [{ "text": [
+                { "insert": "»", "attributes": { "i": {} } },
+                { "insert": "bold", "attributes": bold() },
+                { "insert": "! pla" },
+                { "insert": "in", "attributes": { "u": {} } },
+            ] }],
+        }]))[0]
+    );
+}
+
+// DR-0068 (f), package 4a: plain text written over rich text touches only
+// the changed range: what lies outside keeps its marks and elements.
+#[test]
+fn plain_text_over_rich_text_keeps_what_it_does_not_change() {
+    let shape = json!([
+        { "element": "p", "children": [
+            { "text": [{ "insert": "Hello " }, { "insert": "world", "attributes": bold() }, { "insert": ", " }] },
+            { "element": "mention", "attrs": { "user": "u1", "label": "Ann" } },
+        ] },
+        paragraph("second line"),
+    ]);
+    let (doc, unit) = holding("label", &shape);
+    let stored = read_as(&doc, &unit, Embeds::Refuse).unwrap();
+    assert_eq!(plain_text(&stored), "Hello world, @Ann\nsecond line");
+    let new = "Hello brave world, @Ann\nsecond line";
+    let mut expected = stored.clone();
+    apply(&mut expected, &diff_plain(&stored, new).unwrap()).unwrap();
+    let (result, _) = written(&doc, |txn| write_plain(txn, &unit, new));
+    assert_eq!(result, Ok(()));
+    let read = read_as(&doc, &unit, Embeds::Refuse).unwrap();
+    assert_eq!(merged(read.clone()), merged(expected));
+    assert_eq!(plain_text(&read), new);
+    // The bold word and the mention are kept as they were.
+    let Node::Element(first) = &read[0] else {
+        panic!("a paragraph");
+    };
+    assert!(first.children.iter().any(|node| node.name() == Some("mention")));
+    let Node::Text(text) = &first.children[0] else {
+        panic!("a text");
+    };
+    assert!(text
+        .runs
+        .iter()
+        .any(|run| run.text == "world" && run.marks.contains_key("b")));
+}
+
+/// A unit holding `count` paragraphs, written through the bridge.
+fn many_paragraphs(count: usize) -> (Doc, Unit, Vec<Node>) {
+    let doc = Doc::new();
+    let unit = unit_in(&doc, "body");
+    let shape: Vec<Value> = (0..count)
+        .map(|index| paragraph(&format!("Paragraph number {index} holds some text.")))
+        .collect();
+    let value = tree(&Value::Array(shape));
+    let (result, _) = written(&doc, |txn| write_tree(txn, &unit, &value));
+    assert_eq!(result, Ok(()));
+    (doc, unit, value)
+}
+
+// DR-0068 (f): a write's update is proportional to what it changes, not to
+// the value it changes.
+#[test]
+fn an_update_is_proportional_to_the_change() {
+    let (doc, unit, value) = many_paragraphs(400);
+    let whole = doc
+        .transact()
+        .encode_state_as_update_v1(&yrs::StateVector::default())
+        .len();
+    assert!(whole > 15_000, "the value is large: {whole} bytes");
+
+    let plain = plain_text(&value).replace("number 200 ", "number two hundred ");
+    let (result, update) = written(&doc, |txn| write_plain(txn, &unit, &plain));
+    assert_eq!(result, Ok(()));
+    assert!(!update.is_empty() && update.len() < 120, "{} bytes", update.len());
+
+    let mut formatted = read_as(&doc, &unit, Embeds::Refuse).unwrap();
+    let Node::Element(p) = &mut formatted[300] else {
+        panic!("a paragraph");
+    };
+    let Node::Text(text) = &mut p.children[0] else {
+        panic!("a text");
+    };
+    text.runs[0].marks.insert("b".into(), json!({}));
+    let (result, update) = written(&doc, |txn| write_tree(txn, &unit, &formatted));
+    assert_eq!(result, Ok(()));
+    assert!(!update.is_empty() && update.len() < 120, "{} bytes", update.len());
+    assert_eq!(read_as(&doc, &unit, Embeds::Refuse), Ok(formatted));
+}
+
+// DR-0068 (b), "Notes for the bridge": a refused write is dropped whole:
+// nothing is written, no update is raised, and the unit reads as before.
+#[test]
+fn a_refused_write_leaves_nothing_pending() {
+    let shape = json!([paragraph("one"), paragraph("two")]);
+    let (doc, unit) = holding("label", &shape);
+    let updates = recorded(&doc);
+    let before = read_as(&doc, &unit, Embeds::Refuse).unwrap();
+    let state = doc.transact().state_vector();
+    let refused = |result: Result<(), WriteError>, expected: WriteError| {
+        assert_eq!(result, Err(expected));
+        assert!(updates.lock().unwrap().is_empty(), "{expected:?}: no update");
+        assert_eq!(doc.transact().state_vector(), state, "{expected:?}");
+        assert_eq!(read_as(&doc, &unit, Embeds::Refuse).as_ref(), Ok(&before));
+    };
+
+    // A valid edit, then one that does not fit: neither is written.
+    let unfit = vec![
+        Edit::InsertText {
+            text: vec![0, 0],
+            at: 3,
+            insert: " more".into(),
+            marks: Marks::new(),
+        },
+        Edit::DeleteText {
+            text: vec![1, 0],
+            at: 2,
+            len: 10,
+        },
+    ];
+    let result = write_edits(&mut doc.transact_mut(), &unit, &unfit);
+    refused(result, WriteError::Unfit(ApplyError::OutOfRange));
+
+    // Nodes nested deeper than a label's `doc` may hold where they land.
+    let mut deep = json!({ "element": "p" });
+    for _ in 0..(planrs_richtext::MAX_TYPE_DEPTH - 2) {
+        deep = json!({ "element": "quote", "children": [deep] });
+    }
+    let too_deep = vec![
+        Edit::RemoveNodes {
+            parent: vec![],
+            index: 0,
+            count: 1,
+        },
+        Edit::InsertNodes {
+            parent: vec![],
+            index: 0,
+            nodes: tree(&json!([deep])),
+        },
+    ];
+    let result = write_edits(&mut doc.transact_mut(), &unit, &too_deep);
+    refused(result, WriteError::TooDeep);
+    // One level less fits.
+    let fits = tree(&json!([deep["children"][0]]));
+    assert_eq!(planrs_richtext::depth(&fits), planrs_richtext::MAX_TYPE_DEPTH - 2);
+
+    // A value nested deeper than an update may carry: read when stored,
+    // never written.
+    let deep_value = vec![Edit::SetAttr {
+        node: vec![0],
+        name: "x-attr".into(),
+        value: nested_json(crate::update_skim::MAX_VALUE_DEPTH + 1),
+    }];
+    let result = write_edits(&mut doc.transact_mut(), &unit, &deep_value);
+    refused(result, WriteError::TooDeep);
+
+    // A misfit unit: an embed in its text refuses every write.
+    {
+        let mut txn = doc.transact_mut();
+        let Some(XmlOut::Element(p)) = unit.holder.get(&txn, 1) else {
+            panic!("a paragraph");
+        };
+        let Some(XmlOut::Text(text)) = p.get(&txn, 0) else {
+            panic!("a text");
+        };
+        text.insert_embed(&mut txn, 1, Any::Bool(true));
+    }
+    updates.lock().unwrap().clear();
+    let state = doc.transact().state_vector();
+    let result = write_plain(&mut doc.transact_mut(), &unit, "one\ntwo, edited");
+    assert_eq!(result, Err(WriteError::Misfit(StoredError::Embed)));
+    assert!(updates.lock().unwrap().is_empty());
+    assert_eq!(doc.transact().state_vector(), state);
+}
+
+// DR-0068 (f): two devices' writes to one value, made at once from the
+// same state, merge: each device reads both once the updates cross.
+#[test]
+fn concurrent_writes_merge() {
+    let (first, unit, value) = many_paragraphs(3);
+    let state = first
+        .transact()
+        .encode_state_as_update_v1(&yrs::StateVector::default());
+    let second = Doc::new();
+    second
+        .transact_mut()
+        .apply_update(yrs::Update::decode_v1(&state).unwrap())
+        .unwrap();
+    let Some(XmlOut::Element(section)) = second
+        .get_or_insert_xml_fragment("text:body")
+        .get(&second.transact(), 0)
+    else {
+        panic!("the section");
+    };
+    let other = Unit::element(&section);
+    assert_eq!(read_as(&second, &other, Embeds::Refuse), Ok(value.clone()));
+
+    let plain = plain_text(&value);
+    let (result, from_first) = written(&first, |txn| {
+        write_plain(txn, &unit, &plain.replace("number 0 ", "number zero "))
+    });
+    assert_eq!(result, Ok(()));
+    let mut formatted = value;
+    let Node::Element(p) = &mut formatted[2] else {
+        panic!("a paragraph");
+    };
+    let Node::Text(text) = &mut p.children[0] else {
+        panic!("a text");
+    };
+    text.runs[0].marks.insert("i".into(), json!({}));
+    let (result, from_second) = written(&second, |txn| {
+        let mut ok = write_tree(txn, &other, &formatted);
+        if ok.is_ok() {
+            ok = write_plain(
+                txn,
+                &other,
+                &plain_text(&formatted).replace("number 1 ", "number one "),
+            );
+        }
+        ok
+    });
+    assert_eq!(result, Ok(()));
+
+    first
+        .transact_mut()
+        .apply_update(yrs::Update::decode_v1(&from_second).unwrap())
+        .unwrap();
+    second
+        .transact_mut()
+        .apply_update(yrs::Update::decode_v1(&from_first).unwrap())
+        .unwrap();
+    let merged = read_as(&first, &unit, Embeds::Refuse).unwrap();
+    assert_eq!(read_as(&second, &other, Embeds::Refuse), Ok(merged.clone()));
+    assert_eq!(
+        plain_text(&merged),
+        "Paragraph number zero holds some text.\n\
+         Paragraph number one holds some text.\n\
+         Paragraph number 2 holds some text."
+    );
+    let Node::Element(p) = &merged[2] else {
+        panic!("a paragraph");
+    };
+    let Node::Text(text) = &p.children[0] else {
+        panic!("a text");
+    };
+    assert!(text.runs.iter().all(|run| run.marks.contains_key("i")));
 }
