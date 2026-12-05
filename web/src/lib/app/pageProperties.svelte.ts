@@ -8,6 +8,10 @@ import {
   readPropertyPatches,
   removePropertyPatch,
 } from '@/lib/api/offline'
+import {
+  removePageProperty,
+  writePageProperty,
+} from '@/lib/api/pagePropertyWrites'
 import { errorText, parseSnapshot } from '@/lib/api/wasm'
 import { createDraft, sameRecord } from '@/lib/forms/draft.svelte'
 import { type DocumentId, tryDocumentId, tryUserId } from '@/lib/models/ids'
@@ -215,7 +219,10 @@ export async function flushQueuedProperties(): Promise<boolean> {
  * Write the page's property map. `askPreviews` asks for the preview of each
  * `url` value saved with a new `href` (FR-PROP-068); a rename, which only
  * moves values, does not. `wholeMap` removes the stored properties that
- * `properties` leaves out; without it only the given keys are written.
+ * `properties` leaves out; without it only the given keys are written. A
+ * rename is a removal of the old name and a value under the new one, which
+ * on a declared page drops the property's id, until package 6a-3c moves it
+ * to `renameProperty` (DR-0068 6a-3b).
  */
 async function writePageProperties(
   properties: Record<string, unknown>,
@@ -238,14 +245,14 @@ async function writePageProperties(
     for (const [key, value] of Object.entries(next)) {
       if (sameValue(current[key], value)) continue
       updates.push(
-        pageDocumentState.crdt.setProperty(key, JSON.stringify(value)),
+        writePageProperty(pageDocumentState.crdt, pageId, key, value),
       )
       const href = askPreviews ? newLinkHref(current[key], value) : null
       if (href) newLinks.push([key, href])
     }
     for (const key of wholeMap ? Object.keys(current) : []) {
       if (Object.hasOwn(next, key)) continue
-      updates.push(pageDocumentState.crdt.removeProperty(key))
+      updates.push(removePageProperty(pageDocumentState.crdt, key))
     }
     const sent = updates.filter((update) => update.length > 0)
     for (const update of sent) sendPageUpdate(update)
@@ -316,7 +323,7 @@ async function updateStoredPageProperty(
       const next = apply(stored)
       if (next === undefined) return
       written = next
-      const update = document.setProperty(key, JSON.stringify(next))
+      const update = writePageProperty(document, id, key, next)
       if (update.length > 0) socket.sendUpdate(update)
     },
     'properties',

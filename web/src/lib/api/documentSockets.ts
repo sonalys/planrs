@@ -7,6 +7,7 @@ import {
 } from './socket'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { reportAutomationRuns, reportLocalChanges } from './automationReports'
+import { writePageProperty } from './pagePropertyWrites'
 import { WasmCrdtDocument } from './wasm'
 
 /**
@@ -100,10 +101,11 @@ export async function readPageState(id: DocumentId): Promise<Uint8Array> {
 export function writeTemplateProperties(
   document: WasmCrdtDocument,
   pageSocket: DocumentSocket,
+  pageId: DocumentId,
   properties: Record<string, unknown>,
 ): void {
   for (const [name, value] of Object.entries(properties)) {
-    const update = document.setProperty(name, JSON.stringify(value))
+    const update = writePageProperty(document, pageId, name, value)
     if (update.length > 0) pageSocket.sendUpdate(update)
   }
 }

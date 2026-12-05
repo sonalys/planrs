@@ -7,6 +7,10 @@ import {
 import { ApiError } from '@/lib/api/client'
 import { readPageState, withDocumentSocket } from '@/lib/api/documentSockets'
 import {
+  removePageProperty,
+  writePageProperty,
+} from '@/lib/api/pagePropertyWrites'
+import {
   errorText,
   parseSnapshot,
   readBlock,
@@ -390,12 +394,15 @@ async function storeProperties(
       id,
       (document, socket) => {
         // FR-CANVAS-157: every property of the write in one change, so
-        // nobody sees the document with only some of them changed.
+        // nobody sees the document with only some of them changed. A
+        // linked page's property goes through the page's writer, by id
+        // once the page is declared (DR-0068 6a-3b); an object's own, a
+        // part with a `source`, stays by name there.
         const update = mergedUpdate(
           Object.entries(values).map(([path, value]) =>
             value === undefined
-              ? document.removeProperty(path)
-              : document.setProperty(path, JSON.stringify(value)),
+              ? removePageProperty(document, path)
+              : writePageProperty(document, id, path, value),
           ),
         )
         if (update) socket.sendUpdate(update)

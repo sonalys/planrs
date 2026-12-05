@@ -5,6 +5,7 @@ import init, {
   checkExpression,
   completeExpression,
   derivedPropertyId,
+  pagesById,
   richTextConform,
   richTextFromPmJson,
   richTextIsCanonicalV1,
@@ -87,6 +88,12 @@ export {
    */
   trimPropertyName,
   derivedPropertyId,
+  /**
+   * DR-0068 6a-3b: whether a page's document is declared the page it is,
+   * so a page the browser builds is written as the server will read it;
+   * the core's `PAGES_BY_ID`, off until 6a-3c.
+   */
+  pagesById,
   WasmAccessControl,
   WasmCrdtDocument,
   WorkspaceCore,
@@ -124,6 +131,15 @@ function propertyValueJson(value: unknown): string {
  */
 export function declarePage(document: WasmCrdtDocument, pageId: string): void {
   document.declarePage(pageId)
+}
+
+/**
+ * DR-0068 (l): whether the document's user properties are written by id:
+ * it was declared a page and holds no `source` (a table row keeps its
+ * properties by name, FR-PROP-101).
+ */
+export function readsPropertiesById(document: WasmCrdtDocument): boolean {
+  return document.readsPropertiesById()
 }
 
 /**

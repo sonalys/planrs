@@ -156,6 +156,11 @@ export class WasmCrdtDocument {
      */
     propertiesById(): string;
     /**
+     * Whether this document's properties are read and written by id
+     * (DR-0068 (l)): it was declared a page and holds no `source`.
+     */
+    readsPropertiesById(): boolean;
+    /**
      * Brings the register of the members this document tags in line
      * with the members it mentions (FR-COLLAB-032); the update is empty
      * when the register already was.
@@ -331,6 +336,13 @@ export function derivedPropertyId(page_id: string, name: string): string;
 export function localCredentialVerifier(password: string, salt: string): string;
 
 /**
+ * Whether the loaders declare a page's document the page it is
+ * (DR-0068 6a-3b): [`super::PAGES_BY_ID`], so a page the browser
+ * builds is declared as the server will read it.
+ */
+export function pagesById(): boolean;
+
+/**
  * DR-0068 (b): what a tree reads as in the format, or why its JSON is
  * not read, as JSON: see [`crate::rich_text::conform`].
  */
@@ -451,6 +463,7 @@ export interface InitOutput {
     readonly createdproperty_update: (a: number, b: number) => void;
     readonly derivedPropertyId: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly pagesById: () => number;
     readonly richTextConform: (a: number, b: number, c: number) => void;
     readonly richTextFromPmJson: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly richTextIsCanonicalV1: (a: number, b: number, c: number, d: number, e: number) => void;
@@ -505,6 +518,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_placeInList: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly wasmcrdtdocument_projectPropertiesByName: (a: number, b: number) => void;
     readonly wasmcrdtdocument_propertiesById: (a: number, b: number) => void;
+    readonly wasmcrdtdocument_readsPropertiesById: (a: number) => number;
     readonly wasmcrdtdocument_reconcileMentions: (a: number, b: number) => void;
     readonly wasmcrdtdocument_references: (a: number, b: number) => void;
     readonly wasmcrdtdocument_removeAutomation: (a: number, b: number, c: number, d: number) => void;

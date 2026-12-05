@@ -468,13 +468,18 @@ fn loaded_copy(entry: &mut Entry) -> LoadedDocument {
         .encoded
         .get_or_insert_with(|| entry.document.encode_state().into())
         .clone();
-    LoadedDocument::new(state, entry.last_event_id)
+    LoadedDocument::new(state, entry.last_event_id, entry.document.declared_page())
 }
 
 impl<S: DocumentStore> DocumentCache<S> {
     /// A cache of at most `capacity` documents not in use; at least one.
     pub(crate) fn new(store: S, capacity: usize) -> Self {
         Self::with_state_limit(store, capacity, MAX_DOCUMENT_STATE_BYTES)
+    }
+
+    /// How many documents not in use it keeps at most.
+    pub(crate) fn capacity(&self) -> usize {
+        self.inner.capacity
     }
 
     /// [`Self::new`] with another limit to a document's encoded state.
@@ -1085,10 +1090,12 @@ impl<S: DocumentStore> DocumentCache<S> {
         flushed
     }
 
-    /// Forgets purged documents without writing them back
-    /// (`NFR-RELIABILITY-013`). A request still using one finds it gone in
-    /// the store; the store's `created_at` check keeps a stale copy off a
-    /// new document that reuses the id.
+    /// Forgets documents without writing them back: purged ones
+    /// (`NFR-RELIABILITY-013`), and one whose content type changed, which
+    /// the next use loads and declares again (DR-0068 6a-3b); every update
+    /// a cached copy holds is in the log already. A request still using one
+    /// finds a purged one gone in the store; the store's `created_at` check
+    /// keeps a stale copy off a new document that reuses the id.
     pub(crate) fn discard(&self, ids: impl IntoIterator<Item = DocumentId>) {
         let mut index = self.index();
         for id in ids {

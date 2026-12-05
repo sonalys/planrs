@@ -1057,6 +1057,15 @@ export class WasmCrdtDocument {
         }
     }
     /**
+     * Whether this document's properties are read and written by id
+     * (DR-0068 (l)): it was declared a page and holds no `source`.
+     * @returns {boolean}
+     */
+    readsPropertiesById() {
+        const ret = wasm.wasmcrdtdocument_readsPropertiesById(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * Brings the register of the members this document tags in line
      * with the members it mentions (FR-COLLAB-032); the update is empty
      * when the register already was.
@@ -2327,6 +2336,17 @@ export function localCredentialVerifier(password, salt) {
         wasm.__wbindgen_add_to_stack_pointer(16);
         wasm.__wbindgen_export5(deferred3_0, deferred3_1, 1);
     }
+}
+
+/**
+ * Whether the loaders declare a page's document the page it is
+ * (DR-0068 6a-3b): [`super::PAGES_BY_ID`], so a page the browser
+ * builds is declared as the server will read it.
+ * @returns {boolean}
+ */
+export function pagesById() {
+    const ret = wasm.pagesById();
+    return ret !== 0;
 }
 
 /**

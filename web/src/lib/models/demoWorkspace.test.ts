@@ -1,5 +1,13 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { initWasm, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  declarePage,
+  initWasm,
+  pagesById,
+  parseSnapshot,
+  projectPropertiesByName,
+  propertiesById,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import {
   addDemoContent,
@@ -50,12 +58,13 @@ interface Planned {
   snapshot: Snapshot
 }
 
-function plan() {
+function plan(pagesById = false) {
   const planned = planDemoWorkspace(
     {
       owner: { id: OWNER, username: 'admin' },
       pageContentType: 'page',
       pageShape: { checklist: 'array', scratch: 'string' },
+      pagesById,
     },
     FOLDERS,
   )
@@ -144,6 +153,41 @@ describe('planDemoWorkspace', () => {
     for (const title of ['🌐 Shared resources', '🧪 All features']) {
       expect(page(title).operation.properties.folder).toBe(FOLDERS.resources)
     }
+  })
+
+  // DR-0068 6a-3b, FR-PROP-094: with pages read by id, a demo page is
+  // declared and its properties written by id, so the server, declaring
+  // it, reads what the demo wrote by name before.
+  it('writes a page by id when pages are read by id', () => {
+    expect(pagesById()).toBe(false)
+    const byName = plan()
+    const byId = plan(true)
+    let statuses = 0
+    for (const { operation } of byId.pages) {
+      const document = new WasmCrdtDocument()
+      try {
+        if (operation.update) document.applyUpdate(operation.update)
+        declarePage(document, operation.id)
+        // Each plan draws ids of its own, which references hold: the
+        // names are compared, and the values that hold no id.
+        const projected = projectPropertiesByName(document)
+        const expected = byName.page(projected.title as string).snapshot
+        expect(Object.keys(projected).toSorted()).toEqual(
+          Object.keys(expected.properties).toSorted(),
+        )
+        expect(projected.Status).toEqual(expected.properties.Status)
+        const names = propertiesById(document).map(({ name }) => name)
+        expect(names.toSorted()).toEqual(
+          Object.keys(expected.properties)
+            .filter((name) => name !== 'title')
+            .toSorted(),
+        )
+        if (names.includes('Status')) statuses += 1
+      } finally {
+        document.free()
+      }
+    }
+    expect(statuses).toBeGreaterThan(0)
   })
 
   // FR-SEED-002, FR-SEED-017

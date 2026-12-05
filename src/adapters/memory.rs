@@ -14,7 +14,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::{
-    crdt::CrdtDocument,
+    crdt::{CrdtDocument, PAGES_BY_ID},
     ports::repository::{
         AccessRelation, AccessRepository, AutomationSchedule, ClientOwners, DocumentActivity,
         DocumentBatchEntry, DocumentBatchError, DocumentBatchSource, DocumentBatchWriter,
@@ -1018,25 +1018,44 @@ impl MemoryDocument {
             .map_or(self.snapshot_event_id, |event| event.id)
     }
 
-    fn loaded(&self) -> RepositoryResult<LoadedDocument> {
+    fn loaded(&self, id: DocumentId, pages_by_id: bool) -> RepositoryResult<LoadedDocument> {
         let document = CrdtDocument::restore(&self.snapshot, &[])
             .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
         Ok(LoadedDocument::from_document(
-            document,
+            self.declared(document, id, pages_by_id)?,
             self.last_event_id(),
         ))
     }
 
     /// The document with every event after its snapshot applied.
-    fn restored(&self) -> RepositoryResult<CrdtDocument> {
+    fn restored(&self, id: DocumentId, pages_by_id: bool) -> RepositoryResult<CrdtDocument> {
         let updates = self
             .events
             .iter()
             .filter(|event| event.id > self.snapshot_event_id)
             .map(|event| event.update.clone())
             .collect::<Vec<_>>();
-        CrdtDocument::restore(&self.snapshot, &updates)
-            .map_err(RepositoryError::corrupt("Stored document is invalid"))
+        let document = CrdtDocument::restore(&self.snapshot, &updates)
+            .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+        self.declared(document, id, pages_by_id)
+    }
+
+    /// `document`, declared the page `id` when `pages_by_id` and the row is
+    /// a page's, as PostgreSQL's loads declare it (DR-0068 6a-3b).
+    fn declared(
+        &self,
+        mut document: CrdtDocument,
+        id: DocumentId,
+        pages_by_id: bool,
+    ) -> RepositoryResult<CrdtDocument> {
+        document
+            .declare_from_row(
+                pages_by_id,
+                &id.to_string(),
+                self.properties.get("content_type").and_then(Value::as_str),
+            )
+            .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+        Ok(document)
     }
 }
 
@@ -1051,16 +1070,39 @@ struct DocumentReads {
     document_loads: AtomicUsize,
 }
 
-#[derive(Default)]
 pub struct InMemoryDocumentRepository {
     documents: Mutex<HashMap<DocumentId, MemoryDocument>>,
     next_event_id: Mutex<i64>,
     reads: DocumentReads,
     /// The automations whose scheduled run panics, as a bug would.
     panicking_runs: std::sync::Mutex<HashSet<String>>,
+    /// Whether a load and a batch declare a page's document the page it
+    /// is ([`PAGES_BY_ID`], DR-0068 6a-3b).
+    pages_by_id: bool,
+}
+
+impl Default for InMemoryDocumentRepository {
+    fn default() -> Self {
+        Self {
+            documents: Mutex::default(),
+            next_event_id: Mutex::default(),
+            reads: DocumentReads::default(),
+            panicking_runs: std::sync::Mutex::default(),
+            pages_by_id: PAGES_BY_ID,
+        }
+    }
 }
 
 impl InMemoryDocumentRepository {
+    /// A repository that reads pages by id or not, whatever
+    /// [`PAGES_BY_ID`] says, as `PostgresRepository::with_pages_by_id`.
+    pub fn with_pages_by_id(pages_by_id: bool) -> Self {
+        Self {
+            pages_by_id,
+            ..Self::default()
+        }
+    }
+
     /// How many summary reads were served, one per call.
     pub fn summary_reads(&self) -> usize {
         self.reads.summaries.load(Ordering::Relaxed)
@@ -1323,7 +1365,10 @@ impl DocumentRepository for InMemoryDocumentRepository {
     async fn load_document(&self, id: DocumentId) -> RepositoryResult<Option<LoadedDocument>> {
         self.reads.document_loads.fetch_add(1, Ordering::Relaxed);
         let documents = self.documents.lock().await;
-        documents.get(&id).map(MemoryDocument::loaded).transpose()
+        documents
+            .get(&id)
+            .map(|document| document.loaded(id, self.pages_by_id))
+            .transpose()
     }
 
     async fn load_documents(
@@ -1334,7 +1379,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let documents = self.documents.lock().await;
         Ok(ids
             .iter()
-            .filter_map(|id| Some((*id, documents.get(id)?.loaded())))
+            .filter_map(|id| Some((*id, documents.get(id)?.loaded(*id, self.pages_by_id))))
             .collect())
     }
 
@@ -1393,7 +1438,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         if document.deleted_at.is_some() {
             return Err(RepositoryError::DocumentTrashed);
         }
-        let mut crdt = document.restored()?;
+        let mut crdt = document.restored(id, self.pages_by_id)?;
         // A decoded update is not `Send`: it must not live across an await.
         let (claims, delta) = {
             let decoded =
@@ -1441,7 +1486,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         // stored (`NFR-RELIABILITY-015`).
         let mut crdt = match document.live.take() {
             Some(crdt) => crdt,
-            None => document.restored()?,
+            None => document.restored(id, self.pages_by_id)?,
         };
         let delta = match crdt.edit_and_encode_delta(|crdt| command.edit(crdt)) {
             (Ok(()), Some(delta)) => delta,
@@ -1632,6 +1677,12 @@ impl DocumentRepository for InMemoryDocumentRepository {
         }
         document.properties = Value::Object(merged);
         document.updated_at = Utc::now();
+        // DR-0068 6a-3b: the copy commands share was declared from the
+        // content type before; the next command restores one declared from
+        // the row as it is now.
+        if updates.contains_key("content_type") {
+            document.live = None;
+        }
         Ok(Some(DocumentSummary {
             id,
             created_at: document.created_at,
@@ -1977,7 +2028,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         // (`NFR-RELIABILITY-018`), storing only what the run wrote.
         let mut crdt = match document.live.take() {
             Some(crdt) => crdt,
-            None => document.restored()?,
+            None => document.restored(id, self.pages_by_id)?,
         };
         let (run, delta) = match crdt.edit_and_encode_delta(|crdt| {
             crdt.run_scheduled_automation_with(automation_id, now.timestamp_millis(), plugins)
@@ -2092,11 +2143,19 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                 return Err(DocumentBatchError::IdTaken(entry.id));
             }
             let plan = match entry.source {
-                None => plan_batch_document(index, entry, actor_id, None)?,
+                None => {
+                    plan_batch_document(index, entry, actor_id, None, self.documents.pages_by_id)?
+                }
                 Some(source) => {
                     if let Some(position) = positions.get(&source) {
                         let earlier: &PlannedDocument = &planned[*position];
-                        plan_batch_document(index, entry, actor_id, Some(earlier.as_source()))?
+                        plan_batch_document(
+                            index,
+                            entry,
+                            actor_id,
+                            Some(earlier.as_source()),
+                            self.documents.pages_by_id,
+                        )?
                     } else if let Some(stored) = documents.get(&source) {
                         plan_batch_document(
                             index,
@@ -2107,6 +2166,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                                 properties: &stored.properties,
                                 first_author: stored.author_id,
                             }),
+                            self.documents.pages_by_id,
                         )?
                     } else {
                         return Err(DocumentBatchError::SourceMissing(source));
@@ -2265,6 +2325,48 @@ mod tests {
     /// (`FR-COLLAB-024`).
     fn actor_id() -> UserId {
         UserId::from(uuid::Uuid::from_u128(0x0a))
+    }
+
+    // FR-PROP-094 (DR-0068 6a-3b): with pages read by id, the in-memory
+    // repository declares a page as PostgreSQL's loads do: its listing is
+    // the projection, and a rename moves the listing key.
+    #[tokio::test]
+    async fn a_page_read_by_id_lists_the_projection_as_postgres_does() {
+        let repository = InMemoryDocumentRepository::with_pages_by_id(true);
+        let page = repository
+            .create_document(&json!({"content_type": "page"}))
+            .await
+            .unwrap()
+            .id;
+        let mut client = CrdtDocument::new();
+        client.declare_page(&page.to_string()).unwrap();
+        let status = client
+            .create_property(&page.to_string(), "Status", &json!("Open"), 1)
+            .unwrap();
+        repository
+            .append_update(page, actor_id(), &client.encode_state())
+            .await
+            .unwrap();
+        let listed = |summary: Option<DocumentSummary>| summary.unwrap().properties;
+        assert_eq!(
+            listed(repository.get_document_summary(page).await.unwrap()),
+            json!({"content_type": "page", "Status": "Open"})
+        );
+        let before = client.state_vector();
+        client.rename_property(&status, "State").unwrap();
+        repository
+            .append_update(page, actor_id(), &client.encode_state_since(&before))
+            .await
+            .unwrap();
+        assert_eq!(
+            listed(repository.get_document_summary(page).await.unwrap()),
+            json!({"content_type": "page", "State": "Open"})
+        );
+        let loaded = repository.load_document(page).await.unwrap().unwrap();
+        assert_eq!(
+            loaded.document().get_properties().unwrap()["State"],
+            json!("Open")
+        );
     }
 
     #[tokio::test]

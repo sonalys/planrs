@@ -318,6 +318,113 @@ impl Database {
     }
 }
 
+/// A device's copy of `state`, declared the page `page`.
+fn device_of(state: &[u8], page: DocumentId) -> CrdtDocument {
+    let mut device = CrdtDocument::restore(state, &[]).unwrap();
+    device.declare_page(&page.to_string()).unwrap();
+    device
+}
+
+// FR-PROP-094, FR-PROP-092 (DR-0068 6a-3b): with pages read by id, a batch
+// declares a page it creates or copies from the properties it is created
+// with, so its listing is the projection its update writes: of two
+// properties carrying one name the oldest is listed, a copy keeps its
+// source's property ids, a rename moves the listing key and a removal drops
+// it.
+#[tokio::test]
+async fn a_batch_lists_a_page_read_by_id_as_its_projection() {
+    with_database(|database| async move {
+        let repository = database.repository.clone().with_pages_by_id(true);
+        let caller = UserId::new();
+        let page = DocumentId::new();
+        let mut device = device_of(&first_update(&[("title", json!("Plan"))]), page);
+        let status = device
+            .create_property(&page.to_string(), "Status", &json!("Open"), 10)
+            .unwrap();
+        let base = device.encode_state();
+        device
+            .create_property(&page.to_string(), "Due", &json!("newer"), 30)
+            .unwrap();
+        let mut other = device_of(&base, page);
+        let was = other
+            .create_property(&page.to_string(), "Was", &json!("older"), 20)
+            .unwrap();
+        other.rename_property(&was, "Due").unwrap();
+        device.apply_update(&other.encode_state()).unwrap();
+        let state = device.encode_state();
+
+        let copy = DocumentId::new();
+        let mut copied = device_of(&state, copy);
+        copied.rename_property(&status, "State").unwrap();
+        let entries = vec![
+            entry(
+                page,
+                None,
+                json!({ "content_type": "page", "folder": FOLDER }),
+                Some(state.clone()),
+                &[],
+            ),
+            entry(
+                copy,
+                Some(page),
+                json!({ "folder": FOLDER }),
+                Some(copied.encode_state_since(&device_of(&state, copy).state_vector())),
+                &[],
+            ),
+        ];
+        let documents = repository
+            .apply_document_batch(caller, &entries)
+            .await
+            .unwrap();
+        assert_eq!(
+            documents[0].properties,
+            json!({
+                "content_type": "page",
+                "folder": FOLDER,
+                "title": "Plan",
+                "Status": "Open",
+                "Due": "older"
+            })
+        );
+        assert_eq!(documents[1].properties["State"], json!("Open"));
+        assert!(documents[1].properties.get("Status").is_none());
+        let ids = |document: &CrdtDocument| {
+            let mut ids = document
+                .properties_by_id()
+                .unwrap()
+                .into_iter()
+                .map(|property| property.id)
+                .collect::<Vec<_>>();
+            ids.sort();
+            ids
+        };
+        let loaded = repository.load_document(copy).await.unwrap().unwrap();
+        assert_eq!(ids(loaded.document()), ids(&device_of(&state, page)));
+
+        // A copy of the stored page whose update removes a property.
+        let removed = DocumentId::new();
+        let mut removing = device_of(&state, removed);
+        let before = removing.state_vector();
+        removing.remove_property_by_id(&status).unwrap();
+        let documents = repository
+            .apply_document_batch(
+                caller,
+                &[entry(
+                    removed,
+                    Some(page),
+                    json!({ "folder": FOLDER }),
+                    Some(removing.encode_state_since(&before)),
+                    &[],
+                )],
+            )
+            .await
+            .unwrap();
+        assert!(documents[0].properties.get("Status").is_none());
+        assert_eq!(documents[0].properties["Due"], json!("older"));
+    })
+    .await;
+}
+
 // FR-SYNC-014, FR-SYNC-016
 #[tokio::test]
 async fn batch_stores_documents_events_activity_and_relations() {

@@ -876,12 +876,14 @@ pub fn clone_properties(source: &Value, requested: &Value) -> Value {
 /// Resolve one batch entry to the document it stores: an empty document or a
 /// copy of `source`, then the entry's update on top, with the same effects as
 /// `create_document_with_id` or `clone_document_with_id` followed by
-/// `append_update`.
+/// `append_update`. With `pages_by_id` ([`crate::crdt::PAGES_BY_ID`]), a
+/// page's update is read as a declared page's (DR-0068 6a-3b).
 pub fn plan_batch_document(
     index: usize,
     entry: &DocumentBatchEntry,
     actor_id: UserId,
     source: Option<DocumentBatchSource<'_>>,
+    pages_by_id: bool,
 ) -> Result<PlannedDocument, DocumentBatchError> {
     let copied = source.is_some();
     let mut planned = match source {
@@ -925,6 +927,23 @@ pub fn plan_batch_document(
     };
     let mut document = CrdtDocument::restore(&planned.state, &[])
         .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+    // DR-0068 6a-3b: a page is declared from the properties it is created
+    // with, so its listing is the projection its update writes by id; a
+    // copy keeps its source's state, so it keeps its properties' ids
+    // (`FR-PROP-092`).
+    document
+        .declare_from_row(
+            pages_by_id,
+            &entry.id.to_string(),
+            planned
+                .properties
+                .get("content_type")
+                .and_then(Value::as_str),
+        )
+        .map_err(|error| DocumentBatchError::InvalidUpdate {
+            index,
+            message: error.to_string(),
+        })?;
     planned.mentions = tagged_members(&document);
     planned.automations = scheduled_automations(&document);
     // An update that builds on changes the new document lacks can never
@@ -1080,18 +1099,22 @@ pub struct LoadedDocument {
     /// (`FR-COLLAB-023`): an update to apply to what the reader holds, not
     /// a document.
     since: bool,
+    /// The page the repository's copy was declared (DR-0068 (l)), so the
+    /// document built from `state` reads its properties as that copy does.
+    page: Option<String>,
 }
 
 impl LoadedDocument {
-    /// The document whose encoded state is `state`. `state` must be the
-    /// state of a document the repository holds, valid already: it is not
-    /// validated again.
-    pub(crate) fn new(state: Arc<[u8]>, last_event_id: i64) -> Self {
+    /// The document whose encoded state is `state`, declared the page
+    /// `page` when its copy was. `state` must be the state of a document
+    /// the repository holds, valid already: it is not validated again.
+    pub(crate) fn new(state: Arc<[u8]>, last_event_id: i64, page: Option<&str>) -> Self {
         Self {
             state,
             document: OnceLock::new(),
             last_event_id,
             since: false,
+            page: page.map(str::to_owned),
         }
     }
 
@@ -1103,7 +1126,19 @@ impl LoadedDocument {
             document: OnceLock::new(),
             last_event_id,
             since: true,
+            page: None,
         }
+    }
+
+    /// The document built from `state`, declared as its copy was.
+    fn rebuilt(&self) -> CrdtDocument {
+        let mut document = CrdtDocument::rebuild(&self.state);
+        if let Some(page) = &self.page
+            && let Err(error) = document.declare_page(page)
+        {
+            tracing::error!(%error, "could not declare a loaded page");
+        }
+        document
     }
 
     /// Whether [`Self::state`] is only what a reader's state vector lacked.
@@ -1116,6 +1151,7 @@ impl LoadedDocument {
     pub(crate) fn from_document(document: CrdtDocument, last_event_id: i64) -> Self {
         Self {
             state: document.encode_state().into(),
+            page: document.declared_page().map(str::to_owned),
             document: OnceLock::from(document),
             last_event_id,
             since: false,
@@ -1130,19 +1166,14 @@ impl LoadedDocument {
     /// The document, built from [`Self::state`] the first time it is read.
     pub fn document(&self) -> &CrdtDocument {
         debug_assert!(!self.since, "a partial state is not a document");
-        self.document
-            .get_or_init(|| CrdtDocument::rebuild(&self.state))
+        self.document.get_or_init(|| self.rebuilt())
     }
 
     /// The document, to change as a copy of its own: the repository's
     /// state does not move with it.
     pub fn into_document(self) -> CrdtDocument {
-        let Self {
-            state, document, ..
-        } = self;
-        document
-            .into_inner()
-            .unwrap_or_else(|| CrdtDocument::rebuild(&state))
+        let mut loaded = self;
+        loaded.document.take().unwrap_or_else(|| loaded.rebuilt())
     }
 }
 
@@ -1285,3 +1316,45 @@ use serde_json::Value;
 use crate::crdt::{
     AutomationRun, CrdtDocument, CrdtError, MAX_AUTOMATIONS, SectionType, SetSection,
 };
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    const PAGE: &str = "01a24223-0aeb-76e9-8b37-c011d5f64fcc";
+
+    /// A page's state holding `Status` by id and `title` by name.
+    fn page_state() -> Arc<[u8]> {
+        let mut device = CrdtDocument::new();
+        device.set_property("title", &json!("Plan")).unwrap();
+        device.declare_page(PAGE).unwrap();
+        device
+            .create_property(PAGE, "Status", &json!("Open"), 10)
+            .unwrap();
+        device.encode_state().into()
+    }
+
+    // FR-PROP-094 (DR-0068 6a-3b): a document a reader builds from a loaded
+    // state is declared as the repository's copy was, whether read in place
+    // or taken as a copy of its own; one whose copy was not declared reads
+    // its properties by stored key.
+    #[test]
+    fn a_loaded_document_is_declared_as_its_copy_was() {
+        let declared = LoadedDocument::new(page_state(), 1, Some(PAGE));
+        assert_eq!(
+            declared.document().get_properties().unwrap()["Status"],
+            json!("Open")
+        );
+        let taken = LoadedDocument::new(page_state(), 1, Some(PAGE)).into_document();
+        assert_eq!(taken.declared_page(), Some(PAGE));
+        assert_eq!(taken.get_properties().unwrap()["Status"], json!("Open"));
+
+        let undeclared = LoadedDocument::new(page_state(), 1, None);
+        let properties = undeclared.document().get_properties().unwrap();
+        assert!(!properties.contains_key("Status"));
+        assert_eq!(properties["title"], json!("Plan"));
+        assert_eq!(undeclared.into_document().declared_page(), None);
+    }
+}

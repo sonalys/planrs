@@ -1,6 +1,7 @@
 import { tick } from 'svelte'
 import { ApiError } from '@/lib/api/client'
 import { withDocumentSocket } from '@/lib/api/documentSockets'
+import { writeTableRowProperties } from '@/lib/api/pagePropertyWrites'
 import { errorText } from '@/lib/api/wasm'
 import { rowDropTargetAtY } from '@/lib/drag/arrange'
 import { setDragPreview } from '@/lib/drag/dragImage'
@@ -96,17 +97,18 @@ async function createTableRowDocument(
     parent: pageId,
   })
   const binding = tableRowBinding(document.id, columns)
-  const properties: Record<string, unknown> = {
+  const properties = {
     title: '',
-    source: sectionId,
     ...binding.properties,
+    source: sectionId,
   }
+  // `source` first, so the new row is never a page without one (DR-0068
+  // 6a-3b, FR-PROP-101).
   await withDocumentSocket(
     document.id,
     (tableDocument, tableSocket) => {
-      for (const [path, value] of Object.entries(properties)) {
-        const update = tableDocument.setProperty(path, JSON.stringify(value))
-        if (update.length > 0) tableSocket.sendUpdate(update)
+      for (const update of writeTableRowProperties(tableDocument, properties)) {
+        tableSocket.sendUpdate(update)
       }
     },
     'properties',

@@ -1,4 +1,5 @@
-import { WasmCrdtDocument } from '@/lib/api/wasm'
+import { writePageProperty } from '@/lib/api/pagePropertyWrites'
+import { declarePage, pagesById, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { RelationMutation } from '@/lib/api/workspaceQueue'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import type { CanvasValues } from './canvas'
@@ -29,6 +30,12 @@ export interface DemoWorkspaceOptions {
   pageContentType: string
   /** The sections a page document declares. */
   pageShape: Record<string, SectionType>
+  /**
+   * Whether a page is declared and its properties written by id, as the
+   * server reads them once it declares pages (DR-0068 6a-3b); the core's
+   * `pagesById()` when not given.
+   */
+  pagesById?: boolean
 }
 
 /**
@@ -206,7 +213,7 @@ class DemoPlanner {
       { content_type: this.options.pageContentType, parent },
       (document) => {
         for (const [name, value] of Object.entries(values)) {
-          document.setProperty(name, JSON.stringify(value))
+          writePageProperty(document, id, name, value)
         }
       },
     )
@@ -234,13 +241,18 @@ class DemoPlanner {
       spec.id,
       { content_type: this.options.pageContentType, folder: spec.folder },
       (document) => {
+        if (this.options.pagesById ?? pagesById()) {
+          declarePage(document, spec.id)
+        }
         document.defineShape('page', JSON.stringify(this.options.pageShape))
-        document.setProperty(
+        writePageProperty(
+          document,
+          spec.id,
           'title',
-          JSON.stringify(pageNameWithIcon(spec.title, spec.icon)),
+          pageNameWithIcon(spec.title, spec.icon),
         )
         for (const [name, value] of Object.entries(spec.properties ?? {})) {
-          document.setProperty(name, JSON.stringify(value))
+          writePageProperty(document, spec.id, name, value)
         }
         document.setPageBlocks(JSON.stringify(blocks))
         if (entries.length > 0) document.addBlocks(JSON.stringify(entries))

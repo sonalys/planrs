@@ -15,6 +15,7 @@ export const createdproperty_id: (a: number, b: number) => void;
 export const createdproperty_update: (a: number, b: number) => void;
 export const derivedPropertyId: (a: number, b: number, c: number, d: number, e: number) => void;
 export const localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
+export const pagesById: () => number;
 export const richTextConform: (a: number, b: number, c: number) => void;
 export const richTextFromPmJson: (a: number, b: number, c: number, d: number, e: number) => void;
 export const richTextIsCanonicalV1: (a: number, b: number, c: number, d: number, e: number) => void;
@@ -69,6 +70,7 @@ export const wasmcrdtdocument_patchBlock: (a: number, b: number, c: number, d: n
 export const wasmcrdtdocument_placeInList: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
 export const wasmcrdtdocument_projectPropertiesByName: (a: number, b: number) => void;
 export const wasmcrdtdocument_propertiesById: (a: number, b: number) => void;
+export const wasmcrdtdocument_readsPropertiesById: (a: number) => number;
 export const wasmcrdtdocument_reconcileMentions: (a: number, b: number) => void;
 export const wasmcrdtdocument_references: (a: number, b: number) => void;
 export const wasmcrdtdocument_removeAutomation: (a: number, b: number, c: number, d: number) => void;

@@ -26,7 +26,7 @@ use planrs::{
         document_cache::Flushed,
         postgres::{PoolConfig, PostgresRepository},
     },
-    crdt::CrdtDocument,
+    crdt::{CrdtDocument, derived_property_id},
     ports::repository::{
         AccessRepository, DocumentBatchEntry, DocumentBatchWriter, DocumentId, DocumentRepository,
         InvitationId, InvitationRepository, LoadedDocument, RepositoryError, RoleDeletion,
@@ -867,6 +867,255 @@ async fn a_crdt_client_stays_its_members_across_a_restart() {
             .unwrap();
         assert_eq!(owners["41"], json!(ann.to_string()));
         assert_eq!(owners["42"], json!(bob.to_string()));
+    })
+    .await;
+}
+
+/// What a device's `edit` of a copy of `state`, declared the page `page`,
+/// sends, and the copy's state after it.
+fn page_edit(
+    state: &[u8],
+    page: DocumentId,
+    edit: impl FnOnce(&mut CrdtDocument),
+) -> (Vec<u8>, Vec<u8>) {
+    let mut device = CrdtDocument::restore(state, &[]).unwrap();
+    device.declare_page(&page.to_string()).unwrap();
+    let before = device.state_vector();
+    edit(&mut device);
+    (device.encode_state_since(&before), device.encode_state())
+}
+
+/// The listing properties of a document, as stored.
+async fn listed(repository: &PostgresRepository, id: DocumentId) -> Value {
+    repository
+        .get_document_summary(id)
+        .await
+        .unwrap()
+        .unwrap()
+        .properties
+}
+
+// FR-PROP-094, FR-PROP-092, FR-PROP-101 (DR-0068 6a-3b): with pages read
+// by id, the server declares a page's document when it loads it, so the
+// listing is the projection: a rename moves the listing key, a removal
+// drops it, and of two properties carrying one name the oldest is listed.
+// A table row, a page with a `source`, keeps its properties by name; a
+// server that does not read pages by id reads the stored keys.
+#[tokio::test]
+async fn a_page_read_by_id_lists_the_projection_of_its_properties() {
+    with_database(|database| async move {
+        let repository = database.repository.clone().with_pages_by_id(true);
+        let author = UserId::new();
+        let page = DocumentId::new();
+        repository
+            .create_document_with_id(page, &json!({ "content_type": "page" }))
+            .await
+            .unwrap();
+        let (_, state) = page_edit(&first_update(&[("title", json!("Plan"))]), page, |device| {
+            device
+                .create_property(&page.to_string(), "Status", &json!("Open"), 10)
+                .unwrap();
+        });
+        repository
+            .append_update(page, author, &state)
+            .await
+            .unwrap();
+        assert_eq!(
+            listed(&repository, page).await,
+            json!({ "content_type": "page", "title": "Plan", "Status": "Open" })
+        );
+        let id = derived_property_id(&page.to_string(), "Status").unwrap();
+
+        let (update, state) = page_edit(&state, page, |device| {
+            device.rename_property(&id, "State").unwrap();
+        });
+        repository
+            .append_update(page, author, &update)
+            .await
+            .unwrap();
+        assert_eq!(
+            listed(&repository, page).await,
+            json!({ "content_type": "page", "title": "Plan", "State": "Open" })
+        );
+
+        let (update, state) = page_edit(&state, page, |device| {
+            device.remove_property_by_id(&id).unwrap();
+        });
+        repository
+            .append_update(page, author, &update)
+            .await
+            .unwrap();
+        assert_eq!(
+            listed(&repository, page).await,
+            json!({ "content_type": "page", "title": "Plan" })
+        );
+
+        // Two devices at once: one creates `Due`, the other renames an
+        // older property to `Due`. The older one is listed.
+        let (newer, _) = page_edit(&state, page, |device| {
+            device
+                .create_property(&page.to_string(), "Due", &json!("newer"), 30)
+                .unwrap();
+        });
+        let (older, _) = page_edit(&state, page, |device| {
+            let id = device
+                .create_property(&page.to_string(), "Was", &json!("older"), 20)
+                .unwrap();
+            device.rename_property(&id, "Due").unwrap();
+        });
+        repository
+            .append_update(page, author, &newer)
+            .await
+            .unwrap();
+        repository
+            .append_update(page, author, &older)
+            .await
+            .unwrap();
+        assert_eq!(listed(&repository, page).await["Due"], json!("older"));
+
+        // Loaded again from the tables, the page is declared from its row.
+        let restarted = database.restarted().await.with_pages_by_id(true);
+        let loaded = restarted.load_document(page).await.unwrap().unwrap();
+        assert_eq!(
+            loaded.document().get_properties().unwrap()["Due"],
+            json!("older")
+        );
+        assert!(
+            !database
+                .restarted()
+                .await
+                .load_document(page)
+                .await
+                .unwrap()
+                .unwrap()
+                .document()
+                .get_properties()
+                .unwrap()
+                .contains_key("Due"),
+            "a server not reading pages by id reads the stored keys"
+        );
+
+        // A table row keeps its properties by name.
+        let row = DocumentId::new();
+        repository
+            .create_document_with_id(row, &json!({ "content_type": "page" }))
+            .await
+            .unwrap();
+        let update = first_update(&[("source", json!(page.to_string())), ("Done", json!(true))]);
+        repository
+            .append_update(row, author, &update)
+            .await
+            .unwrap();
+        assert_eq!(listed(&repository, row).await["Done"], json!(true));
+    })
+    .await;
+}
+
+// FR-PROP-094, FR-PROP-101 (DR-0068 6a-3b): with pages read by id, a
+// server that loads several documents at once after a restart declares
+// each page from its row: a page reads its properties through the
+// projection, a table row (a page with a `source`) by name, and a document
+// of another content type by stored key.
+#[tokio::test]
+async fn documents_loaded_at_once_after_a_restart_are_declared_from_their_rows() {
+    with_database(|database| async move {
+        let author = UserId::new();
+        let ids = [DocumentId::new(), DocumentId::new(), DocumentId::new()];
+        let [page, row, note] = ids;
+        for (id, content_type) in [(page, "page"), (row, "page"), (note, "note")] {
+            database
+                .repository
+                .create_document_with_id(id, &json!({ "content_type": content_type }))
+                .await
+                .unwrap();
+        }
+        for id in [page, note] {
+            let (_, state) = page_edit(&first_update(&[("title", json!("Plan"))]), id, |device| {
+                device
+                    .create_property(&id.to_string(), "Status", &json!("Open"), 10)
+                    .unwrap();
+            });
+            database
+                .repository
+                .append_update(id, author, &state)
+                .await
+                .unwrap();
+        }
+        let update = first_update(&[("source", json!(page.to_string())), ("Done", json!(true))]);
+        database
+            .repository
+            .append_update(row, author, &update)
+            .await
+            .unwrap();
+
+        let restarted = database.restarted().await.with_pages_by_id(true);
+        let loaded = restarted.load_documents(&ids).await.unwrap();
+        let properties = |id: DocumentId| {
+            loaded[&id]
+                .as_ref()
+                .unwrap()
+                .document()
+                .get_properties()
+                .unwrap()
+        };
+        assert_eq!(properties(page)["Status"], json!("Open"));
+        assert_eq!(properties(row)["Done"], json!(true));
+        let status = derived_property_id(&note.to_string(), "Status").unwrap();
+        assert!(!properties(note).contains_key("Status"));
+        assert_eq!(properties(note)[&status], json!("Open"));
+        let row_alone = restarted.load_document(row).await.unwrap().unwrap();
+        assert_eq!(
+            row_alone.document().get_properties().unwrap()["Done"],
+            json!(true)
+        );
+    })
+    .await;
+}
+
+// FR-PROP-094, FR-PROP-101 (DR-0068 6a-3b): a REST change of a cached
+// document's content type makes its next use declare it from its row as it
+// is now: a page then reads its properties by id, and a page that becomes
+// another content type by stored key again.
+#[tokio::test]
+async fn a_content_type_changed_while_cached_declares_the_document_again() {
+    with_database(|database| async move {
+        let repository = database.repository.clone().with_pages_by_id(true);
+        let author = UserId::new();
+        let id = DocumentId::new();
+        repository
+            .create_document_with_id(id, &json!({ "content_type": "note" }))
+            .await
+            .unwrap();
+        let (_, state) = page_edit(&first_update(&[("title", json!("Plan"))]), id, |device| {
+            device
+                .create_property(&id.to_string(), "Status", &json!("Open"), 10)
+                .unwrap();
+        });
+        repository.append_update(id, author, &state).await.unwrap();
+        let properties =
+            |loaded: Option<LoadedDocument>| loaded.unwrap().document().get_properties().unwrap();
+        let read = properties(repository.load_document(id).await.unwrap());
+        assert!(!read.contains_key("Status"), "a note reads stored keys");
+
+        repository
+            .update_document_properties(id, &json!({ "content_type": "page" }))
+            .await
+            .unwrap();
+        let read = properties(repository.load_document(id).await.unwrap());
+        assert_eq!(read["Status"], json!("Open"));
+        let status = derived_property_id(&id.to_string(), "Status").unwrap();
+        let (update, _) = page_edit(&state, id, |device| {
+            device.set_property_value(&status, &json!("Done")).unwrap();
+        });
+        repository.append_update(id, author, &update).await.unwrap();
+        assert_eq!(listed(&repository, id).await["Status"], json!("Done"));
+
+        repository
+            .update_document_properties(id, &json!({ "content_type": "note" }))
+            .await
+            .unwrap();
+        let read = properties(repository.load_document(id).await.unwrap());
+        assert!(!read.contains_key("Status"));
     })
     .await;
 }

@@ -771,6 +771,47 @@ by its id and show its name, and the Context says so.
   in `web/src/lib/api/propertiesById.test.ts`, the wrappers through WASM
   (`FR-PROP-088`, `FR-PROP-091`, `FR-PROP-094`, `FR-PROP-098`,
   `FR-PROP-100`).
+  Package 6a-3b landed the adapters, dark behind `PAGES_BY_ID` (off until
+  6a-3c), so the requirements stay proposed. The server declares a page's
+  document from its row's content type when it loads it
+  (`stored_document` in `src/adapters/postgres.rs`, `declared` in
+  `src/adapters/memory.rs`, through `declare_from_row` in
+  `src/crdt/property_ids.rs`), a `LoadedDocument` rebuilt from its state
+  is declared as its copy was (`src/ports/repository.rs`), and a batch
+  declares a page it creates or copies from the properties it is created
+  with (`plan_batch_document`); `WorkspaceCore` starts from the same
+  constant. Every browser writer of a page's property by name goes
+  through `writePageProperty` and `removePageProperty` in
+  `web/src/lib/api/pagePropertyWrites.ts`: by name until the page is
+  declared (`readsPropertiesById`), by id after, the name resolving to
+  its oldest property. A new table row writes `source` before `title`
+  (`tableRows.svelte.ts`). Its tests, with the constant turned on for one
+  repository or core: in `tests/postgres_repository.rs`,
+  `a_page_read_by_id_lists_the_projection_of_its_properties` (a rename
+  moves the listing key, a removal drops it, the oldest is listed, a
+  table row by name: `FR-PROP-088`, `FR-PROP-094`, `FR-PROP-101`); in
+  `tests/postgres_document_batch.rs`,
+  `a_batch_lists_a_page_read_by_id_as_its_projection` (a copy keeps its
+  ids: `FR-PROP-092`, `FR-PROP-094`); for parity,
+  `a_page_read_by_id_holds_the_projection_in_its_row_as_the_server_lists_it`
+  in `src/workspace_core.rs` and
+  `a_page_read_by_id_lists_the_projection_as_postgres_does` in
+  `src/adapters/memory.rs`; in
+  `web/src/lib/api/pagePropertyWrites.test.ts`, the helper by name and by
+  id, a name removed and written again, and a new table row writing
+  `source` before an integer-like column (`FR-PROP-091`, `FR-PROP-094`,
+  `FR-PROP-098`, `FR-PROP-101`). After its review: a content type changed
+  by REST or by an import declares the document again
+  (`a_content_type_changed_while_cached_declares_the_document_again` in
+  `tests/postgres_repository.rs`,
+  `an_import_that_changes_a_content_type_declares_the_document_again` in
+  `src/workspace_core.rs`); documents loaded at once after a restart are
+  declared from their rows
+  (`documents_loaded_at_once_after_a_restart_are_declared_from_their_rows`);
+  a loaded document is declared as its copy was
+  (`a_loaded_document_is_declared_as_its_copy_was` in
+  `src/ports/repository.rs`); and the demo writes a page by id when pages
+  are read by id (`pagesById`, `demoWorkspace.test.ts`).
 
 ## Open questions
 

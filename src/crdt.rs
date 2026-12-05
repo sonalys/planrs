@@ -496,7 +496,7 @@ pub const PROPERTIES_ROOT: &str = "map:properties";
 
 mod property_ids;
 pub use property_ids::{
-    PROPERTY_ID_NAMESPACE, PROPERTY_NAMES_ROOT, PropertyById, SYSTEM_PROPERTY_KEYS,
+    PAGES_BY_ID, PROPERTY_ID_NAMESPACE, PROPERTY_NAMES_ROOT, PropertyById, SYSTEM_PROPERTY_KEYS,
     created_from_js_clock, derived_property_id, is_property_id, trim_property_name,
 };
 
@@ -5236,6 +5236,14 @@ mod wasm {
             Ok(())
         }
 
+        /// Whether this document's properties are read and written by id
+        /// (DR-0068 (l)): it was declared a page and holds no `source`.
+        #[wasm_bindgen(js_name = readsPropertiesById)]
+        #[must_use]
+        pub fn reads_properties_by_id(&self) -> bool {
+            self.document.reads_properties_by_id()
+        }
+
         /// Creates the property `name` on the page `page_id` (DR-0068 (l)):
         /// its id and the update that writes it.
         #[wasm_bindgen(js_name = createProperty)]
@@ -5706,6 +5714,19 @@ mod wasm {
     )]
     pub fn trim_property_name(name: &str) -> String {
         super::trim_property_name(name).to_owned()
+    }
+
+    /// Whether the loaders declare a page's document the page it is
+    /// (DR-0068 6a-3b): [`super::PAGES_BY_ID`], so a page the browser
+    /// builds is declared as the server will read it.
+    #[wasm_bindgen(js_name = pagesById)]
+    #[must_use]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn pages_by_id() -> bool {
+        super::PAGES_BY_ID
     }
 
     /// The id a create of `name` on the page `page_id` derives (DR-0068

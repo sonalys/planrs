@@ -1,4 +1,5 @@
 import { withDocumentSocket } from '@/lib/api/documentSockets'
+import { writePageProperty } from '@/lib/api/pagePropertyWrites'
 import { errorText } from '@/lib/api/wasm'
 import type { DocumentId, TableRowKey } from '@/lib/models/ids'
 import {
@@ -238,13 +239,16 @@ export async function createTableCellProperty(): Promise<void> {
   const type = setup.newPropertyType
   setup.error = ''
   try {
-    if (!setup.docId) return
+    const pageId = setup.docId
+    if (!pageId) return
     await withDocumentSocket(
-      setup.docId,
+      pageId,
       (document, socket) => {
-        const update = document.setProperty(
+        const update = writePageProperty(
+          document,
+          pageId,
           name,
-          JSON.stringify(defaultTablePropertyValue(type)),
+          defaultTablePropertyValue(type),
         )
         if (update.length > 0) socket.sendUpdate(update)
       },
