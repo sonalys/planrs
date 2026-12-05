@@ -411,6 +411,11 @@ function writeEntryChecklist(
       container !== null &&
       readBlock(document, parent) === null
     ) {
+      // FR-CANVAS-207: the canvas is gone from the page (removed meanwhile):
+      // the entry is refused, and its writer told, instead of dropped.
+      if (readBlock(document, container) === null) {
+        throw new Error('The canvas of this checklist is no longer on the page')
+      }
       adds.unshift({
         block: { id: parent, type: 'checklist' },
         parent: container,

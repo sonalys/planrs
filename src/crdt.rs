@@ -1001,11 +1001,6 @@ pub enum CrdtError {
     MissingPredecessors,
     #[error("invalid CRDT snapshot: {0}")]
     InvalidSnapshot(String),
-    /// Blocks to add of which none could go where it was to lie: the block
-    /// it names is not shown, as a canvas another person removed meanwhile
-    /// (FR-CANVAS-207).
-    #[error("the block '{0}' they go inside is not on the page")]
-    ParentNotShown(String),
     #[error("failed to serialize CRDT data: {0}")]
     Serialization(String),
     /// An automation that cannot run, or none by that id (FR-AUTO-007).
@@ -2670,9 +2665,7 @@ impl CrdtDocument {
     /// in the order given: what seeds a document, copies a tree of blocks,
     /// or adds a checklist with its entries, is one update. A block whose
     /// parent is neither shown nor added before it is not added. Returns how
-    /// many were; when blocks were given and none could be added, the call
-    /// is refused and writes nothing (FR-CANVAS-207), so a writer is told
-    /// instead of its change being dropped without a word.
+    /// many were.
     pub fn add_blocks(&mut self, blocks: &[NewBlock]) -> Result<usize, CrdtError> {
         let stored = blocks
             .iter()
@@ -2699,13 +2692,6 @@ impl CrdtDocument {
             self.write_block(&mut txn, write, new.before.as_deref());
             shown.insert(id);
             added += 1;
-        }
-        if added == 0
-            && let Some(first) = blocks.first()
-        {
-            return Err(CrdtError::ParentNotShown(
-                first.parent.clone().unwrap_or_default(),
-            ));
         }
         Ok(added)
     }
@@ -7655,24 +7641,6 @@ mod tests {
             entries.sort();
             assert_eq!(entries, ["e1", "e2"]);
         }
-    }
-
-    // FR-CANVAS-207: a first entry into a canvas the document no longer
-    // shows is refused, and nothing is written; a call that adds some of its
-    // blocks still leaves the others out without a refusal.
-    #[test]
-    fn a_first_entry_into_a_canvas_that_is_gone_is_refused() {
-        let (mut document, _) = synced_pair(&json!([
-            { "id": "a", "type": "text", "value": "" },
-        ]));
-        let before = document.encode_state();
-        let refused = document
-            .add_blocks(&first_canvas_entry("object", entry("e1", "One", false)))
-            .unwrap_err();
-        assert_eq!(refused, CrdtError::ParentNotShown("canvas".into()));
-        assert_eq!(document.encode_state(), before);
-        assert_eq!(all_shown_ids(&document), ["a"]);
-        assert_eq!(document.add_blocks(&[]).unwrap(), 0);
     }
 
     // FR-CANVAS-205: one person removes the canvas while another adds the

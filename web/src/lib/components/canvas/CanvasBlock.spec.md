@@ -1063,13 +1063,13 @@ style panel for the selection, and zoom controls in a corner.
   `pageSections.svelte.ts`); `deepClone.test.ts` keys a duplicated page's
   canvas checklist block to the copy of its object, with its entries, and
   leaves no empty checklist block of the original in the copy.
-- `FR-CANVAS-207` — in `src/crdt.rs`,
-  `a_first_entry_into_a_canvas_that_is_gone_is_refused`: `add_blocks`
-  refuses a call none of whose blocks can go where they are to lie
-  (`ParentNotShown`), writing nothing, and still leaves orphans out of a
-  call that adds others; `checklistEntryBlocks.test.ts` ("refuses a first
+- `FR-CANVAS-207` — `checklistEntryBlocks.test.ts` ("refuses a first
   entry into a canvas the page no longer holds") shows "Could not add" with
-  the entry's text and sends no update.
+  the entry's text and sends no update: `writeEntryChecklist` in
+  `blockChecklists.svelte.ts` refuses the write when the page's copy does
+  not show the canvas. The core's `add_blocks` keeps leaving a block whose
+  parent is not shown out without a refusal, which the workspace index
+  relies on (`FR-INDEX-019`).
 - `FR-CANVAS-206` — `checklistEntryBlocks.test.ts` ("reads an object
   another page owns from that page, read only, and writes nothing") reads
   it from its owner's page as a view and refuses a write
