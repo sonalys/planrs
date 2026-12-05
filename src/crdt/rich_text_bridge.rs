@@ -18,6 +18,14 @@
 //! that tree, the depth of what they insert and of every value they write
 //! checked. A refused write changes nothing, so its transaction raises no
 //! update.
+//!
+//! Once the first Yrs call is made, nothing is checked any more: a failure
+//! after it ([`WriteError::Broken`], or a panic inside Yrs) leaves the
+//! transaction part written, which no check found possible. A native
+//! caller therefore wraps a write as `CrdtDocument::apply_update` wraps an
+//! update (`src/crdt.rs`): the transaction in `ManuallyDrop` so a panic
+//! never commits it, the write in `catch_unwind`, and on a panic or
+//! `Broken` the document discarded and rebuilt from its last good state.
 
 #![cfg_attr(
     not(test),
@@ -354,7 +362,8 @@ fn leaf_value(value: &Any) -> Value {
     }
 }
 
-/// Why a write is refused. Nothing was written.
+/// Why a write is refused: nothing was written, but after
+/// [`WriteError::Broken`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WriteError {
     /// The unit does not read exactly as the tree its edits address: it
@@ -366,6 +375,11 @@ pub(crate) enum WriteError {
     /// where it lies, or a value it writes deeper than an update may carry
     /// (`MAX_VALUE_DEPTH`): the server would refuse the update.
     TooDeep,
+    /// A Yrs call found no node the check had found, after earlier calls
+    /// were made: the transaction is part written, and the caller discards
+    /// the document (see the module's notes). The checks make this
+    /// unreachable; it is never reported as nothing written.
+    Broken,
 }
 
 /// Writes the crate's edits into the unit, in the caller's transaction:
@@ -407,7 +421,8 @@ pub(crate) fn write_plain(
 
 /// Checks every edit against the unit's tree as stored, then performs
 /// them. Each Yrs call addresses what the check found in the same
-/// transaction, so none fails part way.
+/// transaction, so none fails part way; one that does is
+/// [`WriteError::Broken`], never a refusal.
 fn checked_write(
     txn: &mut TransactionMut<'_>,
     unit: &Unit,
@@ -417,7 +432,7 @@ fn checked_write(
     check_depths(unit, edits)?;
     apply(&mut stored, edits).map_err(WriteError::Unfit)?;
     for edit in edits {
-        perform(txn, unit, edit).map_err(WriteError::Unfit)?;
+        perform(txn, unit, edit).map_err(|_| WriteError::Broken)?;
     }
     Ok(())
 }

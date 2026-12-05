@@ -913,6 +913,14 @@ Repair stay in package 4):
   refused write changes nothing, so its transaction raises no update; a
   checked one cannot fail part way, since each Yrs call was checked on
   the same tree in the same transaction.
+- **After the first change.** Nothing is checked once the first Yrs call
+  is made. A call that then finds no node the check found is
+  `WriteError::Broken`, never a refusal (the checks make it unreachable),
+  and Yrs may panic. Either leaves the transaction part written, so a
+  native caller wraps a write as `apply_update` wraps an update: the
+  transaction in `ManuallyDrop`, so a panic never commits it, the write in
+  `catch_unwind`, and on a panic or `Broken` the document discarded and
+  rebuilt from its last good state.
 - **How edits are performed.** An inserted node is built level by level
   with a stack of its own: an element inserted empty, then its attributes,
   then its children; a text inserted empty, then its runs. Characters are
