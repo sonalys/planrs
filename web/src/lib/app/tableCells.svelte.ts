@@ -1,6 +1,7 @@
 import { tableFeatures } from '@tanstack/svelte-table'
 import { tick } from 'svelte'
 import { withDocumentSocket } from '@/lib/api/documentSockets'
+import { writePageProperty } from '@/lib/api/pagePropertyWrites'
 import { errorText, type WasmCrdtDocument } from '@/lib/api/wasm'
 import {
   CHECKLIST_CLIPBOARD_MIME,
@@ -896,7 +897,7 @@ export async function storeTableCell(
     await withDocumentSocket(
       cell.$ref,
       (document, socket) => {
-        const update = document.setProperty(cell.path, JSON.stringify(next))
+        const update = writePageProperty(document, cell.$ref, cell.path, next)
         if (update.length > 0) socket.sendUpdate(update)
         savedProperties = documentProperties(document)
       },
@@ -976,7 +977,7 @@ async function updateStoredTableCell(
       const next = apply(documentProperties(document)?.[cell.path])
       if (next === undefined) return
       written = next
-      const update = document.setProperty(cell.path, JSON.stringify(next))
+      const update = writePageProperty(document, cell.$ref, cell.path, next)
       if (update.length > 0) socket.sendUpdate(update)
       savedProperties = documentProperties(document)
     },
