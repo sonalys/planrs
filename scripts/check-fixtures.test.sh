@@ -147,6 +147,8 @@ change='names ".marks.link.keys.rel = {\"type\": \"string\"}"' \
   check "a required key added to a mark" fails "names.json drops or changes"
 change='names ".elements.p.attributes.x = {\"type\": \"string\", \"required\": false, \"alwaysStored\": false, \"default\": null}"' \
   check "an optional attribute added" ok
+change='names ".elements[\"x-new\"] = {\"attributes\": {\"id\": {\"type\": \"string\", \"required\": true, \"alwaysStored\": false, \"default\": null}}, \"holds\": \"nothing\", \"kind\": \"block\"}"' \
+  check "a new element with a required attribute" ok
 change='names ".elements.p.attributes.x = {\"type\": \"string\", \"required\": true, \"alwaysStored\": false, \"default\": null}"' \
   check "a required attribute added" fails "names.json drops or changes"
 change='names ".elements.p.attributes.x = {\"type\": \"string\", \"required\": false, \"alwaysStored\": true, \"default\": \"\"}"' \

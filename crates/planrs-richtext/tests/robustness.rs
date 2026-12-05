@@ -1185,6 +1185,66 @@ fn a_strict_read_refuses_an_embed() {
 }
 
 #[test]
+fn the_value_bound_counts_objects_and_mixes_as_arrays() {
+    // DR-0068 (b): 127 levels of arrays, of objects, or of both in turn are
+    // read; 128 are left out by a tolerant read and refuse a strict one.
+    let arrays = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    let objects = |depth: usize| {
+        format!(
+            "{}{{}}{}",
+            r#"{"a":"#.repeat(depth - 1),
+            "}".repeat(depth - 1)
+        )
+    };
+    let mixed = |depth: usize| {
+        let (mut open, mut close) = (String::new(), String::new());
+        for level in 0..depth - 1 {
+            if level % 2 == 0 {
+                open.push('[');
+                close.insert(0, ']');
+            } else {
+                open.push_str(r#"{"a":"#);
+                close.insert(0, '}');
+            }
+        }
+        let inner = if depth % 2 == 1 { "[]" } else { "{}" };
+        format!("{open}{inner}{close}")
+    };
+    let shapes: [(&str, &dyn Fn(usize) -> String); 3] = [
+        ("arrays", &arrays),
+        ("objects", &objects),
+        ("mixed", &mixed),
+    ];
+    for (shape, value) in shapes {
+        let tree = |depth: usize| {
+            format!(
+                r#"[{{"element":"p","attrs":{{"x-attr":{v}}},"children":[{{"text":[{{"insert":"a","attributes":{{"x-n":{v}}}}}]}}]}}]"#,
+                v = value(depth)
+            )
+        };
+        let read = |depth: usize| from_stored_json_str(&tree(depth), Embeds::Skip).expect("read");
+        let holds = |nodes: &[Node]| match nodes.first() {
+            Some(Node::Element(p)) => (
+                p.attrs.contains_key("x-attr"),
+                matches!(p.children.first(), Some(Node::Text(text)) if text.runs[0].marks.contains_key("x-n")),
+            ),
+            _ => panic!("a paragraph"),
+        };
+        assert_eq!(holds(&read(127)), (true, true), "{shape} at 127");
+        assert_eq!(holds(&read(128)), (false, false), "{shape} at 128");
+        assert!(
+            from_stored_json_str(&tree(127), Embeds::Refuse).is_ok(),
+            "{shape}"
+        );
+        assert_eq!(
+            from_stored_json_str(&tree(128), Embeds::Refuse),
+            Err(StoredError::TooDeep),
+            "{shape}"
+        );
+    }
+}
+
+#[test]
 fn a_strict_read_refuses_a_value_nested_too_deep() {
     // DR-0068 (b): a mark's or an attribute's value nested past 127 levels
     // is left out by a tolerant read and refuses a strict one, so the

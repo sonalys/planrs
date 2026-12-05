@@ -299,6 +299,18 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
     return JSON.stringify([node])
   }
 
+  /** `quotes` quotes around a paragraph: canonical while it fits. */
+  function canonicalTree(quotes: number): string {
+    let node = {
+      element: 'p',
+      children: [{ text: [{ insert: 'deep' }] }],
+    } as RichTextNode
+    for (let level = 0; level < quotes; level++) {
+      node = { element: 'quote', children: [node] }
+    }
+    return JSON.stringify([node])
+  }
+
   /** The same tree as ProseMirror JSON, its mark's attributes nesting. */
   function deepestPm(attrsNesting: number): string {
     let node: unknown = {
@@ -326,7 +338,9 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
       tree: tree(deepest),
     })
     expect('tree' in conformRichText(deepest)).toBe(true)
-    expect(isCanonicalV1(deepest, 'value')).toBe(false)
+    // The validator reads the deepest tree a value holds, and not one
+    // level more.
+    expect(isCanonicalV1(canonicalTree(98), 'value')).toBe(true)
     expect(richTextPlain(deepest)).toEqual({ text: 'deep' })
     expect('doc' in richTextToPm(deepest)).toBe(true)
     const fromPm = richTextFromPm(deepestPm(126), 'root')
@@ -336,7 +350,7 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
     expect(conformRichText(deeper)).toEqual({ error: 'tooDeep' })
     expect(richTextPlain(deeper)).toEqual({ error: 'tooDeep' })
     expect(richTextToPm(deeper)).toEqual({ error: 'tooDeep' })
-    expect(isCanonicalV1(deeper, 'value')).toBe(false)
+    expect(isCanonicalV1(canonicalTree(99), 'value')).toBe(false)
     expect(richTextFromPm(deepestPm(127), 'root')).toEqual({ error: 'tooDeep' })
   })
 
