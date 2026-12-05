@@ -138,7 +138,10 @@ change='names ".listedLater = \"changed\""' check "listedLater changed" fails "n
 change='names ".markOrder |= map(select(. != \"u\"))"' check "a mark dropped from markOrder" fails "names.json drops or changes"
 change='names ".excludes.code = \"changed\""' check "an excludes entry changed" fails "names.json drops or changes"
 change='names ".excludes.link = \"code\""' check "an excludes entry added" ok
-change='names ".marks.link.keys.rel = {\"type\": \"string or null\"}"' check "a key added to a mark" ok
+change='names ".marks.link.keys.rel = {\"type\": \"string or null\"}"' \
+  check "a nullable key added to a mark" fails "names.json drops or changes"
+change='names ".marks.link.keys.rel = {\"type\": \"string\"}"' \
+  check "a required key added to a mark" fails "names.json drops or changes"
 change='names ".elements.p.attributes.x = {\"type\": \"string\", \"required\": false, \"alwaysStored\": false, \"default\": null}"' \
   check "an optional attribute added" ok
 change='names ".elements.p.attributes.x = {\"type\": \"string\", \"required\": true, \"alwaysStored\": false, \"default\": null}"' \

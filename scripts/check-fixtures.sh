@@ -42,11 +42,13 @@ base_ref="${FIXTURES_BASE:-main}"
 # Whether names.json on the base is kept in the one here, so a new
 # element, attribute, mark, kind, root, or rule is additive (DR-0068 (i))
 # and anything else, a change of meaning, fails:
-# - `elements`, each element's `attributes`, `marks`, each mark's `keys`,
-#   `excludes`, `kinds`, `holdsMeans`, `roots`, `depth`, and the top level
-#   may gain keys; every key of the base must stay; a listed mark may gain
-#   keys as an element gains attributes (decided after package 2d's
-#   review);
+# - `elements`, each element's `attributes`, `marks`, `excludes`,
+#   `kinds`, `holdsMeans`, `roots`, `depth`, and the top level may gain
+#   keys; every key of the base must stay;
+# - a listed mark stays exactly as the base lists it, its `keys` included:
+#   a mark's value is complete, so a new key, even a nullable one, would
+#   make every stored value of that mark not canonical (decided after
+#   package 2e's review, reversing 2d's);
 # - a new attribute of an element the base lists is optional: neither
 #   `required` nor `alwaysStored`, so what is stored without it stays
 #   canonical;
@@ -54,8 +56,7 @@ base_ref="${FIXTURES_BASE:-main}"
 #   grow (the base's values a subset, in any order: the list is no order
 #   of meaning); a new constraint key (`oneOf`, `pattern`, `min`, ...) on
 #   it fails;
-# - each element's keys but `attributes` (`kind`, `holds`), each mark's
-#   keys but `keys` and each of its keys' descriptors, each entry of
+# - each element's keys but `attributes` (`kind`, `holds`), each entry of
 #   `excludes`, `kinds`, `holdsMeans`, and `depth`, and every other
 #   top-level value (`escapes`, `order`, `reserved`, ...) stay exactly
 #   equal; a root's `holds` may grow (a subset, in any order), its other
@@ -85,16 +86,11 @@ names_kept() {
       and subset($b.holds // []; $n.holds // []);
     def entries_kept($b; $n):
       ($n | type) == "object" and all($b | keys[]; . as $k | ($n | has($k)) and $b[$k] == $n[$k]);
-    def mark_kept($b; $n):
-      ($n | type) == "object"
-      and ($b | del(.keys)) == ($n | del(.keys))
-      and entries_kept($b.keys // {}; $n.keys // {});
     ($now | type) == "object"
     and all($base | keys[]; . as $k | $now | has($k))
     and all(($base.elements // {}) | keys[];
       . as $e | (($now.elements // {}) | has($e)) and element_kept($base.elements[$e]; $now.elements[$e]))
-    and all(($base.marks // {}) | keys[];
-      . as $m | (($now.marks // {}) | has($m)) and mark_kept($base.marks[$m]; $now.marks[$m]))
+    and entries_kept($base.marks // {}; $now.marks // {})
     and entries_kept($base.excludes // {}; $now.excludes // {})
     and entries_kept($base.kinds // {}; $now.kinds // {})
     and entries_kept($base.holdsMeans // {}; $now.holdsMeans // {})

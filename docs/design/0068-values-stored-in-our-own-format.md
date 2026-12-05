@@ -709,15 +709,16 @@ them, unread; a root costs memory, not correctness.
   additive and anything else fails (the strings of `names.json` speak of
   kinds and of `holds`, never listing elements, so a new element changes
   none of them). The maps `elements`, each element's `attributes`, `marks`,
-  each mark's `keys` (decided after package 2d's review: a listed mark
-  may gain keys as an element gains attributes), `excludes`, `kinds`,
+  `excludes`, `kinds`,
   `holdsMeans`, `roots`, and `depth`, and the top level, may gain keys and
   keep every key of the base; a new attribute of an element the base lists
   is neither `required` nor `alwaysStored`, so what is stored without it
   stays canonical. Everything else is exact: an attribute's descriptor (so
   a new constraint key on it, `oneOf`, `pattern`, `min`, fails), each
-  element's `kind` and `holds`, each mark's keys but `keys` and each of
-  its keys' descriptors, each entry of `excludes`, `kinds`, `holdsMeans`,
+  element's `kind` and `holds`, each listed mark with its `keys` (decided
+  after package 2e's review, reversing 2d's: a mark's value is complete,
+  so a new key, even a nullable one, would make every stored value of that
+  mark not canonical), each entry of `excludes`, `kinds`, `holdsMeans`,
   and `depth`, and every other top-level value (`escapes`, `order`,
   `reserved`, ...). Two
   lists may grow, the base's values a subset in any order since neither is
