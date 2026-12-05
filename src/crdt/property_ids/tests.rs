@@ -1599,3 +1599,26 @@ fn an_automation_write_on_a_declared_page_resolves_a_name_to_its_oldest_id() {
     assert_eq!(stored_value(&page, &older), None);
     assert_eq!(page.get_properties().unwrap()["A"], json!(2));
 }
+
+// NFR-RELIABILITY-041 (DR-0068 6a-3a): a declared page's readers by name
+// are the projection, whose work is counted above, and its snapshot lists
+// every property by id; a local change re-reads the projection once.
+#[test]
+fn a_declared_page_reads_by_name_through_the_counted_projection() {
+    let mut rng = Rng(0x5eed_0068_6a03_0041);
+    let mut page = page_of(1_000, &mut rng);
+    page.enable_update_recording();
+    page.declare_page(PAGE).unwrap();
+    let projected = page.project_by_name().unwrap();
+    assert_eq!(projected.len(), 500);
+    assert_eq!(page.get_properties().unwrap(), projected);
+    let snapshot = page.snapshot().unwrap();
+    assert_eq!(snapshot.properties, projected);
+    assert_eq!(snapshot.properties_by_id.len(), 1_000);
+    let id = page.oldest_property_id(&page.doc.transact(), "P7").unwrap();
+    page.set_property_value(&id, &json!("changed")).unwrap();
+    assert_eq!(
+        changed(&mut page),
+        [before("P7", projected.get("P7").cloned())]
+    );
+}
