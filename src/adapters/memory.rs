@@ -2319,6 +2319,45 @@ mod tests {
         UserId::from(uuid::Uuid::from_u128(0x0a))
     }
 
+    // FR-PROP-094 (DR-0068 6a-3b): with pages read by id, the in-memory
+    // repository declares a page as PostgreSQL's loads do: its listing is
+    // the projection, and a rename moves the listing key.
+    #[tokio::test]
+    async fn a_page_read_by_id_lists_the_projection_as_postgres_does() {
+        let repository = InMemoryDocumentRepository::with_pages_by_id(true);
+        let page = repository
+            .create_document(&json!({"content_type": "page"}))
+            .await
+            .unwrap()
+            .id;
+        let mut client = CrdtDocument::new();
+        client.declare_page(&page.to_string()).unwrap();
+        let status = client
+            .create_property(&page.to_string(), "Status", &json!("Open"), 1)
+            .unwrap();
+        repository
+            .append_update(page, actor_id(), &client.encode_state())
+            .await
+            .unwrap();
+        let listed = |summary: Option<DocumentSummary>| summary.unwrap().properties;
+        assert_eq!(
+            listed(repository.get_document_summary(page).await.unwrap()),
+            json!({"content_type": "page", "Status": "Open"})
+        );
+        let before = client.state_vector();
+        client.rename_property(&status, "State").unwrap();
+        repository
+            .append_update(page, actor_id(), &client.encode_state_since(&before))
+            .await
+            .unwrap();
+        assert_eq!(
+            listed(repository.get_document_summary(page).await.unwrap()),
+            json!({"content_type": "page", "State": "Open"})
+        );
+        let loaded = repository.load_document(page).await.unwrap().unwrap();
+        assert_eq!(loaded.document().get_properties().unwrap()["State"], json!("Open"));
+    }
+
     #[tokio::test]
     async fn latest_state_snapshot_advances_with_each_update() {
         let repository = InMemoryDocumentRepository::default();
