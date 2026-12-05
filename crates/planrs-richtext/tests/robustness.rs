@@ -1183,3 +1183,35 @@ fn a_strict_read_refuses_an_embed() {
         Err(StoredError::Embed)
     );
 }
+
+#[test]
+fn a_strict_read_refuses_a_value_nested_too_deep() {
+    // DR-0068 (b): a mark's or an attribute's value nested past 127 levels
+    // is left out by a tolerant read and refuses a strict one, so the
+    // validator never calls a tree canonical by not seeing it.
+    let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+    let mark = |depth: usize| {
+        format!(
+            r#"[{{"element":"p","children":[{{"text":[{{"insert":"a","attributes":{{"x-n":{}}}}}]}}]}}]"#,
+            nested(depth)
+        )
+    };
+    let align = |depth: usize| {
+        format!(
+            r#"[{{"element":"p","attrs":{{"align":{}}},"children":[{{"text":[{{"insert":"a"}}]}}]}}]"#,
+            nested(depth)
+        )
+    };
+    for text in [mark(128), align(128)] {
+        let tolerant = from_stored_json_str(&text, Embeds::Skip).expect("a tolerant read");
+        assert!(is_canonical_v1(&tolerant, Scope::Value), "left out: {text}");
+        assert_eq!(
+            from_stored_json_str(&text, Embeds::Refuse),
+            Err(StoredError::TooDeep)
+        );
+    }
+    for text in [mark(127), align(127)] {
+        let strict = from_stored_json_str(&text, Embeds::Refuse).expect("a strict read");
+        assert!(!is_canonical_v1(&strict, Scope::Value), "kept: {text}");
+    }
+}

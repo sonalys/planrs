@@ -351,6 +351,12 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
       },
     ]
     expect(isCanonicalV1(JSON.stringify(embed), 'value')).toBe(false)
+    // A value nested past 127 levels refuses the strict read rather than
+    // being left out: the paragraph is canonical only without it.
+    const plain = { element: 'p', children: [{ text: [{ insert: 'a' }] }] }
+    expect(isCanonicalV1(JSON.stringify([plain]), 'value')).toBe(true)
+    const deepAlign = { ...plain, attrs: { align: nestedArrays(128) } }
+    expect(isCanonicalV1(JSON.stringify([deepAlign]), 'value')).toBe(false)
     const limit = 256 * 1024
     expect(richTextFromPm(`"${'x'.repeat(limit)}"`, 'body')).toEqual({
       error: 'tooLarge',

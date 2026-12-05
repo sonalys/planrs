@@ -28,7 +28,10 @@ pub enum StoredError {
 pub enum Embeds {
     /// Leave it out, as [`from_stored_json`] does.
     Skip,
-    /// Refuse the tree: [`StoredError::Embed`].
+    /// Refuse the tree: [`StoredError::Embed`]. A strict read refuses a
+    /// mark's or an attribute's value nested past
+    /// [`crate::MAX_VALUE_NESTING`] too ([`StoredError::TooDeep`]), where a
+    /// tolerant one leaves it out: the tree is not the format as stored.
     Refuse,
 }
 
@@ -113,19 +116,27 @@ pub fn from_stored_json_str(json: &str, embeds: Embeds) -> Result<Vec<Node>, Sto
 
 /// An element's attributes or a run's marks as read: each value with its
 /// numbers as JavaScript holds them, and none that nests deeper than
-/// [`crate::MAX_VALUE_NESTING`] (DR-0068 (b)): such a mark reads as no mark,
-/// as one of the wrong type does, and such an attribute as absent, so the
-/// tree never holds a value its spelling could not read back.
-fn readable(entries: &Map<String, Value>) -> BTreeMap<String, Value> {
-    entries
-        .iter()
-        .filter(|(_, value)| !json::value_nests_deeper(value, crate::MAX_VALUE_NESTING))
-        .map(|(key, value)| {
-            let mut value = value.clone();
-            crate::javascript_numbers(&mut value);
-            (key.clone(), value)
-        })
-        .collect()
+/// [`crate::MAX_VALUE_NESTING`] (DR-0068 (b)): a tolerant read leaves it
+/// out (such a mark reads as no mark, as one of the wrong type does, and
+/// such an attribute as absent), so the tree never holds a value its
+/// spelling could not read back; a strict read refuses the tree.
+fn readable(
+    entries: &Map<String, Value>,
+    embeds: Embeds,
+) -> Result<BTreeMap<String, Value>, StoredError> {
+    let mut read = BTreeMap::new();
+    for (key, value) in entries {
+        if json::value_nests_deeper(value, crate::MAX_VALUE_NESTING) {
+            if embeds == Embeds::Refuse {
+                return Err(StoredError::TooDeep);
+            }
+            continue;
+        }
+        let mut value = value.clone();
+        crate::javascript_numbers(&mut value);
+        read.insert(key.clone(), value);
+    }
+    Ok(read)
 }
 
 /// The nodes of a list at `depth` (the top list at 0): each is a shared
@@ -143,7 +154,7 @@ fn children(value: &Value, depth: usize, embeds: Embeds) -> Result<Vec<Node>, St
             let name = name.as_str().ok_or(StoredError::Malformed)?;
             let attrs: Attrs = match object.get("attrs") {
                 None => Attrs::new(),
-                Some(Value::Object(attrs)) => readable(attrs),
+                Some(Value::Object(attrs)) => readable(attrs, embeds)?,
                 Some(_) => return Err(StoredError::Malformed),
             };
             let children = match object.get("children") {
@@ -170,7 +181,7 @@ fn children(value: &Value, depth: usize, embeds: Embeds) -> Result<Vec<Node>, St
                 };
                 let marks: Marks = match insert.get("attributes") {
                     None => Marks::new(),
-                    Some(Value::Object(attributes)) => readable(attributes),
+                    Some(Value::Object(attributes)) => readable(attributes, embeds)?,
                     Some(_) => return Err(StoredError::Malformed),
                 };
                 runs.push(Run {
