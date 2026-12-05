@@ -484,6 +484,9 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
 
 ### Copying, removing, and pasting whole blocks
 
+  *Its clause on an entry that points at a page is withdrawn with
+  `FR-CHECK-091` (DR-0068): one stored before reads as a plain entry
+  (`FR-CHECK-092`).*
 - **FR-SECTION-057** When a user copies or cuts a selection that spans more
   than one block, the system shall put the selected blocks on the clipboard in
   page order with their boundaries: the selected part of each text or heading
@@ -1000,15 +1003,14 @@ block's text and labels as `FR-SECTION-124` says.
   `type`, or `parent` from a field, reads no field of a block that is not
   shown, and leaves at the top a block whose parent is gone or closes a
   loop; `viewSources.test.ts` reads a viewed page's entries in order with
-  their tick, label, and indent and a page-pointing entry's `page`, follows
+  their tick, label, and indent, an entry stored pointing at a page as a
+  plain entry without its `page` (`FR-CHECK-092`), follows
   a tick, a relabel, an entry added, moved, and removed, and the checklist
   removed, keeps the identity of every entry, list, and page state the
   change left alone, and forgets the entries when the page can no longer be
   read; `viewPreviews.test.ts` previews the first entries with their label
-  and tick and counts them all, shows the label and tick of the page an
-  entry points at, says a page unknown offline (or readable but not on the
-  device while offline) is not available offline and leaves out one the
-  viewer cannot read; `ViewBlockPreview.test.ts` previews a checklist
+  and tick and counts them all, and shows an entry stored pointing at a
+  page with its own label and tick, the page not read (`FR-CHECK-092`); `ViewBlockPreview.test.ts` previews a checklist
   without a list document from the page's entries and reads it again when
   they change, keeping what it shows meanwhile (`shownBlocksInside` in
   `blocksInside.ts`, `viewSourceBlocksInside` in `viewSources.svelte.ts`,
@@ -1016,8 +1018,9 @@ block's text and labels as `FR-SECTION-124` says.
   `checklistEntryBlockViews.test.ts` shows the live view in the page (the
   checklist store the page and a canvas's view take their rows from,
   `entryChecklistSource` in `blockChecklists.svelte.ts`) with the viewed
-  page's entries, follows a change of an entry's label and tick, shows a
-  page-pointing entry with its page's values, and writes nothing through it
+  page's entries, follows a change of an entry's label and tick, shows an
+  entry stored pointing at a page as a plain row and subscribes to no page
+  for it (`FR-CHECK-092`), and writes nothing through it
   (`FR-CHECK-020`–`021` in `ChecklistBlock.spec.md`); it shows an entry
   added to the viewed checklist in its place, drops one removed, and moves
   one moved, each through the one stream the view retained at the start, and

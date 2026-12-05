@@ -507,7 +507,9 @@ accepts `FR-CHECK-091` and `FR-CHECK-092`. With them `FR-CHECK-071`,
 `FR-CHECK-072`, `FR-CHECK-077`, and `FR-CHECK-078` are withdrawn,
 `FR-CHECK-062`–`065` keep only document entries of list documents,
 `FR-CHECK-050` keeps only list documents, `FR-CHECK-069`–`070` lose their
-clauses on an entry that points at a page, the automation requirements that
+clauses on an entry that points at a page, `FR-SECTION-117` loses its
+clause on such an entry ([PageSections.spec.md](PageSections.spec.md)), the
+automation requirements that
 read such entries lose those clauses (`FR-AUTO-040`, `FR-AUTO-041`,
 `FR-AUTO-044`, `FR-AUTO-083`; `FR-AUTO-088` is withdrawn, marked in
 [`automations.spec.md`](../../../../../crates/planrs-automation/automations.spec.md)),
@@ -515,21 +517,21 @@ and `FR-COLLAB-040`–`041` lose their clauses on an entry's `page`
 ([product.spec.md](../../../../../docs/specs/product.spec.md)).
 
 `FR-CHECK-089` and `FR-CHECK-090` stay proposed, narrowed to list
-documents: they wait for the user's answer on canvas checklist objects,
-which are checklists of list documents (convert them, remove them, or
-exempt them). When they are accepted, `FR-CHECK-062`–`064` are withdrawn,
+documents (canvas checklist objects are checklists of list documents), and
+are accepted with package 6a-1b (the user decided canvas checklist objects become entry blocks). When they are accepted, `FR-CHECK-062`–`064` are withdrawn,
 `FR-CHECK-065` keeps only its rule that an entry block is never redacted on
 its own, the Definitions lose the document entry of a list document, and
 `FR-AUTO-040`, `FR-AUTO-042`, and `FR-AUTO-044` lose their clauses on a
 list of other documents.
 
 - **FR-CHECK-089** (proposed, DR-0068) The system shall offer no way to
-  keep a checklist in a list document. *Waits for the user's answer on
-  canvas checklist objects.*
+  keep a checklist in a list document. *To be accepted with package 6a-1b
+  (the user decided canvas checklist objects become entry blocks).*
 - **FR-CHECK-090** (proposed, DR-0068) When a page holds a checklist of a
   list document stored before, the system shall not read its document
-  entries and shall leave their documents unchanged. *Waits for the user's
-  answer on canvas checklist objects.*
+  entries and shall leave their documents unchanged. *To be accepted with
+  package 6a-1b (the user decided canvas checklist objects become entry
+  blocks).*
 - **FR-CHECK-091** (DR-0068) The system shall offer no way to point a
   checklist entry at a page: an entry block holds its own tick and label.
 - **FR-CHECK-092** (DR-0068) When a page holds an entry block stored before
@@ -982,9 +984,10 @@ list of other documents.
   `ChecklistBlock.focus.browser.test.ts` (typing writes without a blur, and
   an entry removed by a peer while its label is edited unmounts the editor
   and writes nothing).
-- `FR-CHECK-089`–`FR-CHECK-090` (proposed, DR-0068) — tests to come when
-  the user answers on canvas checklist objects: no checklist of a list
-  document is offered, and one stored before is not read.
+- `FR-CHECK-089`–`FR-CHECK-090` (proposed, DR-0068) — tests to come with
+  package 6a-1b (the user decided canvas checklist objects become entry
+  blocks): no checklist of a list document is offered, and one stored
+  before is not read.
 - `FR-CHECK-091` — `ChecklistBlock.test.ts` ("offers no edit for an entry
   block") draws an entry block's row with Remove and no "Edit entry", and a
   document entry's row with both (`ChecklistRowContent.svelte`);

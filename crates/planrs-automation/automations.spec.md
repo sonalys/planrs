@@ -2036,7 +2036,7 @@ by their installation's alias.
   removed from one and added to the other, a list of other documents
   refused).
 - `FR-AUTO-010`, `FR-AUTO-044`, `FR-AUTO-081`–`FR-AUTO-083` for the page's
-  blocks, `FR-AUTO-084`, `FR-AUTO-087`, `FR-AUTO-088` — in `src/crdt.rs`:
+  blocks, `FR-AUTO-084`, `FR-AUTO-087` — in `src/crdt.rs`:
   `a_tick_and_what_its_automation_writes_are_one_update`;
   `for_each_writes_the_pages_entries_in_the_changes_update`;
   `a_write_to_an_entry_the_page_no_longer_shows_fails_the_run`;
