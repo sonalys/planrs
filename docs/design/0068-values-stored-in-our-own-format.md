@@ -829,7 +829,17 @@ Settled with package 3 (the format through WASM):
   format's JSON yet; package 5 swaps the check to the editor's schema
   (`editorSchemaExtensions`). The JSON also writes back unchanged from the
   node ProseMirror reads, since ProseMirror sorts marks as it reads JSON
-  and its `check` alone would not see their order.
+  and its `check` alone would not see their order. Since package 5a each
+  attribute's and mark key's constraints (`oneOf`, `min`, `max`,
+  `integer`, `nonEmpty`, `emptyIsAbsent`, `pattern`) are `validate`
+  functions, tested to refuse a value outside each one, and building the
+  schema fails on an `excludes` rule other than "every other mark" or a
+  descriptor key it does not model; the editor's schema must carry the
+  same constraints when package 5 swaps the check to it. ProseMirror
+  cannot check the depth limits, a value's completeness (it fills a
+  missing attribute with its default, which the write-back comparison
+  catches), or a `path` past `maxSegments` (stored as written, naming no
+  value); the core's validator and the fixtures' other checks hold those.
 - **The bridge from Yrs to the tree is package 4's**, with containment; this
   package reads trees only from JSON text.
 - **Size.** The release build (`bun run build:wasm`) of

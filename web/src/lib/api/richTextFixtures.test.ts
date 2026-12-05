@@ -38,7 +38,20 @@ import {
  * The schema is built here from `names.json` because the editor still
  * names its nodes as Tiptap does (`flowSection`, `userMention`,
  * `documentReference`) until package 5 renames them; that package swaps
- * this check to the editor's own schema (`editorSchemaExtensions`).
+ * this check to the editor's own schema (`editorSchemaExtensions`), which
+ * must then carry the same constraints.
+ *
+ * What the schema checks: each attribute's and mark key's type, and its
+ * constraints (`oneOf`, `min`, `max`, `integer`, `nonEmpty`,
+ * `emptyIsAbsent`, `pattern`) as `validate` functions; `excludes` as
+ * ProseMirror spells it, a rule other than "every other mark" failing the
+ * build of the schema, as does a descriptor key it does not model. What it
+ * cannot check, the core's validator and the fixtures' other checks hold:
+ * the depth limits, which ProseMirror has none of; a value's completeness
+ * (ProseMirror fills a missing attribute with its default, so the JSON is
+ * also written back and compared); the order of marks (ProseMirror sorts
+ * them as it reads, hence the same comparison); and a `ref`'s `path`
+ * past `maxSegments`, which names no value yet is stored as written.
  */
 
 // Tests run from `web/`, as `src/test/setup.ts` assumes.
@@ -130,16 +143,112 @@ const GROUP: Record<string, string | undefined> = {
   'list-item': undefined,
 }
 
+/** An attribute or a mark's key as `names.json` describes it. */
+type Descriptor = { type: string; [constraint: string]: unknown }
+
+/** The keys of a descriptor a `validate` function checks. */
+const CHECKED = new Set([
+  'type',
+  'min',
+  'max',
+  'integer',
+  'oneOf',
+  'nonEmpty',
+  'emptyIsAbsent',
+  'pattern',
+])
+
+/**
+ * The keys of a descriptor `validate` leaves alone: presence and default,
+ * which `attribute` declares, and what states no constraint on a value
+ * (`holds` is prose; past `maxSegments` a `path` names no value, yet it is
+ * stored and spelled as written).
+ */
+const UNCHECKED = new Set([
+  'default',
+  'required',
+  'alwaysStored',
+  'holds',
+  'maxSegments',
+])
+
+/**
+ * A `validate` function for a descriptor: its type (null only where
+ * `nullable` or its type allows it), and each constraint of `names.json`
+ * on it. A key the schema does not model fails, so a constraint added to
+ * the vocabulary is never silently left unchecked here.
+ */
+function validator(
+  name: string,
+  spec: Descriptor,
+  nullable: boolean,
+): (value: unknown) => void {
+  for (const key of Object.keys(spec)) {
+    if (!CHECKED.has(key) && !UNCHECKED.has(key)) {
+      throw new Error(
+        `${name}: ${key}, a constraint this schema does not model`,
+      )
+    }
+  }
+  const type = spec.type === 'string or null' ? 'string' : spec.type
+  if (type !== 'string' && type !== 'number') {
+    throw new Error(`${name}: type ${spec.type}`)
+  }
+  const nullOk = nullable || spec.type === 'string or null'
+  const pattern =
+    typeof spec.pattern === 'string' ? new RegExp(spec.pattern, 'u') : undefined
+  return (value) => {
+    const fail = (why: string): never => {
+      throw new RangeError(`${name}: ${JSON.stringify(value)} ${why}`)
+    }
+    if (value === null) {
+      if (!nullOk) fail('is null')
+      return
+    }
+    if (typeof value === 'number' && type === 'number') {
+      if (spec.integer === true && !Number.isInteger(value))
+        fail('is not an integer')
+      if (typeof spec.min === 'number' && value < spec.min)
+        fail(`is below ${spec.min}`)
+      if (typeof spec.max === 'number' && value > spec.max)
+        fail(`is above ${spec.max}`)
+    } else if (typeof value === 'string' && type === 'string') {
+      if (Array.isArray(spec.oneOf) && !spec.oneOf.includes(value)) {
+        fail(`is not one of ${JSON.stringify(spec.oneOf)}`)
+      }
+      // An empty id is none, and an optional "" is absent: neither is stored.
+      if (
+        (spec.nonEmpty === true || spec.emptyIsAbsent === true) &&
+        value === ''
+      ) {
+        fail('is empty')
+      }
+      if (pattern && !pattern.test(value))
+        fail(`does not match ${spec.pattern}`)
+    } else {
+      fail(`is not a ${type}`)
+    }
+  }
+}
+
 /**
  * An attribute as ProseMirror checks it: a required one with no default, an
- * always-stored one present with its type, any other its type or null.
+ * always-stored one present, any other null when absent; each of its type
+ * and within its constraints.
  */
-function attribute(attr: Attribute): AttributeSpec {
-  const type = attr.type === 'string or null' ? 'string|null' : attr.type
-  if (attr.required) return { validate: type }
-  if (attr.alwaysStored) return { default: attr.default, validate: type }
-  return { default: null, validate: `${type}|null` }
+function attribute(name: string, attr: Attribute): AttributeSpec {
+  if (attr.required) return { validate: validator(name, attr, false) }
+  if (attr.alwaysStored) {
+    return { default: attr.default, validate: validator(name, attr, false) }
+  }
+  return { default: null, validate: validator(name, attr, true) }
 }
+
+/**
+ * How ProseMirror spells each rule of `names.json`'s `excludes`. A rule it
+ * does not list fails, so a new one is never read as excluding nothing.
+ */
+const EXCLUDES: Record<string, string> = { 'every other mark': '_' }
 
 /** A ProseMirror schema of the format, from its vocabulary. */
 function schemaOf(names: Names): Schema {
@@ -158,9 +267,16 @@ function schemaOf(names: Names): Schema {
       attrs: Object.fromEntries(
         Object.entries(element.attributes).map(([key, attr]) => [
           key,
-          attribute(attr),
+          attribute(`${name}.${key}`, attr),
         ]),
       ),
+    }
+  }
+  for (const [name, rule] of Object.entries(names.excludes)) {
+    if (!names.markOrder.includes(name) || !Object.hasOwn(EXCLUDES, rule)) {
+      throw new Error(
+        `${name} excludes ${rule}: a rule this schema does not model`,
+      )
     }
   }
   // Declared in the canonical order, so ProseMirror ranks a run's marks as
@@ -168,16 +284,16 @@ function schemaOf(names: Names): Schema {
   const marks: Record<string, MarkSpec> = {}
   for (const name of names.markOrder) {
     const keys = names.marks[name]?.keys ?? {}
+    const rule = names.excludes[name]
     marks[name] = {
       attrs: Object.fromEntries(
-        Object.entries(keys).map(([key, { type }]) => [
-          key,
-          type === 'string or null'
-            ? { default: null, validate: 'string|null' }
-            : { validate: type },
-        ]),
+        Object.entries(keys).map(([key, spec]) => {
+          const nullable = spec.type === 'string or null'
+          const validate = validator(`${name}.${key}`, spec, nullable)
+          return [key, nullable ? { default: null, validate } : { validate }]
+        }),
       ),
-      excludes: names.excludes[name] === 'every other mark' ? '_' : undefined,
+      excludes: rule === undefined ? undefined : EXCLUDES[rule],
     }
   }
   return new Schema({ nodes, marks, topNode: 'doc' })
@@ -259,6 +375,66 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
       expect(richTextFromPm(JSON.stringify(pm.doc), meta.limits), name).toEqual(
         { tree: conformed(name, golden) },
       )
+    }
+  })
+
+  it("refuses through the schema a value outside an attribute's or a mark key's constraints", () => {
+    const schema = schemaOf(JSON.parse(read('names.json')) as Names)
+    const marked = (marks: unknown[]) => ({
+      type: 'p',
+      attrs: { align: null },
+      content: [{ type: 'text', text: 'x', marks }],
+    })
+    const mention = (user: string) => ({
+      type: 'p',
+      attrs: { align: null },
+      content: [{ type: 'mention', attrs: { user, label: '' } }],
+    })
+    // Each pair differs only in one value: the first is held, the second
+    // breaks the constraint named.
+    const pairs: [string, unknown, unknown][] = [
+      [
+        'max',
+        { type: 'h', attrs: { align: null, level: 6 } },
+        { type: 'h', attrs: { align: null, level: 7 } },
+      ],
+      [
+        'integer',
+        { type: 'h', attrs: { align: null, level: 2 } },
+        { type: 'h', attrs: { align: null, level: 1.5 } },
+      ],
+      [
+        'min',
+        { type: 'ol', attrs: { start: 0, type: null } },
+        { type: 'ol', attrs: { start: -1, type: null } },
+      ],
+      [
+        'oneOf',
+        { type: 'ol', attrs: { start: 1, type: 'a' } },
+        { type: 'ol', attrs: { start: 1, type: 'b' } },
+      ],
+      [
+        'emptyIsAbsent',
+        { type: 'p', attrs: { align: 'center' } },
+        { type: 'p', attrs: { align: '' } },
+      ],
+      ['nonEmpty', mention('u1'), mention('')],
+      [
+        'pattern',
+        marked([{ type: 'color', attrs: { value: '#00ff00' } }]),
+        marked([{ type: 'color', attrs: { value: 'red' } }]),
+      ],
+      [
+        'emptyIsAbsent of a mark key',
+        marked([{ type: 'link', attrs: { href: 'h', title: null } }]),
+        marked([{ type: 'link', attrs: { href: 'h', title: '' } }]),
+      ],
+    ]
+    const doc = (node: unknown) => () =>
+      Node.fromJSON(schema, { type: 'doc', content: [node] }).check()
+    for (const [constraint, held, broken] of pairs) {
+      expect(doc(held), constraint).not.toThrow()
+      expect(doc(broken), constraint).toThrow(RangeError)
     }
   })
 
