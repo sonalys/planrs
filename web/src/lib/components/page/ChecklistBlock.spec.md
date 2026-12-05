@@ -991,9 +991,12 @@ A checklist stored in a list document before is reset, not converted
   `checklistEntryBlocks.test.ts` ("a canvas checklist object") shows its
   entry blocks.
 - `FR-CHECK-093` — `checklistEntryBlocks.test.ts` shows an entry block's
-  values from the page's copy, whatever the connection; no code marks an
-  entry block redacted, loading, or not available offline
-  (`checklistEntryItems` in `checklistView.ts`).
+  values from the page's copy, whatever the connection;
+  `ChecklistBlock.test.ts` ("never marks an entry redacted, whatever its
+  label reads") draws a label that reads `[Redacted]` as its text, with no
+  redacted mark or title; no code marks an entry redacted, loading, or not
+  available offline (`checklistEntryItems` in `checklistView.ts`,
+  `ChecklistRowContent.svelte`).
 - `FR-CHECK-091` — `ChecklistBlock.test.ts` ("offers no edit for any
   entry", "removes a row, and offers no entry editor") draws every row with
   Remove and no "Edit entry" (`ChecklistRowContent.svelte`); the entry

@@ -7,14 +7,12 @@ import type {
 import { activeSelectionReport } from '@/lib/collab/textSelectionState'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import { documentId } from '@/lib/models/ids'
-import { REDACTED_REFERENCE } from '@/lib/models/references'
 import ChecklistBlock from './ChecklistBlock.svelte'
 
 /*
  * Requirements: a reader without label write access can select a checklist
  * label, and that caret or selection must reach the awareness relay under the
- * same section key as a writer's editor. Opaque labels publish offsets only;
- * a redacted label never draws another client's range.
+ * same section key as a writer's editor. Opaque labels publish offsets only.
  */
 
 const firstItem = '0190a000-0000-7000-8000-000000000b01'
@@ -189,18 +187,5 @@ describe('checklist label awareness', () => {
     expect(document.querySelector('.remote-selection-label')?.textContent).toBe(
       'Alice',
     )
-  })
-
-  // FR-PRESENCE-007
-  it('does not draw a remote range on a redacted label', async () => {
-    setup({
-      items: [{ ...item(firstItem, ''), label: REDACTED_REFERENCE }],
-      remoteSelections: remoteSelection(firstItem),
-    })
-
-    await waitFor(() => {
-      expect(document.querySelector('.redacted-checklist-label')).not.toBeNull()
-    })
-    expect(document.querySelector('.remote-selection-label')).toBeNull()
   })
 })

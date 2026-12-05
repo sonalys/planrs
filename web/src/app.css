@@ -6277,14 +6277,6 @@ progress.image-upload-spinner:indeterminate::-moz-progress-bar {
   text-decoration: line-through;
 }
 
-.redacted-checklist-label {
-  padding: 3px 2px;
-  color: #2563eb;
-  font-size: 15px;
-  text-decoration: underline dotted;
-  cursor: help;
-}
-
 /* FR-CHECK-063: muted, not the redacted look; the text is the DOM's own. */
 .property-reference-offline {
   /* FR-ACCESS-012: muted, but at least 4.5:1 on the page in both themes. */

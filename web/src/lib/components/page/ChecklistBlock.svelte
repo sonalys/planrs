@@ -11,7 +11,6 @@
     ChecklistDraft,
     ChecklistItemState,
   } from '@/lib/models/checklist'
-  import { REDACTED_REASON, REDACTED_REFERENCE } from '@/lib/models/references'
   import {
     CHECKLIST_CLIPBOARD_MIME,
     type ChecklistClipboardEntry,
@@ -247,10 +246,6 @@
     return canWriteSource() && itemCanWrite(item)
   }
 
-  function isRedacted(item: ChecklistItemState): boolean {
-    return item.label === REDACTED_REFERENCE
-  }
-
   function rowProps(item: ChecklistItemState) {
     return {
       row: rowStates.get(item.key) as ChecklistRowState,
@@ -292,11 +287,8 @@
     if (writable && latest.reorderable) li.dataset.touchDrag = 'hold'
     li.dataset.checked = String(item.done)
     li.classList.toggle('done', item.done)
-    li.classList.toggle('redacted', isRedacted(item))
     li.classList.toggle('dragging', dragKey === item.key)
-    li.title = isRedacted(item)
-      ? REDACTED_REASON
-      : item.error ?? ''
+    li.title = item.error ?? ''
 
     const checkbox = li.querySelector<HTMLInputElement>(
       ':scope > label > input[type="checkbox"]',
@@ -538,9 +530,8 @@
     else delete li.dataset.touchDrag
     li.dataset.checked = String(item.done)
     li.classList.toggle('done', item.done)
-    li.classList.toggle('redacted', isRedacted(item))
     li.classList.toggle('dragging', dragging)
-    li.title = isRedacted(item) ? REDACTED_REASON : item.error ?? ''
+    li.title = item.error ?? ''
     if (checkbox) {
       checkbox.checked = item.done
       checkbox.disabled = !writable

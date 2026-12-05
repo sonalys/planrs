@@ -28,6 +28,9 @@ shared `.skeleton` rules in `web/src/app.css`.
 - **FR-LOADING-001** While a checklist entry's referenced values have not
   loaded, the checklist shall show a skeleton placeholder in place of the
   entry label, and shall replace it with the label once the values load.
+  *Withdrawn with `FR-CHECK-089` (DR-0068 package 6a-1b): no entry has
+  values of its own to load; an entry is read with its page
+  (`FR-CHECK-093`).*
 
 ### Reference picker
 
@@ -37,9 +40,8 @@ shared `.skeleton` rules in `web/src/app.css`.
 
 ## Acceptance criteria
 
-- `FR-LOADING-001` — `ChecklistBlock.test.ts` renders an unloaded entry and
-  asserts the skeleton is present and no label editor is mounted; entries that
-  have loaded render the editor instead.
+- `FR-LOADING-001` — withdrawn with `FR-CHECK-089`; its test went with the
+  unloaded-entry branch it covered.
 - `FR-LOADING-002` — `ReferencePicker.test.ts` renders the picker in its
   loading state and asserts the skeleton rows are present, then renders the
   resolved rows and asserts the skeletons are gone.

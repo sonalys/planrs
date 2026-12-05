@@ -595,19 +595,6 @@ describe('ChecklistBlock', () => {
   })
 
   // FR-LOADING-001
-  it('shows a skeleton while a checklist entry is still loading', () => {
-    setup({ items: [item({ loaded: false })] })
-
-    const skeleton = document.querySelector(
-      '.check-row .check-label-editor .rich-text-loading',
-    )
-    expect(skeleton).toBeInTheDocument()
-    expect(skeleton).toHaveClass('skeleton')
-    expect(
-      screen.queryByRole('textbox', { name: 'Checklist item' }),
-    ).not.toBeInTheDocument()
-  })
-
   // FR-CHECK-001: a read-only target disables the checkbox and the label.
   it('keeps both the checkbox and the label read-only without item write access', async () => {
     setup({ items: [item({ loaded: true })], itemCanWrite: false })
@@ -706,9 +693,10 @@ describe('ChecklistBlock', () => {
         sectionId: 'section-one',
       },
     })
-    const editor = await screen.findByRole('textbox', {
-      name: 'Checklist item',
-    })
+    // The draft row's editor, after the entries' own.
+    const editor = (
+      await screen.findAllByRole('textbox', { name: 'Checklist item' })
+    ).at(-1) as HTMLElement
 
     await userEvent.click(editor)
     await userEvent.keyboard('{Enter}')
@@ -732,9 +720,10 @@ describe('ChecklistBlock', () => {
       },
     })
     onDraftEnter.mockReturnValue('clear')
-    const editor = await screen.findByRole('textbox', {
-      name: 'Checklist item',
-    })
+    // The draft row's editor, after the entries' own.
+    const editor = (
+      await screen.findAllByRole('textbox', { name: 'Checklist item' })
+    ).at(-1) as HTMLElement
 
     await userEvent.click(editor)
     await userEvent.keyboard('Buy milk{Enter}')
@@ -804,9 +793,10 @@ describe('ChecklistBlock', () => {
         sectionId: 'section-one',
       },
     })
-    const editor = await screen.findByRole('textbox', {
-      name: 'Checklist item',
-    })
+    // The draft row's editor, after the entries' own.
+    const editor = (
+      await screen.findAllByRole('textbox', { name: 'Checklist item' })
+    ).at(-1) as HTMLElement
 
     await userEvent.click(editor)
     await userEvent.keyboard('{ArrowDown}')
@@ -1017,22 +1007,15 @@ describe('ChecklistBlock', () => {
     })
   })
 
-  it('renders unreadable references as redacted checklist labels', () => {
-    setup({
-      items: [item({ label: REDACTED_REFERENCE })],
-      itemCanWrite: false,
-    })
+  // FR-CHECK-093: an entry is read with its page and never redacted on its
+  // own; a label that reads like the redaction mark is just its text.
+  it('never marks an entry redacted, whatever its label reads', () => {
+    setup({ items: [item({ label: REDACTED_REFERENCE })] })
 
-    const redacted = screen.getByText(REDACTED_REFERENCE)
-    expect(redacted).toHaveAttribute('title', REDACTED_REASON)
-    expect(
-      screen.getByRole('checkbox', {
-        name: `Mark ${REDACTED_REFERENCE} complete`,
-      }),
-    ).toBeDisabled()
-    expect(
-      screen.queryByRole('button', { name: 'Edit entry' }),
-    ).not.toBeInTheDocument()
+    const row = screen.getByRole('listitem')
+    expect(row).not.toHaveClass('redacted')
+    expect(row).not.toHaveAttribute('title', REDACTED_REASON)
+    expect(document.querySelector('.redacted-checklist-label')).toBeNull()
   })
 
   it('explains unsupported checklist formats', () => {

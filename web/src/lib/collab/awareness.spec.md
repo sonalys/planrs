@@ -177,8 +177,8 @@ pausing should not erase it while the same person is still on the page.
   rejection, and per-block grouping; `textSelectionState.browser.test.ts`
   covers carets and selections inside an opaque widget frame, including
   offset-only payloads; `ChecklistBlock.awareness.browser.test.ts` covers a
-  reader selecting a plain label, a live range drawn on a readable label, and
-  no range on a redacted label; `socket.test.ts` covers relay to read-only
+  reader selecting a plain label and a live range drawn on a readable label
+  (an entry is never redacted on its own, `FR-CHECK-093`); `socket.test.ts` covers relay to read-only
   subscribers.
 - `FR-PRESENCE-004` — `caretActivation.test.ts` covers touch, pen, mouse, tap,
   scroll, native selection after a cancelled pointer, and keyboard activation in

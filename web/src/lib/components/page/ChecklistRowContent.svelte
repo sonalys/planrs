@@ -4,10 +4,6 @@
   import { remoteSelectionRects } from '@/lib/collab/textSelection'
   import { isRichTextEmpty } from '@/lib/editor/richText'
   import type { ChecklistItemState } from '@/lib/models/checklist'
-  import {
-    REDACTED_REASON,
-    REDACTED_REFERENCE,
-  } from '@/lib/models/references'
   import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
   import Icon from '@/lib/components/common/Icon.svelte'
@@ -56,11 +52,8 @@
 
   const item = $derived(row.item)
   const selectionKey = $derived(`checklist:${row.item.targetId}`)
-  const rowSelections = $derived(
-    row.item.label !== REDACTED_REFERENCE
-      ? (row.remoteSelections[selectionKey] ?? [])
-      : [],
-  )
+  // FR-CHECK-093: an entry is read with its page, never redacted alone.
+  const rowSelections = $derived(row.remoteSelections[selectionKey] ?? [])
   const editable = $derived(row.canWriteSource && row.itemCanWrite)
 </script>
 
@@ -85,60 +78,52 @@
     event.stopPropagation()
   }}
 >
-  {#if item.label === REDACTED_REFERENCE}
-    <div class="redacted-checklist-label" title={REDACTED_REASON}>
-      {REDACTED_REFERENCE}
-    </div>
-  {:else if item.loaded}
-    {#if RichTextEditor}
-      <!-- FR-SYNC-037: a rollback replaces the page's Y.Doc; a label stored in
-           the page rebinds to the new one instead of writing to the old. -->
-      {#key item.labelIsProperty
+  {#if RichTextEditor}
+    <!-- FR-SYNC-037: a rollback replaces the page's Y.Doc; a label stored in
+         the page rebinds to the new one instead of writing to the old. -->
+    {#key item.labelIsProperty
+      ? null
+      : (row.config.collaborationFor(`checklist:${item.targetId}`)?.doc ??
+        null)}
+    <RichTextEditor
+      value={item.label}
+      collaboration={item.labelIsProperty
         ? null
-        : (row.config.collaborationFor(`checklist:${item.targetId}`)?.doc ??
-          null)}
-      <RichTextEditor
-        value={item.label}
-        collaboration={item.labelIsProperty
-          ? null
-          : row.config.collaborationFor(`checklist:${item.targetId}`)}
-        readOnly={!editable}
-        nativeSelection
-        compact
-        inlineOnly
-        singleLine
-        placeholder={row.config.labelName}
-        ariaLabel={row.config.labelName}
-        referenceOptions={row.config.linkOptions}
-        users={row.config.users}
-        currentUser={row.config.currentUser}
-        referenceValueResolver={row.config.resolveReferenceValue}
-        referencePropertyValueResolver={row.config.resolveReferencePropertyValue}
-        onOpenReference={row.config.openDocumentReference}
-        onOpenUser={row.config.openUser}
-        loadReferenceTarget={row.config.loadReferenceTarget}
-        referenceValues={row.referenceValues}
-        onreferenceschange={(ids) => onReferencesChange(item, ids)}
-        onpastechecklist={(entries) => onPasteEntries(item, entries)}
-        onselectionhandle={(handle) =>
-          onRegisterSelectionHandle(item.key, handle)}
-        onNavigateSection={(direction) =>
-          onFocusAdjacent(item, direction === 'previous' ? -1 : 1)}
-        onchange={() => {}}
-        onEnter={() => onEnterItem(item)}
-        onBackspaceEmpty={() => {
-          if (!onBackspaceEmptyItem) return false
-          onBackspaceEmptyItem(item)
-          return true
-        }}
-        onblur={(html) => {
-          onSaveLabel(item, isRichTextEmpty(html) ? '' : html)
-        }}
-      />
-      {/key}
-    {:else}
-      <div class="rich-text-loading skeleton" aria-hidden="true"></div>
-    {/if}
+        : row.config.collaborationFor(`checklist:${item.targetId}`)}
+      readOnly={!editable}
+      nativeSelection
+      compact
+      inlineOnly
+      singleLine
+      placeholder={row.config.labelName}
+      ariaLabel={row.config.labelName}
+      referenceOptions={row.config.linkOptions}
+      users={row.config.users}
+      currentUser={row.config.currentUser}
+      referenceValueResolver={row.config.resolveReferenceValue}
+      referencePropertyValueResolver={row.config.resolveReferencePropertyValue}
+      onOpenReference={row.config.openDocumentReference}
+      onOpenUser={row.config.openUser}
+      loadReferenceTarget={row.config.loadReferenceTarget}
+      referenceValues={row.referenceValues}
+      onreferenceschange={(ids) => onReferencesChange(item, ids)}
+      onpastechecklist={(entries) => onPasteEntries(item, entries)}
+      onselectionhandle={(handle) =>
+        onRegisterSelectionHandle(item.key, handle)}
+      onNavigateSection={(direction) =>
+        onFocusAdjacent(item, direction === 'previous' ? -1 : 1)}
+      onchange={() => {}}
+      onEnter={() => onEnterItem(item)}
+      onBackspaceEmpty={() => {
+        if (!onBackspaceEmptyItem) return false
+        onBackspaceEmptyItem(item)
+        return true
+      }}
+      onblur={(html) => {
+        onSaveLabel(item, isRichTextEmpty(html) ? '' : html)
+      }}
+    />
+    {/key}
   {:else}
     <div class="rich-text-loading skeleton" aria-hidden="true"></div>
   {/if}
