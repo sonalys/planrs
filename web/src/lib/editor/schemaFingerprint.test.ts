@@ -61,6 +61,16 @@ describe('editor schema fingerprint', () => {
     }
   })
 
+  // FR-WS-016, DR-0068 (j): wire 3 changed the stored layout of a page's
+  // properties (by id, package 6a-3c), not the editor's schema, so its
+  // entry carries the fingerprint wire 2 recorded.
+  it('records the layout bump of wire 3 with an unchanged schema', () => {
+    const fingerprint = (wire: number) =>
+      entries.find((entry) => entry.wire === wire)?.fingerprint
+    expect(fingerprint(3)).toBeDefined()
+    expect(fingerprint(3)).toBe(fingerprint(2))
+  })
+
   // FR-WS-016
   it('describes the schema without depending on extension order', () => {
     const description = JSON.parse(editorSchemaDescription())
