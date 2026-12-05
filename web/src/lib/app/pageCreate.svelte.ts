@@ -102,7 +102,7 @@ async function createTemplatePage(
   }
   await withPageSocket(page.id, (document, pageSocket) => {
     definePageTemplate(document, pageSocket)
-    writeTemplateProperties(document, pageSocket, {
+    writeTemplateProperties(document, pageSocket, page.id, {
       title: name,
       ...(options.userProperties ?? {}),
     })
