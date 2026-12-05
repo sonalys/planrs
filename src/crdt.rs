@@ -216,6 +216,13 @@ fn is_rich_text_field(name: &str) -> bool {
 /// A block's field as an automation reads it (FR-AUTO-040, FR-AUTO-091):
 /// a field an entry declares holding another kind is not there (`None`);
 /// an entry's label as the plain text it shows; any other field as stored.
+///
+/// A label in the labels root is read as its plain text already
+/// ([`label_plain_text`]) and does not come through here; this reads the
+/// field a label is stored in until its first edit (DR-0068 (h)). Package
+/// 5's step 5d reads that field as literal text (FR-CHECK-081), after which
+/// the label read by the wasm `runAutomation`, `whole_block`'s, is plain
+/// whichever source it came from.
 fn automation_field_value(name: &str, value: Value) -> Option<Value> {
     if field_kind("entry", name).is_some_and(|kind| !kind.accepts(&value)) {
         return None;
@@ -228,7 +235,10 @@ fn automation_field_value(name: &str, value: Value) -> Option<Value> {
 
 /// Drops from `previous` each entry's label a change left showing the same
 /// text (its formatting alone changed): what a run reads of it did not
-/// change (DR-0066).
+/// change (DR-0066). `stored` holds a label as read, from the labels root
+/// when it has one there; a change of the field of a label read from the
+/// root is no change of what a run reads and is left out before this
+/// (`automation_inputs`).
 fn keep_changed_labels(
     stored: &BTreeMap<planrs_automation::Location, Value>,
     previous: &mut BTreeMap<planrs_automation::Location, Option<Value>>,
@@ -633,6 +643,94 @@ impl ShownBlocks {
     }
 }
 
+/// The field of an entry that holds its label, and the name a reader of the
+/// entry reads it by, wherever it is stored.
+const LABEL_FIELD: &str = "label";
+
+/// A label in [`LABELS_ROOT`] (DR-0068 (h)).
+const LABEL_ELEMENT: &str = "label";
+
+/// The attribute of a label naming its entry by id.
+const LABEL_ID_ATTR: &str = "id";
+
+/// The element of a label that holds its rich text: the unit a label
+/// editor binds and the bridge reads and writes.
+const LABEL_DOC_ELEMENT: &str = "doc";
+
+/// The labels [`LABELS_ROOT`] holds, in order, each with the id of its
+/// entry: a `label` element whose `id` is a non-empty string. Nothing when
+/// the document has no labels root.
+fn label_elements<T: ReadTxn>(txn: &T) -> Vec<(String, yrs::XmlElementRef)> {
+    use yrs::{Xml as _, XmlFragment as _};
+    let Some(root) = txn.get_xml_fragment(LABELS_ROOT) else {
+        return Vec::new();
+    };
+    root.children(txn)
+        .filter_map(|node| {
+            let yrs::XmlOut::Element(label) = node else {
+                return None;
+            };
+            if label.tag().as_ref() != LABEL_ELEMENT {
+                return None;
+            }
+            match label.get_attribute(txn, LABEL_ID_ATTR) {
+                Some(yrs::Out::Any(Any::String(id))) if !id.is_empty() => {
+                    Some((id.to_string(), label))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The label of the entry `id`: the first label in [`LABELS_ROOT`] that
+/// names it (FR-CHECK-086).
+fn label_element<T: ReadTxn>(txn: &T, id: &str) -> Option<yrs::XmlElementRef> {
+    label_elements(txn)
+        .into_iter()
+        .find_map(|(named, label)| (named == id).then_some(label))
+}
+
+/// The `doc` of a label: its first child of that name.
+fn label_doc<T: ReadTxn>(txn: &T, label: &yrs::XmlElementRef) -> Option<yrs::XmlElementRef> {
+    use yrs::{Xml as _, XmlFragment as _};
+    label.children(txn).find_map(|node| match node {
+        yrs::XmlOut::Element(doc) if doc.tag().as_ref() == LABEL_DOC_ELEMENT => Some(doc),
+        _ => None,
+    })
+}
+
+/// The plain text a label shows (FR-AUTO-040, FR-COLLAB-045): its `doc`
+/// read tolerantly by the bridge, what the format cannot hold left out. A
+/// label with no `doc`, or one too deep to read, shows no text; reading
+/// never fails (NFR-RELIABILITY-030).
+fn label_plain_text<T: ReadTxn>(txn: &T, label: &yrs::XmlElementRef) -> String {
+    label_doc(txn, label)
+        .and_then(|doc| {
+            rich_text_bridge::read(
+                txn,
+                &rich_text_bridge::Unit::element(&doc),
+                planrs_richtext::Embeds::Skip,
+            )
+            .ok()
+        })
+        .map(|nodes| planrs_richtext::plain_text(&nodes))
+        .unwrap_or_default()
+}
+
+/// The plain text of every entry's label in [`LABELS_ROOT`], by the
+/// entry's id: the first label naming an entry is its label
+/// (FR-CHECK-086). Empty when the document has no labels root.
+fn root_labels<T: ReadTxn>(txn: &T) -> std::collections::HashMap<String, String> {
+    let mut labels = std::collections::HashMap::new();
+    for (id, label) in label_elements(txn) {
+        if let std::collections::hash_map::Entry::Vacant(vacant) = labels.entry(id) {
+            vacant.insert(label_plain_text(txn, &label));
+        }
+    }
+    labels
+}
+
 /// A block read whole (FR-COLLAB-034, FR-COLLAB-040, FR-COLLAB-041): each
 /// name from one source. `id` and `type` from the record, `parent` from
 /// where the block lies; the fields its type declares from its fields
@@ -641,10 +739,14 @@ impl ShownBlocks {
 /// record, and any other name the record holds, from the record; any other
 /// field as stored. An entry's `page` is never read: one stored before
 /// FR-CHECK-091 that points at a page reads as a plain entry (FR-CHECK-092).
+/// An entry's `label` is `label`, the plain text of its label in
+/// [`LABELS_ROOT`], when it has one (FR-CHECK-079), and its field
+/// otherwise (DR-0068 (h)).
 /// Reading never fails for a value (NFR-RELIABILITY-030).
 fn whole_block(
     block: &Value,
     fields: Option<&Vec<(String, Any)>>,
+    label: Option<&String>,
     parent: Option<&String>,
 ) -> Value {
     let mut whole = block.clone();
@@ -683,6 +785,11 @@ fn whole_block(
         read.push((name.to_owned(), value));
     }
     object.extend(read);
+    if block_type == "entry"
+        && let Some(label) = label
+    {
+        object.insert(LABEL_FIELD.to_owned(), Value::String(label.clone()));
+    }
     for (name, kind) in declared {
         object
             .entry((*name).to_owned())
@@ -2267,12 +2374,15 @@ impl CrdtDocument {
     fn page_blocks_value<T: ReadTxn>(&self, txn: &T) -> Vec<Value> {
         let shown = self.shown_blocks(txn);
         let fields = self.stored_fields(txn);
+        let labels = root_labels(txn);
         shown
             .top()
             .map(|(_, block)| {
+                let id = page_block_id(block);
                 whole_block(
                     block,
-                    page_block_id(block).and_then(|id| fields.get(id)),
+                    id.and_then(|id| fields.get(id)),
+                    id.and_then(|id| labels.get(id)),
                     None,
                 )
             })
@@ -2341,9 +2451,11 @@ impl CrdtDocument {
             return Ok(None);
         };
         let fields = self.fields_of(&txn, id);
+        let label = label_element(&txn, id).map(|label| label_plain_text(&txn, &label));
         Ok(Some(whole_block(
             block,
             Some(&fields),
+            label.as_ref(),
             shown.parents.get(id),
         )))
     }
@@ -2356,6 +2468,7 @@ impl CrdtDocument {
         let txn = self.doc.transact();
         let shown = self.shown_blocks(&txn);
         let fields = self.stored_fields(&txn);
+        let labels = root_labels(&txn);
         let parent = parent.to_owned();
         Ok(shown
             .blocks
@@ -2364,7 +2477,7 @@ impl CrdtDocument {
                 let id = page_block_id(block)?;
                 (shown.parents.get(id) == Some(&parent)).then_some((id, block))
             })
-            .map(|(id, block)| whole_block(block, fields.get(id), Some(&parent)))
+            .map(|(id, block)| whole_block(block, fields.get(id), labels.get(id), Some(&parent)))
             .collect())
     }
 
@@ -3193,7 +3306,9 @@ impl CrdtDocument {
     /// value of a map root by an object's `$user` string, however deep in
     /// the value (a property, a block, a field, or a section), and a field
     /// of a block the document holds also by a mention in its HTML (an
-    /// entry's label, FR-COLLAB-039).
+    /// entry's label, FR-COLLAB-039). Every rich-text root is read, so a
+    /// label in [`LABELS_ROOT`] names its mentions as the body does, beside
+    /// a label still stored in its field (DR-0068 (h)).
     #[must_use]
     pub fn mentioned_members(&self) -> BTreeSet<String> {
         use yrs::{Xml as _, XmlFragment as _};
@@ -3578,6 +3693,10 @@ impl CrdtDocument {
             )
             .filter_map(|slot| slot.location().block)
             .collect();
+        // The entries whose label is read from the labels root, as
+        // `whole_block` reads it (DR-0068 (h)): its field is no longer what
+        // a run reads.
+        let mut labelled = BTreeSet::new();
         if !blocks.is_empty() {
             let txn = self.doc.transact();
             for (key, value) in self.fields.iter(&txn) {
@@ -3595,6 +3714,17 @@ impl CrdtDocument {
                     stored.insert(Location::field(block.to_owned(), field.to_owned()), value);
                 }
             }
+            for (block, label) in root_labels(&txn) {
+                if blocks.contains(&block)
+                    && self.shown_block_type(&txn, &block).as_deref() == Some("entry")
+                {
+                    stored.insert(
+                        Location::field(block.clone(), LABEL_FIELD.to_owned()),
+                        Value::String(label),
+                    );
+                    labelled.insert(block);
+                }
+            }
         }
         let mut previous: BTreeMap<Location, Option<Value>> = changes
             .properties
@@ -3603,6 +3733,9 @@ impl CrdtDocument {
             .collect();
         for (block, fields) in &changes.fields {
             for (field, before) in fields {
+                if is_rich_text_field(field) && labelled.contains(block) {
+                    continue;
+                }
                 previous.insert(
                     Location::field(block.clone(), field.clone()),
                     before
@@ -4231,12 +4364,13 @@ impl CrdtDocument {
             parents,
         } = self.shown_blocks(&txn);
         let fields = self.stored_fields(&txn);
+        let labels = root_labels(&txn);
         let mut blocks = Vec::new();
         let mut inside: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         for (_, block) in &shown {
             let id = page_block_id(block).unwrap_or_default();
             let parent = parents.get(id);
-            let whole = whole_block(block, fields.get(id), parent);
+            let whole = whole_block(block, fields.get(id), labels.get(id), parent);
             match parent {
                 Some(parent) => inside.entry(parent.clone()).or_default().push(whole),
                 None => blocks.push(whole),

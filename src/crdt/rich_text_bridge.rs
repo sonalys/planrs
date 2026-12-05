@@ -27,14 +27,6 @@
 //! never commits it, the write in `catch_unwind`, and on a panic or
 //! `Broken` the document discarded and rebuilt from its last good state.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "dark until DR-0068 package 5 reads labels and writes plain text through it"
-    )
-)]
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
