@@ -42,16 +42,22 @@ base_ref="${FIXTURES_BASE:-main}"
 # Whether names.json on the base is kept in the one here, so a new
 # element, attribute, mark, kind, root, or rule is additive (DR-0068 (i))
 # and anything else, a change of meaning, fails:
-# - `elements`, each element's `attributes`, `marks`, `kinds`,
-#   `holdsMeans`, `roots`, `depth`, and the top level may gain keys; every
-#   key of the base must stay;
+# - `elements`, each element's `attributes`, `marks`, each mark's `keys`,
+#   `excludes`, `kinds`, `holdsMeans`, `roots`, `depth`, and the top level
+#   may gain keys; every key of the base must stay; a listed mark may gain
+#   keys as an element gains attributes (decided after package 2d's
+#   review);
+# - a new attribute of an element the base lists is optional: neither
+#   `required` nor `alwaysStored`, so what is stored without it stays
+#   canonical;
 # - an attribute's descriptor stays exactly equal, but its `oneOf` may
 #   grow (the base's values a subset, in any order: the list is no order
 #   of meaning); a new constraint key (`oneOf`, `pattern`, `min`, ...) on
 #   it fails;
-# - each element's keys but `attributes` (`kind`, `holds`), each mark (its
-#   keys' descriptors), each entry of `kinds`, `holdsMeans`, and `depth`,
-#   and every other top-level value (`escapes`, `order`, ...) stay exactly
+# - each element's keys but `attributes` (`kind`, `holds`), each mark's
+#   keys but `keys` and each of its keys' descriptors, each entry of
+#   `excludes`, `kinds`, `holdsMeans`, and `depth`, and every other
+#   top-level value (`escapes`, `order`, `reserved`, ...) stay exactly
 #   equal; a root's `holds` may grow (a subset, in any order), its other
 #   keys equal;
 # - the marks of the base's `markOrder` keep their order (a new mark may be
@@ -70,18 +76,26 @@ names_kept() {
       and ($b | del(.attributes)) == ($n | del(.attributes))
       and (($n.attributes // {}) | type) == "object"
       and all(($b.attributes // {}) | keys[];
-        . as $a | ($n.attributes | has($a)) and attr_kept($b.attributes[$a]; $n.attributes[$a]));
+        . as $a | ($n.attributes | has($a)) and attr_kept($b.attributes[$a]; $n.attributes[$a]))
+      and all(($n.attributes // {}) | keys[] | select(. as $a | ($b.attributes // {}) | has($a) | not);
+        . as $a | $n.attributes[$a].required == false and $n.attributes[$a].alwaysStored == false);
     def root_kept($b; $n):
       ($n | type) == "object"
       and ($b | del(.holds)) == ($n | del(.holds))
       and subset($b.holds // []; $n.holds // []);
     def entries_kept($b; $n):
       ($n | type) == "object" and all($b | keys[]; . as $k | ($n | has($k)) and $b[$k] == $n[$k]);
+    def mark_kept($b; $n):
+      ($n | type) == "object"
+      and ($b | del(.keys)) == ($n | del(.keys))
+      and entries_kept($b.keys // {}; $n.keys // {});
     ($now | type) == "object"
     and all($base | keys[]; . as $k | $now | has($k))
     and all(($base.elements // {}) | keys[];
       . as $e | (($now.elements // {}) | has($e)) and element_kept($base.elements[$e]; $now.elements[$e]))
-    and entries_kept($base.marks // {}; $now.marks // {})
+    and all(($base.marks // {}) | keys[];
+      . as $m | (($now.marks // {}) | has($m)) and mark_kept($base.marks[$m]; $now.marks[$m]))
+    and entries_kept($base.excludes // {}; $now.excludes // {})
     and entries_kept($base.kinds // {}; $now.kinds // {})
     and entries_kept($base.holdsMeans // {}; $now.holdsMeans // {})
     and entries_kept($base.depth // {}; $now.depth // {})
@@ -91,8 +105,8 @@ names_kept() {
          == ($base.markOrder // []))
     and (($now.contentRules // [])[:(($base.contentRules // []) | length)] == ($base.contentRules // []))
     and all($base | keys[]
-            | select(IN("elements", "marks", "kinds", "holdsMeans", "depth", "roots",
-                        "markOrder", "contentRules") | not);
+            | select(IN("elements", "marks", "excludes", "kinds", "holdsMeans", "depth",
+                        "roots", "markOrder", "contentRules") | not);
       . as $k | $base[$k] == $now[$k])
   ' | grep -qx true
 }
