@@ -574,27 +574,12 @@ export function canWriteReference(
 
 /**
  * Whether the writer may change a checklist row: tick it, edit its label,
- * remove, indent, or move it. An entry block holds its own values and is a
- * block of the open page, so that needs only the open page (DR-0060,
- * FR-CHECK-091); a document entry needs its document.
+ * remove, indent, or move it. Every entry is a block of the open page that
+ * holds its own values, so that needs only the open page (DR-0060,
+ * FR-CHECK-089, FR-CHECK-091).
  */
-export function checklistItemCanWrite(item: ChecklistItemState): boolean {
-  if (!accessState.pageCanWrite) return false
-  if (item.entryBlock) return true
-  return documentEntryCanWrite(item)
-}
-
-/** Whether the writer may change a document entry's document. */
-function documentEntryCanWrite(item: ChecklistItemState): boolean {
-  const parentId = routingState.selectedId || undefined
-  const control = referenceAccessControl(item.targetId, parentId)
-  if (control === undefined) return true
-  if (control === null) return accessState.pageCanWrite
-  try {
-    return control.canWriteDocumentById(item.targetId)
-  } catch {
-    return accessState.pageCanWrite
-  }
+export function checklistItemCanWrite(_item: ChecklistItemState): boolean {
+  return accessState.pageCanWrite
 }
 
 export function canCreateFolderKey(key: string | null | undefined): boolean {

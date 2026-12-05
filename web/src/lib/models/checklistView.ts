@@ -44,8 +44,6 @@ function foreignItem(
     loaded: true,
     status: 'live' as const,
     error: undefined,
-    // A block of the page: removing or moving it writes the page only.
-    entryBlock: true,
     foreign: { type: typeof block.type === 'string' ? block.type : '' },
   }
 }
@@ -83,7 +81,6 @@ export function checklistEntryItems(
       loaded: true,
       status: 'live' as const,
       error: undefined,
-      entryBlock: true,
     }
   })
 }

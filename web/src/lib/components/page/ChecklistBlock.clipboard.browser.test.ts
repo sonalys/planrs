@@ -202,34 +202,6 @@ describe('ChecklistBlock selection bridge', () => {
 })
 
 describe('ChecklistBlock copy and cut', () => {
-  // FR-CHECK-012
-  it('copies a mapped reference even when the range ends inside its label', async () => {
-    const id = newDocumentId()
-    const mapped = {
-      ...item(
-        `<p><span data-doc-ref="${id}" data-doc-property="owner">Owner</span></p>`,
-        'checklist:a',
-      ),
-      labelIsReference: true,
-    }
-    const { editors } = setup({ items: [mapped] })
-    await waitFor(() => expect(editors()).toHaveLength(1))
-    const editor = editors()[0]
-    const text = editor?.querySelector('.document-reference-label')?.firstChild
-    if (!editor || !text) throw new Error('missing mapped reference')
-    expect(editor).toHaveAttribute('contenteditable', 'false')
-    selectBetween(text, 0, text, 3)
-
-    const { event, data } = clipEvent('copy')
-    editor.dispatchEvent(event)
-
-    expect(event.defaultPrevented).toBe(true)
-    const [copied] =
-      parseChecklistClipboard(copiedContent(data).getData(CHECKLIST_CLIPBOARD_MIME)) ?? []
-    expect(copied?.html).toContain(`data-doc-ref="${id}"`)
-    expect(copied?.html).toContain('data-doc-property="owner"')
-  })
-
   // FR-CHECK-003
   it('copies one value per entry and keeps a nested reference', async () => {
     const innerReference = newDocumentId()

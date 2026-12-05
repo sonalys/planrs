@@ -159,8 +159,8 @@ describe('a checklist whose entries are blocks of the page', () => {
   it('shows the entries the page holds, and adds typed ones inside the block at once', async () => {
     const copy = checklistPage(['<p>One</p>'])
     const rows = () => blockChecklistItems(checklist)
-    expect(rows().map((item) => [item.label, item.loaded, item.entryBlock])).toEqual([
-      ['<p>One</p>', true, true],
+    expect(rows().map((item) => [item.label, item.loaded])).toEqual([
+      ['<p>One</p>', true],
     ])
     checklistEntriesState.checklistDraft = {
       key: 'draft',
@@ -531,12 +531,11 @@ describe('an entry stored pointing at a page', () => {
         item.label,
         item.done,
         item.loaded,
-        item.entryBlock,
       ]),
     ).toEqual([
-      ['e1', '<p>One</p>', false, true, true],
-      ['e2', '<p>Own</p>', true, true, true],
-      ['e3', '', false, true, true],
+      ['e1', '<p>One</p>', false, true],
+      ['e2', '<p>Own</p>', true, true],
+      ['e3', '', false, true],
     ])
 
     await toggleChecklist(row('e3'), checklist)

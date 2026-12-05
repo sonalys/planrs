@@ -17,24 +17,10 @@ export interface ChecklistItemState {
   values?: Record<string, unknown>
   labelIsProperty: boolean
   label: string
-  labelIsReference?: boolean
   done: boolean
   loaded: boolean
-  /**
-   * FR-CHECK-063: the network is offline, and the entry got no answer while
-   * the device holds no copy of it. It is not loaded, and shows as not
-   * available offline instead of a placeholder. Online, such an entry is
-   * just not loaded yet.
-   */
-  offline?: boolean
   status: 'connecting' | 'live' | 'error' | 'closed'
   error?: string
-  /**
-   * DR-0060: the entry is a block of the page inside its checklist block,
-   * not a document of its own, and `targetId` is the block's id. It holds
-   * its label and checked state itself (FR-CHECK-091).
-   */
-  entryBlock?: true
   /**
    * FR-CHECK-074, DR-0067: the row is a block inside the checklist block
    * that is no entry, of type `type` (empty when it names none). It is drawn

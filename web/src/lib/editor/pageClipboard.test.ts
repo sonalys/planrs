@@ -45,7 +45,6 @@ const blocks: PageClipboardBlock[] = [
         text: 'First',
         indent: 0,
         done: true,
-        reference: { $ref: ROW, label: 'title', done: 'done' },
       },
       { html: 'Sec', text: 'Sec', indent: 1, done: false },
     ],

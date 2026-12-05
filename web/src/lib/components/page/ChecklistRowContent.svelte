@@ -4,10 +4,7 @@
   import { remoteSelectionRects } from '@/lib/collab/textSelection'
   import { isRichTextEmpty } from '@/lib/editor/richText'
   import type { ChecklistItemState } from '@/lib/models/checklist'
-  import { OFFLINE_PLACEHOLDER_ATTRIBUTE } from '@/lib/editor/offlinePlaceholder'
   import {
-    OFFLINE_REASON,
-    OFFLINE_REFERENCE,
     REDACTED_REASON,
     REDACTED_REFERENCE,
   } from '@/lib/models/references'
@@ -60,7 +57,7 @@
   const item = $derived(row.item)
   const selectionKey = $derived(`checklist:${row.item.targetId}`)
   const rowSelections = $derived(
-    row.item.label !== REDACTED_REFERENCE && !row.item.offline
+    row.item.label !== REDACTED_REFERENCE
       ? (row.remoteSelections[selectionKey] ?? [])
       : [],
   )
@@ -92,16 +89,6 @@
     <div class="redacted-checklist-label" title={REDACTED_REASON}>
       {REDACTED_REFERENCE}
     </div>
-  {:else if item.offline}
-    <!-- FR-CHECK-063: no copy on this device while offline. Visible text,
-         not a redaction; the entry fills in when the connection returns. -->
-    <div
-      class="offline-checklist-label"
-      title={OFFLINE_REASON}
-      {...{ [OFFLINE_PLACEHOLDER_ATTRIBUTE]: '' }}
-    >
-      {OFFLINE_REFERENCE}
-    </div>
   {:else if item.loaded}
     {#if RichTextEditor}
       <!-- FR-SYNC-037: a rollback replaces the page's Y.Doc; a label stored in
@@ -115,7 +102,7 @@
         collaboration={item.labelIsProperty
           ? null
           : row.config.collaborationFor(`checklist:${item.targetId}`)}
-        readOnly={item.labelIsReference || !editable}
+        readOnly={!editable}
         nativeSelection
         compact
         inlineOnly
@@ -145,9 +132,7 @@
           return true
         }}
         onblur={(html) => {
-          if (!item.labelIsReference) {
-            onSaveLabel(item, isRichTextEmpty(html) ? '' : html)
-          }
+          onSaveLabel(item, isRichTextEmpty(html) ? '' : html)
         }}
       />
       {/key}

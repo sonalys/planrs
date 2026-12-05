@@ -24,7 +24,6 @@ describe('checklistEntryItems', () => {
       label: '',
       done: false,
       indent: 0,
-      entryBlock: true,
     })
     expect(row?.foreign).toBeUndefined()
   })

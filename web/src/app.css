@@ -6292,14 +6292,6 @@ progress.image-upload-spinner:indeterminate::-moz-progress-bar {
   cursor: help;
 }
 
-.offline-checklist-label {
-  padding: 3px 2px;
-  /* FR-ACCESS-012: muted, but at least 4.5:1 on the page in both themes. */
-  color: color-mix(in oklab, var(--muted), var(--text) 20%);
-  font-size: 15px;
-  cursor: help;
-}
-
 .row-action {
   display: inline-grid;
   place-items: center;

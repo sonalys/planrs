@@ -925,17 +925,6 @@
         html: value.html,
         text: value.text,
         ...(item ? { indent: item.indent, done: item.done } : {}),
-        // FR-CHECK-040: an entry taken whole names its item so a paste can
-        // clone all of its data; a partly selected one pastes as its text.
-        ...(item && part.full && !item.entryBlock
-          ? {
-              reference: {
-                $ref: item.targetId,
-                label: item.mapping.label,
-                done: item.mapping.done,
-              },
-            }
-          : {}),
       }
     })
   }
@@ -981,7 +970,7 @@
     const parts = checklistClipboardParts()
     if (!parts) return false
     const writable = parts.filter((part) =>
-      part.writable && (part.full || !part.item?.labelIsReference),
+      part.writable,
     )
     if (writable.length === 0) return false
     if (!writeChecklistClipboard(data, parts)) return false
@@ -1024,7 +1013,7 @@
     removeCutParts(
       selectedLabelParts(range).filter(
         (part) =>
-          part.writable && (part.full || !part.item?.labelIsReference),
+          part.writable,
       ),
     )
   }

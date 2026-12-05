@@ -612,7 +612,8 @@ A checklist stored in a list document before is reset, not converted
   checklist block (the block goes with its entries, and redo brings both
   back; `pasteChecklistSection`).
 - `FR-CHECK-012` — withdrawn with `FR-CHECK-089`; its `checklist.test.ts`
-  case went with the mapped labels it covered.
+  and `ChecklistBlock.clipboard.browser.test.ts` cases went with the mapped
+  labels they covered.
 - `FR-CHECK-013` — `PageSections.selection.browser.test.ts` clicks a label in
   the single page root, asserts the row's top edge does not move, and types into
   that label.
