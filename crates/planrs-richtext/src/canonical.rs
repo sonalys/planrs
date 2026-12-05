@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::WALK_DEPTH;
 use crate::read::{self, Unit, block_units, inline_text, text_nodes, text_of};
 use crate::tree::{Attrs, Element, Marks, Node, merge_runs};
-use crate::vocab::{self, Holds, Role, Spec};
+use crate::vocab::{self, Holds, Role};
 use crate::xml::{is_forbidden, without_forbidden};
 
 /// Where a stored tree lies, for [`is_canonical_v1`].
@@ -245,35 +245,36 @@ pub(crate) fn conform_inline(nodes: &[Node], depth: usize) -> Vec<Node> {
                     }
                 }
             }
-            Node::Element(element) => match vocab::spec(&element.name) {
-                Some(spec)
-                    if spec.role == Role::Inline
-                        || (spec.role == Role::Atom && required_attrs_read(element, spec)) =>
-                {
-                    out.push(Node::element(spec.name, known_attrs(element), Vec::new()));
-                }
-                _ => {
+            Node::Element(element) => {
+                if let Some((name, attrs)) = kept_inline(element) {
+                    out.push(Node::element(name, attrs, Vec::new()));
+                } else {
                     let mut text = String::new();
                     inline_text(std::slice::from_ref(node), depth, &mut text);
                     out.extend(text_nodes(&text, &Marks::new(), false));
                 }
-            },
+            }
         }
     }
     merge_runs(&mut out);
     out
 }
 
-/// Whether every required attribute of an element reads: of its type, and
-/// a string holding a character readers keep. An atom without one (a
-/// `mention` without its member, a `ref` without its page) reads as its
-/// text, as `read::mentioned` and `read::referenced` read it.
-fn required_attrs_read(element: &Element, spec: &Spec) -> bool {
-    spec.attrs.iter().filter(|attr| attr.required).all(|attr| {
-        element.attrs.get(attr.name).is_some_and(|value| {
-            vocab::fits(attr.kind, value) && value.as_str().is_none_or(read::readable)
-        })
-    })
+/// An element of kind inline or atom as it is kept, its attributes as they
+/// read ([`known_attrs`]), when every required attribute is among them;
+/// otherwise (a `mention` without its member, a `ref` without its page, as
+/// `read::mentioned` and `read::referenced` read them) none, and it reads
+/// as its text. One rule decides both what is kept and how.
+fn kept_inline(element: &Element) -> Option<(&'static str, Attrs)> {
+    let spec = vocab::spec(&element.name)?;
+    if !matches!(spec.role, Role::Inline | Role::Atom) {
+        return None;
+    }
+    let attrs = known_attrs(element);
+    spec.attrs
+        .iter()
+        .all(|attr| !attr.required || attrs.contains_key(attr.name))
+        .then_some((spec.name, attrs))
 }
 
 /// The marks a run reads as: the format's marks with values of the right
