@@ -164,18 +164,23 @@
 </div>
 {#if editable}
   <div class="check-row-actions">
-    <button
-      type="button"
-      class="row-action check-entry-props"
-      class:active={row.editor?.mode === 'edit' && row.editor.key === item.key}
-      data-touch-drag-ignore
-      data-row-action="edit"
-      title="Edit entry"
-      aria-label="Edit entry"
-      onclick={() => onEdit(item)}
-    >
-      <Icon name="pencil" />
-    </button>
+    <!-- FR-CHECK-091: an entry block holds its own values and points at no
+         page, so it has nothing to edit; a document entry of a list
+         document (a canvas checklist object's) picks its page here. -->
+    {#if !item.entryBlock}
+      <button
+        type="button"
+        class="row-action check-entry-props"
+        class:active={row.editor?.mode === 'edit' && row.editor.key === item.key}
+        data-touch-drag-ignore
+        data-row-action="edit"
+        title="Edit entry"
+        aria-label="Edit entry"
+        onclick={() => onEdit(item)}
+      >
+        <Icon name="pencil" />
+      </button>
+    {/if}
     <button
       class="row-action"
       data-touch-drag-ignore

@@ -1,4 +1,3 @@
-import { checklistEntryPage, type ChecklistEntryPage } from './checklist'
 import { MAX_CHECKLIST_INDENT } from './checklistIndent'
 import type { ColumnId, DocumentId, SectionId, TableRowKey } from './ids'
 import { parseLinkValue } from './link'
@@ -221,7 +220,7 @@ export function normalizePageBlock(raw: unknown): PageSectionEntry | null {
 /**
  * An entry block of a checklist as the app reads it (DR-0060, DR-0067): its
  * declared fields, each its type's zero value when it holds another type or
- * is missing, and the page it points at.
+ * is missing. A `page` it holds is not read (FR-CHECK-092).
  */
 export interface EntryFields {
   id: string
@@ -231,12 +230,6 @@ export interface EntryFields {
   label: string
   /** The indent, a whole number from 0 to the deepest a row may go. */
   indent: number
-  /**
-   * The page the entry points at, whose properties give its label and
-   * tick; null when `page` is no object or names no page (an empty or blank
-   * `$ref`).
-   */
-  page: ChecklistEntryPage | null
 }
 
 /** Whether `block`, a block inside a checklist, is one of its entries. */
@@ -259,6 +252,5 @@ export function normalizeEntry(block: CoreBlock): EntryFields {
       typeof indent === 'number' && Number.isInteger(indent) && indent > 0
         ? Math.min(indent, MAX_CHECKLIST_INDENT)
         : 0,
-    page: checklistEntryPage(block.page),
   }
 }

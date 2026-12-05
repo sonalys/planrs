@@ -114,7 +114,7 @@ function misnamedBlock(automation: Automation): string | undefined {
  * list whose block the page no longer holds (none of its members), or one
  * with too many items (it would read none of them). A checklist of the
  * page holds its entry blocks, read from the page's copy, each an entry of
- * the page's own or one that points at a page (`entryMember`).
+ * the page's own (`entryMember`, FR-CHECK-092).
  */
 function membersOf(
   automation: Automation,

@@ -489,26 +489,6 @@ export function setPageReference(
 }
 
 /**
- * DR-0060: register, for its properties, every page an entry among `blocks`
- * points at (`page.$ref`), as the core's writers of an entry do.
- */
-export function registerEntryPages(
-  doc: Y.Doc,
-  blocks: readonly NewPageBlock[],
-): void {
-  for (const { block } of blocks) {
-    const page = (block as { page?: unknown }).page
-    const ref =
-      page && typeof page === 'object'
-        ? (page as { $ref?: unknown }).$ref
-        : undefined
-    if (typeof ref === 'string' && ref !== '') {
-      setPageReference(doc, ref, 'properties')
-    }
-  }
-}
-
-/**
  * Delete the positions `indexes`, in ascending order, from the order list:
  * each run of adjacent positions at once, from the end, so the earlier
  * positions stay valid.

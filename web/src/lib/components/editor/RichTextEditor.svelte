@@ -56,7 +56,6 @@
     pageBlockIndex,
     pageBlockRoots,
     pageBlockTypes,
-    registerEntryPages,
     removePageBlock,
     repairPageBlocks,
     setPageBlock,
@@ -2756,7 +2755,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       )
       if (inside.length > 0) {
         addPageBlocks(roots, inside)
-        registerEntryPages(page.doc, inside)
       }
       // FR-SECTION-113: the replaced block by its id, wherever it is now.
       if (replaced && held >= 0) removePageBlock(roots, afterId)
