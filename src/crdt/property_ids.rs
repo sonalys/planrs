@@ -9,7 +9,7 @@
 //! writer sets. Nothing declares a page until the loaders do (6a-3b,
 //! 6a-3c).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -257,11 +257,19 @@ impl CrdtDocument {
     }
 
     /// The id of the oldest property read under `name` ([`age_order`]), the
-    /// one the projection maps the name to (`FR-PROP-094`).
-    pub(super) fn oldest_property_id<T: ReadTxn>(&self, txn: &T, name: &str) -> Option<String> {
+    /// one the projection maps the name to (`FR-PROP-094`), the ids in
+    /// `removed` left out.
+    pub(super) fn oldest_property_id<T: ReadTxn>(
+        &self,
+        txn: &T,
+        name: &str,
+        removed: &HashSet<String>,
+    ) -> Option<String> {
         let mut oldest: Option<(String, Option<f64>)> = None;
         self.visit_properties_by_id(txn, &mut 0, |property| {
-            if property.name.as_deref().unwrap_or(property.id) != name {
+            if property.name.as_deref().unwrap_or(property.id) != name
+                || removed.contains(property.id)
+            {
                 return;
             }
             let older = oldest.as_ref().is_none_or(|(id, created)| {
@@ -572,9 +580,11 @@ impl CrdtDocument {
     /// Where an automation's write of the user property `name` lands on a
     /// page read by id (DR-0068 (l)), planned before anything is written:
     /// the oldest property read under the name, the one the projection
-    /// reads (`FR-PROP-094`); a property created earlier in the same run,
-    /// listed in `created`; or, for a value, a property created under the
-    /// id [`Self::create_property`] would give it, `now` its creation time.
+    /// reads (`FR-PROP-094`), as the run's earlier writes in `run` left the
+    /// page: a property they created, and none they removed; or, for a
+    /// value, a property created under the id [`Self::create_property`]
+    /// would give it, `now` its creation time. So a name removed and then
+    /// set in one run lands in the next property carrying it, or a new one.
     /// Removing a name no property shows writes nothing.
     ///
     /// # Errors
@@ -586,7 +596,7 @@ impl CrdtDocument {
         txn: &T,
         name: &str,
         removes: bool,
-        created: &mut HashMap<String, String>,
+        run: &mut ByIdRun,
         now: i64,
     ) -> Result<WriteById, CrdtError> {
         let name = trim_property_name(name);
@@ -597,10 +607,16 @@ impl CrdtDocument {
         if SYSTEM_PROPERTY_KEYS.contains(&name) {
             return Err(CrdtError::ReservedPropertyName(name.to_owned()));
         }
-        if let Some(id) = created.get(name) {
-            return Ok(WriteById::Existing(id.clone()));
-        }
-        if let Some(id) = self.oldest_property_id(txn, name) {
+        let current = run
+            .created
+            .get(name)
+            .filter(|id| !run.removed.contains(*id))
+            .cloned()
+            .or_else(|| self.oldest_property_id(txn, name, &run.removed));
+        if let Some(id) = current {
+            if removes {
+                run.removed.insert(id.clone());
+            }
             return Ok(WriteById::Existing(id));
         }
         if removes {
@@ -612,13 +628,14 @@ impl CrdtDocument {
             .ok_or_else(|| CrdtError::InvalidPageId(String::new()))?;
         let derived = derived_property_id(page, name)?;
         let id = if self.property_names.contains_key(txn, &derived)
-            || created.values().any(|id| *id == derived)
+            || run.removed.contains(&derived)
+            || run.created.values().any(|id| *id == derived)
         {
             self.random_property_id(txn, |bytes| getrandom::getrandom(bytes))?
         } else {
             derived
         };
-        created.insert(name.to_owned(), id.clone());
+        run.created.insert(name.to_owned(), id.clone());
         Ok(WriteById::Created(id, new_names_entry(name, now)?))
     }
 
@@ -648,6 +665,15 @@ impl CrdtDocument {
             (WriteById::Created(..) | WriteById::Absent, _) => false,
         }
     }
+}
+
+/// What one automation run's writes planned so far on a page read by id
+/// (DR-0068 (l)), so a later write of a name lands where the earlier ones
+/// left it: the properties they create, by name, and the ids they remove.
+#[derive(Default)]
+pub(super) struct ByIdRun {
+    created: HashMap<String, String>,
+    removed: HashSet<String>,
 }
 
 /// Where an automation's write of a page's user property lands (DR-0068

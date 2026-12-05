@@ -3773,9 +3773,9 @@ impl CrdtDocument {
         let refused = |message: String| CrdtError::InvalidAutomation(message);
         let mut planned = Vec::with_capacity(writes.len());
         let by_id = self.reads_properties_by_id();
-        // The properties this run creates, by name, so a later write of the
-        // name lands in the same one.
-        let mut created = std::collections::HashMap::new();
+        // What the run's earlier writes create and remove, so a later write
+        // of a name lands where they left it.
+        let mut run = property_ids::ByIdRun::default();
         {
             let txn = self.doc.transact();
             for write in writes {
@@ -3862,13 +3862,8 @@ impl CrdtDocument {
                             check_js_integers(value, &format!("property '{name}'"))?;
                         }
                         if by_id && !PAGE_KEYS_BY_NAME.contains(&name) {
-                            let write = self.plan_write_by_id(
-                                &txn,
-                                name,
-                                value.is_none(),
-                                &mut created,
-                                now,
-                            )?;
+                            let write =
+                                self.plan_write_by_id(&txn, name, value.is_none(), &mut run, now)?;
                             planned.push(Planned::ById(write, value));
                         } else {
                             planned.push(Planned::Property(name, value));

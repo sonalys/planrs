@@ -1618,7 +1618,9 @@ fn a_declared_page_reads_by_name_through_the_counted_projection() {
     let snapshot = page.snapshot().unwrap();
     assert_eq!(snapshot.properties, projected);
     assert_eq!(snapshot.properties_by_id.len(), 1_000);
-    let id = page.oldest_property_id(&page.doc.transact(), "P7").unwrap();
+    let id = page
+        .oldest_property_id(&page.doc.transact(), "P7", &HashSet::new())
+        .unwrap();
     page.set_property_value(&id, &json!("changed")).unwrap();
     assert_eq!(
         changed(&mut page),
@@ -1651,11 +1653,81 @@ fn an_automation_write_trims_a_system_key_as_a_propertys_name_is_trimmed() {
         &page.doc.transact(),
         "\u{FEFF}source",
         false,
-        &mut HashMap::new(),
+        &mut ByIdRun::default(),
         1,
     );
     assert_eq!(
         planned.err(),
         Some(CrdtError::ReservedPropertyName("source".into()))
     );
+}
+
+// FR-PROP-094, FR-PROP-098, FR-AUTO-084 (DR-0068 6a-3a review): writes of
+// one name in one run land where the earlier ones left it: a removal then
+// a value creates another property, as does a create, a removal, and a
+// value; with two properties carrying the name, a removal of the oldest
+// then a value lands in the next.
+#[test]
+fn a_removal_then_a_value_of_one_name_in_one_run_lands_where_the_removal_left_it() {
+    let mut page = device_page();
+    let first = page.create_property(PAGE, "A", &json!(1), 10).unwrap();
+    assert_eq!(
+        page.write_automation_properties(
+            &[
+                property_write("A", None),
+                property_write("A", Some(json!(2)))
+            ],
+            50
+        ),
+        Ok(vec![0, 1])
+    );
+    assert_eq!(names_entry(&page, &first), Some(json!({ "removed": true })));
+    let again = listed(&page)
+        .into_iter()
+        .find(|property| property.name == "A")
+        .unwrap();
+    assert_ne!(again.id, first);
+    assert_eq!((again.created, again.value), (Some(50.0), json!(2)));
+
+    let derived = derived_property_id(PAGE, "B").unwrap();
+    assert_eq!(
+        page.write_automation_properties(
+            &[
+                property_write("B", Some(json!(1))),
+                property_write("B", None),
+                property_write("B", Some(json!(3))),
+            ],
+            60
+        ),
+        Ok(vec![0, 1, 2])
+    );
+    assert_eq!(
+        names_entry(&page, &derived),
+        Some(json!({ "removed": true }))
+    );
+    assert_eq!(page.get_properties().unwrap()["B"], json!(3));
+
+    let older = page.create_property(PAGE, "C", &json!("old"), 1).unwrap();
+    let newer = page.create_property(PAGE, "D", &json!("new"), 2).unwrap();
+    write_names_entry(
+        &page,
+        &newer,
+        Any::from(HashMap::from([
+            ("name".to_owned(), Any::from("C")),
+            ("created".to_owned(), Any::from(2)),
+        ])),
+    );
+    assert_eq!(
+        page.write_automation_properties(
+            &[
+                property_write("C", None),
+                property_write("C", Some(json!(9)))
+            ],
+            70
+        ),
+        Ok(vec![0, 1])
+    );
+    assert_eq!(names_entry(&page, &older), Some(json!({ "removed": true })));
+    assert_eq!(stored_value(&page, &newer), Some(json!(9)));
+    assert_eq!(page.get_properties().unwrap()["C"], json!(9));
 }
