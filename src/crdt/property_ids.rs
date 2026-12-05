@@ -3,9 +3,11 @@
 //! [`PROPERTY_NAMES_ROOT`], so a rename writes only the names entry and a
 //! concurrent value edit stays (`FR-COLLAB-065`, `FR-COLLAB-070`).
 //!
-//! Nothing calls this yet (DR-0068 package 6a-2): `get_properties` and the
-//! by-name writers stay as they are until the flip (6a-3) moves the readers
-//! and writers of a page onto it.
+//! A document is read this way once [`CrdtDocument::declare_page`] names
+//! it a page (DR-0068 package 6a-3a): its readers by name then read the
+//! projection, and its writers by name accept only the system keys a
+//! writer sets. Nothing declares a page until the loaders do (6a-3b,
+//! 6a-3c).
 
 use std::collections::HashMap;
 
