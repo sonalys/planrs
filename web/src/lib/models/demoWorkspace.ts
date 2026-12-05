@@ -1,3 +1,4 @@
+import { writePageProperty } from '@/lib/api/pagePropertyWrites'
 import { WasmCrdtDocument } from '@/lib/api/wasm'
 import type { RelationMutation } from '@/lib/api/workspaceQueue'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
@@ -206,7 +207,7 @@ class DemoPlanner {
       { content_type: this.options.pageContentType, parent },
       (document) => {
         for (const [name, value] of Object.entries(values)) {
-          document.setProperty(name, JSON.stringify(value))
+          writePageProperty(document, id, name, value)
         }
       },
     )
@@ -235,12 +236,14 @@ class DemoPlanner {
       { content_type: this.options.pageContentType, folder: spec.folder },
       (document) => {
         document.defineShape('page', JSON.stringify(this.options.pageShape))
-        document.setProperty(
+        writePageProperty(
+          document,
+          spec.id,
           'title',
-          JSON.stringify(pageNameWithIcon(spec.title, spec.icon)),
+          pageNameWithIcon(spec.title, spec.icon),
         )
         for (const [name, value] of Object.entries(spec.properties ?? {})) {
-          document.setProperty(name, JSON.stringify(value))
+          writePageProperty(document, spec.id, name, value)
         }
         document.setPageBlocks(JSON.stringify(blocks))
         if (entries.length > 0) document.addBlocks(JSON.stringify(entries))
