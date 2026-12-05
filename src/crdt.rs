@@ -425,11 +425,15 @@ pub const AUTOMATIONS_ROOT: &str = "map:automations";
 /// watched property reads them all.
 pub const MAX_AUTOMATIONS: usize = 64;
 
-/// The rich-text element that mentions a member, and the attribute naming
-/// the member by id: the editor's `userMention` node as its binding stores
-/// it (FR-COLLAB-032).
-const USER_MENTION_ELEMENT: &str = "userMention";
-const USER_MENTION_ATTRIBUTE: &str = "userId";
+/// The rich-text element that mentions a member: the editor's mention node
+/// as its binding stores it (FR-COLLAB-032), named as `MENTION_NODE` in
+/// `web/src/lib/editor/storedNames.ts`. It still holds the name stored
+/// today; DR-0068 package 5's rename (step 5d) makes it `mention`.
+const MENTION_NODE: &str = "userMention";
+
+/// The attribute of a mention naming the member by id, as
+/// `MENTION_USER_ATTR` in `storedNames.ts`. Becomes `user` in step 5d.
+const MENTION_USER_ATTR: &str = "userId";
 
 /// The key of a plain value that names a member by id: a `user` property's
 /// value is `{ "$user": "<id>" }` (FR-COLLAB-032).
@@ -3197,11 +3201,11 @@ impl CrdtDocument {
                     let yrs::XmlOut::Element(element) = node else {
                         continue;
                     };
-                    if element.tag().as_ref() != USER_MENTION_ELEMENT {
+                    if element.tag().as_ref() != MENTION_NODE {
                         continue;
                     }
                     if let Some(yrs::Out::Any(Any::String(id))) =
-                        element.get_attribute(&txn, USER_MENTION_ATTRIBUTE)
+                        element.get_attribute(&txn, MENTION_USER_ATTR)
                         && !id.is_empty()
                     {
                         members.insert(id.to_string());
@@ -8220,9 +8224,8 @@ mod tests {
         let paragraph = {
             let mut txn = peer.transact_mut();
             let paragraph = body.insert(&mut txn, 0, XmlElementPrelim::empty("paragraph"));
-            let mention =
-                paragraph.insert(&mut txn, 0, XmlElementPrelim::empty(USER_MENTION_ELEMENT));
-            mention.insert_attribute(&mut txn, USER_MENTION_ATTRIBUTE, "ann");
+            let mention = paragraph.insert(&mut txn, 0, XmlElementPrelim::empty(MENTION_NODE));
+            mention.insert_attribute(&mut txn, MENTION_USER_ATTR, "ann");
             mention.insert_attribute(&mut txn, "label", "ann");
             paragraph
         };
