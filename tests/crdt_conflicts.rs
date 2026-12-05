@@ -1242,3 +1242,129 @@ fn a_value_written_for_a_removed_property_never_lands_in_its_successor() {
         );
     }
 }
+
+// Properties by id on declared pages (DR-0068 package 6a-3a): what the
+// devices read by name, the projection, converges with the writes.
+
+/// `document` as a device holds the page: a copy, declared.
+fn declared(document: &CrdtDocument) -> CrdtDocument {
+    let mut copy = clone_document(document);
+    copy.declare_page(PAGE).unwrap();
+    copy
+}
+
+fn by_name(entries: &[(&str, Value)]) -> serde_json::Map<String, Value> {
+    entries
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), value.clone()))
+        .collect()
+}
+
+fn property_write(name: &str, value: Option<Value>) -> planrs_automation::Write {
+    planrs_automation::Write {
+        document: None,
+        block: None,
+        property: name.to_owned(),
+        value,
+    }
+}
+
+// FR-PROP-088, FR-PROP-097 (DR-0068 6a-3a): on declared pages a rename and
+// a concurrent value edit both stay in what each device reads by name, in
+// `get_properties` and its snapshot, the system keys as before.
+#[test]
+fn declared_pages_read_a_rename_and_a_concurrent_value_edit_by_name() {
+    let mut page = CrdtDocument::new();
+    page.set_property("title", &json!("Plan")).unwrap();
+    let id = page
+        .create_property(PAGE, "Status", &json!("Open"), 1_000)
+        .unwrap();
+    let mut renaming = declared(&page);
+    let mut editing = declared(&page);
+    renaming.rename_property(&id, "State").unwrap();
+    editing.set_property_value(&id, &json!("Done")).unwrap();
+    sync(&mut renaming, &mut editing);
+    assert_converged(&renaming, &editing);
+    let expected = by_name(&[("title", json!("Plan")), ("State", json!("Done"))]);
+    for copy in [&renaming, &editing] {
+        assert_eq!(copy.get_properties().unwrap(), expected);
+        let snapshot = copy.snapshot().unwrap();
+        assert_eq!(snapshot.properties, expected);
+        assert_eq!(snapshot.properties_by_id, properties_by_id(copy));
+    }
+}
+
+// FR-PROP-089, FR-COLLAB-066 (DR-0068 6a-3a): automations on two declared
+// devices writing a name neither page shows each create it under the
+// derived id, and the devices hold one property.
+#[test]
+fn automations_creating_one_name_on_two_declared_devices_hold_one_property() {
+    let page = CrdtDocument::new();
+    let mut left = declared(&page);
+    let mut right = declared(&page);
+    left.write_automation_properties(&[property_write("Flag", Some(json!(true)))], 10)
+        .unwrap();
+    right
+        .write_automation_properties(&[property_write("Flag", Some(json!(false)))], 20)
+        .unwrap();
+    sync(&mut left, &mut right);
+    assert_converged(&left, &right);
+    let merged = properties_by_id(&left);
+    assert_eq!(merged.len(), 1);
+    assert_eq!(merged[0].id, derived_property_id(PAGE, "Flag").unwrap());
+    assert!(
+        left.get_properties().unwrap() == by_name(&[("Flag", json!(true))])
+            || left.get_properties().unwrap() == by_name(&[("Flag", json!(false))])
+    );
+}
+
+// FR-PROP-088, FR-COLLAB-070 (DR-0068 6a-3a): an automation's write of a
+// name lands in the property by its id, so a rename on another device and
+// the automation's value both stay.
+#[test]
+fn an_automation_write_and_a_concurrent_rename_both_stay() {
+    let mut page = CrdtDocument::new();
+    let id = page
+        .create_property(PAGE, "Status", &json!("Open"), 1_000)
+        .unwrap();
+    let mut renaming = declared(&page);
+    let mut automated = declared(&page);
+    renaming.rename_property(&id, "State").unwrap();
+    assert_eq!(
+        automated
+            .write_automation_properties(&[property_write("Status", Some(json!("Done")))], 5)
+            .unwrap(),
+        [0]
+    );
+    sync(&mut renaming, &mut automated);
+    assert_converged(&renaming, &automated);
+    for copy in [&renaming, &automated] {
+        assert_eq!(
+            copy.get_properties().unwrap(),
+            by_name(&[("State", json!("Done"))])
+        );
+    }
+}
+
+// FR-PROP-101 (DR-0068 6a-3a): a declared page whose `source` names a
+// table is a table row, read and written by name on every device.
+#[test]
+fn a_declared_table_row_stays_by_name_across_devices() {
+    let mut row = CrdtDocument::new();
+    row.set_property("source", &json!("table-1")).unwrap();
+    let mut left = declared(&row);
+    let mut right = declared(&row);
+    left.set_property("Status", &json!("Open")).unwrap();
+    right.set_property("Owner", &json!("Ann")).unwrap();
+    sync(&mut left, &mut right);
+    assert_converged(&left, &right);
+    assert_eq!(
+        left.get_properties().unwrap(),
+        by_name(&[
+            ("source", json!("table-1")),
+            ("Status", json!("Open")),
+            ("Owner", json!("Ann"))
+        ])
+    );
+    assert!(left.snapshot().unwrap().properties_by_id.is_empty());
+}
