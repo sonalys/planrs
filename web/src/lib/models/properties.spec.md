@@ -287,9 +287,10 @@ with no name showing its id, and renames, creates, edits, and removes them
 by id.
 
 - **FR-PROP-088** (DR-0068) When a writer renames a property, the
-  system shall change only its name, so its value, the references to it,
-  and what names it by id stay, and a change another person makes to its
-  value at the same time stays too.
+  system shall change only its name, so its value and its id stay, and a
+  change another person makes to its value at the same time stays too.
+  That the references to it follow it is `FR-PROP-093`, held for package
+  6a-4.
 - **FR-PROP-089** (DR-0068) When two people add a property of the
   same name to one page at the same time, the system shall keep one
   property once each device has the other's.
@@ -302,9 +303,9 @@ by id.
   under their reserved names and never give them an id.
 - **FR-PROP-092** (DR-0068) When a page is duplicated, the copy's
   properties shall keep the original's ids and names.
-- **FR-PROP-093** (proposed, DR-0068) A reference to a property, or to a
-  value inside a dictionary property, shall follow the property through
-  renames.
+- **FR-PROP-093** (proposed, DR-0068, package 6a-4) A reference to a
+  property, or to a value inside a dictionary property, shall follow the
+  property through renames (`FR-PROP-088`).
 - **FR-PROP-094** (DR-0068) Where properties are read by name
   (the page listing's properties column on the server, the offline GraphQL
   store), a name that several user properties of one page carry shall read
@@ -312,14 +313,17 @@ by id.
   and ties by id, the same on every device.
 - **FR-PROP-095** (DR-0068) A user property of a page stored
   under its name before properties had ids shall not be read.
-- **FR-PROP-096** (proposed, DR-0068) A reference to a property shall read
-  as missing when the page holds no property read under its id, or the
-  property's value holds nothing at the reference's path.
+- **FR-PROP-096** (proposed, DR-0068, package 6a-4) A reference to a
+  property shall read as missing when the page holds no property read
+  under its id, or the property's value holds nothing at the reference's
+  path, also after a property of the removed one's name is added
+  (`FR-PROP-098`).
 - **FR-PROP-097** (DR-0068) A page's system keys shall read as
   they did before properties had ids.
 - **FR-PROP-098** (DR-0068) When a writer adds a property under
   the name of a property removed from the page, the system shall add a new
-  property, and references to the removed one shall stay missing.
+  property, with an id of its own. That references to the removed one stay
+  missing is `FR-PROP-096`, held for package 6a-4.
 - **FR-PROP-099** (DR-0068) Where properties are read by name,
   a page's system keys shall keep their names, and a user property named
   like a system key shall be left out.
