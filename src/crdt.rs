@@ -1154,9 +1154,36 @@ impl LocalChanges {
 /// value before, and whether a block was added, removed, changed, or moved.
 #[derive(Debug, Default)]
 struct Tracked {
+    /// By stored key: a name, or on a declared page an id, which only says
+    /// the properties were touched (DR-0068 (l)).
     properties: BTreeMap<String, Option<Value>>,
     fields: BTreeMap<String, BTreeMap<String, Option<Value>>>,
     moved: bool,
+    /// Whether the names root changed: a rename, a create, or a removal
+    /// (DR-0068 (l)).
+    renamed: bool,
+}
+
+impl Tracked {
+    /// Whether a property's value or name may have changed.
+    fn touched_properties(&self) -> bool {
+        self.renamed || !self.properties.is_empty()
+    }
+}
+
+/// Each name whose value differs between two views of the properties by
+/// name, with its value in `before` (`None`: it had none): a rename, a
+/// removal, and a name moving to another property among them (DR-0068 (l)).
+fn changed_names(
+    before: &serde_json::Map<String, Value>,
+    after: &serde_json::Map<String, Value>,
+) -> BTreeMap<String, Option<Value>> {
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|name| before.get(*name) != after.get(*name))
+        .map(|name| (name.clone(), before.get(name).cloned()))
+        .collect()
 }
 
 /// The value a map entry held before a change, as JSON; `None` when it
@@ -1628,6 +1655,12 @@ impl CrdtDocument {
         page_block_order.observe_deep("tracked_order", move |_txn, _events| {
             lock(&observed).moved = true;
         });
+        // A declared page tells what changed by name from its projection
+        // (DR-0068 (l)); a change of the names root only marks it touched.
+        let observed = tracked.clone();
+        property_names.observe_deep("tracked_property_names", move |_txn, _events| {
+            lock(&observed).renamed = true;
+        });
         #[cfg(not(target_arch = "wasm32"))]
         let section_changes = Arc::new(Mutex::new(BTreeSet::new()));
         #[cfg(not(target_arch = "wasm32"))]
@@ -1790,8 +1823,24 @@ impl CrdtDocument {
     /// with those it held.
     fn absorb_local_changes(&mut self) {
         let tracked = std::mem::take(&mut *lock(&self.tracked));
+        let touched = tracked.touched_properties();
+        // A declared page's stored keys are ids: what changed by name is
+        // read from its projection, before and now (DR-0068 (l)).
+        let properties = match self.property_view.take() {
+            Some(before) if touched => {
+                let after = self.read_property_view();
+                let changed = changed_names(&before, &after);
+                self.property_view = Some(after);
+                changed
+            }
+            Some(before) => {
+                self.property_view = Some(before);
+                BTreeMap::new()
+            }
+            None => tracked.properties,
+        };
         let mut later = LocalChanges {
-            properties: tracked.properties,
+            properties,
             fields: tracked.fields,
             ..LocalChanges::default()
         };
@@ -1818,9 +1867,12 @@ impl CrdtDocument {
     /// (FR-AUTO-012, FR-AUTO-013). The entries each block holds are read
     /// again when blocks moved, so a later local write is compared to them.
     fn forget_tracked(&mut self) {
-        let moved = std::mem::take(&mut *lock(&self.tracked)).moved;
-        if moved && self.entries_view.is_some() {
+        let tracked = std::mem::take(&mut *lock(&self.tracked));
+        if tracked.moved && self.entries_view.is_some() {
             self.entries_view = Some(self.read_entries_view());
+        }
+        if tracked.touched_properties() && self.property_view.is_some() {
+            self.property_view = Some(self.read_property_view());
         }
     }
 
@@ -1838,14 +1890,24 @@ impl CrdtDocument {
 
     /// Drops from `changes` what the document holds again as it was.
     pub fn prune_local_changes(&self, changes: &mut LocalChanges) {
+        // A declared page's properties are compared by name, with its
+        // projection now (DR-0068 (l)).
+        if self.page.is_some() && !changes.properties.is_empty() {
+            let view = self.read_property_view();
+            changes
+                .properties
+                .retain(|name, before| view.get(name) != before.as_ref());
+        }
         let txn = self.doc.transact();
         let plain = |value: Option<yrs::Out>| match value {
             Some(yrs::Out::Any(value)) => any_to_json(value).ok(),
             _ => None,
         };
-        changes
-            .properties
-            .retain(|name, before| plain(self.properties.get(&txn, name)) != *before);
+        if self.page.is_none() {
+            changes
+                .properties
+                .retain(|name, before| plain(self.properties.get(&txn, name)) != *before);
+        }
         changes.fields.retain(|block, fields| {
             fields.retain(|field, before| {
                 plain(self.fields.get(&txn, &field_key(block, field))) != *before
