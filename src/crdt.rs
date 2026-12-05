@@ -1913,10 +1913,12 @@ impl CrdtDocument {
         // A label's change is told from the labels' projection, as a
         // declared page's properties are (DR-0068 (h)).
         let observed = tracked.clone();
-        doc.get_or_insert_xml_fragment(LABELS_ROOT)
-            .observe_deep("tracked_labels", move |_txn, _events| {
+        doc.get_or_insert_xml_fragment(LABELS_ROOT).observe_deep(
+            "tracked_labels",
+            move |_txn, _events| {
                 lock(&observed).labels = true;
-            });
+            },
+        );
         #[cfg(not(target_arch = "wasm32"))]
         let section_changes = Arc::new(Mutex::new(BTreeSet::new()));
         #[cfg(not(target_arch = "wasm32"))]
@@ -3937,7 +3939,10 @@ impl CrdtDocument {
                     .flatten()
                     .and_then(|value| automation_field_value(LABEL_FIELD, value)),
             };
-            previous.insert(Location::field(block.clone(), LABEL_FIELD.to_owned()), before);
+            previous.insert(
+                Location::field(block.clone(), LABEL_FIELD.to_owned()),
+                before,
+            );
         }
         for (block, fields) in &changes.fields {
             for (field, before) in fields {
@@ -5164,7 +5169,10 @@ impl CrdtDocument {
     fn transact_guarded<R>(
         &mut self,
         guarded: bool,
-        write: impl FnOnce(&Self, &mut yrs::TransactionMut<'_>) -> Result<R, rich_text_bridge::WriteError>,
+        write: impl FnOnce(
+            &Self,
+            &mut yrs::TransactionMut<'_>,
+        ) -> Result<R, rich_text_bridge::WriteError>,
     ) -> Result<R, CrdtError> {
         let backup = guarded.then(|| self.write_backup());
         let mut txn = std::mem::ManuallyDrop::new(self.doc.transact_mut());
@@ -12160,14 +12168,15 @@ mod tests {
     /// The labels root of `document` as the bridge reads it, strictly.
     fn labels_tree(document: &CrdtDocument) -> Vec<planrs_richtext::Node> {
         let txn = document.doc.transact();
-        txn.get_xml_fragment(LABELS_ROOT).map_or_else(Vec::new, |root| {
-            rich_text_bridge::read(
-                &txn,
-                &rich_text_bridge::Unit::root(root),
-                planrs_richtext::Embeds::Refuse,
-            )
-            .unwrap()
-        })
+        txn.get_xml_fragment(LABELS_ROOT)
+            .map_or_else(Vec::new, |root| {
+                rich_text_bridge::read(
+                    &txn,
+                    &rich_text_bridge::Unit::root(root),
+                    planrs_richtext::Embeds::Refuse,
+                )
+                .unwrap()
+            })
     }
 
     /// A tree from its stored shape.
@@ -12178,7 +12187,10 @@ mod tests {
 
     /// How many updates `document` has recorded.
     fn recorded(document: &CrdtDocument) -> usize {
-        document.update_recorder.as_ref().map_or(0, UpdateRecorder::len)
+        document
+            .update_recorder
+            .as_ref()
+            .map_or(0, UpdateRecorder::len)
     }
 
     // FR-CHECK-079, FR-CHECK-086 (DR-0068 (h)): an entry's label is the
@@ -12292,7 +12304,10 @@ mod tests {
     #[test]
     fn an_automation_writes_plain_text_over_a_rich_label() {
         let mut device = checklist_device(
-            &[entry("e1", "<p>Old</p>", false), entry("e2", "<p>Two</p>", false)],
+            &[
+                entry("e1", "<p>Old</p>", false),
+                entry("e2", "<p>Two</p>", false),
+            ],
             &[],
         );
         let _on = LabelsInRoot::on();
@@ -12347,7 +12362,10 @@ mod tests {
                 }
             ]))
         );
-        assert_eq!(field_of(&device, "e2", "label"), Some(json!("Two & <three>")));
+        assert_eq!(
+            field_of(&device, "e2", "label"),
+            Some(json!("Two & <three>"))
+        );
         let txn = device.doc.transact();
         assert!(device.fields.get(&txn, "e2|label").is_none());
     }
@@ -12381,7 +12399,10 @@ mod tests {
         assert_eq!(device.state_vector(), state);
         assert_eq!(field_of(&device, "e1", "label"), Some(json!("One")));
         assert_eq!(property(&device, "Note"), None);
-        assert_eq!(device.write_automation_properties(&writes, 0).unwrap(), [0, 1]);
+        assert_eq!(
+            device.write_automation_properties(&writes, 0).unwrap(),
+            [0, 1]
+        );
         assert_eq!(field_of(&device, "e1", "label"), Some(json!("Two")));
     }
 
@@ -12437,10 +12458,8 @@ mod tests {
     // checklist takes its entries' labels.
     #[test]
     fn removing_an_entry_removes_its_label_in_the_same_update() {
-        let mut device = checklist_device(
-            &[entry("e1", "One", false), entry("e2", "Two", false)],
-            &[],
-        );
+        let mut device =
+            checklist_device(&[entry("e1", "One", false), entry("e2", "Two", false)], &[]);
         let update = peer_labels(&device, |txn, root| {
             push_label(txn, root, "e1", &[("One", false)]);
             push_label(txn, root, "e2", &[("Two", false)]);
@@ -12475,7 +12494,10 @@ mod tests {
             property: "label".into(),
             value: Some(json!("Uno")),
         };
-        assert_eq!(device.write_automation_properties(&[write], 0).unwrap(), [0]);
+        assert_eq!(
+            device.write_automation_properties(&[write], 0).unwrap(),
+            [0]
+        );
         assert!(labels_tree(&device).is_empty());
         assert!(stores_text(&device, "e1|label", "Uno"));
         assert!(stores_text(&device, "e2|label", "Two"));
