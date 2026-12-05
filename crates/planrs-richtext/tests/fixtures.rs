@@ -1293,7 +1293,15 @@ fn frozen() -> Vec<Frozen> {
             }
         })
         .collect();
-    assert!(found.len() >= 80, "the fixtures are found");
+    // Every fixture is found by its metadata: one whose `.meta.json` is
+    // missing fails here rather than going unchecked.
+    let trees: Vec<&str> = files
+        .keys()
+        .filter_map(|file| file.strip_suffix(".tree.json"))
+        .collect();
+    let metas: Vec<&str> = found.iter().map(|fixture| fixture.name.as_str()).collect();
+    assert_eq!(metas, trees, "each fixture has its .meta.json");
+    assert!(!found.is_empty(), "the fixtures are found");
     found
 }
 

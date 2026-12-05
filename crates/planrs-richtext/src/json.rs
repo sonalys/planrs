@@ -98,3 +98,19 @@ fn nests_deeper(text: &str, most: usize) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::nests_deeper;
+
+    #[test]
+    fn brackets_after_a_string_ending_in_an_escaped_backslash_count() {
+        // `"a\\"` is a string ending in an escaped backslash: the quote
+        // after it closes the string, so the brackets after it are counted.
+        let text = r#"["a\\", [[["#;
+        assert!(nests_deeper(text, 3));
+        assert!(!nests_deeper(text, 4));
+        // An escaped quote does not close the string: what follows is in it.
+        assert!(!nests_deeper(r#"["a\" [[[ "]"#, 1));
+    }
+}

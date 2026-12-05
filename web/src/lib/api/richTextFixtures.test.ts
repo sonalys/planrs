@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
   type AttributeSpec,
@@ -83,6 +83,11 @@ const fixtures: Fixture[] = readdirSync(DIR)
   })
 
 const values = fixtures.filter((fixture) => fixture.meta.scope === 'value')
+
+/** Every fixture's name, by its `.tree.json`, whatever its metadata. */
+const named = readdirSync(DIR)
+  .filter((file) => file.endsWith('.tree.json'))
+  .map((file) => file.slice(0, -'.tree.json'.length))
 
 function tree(json: string): RichTextNode[] {
   return JSON.parse(json) as RichTextNode[]
@@ -183,8 +188,12 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
     await initWasm()
   })
 
-  it('finds the fixtures', () => {
-    expect(fixtures.length).toBeGreaterThanOrEqual(80)
+  it('finds every fixture, each with its metadata', () => {
+    for (const name of named) {
+      expect(existsSync(resolve(DIR, `${name}.meta.json`)), name).toBe(true)
+    }
+    expect(fixtures.map(({ name }) => name).sort()).toEqual([...named].sort())
+    expect(fixtures.length).toBeGreaterThan(0)
     expect(values.length).toBeGreaterThan(0)
   })
 
@@ -236,7 +245,9 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
   })
 
   it("gives a value's ProseMirror JSON, which passes the schema and reads back as the value conformed", () => {
-    const schema = schemaOf(richTextNames())
+    // The frozen file, not the WASM's answer, so the schema is the one
+    // the fixtures were written against.
+    const schema = schemaOf(JSON.parse(read('names.json')) as Names)
     for (const { name, meta, tree: golden } of values) {
       const pm = richTextToPm(golden)
       if (!('doc' in pm)) throw new Error(`${name}: ${pm.error}`)
@@ -253,6 +264,111 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
 
   it('gives the vocabulary of names.json', () => {
     expect(richTextNames()).toEqual(JSON.parse(read('names.json')))
+  })
+
+  /** `depth` arrays, each holding the next. */
+  function nestedArrays(depth: number): unknown {
+    let value: unknown = []
+    for (let level = 1; level < depth; level++) value = [value]
+    return value
+  }
+
+  /**
+   * The deepest tree the root may hold: 98 quotes around a `p` whose text
+   * lies at depth 100, its run carrying an `x-mark` whose value nests
+   * `markNesting` arrays. At 127 its JSON nests 330 levels, as deep as a
+   * tree's JSON may (`MAX_JSON_NESTING`); at 128, 331.
+   */
+  function deepestTree(markNesting: number): string {
+    let node = {
+      element: 'p',
+      children: [
+        {
+          text: [
+            {
+              insert: 'deep',
+              attributes: { 'x-mark': nestedArrays(markNesting) },
+            },
+          ],
+        },
+      ],
+    } as RichTextNode
+    for (let level = 0; level < 98; level++) {
+      node = { element: 'quote', children: [node] }
+    }
+    return JSON.stringify([node])
+  }
+
+  /** The same tree as ProseMirror JSON, its mark's attributes nesting. */
+  function deepestPm(attrsNesting: number): string {
+    let node: unknown = {
+      type: 'p',
+      content: [
+        {
+          type: 'text',
+          text: 'deep',
+          marks: [{ type: 'x-mark', attrs: { v: nestedArrays(attrsNesting) } }],
+        },
+      ],
+    }
+    for (let level = 0; level < 98; level++) {
+      node = { type: 'quote', content: [node] }
+    }
+    return JSON.stringify({ type: 'doc', content: [node] })
+  }
+
+  it('holds the deepest tree through every export, and refuses one level more', () => {
+    // The WASM's stack holds JSON nested 330 levels (DR-0068 package 3).
+    const deepest = deepestTree(127)
+    const xml = spelled('deepest', deepest)
+    expect(parseRichText(xml, 'root')).toEqual({
+      kind: 'richText',
+      tree: tree(deepest),
+    })
+    expect('tree' in conformRichText(deepest)).toBe(true)
+    expect(isCanonicalV1(deepest, 'value')).toBe(false)
+    expect(richTextPlain(deepest)).toEqual({ text: 'deep' })
+    expect('doc' in richTextToPm(deepest)).toBe(true)
+    const fromPm = richTextFromPm(deepestPm(126), 'root')
+    expect('tree' in fromPm, JSON.stringify(fromPm).slice(0, 80)).toBe(true)
+    const deeper = deepestTree(128)
+    expect(serializeRichText(deeper)).toEqual({ error: 'tooDeep' })
+    expect(conformRichText(deeper)).toEqual({ error: 'tooDeep' })
+    expect(richTextPlain(deeper)).toEqual({ error: 'tooDeep' })
+    expect(richTextToPm(deeper)).toEqual({ error: 'tooDeep' })
+    expect(isCanonicalV1(deeper, 'value')).toBe(false)
+    expect(richTextFromPm(deepestPm(127), 'root')).toEqual({ error: 'tooDeep' })
+  })
+
+  it('answers at its boundaries, and throws only for a name it does not have', () => {
+    expect(() => parseRichText('a', 'section' as RichTextLimits)).toThrow()
+    expect(() => richTextFromPm('{}', 'Body' as RichTextLimits)).toThrow()
+    expect(() => isCanonicalV1('[]', 'values' as RichTextScope)).toThrow()
+    const embed = [
+      {
+        element: 'p',
+        children: [{ text: [{ insert: 'a' }, { insert: { image: 'x' } }] }],
+      },
+    ]
+    expect(isCanonicalV1(JSON.stringify(embed), 'value')).toBe(false)
+    const limit = 256 * 1024
+    expect(richTextFromPm(`"${'x'.repeat(limit)}"`, 'body')).toEqual({
+      error: 'tooLarge',
+    })
+    expect(parseRichText('x'.repeat(limit + 1), 'body')).toEqual({
+      kind: 'refused',
+    })
+    // A lone surrogate crosses into the core as U+FFFD; escaped in a
+    // tree's JSON, it is not JSON the core reads.
+    expect(parseRichText('a\uD800b', 'body')).toMatchObject({
+      kind: 'literal',
+      text: 'a\uFFFDb',
+    })
+    expect(
+      serializeRichText(
+        '[{"element":"p","children":[{"text":[{"insert":"\\ud800"}]}]}]',
+      ),
+    ).toEqual({ error: 'malformed' })
   })
 
   it('reads plain text from a tree, and answers for one it does not read', () => {
