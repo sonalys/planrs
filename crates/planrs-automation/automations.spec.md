@@ -1042,8 +1042,9 @@ each carries a note naming that package, and until then stands as written:
   a schedule); `FR-AUTO-114` (`old(<item>.<field>)`, `added(`, `removed(`,
   and `edited(` accepted as `FR-AUTO-162`–`FR-AUTO-168` say);
   `FR-AUTO-076` (a header names a value inside a dictionary by its keys,
-  `FR-AUTO-153`); `FR-AUTO-116` and `FR-AUTO-117` (`old(` and the change's parts offered,
-  and shown as an old value is, only in scope, `FR-AUTO-170`).
+  `FR-AUTO-153`); `FR-AUTO-116` and `FR-AUTO-117` (`old(` and the
+  change's parts offered, and shown as an old value is, only in scope,
+  `FR-AUTO-170`).
 - T2 (rules and runs): `FR-AUTO-004`, `FR-AUTO-005`, `FR-AUTO-007`,
   `FR-AUTO-008` (what is known; where it runs, offline for its value
   events and on the server for its schedules, both in one automation; what
