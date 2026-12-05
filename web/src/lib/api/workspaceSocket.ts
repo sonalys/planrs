@@ -39,6 +39,7 @@ import {
   replayPendingContent,
   subscribeAccess as subscribeAccessTransport,
 } from './socket'
+import { loadedCopy } from './pageDeclaration'
 import { initWasm, parseSnapshot, WasmCrdtDocument } from './wasm'
 import {
   applyRelationMutation,
@@ -279,7 +280,11 @@ export function queueLocalCreation(creation: {
     ...(update ? { update: toBase64(update) } : {}),
     properties:
       update && creation.state
-        ? withContentProperties(creation.properties, creation.state)
+        ? withContentProperties(
+            creation.id,
+            creation.properties,
+            creation.state,
+          )
         : creation.properties,
     requested: creation.properties,
   })
@@ -374,12 +379,13 @@ const STRUCTURAL_PROPERTIES = new Set(['content_type', 'folder', 'parent'])
 
 /** As the server does: listing properties follow the document's content. */
 function withContentProperties(
+  id: string,
   properties: Record<string, unknown>,
   state: Uint8Array,
 ): Record<string, unknown> {
   try {
-    const document = new WasmCrdtDocument()
-    document.loadSnapshot(state)
+    // DR-0068 6a-3c: a page's listing is the projection, as the server's.
+    const document = loadedCopy(state, id, properties.content_type)
     const merged = { ...properties }
     for (const [name, value] of Object.entries(
       parseSnapshot(document).properties,
@@ -1153,7 +1159,7 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
         document.loadSnapshot(state)
         document.applyUpdate(operation.update)
         state = document.encodeState()
-        properties = withContentProperties(properties, state)
+        properties = withContentProperties(operation.id, properties, state)
       }
       planned.set(operation.id, { state, properties })
     }

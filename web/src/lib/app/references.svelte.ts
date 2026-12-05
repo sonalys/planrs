@@ -1,3 +1,4 @@
+import { loadedCopy } from '@/lib/api/pageDeclaration'
 import { readPageState } from '@/lib/api/documentSockets'
 import { DocumentSocket, type SubscriptionMode } from '@/lib/api/socket'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
@@ -206,8 +207,7 @@ export async function loadReferenceTarget(id: DocumentId): Promise<{
   let sectionFields: Array<{ path: string; label: string; type: string }> = []
   try {
     const state = await readPageState(id)
-    const document = new WasmCrdtDocument()
-    document.loadSnapshot(state)
+    const document = loadedCopy(state, id)
     const snapshot = parseSnapshot(document)
     properties = { ...properties, ...snapshot.properties }
     const shapeSections = snapshot.shape?.sections ?? {}
@@ -658,8 +658,7 @@ function startReferenceResolver(state: ReferenceState): void {
         return
       }
       try {
-        targetDocument = new WasmCrdtDocument()
-        targetDocument.loadSnapshot(bytes)
+        targetDocument = loadedCopy(bytes, targetId)
         patchReference(key, {
           value: parseSnapshot(targetDocument),
           present: true,
@@ -698,9 +697,7 @@ function startReferenceResolver(state: ReferenceState): void {
         return
       }
       try {
-        const document = new WasmCrdtDocument()
-        document.loadSnapshot(bytes)
-        targetDocument = document
+        targetDocument = loadedCopy(bytes, targetId)
         patchReference(key, { value: parseSnapshot(targetDocument) })
       } catch (error) {
         patchReference(key, { status: 'error', error: errorText(error) })

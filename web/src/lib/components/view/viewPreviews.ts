@@ -1,6 +1,7 @@
+import { loadedCopy } from '@/lib/api/pageDeclaration'
 import type { JSONContent } from '@tiptap/core'
 import { readPageState } from '@/lib/api/documentSockets'
-import { parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import { parseSnapshot } from '@/lib/api/wasm'
 import {
   canReadReference,
   ensureReferenceMetadata,
@@ -89,8 +90,7 @@ async function readDocumentValues(
   id: DocumentId,
 ): Promise<DocumentValues | null> {
   const state = await readPageState(id)
-  const document = new WasmCrdtDocument()
-  document.loadSnapshot(state)
+  const document = loadedCopy(state, id)
   const snapshot = parseSnapshot(document)
   return { sections: snapshot.sections, properties: snapshot.properties }
 }

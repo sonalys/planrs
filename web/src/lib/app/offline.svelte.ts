@@ -1,3 +1,4 @@
+import { loadedCopy } from '@/lib/api/pageDeclaration'
 import {
   cacheJson,
   clampOfflineDocumentLimit,
@@ -24,7 +25,7 @@ import {
 } from '@/lib/api/offline'
 import { linkedDocumentIds } from '@/lib/api/offlineLinks'
 import { DocumentSocket } from '@/lib/api/socket'
-import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import { errorText, parseSnapshot } from '@/lib/api/wasm'
 import {
   documentMeta,
   type DocumentMetaJson,
@@ -690,8 +691,7 @@ async function prefetchOfflineLevel(
     }
     try {
       offlineStatus = { ...offlineStatus, [id]: 'cached' }
-      const document = new WasmCrdtDocument()
-      document.loadSnapshot(initial.value)
+      const document = loadedCopy(initial.value, id)
       return linkedDocumentIds(parseSnapshot(document))
     } catch {
       offlineStatus = { ...offlineStatus, [id]: 'error' }

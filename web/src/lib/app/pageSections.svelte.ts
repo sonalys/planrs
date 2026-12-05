@@ -1,3 +1,4 @@
+import { loadedCopy } from '@/lib/api/pageDeclaration'
 import { tick } from 'svelte'
 import * as Y from 'yjs'
 import { readPageState } from '@/lib/api/documentSockets'
@@ -573,8 +574,7 @@ async function cloneTableForPaste(
     const id = tryDocumentId(row.$ref)
     if (!id || updates.has(id)) continue
     try {
-      const document = new WasmCrdtDocument()
-      document.loadSnapshot(await readPageState(id))
+      const document = loadedCopy(await readPageState(id), id)
       if (partSource(parseSnapshot(document).properties) === null) continue
       updates.set(id, document.setProperty('source', JSON.stringify(sectionId)))
     } catch {
@@ -624,8 +624,7 @@ async function objectChecklistEntries(
     if (from === routingState.selectedId && open) {
       return readBlocksInside(open, objectId)
     }
-    const page = new WasmCrdtDocument()
-    page.loadSnapshot(await readPageState(from))
+    const page = loadedCopy(await readPageState(from), from)
     return readBlocksInside(page, objectId)
   } catch {
     return null
@@ -651,8 +650,10 @@ async function cloneCanvasForPaste(
   for (const object of canvas.objects) {
     if (parts.has(object.$ref)) continue
     try {
-      const document = new WasmCrdtDocument()
-      document.loadSnapshot(await readPageState(object.$ref))
+      const document = loadedCopy(
+        await readPageState(object.$ref),
+        object.$ref,
+      )
       if (partSource(parseSnapshot(document).properties) === null) continue
       parts.set(object.$ref, document)
     } catch {

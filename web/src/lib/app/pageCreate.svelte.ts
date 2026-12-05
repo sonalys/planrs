@@ -4,8 +4,13 @@ import {
   writeTemplatePageBlocks,
   writeTemplateProperties,
 } from '@/lib/api/documentSockets'
+import { declareFromRow } from '@/lib/api/pageDeclaration'
 import type { DocumentSocket } from '@/lib/api/socket'
-import { errorText, type WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  errorText,
+  readsPropertiesById,
+  type WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import {
   firstFolderWithFilter,
@@ -101,6 +106,11 @@ async function createTemplatePage(
     })
   }
   await withPageSocket(page.id, (document, pageSocket) => {
+    // DR-0068 6a-3c: the new page's row may not be in the tab's list yet,
+    // so its copy is declared from the content type it was created with.
+    if (!readsPropertiesById(document)) {
+      declareFromRow(document, page.id, PAGE_CONTENT_TYPE)
+    }
     definePageTemplate(document, pageSocket)
     writeTemplateProperties(document, pageSocket, page.id, {
       title: name,

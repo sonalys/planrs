@@ -13,6 +13,7 @@ import {
   DocumentSocket,
   type SocketStatus,
 } from '@/lib/api/socket'
+import { loadedCopy } from '@/lib/api/pageDeclaration'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
   type AwarenessBlockSelection,
@@ -236,8 +237,8 @@ function resetPage(
   const focus = focusedBlock()
   try {
     // The old copy is freed by the bindings once nothing holds it.
-    const nextDocument = new WasmCrdtDocument()
-    nextDocument.loadSnapshot(state)
+    // Declared from its row as the copy it replaces was (DR-0068 6a-3c).
+    const nextDocument = loadedCopy(state, routingState.selectedId ?? '')
     pageDocumentState.crdt = nextDocument
     // Editors bound to the old Y.Doc remount on the new one (keyed on it).
     createCollaboration(state, token, pageSocket)
@@ -830,8 +831,9 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     const reset = pendingReset?.token === token ? pendingReset : null
     pendingReset = null
     const initial = reset ? reset.state : loaded
-    const nextDocument = new WasmCrdtDocument()
-    nextDocument.loadSnapshot(initial)
+    // DR-0068 6a-3c: a page is declared from its row, as the server's
+    // copy is, so its properties are read and written by id.
+    const nextDocument = loadedCopy(initial, id)
     // Reads/writes are decided by the same WASM model online and offline.
     // The server still enforces every subscription and update.
     const summary = documentSummary(id)
