@@ -1,6 +1,9 @@
 # DR-0053: Opening a page in a fixed number of frames, one per link level
 
-Status: accepted (2026-12-03)
+Status: accepted (2026-12-03); its checklist rule (`FR-CHECK-062`) is
+withdrawn by [DR-0068](0068-values-stored-in-our-own-format.md) package
+6a-1b: no checklist entry is a document of its own, so a checklist's
+entries come with its page
 
 ## Context
 
