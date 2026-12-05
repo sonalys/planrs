@@ -214,6 +214,70 @@ struct ReadProperty<'a> {
 }
 
 impl CrdtDocument {
+    /// Declares this document the page `page_id` (DR-0068 (l)), accepted in
+    /// either case: while it holds no `source`, its properties are read and
+    /// written by id ([`Self::reads_properties_by_id`]), and a create an
+    /// automation makes derives its id from this page. A document never
+    /// declared, any other content type's, keeps its properties by name
+    /// (`FR-PROP-101`). What this copy's own writes changed before is kept
+    /// as it was told.
+    ///
+    /// # Errors
+    ///
+    /// [`CrdtError::InvalidPageId`] when `page_id` is no hyphenated UUID.
+    pub fn declare_page(&mut self, page_id: &str) -> Result<(), CrdtError> {
+        if !is_uuid_text(page_id, true) {
+            return Err(CrdtError::InvalidPageId(page_id.to_owned()));
+        }
+        self.absorb_local_changes();
+        self.page = Some(page_id.to_ascii_lowercase());
+        self.property_view = Some(self.read_property_view());
+        Ok(())
+    }
+
+    /// The page this document was declared, lower-cased.
+    #[must_use]
+    pub fn declared_page(&self) -> Option<&str> {
+        self.page.as_deref()
+    }
+
+    /// Whether this document's properties are read and written by id
+    /// (DR-0068 (l)): it was declared a page and its `source` is no
+    /// non-empty string, a table row being a page with a `source`
+    /// (`FR-PROP-101`). Read from the document at each use, never kept.
+    #[must_use]
+    pub fn reads_properties_by_id(&self) -> bool {
+        self.page.is_some()
+            && !matches!(
+                self.properties.get(&self.doc.transact(), "source"),
+                Some(Out::Any(Any::String(source))) if !source.is_empty()
+            )
+    }
+
+    /// The properties by name, as [`Self::get_properties`] reads them; none
+    /// when they cannot be read as JSON.
+    pub(super) fn read_property_view(&self) -> serde_json::Map<String, Value> {
+        self.get_properties().unwrap_or_default()
+    }
+
+    /// The id of the oldest property read under `name` ([`age_order`]), the
+    /// one the projection maps the name to (`FR-PROP-094`).
+    pub(super) fn oldest_property_id<T: ReadTxn>(&self, txn: &T, name: &str) -> Option<String> {
+        let mut oldest: Option<(String, Option<f64>)> = None;
+        self.visit_properties_by_id(txn, &mut 0, |property| {
+            if property.name.as_deref().unwrap_or(property.id) != name {
+                return;
+            }
+            let older = oldest.as_ref().is_none_or(|(id, created)| {
+                age_order(property.created, property.id, *created, id).is_lt()
+            });
+            if older {
+                oldest = Some((property.id.to_owned(), property.created));
+            }
+        });
+        oldest.map(|(id, _)| id)
+    }
+
     /// Visits every property read under its id (`FR-COLLAB-071`): a names
     /// entry under a property id that is no tombstone, beside a value or
     /// header in `map:properties`. One pass over the names root; `steps`

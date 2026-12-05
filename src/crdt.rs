@@ -1392,6 +1392,17 @@ pub struct CrdtDocument {
     /// unless [`CrdtDocument::enable_update_recording`] turns it on, so the
     /// server never pays for it.
     update_recorder: Option<UpdateRecorder>,
+    /// The page this document is, lower-cased, once
+    /// [`CrdtDocument::declare_page`] said so (DR-0068 (l)): its properties
+    /// are read by id while it holds no `source`
+    /// ([`CrdtDocument::reads_properties_by_id`]). `None`: a document read by
+    /// name.
+    page: Option<String>,
+    /// The properties by name as [`CrdtDocument::get_properties`] read them
+    /// when the local changes were last taken in, which a local write's are
+    /// compared to (DR-0066, DR-0068 (l)); kept on a declared page only,
+    /// whose stored keys are ids, not the names automations watch.
+    property_view: Option<serde_json::Map<String, Value>>,
 }
 
 /// Records the update each committed transaction on a document makes: the
@@ -1673,6 +1684,8 @@ impl CrdtDocument {
             #[cfg(not(target_arch = "wasm32"))]
             section_changes,
             update_recorder: None,
+            page: None,
+            property_view: None,
         }
     }
 
@@ -4409,7 +4422,12 @@ impl CrdtDocument {
             // caller, who must not keep this document after an error, gets
             // an empty one in its place.
             tracing::error!("Yrs panicked applying an update; the update is refused");
+            // The empty document in its place is still the page it was
+            // declared (DR-0068 (l)).
+            let page = self.page.take();
             std::mem::forget(std::mem::take(self));
+            self.page = page;
+            self.property_view = self.page.is_some().then(serde_json::Map::new);
             return Err(CrdtError::InvalidUpdate(
                 "the update cannot be applied".to_string(),
             ));
@@ -4486,10 +4504,15 @@ impl CrdtDocument {
             let recorder = self.update_recorder.take();
             let local_changes = std::mem::take(&mut self.local_changes);
             let entries_view = self.entries_view.take();
+            let page = self.page.take();
+            let property_view = self.property_view.take();
             *self = Self::rebuild(&backup);
-            // The backup is the document the changes and the view were of.
+            // The backup is the document the changes and the views were of,
+            // and the page it was declared (DR-0068 (l)).
             self.local_changes = local_changes;
             self.entries_view = entries_view;
+            self.page = page;
+            self.property_view = property_view;
             if let Some(recorder) = recorder {
                 // The refused update is not a local edit: forget it, and
                 // record the rebuilt document's later edits.
