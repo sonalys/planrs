@@ -5189,6 +5189,15 @@ mod wasm {
             self.take_update()
         }
 
+        /// Declares this document the page `page_id` (DR-0068 (l)): while
+        /// it holds no `source`, its properties are read through the
+        /// projection and its user properties written by id. Writes
+        /// nothing.
+        #[wasm_bindgen(js_name = declarePage)]
+        pub fn declare_page(&mut self, page_id: &str) -> Result<(), JsValue> {
+            self.document.declare_page(page_id).map_err(js_error)
+        }
+
         /// Creates the property `name` on the page `page_id` (DR-0068 (l)):
         /// its id and the update that writes it.
         #[wasm_bindgen(js_name = createProperty)]

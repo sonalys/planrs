@@ -79,6 +79,13 @@ export class WasmCrdtDocument {
      * its id and the update that writes it.
      */
     createProperty(page_id: string, name: string, value_json: string, now: number): CreatedProperty;
+    /**
+     * Declares this document the page `page_id` (DR-0068 (l)): while
+     * it holds no `source`, its properties are read through the
+     * projection and its user properties written by id. Writes
+     * nothing.
+     */
+    declarePage(page_id: string): void;
     defineShape(name: string, sections_json: string): Uint8Array;
     /**
      * Encodes the complete merged CRDT state. The offline cache stores this
@@ -480,6 +487,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_block: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_blocksInside: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_createProperty: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
+    readonly wasmcrdtdocument_declarePage: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_encodeState: (a: number, b: number) => void;
     readonly wasmcrdtdocument_getSection: (a: number, b: number, c: number, d: number) => void;

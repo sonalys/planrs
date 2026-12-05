@@ -539,6 +539,28 @@ export class WasmCrdtDocument {
         }
     }
     /**
+     * Declares this document the page `page_id` (DR-0068 (l)): while
+     * it holds no `source`, its properties are read through the
+     * projection and its user properties written by id. Writes
+     * nothing.
+     * @param {string} page_id
+     */
+    declarePage(page_id) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            const ptr0 = passStringToWasm0(page_id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.wasmcrdtdocument_declarePage(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeFromExternrefTable0(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * @param {string} name
      * @param {string} sections_json
      * @returns {Uint8Array}
