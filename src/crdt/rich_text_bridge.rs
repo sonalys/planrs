@@ -37,9 +37,9 @@ use planrs_richtext::{
 use serde_json::{Map as JsonMap, Value};
 use yrs::types::text::YChange;
 use yrs::{
-    Any, Array, ArrayRef, Number, Out, ReadTxn, Text as _, TransactionMut, Xml as _,
-    XmlElementPrelim, XmlElementRef, XmlFragment as _, XmlFragmentRef, XmlOut, XmlTextPrelim,
-    XmlTextRef,
+    Any, Array, ArrayRef, GetString as _, Number, Out, ReadTxn, Text as _, TextRef, TransactionMut,
+    Xml as _, XmlElementPrelim, XmlElementRef, XmlFragment as _, XmlFragmentRef, XmlOut,
+    XmlTextPrelim, XmlTextRef,
 };
 
 use crate::update_skim::MAX_VALUE_DEPTH;
@@ -256,11 +256,17 @@ fn read_text<T: ReadTxn>(txn: &T, text: &XmlTextRef, embeds: Embeds) -> Result<T
             }),
         }
     }
-    // Content the delta does not show (a value that is no string or
-    // shared type) still takes positions: the offsets would not be Yrs's.
-    let length = usize::try_from(text.len(txn)).unwrap_or(usize::MAX);
-    if embeds == Embeds::Refuse && bytes != length {
-        return Err(StoredError::Embed);
+    // Every position of a text the strict read gives must be one of its
+    // strings' bytes. The delta shows an embed holding a string as a
+    // string, and leaves out other plain content, which still takes
+    // positions; counts of the two could balance. The text's own string,
+    // which joins only its string content, counts its bytes alone.
+    if embeds == Embeds::Refuse {
+        let length = usize::try_from(text.len(txn)).unwrap_or(usize::MAX);
+        let strings = AsRef::<TextRef>::as_ref(text).get_string(txn).len();
+        if bytes != length || strings != length {
+            return Err(StoredError::Embed);
+        }
     }
     Ok(Text { runs })
 }

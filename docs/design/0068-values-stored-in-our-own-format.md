@@ -880,10 +880,13 @@ Repair stay in package 4):
   counted before it is converted. Offsets are UTF-8 bytes, the offset unit
   of the core's documents.
 - **Misfits.** What the stored shape cannot hold shifts Yrs's indexes or
-  offsets away from the tree's: an embed in a text (one position of it),
-  any other content a text's delta leaves out (its length then differs
-  from its runs'), and a child of a unit that is neither an element nor a
-  text. A tolerant read (`Embeds::Skip`) leaves each out, as
+  offsets away from the tree's: an embed in a text (one position of it,
+  even one holding a string, which the delta shows as a string), any
+  other content a text's delta leaves out, and a child of a unit that is
+  neither an element nor a text. A strict read takes a text only when its
+  length is both its runs' bytes and the bytes of its string content
+  alone (`TextRef::get_string`), so no mix of embeds and left-out content
+  can balance the count. A tolerant read (`Embeds::Skip`) leaves each out, as
   `from_stored_json` leaves out an embed; a strict read
   (`Embeds::Refuse`) refuses the tree: `StoredError::Embed` for a text,
   `Malformed` for a child, and `TooDeep` for a value past 127. A text's

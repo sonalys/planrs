@@ -293,6 +293,69 @@ fn an_embed_or_a_foreign_child_is_a_misfit() {
     assert_eq!(read_as(&doc, &unit, Embeds::Skip), Ok(plain));
 }
 
+/// Plain content of several values in one item (Yjs's `ContentAny`),
+/// which a text's delta leaves out but which takes positions.
+struct MixedAny;
+
+impl yrs::block::Prelim for MixedAny {
+    type Return = yrs::block::Unused;
+
+    fn into_content(
+        self,
+        _txn: &mut TransactionMut<'_>,
+    ) -> (yrs::block::ItemContent, Option<Self>) {
+        (
+            yrs::block::ItemContent::Any(vec![Any::String("xy".into()), Any::Bool(true)]),
+            None,
+        )
+    }
+
+    fn integrate(self, _txn: &mut TransactionMut<'_>, _inner_ref: yrs::branch::BranchPtr) {}
+}
+
+// DR-0068 (b), "Notes for the bridge": a strict read takes a text only
+// when every position of it is a string's byte. An embed holding a string
+// shows in the delta as a string, and plain content the delta leaves out
+// takes positions; neither is read strictly, however their counts balance.
+#[test]
+fn a_strict_read_refuses_a_text_holding_anything_but_strings() {
+    let cases: [(&str, fn(&mut TransactionMut<'_>, &yrs::XmlTextRef)); 3] = [
+        ("an embed of \"xy\" and one of \"\"", |txn, text| {
+            text.insert_embed(txn, 1, Any::String("xy".into()));
+            text.insert_embed(txn, 1, Any::String("".into()));
+        }),
+        ("a lone embed of a string", |txn, text| {
+            text.insert_embed(txn, 1, Any::String("xy".into()));
+        }),
+        ("plain content of several values", |txn, text| {
+            text.apply_delta(txn, [yrs::types::Delta::Inserted(MixedAny, None)]);
+        }),
+    ];
+    for (case, add) in cases {
+        let doc = Doc::new();
+        let unit = unit_in(&doc, "body");
+        {
+            let mut txn = doc.transact_mut();
+            let p = unit
+                .holder
+                .insert(&mut txn, 0, XmlElementPrelim::empty("p"));
+            let text = p.insert(&mut txn, 0, XmlTextPrelim::new("ab"));
+            add(&mut txn, &text);
+        }
+        assert_eq!(
+            read_as(&doc, &unit, Embeds::Refuse),
+            Err(StoredError::Embed),
+            "{case}"
+        );
+        let result = write_plain(&mut doc.transact_mut(), &unit, "abc");
+        assert_eq!(
+            result,
+            Err(WriteError::Misfit(StoredError::Embed)),
+            "{case}"
+        );
+    }
+}
+
 // DR-0068 (b): Yrs's numbers are doubles; a whole one of magnitude at most
 // 2^53 − 1 reads as that integer, any other as JavaScript holds it.
 #[test]
