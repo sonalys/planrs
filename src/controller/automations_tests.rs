@@ -260,6 +260,7 @@ async fn a_saved_schedule_runs_when_due_as_its_author() {
     );
     // The relayed update holds the run's write.
     let mut peer = CrdtDocument::new();
+    peer.declare_page(&workspace.document.to_string()).unwrap();
     peer.apply_update(&relayed.update).unwrap();
     assert!(peer.get_properties().unwrap().contains_key("Stamp"));
 
@@ -332,7 +333,12 @@ async fn what_runs_follows_the_register() {
     workspace
         .save(bob, |document| {
             document
-                .set_property("Title", &json!({ "type": "string", "value": "Plan" }))
+                .create_property(
+                    &workspace.document.to_string(),
+                    "Title",
+                    &json!({ "type": "string", "value": "Plan" }),
+                    1,
+                )
                 .unwrap();
         })
         .await;
@@ -857,9 +863,11 @@ impl Workspace {
     async fn home(&self, actor: UserId) {
         self.save(actor, |document| {
             document
-                .set_property(
+                .create_property(
+                    &self.document.to_string(),
                     "Home",
                     &json!({ "type": "coordinates", "value": { "lat": 1.5, "lng": 2.5 } }),
+                    1,
                 )
                 .unwrap();
         })
