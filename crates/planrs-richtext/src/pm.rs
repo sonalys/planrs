@@ -198,6 +198,11 @@ fn node(value: &Value, depth: usize, most: usize) -> Result<Read, PmError> {
                         Some(Value::Object(attrs)) => Value::Object(attrs.clone()),
                         _ => Value::Object(Map::new()),
                     };
+                    // A value nested past the JSON reader's limit reads as
+                    // no mark, as from the stored shape (DR-0068 (b)).
+                    if json::value_nests_deeper(&attrs, crate::MAX_VALUE_NESTING) {
+                        continue;
+                    }
                     marks.entry(key.to_owned()).or_insert(attrs);
                 }
             }
@@ -212,7 +217,11 @@ fn node(value: &Value, depth: usize, most: usize) -> Result<Read, PmError> {
         None | Some(Value::Null) => Attrs::new(),
         Some(Value::Object(attrs)) => attrs
             .iter()
-            .filter(|(_, value)| !value.is_null())
+            .filter(|(_, value)| {
+                // Nested past the JSON reader's limit: absent, as from the
+                // stored shape (DR-0068 (b)).
+                !value.is_null() && !json::value_nests_deeper(value, crate::MAX_VALUE_NESTING)
+            })
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect(),
         Some(_) => return Err(PmError::Malformed),
