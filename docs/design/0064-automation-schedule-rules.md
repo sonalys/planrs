@@ -1,7 +1,7 @@
 # DR-0064: A schedule is an interval, a cron pattern in a time zone, or one date and time; the core computes when it runs, the same on the server, which runs it from the time it was due, and in the browser
 
 Status: accepted (2026-12-04); proof of concept. Amends DR-0062's schedule
-(every so many minutes, computed in SQL). DR-0071 (proposed) would amend
+(every so many minutes, computed in SQL). DR-0071 (accepted 2026-12-05) amends
 it: an automation holds several schedules, each an event of a rule's
 header in its own time zone or UTC; an interval runs on the clock of its
 zone, with no anchor; and the status is told per schedule.
