@@ -7,8 +7,7 @@ the automation's own document), its editor (comparison blocks), and where
 an automation that uses other documents runs are changed by DR-0063.
 DR-0070 (proposed) would amend its stored shape: an automation keeps no
 context, and its triggers and actions name the values they watch and
-write by chips, Rhai names of the values' ids. DR-0071 (proposed) would
-amend its WHEN-IF-THEN shape: an automation is rules, each starting with an
+write by chips, Rhai names of the values' ids. DR-0071 (accepted 2026-12-05) amends its WHEN-IF-THEN shape: an automation is rules, each starting with an
 `on` header of events, or one formula of assignments, and a change runs
 each matching rule once.
 

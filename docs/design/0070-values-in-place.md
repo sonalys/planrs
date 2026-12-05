@@ -8,8 +8,7 @@ named variables (an automation's context, the names its expressions use,
 renaming them) and amends DR-0062 (the stored shape), DR-0065 and DR-0066
 (a list and an object are named in place, by ids), and DR-0069 (the
 field's document and its scanner gain value chips). It depends on property
-ids (DR-0068, package 6a) before its package 3. DR-0071 (proposed) would
-amend its decision 2 (`old(<chip>)` only in a rule whose events are all on
+ids (DR-0068, package 6a) before its package 3. DR-0071 (accepted 2026-12-05) amends its decision 2 (`old(<chip>)` only in a rule whose events are all on
 that value), decision 4 (the scanner also finds `added(`, `removed(`,
 `edited(`, and `old(<item>.<field>)`, which is no longer a problem),
 decision 5 (stored shape 2 holds rules with `on` headers in place of

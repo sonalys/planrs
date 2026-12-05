@@ -5,7 +5,7 @@ DR-0063 and supersedes its "Planned next" (field-name functions such as
 `tasks.all("checked")` and an action that writes in every item of a list).
 DR-0070 (proposed) would amend it: a list or an object is written in place
 as a chip of its ids, not named; a lambda's parameters stay names. DR-0071
-(proposed) would amend it: a test function's body counts any value as a
+(accepted 2026-12-05) amends it: a test function's body counts any value as a
 boolean, and a For each may also go through what a change added, removed,
 or edited of a list (`added(#X)`, `removed(#X)`, `edited(#X)`).
 
