@@ -1214,13 +1214,15 @@ each carries a note naming that package, and until then stands as written:
   the system shall count it once and warn at the second.
 - **FR-AUTO-155** (DR-0071) When a header names a value of
   another page, a chip pasted from another page included, the system shall
-  refuse it at the event and say that the value may be read inside the
-  rule, never watched.
+  refuse it at the value's node and say that the value may be read inside
+  the rule, never watched.
 - **FR-AUTO-156** (DR-0071) When a header names `.added` or
   `.removed` of a value that gains and loses nothing (a single value, a
   field, a value inside a dictionary), or a field of a value that is no
   checklist or table, or one its entries lack, the system shall refuse it
-  at the event and say which events that value has.
+  at the part of the event naming what the value lacks (the field, or
+  `.added` or `.removed`) and say which events that value has. A value
+  whose type is not known has every part, and none of it is refused.
 - **FR-AUTO-157** (DR-0071) When `schedule`, `every`, or `at` is
   written anywhere but a header, the system shall refuse it there.
 - **FR-AUTO-158** (proposed, DR-0071) When a member's device changes a
