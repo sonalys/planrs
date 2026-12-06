@@ -873,6 +873,8 @@ fn run_checked(
 pub(crate) struct Combined {
     working: BTreeMap<Location, Option<Value>>,
     order: Vec<Location>,
+    // The locations in `order`, so adding one stays O(log n) (FR-AUTO-092).
+    ordered: BTreeSet<Location>,
 }
 
 impl Combined {
@@ -938,7 +940,7 @@ pub(crate) fn combine(
         }
         .and_then(|entry| values::with_value_at(current.as_ref(), &location.path, entry))
         .map_err(|error| Failure::one(part, format!("'{}' {error}", location.label())))?;
-        if !combined.order.contains(&whole) {
+        if combined.ordered.insert(whole.clone()) {
             combined.order.push(whole.clone());
         }
         touched.insert(whole.clone());
