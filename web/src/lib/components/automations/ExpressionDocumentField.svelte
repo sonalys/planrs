@@ -15,9 +15,11 @@
     memberDisplayName,
     userMentionOptions,
   } from '@/lib/models/users'
-  import type { ExpressionDocumentEditor } from './expressionDocumentEditor'
+  import type { ExpressionDocumentEditor, ValueQuery } from './expressionDocumentEditor'
   import { loadExpressionDocumentEditor } from './expressionDocumentEditorLoader'
   import type { ExpressionNames, NodeAttrs } from './expressionSchema'
+  import { type ExpressionValue, type ExpressionValues, matchingValues } from './expressionValues'
+  import ValueTreePicker from './ValueTreePicker.svelte'
 
   /*
    * An expression of an automation bound to its document (DR-0074 decision
@@ -27,7 +29,9 @@
    * code (FR-AUTO-109); text spelling a node is lifted as it is typed
    * (FR-AUTO-214); paste imports Rhai, keeps a copied fragment's nodes, and
    * refuses a character XML forbids (FR-AUTO-209, FR-AUTO-219,
-   * FR-AUTO-220). Dark until DR-0074's flip mounts it (package E4).
+   * FR-AUTO-220). `#` picks a value in code and in a text value's text, a
+   * For each's item fields first, or the whole tree (FR-AUTO-116, DR-0070
+   * decision 9). Dark until DR-0074's flip mounts it (package E4).
    */
 
   interface Props {
@@ -50,6 +54,8 @@
     users?: readonly MentionUser[]
     /** The writer, listed first by `@`. */
     currentUser?: MentionUser | null
+    /** The values `#` lists (`pageExpressionValues`); none lists nothing. */
+    values?: ExpressionValues | null
     /** The stored XML after each change of the writer's. */
     onchange: (xml: string) => void
   }
@@ -66,11 +72,17 @@
     disabled = false,
     users = [],
     currentUser = null,
+    values = null,
     onchange,
   }: Props = $props()
   const uid = $props.id()
 
-  type Suggestion = { kind: 'completion'; item: Completion } | { kind: 'user'; user: MentionUser }
+  type Suggestion =
+    | { kind: 'completion'; item: Completion }
+    | { kind: 'user'; user: MentionUser }
+    | { kind: 'value'; value: ExpressionValue }
+    /** "Browse all values…": the value tree. */
+    | { kind: 'browse' }
 
   const EMPTY: ExpressionPmNode = { type: 'doc', content: [{ type: 'paragraph' }] }
   /** How long after the focus moves on the findings are said. */
@@ -118,8 +130,13 @@
   let suggestions = $state.raw<Suggestion[]>([])
   let open = $state(false)
   let active = $state(0)
-  /** Where `@` and the name after it are, while a user is picked. */
-  let picking = $state<{ from: number; to: number } | null>(null)
+  /** Where `@` or `#` and the words after it are, while a user or a value is picked. */
+  let picking = $state<{ from: number; to: number; kind: 'user' | 'value' } | null>(null)
+  /** Where the `#` is while the value tree is open: what it picks goes there. */
+  let browsing: { from: number; to: number } | null = null
+  let tree = $state<ValueTreePicker | null>(null)
+  /** How many values the list showed last, to say "No values found" once. */
+  let valuesFound = 0
   let accepting = false
 
   const shown = $derived(settled ? findings : [])
@@ -321,7 +338,7 @@
     const wasOpen = open
     const mention = field.mentionQuery()
     if (mention && show !== false) {
-      picking = { from: mention.from, to: mention.to }
+      picking = { from: mention.from, to: mention.to, kind: 'user' }
       suggestions = userMentionOptions(users, mention.query, currentUser, {
         writerFirst: true,
         ids: false,
@@ -329,6 +346,11 @@
       open = true
       if (suggestions.length === 0) say('No users found')
       else if (!wasOpen) say(counted(suggestions.length, 'user'))
+      return
+    }
+    const hash = values && show !== false ? field.valueQuery() : null
+    if (values && hash) {
+      showValues(values, hash, wasOpen)
       return
     }
     picking = null
@@ -346,6 +368,52 @@
     if (open && !wasOpen) say(counted(items.length, 'suggestion'))
   }
 
+  /**
+   * The values `#` lists (FR-AUTO-116): the first 8 holding the words typed
+   * after it, a For each's item fields first, then "Browse all values…";
+   * right after a `.` in code, a row's fields: the columns of the table
+   * before the `.`, or of every table when it names none.
+   */
+  function showValues(from: ExpressionValues, hash: ValueQuery, wasOpen: boolean): void {
+    picking = { from: hash.from, to: hash.to, kind: 'value' }
+    const table = typeof hash.before?.block === 'string' ? hash.before.block : null
+    const own = table ? from.columns.filter((column) => column.table === table) : []
+    const pool = hash.column ? (own.length > 0 ? own : from.columns) : from.values
+    const found = matchingValues(pool, hash.query)
+    suggestions = [
+      ...found.map((value): Suggestion => ({ kind: 'value', value })),
+      ...(hash.column ? [] : [{ kind: 'browse' } as const]),
+    ]
+    open = true
+    if (found.length === 0 && (!wasOpen || valuesFound > 0)) say('No values found')
+    else if (found.length > 0 && !wasOpen) say(counted(found.length, 'value'))
+    valuesFound = found.length
+  }
+
+  /** How a value is listed: as its node is drawn, `#Status`, `t.Done`. */
+  function valueLabel(value: ExpressionValue): string {
+    return value.node === 'item' ? `${item || 'item'}.${value.name}` : `#${value.name}`
+  }
+
+  /** The tree picked a value: written where the `#` was. */
+  function pickFromTree(key: string): void {
+    const value = values?.values.find((entry) => entry.key === key)
+    const range = browsing
+    if (!field || !value || !range) return
+    accepting = true
+    try {
+      field.insertValue(range.from, range.to, value.node, value.attrs)
+    } finally {
+      accepting = false
+    }
+  }
+
+  /** The tree closed: the focus, and the caret, back to the field. */
+  function treeClosed(): void {
+    browsing = null
+    field?.focus()
+  }
+
   /** `3 suggestions`, `1 user`. */
   function counted(count: number, noun: string): string {
     return `${count} ${noun}${count === 1 ? '' : 's'}`
@@ -353,13 +421,22 @@
 
   async function accept(suggestion: Suggestion | undefined): Promise<void> {
     if (!field || !suggestion) return
+    if (suggestion.kind === 'browse') {
+      browsing = picking ?? { from: field.caret(), to: field.caret() }
+      picking = null
+      open = false
+      await tick()
+      await tree?.show()
+      return
+    }
     accepting = true
     try {
-      if (suggestion.kind === 'user') {
+      if (suggestion.kind === 'user' || suggestion.kind === 'value') {
         const range = picking ?? { from: field.caret(), to: field.caret() }
         picking = null
         open = false
-        field.insertUser(range.from, range.to, suggestion.user.id)
+        if (suggestion.kind === 'user') field.insertUser(range.from, range.to, suggestion.user.id)
+        else field.insertValue(range.from, range.to, suggestion.value.node, suggestion.value.attrs)
       } else {
         field.acceptCompletion(suggestion.item)
       }
@@ -412,6 +489,8 @@
   function handleBlur(): void {
     open = false
     picking = null
+    // The value tree took the focus: the writer has not left the field.
+    if (browsing) return
     if (settle) clearTimeout(settle)
     settled = true
     // accessible-error-announcement: said a moment after the focus moved on.
@@ -431,13 +510,13 @@
     {#if open && field}
       <div class="expression-popup">
         {#if suggestions.length === 0}
-          <p class="muted small expression-info">No users found</p>
+          <p class="muted small expression-info">{picking?.kind === 'value' ? 'No values found' : 'No users found'}</p>
         {:else}
           <ul
             class="expression-suggestions"
             role="listbox"
             id={`${uid}-suggestions`}
-            aria-label={picking ? 'Users' : 'Suggestions'}
+            aria-label={picking ? (picking.kind === 'value' ? 'Values' : 'Users') : 'Suggestions'}
           >
             {#each suggestions as suggestion, index (index)}
               <!-- The field keeps the focus: a press on a suggestion writes it. -->
@@ -466,6 +545,13 @@
                   {#if currentUser?.id === user.id}
                     <span class="mention-picker-you">you</span>
                   {/if}
+                {:else if suggestion.kind === 'value'}
+                  {@const found = suggestion.value}
+                  <span class="expression-suggestion-label">{valueLabel(found)}</span>
+                  <span class="expression-suggestion-kind">{found.type}</span>
+                  <span class="muted small expression-suggestion-detail">{found.path.join(' › ')}</span>
+                {:else if suggestion.kind === 'browse'}
+                  <span class="expression-suggestion-label">Browse all values…</span>
                 {:else}
                   <span class="expression-suggestion-label">{suggestion.item.label}</span>
                   <span class="expression-suggestion-kind">{suggestion.item.kind}</span>
@@ -482,7 +568,18 @@
     {/if}
   </div>
 
-  <p class="muted small expression-type" id={`${uid}-help`}>{#if value === '' && !disabled}Ctrl+Space lists what you can write; @ picks a user.{/if}</p>
+  <p class="muted small expression-type" id={`${uid}-help`}>{#if value === '' && !disabled}Ctrl+Space lists what you can write;{#if values} # picks a value;{/if} @ picks a user.{/if}</p>
+  {#if values}
+    <!-- "Browse all values…": the page's value tree, whose pick is written
+         where the `#` was, the focus and caret given back to the field. -->
+    <ValueTreePicker
+      bind:this={tree}
+      buttonless
+      variables={values.variables}
+      onpick={pickFromTree}
+      onclose={treeClosed}
+    />
+  {/if}
   {#if loadFailed}
     <p class="muted small">The editor didn't load. Reload the page to edit.</p>
   {/if}
