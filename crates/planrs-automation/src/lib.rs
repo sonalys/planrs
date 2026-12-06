@@ -30,7 +30,7 @@ pub use model::{
     split_path,
 };
 pub use rules::{
-    Lookup, MAX_RULES, checklist_handle, entry_field_handle, entry_handle, parse_with,
+    Lookup, MAX_RULES, checklist_handle, labels_of, own_page, entry_field_handle, entry_handle, parse_with,
     property_handle,
     resolve, rule_values,
 };
@@ -56,8 +56,8 @@ pub fn contained<T>(body: impl FnOnce() -> T) -> Result<T, String> {
 /// is never run half understood.
 ///
 /// One stored with rules (stored shape 2, told by its `rules` key) has
-/// each expression read as a document (DR-0074) and its context and WHEN
-/// left empty until [`resolve`] derives them; one stored with WHEN, IF, and
+/// each expression read as a document (DR-0074), its WHEN derived and its
+/// values left out until [`resolve`] finds them; one stored with WHEN, IF, and
 /// THEN (shape 1) is read as stored, until DR-0074's package P4 removes it.
 ///
 /// # Errors
@@ -65,7 +65,11 @@ pub fn contained<T>(body: impl FnOnce() -> T) -> Result<T, String> {
 /// What is not read, as a message.
 pub fn parse(value: &serde_json::Value) -> Result<Automation, String> {
     if has_rules(value) {
-        return model::read_rules(value).map_err(|unread| unread.message);
+        let mut automation = model::read_rules(value).map_err(|unread| unread.message)?;
+        // Its WHEN, its schedules included, with no value found yet.
+        let page = own_page(&automation).unwrap_or_default();
+        resolve(&mut automation, &page, &|_| Lookup::Gone);
+        return Ok(automation);
     }
     Automation::deserialize(value).map_err(|error| error.to_string())
 }
@@ -3422,7 +3426,8 @@ mod rules_tests {
             RuleAction::ForEach { then, .. }
                 if matches!(&then[0], RuleAction::Set { target: Target::Item(_), .. })
         ));
-        assert!(automation.context.is_empty() && automation.when.is_empty());
+        // Its WHEN is derived as read; its values are found by resolve.
+        assert!(automation.context.is_empty() && automation.when.len() == 1);
         assert_eq!(unread(&close_when_done()), None);
         assert_eq!(
             listing_with(&automation, &labels()),

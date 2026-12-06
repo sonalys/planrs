@@ -494,6 +494,9 @@ impl std::fmt::Display for Failure {
             if index > 0 {
                 f.write_str("; ")?;
             }
+            if let Some(rule) = problem.rule {
+                write!(f, "rule {}, ", rule + 1)?;
+            }
             write!(f, "{:?}: {}", problem.part, problem.message)?;
         }
         Ok(())

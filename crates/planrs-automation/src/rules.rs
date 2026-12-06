@@ -346,7 +346,15 @@ pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNo
             Lookup::Gone => {}
         }
     }
-    let env = env_of(&context);
+    // The headers' events are derived whatever their values are found as:
+    // one missing is read as a value of any type, so a schedule beside it
+    // is projected; checking tells the missing value (FR-AUTO-123).
+    let mut env = env_of(&context);
+    for rule in &automation.rules {
+        for value in rule.on.iter().flat_map(values) {
+            env.entry(value_name(&value)).or_insert(Type::Any);
+        }
+    }
     let header_context = HeaderContext {
         env: &env,
         page,
@@ -1451,4 +1459,49 @@ pub(crate) fn run_rules(
         rules: runs,
         writes: combined.writes(None),
     })
+}
+
+/// The names a run's messages give the values of `automation`, by their
+/// generated names (DR-0074 decision 9): a property's own name, a list's
+/// or an entry's label, a table's column's property; what the core knows
+/// of them where the app hands it no names.
+#[must_use]
+pub fn labels_of(automation: &Automation) -> BTreeMap<String, String> {
+    let mut labels = BTreeMap::new();
+    for (name, handle) in &automation.context {
+        let label = match handle {
+            Handle::Property { name, path, .. } => std::iter::once(name.as_str())
+                .chain(path.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" › "),
+            Handle::Object { .. } => handle.label().unwrap_or("an entry").to_owned(),
+            Handle::List { fields, .. } => {
+                for (field, slot) in fields {
+                    if field.starts_with("v_col_") {
+                        labels.insert(field.clone(), slot.name.clone());
+                    }
+                }
+                handle.label().unwrap_or("the checklist").to_owned()
+            }
+        };
+        labels.insert(name.clone(), label);
+    }
+    labels
+}
+
+/// The page an automation stored with rules is of, as its nodes say: the
+/// page its headers' values are of (`FR-AUTO-155`), or else its targets';
+/// none when it names no value.
+#[must_use]
+pub fn own_page(automation: &Automation) -> Option<String> {
+    let headers = automation
+        .rules
+        .iter()
+        .filter_map(|rule| rule.on.as_ref())
+        .flat_map(values);
+    let mut written = Vec::new();
+    for rule in &automation.rules {
+        targets(&rule.then, &mut written);
+    }
+    headers.chain(written).next().map(|value| value.doc)
 }

@@ -1371,6 +1371,15 @@ pub enum AutomationResult {
         #[serde(skip_serializing_if = "Vec::is_empty")]
         made: Vec<planrs_automation::plugins::PluginCall>,
     },
+    /// An automation stored with rules ran (DR-0071 decision 5,
+    /// `FR-AUTO-202`): each matching rule's outcome, and the properties
+    /// all of them wrote (none when each already held what it writes).
+    Rules {
+        rules: Vec<planrs_automation::RuleRun>,
+        changed: Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        made: Vec<planrs_automation::plugins::PluginCall>,
+    },
     /// It could not run; nothing was written.
     Failed { message: String },
     /// A scheduled run reached `call`, in `part`, with no answer for it,
@@ -1669,7 +1678,11 @@ fn written_label(
         };
         for (index, member) in list.iter().enumerate() {
             if let Some((field, _)) = member.iter().find(|(_, slot)| names(slot)) {
-                let label = handle.label().unwrap_or(name);
+                // A value derived from a rule's nodes has no label, and
+                // its generated name is no name (DR-0074 decision 9).
+                let label = handle
+                    .label()
+                    .unwrap_or(if automation.rules.is_empty() { name } else { "Checklist" });
                 return format!(
                     "{label} › Entry {} › {}",
                     index + 1,
@@ -1681,7 +1694,9 @@ fn written_label(
     for (name, handle) in &automation.context {
         for (field, slot) in handle.slots() {
             if names(&slot) {
-                let label = handle.label().unwrap_or(name);
+                let label = handle
+                    .label()
+                    .unwrap_or(if automation.rules.is_empty() { name } else { "Entry" });
                 return field.map_or_else(
                     || label.to_owned(),
                     |field| format!("{label} › {}", field_label(handle, field)),
@@ -1736,6 +1751,11 @@ pub struct CrdtDocument {
     /// (FR-AUTO-010, FR-AUTO-087): the device that made a change runs what
     /// it fires; an update merged from elsewhere runs nothing here.
     local_changes: LocalChanges,
+    /// The id of the page this document is, which its automations stored
+    /// with rules name their own values by (DR-0074 package E4a): set by
+    /// whoever loads it ([`Self::set_page_id`]); none, and such an
+    /// automation's values of the page are missing.
+    automation_page: Option<String>,
     /// The entries inside each block when the local changes were last
     /// taken in, which a local write's are compared to (DR-0066); `None`
     /// on a copy that does not record its own edits (the server's).
@@ -2042,6 +2062,7 @@ impl CrdtDocument {
             });
         }
         Self {
+            automation_page: None,
             doc,
             shape,
             sections,
@@ -3826,7 +3847,7 @@ impl CrdtDocument {
         if id.trim().is_empty() {
             return Err(CrdtError::EmptyName("automation id"));
         }
-        let automation = planrs_automation::parse(value).map_err(CrdtError::InvalidAutomation)?;
+        let automation = self.parse_automation(value).map_err(CrdtError::InvalidAutomation)?;
         planrs_automation::analyze_with(&automation, catalog).map_err(|problems| {
             CrdtError::InvalidAutomation(
                 problems
@@ -3872,7 +3893,7 @@ impl CrdtDocument {
             .automations()
             .into_iter()
             .filter_map(|(other, value)| {
-                planrs_automation::parse(&value)
+                self.parse_automation(&value)
                     .ok()
                     .map(|parsed| (other, parsed))
             })
@@ -3916,7 +3937,7 @@ impl CrdtDocument {
         let mut view: Option<EntriesView> = None;
         let mut runs = Vec::new();
         for (id, value) in self.automations().into_iter().take(MAX_AUTOMATIONS) {
-            let Ok(automation) = planrs_automation::parse(&value) else {
+            let Ok(automation) = self.parse_automation(&value) else {
                 continue;
             };
             if !automation.enabled {
@@ -4005,7 +4026,7 @@ impl CrdtDocument {
             .into_iter()
             .find_map(|(key, value)| (key == id).then_some(value))
             .ok_or_else(|| CrdtError::InvalidAutomation(format!("no automation '{id}'")))?;
-        let automation = planrs_automation::parse(&value).map_err(CrdtError::InvalidAutomation)?;
+        let automation = self.parse_automation(&value).map_err(CrdtError::InvalidAutomation)?;
         if !automation.enabled {
             return Err(CrdtError::InvalidAutomation(format!(
                 "automation '{id}' is disabled"
@@ -4163,6 +4184,35 @@ impl CrdtDocument {
         }
         keep_changed_labels(&stored, &mut previous);
         Ok((stored, previous))
+    }
+
+    /// Tells this document which page it is, so its automations stored with
+    /// rules read their own page's values (DR-0074 package E4a).
+    pub fn set_page_id(&mut self, id: &str) {
+        self.automation_page = Some(id.to_owned());
+    }
+
+    /// Reads a stored automation (DR-0062): one stored with rules resolved
+    /// against this page's values ([`Self::automation_lookup`]), a table's
+    /// from the handles the device stored with it.
+    pub fn parse_automation(&self, value: &Value) -> Result<planrs_automation::Automation, String> {
+        if !planrs_automation::has_rules(value) {
+            return planrs_automation::parse(value);
+        }
+        let mut automation = planrs_automation::parse(value)?;
+        // A copy whose page was not set (the server's) takes the page its
+        // rules' headers, or else its targets, name: a header names only
+        // its page's values (FR-AUTO-155), and every value is looked up in
+        // this document, so another page's ids find nothing here.
+        let page = self
+            .automation_page
+            .clone()
+            .or_else(|| planrs_automation::own_page(&automation))
+            .unwrap_or_default();
+        planrs_automation::resolve(&mut automation, &page, &|node| {
+            self.automation_lookup(&page, &page, node)
+        });
+        Ok(automation)
     }
 
     /// What this document, the page `this`, holds of a value node of an
@@ -4349,7 +4399,17 @@ impl CrdtDocument {
                 plugins,
             )
         })
-        .and_then(|outcome| outcome.map_err(|failure| failure.to_string()));
+        .and_then(|outcome| {
+            outcome.map_err(|failure| {
+                // Values named as the page names them, never by their ids
+                // (DR-0074 decision 9).
+                let labels = planrs_automation::labels_of(automation);
+                planrs_automation::Failure {
+                    problems: planrs_automation::labelled_problems(failure.problems, &labels),
+                }
+                .to_string()
+            })
+        });
         let result = match outcome {
             Err(message) => failed(message),
             Ok(planrs_automation::Round::Needs { call, part }) if scheduled => {
@@ -4368,6 +4428,23 @@ impl CrdtDocument {
                 made,
             }) => match self.write_automation_properties(&writes, now) {
                 Ok(written) => AutomationResult::Ran {
+                    changed: written
+                        .into_iter()
+                        .filter_map(|index| writes.get(index))
+                        .map(|write| written_label(automation, &inputs.members, write))
+                        .collect(),
+                    made,
+                },
+                Err(error) => failed(error.to_string()),
+            },
+            // DR-0071 decision 5 (FR-AUTO-202): by rule, the writes made
+            // all together.
+            Ok(planrs_automation::Round::Done {
+                outcome: planrs_automation::Outcome::Rules { rules, writes },
+                made,
+            }) => match self.write_automation_properties(&writes, now) {
+                Ok(written) => AutomationResult::Rules {
+                    rules,
                     changed: written
                         .into_iter()
                         .filter_map(|index| writes.get(index))
@@ -5887,13 +5964,22 @@ mod wasm {
             self.take_update()
         }
 
+        /// Tells the document which page it is, so its automations stored
+        /// with rules read their own page's values (DR-0074 package E4a).
+        #[wasm_bindgen(js_name = setPageId)]
+        pub fn set_page_id(&mut self, id: &str) {
+            self.document.set_page_id(id);
+        }
+
         /// FR-AUTO-064: the problems `{ part, index?, message }` that keep
         /// an automation from sitting beside the page's others, as JSON;
         /// none for a value that is no automation (its own analysis says why).
         #[wasm_bindgen(js_name = automationConflicts)]
         pub fn automation_conflicts(&self, id: &str, value_json: &str) -> Result<String, JsValue> {
             let value: serde_json::Value = serde_json::from_str(value_json).map_err(js_error)?;
-            let problems = planrs_automation::parse(&value)
+            let problems = self
+                .document
+                .parse_automation(&value)
                 .map_or_default(|automation| self.document.automation_conflicts(id, &automation));
             serde_json::to_string(&problems).map_err(js_error)
         }
