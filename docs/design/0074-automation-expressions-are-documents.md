@@ -1038,6 +1038,39 @@ package P2's), still dark:
   withdrawn once fixed or after a refused paste is followed by a change; and
   the list of suggestions or users opening is said once.
 
+### Settled with DR-0070 package 3's `#`
+
+DR-0070's `#` (decision 9, `FR-AUTO-116`) on the document field, still
+dark (part of plan package P3):
+
+- **The values are the value tree's.** The field takes a `values` prop
+  (`expressionValues.ts`; the page's through `pageExpressionValues` in
+  `automationValues.svelte.ts`), read from `pageVariables()` each time and
+  storing nothing: each value with its node's attributes (ids only), its
+  current name, and its type; a For each's item fields first (`item`
+  nodes: a checklist entry's `checked` and `label`, a table row's
+  columns); the page's tables' columns for after a `.`.
+- **`#` finds its query in the field, and the core decides the place**,
+  as `@` does: in code and in a text value's text, never in a string or a
+  comment. The words after it narrow the list by name and path; the first
+  8, then "Browse all values…", which opens `ValueTreePicker` with no
+  button of its own and gives the focus and caret back to the field.
+  Right after a `.` in code, `#` lists the columns of the table whose
+  `value` is before the `.` (every table's when none is), with no tree.
+- **A pick is a node, never text, in its own undo step**: a `value`, an
+  `item`, or a `column`; an `old(` right before the `#` and a `)` right
+  after it are taken in as `of="old"`. In a text value the node is written
+  in the template itself, which holds a `value` and an `item` (DR-0070
+  decision 10; a `code` holding one node is canonicalized to it); only a
+  node the template cannot hold would go in a `code`.
+- **What `#` does not list.** A dictionary's member is member access after
+  its property's node, not a node. The page's title is left out: it has
+  no property id, so no `value` names it. Open: a reserved id for it is
+  proposed to the user.
+- **Not yet:** accepting the completion `old(` does not open the list (the
+  core offers it only in a rule's scope, with the rules editor), and the
+  tree opened from the field draws no block preview (`blockOf`).
+
 ## Consequences
 
 - **Positive** — A value counts as a value, not as 80 bytes. Values are
@@ -1128,6 +1161,12 @@ package P2's), still dark:
   and their tests; `labelled` and `Labels` in `document.rs`;
   `rhai_line_column` in `places.rs`; the `expressionRhai` export and the
   typed wrappers in `web/src/lib/api/wasm.ts`.
+- DR-0070 package 3's `#`: `web/src/lib/components/automations/expressionValues.ts`
+  (what `#` lists), `pageExpressionValues` in
+  `web/src/lib/app/automationValues.svelte.ts`, `valueQuery` and
+  `insertValue` in `expressionDocumentEditor.ts`, the list in
+  `ExpressionDocumentField.svelte`, `ValueTreePicker.svelte`'s `buttonless`,
+  `onclose`, and `show()`, and their tests.
 - To come in E4 and the flip: `crates/planrs-automation/src/model.rs`
   (stored shape 2's documents), `run.rs` (stored documents run through
   `run_generated`, their errors labelled);
