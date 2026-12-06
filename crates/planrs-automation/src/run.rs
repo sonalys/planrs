@@ -660,12 +660,17 @@ fn run_checked(
     for (index, condition) in automation.conditions.iter().enumerate() {
         let part = Part::Condition(index);
         let ast = compile(&bindings, &env, part, condition)?;
-        match engine::evaluate(&mut bindings, &ast).map_err(|error| Failure::one(part, error))? {
-            Value::Bool(true) => {}
-            Value::Bool(false) => return Ok(Outcome::Skipped { condition: index }),
-            other => {
-                return Err(Failure::one(part, format!("is {other}, not a boolean")));
-            }
+        let value = engine::evaluate_value(&mut bindings, &ast)
+            .map_err(|error| Failure::one(part, error))?;
+        // FR-AUTO-011: a number that is not finite fails the run.
+        if value.as_float().is_ok_and(|number| !number.is_finite()) {
+            return Err(Failure::one(part, "is not a finite number"));
+        }
+        // FR-AUTO-189, FR-AUTO-191: any value is read as true or false at
+        // the root, Rhai the checker does not read and `to_run` cannot
+        // rewrite too.
+        if !crate::dsl::truthy(&value) {
+            return Ok(Outcome::Skipped { condition: index });
         }
     }
 
