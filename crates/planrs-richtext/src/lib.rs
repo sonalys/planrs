@@ -38,6 +38,7 @@ mod stored;
 mod tree;
 mod vocab;
 mod xml;
+mod xml_layer;
 
 pub use canonical::{Scope, conform, is_canonical_v1};
 pub use cost::diff_work;

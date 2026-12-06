@@ -50,6 +50,8 @@ use crate::cost::value_size;
 use crate::number::{javascript_number_text, javascript_numbers};
 use crate::tree::{Element, Marks, Node, Run, Text, depth};
 use crate::vocab;
+use crate::xml_layer::{Cursor, Malformed, StartTag, decode, escape_into, write_attr};
+pub(crate) use crate::xml_layer::{is_forbidden, is_xml_whitespace, without_forbidden};
 
 const ROOT: &str = "rich-text";
 
@@ -170,34 +172,6 @@ pub(crate) fn spell(nodes: &[Node]) -> String {
     out
 }
 
-pub(crate) fn is_xml_whitespace(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\r')
-}
-
-/// A character XML 1.0 does not allow in a document: a control character
-/// other than a tab, a line break, or a carriage return, and U+FFFE and
-/// U+FFFF. planrs never stores one, and readers leave them out.
-pub(crate) fn is_forbidden(c: char) -> bool {
-    matches!(c, '\u{0}'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}')
-}
-
-/// A text without the characters XML 1.0 forbids.
-pub(crate) fn without_forbidden(text: &str) -> String {
-    if text.chars().any(is_forbidden) {
-        text.chars().filter(|c| !is_forbidden(*c)).collect()
-    } else {
-        text.to_owned()
-    }
-}
-
-fn is_name_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'_'
-}
-
-fn is_name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
-}
-
 /// A byte a name spells as it is.
 fn is_plain(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'-'
@@ -311,17 +285,6 @@ fn has_content(nodes: &[Node]) -> bool {
     })
 }
 
-/// The input is not a well-formed document of the format.
-struct Malformed;
-
-/// A start tag as written: its name, its attributes in order, and whether
-/// it closes itself.
-struct StartTag {
-    name: String,
-    attrs: Vec<(String, String)>,
-    empty: bool,
-}
-
 struct ElementFrame {
     /// The tag as written, which its end tag must repeat.
     tag: String,
@@ -347,8 +310,7 @@ enum Open {
 }
 
 struct Parser<'a> {
-    input: &'a str,
-    at: usize,
+    cursor: Cursor<'a>,
     max_depth: usize,
     /// A count of the parser's work, for the test that it is linear in the
     /// input (NFR-RELIABILITY-032): every token, every byte passed over,
@@ -369,8 +331,7 @@ fn mark_cost(key: &str, value: &Value) -> usize {
 impl<'a> Parser<'a> {
     fn new(input: &'a str, limits: Limits) -> Self {
         Self {
-            input: input.trim_matches(is_xml_whitespace),
-            at: 0,
+            cursor: Cursor::new(input.trim_matches(is_xml_whitespace)),
             max_depth: limits.max_depth,
             work: 0,
             copied: 0,
@@ -379,7 +340,7 @@ impl<'a> Parser<'a> {
     }
 
     fn rest(&self) -> &'a str {
-        self.input.get(self.at..).unwrap_or("")
+        self.cursor.rest()
     }
 
     fn building(&self) -> bool {
@@ -387,12 +348,12 @@ impl<'a> Parser<'a> {
     }
 
     fn run(&mut self) -> Result<Vec<Node>, Malformed> {
-        self.work += self.input.len();
-        if !self.rest().starts_with('<') || self.input.chars().any(is_forbidden) {
+        self.work += self.cursor.input.len();
+        if !self.rest().starts_with('<') || self.cursor.input.chars().any(is_forbidden) {
             return Err(Malformed);
         }
-        self.at += 1;
-        let root = self.start_tag()?;
+        self.cursor.at += 1;
+        let root = self.cursor.start_tag()?;
         let versioned = root.attrs.len() == 1
             && root
                 .attrs
@@ -419,19 +380,19 @@ impl<'a> Parser<'a> {
         let mut order = vec![Open::Element];
         let mut marks = Marks::new();
         let mut cost = 0usize;
-        let mut counted = self.at;
+        let mut counted = self.cursor.at;
         loop {
-            self.work += 1 + self.at.saturating_sub(counted);
-            counted = self.at;
+            self.work += 1 + self.cursor.at.saturating_sub(counted);
+            counted = self.cursor.at;
             let rest = self.rest();
             if rest.is_empty() {
                 return Err(Malformed);
             }
             if rest.starts_with("</") {
-                self.at += 2;
-                let name = self.name()?;
-                self.skip_whitespace();
-                self.expect('>')?;
+                self.cursor.at += 2;
+                let name = self.cursor.name()?;
+                self.cursor.skip_whitespace();
+                self.cursor.expect('>')?;
                 match order.pop().ok_or(Malformed)? {
                     Open::Mark => {
                         let frame = marks_open.pop().ok_or(Malformed)?;
@@ -468,8 +429,8 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if rest.starts_with('<') {
-                self.at += 1;
-                let tag = self.start_tag()?;
+                self.cursor.at += 1;
+                let tag = self.cursor.start_tag()?;
                 self.work += tag.attrs.len() + 1;
                 if let Some((key, value)) = Self::mark(&tag)? {
                     if tag.empty {
@@ -527,7 +488,7 @@ impl<'a> Parser<'a> {
             } else {
                 let length = rest.find('<').unwrap_or(rest.len());
                 let raw = rest.get(..length).unwrap_or("");
-                self.at += length;
+                self.cursor.at += length;
                 let blocks = elements.last().is_none_or(|frame| frame.holds_blocks);
                 if blocks && raw.chars().all(is_xml_whitespace) {
                     continue;
@@ -621,83 +582,6 @@ impl<'a> Parser<'a> {
         }
         Ok(Some((key, Some(value))))
     }
-
-    fn skip_whitespace(&mut self) -> bool {
-        let rest = self.rest();
-        let trimmed = rest.trim_start_matches(is_xml_whitespace);
-        self.at += rest.len() - trimmed.len();
-        rest.len() != trimmed.len()
-    }
-
-    fn expect(&mut self, wanted: char) -> Result<(), Malformed> {
-        if self.rest().starts_with(wanted) {
-            self.at += wanted.len_utf8();
-            Ok(())
-        } else {
-            Err(Malformed)
-        }
-    }
-
-    /// An ASCII name as written: a letter or `_`, then letters, digits,
-    /// `_`, and `-`.
-    fn name(&mut self) -> Result<String, Malformed> {
-        let rest = self.rest();
-        if !rest.bytes().next().is_some_and(is_name_start) {
-            return Err(Malformed);
-        }
-        let end = rest
-            .bytes()
-            .position(|byte| !is_name_byte(byte))
-            .unwrap_or(rest.len());
-        self.at += end;
-        Ok(rest.get(..end).unwrap_or("").to_owned())
-    }
-
-    /// A start tag, after its `<`.
-    fn start_tag(&mut self) -> Result<StartTag, Malformed> {
-        let name = self.name()?;
-        let mut attrs = Vec::new();
-        loop {
-            let spaced = self.skip_whitespace();
-            let rest = self.rest();
-            if rest.starts_with('>') {
-                self.at += 1;
-                return Ok(StartTag {
-                    name,
-                    attrs,
-                    empty: false,
-                });
-            }
-            if rest.starts_with("/>") {
-                self.at += 2;
-                return Ok(StartTag {
-                    name,
-                    attrs,
-                    empty: true,
-                });
-            }
-            if !spaced {
-                return Err(Malformed);
-            }
-            let attr = self.name()?;
-            self.skip_whitespace();
-            self.expect('=')?;
-            self.skip_whitespace();
-            let rest = self.rest();
-            let Some(quote @ ('"' | '\'')) = rest.chars().next() else {
-                return Err(Malformed);
-            };
-            let inside = rest.get(1..).unwrap_or("");
-            let length = inside.find(quote).ok_or(Malformed)?;
-            let raw = inside.get(..length).unwrap_or("");
-            if raw.contains('<') {
-                return Err(Malformed);
-            }
-            let value = decode(raw, true)?;
-            self.at += 1 + length + 1;
-            attrs.push((attr, value));
-        }
-    }
 }
 
 /// Attributes as named: each name unescaped from its canonical spelling,
@@ -766,92 +650,6 @@ fn parse_integer(text: &str) -> Option<i64> {
     format!("{sign}{significant}").parse().ok()
 }
 
-/// Text with XML's normalization and its character references replaced.
-/// A carriage return, with a line break after it, is a line break; in an
-/// attribute value a tab, a line break, or a carriage return is a space.
-/// References are the five named ones and numeric ones of a character XML
-/// allows, with any number of leading zeros; any other `&` is malformed.
-fn decode(raw: &str, attribute: bool) -> Result<String, Malformed> {
-    let mut out = String::with_capacity(raw.len());
-    let mut chars = raw.char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
-        match c {
-            '\r' => {
-                if chars.peek().is_some_and(|(_, next)| *next == '\n') {
-                    chars.next();
-                }
-                out.push(if attribute { ' ' } else { '\n' });
-            }
-            '\t' | '\n' if attribute => out.push(' '),
-            '&' => {
-                let after = raw.get(at + 1..).unwrap_or("");
-                let end = after.find(';').ok_or(Malformed)?;
-                let entity = after.get(..end).unwrap_or("");
-                out.push(reference(entity)?);
-                // Skip the reference and its `;`.
-                for _ in 0..=entity.chars().count() {
-                    chars.next();
-                }
-            }
-            _ => out.push(c),
-        }
-    }
-    Ok(out)
-}
-
-/// The character a reference names, between its `&` and `;`.
-fn reference(entity: &str) -> Result<char, Malformed> {
-    Ok(match entity {
-        "amp" => '&',
-        "lt" => '<',
-        "gt" => '>',
-        "quot" => '"',
-        "apos" => '\'',
-        _ => {
-            let number = entity.strip_prefix('#').ok_or(Malformed)?;
-            let (digits, radix, longest) = match number.strip_prefix('x') {
-                Some(hex) => (hex, 16, 8),
-                None => (number, 10, 10),
-            };
-            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
-                return Err(Malformed);
-            }
-            let significant = digits.trim_start_matches('0');
-            if significant.len() > longest {
-                return Err(Malformed);
-            }
-            let code = if significant.is_empty() {
-                0
-            } else {
-                u32::from_str_radix(significant, radix).map_err(|_| Malformed)?
-            };
-            char::from_u32(code)
-                .filter(|c| !is_forbidden(*c))
-                .ok_or(Malformed)?
-        }
-    })
-}
-
-/// Appends text escaped for XML: `&`, `<`, `>`, `"`, and a carriage
-/// return (which XML would read as a line break) always; a tab and a line
-/// break too in an attribute value (which XML would read as spaces). A
-/// character XML forbids is left out.
-fn escape_into(out: &mut String, text: &str, attribute: bool) {
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\r' => out.push_str("&#xD;"),
-            '\t' if attribute => out.push_str("&#x9;"),
-            '\n' if attribute => out.push_str("&#xA;"),
-            _ if is_forbidden(c) => {}
-            _ => out.push(c),
-        }
-    }
-}
-
 /// A value as attribute text: a string as it is, a number as
 /// `JSON.stringify` spells it, anything else as its JSON (keys in the order
 /// of their bytes, numbers as JavaScript spells them).
@@ -865,14 +663,6 @@ fn spell_value(value: &Value) -> String {
             out
         }
     }
-}
-
-fn write_attr(out: &mut String, spelled_name: &str, text: &str) {
-    out.push(' ');
-    out.push_str(spelled_name);
-    out.push_str("=\"");
-    escape_into(out, text, true);
-    out.push('"');
 }
 
 /// An element's attributes as spelled, in the order of their names: the
