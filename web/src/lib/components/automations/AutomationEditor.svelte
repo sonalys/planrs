@@ -149,6 +149,8 @@
     untrack(() => ondirty?.(dirty))
   })
 
+  /** What an If field's suggestions offer first (FR-AUTO-048, FR-AUTO-189). */
+  const BOOLEAN: DslType = { type: 'boolean' }
   const SCHEDULE = '__schedule'
 
   /** When the draft's schedules run, in words (FR-AUTO-070). */
@@ -552,6 +554,7 @@
             value={condition}
             {env}
             expected={null}
+            prefer={BOOLEAN}
             ariaLabel={`If ${index + 1}`}
             placeholder="task.checked && status != &quot;Done&quot;"
             disabled={!canEdit}

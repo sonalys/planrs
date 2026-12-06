@@ -26,6 +26,12 @@
     env: Record<string, DslType>
     /** The type the expression must give; null for any. */
     expected: DslType | null
+    /**
+     * The type whose suggestions come first, when it is not one the
+     * expression must give: a condition takes any value but most often
+     * gives a boolean (FR-AUTO-048, FR-AUTO-189). By default `expected`.
+     */
+    prefer?: DslType | null
     ariaLabel: string
     placeholder?: string
     disabled?: boolean
@@ -49,6 +55,7 @@
     value,
     env,
     expected,
+    prefer = null,
     ariaLabel,
     placeholder = '',
     disabled = false,
@@ -256,7 +263,7 @@
       return
     }
     picking = null
-    const items = complete(text, cursor, env, expected)
+    const items = complete(text, cursor, env, prefer ?? expected)
     suggestions = items.map((item) => ({ kind: 'completion', item }))
     const first = items[0]
     const word = first ? text.slice(first.from, cursor) : ''

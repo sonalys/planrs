@@ -674,6 +674,9 @@ existing requirement names the package whose acceptance changes it.
   counts a call and its argument, so a wrap costs more than one level):
   since the checker compiles what runs, an expression the wrapping takes
   past it is refused when written, on the wrapped value, never at a run.
+  The If field offers what gives a boolean first without asking for one
+  (`FR-AUTO-048`): `ExpressionField`'s `prefer` ranks its suggestions,
+  while its check is given no type.
 - **L2 a time as text** (independent of the rest; waits for open
   question 14) — `text()` of a time, a template's `${…}`, and a time
   written to text always with its time (question 6), a date printing as

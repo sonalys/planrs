@@ -811,6 +811,8 @@ the change's values in scope only under a header on that value, is
   an expression: the names, the fields of an object after a `.`, and the
   functions that take the type before a `.`, each with its types, those
   that give the type needed there first.
+  *Changed with DR-0071's package L1 (`FR-AUTO-189`): in a condition,
+  which needs no type, those that give a boolean come first.*
 - **FR-AUTO-049** While a writer types a word of an expression or a `.`,
   or asks with Ctrl+Space, the system shall list
   what can be written (moved through with the arrow keys, written with
@@ -1694,8 +1696,12 @@ by their installation's alias.
   `src/dsl/service/complete.rs` (`choose` and `truthy` offered after any
   value); `a_condition_is_any_value_and_one_that_fails_fails_the_run`,
   `a_condition_the_checker_cannot_read_is_read_by_its_value`, and
-  `a_refusal_on_saving_names_its_place_as_written` in `src/lib.rs`; and "saves a condition that is any value" in
-  `AutomationsPage.test.ts` (the If field asks for no boolean).
+  `a_refusal_on_saving_names_its_place_as_written` in `src/lib.rs`;
+  "saves a condition that is any value" in `AutomationsPage.test.ts` (the
+  If field asks for no boolean); and "ranks by the preferred type without
+  asking for it" in `ExpressionField.test.ts` (`FR-AUTO-048`: a
+  condition's suggestions giving a boolean first, its check asking for
+  none).
 - `FR-AUTO-150`–`FR-AUTO-188`, `FR-AUTO-192`–`FR-AUTO-205` (proposed,
   DR-0071) — tests to come with the
   record's packages. The table test: `the_worked_examples_come_to_what_the_design_says`
