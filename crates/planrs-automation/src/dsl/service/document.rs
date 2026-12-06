@@ -29,11 +29,11 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use planrs_richtext::expression::{
-    Expression, ItemField, ItemNode, Of, Part, Piece, ValueAt, ValueNode, is_field_name,
-    is_forbidden,
+    Expression, ItemField, ItemNode, MAX_INPUT_BYTES, Of, Part, Piece, ValueAt, ValueNode,
+    is_field_name, is_forbidden,
 };
 
-use super::scan::{Address, At, Edge, Name, What, scan_with_names, template_edges};
+use super::scan::{Address, At, Edge, EdgeAt, Name, What, charge, scan_with_names, template_edges};
 
 use super::tokens::Chars;
 
@@ -137,6 +137,17 @@ fn value_rhai(value: &ValueNode) -> String {
 
 fn user_rhai(id: &str) -> String {
     format!("user(\"{id}\")")
+}
+
+/// Whether `name` can be a For each's item name in the Rhai generation
+/// writes and import reads: an ASCII name the scanner reads as one
+/// (`[A-Za-z_][A-Za-z0-9_]*`), at most 64 bytes, as a field's name. Any
+/// other is refused: generation reads its `item` nodes as outside a For
+/// each, and import refuses the text ([`ImportError::ItemName`]), so no
+/// item name is ever written into the Rhai but one.
+#[must_use]
+pub fn is_item_name(name: &str) -> bool {
+    is_field_name(name)
 }
 
 /// An `item`'s Rhai, in the For each whose item is named `item`.
@@ -248,6 +259,14 @@ enum Expect {
     Outside,
 }
 
+/// A template's `code`: its positions, from its opening edge past its
+/// closing one, and its Rhai, from its `${` past its `}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeAt {
+    pub positions: Range<usize>,
+    pub rhai: Range<usize>,
+}
+
 /// The Rhai a document stands for, its span map, and its nodes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Generated {
@@ -256,7 +275,13 @@ pub struct Generated {
     pub spans: Vec<Span>,
     /// In order.
     pub nodes: Vec<NodeAt>,
+    /// A template's `code`s, in order.
+    pub codes: Vec<CodeAt>,
     expects: Vec<Expect>,
+    /// The edges of a template's interpolations and its closing backtick,
+    /// as generation writes them (UTF-16 units of the Rhai), in order: the
+    /// scanner must read exactly these at the template's own depth.
+    edges: Vec<(Edge, usize)>,
 }
 
 /// What an `item` generates outside a For each: nothing it could read.
@@ -270,6 +295,8 @@ struct Writer<'a> {
     spans: Vec<Span>,
     nodes: Vec<NodeAt>,
     expects: Vec<Expect>,
+    codes: Vec<CodeAt>,
+    edges: Vec<(Edge, usize)>,
 }
 
 /// One character of a template's text, or an escape standing for some.
@@ -306,6 +333,14 @@ impl Writer<'_> {
         self.push(text, width, false);
     }
 
+    /// An interpolation of a template, `${…}`, standing for `width`
+    /// positions whole: its edges noted where generation writes them.
+    fn interpolation(&mut self, text: &str, width: usize) {
+        self.edges.push((Edge::Code, self.units));
+        self.whole(text, width);
+        self.edges.push((Edge::Text, self.units - 1));
+    }
+
     /// A node: `before`, its Rhai, and `after` (a template's `${` and `}`),
     /// one position.
     fn node(&mut self, (before, rhai, after): (&str, &str, &str), kind: NodeKind, expect: Expect) {
@@ -316,7 +351,12 @@ impl Writer<'_> {
             rhai: start..start + rhai.encode_utf16().count(),
         });
         self.expects.push(expect);
-        self.whole(&format!("{before}{rhai}{after}"), 1);
+        let text = format!("{before}{rhai}{after}");
+        if before.is_empty() {
+            self.whole(&text, 1);
+        } else {
+            self.interpolation(&text, 1);
+        }
     }
 
     fn value(&mut self, value: &ValueNode, wrap: (&str, &str)) {
@@ -427,11 +467,15 @@ impl Writer<'_> {
                 Token::Backslash if !escaped => run.push('\\'),
                 Token::Backslash => {
                     self.linear(&std::mem::take(&mut run));
-                    self.whole("${\"\\\\\"}", 1);
+                    self.interpolation("${\"\\\\\"}", 1);
                 }
-                Token::Escape(rhai, width, _) => {
+                Token::Escape(rhai, width, interpolation) => {
                     self.linear(&std::mem::take(&mut run));
-                    self.whole(rhai, *width);
+                    if *interpolation {
+                        self.interpolation(rhai, *width);
+                    } else {
+                        self.whole(rhai, *width);
+                    }
                 }
             }
         }
@@ -441,18 +485,22 @@ impl Writer<'_> {
 
 /// The Rhai a document stands for, with its span map (DR-0074 decision
 /// 4), read in the actions of a For each whose item is named `item`, or
-/// outside one. Positions are those of the document's canonical form.
+/// outside one. Positions are those of the document's canonical form. An
+/// item name that is not one ([`is_item_name`]) is refused: the document
+/// is read as outside a For each, each `item` a problem at its node.
 #[must_use]
 pub fn generate(document: &Expression, item: Option<&str>) -> Generated {
     let document = document.canonical();
     let mut writer = Writer {
-        item,
+        item: item.filter(|name| is_item_name(name)),
         rhai: String::new(),
         units: 0,
         position: 0,
         spans: Vec::new(),
         nodes: Vec::new(),
         expects: Vec::new(),
+        codes: Vec::new(),
+        edges: Vec::new(),
     };
     match &document {
         Expression::Code(pieces) => {
@@ -481,12 +529,20 @@ pub fn generate(document: &Expression, item: Option<&str>) -> Generated {
                     Part::Value(value) => writer.value(value, ("${", "}")),
                     Part::Item(node) => writer.item(node, ("${", "}")),
                     Part::Code(pieces) => {
+                        let (units, position) = (writer.units, writer.position);
+                        writer.edges.push((Edge::Code, units));
                         writer.whole("${", 1);
                         writer.pieces(pieces);
+                        writer.edges.push((Edge::Text, writer.units));
                         writer.whole("}", 1);
+                        writer.codes.push(CodeAt {
+                            positions: position..writer.position,
+                            rhai: units..writer.units,
+                        });
                     }
                 }
             }
+            writer.edges.push((Edge::End, writer.units));
             writer.whole("`", 1);
         }
     }
@@ -494,7 +550,9 @@ pub fn generate(document: &Expression, item: Option<&str>) -> Generated {
         rhai: writer.rhai,
         spans: writer.spans,
         nodes: writer.nodes,
+        codes: writer.codes,
         expects: writer.expects,
+        edges: writer.edges,
     }
 }
 
@@ -573,6 +631,11 @@ pub enum ProblemKind {
     Spelled(Spelled),
     /// An `item` outside a For each's actions (DR-0074 decision 1).
     ItemOutsideForEach,
+    /// A template's `code` that does not close what it opens (a string, a
+    /// comment, a bracket, or a template), so the template's text or nodes
+    /// after it would be read as code, or its code as text (DR-0074,
+    /// "Settled with package E2").
+    Unclosed,
 }
 
 impl ProblemKind {
@@ -596,6 +659,11 @@ impl ProblemKind {
                 format!("pick the value's {call} value instead of writing {call}(…)")
             }
             Self::ItemOutsideForEach => "an item's field is read only in its For each".to_owned(),
+            Self::Unclosed => {
+                "this code does not close what it opens (a string, a comment, a bracket, or a \
+                 template), so what follows it in the text is read as code"
+                    .to_owned()
+            }
         }
     }
 }
@@ -693,7 +761,7 @@ impl Generated {
     /// One walk of the scanner.
     #[must_use]
     pub fn problems(&self) -> Vec<Problem> {
-        let (found, names) = scan_with_names(&self.rhai);
+        let (found, names, edges) = scan_with_names(&self.rhai);
         let mut units = units(&found);
         let mut consumed: Vec<usize> = Vec::new();
         let mut problems = Vec::new();
@@ -801,8 +869,68 @@ impl Generated {
                 });
             }
         }
+        problems.extend(self.unclosed(&edges));
         problems.sort_by_key(|problem| (problem.from, problem.to));
         problems
+    }
+
+    /// Each template `code` that does not keep to its `${…}` (DR-0074,
+    /// "Settled with package E2"): the edges the scanner read at the
+    /// template's own depth are compared with those generation wrote, and
+    /// each place they differ is the fault of the `code` it lies in after
+    /// its `${`, or of the last one before it, which left something open.
+    fn unclosed(&self, read: &[EdgeAt]) -> Vec<Problem> {
+        if self.edges.is_empty() {
+            return Vec::new();
+        }
+        // A template at the top is at depth 2, its interpolations at 3.
+        let read: Vec<(Edge, usize)> = read
+            .iter()
+            .filter(|edge| edge.depth <= 3)
+            .map(|edge| (edge.edge, edge.at))
+            .collect();
+        let mut faulty = vec![false; self.codes.len()];
+        let mut fault = |at: usize| {
+            let before = self.codes.partition_point(|code| code.rhai.start < at);
+            if let Some(slot) = before
+                .checked_sub(1)
+                .and_then(|index| faulty.get_mut(index))
+            {
+                *slot = true;
+            }
+        };
+        let (mut written, mut seen) = (self.edges.iter().peekable(), read.iter().peekable());
+        loop {
+            match (written.peek(), seen.peek()) {
+                (None, None) => break,
+                (Some(wrote), Some(saw)) if wrote == saw => {
+                    written.next();
+                    seen.next();
+                }
+                (Some(wrote), Some(saw)) if saw.1 < wrote.1 => {
+                    fault(saw.1);
+                    seen.next();
+                }
+                (Some(wrote), _) => {
+                    fault(wrote.1);
+                    written.next();
+                }
+                (None, Some(saw)) => {
+                    fault(saw.1);
+                    seen.next();
+                }
+            }
+        }
+        self.codes
+            .iter()
+            .zip(faulty)
+            .filter(|(_, faulty)| *faulty)
+            .map(|(code, _)| Problem {
+                from: code.positions.start,
+                to: code.positions.end,
+                kind: ProblemKind::Unclosed,
+            })
+            .collect()
     }
 }
 
@@ -812,6 +940,15 @@ impl Generated {
 #[doc(hidden)]
 pub fn walked<R>(run: impl FnOnce() -> R) -> (R, usize) {
     super::scan::walked(run)
+}
+
+/// Runs `run` and counts every step of work the scanner and what reads
+/// its findings take in it, lookaheads and import's maps included: for
+/// the test that import and the two-way check cost a bounded multiple of
+/// their text, not an API.
+#[doc(hidden)]
+pub fn worked<R>(run: impl FnOnce() -> R) -> (R, usize) {
+    super::scan::worked(run)
 }
 
 // ------------------------------------------------------------ Import
@@ -835,11 +972,52 @@ impl Forbidden {
     }
 }
 
-fn refuse_forbidden(text: &str) -> Result<(), Forbidden> {
+/// Why pasted Rhai is not imported: nothing is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportError {
+    /// Longer than [`MAX_IMPORT_BYTES`]: refused before it is read.
+    TooLarge,
+    /// The For each's item name is not one ([`is_item_name`]).
+    ItemName,
+    /// A character XML 1.0 forbids (`FR-AUTO-220`).
+    Forbidden(Forbidden),
+}
+
+impl ImportError {
+    /// How a writer is told.
+    #[must_use]
+    pub fn message(self) -> String {
+        match self {
+            Self::TooLarge => format!(
+                "the text is longer than an expression can hold ({MAX_IMPORT_BYTES} bytes): \
+                 nothing was pasted"
+            ),
+            Self::ItemName => "the For each's item has no name an expression can read".to_owned(),
+            Self::Forbidden(forbidden) => forbidden.message(),
+        }
+    }
+}
+
+/// The longest Rhai import reads, in bytes: the stored document's own
+/// bound (DR-0074 decision 2), which the Rhai of every document within
+/// decision 5's limits fits (at most 7 bytes for each of 2,048 bytes of
+/// text and 180 for each of 64 nodes).
+pub const MAX_IMPORT_BYTES: usize = MAX_INPUT_BYTES;
+
+/// What import refuses before it reads anything: text past
+/// [`MAX_IMPORT_BYTES`], an item name that is none, and a character XML
+/// 1.0 forbids.
+fn refuse(text: &str, item: Option<&str>) -> Result<(), ImportError> {
+    if text.len() > MAX_IMPORT_BYTES {
+        return Err(ImportError::TooLarge);
+    }
+    if item.is_some_and(|name| !is_item_name(name)) {
+        return Err(ImportError::ItemName);
+    }
     let mut at = 0;
     for c in text.chars() {
         if is_forbidden(c) {
-            return Err(Forbidden { character: c, at });
+            return Err(ImportError::Forbidden(Forbidden { character: c, at }));
         }
         at += c.len_utf16();
     }
@@ -857,10 +1035,13 @@ const USER_CALL: usize = 44;
 /// `<item>.<column chip>` an `item` (`old(` around one too); the rest text,
 /// nothing rewritten.
 fn lift(rhai: &str, item: Option<&str>) -> Vec<Piece> {
-    let (found, names) = scan_with_names(rhai);
+    let (found, names, _) = scan_with_names(rhai);
     let mut lifts: Vec<(Range<usize>, Piece)> = Vec::new();
     let mut taken: HashSet<usize> = HashSet::new();
     if let Some(item) = item {
+        // The maps of names and columns by where they start, each name
+        // compared with the item's, and each looked up after its `.`.
+        charge(2 * names.len() + found.len() + names.len() * item.len());
         let by_start: HashMap<usize, &Name> =
             names.iter().map(|name| (name.bytes.start, name)).collect();
         let columns: HashMap<usize, (usize, &str)> = found
@@ -938,6 +1119,9 @@ fn lift(rhai: &str, item: Option<&str>) -> Vec<Piece> {
         }
         index += 1;
     }
+    // What is lifted, sorted, and the text between copied.
+    charge(found.len() + lifts.len() * (usize::BITS - lifts.len().leading_zeros()) as usize);
+    charge(rhai.len());
     lifts.sort_by_key(|(range, _)| range.start);
     let mut pieces = Vec::with_capacity(2 * lifts.len() + 1);
     let mut last = 0;
@@ -966,10 +1150,11 @@ fn lift(rhai: &str, item: Option<&str>) -> Vec<Piece> {
 ///
 /// # Errors
 ///
-/// [`Forbidden`] when the text holds a character XML 1.0 forbids
-/// (`FR-AUTO-220`): nothing is imported.
-pub fn import(rhai: &str, item: Option<&str>) -> Result<Expression, Forbidden> {
-    refuse_forbidden(rhai)?;
+/// [`ImportError`], before anything is read, when the text is past
+/// [`MAX_IMPORT_BYTES`], the item name is none, or the text holds a
+/// character XML 1.0 forbids (`FR-AUTO-220`): nothing is imported.
+pub fn import(rhai: &str, item: Option<&str>) -> Result<Expression, ImportError> {
+    refuse(rhai, item)?;
     Ok(Expression::Code(lift(rhai, item)).canonical())
 }
 
@@ -982,9 +1167,9 @@ pub fn import(rhai: &str, item: Option<&str>) -> Result<Expression, Forbidden> {
 ///
 /// # Errors
 ///
-/// [`Forbidden`] when the text holds a character XML 1.0 forbids.
-pub fn import_template(rhai: &str, item: Option<&str>) -> Result<Option<Expression>, Forbidden> {
-    refuse_forbidden(rhai)?;
+/// [`ImportError`], as [`import`] refuses.
+pub fn import_template(rhai: &str, item: Option<&str>) -> Result<Option<Expression>, ImportError> {
+    refuse(rhai, item)?;
     let text = rhai.trim();
     Ok(if text.starts_with('"') {
         string_template(text)
@@ -1326,6 +1511,27 @@ mod tests {
                     .to_owned(),
                 Some("t"),
             ),
+            // E2: a template's `code` keeps to its `${…}` (the E1 review).
+            (
+                "a template's code with a line comment",
+                "<template>A<code>1 // x</code>\n}B</template>".to_owned(),
+                None,
+            ),
+            (
+                "a template's code opening a comment another closes",
+                "<template><code>1 /* </code>text<code> */ + 2</code></template>".to_owned(),
+                None,
+            ),
+            (
+                "a template's code opening a string across a value",
+                format!("<template><code>&quot;a</code>{status}<code>b&quot;</code></template>"),
+                None,
+            ),
+            (
+                "a template's code of a character's escape is the character",
+                format!("<template>a<code>&quot;\\\\&quot;</code>{status}</template>"),
+                None,
+            ),
         ]
     }
 
@@ -1435,6 +1641,7 @@ mod tests {
         match kind {
             ProblemKind::NothingRead => "nothing-read".to_owned(),
             ProblemKind::ItemOutsideForEach => "item-outside-for-each".to_owned(),
+            ProblemKind::Unclosed => "unclosed".to_owned(),
             ProblemKind::Spelled(Spelled::Value) => "spelled-value".to_owned(),
             ProblemKind::Spelled(Spelled::Column) => "spelled-column".to_owned(),
             ProblemKind::Spelled(Spelled::User) => "spelled-user".to_owned(),
@@ -1494,7 +1701,11 @@ mod tests {
                     json!({ "name": case, "rhai": rhai, "item": item, "template": template });
                 match outcome {
                     Ok(xml) => entry["xml"] = json!(xml),
-                    Err(forbidden) => entry["forbidden"] = json!(forbidden.at),
+                    Err(ImportError::Forbidden(forbidden)) => {
+                        entry["forbidden"] = json!(forbidden.at);
+                    }
+                    Err(ImportError::TooLarge) => entry["refused"] = json!("tooLarge"),
+                    Err(ImportError::ItemName) => entry["refused"] = json!("itemName"),
                 }
                 entry
             })
@@ -1976,6 +2187,136 @@ mod tests {
         );
     }
 
+    // DR-0074 E2 (the E1 review): a template's `code` keeps to its
+    // `${…}`. A comment, a string, a bracket, or a template it opens and
+    // does not close would read the template's text as code; the edges the
+    // scanner reads are compared with those generation wrote, and the
+    // `code` that left something open is the problem.
+    #[test]
+    fn a_templates_code_keeps_to_its_interpolation() {
+        let problems = |inner: &str| -> Vec<(Range<usize>, ProblemKind)> {
+            generate(&document(inner), None)
+                .problems()
+                .into_iter()
+                .map(|problem| (problem.from..problem.to, problem.kind))
+                .collect()
+        };
+        let status = value(STATUS, None);
+        // `A` is 1, the `code` 2–10 with its edges, `1 // x` 3–9.
+        assert_eq!(
+            problems("<template>A<code>1 // x</code>\n}B</template>"),
+            [(2..10, ProblemKind::Unclosed)]
+        );
+        // The comment the first opens swallows `text` and the second's
+        // `${`: only the first is at fault.
+        assert_eq!(
+            problems("<template><code>1 /* </code>text<code> */ + 2</code></template>"),
+            [(1..8, ProblemKind::Unclosed)]
+        );
+        // A `}` that ends the interpolation early, and a template opened.
+        assert_eq!(
+            problems("<template><code>1 } + 2</code>x</template>"),
+            [(1..10, ProblemKind::Unclosed)]
+        );
+        assert_eq!(
+            problems("<template><code>`x</code>y</template>"),
+            [(1..5, ProblemKind::Unclosed)]
+        );
+        // A string opened across a value: the code, and the value read in
+        // the string.
+        assert_eq!(
+            problems(&format!(
+                "<template><code>&quot;a</code>{status}<code>b&quot;</code></template>"
+            )),
+            [
+                (1..5, ProblemKind::Unclosed),
+                (5..6, ProblemKind::NothingRead)
+            ]
+        );
+        // What a code opens and closes itself is no problem.
+        assert_eq!(
+            problems(&format!(
+                "<template>a<code>`x ${{1}}` + &quot;}}&quot; + #{{b: 1}}.b /* }} */</code>{status}c</template>"
+            )),
+            []
+        );
+        // Code text that leaves a string or a comment open across a node:
+        // the node is read in text (FR-AUTO-212).
+        assert_eq!(
+            problems(&format!("&quot;a {status} b&quot;")),
+            [(4..5, ProblemKind::NothingRead)]
+        );
+        assert_eq!(
+            problems(&format!("1 // {status}")),
+            [(6..7, ProblemKind::NothingRead)]
+        );
+    }
+
+    // DR-0074 E2 (the E1 review): an item name is an ASCII name the
+    // scanner reads, or it is refused: generation reads the document as
+    // outside a For each, and import refuses the text.
+    #[test]
+    fn an_item_name_is_an_ascii_name_or_refused() {
+        let inner = "<item field=\"checked\"/> == true";
+        for name in ["t", "_t", "task_2", &"t".repeat(64)] {
+            assert!(is_item_name(name), "{name}");
+            let generated = generate(&document(inner), Some(name));
+            assert_eq!(generated.rhai, format!("{name}.checked == true"));
+            assert_eq!(generated.problems(), []);
+            assert!(import("t.checked", Some(name)).is_ok());
+        }
+        for name in [
+            "",
+            "1t",
+            "t t",
+            "t.x",
+            "x) + y(",
+            "tâche",
+            "t\u{1F600}",
+            "-t",
+            &"t".repeat(65),
+        ] {
+            assert!(!is_item_name(name), "{name}");
+            let generated = generate(&document(inner), Some(name));
+            assert_eq!(generated.rhai, "() == true", "{name}");
+            assert_eq!(
+                generated.problems(),
+                [Problem {
+                    from: 1,
+                    to: 2,
+                    kind: ProblemKind::ItemOutsideForEach
+                }],
+                "{name}"
+            );
+            assert_eq!(import("t.checked", Some(name)), Err(ImportError::ItemName));
+            assert_eq!(
+                import_template("`${t.label}`", Some(name)),
+                Err(ImportError::ItemName)
+            );
+        }
+    }
+
+    // DR-0074 E2 (the E1 review): import refuses text past its bound
+    // before it reads it; the Rhai of the largest document fits it.
+    #[test]
+    fn import_is_bounded_before_it_reads() {
+        let long = "x".repeat(MAX_IMPORT_BYTES + 1);
+        assert_eq!(import(&long, None), Err(ImportError::TooLarge));
+        assert_eq!(import_template(&long, None), Err(ImportError::TooLarge));
+        let (_, walked_long) = walked(|| import(&long, None));
+        assert_eq!(walked_long, 0);
+        // 2,048 carriage returns before a node, each written `${"\r"}`.
+        let returns = document(&format!(
+            "<template>{}{}</template>",
+            "&#xD;".repeat(MAX_TEXT_BYTES),
+            value(STATUS, None)
+        ));
+        assert_eq!(within_limits(&returns), Ok(()));
+        let rhai = generate(&returns, None).rhai;
+        assert!(rhai.len() <= MAX_IMPORT_BYTES, "{}", rhai.len());
+        assert_eq!(import_template(&rhai, None), Ok(Some(returns)));
+    }
+
     // DR-0074 decision 6, FR-AUTO-209: the generated Rhai of every
     // document whose nodes agree with it imports as the document, and
     // Rhai imports as a document that generates it unchanged.
@@ -2005,17 +2346,17 @@ mod tests {
         // FR-AUTO-220: refused, not stripped, where the character is.
         assert_eq!(
             import("a\u{1F600}\u{1}b", None),
-            Err(Forbidden {
+            Err(ImportError::Forbidden(Forbidden {
                 character: '\u{1}',
                 at: 3
-            })
+            }))
         );
         assert_eq!(
             import_template("`\u{FFFE}`", None).map(|_| ()),
-            Err(Forbidden {
+            Err(ImportError::Forbidden(Forbidden {
                 character: '\u{FFFE}',
                 at: 1
-            })
+            }))
         );
     }
 
@@ -2078,5 +2419,25 @@ mod tests {
         assert_eq!(within_limits(&largest), Ok(()));
         let generated = generate(&largest, None);
         assert!(generated.rhai.len() <= 2 * largest.text_bytes() + 180 * largest.nodes());
+        // In a template, a carriage return, or a backslash before a node,
+        // is written as an interpolation of seven bytes (DR-0074, "Settled
+        // with package E1"): 2,048 of them before a node reach the bound of
+        // seven times the text, and stay within it.
+        for character in ["&#xD;", "\\"] {
+            let worst = document(&format!(
+                "<template>{}{}</template>",
+                character.repeat(MAX_TEXT_BYTES),
+                value(STATUS, None)
+            ));
+            assert_eq!(within_limits(&worst), Ok(()));
+            assert_eq!((worst.text_bytes(), worst.nodes()), (MAX_TEXT_BYTES, 1));
+            let rhai = generate(&worst, None).rhai;
+            assert!(rhai.len() >= 7 * MAX_TEXT_BYTES, "{}", rhai.len());
+            assert!(
+                rhai.len() <= 7 * worst.text_bytes() + 180 * worst.nodes(),
+                "{}",
+                rhai.len()
+            );
+        }
     }
 }
