@@ -8,15 +8,15 @@
 //! document that is not read is an answer (`{ "error": … }`). Every input
 //! a writer hands (the field's JSON, stored XML, pasted text) is refused
 //! past 32 KiB before any of it is read, as the format's reader refuses
-//! ([`MAX_INPUT_BYTES`]); the names' types the app hands are bounded too
+//! ([`planrs_richtext::expression::MAX_INPUT_BYTES`]); the names' types the app hands are bounded too
 //! ([`MAX_ENV_BYTES`]). Only types that are not JSON of the language's
 //! types are an error, the caller's mistake.
 
 use planrs_automation::dsl::document::{self, ImportError, is_item_name, value_name};
 use planrs_automation::dsl::{Env, Type};
 use planrs_richtext::expression::{
-    Expression, MAX_INPUT_BYTES, NotUnderstood, PmError, ReadError, from_pm_json, read, to_pm_json,
-    value_attrs, write,
+    Expression, NotUnderstood, PmError, ReadError, from_pm_json, read, to_pm_json, value_attrs,
+    write,
 };
 use serde_json::{Map, Value, json};
 

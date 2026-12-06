@@ -6855,7 +6855,7 @@ mod wasm {
     }
 
     /// DR-0074 decision 9: the field's document checked in the For each
-    /// whose item is named `item` (or outside one) against the names'
+    /// whose item is named `item` (empty outside one) against the names'
     /// types and the type expected, every problem in positions: see
     /// [`crate::expression::check`]. A document past 32 KiB is refused
     /// unread; types that are not the language's throw.
@@ -6868,15 +6868,16 @@ mod wasm {
         pm_json: &str,
         env_json: &str,
         expected_json: &str,
-        item: Option<String>,
+        item: &str,
     ) -> Result<String, JsValue> {
-        crate::expression::check(pm_json, env_json, expected_json, item.as_deref())
+        crate::expression::check(pm_json, env_json, expected_json, item_named(item))
             .map(|answer| answer.to_string())
             .map_err(js_error)
     }
 
     /// DR-0074 decision 7: what can be written at `position` of the
-    /// field's document, and where the caret is: see
+    /// field's document, read in the For each whose item is named `item`
+    /// (empty outside one), and where the caret is: see
     /// [`crate::expression::complete`].
     #[wasm_bindgen(js_name = completeExpressionDocument)]
     #[allow(
@@ -6888,9 +6889,9 @@ mod wasm {
         position: usize,
         env_json: &str,
         expected_json: &str,
-        item: Option<String>,
+        item: &str,
     ) -> Result<String, JsValue> {
-        crate::expression::complete(pm_json, position, env_json, expected_json, item.as_deref())
+        crate::expression::complete(pm_json, position, env_json, expected_json, item_named(item))
             .map(|answer| answer.to_string())
             .map_err(js_error)
     }
@@ -6905,8 +6906,13 @@ mod wasm {
         unreachable_pub,
         reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
     )]
-    pub fn import_expression(text: &str, item: Option<String>, template: Option<bool>) -> String {
-        crate::expression::import(text, item.as_deref(), template == Some(true)).to_string()
+    pub fn import_expression(text: &str, item: &str, template: bool) -> String {
+        crate::expression::import(text, item_named(item), template).to_string()
+    }
+
+    /// A For each's item name as JavaScript hands it: empty outside one.
+    fn item_named(item: &str) -> Option<&str> {
+        (!item.is_empty()).then_some(item)
     }
 
     /// DR-0068 (b): what a string a writer hands reads as under the limits

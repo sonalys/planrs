@@ -329,6 +329,15 @@ export function automationNextRun(automation_json: string, anchor: number | null
 export function checkExpression(expression: string, env_json: string, expected_json: string, call?: boolean | null): string;
 
 /**
+ * DR-0074 decision 9: the field's document checked in the For each
+ * whose item is named `item` (empty outside one) against the names'
+ * types and the type expected, every problem in positions: see
+ * [`crate::expression::check`]. A document past 32 KiB is refused
+ * unread; types that are not the language's throw.
+ */
+export function checkExpressionDocument(pm_json: string, env_json: string, expected_json: string, item: string): string;
+
+/**
  * What can be written at `cursor` (a UTF-16 offset) of an expression:
  * names, the fields of an object, and the functions that take the type
  * before a `.`, as a JSON array (FR-AUTO-048).
@@ -336,10 +345,41 @@ export function checkExpression(expression: string, env_json: string, expected_j
 export function completeExpression(expression: string, cursor: number, env_json: string, expected_json: string): string;
 
 /**
+ * DR-0074 decision 7: what can be written at `position` of the
+ * field's document, read in the For each whose item is named `item`
+ * (empty outside one), and where the caret is: see
+ * [`crate::expression::complete`].
+ */
+export function completeExpressionDocument(pm_json: string, position: number, env_json: string, expected_json: string, item: string): string;
+
+/**
  * The id a create of `name` on the page `page_id` derives (DR-0068
  * (l)): see [`super::derived_property_id`].
  */
 export function derivedPropertyId(page_id: string, name: string): string;
+
+/**
+ * DR-0074 decision 7: the expression field's `ProseMirror` JSON read
+ * as a document, `{ xml, canonical }` (the canonical JSON when it
+ * differs from the field's, `null` when not), or `{ error }`: see
+ * [`crate::expression::from_pm`]. Input past 32 KiB is refused unread.
+ */
+export function expressionFromPm(pm_json: string): string;
+
+/**
+ * DR-0074 decision 7: a stored expression's XML as the field's JSON,
+ * `{ doc }`, or `{ error }` (`tooLarge`, `newer`, `damaged`): see
+ * [`crate::expression::to_pm`]. Input past 32 KiB is refused unread.
+ */
+export function expressionToPm(xml: string): string;
+
+/**
+ * DR-0074 decision 6: pasted Rhai read into a document, as code or,
+ * with `template` true, as a text value; or why nothing is pasted:
+ * see [`crate::expression::import`]. Text past 32 KiB is refused
+ * unread.
+ */
+export function importExpression(text: string, item: string, template: boolean): string;
 
 /**
  * Whether entries' labels live in `text:labels` (DR-0068 5d-1):
@@ -485,10 +525,15 @@ export interface InitOutput {
     readonly automationFunctions: (a: number) => void;
     readonly automationNextRun: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly checkExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly completeExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly completeExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
     readonly createdproperty_id: (a: number, b: number) => void;
     readonly createdproperty_update: (a: number, b: number) => void;
     readonly derivedPropertyId: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly expressionFromPm: (a: number, b: number, c: number) => void;
+    readonly expressionToPm: (a: number, b: number, c: number) => void;
+    readonly importExpression: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly labelsInRoot: () => number;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly pagesById: () => number;
