@@ -121,16 +121,18 @@ describe('ExpressionDocumentField (DR-0074 E3)', () => {
 
   it('says problems a moment after leaving, and withdraws them once fixed (P3a)', async () => {
     noticesState.announcement = null
+    // Read afresh each time (an assignment would narrow it to null).
+    const said = (): string | undefined => noticesState.announcement?.message
     setup(xml('1 +'))
     const field = await loadedExpressionField('If 1')
     await fireEvent.blur(field)
     // Not over what is said of the field focused next.
-    expect(noticesState.announcement).toBeNull()
+    expect(said()).toBeUndefined()
     await vi.advanceTimersByTimeAsync(500)
-    expect(noticesState.announcement?.message).toMatch(/^1 problem: /)
+    expect(said()).toMatch(/^1 problem: /)
     await write(field, ' 2')
     await vi.advanceTimersByTimeAsync(500)
-    expect(noticesState.announcement).toBeNull()
+    expect(said()).toBeUndefined()
   })
 
   it('says the list opening, once (P3a)', async () => {
