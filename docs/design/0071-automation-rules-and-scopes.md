@@ -22,7 +22,7 @@ bytes counted on the document), decision 4 (the scanner learns nothing
 for the change's functions; `old`, `added`, `removed`, and `edited` of a
 value are one node), decision 11 (run errors map through the document's
 span map too), and package T1 (no scanner kinds), and place T2 inside its
-package E2.
+package E4, which first stores shape 2.
 
 ## Context
 

@@ -320,8 +320,9 @@ writer types the closing bracket (DR-0069's `user(` before `@`).
 
 ### 8. The stored shape
 
-Under DR-0070's stored shape 2 and DR-0071's rules, each part that is an
-expression holds its document's canonical XML, and a target holds its
+Under DR-0070's stored shape 2 and DR-0071's rules, first stored by
+package E4, each part that is an expression holds its document's
+canonical XML, and a target holds its
 value node's attributes as JSON (this record's choice 6):
 
 ```json
@@ -414,64 +415,88 @@ value node's attributes as JSON (this record's choice 6):
 
 ### Packages
 
-Each package leaves `main` working; the stored text of shape 1 is read
-and run until package E4.
+Each package leaves `main` working. Stored shape 2 (rules `{ on?, if,
+then }`, each expression a document, no `context`) is first stored by one
+package, **E4**, which brings DR-0070's package 2 and DR-0071's T2 with
+it: a package before E4 stores nothing new (it is dark) or keeps saving
+shape 1, and from E4 on what is stored as shape 2 must read forever, so E4
+freezes the expression format (its manifest append-only) and raises the
+wire version. DR-0070's packages 3–5 and DR-0071's T4, which build the
+editor of shape 2, come after E4.
 
 - **E0** — this record, `FR-AUTO-206`–`FR-AUTO-212` proposed, the notes
   on the requirements they change, and the index rows.
-- **E1 the format and its Rhai** (dark; independent of DR-0071's L1, L2,
-  and T1) — in `planrs-richtext`: the XML layer factored out of `xml.rs`
-  (the rich-text fixtures unchanged), the `expression` module (tree,
-  reader, canonical writer, ProseMirror JSON both ways, `names.json`),
+- **E1 the format and its Rhai** (dark; independent of DR-0071's L2) —
+  in `planrs-richtext`: the XML layer factored out of `xml.rs` (the
+  rich-text fixtures unchanged), the `expression` module (tree, reader,
+  canonical writer, ProseMirror JSON both ways, `names.json`),
   `fixtures/expression/v1/` with its manifest, not yet append-only; in
   `planrs-automation`: `dsl/service/document.rs` (generation, the span
   map, the limits, import, the check that nodes land in code), the
   scanner lifting `user(` and the change's calls for import, and seeded
   never-panic, linear, and round-trip tests (`tests/robustness.rs`).
-  Accepts no requirement; its tests are evidence.
-- **E2 the crate on documents** (DR-0070's package 2 and DR-0071's T2
-  built on it) — check, complete, and run from a document, problems and
-  run errors in positions; the derived values from nodes; stored shape 2's
-  rules read with documents and targets as node attributes, beside shape
-  1's text; the WASM exports (`expressionFromPm`, `expressionToPm`,
-  `checkExpressionDocument`, `completeExpressionDocument`,
-  `importExpression`). Accepts `FR-AUTO-207`, `FR-AUTO-208`,
-  `FR-AUTO-210`, `FR-AUTO-211`, `FR-AUTO-212`; changes `FR-AUTO-112`,
-  `FR-AUTO-113`, `FR-AUTO-114`, `FR-AUTO-122`, `FR-AUTO-123`,
-  `FR-AUTO-152`, `FR-AUTO-174`; replaces `FR-AUTO-124` by `FR-AUTO-211`.
-- **E3 the field binds the document** (DR-0070's package 3 built on it) —
-  the schema of decision 7, the core's conversion, problems and
-  completions in positions, `@` and `#` inserting nodes, paste and copy;
-  `expressionDocument.ts`'s text reading and offset map removed. Until
-  E4, a shape-1 expression is imported when loaded and generated when
-  saved, the old round trip kept at the field's edge for the last time.
-  Accepts `FR-AUTO-209`; changes `FR-AUTO-107`, `FR-AUTO-109`,
-  `FR-AUTO-110`, `FR-AUTO-116`, `FR-AUTO-117`.
-- **E4 documents stored** (with DR-0070's package 6 and DR-0071's T5) —
-  the editor writes shape 2 with documents, shape 1 and its text path
-  removed (the import on loading included), the reset (`FR-AUTO-115`),
-  the wire version raised, and the expression fixtures made append-only.
-  Accepts `FR-AUTO-206`; changes `FR-AUTO-120`, `FR-AUTO-121`,
-  `FR-AUTO-150`.
+  Accepts no requirement; its tests are evidence. It deletes the Rust
+  spike (`document_spike.rs`).
+- **E2 the crate on documents** (dark) — check, complete, and run from a
+  document, problems and run errors in positions (decision 9), the
+  derived values from nodes, and the WASM exports (`expressionFromPm`,
+  `expressionToPm`, `checkExpressionDocument`,
+  `completeExpressionDocument`, `importExpression`). Nothing is stored as
+  a document: shape 1's text is checked and run as before. Accepts no
+  requirement; its tests are evidence.
+- **E3 the field binds the document** — the schema of decision 7, the
+  core's conversion, problems and completions in positions, `@` inserting
+  a `user` node, paste and copy; `expressionDocument.ts`'s text reading and
+  offset map removed. What is stored is still shape 1: a shape-1
+  expression is imported when loaded and generated when saved, the old
+  round trip kept at the field's edge for shape 1 until DR-0070's package 6
+  removes shape 1. Shape 1 names values by variables, not chips, so `#`
+  waits for DR-0070's package 3. Accepts `FR-AUTO-209`, `FR-AUTO-210`;
+  changes `FR-AUTO-107`, `FR-AUTO-109`, `FR-AUTO-110`.
+- **E4 shape 2** (one package with DR-0070's package 2 and DR-0071's T2)
+  — the core reads, checks, runs, and stores shape 2: T2's rules and runs,
+  each part of a rule a document, targets as their node's attributes, and
+  the values derived from nodes (DR-0070's package 2); the web model reads
+  and writes it; the expression fixtures made append-only; the wire
+  version raised. An automation stored as shape 2 opens and saves as shape
+  2, each field binding its document; one stored as shape 1 still opens,
+  runs, and saves as shape 1, through E3's import and generation. A new
+  automation is created as shape 2 from DR-0070's package 3, when the
+  editor can name a value in it, and as shape 1 until then. Accepts
+  `FR-AUTO-206`, `FR-AUTO-207`, `FR-AUTO-208`, `FR-AUTO-211`,
+  `FR-AUTO-212`; changes `FR-AUTO-112`, `FR-AUTO-113`, `FR-AUTO-114`,
+  `FR-AUTO-122`, `FR-AUTO-123`, `FR-AUTO-150`, `FR-AUTO-152`,
+  `FR-AUTO-174`; replaces `FR-AUTO-124` by `FR-AUTO-211`.
+- **After E4** — DR-0071's T3 and T3b; DR-0070's package 3 (`#` inserts
+  a `value` node; a new automation is created as shape 2), package 4
+  (targets pick values, stored as their node's attributes), and package 5
+  (a text value is a `template`; the switch is generation one way and
+  import the other), and DR-0071's T4 (rule cards whose fields bind
+  documents). These change `FR-AUTO-116`, `FR-AUTO-117`, `FR-AUTO-120`,
+  and `FR-AUTO-121` as their notes say.
+- **Last, DR-0070's package 6 with DR-0071's T5** — shape 1 and its text
+  path removed from Rust and the web (E3's import on loading and
+  generation on saving included), what is still stored as shape 1 reset
+  (`FR-AUTO-115`), and the old triggers removed.
 
 **How it reorders DR-0070 and DR-0071.**
 
 | Package | Before | With this record |
 | --- | --- | --- |
-| DR-0070 2 (derivation, web model) | scan the stored text | inside E2: values from nodes; shape 2 born with documents |
-| DR-0070 3 (the field's `#` chips) | a TypeScript scanner on the shared cases, chips in the text | after E3, on its schema: `#` inserts a `value` node; no TypeScript scanner |
-| DR-0070 4 (targets pick values) | a target's chip name | after E3: a target is a node's attributes |
-| DR-0070 5 (text values, the switch) | escaped Rhai, opened as text when written so | after E3: a `template`; the switch is generation one way and import the other |
-| DR-0070 6 ("What" removed, the reset) | shape 1 dropped | with E4 |
+| DR-0070 2 (derivation, web model) | scan the stored text; shape 2 read beside shape 1 | inside E4: values from nodes; shape 2 first read and stored there |
+| DR-0070 3 (the field's `#` chips) | a TypeScript scanner on the shared cases, chips in the text | after E4, on E3's schema: `#` inserts a `value` node, and a new automation is created as shape 2; no TypeScript scanner |
+| DR-0070 4 (targets pick values) | a target's chip name | after E4: a target is its node's attributes |
+| DR-0070 5 (text values, the switch) | escaped Rhai, opened as text when written so | after E4: a `template`; the switch is generation one way and import the other |
+| DR-0070 6 ("What" removed, the reset) | shape 1 dropped | last, with T5: shape 1, its text path, and E3's round trip removed; the reset |
 | DR-0071 T1 (headers and scope) | the scanner and shared cases learn `added(`, `removed(`, `edited(`, `old(<item>.<field>)` | best after E1: no scanner kinds; `header.rs` and the scope check read the generated Rhai, and a `value` with `of` is checked by its node |
-| DR-0071 T2 (rules and runs) | rules hold Rhai text; run errors mapped through the rewrite | inside E2: rules hold documents; run errors through the rewrite and the span map |
-| DR-0071 T3, T3b, L1, L2 | — | unchanged: they read the generated Rhai |
-| DR-0071 T4 (the editor's cards) | — | after E3: its fields bind documents |
-| DR-0071 T5 (old triggers removed) | — | with E4 |
+| DR-0071 T2 (rules and runs) | rules hold Rhai text; run errors mapped through the rewrite | inside E4: rules hold documents; run errors through the rewrite and the span map |
+| DR-0071 T3, T3b | — | after E4, which brings the rules they need; they read the generated Rhai |
+| DR-0071 L1 (merged), L2 | — | unchanged: they read the generated Rhai |
+| DR-0071 T4 (the editor's cards) | — | after E4, beside DR-0070's 3–5: its fields bind documents |
+| DR-0071 T5 (old triggers removed) | — | last, with DR-0070's 6 |
 
-The order: E0; E1 (beside L1 and L2); T1; E2 with DR-0070's 2 and T2; T3
-and T3b; E3 with DR-0070's 3; DR-0070's 4 and T4; DR-0070's 5; E4 with
-DR-0070's 6 and T5.
+The order: E0; E1 (beside L2); T1; E2; E3; E4 with DR-0070's 2 and T2;
+T3 and T3b; DR-0070's 3, 4, and 5, and T4; DR-0070's 6 with T5.
 
 ## Proof of concept
 
@@ -583,8 +608,9 @@ The design holds; nothing the spike found asks for another one.
   stored expression and Rhai, whose bytes and span map must stay
   deterministic. The scanner stays, for import and to check that nodes
   land in code. Stored definitions are XML inside JSON strings, harder to
-  read raw than a Rhai line; the listing is the readable form. Until E4,
-  the field keeps the text round trip at its edge for shape 1. A Rhai
+  read raw than a Rhai line; the listing is the readable form. Until
+  DR-0070's package 6 removes shape 1, the field keeps the text round trip
+  at its edge for it. A Rhai
   error message names generated names that the run must rename.
 - **Invariants** — What is stored is a document of the expression format;
   the Rhai is generated from it, never stored. A value's name is never
