@@ -1737,7 +1737,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   function focusInitialSelection(): void {
     const current = editor
     if (!current || current.isDestroyed || !initialSelection) return
-    // Tiptap keeps a selection inside the content.
+    // Tiptap's `setTextSelection` clamps both ends into the content.
     current
       .chain()
       .focus()
@@ -5006,8 +5006,10 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
                         sharedMisfit(sharedText, sharedSchema) !== null,
                     ),
                   // An editor taking over from another (a label moved to
-                  // its root by its first edit) goes on at its caret.
-                  onFirstRender: () => focusInitialSelection(),
+                  // its root by its first edit) goes on at its caret. The
+                  // binding renders while the editor is being built, before
+                  // `editor` is set and the view may dispatch.
+                  onFirstRender: () => queueMicrotask(focusInitialSelection),
                 },
               }),
               collaborationCaret(collaboration, flowMode),
