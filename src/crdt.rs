@@ -6301,6 +6301,20 @@ mod wasm {
         super::PAGES_BY_ID
     }
 
+    /// Whether entries' labels live in `text:labels` (DR-0068 5d-1):
+    /// [`super::LABELS_IN_ROOT`], off until 5d-2. While it holds, the
+    /// web's label editor binds a label's `doc` and the page's history
+    /// holds the labels root; until then, both stay as they were.
+    #[wasm_bindgen(js_name = labelsInRoot)]
+    #[must_use]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn labels_in_root() -> bool {
+        super::labels_in_root()
+    }
+
     /// The id a create of `name` on the page `page_id` derives (DR-0068
     /// (l)): see [`super::derived_property_id`].
     #[wasm_bindgen(js_name = derivedPropertyId)]
