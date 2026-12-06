@@ -93,7 +93,7 @@ the user approved it:
 
 The behavior is specified in
 [`automations.spec.md`](../../crates/planrs-automation/automations.spec.md)
-(`FR-AUTO-206`–`FR-AUTO-212`, proposed, and notes on the requirements they
+(`FR-AUTO-206`–`FR-AUTO-214`, proposed, and notes on the requirements they
 change).
 
 ## Decision
@@ -178,16 +178,18 @@ change of meaning takes `v="2"`.
   expression `<expression v="1"/>`), adjacent texts merged, no empty
   text; `v="1"` is the root's one attribute. A `code` holding only one
   `value` is spelled as that `value`, since both give the same Rhai.
-- **Total and tolerant.** The reader is DR-0068 (b)'s: linear, never
-  recursing, never panicking, all or nothing. A string that is no
-  well-formed `expression` document, malformed XML included, is Rhai
-  source: it reads as a document of one code text, nothing lifted from it.
-  A well-formed `expression` of another version, or one holding an element
-  or an attribute the format does not list, or an id that is no UUID in
-  lower case, is **not understood**: it is kept and spelled back as it
-  was, never generated, and its automation is not run (`FR-AUTO-002`,
-  DR-0062: never run half understood), listed as written by a newer app
-  (`FR-AUTO-208`).
+- **Total, and documents only.** The reader is DR-0068 (b)'s: linear,
+  never recursing, never panicking, all or nothing. Shape 2 holds
+  documents only: a string there that is no well-formed `expression`
+  document, malformed XML and plain Rhai included, is **not
+  understood**, as is a well-formed `expression` of another version, or
+  one holding an element or an attribute the format does not list, or an
+  id that is no UUID in lower case. What is not understood is kept and
+  spelled back as it was, never generated, and its automation is not run
+  (`FR-AUTO-002`, DR-0062: never run half understood), listed as written
+  by a newer app (`FR-AUTO-208`). There is no fallback that reads a stored
+  string as Rhai source: reading Rhai into a document is import (decision
+  6), for a paste, for the field's lifting, and for shape 1's text.
 - **Bounded.** A document's input is refused past 16 KiB before it is
   read; what it holds is bounded by decision 5.
 
@@ -236,12 +238,21 @@ completer, the header's grammar, and the runner read, with a span map:
   positions of its ends: inside a linear entry at the same offset, inside a
   whole entry at the node's start for a start and its end for an end. A
   problem whose range is exactly a node's is that node's.
-- **A node must land in code.** A node inside a Rhai string, a template's
-  text, or a comment of the code around it would generate a name inside
-  text, which reads nothing. One pass of the existing scanner over the
-  generated Rhai finds every chip and user call in code; a node whose
-  generated range it does not find is a problem at the node
-  (`FR-AUTO-212`). The scanner checks; it no longer derives.
+- **Nodes and code agree, both ways.** One pass of the scanner over the
+  generated Rhai finds, in code, every chip and every call of `old(`,
+  `added(`, `removed(`, `edited(`, and `user(`. Each node's generated
+  range must be exactly one of them: a node inside a Rhai string, a
+  template's text, or a comment would generate a name inside text, which
+  reads nothing, and is a problem at the node (`FR-AUTO-212`). And each
+  one found must be exactly one node's range: a chip's name, a
+  `user("<id>")`, or a call of `old(` written as code text, `old(` typed
+  around a picked value included, spells a node without being one, and is
+  a problem at its place (`FR-AUTO-213`). So a document has one way to
+  hold each node, and the values derived from its nodes are all the values
+  its Rhai reads. The field lifts text spelling a node as the writer types
+  (decision 6), so the problem is seen only where no lift can be made
+  (`old (#X)` with a space, `user(status)`). The scanner checks; it no
+  longer derives.
 - **What stays on the generated Rhai.** `to_run`'s rewrites (`truthy(…)`,
   a `sum`'s zero, a plugin call) and DR-0071's hidden names run on the
   generated Rhai, and their own map of edits composes with the span map, so
@@ -273,12 +284,20 @@ document by the scanner of DR-0070, extended with what it lifts:
   one with `of`) a `value`, and each other `${…}` a `code` of what it
   holds; anything else is no template.
 
-Import is the only path that lifts: loading a stored document, showing
-one, and the listing never scan. The TypeScript reader goes, and the
-scanner's shared cases are Rust's alone. Text that spells a node (a
-`user("<id>")` typed by hand, `old(` before a picked value) generates the
-same Rhai and is accepted as it is; the field lifts what it can when the
-writer types the closing bracket (DR-0069's `user(` before `@`).
+Import is the only path that lifts, and it reads only Rhai that is not
+stored as shape 2: a paste, the field's lifting, and shape 1's text (E3,
+until DR-0070's package 6 removes shape 1). Loading a stored document,
+showing one, and the listing never scan. The TypeScript reader goes, and
+the scanner's shared cases are Rust's alone.
+
+**Lifting as the writer types** (this record's choice 9). Text that spells
+a node is a problem (decision 4), so the field lifts it when it is
+complete: when the writer types the closing bracket of `user("<id>")` or
+of `old(`, `added(`, `removed(`, or `edited(` around a value alone, or the
+last character of a chip's name, the core imports the code text around
+the caret and the field replaces what spells a node with the node, in the
+same undo step as the character typed (DR-0069's `user(` before `@`,
+generalised; `FR-AUTO-214`).
 
 ### 7. The field binds the document
 
@@ -405,13 +424,16 @@ value node's attributes as JSON (this record's choice 6):
    KiB of input (decisions 2 and 5).
 6. **A target as its value node's attributes in JSON**, not a document of
    one node (decision 8).
-7. **Tolerance**: a string that is no expression document is Rhai source;
-   an expression of another version or holding what the format does not
-   list is kept and not run (decision 2).
+7. **Documents only in shape 2**: a string there that is no expression
+   document, an expression of another version, or one holding what the
+   format does not list, is kept and not run; no stored string is read as
+   Rhai source, which import reads only from a paste, the field's lifting,
+   and shape 1 (decisions 2 and 6).
 8. **Positions are ProseMirror's** of the field's document, computed by
    the core (decision 3).
-9. **Text spelling a node is accepted** as the Rhai it is and lifted only
-   on paste, on import, and as the writer types (decision 6).
+9. **Text spelling a node is a problem** at its place, and the field
+   lifts it into the node as the writer types, so a document holds each
+   node one way (decisions 4 and 6).
 
 ### Packages
 
@@ -424,7 +446,7 @@ freezes the expression format (its manifest append-only) and raises the
 wire version. DR-0070's packages 3–5 and DR-0071's T4, which build the
 editor of shape 2, come after E4.
 
-- **E0** — this record, `FR-AUTO-206`–`FR-AUTO-212` proposed, the notes
+- **E0** — this record, `FR-AUTO-206`–`FR-AUTO-214` proposed, the notes
   on the requirements they change, and the index rows.
 - **E1 the format and its Rhai** (dark; independent of DR-0071's L2) —
   in `planrs-richtext`: the XML layer factored out of `xml.rs` (the
@@ -451,7 +473,8 @@ editor of shape 2, come after E4.
   expression is imported when loaded and generated when saved, the old
   round trip kept at the field's edge for shape 1 until DR-0070's package 6
   removes shape 1. Shape 1 names values by variables, not chips, so `#`
-  waits for DR-0070's package 3. Accepts `FR-AUTO-209`, `FR-AUTO-210`;
+  waits for DR-0070's package 3. Accepts `FR-AUTO-209`, `FR-AUTO-210`,
+  `FR-AUTO-214`;
   changes `FR-AUTO-107`, `FR-AUTO-109`, `FR-AUTO-110`.
 - **E4 shape 2** (one package with DR-0070's package 2 and DR-0071's T2)
   — the core reads, checks, runs, and stores shape 2: T2's rules and runs,
@@ -464,7 +487,7 @@ editor of shape 2, come after E4.
   automation is created as shape 2 from DR-0070's package 3, when the
   editor can name a value in it, and as shape 1 until then. Accepts
   `FR-AUTO-206`, `FR-AUTO-207`, `FR-AUTO-208`, `FR-AUTO-211`,
-  `FR-AUTO-212`; changes `FR-AUTO-112`, `FR-AUTO-113`, `FR-AUTO-114`,
+  `FR-AUTO-212`, `FR-AUTO-213`; changes `FR-AUTO-112`, `FR-AUTO-113`, `FR-AUTO-114`,
   `FR-AUTO-122`, `FR-AUTO-123`, `FR-AUTO-150`, `FR-AUTO-152`,
   `FR-AUTO-174`; replaces `FR-AUTO-124` by `FR-AUTO-211`.
 - **After E4** — DR-0071's T3 and T3b; DR-0070's package 3 (`#` inserts
