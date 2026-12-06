@@ -280,6 +280,11 @@ POSTGRES_PASSWORD=$password
 # Encrypts the secret settings of plugins (API keys) in the database. Back it
 # up with the database: without it, those settings cannot be read again.
 PLANRS_SECRET_KEY=$secret_key
+
+# on lets an administrator install WebAssembly plugins from signed indexes, in
+# Settings → Plugins (the README shows how to try the weather plugin). Apply a
+# change with: docker compose up -d
+PLANRS_PLUGINS=off
 EOF
 }
 
@@ -322,8 +327,8 @@ services:
       #
       # Encrypts plugin secrets; set in .env.
       PLANRS_SECRET_KEY: ${PLANRS_SECRET_KEY:-}
-      # Let administrators install WebAssembly plugins from signed indexes:
-      # PLANRS_PLUGINS: "on"
+      # WebAssembly plugins from signed indexes: PLANRS_PLUGINS=on in .env.
+      PLANRS_PLUGINS: ${PLANRS_PLUGINS:-off}
       #
       # Single sign-on (OpenID Connect) and every other setting:
       # https://github.com/sonalys/planrs#configuration

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "planrs examples",
+  "plugins": [
+    {
+      "id": "planrs-examples.weather",
+      "name": "Weather",
+      "summary": "The weather now and a forecast for any place, from Open-Meteo.",
+      "publisher": "planrs examples",
+      "homepage": "https://open-meteo.com",
+      "license": "MIT",
+      "versions": [
+        {
+          "version": "0.1.0",
+          "url": "../index/weather-0.1.0.wasm",
+          "sha256": "60a337b16158c9169e075a8a835ebc7ed61b94632a922a2f4b86e4aaa28a38d6",
+          "size": 160262,
+          "host": "planrs:plugin@0.1.0"
+        }
+      ]
+    }
+  ]
+}

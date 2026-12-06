@@ -291,6 +291,14 @@ the document, is [DR-0073](../../docs/design/0073-automations-call-plugins.md).
 - The example index (`plugins/index/index.json`, its `.sig`, and the weather
   plugin's file) is signed with a development key whose public half is in
   `plugins/index/README.md`; read it with `PLANRS_PLUGIN_FILE_INDEXES=on`.
+- The published index (`plugins/published/index.json` and its `.sig`) names
+  the same weather file (`../index/weather-0.1.0.wasm`) and is signed with a
+  key whose secret half is kept outside every repository; the README installs
+  it over `https://` from the repository's raw GitHub URL with its public
+  key. `make plugins-publish` signs it again;
+  `crates/planrs-plugins/tests/index.rs`
+  (`the_published_index_verifies_and_names_the_weather_file_over_https`)
+  fails when it is not signed or no longer names the file.
 
 ## Running-app check (2026-12-04)
 

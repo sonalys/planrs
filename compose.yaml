@@ -5,6 +5,14 @@ services:
       context: .
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-planrs}:${POSTGRES_PASSWORD:-planrs_dev}@postgres:5432/${POSTGRES_DB:-planrs}
+      # WebAssembly plugins (DR-0072): set PLANRS_PLUGINS=on in .env to let an
+      # administrator install them from signed indexes (README → Plugins).
+      PLANRS_PLUGINS: ${PLANRS_PLUGINS:-off}
+      # Encrypts plugin secrets (API keys); `openssl rand -hex 32`, kept in
+      # .env and backed up with the database.
+      PLANRS_SECRET_KEY: ${PLANRS_SECRET_KEY:-}
+      # Development only: also read `file:` indexes, such as plugins/index/.
+      PLANRS_PLUGIN_FILE_INDEXES: ${PLANRS_PLUGIN_FILE_INDEXES:-off}
       # Uncomment to export OpenTelemetry traces and logs through Grafana Alloy.
       # The app must share a Docker network with Alloy, and Alloy must expose
       # an OTLP/gRPC receiver on 4317.
