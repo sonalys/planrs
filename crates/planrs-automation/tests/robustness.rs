@@ -1600,3 +1600,159 @@ fn import_and_the_check_cost_a_bounded_multiple_of_their_text() {
         assert!(ratios[2] <= ratios[0] + 2, "{name}: {ratios:?}");
     }
 }
+
+/// Pieces of a header (DR-0071 decision 2), beside [`PASTE`]'s.
+const HEADER: &[&str] = &[
+    ".changed",
+    ".added",
+    ".removed",
+    ".checked",
+    ".owner",
+    ", ",
+    "schedule(\"0 9 * * *\"",
+    "schedule(\"x\"",
+    "every(",
+    "at(\"2026-12-24 10:00\"",
+    "at(\"1999-01-01 00:00\"",
+    "time.minute",
+    "time.week",
+    "30 * ",
+    "7 * ",
+    "time.duration(\"90m\")",
+    ", \"Europe/Lisbon\"",
+    ", \"Mars/Olympus\"",
+    ")",
+    "now < ",
+    "today",
+];
+
+fn header_text(rng: &mut Rng) -> String {
+    (0..rng.below(16))
+        .map(|_| {
+            if rng.chance(60) {
+                *rng.pick(HEADER)
+            } else {
+                *rng.pick(PASTE)
+            }
+        })
+        .collect()
+}
+
+// NFR-AUTO-002, DR-0071 package T1: any header, as Rhai or as a document,
+// is read; any document is checked, completed, and read in any rule, the
+// For each's items from any list; none of it panics, and every problem
+// lies within the document.
+#[test]
+fn headers_and_rules_never_stop_the_checker() {
+    use planrs_automation::dsl::document::{
+        check_rule_document, complete_rule_document, generate, import, value_name,
+    };
+    use planrs_automation::dsl::header::{HeaderContext, check_header, read_header};
+    use planrs_automation::dsl::reads::reads_document;
+    use planrs_automation::dsl::scope::{FORMULA, Rule, origin_of};
+    use planrs_automation::plugins::PluginCatalog;
+    use planrs_richtext::expression::{ValueAt, ValueNode};
+    const ID: &str = "0190a000-0000-7000-8000-00000000a001";
+    let named = |at: ValueAt| {
+        value_name(&ValueNode {
+            doc: ID.to_owned(),
+            at,
+            of: None,
+        })
+    };
+    let mut values = env();
+    let list = values.get("tasks").cloned().unwrap_or(dsl::Type::Any);
+    let property = named(ValueAt::Property {
+        property: ID.to_owned(),
+    });
+    let block = named(ValueAt::Block {
+        block: ID.to_owned(),
+    });
+    values.insert(property.clone(), dsl::Type::String);
+    values.insert(block.clone(), list);
+    values.insert(
+        named(ValueAt::Field {
+            block: ID.to_owned(),
+            field: "checked".to_owned(),
+        }),
+        dsl::Type::Boolean,
+    );
+    values.insert(PASTE[0].to_owned(), dsl::Type::Dict);
+    values.insert(PASTE[1].to_owned(), dsl::Type::List { item: None });
+    let catalog = PluginCatalog::default();
+    quiet_findings();
+    let mut rng = Rng(0x5eed_1234_abcd_0071);
+    let mut findings = Vec::new();
+    for _ in 0..rounds(3_000) {
+        let text = header_text(&mut rng);
+        let context = HeaderContext {
+            env: &values,
+            page: if rng.chance(80) { ID } else { "elsewhere" },
+            now: *rng.pick(TIMES),
+        };
+        contained(
+            &mut findings,
+            || format!("header {text:?}"),
+            || {
+                let length = text.encode_utf16().count();
+                let read = read_header(&text, context);
+                for diagnostic in &read.diagnostics {
+                    assert!(diagnostic.from <= diagnostic.to && diagnostic.to <= length);
+                }
+                let document = import(&text, None).unwrap();
+                let checked = check_header(&document, context);
+                if let Some(header) = &checked.header {
+                    assert!(!header.events.is_empty() && header.events.len() <= 8);
+                    let _ = header.rule();
+                }
+            },
+        );
+        let item = rng.chance(50).then_some("t");
+        let document = if rng.chance(50) {
+            let clean = rng.chance(50);
+            random_document(&mut rng, clean)
+        } else {
+            import(&header_text(&mut rng), item).unwrap_or_default()
+        };
+        let list = header_text(&mut rng);
+        let rule = match rng.below(4) {
+            0 => FORMULA,
+            1 => Rule {
+                scope: Some(block.clone()),
+                item: origin_of(&list),
+                ..Rule::default()
+            },
+            2 => Rule {
+                scope: Some(property.clone()),
+                schedule: rng.chance(50),
+                zoned: rng.chance(50),
+                ..Rule::default()
+            },
+            _ => Rule {
+                schedule: true,
+                zoned: true,
+                ..Rule::default()
+            },
+        };
+        let mut env = values.clone();
+        env.insert("t".to_owned(), dsl::Type::Any);
+        contained(
+            &mut findings,
+            || format!("rule {rule:?} on {document:?} in {item:?}"),
+            || {
+                let end = generate(&document, item)
+                    .spans
+                    .last()
+                    .map_or(1, |span| span.positions.end.max(1));
+                let found = check_rule_document(&document, item, &env, None, &catalog, &rule);
+                for diagnostic in &found.diagnostics {
+                    assert!(diagnostic.from <= diagnostic.to && diagnostic.to <= end, "{diagnostic:?}");
+                }
+                let _ = complete_rule_document(&document, item, end, &env, None, &catalog, &rule);
+                let _ = reads_document(&document, item, Some(&block));
+                let _ = rule.item_write();
+            },
+        );
+    }
+    report(&findings);
+}

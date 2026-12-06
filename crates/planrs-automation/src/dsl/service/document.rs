@@ -2012,6 +2012,32 @@ mod tests {
                 format!("<template>a<code>&quot;\\\\&quot;</code>{status}</template>"),
                 None,
             ),
+            // DR-0071 package T1: a lambda's item read as it was is code,
+            // no node (the checker's tree reads it); the For each's item
+            // written so is text spelling a node (FR-AUTO-213).
+            (
+                "a lambda's item read as it was spells no node",
+                format!(
+                    "<value doc=\"{DOC}\" block=\"{TASKS}\"/>.any(|r| old(r.checked) != r.{col})"
+                ),
+                Some("t"),
+            ),
+            (
+                "the For each's item read as it was in text spells a node",
+                "old(t.checked) || old(r.label)".to_owned(),
+                Some("t"),
+            ),
+            // DR-0071 package T1: a header, its events' nodes and its
+            // schedule's arguments, for the header's field.
+            (
+                "a header",
+                format!(
+                    "<value doc=\"{DOC}\" block=\"{TASKS}\"/>.checked.changed, \
+                     <value doc=\"{DOC}\" block=\"{TASKS}\"/>.{col}.changed, \
+                     schedule(&quot;0 9 * * 1-5&quot;, &quot;Europe/Lisbon&quot;)"
+                ),
+                None,
+            ),
         ]
     }
 
