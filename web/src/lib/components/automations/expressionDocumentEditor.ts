@@ -11,7 +11,7 @@
  * which the field loads when it first mounts.
  */
 import { Editor, Extension } from '@tiptap/core'
-import { history, redo, undo } from '@tiptap/pm/history'
+import { closeHistory, history, redo, undo } from '@tiptap/pm/history'
 import { Fragment, type Node as ProseMirrorNode, type Schema, Slice } from '@tiptap/pm/model'
 import { type EditorState, Plugin, PluginKey, TextSelection, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
@@ -100,6 +100,20 @@ export interface ExpressionDocumentEditor {
    * `user(` written right before it and the `)` right after it taken in.
    */
   insertUser(from: number, to: number, id: string): void
+  /**
+   * `#` and the words written after it, right before the caret, where `#`
+   * picks a value (`FR-AUTO-116`): in code or a text value's text, never in
+   * a string or a comment. `column` when the `#` is right after a `.` in
+   * code, where it picks a row's field, with the value node before the `.`.
+   */
+  valueQuery(): ValueQuery | null
+  /**
+   * The node `type` in place of `from..to` (the `#` and its query), in one
+   * undo step: an `old(` written right before it, and the `)` right after,
+   * taken in as `of="old"`; in a text value, a node it cannot hold inside
+   * a `code`.
+   */
+  insertValue(from: number, to: number, type: 'value' | 'item' | 'column', attrs: Record<string, string>): void
   /** A completion written: its text read as a paste is, its nodes lifted. */
   acceptCompletion(completion: Completion): void
   /** Draws each node with the current names. */
@@ -107,6 +121,17 @@ export interface ExpressionDocumentEditor {
   setAttributes(attributes: ExpressionAttributes): void
   focus(): void
   destroy(): void
+}
+
+/** Where `#` is written, and what it picks there. */
+export interface ValueQuery {
+  from: number
+  to: number
+  query: string
+  /** A row's field, right after a `.` in code. */
+  column: boolean
+  /** The attributes of the `value` node right before that `.`, if one is. */
+  before: Readonly<Record<string, unknown>> | null
 }
 
 /** A transaction that sets the document from outside: no `onChange`. */
@@ -767,6 +792,47 @@ export function createExpressionDocumentEditor(
       const end = call && state.doc.textBetween(to, Math.min(to + 1, state.doc.content.size)) === ')' ? to + 1 : to
       const node = state.schema.nodes.user.create({ id })
       const tr = state.tr.replaceWith(start, end, node)
+      tr.setSelection(TextSelection.create(tr.doc, start + node.nodeSize))
+      view.dispatch(tr.scrollIntoView())
+    },
+    valueQuery() {
+      const { state } = editor
+      const { $head, empty } = state.selection
+      if (!empty || !$head.parent.isTextblock) return null
+      const before = $head.parent.textBetween(0, $head.parentOffset, null, '￼')
+      // Words, one space apart: a space after the last ends the query.
+      const found = /#((?:[\p{L}\p{N}_:-]+(?: [\p{L}\p{N}_:-]+)*)?)$/u.exec(before)
+      if (!found) return null
+      const from = $head.pos - found[0].length
+      // Where the `#` is typed: code, or a text value's text (the core's).
+      const place = completedAt(state.doc, from)?.place
+      if (place !== 'code' && place !== 'template') return null
+      const column = place === 'code' && before.slice(0, before.length - found[0].length).endsWith('.')
+      const node = column ? state.doc.resolve(from - 1).nodeBefore : null
+      return {
+        from,
+        to: $head.pos,
+        query: found[1] ?? '',
+        column,
+        before: node?.type.name === 'value' ? node.attrs : null,
+      }
+    },
+    insertValue(from, to, type, attrs) {
+      const { state, view } = editor
+      const $from = state.doc.resolve(from)
+      const before = $from.parent.textBetween(0, $from.parentOffset, null, '￼')
+      // `old(#Status)` is the node with `of="old"`: `old(` is not written twice.
+      const old = type !== 'column' && /(?:^|[^\p{L}\p{N}_.])old\($/u.test(before)
+      const start = old ? from - 'old('.length : from
+      const end = old && state.doc.textBetween(to, Math.min(to + 1, state.doc.content.size)) === ')' ? to + 1 : to
+      const atom = state.schema.nodes[type].create(old ? { ...attrs, of: 'old' } : attrs)
+      // A text value holds a value and an item; anything else in a `code`.
+      const $start = state.doc.resolve(start)
+      const node = $start.parent.canReplaceWith($start.index(), $start.index(), atom.type)
+        ? atom
+        : state.schema.nodes.code.create(null, atom)
+      // Its own undo step, apart from the `#` and the query typed before it.
+      const tr = closeHistory(state.tr).replaceWith(start, end, node)
       tr.setSelection(TextSelection.create(tr.doc, start + node.nodeSize))
       view.dispatch(tr.scrollIntoView())
     },

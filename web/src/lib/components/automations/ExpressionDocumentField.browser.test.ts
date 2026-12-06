@@ -1,13 +1,15 @@
 import type { Editor } from '@tiptap/core'
 import { TextSelection } from '@tiptap/pm/state'
-import { cleanup, render, screen } from '@testing-library/svelte'
+import { cleanup, render, screen, within } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import { userEvent } from 'vitest/browser'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { type ExpressionPmNode, expressionXmlFromPm, initWasm } from '@/lib/api/wasm'
+import type { PageVariable } from '@/lib/models/automations'
 import { userId } from '@/lib/models/ids'
 import vectorsText from '../../../../../crates/planrs-automation/tests/document-vectors.json?raw'
 import ExpressionDocumentField from './ExpressionDocumentField.svelte'
+import type { ExpressionValues } from './expressionValues'
 
 /*
  * DR-0074 decisions 3 and 7 (package E3) in Chromium: what jsdom cannot
@@ -304,5 +306,53 @@ describe('the field hardened before it is mounted (DR-0074 P3a)', () => {
     await settle(600)
     expect((field.getAttribute('aria-describedby') ?? '').split(' ')).toHaveLength(2)
     expect(field).toHaveAttribute('aria-invalid', 'true')
+  })
+
+  // FR-AUTO-116 (DR-0070 package 3): typed `#`, a value picked from the
+  // list as a node; "Browse all values…" picks from the value tree, and the
+  // focus and caret come back to the field right after the node.
+  it('`#` picks a value as a node, from the list or the whole tree (FR-AUTO-116)', async () => {
+    const status: PageVariable = {
+      key: 'status',
+      label: 'Status',
+      description: 'Page property',
+      path: ['Properties'],
+      name: 'Status',
+      handle: { kind: 'property', name: 'Status', type: 'string', source: { kind: 'property', label: 'Status' } },
+    }
+    const values: ExpressionValues = {
+      values: [
+        { node: 'value', attrs: { doc: DOC, property: STATUS }, name: 'Status', path: ['Properties'], type: 'string', key: 'status' },
+      ],
+      columns: [],
+      variables: [status],
+    }
+    const { onchange } = mount('', { values })
+    const field = await loaded()
+    await userEvent.click(field)
+    await userEvent.keyboard('#St')
+    const list = await screen.findByRole('listbox', { name: 'Values' })
+    expect(within(list).getAllByRole('option').map((option) => option.textContent?.trim())).toEqual([
+      expect.stringMatching(/^#Status/),
+      'Browse all values…',
+    ])
+    await userEvent.keyboard('{Enter}')
+    await vi.waitFor(() => expect(onchange).toHaveBeenLastCalledWith(xml(VALUE(DOC))))
+    expect(field.querySelector('[data-expression="value"]')?.textContent).toBe('#Status')
+
+    await userEvent.keyboard(' == #')
+    await screen.findByRole('listbox', { name: 'Values' })
+    // Up from the first option: the last, "Browse all values…".
+    await userEvent.keyboard('{ArrowUp}{Enter}')
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.fill(within(dialog).getByRole('searchbox'), 'Status')
+    await userEvent.click(within(dialog).getByRole('treeitem', { name: /^Status/ }))
+    await userEvent.click(within(dialog).getByRole('button', { name: /^Pick/ }))
+    await vi.waitFor(() => expect(document.activeElement).toBe(field))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(onchange).toHaveBeenLastCalledWith(xml(`${VALUE(DOC)} == ${VALUE(DOC)}`))
+    // The caret right after the node picked: typing goes on there.
+    await userEvent.keyboard(' ')
+    await vi.waitFor(() => expect(onchange).toHaveBeenLastCalledWith(xml(`${VALUE(DOC)} == ${VALUE(DOC)} `)))
   })
 })

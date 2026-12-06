@@ -1023,6 +1023,15 @@ then they stand as written.
   *With DR-0074, DR-0070's package 3 comes after DR-0074's package E4,
   and picking one inserts a `value` node, with `of="old"` in place of an
   `old(` written before the `#`.*
+  *DR-0070 package 3 landed dark on the document field (DR-0074 "Settled
+  with DR-0070 package 3's `#`"): `#` in code and a text value's text lists
+  the values (`expressionValues.ts`), a For each's item fields as `item`
+  nodes, columns after a `.` as `column` nodes, and "Browse all values…";
+  a pick is one undo step. Stays proposed until the field is mounted;
+  accepting `old(` opening the list comes with the rules editor, and the
+  page's title is not listed (no property id). Tests:
+  `ExpressionDocumentField.test.ts`, `expressionValues.test.ts`,
+  `ExpressionDocumentField.browser.test.ts`.*
 - **FR-AUTO-117** (proposed, DR-0070) The system shall show each chip of
   an expression, to a writer and a reader, with the value's current name
   from the documents (an old value marked as one, a row's field as `.` and
@@ -1039,6 +1048,9 @@ then they stand as written.
   and shows each `value` and `column` node,
   copied and pasted as a node with its ids (`FR-AUTO-209`), the problems
   and suggestions on positions of the document (`FR-AUTO-210`).*
+  *DR-0070 package 3 (dark): the nodes `#` writes are drawn by the names
+  the field is handed, as the field's other nodes are; stays proposed
+  until the field is mounted with the page's names.*
 - **FR-AUTO-118** (proposed, DR-0070) The system shall let a writer pick
   the value a trigger watches and the value an action writes from the
   picker's tree directly, each shown as a chip button that opens the tree

@@ -48,6 +48,16 @@
      * in focus (FR-AUTO-099); none draws no value.
      */
     valueLook?: ValueLook
+    /**
+     * No button of its own: it is opened by `show()`, from a control
+     * elsewhere (an expression field's "Browse all values…", FR-AUTO-116).
+     */
+    buttonless?: boolean
+    /**
+     * Once it is closed, picked or not; the focus goes back to its button,
+     * or, with none, wherever this puts it (FR-AUTO-097).
+     */
+    onclose?: () => void
     onpick: (key: string) => void
   }
 
@@ -66,8 +76,15 @@
     current,
     blockOf,
     valueLook,
+    buttonless = false,
+    onclose,
     onpick,
   }: Props = $props()
+
+  /** Opens the tree, as its button does. */
+  export function show(): Promise<void> {
+    return openPicker()
+  }
   const uid = $props.id()
 
   /** FR-AUTO-098: as much of a checklist or a table as the preview draws. */
@@ -167,7 +184,8 @@
     open = false
     await tick()
     // FR-AUTO-097: back to the control that opened it.
-    trigger?.focus()
+    if (!buttonless) trigger?.focus()
+    onclose?.()
   }
 
   function pick(variable: PageVariable): void {
@@ -296,23 +314,25 @@
 </script>
 
 <div class="value-picker">
-  <button
-    type="button"
-    class={children ? 'value-picker-field' : triggerClass}
-    bind:this={trigger}
-    aria-haspopup="dialog"
-    aria-label={ariaLabel}
-    {disabled}
-    onclick={() => void openPicker()}
-  >
-    {#if children}
-      {@render children()}
-      <Icon name="chevron-down" size={14} />
-    {:else}
-      <Icon name="plus" size={12} />
-      {label}
-    {/if}
-  </button>
+  {#if !buttonless}
+    <button
+      type="button"
+      class={children ? 'value-picker-field' : triggerClass}
+      bind:this={trigger}
+      aria-haspopup="dialog"
+      aria-label={ariaLabel}
+      {disabled}
+      onclick={() => void openPicker()}
+    >
+      {#if children}
+        {@render children()}
+        <Icon name="chevron-down" size={14} />
+      {:else}
+        <Icon name="plus" size={12} />
+        {label}
+      {/if}
+    </button>
+  {/if}
   {#if open}
     <dialog class="value-tree-dialog" aria-labelledby={`${uid}-title`} use:modalDialog={close}>
       <header class="value-tree-header">
