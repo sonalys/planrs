@@ -15,6 +15,7 @@ use super::catalog::{
 };
 use super::functions::is_user_id;
 use super::parser::{Expr, Ident, Kind, parse};
+use super::places::{rhai_index, rhai_line_column};
 use super::rhai_own::is_rhai_function;
 use super::scan::{column_chip, value_chip};
 use super::scope::{CHANGES, Origin, Parts, Rule, lacks, origin, time_warnings};
@@ -441,8 +442,6 @@ impl Rewrite {
     /// on the value it wraps.
     pub(crate) fn written_message(&self, written: &str, message: &str) -> String {
         const OPEN: &str = "(line ";
-        let run: Vec<char> = self.text.chars().collect();
-        let written: Vec<char> = written.chars().collect();
         let mut moved = String::new();
         let mut rest = message;
         while let Some(at) = rest.find(OPEN) {
@@ -453,8 +452,8 @@ impl Rewrite {
                 rest = &place[OPEN.len()..];
                 continue;
             };
-            let index = place_index(&run, line, column);
-            let (line, column) = index_place(&written, self.written_at(index));
+            let index = rhai_index(&self.text, line, column);
+            let (line, column) = rhai_line_column(written, self.written_at(index));
             let _ = write!(moved, "(line {line}, position {column})");
             rest = &place[length..];
         }
@@ -2379,7 +2378,7 @@ fn rhai_error(expression: &str, message: &str) -> Diagnostic {
     let Some((text, line, column)) = rhai_position(message) else {
         return diagnostic(0, chars.offset(usize::MAX), Severity::Error, message);
     };
-    let index = place_index(&chars.chars, line, column);
+    let index = rhai_index(expression, line, column);
     let mut end = index;
     if chars.get(end).is_some_and(is_name_char) {
         while chars.get(end).is_some_and(is_name_char) {
@@ -2394,32 +2393,6 @@ fn rhai_error(expression: &str, message: &str) -> Diagnostic {
         Severity::Error,
         text,
     )
-}
-
-/// The index of the character Rhai places at `line`, `position` (each
-/// counted from 1); the end when there is none.
-fn place_index(chars: &[char], line: usize, column: usize) -> usize {
-    let mut index = 0;
-    let (mut at_line, mut at_column) = (1, 1);
-    while index < chars.len() && (at_line, at_column) != (line, column) {
-        if chars.get(index) == Some(&'\n') {
-            at_line += 1;
-            at_column = 1;
-        } else {
-            at_column += 1;
-        }
-        index += 1;
-    }
-    index
-}
-
-/// Where Rhai places the character `index`: its line and position, each
-/// counted from 1.
-fn index_place(chars: &[char], index: usize) -> (usize, usize) {
-    let before = chars.get(..index).unwrap_or(chars);
-    let line = 1 + before.iter().filter(|c| **c == '\n').count();
-    let column = 1 + before.iter().rev().take_while(|c| **c != '\n').count();
-    (line, column)
 }
 
 /// The line and position of `(line L, position P)` at the start of

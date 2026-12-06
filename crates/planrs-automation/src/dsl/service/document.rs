@@ -34,7 +34,7 @@
 //!   [`run_document`] (a run's error placed through decision 9's four
 //!   steps: [`rhai_index`], `to_run`'s edits, UTF-16 units, the span map).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use planrs_richtext::expression::{
@@ -43,7 +43,8 @@ use planrs_richtext::expression::{
 };
 
 use super::scan::{
-    Address, At, Edge, EdgeAt, Name, What, charge, scan_with_names, template_edges, value_chip,
+    Address, At, Edge, EdgeAt, Name, What, charge, column_chip, scan_with_names, template_edges,
+    value_chip,
 };
 
 use super::check::{Rewrite, check_with, read_rule, rewrite};
@@ -52,7 +53,7 @@ use super::header::placed;
 pub use super::places::rhai_index;
 use super::scan::{Place, place};
 use super::scope::{Rule, called, unread};
-use super::tokens::Chars;
+use super::tokens::{Chars, is_name_char};
 use crate::dsl::{Completion, Diagnostic, Env, Severity, Type};
 use crate::engine::{self, Bindings, Placed};
 use crate::plugins::PluginCatalog;
@@ -935,6 +936,8 @@ impl Generated {
     /// template's own depth are compared with those generation wrote, and
     /// each place they differ is the fault of the `code` it lies in after
     /// its `${`, or of the last one before it, which left something open.
+    /// A place with no `code` before it is the whole template's fault (E3):
+    /// no edge goes unreported.
     fn unclosed(&self, read: &[EdgeAt]) -> Vec<Problem> {
         if self.edges.is_empty() {
             return Vec::new();
@@ -946,13 +949,15 @@ impl Generated {
             .map(|edge| (edge.edge, edge.at))
             .collect();
         let mut faulty = vec![false; self.codes.len()];
+        let mut whole = false;
         let mut fault = |at: usize| {
             let before = self.codes.partition_point(|code| code.rhai.start < at);
-            if let Some(slot) = before
+            match before
                 .checked_sub(1)
                 .and_then(|index| faulty.get_mut(index))
             {
-                *slot = true;
+                Some(slot) => *slot = true,
+                None => whole = true,
             }
         };
         let (mut written, mut seen) = (self.edges.iter().peekable(), read.iter().peekable());
@@ -977,15 +982,25 @@ impl Generated {
                 }
             }
         }
-        self.codes
-            .iter()
-            .zip(faulty)
-            .filter(|(_, faulty)| *faulty)
-            .map(|(code, _)| Problem {
-                from: code.positions.start,
-                to: code.positions.end,
-                kind: ProblemKind::Unclosed,
-            })
+        // The template's edges are positions 0 and past its content.
+        let template = whole.then(|| Problem {
+            from: 0,
+            to: self.end(),
+            kind: ProblemKind::Unclosed,
+        });
+        template
+            .into_iter()
+            .chain(
+                self.codes
+                    .iter()
+                    .zip(faulty)
+                    .filter(|(_, faulty)| *faulty)
+                    .map(|(code, _)| Problem {
+                        from: code.positions.start,
+                        to: code.positions.end,
+                        kind: ProblemKind::Unclosed,
+                    }),
+            )
             .collect()
     }
 }
@@ -1467,8 +1482,8 @@ fn check_in(
     catalog: &PluginCatalog,
     rule: Option<&Rule>,
 ) -> DocumentCheck {
-    let values = values(document);
     if let Err(limit) = within_limits(document) {
+        // Nothing past the limits is read, its values included.
         return DocumentCheck {
             ty: Type::Any,
             understood: false,
@@ -1478,9 +1493,10 @@ fn check_in(
                 severity: Severity::Error,
                 message: limit.message(),
             }],
-            values,
+            values: Vec::new(),
         };
     }
+    let values = values(document);
     let generated = generate(document, item);
     let mut diagnostics: Vec<Diagnostic> = generated
         .problems()
@@ -1601,7 +1617,9 @@ impl Generated {
 /// What can be written at `position` of a document (DR-0074 decision 7),
 /// read in the For each whose item is named `item` or outside one: where
 /// the caret is, and, in code, the completer's offers for the Rhai there
-/// against `env` and the type expected, each range in positions.
+/// against `env` and the type expected, each range in positions. Its
+/// limits are counted first: past them nothing is read, and nothing is
+/// offered or picked (the place is [`CaretPlace::Text`]).
 #[must_use]
 pub fn complete_document(
     document: &Expression,
@@ -1640,6 +1658,12 @@ fn complete_in(
     catalog: &PluginCatalog,
     rule: Option<&Rule>,
 ) -> DocumentCompletions {
+    if within_limits(document).is_err() {
+        return DocumentCompletions {
+            place: CaretPlace::Text,
+            completions: Vec::new(),
+        };
+    }
     let generated = generate(document, item);
     let at = generated.rhai_at(position);
     let template = matches!(document, Expression::Template(_));
@@ -1677,6 +1701,36 @@ fn complete_in(
         Vec::new()
     };
     DocumentCompletions { place, completions }
+}
+
+/// The names a writer knows values and columns by: each generated name
+/// (DR-0070's, as [`value_name`] and [`column_name`] give it) to its
+/// current name, which the app draws from the documents.
+pub type Labels = BTreeMap<String, String>;
+
+/// `text` (a problem's message, a completion's words) with each generated
+/// name in it written as the writer knows it (DR-0074 decision 9): its
+/// label, or, for a value or a column `labels` does not hold, "a missing
+/// value" or "a missing column", never its ids. One pass over `text`.
+#[must_use]
+pub fn labelled(text: &str, labels: &Labels) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(is_name_char) {
+        let (before, from) = rest.split_at(start);
+        out.push_str(before);
+        let end = from.find(|c: char| !is_name_char(c)).unwrap_or(from.len());
+        let (name, after) = from.split_at(end);
+        match labels.get(name) {
+            Some(label) => out.push_str(label),
+            None if value_chip(name).is_some() => out.push_str("a missing value"),
+            None if column_chip(name).is_some() => out.push_str("a missing column"),
+            None => out.push_str(name),
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A run's failure, at its place in the document (DR-0074 decision 9,
@@ -2630,6 +2684,8 @@ mod tests {
             Limit::Nodes { count: 65 }.message()
         );
         assert!(!over.understood);
+        // E3: nor are its values.
+        assert_eq!(over.values, []);
     }
 
     // DR-0074 decision 7 (E2): at a caret of a document, where it is, and
@@ -3086,5 +3142,189 @@ mod tests {
                 rhai.len()
             );
         }
+    }
+
+    // ------------------------------------------- DR-0074 E3 (the field)
+
+    // DR-0074 decision 9 (E3): Rhai's compile refusals land on the
+    // document too: one at the end of the input on an empty range past the
+    // content, one after a template's `\${` (a column short in Rhai's
+    // count) on the place Rhai names, not the character before it.
+    #[test]
+    fn compile_refusals_land_on_the_document() {
+        // `1 +` is positions 1–4: the end is 4.
+        let error = run_error("1 +");
+        assert_eq!(error.positions, Some(4..4), "{error:?}");
+        assert!(!error.message.contains("(line "), "{error:?}");
+        // `${x}` is 1–5, the `code` 5–10 (`1 +` 6–9), its `}` at 9.
+        let error = run_error("<template>${x}<code>1 +</code></template>");
+        assert_eq!(error.positions, Some(9..10), "{error:?}");
+        // The checker places the same refusals the same way.
+        let env = env();
+        let checked = |inner: &str| {
+            check_document(
+                &document(inner),
+                None,
+                &env,
+                None,
+                &crate::plugins::catalog(),
+            )
+            .diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.from, diagnostic.to))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(checked("1 +"), [(4, 4)]);
+        assert_eq!(
+            checked("<template>${x}<code>1 +</code></template>"),
+            [(9, 10)]
+        );
+    }
+
+    // DR-0074 decision 9 (E3): a run's error at the document's first
+    // position, at a node (its message naming the node's generated name,
+    // which the field labels), and inside the `truthy(…)` `to_run` writes
+    // around a value read as a boolean.
+    #[test]
+    fn run_errors_land_at_the_edges() {
+        let error = run_error("nope + 1");
+        assert_eq!(error.positions, Some(1..2), "{error:?}");
+        let gone = "0190a000-0000-7000-8000-00000000ffff";
+        let error = run_error(&format!("{} + 1", value(gone, None)));
+        assert_eq!(error.positions, Some(1..2), "{error:?}");
+        assert!(error.message.contains(&name(gone)), "{error:?}");
+        let labels = Labels::from([(name(gone), "Gone".to_owned())]);
+        assert!(!labelled(&error.message, &labels).contains("v_"));
+        // `1 / 0` is a number read as a boolean, which the run wraps: its
+        // `/` at 3.
+        let inner = "1 / 0 &amp;&amp; true";
+        let failing = generate(&document(inner), None);
+        assert!(rewritten(&failing.rhai, &env()).text.starts_with("truthy(1 / 0)"));
+        let error = run_error(inner);
+        assert_eq!(error.positions, Some(3..4), "{error:?}");
+    }
+
+    // DR-0074 decisions 3 and 7 (E3): a caret right before and right after
+    // a node, at a `code`'s edges, and at a template's edges stands where
+    // the field draws it.
+    #[test]
+    fn a_caret_at_edges_is_placed() {
+        let env = env();
+        let place = |inner: &str, position: usize| {
+            complete_document(
+                &document(inner),
+                None,
+                position,
+                &env,
+                None,
+                &crate::plugins::catalog(),
+            )
+            .place
+        };
+        let at_node = format!("{}.le", value(STATUS, None));
+        let generated = generate(&document(&at_node), None);
+        assert_eq!(generated.rhai_at(1), 0);
+        assert_eq!(generated.rhai_at(2), name(STATUS).len());
+        assert_eq!(place(&at_node, 1), CaretPlace::Code);
+        assert_eq!(place(&at_node, 2), CaretPlace::Code);
+        // `a` 1, the `code` 2–5 (`1` at 3), `b` 5, the content 1–6.
+        let template = "<template>a<code>1</code>b</template>";
+        let places: Vec<CaretPlace> = (1..=6).map(|at| place(template, at)).collect();
+        assert_eq!(
+            places,
+            [
+                CaretPlace::Template,
+                CaretPlace::Template,
+                CaretPlace::Code,
+                CaretPlace::Code,
+                CaretPlace::Template,
+                CaretPlace::Template,
+            ]
+        );
+    }
+
+    // DR-0074 "Settled with package E2" (E3): a checker's problem that
+    // does not overlap a two-way problem is kept beside it.
+    #[test]
+    fn the_overlap_rule_keeps_other_problems() {
+        let checked = check_document(
+            &document(&format!(
+                "x{} == 1 &amp;&amp; 1 - &quot;a&quot; &gt; 0",
+                value(STATUS, None)
+            )),
+            None,
+            &env(),
+            None,
+            &crate::plugins::catalog(),
+        );
+        let places: Vec<(usize, usize)> = checked
+            .diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.from, diagnostic.to))
+            .collect();
+        assert_eq!(places, [(2, 3), (12, 19)], "{checked:?}");
+        assert_eq!(
+            checked.diagnostics[0].message,
+            ProblemKind::NothingRead.message()
+        );
+    }
+
+    // DR-0074 "Settled with package E2" (E3): edges that differ where no
+    // `code` lies before them are the whole template's fault, never
+    // unreported.
+    #[test]
+    fn an_edge_with_no_code_before_it_faults_the_template() {
+        let generated = generate(
+            &document(&format!("<template>a{}</template>", value(STATUS, None))),
+            None,
+        );
+        // `a` 1, the node 2, the closing edge 3–4.
+        assert_eq!(generated.end(), 4);
+        assert_eq!(
+            generated.unclosed(&[]),
+            [Problem {
+                from: 0,
+                to: 4,
+                kind: ProblemKind::Unclosed
+            }]
+        );
+    }
+
+    // DR-0074 decision 9 (E3): a message names values and columns as the
+    // writer knows them, never by their ids.
+    #[test]
+    fn messages_name_values_by_their_labels() {
+        let labels = Labels::from([(name(STATUS), "Status".to_owned())]);
+        assert_eq!(
+            labelled(&format!("‘{}’ is text", name(STATUS)), &labels),
+            "‘Status’ is text"
+        );
+        assert_eq!(
+            labelled(&format!("{} and x.{}", name(NOTES), column_rhai()), &labels),
+            "a missing value and x.a missing column"
+        );
+        assert_eq!(labelled("a_b + 1", &labels), "a_b + 1");
+    }
+
+    // DR-0074 decision 5 (E3): a completion counts the limits first, and
+    // past them offers and picks nothing.
+    #[test]
+    fn a_completion_counts_the_limits_first() {
+        let values: Vec<String> = (0..65).map(|_| value(STATUS, None)).collect();
+        let over = complete_document(
+            &document(&format!("{}.le", values.join(" + "))),
+            None,
+            1,
+            &env(),
+            None,
+            &crate::plugins::catalog(),
+        );
+        assert_eq!(
+            over,
+            DocumentCompletions {
+                place: CaretPlace::Text,
+                completions: Vec::new()
+            }
+        );
     }
 }

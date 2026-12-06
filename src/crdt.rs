@@ -6856,9 +6856,11 @@ mod wasm {
 
     /// DR-0074 decision 9: the field's document checked in the For each
     /// whose item is named `item` (empty outside one) against the names'
-    /// types and the type expected, every problem in positions: see
-    /// [`crate::expression::check`]. A document past 32 KiB is refused
-    /// unread; types that are not the language's throw.
+    /// types and the type expected, every problem in positions and each
+    /// message naming values by the labels handed (each generated name to
+    /// its current name): see [`crate::expression::check`]. A document
+    /// past 32 KiB is refused unread; types or labels that are not JSON of
+    /// the language's types or of names throw.
     #[wasm_bindgen(js_name = checkExpressionDocument)]
     #[allow(
         unreachable_pub,
@@ -6869,15 +6871,17 @@ mod wasm {
         env_json: &str,
         expected_json: &str,
         item: &str,
+        labels_json: &str,
     ) -> Result<String, JsValue> {
-        crate::expression::check(pm_json, env_json, expected_json, item_named(item))
+        crate::expression::check(pm_json, env_json, expected_json, item_named(item), labels_json)
             .map(|answer| answer.to_string())
             .map_err(js_error)
     }
 
     /// DR-0074 decision 7: what can be written at `position` of the
     /// field's document, read in the For each whose item is named `item`
-    /// (empty outside one), and where the caret is: see
+    /// (empty outside one), and where the caret is, each completion's words
+    /// naming values by the labels handed: see
     /// [`crate::expression::complete`].
     #[wasm_bindgen(js_name = completeExpressionDocument)]
     #[allow(
@@ -6890,8 +6894,16 @@ mod wasm {
         env_json: &str,
         expected_json: &str,
         item: &str,
+        labels_json: &str,
     ) -> Result<String, JsValue> {
-        crate::expression::complete(pm_json, position, env_json, expected_json, item_named(item))
+        crate::expression::complete(
+            pm_json,
+            position,
+            env_json,
+            expected_json,
+            item_named(item),
+            labels_json,
+        )
             .map(|answer| answer.to_string())
             .map_err(js_error)
     }

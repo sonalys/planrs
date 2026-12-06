@@ -54,8 +54,8 @@ impl Placer {
 }
 
 /// The line and column (each from 1) Rhai gives each character of `chars`,
-/// in order.
-fn placed(chars: &[char]) -> Vec<(usize, usize)> {
+/// in order, and the place just past the last one.
+fn placed(chars: &[char]) -> (Vec<(usize, usize)>, (usize, usize)) {
     let mut at = Placer {
         line: 1,
         column: 0,
@@ -162,7 +162,8 @@ fn placed(chars: &[char]) -> Vec<(usize, usize)> {
             },
         }
     }
-    at.placed
+    let end = (at.line, at.column + 1);
+    (at.placed, end)
 }
 
 /// Past the `//` comment at `index`: to a line feed or a carriage return,
@@ -293,7 +294,19 @@ fn raw_string(chars: &[char], mut index: usize, at: &mut Placer) -> usize {
 #[must_use]
 pub fn rhai_index(text: &str, line: usize, column: usize) -> usize {
     let chars: Vec<char> = text.chars().collect();
-    placed(&chars).partition_point(|place| *place < (line, column))
+    placed(&chars)
+        .0
+        .partition_point(|place| *place < (line, column))
+}
+
+/// The line and column (each from 1) Rhai gives the character `index` of
+/// `text`, counting as its tokenizer does (see the module): the inverse of
+/// [`rhai_index`]. Past the last character, the place just after it.
+#[must_use]
+pub(super) fn rhai_line_column(text: &str, index: usize) -> (usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    let (placed, end) = placed(&chars);
+    placed.get(index).copied().unwrap_or(end)
 }
 
 #[cfg(test)]
@@ -326,5 +339,38 @@ mod tests {
         // Past the end: the end.
         assert_eq!(rhai_index("a", 3, 1), 1);
         assert_eq!(rhai_index("", 1, 1), 0);
+    }
+
+    // DR-0074 E3: the inverse gives back each character `rhai_index`
+    // finds, across every quirk, and the end past the last one.
+    #[test]
+    fn rhai_line_column_inverts_rhai_index() {
+        for text in [
+            "a +\n  \u{1F600} + b",
+            "1 // x\r+ b",
+            "1 // x\r\n+ b",
+            "1\r+ b",
+            "`\rx` + b",
+            "`\r\nx` + b",
+            "`\\${a}` + b",
+            "`a\nb` + c",
+            "\"a\\\nb\" + c",
+            "/* a\n */ b",
+            "#\"a\nb\"# + c",
+            "",
+        ] {
+            let length = text.chars().count();
+            for index in 0..=length {
+                let (line, column) = rhai_line_column(text, index);
+                let back = rhai_index(text, line, column);
+                // A character Rhai reads uncounted (a `\${`'s `$`, a
+                // comment's line break) shares the place before it.
+                assert!(back <= index, "{text:?} {index}: {line}:{column} -> {back}");
+                assert_eq!(rhai_line_column(text, back), (line, column), "{text:?} {index}");
+            }
+        }
+        assert_eq!(rhai_line_column("1 // x\r+ b", 9), (2, 3));
+        assert_eq!(rhai_line_column("a\nb", 3), (2, 2));
+        assert_eq!(rhai_line_column("", 0), (1, 1));
     }
 }
