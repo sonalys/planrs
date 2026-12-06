@@ -485,6 +485,56 @@
         [92,93,4,5,"whole"]
       ],
       "xml": "<expression v=\"1\"><template>a\\<value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/></template></expression>"
+    },
+    {
+      "item": "t",
+      "name": "a lambda's item read as it was spells no node",
+      "nodes": [
+        {"kind":"value","position":1,"rhai":[0,79]},
+        {"kind":"column","position":31,"rhai":[108,150]}
+      ],
+      "problems": [],
+      "rhai": "v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1.any(|r| old(r.checked) != r.v_col_0190a000_0000_7000_8000_00000000c011)",
+      "spans": [
+        [0,79,1,2,"whole"],
+        [79,108,2,31,"linear"],
+        [108,150,31,32,"whole"],
+        [150,151,32,33,"linear"]
+      ],
+      "xml": "<expression v=\"1\"><value block=\"0190a000-0000-7000-8000-0000000b10c1\" doc=\"0190a000-0000-7000-8000-00000000d0c1\"/>.any(|r| old(r.checked) != r.<column id=\"0190a000-0000-7000-8000-00000000c011\"/>)</expression>"
+    },
+    {
+      "item": "t",
+      "name": "the For each's item read as it was in text spells a node",
+      "nodes": [],
+      "problems": [
+        {"from":1,"kind":"spelled-call-old","to":5}
+      ],
+      "rhai": "old(t.checked) || old(r.label)",
+      "spans": [
+        [0,30,1,31,"linear"]
+      ],
+      "xml": "<expression v=\"1\">old(t.checked) || old(r.label)</expression>"
+    },
+    {
+      "item": null,
+      "name": "a header",
+      "nodes": [
+        {"kind":"value","position":1,"rhai":[0,79]},
+        {"kind":"value","position":20,"rhai":[97,176]},
+        {"kind":"column","position":22,"rhai":[177,219]}
+      ],
+      "problems": [],
+      "rhai": "v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1.checked.changed, v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1.v_col_0190a000_0000_7000_8000_00000000c011.changed, schedule(\"0 9 * * 1-5\", \"Europe/Lisbon\")",
+      "spans": [
+        [0,79,1,2,"whole"],
+        [79,97,2,20,"linear"],
+        [97,176,20,21,"whole"],
+        [176,177,21,22,"linear"],
+        [177,219,22,23,"whole"],
+        [219,269,23,73,"linear"]
+      ],
+      "xml": "<expression v=\"1\"><value block=\"0190a000-0000-7000-8000-0000000b10c1\" doc=\"0190a000-0000-7000-8000-00000000d0c1\"/>.checked.changed, <value block=\"0190a000-0000-7000-8000-0000000b10c1\" doc=\"0190a000-0000-7000-8000-00000000d0c1\"/>.<column id=\"0190a000-0000-7000-8000-00000000c011\"/>.changed, schedule(&quot;0 9 * * 1-5&quot;, &quot;Europe/Lisbon&quot;)</expression>"
     }
   ],
   "import": [

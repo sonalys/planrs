@@ -17,6 +17,7 @@ use super::functions::is_user_id;
 use super::parser::{Expr, Ident, Kind, parse};
 use super::rhai_own::is_rhai_function;
 use super::scan::{column_chip, value_chip};
+use super::scope::{CHANGES, Origin, Parts, Rule, lacks, origin, time_warnings};
 use super::times::parse_time;
 use super::tokens::{Chars, is_name_char};
 use crate::dsl::{Checked, Diagnostic, Env, Severity, Type};
@@ -29,7 +30,7 @@ const NOT_CHECKED: &str = "Not type-checked: this uses Rhai beyond what the chec
 const AS_NAME: &str = "A value picked with # is no name";
 
 /// Whether `name` is a chip, of a value or of a column (DR-0070).
-fn is_chip(name: &str) -> bool {
+pub(super) fn is_chip(name: &str) -> bool {
     value_chip(name).is_some() || column_chip(name).is_some()
 }
 
@@ -124,6 +125,33 @@ pub(crate) struct Read {
     pub(crate) calls: Vec<PluginUse>,
 }
 
+/// What a change's part written after a `.` is told (FR-AUTO-162): after a
+/// chip, member access is a dictionary's key (DR-0070).
+fn member_change(name: &str, value: Option<&str>) -> String {
+    let write = format!(
+        "The change's parts are functions, about the change and not the value: write \
+         {name}(…) around the value picked with #"
+    );
+    // The header that allows it (FR-AUTO-162).
+    let Some(value) = value else {
+        return write;
+    };
+    let event = if matches!(name, "added" | "removed") {
+        name
+    } else {
+        "changed"
+    };
+    format!("{write}, in a rule that starts only on {value}: on {value}.{event}")
+}
+
+/// The chip `expr` is, when it is one.
+fn chip_of(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        Kind::Name(name) if value_chip(&name.text).is_some() => Some(name.text.clone()),
+        _ => None,
+    }
+}
+
 /// What no expression may name: the language's own names, `__plugin`
 /// among them (DR-0073).
 const OWN_NAME: &str = "Names starting with __ are the language's own";
@@ -181,6 +209,37 @@ pub(crate) fn read(
     plugins: Plugins<'_>,
     action: bool,
 ) -> Read {
+    read_in(expression, env, expected, plugins, action, None, None)
+}
+
+/// [`read`] in `rule` (DR-0071 decision 4), in the For each whose item is
+/// named `item`: the change's functions by its scope, and its time
+/// warnings (FR-AUTO-200, FR-AUTO-201).
+pub(crate) fn read_rule(
+    expression: &str,
+    env: &Env,
+    expected: Option<&Type>,
+    catalog: &PluginCatalog,
+    rule: &Rule,
+    item: Option<&str>,
+) -> Checked {
+    let plugins = Plugins {
+        catalog,
+        lenient: false,
+    };
+    read_in(expression, env, expected, plugins, false, Some(rule), item).checked
+}
+
+/// [`read`], in `rule` when given.
+fn read_in(
+    expression: &str,
+    env: &Env,
+    expected: Option<&Type>,
+    plugins: Plugins<'_>,
+    action: bool,
+    rule: Option<&Rule>,
+    item: Option<&str>,
+) -> Read {
     let length = Chars::new(expression).offset(usize::MAX);
     let only = |diagnostic: Diagnostic, understood: bool| Read {
         checked: Checked {
@@ -225,10 +284,17 @@ pub(crate) fn read(
         return only(diagnostic, false);
     };
     let mut checker = Checker::new(env, plugins, true);
+    checker.rule = rule;
+    if let (Some(rule), Some(item)) = (rule, item) {
+        checker.items.insert(item.to_owned(), rule.item.clone());
+    }
     if action {
         checker.command_at = Some((tree.from, tree.to));
     }
     let typed = checker.expr(&tree);
+    if let Some(rule) = rule {
+        checker.diagnostics.extend(time_warnings(&tree, rule));
+    }
     if action {
         checker.call_action(&tree);
     }
@@ -241,7 +307,7 @@ pub(crate) fn read(
     // What runs is compiled, its refusal placed on the written text: Rhai
     // refuses a literal that is no boolean where it needs one (`if 0`),
     // which runs as `truthy(0)` (FR-AUTO-189).
-    let run = rewrite(expression, env, plugins.catalog);
+    let run = rewrite_in(expression, env, plugins.catalog, rule, item);
     let refused = engine::compile(
         &Bindings::names(names.into_iter().chain(aliases.iter().map(String::as_str))),
         &run.text,
@@ -399,6 +465,20 @@ impl Rewrite {
 
 /// [`to_run_with`], with where each piece of the text comes from.
 pub(crate) fn rewrite(expression: &str, env: &Env, catalog: &PluginCatalog) -> Rewrite {
+    rewrite_in(expression, env, catalog, None, None)
+}
+
+/// [`rewrite`] in `rule` when given (DR-0071 decision 4), in the For each
+/// whose item is named `item`: each `old(<item>.<field>)` it reads runs as
+/// the item's hidden old field, `<item>._old.<field>`
+/// ([`crate::engine::OLD_FIELD`]).
+pub(crate) fn rewrite_in(
+    expression: &str,
+    env: &Env,
+    catalog: &PluginCatalog,
+    rule: Option<&Rule>,
+    item: Option<&str>,
+) -> Rewrite {
     let length = expression.chars().count();
     let unchanged = || Rewrite {
         text: expression.to_owned(),
@@ -412,6 +492,10 @@ pub(crate) fn rewrite(expression: &str, env: &Env, catalog: &PluginCatalog) -> R
         lenient: true,
     };
     let mut checker = Checker::new(env, plugins, false);
+    checker.rule = rule;
+    if let (Some(rule), Some(item)) = (rule, item) {
+        checker.items.insert(item.to_owned(), rule.item.clone());
+    }
     let _ = checker.expr(&tree);
     let mut zeros = checker.zeros;
     zeros.sort_by_key(|zero| std::cmp::Reverse(zero.at));
@@ -457,6 +541,20 @@ pub(crate) fn rewrite(expression: &str, env: &Env, catalog: &PluginCatalog) -> R
             paren + 1,
         ));
         edits.push((close, (1, 0), "]".to_owned(), close));
+    }
+    // DR-0071 decision 4: `old(t.f)` runs as `t._old.f`.
+    for (call, name_to, close) in &checker.item_olds {
+        let (call, name_to, close) = (
+            chars.index(*call),
+            chars.index(*name_to),
+            chars.index(*close),
+        );
+        if chars.get(close) != Some(')') {
+            continue;
+        }
+        edits.push((call, (3, 0), String::new(), call + 4));
+        edits.push((name_to, (3, 0), format!(".{}", engine::OLD_FIELD), name_to));
+        edits.push((close, (1, 0), String::new(), close + 1));
     }
     // FR-AUTO-189: noted inner ones first; one noted twice is wrapped once.
     let mut seen = BTreeSet::new();
@@ -930,6 +1028,17 @@ struct Checker<'a> {
     /// Where a command may be called: a Call action's whole value
     /// (FR-AUTO-131).
     command_at: Option<(usize, usize)>,
+    /// The rule the expression is read in (DR-0071 decision 4): the change's
+    /// functions are read by its scope. None for an expression of an
+    /// automation stored before rules, read as it always was.
+    rule: Option<&'a Rule>,
+    /// Each item in scope, a lambda's parameter or the For each's item, with
+    /// where its list's items come from (FR-AUTO-167).
+    items: BTreeMap<String, Option<Origin>>,
+    /// Each `old(<item>.<field>)` read, which runs as the item's hidden old
+    /// field: where `old(` starts, where the item's name ends, and where
+    /// its `)` is (UTF-16 offsets).
+    item_olds: Vec<(usize, usize, usize)>,
 }
 
 /// A `sum` call the checker types as a duration or a number: where its
@@ -959,7 +1068,21 @@ impl<'a> Checker<'a> {
             truths: Vec::new(),
             calls: Vec::new(),
             command_at: None,
+            rule: None,
+            items: BTreeMap::new(),
+            item_olds: Vec::new(),
         }
+    }
+
+    /// A checker of the same rule and items, for a part of the expression.
+    fn inner<'b>(&self, env: &'b Env, ask_engine: bool) -> Checker<'b>
+    where
+        'a: 'b,
+    {
+        let mut inner = Checker::new(env, self.plugins, ask_engine);
+        inner.rule = self.rule;
+        inner.items.clone_from(&self.items);
+        inner
     }
 
     /// Whether `name` written before `.function(…)` is a plugin's alias
@@ -1155,7 +1278,7 @@ impl<'a> Checker<'a> {
 
     /// What `expr` gives, nothing reported.
     fn quietly(&self, expr: &Expr) -> Typed {
-        Checker::new(self.env, self.plugins, false).expr(expr)
+        self.inner(self.env, false).expr(expr)
     }
 
     /// Reports what of `expr`, giving `typed`, does not fit `expected`: in
@@ -1292,6 +1415,7 @@ impl<'a> Checker<'a> {
                 Type::Any
             }
             Kind::Field { receiver, field } => {
+                let chip = chip_of(receiver);
                 let receiver = self.expr(receiver);
                 if receiver.of == Of::Package {
                     self.call(
@@ -1302,6 +1426,20 @@ impl<'a> Checker<'a> {
                         (expr.from, expr.to),
                     )
                 } else {
+                    // FR-AUTO-162: after a list's chip, the change's parts
+                    // are functions; after a dictionary's, a key.
+                    if self.rule.is_some()
+                        && matches!(receiver.ty, Type::List { .. })
+                        && CHANGES.contains(&field.text.as_str())
+                    {
+                        self.report(
+                            expr.from,
+                            expr.to,
+                            Severity::Error,
+                            member_change(&field.text, chip.as_deref()),
+                        );
+                        return Typed::plain(Type::Any);
+                    }
                     self.field(&receiver.ty, field)
                 }
             }
@@ -1363,8 +1501,17 @@ impl<'a> Checker<'a> {
                             if chosen.id == USER {
                                 self.user_id(arg_exprs);
                             }
-                            if chosen.id == OLD_AT {
+                            if chosen.id == OLD_AT && self.rule.is_none() {
                                 return Typed::plain(self.old_value(
+                                    function,
+                                    arg_exprs,
+                                    &args,
+                                    *method,
+                                    (expr.from, expr.to),
+                                ));
+                            }
+                            if CHANGES.contains(&chosen.id) {
+                                return Typed::plain(self.change(
                                     function,
                                     arg_exprs,
                                     &args,
@@ -1395,7 +1542,7 @@ impl<'a> Checker<'a> {
                                         .iter()
                                         .map(|param| (param.clone(), Type::Any))
                                         .collect();
-                                    self.lambda_body(&params, body, None);
+                                    self.lambda_body(&params, &[], body, None);
                                 }
                             }
                             ty
@@ -1542,6 +1689,93 @@ impl<'a> Checker<'a> {
                 Type::Any
             }
             (None, _) => Type::Any,
+        }
+    }
+
+    /// DR-0071 decision 4 (FR-AUTO-162–FR-AUTO-168): a change's function,
+    /// `old`, `added`, `removed`, or `edited`, read in a rule. Of a chip
+    /// written right inside its brackets, it is that value's part of the
+    /// change, of the value's type, only in a rule scoped to the value and
+    /// only of a value that has that part; `old(<item>.<field>)` is the
+    /// field as it was, only of an item of the scope's value or of its
+    /// `edited(…)`. Anything else in its brackets is refused there, and a
+    /// call after a `.` at the call. Outside a rule, an expression stored
+    /// before rules has only `old`, as [`Self::old_value`] reads it.
+    fn change(
+        &mut self,
+        function: &Ident,
+        args: &[Expr],
+        typed: &[Typed],
+        method: bool,
+        call: (usize, usize),
+    ) -> Type {
+        let name = function.text.as_str();
+        let Some(rule) = self.rule else {
+            if self.ask_engine {
+                self.report(
+                    function.from,
+                    function.to,
+                    Severity::Error,
+                    format!("‘{name}’ is not a function of this language"),
+                );
+            }
+            return Type::Any;
+        };
+        if method {
+            let chip = args.first().and_then(chip_of);
+            self.report(
+                call.0,
+                call.1,
+                Severity::Error,
+                member_change(name, chip.as_deref()),
+            );
+            return Type::Any;
+        }
+        let pick = if name == OLD_AT {
+            "old( takes a value picked with #, or a field of an item".to_owned()
+        } else {
+            format!("{name}( takes a value picked with #")
+        };
+        let (Some(arg), Some(ty)) = (args.first(), typed.first()) else {
+            return Type::Any;
+        };
+        let exact = function.to + 1 == arg.from && arg.to + 1 == call.1;
+        match &arg.kind {
+            Kind::Name(chip) if exact && value_chip(&chip.text).is_some() => {
+                if !self.env.contains_key(&chip.text) {
+                    // A missing value, told at its chip.
+                } else if rule.scope.as_deref() != Some(chip.text.as_str()) {
+                    self.report(
+                        call.0,
+                        call.1,
+                        Severity::Error,
+                        rule.out_of_scope(name, &chip.text),
+                    );
+                } else if !Parts::of(&ty.ty).has(name) {
+                    self.report(call.0, call.1, Severity::Error, lacks(name));
+                }
+                ty.ty.clone()
+            }
+            Kind::Field { receiver, .. } if exact && name == OLD_AT => match &receiver.kind {
+                Kind::Name(item) if self.items.contains_key(&item.text) => {
+                    let from = self.items.get(&item.text).cloned().flatten();
+                    if let Some(message) = rule.old_item(from.as_ref()) {
+                        self.report(call.0, call.1, Severity::Error, message);
+                    } else {
+                        self.item_olds
+                            .push((call.0, item.to, call.1.saturating_sub(1)));
+                    }
+                    ty.ty.clone()
+                }
+                _ => {
+                    self.report(arg.from, arg.to, Severity::Error, pick);
+                    Type::Any
+                }
+            },
+            _ => {
+                self.report(arg.from, arg.to, Severity::Error, pick);
+                Type::Any
+            }
         }
     }
 
@@ -1814,16 +2048,18 @@ impl<'a> Checker<'a> {
         // What the list is read from: a lambda that reads it is refused, as
         // Rhai holds it while the call runs (`old.tags` holds `old`).
         let iterated = exprs.first().and_then(root);
+        // FR-AUTO-167: where its items come from, for `old(item.field)`.
+        let from = exprs.first().and_then(origin);
         let mut body_type = None;
         for ((param, expr), arg) in function.params.iter().zip(exprs).zip(args) {
             let Kind::Lambda { params, body } = &expr.kind else {
                 continue;
             };
-            let (types, wanted) = match param.class {
+            let (types, wanted, origins) = match param.class {
                 // FR-AUTO-189: a test's body is any value, read as true or
                 // false (`truth`, after it is typed).
                 Class::Test | Class::Each | Class::AmountEach | Class::OrderedEach => {
-                    (vec![item.clone()], None)
+                    (vec![item.clone()], None, vec![from.clone()])
                 }
                 Class::Fold => {
                     let total = args
@@ -1831,7 +2067,11 @@ impl<'a> Checker<'a> {
                         .map(|initial| initial.ty.clone())
                         .filter(|ty| !matches!(ty, Type::Any | Type::Nothing))
                         .unwrap_or_else(|| item.clone());
-                    (vec![total.clone(), item.clone()], Some(total))
+                    (
+                        vec![total.clone(), item.clone()],
+                        Some(total),
+                        vec![None, from.clone()],
+                    )
                 }
                 _ => continue,
             };
@@ -1862,7 +2102,7 @@ impl<'a> Checker<'a> {
                 );
             }
             let params: Vec<(Ident, Type)> = params.iter().cloned().zip(types).collect();
-            let ty = self.lambda_body(&params, body, wanted.as_ref());
+            let ty = self.lambda_body(&params, &origins, body, wanted.as_ref());
             if param.class == Class::Test {
                 self.truth(body, &ty);
             }
@@ -1908,6 +2148,7 @@ impl<'a> Checker<'a> {
     fn lambda_body(
         &mut self,
         params: &[(Ident, Type)],
+        origins: &[Option<Origin>],
         body: &Expr,
         wanted: Option<&Type>,
     ) -> Type {
@@ -1937,12 +2178,18 @@ impl<'a> Checker<'a> {
             }
             env.insert(param.text.clone(), ty.clone());
         }
-        let mut inner = Checker::new(&env, self.plugins, self.ask_engine);
+        let mut inner = self.inner(&env, self.ask_engine);
+        for (index, (param, _)) in params.iter().enumerate() {
+            inner
+                .items
+                .insert(param.text.clone(), origins.get(index).cloned().flatten());
+        }
         let typed = inner.expr(body);
         self.diagnostics.append(&mut inner.diagnostics);
         self.zeros.append(&mut inner.zeros);
         self.truths.append(&mut inner.truths);
         self.calls.append(&mut inner.calls);
+        self.item_olds.append(&mut inner.item_olds);
         if let Some(wanted) = wanted
             && !fits(&typed, wanted)
         {
@@ -3802,12 +4049,20 @@ mod tests {
         }
     }
 
+    /// The change's parts read only in a rule (DR-0071 decision 4).
+    const PARTS: [&str; 3] = ["added", "removed", "edited"];
+
     // The catalog says what the engine gives: every entry, on arguments of
     // the types it takes, gives a value of the type the checker reads.
     #[test]
     fn every_entry_gives_what_the_catalog_says() {
         let mut ran = 0;
-        for function in functions() {
+        // DR-0071: the change's parts besides `old` are read only in a rule
+        // (`rules_read_the_change_by_their_scope`).
+        for function in functions()
+            .iter()
+            .filter(|function| !PARTS.contains(&function.id))
+        {
             let combinations = combinations(function);
             assert!(!combinations.is_empty(), "{}", function.id);
             for args in combinations {
@@ -3847,7 +4102,10 @@ mod tests {
     // (FR-AUTO-189); a number divided by nothing is divided by zero.
     #[test]
     fn every_entry_takes_a_value_that_is_not_there() {
-        for function in functions() {
+        for function in functions()
+            .iter()
+            .filter(|function| !PARTS.contains(&function.id))
+        {
             let Some(args) = combinations(function).into_iter().next() else {
                 continue;
             };

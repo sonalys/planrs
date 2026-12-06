@@ -745,15 +745,52 @@ static FUNCTIONS: &[Function] = &[
         &[param("id", Class::Text)],
         Returns::User,
     ),
-    // FR-AUTO-113 (DR-0070): a value picked with # as it was before the
-    // change.
+    // FR-AUTO-113 (DR-0070), FR-AUTO-162–FR-AUTO-168 (DR-0071): the
+    // change's parts, functions of a value picked with # (question 8).
     entry(
         OLD_AT,
         OLD_AT,
         Form::Call,
         "the value before the change",
-        "The value as it was before the change that runs the automation: \
-         type old( and pick a value.",
+        "The value as it was before the change that started the rule, read only in a rule \
+         that starts only on that value; old(item.field) is an item's field as it was. \
+         The change's parts are functions, not methods as list functions are: they are \
+         about the change, not the value, and a . after a value reads a dictionary's key.",
+        VALUE,
+        Returns::Old,
+    ),
+    entry(
+        "added",
+        "added",
+        Form::Call,
+        "what the change added",
+        "The entries, rows, items, or keys the change added to the value, in a value of \
+         its kind, empty when there are none; read only in a rule that starts only on \
+         that value. A function, not a method: it is about the change, not the value.",
+        VALUE,
+        Returns::Old,
+    ),
+    entry(
+        "removed",
+        "removed",
+        Form::Call,
+        "what the change removed",
+        "The entries, rows, items, or keys the change removed from the value, as they were, \
+         empty when there are none; read only in a rule that starts only on that value. A \
+         function, not a method: it is about the change, not the value.",
+        VALUE,
+        Returns::Old,
+    ),
+    entry(
+        "edited",
+        "edited",
+        Form::Call,
+        "the entries or rows the change edited",
+        "A checklist's entries or a table's rows whose fields the change edited, in their \
+         order, each with old(item.field); not those it added. To catch an added one too, \
+         go through the whole value, where old(item.field) of an added one is nothing. Read \
+         only in a rule that starts only on that value. A function, not a method: it is \
+         about the change, not the value.",
         VALUE,
         Returns::Old,
     ),

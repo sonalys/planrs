@@ -609,8 +609,12 @@ editor of shape 2, come after E4.
 | DR-0071 T4 (the editor's cards) | — | after E4, beside DR-0070's 3–5: its fields bind documents |
 | DR-0071 T5 (old triggers removed) | — | last, with DR-0070's 6 |
 
-The order: E0; E1 (beside L2); E2; T1; E3; E4 with DR-0070's 2 and T2;
-T3 and T3b; DR-0070's 3, 4, and 5, and T4; DR-0070's 6 with T5.
+The order: E0; E1 (beside L2); E2; T1; E3 and E4 (E4 with DR-0070's 2
+and T2); DR-0070's 3 with T4 (rule cards); T3 and T3b; DR-0070's 4 and 5;
+DR-0070's 6 with T5. The user set it on 2026-12-06, moving T4 before T3:
+until T3 lands, T4 shows the one schedule T2 allows (question 12 of
+DR-0071), and if T4's assignments need DR-0070's package 4 (targets that
+pick values), that package comes with T4.
 
 ## Proof of concept
 

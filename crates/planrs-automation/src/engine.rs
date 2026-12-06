@@ -35,6 +35,10 @@ pub(crate) const TODAY: &str = "today";
 pub(crate) const TRIGGER: &str = "trigger";
 /// The values as they were before the change that runs the automation.
 pub(crate) const OLD: &str = "old";
+/// The hidden field an item of a rule's change carries, holding its
+/// fields as they were (DR-0071 decision 4): `old(item.field)` runs as
+/// `item._old.field`. Written by hand, it is a field the item lacks.
+pub(crate) const OLD_FIELD: &str = "_old";
 /// The time package, as Go's: `time.hour`, `time.since(t)`.
 pub(crate) const TIME: &str = "time";
 

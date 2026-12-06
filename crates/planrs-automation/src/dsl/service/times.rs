@@ -308,7 +308,7 @@ fn parse_date(text: &str) -> Option<NaiveDate> {
 /// Go's `ParseDuration`: a sign, then numbers with units (`ns`, `us`, `µs`,
 /// `ms`, `s`, `m`, `h`), as `1h30m` or `-1.5s`; within Go's range, to the
 /// millisecond (toward zero).
-fn parse_duration(text: &str) -> Option<Duration> {
+pub(super) fn parse_duration(text: &str) -> Option<Duration> {
     let mut rest = text.as_bytes();
     let negative = rest.first() == Some(&b'-');
     if matches!(rest.first(), Some(b'-' | b'+')) {

@@ -42,12 +42,16 @@ use planrs_richtext::expression::{
     is_field_name, is_forbidden,
 };
 
-use super::scan::{Address, At, Edge, EdgeAt, Name, What, charge, scan_with_names, template_edges};
+use super::scan::{
+    Address, At, Edge, EdgeAt, Name, What, charge, scan_with_names, template_edges, value_chip,
+};
 
-use super::check::{Rewrite, check_with, rewrite};
-use super::complete::complete_with;
+use super::check::{Rewrite, check_with, read_rule, rewrite};
+use super::complete::{complete_rule, complete_with};
+use super::header::placed;
 pub use super::places::rhai_index;
 use super::scan::{Place, place};
+use super::scope::{Rule, called, unread};
 use super::tokens::Chars;
 use crate::dsl::{Completion, Diagnostic, Env, Severity, Type};
 use crate::engine::{self, Bindings, Placed};
@@ -298,6 +302,8 @@ pub struct Generated {
     /// as generation writes them (UTF-16 units of the Rhai), in order: the
     /// scanner must read exactly these at the template's own depth.
     edges: Vec<(Edge, usize)>,
+    /// The For each's item it is generated in, when it is a name.
+    item: Option<String>,
 }
 
 /// What an `item` generates outside a For each: nothing it could read.
@@ -563,6 +569,7 @@ pub fn generate(document: &Expression, item: Option<&str>) -> Generated {
         }
     }
     Generated {
+        item: writer.item.map(str::to_owned),
         rhai: writer.rhai,
         spans: writer.spans,
         nodes: writer.nodes,
@@ -876,7 +883,9 @@ impl Generated {
             }
         }
         for unit in &units {
-            if !unit.consumed && !unit.inner {
+            // DR-0071 (package T1): a lambda's item read as it was,
+            // `old(r.<field>)`, spells no node; the checker's tree reads it.
+            if !unit.consumed && !unit.inner && !self.lambda_old(unit) {
                 let positions = self.positions(unit.range.clone());
                 problems.push(Problem {
                     from: positions.start,
@@ -888,6 +897,37 @@ impl Generated {
         problems.extend(self.unclosed(&edges));
         problems.sort_by_key(|problem| (problem.from, problem.to));
         problems
+    }
+
+    /// Whether `unit` is a call of `old` written exactly around a name other
+    /// than the For each's item, a `.`, and a field's name or a column chip:
+    /// a lambda's item read as it was (`FR-AUTO-167`), which no node is.
+    fn lambda_old(&self, unit: &Unit) -> bool {
+        if unit.spelled != Spelled::Call("old") {
+            return false;
+        }
+        let chars = Chars::new(&self.rhai);
+        let start = chars.index(unit.range.end);
+        let rest = chars.chars.get(start..).unwrap_or_default();
+        let name = |from: usize| {
+            rest.get(from..).map_or(0, |rest| {
+                rest.iter()
+                    .enumerate()
+                    .take_while(|(index, c)| {
+                        c.is_ascii_alphabetic() || **c == '_' || *index > 0 && c.is_ascii_digit()
+                    })
+                    .count()
+            })
+        };
+        let item = name(0);
+        let field = name(item + 1);
+        let written: String = rest.get(..item).unwrap_or_default().iter().collect();
+        item > 0
+            && rest.get(item) == Some(&'.')
+            && field > 0
+            && rest.get(item + 1 + field) == Some(&')')
+            && self.item.as_deref() != Some(written.as_str())
+            && value_chip(&written).is_none()
     }
 
     /// Each template `code` that does not keep to its `${…}` (DR-0074,
@@ -1396,6 +1436,37 @@ pub fn check_document(
     expected: Option<&Type>,
     catalog: &PluginCatalog,
 ) -> DocumentCheck {
+    check_in(document, item, env, expected, catalog, None)
+}
+
+/// [`check_document`] for an expression of a rule (DR-0071 decision 4,
+/// package T1), its body read in `rule` ([`Rule`], from its header,
+/// [`super::header::Header::rule`], or [`super::scope::FORMULA`]): the
+/// change's functions by its scope (`FR-AUTO-162`–`FR-AUTO-168`), on the
+/// checker's tree and, where the checker does not read the Rhai, on the
+/// document's nodes; a schedule refused (`FR-AUTO-157`); the time
+/// warnings (`FR-AUTO-200`, `FR-AUTO-201`). Every problem in positions.
+#[must_use]
+pub fn check_rule_document(
+    document: &Expression,
+    item: Option<&str>,
+    env: &Env,
+    expected: Option<&Type>,
+    catalog: &PluginCatalog,
+    rule: &Rule,
+) -> DocumentCheck {
+    check_in(document, item, env, expected, catalog, Some(rule))
+}
+
+/// [`check_document`], in `rule` when given.
+fn check_in(
+    document: &Expression,
+    item: Option<&str>,
+    env: &Env,
+    expected: Option<&Type>,
+    catalog: &PluginCatalog,
+    rule: Option<&Rule>,
+) -> DocumentCheck {
     let values = values(document);
     if let Err(limit) = within_limits(document) {
         return DocumentCheck {
@@ -1421,11 +1492,25 @@ pub fn check_document(
             message: problem.kind.message(),
         })
         .collect();
+    let checked = match rule {
+        None => check_with(&generated.rhai, env, expected, catalog),
+        Some(rule) => {
+            let checked = read_rule(&generated.rhai, env, expected, catalog, rule, item);
+            // What the scope rule says where the checker does not read the
+            // Rhai, and a schedule wherever it is called.
+            let mut found = called(&generated.rhai);
+            if !checked.understood {
+                found.extend(unread(&generated, env, rule));
+            }
+            let known = diagnostics.clone();
+            diagnostics.extend(placed(&generated, found, &known));
+            checked
+        }
+    };
     let faulty: Vec<Range<usize>> = diagnostics
         .iter()
         .map(|diagnostic| diagnostic.from..diagnostic.to)
         .collect();
-    let checked = check_with(&generated.rhai, env, expected, catalog);
     for diagnostic in checked.diagnostics {
         let at = generated.positions(diagnostic.from..diagnostic.to);
         if faulty.iter().any(|fault| overlaps(fault, &at)) {
@@ -1526,6 +1611,35 @@ pub fn complete_document(
     expected: Option<&Type>,
     catalog: &PluginCatalog,
 ) -> DocumentCompletions {
+    complete_in(document, item, position, env, expected, catalog, None)
+}
+
+/// [`complete_document`] for an expression of a rule (DR-0071,
+/// `FR-AUTO-170`): `old(`, `added(`, `removed(`, and `edited(` offered only
+/// where `rule`'s scope holds them, each only for a value with that part.
+#[must_use]
+pub fn complete_rule_document(
+    document: &Expression,
+    item: Option<&str>,
+    position: usize,
+    env: &Env,
+    expected: Option<&Type>,
+    catalog: &PluginCatalog,
+    rule: &Rule,
+) -> DocumentCompletions {
+    complete_in(document, item, position, env, expected, catalog, Some(rule))
+}
+
+/// [`complete_document`], in `rule` when given.
+fn complete_in(
+    document: &Expression,
+    item: Option<&str>,
+    position: usize,
+    env: &Env,
+    expected: Option<&Type>,
+    catalog: &PluginCatalog,
+    rule: Option<&Rule>,
+) -> DocumentCompletions {
     let generated = generate(document, item);
     let at = generated.rhai_at(position);
     let template = matches!(document, Expression::Template(_));
@@ -1545,17 +1659,20 @@ pub fn complete_document(
         }
     };
     let completions = if place == CaretPlace::Code {
-        complete_with(&generated.rhai, at, env, expected, catalog)
-            .into_iter()
-            .map(|completion| {
-                let at = generated.positions(completion.from..completion.to);
-                Completion {
-                    from: at.start,
-                    to: at.end,
-                    ..completion
-                }
-            })
-            .collect()
+        match rule {
+            None => complete_with(&generated.rhai, at, env, expected, catalog),
+            Some(rule) => complete_rule(&generated.rhai, at, env, expected, catalog, rule),
+        }
+        .into_iter()
+        .map(|completion| {
+            let at = generated.positions(completion.from..completion.to);
+            Completion {
+                from: at.start,
+                to: at.end,
+                ..completion
+            }
+        })
+        .collect()
     } else {
         Vec::new()
     };
@@ -1893,6 +2010,32 @@ mod tests {
             (
                 "a template's code of a character's escape is the character",
                 format!("<template>a<code>&quot;\\\\&quot;</code>{status}</template>"),
+                None,
+            ),
+            // DR-0071 package T1: a lambda's item read as it was is code,
+            // no node (the checker's tree reads it); the For each's item
+            // written so is text spelling a node (FR-AUTO-213).
+            (
+                "a lambda's item read as it was spells no node",
+                format!(
+                    "<value doc=\"{DOC}\" block=\"{TASKS}\"/>.any(|r| old(r.checked) != r.{col})"
+                ),
+                Some("t"),
+            ),
+            (
+                "the For each's item read as it was in text spells a node",
+                "old(t.checked) || old(r.label)".to_owned(),
+                Some("t"),
+            ),
+            // DR-0071 package T1: a header, its events' nodes and its
+            // schedule's arguments, for the header's field.
+            (
+                "a header",
+                format!(
+                    "<value doc=\"{DOC}\" block=\"{TASKS}\"/>.checked.changed, \
+                     <value doc=\"{DOC}\" block=\"{TASKS}\"/>.{col}.changed, \
+                     schedule(&quot;0 9 * * 1-5&quot;, &quot;Europe/Lisbon&quot;)"
+                ),
                 None,
             ),
         ]

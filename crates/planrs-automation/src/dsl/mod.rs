@@ -203,3 +203,4 @@ pub use service::{
 pub(crate) use service::{
     PluginUse, Plugins, Rewrite, from_plugin, read, rewrite, to_plugin, truthy, typed_with,
 };
+pub use service::{header, reads, scope};

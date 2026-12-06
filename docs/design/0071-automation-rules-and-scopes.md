@@ -657,6 +657,14 @@ Each package leaves `main` working, and is accepted with its requirements
 when it lands; the questions it touches are decided (below). A note on an
 existing requirement names the package whose acceptance changes it.
 
+**The order** (the user's, 2026-12-06, with DR-0074's packages): DR-0074
+E2 → T1 → DR-0074 E3 and E4 (with DR-0070's package 2 and T2) →
+DR-0070's package 3 with T4 (rule cards) → T3, T3b → DR-0070's packages
+4 and 5 → DR-0070's package 6 with T5. Until T3 lands, T4 shows the one
+schedule T2 allows (question 12); if T4's assignments need DR-0070's
+package 4 (targets that pick values), that package comes with T4. L2
+waits for question 14 and is independent of the rest.
+
 - **T0** — this record and `FR-AUTO-150`–`FR-AUTO-205`, proposed; the
   record accepted with the user's decisions (2026-12-05).
 - **L1 truthiness** (independent of the rest) — `truthy` in the catalog,
@@ -704,6 +712,10 @@ existing requirement names the package whose acceptance changes it.
   `FR-AUTO-170`, `FR-AUTO-178`, `FR-AUTO-180`, `FR-AUTO-200`,
   `FR-AUTO-201`; changes `FR-AUTO-002`, `FR-AUTO-053`, `FR-AUTO-076`,
   `FR-AUTO-113`, `FR-AUTO-114`, `FR-AUTO-116`, `FR-AUTO-117`.
+  *Landed dark (2026-12-06): see "Settled with package T1"; it accepted
+  `FR-AUTO-153`–`FR-AUTO-157`, `FR-AUTO-162`, `FR-AUTO-166`,
+  `FR-AUTO-168`, `FR-AUTO-178`, `FR-AUTO-180`, `FR-AUTO-200`, and
+  `FR-AUTO-201`, and left the others proposed with notes.*
 - **T2 rules and runs** (inside DR-0070 package 2; needs the list
   functions, `FR-AUTO-139` onward: `append`, `append_all`, `join`, which
   the examples use, now on `main`) — `rules` in
@@ -754,6 +766,101 @@ existing requirement names the package whose acceptance changes it.
   removed from Rust and the web. Replaces `FR-AUTO-056` (by `FR-AUTO-160`
   and `FR-AUTO-164`); withdraws the `trigger` of `FR-AUTO-017` and
   `trigger.added` and `trigger.removed` of `FR-AUTO-086`.
+
+## Settled with package T1
+
+Package T1 landed dark (2026-12-06): a rule's header and its expressions
+are checked as expression documents (DR-0074), every problem in the
+document's positions through E2's span map, and nothing stores or runs a
+rule until DR-0074's package P2 (E4a, with T2). Legacy automations are
+reset (DR-0074, "Settled with package E1"), so T1 builds nothing for
+shape 1. What it settled, its deviations from the record's text
+included:
+
+- **What it accepted.** `FR-AUTO-153`–`FR-AUTO-157`, `FR-AUTO-162`,
+  `FR-AUTO-166`, `FR-AUTO-168`, `FR-AUTO-178`, `FR-AUTO-180`,
+  `FR-AUTO-200`, and `FR-AUTO-201`, whose whole text it evidences. It
+  left proposed, each with a note on what it landed, those whose text
+  needs a run or the editor: `FR-AUTO-163`–`FR-AUTO-165` and
+  `FR-AUTO-167` (typed now, their values given with package P2),
+  `FR-AUTO-169` (`Rule::item_write` tells now, the refusal of the write
+  with package P2, which checks a rule's actions), and `FR-AUTO-170` (the
+  completer offers by scope now, the field with package P3, DR-0074's
+  E4b). `FR-AUTO-002`'s change is half landed the same way: a header
+  refuses an event its value lacks; an automation stored with one is one
+  that cannot run with package P2.
+- **Where it lives.** `dsl/service/header.rs` reads a header
+  (`read_header` on Rhai, `check_header` on a document, with a
+  `HeaderContext` of the values' types, the page, and the clock);
+  `dsl/service/scope.rs` holds the rule a body is read in (`Rule`: its
+  scope, whether it has a schedule, whether one is zoned, the For each's
+  items' `Origin`, and whether it is a formula), what a value's kind has
+  (`Parts`), and what is checked where the checker does not read the Rhai;
+  the checker reads the rule (`read_rule`, `rewrite_in`), not `check.rs`
+  alone as the code anchors foresaw; `document.rs` gains
+  `check_rule_document` and `complete_rule_document` beside E2's entries;
+  `dsl/service/reads.rs` tells what an expression reads.
+- **A value's events and parts come from its type**, the one the checker
+  is given for its chip: a list of objects is a checklist or a table
+  (fields, `.added`, `.removed`, `edited`), another list a list property
+  and a dictionary a dictionary property (`.added` and `.removed`; a
+  dictionary also its keys), anything else a single value (`.changed`
+  only). A value whose type is not known has every part, so nothing is
+  refused of it.
+- **The header's grammar, as built.** A duration is also written
+  `time.unit * n` and `time.duration("…")` of whole minutes; `at` takes
+  `YYYY-MM-DD HH:MM` and the stored `YYYY-MM-DDTHH:MM`; a trailing comma
+  is read as Rhai reads a list's; more than 8 events are refused at the
+  header (`FR-AUTO-152`, accepted with T2). A past `at` is warned against
+  the clock the caller hands in (`HeaderContext::now`), in the `at`'s
+  zone.
+- **Time zones.** `schedule(…)`, `at(…)`, and `every(…)` each take an
+  optional zone, UTC when left out, checked against the bundled tz
+  database: `schedule` and `at` already run in their zone (DR-0064), so a
+  rule "daily at 09:00" in the writer's zone keeps it once rules are
+  stored; `every`'s zone is read now and refused by T2 until T3 runs
+  `every` on the clock (question 12).
+- **Messages name values by their generated names** (`old(v_…) needs a
+  rule that starts only on v_…: on v_….changed`), as DR-0071's examples
+  name them by chip; the core does not know names, and DR-0074's packages
+  rename them (P1 in the field, P2 in runs).
+- **The member forms.** `#Tasks.added` after a list's chip is refused
+  naming the function and the header that allows it; `#Meta.added` after
+  a dictionary's is its key. A method's call, `#Tasks.added()`, is text
+  spelling the change's part in a document (`FR-AUTO-213`), so E1's
+  message is the one told.
+- **A lambda's item read as it was is code.** The two-way check (DR-0074)
+  no longer calls `old(<name>.<field>)` a spelled node when `<name>` is
+  neither the For each's item nor a chip: no node can stand for a
+  lambda's item, so the checker's tree reads it, by where its list's items
+  come from (`Origin`, through list functions that keep their items);
+  the For each's item written so is still text that spells its `item`
+  node. Where the checker does not read the Rhai, such a call is refused.
+- **An item's hidden old field.** `old(t.f)` runs as `t._old.f`
+  (`engine::OLD_FIELD`), and L1 reads it by truthiness where a boolean is
+  needed, since it is nothing for an entry the change added. The run
+  gives each item its `_old` with package P2.
+- **Where the checker does not read the Rhai**, each `value` node with
+  `of` is checked against the scope and the value's parts, each `item`
+  node read as it was against the For each's items, and any other call of
+  `old` refused; `schedule`, `every`, and `at` are refused by their name
+  wherever a rule's expression calls them, a method of the name not.
+- **Outside a rule** (an automation stored before rules, until it is
+  reset), `added`, `removed`, and `edited` stay no function of the
+  language, and `old(<chip>)` is read as DR-0070 reads it.
+- **The time warnings** are told on `now`, `today`, `time.now()`,
+  `time.since`, and `time.till` inside a comparison of a rule whose header
+  has no schedule (`FR-AUTO-200`), and on `today` in a rule with a
+  schedule in a zone other than UTC (`FR-AUTO-201`); a formula's are
+  T3b's.
+- **Reads** (`reads.rs`): each value whole, its entries (which there are
+  and their order), the fields its entries' lambdas or the For each's
+  item read, or the values at its keys; each value whole where the
+  checker does not read the Rhai. Package T2 watches a formula's values
+  and finds the loop rules by it.
+- **No new scanner kinds**, as DR-0074 settled with E1. The shared vectors
+  (`tests/document-vectors.json`) gain a lambda's item read as it was, the
+  For each's item spelled in text, and a header.
 
 ## Choices of this record, confirmed by the user (2026-12-05)
 
@@ -1059,10 +1166,14 @@ it, and package L2 waits for it.
   truthiness, reads, and wake-ups, `run.rs` the runs, `mod.rs` the modes,
   the limits, and the loop rule, `demo.rs` the examples and refusals,
   `tests.rs` the table test).
-- To come: `crates/planrs-automation/src/dsl/service/header.rs`,
-  `reads.rs`, `scan.rs` and `tests/scan-vectors.json` (the change's
-  functions and the item form), `check.rs` (`to_run`, the scope check),
-  `catalog.rs` (`truthy`), `times.rs` (a time as text and whether it is a date, package L2),
+- Landed with package T1: `crates/planrs-automation/src/dsl/service/`
+  `header.rs` (the header), `scope.rs` (the scope rule), `reads.rs`,
+  `check.rs` (the change's functions read in a rule, `read_rule`,
+  `rewrite_in`), `catalog.rs` (the four functions and their help),
+  `complete.rs` (`complete_rule`), `document.rs`
+  (`check_rule_document`, `complete_rule_document`, a lambda's item read
+  as it was), `tests/document-vectors.json`, and `tests/robustness.rs`.
+- To come: `times.rs` (a time as text and whether it is a date, package L2),
   `src/model.rs` (`rules`, the derived WHEN), `src/run.rs` (`fired_in`,
   `run_in`), `src/analysis.rs` (`conflicts`, two rules setting one
   value), `src/schedule.rs` (`every` on the clock, `rules_due`),

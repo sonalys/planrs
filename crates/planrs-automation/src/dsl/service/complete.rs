@@ -12,6 +12,7 @@ use super::check::{
 };
 use super::parser::{Expr, Kind, parse};
 use super::scan::{Place, column_chip, place, value_chip};
+use super::scope::{CHANGES, Parts, Rule};
 use super::tokens::{Chars, is_name_char};
 use crate::dsl::{Completion, CompletionKind, Env, Type};
 use crate::engine;
@@ -69,16 +70,43 @@ pub fn complete_with(
     expected: Option<&Type>,
     catalog: &PluginCatalog,
 ) -> Vec<Completion> {
-    complete_in(expression, cursor, env, expected, catalog, 0)
+    let changes: &[&str] = if OFFER_OLD_CALL { &[OLD_AT] } else { &[] };
+    complete_in(expression, cursor, env, expected, catalog, changes, 0)
 }
 
-/// [`complete_with`], inside `depth` templates.
+/// [`complete_with`] in `rule` (DR-0071, FR-AUTO-170): the change's
+/// functions offered only where they are in scope, each only for a value
+/// that has that part.
+pub(super) fn complete_rule(
+    expression: &str,
+    cursor: usize,
+    env: &Env,
+    expected: Option<&Type>,
+    catalog: &PluginCatalog,
+    rule: &Rule,
+) -> Vec<Completion> {
+    let changes: Vec<&str> = rule
+        .scope
+        .as_ref()
+        .and_then(|scope| env.get(scope))
+        .map_or_else(Vec::new, |ty| {
+            CHANGES
+                .into_iter()
+                .filter(|call| Parts::of(ty).has(call))
+                .collect()
+        });
+    complete_in(expression, cursor, env, expected, catalog, &changes, 0)
+}
+
+/// [`complete_with`], inside `depth` templates, offering the change's
+/// functions `changes`.
 fn complete_in(
     expression: &str,
     cursor: usize,
     env: &Env,
     expected: Option<&Type>,
     catalog: &PluginCatalog,
+    changes: &[&str],
     depth: usize,
 ) -> Vec<Completion> {
     let chars = Chars::new(expression);
@@ -103,6 +131,7 @@ fn complete_in(
                 &scope,
                 None,
                 catalog,
+                changes,
                 depth + 1,
             )
             .into_iter()
@@ -166,7 +195,7 @@ fn complete_in(
                 ),
             }
         }
-        None => names(env, expected, OFFER_OLD_CALL, catalog),
+        None => names(env, expected, changes, catalog),
     };
     place(offers)
 }
@@ -557,7 +586,9 @@ fn members(receiver: &Typed, docs: &BTreeMap<String, String>) -> Vec<Offer> {
     }
     // FR-AUTO-107, FR-AUTO-113: a user and an old value are written by
     // themselves, never as a method.
-    for function in calls().filter(|function| !matches!(function.id, USER | OLD_AT)) {
+    for function in
+        calls().filter(|function| function.id != USER && !CHANGES.contains(&function.id))
+    {
         let Some(first) = function.params.first() else {
             continue;
         };
@@ -619,13 +650,14 @@ fn package_members() -> Vec<Offer> {
 
 /// Where a name may be written: the automation's values, the names every
 /// expression has, `true`, `false`, `if`, `time`, then every function;
-/// `user(` first where `expected` is a user. `old` is offered only as
-/// `old(` (FR-AUTO-113), and only when `old_call`: the field picks its
+/// `user(` first where `expected` is a user. The change's functions are
+/// offered only as `old(`, `added(`, `removed(`, and `edited(`, and only
+/// those of `changes` (FR-AUTO-113, FR-AUTO-170): the field picks the
 /// value with `#` (DR-0070, package 3); `old.<name>` is still read.
 fn names(
     env: &Env,
     expected: Option<&Type>,
-    old_call: bool,
+    changes: &[&str],
     catalog: &PluginCatalog,
 ) -> Vec<Offer> {
     let mut offers: Vec<Offer> = env
@@ -717,7 +749,9 @@ fn names(
     }
     // FR-AUTO-113 (DR-0070): `old(` is offered, which the field follows
     // with the values to pick; a value itself is written by typing `#`.
-    for function in calls().filter(|function| old_call || function.id != OLD_AT) {
+    for function in
+        calls().filter(|function| !CHANGES.contains(&function.id) || changes.contains(&function.id))
+    {
         let params = function
             .params
             .iter()
@@ -1366,9 +1400,9 @@ mod tests {
                 .map(|offer| (offer.kind, offer.insert.clone()))
                 .collect()
         };
-        let on = names(&env, None, true, &PluginCatalog::default());
+        let on = names(&env, None, &[OLD_AT], &PluginCatalog::default());
         assert_eq!(olds(&on), [(CompletionKind::Function, "old(".to_owned())]);
-        let off = names(&env, None, false, &PluginCatalog::default());
+        let off = names(&env, None, &[], &PluginCatalog::default());
         assert_eq!(olds(&off), []);
         for offers in [&on, &off] {
             assert!(!offers.iter().any(|offer| offer.label == "value"));
