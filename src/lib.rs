@@ -5,6 +5,8 @@ pub use planrs_local_graphql as local_graphql;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod controller;
 pub mod crdt;
+#[cfg(any(target_arch = "wasm32", test))]
+mod expression;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod oidc;
 #[cfg(not(target_arch = "wasm32"))]
