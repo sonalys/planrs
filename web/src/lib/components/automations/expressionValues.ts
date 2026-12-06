@@ -9,7 +9,7 @@
 import type { PageVariable } from '@/lib/models/automations'
 
 /** The node a pick writes. */
-export type ExpressionValueNode = 'value' | 'item' | 'column'
+type ExpressionValueNode = 'value' | 'item' | 'column'
 
 /** A value `#` can pick. */
 export interface ExpressionValue {
@@ -39,7 +39,7 @@ export interface ExpressionValues {
 }
 
 /** How many values the list shows before "Browse all values…". */
-export const SHOWN_VALUES = 8
+const SHOWN_VALUES = 8
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** A block's field name (`names.json`). */
