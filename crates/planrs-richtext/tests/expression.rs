@@ -163,25 +163,24 @@ fn many_attributes_cost_their_bytes() {
             })
         ))
     };
-    let mut largest = 0;
+    // 3,000 attributes fit the size limit; a reader comparing each name
+    // with every one before it would count about 4.5 million comparisons
+    // for them, against 3 × 27,000 bytes.
+    assert!(attributes(3_000, " a0=\"\"").len() <= MAX_INPUT_BYTES);
     for n in [100, 1_000, 3_000] {
         for last in ["", " a0=\"\""] {
             let input = attributes(n, last);
-            assert!(input.len() <= MAX_INPUT_BYTES, "{n}");
             let work = read_work(&input);
             assert!(
                 work <= 3 * input.len(),
                 "{n}: {work} for {} bytes",
                 input.len()
             );
-            largest = largest.max(n);
         }
         // Unlisted attributes make it newer; one repeated, malformed.
         assert_eq!(read(&attributes(n, "")), NEWER);
         assert_eq!(read(&attributes(n, " a0=\"\"")), DAMAGED);
     }
-    // A reader comparing each pair would do 4.5 million comparisons here.
-    assert_eq!(largest, 3_000);
 }
 
 // DR-0074 decision 2 (E2): the field's JSON text is refused past 32 KiB
@@ -216,7 +215,10 @@ fn a_code_of_a_characters_escape_is_the_character() {
         let input = doc(&format!("<template>a<code>{code}</code>b</template>"));
         let read = read(&input).unwrap();
         assert!(read.is_canonical(), "{input}");
-        assert_eq!(write(&read), doc(&format!("<template>a{character}b</template>")));
+        assert_eq!(
+            write(&read),
+            doc(&format!("<template>a{character}b</template>"))
+        );
         // Not alone, it stays code.
         let beside = doc(&format!("<template>a<code>{code} + x</code></template>"));
         assert_eq!(write(&read_ok(&beside)), beside);
@@ -225,7 +227,10 @@ fn a_code_of_a_characters_escape_is_the_character() {
     assert_eq!(write(&read_ok(&tab)), tab);
     let raw = Expression::Template(vec![Part::Code(vec![Piece::Text("\"\\n\"".into())])]);
     assert!(!raw.is_canonical());
-    assert_eq!(raw.canonical(), Expression::Template(vec![Part::Text("\n".into())]));
+    assert_eq!(
+        raw.canonical(),
+        Expression::Template(vec![Part::Text("\n".into())])
+    );
 }
 
 fn read_ok(input: &str) -> Expression {
