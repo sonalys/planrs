@@ -59,6 +59,11 @@ and DR-0055 for why the installer works this way.
   hexadecimal digits, and `compose.yml` shall give it to the app, which
   encrypts plugin secrets with it (`FR-PLUGIN-032`); a kept `.env` stays as
   it is (`FR-INSTALL-022`).
+- **FR-INSTALL-029** A `.env` the installer writes shall hold
+  `PLANRS_PLUGINS=off`, and `compose.yml` shall give `PLANRS_PLUGINS` to the
+  app (`off` when `.env` names none), so plugins (`FR-PLUGIN-001`) are turned
+  on by changing that line; a kept `.env` stays as it is
+  (`FR-INSTALL-022`).
 - **FR-INSTALL-007** The database shall not be published on a host port.
 - **FR-INSTALL-008** By default the app shall be published on port 3000 of
   `127.0.0.1` only.

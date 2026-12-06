@@ -29,7 +29,7 @@ endif
 .PHONY: help image image-push up up-build down reset logs ps \
 	spec-check install-test test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
 	web-browser-test web-storybook web-cache wire wire-check static check verify lsp-check \
-	preview preview-down preview-session plugins
+	preview preview-down preview-session plugins plugins-publish
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} \
@@ -148,6 +148,16 @@ plugins: ## Build the weather and fixture plugins, pack them, and sign the examp
 	$(PLUGIN_TOOL) index-add --index plugins/index/index.json --plugin-file plugins/index/weather-0.1.0.wasm \
 		--url weather-0.1.0.wasm --name "planrs examples"
 	$(PLUGIN_TOOL) index-sign --index plugins/index/index.json --key plugins/index/dev-signing-key.txt
+	$(PLUGIN_TOOL) index-add --index plugins/published/index.json --plugin-file plugins/index/weather-0.1.0.wasm \
+		--url ../index/weather-0.1.0.wasm --name "planrs examples"
+	@echo "plugins/published/index.json changed: sign it with 'make plugins-publish'."
+
+# The published index's secret key is kept outside the repository (plugins/published/README.md).
+PLUGIN_SIGNING_KEY ?= $(HOME)/.config/planrs/plugin-index-signing-key.txt
+
+plugins-publish: ## Sign the published example index with the maintainer's key (kept outside the repository)
+	@test -r "$(PLUGIN_SIGNING_KEY)" || { echo "No signing key at $(PLUGIN_SIGNING_KEY) (set PLUGIN_SIGNING_KEY)."; exit 1; }
+	$(PLUGIN_TOOL) index-sign --index plugins/published/index.json --key "$(PLUGIN_SIGNING_KEY)"
 
 lsp-check: ## Install and smoke-test the agent LSP bridge (local only)
 	bash scripts/setup-agent-lsp.sh

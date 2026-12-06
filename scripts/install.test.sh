@@ -215,6 +215,9 @@ check "FR-INSTALL-028 the secret key is 64 hex characters" \
   bash -c '[[ $0 =~ ^[0-9a-f]{64}$ ]]' "$secret_key"
 check "FR-INSTALL-028 compose.yml gives the app the secret key" \
   grep -qF 'PLANRS_SECRET_KEY: ${PLANRS_SECRET_KEY:-}' "$dir/compose.yml"
+check "FR-INSTALL-029 .env turns plugins off" test "$(env_value "$dir" PLANRS_PLUGINS)" = off
+check "FR-INSTALL-029 compose.yml gives the app the plugins switch" \
+  grep -qF 'PLANRS_PLUGINS: ${PLANRS_PLUGINS:-off}' "$dir/compose.yml"
 check "FR-INSTALL-008 the port defaults to 3000" test "$(env_value "$dir" PLANRS_PORT)" = 3000
 check "FR-INSTALL-008 the port is bound to loopback" test "$(env_value "$dir" PLANRS_BIND)" = 127.0.0.1
 check "FR-INSTALL-005 the image is the published planrs image" \

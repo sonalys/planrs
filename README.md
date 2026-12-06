@@ -109,10 +109,43 @@ functions. Secret settings such as API keys are encrypted with
 `PLANRS_SECRET_KEY` (64 hexadecimal digits or the base64 of 32 bytes; the
 installer writes one into `.env` for new installs; generate one with
 `openssl rand -hex 32`); without it, secret settings cannot be saved. Back
-the key up with the database. `PLANRS_PLUGIN_FILE_INDEXES=on` also reads
-`file:` indexes, for development: the example index in
-[`plugins/index/`](plugins/index/README.md) holds a weather plugin
-(`make plugins` rebuilds it).
+the key up with the database.
+
+#### Try the weather plugin
+
+The example weather plugin (the weather now and a forecast for any place,
+from [Open-Meteo](https://open-meteo.com), no account needed) installs from
+this repository's published index:
+
+1. Turn plugins on: in the install folder's `.env` (the installer writes
+   `PLANRS_PLUGINS=off`, and `PLANRS_SECRET_KEY`), set `PLANRS_PLUGINS=on`,
+   then run `docker compose up -d`. With the repository's `compose.yaml`, put
+   `PLANRS_PLUGINS=on` and `PLANRS_SECRET_KEY=<openssl rand -hex 32>` in a
+   `.env` next to it.
+2. Signed in as the administrator, open Settings → Plugins and add the index:
+
+   ```text
+   https://raw.githubusercontent.com/sonalys/planrs/main/plugins/published/index.json
+   ```
+
+   with its public key:
+
+   ```text
+   WP1LmZgzrSb081L6fT3Akc/Q4V7q1D8u17up+wwBGl4=
+   ```
+
+3. Install **Weather** under the alias `weather`, keep or change its settings
+   (units, how long an answer is reused), and grant the addresses it asks
+   for (`https://api.open-meteo.com`).
+4. In a page with a coordinates property (say `Region`), add a scheduled
+   automation that writes, for example, `weather.current(#Region).temperature`
+   into a number property, or `weather.forecast(#Region, 3)` into a list.
+
+The index and its signing are described in
+[`plugins/published/`](plugins/published/README.md). For development,
+`PLANRS_PLUGIN_FILE_INDEXES=on` also reads `file:` indexes: the development
+index in [`plugins/index/`](plugins/index/README.md) holds the same plugin,
+signed with a key that is public on purpose (`make plugins` rebuilds both).
 
 The app runs database migrations at startup. The migration history is the
 ordered SQL set under `migrations/`; the initial file is a clean baseline for

@@ -193,8 +193,12 @@ describe('arbitraryJson', () => {
 })
 
 describe('normalizePageBlock with arbitrary values', () => {
-  // FR-SECTION-118, FR-SECTION-120, FR-COLLAB-040 (DR-0067)
-  it('reads every name it owns, of every block type, as what it draws, keeping every other name', () => {
+  // FR-SECTION-118, FR-SECTION-120, FR-COLLAB-040 (DR-0067). Every block
+  // type times every name times many seeded values: under the full suite's
+  // load this takes longer than the default five seconds.
+  it('reads every name it owns, of every block type, as what it draws, keeping every other name', {
+    timeout: 30_000,
+  }, () => {
     for (const type of BLOCK_TYPES) {
       for (const key of APP_BLOCK_KEYS) {
         if (key === 'type') continue
