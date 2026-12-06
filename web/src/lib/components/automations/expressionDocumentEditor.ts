@@ -17,11 +17,14 @@ import { type EditorState, Plugin, PluginKey, TextSelection, type Transaction } 
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import {
   checkExpressionDoc,
+  completeExpressionDoc,
+  type ExpressionCaretPlace,
   type ExpressionContext,
   type ExpressionDocumentCheck,
   type ExpressionPmNode,
+  importExpressionText,
 } from '@/lib/api/wasm'
-import type { Diagnostic } from '@/lib/models/automations'
+import type { Completion, Diagnostic } from '@/lib/models/automations'
 import { type ExpressionNames, expressionExtensions } from './expressionSchema'
 
 export interface ExpressionDocumentEditorOptions {
@@ -69,6 +72,25 @@ export interface ExpressionDocumentEditor {
   recheck(): void
   /** The caret's position. */
   caret(): number
+  /**
+   * What can be written at the caret, and where it is (code, a text
+   * value's text, or a string or comment of code), each range in positions;
+   * null when the core read no document.
+   */
+  completions(): { place: ExpressionCaretPlace; completions: Completion[] } | null
+  /**
+   * `@` and the name written after it, right before the caret, where `@`
+   * picks a user: in code (FR-AUTO-109), never in a string, a comment, or a
+   * text value's text.
+   */
+  mentionQuery(): { from: number; to: number; query: string } | null
+  /**
+   * The user node in place of `from..to` (the `@` and its query), a
+   * `user(` written right before it and the `)` right after it taken in.
+   */
+  insertUser(from: number, to: number, id: string): void
+  /** A completion written: its text read as a paste is, its nodes lifted. */
+  acceptCompletion(completion: Completion): void
   /** Draws each node with the current names. */
   redraw(): void
   setAttributes(attributes: ExpressionAttributes): void
@@ -354,6 +376,58 @@ export function createExpressionDocumentEditor(
       view.dispatch(state.tr.setMeta(recheckKey, 'check').setMeta('addToHistory', false))
     },
     caret: () => editor.state.selection.head,
+    completions() {
+      const answer = completeExpressionDoc(
+        editor.state.doc.toJSON() as ExpressionPmNode,
+        editor.state.selection.head,
+        options.context(),
+      )
+      return 'error' in answer ? null : answer
+    },
+    mentionQuery() {
+      const { state } = editor
+      const { $head, empty } = state.selection
+      if (!empty || $head.parent.type.name !== 'paragraph') return null
+      const before = $head.parent.textBetween(0, $head.parentOffset, null, '\ufffc')
+      const found = /@([\p{L}\p{N}_.-]*)$/u.exec(before)
+      if (!found) return null
+      const from = $head.pos - found[0].length
+      // Where the `@` is typed: a user is picked only in code.
+      const answer = completeExpressionDoc(
+        state.doc.toJSON() as ExpressionPmNode,
+        from,
+        options.context(),
+      )
+      if ('error' in answer || answer.place !== 'code') return null
+      return { from, to: $head.pos, query: found[1] ?? '' }
+    },
+    insertUser(from, to, id) {
+      const { state, view } = editor
+      const $from = state.doc.resolve(from)
+      const before = $from.parent.textBetween(0, $from.parentOffset, null, '\ufffc')
+      // `user(@ana)` is the call the node is: it is not written twice.
+      const call = /(?:^|[^\p{L}\p{N}_.])user\($/u.test(before)
+      const start = call ? from - 'user('.length : from
+      const end = call && state.doc.textBetween(to, Math.min(to + 1, state.doc.content.size)) === ')' ? to + 1 : to
+      const node = state.schema.nodes.user.create({ id })
+      const tr = state.tr.replaceWith(start, end, node)
+      tr.setSelection(TextSelection.create(tr.doc, start + node.nodeSize))
+      view.dispatch(tr.scrollIntoView())
+    },
+    acceptCompletion(completion) {
+      const { state, view } = editor
+      const imported = importExpressionText(completion.insert, options.context().item, false)
+      const fragment =
+        'doc' in imported
+          ? state.schema.nodeFromJSON(imported.doc).firstChild?.content
+          : undefined
+      const tr = fragment
+        ? state.tr.replaceWith(completion.from, completion.to, fragment)
+        : state.tr.insertText(completion.insert, completion.from, completion.to)
+      const size = fragment ? fragment.size : completion.insert.length
+      tr.setSelection(TextSelection.create(tr.doc, completion.from + size))
+      view.dispatch(tr.scrollIntoView())
+    },
     redraw() {
       for (const draw of drawn) draw()
     },

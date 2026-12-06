@@ -137,4 +137,57 @@ describe('the expression field on documents (DR-0074 E3)', () => {
     expect(changed).not.toHaveBeenCalled()
     expect(undo(editor.editor.view.state)).toBe(false)
   })
+
+  it('completes at the caret in positions, and writes a completion’s nodes', () => {
+    const editor = mount(paragraph(VALUE, text('.le')))
+    const { view } = editor.editor
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 5)))
+    const answer = editor.completions()
+    expect(answer?.place).toBe('code')
+    const length = answer?.completions.find((completion) => completion.label === 'length')
+    expect(length).toMatchObject({ from: 3, to: 5 })
+    editor.destroy()
+    // A value written by its name of ids is written as its node.
+    const empty = mount(paragraph())
+    empty.acceptCompletion({
+      label: 'Status',
+      kind: 'value',
+      detail: '',
+      info: '',
+      insert: `${NAME} == `,
+      from: 1,
+      to: 1,
+    })
+    expect(empty.doc()).toEqual(paragraph(VALUE, text(' == ')))
+    expect(empty.caret()).toBe(6)
+  })
+
+  it('lists users after `@` in code only, and writes the user node (FR-AUTO-109)', () => {
+    const ANA = '0190a000-0000-7000-8000-0000000000a1'
+    const at = (doc: ExpressionPmNode, caret: number) => {
+      const editor = mount(doc)
+      const { view } = editor.editor
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, caret)))
+      return editor
+    }
+    const code = at(paragraph(text('x == @an')), 9)
+    expect(code.mentionQuery()).toEqual({ from: 6, to: 9, query: 'an' })
+    code.insertUser(6, 9, ANA)
+    expect(code.doc()).toEqual(paragraph(text('x == '), { type: 'user', attrs: { id: ANA } }))
+    expect(code.caret()).toBe(7)
+    code.destroy()
+    // In a string, and in a text value's text, `@` is a character.
+    const string = at(paragraph(text('"@an')), 5)
+    expect(string.mentionQuery()).toBeNull()
+    string.destroy()
+    const textValue = at(template(text('@an')), 4)
+    expect(textValue.mentionQuery()).toBeNull()
+    textValue.destroy()
+    // `user(@an)` is the call the node is.
+    const call = at(paragraph(text('user(@an)')), 9)
+    const query = call.mentionQuery()
+    expect(query).toEqual({ from: 6, to: 9, query: 'an' })
+    call.insertUser(6, 9, ANA)
+    expect(call.doc()).toEqual(paragraph({ type: 'user', attrs: { id: ANA } }))
+  })
 })
