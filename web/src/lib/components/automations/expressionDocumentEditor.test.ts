@@ -5,10 +5,11 @@
 // field's end for what is missing there.
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { undo } from '@tiptap/pm/history'
-import { TextSelection } from '@tiptap/pm/state'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import * as wasm from '@/lib/api/wasm'
 import type { ExpressionContext, ExpressionPmNode } from '@/lib/api/wasm'
 import {
+  COMPOSE_END_MS,
   createExpressionDocumentEditor,
   type ExpressionDocumentEditor,
 } from './expressionDocumentEditor'
@@ -56,6 +57,19 @@ function mount(doc: ExpressionPmNode, onChange = (): void => {}): ExpressionDocu
     onRefused: (message) => refused.push(message),
   })
   return field
+}
+
+/** A paste of `data` (type to text) into the field, as the view hands it. */
+function paste(editor: ExpressionDocumentEditor, data: Record<string, string>): void {
+  const { view } = editor.editor
+  const event = {
+    clipboardData: { getData: (type: string) => data[type] ?? '' },
+    preventDefault: () => {},
+  } as unknown as ClipboardEvent
+  // As the view pastes: the HTML read by the schema, handed to the
+  // field's `handlePaste` first.
+  if (data['text/html']) view.pasteHTML(data['text/html'], event)
+  else view.pasteText(data['text/plain'] ?? '', event)
 }
 
 beforeAll(async () => {
@@ -106,6 +120,24 @@ describe('the expression field on documents (DR-0074 E3)', () => {
     expect(editor.doc()).toEqual(template(text('a')))
   })
 
+  it('maps the caret and a range through the canonical document (P3a)', () => {
+    const editor = mount(template(text('xy')))
+    const { view } = editor.editor
+    const { schema } = view.state
+    const code = schema.nodes.code.create(null, schema.nodeFromJSON(VALUE))
+    // The code (1–4) before "xy" (4–6), "xy" selected: the canonical value
+    // is one position, and "xy" (2–4) is selected still.
+    const tr = view.state.tr.insert(1, code)
+    view.dispatch(tr.setSelection(TextSelection.create(tr.doc, 4, 6)))
+    expect(editor.doc()).toEqual(template(VALUE, text('xy')))
+    expect(view.state.selection).toMatchObject({ from: 2, to: 4 })
+    // A caret after a code the canonical document makes a value is after the value.
+    const again = view.state.tr.insert(4, code)
+    view.dispatch(again.setSelection(TextSelection.create(again.doc, 7)))
+    expect(editor.doc()).toEqual(template(VALUE, text('xy'), VALUE))
+    expect(view.state.selection.head).toBe(5)
+  })
+
   it('marks a problem on a node whole and on the characters of text (FR-AUTO-210)', () => {
     context = { ...context, expected: { type: 'integer' } }
     const editor = mount(paragraph(VALUE, text(' * 2')))
@@ -141,6 +173,74 @@ describe('the expression field on documents (DR-0074 E3)', () => {
     expect(undo(editor.editor.view.state)).toBe(false)
   })
 
+  describe('a text value never becomes code, nor the reverse (P3a)', () => {
+    const ITEM: ExpressionPmNode = { type: 'item', attrs: { column: null, field: 'checked', of: null } }
+
+    it('keeps a template on Backspace at its start, empty or holding only chips', () => {
+      for (const doc of [template(), template(VALUE, ITEM)]) {
+        const editor = mount(doc)
+        const { view } = editor.editor
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1)))
+        editor.editor.commands.keyboardShortcut('Backspace')
+        expect(editor.doc().content?.[0]?.type).toBe('template')
+        editor.destroy()
+      }
+    })
+
+    it('keeps the kind when everything is selected and deleted, typed over, or pasted over', () => {
+      const routes: ((editor: ExpressionDocumentEditor) => void)[] = [
+        (editor) => editor.editor.commands.keyboardShortcut('Backspace'),
+        (editor) => {
+          const { view } = editor.editor
+          const { from, to } = view.state.selection
+          const taken = view.someProp('handleTextInput', (handle) =>
+            handle(view, from, to, 'x', () => view.state.tr.insertText('x', from, to)),
+          )
+          if (!taken) view.dispatch(view.state.tr.insertText('x', from, to))
+        },
+        (editor) => paste(editor, { 'text/plain': `${NAME} + "x"` }),
+      ]
+      for (const route of routes) {
+        for (const doc of [template(text('a '), VALUE), paragraph(text('1 + '), VALUE)]) {
+          const editor = mount(doc)
+          editor.editor.commands.selectAll()
+          route(editor)
+          expect(editor.doc().content?.[0]?.type).toBe(doc.content?.[0]?.type)
+          editor.destroy()
+        }
+      }
+      // Pasted over a text value: its text as it is, not code.
+      const editor = mount(template(text('a')))
+      editor.editor.commands.selectAll()
+      paste(editor, { 'text/plain': `${NAME} + "x"` })
+      expect(editor.doc()).toEqual(template(text(`${NAME} + "x"`)))
+    })
+
+    it('shows a document of the other kind only in a new editor', () => {
+      const editor = mount(template(text('a')))
+      expect(editor.setDoc(paragraph(text('1')))).toBe(false)
+      expect(editor.doc()).toEqual(template(text('a')))
+      expect(editor.setDoc(template(text('b')))).toBe(true)
+      expect(editor.doc()).toEqual(template(text('b')))
+    })
+  })
+
+  it('keeps typing when the core throws on a context it cannot read (P3a)', () => {
+    // Labels over the core's limit: each call of the core throws.
+    context = { ...context, labels: { [NAME]: 'x'.repeat(300 * 1024) } }
+    expect(() => wasm.checkExpressionDoc(paragraph(text('1')), context)).toThrow()
+    const changes: (string | null)[] = []
+    const editor = mount(paragraph(text('1')), () => changes.push(editor.findings().xml))
+    expect(editor.findings().diagnostics).toMatchObject([{ from: 0, to: 0, severity: 'error' }])
+    const { view } = editor.editor
+    view.dispatch(view.state.tr.insertText(' + 2', 2))
+    // The writer's document is still stored.
+    expect(changes).toEqual(['<expression v="1">1 + 2</expression>'])
+    expect(editor.completions()).toBeNull()
+    view.dispatch(view.state.tr.insertText(' @a', 6))
+    expect(editor.mentionQuery()).toBeNull()
+  })
+
   it('completes at the caret in positions, and writes a completion’s nodes', () => {
     const editor = mount(paragraph(VALUE, text('.le')))
     const { view } = editor.editor
@@ -163,6 +263,38 @@ describe('the expression field on documents (DR-0074 E3)', () => {
     })
     expect(empty.doc()).toEqual(paragraph(VALUE, text(' == ')))
     expect(empty.caret()).toBe(6)
+  })
+
+  it('draws a composition once ProseMirror’s own compose end is past (P3a)', () => {
+    vi.useFakeTimers()
+    try {
+      const editor = mount(template(text('a')))
+      const { view } = editor.editor
+      view.dom.dispatchEvent(new CompositionEvent('compositionstart'))
+      const code = view.state.schema.nodes.code.create(null, view.state.schema.nodeFromJSON(VALUE))
+      view.dispatch(view.state.tr.insert(2, code))
+      view.dom.dispatchEvent(new CompositionEvent('compositionend'))
+      // Not under ProseMirror's compose end (20 ms), which reads the last text.
+      vi.advanceTimersByTime(20)
+      expect(editor.doc().content?.[0]?.content?.[1]?.type).toBe('code')
+      vi.advanceTimersByTime(COMPOSE_END_MS - 20)
+      expect(editor.doc()).toEqual(template(text('a'), VALUE))
+      expect(editor.findings().check?.canonical).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('offers nothing on a document that is not canonical (P3a)', () => {
+    // A composition holds the canonical replacement back: the document
+    // shown is not canonical, and the core's positions are not its.
+    const editor = mount(template(text('a')))
+    const { view } = editor.editor
+    view.dom.dispatchEvent(new CompositionEvent('compositionstart'))
+    const code = view.state.schema.nodes.code.create(null, view.state.schema.nodeFromJSON(VALUE))
+    view.dispatch(view.state.tr.insert(2, code))
+    expect(editor.findings().check?.canonical).not.toBeNull()
+    expect(editor.completions()).toBeNull()
   })
 
   it('lists users after `@` in code only, and writes the user node (FR-AUTO-109)', () => {
@@ -198,10 +330,10 @@ describe('the expression field on documents (DR-0074 E3)', () => {
     const ANA = '0190a000-0000-7000-8000-0000000000a1'
     const USER: ExpressionPmNode = { type: 'user', attrs: { id: ANA } }
 
-    /** Types `typed` at the end of the field's one block, as the view does. */
-    function type(editor: ExpressionDocumentEditor, typed: string): void {
+    /** Types `typed` at `at` (the end of the field's one block), as the view does. */
+    function type(editor: ExpressionDocumentEditor, typed: string, where?: number): void {
       const { view } = editor.editor
-      const at = view.state.doc.content.size - 1
+      const at = where ?? view.state.doc.content.size - 1
       const taken = view.someProp('handleTextInput', (handle) =>
         handle(view, at, at, typed, () => view.state.tr.insertText(typed, at, at)),
       )
@@ -222,6 +354,26 @@ describe('the expression field on documents (DR-0074 E3)', () => {
       const editor = mount(paragraph(text(NAME.slice(0, -1))))
       type(editor, NAME.slice(-1))
       expect(editor.doc()).toEqual(paragraph(VALUE))
+    })
+
+    it('lifts only what is before the caret, which stays right after it (P3a)', () => {
+      // A name spelled after the caret stays text; the caret follows the node.
+      const before = NAME.slice(0, -1)
+      const editor = mount(paragraph(text(`${before} + ${NAME}`)))
+      type(editor, NAME.slice(-1), 1 + before.length)
+      expect(editor.doc()).toEqual(paragraph(VALUE, text(` + ${NAME}`)))
+      expect(editor.caret()).toBe(2)
+      editor.destroy()
+      // A name's last character typed inside a word, or inside a string, lifts nothing.
+      for (const [written, at] of [
+        [`${before}x`, 1 + before.length],
+        [`"${before}"`, 2 + before.length],
+      ] as const) {
+        const word = mount(paragraph(text(written)))
+        type(word, NAME.slice(-1), at)
+        expect(word.doc().content?.[0]?.content?.some((node) => node.type === 'value')).toBe(false)
+        word.destroy()
+      }
     })
 
     it('lifts `old(` around a value at its `)`', () => {
@@ -260,19 +412,6 @@ describe('the expression field on documents (DR-0074 E3)', () => {
   describe('copy and paste', () => {
     const OTHER = '0190a000-0000-7000-8000-00000000d0c2'
 
-    /** A paste of `data` (type to text) into the field, as the view hands it. */
-    function paste(editor: ExpressionDocumentEditor, data: Record<string, string>): void {
-      const { view } = editor.editor
-      const event = {
-        clipboardData: { getData: (type: string) => data[type] ?? '' },
-        preventDefault: () => {},
-      } as unknown as ClipboardEvent
-      // As the view pastes: the HTML read by the schema, handed to the
-      // field's `handlePaste` first.
-      if (data['text/html']) view.pasteHTML(data['text/html'], event)
-      else view.pasteText(data['text/plain'] ?? '', event)
-    }
-
     it('imports pasted Rhai, each spelled node lifted (FR-AUTO-209)', () => {
       const editor = mount(paragraph())
       paste(editor, { 'text/plain': `${NAME} != old(${NAME})\r\n&& x` })
@@ -296,6 +435,66 @@ describe('the expression field on documents (DR-0074 E3)', () => {
       expect(refused).toEqual([
         'the text holds a character an expression cannot hold (U+0001): nothing was pasted',
       ])
+    })
+
+    /** The clipboard of `from..to` of `doc` copied from a field. */
+    function copied(doc: ExpressionPmNode, from: number, to: number): Record<string, string> {
+      const source = mount(doc)
+      const { view } = source.editor
+      // As the view copies and drags: the selection's content, its block taken in.
+      const selection = TextSelection.create(view.state.doc, from, to)
+      const { dom, text: plain } = view.serializeForClipboard(selection.content())
+      source.destroy()
+      return { 'text/html': dom.innerHTML, 'text/plain': plain }
+    }
+
+    /** A field showing `doc`, the caret at its end. */
+    function target(doc: ExpressionPmNode): ExpressionDocumentEditor {
+      const editor = mount(doc)
+      const { view } = editor.editor
+      const end = view.state.doc.content.size - 1
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, end)))
+      return editor
+    }
+
+    it('holds a pasted fragment to FR-AUTO-220 as it holds text (P3a)', () => {
+      // A fragment as a field copies it: its block, and a node of the format.
+      const chip = `<span data-expression="value" data-doc="${DOC}" data-property="${STATUS}">#Status</span>`
+      const fragment = (inner: string) => `<p data-pm-slice="1 1 []">${chip}${inner}</p>`
+      const editor = target(paragraph(text('1')))
+      // A character XML forbids in the fragment's text, its plain text clean.
+      paste(editor, { 'text/html': fragment('+ 2 &#1;'), 'text/plain': '+ 2' })
+      // A fragment past the core's import limit (32 KiB).
+      const long = '1'.repeat(33 * 1024)
+      paste(editor, { 'text/html': fragment(`+ ${long}`), 'text/plain': `+ ${long}` })
+      expect(editor.doc()).toEqual(paragraph(text('1')))
+      expect(refused).toEqual([
+        'the text holds a character an expression cannot hold (U+0001): nothing was pasted',
+        'The text is too long to paste into an expression: nothing was pasted.',
+      ])
+    })
+
+    it('keeps a fragment of the other kind whole, and what it means (P3a)', () => {
+      // A text value's text with a value, into code: a template string.
+      const into = target(paragraph(text('x == ')))
+      paste(into, copied(template(text('hi '), VALUE), 1, 5))
+      expect(into.doc()).toEqual(paragraph(text('x == `hi ${'), VALUE, text('}`')))
+      into.destroy()
+      // Code, into a text value: an interpolation of it.
+      const code: ExpressionPmNode = { type: 'code', content: [VALUE, text(' + 1')] }
+      const back = target(template(text('a ')))
+      paste(back, copied(paragraph(VALUE, text(' + 1')), 1, 6))
+      expect(back.doc()).toEqual(template(text('a '), code))
+      back.destroy()
+      // A user copied alone (no block around it) is code's: an interpolation of it.
+      const USER: ExpressionPmNode = { type: 'user', attrs: { id: '0190a000-0000-7000-8000-0000000000a1' } }
+      const source = mount(paragraph(USER))
+      const { view } = source.editor
+      const { dom, text: plain } = view.serializeForClipboard(NodeSelection.create(view.state.doc, 1).content())
+      source.destroy()
+      const alone = target(template(text('a ')))
+      paste(alone, { 'text/html': dom.innerHTML, 'text/plain': plain })
+      expect(alone.doc()).toEqual(template(text('a '), { type: 'code', content: [USER] }))
     })
 
     it('copies the Rhai of the selection, and its fragment as nodes (FR-AUTO-219)', () => {

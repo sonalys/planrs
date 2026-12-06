@@ -1,9 +1,10 @@
 import type { Editor } from '@tiptap/core'
+import { TextSelection } from '@tiptap/pm/state'
 import { cleanup, render, screen } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import { userEvent } from 'vitest/browser'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { initWasm } from '@/lib/api/wasm'
+import { type ExpressionPmNode, expressionXmlFromPm, initWasm } from '@/lib/api/wasm'
 import { userId } from '@/lib/models/ids'
 import vectorsText from '../../../../../crates/planrs-automation/tests/document-vectors.json?raw'
 import ExpressionDocumentField from './ExpressionDocumentField.svelte'
@@ -25,6 +26,7 @@ interface GenerationVector {
   item: string | null
   xml: string
   nodes: { kind: string; position: number }[]
+  problems: { kind: string; from: number; to: number }[]
 }
 
 const vectors = JSON.parse(vectorsText) as { generation: GenerationVector[] }
@@ -164,5 +166,143 @@ describe('ExpressionDocumentField in Chromium (DR-0074 E3)', () => {
     const end = open.querySelector('.expression-end-mark') as HTMLElement
     expect(getComputedStyle(end).borderBottomStyle).toBe('dotted')
     expect(end.getBoundingClientRect().width).toBeGreaterThan(0)
+  })
+})
+
+describe('the field hardened before it is mounted (DR-0074 P3a)', () => {
+  const TEMPLATE = (inner: ExpressionPmNode[]): string => {
+    const converted = expressionXmlFromPm({ type: 'doc', content: [{ type: 'template', content: inner }] })
+    if (!('xml' in converted)) throw new Error('no XML')
+    return converted.xml
+  }
+  const VALUE_NODE: ExpressionPmNode = {
+    type: 'value',
+    attrs: { block: null, column: null, doc: DOC, field: null, of: null, property: STATUS, row: null },
+  }
+  const settle = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+  it('marks each vector’s problems where the core puts them, and places the caret after each node', async () => {
+    for (const vector of vectors.generation) {
+      mount(vector.xml, { item: vector.item ?? '' })
+      const field = await loaded()
+      const { view } = field.editor
+      for (const problem of vector.problems) {
+        const node = view.nodeDOM(problem.from)
+        const drawn =
+          node instanceof HTMLElement && node.dataset.expression
+            ? node
+            : view.domAtPos(problem.from + 1).node.parentElement
+        const marked = problem.from === problem.to ? field.querySelector('.expression-end-mark') : drawn?.closest('.expression-mark')
+        expect(marked, `${vector.name}: ${problem.kind} at ${problem.from}`).not.toBeNull()
+      }
+      // The caret right after each chip is drawn right after it.
+      field.focus()
+      for (const node of vector.nodes.filter((entry) => entry.kind !== 'code')) {
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, node.position + 1)))
+        const selection = document.getSelection()
+        expect(selection?.anchorNode && view.posAtDOM(selection.anchorNode, selection.anchorOffset), vector.name).toBe(
+          node.position + 1,
+        )
+      }
+      cleanup()
+    }
+  })
+
+  it('draws a composition once ProseMirror’s own compose end is past', async () => {
+    mount(TEMPLATE([{ type: 'text', text: 'a' }]))
+    const field = await loaded()
+    const { view } = field.editor
+    await userEvent.click(field)
+    field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))
+    const code = view.state.schema.nodes.code.create(null, view.state.schema.nodeFromJSON(VALUE_NODE))
+    view.dispatch(view.state.tr.insert(2, code))
+    field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '' }))
+    await settle(20)
+    expect(field.querySelector('[data-expression="code"]')).not.toBeNull()
+    await settle(60)
+    expect(field.querySelector('[data-expression="code"]')).toBeNull()
+    expect(field.querySelector('[data-expression="value"]')).toHaveTextContent('#Status')
+    expect(view.state.selection.head).toBe(3)
+  })
+
+  it('reads a drop as a paste: refused, or a text value’s fragment as code', async () => {
+    const { onchange, container } = mount(xml('x == '))
+    const field = await loaded()
+    const { view } = field.editor
+    const drop = (data: Record<string, string>) => {
+      const transfer = new DataTransfer()
+      for (const [type, text] of Object.entries(data)) transfer.setData(type, text)
+      const at = view.coordsAtPos(view.state.doc.content.size - 1)
+      field.dispatchEvent(
+        new DragEvent('drop', { dataTransfer: transfer, clientX: at.left, clientY: (at.top + at.bottom) / 2, bubbles: true, cancelable: true }),
+      )
+    }
+    drop({ 'text/plain': '1 \u0001' })
+    await tick()
+    expect(field.textContent).toBe('x == ')
+    expect(container.querySelector('.expression-findings')).toHaveTextContent('U+0001')
+    // Copied from a text value, dropped into code: a template string.
+    mount(TEMPLATE([{ type: 'text', text: 'hi ' }, VALUE_NODE]), { ariaLabel: 'From' })
+    const source = await loaded('From')
+    source.editor.commands.selectAll()
+    const { dom, text } = source.editor.view.serializeForClipboard(source.editor.state.selection.content())
+    drop({ 'text/html': dom.innerHTML, 'text/plain': text })
+    await tick()
+    expect(field.textContent).toBe(`x == \`hi \${#Status}\``)
+    expect(onchange).toHaveBeenLastCalledWith(expect.stringContaining(VALUE(DOC)))
+  })
+
+  it('pastes code into a text value as an interpolation, no node dropped', async () => {
+    mount(xml(`${VALUE(DOC)} + 1`), { ariaLabel: 'From' })
+    const source = await loaded('From')
+    await userEvent.click(source)
+    source.editor.commands.selectAll()
+    const transfer = new DataTransfer()
+    source.dispatchEvent(new ClipboardEvent('copy', { clipboardData: transfer, bubbles: true, cancelable: true }))
+    mount(TEMPLATE([{ type: 'text', text: 'a ' }]), { ariaLabel: 'To' })
+    const target = await loaded('To')
+    await userEvent.click(target)
+    target.editor.commands.focus('end')
+    paste(target, { 'text/html': transfer.getData('text/html'), 'text/plain': transfer.getData('text/plain') })
+    await tick()
+    const code = target.querySelector('[data-expression="code"]')
+    expect(code).not.toBeNull()
+    expect(code?.querySelector('[data-expression="value"]')).toHaveTextContent('#Status')
+    expect(code?.textContent).toBe('#Status + 1')
+  })
+
+  it('leaves Escape to the page while no list is open, and takes it to close one', async () => {
+    mount(xml(`${VALUE(DOC)}.le`))
+    const field = await loaded()
+    const page: KeyboardEvent[] = []
+    const listen = (event: KeyboardEvent) => page.push(event)
+    document.addEventListener('keydown', listen)
+    try {
+      await userEvent.click(field)
+      await userEvent.keyboard('{Escape}')
+      expect(page).toHaveLength(1)
+      expect(page[0]?.defaultPrevented).toBe(false)
+      await userEvent.keyboard('{Control>} {/Control}')
+      expect(screen.getByRole('listbox')).toBeInTheDocument()
+      page.length = 0
+      await userEvent.keyboard('{Escape}')
+      expect(screen.queryByRole('listbox')).toBeNull()
+      expect(page.filter((event) => event.key === 'Escape')).toHaveLength(0)
+    } finally {
+      document.removeEventListener('keydown', listen)
+    }
+  })
+
+  it('names the findings in aria-describedby only once the writer pauses', async () => {
+    mount('')
+    const field = await loaded()
+    await userEvent.click(field)
+    await userEvent.keyboard('1 +')
+    const help = field.getAttribute('aria-describedby') ?? ''
+    expect(help.split(' ')).toHaveLength(1)
+    expect(field).toHaveAttribute('aria-invalid', 'false')
+    await settle(600)
+    expect((field.getAttribute('aria-describedby') ?? '').split(' ')).toHaveLength(2)
+    expect(field).toHaveAttribute('aria-invalid', 'true')
   })
 })

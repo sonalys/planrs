@@ -21,12 +21,15 @@ import {
   type ExpressionCaretPlace,
   type ExpressionContext,
   type ExpressionDocumentCheck,
+  type ExpressionDocumentCompletions,
+  type ExpressionImport,
   type ExpressionPmNode,
   expressionRhaiOf,
+  expressionXmlFromPm,
   importExpressionText,
 } from '@/lib/api/wasm'
 import type { Completion, Diagnostic } from '@/lib/models/automations'
-import { type ExpressionNames, expressionExtensions } from './expressionSchema'
+import { blockOf, type ExpressionNames, expressionExtensions } from './expressionSchema'
 
 export interface ExpressionDocumentEditorOptions {
   element: HTMLElement
@@ -69,8 +72,13 @@ export interface ExpressionDocumentEditor {
   doc(): ExpressionPmNode
   /** What the last check of the document shown found. */
   findings(): ExpressionFindings
-  /** Shows `doc`, unless it is the document shown; not undoable. */
-  setDoc(doc: ExpressionPmNode): void
+  /**
+   * Shows `doc`, unless it is the document shown; not undoable. False, and
+   * nothing shown, when `doc` is of the other kind (a text value for an
+   * expression, or the reverse): the editor holds its opening kind only
+   * (`ExpressionSchemaOptions.block`), so the field makes a new one.
+   */
+  setDoc(doc: ExpressionPmNode): boolean
   /** Checks the document again (the context changed); not undoable. */
   recheck(): void
   /** The caret's position. */
@@ -115,6 +123,12 @@ const canonicalKey = new PluginKey('expressionCanonical')
 /** Check again, or draw the last check again (after a composition). */
 const recheckKey = new PluginKey<'check' | 'draw'>('expressionRecheck')
 
+/**
+ * How long after a composition ends its text is drawn: past ProseMirror's
+ * own compose end (20 ms), which reads the composition's last text.
+ */
+export const COMPOSE_END_MS = 50
+
 /** The position past the field's content: where an error at the end is. */
 export function contentEnd(doc: ProseMirrorNode): number {
   // The block's content starts at 1 and ends one before its closing edge.
@@ -126,9 +140,38 @@ export function isWholeField(diagnostic: Diagnostic): boolean {
   return diagnostic.from === 0 && diagnostic.to === 0
 }
 
+/**
+ * What the field says when the core throws checking (a context it cannot
+ * read: malformed, or types, expected type, or labels over its limit): the
+ * whole field's problem, the writer's document still stored, and typing
+ * never broken.
+ */
+function uncheckedFindings(doc: ExpressionPmNode): ExpressionFindings {
+  let xml: string | null = null
+  try {
+    const converted = expressionXmlFromPm(doc)
+    if ('xml' in converted) xml = converted.xml
+  } catch {
+    xml = null
+  }
+  return {
+    xml,
+    diagnostics: [
+      { from: 0, to: 0, severity: 'error', message: 'This expression cannot be checked.' },
+    ],
+    check: null,
+  }
+}
+
 /** The check of `doc`: one call of the core. */
 function runCheck(doc: ProseMirrorNode, context: ExpressionContext): ExpressionFindings {
-  const answer = checkExpressionDoc(doc.toJSON() as ExpressionPmNode, context)
+  const json = doc.toJSON() as ExpressionPmNode
+  let answer: ReturnType<typeof checkExpressionDoc>
+  try {
+    answer = checkExpressionDoc(json, context)
+  } catch {
+    return uncheckedFindings(json)
+  }
   if ('error' in answer) {
     const message =
       answer.error === 'tooLarge'
@@ -259,9 +302,14 @@ export function liftedInput(
   const run = $caret.parent.childBefore($caret.parentOffset)
   if (!run.node?.isText) return null
   const runFrom = $caret.start() + run.offset
-  const runTo = runFrom + run.node.nodeSize
+  // Only the run up to the caret is read and replaced: what follows the
+  // caret stays as it is, so the caret stays right after what was typed
+  // even when a name spelled after it would lift too.
+  const rhai = (run.node.text ?? '').slice(0, caret - runFrom)
+  // A name's character typed inside a word is no name's end.
+  const next = tr.doc.textBetween(caret, Math.min(caret + 1, $caret.end()))
+  if (/[A-Za-z0-9_]$/.test(text) && /^[A-Za-z0-9_]/.test(next)) return null
   let windowFrom = runFrom
-  const rhai = run.node.text ?? ''
   let lifted: Fragment | null = null
   // The `)` of a change's call around the value right before it.
   const before = state.doc.resolve(from).nodeBefore
@@ -289,10 +337,8 @@ export function liftedInput(
     lifted = importedContent(state, rhai, item)
     if (!lifted || !holdsNode(lifted)) return null
   }
-  tr.replaceWith(windowFrom, runTo, lifted)
-  // What followed the caret in the run follows it still.
-  const at = windowFrom + lifted.size - (runTo - caret)
-  tr.setSelection(TextSelection.create(tr.doc, Math.max(windowFrom, at)))
+  tr.replaceWith(windowFrom, caret, lifted)
+  tr.setSelection(TextSelection.create(tr.doc, windowFrom + lifted.size))
   return tr
 }
 
@@ -329,21 +375,79 @@ export function pastedText(
   text: string,
   item: string,
 ): { slice: Slice } | { refused: string } {
-  const inTemplate = state.selection.$from.parent.type.name === 'template'
+  // A selection of the whole document (select all) is in its block.
+  const inTemplate = kindAt(state) === 'template'
   const imported = importExpressionText(text, item, inTemplate)
-  if ('error' in imported) {
-    return {
-      refused:
-        imported.error === 'forbidden'
-          ? imported.message
-          : imported.error === 'tooLarge'
-            ? 'The text is too long to paste into an expression: nothing was pasted.'
-            : 'This For each’s item name cannot be read: nothing was pasted.',
-    }
-  }
+  if ('error' in imported) return { refused: refusalOf(imported) }
   if (inTemplate) return { slice: new Slice(Fragment.from(text ? state.schema.text(text) : []), 0, 0) }
   const content = 'doc' in imported ? state.schema.nodeFromJSON(imported.doc).firstChild?.content : null
   return { slice: new Slice(content ?? Fragment.empty, 0, 0) }
+}
+
+/** Why an import refused what was pasted (FR-AUTO-220): nothing was pasted. */
+function refusalOf(imported: Extract<ExpressionImport, { error: string }>): string {
+  return imported.error === 'forbidden'
+    ? imported.message
+    : imported.error === 'tooLarge'
+      ? 'The text is too long to paste into an expression: nothing was pasted.'
+      : 'This For each’s item name cannot be read: nothing was pasted.'
+}
+
+/** An expression (code) or a text value: the kind of what the selection is in. */
+function kindAt(state: EditorState): 'paragraph' | 'template' {
+  const { $from } = state.selection
+  const parent = $from.parent.inlineContent ? $from.parent : state.doc.firstChild
+  return parent?.type.name === 'template' ? 'template' : 'paragraph'
+}
+
+/**
+ * The kind of field a fragment was copied from: its HTML's outer element
+ * (ProseMirror's `data-pm-slice`) is the block a selection was copied out
+ * of. A node copied alone has none: an interpolation is a text value's, a
+ * column or a user is code's; null when the fragment fits both (a value or
+ * an item alone).
+ */
+function fragmentKind(html: string): 'paragraph' | 'template' | null {
+  const body = new DOMParser().parseFromString(html, 'text/html').body
+  const outer = body.querySelector('[data-pm-slice]')
+  if (outer?.tagName === 'P') return 'paragraph'
+  if (outer?.getAttribute('data-expression') === 'template') return 'template'
+  if (body.querySelector('[data-expression="code"]')) return 'template'
+  if (body.querySelector('[data-expression="column"], [data-expression="user"]')) return 'paragraph'
+  return null
+}
+
+/**
+ * What a fragment copied from an expression field inserts where the
+ * selection is (FR-AUTO-219): `slice` (its HTML read by the schema), held
+ * to FR-AUTO-220 as plain text is (its text, or the Rhai copied with it,
+ * holding a character XML forbids, or too long, refuses it). A fragment of
+ * the other kind keeps what it means, no node of it dropped: it is read
+ * from the Rhai copied with it (`text`), never from `slice`, which the
+ * schema fitted to the field: a text value's pasted into code is a template
+ * string, each spelled node lifted; code pasted into a text value is an
+ * interpolation of it.
+ */
+export function pastedFragment(
+  state: EditorState,
+  slice: Slice,
+  clipboard: { html: string; text: string },
+  item: string,
+): { slice: Slice } | { refused: string } {
+  for (const held of [slice.content.textBetween(0, slice.content.size, '\n', ''), clipboard.text]) {
+    const checked = importExpressionText(held, item, true)
+    if ('error' in checked) return { refused: refusalOf(checked) }
+  }
+  const target = kindAt(state)
+  const source = fragmentKind(clipboard.html)
+  if (source === null || source === target) return { slice }
+  if (target === 'paragraph') return pastedText(state, clipboard.text, item)
+  const imported = importExpressionText(clipboard.text, item, false)
+  if ('error' in imported) return { refused: refusalOf(imported) }
+  const content = 'doc' in imported ? state.schema.nodeFromJSON(imported.doc).firstChild?.content : null
+  if (!content || content.size === 0) return { slice: Slice.empty }
+  const code = state.schema.nodes.code.createChecked(null, content)
+  return { slice: new Slice(Fragment.from(code), 0, 0) }
 }
 
 /** The Rhai a slice generates, as copying writes it (decision 7). */
@@ -362,6 +466,10 @@ export function createExpressionDocumentEditor(
 ): ExpressionDocumentEditor {
   const drawn = new Set<() => void>()
   let composing = false
+  /** The draw after a composition, once ProseMirror's own compose end is past. */
+  let composeEnd: ReturnType<typeof setTimeout> | null = null
+  /** The document's one kind of block, its opening document's. */
+  const block = blockOf(options.doc)
 
   const findingsOf = (state: EditorState, findings: ExpressionFindings): CheckState => ({
     findings,
@@ -441,23 +549,52 @@ export function createExpressionDocumentEditor(
 
   /**
    * The canonical document in place of the field's, in the transaction
-   * appended to the change (one undo step with it), the caret kept where
-   * it was, as near as the canonical document allows.
+   * appended to the change (one undo step with it). Only the part that
+   * differs is replaced, so the selection (a caret or a range) is mapped
+   * through the replacement: what it was on, it is on still.
    */
   function replaceWithCanonical(state: EditorState, canonical: ExpressionPmNode): Transaction {
     const doc = state.schema.nodeFromJSON(canonical)
-    const { head } = state.selection
-    const tr = state.tr.replaceWith(0, state.doc.content.size, doc.content)
-    const at = Math.min(Math.max(head, 1), tr.doc.content.size - 1)
-    tr.setSelection(TextSelection.near(tr.doc.resolve(at)))
-    tr.setMeta(canonicalKey, true)
-    return tr
+    const tr = state.tr.setMeta(canonicalKey, true)
+    const start = state.doc.content.findDiffStart(doc.content)
+    const ends = state.doc.content.findDiffEnd(doc.content)
+    if (start === null || !ends) return tr
+    let { a: endA, b: endB } = ends
+    // Where the two ends overlap (a repeated run), both move past the start.
+    const overlap = start - Math.min(endA, endB)
+    if (overlap > 0) {
+      endA += overlap
+      endB += overlap
+    }
+    try {
+      return tr.replace(start, endA, doc.slice(start, endB))
+    } catch {
+      // A replacement the field's schema does not fit: the whole document.
+      const whole = state.tr.replaceWith(0, state.doc.content.size, doc.content)
+      const at = Math.min(Math.max(state.selection.head, 1), whole.doc.content.size - 1)
+      return whole.setSelection(TextSelection.near(whole.doc.resolve(at))).setMeta(canonicalKey, true)
+    }
+  }
+
+  /**
+   * What the core completes at `position` of `doc`; null when it read no
+   * document, or threw (a context it cannot read: typing goes on), or when
+   * `doc` is not canonical: its answer's positions are then the canonical
+   * document's, not those shown, so nothing is offered.
+   */
+  function completedAt(doc: ProseMirrorNode, position: number): ExpressionDocumentCompletions | null {
+    try {
+      const answer = completeExpressionDoc(doc.toJSON() as ExpressionPmNode, position, options.context())
+      return 'error' in answer || answer.canonical !== null ? null : answer
+    } catch {
+      return null
+    }
   }
 
   const editor: Editor = new Editor({
     element: options.element,
     extensions: [
-      ...expressionExtensions({ names: options.names, drawn }),
+      ...expressionExtensions({ names: options.names, drawn, block }),
       ExpressionChecking,
     ],
     content: options.doc,
@@ -469,7 +606,13 @@ export function createExpressionDocumentEditor(
       // composes, whose text is its own until it is done.
       handleTextInput: (view: EditorView, from, to, text) => {
         if (composing || view.composing) return false
-        const tr = liftedInput(view.state, from, to, text, options.context().item)
+        let tr: Transaction | null = null
+        try {
+          tr = liftedInput(view.state, from, to, text, options.context().item)
+        } catch {
+          // The core threw: the character is typed as it is.
+          tr = null
+        }
         if (!tr) return false
         view.dispatch(tr.scrollIntoView())
         return true
@@ -484,14 +627,21 @@ export function createExpressionDocumentEditor(
           options.context().item,
         ),
       // FR-AUTO-219: a fragment copied from a field pastes as its nodes,
-      // as they were copied (ProseMirror reads its HTML by the schema);
+      // as they were copied (ProseMirror reads its HTML by the schema),
+      // held to FR-AUTO-220 and kept whole across kinds (`pastedFragment`);
       // FR-AUTO-209, FR-AUTO-220: plain text is imported, or refused.
-      handlePaste: (view, event) => {
+      handlePaste: (view, event, slice) => {
         const html = event.clipboardData?.getData('text/html') ?? ''
-        if (isExpressionFragment(html)) return false
+        const item = options.context().item
+        let pasted: { slice: Slice } | { refused: string }
         const text = droppedText(event.clipboardData?.getData('text/plain') ?? '')
-        if (text === '') return true
-        const pasted = pastedText(view.state, text, options.context().item)
+        if (isExpressionFragment(html)) {
+          pasted = pastedFragment(view.state, slice, { html, text }, item)
+          if ('slice' in pasted && pasted.slice === slice) return false
+        } else {
+          if (text === '') return true
+          pasted = pastedText(view.state, text, item)
+        }
         if ('refused' in pasted) {
           options.onRefused(pasted.refused)
           return true
@@ -499,18 +649,21 @@ export function createExpressionDocumentEditor(
         view.dispatch(view.state.tr.replaceSelection(pasted.slice).scrollIntoView())
         return true
       },
-      // Text dropped from elsewhere is read as pasted text is; what is moved
-      // inside the field stays as it is.
-      handleDrop: (view, event, _slice, moved) => {
+      // What is dropped from elsewhere is read as a paste of it is; what is
+      // moved inside the field stays as it is.
+      handleDrop: (view, event, slice, moved) => {
         if (moved) return false
         const html = event.dataTransfer?.getData('text/html') ?? ''
-        if (isExpressionFragment(html)) return false
+        const fragment = isExpressionFragment(html)
         const text = droppedText(event.dataTransfer?.getData('text/plain') ?? '')
         const at = view.posAtCoords({ left: event.clientX, top: event.clientY })
-        if (text === '' || !at) return true
+        if ((!fragment && text === '') || !at) return true
         const pos = Math.min(Math.max(at.pos, 1), view.state.doc.content.size - 1)
         const placed = view.state.tr.setSelection(TextSelection.create(view.state.doc, pos))
-        const pasted = pastedText(view.state.apply(placed), text, options.context().item)
+        const item = options.context().item
+        const pasted = fragment
+          ? pastedFragment(view.state.apply(placed), slice, { html, text }, item)
+          : pastedText(view.state.apply(placed), text, item)
         if ('refused' in pasted) {
           options.onRefused(pasted.refused)
           return true
@@ -528,14 +681,20 @@ export function createExpressionDocumentEditor(
         },
         compositionstart: () => {
           composing = true
+          if (composeEnd) clearTimeout(composeEnd)
+          composeEnd = null
           return false
         },
         compositionend: (view) => {
           composing = false
           // What a composition changed is checked already; it is drawn,
-          // and canonicalized, once the input method is done.
-          queueMicrotask(() => {
-            if (editor.isDestroyed || view.composing) return
+          // and canonicalized, once the input method is done: after
+          // ProseMirror has read the composition's last text (its own
+          // compose end, 20 ms on), never under it.
+          if (composeEnd) clearTimeout(composeEnd)
+          composeEnd = setTimeout(() => {
+            composeEnd = null
+            if (editor.isDestroyed || composing || view.composing) return
             const { state } = view
             const canonical = checkKey.getState(state)?.findings.check?.canonical
             view.dispatch(
@@ -543,7 +702,7 @@ export function createExpressionDocumentEditor(
                 ? replaceWithCanonical(state, canonical)
                 : state.tr.setMeta(recheckKey, 'draw').setMeta('addToHistory', false),
             )
-          })
+          }, COMPOSE_END_MS)
           return false
         },
       },
@@ -564,15 +723,17 @@ export function createExpressionDocumentEditor(
     findings: () =>
       checkKey.getState(editor.state)?.findings ?? { xml: null, diagnostics: [], check: null },
     setDoc(next) {
+      if (blockOf(next) !== block) return false
       const { state, view } = editor
       const doc = state.schema.nodeFromJSON(next)
-      if (doc.eq(state.doc)) return
+      if (doc.eq(state.doc)) return true
       view.dispatch(
         state.tr
           .replaceWith(0, state.doc.content.size, doc.content)
           .setMeta('addToHistory', false)
           .setMeta(EXTERNAL, true),
       )
+      return true
     },
     recheck() {
       if (editor.isDestroyed) return
@@ -581,12 +742,8 @@ export function createExpressionDocumentEditor(
     },
     caret: () => editor.state.selection.head,
     completions() {
-      const answer = completeExpressionDoc(
-        editor.state.doc.toJSON() as ExpressionPmNode,
-        editor.state.selection.head,
-        options.context(),
-      )
-      return 'error' in answer ? null : answer
+      const answer = completedAt(editor.state.doc, editor.state.selection.head)
+      return answer ? { place: answer.place, completions: answer.completions } : null
     },
     mentionQuery() {
       const { state } = editor
@@ -597,12 +754,7 @@ export function createExpressionDocumentEditor(
       if (!found) return null
       const from = $head.pos - found[0].length
       // Where the `@` is typed: a user is picked only in code.
-      const answer = completeExpressionDoc(
-        state.doc.toJSON() as ExpressionPmNode,
-        from,
-        options.context(),
-      )
-      if ('error' in answer || answer.place !== 'code') return null
+      if (completedAt(state.doc, from)?.place !== 'code') return null
       return { from, to: $head.pos, query: found[1] ?? '' }
     },
     insertUser(from, to, id) {
@@ -646,6 +798,7 @@ export function createExpressionDocumentEditor(
       editor.view.focus()
     },
     destroy() {
+      if (composeEnd) clearTimeout(composeEnd)
       drawn.clear()
       editor.destroy()
     },

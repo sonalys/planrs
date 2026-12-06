@@ -105,11 +105,27 @@ function dataAttributes(names: readonly string[]) {
   )
 }
 
+/** The field's one block: an expression (`paragraph`) or a text value (`template`). */
+export type ExpressionBlock = 'paragraph' | 'template'
+
+/** The kind of a field's document: its block's, an expression when it has none. */
+export function blockOf(doc: { content?: readonly { type: string }[] }): ExpressionBlock {
+  return doc.content?.[0]?.type === 'template' ? 'template' : 'paragraph'
+}
+
 export interface ExpressionSchemaOptions {
   /** The names the nodes are drawn with now. */
   names: () => ExpressionNames
   /** Each drawn node's redraw, called when the names change. */
   drawn?: Set<() => void>
+  /**
+   * The one kind of block the document holds. A field's schema holds its
+   * own kind only, so no edit (Backspace at the start, a selection of all
+   * deleted, typed over, or pasted over) turns a text value into code or the
+   * reverse: what refills the document is its kind's block. Both when not
+   * given (reading any document).
+   */
+  block?: ExpressionBlock
 }
 
 /**
@@ -213,7 +229,7 @@ export function expressionExtensions(options: ExpressionSchemaOptions): AnyExten
   })
 
   return [
-    Document.extend({ content: 'paragraph | template' }),
+    Document.extend({ content: options.block ?? 'paragraph | template' }),
     Paragraph.extend({ content: CODE_CONTENT, marks: '', whitespace: 'pre' }),
     Template,
     Code,

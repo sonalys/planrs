@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte'
+  import { announceStatus, clearStatus } from '@/lib/app/notices.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import {
     type ExpressionContext,
@@ -72,6 +73,8 @@
   type Suggestion = { kind: 'completion'; item: Completion } | { kind: 'user'; user: MentionUser }
 
   const EMPTY: ExpressionPmNode = { type: 'doc', content: [{ type: 'paragraph' }] }
+  /** How long after the focus moves on the findings are said. */
+  const SAY_LATER_MS = 500
 
   /** The stored XML read as the field's document; loading never rewrites. */
   function read(xml: string): { doc: ExpressionPmNode } | { wording: string } {
@@ -105,9 +108,12 @@
   let settle: ReturnType<typeof setTimeout> | null = null
   /** A paste refused, and why (FR-AUTO-220), until the next change. */
   let refusal = $state('')
-  /** The field's one polite live region. */
-  let announcement = $state('')
+  /** The findings' summary said last; empty when none is. */
   let announced = ''
+  /** The field's status in the page's one polite region (FR-NOTICE-019), 0 for none. */
+  let said = 0
+  /** A status waiting to be said, a moment after the focus moved on. */
+  let saying: ReturnType<typeof setTimeout> | null = null
 
   let suggestions = $state.raw<Suggestion[]>([])
   let open = $state(false)
@@ -142,20 +148,28 @@
     loadExpressionDocumentEditor().then(
       ({ createExpressionDocumentEditor }) => {
         if (destroyed || field || !opening) return
-        field = createExpressionDocumentEditor({
-          element,
-          doc: opening,
-          context,
-          names: drawnNames,
-          onChange: handleChange,
-          onSelect: () => refresh(open),
-          onKeyDown: handleKeydown,
-          onBlur: handleBlur,
-          onRefused: (message) => {
-            refusal = message
-            say(message)
-          },
-        })
+        try {
+          field = createExpressionDocumentEditor({
+            element,
+            doc: opening,
+            context,
+            names: drawnNames,
+            onChange: handleChange,
+            onSelect: () => refresh(open),
+            onKeyDown: handleKeydown,
+            onBlur: handleBlur,
+            onRefused: (message) => {
+              refusal = message
+              announced = ''
+              say(message)
+            },
+          })
+        } catch {
+          // Said as a load that failed, never a blank field.
+          element.replaceChildren()
+          loadFailed = true
+          return
+        }
         findings = field.findings().diagnostics
       },
       () => {
@@ -180,7 +194,13 @@
       unread = null
       opening = shownNext.doc
       if (!target) return
-      target.setDoc(shownNext.doc)
+      if (!target.setDoc(shownNext.doc)) {
+        // The other kind (a text value for an expression, or the reverse):
+        // an editor of that kind, made by the effect above.
+        target.destroy()
+        field = null
+        return
+      }
       findings = target.findings().diagnostics
     })
   })
@@ -224,19 +244,38 @@
   onDestroy(() => {
     destroyed = true
     if (settle) clearTimeout(settle)
+    withdraw()
     field?.destroy()
   })
 
-  /** Says `message` in the field's one polite region. */
-  function say(message: string): void {
-    announcement = ''
-    void tick().then(() => {
-      announcement = message
-    })
+  /**
+   * Says `message` through the page's one polite region (FR-NOTICE-019:
+   * a rules editor holds many fields, and one region speaks for all);
+   * `later`, a moment after the focus moved, so it does not talk over what
+   * the screen reader says of the field focused next.
+   */
+  function say(message: string, later = false): void {
+    withdraw()
+    if (!later) {
+      said = announceStatus(message)
+      return
+    }
+    saying = setTimeout(() => {
+      saying = null
+      said = announceStatus(message)
+    }, SAY_LATER_MS)
   }
 
-  /** What the findings say, once: the count and the first. */
-  function sayFindings(): void {
+  /** Takes back what the field said, or was about to: it is no longer so. */
+  function withdraw(): void {
+    if (saying) clearTimeout(saying)
+    saying = null
+    clearStatus(said)
+    said = 0
+  }
+
+  /** What the findings say, once: the count and the first; nothing once fixed. */
+  function sayFindings(later = false): void {
     const problems = findings.filter((entry) => entry.severity === 'error')
     const summary =
       problems.length === 0
@@ -244,7 +283,8 @@
         : `${problems.length === 1 ? '1 problem' : `${problems.length} problems`}: ${problems[0]?.message}`
     if (summary === announced) return
     announced = summary
-    if (summary) say(summary)
+    if (summary) say(summary, later)
+    else withdraw()
   }
 
   function settleLater(): void {
@@ -261,6 +301,7 @@
     if (!field) return
     const now = field.findings()
     findings = now.diagnostics
+    if (refusal) withdraw()
     refusal = ''
     if (now.xml !== null) {
       written = now.xml
@@ -277,6 +318,7 @@
   function refresh(show: boolean | 'auto'): void {
     if (!field || disabled) return
     active = 0
+    const wasOpen = open
     const mention = field.mentionQuery()
     if (mention && show !== false) {
       picking = { from: mention.from, to: mention.to }
@@ -286,6 +328,7 @@
       }).map((user) => ({ kind: 'user', user }))
       open = true
       if (suggestions.length === 0) say('No users found')
+      else if (!wasOpen) say(counted(suggestions.length, 'user'))
       return
     }
     picking = null
@@ -299,6 +342,13 @@
     const items = field.completions()?.completions ?? []
     suggestions = items.map((entry) => ({ kind: 'completion', item: entry }))
     open = items.length > 0
+    // The list opening is said: the field keeps the focus, so nothing else says it.
+    if (open && !wasOpen) say(counted(items.length, 'suggestion'))
+  }
+
+  /** `3 suggestions`, `1 user`. */
+  function counted(count: number, noun: string): string {
+    return `${count} ${noun}${count === 1 ? '' : 's'}`
   }
 
   async function accept(suggestion: Suggestion | undefined): Promise<void> {
@@ -364,7 +414,8 @@
     picking = null
     if (settle) clearTimeout(settle)
     settled = true
-    sayFindings()
+    // accessible-error-announcement: said a moment after the focus moved on.
+    sayFindings(true)
   }
 </script>
 
@@ -436,10 +487,10 @@
     <p class="muted small">The editor didn't load. Reload the page to edit.</p>
   {/if}
 
-  <!-- accessible-error-announcement: one polite region for the field, said
-       after a pause or on leaving, and when a paste is refused; the list
-       below is named by the field only while it holds something. -->
-  <span class="visually-hidden" aria-live="polite">{announcement}</span>
+  <!-- accessible-error-announcement: said through the page's one polite
+       region (`say`) after a pause, a moment after leaving, when a paste is
+       refused, and when the list opens; the list below is named by the
+       field only while it holds something. -->
   <ul class="expression-findings" id={`${uid}-findings`}>
     {#if refusal}
       <li class="automation-problem">{refusal}</li>
