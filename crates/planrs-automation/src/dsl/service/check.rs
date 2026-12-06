@@ -526,7 +526,11 @@ pub(crate) fn rewrite_in(
     }
     // DR-0071 decision 4: `old(t.f)` runs as `t._old.f`.
     for (call, name_to, close) in &checker.item_olds {
-        let (call, name_to, close) = (chars.index(*call), chars.index(*name_to), chars.index(*close));
+        let (call, name_to, close) = (
+            chars.index(*call),
+            chars.index(*name_to),
+            chars.index(*close),
+        );
         if chars.get(close) != Some(')') {
             continue;
         }
@@ -4030,7 +4034,10 @@ mod tests {
         let mut ran = 0;
         // DR-0071: the change's parts besides `old` are read only in a rule
         // (`rules_read_the_change_by_their_scope`).
-        for function in functions().iter().filter(|function| !PARTS.contains(&function.id)) {
+        for function in functions()
+            .iter()
+            .filter(|function| !PARTS.contains(&function.id))
+        {
             let combinations = combinations(function);
             assert!(!combinations.is_empty(), "{}", function.id);
             for args in combinations {
@@ -4070,7 +4077,10 @@ mod tests {
     // (FR-AUTO-189); a number divided by nothing is divided by zero.
     #[test]
     fn every_entry_takes_a_value_that_is_not_there() {
-        for function in functions().iter().filter(|function| !PARTS.contains(&function.id)) {
+        for function in functions()
+            .iter()
+            .filter(|function| !PARTS.contains(&function.id))
+        {
             let Some(args) = combinations(function).into_iter().next() else {
                 continue;
             };

@@ -89,13 +89,12 @@ pub(super) fn complete_rule(
         .scope
         .as_ref()
         .and_then(|scope| env.get(scope))
-        .map(|ty| {
+        .map_or_else(Vec::new, |ty| {
             CHANGES
                 .into_iter()
                 .filter(|call| Parts::of(ty).has(call))
                 .collect()
-        })
-        .unwrap_or_default();
+        });
     complete_in(expression, cursor, env, expected, catalog, &changes, 0)
 }
 
@@ -587,7 +586,9 @@ fn members(receiver: &Typed, docs: &BTreeMap<String, String>) -> Vec<Offer> {
     }
     // FR-AUTO-107, FR-AUTO-113: a user and an old value are written by
     // themselves, never as a method.
-    for function in calls().filter(|function| function.id != USER && !CHANGES.contains(&function.id)) {
+    for function in
+        calls().filter(|function| function.id != USER && !CHANGES.contains(&function.id))
+    {
         let Some(first) = function.params.first() else {
             continue;
         };
@@ -748,8 +749,8 @@ fn names(
     }
     // FR-AUTO-113 (DR-0070): `old(` is offered, which the field follows
     // with the values to pick; a value itself is written by typing `#`.
-    for function in calls()
-        .filter(|function| !CHANGES.contains(&function.id) || changes.contains(&function.id))
+    for function in
+        calls().filter(|function| !CHANGES.contains(&function.id) || changes.contains(&function.id))
     {
         let params = function
             .params

@@ -169,9 +169,14 @@ impl Rule {
     /// its items are those `removed(#X)` gives, which are gone.
     #[must_use]
     pub fn item_write(&self) -> Option<&'static str> {
-        matches!(&self.item, Some(Origin { part: Part::Removed, .. })).then_some(
-            "The items of removed(…) are gone: their fields are read, never written",
+        matches!(
+            &self.item,
+            Some(Origin {
+                part: Part::Removed,
+                ..
+            })
         )
+        .then_some("The items of removed(…) are gone: their fields are read, never written")
     }
 
     /// Why `old(item.field)` may not read an item from `origin`
@@ -258,7 +263,11 @@ pub fn origin_of(rhai: &str) -> Option<Origin> {
 /// it was outside the For each's allowed items, each change's call that
 /// is no node (an item's field read as it was, which only the checker's
 /// tree tells).
-pub(super) fn unread(generated: &Generated, env: &BTreeMap<String, Type>, rule: &Rule) -> Vec<Diagnostic> {
+pub(super) fn unread(
+    generated: &Generated,
+    env: &BTreeMap<String, Type>,
+    rule: &Rule,
+) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let refuse = |range: std::ops::Range<usize>, message: String| Diagnostic {
         from: range.start,
@@ -319,7 +328,9 @@ pub(super) fn lacks(call: &str) -> String {
     if call == "edited" {
         "edited( reads a checklist's entries or a table's rows: this value has none".to_owned()
     } else {
-        format!("{call}( reads what a list, a dictionary, a checklist, or a table gained or lost: a single value gains and loses nothing")
+        format!(
+            "{call}( reads what a list, a dictionary, a checklist, or a table gained or lost: a single value gains and loses nothing"
+        )
     }
 }
 
@@ -398,8 +409,7 @@ pub(super) fn time_warnings(tree: &Expr, rule: &Rule) -> Vec<Diagnostic> {
 }
 
 /// What `FR-AUTO-200` tells.
-const CHECKED_ON_CHANGE: &str =
-    "This compares with the clock, but is checked only when the header's values change: add a \
+const CHECKED_ON_CHANGE: &str = "This compares with the clock, but is checked only when the header's values change: add a \
      schedule to check it as time passes";
 
 fn warning(from: usize, to: usize, message: &str) -> Diagnostic {
@@ -488,7 +498,11 @@ mod tests {
         check_rule_document(
             &document,
             name,
-            &if item { with_item(page) } else { page.env.clone() },
+            &if item {
+                with_item(page)
+            } else {
+                page.env.clone()
+            },
             None,
             &PluginCatalog::default(),
             rule,
@@ -527,12 +541,18 @@ mod tests {
     fn the_change_is_read_only_in_its_scope() {
         let p = page();
         let (status, due, tasks, meta) = (&p.status, &p.due, &p.tasks, &p.meta);
-        assert_eq!(clean(&format!("old({status}) != {status}"), &on(status), &p), Type::Boolean);
+        assert_eq!(
+            clean(&format!("old({status}) != {status}"), &on(status), &p),
+            Type::Boolean
+        );
         let wanted = format!("old({due}) needs a rule that starts only on {due}: on {due}.changed");
         for (rule, why) in [
             (on(status), "; this rule starts on another value"),
             (FORMULA, "; a formula has no change to read"),
-            (SCHEDULED, "; a schedule starts this rule with no change at all"),
+            (
+                SCHEDULED,
+                "; a schedule starts this rule with no change at all",
+            ),
             (Rule::default(), "; this rule starts on more than one value"),
         ] {
             let (message, at) = refused(&format!("old({due}) == {due}"), &rule, false, &p);
@@ -544,7 +564,10 @@ mod tests {
         assert!(message.contains(&format!("on {tasks}.added")), "{message}");
         // As members.
         let (message, at) = refused(&format!("{tasks}.added == []"), &on(tasks), false, &p);
-        assert!(message.starts_with("The change's parts are functions"), "{message}");
+        assert!(
+            message.starts_with("The change's parts are functions"),
+            "{message}"
+        );
         assert_eq!(at, 1..8);
         // A method's call is also text spelling the value's part (FR-AUTO-213).
         let (message, _) = refused(&format!("{tasks}.edited()"), &on(tasks), false, &p);
@@ -552,12 +575,17 @@ mod tests {
         clean(&format!("{meta}.added == 1"), &on(meta), &p);
         // In Rhai the checker does not read, at the node.
         let (message, at) = refused(&format!("\"a\" in old({due})"), &on(status), false, &p);
-        assert_eq!(message, format!("{wanted}; this rule starts on another value"));
+        assert_eq!(
+            message,
+            format!("{wanted}; this rule starts on another value")
+        );
         assert_eq!(at, 8..9);
-        assert!(checked(&format!("\"a\" in old({status})"), &on(status), false, &p)
-            .diagnostics
-            .iter()
-            .all(|diagnostic| diagnostic.severity == Severity::Warning));
+        assert!(
+            checked(&format!("\"a\" in old({status})"), &on(status), false, &p)
+                .diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.severity == Severity::Warning)
+        );
     }
 
     // FR-AUTO-163, FR-AUTO-164, FR-AUTO-165: `old(#X)` of X's type;
@@ -573,12 +601,24 @@ mod tests {
             (format!("old({})", p.tasks), &p.tasks, ty(&p.tasks)),
             (format!("added({})", p.tasks), &p.tasks, ty(&p.tasks)),
             (format!("removed({})", p.tasks), &p.tasks, ty(&p.tasks)),
-            (format!("added({})", p.releases), &p.releases, ty(&p.releases)),
+            (
+                format!("added({})", p.releases),
+                &p.releases,
+                ty(&p.releases),
+            ),
             (format!("removed({})", p.tags), &p.tags, ty(&p.tags)),
             (format!("added({})", p.meta), &p.meta, Type::Dict),
             (format!("edited({})", p.tasks), &p.tasks, ty(&p.tasks)),
-            (format!("edited({})", p.releases), &p.releases, ty(&p.releases)),
-            (format!("edited({}).count()", p.releases), &p.releases, Type::Integer),
+            (
+                format!("edited({})", p.releases),
+                &p.releases,
+                ty(&p.releases),
+            ),
+            (
+                format!("edited({}).count()", p.releases),
+                &p.releases,
+                Type::Integer,
+            ),
         ] {
             assert_eq!(clean(&rhai, &on(value), &p), gives, "{rhai}");
         }
@@ -591,11 +631,36 @@ mod tests {
     fn a_part_the_value_lacks_is_refused() {
         let p = page();
         for (rhai, value, says, at) in [
-            (format!("added({})", p.status), &p.status, "a single value", 1..2),
-            (format!("removed({})", p.due), &p.due, "a single value", 1..2),
-            (format!("edited({})", p.tags), &p.tags, "edited( reads a checklist", 1..2),
-            (format!("edited({})", p.meta), &p.meta, "edited( reads a checklist", 1..2),
-            (format!("\"a\" in added({})", p.status), &p.status, "a single value", 8..9),
+            (
+                format!("added({})", p.status),
+                &p.status,
+                "a single value",
+                1..2,
+            ),
+            (
+                format!("removed({})", p.due),
+                &p.due,
+                "a single value",
+                1..2,
+            ),
+            (
+                format!("edited({})", p.tags),
+                &p.tags,
+                "edited( reads a checklist",
+                1..2,
+            ),
+            (
+                format!("edited({})", p.meta),
+                &p.meta,
+                "edited( reads a checklist",
+                1..2,
+            ),
+            (
+                format!("\"a\" in added({})", p.status),
+                &p.status,
+                "a single value",
+                8..9,
+            ),
         ] {
             let (message, place) = refused(&rhai, &on(value), false, &p);
             assert!(message.contains(says), "{rhai}: {message}");
@@ -644,7 +709,10 @@ mod tests {
         );
         // It may be nothing (an entry the change added), so it is read by
         // truthiness (FR-AUTO-189).
-        assert_eq!(ran.text, format!("{tasks}.any(|t| !truthy(t._old.checked))"));
+        assert_eq!(
+            ran.text,
+            format!("{tasks}.any(|t| !truthy(t._old.checked))")
+        );
         let entry = |checked: bool, was: bool| {
             let mut old = rhai::Map::new();
             old.insert("checked".into(), Dynamic::from_bool(was));
@@ -656,18 +724,39 @@ mod tests {
         let list = Dynamic::from_array(vec![entry(true, true), entry(true, false)]);
         let given = run(&ran.text, &[(tasks.as_str(), list)]);
         assert_eq!(given.map(|value| value.as_bool().ok()), Ok(Some(true)));
-        let ran = rewrite_in("old(t.checked) != t.checked", &env, &PluginCatalog::default(), Some(&each), Some("t"));
+        let ran = rewrite_in(
+            "old(t.checked) != t.checked",
+            &env,
+            &PluginCatalog::default(),
+            Some(&each),
+            Some("t"),
+        );
         assert_eq!(ran.text, "t._old.checked != t.checked");
         // Written by hand, a field the item lacks.
-        let (message, _) = refused(&format!("{tasks}.any(|t| t._old.checked)"), &on(tasks), false, &p);
+        let (message, _) = refused(
+            &format!("{tasks}.any(|t| t._old.checked)"),
+            &on(tasks),
+            false,
+            &p,
+        );
         assert!(message.contains("‘_old’"), "{message}");
         // A lambda's item read as it was spells no node; the For each's
         // item written so as text does (FR-AUTO-213).
         let text = Expression::Code(vec![Piece::Text("old(t.checked)".to_owned())]);
-        let found = check_rule_document(&text, Some("t"), &env, None, &PluginCatalog::default(), &each);
-        assert!(errors(&found)
-            .iter()
-            .any(|(message, _)| message.contains("instead of writing old(…)")), "{found:?}");
+        let found = check_rule_document(
+            &text,
+            Some("t"),
+            &env,
+            None,
+            &PluginCatalog::default(),
+            &each,
+        );
+        assert!(
+            errors(&found)
+                .iter()
+                .any(|(message, _)| message.contains("instead of writing old(…)")),
+            "{found:?}"
+        );
     }
 
     // FR-AUTO-168: `old(item.field)` of an item of `added(#X)`, of
@@ -679,10 +768,22 @@ mod tests {
         let p = page();
         let tasks = &p.tasks;
         for (rhai, says) in [
-            (format!("added({tasks}).any(|t| old(t.checked))"), "had no before"),
-            (format!("removed({tasks}).any(|t| old(t.checked))"), "already as they were"),
-            (format!("old({tasks}).any(|t| old(t.checked))"), "already as they were"),
-            ("[#{a: true}].any(|x| old(x.a))".to_owned(), "old( reads a field of an item"),
+            (
+                format!("added({tasks}).any(|t| old(t.checked))"),
+                "had no before",
+            ),
+            (
+                format!("removed({tasks}).any(|t| old(t.checked))"),
+                "already as they were",
+            ),
+            (
+                format!("old({tasks}).any(|t| old(t.checked))"),
+                "already as they were",
+            ),
+            (
+                "[#{a: true}].any(|x| old(x.a))".to_owned(),
+                "old( reads a field of an item",
+            ),
         ] {
             let (message, _) = refused(&rhai, &on(tasks), false, &p);
             assert!(message.contains(says), "{rhai}: {message}");
@@ -691,7 +792,10 @@ mod tests {
             item: origin_of(&format!("added({tasks}).filter(|t| t.checked)")),
             ..on(tasks)
         };
-        assert_eq!(added.item.as_ref().map(|origin| origin.part), Some(Part::Added));
+        assert_eq!(
+            added.item.as_ref().map(|origin| origin.part),
+            Some(Part::Added)
+        );
         let (message, at) = refused("old(t.checked)", &added, true, &p);
         assert!(message.contains("had no before"), "{message}");
         assert_eq!(at, 1..2);
@@ -741,8 +845,14 @@ mod tests {
             labels.sort();
             labels
         };
-        assert_eq!(offered(Some(&on(&p.tasks))), ["added", "edited", "old", "removed"]);
-        assert_eq!(offered(Some(&on(&p.releases))), ["added", "edited", "old", "removed"]);
+        assert_eq!(
+            offered(Some(&on(&p.tasks))),
+            ["added", "edited", "old", "removed"]
+        );
+        assert_eq!(
+            offered(Some(&on(&p.releases))),
+            ["added", "edited", "old", "removed"]
+        );
         assert_eq!(offered(Some(&on(&p.tags))), ["added", "old", "removed"]);
         assert_eq!(offered(Some(&on(&p.meta))), ["added", "old", "removed"]);
         assert_eq!(offered(Some(&on(&p.status))), ["old"]);
@@ -763,7 +873,10 @@ mod tests {
             ("\"a\" in at(\"2027-01-01 09:00\")".to_owned(), 8..10),
         ] {
             let (message, place) = refused(&rhai, &on(&p.status), false, &p);
-            assert_eq!(message, "A schedule is written only in a rule's header, as one of its events");
+            assert_eq!(
+                message,
+                "A schedule is written only in a rule's header, as one of its events"
+            );
             assert_eq!(place, at, "{rhai}");
         }
         assert!(called(&format!("{}.every(|t| t.checked)", p.tasks)).is_empty());
@@ -788,9 +901,16 @@ mod tests {
         let on_due = on(due);
         let found = warned(&format!("{due} < now"), &on_due);
         assert_eq!(found.len(), 1);
-        assert!(found[0].0.contains("checked only when the header's values change"));
+        assert!(
+            found[0]
+                .0
+                .contains("checked only when the header's values change")
+        );
         assert_eq!(found[0].1, 5..8);
-        assert_eq!(warned(&format!("time.since({due}) > time.day"), &on_due)[0].1, 6..11);
+        assert_eq!(
+            warned(&format!("time.since({due}) > time.day"), &on_due)[0].1,
+            6..11
+        );
         assert_eq!(warned(&format!("{due} <= today"), &on_due).len(), 1);
         assert!(warned(&format!("{due} < now"), &SCHEDULED).is_empty());
         assert!(warned(&format!("{due} < now"), &FORMULA).is_empty());

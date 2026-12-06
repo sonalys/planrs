@@ -1746,7 +1746,10 @@ fn headers_and_rules_never_stop_the_checker() {
                     .map_or(1, |span| span.positions.end.max(1));
                 let found = check_rule_document(&document, item, &env, None, &catalog, &rule);
                 for diagnostic in &found.diagnostics {
-                    assert!(diagnostic.from <= diagnostic.to && diagnostic.to <= end, "{diagnostic:?}");
+                    assert!(
+                        diagnostic.from <= diagnostic.to && diagnostic.to <= end,
+                        "{diagnostic:?}"
+                    );
                 }
                 let _ = complete_rule_document(&document, item, end, &env, None, &catalog, &rule);
                 let _ = reads_document(&document, item, Some(&block));

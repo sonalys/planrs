@@ -145,9 +145,10 @@ impl Header {
         Rule {
             scope: self.scope().map(str::to_owned),
             schedule: self.has_schedule(),
-            zoned: self.events.iter().any(
-                |event| matches!(event, Event::Schedule(timing) if timing.zoned()),
-            ),
+            zoned: self
+                .events
+                .iter()
+                .any(|event| matches!(event, Event::Schedule(timing) if timing.zoned())),
             item: None,
             formula: false,
         }
@@ -381,8 +382,7 @@ fn event(item: &Expr, context: HeaderContext<'_>) -> Result<(Event, Option<Strin
             let Some(ty) = context.env.get(&chip.text) else {
                 return Err((
                     chip_at,
-                    "This value is missing: it is no longer there; pick it again with #"
-                        .to_owned(),
+                    "This value is missing: it is no longer there; pick it again with #".to_owned(),
                 ));
             };
             let parts = Parts::of(ty);
@@ -419,7 +419,9 @@ fn event(item: &Expr, context: HeaderContext<'_>) -> Result<(Event, Option<Strin
                     if !rest.is_empty() {
                         return Err((
                             Some(names),
-                            format!("An entry's or a row's field is named once: its events are {has}"),
+                            format!(
+                                "An entry's or a row's field is named once: its events are {has}"
+                            ),
                         ));
                     }
                     if !fields.contains_key(&first.text) {
@@ -427,7 +429,10 @@ fn event(item: &Expr, context: HeaderContext<'_>) -> Result<(Event, Option<Strin
                             "This column is missing: it is no longer there; pick it again with #"
                                 .to_owned()
                         } else {
-                            format!("Its entries have no field ‘{}’: its events are {has}", first.text)
+                            format!(
+                                "Its entries have no field ‘{}’: its events are {has}",
+                                first.text
+                            )
                         };
                         return Err((Some(first.from..first.to), message));
                     }
@@ -473,7 +478,9 @@ fn event(item: &Expr, context: HeaderContext<'_>) -> Result<(Event, Option<Strin
                 }
                 _ => Err((
                     Some(names),
-                    format!("Only a checklist or a table has fields to name here: its events are {has}"),
+                    format!(
+                        "Only a checklist or a table has fields to name here: its events are {has}"
+                    ),
                 )),
             }
         }
@@ -482,7 +489,8 @@ fn event(item: &Expr, context: HeaderContext<'_>) -> Result<(Event, Option<Strin
             args,
             method: false,
         } if matches!(function.text.as_str(), "schedule" | "every" | "at") => {
-            schedule(&function.text, args, context).map(|(timing, warning)| (Event::Schedule(timing), warning))
+            schedule(&function.text, args, context)
+                .map(|(timing, warning)| (Event::Schedule(timing), warning))
         }
         _ => Err(whole()),
     }
@@ -537,7 +545,10 @@ fn schedule(
     let when = match function {
         "schedule" => {
             let pattern = literal(first).ok_or_else(|| {
-                (at(), "schedule( takes a cron pattern as text: schedule(\"0 9 * * 1-5\")".to_owned())
+                (
+                    at(),
+                    "schedule( takes a cron pattern as text: schedule(\"0 9 * * 1-5\")".to_owned(),
+                )
             })?;
             crate::schedule::parse_cron(pattern.trim())
                 .map_err(|error| (at(), format!("The pattern {error}")))?;
@@ -545,14 +556,20 @@ fn schedule(
         }
         "at" => {
             let text = literal(first).ok_or_else(|| {
-                (at(), "at( takes a date and a time as text: at(\"2026-12-24 10:00\")".to_owned())
+                (
+                    at(),
+                    "at( takes a date and a time as text: at(\"2026-12-24 10:00\")".to_owned(),
+                )
             })?;
             let local = chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M")
                 .or_else(|_| chrono::NaiveDateTime::parse_from_str(text, AT_FORMAT))
                 .ok()
                 .filter(|local| (1..=9999).contains(&chrono::Datelike::year(local)))
                 .ok_or_else(|| {
-                    (at(), format!("‘{text}’ is no date and time like 2026-12-24 10:00"))
+                    (
+                        at(),
+                        format!("‘{text}’ is no date and time like 2026-12-24 10:00"),
+                    )
                 })?;
             When::At(local.format(AT_FORMAT).to_string())
         }
@@ -576,9 +593,9 @@ fn schedule(
             // FR-AUTO-178: on the clock, so within a day it divides a day,
             // and past one it is whole days.
             let fits = if minutes < DAY_MINUTES {
-                DAY_MINUTES % minutes == 0
+                DAY_MINUTES.is_multiple_of(minutes)
             } else {
-                minutes % DAY_MINUTES == 0
+                minutes.is_multiple_of(DAY_MINUTES)
             };
             if !fits {
                 return Err((
@@ -683,7 +700,7 @@ mod tests {
                 .all(|diagnostic| diagnostic.severity == Severity::Warning),
             "{rhai}: {found:?}"
         );
-        found.header.map(|header| header.events).unwrap_or_default()
+        found.header.map_or_else(Vec::new, |header| header.events)
     }
 
     /// The one error of a header, by its message and its positions.
@@ -722,8 +739,14 @@ mod tests {
     #[test]
     fn headers_read_their_events() {
         let p = page();
-        let (status, tasks, releases, column, tags, meta) =
-            (&p.status, &p.tasks, &p.releases, &p.column, &p.tags, &p.meta);
+        let (status, tasks, releases, column, tags, meta) = (
+            &p.status,
+            &p.tasks,
+            &p.releases,
+            &p.column,
+            &p.tags,
+            &p.meta,
+        );
         assert_eq!(
             events(
                 &format!(
@@ -795,7 +818,7 @@ mod tests {
         // header with no event at the header. A code document starts at
         // position 1, and a node is one position.
         for (rhai, at) in [
-            (format!("{status}"), 1..2),
+            (status.clone(), 1..2),
             (format!("{status}.changed, {status} + 1"), 12..17),
             (format!("{status}.changed, len({tags})"), 12..18),
             ("old.changed".to_owned(), 1..12),
@@ -807,9 +830,16 @@ mod tests {
         }
         for rhai in ["", " "] {
             let (message, _) = refused(rhai, &p);
-            assert!(message.starts_with("A header names at least one event"), "{message}");
+            assert!(
+                message.starts_with("A header names at least one event"),
+                "{message}"
+            );
         }
-        assert!(refused(&format!("{status}.changed, , {tags}.added"), &p).0.contains("not read"));
+        assert!(
+            refused(&format!("{status}.changed, , {tags}.added"), &p)
+                .0
+                .contains("not read")
+        );
         // At most 8 events, each counted once (FR-AUTO-152).
         let nine: Vec<String> = [1, 2, 3, 4, 5, 6, 8, 10, 12]
             .iter()
@@ -822,12 +852,16 @@ mod tests {
                 .header
                 .and_then(|header| header.scope().map(str::to_owned))
         };
-        assert_eq!(scope(&format!("{tasks}.added, {tasks}.checked.changed")), Some(tasks.clone()));
+        assert_eq!(
+            scope(&format!("{tasks}.added, {tasks}.checked.changed")),
+            Some(tasks.clone())
+        );
         assert_eq!(scope(&format!("{tasks}.added, {status}.changed")), None);
         assert_eq!(scope(&format!("{tasks}.added, every(time.day)")), None);
         let rule = |rhai: &str| checked(rhai, &p).header.map(|header| header.rule());
         assert_eq!(
-            rule("schedule(\"0 9 * * *\", \"Europe/Lisbon\")").map(|rule| (rule.schedule, rule.zoned)),
+            rule("schedule(\"0 9 * * *\", \"Europe/Lisbon\")")
+                .map(|rule| (rule.schedule, rule.zoned)),
             Some((true, true))
         );
         assert_eq!(
@@ -844,9 +878,7 @@ mod tests {
         let found = checked(&format!("{0}.added, {0}.added", p.tasks), &p);
         assert_eq!(
             found.header.map(|header| header.events),
-            Some(vec![Event::Added {
-                value: p.tasks.clone()
-            }])
+            Some(vec![Event::Added { value: p.tasks }])
         );
         assert_eq!(
             found.diagnostics,
@@ -865,7 +897,10 @@ mod tests {
     #[test]
     fn a_header_names_its_own_pages_values_only() {
         let p = page();
-        let (message, at) = refused(&format!("{}.changed, {}.changed", p.status, p.elsewhere), &p);
+        let (message, at) = refused(
+            &format!("{}.changed, {}.changed", p.status, p.elsewhere),
+            &p,
+        );
         assert!(message.contains("never watched"), "{message}");
         assert_eq!(at, 12..13);
         let gone = super::super::testing::property(PAGE, "0190a000-0000-7000-8000-00000000a0ff");
@@ -880,17 +915,38 @@ mod tests {
     #[test]
     fn an_event_the_value_lacks_is_refused() {
         let p = page();
-        let (status, tasks, releases, tags, meta) = (&p.status, &p.tasks, &p.releases, &p.tags, &p.meta);
+        let (status, tasks, releases, tags, meta) =
+            (&p.status, &p.tasks, &p.releases, &p.tags, &p.meta);
         for (rhai, at, says) in [
             (format!("{status}.added"), 3..8, ".changed only"),
             (format!("{status}.removed"), 3..10, ".changed only"),
             (format!("{tasks}.checked.added"), 11..16, "only changes"),
             (format!("{tasks}.done.changed"), 3..7, "no field ‘done’"),
-            (format!("{tasks}.checked.label.changed"), 3..16, "named once"),
-            (format!("{releases}.status.changed"), 3..9, "no field ‘status’"),
-            (format!("{tags}.first.changed"), 3..8, "Only a checklist or a table"),
-            (format!("{status}.length.changed"), 3..9, "Only a checklist or a table"),
-            (format!("{meta}.owner.added"), 9..14, "gains and loses nothing"),
+            (
+                format!("{tasks}.checked.label.changed"),
+                3..16,
+                "named once",
+            ),
+            (
+                format!("{releases}.status.changed"),
+                3..9,
+                "no field ‘status’",
+            ),
+            (
+                format!("{tags}.first.changed"),
+                3..8,
+                "Only a checklist or a table",
+            ),
+            (
+                format!("{status}.length.changed"),
+                3..9,
+                "Only a checklist or a table",
+            ),
+            (
+                format!("{meta}.owner.added"),
+                9..14,
+                "gains and loses nothing",
+            ),
             (
                 format!("{releases}.v_col_0190a000_0000_7000_8000_00000000c0ff.changed"),
                 3..4,
@@ -931,10 +987,18 @@ mod tests {
             "36 * time.hour",
         ] {
             let (message, at) = refused(&format!("every({written})"), &p);
-            assert!(message.contains("schedule(\"<pattern>\")"), "{written}: {message}");
+            assert!(
+                message.contains("schedule(\"<pattern>\")"),
+                "{written}: {message}"
+            );
             assert_eq!(at, 7..7 + written.chars().count(), "{written}");
         }
-        for written in ["0 * time.minute", "time.duration(\"90s\")", "time.month", "status"] {
+        for written in [
+            "0 * time.minute",
+            "time.duration(\"90s\")",
+            "time.month",
+            "status",
+        ] {
             let (message, _) = refused(&format!("every({written})"), &p);
             assert!(message.starts_with("every("), "{written}: {message}");
         }
@@ -991,6 +1055,10 @@ mod tests {
             .unwrap_or_default();
         let found = check_header(&template, context(&p));
         assert_eq!(found.header, None);
-        assert!(found.diagnostics[0].message.starts_with("A header is no text"));
+        assert!(
+            found.diagnostics[0]
+                .message
+                .starts_with("A header is no text")
+        );
     }
 }

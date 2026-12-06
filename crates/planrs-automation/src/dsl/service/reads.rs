@@ -132,7 +132,9 @@ impl Walk {
                 else {
                     return;
                 };
-                let lambdas = rest.iter().any(|arg| matches!(arg.kind, Kind::Lambda { .. }));
+                let lambdas = rest
+                    .iter()
+                    .any(|arg| matches!(arg.kind, Kind::Lambda { .. }));
                 if lambdas || MEMBERSHIP.contains(&function.text.as_str()) {
                     self.list(receiver, &value);
                     self.arguments(rest, &value);
@@ -155,9 +157,7 @@ impl Walk {
     fn list(&mut self, expr: &Expr, value: &str) {
         self.watch(value).entries = true;
         if let Kind::Call {
-            args,
-            method: true,
-            ..
+            args, method: true, ..
         } = &expr.kind
             && let Some((receiver, rest)) = args.split_first()
         {
@@ -230,8 +230,14 @@ mod tests {
         let p = page();
         let (status, tasks, tags, meta) = (&p.status, &p.tasks, &p.tags, &p.meta);
         for (rhai, read) in [
-            (format!("{tasks}.count(|t| t.checked)"), vec![(tasks, watch(false, true, &["checked"], &[]))]),
-            (format!("{tasks}.count()"), vec![(tasks, watch(false, true, &[], &[]))]),
+            (
+                format!("{tasks}.count(|t| t.checked)"),
+                vec![(tasks, watch(false, true, &["checked"], &[]))],
+            ),
+            (
+                format!("{tasks}.count()"),
+                vec![(tasks, watch(false, true, &[], &[]))],
+            ),
             (
                 format!("{tasks}.filter(|t| t.checked).map(|t| t.label)"),
                 vec![(tasks, watch(false, true, &["checked", "label"], &[]))],
@@ -247,8 +253,14 @@ mod tests {
                 format!("{tasks}.reduce(|n, t| if t.checked {{ n + 1 }} else {{ n }}, 0)"),
                 vec![(tasks, watch(false, true, &["checked"], &[]))],
             ),
-            (format!("{tasks}.any(|t| t == #{{}})"), vec![(tasks, watch(true, true, &[], &[]))]),
-            (format!("{tags}.contains(\"a\")"), vec![(tags, watch(true, false, &[], &[]))]),
+            (
+                format!("{tasks}.any(|t| t == #{{}})"),
+                vec![(tasks, watch(true, true, &[], &[]))],
+            ),
+            (
+                format!("{tags}.contains(\"a\")"),
+                vec![(tags, watch(true, false, &[], &[]))],
+            ),
             (
                 format!("{meta}.owner.email == \"a\""),
                 vec![(meta, watch(false, false, &[], &[&["owner", "email"]]))],
@@ -264,7 +276,10 @@ mod tests {
         let document = import("t.checked && !t.label.is_empty()", Some("t")).unwrap_or_default();
         assert_eq!(
             reads_document(&document, Some("t"), Some(tasks)),
-            Reads::from([(tasks.clone(), watch(false, false, &["checked", "label"], &[]))])
+            Reads::from([(
+                tasks.clone(),
+                watch(false, false, &["checked", "label"], &[])
+            )])
         );
         // Where the checker does not read the Rhai, each value whole.
         let document = import(&format!("\"a\" in {status}"), None).unwrap_or_default();

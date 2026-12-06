@@ -142,7 +142,10 @@ pub(super) fn page() -> Page {
         (page.due.clone(), Type::Time),
         (
             page.tasks.clone(),
-            list(record(&[("checked", Type::Boolean), ("label", Type::String)])),
+            list(record(&[
+                ("checked", Type::Boolean),
+                ("label", Type::String),
+            ])),
         ),
         (
             page.releases.clone(),

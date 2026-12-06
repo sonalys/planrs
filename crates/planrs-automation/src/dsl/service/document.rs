@@ -49,9 +49,9 @@ use super::scan::{
 use super::check::{Rewrite, check_with, read_rule, rewrite};
 use super::complete::{complete_rule, complete_with};
 use super::header::placed;
-use super::scope::{Rule, called, unread};
 pub use super::places::rhai_index;
 use super::scan::{Place, place};
+use super::scope::{Rule, called, unread};
 use super::tokens::Chars;
 use crate::dsl::{Completion, Diagnostic, Env, Severity, Type};
 use crate::engine::{self, Bindings, Placed};
@@ -1664,15 +1664,15 @@ fn complete_in(
             Some(rule) => complete_rule(&generated.rhai, at, env, expected, catalog, rule),
         }
         .into_iter()
-            .map(|completion| {
-                let at = generated.positions(completion.from..completion.to);
-                Completion {
-                    from: at.start,
-                    to: at.end,
-                    ..completion
-                }
-            })
-            .collect()
+        .map(|completion| {
+            let at = generated.positions(completion.from..completion.to);
+            Completion {
+                from: at.start,
+                to: at.end,
+                ..completion
+            }
+        })
+        .collect()
     } else {
         Vec::new()
     };
