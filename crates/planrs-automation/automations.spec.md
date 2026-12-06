@@ -1976,11 +1976,30 @@ by their installation's alias.
   `tests/scan-vectors.json` and `the_scanner_reads_chips_as_rhai_does`,
   and in `tests/robustness.rs`
   `documents_and_pastes_round_trip_without_stopping_anything` and
-  `import_and_the_check_walk_their_text_once`. Package E2 (evidence, no requirement): check, complete,
-  derive, and run from documents, problems and run errors in positions
-  (over several lines, after non-ASCII text, after a `truthy(…)` the run
-  writes), and the canonical document returned when it differs, in the
-  crate's `check.rs` and `complete.rs`. Package E3 (`FR-AUTO-209`,
+  `import_and_the_check_walk_their_text_once`. Package E2 (evidence, no requirement; landed dark): in
+  `document.rs`'s tests, `a_document_is_checked_in_positions` (the
+  limits first, a problem in text and at a node, a missing value at its
+  node, a two-way problem told once, the values from nodes),
+  `a_document_is_completed_at_a_caret` (the caret's place, offers in
+  positions, in a text value's `code` too),
+  `run_errors_land_on_the_document` (decision 9's four steps: over
+  several lines, after a character of two UTF-16 units, after the
+  `truthy(…)` the run writes, after a carriage return that ends a `//`
+  comment, after a template's `\${`, inside a text value's `code`; a
+  document whose nodes and Rhai disagree not run),
+  `a_templates_code_keeps_to_its_interpolation`,
+  `an_item_name_is_an_ascii_name_or_refused`, and
+  `import_is_bounded_before_it_reads`; `places.rs`'s
+  `rhai_places_past_its_quirks`; in `tests/robustness.rs`,
+  `rhai_places_characters_as_its_tokenizer_does` (Rhai's syntax tree)
+  and `import_and_the_check_cost_a_bounded_multiple_of_their_text`; in
+  `planrs-richtext`'s `tests/expression.rs`,
+  `many_attributes_cost_their_bytes`,
+  `the_fields_json_is_bounded_before_it_is_read`, and
+  `a_code_of_a_characters_escape_is_the_character`; the WASM exports in
+  `src/expression.rs`'s tests (the canonical document returned when it
+  differs) and `web/src/lib/api/expressionDocuments.test.ts` (each
+  export called once). Package E3 (`FR-AUTO-209`,
   `FR-AUTO-210`, `FR-AUTO-214`, `FR-AUTO-219`, `FR-AUTO-220`; no shape-1
   interim, as legacy data is reseeded):
   `ExpressionField.test.ts` (paste of Rhai, of a copied fragment, and of
@@ -2502,6 +2521,31 @@ by their installation's alias.
   E1"). The scanner (`scan.rs`) reports the calls of `added`, `removed`,
   `edited`, and `user` beside `old`'s; `analysis.rs` refuses only what
   it refused before.
+- Expressions as documents, package E2 (dark; no requirement accepted).
+  `planrs_automation::dsl::document` checks, completes, and runs a
+  document: `check_document` (`within_limits` first, then
+  `Generated::problems`, then `check_with` on the generated Rhai, each
+  problem in positions, a checker's problem overlapping a two-way one
+  left out; `values`, the derived values from `value` nodes),
+  `complete_document` (`Generated::rhai_at` for the caret, `CaretPlace`,
+  completions in positions), and `run_document` (refusing a document
+  past its limits or with problems; `engine::compile_placed` and
+  `evaluate_placed` keep `rhai::Position`, and `Generated::run_positions`
+  maps it through `places::rhai_index`, `Rewrite::written_at`, `Chars`,
+  and the span map). `Generated::problems` also tells a template's
+  `code` that does not keep to its `${…}` (`ProblemKind::Unclosed`), by
+  the edges generation wrote and the scanner read. `import` and
+  `import_template` refuse text past `MAX_IMPORT_BYTES` and an item name
+  that is none (`ImportError`); `is_item_name` is the rule generation
+  holds to too. In `planrs-richtext`, `expression::from_pm_json` reads
+  the field's JSON as text, bounded (`PmError`), and the canonical form
+  makes a `code` of a character's escape the character. The browser
+  reaches them through `src/expression.rs` and `mod wasm`'s
+  `expressionFromPm`, `expressionToPm`, `checkExpressionDocument`,
+  `completeExpressionDocument`, and `importExpression`; nothing in the
+  app calls them until E3. Shape 1's text is still checked and run as
+  before, only because E3 and E4 have not switched the field and the
+  store.
 
 - The register is `map:automations` (an automation's id to its definition,
   a plain value). The core's `set_property` and `remove_property` note the
