@@ -16,9 +16,10 @@ import { afterEach, describe, expect, it } from 'vitest'
  * fixture's `.pm.json`), and the schema for the field's (package E3). This
  * file goes when E3's own tests take over (`ExpressionField.test.ts`).
  *
- * The documents and positions are those of
- * `crates/planrs-automation/src/dsl/service/document_spike.rs`:
- * `SHIPPED_XML`, `condition()`, and `condition_doc_with_xml_text()`.
+ * The documents and positions are those the Rust spike computed, which
+ * DR-0074 package E1 deleted: its shared vectors pin them now
+ * (`crates/planrs-automation/tests/document-vectors.json`, "a text value
+ * with a template" and "a condition").
  */
 
 const DOC = '0190a000-0000-7000-8000-00000000d0c1'

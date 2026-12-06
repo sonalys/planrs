@@ -618,11 +618,14 @@ A spike on this branch, tests only and marked as such, with the crate's
 own checker, scanner, and engine and a Tiptap editor:
 `crates/planrs-automation/src/dsl/service/document_spike.rs` (a document
 type, a canonical XML writer and a reader of what it writes, generation
-with a span map, and import over `scan`; four tests) and
+with a span map, and import over `scan`; four tests), which package E1
+deleted, its cases taken over by `dsl/service/document.rs`'s tests and
+the shared vectors (`tests/document-vectors.json`), and
 `web/src/lib/components/automations/expressionDocument.spike.test.ts`
 (the field's schema under the format's names and a stand-in for the
-core's ProseMirror mapping; seven tests). Run them with
-`scripts/cargo test -p planrs-automation --lib document_spike` and
+core's ProseMirror mapping; seven tests), which E3 deletes. Run E1's
+with `scripts/cargo test -p planrs-automation --lib document::tests` and
+the web spike's with
 `cd web && bun run test src/lib/components/automations/expressionDocument.spike.test.ts`.
 The design holds; nothing the spike found asks for another one.
 
@@ -775,15 +778,22 @@ The design holds; nothing the spike found asks for another one.
 
 ## Code anchors
 
-- To come in E1: `crates/planrs-richtext/src/expression/` (the format),
-  the XML layer shared with `src/xml.rs`, `fixtures/expression/v1/`;
+- Package E1: `crates/planrs-richtext/src/expression/` (the format: the
+  tree, the reader and the canonical writer, the tree's and the field's
+  JSON, `names.json`), `crates/planrs-richtext/src/xml_layer.rs` (the XML
+  layer shared with `src/xml.rs`), `fixtures/expression/v1/` (written by
+  `crates/planrs-richtext/tests/expression_fixtures.rs`, checked by
+  `scripts/check-fixtures.sh`), `crates/planrs-richtext/tests/expression.rs`;
   `crates/planrs-automation/src/dsl/service/document.rs` (generation, the
-  span map, limits, import), `scan.rs` (what import lifts, and the check
-  that nodes land in code).
+  span map, the limits, the two-way check, import),
+  `crates/planrs-automation/src/dsl/service/scan.rs` (the calls of
+  `added`, `removed`, `edited`, and `user`, and the names in code, in one
+  walk), `crates/planrs-automation/tests/document-vectors.json` (the
+  shared vectors), `tests/scan-vectors.json`, and `tests/robustness.rs`.
 - To come in E2–E4: `crates/planrs-automation/src/model.rs` (stored shape
   2's documents), `check.rs` and `complete.rs` (from documents), `run.rs`
   (run errors through the span map), `src/crdt.rs` `mod wasm`;
   `web/src/lib/components/automations/expressionEditor.ts` (the schema),
   `web/src/lib/models/expressionDocument.ts` (removed).
-- The spike: `crates/planrs-automation/src/dsl/service/document_spike.rs`
-  and `web/src/lib/components/automations/expressionDocument.spike.test.ts`.
+- The spike: `web/src/lib/components/automations/expressionDocument.spike.test.ts`
+  (E3 deletes it); the Rust spike went with E1.
