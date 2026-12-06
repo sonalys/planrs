@@ -1,7 +1,7 @@
 //! The expression format's tree (DR-0074 decision 1): code, or one
 //! template; Rhai text beside `value`, `column`, `user`, and `item` nodes.
 
-use crate::xml_layer::{is_forbidden, without_forbidden};
+use crate::xml_layer::without_forbidden;
 
 /// The change's value a `value` reads (`of`): `old(#X)`, `added(#X)`,
 /// `removed(#X)`, `edited(#X)`.
@@ -304,6 +304,14 @@ pub fn is_id(text: &str) -> bool {
             8 | 13 | 18 | 23 => byte == b'-',
             _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
         })
+}
+
+/// Whether XML 1.0 forbids `c` in a document (DR-0068 (b)): such a
+/// character is never stored, and Rhai holding one is refused on import
+/// (DR-0074 decision 6).
+#[must_use]
+pub fn is_forbidden(c: char) -> bool {
+    crate::xml_layer::is_forbidden(c)
 }
 
 /// The longest `field` name, in bytes.

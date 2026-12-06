@@ -33,6 +33,30 @@ use planrs_richtext::expression::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+/// A value the fixtures' helpers need, or a failure naming what is
+/// missing.
+trait OrFail<T> {
+    fn or_fail(self, what: &str) -> T;
+}
+
+impl<T, E: std::fmt::Debug> OrFail<T> for Result<T, E> {
+    fn or_fail(self, what: &str) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("{what}: {error:?}"),
+        }
+    }
+}
+
+impl<T> OrFail<T> for Option<T> {
+    fn or_fail(self, what: &str) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("{what}"),
+        }
+    }
+}
+
 /// Set to `1` to write the fixtures.
 const UPDATE: &str = "UPDATE_EXPRESSION_FIXTURES";
 
@@ -184,10 +208,9 @@ fn definitions() -> Vec<Fixture> {
         fixture(
             "value-each-of",
             doc(&format!(
-                "{} != {} || <value block=\"{TASKS}\" doc=\"{DOC}\" of=\"added\"/>.len() &gt; 0 || \
+                "{status} != {old_status} || <value block=\"{TASKS}\" doc=\"{DOC}\" of=\"added\"/>.len() &gt; 0 || \
                  <value block=\"{TASKS}\" doc=\"{DOC}\" of=\"removed\"/>.len() &gt; 0 || \
-                 <value block=\"{TASKS}\" doc=\"{DOC}\" of=\"edited\"/>.len() &gt; 0",
-                status, old_status
+                 <value block=\"{TASKS}\" doc=\"{DOC}\" of=\"edited\"/>.len() &gt; 0"
             )),
         ),
         fixture(
@@ -490,7 +513,7 @@ fn json_text(value: &Value) -> String {
                         out.push(',');
                     }
                     pad(out, indent + 1);
-                    out.push_str(&serde_json::to_string(key).expect("a key"));
+                    out.push_str(&serde_json::to_string(key).or_fail("a key"));
                     out.push_str(": ");
                     write(out, &object[key.as_str()], indent + 1);
                 }
@@ -509,7 +532,7 @@ fn json_text(value: &Value) -> String {
                 pad(out, indent);
                 out.push(']');
             }
-            other => out.push_str(&serde_json::to_string(other).expect("JSON")),
+            other => out.push_str(&serde_json::to_string(other).or_fail("JSON")),
         }
     }
     let mut text = String::new();
@@ -519,7 +542,7 @@ fn json_text(value: &Value) -> String {
 }
 
 fn read_json(text: &str) -> Value {
-    serde_json::from_str(text).expect("JSON")
+    serde_json::from_str(text).or_fail("JSON")
 }
 
 /// Every file the definitions make, by name, with its bytes.
@@ -577,39 +600,39 @@ fn manifest(files: &BTreeMap<String, Vec<u8>>) -> String {
 /// Writes every fixture file and removes any other file in the directory.
 fn write_all(dir: &Path) {
     let files = generated();
-    fs::create_dir_all(dir).expect("the fixtures directory");
-    for entry in fs::read_dir(dir).expect("the fixtures directory") {
-        let path = entry.expect("an entry").path();
+    fs::create_dir_all(dir).or_fail("the fixtures directory");
+    for entry in fs::read_dir(dir).or_fail("the fixtures directory") {
+        let path = entry.or_fail("an entry").path();
         let stale = path
             .file_name()
             .and_then(|name| name.to_str())
             .is_none_or(|name| !files.contains_key(name));
         if path.is_file() && stale {
-            fs::remove_file(&path).expect("a stale fixture removed");
+            fs::remove_file(&path).or_fail("a stale fixture removed");
         }
     }
     // The manifest last, so an interrupted write leaves it disagreeing
     // with the files rather than vouching for them.
     for (name, bytes) in files.iter().filter(|(name, _)| *name != MANIFEST) {
-        fs::write(dir.join(name), bytes).expect("a fixture written");
+        fs::write(dir.join(name), bytes).or_fail("a fixture written");
     }
     if let Some(manifest) = files.get(MANIFEST) {
-        fs::write(dir.join(MANIFEST), manifest).expect("the manifest written");
+        fs::write(dir.join(MANIFEST), manifest).or_fail("the manifest written");
     }
 }
 
 /// The files in the fixtures directory, by name, with their bytes.
 fn on_disk() -> BTreeMap<String, Vec<u8>> {
     let mut files = BTreeMap::new();
-    for entry in fs::read_dir(fixtures()).expect("the fixtures directory") {
-        let path = entry.expect("an entry").path();
+    for entry in fs::read_dir(fixtures()).or_fail("the fixtures directory") {
+        let path = entry.or_fail("an entry").path();
         if path.is_file() {
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .expect("a UTF-8 file name")
+                .or_fail("a UTF-8 file name")
                 .to_owned();
-            files.insert(name, fs::read(&path).expect("a fixture"));
+            files.insert(name, fs::read(&path).or_fail("a fixture"));
         }
     }
     files
@@ -636,7 +659,7 @@ fn frozen() -> Vec<Frozen> {
                 .unwrap_or_else(|| panic!("{name} is missing"))
                 .clone(),
         )
-        .expect("UTF-8")
+        .or_fail("UTF-8")
     };
     let found: Vec<Frozen> = files
         .keys()
@@ -644,7 +667,7 @@ fn frozen() -> Vec<Frozen> {
         .map(|name| {
             let meta = read_json(&text(&format!("{name}.meta.json")));
             assert_eq!(meta["input"], "xml", "{name}");
-            let reads = Reads::named(meta["reads"].as_str().expect("reads"));
+            let reads = Reads::named(meta["reads"].as_str().or_fail("reads"));
             let tree = format!("{name}.tree.json");
             let document = (reads == Reads::Document).then(|| {
                 (
@@ -663,7 +686,7 @@ fn frozen() -> Vec<Frozen> {
                 name: name.to_owned(),
                 input: text(&format!("{name}.xml")),
                 reads,
-                canonical: meta["canonical"].as_bool().expect("canonical"),
+                canonical: meta["canonical"].as_bool().or_fail("canonical"),
                 document,
             }
         })
@@ -707,10 +730,10 @@ fn every_document_spells_its_canonical_form_and_reads_it_back() {
             assert!(!fixture.canonical, "{name}: not understood, yet canonical");
             continue;
         };
-        let document = from_tree_json(tree).expect("a tree");
+        let document = from_tree_json(tree).or_fail("a tree");
         assert!(document.is_canonical(), "{name}: read as canonical");
         assert_eq!(&write(&document), canonical, "{name}");
-        assert_eq!(read(canonical), Ok(document.clone()), "{name}");
+        assert_eq!(read(canonical), Ok(document), "{name}");
         assert_eq!(fixture.canonical, fixture.input == *canonical, "{name}");
     }
 }
@@ -723,7 +746,7 @@ fn every_document_is_its_pm_json_and_back() {
         let Some((tree, _, pm)) = &fixture.document else {
             continue;
         };
-        let document = from_tree_json(tree).expect("a tree");
+        let document = from_tree_json(tree).or_fail("a tree");
         assert_eq!(&to_pm_json(&document), pm, "{}", fixture.name);
         assert_eq!(from_pm_json(pm), Ok(document), "{}", fixture.name);
     }
@@ -787,14 +810,14 @@ fn the_fixtures_are_what_the_crate_writes() {
 #[test]
 fn the_manifest_lists_every_fixture_file_with_its_hash() {
     let disk = on_disk();
-    let listed = String::from_utf8(disk.get(MANIFEST).expect(MANIFEST).clone()).expect("UTF-8");
+    let listed = String::from_utf8(disk.get(MANIFEST).or_fail(MANIFEST).clone()).or_fail("UTF-8");
     assert_eq!(listed, manifest(&disk));
     assert_eq!(listed.lines().count(), disk.len() - 1);
 }
 
 #[test]
 fn names_json_is_the_format() {
-    let text = fs::read_to_string(fixtures().join(NAMES)).expect("names.json");
+    let text = fs::read_to_string(fixtures().join(NAMES)).or_fail("names.json");
     let names = read_json(&text);
     assert_eq!(names, names_json());
     assert_eq!(names["format"], "expression");

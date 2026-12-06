@@ -296,30 +296,63 @@ pub(super) fn scan_with_names(expression: &str) -> (Vec<Found>, Vec<Name>) {
                 after_dot,
             });
         },
+        |_, _, _| {},
     );
     (found, names)
+}
+
+/// Where a template's text ends and its code begins, as the walk reads
+/// them: [`Edge::Code`] at a `${`, [`Edge::Text`] at the `}` that ends its
+/// code, [`Edge::End`] at the closing backtick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Edge {
+    Code,
+    Text,
+    End,
+}
+
+/// The edges of the templates in `chars`, each with the index of its
+/// first character and how many templates and codes are open around it
+/// (a template at the top is at depth 2, its code at 3); and whether the
+/// end of `chars` is in code.
+pub(super) fn template_edges(chars: &Chars) -> (Vec<(Edge, usize, usize)>, bool) {
+    let mut edges = Vec::new();
+    let place = walk(
+        chars,
+        |_, _, _| {},
+        |_, _, _| {},
+        |edge, index, depth| edges.push((edge, index, depth)),
+    );
+    (edges, place == Place::Code)
 }
 
 /// Where the end of `chars` is: in code, in text, or in a template's
 /// `${…}` (FR-AUTO-119).
 pub(super) fn place(chars: &Chars) -> Place {
-    walk(chars, |_, _, _| {}, |_, _, _| {})
+    walk(chars, |_, _, _| {}, |_, _, _| {}, |_, _, _| {})
 }
 
 /// Hands `named` the indexes of the first character of each name in the
 /// code of `chars` and past its last, a field's or a method's too.
 pub(super) fn names(chars: &Chars, mut named: impl FnMut(usize, usize)) {
-    walk(chars, |_, _, _| {}, |start, end, _| named(start, end));
+    walk(
+        chars,
+        |_, _, _| {},
+        |start, end, _| named(start, end),
+        |_, _, _| {},
+    );
 }
 
 /// Walks the code of `chars`, handing `found` each chip and call (what it
 /// is, and the indexes of its first character and past its last) and
 /// `named` each name (the same, and whether it is right after a `.`), and
-/// says where its end is.
+/// `edge` each edge of a template (its index, and its depth), and says
+/// where its end is.
 fn walk(
     chars: &Chars,
     mut found: impl FnMut(What, usize, usize),
     mut named: impl FnMut(usize, usize, bool),
+    mut edge: impl FnMut(Edge, usize, usize),
 ) -> Place {
     let mut frames = vec![Frame::Code {
         braces: 0,
@@ -341,6 +374,7 @@ fn walk(
                 index += match (c, next) {
                     ('`', Some('`')) => 2,
                     ('`', _) => {
+                        edge(Edge::End, index, frames.len());
                         frames.pop();
                         1
                     }
@@ -350,6 +384,7 @@ fn walk(
                             braces: 0,
                             interpolation: Some(index + 2),
                         });
+                        edge(Edge::Code, index, frames.len());
                         2
                     }
                     _ => 1,
@@ -390,6 +425,7 @@ fn walk(
                     }
                     '}' => {
                         if interpolation.is_some() && *braces == 0 {
+                            edge(Edge::Text, index, frames.len());
                             frames.pop();
                         } else {
                             *braces = braces.saturating_sub(1);
