@@ -780,13 +780,14 @@ pub(crate) fn analyze_in(
         plugins,
         calls: Vec::new(),
     };
+    // FR-AUTO-189 (DR-0071): a condition reads any value as true or false.
     for (index, condition) in automation.conditions.iter().enumerate() {
         problems.extend(check_expression(
             &bindings,
             &env,
             Part::Condition(index),
             condition,
-            Some(&Type::Boolean),
+            None,
             &mut reading,
         ));
     }

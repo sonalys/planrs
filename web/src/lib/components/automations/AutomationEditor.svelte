@@ -149,7 +149,6 @@
     untrack(() => ondirty?.(dirty))
   })
 
-  const BOOLEAN: DslType = { type: 'boolean' }
   const SCHEDULE = '__schedule'
 
   /** When the draft's schedules run, in words (FR-AUTO-070). */
@@ -552,7 +551,7 @@
           <ExpressionField
             value={condition}
             {env}
-            expected={BOOLEAN}
+            expected={null}
             ariaLabel={`If ${index + 1}`}
             placeholder="task.checked && status != &quot;Done&quot;"
             disabled={!canEdit}
