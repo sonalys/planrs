@@ -1126,9 +1126,16 @@ impl<'a> Checker<'a> {
     }
 
     /// Notes `expr`, giving `ty` where a boolean is needed, to be read
-    /// through `truthy` unless it is a boolean (FR-AUTO-189, FR-AUTO-190).
+    /// through `truthy` unless it is a boolean however it runs
+    /// (FR-AUTO-189, FR-AUTO-190): typed a boolean and made one
+    /// ([`boolean_made`]), and no plugin's call, whose answer may be
+    /// nothing.
     fn truth(&mut self, expr: &Expr, ty: &Type) {
-        if *ty != Type::Boolean {
+        let plugin = self
+            .calls
+            .iter()
+            .any(|call| call.from == expr.from && call.to == expr.to);
+        if *ty != Type::Boolean || plugin || !boolean_made(expr) {
             self.truths.push((expr.from, expr.to));
         }
     }
@@ -1943,6 +1950,30 @@ impl<'a> Checker<'a> {
             );
         }
         typed.ty
+    }
+}
+
+/// Whether `expr`, typed a boolean, gives one however it runs: a literal,
+/// a comparison, `!`, `&&`, `||`, a call whose every form in the catalog
+/// gives a boolean, or a value's name or field, which reads a boolean that
+/// is not there as false (FR-AUTO-046). Anything else typed a boolean may
+/// still give nothing (`if c { done }`, `choose(c, true, ())`).
+fn boolean_made(expr: &Expr) -> bool {
+    match &expr.kind {
+        Kind::Bool(_) | Kind::Name(_) | Kind::Field { .. } => true,
+        Kind::Binary { op, .. } => matches!(
+            *op,
+            "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||"
+        ),
+        Kind::Unary { op, .. } => *op == "!",
+        Kind::Call { function, .. } => {
+            let mut forms = functions()
+                .iter()
+                .filter(|form| form.name == function.text && form.form == Form::Call)
+                .peekable();
+            forms.peek().is_some() && forms.all(|form| form.returns == Returns::Boolean)
+        }
+        _ => false,
     }
 }
 
@@ -3295,6 +3326,32 @@ mod tests {
         ] {
             assert_eq!(to_run(expression, &env()), expression);
         }
+        // A value typed a boolean that may give nothing is read through
+        // `truthy`; one that is a boolean however it runs is left as
+        // written.
+        for (expression, rewritten, gives) in [
+            (
+                "choose(done, true, ()) || false",
+                "truthy(choose(done, true, ())) || false",
+                json!(false),
+            ),
+            (
+                "if (if done { true }) { 1 } else { 2 }",
+                "if truthy((if done { true })) { 1 } else { 2 }",
+                json!(2),
+            ),
+            (
+                "!first([done])",
+                "!truthy(first([done]))",
+                json!(true),
+            ),
+        ] {
+            assert_eq!(to_run(expression, &env()), rewritten, "{expression}");
+            assert_eq!(ran(expression), gives, "{expression}");
+        }
+        let made = "done && task.checked && tasks.any(|t| t.checked) && \
+                    status.contains(\"D\") && due.before(today) && !done";
+        assert_eq!(to_run(made, &env()), made);
         // Inside a `sum` given its zero and around a plugin call, each edit
         // keeps its place: what wraps closes after what it holds.
         assert_eq!(
