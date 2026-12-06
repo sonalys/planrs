@@ -26,7 +26,7 @@ import {
   importExpressionText,
 } from '@/lib/api/wasm'
 import type { Completion, Diagnostic } from '@/lib/models/automations'
-import { type ExpressionNames, expressionExtensions } from './expressionSchema'
+import { blockOf, type ExpressionNames, expressionExtensions } from './expressionSchema'
 
 export interface ExpressionDocumentEditorOptions {
   element: HTMLElement
@@ -69,8 +69,13 @@ export interface ExpressionDocumentEditor {
   doc(): ExpressionPmNode
   /** What the last check of the document shown found. */
   findings(): ExpressionFindings
-  /** Shows `doc`, unless it is the document shown; not undoable. */
-  setDoc(doc: ExpressionPmNode): void
+  /**
+   * Shows `doc`, unless it is the document shown; not undoable. False, and
+   * nothing shown, when `doc` is of the other kind (a text value for an
+   * expression, or the reverse): the editor holds its opening kind only
+   * (`ExpressionSchemaOptions.block`), so the field makes a new one.
+   */
+  setDoc(doc: ExpressionPmNode): boolean
   /** Checks the document again (the context changed); not undoable. */
   recheck(): void
   /** The caret's position. */
@@ -329,7 +334,10 @@ export function pastedText(
   text: string,
   item: string,
 ): { slice: Slice } | { refused: string } {
-  const inTemplate = state.selection.$from.parent.type.name === 'template'
+  // A selection of the whole document (select all) is in its block.
+  const { $from } = state.selection
+  const inTemplate =
+    ($from.parent.inlineContent ? $from.parent : state.doc.firstChild)?.type.name === 'template'
   const imported = importExpressionText(text, item, inTemplate)
   if ('error' in imported) {
     return {
@@ -362,6 +370,8 @@ export function createExpressionDocumentEditor(
 ): ExpressionDocumentEditor {
   const drawn = new Set<() => void>()
   let composing = false
+  /** The document's one kind of block, its opening document's. */
+  const block = blockOf(options.doc)
 
   const findingsOf = (state: EditorState, findings: ExpressionFindings): CheckState => ({
     findings,
@@ -457,7 +467,7 @@ export function createExpressionDocumentEditor(
   const editor: Editor = new Editor({
     element: options.element,
     extensions: [
-      ...expressionExtensions({ names: options.names, drawn }),
+      ...expressionExtensions({ names: options.names, drawn, block }),
       ExpressionChecking,
     ],
     content: options.doc,
@@ -564,15 +574,17 @@ export function createExpressionDocumentEditor(
     findings: () =>
       checkKey.getState(editor.state)?.findings ?? { xml: null, diagnostics: [], check: null },
     setDoc(next) {
+      if (blockOf(next) !== block) return false
       const { state, view } = editor
       const doc = state.schema.nodeFromJSON(next)
-      if (doc.eq(state.doc)) return
+      if (doc.eq(state.doc)) return true
       view.dispatch(
         state.tr
           .replaceWith(0, state.doc.content.size, doc.content)
           .setMeta('addToHistory', false)
           .setMeta(EXTERNAL, true),
       )
+      return true
     },
     recheck() {
       if (editor.isDestroyed) return

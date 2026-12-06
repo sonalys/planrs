@@ -58,6 +58,19 @@ function mount(doc: ExpressionPmNode, onChange = (): void => {}): ExpressionDocu
   return field
 }
 
+/** A paste of `data` (type to text) into the field, as the view hands it. */
+function paste(editor: ExpressionDocumentEditor, data: Record<string, string>): void {
+  const { view } = editor.editor
+  const event = {
+    clipboardData: { getData: (type: string) => data[type] ?? '' },
+    preventDefault: () => {},
+  } as unknown as ClipboardEvent
+  // As the view pastes: the HTML read by the schema, handed to the
+  // field's `handlePaste` first.
+  if (data['text/html']) view.pasteHTML(data['text/html'], event)
+  else view.pasteText(data['text/plain'] ?? '', event)
+}
+
 beforeAll(async () => {
   await wasm.initWasm()
 })
@@ -139,6 +152,58 @@ describe('the expression field on documents (DR-0074 E3)', () => {
     expect(editor.doc()).toEqual(paragraph(text('2')))
     expect(changed).not.toHaveBeenCalled()
     expect(undo(editor.editor.view.state)).toBe(false)
+  })
+
+  describe('a text value never becomes code, nor the reverse (P3a)', () => {
+    const ITEM: ExpressionPmNode = { type: 'item', attrs: { column: null, field: 'checked', of: null } }
+
+    it('keeps a template on Backspace at its start, empty or holding only chips', () => {
+      for (const doc of [template(), template(VALUE, ITEM)]) {
+        const editor = mount(doc)
+        const { view } = editor.editor
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1)))
+        editor.editor.commands.keyboardShortcut('Backspace')
+        expect(editor.doc().content?.[0]?.type).toBe('template')
+        editor.destroy()
+      }
+    })
+
+    it('keeps the kind when everything is selected and deleted, typed over, or pasted over', () => {
+      const routes: ((editor: ExpressionDocumentEditor) => void)[] = [
+        (editor) => editor.editor.commands.keyboardShortcut('Backspace'),
+        (editor) => {
+          const { view } = editor.editor
+          const { from, to } = view.state.selection
+          const taken = view.someProp('handleTextInput', (handle) =>
+            handle(view, from, to, 'x', () => view.state.tr.insertText('x', from, to)),
+          )
+          if (!taken) view.dispatch(view.state.tr.insertText('x', from, to))
+        },
+        (editor) => paste(editor, { 'text/plain': `${NAME} + "x"` }),
+      ]
+      for (const route of routes) {
+        for (const doc of [template(text('a '), VALUE), paragraph(text('1 + '), VALUE)]) {
+          const editor = mount(doc)
+          editor.editor.commands.selectAll()
+          route(editor)
+          expect(editor.doc().content?.[0]?.type).toBe(doc.content?.[0]?.type)
+          editor.destroy()
+        }
+      }
+      // Pasted over a text value: its text as it is, not code.
+      const editor = mount(template(text('a')))
+      editor.editor.commands.selectAll()
+      paste(editor, { 'text/plain': `${NAME} + "x"` })
+      expect(editor.doc()).toEqual(template(text(`${NAME} + "x"`)))
+    })
+
+    it('shows a document of the other kind only in a new editor', () => {
+      const editor = mount(template(text('a')))
+      expect(editor.setDoc(paragraph(text('1')))).toBe(false)
+      expect(editor.doc()).toEqual(template(text('a')))
+      expect(editor.setDoc(template(text('b')))).toBe(true)
+      expect(editor.doc()).toEqual(template(text('b')))
+    })
   })
 
   it('completes at the caret in positions, and writes a completion’s nodes', () => {
@@ -259,19 +324,6 @@ describe('the expression field on documents (DR-0074 E3)', () => {
 
   describe('copy and paste', () => {
     const OTHER = '0190a000-0000-7000-8000-00000000d0c2'
-
-    /** A paste of `data` (type to text) into the field, as the view hands it. */
-    function paste(editor: ExpressionDocumentEditor, data: Record<string, string>): void {
-      const { view } = editor.editor
-      const event = {
-        clipboardData: { getData: (type: string) => data[type] ?? '' },
-        preventDefault: () => {},
-      } as unknown as ClipboardEvent
-      // As the view pastes: the HTML read by the schema, handed to the
-      // field's `handlePaste` first.
-      if (data['text/html']) view.pasteHTML(data['text/html'], event)
-      else view.pasteText(data['text/plain'] ?? '', event)
-    }
 
     it('imports pasted Rhai, each spelled node lifted (FR-AUTO-209)', () => {
       const editor = mount(paragraph())

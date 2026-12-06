@@ -180,7 +180,13 @@
       unread = null
       opening = shownNext.doc
       if (!target) return
-      target.setDoc(shownNext.doc)
+      if (!target.setDoc(shownNext.doc)) {
+        // The other kind (a text value for an expression, or the reverse):
+        // an editor of that kind, made by the effect above.
+        target.destroy()
+        field = null
+        return
+      }
       findings = target.findings().diagnostics
     })
   })
