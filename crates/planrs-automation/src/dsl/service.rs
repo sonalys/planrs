@@ -17,6 +17,11 @@
 //!   running a document, everything told in its positions.
 //! - `places`: where Rhai places a character, line and column, as its
 //!   tokenizer counts them (DR-0074 decision 9, step 1).
+//! - `header` and `scope`: a rule's header read from the Rhai its document
+//!   generates, and the lexical scope rule its body is read by (DR-0071
+//!   decision 4, package T1).
+//! - `reads`: what an expression reads of each value, at the grain of a
+//!   list's entries and fields (DR-0071 decision 7).
 //! - `check`: types an expression and says what is wrong with it.
 //! - `complete`: what can be written at a cursor.
 
@@ -25,12 +30,14 @@ mod check;
 mod complete;
 pub mod document;
 mod functions;
+pub mod header;
 mod lists;
 mod numbers;
 mod parser;
 mod places;
 mod rhai_own;
 mod scan;
+pub mod scope;
 #[cfg(test)]
 mod testing;
 mod times;
