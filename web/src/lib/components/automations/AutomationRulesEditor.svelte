@@ -9,7 +9,9 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
   import type { ExpressionLabels, ExpressionRule } from '@/lib/api/wasm'
+  import { authState } from '@/lib/app/auth.svelte'
   import { pageExpressionValues } from '@/lib/app/automationValues.svelte'
+  import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
     type AutomationProblem,
@@ -206,6 +208,8 @@
                   rule={headerRule()}
                   {values}
                   {names}
+                  users={pagePropertiesState.propertyUserOptions}
+                  currentUser={authState.currentUserSummary}
                   disabled={!canEdit}
                   ariaLabel={`${name}: on`}
                   placeholder="#Tasks.added, every(time.day)"
@@ -226,6 +230,8 @@
                         rule={bodyRule(rule.on)}
                         {values}
                         {names}
+                        users={pagePropertiesState.propertyUserOptions}
+                        currentUser={authState.currentUserSummary}
                         disabled={!canEdit}
                         ariaLabel={`${name}: condition ${conditionIndex + 1}`}
                         placeholder="#Done"

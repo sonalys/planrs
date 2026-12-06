@@ -7,7 +7,9 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import type { ExpressionLabels, ExpressionRule } from '@/lib/api/wasm'
+  import { authState } from '@/lib/app/auth.svelte'
   import { pageExpressionValues } from '@/lib/app/automationValues.svelte'
+  import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { DslType } from '@/lib/models/automations'
   import {
@@ -168,6 +170,8 @@
             {disabled}
             {values}
             {names}
+            users={pagePropertiesState.propertyUserOptions}
+            currentUser={authState.currentUserSummary}
             ariaLabel={`${name}: the list`}
             placeholder="#Tasks"
             onchange={(xml) => (action.list = xml)}
@@ -206,6 +210,8 @@
           {disabled}
           {values}
           {names}
+          users={pagePropertiesState.propertyUserOptions}
+          currentUser={authState.currentUserSummary}
           ariaLabel={`${name}: the value`}
           placeholder="`Done`"
           onchange={(xml) => (action.value = xml)}
