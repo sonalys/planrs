@@ -14,7 +14,14 @@ describe('app modules', () => {
     expect(Object.keys(modules).length).toBeGreaterThan(40)
   })
 
-  it.each(Object.keys(modules))('%s loads as the entry point', async (path) => {
-    await expect(modules[path]?.()).resolves.toBeDefined()
-  })
+  // Each case loads the whole module graph afresh; the first pays for
+  // transforming it cold, which under the full suite's load can take longer
+  // than the default five seconds.
+  it.each(Object.keys(modules))(
+    '%s loads as the entry point',
+    async (path) => {
+      await expect(modules[path]?.()).resolves.toBeDefined()
+    },
+    30_000,
+  )
 })

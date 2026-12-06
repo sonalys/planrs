@@ -15,3 +15,6 @@ fixtures/rich-text/** -text -whitespace
 # in each version's MANIFEST.sha256; their text is content, whitespace and
 # line breaks included.
 fixtures/expression/** -text -whitespace
+
+# DR-0075: a dependency patch keeps the library's own indentation in its context lines.
+web/patches/*.patch -whitespace
