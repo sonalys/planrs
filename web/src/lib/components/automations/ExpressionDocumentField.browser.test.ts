@@ -248,7 +248,7 @@ describe('the field hardened before it is mounted (DR-0074 P3a)', () => {
     const { dom, text } = source.editor.view.serializeForClipboard(source.editor.state.selection.content())
     drop({ 'text/html': dom.innerHTML, 'text/plain': text })
     await tick()
-    expect(field.textContent).toBe('x == `hi ${#Status}`')
+    expect(field.textContent).toBe(`x == \`hi \${#Status}\``)
     expect(onchange).toHaveBeenLastCalledWith(expect.stringContaining(VALUE(DOC)))
   })
 
