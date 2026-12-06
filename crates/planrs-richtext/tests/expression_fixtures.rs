@@ -748,7 +748,7 @@ fn every_document_is_its_pm_json_and_back() {
         };
         let document = from_tree_json(tree).or_fail("a tree");
         assert_eq!(&to_pm_json(&document), pm, "{}", fixture.name);
-        assert_eq!(from_pm_json(pm), Ok(document), "{}", fixture.name);
+        assert_eq!(from_pm_json(&pm.to_string()), Ok(document), "{}", fixture.name);
     }
 }
 

@@ -10,6 +10,8 @@
 //! understood, as written by a newer app or as damaged, and nothing of it
 //! is read.
 
+use std::collections::HashSet;
+
 use crate::xml_layer::{
     Cursor, Malformed, decode, escape_into, is_forbidden, is_xml_whitespace, write_attr,
 };
@@ -140,11 +142,19 @@ struct Reader<'a> {
     damaged: bool,
 }
 
-/// A start tag's attributes as name and value, each name once.
-fn unique(attrs: &[(String, String)]) -> Result<Vec<(&str, &str)>, Malformed> {
+/// A start tag's attributes as name and value, each name once, as rich
+/// text's `named` reads them: a set of the names seen, so many attributes
+/// cost each name's bytes once, not each pair of names. `work` counts
+/// what it does: each name hashed, and each looked up.
+fn unique<'a>(
+    attrs: &'a [(String, String)],
+    work: &mut usize,
+) -> Result<Vec<(&'a str, &'a str)>, Malformed> {
+    let mut seen: HashSet<&str> = HashSet::with_capacity(attrs.len());
     let mut named: Vec<(&str, &str)> = Vec::with_capacity(attrs.len());
     for (name, value) in attrs {
-        if named.iter().any(|(seen, _)| *seen == name) {
+        *work += name.len() + 1;
+        if !seen.insert(name) {
             return Err(Malformed);
         }
         named.push((name, value));
@@ -173,7 +183,7 @@ impl Reader<'_> {
         if root.name != "expression" {
             return Err(Malformed);
         }
-        let attrs = unique(&root.attrs)?;
+        let attrs = unique(&root.attrs, &mut self.work)?;
         let mut version = None;
         for (name, value) in attrs {
             if name == "v" {
@@ -228,8 +238,8 @@ impl Reader<'_> {
                 let before = self.cursor.at;
                 self.cursor.at += 1;
                 let tag = self.cursor.start_tag()?;
-                self.work += self.cursor.at - before + tag.attrs.len();
-                let attrs = unique(&tag.attrs)?;
+                self.work += self.cursor.at - before;
+                let attrs = unique(&tag.attrs, &mut self.work)?;
                 let parent = frames.last().map_or(Kind::Skimmed, |frame| frame.kind);
                 let kind = self.open(parent, &tag.name, &attrs, &mut built);
                 if tag.empty {
@@ -264,7 +274,11 @@ impl Reader<'_> {
             self.newer = true;
             return Kind::Skimmed;
         };
-        if attrs.iter().any(|(attr, _)| !listed.contains(attr)) {
+        // Each attribute against the few the element lists, up to the
+        // first it does not list.
+        let unlisted = attrs.iter().position(|(attr, _)| !listed.contains(attr));
+        self.work += unlisted.map_or(attrs.len(), |at| at + 1) * listed.len();
+        if unlisted.is_some() {
             self.newer = true;
             return Kind::Skimmed;
         }

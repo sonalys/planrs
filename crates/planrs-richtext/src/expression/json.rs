@@ -18,6 +18,7 @@
 
 use serde_json::{Map, Value};
 
+use super::MAX_INPUT_BYTES;
 use super::tree::{
     Expression, ItemNode, Part, Piece, ValueNode, canonical_parts, canonical_pieces, id_node,
     item_attrs, item_node, listed_attrs, value_attrs, value_node,
@@ -316,15 +317,37 @@ fn pm_code(items: &[Value]) -> Result<Vec<Piece>, JsonError> {
         .collect()
 }
 
-/// A document of the field's `ProseMirror` JSON, in its canonical form
-/// (decision 7): a `doc` holding one `paragraph` (or none, the empty
-/// expression) or one `template`.
+/// Why the field's `ProseMirror` JSON text is not read as a document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PmError {
+    /// Longer than [`MAX_INPUT_BYTES`]: refused before it is parsed, as
+    /// the XML reader refuses (DR-0074 decision 2).
+    TooLarge,
+    /// Not JSON, nested deeper than JSON the crate reads, not the field's
+    /// shape, or a node whose attributes are not version 1's.
+    Malformed,
+}
+
+/// A document of the field's `ProseMirror` JSON text, in its canonical
+/// form (decision 7): a `doc` holding one `paragraph` (or none, the empty
+/// expression) or one `template`. Text past [`MAX_INPUT_BYTES`] is refused
+/// before anything of it is read, and its nesting is bounded before it is
+/// parsed, as rich text's is.
 ///
 /// # Errors
 ///
-/// [`JsonError`] when it is not the field's shape, or a node's attributes
-/// are not version 1's.
-pub fn from_pm_json(json: &Value) -> Result<Expression, JsonError> {
+/// [`PmError::TooLarge`] past the limit; [`PmError::Malformed`] when it is
+/// not the field's shape, or a node's attributes are not version 1's.
+pub fn from_pm_json(json: &str) -> Result<Expression, PmError> {
+    if json.len() > MAX_INPUT_BYTES {
+        return Err(PmError::TooLarge);
+    }
+    let value = crate::json::read(json).map_err(|_| PmError::Malformed)?;
+    from_pm_value(&value).map_err(|JsonError| PmError::Malformed)
+}
+
+/// [`from_pm_json`] of JSON already parsed, which bounded its text.
+fn from_pm_value(json: &Value) -> Result<Expression, JsonError> {
     let (kind, doc) = pm_type(json)?;
     if kind != "doc" {
         return Err(JsonError);
