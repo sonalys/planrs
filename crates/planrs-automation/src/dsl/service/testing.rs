@@ -81,3 +81,78 @@ pub(super) fn value(expression: &str) -> Value {
 pub(super) fn fails(expression: &str) -> bool {
     run(expression, &[]).is_err()
 }
+
+/// The page of a rule's tests (DR-0071, package T1).
+pub(super) const PAGE: &str = "0190a000-0000-7000-8000-00000000d0c1";
+/// Another page.
+pub(super) const OTHER_PAGE: &str = "0190a000-0000-7000-8000-00000000d0c2";
+
+/// The generated name of property `id` of `page` (DR-0070).
+pub(super) fn property(page: &str, id: &str) -> String {
+    format!("v_{}_prop_{}", page.replace('-', "_"), id.replace('-', "_"))
+}
+
+/// The generated name of block `id` of `page` (DR-0070).
+pub(super) fn block(page: &str, id: &str) -> String {
+    format!("v_{}_blk_{}", page.replace('-', "_"), id.replace('-', "_"))
+}
+
+/// The values of [`PAGE`], by their generated names, and a value of
+/// [`OTHER_PAGE`]: text, a time, a checklist, a table with a text column,
+/// a list of text, and a dictionary.
+pub(super) struct Page {
+    pub(super) status: String,
+    pub(super) due: String,
+    pub(super) tasks: String,
+    pub(super) releases: String,
+    /// The table's column, a row's field.
+    pub(super) column: String,
+    pub(super) tags: String,
+    pub(super) meta: String,
+    pub(super) elsewhere: String,
+    pub(super) env: crate::dsl::Env,
+}
+
+/// The rules' test page.
+pub(super) fn page() -> Page {
+    use crate::dsl::Type;
+    let record = |fields: &[(&str, Type)]| Type::Record {
+        fields: fields
+            .iter()
+            .map(|(name, ty)| ((*name).to_owned(), ty.clone()))
+            .collect(),
+    };
+    let list = |item: Type| Type::List {
+        item: Some(Box::new(item)),
+    };
+    let column = "v_col_0190a000_0000_7000_8000_00000000c011".to_owned();
+    let page = Page {
+        status: property(PAGE, "0190a000-0000-7000-8000-00000000a001"),
+        due: property(PAGE, "0190a000-0000-7000-8000-00000000a002"),
+        tasks: block(PAGE, "0190a000-0000-7000-8000-0000000b10c1"),
+        releases: block(PAGE, "0190a000-0000-7000-8000-0000000b10c2"),
+        tags: property(PAGE, "0190a000-0000-7000-8000-00000000a003"),
+        meta: property(PAGE, "0190a000-0000-7000-8000-00000000a004"),
+        elsewhere: property(OTHER_PAGE, "0190a000-0000-7000-8000-00000000a001"),
+        env: crate::dsl::Env::new(),
+        column,
+    };
+    let env = [
+        (page.status.clone(), Type::String),
+        (page.due.clone(), Type::Time),
+        (
+            page.tasks.clone(),
+            list(record(&[("checked", Type::Boolean), ("label", Type::String)])),
+        ),
+        (
+            page.releases.clone(),
+            list(record(&[(page.column.as_str(), Type::String)])),
+        ),
+        (page.tags.clone(), list(Type::String)),
+        (page.meta.clone(), Type::Dict),
+        (page.elsewhere.clone(), Type::String),
+    ]
+    .into_iter()
+    .collect();
+    Page { env, ..page }
+}

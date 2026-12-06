@@ -236,7 +236,7 @@ pub(super) fn origin(expr: &Expr) -> Option<Origin> {
 
 /// Whether the list function `name` gives some of the items it is given,
 /// as they are.
-fn keeps(name: &str) -> bool {
+pub(super) fn keeps(name: &str) -> bool {
     functions()
         .iter()
         .filter(|function| function.name == name)

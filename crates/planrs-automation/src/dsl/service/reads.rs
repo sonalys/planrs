@@ -1,0 +1,204 @@
+//! What an expression reads of each value (DR-0071 decisions 7 and 9,
+//! package T1), at the grain a change can be told at: all of a value; a
+//! list's entries, rows, or items, which there are and in what order, and
+//! not what they hold (`#Tasks.count()`); the fields of its entries or
+//! rows a list function's lambda reads (`#Tasks.count(|t| t.checked)`
+//! reads `checked`); or a value inside a dictionary at its keys
+//! (`#Meta.owner`). Package T2 watches a formula's values (`FR-AUTO-183`)
+//! and finds the loop rules (`FR-AUTO-063`, `FR-AUTO-064`) by it.
+//!
+//! Read on the checker's tree of the Rhai a document generates; where the
+//! checker does not read it, each value is read whole.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use planrs_richtext::expression::Expression;
+
+use super::document::{generate, value_name, values};
+use super::parser::{Expr, Kind, parse};
+use super::scan::value_chip;
+use super::scope::children;
+
+/// How much of a value an expression reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Watch {
+    /// All of it.
+    pub whole: bool,
+    /// Which entries, rows, items, or keys it holds, and their order.
+    pub entries: bool,
+    /// These fields of its entries or rows.
+    pub fields: BTreeSet<String>,
+    /// The values inside it at these keys.
+    pub keys: BTreeSet<Vec<String>>,
+}
+
+/// What an expression reads, by each value's generated name.
+pub type Reads = BTreeMap<String, Watch>;
+
+/// List functions that read only which items a list holds, not what
+/// they hold.
+const MEMBERSHIP: [&str; 4] = ["count", "length", "len", "is_empty"];
+
+/// What the Rhai `rhai` reads, in the For each whose item `item` (its
+/// name, and the value whose entries it goes through) is; none when the
+/// checker does not read it.
+#[must_use]
+pub fn reads(rhai: &str, item: Option<(&str, &str)>) -> Option<Reads> {
+    let tree = parse(rhai)?;
+    let mut walk = Walk {
+        reads: Reads::new(),
+        items: item
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .into_iter()
+            .collect(),
+    };
+    walk.visit(&tree);
+    Some(walk.reads)
+}
+
+/// What a document reads ([`reads`] on its Rhai), in the For each whose
+/// item is named `item`, going through the entries of the value named
+/// `list`; each of its values whole where the checker does not read it.
+#[must_use]
+pub fn reads_document(document: &Expression, item: Option<&str>, list: Option<&str>) -> Reads {
+    let generated = generate(document, item);
+    let item = item.zip(list);
+    reads(&generated.rhai, item).unwrap_or_else(|| {
+        values(document)
+            .iter()
+            .map(|value| {
+                (
+                    value_name(value),
+                    Watch {
+                        whole: true,
+                        ..Watch::default()
+                    },
+                )
+            })
+            .collect()
+    })
+}
+
+struct Walk {
+    reads: Reads,
+    /// Each item in scope, a lambda's parameter or the For each's item,
+    /// with the value whose entries it goes through.
+    items: BTreeMap<String, String>,
+}
+
+impl Walk {
+    fn watch(&mut self, value: &str) -> &mut Watch {
+        self.reads.entry(value.to_owned()).or_default()
+    }
+
+    fn visit(&mut self, expr: &Expr) {
+        match &expr.kind {
+            Kind::Name(name) => {
+                if value_chip(&name.text).is_some() {
+                    self.watch(&name.text).whole = true;
+                } else if let Some(value) = self.items.get(&name.text).cloned() {
+                    // An item read as itself reads every field of it.
+                    self.watch(&value).whole = true;
+                }
+            }
+            Kind::Field { .. } => {
+                let mut path = Vec::new();
+                let mut at = expr;
+                while let Kind::Field { receiver, field } = &at.kind {
+                    path.push(field.text.clone());
+                    at = receiver;
+                }
+                path.reverse();
+                match &at.kind {
+                    Kind::Name(name) if self.items.contains_key(&name.text) => {
+                        let value = self.items.get(&name.text).cloned().unwrap_or_default();
+                        if let Some(field) = path.first() {
+                            self.watch(&value).fields.insert(field.clone());
+                        }
+                    }
+                    Kind::Name(name) if value_chip(&name.text).is_some() => {
+                        self.watch(&name.text).keys.insert(path);
+                    }
+                    _ => self.visit(at),
+                }
+            }
+            Kind::Call {
+                function,
+                args,
+                method: true,
+            } if args.first().and_then(source).is_some() => {
+                let (Some((receiver, rest)), Some(value)) =
+                    (args.split_first(), args.first().and_then(source))
+                else {
+                    return;
+                };
+                let lambdas = rest.iter().any(|arg| matches!(arg.kind, Kind::Lambda { .. }));
+                if lambdas || MEMBERSHIP.contains(&function.text.as_str()) {
+                    self.list(receiver, &value);
+                    self.arguments(rest, &value);
+                } else {
+                    self.watch(&value).whole = true;
+                    self.arguments(rest, &value);
+                }
+            }
+            _ => {
+                for child in children(expr) {
+                    self.visit(child);
+                }
+            }
+        }
+    }
+
+    /// A list gone through, the value whose entries it holds `value`:
+    /// which entries there are is read, and what a list function that
+    /// keeps its items reads of them.
+    fn list(&mut self, expr: &Expr, value: &str) {
+        self.watch(value).entries = true;
+        if let Kind::Call {
+            args,
+            method: true,
+            ..
+        } = &expr.kind
+            && let Some((receiver, rest)) = args.split_first()
+        {
+            self.list(receiver, value);
+            self.arguments(rest, value);
+        }
+    }
+
+    /// The arguments of a list function of `value`'s entries: a lambda's
+    /// item (its last parameter, after `reduce`'s total) reads them.
+    fn arguments(&mut self, args: &[Expr], value: &str) {
+        for arg in args {
+            match &arg.kind {
+                Kind::Lambda { params, body } => {
+                    let saved = self.items.clone();
+                    for (index, param) in params.iter().enumerate() {
+                        if index + 1 == params.len() {
+                            self.items.insert(param.text.clone(), value.to_owned());
+                        } else {
+                            self.items.remove(&param.text);
+                        }
+                    }
+                    self.visit(body);
+                    self.items = saved;
+                }
+                _ => self.visit(arg),
+            }
+        }
+    }
+}
+
+/// The value whose entries the list `expr` holds: a chip, or a list
+/// function that keeps its items of one.
+fn source(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        Kind::Name(name) if value_chip(&name.text).is_some() => Some(name.text.clone()),
+        Kind::Call {
+            function,
+            args,
+            method: true,
+        } if super::scope::keeps(&function.text) => source(args.first()?),
+        _ => None,
+    }
+}

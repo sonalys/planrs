@@ -195,7 +195,7 @@ pub struct Completion {
 mod service;
 
 pub use service::document;
-pub use service::{header, scope};
+pub use service::{header, reads, scope};
 pub use service::{
     Address, At, Found, Function, What, check, check_call, check_call_with, check_with,
     column_chip, complete, complete_with, filtered_list, from_script, functions, register, scan,
