@@ -1640,12 +1640,6 @@ fn touched_by(
     })
 }
 
-/// A write's label with the generated names in it named as the app names
-/// them (DR-0074 decision 9).
-fn labelled_write(label: String, labels: &BTreeMap<String, String>) -> String {
-    planrs_automation::dsl::document::labelled(&label, labels)
-}
-
 /// How a run's write is told (FR-AUTO-015, FR-AUTO-054): a property by its
 /// name; a field of a block by the variable that names it, or the list,
 /// the entry's place, and the field, never by what it holds.
@@ -4516,20 +4510,25 @@ impl CrdtDocument {
                 outcome: planrs_automation::Outcome::Rules { rules, writes },
                 made,
             }) => match self.write_automation_properties(&writes, now) {
-                Ok(written) => AutomationResult::Rules {
-                    rules,
-                    changed: written
-                        .into_iter()
-                        .filter_map(|index| writes.get(index))
-                        .map(|write| {
-                            labelled_write(
-                                written_label(automation, &inputs.members, write),
-                                &self.labels_for(automation),
-                            )
-                        })
-                        .collect(),
-                    made,
-                },
+                Ok(written) => {
+                    // Each value named as the app names it (DR-0074
+                    // decision 9).
+                    let labels = self.labels_for(automation);
+                    AutomationResult::Rules {
+                        rules,
+                        changed: written
+                            .into_iter()
+                            .filter_map(|index| writes.get(index))
+                            .map(|write| {
+                                planrs_automation::dsl::document::labelled(
+                                    &written_label(automation, &inputs.members, write),
+                                    &labels,
+                                )
+                            })
+                            .collect(),
+                        made,
+                    }
+                }
                 Err(error) => failed(error.to_string()),
             },
         };
@@ -6938,6 +6937,10 @@ mod wasm {
     #[allow(
         unreachable_pub,
         reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a WASM export takes each input as its own JSON string or number"
     )]
     pub fn run_automation(
         definition_json: &str,

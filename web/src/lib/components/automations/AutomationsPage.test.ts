@@ -200,7 +200,10 @@ describe('AutomationsPage', () => {
       ({
         name: condition === 'today' ? 'Damaged one' : 'Newer one',
         enabled: true,
-        rules: [{ on: '<expression v="1">every(time.hour)</expression>', if: [condition], then: [] }],
+        rules: [
+          // biome-ignore lint/suspicious/noThenProperty: a stored rule's THEN list (DR-0071).
+          { on: '<expression v="1">every(time.hour)</expression>', if: [condition], then: [] },
+        ],
       }) as unknown as Automation
     const newer = stored('<expression v="2">x</expression>')
     const damaged = stored('today')
