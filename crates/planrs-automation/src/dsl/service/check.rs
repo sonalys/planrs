@@ -487,8 +487,8 @@ pub(crate) fn rewrite(expression: &str, env: &Env, catalog: &PluginCatalog) -> R
 
 /// [`rewrite`] in `rule` when given (DR-0071 decision 4), in the For each
 /// whose item is named `item`: each `old(<item>.<field>)` it reads runs as
-/// the item's hidden old field, `<item>.__old.<field>`
-/// ([`crate::engine::OLD_FIELD`]).
+/// what the item was, `__old_of(<item>).<field>`
+/// ([`crate::engine::OLD_OF`]).
 pub(crate) fn rewrite_in(
     expression: &str,
     env: &Env,
@@ -559,7 +559,7 @@ pub(crate) fn rewrite_in(
         ));
         edits.push((close, (1, 0), "]".to_owned(), close));
     }
-    // DR-0071 decision 4: `old(t.f)` runs as `t.__old.f`.
+    // DR-0071 decision 4: `old(t.f)` runs as `__old_of(t).f`.
     for (call, name_to, close) in &checker.item_olds {
         let (call, name_to, close) = (
             chars.index(*call),
@@ -569,8 +569,8 @@ pub(crate) fn rewrite_in(
         if chars.get(close) != Some(')') {
             continue;
         }
-        edits.push((call, (3, 0), String::new(), call + 4));
-        edits.push((name_to, (3, 0), format!(".{}", engine::OLD_FIELD), name_to));
+        edits.push((call, (3, 0), format!("{}(", engine::OLD_OF), call + 4));
+        edits.push((name_to, (3, 0), ")".to_owned(), name_to));
         edits.push((close, (1, 0), String::new(), close + 1));
     }
     // DR-0071 decision 4 (DR-0074 package E4a): a change's call around a
@@ -1096,9 +1096,9 @@ struct Checker<'a> {
     /// Each item in scope, a lambda's parameter or the For each's item, with
     /// where its list's items come from (FR-AUTO-167).
     items: BTreeMap<String, Option<Origin>>,
-    /// Each `old(<item>.<field>)` read, which runs as the item's hidden old
-    /// field: where `old(` starts, where the item's name ends, and where
-    /// its `)` is (UTF-16 offsets).
+    /// Each `old(<item>.<field>)` read, which runs as
+    /// `__old_of(<item>).<field>`: where `old(` starts, where the item's
+    /// name ends, and where its `)` is (UTF-16 offsets).
     item_olds: Vec<(usize, usize, usize)>,
 }
 

@@ -457,14 +457,13 @@ mod tests {
     use std::ops::Range;
 
     use planrs_richtext::expression::{Expression, Piece};
-    use rhai::Dynamic;
 
     use super::super::catalog::functions;
     use super::super::check::rewrite_in;
     use super::super::document::{
         DocumentCheck, check_rule_document, complete_document, complete_rule_document, import,
     };
-    use super::super::testing::{Page, page, run};
+    use super::super::testing::{Page, page};
     use super::*;
     use crate::dsl::Env;
     use crate::plugins::PluginCatalog;
@@ -690,10 +689,46 @@ mod tests {
         }
     }
 
+    // FR-AUTO-221: what items were is kept for as many at once as a tag
+    // counts to in the browser, on the server too; one past them reads as
+    // it was as nothing, and a value unbound frees its items' room.
+    #[test]
+    fn past_the_most_items_that_carry_what_they_were_one_was_nothing() {
+        use crate::engine::{Bindings, Item, MOST_OLDS, compile, evaluate};
+        let item = |n: usize| Item {
+            now: serde_json::json!({ "n": n }),
+            was: Some(serde_json::json!({ "n": n + 1 })),
+        };
+        let read = |bindings: &mut Bindings, text: &str| {
+            let ast = compile(bindings, text).unwrap();
+            evaluate(bindings, &ast).unwrap()
+        };
+        let mut bindings = Bindings::names(std::iter::empty());
+        let mark = bindings.mark();
+        let items: Vec<Item> = (0..=MOST_OLDS).map(item).collect();
+        let list = bindings.items(&items, &Type::Any).unwrap();
+        bindings.bind("l", list);
+        assert_eq!(
+            read(&mut bindings, "__old_of(l[0]).n"),
+            serde_json::json!(1)
+        );
+        let final_one = format!("__old_of(l[{}]).n", MOST_OLDS - 1);
+        assert_eq!(
+            read(&mut bindings, &final_one),
+            serde_json::json!(MOST_OLDS)
+        );
+        let past = format!("__old_of(l[{MOST_OLDS}]).n");
+        assert_eq!(read(&mut bindings, &past), serde_json::Value::Null);
+        bindings.rewind(mark);
+        let one = bindings.item(&item(7), &Type::Any).unwrap();
+        bindings.bind("t", one);
+        assert_eq!(read(&mut bindings, "__old_of(t).n"), serde_json::json!(8));
+    }
+
     // FR-AUTO-167: `old(item.field)` of an item of `#X` in a rule scoped to
     // X, or of `edited(#X)`, or of a list function keeping its items of
-    // either, a lambda's or the For each's; it runs as the item's hidden
-    // old field, which, written by hand, is a field the item lacks.
+    // either, a lambda's or the For each's; it runs as what the item was,
+    // kept beside it (FR-AUTO-221).
     #[test]
     fn an_items_field_is_read_as_it_was() {
         let p = page();
@@ -720,7 +755,7 @@ mod tests {
         );
         let found = checked("old(t.checked) != t.checked", &each, true, &p);
         assert!(found.diagnostics.is_empty(), "{found:?}");
-        // What runs: the hidden old field.
+        // What runs: what the item was, kept beside it (FR-AUTO-221).
         let env = with_item(&p);
         let ran = rewrite_in(
             &format!("{tasks}.any(|t| !old(t.checked))"),
@@ -733,19 +768,40 @@ mod tests {
         // truthiness (FR-AUTO-189).
         assert_eq!(
             ran.text,
-            format!("{tasks}.any(|t| !truthy(t.__old.checked))")
+            format!("{tasks}.any(|t| !truthy(__old_of(t).checked))")
         );
-        let entry = |checked: bool, was: bool| {
-            let mut old = rhai::Map::new();
-            old.insert("checked".into(), Dynamic::from_bool(was));
-            let mut entry = rhai::Map::new();
-            entry.insert("checked".into(), Dynamic::from_bool(checked));
-            entry.insert(crate::engine::OLD_FIELD.into(), Dynamic::from_map(old));
-            Dynamic::from_map(entry)
+        let entry = |checked: bool, was: bool| crate::engine::Item {
+            now: serde_json::json!({ "checked": checked }),
+            was: Some(serde_json::json!({ "checked": was })),
         };
-        let list = Dynamic::from_array(vec![entry(true, true), entry(true, false)]);
-        let given = run(&ran.text, &[(tasks.as_str(), list)]);
-        assert_eq!(given.map(|value| value.as_bool().ok()), Ok(Some(true)));
+        let mut bindings = crate::engine::Bindings::names(std::iter::empty());
+        let list = bindings
+            .items(&[entry(true, true), entry(true, false)], &Type::Any)
+            .unwrap();
+        bindings.bind(tasks, list);
+        let ast = crate::engine::compile(&bindings, &ran.text).unwrap();
+        let given = crate::engine::evaluate(&mut bindings, &ast);
+        assert_eq!(given, Ok(serde_json::json!(true)));
+        // What it was is read as its type: a date as a time (FR-AUTO-221).
+        let dated = Type::Record {
+            fields: BTreeMap::from([("due".to_owned(), Type::Time)]),
+        };
+        let mut bindings = crate::engine::Bindings::names(std::iter::empty());
+        let item = crate::engine::Item {
+            now: serde_json::json!({ "due": "2026-12-24" }),
+            was: Some(serde_json::json!({ "due": "2026-12-01" })),
+        };
+        let item = bindings.item(&item, &dated).unwrap();
+        bindings.bind("t", item);
+        let ast = crate::engine::compile(&bindings, "__old_of(t).due").unwrap();
+        let was = crate::engine::evaluate_value(&mut bindings, &ast).unwrap();
+        assert!(was.is::<super::super::times::Time>(), "{was:?}");
+        // An item that carries nothing was nothing.
+        let ast = crate::engine::compile(&bindings, "__old_of(#{ due: 1 }).due").unwrap();
+        assert_eq!(
+            crate::engine::evaluate(&mut bindings, &ast),
+            Ok(serde_json::Value::Null)
+        );
         let ran = rewrite_in(
             "old(t.checked) != t.checked",
             &env,
@@ -753,7 +809,7 @@ mod tests {
             Some(&each),
             Some("t"),
         );
-        assert_eq!(ran.text, "t.__old.checked != t.checked");
+        assert_eq!(ran.text, "__old_of(t).checked != t.checked");
         // Written by hand, a field the item lacks.
         let (message, _) = refused(
             &format!("{tasks}.any(|t| t._old.checked)"),
@@ -762,15 +818,15 @@ mod tests {
             &p,
         );
         assert!(message.contains("‘_old’"), "{message}");
-        // The hidden field's own name is the language's: never forged or
-        // read (the T1 review).
-        let (message, _) = refused(
-            &format!("{tasks}.any(|t| t.__old.checked)"),
-            &on(tasks),
-            false,
-            &p,
-        );
-        assert_eq!(message, crate::dsl::service::check::OWN_NAME, "{message}");
+        // The hidden function's name is the language's, as any name of
+        // `__` is: never called by hand (the T1 review).
+        for written in [
+            format!("{tasks}.any(|t| __old_of(t).checked)"),
+            format!("{tasks}.any(|t| t.__old.checked)"),
+        ] {
+            let (message, _) = refused(&written, &on(tasks), false, &p);
+            assert_eq!(message, crate::dsl::service::check::OWN_NAME, "{written}");
+        }
         // A lambda's item read as it was spells no node; the For each's
         // item written so as text does (FR-AUTO-213).
         let text = Expression::Code(vec![Piece::Text("old(t.checked)".to_owned())]);

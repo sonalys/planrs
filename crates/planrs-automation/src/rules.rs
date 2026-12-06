@@ -22,7 +22,7 @@ use crate::dsl::reads::reads_document;
 use crate::dsl::rewrite_in;
 use crate::dsl::scope::{Rule as ScopeRule, origin_of};
 use crate::dsl::{Env, PluginUse, Plugins, Severity, Type};
-use crate::engine::{self, Bindings, OLD_FIELD, change_name};
+use crate::engine::{self, Bindings, Item, change_name};
 use crate::model::{
     Automation, Handle, Location, Members, Part, Rule, RuleAction, Slot, Target, Trigger, ValueType,
 };
@@ -976,70 +976,55 @@ fn lists_of<'a>(
     (now, was)
 }
 
-/// `entry` with its hidden old field: `was`, or an empty map for an
-/// entry the change added (DR-0071 decision 4, the T1 review).
-fn with_old(mut entry: Value, was: Option<Value>) -> Value {
-    if let Value::Object(fields) = &mut entry {
-        fields.insert(
-            OLD_FIELD.to_owned(),
-            was.unwrap_or_else(|| Value::Object(serde_json::Map::new())),
-        );
-    }
-    entry
-}
-
 /// The items of a list a For each goes through, or a change's value
 /// reads, with the member each is: `part` of the list `name`, an item of
-/// the whole list carrying what it was when `scoped`.
+/// the whole list carrying what it was when `scoped` and one of `edited`
+/// always; one the change added was nothing (DR-0071 decision 4).
 fn items(
     values: &Values<'_>,
     lists: (&Members, &Members),
     name: &str,
     part: Part2,
     scoped: bool,
-) -> Vec<(BTreeMap<String, Slot>, Value)> {
+) -> Vec<(BTreeMap<String, Slot>, Item)> {
     let (now, was) = lists_of(lists, name);
     let held =
         |member: &BTreeMap<String, Slot>, among: &[BTreeMap<String, Slot>]| among.contains(member);
     let pick = |members: &[BTreeMap<String, Slot>],
                 keep: &dyn Fn(&BTreeMap<String, Slot>) -> bool,
-                read: &dyn Fn(&BTreeMap<String, Slot>) -> Value| {
+                read: &dyn Fn(&BTreeMap<String, Slot>) -> Item| {
         members
             .iter()
             .filter(|member| keep(member))
             .map(|member| (member.clone(), read(member)))
             .collect::<Vec<_>>()
     };
+    let plain = |now: Value| Item { now, was: None };
+    let carrying = |member: &BTreeMap<String, Slot>| Item {
+        now: values.member(member, false),
+        was: held(member, was).then(|| values.member(member, true)),
+    };
     match part {
         Part2::Whole => pick(now, &|_| true, &|member| {
-            let entry = values.member(member, false);
             if scoped {
-                with_old(
-                    entry,
-                    held(member, was).then(|| values.member(member, true)),
-                )
+                carrying(member)
             } else {
-                entry
+                plain(values.member(member, false))
             }
         }),
-        Part2::Old => pick(was, &|_| true, &|member| values.member(member, true)),
+        Part2::Old => pick(was, &|_| true, &|member| plain(values.member(member, true))),
         Part2::Added => pick(now, &|member| !held(member, was), &|member| {
-            with_old(values.member(member, false), None)
+            plain(values.member(member, false))
         }),
         Part2::Removed => pick(was, &|member| !held(member, now), &|member| {
-            values.member(member, true)
+            plain(values.member(member, true))
         }),
         Part2::Edited => pick(
             now,
             &|member| {
                 held(member, was) && values.member(member, false) != values.member(member, true)
             },
-            &|member| {
-                with_old(
-                    values.member(member, false),
-                    Some(values.member(member, true)),
-                )
-            },
+            &carrying,
         ),
     }
 }
@@ -1059,6 +1044,13 @@ fn part_name(part: Part2, value: &str) -> String {
     change_name(call, value)
 }
 
+/// What a change's value of a rule is bound to: a value, or a list's
+/// items, each carrying what it was if it was anything.
+enum Held {
+    Value(Value),
+    Items(Vec<Item>),
+}
+
 /// The change's values of `name` a rule scoped to it reads (DR-0071
 /// decision 4, `FR-AUTO-163`–`FR-AUTO-165`), each by the name it runs as;
 /// a list's own items then carry what they were.
@@ -1067,7 +1059,7 @@ fn change_values(
     lists: (&Members, &Members),
     name: &str,
     handle: &Handle,
-) -> Vec<(String, Value)> {
+) -> Vec<(String, Held)> {
     let mut out = Vec::new();
     if matches!(handle, Handle::List { .. }) {
         for part in [
@@ -1081,7 +1073,7 @@ fn change_values(
                 .into_iter()
                 .map(|(_, item)| item)
                 .collect();
-            out.push((part_name(part, name), Value::Array(held)));
+            out.push((part_name(part, name), Held::Items(held)));
         }
         return out;
     }
@@ -1104,23 +1096,10 @@ fn change_values(
             Value::Array(gained(&items_of(&now), &items_of(&old))),
         ),
     };
-    out.push((part_name(Part2::Old, name), old));
-    out.push((part_name(Part2::Added, name), added));
-    out.push((part_name(Part2::Removed, name), removed));
+    out.push((part_name(Part2::Old, name), Held::Value(old)));
+    out.push((part_name(Part2::Added, name), Held::Value(added)));
+    out.push((part_name(Part2::Removed, name), Held::Value(removed)));
     out
-}
-
-/// A value with no item's hidden old field, at any depth: what a run
-/// writes never holds one (the T1 review).
-fn strip_old(value: &mut Value) {
-    match value {
-        Value::Object(fields) => {
-            fields.remove(OLD_FIELD);
-            fields.values_mut().for_each(strip_old);
-        }
-        Value::Array(items) => items.iter_mut().for_each(strip_old),
-        _ => {}
-    }
 }
 
 /// A document of a rule compiled for a run, with what places its errors
@@ -1237,11 +1216,16 @@ fn run_rule(
         && let Some(handle) = automation.context.get(value)
     {
         for (name, held) in change_values(&inputs.values, inputs.lists, value, handle) {
-            bindings
-                .bind_value(&name, &held, &handle.ty())
-                .map_err(|error| Failure {
-                    problems: vec![Problem::in_rule(index, Part::Header, error)],
-                })?;
+            let ty = handle.ty();
+            match held {
+                Held::Value(held) => bindings.bind_value(&name, &held, &ty),
+                Held::Items(items) => bindings
+                    .items(&items, &ty)
+                    .map(|items| bindings.bind(&name, items)),
+            }
+            .map_err(|error| Failure {
+                problems: vec![Problem::in_rule(index, Part::Header, error)],
+            })?;
             env.insert(name, handle.ty());
         }
     }
@@ -1280,8 +1264,7 @@ fn run_rule(
                 };
                 let document =
                     RunDoc::new(value, (None, &env, &scope), catalog, bindings).map_err(fail)?;
-                let mut value = document.json(bindings).map_err(fail)?;
-                strip_old(&mut value);
+                let value = document.json(bindings).map_err(fail)?;
                 let slot = automation
                     .slot_at(&value_name(target))
                     .ok_or_else(|| names_no_value(part))?;
@@ -1354,10 +1337,9 @@ fn run_rule(
                     // The list narrowed to this item: kept when what it
                     // keeps of it is not empty.
                     let narrowed = bindings
-                        .with(
+                        .with_bound(
                             &root,
-                            &Value::Array(vec![entry.clone()]),
-                            &list_type,
+                            |bindings| bindings.items(std::slice::from_ref(&entry), &list_type),
                             |bindings| Ok(document.json(bindings)),
                         )
                         .map_err(at)?
@@ -1366,16 +1348,19 @@ fn run_rule(
                         continue;
                     }
                     let written = bindings
-                        .with(item, &entry, &item_type, |bindings| {
-                            Ok(compiled
-                                .iter()
-                                .map(|document| document.json(bindings))
-                                .collect::<Result<Vec<_>, _>>())
-                        })
+                        .with_bound(
+                            item,
+                            |bindings| bindings.item(&entry, &item_type),
+                            |bindings| {
+                                Ok(compiled
+                                    .iter()
+                                    .map(|document| document.json(bindings))
+                                    .collect::<Result<Vec<_>, _>>())
+                            },
+                        )
                         .map_err(at)?
                         .map_err(fail)?;
-                    for (inner, mut value) in then.iter().zip(written) {
-                        strip_old(&mut value);
+                    for (inner, value) in then.iter().zip(written) {
                         let (RuleAction::Set { target, .. } | RuleAction::Append { target, .. }) =
                             inner
                         else {
@@ -1497,7 +1482,7 @@ pub(crate) fn run_rules(
         if index >= automation.rules.len() {
             continue;
         }
-        let size = bindings.len();
+        let size = bindings.mark();
         let ran = run_rule(&inputs, index, &mut bindings, &env, &mut combined);
         bindings.rewind(size);
         runs.push(ran?);

@@ -1130,7 +1130,8 @@ deviations included:
   an item's hidden old field is `__old` (the language's own name, so never
   forged or read by hand), an empty map for an entry the change added,
   and stripped from what a run writes (`==`, `unique`, `has`, and `text`
-  of such an item still see it: a follow-up). A run's failure carries its
+  of such an item still see it: a follow-up, settled with package P2c).
+  A run's failure carries its
   rule, part, and positions.
 - **A value read for its truth alone** (`if #Tasks`, `&&`, `||`, `!`)
   reads a list's entries, which there are, and a single value whole
@@ -1237,6 +1238,36 @@ writer reads), and a column picked there is drawn by its name. A table's
 Still open from P2b: an item's hidden old field (`__old`) is seen by `==`,
 `unique`, `has`, and a map's text; the web's lookup of another document's
 values.
+
+## Settled with package P2c (what an item was, kept beside it)
+
+Landed 2026-12-06 (lead, directly), closing the first of the two gaps P2b
+left (`FR-AUTO-221`). An item no longer holds what it was in a hidden
+field. The run keeps it beside the item: `Bindings` holds the old values
+of the items it binds, each item carries only the index of its own in its
+Rhai tag (one more than the index; none for an item that carries
+nothing), and `old(item.field)` runs as `__old_of(item).field`, a
+function of the language's own name that reads the tag. Tags are user
+data Rhai keeps through every copy (a lambda's argument, `filter`,
+`sort`, `find`); no package the engine loads reads or sets them, so an
+expression neither sees nor forges one, and `==`, `has`, `unique`, and
+`text` see the item's fields alone. What an item was is converted with
+the item's type, so an old date is a time, which the field (typed as
+anything) never gave. What a run writes no longer needs stripping: a
+value leaves the script without its tag.
+
+Rhai's tag is 32 bits on the server and 16 in the browser's WASM, so the
+index is held to 16 bits on both: past 32,767 items bound at once, an
+item reads as it was as nothing, the same way on both. A For each's item
+and narrowed list are unbound with what they carried, so a run holds at
+most a rule's change's items and one For each item's.
+
+Option (a) of the plan (overloading `==` for objects and stripping the
+field in `unique`, `has`, and `text`) was not taken: every function that
+compares or prints a value would have needed it, and a function added
+later would have shown the field again.
+
+Still open from P2b: the web's lookup of another document's values.
 
 ## Consequences
 

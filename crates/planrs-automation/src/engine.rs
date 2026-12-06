@@ -8,7 +8,7 @@
 
 use rhai::{AST, Dynamic, Engine, Scope};
 use serde_json::Value;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 use crate::dsl::Type;
 
@@ -35,11 +35,13 @@ pub(crate) const TODAY: &str = "today";
 pub(crate) const TRIGGER: &str = "trigger";
 /// The values as they were before the change that runs the automation.
 pub(crate) const OLD: &str = "old";
-/// The hidden field an item of a rule's change carries, holding its
-/// fields as they were (DR-0071 decision 4): `old(item.field)` runs as
-/// `item.__old.field`. Written by hand, it is refused as the language's own
-/// name (`__`), so it is neither forged nor read (the T1 review).
-pub(crate) const OLD_FIELD: &str = "__old";
+/// The hidden function that gives what an item of a rule's change was
+/// (DR-0071 decision 4): `old(item.field)` runs as `__old_of(item).field`.
+/// What the item was is kept beside the run, never in the item, so `==`,
+/// `unique`, `has`, and `text` read the item as it is (`FR-AUTO-221`); the
+/// item names it by its tag, which no expression reads or sets. Written by
+/// hand, the name is refused as the language's own (`__`).
+pub(crate) const OLD_OF: &str = "__old_of";
 
 /// The hidden name a run binds the change's value `call` (`old`, `added`,
 /// `removed`, `edited`) of the value named `value` to, in a rule scoped to
@@ -66,6 +68,9 @@ const DISABLED_SYMBOLS: [&str; 9] = [
 ];
 
 thread_local! {
+    /// What the items of the evaluation running were, each at its tag less
+    /// one ([`Bindings::item`]): lent by its bindings while it runs.
+    static OLDS: RefCell<Vec<Dynamic>> = const { RefCell::new(Vec::new()) };
     /// One engine a thread: Rhai is built without `sync` (DR-0065), so a
     /// shared value in use is an error at once, never a wait.
     static ENGINE: Engine = build_engine();
@@ -164,6 +169,7 @@ fn build_engine() -> Engine {
     crate::dsl::register(&mut engine);
     // What a run calls a plugin by (DR-0073).
     crate::plugins::register(&mut engine);
+    engine.register_fn(OLD_OF, |item: Dynamic| was(&item));
     engine.set_allow_looping(false);
     engine.set_allow_loop_expressions(false);
     engine.set_allow_statement_expression(false);
@@ -200,10 +206,44 @@ fn build_engine() -> Engine {
     engine
 }
 
+/// What an item of a rule's change was, from its tag ([`OLD_OF`]): an
+/// empty object for an item that carries none.
+fn was(item: &Dynamic) -> Dynamic {
+    usize::try_from(item.tag())
+        .ok()
+        .and_then(|tag| tag.checked_sub(1))
+        .and_then(|at| OLDS.with_borrow(|olds| olds.get(at).cloned()))
+        .unwrap_or_else(|| Dynamic::from_map(rhai::Map::new()))
+}
+
+/// The most items bound at once that carry what they were: the most a
+/// Rhai tag counts to in the browser (16 bits; 32 on the server), so both
+/// read an item past it the same way.
+pub(crate) const MOST_OLDS: usize = 32_767;
+
+/// An item a rule reads (DR-0071 decision 4): its fields now, and what they
+/// were for one of `#X` in a rule scoped to X or of `edited(#X)`; none for
+/// an entry the change added, or an item of any other list.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Item {
+    pub(crate) now: Value,
+    pub(crate) was: Option<Value>,
+}
+
+/// How much was bound, for [`Bindings::rewind`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Mark {
+    names: usize,
+    olds: usize,
+}
+
 /// The scope an automation's expressions compile and run against: every
 /// handle, `now`, `today`, and `trigger`, each a constant.
 pub(crate) struct Bindings {
     scope: Scope<'static>,
+    /// What the items bound were, each at its item's tag less one: kept
+    /// beside the items, never in them (`FR-AUTO-221`).
+    olds: Vec<Dynamic>,
 }
 
 impl Bindings {
@@ -213,7 +253,10 @@ impl Bindings {
         for name in handles.into_iter().chain([NOW, TODAY, TRIGGER, OLD, TIME]) {
             scope.push_constant_dynamic(name.to_owned(), Dynamic::UNIT);
         }
-        Self { scope }
+        Self {
+            scope,
+            olds: Vec::new(),
+        }
     }
 
     /// Values for a run: each variable with its type (a date read as a
@@ -239,7 +282,57 @@ impl Bindings {
         );
         scope.push_constant_dynamic(TRIGGER, to_dynamic(trigger)?);
         scope.push_constant_dynamic(TIME, crate::dsl::time_package(now));
-        Ok(Self { scope })
+        Ok(Self {
+            scope,
+            olds: Vec::new(),
+        })
+    }
+
+    /// `item` read as `ty`, carrying what it was, if it was anything: kept
+    /// beside it, at its tag less one. Past [`MOST_OLDS`] bound at once, an
+    /// item carries nothing, and reads as it was as nothing.
+    pub(crate) fn item(&mut self, item: &Item, ty: &Type) -> Result<Dynamic, String> {
+        let mut value = crate::dsl::to_script(&item.now, ty)?;
+        if let Some(was) = &item.was
+            && self.olds.len() < MOST_OLDS
+            && let Ok(tag) = (self.olds.len() + 1).try_into()
+        {
+            self.olds.push(crate::dsl::to_script(was, ty)?);
+            value.set_tag(tag);
+        }
+        Ok(value)
+    }
+
+    /// `items` as a list of type `ty`, each carrying what it was
+    /// ([`Self::item`]).
+    pub(crate) fn items(&mut self, items: &[Item], ty: &Type) -> Result<Dynamic, String> {
+        let of = match ty {
+            Type::List { item: Some(item) } => item.as_ref(),
+            _ => &Type::Any,
+        };
+        items
+            .iter()
+            .map(|item| self.item(item, of))
+            .collect::<Result<rhai::Array, _>>()
+            .map(Dynamic::from_array)
+    }
+
+    /// Runs `body` with `name` bound to what `value` gives, hiding a value
+    /// of that name, and unbinds it after: a For each's item, or its list
+    /// narrowed to one item, each carrying what it was (DR-0065, DR-0071).
+    pub(crate) fn with_bound<T>(
+        &mut self,
+        name: &str,
+        value: impl FnOnce(&mut Self) -> Result<Dynamic, String>,
+        body: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mark = self.mark();
+        let result = value(self).and_then(|value| {
+            self.scope.push_constant_dynamic(name.to_owned(), value);
+            body(self)
+        });
+        self.rewind(mark);
+        result
     }
 
     /// Runs `body` with `name` bound to `value` (read as `ty`), hiding a
@@ -252,12 +345,7 @@ impl Bindings {
         ty: &Type,
         body: impl FnOnce(&mut Self) -> Result<T, String>,
     ) -> Result<T, String> {
-        let size = self.scope.len();
-        self.scope
-            .push_constant_dynamic(name.to_owned(), crate::dsl::to_script(value, ty)?);
-        let result = body(self);
-        self.scope.rewind(size);
-        result
+        self.with_bound(name, |_| crate::dsl::to_script(value, ty), body)
     }
 
     /// Binds `name` to `value` for what is compiled and run after: a Call
@@ -266,14 +354,18 @@ impl Bindings {
         self.scope.push_constant_dynamic(name.to_owned(), value);
     }
 
-    /// How many names are bound, for [`Self::rewind`].
-    pub(crate) fn len(&self) -> usize {
-        self.scope.len()
+    /// How much is bound, for [`Self::rewind`].
+    pub(crate) fn mark(&self) -> Mark {
+        Mark {
+            names: self.scope.len(),
+            olds: self.olds.len(),
+        }
     }
 
-    /// Unbinds every name bound after `size` were ([`Self::len`]).
-    pub(crate) fn rewind(&mut self, size: usize) {
-        self.scope.rewind(size);
+    /// Unbinds every name bound after `mark`, and what their items were.
+    pub(crate) fn rewind(&mut self, mark: Mark) {
+        self.scope.rewind(mark.names);
+        self.olds.truncate(mark.olds);
     }
 
     /// Binds `name` to `value` read as `ty`, hiding a value of that name,
@@ -320,9 +412,31 @@ pub(crate) fn evaluate(bindings: &mut Bindings, ast: &AST) -> Result<Value, Stri
 /// it: a Call action's answer (DR-0073).
 pub(crate) fn evaluate_value(bindings: &mut Bindings, ast: &AST) -> Result<Dynamic, String> {
     start_expression();
-    ENGINE
-        .with(|engine| engine.eval_ast_with_scope::<Dynamic>(&mut bindings.scope, ast))
-        .map_err(|error| stopped(&error).unwrap_or_else(|| error.to_string()))
+    lent(bindings, |scope| {
+        ENGINE.with(|engine| engine.eval_ast_with_scope::<Dynamic>(scope, ast))
+    })
+    .map_err(|error| stopped(&error).unwrap_or_else(|| error.to_string()))
+}
+
+/// Runs `body` on the scope of `bindings`, what their items were lent to
+/// [`OLDS`] while it runs and given back however it ends (an evaluation
+/// inside another's too).
+fn lent<T>(bindings: &mut Bindings, body: impl FnOnce(&mut Scope<'static>) -> T) -> T {
+    struct Lend<'a> {
+        olds: &'a mut Vec<Dynamic>,
+        before: Vec<Dynamic>,
+    }
+    impl Drop for Lend<'_> {
+        fn drop(&mut self) {
+            *self.olds = OLDS.replace(std::mem::take(&mut self.before));
+        }
+    }
+    let before = OLDS.replace(std::mem::take(&mut bindings.olds));
+    let _lend = Lend {
+        olds: &mut bindings.olds,
+        before,
+    };
+    body(&mut bindings.scope)
 }
 
 /// Rhai's error and the place it gives, kept as Rhai holds it rather than
@@ -391,13 +505,14 @@ pub(crate) fn evaluate_placed(bindings: &mut Bindings, ast: &AST) -> Result<Valu
 /// read by its truthiness (FR-AUTO-189).
 pub(crate) fn evaluate_value_placed(bindings: &mut Bindings, ast: &AST) -> Result<Dynamic, Placed> {
     start_expression();
-    ENGINE
-        .with(|engine| engine.eval_ast_with_scope::<Dynamic>(&mut bindings.scope, ast))
-        .map_err(|mut error| {
-            let at = place_of(error.take_position());
-            let message = stopped(&error).unwrap_or_else(|| without_places(&error.to_string()));
-            Placed { message, at }
-        })
+    lent(bindings, |scope| {
+        ENGINE.with(|engine| engine.eval_ast_with_scope::<Dynamic>(scope, ast))
+    })
+    .map_err(|mut error| {
+        let at = place_of(error.take_position());
+        let message = stopped(&error).unwrap_or_else(|| without_places(&error.to_string()));
+        Placed { message, at }
+    })
 }
 
 /// Why the operations' count stopped an evaluation, at any depth of the
