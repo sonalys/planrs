@@ -669,6 +669,31 @@ export class WasmCrdtDocument {
         }
     }
     /**
+     * The entry `id`'s label in `text:labels` as its XML text form,
+     * or `undefined` when the root holds none naming it: see
+     * [`super::CrdtDocument::label_rich_text`].
+     * @param {string} id
+     * @returns {string | undefined}
+     */
+    labelRichText(id) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            const ptr0 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.wasmcrdtdocument_labelRichText(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            let v2;
+            if (r0 !== 0) {
+                v2 = getStringFromWasm0(r0, r1);
+                wasm.__wbindgen_export5(r0, r1 * 1, 1);
+            }
+            return v2;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * The ids the list root `list:<name>` holds, as a JSON array.
      * @param {string} name
      * @returns {string}
@@ -1815,6 +1840,46 @@ export class WasmCrdtDocument {
             wasm.__wbindgen_export5(deferred2_0, deferred2_1, 1);
         }
     }
+    /**
+     * Writes the shown entry `id`'s label into `text:labels` and
+     * removes its field, in one update (FR-CHECK-081): see
+     * [`super::CrdtDocument::write_entry_label`]. The update is empty
+     * when the entry is not shown.
+     * @param {string} id
+     * @param {string} label
+     * @param {boolean} rich
+     * @returns {Uint8Array}
+     */
+    writeEntryLabel(id, label, rich) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            const val3 = +rich;
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(label, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            wasm.wasmcrdtdocument_writeEntryLabel(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1, val3);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            if (r3) {
+                throw takeFromExternrefTable0(r2);
+            }
+            var v4 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
+            return v4;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
 }
 if (Symbol.dispose) WasmCrdtDocument.prototype[Symbol.dispose] = WasmCrdtDocument.prototype.free;
 
@@ -2303,6 +2368,18 @@ export function derivedPropertyId(page_id, name) {
 }
 
 /**
+ * Whether entries' labels live in `text:labels` (DR-0068 5d-1):
+ * [`super::LABELS_IN_ROOT`], off until 5d-2. While it holds, the
+ * web's label editor binds a label's `doc` and the page's history
+ * holds the labels root; until then, both stay as they were.
+ * @returns {boolean}
+ */
+export function labelsInRoot() {
+    const ret = wasm.labelsInRoot();
+    return ret !== 0;
+}
+
+/**
  * Device-local credential verifier for cached offline sign-in. This is
  * not the server password hash; the API still verifies the real bcrypt
  * hash when a session is created or refreshed.
@@ -2696,6 +2773,15 @@ export function scheduleNextRuns(trigger_json, now, count) {
         wasm.__wbindgen_add_to_stack_pointer(16);
         wasm.__wbindgen_export5(deferred4_0, deferred4_1, 1);
     }
+}
+
+/**
+ * Turns [`super::LABELS_IN_ROOT`] on (or back to its value) in this
+ * module, for the web's tests of 5d-1 only: nothing else calls it.
+ * @param {boolean} on
+ */
+export function setLabelsInRootForTests(on) {
+    wasm.setLabelsInRootForTests(on);
 }
 
 /**
