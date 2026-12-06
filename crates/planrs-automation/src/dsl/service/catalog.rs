@@ -788,8 +788,9 @@ static FUNCTIONS: &[Function] = &[
         "the entries or rows the change edited",
         "A checklist's entries or a table's rows whose fields the change edited, in their \
          order, each with old(item.field); not those it added. To catch an added one too, \
-         go through the whole value, where old(item.field) of an added one is nothing. A \
-         function, not a method: it is about the change, not the value.",
+         go through the whole value, where old(item.field) of an added one is nothing. Read \
+         only in a rule that starts only on that value. A function, not a method: it is \
+         about the change, not the value.",
         VALUE,
         Returns::Old,
     ),

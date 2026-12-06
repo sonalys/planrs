@@ -456,6 +456,7 @@ mod tests {
     use planrs_richtext::expression::{Expression, Piece};
     use rhai::Dynamic;
 
+    use super::super::catalog::functions;
     use super::super::check::rewrite_in;
     use super::super::document::{
         DocumentCheck, check_rule_document, complete_document, complete_rule_document, import,
@@ -539,6 +540,18 @@ mod tests {
     // does not read the Rhai, the `value` node's `of` is checked.
     #[test]
     fn the_change_is_read_only_in_its_scope() {
+        // The help says why they are functions (DR-0071 question 8).
+        for call in CHANGES {
+            let help = functions()
+                .iter()
+                .find(|function| function.id == call)
+                .map(|function| function.about);
+            assert!(
+                help.is_some_and(|help| help.contains("not the value")
+                    && help.contains("only in a rule that starts only on")),
+                "{call}: {help:?}"
+            );
+        }
         let p = page();
         let (status, due, tasks, meta) = (&p.status, &p.due, &p.tasks, &p.meta);
         assert_eq!(
