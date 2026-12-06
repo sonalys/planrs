@@ -1616,6 +1616,28 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       ]
     },
   })
+  // FR-CHECK-082 (DR-0068 5d-1): once the element this editor binds is
+  // removed (another person removed its label), the editor takes no
+  // transaction at all, not even a blur's: the binding would write what it
+  // shows into the removed element. Its owner unmounts it next.
+  let boundUnitRemoved = false
+  const BoundUnitGuard = Extension.create({
+    name: 'boundUnitGuard',
+    addProseMirrorPlugins() {
+      return [new Plugin({ filterTransaction: () => !boundUnitRemoved })]
+    },
+  })
+
+  /** Whether `unit`, or an element holding it, has been removed. */
+  function unitRemoved(unit: Y.XmlElement): boolean {
+    let item: Y.Item | null = unit._item
+    while (item) {
+      if (item.deleted) return true
+      const parent: unknown = item.parent
+      item = parent instanceof Y.AbstractType ? parent._item : null
+    }
+    return false
+  }
   let linkOpen = $state(false)
   let linkLabel = $state('')
   let linkUrl = $state('')
@@ -4894,11 +4916,21 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       blockUnknownSchema()
     }
     sharedText?.observeDeep(checkSharedText)
+    // FR-CHECK-082: seen before any observer, the binding's among them,
+    // reacts to the removal.
+    const boundUnit = collaboration?.fragment ?? null
+    const watchBoundUnit = () => {
+      if (boundUnit && !boundUnitRemoved && unitRemoved(boundUnit)) {
+        boundUnitRemoved = true
+      }
+    }
+    if (boundUnit) collaboration?.doc.on('beforeObserverCalls', watchBoundUnit)
     editor = new Editor({
       element: editorElement,
       editable: !locked,
       extensions: [
         SchemaBlockGuard,
+        ...(collaboration?.fragment ? [BoundUnitGuard] : []),
         // FR-WS-016: the schema comes from one list, which
         // `schemaFingerprint.ts` describes.
         ...editorSchemaExtensions({
@@ -6285,6 +6317,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         focusSectionListener,
       )
       sharedText?.unobserveDeep(checkSharedText)
+      if (boundUnit) collaboration?.doc.off('beforeObserverCalls', watchBoundUnit)
       if (flowMode && editor && !schemaBlocked) {
         onFlowBlur?.(serializeFlowSections(editor.state.doc))
       }
