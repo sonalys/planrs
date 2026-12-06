@@ -17,7 +17,7 @@ card; targets still pick values). DR-0074 (proposed) would supersede
 decision 1's chip as a Rhai name in the stored text (a `value` node, the
 name kept only in generated Rhai), decision 4's scanner as the way values
 are derived (they come from nodes; the scanner stays for paste and
-import), decision 10's text values stored as escaped Rhai (a `template`),
+import, and to check the generated Rhai), decision 10's text values stored as escaped Rhai (a `template`),
 and decision 12's chip byte counts (limits on the document), amend
 decision 5 (each expression of shape 2 a document, a target its node's
 attributes), and reorder packages 2–6.

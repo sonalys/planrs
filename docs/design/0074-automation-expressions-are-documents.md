@@ -12,8 +12,10 @@ the way values are derived, decision 4; text values stored as escaped Rhai
 and opened as text when written so, decision 10; the chips' byte counts,
 decision 12), and amends DR-0071's stored shape (decision 1: rules hold
 documents), its decision 2 (headers' chips are nodes), its decision 4
-(the scanner learns nothing for the change's functions), its decision 11
-(run errors map through the document too), and its package T1. It changes
+(the change's values are nodes whose scope is checked on the node; the
+scanner's kinds for its calls land in package E1, not in T1), its
+decision 11 (run errors map through the document too), and its package
+T1 (after E2, with no scanner kinds of its own). It changes
 no part of the rich-text format of DR-0068, whose XML conventions it
 borrows.
 
@@ -454,9 +456,11 @@ editor of shape 2, come after E4.
   canonical writer, ProseMirror JSON both ways, `names.json`),
   `fixtures/expression/v1/` with its manifest, not yet append-only; in
   `planrs-automation`: `dsl/service/document.rs` (generation, the span
-  map, the limits, import, the check that nodes land in code), the
-  scanner lifting `user(` and the change's calls for import, and seeded
-  never-panic, linear, and round-trip tests (`tests/robustness.rs`).
+  map, the limits, import, the two-way check of decision 4), the scanner's
+  new kinds (`user(`, and `added(`, `removed(`, and `edited(` beside
+  `old(`) in `scan.rs` and `tests/scan-vectors.json`, used both by import
+  and on the generated Rhai by the two-way check, and seeded never-panic,
+  linear, and round-trip tests (`tests/robustness.rs`).
   Accepts no requirement; its tests are evidence. It deletes the Rust
   spike (`document_spike.rs`).
 - **E2 the crate on documents** (dark) — check, complete, and run from a
@@ -511,14 +515,14 @@ editor of shape 2, come after E4.
 | DR-0070 4 (targets pick values) | a target's chip name | after E4: a target is its node's attributes |
 | DR-0070 5 (text values, the switch) | escaped Rhai, opened as text when written so | after E4: a `template`; the switch is generation one way and import the other |
 | DR-0070 6 ("What" removed, the reset) | shape 1 dropped | last, with T5: shape 1, its text path, and E3's round trip removed; the reset |
-| DR-0071 T1 (headers and scope) | the scanner and shared cases learn `added(`, `removed(`, `edited(`, `old(<item>.<field>)` | best after E1: no scanner kinds; `header.rs` and the scope check read the generated Rhai, and a `value` with `of` is checked by its node |
+| DR-0071 T1 (headers and scope) | the scanner and shared cases learn `added(`, `removed(`, `edited(`, `old(<item>.<field>)` | after E2: the scanner's kinds land in E1, and T1 adds none; `header.rs` reads the generated Rhai, and the scope of `old`, `added`, `removed`, and `edited` is checked on nodes (a `value`'s `of`), in Rhai the checker cannot read too; `old(<item>.<field>)` on the checker's tree |
 | DR-0071 T2 (rules and runs) | rules hold Rhai text; run errors mapped through the rewrite | inside E4: rules hold documents; run errors through the rewrite and the span map |
 | DR-0071 T3, T3b | — | after E4, which brings the rules they need; they read the generated Rhai |
 | DR-0071 L1 (merged), L2 | — | unchanged: they read the generated Rhai |
 | DR-0071 T4 (the editor's cards) | — | after E4, beside DR-0070's 3–5: its fields bind documents |
 | DR-0071 T5 (old triggers removed) | — | last, with DR-0070's 6 |
 
-The order: E0; E1 (beside L2); T1; E2; E3; E4 with DR-0070's 2 and T2;
+The order: E0; E1 (beside L2); E2; T1; E3; E4 with DR-0070's 2 and T2;
 T3 and T3b; DR-0070's 3, 4, and 5, and T4; DR-0070's 6 with T5.
 
 ## Proof of concept
@@ -619,7 +623,9 @@ The design holds; nothing the spike found asks for another one.
 
 - **Positive** — A value counts as a value, not as 80 bytes. Values are
   derived from nodes; no scanner decides what a value is, the TypeScript
-  one goes, and T1 adds no scanner kinds. The field holds what is stored:
+  one goes, and the scanner's new kinds land once, in E1, for import and
+  for the two-way check on the generated Rhai, so T1, after E2, checks
+  scope on nodes and adds none of its own. The field holds what is stored:
   no lossless-round-trip promise, no offset map, no name kept to write
   back. Problems and run errors land on the node or the characters that
   caused them through one map. A text value is a template element, its
