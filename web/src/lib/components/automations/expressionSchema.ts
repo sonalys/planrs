@@ -20,15 +20,14 @@ import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { UserMentionNode } from '@/lib/editor/userMentionNode'
 
 /** A `value`'s attributes (the format's `names.json`). */
-export const VALUE_ATTRS = ['block', 'column', 'doc', 'field', 'of', 'property', 'row'] as const
+const VALUE_ATTRS = ['block', 'column', 'doc', 'field', 'of', 'property', 'row'] as const
 /** An `item`'s attributes. */
-export const ITEM_ATTRS = ['column', 'field', 'of'] as const
+const ITEM_ATTRS = ['column', 'field', 'of'] as const
 /** A `column`'s and a `user`'s attribute. */
-export const ID_ATTRS = ['id'] as const
+const ID_ATTRS = ['id'] as const
 
 /** The inline atoms of the format. */
-export const ATOMS = ['value', 'column', 'user', 'item'] as const
-export type AtomName = (typeof ATOMS)[number]
+type AtomName = 'value' | 'column' | 'user' | 'item'
 
 /** What a paragraph and a template's `code` hold. */
 const CODE_CONTENT = '(text | value | column | user | item)*'
@@ -225,6 +224,3 @@ export function expressionExtensions(options: ExpressionSchemaOptions): AnyExten
     atom('item', ITEM_ATTRS),
   ]
 }
-
-/** The empty expression's JSON. */
-export const EMPTY_EXPRESSION = { type: 'doc', content: [{ type: 'paragraph' }] } as const

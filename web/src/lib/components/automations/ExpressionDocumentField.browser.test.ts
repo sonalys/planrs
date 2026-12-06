@@ -4,6 +4,7 @@ import { tick } from 'svelte'
 import { userEvent } from 'vitest/browser'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { initWasm } from '@/lib/api/wasm'
+import { userId } from '@/lib/models/ids'
 import vectorsText from '../../../../../crates/planrs-automation/tests/document-vectors.json?raw'
 import ExpressionDocumentField from './ExpressionDocumentField.svelte'
 
@@ -31,7 +32,7 @@ const vectors = JSON.parse(vectorsText) as { generation: GenerationVector[] }
 const DOC = '0190a000-0000-7000-8000-00000000d0c1'
 const OTHER = '0190a000-0000-7000-8000-00000000d0c2'
 const STATUS = '0190a000-0000-7000-8000-00000000a001'
-const ANA = '0190a000-0000-7000-8000-0000000000a1'
+const ANA = userId('0190a000-0000-7000-8000-0000000000a1')
 const name = (doc: string): string =>
   `v_${doc.replaceAll('-', '_')}_prop_${STATUS.replaceAll('-', '_')}`
 const VALUE = (doc: string): string => `<value doc="${doc}" property="${STATUS}"/>`

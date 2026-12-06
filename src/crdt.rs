@@ -6873,9 +6873,15 @@ mod wasm {
         item: &str,
         labels_json: &str,
     ) -> Result<String, JsValue> {
-        crate::expression::check(pm_json, env_json, expected_json, item_named(item), labels_json)
-            .map(|answer| answer.to_string())
-            .map_err(js_error)
+        crate::expression::check(
+            pm_json,
+            env_json,
+            expected_json,
+            item_named(item),
+            labels_json,
+        )
+        .map(|answer| answer.to_string())
+        .map_err(js_error)
     }
 
     /// DR-0074 decision 7: what can be written at `position` of the
@@ -6904,8 +6910,8 @@ mod wasm {
             item_named(item),
             labels_json,
         )
-            .map(|answer| answer.to_string())
-            .map_err(js_error)
+        .map(|answer| answer.to_string())
+        .map_err(js_error)
     }
 
     /// DR-0074 decision 6: pasted Rhai read into a document, as code or,

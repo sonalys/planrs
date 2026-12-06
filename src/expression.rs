@@ -422,8 +422,7 @@ mod tests {
         let labels = json!({ status_name(): "Status", "nope": "Nope" }).to_string();
         let checked = check(&held, &env, "null", None, &labels).unwrap();
         assert_eq!(
-            checked["diagnostics"][0]["message"],
-            "‘Nope’ is not a value of this automation",
+            checked["diagnostics"][0]["message"], "‘Nope’ is not a value of this automation",
             "{checked}"
         );
     }

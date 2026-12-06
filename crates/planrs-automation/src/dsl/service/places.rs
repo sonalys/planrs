@@ -366,7 +366,11 @@ mod tests {
                 // A character Rhai reads uncounted (a `\${`'s `$`, a
                 // comment's line break) shares the place before it.
                 assert!(back <= index, "{text:?} {index}: {line}:{column} -> {back}");
-                assert_eq!(rhai_line_column(text, back), (line, column), "{text:?} {index}");
+                assert_eq!(
+                    rhai_line_column(text, back),
+                    (line, column),
+                    "{text:?} {index}"
+                );
             }
         }
         assert_eq!(rhai_line_column("1 // x\r+ b", 9), (2, 3));

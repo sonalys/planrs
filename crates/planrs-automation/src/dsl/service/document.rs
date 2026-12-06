@@ -3199,7 +3199,11 @@ mod tests {
         // `/` at 3.
         let inner = "1 / 0 &amp;&amp; true";
         let failing = generate(&document(inner), None);
-        assert!(rewritten(&failing.rhai, &env()).text.starts_with("truthy(1 / 0)"));
+        assert!(
+            rewritten(&failing.rhai, &env())
+                .text
+                .starts_with("truthy(1 / 0)")
+        );
         let error = run_error(inner);
         assert_eq!(error.positions, Some(3..4), "{error:?}");
     }

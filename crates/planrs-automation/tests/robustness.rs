@@ -1274,7 +1274,7 @@ fn rhai_places_characters_as_its_tokenizer_does() {
         .collect();
     // The quirks' own cases, each Rhai compiles (E3: the `//`-plus-CR
     // cases joined by a `+`, so Rhai's parser reads them).
-    let quirks = [
+    let quirk_cases = [
         format!("1 + // a\r{chip}"),
         format!("1 + // a\r\n{chip} + // b\r\r{chip}"),
         format!("`\r{chip}` + {chip}"),
@@ -1283,13 +1283,13 @@ fn rhai_places_characters_as_its_tokenizer_does() {
         format!("`a\r\nb` + /* \r */ {chip} + \"\\\r\nc\" + {chip}"),
         format!("#\"a\r\n\"# + old({chip})"),
     ];
-    for text in &quirks {
+    for text in &quirk_cases {
         assert!(
             rhai_chips(text).is_some_and(|(rhai, _)| !rhai.is_empty()),
             "Rhai does not compile {text:?}"
         );
     }
-    texts.extend(quirks);
+    texts.extend(quirk_cases);
     let mut rng = Rng(0x5eed_1234_abcd_e2e2);
     texts.extend((0..rounds(3_000)).map(|_| chip_expression(&mut rng)));
     let (mut compared, mut quirky) = (0, 0);
