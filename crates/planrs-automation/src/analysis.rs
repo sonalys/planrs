@@ -75,6 +75,10 @@ pub struct Problem {
     /// decision 5); none for one stored with WHEN, IF, and THEN.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<usize>,
+    /// Where in the part's document a run's failure comes from, in its
+    /// positions (DR-0074 decision 9, `FR-AUTO-174`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub positions: Option<std::ops::Range<usize>>,
 }
 
 impl Problem {
@@ -83,6 +87,7 @@ impl Problem {
             part,
             message: message.into(),
             rule: None,
+            positions: None,
         }
     }
 

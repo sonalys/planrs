@@ -35,7 +35,8 @@ pub use rules::{
     resolve, rule_values,
 };
 pub use run::{
-    Answers, Failure, Fired, Outcome, Round, Write, fired, fired_in, fired_with, run, run_answered,
+    Answers, Failure, Fired, Outcome, Round, RuleRun, Write, fired, fired_in, fired_with, run,
+    run_answered,
     run_in, run_with,
 };
 pub use schedule::{MAX_SCHEDULE_MINUTES, MIN_SCHEDULE_MINUTES, Schedule};
@@ -3055,6 +3056,7 @@ mod plugin_tests {
             part,
             message: message.to_owned(),
             rule: None,
+            positions: None,
         }
     }
 

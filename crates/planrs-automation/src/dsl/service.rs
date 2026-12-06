@@ -45,7 +45,7 @@ mod times;
 mod tokens;
 
 pub use catalog::{Function, functions};
-pub(crate) use check::{PluginUse, Plugins, Rewrite, read, rewrite, typed_with};
+pub(crate) use check::{PluginUse, Plugins, Rewrite, read, rewrite, rewrite_in, typed_with};
 pub use check::{check, check_call, check_call_with, check_with, to_run, to_run_with};
 pub use complete::{complete, complete_with};
 pub use functions::register;

@@ -201,6 +201,7 @@ pub use service::{
     time_package, time_value, to_run, to_run_with, to_script, value_chip,
 };
 pub(crate) use service::{
-    PluginUse, Plugins, Rewrite, from_plugin, read, rewrite, to_plugin, truthy, typed_with,
+    PluginUse, Plugins, Rewrite, from_plugin, read, rewrite, rewrite_in, to_plugin, truthy,
+    typed_with,
 };
 pub use service::{header, reads, scope};
