@@ -3,17 +3,210 @@
 //! automation and what it writes. It is a view of the stored automation; the
 //! stored automation, not the listing, is what runs.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use crate::model::{Action, Automation, Trigger};
+use planrs_richtext::expression::{Expression, ItemField, ItemNode, Part, Piece, ValueNode};
 
-/// The listing of `automation`.
+use crate::dsl::document::{column_name, value_name};
+use crate::model::{Action, Automation, Rule, RuleAction, Target, Trigger};
+
+/// A value's or a column's current name, `#` before it.
+fn chip(name: &str, labels: &BTreeMap<String, String>) -> String {
+    labels.get(name).map_or_else(
+        || "#(a missing value)".to_owned(),
+        |label| format!("#{label}"),
+    )
+}
+
+fn value_text(value: &ValueNode, labels: &BTreeMap<String, String>) -> String {
+    let named = chip(&value_name(value), labels);
+    value
+        .of
+        .map_or_else(|| named.clone(), |of| format!("{}({named})", of.name()))
+}
+
+fn item_text(item: &str, node: &ItemNode, labels: &BTreeMap<String, String>) -> String {
+    let field = match &node.field {
+        ItemField::Field(field) => field.clone(),
+        ItemField::Column(column) => chip(&column_name(column), labels),
+    };
+    if node.old {
+        format!("old({item}.{field})")
+    } else {
+        format!("{item}.{field}")
+    }
+}
+
+fn pieces_text(pieces: &[Piece], item: &str, labels: &BTreeMap<String, String>) -> String {
+    pieces
+        .iter()
+        .map(|piece| match piece {
+            Piece::Text(text) => text.clone(),
+            Piece::Value(value) => value_text(value, labels),
+            Piece::Column(column) => chip(&column_name(column), labels),
+            Piece::User(id) => format!("@{}", labels.get(id).map_or("(a user)", String::as_str)),
+            Piece::Item(node) => item_text(item, node, labels),
+        })
+        .collect()
+}
+
+/// A document as its writer reads it: code as written, a template as a
+/// Rhai template, each node by its current name. `item` names the For
+/// each's item.
+fn document_text(document: &Expression, item: &str, labels: &BTreeMap<String, String>) -> String {
+    match document {
+        Expression::Code(pieces) => pieces_text(pieces, item, labels).trim().to_owned(),
+        Expression::Template(parts) => {
+            let mut text = String::from("`");
+            for part in parts {
+                match part {
+                    Part::Text(literal) => {
+                        text.push_str(&literal.replace('`', "``").replace("${", "\\${"));
+                    }
+                    Part::Value(value) => {
+                        let _ = write!(text, "${{{}}}", value_text(value, labels));
+                    }
+                    Part::Item(node) => {
+                        let _ = write!(text, "${{{}}}", item_text(item, node, labels));
+                    }
+                    Part::Code(pieces) => {
+                        let _ = write!(text, "${{{}}}", pieces_text(pieces, item, labels));
+                    }
+                }
+            }
+            text.push('`');
+            text
+        }
+    }
+}
+
+/// One rule: `on <header> {`, its conditions as one `if`, its actions; a
+/// formula's assignments bare.
+fn write_rule(out: &mut String, rule: &Rule, labels: &BTreeMap<String, String>) {
+    let mut indent = String::new();
+    if let Some(on) = &rule.on {
+        let _ = writeln!(out, "on {} {{", document_text(on, "", labels));
+        indent.push_str("  ");
+    }
+    let conditions: Vec<String> = rule
+        .conditions
+        .iter()
+        .map(|condition| {
+            let text = document_text(condition, "", labels);
+            if rule.conditions.len() > 1 {
+                format!("({text})")
+            } else {
+                text
+            }
+        })
+        .collect();
+    if !conditions.is_empty() {
+        let _ = writeln!(out, "{indent}if {} {{", conditions.join(" && "));
+    }
+    let inner = if conditions.is_empty() {
+        indent.clone()
+    } else {
+        format!("{indent}  ")
+    };
+    for action in &rule.then {
+        write_rule_action(out, &inner, action, "", labels);
+    }
+    if !conditions.is_empty() {
+        let _ = writeln!(out, "{indent}}}");
+    }
+    if rule.on.is_some() {
+        out.push_str("}\n");
+    }
+}
+
+/// One action of a rule, at `indent`, in the For each whose item is
+/// `item` (empty outside one).
+fn write_rule_action(
+    out: &mut String,
+    indent: &str,
+    action: &RuleAction,
+    item: &str,
+    labels: &BTreeMap<String, String>,
+) {
+    let target = |target: &Target| match target {
+        Target::Value(value) => value_text(value, labels),
+        Target::Item(field) => item_text(
+            item,
+            &ItemNode {
+                field: field.clone(),
+                old: false,
+            },
+            labels,
+        ),
+    };
+    let _ = match action {
+        RuleAction::Set { target: to, value } => writeln!(
+            out,
+            "{indent}{} = {};",
+            target(to),
+            document_text(value, item, labels)
+        ),
+        RuleAction::Append { target: to, value } => writeln!(
+            out,
+            "{indent}{}.push({});",
+            target(to),
+            document_text(value, item, labels)
+        ),
+        RuleAction::ForEach {
+            list,
+            item: name,
+            then,
+        } => {
+            let _ = writeln!(
+                out,
+                "{indent}for {} in {} {{",
+                name.trim(),
+                document_text(list, "", labels)
+            );
+            let inner = format!("{indent}  ");
+            for action in then {
+                write_rule_action(out, &inner, action, name.trim(), labels);
+            }
+            writeln!(out, "{indent}}}")
+        }
+        RuleAction::Call { value, name } => match name {
+            Some(name) => writeln!(
+                out,
+                "{indent}let {} = {};",
+                name.trim(),
+                document_text(value, item, labels)
+            ),
+            None => writeln!(out, "{indent}{};", document_text(value, item, labels)),
+        },
+    };
+}
+
+/// The listing of `automation`; one stored with rules names its values by
+/// no name ([`listing_with`]).
 #[must_use]
 pub fn listing(automation: &Automation) -> String {
+    listing_with(automation, &BTreeMap::new())
+}
+
+/// The listing of `automation`, an automation stored with rules printed
+/// rule by rule as its writer reads it (DR-0071 decision 1, DR-0074
+/// decision 8): each document's code text, each value as `#Name` (or
+/// `old(#Name)`, …), a row's field as `.#Name`, a user as `@name`, by
+/// `labels` (a value's or a column's generated name, or a user's id, to
+/// its current name), with no scan.
+#[must_use]
+pub fn listing_with(automation: &Automation, labels: &BTreeMap<String, String>) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "// {}", automation.name.trim());
     if !automation.enabled {
         out.push_str("// disabled: never runs\n");
+    }
+    if !automation.rules.is_empty() {
+        for rule in &automation.rules {
+            write_rule(&mut out, rule, labels);
+        }
+        return out;
     }
     for trigger in &automation.when {
         let _ = match trigger {

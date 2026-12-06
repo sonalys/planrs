@@ -71,13 +71,26 @@ pub struct Problem {
     #[serde(flatten)]
     pub part: Part,
     pub message: String,
+    /// The rule it is in, of an automation stored with rules (DR-0071
+    /// decision 5); none for one stored with WHEN, IF, and THEN.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<usize>,
 }
 
 impl Problem {
-    fn new(part: Part, message: impl Into<String>) -> Self {
+    pub(crate) fn new(part: Part, message: impl Into<String>) -> Self {
         Self {
             part,
             message: message.into(),
+            rule: None,
+        }
+    }
+
+    /// A problem of `part` of the rule at `rule`.
+    pub(crate) fn in_rule(rule: usize, part: Part, message: impl Into<String>) -> Self {
+        Self {
+            rule: Some(rule),
+            ..Self::new(part, message)
         }
     }
 }

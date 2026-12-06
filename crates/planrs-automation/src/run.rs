@@ -439,10 +439,7 @@ impl Compiled {
 impl Failure {
     fn one(part: Part, message: impl Into<String>) -> Self {
         Self {
-            problems: vec![Problem {
-                part,
-                message: message.into(),
-            }],
+            problems: vec![Problem::new(part, message)],
         }
     }
 }

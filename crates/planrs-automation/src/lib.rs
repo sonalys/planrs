@@ -22,10 +22,11 @@ pub use analysis::{
     MAX_TRIGGERS, Problem, analyze, analyze_stored, analyze_with, conflicts,
 };
 pub use engine::{MAX_OPERATIONS, MAX_RUN_OPERATIONS};
-pub use listing::listing;
+pub use listing::{listing, listing_with};
 pub use model::{
-    Action, Automation, BLOCK_KEYS, Handle, Location, MAX_MEMBERS, Members, Part, Slot, Trigger,
-    ValueType, split_path,
+    Action, Automation, BLOCK_KEYS, Handle, Location, MAX_MEMBERS, Members, Part, RULES_FIELD,
+    Rule, RuleAction, Slot, TABLES_FIELD, Target, Trigger, Unread, ValueType, has_rules,
+    split_path,
 };
 pub use run::{
     Answers, Failure, Fired, Outcome, Round, Write, fired, fired_in, fired_with, run, run_answered,
@@ -46,8 +47,30 @@ pub fn contained<T>(body: impl FnOnce() -> T) -> Result<T, String> {
 /// Reads an automation from its stored value. A value this version does not
 /// understand (a trigger or action a newer client added) is an error, so it
 /// is never run half understood.
+///
+/// One stored with rules (stored shape 2, told by its `rules` key) has
+/// each expression read as a document (DR-0074) and its context and WHEN
+/// left empty until [`resolve`] derives them; one stored with WHEN, IF, and
+/// THEN (shape 1) is read as stored, until DR-0074's package P4 removes it.
+///
+/// # Errors
+///
+/// What is not read, as a message.
 pub fn parse(value: &serde_json::Value) -> Result<Automation, String> {
+    if has_rules(value) {
+        return model::read_rules(value).map_err(|unread| unread.message);
+    }
     Automation::deserialize(value).map_err(|error| error.to_string())
+}
+
+/// Why an automation stored with rules is not read: written by a newer
+/// version of the app (`FR-AUTO-208`) or damaged (`FR-AUTO-215`); none
+/// when it is read, or is stored with WHEN, IF, and THEN.
+#[must_use]
+pub fn unread(value: &serde_json::Value) -> Option<Unread> {
+    has_rules(value)
+        .then(|| model::read_rules(value).err())
+        .flatten()
 }
 
 use serde::Deserialize as _;
@@ -3025,6 +3048,7 @@ mod plugin_tests {
         Problem {
             part,
             message: message.to_owned(),
+            rule: None,
         }
     }
 
@@ -3270,5 +3294,157 @@ mod plugin_tests {
                 json!(NOON - 12 * 3_600_000)
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod rules_tests {
+    //! Automations stored with rules (stored shape 2, DR-0071, DR-0074):
+    //! read, listed, resolved, checked, and run.
+
+    use std::collections::BTreeMap;
+
+    use planrs_richtext::expression::NotUnderstood;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const DOC: &str = "0190a000-0000-7000-8000-00000000d0c1";
+    const STATUS: &str = "0190a000-0000-7000-8000-00000000a001";
+    const COMPLETED: &str = "0190a000-0000-7000-8000-00000000a002";
+    const TASKS: &str = "0190a000-0000-7000-8000-0000000b10c1";
+
+    fn property(id: &str) -> String {
+        format!("<value doc=\"{DOC}\" property=\"{id}\"/>")
+    }
+
+    fn block(id: &str) -> String {
+        format!("<value block=\"{id}\" doc=\"{DOC}\"/>")
+    }
+
+    fn document(inner: &str) -> String {
+        format!("<expression v=\"1\">{inner}</expression>")
+    }
+
+    /// DR-0071's first example, stored as DR-0074 decision 8 stores it.
+    fn close_when_done() -> Value {
+        json!({
+            "name": "Close when done",
+            "rules": [{
+                "on": document(&format!("{}.changed", block(TASKS))),
+                "if": [document(&format!(
+                    "{} != &quot;Done&quot; &amp;&amp; {}.all(|t| t.checked)",
+                    property(STATUS),
+                    block(TASKS)
+                ))],
+                "then": [
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": DOC, "property": STATUS } },
+                        "value": document("<template>Done</template>")
+                    },
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": DOC, "property": COMPLETED } },
+                        "value": document("today")
+                    },
+                    {
+                        "kind": "for_each",
+                        "list": document(&block(TASKS)),
+                        "item": "t",
+                        "then": [{
+                            "kind": "set",
+                            "target": { "item": { "field": "checked" } },
+                            "value": document("true")
+                        }]
+                    }
+                ]
+            }]
+        })
+    }
+
+    fn labels() -> BTreeMap<String, String> {
+        let name = |inner: &str| {
+            let Ok(planrs_richtext::expression::Expression::Code(pieces)) =
+                planrs_richtext::expression::read(&document(inner))
+            else {
+                unreachable!()
+            };
+            let [planrs_richtext::expression::Piece::Value(value)] = pieces.as_slice() else {
+                unreachable!()
+            };
+            dsl::document::value_name(value)
+        };
+        BTreeMap::from([
+            (name(&property(STATUS)), "Status".to_owned()),
+            (name(&property(COMPLETED)), "Completed".to_owned()),
+            (name(&block(TASKS)), "Tasks".to_owned()),
+        ])
+    }
+
+    // FR-AUTO-150, FR-AUTO-206, FR-AUTO-217, FR-AUTO-008
+    #[test]
+    fn rules_are_read_as_documents_and_listed_as_written() {
+        let automation = parse(&close_when_done()).unwrap();
+        assert_eq!(automation.rules.len(), 1);
+        let rule = &automation.rules[0];
+        assert!(rule.on.is_some());
+        assert_eq!(rule.conditions.len(), 1);
+        assert!(matches!(
+            &rule.then[0],
+            RuleAction::Set { target: Target::Value(value), .. } if value.doc == DOC
+        ));
+        assert!(matches!(
+            &rule.then[2],
+            RuleAction::ForEach { then, .. }
+                if matches!(&then[0], RuleAction::Set { target: Target::Item(_), .. })
+        ));
+        assert!(automation.context.is_empty() && automation.when.is_empty());
+        assert_eq!(unread(&close_when_done()), None);
+        assert_eq!(
+            listing_with(&automation, &labels()),
+            "// Close when done\n\
+             on #Tasks.changed {\n  \
+             if #Status != \"Done\" && #Tasks.all(|t| t.checked) {\n    \
+             #Status = `Done`;\n    \
+             #Completed = today;\n    \
+             for t in #Tasks {\n      \
+             t.checked = true;\n    \
+             }\n  \
+             }\n\
+             }\n"
+        );
+    }
+
+    // FR-AUTO-208, FR-AUTO-215, FR-AUTO-002
+    #[test]
+    fn a_rule_not_understood_is_newer_or_damaged_and_never_read() {
+        let with = |path: &str, value: Value| {
+            let mut stored = close_when_done();
+            *stored.pointer_mut(path).unwrap() = value;
+            stored
+        };
+        let newer = with("/rules/0/if/0", json!("<expression v=\"2\">x</expression>"));
+        let unread_newer = unread(&newer).unwrap();
+        assert_eq!(unread_newer.why, NotUnderstood::Newer);
+        assert_eq!(
+            unread_newer.message,
+            "rule 1's condition 1 is written by a newer version of the app"
+        );
+        assert!(parse(&newer).is_err());
+        let damaged = with("/rules/0/then/1/value", json!("today"));
+        assert_eq!(unread(&damaged).unwrap().why, NotUnderstood::Damaged);
+        let target = with("/rules/0/then/0/target", json!({ "value": { "doc": DOC } }));
+        assert_eq!(
+            unread(&target).unwrap().message,
+            "rule 1's action 1's target is damaged"
+        );
+        let mut field = close_when_done();
+        field["rules"][0]["unless"] = json!([]);
+        assert_eq!(unread(&field).unwrap().why, NotUnderstood::Newer);
+        let kind = with("/rules/0/then/1/kind", json!("toggle"));
+        assert_eq!(unread(&kind).unwrap().why, NotUnderstood::Newer);
+        // Shape 1 is never told so: it has no rules.
+        assert_eq!(unread(&json!({ "name": "x", "when": [] })), None);
     }
 }
