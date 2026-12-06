@@ -992,6 +992,52 @@ deviations from the record's text included:
   the list below the field is named by the field only while it holds
   something, and the field is invalid only then.
 
+### P3a: the field hardened before it is mounted
+
+The P1 review's obligations (items 1–7 and 9; item 8, `labelled`, is
+package P2's), still dark:
+
+- **A field holds one kind.** Its schema's document holds the opening
+  block's kind only (`ExpressionSchemaOptions.block`), so Backspace at the
+  start of an empty template or one of chips, and a selection of all
+  deleted, typed over, or pasted over, refill it with its own kind: a text
+  value never becomes code, nor the reverse. A paste over everything reads
+  the document's kind. A value of the other kind handed by the owner is
+  shown in a new editor (`setDoc` answers false).
+- **A throw from the core never breaks typing.** A check that throws (a
+  context it cannot read: malformed, or past its 256 KiB) is the whole
+  field's problem, the document still stored through
+  `expressionXmlFromPm`; completions and the `@` query offer nothing;
+  lifting types the character as it is; an editor that cannot be made is
+  the load that failed, never a blank field.
+- **Lifting reads the run up to the caret only**, so the caret stays right
+  after what was typed when a name is spelled after it; a name's character
+  typed inside a word lifts nothing.
+- **The canonical document replaces only the part that differs**, so the
+  caret and a range selection are mapped through it.
+- **Completions and the `@` query offer nothing on a document that is not
+  canonical**: the core's positions are the canonical document's.
+- **A composition is drawn and canonicalized 50 ms after it ends**
+  (`COMPOSE_END_MS`), past ProseMirror's own 20 ms compose end, which reads
+  the composition's last text; a new composition or the field's end
+  cancels it.
+- **A fragment pasted or dropped is held to FR-AUTO-220** (its text, and the
+  Rhai copied with it), and **kept whole across kinds**: its kind is the
+  block it was copied out of (ProseMirror's `data-pm-slice` element), or for
+  a node copied alone, an interpolation's (a text value) or a column's or
+  user's (code). A text value's fragment pasted into code is the Rhai copied
+  with it read as code (a template string, each node lifted); code pasted
+  into a text value is an interpolation of it. Neither is read from the
+  slice ProseMirror fitted to the field, which drops what the field's
+  block does not hold. A drop is read as a paste is.
+- **One polite region a page.** The field says its statuses through the
+  notices' announcement (FR-NOTICE-019: `announceStatus`, `clearStatus`),
+  the page's one polite region or `ariaNotify`, never a region of its own:
+  a rules editor holds many fields. Its findings are said a moment (500 ms)
+  after the writer leaves, so they do not talk over the field focused next;
+  withdrawn once fixed or after a refused paste is followed by a change; and
+  the list of suggestions or users opening is said once.
+
 ## Consequences
 
 - **Positive** — A value counts as a value, not as 80 bytes. Values are
