@@ -657,6 +657,14 @@ Each package leaves `main` working, and is accepted with its requirements
 when it lands; the questions it touches are decided (below). A note on an
 existing requirement names the package whose acceptance changes it.
 
+**The order** (the user's, 2026-12-06, with DR-0074's packages): DR-0074
+E2 → T1 → DR-0074 E3 and E4 (with DR-0070's package 2 and T2) →
+DR-0070's package 3 with T4 (rule cards) → T3, T3b → DR-0070's packages
+4 and 5 → DR-0070's package 6 with T5. Until T3 lands, T4 shows the one
+schedule T2 allows (question 12); if T4's assignments need DR-0070's
+package 4 (targets that pick values), that package comes with T4. L2
+waits for question 14 and is independent of the rest.
+
 - **T0** — this record and `FR-AUTO-150`–`FR-AUTO-205`, proposed; the
   record accepted with the user's decisions (2026-12-05).
 - **L1 truthiness** (independent of the rest) — `truthy` in the catalog,
