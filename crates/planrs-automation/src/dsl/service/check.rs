@@ -127,11 +127,29 @@ pub(crate) struct Read {
 
 /// What a change's part written after a `.` is told (FR-AUTO-162): after a
 /// chip, member access is a dictionary's key (DR-0070).
-fn member_change(name: &str) -> String {
-    format!(
+fn member_change(name: &str, value: Option<&str>) -> String {
+    let write = format!(
         "The change's parts are functions, about the change and not the value: write \
          {name}(…) around the value picked with #"
-    )
+    );
+    // The header that allows it (FR-AUTO-162).
+    let Some(value) = value else {
+        return write;
+    };
+    let event = if matches!(name, "added" | "removed") {
+        name
+    } else {
+        "changed"
+    };
+    format!("{write}, in a rule that starts only on {value}: on {value}.{event}")
+}
+
+/// The chip `expr` is, when it is one.
+fn chip_of(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        Kind::Name(name) if value_chip(&name.text).is_some() => Some(name.text.clone()),
+        _ => None,
+    }
 }
 
 /// What no expression may name: the language's own names, `__plugin`
@@ -1397,6 +1415,7 @@ impl<'a> Checker<'a> {
                 Type::Any
             }
             Kind::Field { receiver, field } => {
+                let chip = chip_of(receiver);
                 let receiver = self.expr(receiver);
                 if receiver.of == Of::Package {
                     self.call(
@@ -1417,7 +1436,7 @@ impl<'a> Checker<'a> {
                             expr.from,
                             expr.to,
                             Severity::Error,
-                            member_change(&field.text),
+                            member_change(&field.text, chip.as_deref()),
                         );
                         return Typed::plain(Type::Any);
                     }
@@ -1703,7 +1722,13 @@ impl<'a> Checker<'a> {
             return Type::Any;
         };
         if method {
-            self.report(call.0, call.1, Severity::Error, member_change(name));
+            let chip = args.first().and_then(chip_of);
+            self.report(
+                call.0,
+                call.1,
+                Severity::Error,
+                member_change(name, chip.as_deref()),
+            );
             return Type::Any;
         }
         let pick = if name == OLD_AT {

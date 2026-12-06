@@ -568,6 +568,12 @@ mod tests {
             message.starts_with("The change's parts are functions"),
             "{message}"
         );
+        assert!(
+            message.ends_with(&format!(
+                "in a rule that starts only on {tasks}: on {tasks}.added"
+            )),
+            "{message}"
+        );
         assert_eq!(at, 1..8);
         // A method's call is also text spelling the value's part (FR-AUTO-213).
         let (message, _) = refused(&format!("{tasks}.edited()"), &on(tasks), false, &p);
