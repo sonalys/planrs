@@ -15,11 +15,14 @@
 use planrs_automation::dsl::document::{
     self, ImportError, Labels, is_item_name, labelled, value_name, within_limits,
 };
+use planrs_automation::dsl::header::{HeaderContext, check_header, check_header_with};
+use planrs_automation::dsl::scope::{FORMULA, Rule};
 use planrs_automation::dsl::{Env, Type};
 use planrs_richtext::expression::{
     Expression, NotUnderstood, PmError, ReadError, from_pm_json, read, to_pm_json, value_attrs,
     write,
 };
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 /// The longest JSON of the names' types (`env`) or of the type expected
@@ -227,6 +230,185 @@ pub(crate) fn complete(
     }))
 }
 
+/// How a rule reads a field (DR-0071, DR-0074 package P3): as the rule's
+/// header (`header`), as a formula's one body (`formula`), or as a part of
+/// a rule read in the scope its header gives (`on`, the header's stored
+/// XML; empty for a rule with no header yet). `page` is the automation's
+/// page, `now` the clock a past `at` is warned against (milliseconds).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleRole {
+    #[serde(default)]
+    header: bool,
+    #[serde(default)]
+    formula: bool,
+    #[serde(default)]
+    on: String,
+    #[serde(default)]
+    page: String,
+    #[serde(default)]
+    now: i64,
+}
+
+/// `rule_json` read as a [`RuleRole`], bounded as the types are.
+fn rule_role(rule_json: &str) -> Result<RuleRole, String> {
+    if rule_json.len() > MAX_ENV_BYTES {
+        return Err(format!(
+            "the rule handed is longer than {MAX_ENV_BYTES} bytes"
+        ));
+    }
+    serde_json::from_str(rule_json).map_err(|error| error.to_string())
+}
+
+/// The scope a part of a rule is read in: a formula's, or the one its
+/// header gives; a header that is empty or does not read gives none, so
+/// the change's functions are refused until it does (`FR-AUTO-162`).
+fn rule_of(role: &RuleRole, env: &Env) -> Rule {
+    if role.formula {
+        return FORMULA;
+    }
+    if role.on.trim().is_empty() {
+        return Rule::default();
+    }
+    read(&role.on).ok().map_or_else(Rule::default, |on| {
+        check_header(
+            &on,
+            HeaderContext {
+                env,
+                page: &role.page,
+                now: role.now,
+            },
+        )
+        .header
+        .map_or_else(Rule::default, |header| header.rule())
+    })
+}
+
+/// [`check`] for a field of a rule (DR-0071, DR-0074 package P3), as
+/// `rule_json` says ([`RuleRole`]): a header is checked as one (its events,
+/// `FR-AUTO-153`–`FR-AUTO-157`), anything else in its rule's scope
+/// (`FR-AUTO-162`–`FR-AUTO-168`). The same answer as [`check`]'s; a header
+/// gives no type.
+///
+/// # Errors
+///
+/// Types, labels, or a rule that are not JSON of what they hold.
+pub(crate) fn check_rule(
+    pm_json: &str,
+    (env_json, expected_json): (&str, &str),
+    item: Option<&str>,
+    labels_json: &str,
+    rule_json: &str,
+) -> Result<Value, String> {
+    let (document, canonical) = match read_pm(pm_json) {
+        Ok(read) => read,
+        Err(error) => return Ok(error),
+    };
+    let item = match item_name(item) {
+        Ok(item) => item,
+        Err(error) => return Ok(error),
+    };
+    let (env, expected) = types(env_json, expected_json)?;
+    let labels = labels(labels_json)?;
+    let role = rule_role(rule_json)?;
+    if role.header {
+        let checked = check_header_with(
+            &document,
+            HeaderContext {
+                env: &env,
+                page: &role.page,
+                now: role.now,
+            },
+            &labels,
+        );
+        let values = if within_limits(&document).is_ok() {
+            document::values(&document)
+        } else {
+            Vec::new()
+        };
+        return Ok(json!({
+            "xml": write(&document),
+            "canonical": canonical,
+            "type": Type::Any,
+            "type_name": Type::Any.name(),
+            "understood": checked.header.is_some(),
+            "diagnostics": checked.diagnostics,
+            "values": values.iter().map(value_json).collect::<Vec<_>>(),
+        }));
+    }
+    let checked = document::check_rule_document_with(
+        &document,
+        (item, &env, expected.as_ref()),
+        &planrs_automation::plugins::catalog(),
+        &rule_of(&role, &env),
+        &labels,
+    );
+    Ok(json!({
+        "xml": write(&document),
+        "canonical": canonical,
+        "type": checked.ty,
+        "type_name": checked.ty.name(),
+        "understood": checked.understood,
+        "diagnostics": checked.diagnostics,
+        "values": checked.values.iter().map(value_json).collect::<Vec<_>>(),
+    }))
+}
+
+/// [`complete`] for a field of a rule (`FR-AUTO-170`), as `rule_json`
+/// says ([`RuleRole`]): the change's functions offered only where its
+/// rule's scope holds them. The same answer as [`complete`]'s.
+///
+/// # Errors
+///
+/// Types, labels, or a rule that are not JSON of what they hold.
+pub(crate) fn complete_rule(
+    pm_json: &str,
+    position: usize,
+    (env_json, expected_json): (&str, &str),
+    item: Option<&str>,
+    labels_json: &str,
+    rule_json: &str,
+) -> Result<Value, String> {
+    let (document, canonical) = match read_pm(pm_json) {
+        Ok(read) => read,
+        Err(error) => return Ok(error),
+    };
+    let item = match item_name(item) {
+        Ok(item) => item,
+        Err(error) => return Ok(error),
+    };
+    if within_limits(&document).is_err() {
+        return Ok(json!({ "place": "text", "completions": [], "canonical": canonical }));
+    }
+    let (env, expected) = types(env_json, expected_json)?;
+    let labels = labels(labels_json)?;
+    let role = rule_role(rule_json)?;
+    let catalog = planrs_automation::plugins::catalog();
+    let mut completed = if role.header {
+        document::complete_document(&document, item, position, &env, expected.as_ref(), &catalog)
+    } else {
+        document::complete_rule_document(
+            &document,
+            item,
+            position,
+            &env,
+            expected.as_ref(),
+            &catalog,
+            &rule_of(&role, &env),
+        )
+    };
+    for completion in &mut completed.completions {
+        completion.label = labelled(&completion.label, &labels);
+        completion.detail = labelled(&completion.detail, &labels);
+        completion.info = labelled(&completion.info, &labels);
+    }
+    Ok(json!({
+        "place": completed.place.name(),
+        "completions": completed.completions,
+        "canonical": canonical,
+    }))
+}
+
 /// The Rhai the field's document generates (DR-0074 decision 4), in the
 /// For each whose item is named `item` or outside one: `{ rhai }`, what
 /// copying writes as plain text and what the field's lifting imports
@@ -273,7 +455,9 @@ pub(crate) fn import(text: &str, item: Option<&str>, template: bool) -> Value {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{MAX_ENV_BYTES, check, complete, from_pm, import, rhai, to_pm};
+    use super::{
+        MAX_ENV_BYTES, check, check_rule, complete, complete_rule, from_pm, import, rhai, to_pm,
+    };
     use planrs_richtext::expression::MAX_INPUT_BYTES;
 
     const DOC: &str = "0190a000-0000-7000-8000-00000000d0c1";
@@ -427,6 +611,68 @@ mod tests {
             checked["diagnostics"][0]["message"], "‘nope’ is not a value of this automation",
             "{checked}"
         );
+    }
+
+    fn header_xml() -> String {
+        format!(
+            "<expression v=\"1\"><value doc=\"{DOC}\" property=\"{STATUS}\"/>.changed</expression>"
+        )
+    }
+
+    // DR-0074 package P3 (FR-AUTO-153, FR-AUTO-162): a rule's field is
+    // checked as its rule reads it: a header as one, anything else in the
+    // scope its header gives, where the header's value as it was holds and
+    // outside it does not.
+    #[test]
+    fn a_rules_field_is_checked_as_its_rule_reads_it() {
+        let env = json!({ status_name(): { "type": "string" } }).to_string();
+        let header = paragraph(&json!([value_pm(), { "type": "text", "text": ".changed" }]));
+        let role = json!({ "header": true, "page": DOC }).to_string();
+        let checked = check_rule(&header, (&env, "null"), None, "", &role).unwrap();
+        assert_eq!(checked["understood"], true, "{checked}");
+        assert_eq!(checked["diagnostics"], json!([]), "{checked}");
+        assert_eq!(checked["values"][0]["name"], status_name());
+        let not_a_header = paragraph(&json!([{ "type": "text", "text": "1 + 1" }]));
+        let refused = check_rule(&not_a_header, (&env, "null"), None, "", &role).unwrap();
+        assert_eq!(refused["understood"], false, "{refused}");
+        assert!(!refused["diagnostics"].as_array().unwrap().is_empty());
+
+        let mut old = value_pm();
+        old["attrs"]["of"] = json!("old");
+        let body = paragraph(&json!([old, { "type": "text", "text": " != " }, value_pm()]));
+        let in_scope = json!({ "on": header_xml(), "page": DOC }).to_string();
+        let held = check_rule(&body, (&env, "null"), None, "", &in_scope).unwrap();
+        assert_eq!(held["diagnostics"], json!([]), "{held}");
+        let unscoped = check_rule(&body, (&env, "null"), None, "", "{}").unwrap();
+        assert!(
+            !unscoped["diagnostics"].as_array().unwrap().is_empty(),
+            "{unscoped}"
+        );
+        assert!(check_rule(&body, (&env, "null"), None, "", "{\"what\":1}").is_err());
+        let huge = format!("\"{}\"", "x".repeat(MAX_ENV_BYTES));
+        assert!(check_rule(&body, (&env, "null"), None, "", &huge).is_err());
+    }
+
+    // FR-AUTO-170 (P3): a rule's completion offers `old(` only where its
+    // rule's scope holds it.
+    #[test]
+    fn a_rules_completion_offers_the_change_only_in_scope() {
+        let env = json!({ status_name(): { "type": "string" } }).to_string();
+        let body = paragraph(&json!([{ "type": "text", "text": "ol" }]));
+        let offers = |role: &str| -> bool {
+            complete_rule(&body, 3, (&env, "null"), None, "", role).unwrap()["completions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|completion| {
+                    completion["label"]
+                        .as_str()
+                        .is_some_and(|l| l.starts_with("old"))
+                })
+        };
+        let in_scope = json!({ "on": header_xml(), "page": DOC }).to_string();
+        assert!(offers(&in_scope));
+        assert!(!offers("{}"));
     }
 
     // DR-0074 decisions 5 and 7 (E3): a completion counts the limits

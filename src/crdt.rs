@@ -7272,6 +7272,65 @@ mod wasm {
         .map_err(js_error)
     }
 
+    /// DR-0074 package P3: a field of a rule checked as its rule reads it
+    /// (`rule_json`: `{ header: true }` for the rule's header, `{ formula:
+    /// true }`, or `{ on }`, the header's stored XML, for the rest; each
+    /// with the automation's `page` and the clock `now`): see
+    /// [`crate::expression::check_rule`]. The same answer as
+    /// `checkExpressionDocument`'s.
+    #[wasm_bindgen(js_name = checkRuleExpressionDocument)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn check_rule_expression_document(
+        pm_json: &str,
+        env_json: &str,
+        expected_json: &str,
+        item: &str,
+        labels_json: &str,
+        rule_json: &str,
+    ) -> Result<String, JsValue> {
+        crate::expression::check_rule(
+            pm_json,
+            (env_json, expected_json),
+            item_named(item),
+            labels_json,
+            rule_json,
+        )
+        .map(|answer| answer.to_string())
+        .map_err(js_error)
+    }
+
+    /// DR-0074 package P3 (`FR-AUTO-170`): what can be written at
+    /// `position` of a rule's field, as `checkRuleExpressionDocument` reads
+    /// `rule_json`: see [`crate::expression::complete_rule`].
+    #[wasm_bindgen(js_name = completeRuleExpressionDocument)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn complete_rule_expression_document(
+        pm_json: &str,
+        position: usize,
+        env_json: &str,
+        expected_json: &str,
+        item: &str,
+        labels_json: &str,
+        rule_json: &str,
+    ) -> Result<String, JsValue> {
+        crate::expression::complete_rule(
+            pm_json,
+            position,
+            (env_json, expected_json),
+            item_named(item),
+            labels_json,
+            rule_json,
+        )
+        .map(|answer| answer.to_string())
+        .map_err(js_error)
+    }
+
     /// DR-0074 decision 6: pasted Rhai read into a document, as code or,
     /// with `template` true, as a text value; or why nothing is pasted:
     /// see [`crate::expression::import`]. Text past 32 KiB is refused
