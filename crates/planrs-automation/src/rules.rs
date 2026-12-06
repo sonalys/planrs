@@ -1507,3 +1507,135 @@ pub fn own_page(automation: &Automation) -> Option<String> {
     }
     headers.chain(written).next().map(|value| value.doc)
 }
+
+/// The value node `value` with its ids moved by `ids`: its page's, and a
+/// table's row's.
+fn moved(value: &mut ValueNode, ids: &BTreeMap<String, String>) {
+    if let Some(to) = ids.get(&value.doc) {
+        to.clone_into(&mut value.doc);
+    }
+    if let ValueAt::Row { row, .. } | ValueAt::Cell { row, .. } = &mut value.at
+        && let Some(to) = ids.get(row.as_str())
+    {
+        to.clone_into(row);
+    }
+}
+
+/// A stored document with its value nodes' ids moved by `ids`, written
+/// back in its canonical form; one not read is left as it is.
+fn moved_document(text: &str, ids: &BTreeMap<String, String>) -> String {
+    use planrs_richtext::expression::{Part as TemplatePart, Piece, read, write};
+    let Ok(mut document) = read(text) else {
+        return text.to_owned();
+    };
+    let pieces = |pieces: &mut Vec<Piece>| {
+        for piece in pieces {
+            if let Piece::Value(value) = piece {
+                moved(value, ids);
+            }
+        }
+    };
+    match &mut document {
+        Expression::Code(code) => pieces(code),
+        Expression::Template(parts) => {
+            for part in parts {
+                match part {
+                    TemplatePart::Value(value) => moved(value, ids),
+                    TemplatePart::Code(code) => pieces(code),
+                    TemplatePart::Text(_) | TemplatePart::Item(_) => {}
+                }
+            }
+        }
+    }
+    write(&document)
+}
+
+/// Every string of `json` that is an id `ids` moves, moved.
+fn moved_json(json: &mut Value, ids: &BTreeMap<String, String>) {
+    match json {
+        Value::String(text) => {
+            if let Some(to) = ids.get(text.as_str()) {
+                to.clone_into(text);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| moved_json(item, ids)),
+        Value::Object(fields) => fields.values_mut().for_each(|field| moved_json(field, ids)),
+        _ => {}
+    }
+}
+
+/// An automation stored with rules as a copy of its page holds it
+/// (`FR-AUTO-129`, DR-0074 decision 8): each value node's and target's
+/// `doc` and `row` attributes moved by `ids` (each original's id to its
+/// copy's: the page's, its rows'), and the table handles stored with it
+/// likewise; never its text. A page's blocks keep their ids in its copy.
+/// One stored with WHEN, IF, and THEN, or not read, is given back as it
+/// is.
+#[must_use]
+pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
+    let mut stored = stored.clone();
+    if !crate::model::has_rules(&stored) || crate::parse(&stored).is_err() {
+        return stored;
+    }
+    fn actions(then: &mut Value, ids: &BTreeMap<String, String>) {
+        let Some(then) = then.as_array_mut() else {
+            return;
+        };
+        for action in then {
+            for key in ["value", "list"] {
+                if let Some(Value::String(text)) = action.get_mut(key) {
+                    *text = moved_document(text, ids);
+                }
+            }
+            if let Some(target) = action.get_mut("target").and_then(|target| target.get_mut("value")) {
+                for key in ["doc", "row"] {
+                    if let Some(Value::String(id)) = target.get_mut(key)
+                        && let Some(to) = ids.get(id.as_str())
+                    {
+                        to.clone_into(id);
+                    }
+                }
+            }
+            if let Some(inner) = action.get_mut("then") {
+                actions(inner, ids);
+            }
+        }
+    }
+    if let Some(rules) = stored
+        .get_mut(crate::model::RULES_FIELD)
+        .and_then(Value::as_array_mut)
+    {
+        for rule in rules {
+            if let Some(Value::String(on)) = rule.get_mut("on") {
+                *on = moved_document(on, ids);
+            }
+            if let Some(conditions) = rule.get_mut("if").and_then(Value::as_array_mut) {
+                for condition in conditions {
+                    if let Value::String(text) = condition {
+                        *text = moved_document(text, ids);
+                    }
+                }
+            }
+            if let Some(then) = rule.get_mut("then") {
+                actions(then, ids);
+            }
+        }
+    }
+    if let Some(Value::Object(tables)) = stored.get_mut(crate::model::TABLES_FIELD) {
+        let underscored: Vec<(String, String)> = ids
+            .iter()
+            .map(|(from, to)| (from.replace('-', "_"), to.replace('-', "_")))
+            .collect();
+        *tables = std::mem::take(tables)
+            .into_iter()
+            .map(|(name, mut handle)| {
+                moved_json(&mut handle, ids);
+                let name = underscored
+                    .iter()
+                    .fold(name, |name, (from, to)| name.replace(from.as_str(), to));
+                (name, handle)
+            })
+            .collect();
+    }
+    stored
+}

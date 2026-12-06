@@ -4186,6 +4186,25 @@ impl CrdtDocument {
         Ok((stored, previous))
     }
 
+    /// Moves the ids its automations stored with rules name by `ids` (each
+    /// original's id to its copy's), as a copy of a page holds them
+    /// (`FR-AUTO-129`): written as they are, each was sound in its page.
+    pub fn rewrite_automation_ids(
+        &mut self,
+        ids: &BTreeMap<String, String>,
+    ) -> Result<(), CrdtError> {
+        for (id, value) in self.automations() {
+            let moved = planrs_automation::rewrite_ids(&value, ids);
+            if moved == value {
+                continue;
+            }
+            let moved = json_to_any(&moved)?;
+            let mut txn = self.doc.transact_mut();
+            self.automations.try_update(&mut txn, id.as_str(), moved);
+        }
+        Ok(())
+    }
+
     /// Tells this document which page it is, so its automations stored with
     /// rules read their own page's values (DR-0074 package E4a).
     pub fn set_page_id(&mut self, id: &str) {
@@ -5960,6 +5979,18 @@ mod wasm {
         pub fn set_automation(&mut self, id: &str, value_json: &str) -> Result<Vec<u8>, JsValue> {
             self.document
                 .set_automation(id, &serde_json::from_str(value_json).map_err(js_error)?)
+                .map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// Moves the ids its automations stored with rules name, as a
+        /// copy of its page holds them (`FR-AUTO-129`): `ids_json` maps
+        /// each original's id to its copy's. Returns the update.
+        #[wasm_bindgen(js_name = rewriteAutomationIds)]
+        pub fn rewrite_automation_ids(&mut self, ids_json: &str) -> Result<Vec<u8>, JsValue> {
+            let ids: BTreeMap<String, String> = serde_json::from_str(ids_json).map_err(js_error)?;
+            self.document
+                .rewrite_automation_ids(&ids)
                 .map_err(js_error)?;
             self.take_update()
         }

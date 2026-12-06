@@ -30,7 +30,7 @@ pub use model::{
     split_path,
 };
 pub use rules::{
-    Lookup, MAX_RULES, checklist_handle, labels_of, own_page, entry_field_handle, entry_handle, parse_with,
+    Lookup, MAX_RULES, checklist_handle, labels_of, own_page, rewrite_ids, entry_field_handle, entry_handle, parse_with,
     property_handle,
     resolve, rule_values,
 };
@@ -3750,6 +3750,43 @@ mod rules_tests {
         }
         let origin = origin_of(&format!("filter(edited({tasks}), |t| t.checked)")).unwrap();
         assert_eq!((origin.value, origin.part), (tasks, Of::Edited));
+    }
+
+    // FR-AUTO-129: a copy's automations name the copy and its copied rows;
+    // another page's values, and the text, stay as they are.
+    #[test]
+    fn a_copy_names_the_copy_and_its_rows() {
+        const COPY: &str = "0190a000-0000-7000-8000-00000000c0b1";
+        const ROW_COPY: &str = "0190a000-0000-7000-8000-000000000b01";
+        const OTHER: &str = "0190a000-0000-7000-8000-00000000d0c2";
+        let cell = format!(
+            "<value block=\"{TABLE}\" column=\"{COLUMN}\" doc=\"{DOC}\" row=\"{ROW}\"/>"
+        );
+        let mut stored = close_when_done();
+        stored["rules"][0]["if"] = json!([document(&format!(
+            "{cell} == 1 &amp;&amp; <value doc=\"{OTHER}\" property=\"{STATUS}\"/> != 2"
+        ))]);
+        let handle = property_handle("Points", Some(ROW), &json!({ "type": "integer" }));
+        stored[TABLES_FIELD] = json!({ name_of(&cell): handle });
+        let ids = BTreeMap::from([(DOC.to_owned(), COPY.to_owned()), (ROW.to_owned(), ROW_COPY.to_owned())]);
+        let copied = rewrite_ids(&stored, &ids);
+        let automation = parse(&copied).unwrap();
+        let pages: std::collections::BTreeSet<String> =
+            rule_values(&automation).into_iter().map(|value| value.doc).collect();
+        assert_eq!(pages, [COPY.to_owned(), OTHER.to_owned()].into());
+        let moved_cell = cell.replace(DOC, COPY).replace(ROW, ROW_COPY);
+        let moved = automation.tables.get(&name_of(&moved_cell)).cloned();
+        assert_eq!(
+            moved,
+            Some(property_handle("Points", Some(ROW_COPY), &json!({ "type": "integer" })))
+        );
+        assert_eq!(
+            copied["rules"][0]["then"][0]["target"]["value"]["doc"],
+            json!(COPY)
+        );
+        // Shape 1 is given back as it is.
+        let legacy = json!({ "name": "x", "when": [], "context": { "a": { "kind": "property", "name": DOC } } });
+        assert_eq!(rewrite_ids(&legacy, &ids), legacy);
     }
 
     // FR-AUTO-208, FR-AUTO-215, FR-AUTO-002

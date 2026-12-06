@@ -283,6 +283,9 @@ export async function planDeepClone(
     }
   }
 
+  // FR-AUTO-129: the copy's automations name the copy and its copied
+  // rows, never the original.
+  updates.push(root.rewriteAutomationIds(JSON.stringify(Object.fromEntries(copies))))
   const update = merged(updates)
   return {
     rootId: rootCopy,
