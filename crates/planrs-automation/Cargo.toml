@@ -31,6 +31,10 @@ rhai = { version = "1.27.0", default-features = false, features = [
 ] }
 serde.workspace = true
 serde_json.workspace = true
+# Expressions are documents of planrs's expression format (DR-0074), which
+# the rich-text crate owns: this crate generates their Rhai and imports
+# Rhai into them.
+planrs-richtext.workspace = true
 chrono = { workspace = true, default-features = false, features = ["alloc"] }
 # Schedules (DR-0064): cron patterns, read and searched in a time zone. The
 # core turns a schedule into instants on the server, which runs it, and in

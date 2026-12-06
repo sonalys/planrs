@@ -1,0 +1,1 @@
+<expression v="1"><template>Task <item field="label"/> was <item field="checked" of="old"/></template></expression>

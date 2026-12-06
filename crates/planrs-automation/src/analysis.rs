@@ -255,8 +255,17 @@ fn read_expression(
     // Values written in place run once the automation's values are derived
     // from them (DR-0070, package 2, which replaces this refusal); until
     // then a chip would read nothing, so no automation holds a chip or a
-    // call of `old`.
-    if !crate::dsl::scan(expression).is_empty() {
+    // call of `old`. The scanner's other calls (`added`, `removed`,
+    // `edited`, `user`, DR-0074 package E1) are refused here no more than
+    // before: the checker reads them.
+    if crate::dsl::scan(expression).iter().any(|found| {
+        matches!(
+            found.what,
+            crate::dsl::What::Value(_)
+                | crate::dsl::What::Column { .. }
+                | crate::dsl::What::Old { .. }
+        )
+    }) {
         return vec![Problem::new(
             part,
             "values written in place cannot be saved yet: pick the value under What \

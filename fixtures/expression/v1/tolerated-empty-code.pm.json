@@ -1,0 +1,14 @@
+{
+  "content": [
+    {
+      "content": [
+        {
+          "text": "abc",
+          "type": "text"
+        }
+      ],
+      "type": "template"
+    }
+  ],
+  "type": "doc"
+}

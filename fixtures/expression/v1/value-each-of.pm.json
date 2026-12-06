@@ -1,0 +1,90 @@
+{
+  "content": [
+    {
+      "content": [
+        {
+          "attrs": {
+            "block": null,
+            "column": null,
+            "doc": "0190a000-0000-7000-8000-00000000d0c1",
+            "field": null,
+            "of": null,
+            "property": "0190a000-0000-7000-8000-00000000a001",
+            "row": null
+          },
+          "type": "value"
+        },
+        {
+          "text": " != ",
+          "type": "text"
+        },
+        {
+          "attrs": {
+            "block": null,
+            "column": null,
+            "doc": "0190a000-0000-7000-8000-00000000d0c1",
+            "field": null,
+            "of": "old",
+            "property": "0190a000-0000-7000-8000-00000000a001",
+            "row": null
+          },
+          "type": "value"
+        },
+        {
+          "text": " || ",
+          "type": "text"
+        },
+        {
+          "attrs": {
+            "block": "0190a000-0000-7000-8000-0000000b10c1",
+            "column": null,
+            "doc": "0190a000-0000-7000-8000-00000000d0c1",
+            "field": null,
+            "of": "added",
+            "property": null,
+            "row": null
+          },
+          "type": "value"
+        },
+        {
+          "text": ".len() > 0 || ",
+          "type": "text"
+        },
+        {
+          "attrs": {
+            "block": "0190a000-0000-7000-8000-0000000b10c1",
+            "column": null,
+            "doc": "0190a000-0000-7000-8000-00000000d0c1",
+            "field": null,
+            "of": "removed",
+            "property": null,
+            "row": null
+          },
+          "type": "value"
+        },
+        {
+          "text": ".len() > 0 || ",
+          "type": "text"
+        },
+        {
+          "attrs": {
+            "block": "0190a000-0000-7000-8000-0000000b10c1",
+            "column": null,
+            "doc": "0190a000-0000-7000-8000-00000000d0c1",
+            "field": null,
+            "of": "edited",
+            "property": null,
+            "row": null
+          },
+          "type": "value"
+        },
+        {
+          "text": ".len() > 0",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    }
+  ],
+  "type": "doc"
+}

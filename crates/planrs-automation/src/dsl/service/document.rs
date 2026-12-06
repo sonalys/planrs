@@ -1,0 +1,2082 @@
+//! Expressions as documents (DR-0074 decisions 4–6): the Rhai a document
+//! of the expression format stands for, generated with a map of where
+//! each part of it comes from; the limits counted on the document; the
+//! check that its nodes and the Rhai's chips and calls agree both ways;
+//! and the import of pasted Rhai into a document.
+//!
+//! - **Generation** is a pure function of the document and of the name of
+//!   the For each's item it is read in, one pass: code text is copied, a
+//!   `value` is DR-0070's name of its ids (`v_<doc>_prop_<property>`, its
+//!   hyphens `_`) or the change's call around it (`old(v_…)`), a `column`
+//!   `v_col_<id>`, a `user` `user("<id>")`, an `item` `<item>.<field>`
+//!   (`old(<item>.<field>)`); a template of text only is a string literal,
+//!   any other a Rhai template with its text escaped.
+//! - **The span map** pairs each range of the generated Rhai (UTF-16
+//!   units, as the checker counts) with the positions of the document it
+//!   stands for (decision 3), linear for text and whole for a node, an
+//!   escape, or the syntax a template or a `code` adds.
+//! - **The two-way check**: one walk of the scanner over the generated
+//!   Rhai; each node must be exactly one chip or call it finds (or, an
+//!   `item`, names in code joined to nothing), and each chip or call it
+//!   finds exactly one node (`FR-AUTO-212`, `FR-AUTO-213`).
+//! - **Import** reads pasted Rhai once with the scanner, lifting what
+//!   spells a node into the node and leaving the rest as text; text
+//!   holding a character XML forbids is refused (`FR-AUTO-209`,
+//!   `FR-AUTO-220`). It serves a paste and the lifting of text as the
+//!   writer types, nothing stored.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+
+use planrs_richtext::expression::{
+    Expression, ItemField, ItemNode, Of, Part, Piece, ValueAt, ValueNode, is_field_name,
+    is_forbidden,
+};
+
+use super::scan::{Address, At, Edge, Name, What, scan_with_names, template_edges};
+
+use super::tokens::Chars;
+
+/// How many bytes of text (code text and a template's text, in UTF-8) an
+/// expression's document holds at most (DR-0074 decision 5); a node counts
+/// none.
+pub const MAX_TEXT_BYTES: usize = 2_048;
+
+/// How many nodes (`value`, `column`, `user`, `item`, `code`) an
+/// expression's document holds at most (DR-0074 decision 5).
+pub const MAX_NODES: usize = 64;
+
+/// A limit of DR-0074 decision 5 a document is past.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// More than [`MAX_TEXT_BYTES`] bytes of text: how many.
+    Text { bytes: usize },
+    /// More than [`MAX_NODES`] nodes: how many.
+    Nodes { count: usize },
+}
+
+impl Limit {
+    /// How a writer is told (`FR-AUTO-211`).
+    #[must_use]
+    pub fn message(self) -> String {
+        match self {
+            Self::Text { .. } => {
+                format!("an expression holds at most {MAX_TEXT_BYTES} bytes of text")
+            }
+            Self::Nodes { .. } => {
+                format!(
+                    "an expression holds at most {MAX_NODES} values, users, fields, and pieces of code"
+                )
+            }
+        }
+    }
+}
+
+/// Whether a document is within DR-0074 decision 5's limits, counted on
+/// the document before anything else reads it.
+///
+/// # Errors
+///
+/// The first [`Limit`] it is past: its text, then its nodes.
+pub fn within_limits(document: &Expression) -> Result<(), Limit> {
+    let bytes = document.text_bytes();
+    if bytes > MAX_TEXT_BYTES {
+        return Err(Limit::Text { bytes });
+    }
+    let count = document.nodes();
+    if count > MAX_NODES {
+        return Err(Limit::Nodes { count });
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------ Names
+
+fn underscored(id: &str) -> String {
+    id.replace('-', "_")
+}
+
+/// DR-0070's name of a value's ids, which the checker, the runner's
+/// bindings, and the header's grammar read: generated, never stored.
+#[must_use]
+pub fn value_name(value: &ValueNode) -> String {
+    let doc = underscored(&value.doc);
+    match &value.at {
+        ValueAt::Property { property } => format!("v_{doc}_prop_{}", underscored(property)),
+        ValueAt::Block { block } => format!("v_{doc}_blk_{}", underscored(block)),
+        ValueAt::Field { block, field } => format!("v_{doc}_blk_{}_f_{field}", underscored(block)),
+        ValueAt::Row { block, row } => {
+            format!(
+                "v_{doc}_blk_{}_row_{}",
+                underscored(block),
+                underscored(row)
+            )
+        }
+        ValueAt::Cell { block, row, column } => format!(
+            "v_{doc}_blk_{}_row_{}_col_{}",
+            underscored(block),
+            underscored(row),
+            underscored(column)
+        ),
+    }
+}
+
+/// DR-0070's name of a row's field by its column's id.
+#[must_use]
+pub fn column_name(id: &str) -> String {
+    format!("v_col_{}", underscored(id))
+}
+
+/// A `value`'s Rhai: its name, or the change's call around it.
+fn value_rhai(value: &ValueNode) -> String {
+    let name = value_name(value);
+    value
+        .of
+        .map_or_else(|| name.clone(), |of| format!("{}({name})", of.name()))
+}
+
+fn user_rhai(id: &str) -> String {
+    format!("user(\"{id}\")")
+}
+
+/// An `item`'s Rhai, in the For each whose item is named `item`.
+fn item_rhai(item: &str, node: &ItemNode) -> String {
+    let field = match &node.field {
+        ItemField::Field(field) => field.clone(),
+        ItemField::Column(column) => column_name(column),
+    };
+    if node.old {
+        format!("old({item}.{field})")
+    } else {
+        format!("{item}.{field}")
+    }
+}
+
+/// The value a chip's ids name, with the change's value of it; none when
+/// the format cannot hold it (a field's name it does not allow).
+fn value_node(address: &Address, of: Option<Of>) -> Option<ValueNode> {
+    let at = match &address.at {
+        At::Property { property } => ValueAt::Property {
+            property: property.clone(),
+        },
+        At::Block { block } => ValueAt::Block {
+            block: block.clone(),
+        },
+        At::Field { block, field } => {
+            if !is_field_name(field) {
+                return None;
+            }
+            ValueAt::Field {
+                block: block.clone(),
+                field: field.clone(),
+            }
+        }
+        At::Row { block, row } => ValueAt::Row {
+            block: block.clone(),
+            row: row.clone(),
+        },
+        At::Cell { block, row, column } => ValueAt::Cell {
+            block: block.clone(),
+            row: row.clone(),
+            column: column.clone(),
+        },
+    };
+    Some(ValueNode {
+        doc: address.document.clone(),
+        at,
+        of,
+    })
+}
+
+/// The change's value a call of the scanner's is of.
+fn change(what: &What) -> Option<Of> {
+    match what {
+        What::Old { .. } => Some(Of::Old),
+        What::Added { .. } => Some(Of::Added),
+        What::Removed { .. } => Some(Of::Removed),
+        What::Edited { .. } => Some(Of::Edited),
+        _ => None,
+    }
+}
+
+// ------------------------------------------------------- Generation
+
+/// One entry of the span map: a range of the generated Rhai, in UTF-16
+/// units, and the range of positions of the document it stands for.
+/// `linear` when one unit is one position (code text, and a template's
+/// text between escapes); whole otherwise (a node, an escape, the syntax a
+/// template or a `code` adds).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub rhai: Range<usize>,
+    pub positions: Range<usize>,
+    pub linear: bool,
+}
+
+/// What a node is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeKind {
+    Value,
+    Column,
+    User,
+    Item,
+}
+
+/// A node of the document: its position, and the range of the generated
+/// Rhai that is its own (without a template's `${` and `}` around it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeAt {
+    pub kind: NodeKind,
+    pub position: usize,
+    pub rhai: Range<usize>,
+}
+
+/// What the two-way check expects of a node's Rhai.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Expect {
+    /// A value chip, or a change's call around one.
+    Value(Option<Of>),
+    Column,
+    User,
+    /// The item's name (its UTF-16 length), a `.`, and the field.
+    Item {
+        name: usize,
+        field: ItemField,
+        old: bool,
+    },
+    /// An `item` outside a For each.
+    Outside,
+}
+
+/// The Rhai a document stands for, its span map, and its nodes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Generated {
+    pub rhai: String,
+    /// In order, covering the Rhai from its start to its end.
+    pub spans: Vec<Span>,
+    /// In order.
+    pub nodes: Vec<NodeAt>,
+    expects: Vec<Expect>,
+}
+
+/// What an `item` generates outside a For each: nothing it could read.
+const NO_ITEM: &str = "()";
+
+struct Writer<'a> {
+    item: Option<&'a str>,
+    rhai: String,
+    units: usize,
+    position: usize,
+    spans: Vec<Span>,
+    nodes: Vec<NodeAt>,
+    expects: Vec<Expect>,
+}
+
+/// One character of a template's text, or an escape standing for some.
+enum Token {
+    Char(char),
+    Backslash,
+    /// Its Rhai, the positions it stands for, and whether it is an
+    /// interpolation (starts with `${`).
+    Escape(&'static str, usize, bool),
+}
+
+impl Writer<'_> {
+    fn push(&mut self, text: &str, width: usize, linear: bool) {
+        let units: usize = text.encode_utf16().count();
+        self.rhai.push_str(text);
+        self.spans.push(Span {
+            rhai: self.units..self.units + units,
+            positions: self.position..self.position + width,
+            linear,
+        });
+        self.units += units;
+        self.position += width;
+    }
+
+    /// Text copied as it is: one unit is one position.
+    fn linear(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.push(text, text.encode_utf16().count(), true);
+        }
+    }
+
+    /// Rhai standing for `width` positions whole.
+    fn whole(&mut self, text: &str, width: usize) {
+        self.push(text, width, false);
+    }
+
+    /// A node: `before`, its Rhai, and `after` (a template's `${` and `}`),
+    /// one position.
+    fn node(&mut self, (before, rhai, after): (&str, &str, &str), kind: NodeKind, expect: Expect) {
+        let start = self.units + before.encode_utf16().count();
+        self.nodes.push(NodeAt {
+            kind,
+            position: self.position,
+            rhai: start..start + rhai.encode_utf16().count(),
+        });
+        self.expects.push(expect);
+        self.whole(&format!("{before}{rhai}{after}"), 1);
+    }
+
+    fn value(&mut self, value: &ValueNode, wrap: (&str, &str)) {
+        self.node(
+            (wrap.0, &value_rhai(value), wrap.1),
+            NodeKind::Value,
+            Expect::Value(value.of),
+        );
+    }
+
+    fn item(&mut self, node: &ItemNode, wrap: (&str, &str)) {
+        let (rhai, expect) = match self.item {
+            Some(item) => (
+                item_rhai(item, node),
+                Expect::Item {
+                    name: item.encode_utf16().count(),
+                    field: node.field.clone(),
+                    old: node.old,
+                },
+            ),
+            None => (NO_ITEM.to_owned(), Expect::Outside),
+        };
+        self.node((wrap.0, &rhai, wrap.1), NodeKind::Item, expect);
+    }
+
+    fn pieces(&mut self, pieces: &[Piece]) {
+        for piece in pieces {
+            match piece {
+                Piece::Text(text) => self.linear(text),
+                Piece::Value(value) => self.value(value, ("", "")),
+                Piece::Column(id) => {
+                    self.node(("", &column_name(id), ""), NodeKind::Column, Expect::Column);
+                }
+                Piece::User(id) => {
+                    self.node(("", &user_rhai(id), ""), NodeKind::User, Expect::User);
+                }
+                Piece::Item(item) => self.item(item, ("", "")),
+            }
+        }
+    }
+
+    /// A string literal's body: `\` `"` and a line feed, carriage return,
+    /// and tab escaped.
+    fn string_text(&mut self, text: &str) {
+        let mut run = String::new();
+        for c in text.chars() {
+            let escaped = match c {
+                '\\' => "\\\\",
+                '"' => "\\\"",
+                '\n' => "\\n",
+                '\r' => "\\r",
+                '\t' => "\\t",
+                _ => {
+                    run.push(c);
+                    continue;
+                }
+            };
+            self.linear(&std::mem::take(&mut run));
+            self.whole(escaped, 1);
+        }
+        self.linear(&run);
+    }
+
+    /// A Rhai template's text, as Rhai reads it back: a backtick doubled,
+    /// a `${` written `\${`, a carriage return (which Rhai drops before a
+    /// line feed) and a line feed right after the opening backtick (which
+    /// Rhai drops) written as interpolations of strings, and a `\` right
+    /// before an interpolation (which would escape it) written `${"\\"}`.
+    /// `at_start` when the text follows the opening backtick;
+    /// `interpolation_after` when a node or a `code` follows it.
+    fn template_text(&mut self, text: &str, at_start: bool, interpolation_after: bool) {
+        let chars: Vec<char> = text.chars().collect();
+        let mut tokens = Vec::with_capacity(chars.len());
+        let mut index = 0;
+        while let Some(&c) = chars.get(index) {
+            let next = chars.get(index + 1).copied();
+            tokens.push(match (c, next) {
+                ('`', _) => Token::Escape("``", 1, false),
+                ('$', Some('{')) => {
+                    index += 1;
+                    Token::Escape("\\${", 2, false)
+                }
+                ('\r', _) => Token::Escape("${\"\\r\"}", 1, true),
+                ('\n', _) if at_start && index == 0 => Token::Escape("${\"\\n\"}", 1, true),
+                ('\\', _) => Token::Backslash,
+                (c, _) => Token::Char(c),
+            });
+            index += 1;
+        }
+        // Which backslashes come right before an interpolation, from the
+        // end: one written `${"\\"}` is one too.
+        let mut escaped = vec![false; tokens.len()];
+        let mut before = interpolation_after;
+        for (index, token) in tokens.iter().enumerate().rev() {
+            before = match token {
+                Token::Backslash => {
+                    escaped[index] = before;
+                    before
+                }
+                Token::Escape(_, _, interpolation) => *interpolation,
+                Token::Char(_) => false,
+            };
+        }
+        let mut run = String::new();
+        for (token, escaped) in tokens.iter().zip(escaped) {
+            match token {
+                Token::Char(c) => run.push(*c),
+                Token::Backslash if !escaped => run.push('\\'),
+                Token::Backslash => {
+                    self.linear(&std::mem::take(&mut run));
+                    self.whole("${\"\\\\\"}", 1);
+                }
+                Token::Escape(rhai, width, _) => {
+                    self.linear(&std::mem::take(&mut run));
+                    self.whole(rhai, *width);
+                }
+            }
+        }
+        self.linear(&run);
+    }
+}
+
+/// The Rhai a document stands for, with its span map (DR-0074 decision
+/// 4), read in the actions of a For each whose item is named `item`, or
+/// outside one. Positions are those of the document's canonical form.
+#[must_use]
+pub fn generate(document: &Expression, item: Option<&str>) -> Generated {
+    let document = document.canonical();
+    let mut writer = Writer {
+        item,
+        rhai: String::new(),
+        units: 0,
+        position: 0,
+        spans: Vec::new(),
+        nodes: Vec::new(),
+        expects: Vec::new(),
+    };
+    match &document {
+        Expression::Code(pieces) => {
+            // The field's `doc` holds a `paragraph`, whose content starts
+            // at 1.
+            writer.position = 1;
+            writer.pieces(pieces);
+        }
+        Expression::Template(parts) if parts.iter().all(|part| matches!(part, Part::Text(_))) => {
+            // The template's edges are positions 0 and past its content.
+            writer.whole("\"", 1);
+            for part in parts {
+                if let Part::Text(text) = part {
+                    writer.string_text(text);
+                }
+            }
+            writer.whole("\"", 1);
+        }
+        Expression::Template(parts) => {
+            writer.whole("`", 1);
+            for (index, part) in parts.iter().enumerate() {
+                match part {
+                    Part::Text(text) => {
+                        writer.template_text(text, index == 0, index + 1 < parts.len());
+                    }
+                    Part::Value(value) => writer.value(value, ("${", "}")),
+                    Part::Item(node) => writer.item(node, ("${", "}")),
+                    Part::Code(pieces) => {
+                        writer.whole("${", 1);
+                        writer.pieces(pieces);
+                        writer.whole("}", 1);
+                    }
+                }
+            }
+            writer.whole("`", 1);
+        }
+    }
+    Generated {
+        rhai: writer.rhai,
+        spans: writer.spans,
+        nodes: writer.nodes,
+        expects: writer.expects,
+    }
+}
+
+// --------------------------------------------------------- Positions
+
+impl Generated {
+    /// The position past the document's content.
+    fn end(&self) -> usize {
+        self.spans.last().map_or(1, |span| span.positions.end)
+    }
+
+    fn start_of(&self, at: usize) -> usize {
+        let index = self.spans.partition_point(|span| span.rhai.end <= at);
+        match self.spans.get(index) {
+            Some(span) if span.rhai.start <= at => {
+                if span.linear {
+                    span.positions.start + (at - span.rhai.start)
+                } else {
+                    span.positions.start
+                }
+            }
+            _ => self.end(),
+        }
+    }
+
+    fn end_of(&self, at: usize) -> usize {
+        let index = self.spans.partition_point(|span| span.rhai.end < at);
+        match self.spans.get(index) {
+            Some(span) if span.rhai.start < at => {
+                if span.linear {
+                    span.positions.start + (at - span.rhai.start)
+                } else {
+                    span.positions.end
+                }
+            }
+            _ => self.end(),
+        }
+    }
+
+    /// The positions a range of the generated Rhai (UTF-16 units) stands
+    /// for (DR-0074 decision 4): inside a linear entry at the same offset,
+    /// inside a whole one at its start for a start and its end for an end.
+    /// A range that is exactly a node's maps to that node.
+    #[must_use]
+    pub fn positions(&self, range: Range<usize>) -> Range<usize> {
+        let start = self.start_of(range.start);
+        if range.end <= range.start {
+            return start..start;
+        }
+        start..self.end_of(range.end).max(start)
+    }
+}
+
+// ------------------------------------------------- The two-way check
+
+/// What text spells without being the node it spells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spelled {
+    /// A value's name of ids.
+    Value,
+    /// A column's name of ids.
+    Column,
+    /// `user("<id>")`.
+    User,
+    /// Another call of `old`, `added`, `removed`, `edited`, or `user`.
+    Call(&'static str),
+}
+
+/// What is wrong with how a document's nodes and its Rhai agree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProblemKind {
+    /// A node inside a string, a template's text, or a comment, or joined
+    /// to a name beside it: nothing is read there (`FR-AUTO-212`).
+    NothingRead,
+    /// Text that spells a node without being one (`FR-AUTO-213`).
+    Spelled(Spelled),
+    /// An `item` outside a For each's actions (DR-0074 decision 1).
+    ItemOutsideForEach,
+}
+
+impl ProblemKind {
+    /// How a writer is told.
+    #[must_use]
+    pub fn message(self) -> String {
+        match self {
+            Self::NothingRead => {
+                "nothing is read here: a value in text or a comment, or joined to a name beside it, \
+                 reads nothing"
+                    .to_owned()
+            }
+            Self::Spelled(Spelled::Value) => "pick the value instead of writing its name".to_owned(),
+            Self::Spelled(Spelled::Column) => {
+                "pick the column instead of writing its name".to_owned()
+            }
+            Self::Spelled(Spelled::User | Spelled::Call("user")) => {
+                "pick the user instead of writing user(…)".to_owned()
+            }
+            Self::Spelled(Spelled::Call(call)) => {
+                format!("pick the value's {call} value instead of writing {call}(…)")
+            }
+            Self::ItemOutsideForEach => "an item's field is read only in its For each".to_owned(),
+        }
+    }
+}
+
+/// A problem at positions of the document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub from: usize,
+    pub to: usize,
+    pub kind: ProblemKind,
+}
+
+/// A chip or a call the scanner found in the generated Rhai, for the
+/// two-way check: its whole range (a change's call around a chip, or
+/// `user("<id>")`, to its `)`), what it spells, and whether it is the chip
+/// inside a change's call around it.
+struct Unit {
+    range: Range<usize>,
+    spelled: Spelled,
+    inner: bool,
+    consumed: bool,
+}
+
+/// The units of what the scanner found, in order.
+fn units(found: &[super::scan::Found]) -> Vec<Unit> {
+    let mut units = Vec::with_capacity(found.len());
+    let mut index = 0;
+    while let Some(each) = found.get(index) {
+        let unit = |range: Range<usize>, spelled, inner| Unit {
+            range,
+            spelled,
+            inner,
+            consumed: false,
+        };
+        if each.what.is_change_chip()
+            && let Some(chip) = found.get(index + 1)
+            && matches!(chip.what, What::Value(_))
+            && chip.from == each.to
+        {
+            let call = each.what.call().unwrap_or("old");
+            units.push(unit(each.from..chip.to + 1, Spelled::Call(call), false));
+            units.push(unit(chip.from..chip.to, Spelled::Value, true));
+            index += 2;
+            continue;
+        }
+        units.push(match &each.what {
+            What::Value(_) => unit(each.from..each.to, Spelled::Value, false),
+            What::Column { .. } => unit(each.from..each.to, Spelled::Column, false),
+            // `user("` 36 characters `")`.
+            What::User { user: Some(_) } => unit(each.from..each.from + 44, Spelled::User, false),
+            what => unit(
+                each.from..each.to,
+                Spelled::Call(what.call().unwrap_or("old")),
+                false,
+            ),
+        });
+        index += 1;
+    }
+    units
+}
+
+/// A cursor over items in order of where they start: each look for one
+/// starting at an offset past the last looked for.
+struct Ordered<'a, T> {
+    items: &'a [T],
+    next: usize,
+}
+
+impl<'a, T> Ordered<'a, T> {
+    /// The index of the item starting at `at`, its start told by `start`.
+    fn at(&mut self, at: usize, start: impl Fn(&T) -> usize) -> Option<usize> {
+        while self
+            .items
+            .get(self.next)
+            .is_some_and(|item| start(item) < at)
+        {
+            self.next += 1;
+        }
+        self.items
+            .get(self.next)
+            .is_some_and(|item| start(item) == at)
+            .then_some(self.next)
+    }
+
+    fn get(&self, index: usize) -> Option<&'a T> {
+        self.items.get(index)
+    }
+}
+
+impl Generated {
+    /// Where the document's nodes and its Rhai disagree (DR-0074 decision
+    /// 4), in positions, in order: each node that is not exactly one chip
+    /// or call the scanner finds in code (an `item`: names in code joined
+    /// to nothing), and each chip or call that is not exactly one node.
+    /// One walk of the scanner.
+    #[must_use]
+    pub fn problems(&self) -> Vec<Problem> {
+        let (found, names) = scan_with_names(&self.rhai);
+        let mut units = units(&found);
+        let mut consumed: Vec<usize> = Vec::new();
+        let mut problems = Vec::new();
+        {
+            let mut by_unit = Ordered {
+                items: &units,
+                next: 0,
+            };
+            let mut by_name = Ordered {
+                items: &names,
+                next: 0,
+            };
+            for (node, expect) in self.nodes.iter().zip(&self.expects) {
+                let at = |problem| Problem {
+                    from: node.position,
+                    to: node.position + 1,
+                    kind: problem,
+                };
+                let range = node.rhai.clone();
+                // A chip inside a change's call written as text is still
+                // a plain `value`'s: only the call around it spells a node.
+                let mut unit = |at: usize, spelled: Spelled| {
+                    by_unit
+                        .at(at, |unit: &Unit| unit.range.start)
+                        .filter(|index| {
+                            by_unit.get(*index).is_some_and(|unit| {
+                                unit.spelled == spelled
+                                    && (!unit.inner || spelled == Spelled::Value)
+                            })
+                        })
+                        .map(|index| (index, by_unit.get(index).map_or(0..0, |u| u.range.clone())))
+                };
+                let matched: Option<Vec<usize>> = match expect {
+                    Expect::Outside => {
+                        problems.push(at(ProblemKind::ItemOutsideForEach));
+                        continue;
+                    }
+                    Expect::Value(None) => unit(range.start, Spelled::Value)
+                        .filter(|(_, found)| *found == range)
+                        .map(|(index, _)| vec![index]),
+                    // The call and the chip inside it, which follows it.
+                    Expect::Value(Some(of)) => unit(range.start, Spelled::Call(of.name()))
+                        .filter(|(_, found)| *found == range)
+                        .map(|(index, _)| vec![index, index + 1]),
+                    Expect::Column => unit(range.start, Spelled::Column)
+                        .filter(|(_, found)| *found == range)
+                        .map(|(index, _)| vec![index]),
+                    Expect::User => unit(range.start, Spelled::User)
+                        .filter(|(_, found)| *found == range)
+                        .map(|(index, _)| vec![index]),
+                    Expect::Item { name, field, old } => {
+                        let mut taken = Vec::new();
+                        let mut start = range.start;
+                        let mut end = range.end;
+                        let mut sound = true;
+                        if *old {
+                            match unit(start, Spelled::Call("old")) {
+                                Some((index, found)) if found == (start..start + 4) => {
+                                    taken.push(index);
+                                }
+                                _ => sound = false,
+                            }
+                            start += 4;
+                            end -= 1;
+                        }
+                        let item_named = by_name
+                            .at(start, |name: &Name| name.from)
+                            .and_then(|index| by_name.get(index))
+                            .is_some_and(|found| found.to == start + name && !found.after_dot);
+                        let field_start = start + name + 1;
+                        let fielded = match field {
+                            ItemField::Field(_) => by_name
+                                .at(field_start, |name: &Name| name.from)
+                                .and_then(|index| by_name.get(index))
+                                .is_some_and(|found| found.to == end && found.after_dot),
+                            ItemField::Column(_) => match unit(field_start, Spelled::Column) {
+                                Some((index, found)) if found.end == end => {
+                                    taken.push(index);
+                                    true
+                                }
+                                _ => false,
+                            },
+                        };
+                        (sound && item_named && fielded).then_some(taken)
+                    }
+                };
+                match matched {
+                    Some(indexes) => consumed.extend(indexes),
+                    None => problems.push(at(ProblemKind::NothingRead)),
+                }
+            }
+        }
+        for index in consumed {
+            if let Some(unit) = units.get_mut(index) {
+                unit.consumed = true;
+            }
+        }
+        for unit in &units {
+            if !unit.consumed && !unit.inner {
+                let positions = self.positions(unit.range.clone());
+                problems.push(Problem {
+                    from: positions.start,
+                    to: positions.end,
+                    kind: ProblemKind::Spelled(unit.spelled),
+                });
+            }
+        }
+        problems.sort_by_key(|problem| (problem.from, problem.to));
+        problems
+    }
+}
+
+/// Runs `run` and counts the characters the scanner walks in it: for the
+/// test that import and the two-way check walk their text once, not an
+/// API.
+#[doc(hidden)]
+pub fn walked<R>(run: impl FnOnce() -> R) -> (R, usize) {
+    super::scan::walked(run)
+}
+
+// ------------------------------------------------------------ Import
+
+/// Text holding a character XML 1.0 forbids, which import refuses
+/// (`FR-AUTO-220`): the character, and where it is, in UTF-16 units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Forbidden {
+    pub character: char,
+    pub at: usize,
+}
+
+impl Forbidden {
+    /// How a writer is told.
+    #[must_use]
+    pub fn message(self) -> String {
+        format!(
+            "the text holds a character an expression cannot hold (U+{:04X}): nothing was pasted",
+            u32::from(self.character)
+        )
+    }
+}
+
+fn refuse_forbidden(text: &str) -> Result<(), Forbidden> {
+    let mut at = 0;
+    for c in text.chars() {
+        if is_forbidden(c) {
+            return Err(Forbidden { character: c, at });
+        }
+        at += c.len_utf16();
+    }
+    Ok(())
+}
+
+/// The bytes of `user("` 36 characters `")`.
+const USER_CALL: usize = 44;
+
+/// Code's pieces from Rhai text, read once by the scanner (DR-0074
+/// decision 6): each value chip in code a `value`, each column chip after
+/// a `.` a `column`, each `user("<id>")` a `user`, each change's call
+/// around a chip alone a `value` with `of`, and, in a For each whose item
+/// is named `item`, each `<item>.checked`, `<item>.label`, and
+/// `<item>.<column chip>` an `item` (`old(` around one too); the rest text,
+/// nothing rewritten.
+fn lift(rhai: &str, item: Option<&str>) -> Vec<Piece> {
+    let (found, names) = scan_with_names(rhai);
+    let mut lifts: Vec<(Range<usize>, Piece)> = Vec::new();
+    let mut taken: HashSet<usize> = HashSet::new();
+    if let Some(item) = item {
+        let by_start: HashMap<usize, &Name> =
+            names.iter().map(|name| (name.bytes.start, name)).collect();
+        let columns: HashMap<usize, (usize, &str)> = found
+            .iter()
+            .filter_map(|each| match &each.what {
+                What::Column { column } => {
+                    Some((each.bytes.start, (each.bytes.end, column.as_str())))
+                }
+                _ => None,
+            })
+            .collect();
+        for name in names
+            .iter()
+            .filter(|name| !name.after_dot && rhai.get(name.bytes.clone()) == Some(item))
+        {
+            if rhai.as_bytes().get(name.bytes.end) != Some(&b'.') {
+                continue;
+            }
+            let after = name.bytes.end + 1;
+            let (field, end) = if let Some(next) = by_start.get(&after).filter(|next| {
+                next.after_dot && matches!(rhai.get(next.bytes.clone()), Some("checked" | "label"))
+            }) {
+                let field = rhai.get(next.bytes.clone()).unwrap_or_default().to_owned();
+                (ItemField::Field(field), next.bytes.end)
+            } else if let Some((end, column)) = columns.get(&after) {
+                (ItemField::Column((*column).to_owned()), *end)
+            } else {
+                continue;
+            };
+            let old_start = name.bytes.start.checked_sub(4);
+            let old = old_start.is_some_and(|start| {
+                rhai.get(start..name.bytes.start) == Some("old(")
+                    && by_start
+                        .get(&start)
+                        .is_some_and(|call| !call.after_dot && call.bytes.end == start + 3)
+                    && rhai.as_bytes().get(end) == Some(&b')')
+            });
+            if matches!(field, ItemField::Column(_)) {
+                taken.insert(after);
+            }
+            let range = match old_start {
+                Some(start) if old => start..end + 1,
+                _ => name.bytes.start..end,
+            };
+            lifts.push((range, Piece::Item(ItemNode { field, old })));
+        }
+    }
+    let mut index = 0;
+    while let Some(each) = found.get(index) {
+        if each.what.is_change_chip()
+            && let Some(chip) = found.get(index + 1)
+            && let What::Value(address) = &chip.what
+            && chip.bytes.start == each.bytes.end
+        {
+            if let Some(value) = value_node(address, change(&each.what)) {
+                lifts.push((each.bytes.start..chip.bytes.end + 1, Piece::Value(value)));
+            }
+            index += 2;
+            continue;
+        }
+        match &each.what {
+            What::Value(address) => {
+                if let Some(value) = value_node(address, None) {
+                    lifts.push((each.bytes.clone(), Piece::Value(value)));
+                }
+            }
+            What::Column { column } if !taken.contains(&each.bytes.start) => {
+                lifts.push((each.bytes.clone(), Piece::Column(column.clone())));
+            }
+            What::User { user: Some(id) } => {
+                let start = each.bytes.start;
+                lifts.push((start..start + USER_CALL, Piece::User(id.clone())));
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    lifts.sort_by_key(|(range, _)| range.start);
+    let mut pieces = Vec::with_capacity(2 * lifts.len() + 1);
+    let mut last = 0;
+    for (range, piece) in lifts {
+        if range.start < last {
+            continue;
+        }
+        if range.start > last {
+            pieces.push(Piece::Text(
+                rhai.get(last..range.start).unwrap_or_default().to_owned(),
+            ));
+        }
+        pieces.push(piece);
+        last = range.end;
+    }
+    if last < rhai.len() {
+        pieces.push(Piece::Text(rhai.get(last..).unwrap_or_default().to_owned()));
+    }
+    pieces
+}
+
+/// A document of code from pasted Rhai (DR-0074 decision 6,
+/// `FR-AUTO-209`), in a For each whose item is named `item` or outside
+/// one: what spells a node lifted into it, the rest text, in its canonical
+/// form.
+///
+/// # Errors
+///
+/// [`Forbidden`] when the text holds a character XML 1.0 forbids
+/// (`FR-AUTO-220`): nothing is imported.
+pub fn import(rhai: &str, item: Option<&str>) -> Result<Expression, Forbidden> {
+    refuse_forbidden(rhai)?;
+    Ok(Expression::Code(lift(rhai, item)).canonical())
+}
+
+/// A text value's document from Rhai that is one string literal or one
+/// template (DR-0074 decision 6, the field's switch back to text,
+/// `FR-AUTO-121`): its text as Rhai reads it, each `${…}` holding a value
+/// alone (or one with `of`), or an item's field alone, that node, and each
+/// other `${…}` a `code` of what it holds. None for anything else, a
+/// string with an escape generation never writes included.
+///
+/// # Errors
+///
+/// [`Forbidden`] when the text holds a character XML 1.0 forbids.
+pub fn import_template(rhai: &str, item: Option<&str>) -> Result<Option<Expression>, Forbidden> {
+    refuse_forbidden(rhai)?;
+    let text = rhai.trim();
+    Ok(if text.starts_with('"') {
+        string_template(text)
+    } else if text.starts_with('`') {
+        backtick_template(text, item)
+    } else {
+        None
+    })
+}
+
+/// A string literal's text, when `text` is exactly one: its escapes those
+/// generation writes (`\\ \" \n \r \t`).
+fn string_template(text: &str) -> Option<Expression> {
+    let mut out = String::new();
+    let mut chars = text.chars().skip(1);
+    loop {
+        match chars.next()? {
+            '"' => break,
+            '\\' => out.push(match chars.next()? {
+                '\\' => '\\',
+                '"' => '"',
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                _ => return None,
+            }),
+            '\n' => return None,
+            c => out.push(c),
+        }
+    }
+    if chars.next().is_some() {
+        return None;
+    }
+    Some(Expression::Template(vec![Part::Text(out)]).canonical())
+}
+
+/// A Rhai template's text as Rhai reads it: a doubled backtick one, `\${`
+/// a `${`, a carriage return before a line feed dropped, and, right after
+/// the opening backtick, a line break dropped.
+fn template_text(chars: &[char], at_start: bool, out: &mut String) {
+    let mut index = 0;
+    if at_start {
+        match chars {
+            ['\r', '\n', ..] => index = 2,
+            ['\r' | '\n', ..] => index = 1,
+            _ => {}
+        }
+    }
+    while let Some(&c) = chars.get(index) {
+        let next = chars.get(index + 1).copied();
+        match (c, next) {
+            ('`', Some('`')) => {
+                out.push('`');
+                index += 2;
+            }
+            ('\\', Some('$')) if chars.get(index + 2) == Some(&'{') => {
+                out.push_str("${");
+                index += 3;
+            }
+            ('\r', Some('\n')) => index += 1,
+            (c, _) => {
+                out.push(c);
+                index += 1;
+            }
+        }
+    }
+}
+
+/// The template `text` is, when it is exactly one.
+fn backtick_template(text: &str, item: Option<&str>) -> Option<Expression> {
+    let chars = Chars::new(text);
+    let (edges, closed) = template_edges(&chars);
+    let last = chars.chars.len().checked_sub(1)?;
+    if !closed || last == 0 {
+        return None;
+    }
+    let mut parts: Vec<Part> = Vec::new();
+    let mut literal = String::new();
+    // After the opening backtick, and where the open `${…}`'s code starts.
+    let mut at = 1;
+    let mut code = None;
+    let mut ended = false;
+    for (edge, index, depth) in edges {
+        match (edge, depth) {
+            (_, 2) if ended => return None,
+            (Edge::End, 2) => {
+                if index != last {
+                    return None;
+                }
+                template_text(chars.chars.get(at..index)?, at == 1, &mut literal);
+                ended = true;
+            }
+            (Edge::Code, 3) => {
+                template_text(chars.chars.get(at..index)?, at == 1, &mut literal);
+                code = Some(index + 2);
+            }
+            (Edge::Text, 3) => {
+                let start = code.take()?;
+                let inner: String = chars.chars.get(start..index)?.iter().collect();
+                at = index + 1;
+                match inner.as_str() {
+                    "\"\\\\\"" => literal.push('\\'),
+                    "\"\\r\"" => literal.push('\r'),
+                    "\"\\n\"" => literal.push('\n'),
+                    "" => return None,
+                    _ => {
+                        if !literal.is_empty() {
+                            parts.push(Part::Text(std::mem::take(&mut literal)));
+                        }
+                        let pieces = Expression::Code(lift(&inner, item)).canonical();
+                        let Expression::Code(pieces) = pieces else {
+                            return None;
+                        };
+                        parts.push(match pieces.as_slice() {
+                            [Piece::Value(value)] => Part::Value(value.clone()),
+                            [Piece::Item(node)] => Part::Item(node.clone()),
+                            _ => Part::Code(pieces),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if !ended {
+        return None;
+    }
+    if !literal.is_empty() {
+        parts.push(Part::Text(literal));
+    }
+    Some(Expression::Template(parts).canonical())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fmt::Write as _;
+
+    use planrs_richtext::expression::{read, write};
+    use serde_json::{Value as Json, json};
+
+    use super::*;
+    use crate::dsl::service::check::{Rewrite, check, rewrite};
+    use crate::dsl::{Env, Severity, Type};
+    use crate::engine::{self, Bindings};
+
+    /// 2026-12-03 12:00 UTC.
+    const NOON: i64 = 1_796_299_200_000;
+    const DOC: &str = "0190a000-0000-7000-8000-00000000d0c1";
+    const STATUS: &str = "0190a000-0000-7000-8000-00000000a001";
+    const ASSIGNEES: &str = "0190a000-0000-7000-8000-00000000a002";
+    const NOTES: &str = "0190a000-0000-7000-8000-00000000a003";
+    const PROGRESS: &str = "0190a000-0000-7000-8000-00000000a004";
+    const TASKS: &str = "0190a000-0000-7000-8000-0000000b10c1";
+    const ROW: &str = "0190a000-0000-7000-8000-000000000a01";
+    const COLUMN: &str = "0190a000-0000-7000-8000-00000000c011";
+    const ANA: &str = "0190a000-0000-7000-8000-0000000000a1";
+
+    /// A property's `value` of the page, with `of` when given.
+    fn value(id: &str, of: Option<&str>) -> String {
+        let of = of.map_or_else(String::new, |of| format!(" of=\"{of}\""));
+        format!("<value doc=\"{DOC}\"{of} property=\"{id}\"/>")
+    }
+
+    fn user(id: &str) -> String {
+        format!("<user id=\"{id}\"/>")
+    }
+
+    fn column(id: &str) -> String {
+        format!("<column id=\"{id}\"/>")
+    }
+
+    /// The document `inner` spells in a version 1 root.
+    fn document(inner: &str) -> Expression {
+        let xml = if inner.is_empty() {
+            "<expression v=\"1\"/>".to_owned()
+        } else {
+            format!("<expression v=\"1\">{inner}</expression>")
+        };
+        read(&xml).unwrap_or_else(|error| panic!("{xml}: {error:?}"))
+    }
+
+    /// A property's DR-0070 name.
+    fn name(id: &str) -> String {
+        format!("v_{}_prop_{}", DOC.replace('-', "_"), id.replace('-', "_"))
+    }
+
+    fn column_rhai() -> String {
+        column_name(COLUMN)
+    }
+
+    /// The spike's condition: a chip, an old value, a list holding a user,
+    /// and a Rhai template holding a chip.
+    fn condition() -> String {
+        format!(
+            "{} != {} &amp;&amp; {}.contains({}) &amp;&amp; `Status: ${{{}}}` == &quot;Status: Done&quot;",
+            value(STATUS, None),
+            value(STATUS, Some("old")),
+            value(ASSIGNEES, None),
+            user(ANA),
+            value(STATUS, None)
+        )
+    }
+
+    /// The spike's text value: a chip, an old value, the escapes, and a
+    /// `code` holding a row's field.
+    fn shipped() -> String {
+        format!(
+            "<template>Shipped: {} (was {}) `q` ${{lit}} \\<code>row.{}</code></template>",
+            value(NOTES, None),
+            value(STATUS, Some("old")),
+            column(COLUMN)
+        )
+    }
+
+    /// A text value's escapes: a line feed first, a backtick, a literal
+    /// `${`, backslashes before nodes, a carriage return, a `$` before a
+    /// node, and a backslash before the closing backtick.
+    fn escapes() -> String {
+        format!(
+            "<template>\nfirst `q` ${{lit}} \\{} \\\\{}&#xD;\n${} end \\</template>",
+            value(NOTES, None),
+            value(STATUS, None),
+            value(NOTES, None)
+        )
+    }
+
+    /// The generation cases: name, document, and the For each's item.
+    #[allow(clippy::too_many_lines)]
+    fn generation_cases() -> Vec<(&'static str, String, Option<&'static str>)> {
+        let status = value(STATUS, None);
+        let col = column(COLUMN);
+        let chip = name(STATUS);
+        let added_chip = format!(
+            "added(v_{}_blk_{})",
+            DOC.replace('-', "_"),
+            TASKS.replace('-', "_")
+        );
+        vec![
+            ("a condition", condition(), None),
+            ("a text value with a template", shipped(), None),
+            (
+                "a text value of text only",
+                "<template>Done &quot;now&quot;\n\tok \\</template>".to_owned(),
+                None,
+            ),
+            ("the empty expression", String::new(), None),
+            ("an empty text value", "<template/>".to_owned(), None),
+            (
+                "Rhai that XML escapes",
+                format!(
+                    "{} &lt; 3 &amp;&amp; &quot;a&quot; != &quot;b&quot;&#xD;\n// done",
+                    value(PROGRESS, None)
+                ),
+                None,
+            ),
+            (
+                "text of two UTF-16 units before a node",
+                format!(
+                    "&quot;\u{1F600}&quot; + {} != &quot;\u{e9}&quot;",
+                    value(NOTES, None)
+                ),
+                None,
+            ),
+            (
+                "a value of each place, and the change's values",
+                format!(
+                    "[<value block=\"{TASKS}\" doc=\"{DOC}\"/>, <value block=\"{TASKS}\" doc=\"{DOC}\" field=\"checked\"/>, \
+                     <value block=\"{TASKS}\" doc=\"{DOC}\" row=\"{ROW}\"/>, \
+                     <value block=\"{TASKS}\" column=\"{COLUMN}\" doc=\"{DOC}\" row=\"{ROW}\"/>, \
+                     <value block=\"{TASKS}\" doc=\"{DOC}\" of=\"added\"/>, <value block=\"{TASKS}\" doc=\"{DOC}\" of=\"removed\"/>, \
+                     <value block=\"{TASKS}\" doc=\"{DOC}\" of=\"edited\"/>, {}]",
+                    value(STATUS, Some("old"))
+                ),
+                None,
+            ),
+            (
+                "a row's field after a dot",
+                format!("row.{col} == &quot;Open&quot;"),
+                None,
+            ),
+            (
+                "an item's fields in a For each",
+                format!(
+                    "<item field=\"checked\"/> &amp;&amp; <item field=\"label\" of=\"old\"/> != <item field=\"label\"/> \
+                     &amp;&amp; <item column=\"{COLUMN}\"/> != <item column=\"{COLUMN}\" of=\"old\"/>"
+                ),
+                Some("t"),
+            ),
+            (
+                "an item outside a For each",
+                "<item field=\"checked\"/> == true".to_owned(),
+                None,
+            ),
+            (
+                "a text value with an item and code",
+                format!(
+                    "<template>Task <item field=\"label\"/>: <code>{} + 1</code></template>",
+                    value(PROGRESS, None)
+                ),
+                Some("t"),
+            ),
+            ("a text value's escapes", escapes(), None),
+            // The exact-range rule (FR-AUTO-212, FR-AUTO-213).
+            (
+                "a node joined to a name before it",
+                format!("x{status} == 1"),
+                None,
+            ),
+            (
+                "a node joined to a name after it",
+                format!("{status}1 == 1"),
+                None,
+            ),
+            (
+                "a column after a dot, and one not",
+                format!("row.{col} + {col}"),
+                None,
+            ),
+            (
+                "a node in a Rhai template's code, in its text, in a string, and in a comment",
+                format!(
+                    "`${{{status}}}` + `a {status}` + &quot;{status}&quot; /* {} */ + 1",
+                    user(ANA)
+                ),
+                None,
+            ),
+            (
+                "text spelling each node",
+                format!(
+                    "{chip} + row.{} + user(&quot;{ANA}&quot;) + old({status}) + {added_chip} + user(status) + x.user(&quot;{ANA}&quot;)",
+                    column_rhai()
+                ),
+                None,
+            ),
+            (
+                "an item joined to what is beside it",
+                "x.<item field=\"checked\"/> + 1<item field=\"label\"/> + <item field=\"label\"/>y"
+                    .to_owned(),
+                Some("t"),
+            ),
+        ]
+    }
+
+    /// The import cases: name, Rhai, the For each's item, and whether a
+    /// template is asked for.
+    fn import_cases() -> Vec<(&'static str, String, Option<&'static str>, bool)> {
+        let s = name(STATUS);
+        let col = column_rhai();
+        let condition = generate(&document(&condition()), None).rhai;
+        let shipped = generate(&document(&shipped()), None).rhai;
+        let escapes = generate(&document(&escapes()), None).rhai;
+        vec![
+            ("a condition's generated Rhai", condition, None, false),
+            (
+                "a chip in a string and a comment, a method user, and old with a space",
+                format!(
+                    "{s} == \"{s}\" /* {s} */ && x.user(\"{ANA}\") == user(\"{ANA}\") && old ({s}) == 1"
+                ),
+                None,
+                false,
+            ),
+            (
+                "an item's fields in a For each",
+                format!("t.checked && old(t.label) != t.label && t.{col} != old(t.{col})"),
+                Some("t"),
+                false,
+            ),
+            (
+                "an item's fields spelled otherwise stay text",
+                "t . checked && t.checkedx && x.t.label && old (t.label)".to_owned(),
+                Some("t"),
+                false,
+            ),
+            (
+                "an item's fields outside a For each",
+                format!("t.checked && t.{col}"),
+                None,
+                false,
+            ),
+            (
+                "a chip whose field the format cannot hold stays text",
+                format!(
+                    "v_{}_blk_{}_f_1st",
+                    DOC.replace('-', "_"),
+                    TASKS.replace('-', "_")
+                ),
+                None,
+                false,
+            ),
+            ("a text value's generated Rhai", shipped, None, true),
+            ("a text value's escapes, generated", escapes, None, true),
+            (
+                "a string literal",
+                "\"Done \\\"now\\\"\\n\\tok \\\\\"".to_owned(),
+                None,
+                true,
+            ),
+            (
+                "a template of text only",
+                "  `a ``b`` \\${c}`  ".to_owned(),
+                None,
+                true,
+            ),
+            (
+                "a template as Rhai reads its line breaks",
+                format!("`\r\nfirst\r\nsecond ${{{s}}}`"),
+                None,
+                true,
+            ),
+            (
+                "a template with an item and code",
+                format!("`Task ${{t.label}}: ${{{s} + 1}} ${{\"\\\\\"}}x`"),
+                Some("t"),
+                true,
+            ),
+            (
+                "two templates are no template",
+                format!("`a` + {s}"),
+                None,
+                true,
+            ),
+            (
+                "an escape generation never writes",
+                "\"\\x41\"".to_owned(),
+                None,
+                true,
+            ),
+            ("an empty interpolation", "`a ${}`".to_owned(), None, true),
+            ("a template not closed", "`a ${b}".to_owned(), None, true),
+            ("code is no template", s, None, true),
+            (
+                "a character XML forbids",
+                "1 +\u{1} 2".to_owned(),
+                None,
+                false,
+            ),
+            (
+                "a character XML forbids, in a template",
+                "`a\u{b}`".to_owned(),
+                None,
+                true,
+            ),
+        ]
+    }
+
+    fn problem_kind(kind: ProblemKind) -> String {
+        match kind {
+            ProblemKind::NothingRead => "nothing-read".to_owned(),
+            ProblemKind::ItemOutsideForEach => "item-outside-for-each".to_owned(),
+            ProblemKind::Spelled(Spelled::Value) => "spelled-value".to_owned(),
+            ProblemKind::Spelled(Spelled::Column) => "spelled-column".to_owned(),
+            ProblemKind::Spelled(Spelled::User) => "spelled-user".to_owned(),
+            ProblemKind::Spelled(Spelled::Call(call)) => format!("spelled-call-{call}"),
+        }
+    }
+
+    fn node_kind(kind: NodeKind) -> &'static str {
+        match kind {
+            NodeKind::Value => "value",
+            NodeKind::Column => "column",
+            NodeKind::User => "user",
+            NodeKind::Item => "item",
+        }
+    }
+
+    /// The vectors, as `tests/document-vectors.json` holds them: what
+    /// generation and import give for each case.
+    fn vectors() -> Json {
+        let generation: Vec<Json> = generation_cases()
+            .into_iter()
+            .map(|(case, inner, item)| {
+                let document = document(&inner);
+                let generated = generate(&document, item);
+                json!({
+                    "name": case,
+                    "xml": write(&document),
+                    "item": item,
+                    "rhai": generated.rhai,
+                    "spans": generated.spans.iter().map(|span| json!([
+                        span.rhai.start, span.rhai.end, span.positions.start, span.positions.end,
+                        if span.linear { "linear" } else { "whole" }
+                    ])).collect::<Vec<_>>(),
+                    "nodes": generated.nodes.iter().map(|node| json!({
+                        "kind": node_kind(node.kind),
+                        "position": node.position,
+                        "rhai": [node.rhai.start, node.rhai.end],
+                    })).collect::<Vec<_>>(),
+                    "problems": generated.problems().iter().map(|problem| json!({
+                        "from": problem.from,
+                        "to": problem.to,
+                        "kind": problem_kind(problem.kind),
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let import: Vec<Json> = import_cases()
+            .into_iter()
+            .map(|(case, rhai, item, template)| {
+                let outcome = if template {
+                    import_template(&rhai, item)
+                        .map(|document| document.map(|document| write(&document)))
+                } else {
+                    import(&rhai, item).map(|document| Some(write(&document)))
+                };
+                let mut entry =
+                    json!({ "name": case, "rhai": rhai, "item": item, "template": template });
+                match outcome {
+                    Ok(xml) => entry["xml"] = json!(xml),
+                    Err(forbidden) => entry["forbidden"] = json!(forbidden.at),
+                }
+                entry
+            })
+            .collect();
+        json!({
+            "about": "DR-0074 package E1's shared vectors, pinning positions for packages E2 and E3: for each document (its canonical XML, read in a For each whose item is named item, or outside one), the Rhai it generates, its span map (each entry [rhai from, rhai to, position from, position to, linear or whole], the Rhai in UTF-16 units, positions as ProseMirror counts the field's document), its nodes (position, and the range of the Rhai that is its own), and the problems of the two-way exact-range rule (FR-AUTO-212, FR-AUTO-213), in positions; and for each Rhai text pasted, as code or as a text value (template), the document it imports as (its canonical XML; null when it is no template), or where the first character XML forbids is (FR-AUTO-220). Written by crates/planrs-automation/src/dsl/service/document.rs: UPDATE_DOCUMENT_VECTORS=1 scripts/cargo test -p planrs-automation --lib document::tests.",
+            "generation": generation,
+            "import": import,
+        })
+    }
+
+    /// JSON as the vectors are written: two spaces, each entry of an
+    /// array of spans, nodes, or problems on one line.
+    fn vectors_text(value: &Json) -> String {
+        fn write_value(out: &mut String, value: &Json, indent: usize, compact: bool) {
+            let pad = |out: &mut String, depth: usize| {
+                out.push('\n');
+                out.push_str(&"  ".repeat(depth));
+            };
+            match value {
+                _ if compact => out.push_str(&value.to_string()),
+                Json::Object(object) if !object.is_empty() => {
+                    out.push('{');
+                    for (index, (key, item)) in object.iter().enumerate() {
+                        if index > 0 {
+                            out.push(',');
+                        }
+                        pad(out, indent + 1);
+                        let _ = write!(out, "{}: ", Json::from(key.as_str()));
+                        let compact = matches!(key.as_str(), "spans" | "nodes" | "problems");
+                        if compact && item.as_array().is_some_and(|items| !items.is_empty()) {
+                            out.push('[');
+                            for (index, entry) in item.as_array().into_iter().flatten().enumerate()
+                            {
+                                if index > 0 {
+                                    out.push(',');
+                                }
+                                pad(out, indent + 2);
+                                write_value(out, entry, indent + 2, true);
+                            }
+                            pad(out, indent + 1);
+                            out.push(']');
+                        } else {
+                            write_value(out, item, indent + 1, false);
+                        }
+                    }
+                    pad(out, indent);
+                    out.push('}');
+                }
+                Json::Array(items) if !items.is_empty() => {
+                    out.push('[');
+                    for (index, item) in items.iter().enumerate() {
+                        if index > 0 {
+                            out.push(',');
+                        }
+                        pad(out, indent + 1);
+                        write_value(out, item, indent + 1, false);
+                    }
+                    pad(out, indent);
+                    out.push(']');
+                }
+                other => out.push_str(&other.to_string()),
+            }
+        }
+        let mut out = String::new();
+        write_value(&mut out, value, 0, false);
+        out.push('\n');
+        out
+    }
+
+    const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/document-vectors.json");
+
+    // DR-0074 package E1: the shared vectors are what generation, the
+    // span map, the two-way check, and import give, every case of them
+    // (`UPDATE_DOCUMENT_VECTORS=1` writes them).
+    #[test]
+    fn the_vectors_are_what_the_crate_gives() {
+        let text = vectors_text(&vectors());
+        if std::env::var_os("UPDATE_DOCUMENT_VECTORS").is_some_and(|value| value == "1") {
+            std::fs::write(VECTORS, &text).unwrap();
+        }
+        let stored = std::fs::read_to_string(VECTORS).unwrap();
+        assert!(
+            stored == text,
+            "tests/document-vectors.json differs from what the crate gives (UPDATE_DOCUMENT_VECTORS=1 writes it)"
+        );
+        // Each span map covers its Rhai, in order, without a gap.
+        for case in vectors()["generation"].as_array().unwrap() {
+            let mut at = 0;
+            for span in case["spans"].as_array().unwrap() {
+                assert_eq!(span[0], at, "{}", case["name"]);
+                at = span[1].as_u64().unwrap();
+            }
+            let units = case["rhai"].as_str().unwrap().encode_utf16().count();
+            assert_eq!(at, units as u64, "{}", case["name"]);
+        }
+    }
+
+    /// The types the documents give each value the tests' documents name.
+    fn env() -> Env {
+        Env::from([
+            (name(STATUS), Type::String),
+            (name(NOTES), Type::String),
+            (name(PROGRESS), Type::Integer),
+            (
+                name(ASSIGNEES),
+                Type::List {
+                    item: Some(Box::new(Type::User)),
+                },
+            ),
+            (
+                "row".to_owned(),
+                Type::Record {
+                    fields: BTreeMap::from([(column_rhai(), Type::String)]),
+                },
+            ),
+        ])
+    }
+
+    fn rewritten(rhai: &str, env: &Env) -> Rewrite {
+        rewrite(rhai, env, &crate::plugins::catalog())
+    }
+
+    fn values() -> Vec<(String, Json)> {
+        vec![
+            (name(STATUS), json!("Done")),
+            (name(NOTES), json!("N")),
+            (name(PROGRESS), json!(40)),
+            (name(ASSIGNEES), json!([ANA])),
+            ("row".to_owned(), json!({ column_rhai(): "Blocked" })),
+        ]
+    }
+
+    /// Runs generated Rhai as a run does: `to_run`'s rewrite, then the
+    /// engine with every value of `env` bound.
+    fn run(rhai: &str, env: &Env) -> Result<Json, String> {
+        let values = values();
+        let rewritten = rewritten(rhai, env);
+        let ast = engine::compile(
+            &Bindings::names(values.iter().map(|(name, _)| name.as_str())),
+            &rewritten.text,
+        )?;
+        let mut bindings = Bindings::values(
+            values
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone(), env[name].clone())),
+            NOON,
+            &json!({ "kind": "schedule", "handle": "" }),
+            (json!({}), Type::Dict),
+        )?;
+        engine::run_budget(|| engine::evaluate(&mut bindings, &ast))
+    }
+
+    // DR-0074 decision 4 (the spike's (a)): a document generates Rhai the
+    // checker accepts and the engine runs, a text value's escapes read as
+    // Rhai reads them, and one document gives one Rhai.
+    #[test]
+    fn generated_rhai_is_checked_and_run() {
+        let env = env();
+        let condition = generate(&document(&condition()), None);
+        let s = name(STATUS);
+        let a = name(ASSIGNEES);
+        assert_eq!(
+            condition.rhai,
+            format!(
+                "{s} != old({s}) && {a}.contains(user(\"{ANA}\")) && `Status: ${{{s}}}` == \"Status: Done\""
+            )
+        );
+        let checked = check(&condition.rhai, &env, Some(&Type::Boolean));
+        assert_eq!(checked.diagnostics, []);
+        assert!(checked.understood);
+        assert_eq!(run(&condition.rhai, &env), Ok(json!(true)));
+
+        let shipped_doc = document(&shipped());
+        let shipped = generate(&shipped_doc, None);
+        let n = name(NOTES);
+        let col = column_rhai();
+        assert_eq!(
+            shipped.rhai,
+            format!(
+                "`Shipped: ${{{n}}} (was ${{old({s})}}) ``q`` \\${{lit}} ${{\"\\\\\"}}${{row.{col}}}`"
+            )
+        );
+        let checked = check(&shipped.rhai, &env, Some(&Type::String));
+        assert_eq!(checked.diagnostics, []);
+        assert_eq!(
+            run(&shipped.rhai, &env),
+            Ok(json!("Shipped: N (was ) `q` ${lit} \\Blocked"))
+        );
+
+        // Text only: a string literal.
+        let plain = generate(
+            &document("<template>Done &quot;now&quot;\n\tok \\</template>"),
+            None,
+        );
+        assert_eq!(plain.rhai, "\"Done \\\"now\\\"\\n\\tok \\\\\"");
+        assert_eq!(run(&plain.rhai, &env), Ok(json!("Done \"now\"\n\tok \\")));
+
+        // Every escape of a template's text reads back as the text: a line
+        // feed first, a carriage return before a line feed, backslashes
+        // before nodes, a `$` before one, a backslash at the end.
+        let escapes = generate(&document(&escapes()), None);
+        assert_eq!(
+            run(&escapes.rhai, &env),
+            Ok(json!("\nfirst `q` ${lit} \\N \\\\Done\r\n$N end \\"))
+        );
+        // Each text of one character that Rhai's template reads apart,
+        // before a node, after it, and alone.
+        for text in [
+            "\\", "\\\\", "$", "`", "\r", "\n", "\r\n", "${", "\\${", "$${", "\\\r", "\n\\",
+        ] {
+            let spelled = text.replace('&', "&amp;").replace('\r', "&#xD;");
+            for (inner, expected) in [
+                (
+                    format!("<template>{spelled}{}</template>", value(NOTES, None)),
+                    format!("{text}N"),
+                ),
+                (
+                    format!("<template>{}{spelled}</template>", value(NOTES, None)),
+                    format!("N{text}"),
+                ),
+                (
+                    format!(
+                        "<template>{spelled}{}{spelled}</template>",
+                        value(NOTES, None)
+                    ),
+                    format!("{text}N{text}"),
+                ),
+                (format!("<template>{spelled}</template>"), text.to_owned()),
+            ] {
+                let generated = generate(&document(&inner), None);
+                assert_eq!(
+                    run(&generated.rhai, &env),
+                    Ok(json!(expected)),
+                    "{inner:?} → {}",
+                    generated.rhai
+                );
+            }
+        }
+        // One document, one Rhai.
+        assert_eq!(generate(&shipped_doc, None), shipped);
+    }
+
+    /// The problems the checker finds in a document's Rhai, in positions.
+    fn checked_positions(
+        inner: &str,
+        env: &Env,
+        expected: Option<&Type>,
+    ) -> Vec<(Range<usize>, Severity)> {
+        let generated = generate(&document(inner), None);
+        check(&generated.rhai, env, expected)
+            .diagnostics
+            .iter()
+            .map(|diagnostic| {
+                (
+                    generated.positions(diagnostic.from..diagnostic.to),
+                    diagnostic.severity,
+                )
+            })
+            .collect()
+    }
+
+    /// A run's error, and the positions it lands on (DR-0074 decision 9):
+    /// Rhai's line and character in the text the run compiled, the
+    /// character of the generated Rhai it comes from through `to_run`'s
+    /// rewrite, its UTF-16 offset, then the span map. E2 keeps Rhai's
+    /// position instead of parsing it from the message.
+    fn error_positions(generated: &Generated, env: &Env) -> (String, Range<usize>) {
+        let rewritten = rewritten(&generated.rhai, env);
+        let error = run(&generated.rhai, env).unwrap_err();
+        let (line, column) = error
+            .rsplit_once("(line ")
+            .and_then(|(_, place)| place.trim_end_matches(')').split_once(", position "))
+            .and_then(|(line, column)| {
+                Some((line.parse::<usize>().ok()?, column.parse::<usize>().ok()?))
+            })
+            .unwrap_or_else(|| panic!("no place in {error:?}"));
+        let ran: Vec<char> = rewritten.text.chars().collect();
+        let mut index = 0;
+        let mut at = (1, 1);
+        while index < ran.len() && at != (line, column) {
+            at = if ran[index] == '\n' {
+                (at.0 + 1, 1)
+            } else {
+                (at.0, at.1 + 1)
+            };
+            index += 1;
+        }
+        let written = rewritten.written_at(index);
+        let chars = Chars::new(&generated.rhai);
+        let units = chars.offset(written)..chars.offset(written + 1);
+        (error, generated.positions(units))
+    }
+
+    // DR-0074 decisions 3, 4, and 9 (the spike's (b)): a problem in text
+    // lands on its characters, one at a node on the node, one inside a
+    // template's `code` on what it holds; a run's error lands too.
+    #[test]
+    fn problems_and_errors_land_on_the_document() {
+        let env = env();
+        // " > 0 && " is positions 2–10, so `1 - "a"` is 10–17.
+        let in_text = format!(
+            "{} &gt; 0 &amp;&amp; 1 - &quot;a&quot; &gt; 0",
+            value(PROGRESS, None)
+        );
+        assert_eq!(
+            checked_positions(&in_text, &env, None),
+            [(10..17, Severity::Error)]
+        );
+        // A missing value at its node, 1–2.
+        let gone = "0190a000-0000-7000-8000-00000000ffff";
+        let missing = format!("{} == &quot;a&quot;", value(gone, None));
+        assert_eq!(
+            checked_positions(&missing, &env, None),
+            [(1..2, Severity::Error)]
+        );
+        // A node with the text around it: both, 1–6.
+        let at_node = format!("{} * 2", value(STATUS, None));
+        assert_eq!(
+            checked_positions(&at_node, &env, Some(&Type::Integer)),
+            [(1..6, Severity::Error)]
+        );
+        // Inside a template's `code`: the column at 37, inside the code at
+        // 32–39; the chips at 10 and 17; the template's content 38, 40 with
+        // its edges.
+        let shipped = generate(&document(&shipped()), None);
+        let nodes: Vec<usize> = shipped.nodes.iter().map(|node| node.position).collect();
+        assert_eq!(nodes, [10, 17, 37]);
+        assert_eq!(
+            shipped.spans.last().map(|span| span.positions.end),
+            Some(40)
+        );
+        let edges: Vec<Range<usize>> = shipped
+            .spans
+            .iter()
+            .filter(|span| matches!(&shipped.rhai[span.rhai.clone()], "${" | "}"))
+            .map(|span| span.positions.clone())
+            .collect();
+        assert_eq!(edges, [32..33, 38..39]);
+        let mut no_column = env.clone();
+        no_column.insert(
+            "row".to_owned(),
+            Type::Record {
+                fields: BTreeMap::new(),
+            },
+        );
+        let found = check(&shipped.rhai, &no_column, None);
+        let mapped: Vec<Range<usize>> = found
+            .diagnostics
+            .iter()
+            .map(|diagnostic| shipped.positions(diagnostic.from..diagnostic.to))
+            .collect();
+        assert_eq!(mapped, vec![37..38]);
+        // The condition's nodes, as the web spike's editor counts them.
+        let condition = generate(&document(&condition()), None);
+        let nodes: Vec<usize> = condition.nodes.iter().map(|node| node.position).collect();
+        assert_eq!(nodes, [1, 6, 11, 22, 39]);
+        assert_eq!(
+            condition.spans.last().map(|span| span.positions.end),
+            Some(60)
+        );
+
+        // A run's error: Rhai points at the index `5`, and " > [1, 2][5]"
+        // starts at position 2.
+        let failing = generate(
+            &document(&format!("{} &gt; [1, 2][5]", value(PROGRESS, None))),
+            None,
+        );
+        assert_eq!(rewritten(&failing.rhai, &env).text, failing.rhai);
+        let (error, at) = error_positions(&failing, &env);
+        assert_eq!(at, 12..13, "{error}");
+        // On a second line, after a character of two UTF-16 units, and
+        // after the `truthy(` `to_run` writes: the `/` is UTF-16 unit 22 of
+        // the text, which starts at position 2.
+        let failing = generate(
+            &document(&format!(
+                "{} &amp;&amp;\n  &quot;\u{1F600}&quot; != &quot;&quot; &amp;&amp; 1 / 0 &gt; 0",
+                value(NOTES, None)
+            )),
+            None,
+        );
+        assert!(rewritten(&failing.rhai, &env).text.starts_with("truthy("));
+        let (error, at) = error_positions(&failing, &env);
+        assert!(error.contains("(line 2, "), "{error}");
+        assert_eq!(at, 24..25, "{error}");
+    }
+
+    // DR-0074 decision 4, FR-AUTO-212, FR-AUTO-213: nodes and code agree
+    // both ways, exactly.
+    #[test]
+    fn nodes_and_code_agree_exactly() {
+        let problems = |inner: &str, item: Option<&str>| -> Vec<(Range<usize>, ProblemKind)> {
+            generate(&document(inner), item)
+                .problems()
+                .into_iter()
+                .map(|problem| (problem.from..problem.to, problem.kind))
+                .collect()
+        };
+        let status = value(STATUS, None);
+        let col = column(COLUMN);
+        for (_, inner, item) in generation_cases().into_iter().take(13) {
+            let expected: &[(Range<usize>, ProblemKind)] =
+                if inner.starts_with("<item field=\"checked\"/> == true") {
+                    &[(1..2, ProblemKind::ItemOutsideForEach)]
+                } else {
+                    &[]
+                };
+            assert_eq!(problems(&inner, item), expected, "{inner}");
+        }
+        // Joined to a name before it, or after it.
+        assert_eq!(
+            problems(&format!("x{status} == 1"), None),
+            [(2..3, ProblemKind::NothingRead)]
+        );
+        assert_eq!(
+            problems(&format!("{status}1 == 1"), None),
+            [(1..2, ProblemKind::NothingRead)]
+        );
+        assert_eq!(
+            problems(&format!("x.{status}"), None),
+            [(3..4, ProblemKind::NothingRead)]
+        );
+        // A column after a `.`, and one not.
+        assert_eq!(
+            problems(&format!("row.{col} + {col}"), None),
+            [(9..10, ProblemKind::NothingRead)]
+        );
+        // In a Rhai template's code it is read; in its text, a string, or
+        // a comment, it is not.
+        assert_eq!(
+            problems(
+                &format!(
+                    "`${{{status}}}` + `a {status}` + &quot;{status}&quot; /* {} */ + 1",
+                    user(ANA)
+                ),
+                None
+            ),
+            [
+                (13..14, ProblemKind::NothingRead),
+                (19..20, ProblemKind::NothingRead),
+                (25..26, ProblemKind::NothingRead),
+            ]
+        );
+        // Text spelling a node, and `old(` typed around a picked value.
+        let spelled = problems(
+            &format!(
+                "{} + user(&quot;{ANA}&quot;) + old({status}) + user(status) + x.user(&quot;{ANA}&quot;)",
+                name(STATUS)
+            ),
+            None,
+        );
+        let kinds: Vec<ProblemKind> = spelled.iter().map(|(_, kind)| *kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ProblemKind::Spelled(Spelled::Value),
+                ProblemKind::Spelled(Spelled::User),
+                ProblemKind::Spelled(Spelled::Call("old")),
+                ProblemKind::Spelled(Spelled::Call("user")),
+                ProblemKind::Spelled(Spelled::Call("user")),
+            ]
+        );
+        // The chip's name is 80 characters, from position 1; `user("…")`
+        // 44 at 84; `old(`, the node, and `)` cover 131–137.
+        assert_eq!(spelled[0].0, 1..81);
+        assert_eq!(spelled[1].0, 84..128);
+        assert_eq!(spelled[2].0, 131..137);
+        // An item joined to what is beside it.
+        assert_eq!(
+            problems(
+                "x.<item field=\"checked\"/> + 1<item field=\"label\"/> + <item field=\"label\"/>y",
+                Some("t")
+            ),
+            [
+                (3..4, ProblemKind::NothingRead),
+                (8..9, ProblemKind::NothingRead),
+                (12..13, ProblemKind::NothingRead),
+            ]
+        );
+    }
+
+    // DR-0074 decision 6, FR-AUTO-209: the generated Rhai of every
+    // document whose nodes agree with it imports as the document, and
+    // Rhai imports as a document that generates it unchanged.
+    #[test]
+    fn import_gives_the_document_back() {
+        for (case, inner, item) in generation_cases() {
+            let document = document(&inner);
+            let generated = generate(&document, item);
+            if !generated.problems().is_empty() {
+                continue;
+            }
+            let imported = if matches!(document, Expression::Template(_)) {
+                import_template(&generated.rhai, item).unwrap()
+            } else {
+                Some(import(&generated.rhai, item).unwrap())
+            };
+            assert_eq!(imported, Some(document), "{case}: {}", generated.rhai);
+        }
+        for (case, rhai, item, template) in import_cases() {
+            if template {
+                continue;
+            }
+            if let Ok(imported) = import(&rhai, item) {
+                assert_eq!(generate(&imported, item).rhai, rhai, "{case}");
+            }
+        }
+        // FR-AUTO-220: refused, not stripped, where the character is.
+        assert_eq!(
+            import("a\u{1F600}\u{1}b", None),
+            Err(Forbidden {
+                character: '\u{1}',
+                at: 3
+            })
+        );
+        assert_eq!(
+            import_template("`\u{FFFE}`", None).map(|_| ()),
+            Err(Forbidden {
+                character: '\u{FFFE}',
+                at: 1
+            })
+        );
+    }
+
+    // DR-0074 decision 5, FR-AUTO-211: the limits are counted on the
+    // document; Rhai's own nesting limit still applies to its Rhai.
+    #[test]
+    fn the_limits_count_the_document() {
+        let listed = |count: usize, separator: &str, open: &str, close: &str| {
+            let values: Vec<String> = (0..count).map(|_| value(PROGRESS, None)).collect();
+            document(&format!("{open}{}{close}", values.join(separator)))
+        };
+        let list = listed(64, ", ", "[", "].count()");
+        assert_eq!((list.text_bytes(), list.nodes()), (136, 64));
+        assert_eq!(within_limits(&list), Ok(()));
+        let generated = generate(&list, None);
+        assert!(generated.rhai.len() > 2 * crate::MAX_EXPRESSION_BYTES);
+        assert_eq!(
+            check(&generated.rhai, &env(), Some(&Type::Integer)).diagnostics,
+            []
+        );
+        assert_eq!(
+            within_limits(&listed(65, ", ", "[", "].count()")),
+            Err(Limit::Nodes { count: 65 })
+        );
+        let text = document(&"x".repeat(MAX_TEXT_BYTES));
+        assert_eq!(within_limits(&text), Ok(()));
+        assert_eq!(
+            within_limits(&document(&format!(
+                "{}\u{e9}",
+                "x".repeat(MAX_TEXT_BYTES - 1)
+            ))),
+            Err(Limit::Text { bytes: 2_049 })
+        );
+        // A `code` counts as a node, beside what it holds.
+        let code = document(&format!(
+            "<template>a<code>{} + 1</code></template>",
+            value(PROGRESS, None)
+        ));
+        assert_eq!((code.text_bytes(), code.nodes()), (5, 2));
+        // 64 values joined by 63 `+` are refused by Rhai's nesting limit.
+        let sum = generate(&listed(64, " + ", "", ""), None);
+        let found = check(&sum.rhai, &env(), Some(&Type::Integer)).diagnostics;
+        assert_eq!(
+            found
+                .iter()
+                .map(|diagnostic| diagnostic.message.as_str())
+                .collect::<Vec<_>>(),
+            ["Expression exceeds maximum complexity"]
+        );
+        // The Rhai of the largest document stays within decision 4's bound:
+        // twice the text and 180 bytes a node.
+        let largest = document(&format!(
+            "{}{}",
+            "&quot;".repeat(MAX_TEXT_BYTES - 64 * 3),
+            format!(
+                "<value block=\"{TASKS}\" column=\"{COLUMN}\" doc=\"{DOC}\" of=\"edited\" row=\"{ROW}\"/> + "
+            )
+            .repeat(64)
+        ));
+        assert_eq!(within_limits(&largest), Ok(()));
+        let generated = generate(&largest, None);
+        assert!(generated.rhai.len() <= 2 * largest.text_bytes() + 180 * largest.nodes());
+    }
+}

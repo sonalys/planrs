@@ -1,0 +1,36 @@
+{
+  "content": [
+    {
+      "content": [
+        {
+          "attrs": {
+            "block": "0190a000-0000-7000-8000-0000000b10c1",
+            "column": null,
+            "doc": "0190a000-0000-7000-8000-00000000d0c1",
+            "field": null,
+            "of": null,
+            "property": null,
+            "row": null
+          },
+          "type": "value"
+        },
+        {
+          "text": ".filter(|r| r.",
+          "type": "text"
+        },
+        {
+          "attrs": {
+            "id": "0190a000-0000-7000-8000-00000000c011"
+          },
+          "type": "column"
+        },
+        {
+          "text": " == \"Open\")",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    }
+  ],
+  "type": "doc"
+}

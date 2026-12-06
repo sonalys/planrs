@@ -618,11 +618,14 @@ A spike on this branch, tests only and marked as such, with the crate's
 own checker, scanner, and engine and a Tiptap editor:
 `crates/planrs-automation/src/dsl/service/document_spike.rs` (a document
 type, a canonical XML writer and a reader of what it writes, generation
-with a span map, and import over `scan`; four tests) and
+with a span map, and import over `scan`; four tests), which package E1
+deleted, its cases taken over by `dsl/service/document.rs`'s tests and
+the shared vectors (`tests/document-vectors.json`), and
 `web/src/lib/components/automations/expressionDocument.spike.test.ts`
 (the field's schema under the format's names and a stand-in for the
-core's ProseMirror mapping; seven tests). Run them with
-`scripts/cargo test -p planrs-automation --lib document_spike` and
+core's ProseMirror mapping; seven tests), which E3 deletes. Run E1's
+with `scripts/cargo test -p planrs-automation --lib document::tests` and
+the web spike's with
 `cd web && bun run test src/lib/components/automations/expressionDocument.spike.test.ts`.
 The design holds; nothing the spike found asks for another one.
 
@@ -711,6 +714,96 @@ The design holds; nothing the spike found asks for another one.
   `value`: the canonical form's rule (decision 2) is needed for import's
   round trip, and holds.
 
+## Settled with package E1
+
+Package E1 landed dark: the expression format in `planrs-richtext`
+(`src/expression/`, the XML layer `src/xml_layer.rs` shared with the
+rich-text format, whose fixtures did not change a byte), its fixtures
+(`fixtures/expression/v1/`, checked by `scripts/check-fixtures.sh`, not
+append-only until E4), and in `planrs-automation` generation, the span
+map, the limits, the two-way check, and import (`dsl/service/document.rs`),
+with the scanner's new kinds. Nothing calls them yet; users see no change.
+What it settled:
+
+- **The shape-1 interim is dropped** (the user's decision, after E0):
+  legacy data is reseeded, so only the final result counts. Import
+  serves a paste and the lifting of text as the writer types, never a
+  stored shape-1 automation; E3 and E4 move straight to stored documents
+  (shape 2), with no shape-1 round trip at the field's edge; DR-0070's
+  "Rust reads both stored shapes until package 6" no longer applies; old
+  automations are reset by the reseed. The packages' text above still
+  describes the interim, and is read with this note.
+- **WASM exports wait for E2**, as its bullet lists them; E1 exports
+  none.
+- **The fixtures' layout.** `.xml`, `.meta.json` (`reads`: `document`,
+  `newer`, or `damaged`; `canonical`), and for a document `.tree.json`,
+  `.canonical.xml`, and `.pm.json`, which takes the place of
+  `.stored.json`: an expression has no Yjs tree, and is stored as its
+  canonical XML (decision 8). The tree's JSON writes each node as its
+  attributes (`{ "value": { "doc": …, "property": … } }`), the shape a
+  target is stored in. A fixture's name says what it covers (`tolerated-`,
+  `newer-`, `damaged-`, `literal-` for a string that is no document at
+  all, which is damaged), and a test holds each to it.
+- **Whitespace beside a `template` is damaged.** Text is content
+  everywhere (decision 2), so a line break before or after a `template`
+  is code beside it, and the document reads as damaged.
+- **What is not understood, in order.** Malformed XML, a character XML
+  forbids, and a root other than `expression` are damaged; a well-formed
+  `expression` whose `v` is not `1`, or that holds anywhere an element or
+  an attribute version 1 does not list, is newer; a missing `v`, an
+  element where the format does not allow it, and an attribute missing,
+  in a wrong combination, or wrong are damaged. A name the shared lexer
+  does not read (a `:`, a non-ASCII name) is malformed.
+- **Rhai's templates read two more characters apart.** Running every
+  escape through Rhai's own tokenizer found that it drops a carriage
+  return before a line feed, and a line break right after a template's
+  opening backtick. Generation writes a carriage return in a template's
+  text as `${"\r"}`, and a line feed first as `${"\n"}`; a `\` right
+  before any interpolation (a node, a `code`, or one of these) is written
+  `${"\\"}`, so a run of backslashes before a node is too. Each escape is
+  whole, one position for one character. Import reads the three
+  interpolations back as text, and a template's raw text as Rhai reads
+  it. The Rhai is therefore at most seven times the text (not twice),
+  and 180 bytes a node beside the For each item's name: still linear.
+- **The scanner reports every call** of `old`, `added`, `removed`,
+  `edited`, and `user`, a method's and a `!` call's too, from its name to
+  past its `(`: a change's call as a chip's when written exactly around a
+  value chip, a call of `user` with the user's id when written exactly
+  `user("<id>")` not after a `.`. So `x.user("…")` and `user(status)` in
+  code are problems (`FR-AUTO-213`). `analysis.rs` still refuses only
+  what it refused before (a value chip, a column chip, a call of `old`),
+  so stored automations behave as they did. The names in code come from
+  the same walk, with whether each follows a `.`.
+- **The two-way check, exactly.** A chip inside a change's call written
+  as text (`old(` typed around a picked value) is read: the `value` node
+  matches its chip, and only the call is the problem, at its place
+  (covering `old(`, the node, and `)`). An `item` must be its item's name
+  in code not after a `.`, a `.`, and the field's name or column chip
+  ending where the node ends (`old(` and `)` around it for `of="old"`);
+  outside a For each it generates `()` and is a problem at the node.
+  Text in a For each that spells an item's field (`t.checked`) is no
+  problem: the scanner reports no plain names, as decision 4 says, and
+  Rhai reads the same field; import lifts it.
+- **Nodes count `item`.** Decision 5's list omitted it; an `item` counts
+  as one node, as `value`, `column`, `user`, and `code` do.
+- **Import lifts only exact spellings**: `<item>.checked`,
+  `<item>.label`, and `<item>.<column chip>` with nothing between, and
+  `old(` right around one; a chip whose field the format cannot hold
+  (`_f_1st`) stays text. Asked for a template, it reads only what
+  generation writes: a string literal whose escapes are `\\ \" \n \r \t`,
+  or one Rhai template whose interpolations are not empty; anything else
+  (`\x41`, `${}`, two templates, code around one) is no template.
+- **One walk, measured.** The scanner counts the characters it walks
+  (`document::walked`, for the tests), so the tests hold import and the
+  two-way check to one walk of their text, and the reader's own count
+  (`read_work`) to a linear bound, without timing anything.
+- **Shared vectors** (`crates/planrs-automation/tests/document-vectors.json`,
+  written by the crate) pin, for E2 and E3, each document's Rhai, span
+  map, nodes' positions, and exact-range problems, and each paste's
+  import; the spike's positions (the condition's nodes at 1, 6, 11, 22,
+  and 39; the text value's at 10, 17, and 37, its `code` at 32–39, its
+  content 40) hold.
+
 ## Consequences
 
 - **Positive** — A value counts as a value, not as 80 bytes. Values are
@@ -775,15 +868,22 @@ The design holds; nothing the spike found asks for another one.
 
 ## Code anchors
 
-- To come in E1: `crates/planrs-richtext/src/expression/` (the format),
-  the XML layer shared with `src/xml.rs`, `fixtures/expression/v1/`;
+- Package E1: `crates/planrs-richtext/src/expression/` (the format: the
+  tree, the reader and the canonical writer, the tree's and the field's
+  JSON, `names.json`), `crates/planrs-richtext/src/xml_layer.rs` (the XML
+  layer shared with `src/xml.rs`), `fixtures/expression/v1/` (written by
+  `crates/planrs-richtext/tests/expression_fixtures.rs`, checked by
+  `scripts/check-fixtures.sh`), `crates/planrs-richtext/tests/expression.rs`;
   `crates/planrs-automation/src/dsl/service/document.rs` (generation, the
-  span map, limits, import), `scan.rs` (what import lifts, and the check
-  that nodes land in code).
+  span map, the limits, the two-way check, import),
+  `crates/planrs-automation/src/dsl/service/scan.rs` (the calls of
+  `added`, `removed`, `edited`, and `user`, and the names in code, in one
+  walk), `crates/planrs-automation/tests/document-vectors.json` (the
+  shared vectors), `tests/scan-vectors.json`, and `tests/robustness.rs`.
 - To come in E2–E4: `crates/planrs-automation/src/model.rs` (stored shape
   2's documents), `check.rs` and `complete.rs` (from documents), `run.rs`
   (run errors through the span map), `src/crdt.rs` `mod wasm`;
   `web/src/lib/components/automations/expressionEditor.ts` (the schema),
   `web/src/lib/models/expressionDocument.ts` (removed).
-- The spike: `crates/planrs-automation/src/dsl/service/document_spike.rs`
-  and `web/src/lib/components/automations/expressionDocument.spike.test.ts`.
+- The spike: `web/src/lib/components/automations/expressionDocument.spike.test.ts`
+  (E3 deletes it); the Rust spike went with E1.

@@ -1,0 +1,14 @@
+{
+  "content": [
+    {
+      "content": [
+        {
+          "text": "a > b && 'c'",
+          "type": "text"
+        }
+      ],
+      "type": "paragraph"
+    }
+  ],
+  "type": "doc"
+}

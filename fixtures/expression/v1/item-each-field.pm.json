@@ -1,0 +1,66 @@
+{
+  "content": [
+    {
+      "content": [
+        {
+          "attrs": {
+            "column": null,
+            "field": "checked",
+            "of": null
+          },
+          "type": "item"
+        },
+        {
+          "text": " && ",
+          "type": "text"
+        },
+        {
+          "attrs": {
+            "column": null,
+            "field": "label",
+            "of": "old"
+          },
+          "type": "item"
+        },
+        {
+          "text": " != ",
+          "type": "text"
+        },
+        {
+          "attrs": {
+            "column": null,
+            "field": "label",
+            "of": null
+          },
+          "type": "item"
+        },
+        {
+          "text": " && ",
+          "type": "text"
+        },
+        {
+          "attrs": {
+            "column": "0190a000-0000-7000-8000-00000000c011",
+            "field": null,
+            "of": null
+          },
+          "type": "item"
+        },
+        {
+          "text": " != ",
+          "type": "text"
+        },
+        {
+          "attrs": {
+            "column": "0190a000-0000-7000-8000-00000000c011",
+            "field": null,
+            "of": "old"
+          },
+          "type": "item"
+        }
+      ],
+      "type": "paragraph"
+    }
+  ],
+  "type": "doc"
+}

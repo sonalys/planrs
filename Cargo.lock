@@ -2915,6 +2915,7 @@ dependencies = [
  "chrono",
  "croner",
  "jiff 1.0.3",
+ "planrs-richtext",
  "rhai",
  "serde",
  "serde_json",

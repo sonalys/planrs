@@ -11,16 +11,16 @@
 //!   DSL types.
 //! - `scan`: the chips of an expression, names of ids only (`v_…`), and its
 //!   calls of `old`, found by their characters alone (DR-0070).
+//! - `document`: expressions as documents (DR-0074): the Rhai a document
+//!   generates with its span map, the limits, the two-way check of its
+//!   nodes, and the import of pasted Rhai.
 //! - `check`: types an expression and says what is wrong with it.
 //! - `complete`: what can be written at a cursor.
 
 mod catalog;
 mod check;
 mod complete;
-// The spike of DR-0074 (expressions stored as documents): tests only, to be
-// replaced by package E1.
-#[cfg(test)]
-mod document_spike;
+pub mod document;
 mod functions;
 mod lists;
 mod numbers;
