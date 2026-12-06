@@ -13,7 +13,14 @@ that value), decision 4 (the scanner also finds `added(`, `removed(`,
 `edited(`, and `old(<item>.<field>)`, which is no longer a problem),
 decision 5 (stored shape 2 holds rules with `on` headers in place of
 triggers), and decision 9 and package 4 (a rule's events are picked in its
-card; targets still pick values).
+card; targets still pick values). DR-0074 (proposed) would supersede
+decision 1's chip as a Rhai name in the stored text (a `value` node, the
+name kept only in generated Rhai), decision 4's scanner as the way values
+are derived (they come from nodes; the scanner stays for paste and
+import, and to check the generated Rhai), decision 10's text values stored as escaped Rhai (a `template`),
+and decision 12's chip byte counts (limits on the document), amend
+decision 5 (each expression of shape 2 a document, a target its node's
+attributes), and reorder packages 2–6.
 
 ## Context
 

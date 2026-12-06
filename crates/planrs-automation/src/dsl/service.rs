@@ -17,6 +17,10 @@
 mod catalog;
 mod check;
 mod complete;
+// The spike of DR-0074 (expressions stored as documents): tests only, to be
+// replaced by package E1.
+#[cfg(test)]
+mod document_spike;
 mod functions;
 mod lists;
 mod numbers;

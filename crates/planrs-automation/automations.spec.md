@@ -53,7 +53,12 @@ automation would be rules, each starting with an `on` header of events on
 the page's own values or of schedules, or one formula of assignments, with
 the change's values in scope only under a header on that value, is
 [DR-0071](../../docs/design/0071-automation-rules-and-scopes.md)
-(accepted; its requirements land with its packages).
+(accepted; its requirements land with its packages). Why an automation's
+expressions would be stored as documents of planrs's own expression
+format, Rhai text beside nodes for values and users, from which the Rhai
+to run is generated with a map of where each part came from, is
+[DR-0074](../../docs/design/0074-automation-expressions-are-documents.md)
+(proposed).
 
 ## Actors
 
@@ -865,6 +870,12 @@ the change's values in scope only under a header on that value, is
   picking one; a run given anything else (text that is no such id,
   nothing) shall give nothing rather than fail. A value of the automation
   named `user` stays a name (DR-0069).
+  *On acceptance of DR-0074's package E3 (`FR-AUTO-109`), a user picked in
+  the field is a `user` node of its document, which generates
+  `user("<id>")`; from package E4, a stored expression holds a user as a
+  `user` node (`FR-AUTO-206`), and `user("<id>")` written as text is
+  refused (`FR-AUTO-213`) and lifted into the node as it is typed
+  (`FR-AUTO-214`).*
 - **FR-AUTO-108** The system shall compare users by their id (`==`,
   `!=`, a list's `has`), and give every list `contains`, meaning `has`
   (`assignees.contains(user("<id>"))`, `!tags.contains("x")`); a value
@@ -892,6 +903,8 @@ the change's values in scope only under a header on that value, is
   than 2,048 bytes as written, a value written in place counting its own
   bytes, the system shall refuse it as one that cannot run (`FR-AUTO-007`)
   and name the part, before reading anything else of it (DR-0070).
+  *On acceptance of DR-0074's package E4, replaced by `FR-AUTO-211`: the
+  length is counted on the document, a node counting none of the bytes.*
 
 ### Users in the expression field (DR-0069)
 
@@ -906,12 +919,17 @@ the text (`FR-AUTO-107`).
   shall show the user as a mention, as a page shows one, and write
   `user("<id>")` in the expression, in place of a `user(` written just
   before the `@` and of a `)` just after what is typed.
+  *On acceptance of DR-0074's package E3, picking one inserts a `user`
+  node of the expression's document in their place.*
 - **FR-AUTO-110** The system shall show each
   `user("<id>")` of an expression, to a writer and a reader, as a mention
   with the user's current name, or `@unknown user` for an id no user has:
   a user's rename changes the mention and never the expression, copying and pasting a mention carries its id, and the
   problems marked (`FR-AUTO-049`) and the suggestions offered land on the
   same text across a mention as without one.
+  *On acceptance of DR-0074's package E3, each `user` node of the
+  expression's document, copied and pasted as a node (`FR-AUTO-209`), the
+  problems and suggestions on positions of the document (`FR-AUTO-210`).*
 - **FR-AUTO-111** When a writer's expression field cannot load its
   editor, the system shall say so below the field, which keeps showing
   the expression, with a way to try again, and try again when the device
@@ -944,6 +962,11 @@ then they stand as written.
   after a `.`), of the type the documents give that value, fitting wherever
   that type fits; the name the value has shall never be part of what is
   stored, checked, or run.
+  *On acceptance of DR-0074's package E4, the chip is a `value` or
+  `column` node of the expression's document holding those ids
+  (`FR-AUTO-206`), read as the value it names (`FR-AUTO-207`); the Rhai
+  name is only in the Rhai generated from it, and such a name written as
+  text is refused (`FR-AUTO-213`).*
 - **FR-AUTO-113** (proposed, DR-0070) The system shall give an expression
   `old(<chip>)`, the value the chip names as it was before the change that
   runs the automation (the value the change replaced for a value it
@@ -954,6 +977,8 @@ then they stand as written.
   `FR-AUTO-170`), `old(#X)` only in a rule whose events are all on X,
   offered only there, and `old(<item>.<field>)` accepted as `FR-AUTO-167`
   and `FR-AUTO-168` say.*
+  *On acceptance of DR-0074's package E4, an old value is a `value` node
+  with `of="old"`, which generates `old(<chip>)`.*
 - **FR-AUTO-114** (proposed, DR-0070) The system shall take an
   automation's values from what names them, each value once however often
   it is named: the chips of its expressions (none in text or a comment),
@@ -964,6 +989,10 @@ then they stand as written.
   *On acceptance of DR-0071's package T1, `old(<item>.<field>)`,
   `added(`, `removed(`, and `edited(` accepted (`FR-AUTO-162`–
   `FR-AUTO-168`); of T2, values derived from headers' chips too.*
+  *On acceptance of DR-0074's package E4 (`FR-AUTO-218`), the values are
+  the `value` nodes of its documents and its targets, taken with no scan of
+  text; a node in text or a comment is refused (`FR-AUTO-212`), and so is
+  text spelling a node (`FR-AUTO-213`).*
 - **FR-AUTO-115** (proposed, DR-0070) When the system reads an automation
   stored with a list of named values (before DR-0070), it shall not run
   it, on the device or on the server, and the automations page shall list
@@ -980,6 +1009,9 @@ then they stand as written.
   place of an `old(` written just before the `#`.
   *On acceptance of DR-0071's package T1 (`FR-AUTO-170`), `old(` and the
   change's parts offered only in a rule scoped to their value.*
+  *With DR-0074, DR-0070's package 3 comes after DR-0074's package E4,
+  and picking one inserts a `value` node, with `of="old"` in place of an
+  `old(` written before the `#`.*
 - **FR-AUTO-117** (proposed, DR-0070) The system shall show each chip of
   an expression, to a writer and a reader, with the value's current name
   from the documents (an old value marked as one, a row's field as `.` and
@@ -991,6 +1023,10 @@ then they stand as written.
   same text across a chip as without one.
   *On acceptance of DR-0071's package T1, the change's parts shown as an
   old value is, and only in scope.*
+  *With DR-0074, DR-0070's package 3 comes after DR-0074's package E4,
+  and shows each `value` and `column` node,
+  copied and pasted as a node with its ids (`FR-AUTO-209`), the problems
+  and suggestions on positions of the document (`FR-AUTO-210`).*
 - **FR-AUTO-118** (proposed, DR-0070) The system shall let a writer pick
   the value a trigger watches and the value an action writes from the
   picker's tree directly, each shown as a chip button that opens the tree
@@ -1011,18 +1047,29 @@ then they stand as written.
   and one edited and cleared is `""`.
   *On acceptance of DR-0071's package T4, an old value's chip only in a
   rule scoped to it (`FR-AUTO-170`).*
+  *With DR-0074, DR-0070's package 5 comes after DR-0074's package E4,
+  and stores the text as a document holding one template (`FR-AUTO-216`),
+  its escapes written only when Rhai is generated; the field opens a value
+  as text when its document is a template.*
 - **FR-AUTO-121** (proposed, DR-0070) The system shall let a writer turn a
   text value's field (`FR-AUTO-120`) into an expression and back with an
   "Expression" checkbox: into an expression keeping the stored text as it
   is, and back into text only when the expression is written as the text
   field writes it, the checkbox otherwise saying why it cannot be cleared.
+  *With DR-0074, DR-0070's package 5 comes after DR-0074's package E4:
+  into an expression the template's Rhai with its nodes kept, and back
+  into text when the expression is one string literal or one template,
+  read as `FR-AUTO-209` reads a paste.*
 - **FR-AUTO-122** (proposed, DR-0070) When an automation is written that
   uses more than 32 values, the system shall refuse it as one that cannot
   run (`FR-AUTO-007`) and name the part.
+  *On acceptance of DR-0074's package E4, the values counted are those of
+  its documents' value nodes and its targets (`FR-AUTO-218`).*
 - **FR-AUTO-123** (proposed, DR-0070) When an expression's chip names a
   value the documents do not hold, or a row's field names a column its
   table lacks, the system shall say at the chip that the value is missing,
   and how to pick it again.
+  *On acceptance of DR-0074's package E4, at its node (`FR-AUTO-210`).*
 - **FR-AUTO-129** (proposed, DR-0070) When a page is duplicated, the
   system shall rewrite the chips of the copy's automations that name the
   page or its blocks to name the copy and its copied blocks, and leave a
@@ -1107,6 +1154,8 @@ each carries a note naming that package, and until then stands as written:
   as a list of rules, each an optional header, conditions, and actions, and
   run it as handlers when every rule has a header, or as a formula when it
   is one rule with none.
+  *On acceptance of DR-0074's package E4 (`FR-AUTO-206`), a rule's header,
+  conditions, and values are expression documents.*
 - **FR-AUTO-151** (proposed, DR-0071) When an automation is written with
   no rule, with rules with a header beside rules without one, or with more
   than one rule without a header, the system shall refuse it as one that
@@ -1120,6 +1169,8 @@ each carries a note naming that package, and until then stands as written:
   and runs the one schedule as `FR-AUTO-020`–`FR-AUTO-025` and
   `FR-AUTO-065`–`FR-AUTO-069` say (an interval from DR-0064's anchor), a
   `schedule(…)` or an `at(…)` that names no zone read in UTC.*
+  *On acceptance of DR-0074's package E4, a header's 2,048 bytes are its
+  document's text, counted as `FR-AUTO-211` counts an expression's.*
 - **FR-AUTO-153** (proposed, DR-0071) The system shall read a header as
   events separated by commas, each `#X.changed`, `#X.<field>.changed` (a
   checklist's `checked` or `label`, or a table's column chip),
@@ -1254,6 +1305,9 @@ each carries a note naming that package, and until then stands as written:
   say why at the place of the written text it comes from (the rule, the
   part, and the range in it), naming each value by its current name, never
   by a name the run gives it.
+  *On acceptance of DR-0074's package E4, the range is in positions of the
+  part's document, on the node or the text the failure comes from
+  (`FR-AUTO-210`).*
 - **FR-AUTO-175** (proposed, DR-0071) When a writer saves an enabled
   automation one of whose header events overlaps a value one of its own
   rules writes (`FR-AUTO-079`; `.added` and `.removed` of a list or a
@@ -1388,6 +1442,91 @@ each carries a note naming that package, and until then stands as written:
 - **FR-AUTO-196** (proposed, DR-0071) When a writer turns a formula into
   rules, the system shall put its assignments in one rule with an empty
   header, which is refused on saving until it has an event.
+
+### Expressions as documents (proposed, DR-0074)
+
+These requirements are proposed; each is accepted with the package that
+delivers it: DR-0074's E3, or its E4, which first stores shape 2 together
+with DR-0070's package 2 and DR-0071's T2, or DR-0070's package 5 (text
+values, after E4). An **expression document** is an expression stored in
+planrs's expression format (`<expression v="1">`): Rhai text beside
+**nodes** (a value of a document by its ids, a row's field by its column's
+id, a For each item's field, a user by their id), or one **template** of a
+text value typed as text. The Rhai the system checks and runs is
+**generated** from it. When a package is accepted, the requirements it
+changes change with it, each carrying a note naming that package; until
+then they stand as written.
+
+- **FR-AUTO-206** (proposed, DR-0074) The system shall store each
+  expression of an automation (a rule's header, each condition, each
+  written value, a For each's list, a Call action's value) as an
+  expression document of Rhai text and nodes (values by their ids, with
+  `old`, `added`, `removed`, or `edited` of one; a row's fields; a For each
+  item's fields; users), never a value's or a user's name, nor the Rhai
+  generated from it.
+- **FR-AUTO-207** (proposed, DR-0074) The system shall check and run an
+  expression document as the Rhai it stands for, each node read as the
+  value, the field, the user, or the change's value it names, with the
+  same problems and the same result on every device and on the server.
+- **FR-AUTO-208** (proposed, DR-0074) When an automation holds an
+  expression document of another version, or with an element or an
+  attribute the format does not list, the system shall keep it as stored,
+  not run the automation, and list it as written by a newer version of the
+  app.
+- **FR-AUTO-209** (proposed, DR-0074) When a writer pastes plain text into
+  an expression field, the system shall read it as Rhai once: each value
+  named by its ids, each row's field after a `.`, each `user("<id>")`, and
+  each `old(…)`, `added(…)`, `removed(…)`, or `edited(…)` of a value alone,
+  written in code, becoming its node, and the rest staying text.
+- **FR-AUTO-210** (proposed, DR-0074) The system shall mark each problem
+  the checker finds in an expression, and say a run's failure, where it
+  comes from in the document: on a node whole when it comes from the node,
+  and on the characters of the text it comes from otherwise.
+- **FR-AUTO-211** (proposed, DR-0074) When an automation is written with
+  an expression whose document holds more than 2,048 bytes of text or more
+  than 64 nodes, or is given as more than 32 KiB, the system shall refuse
+  it as one that cannot run (`FR-AUTO-007`) and name the part, before
+  reading anything else of it; a node shall count none of the bytes.
+- **FR-AUTO-212** (proposed, DR-0074) When a node of an expression lies
+  inside a string, a template's text, or a comment of the Rhai around it,
+  or is joined to a name written beside it, the system shall say at the
+  node that nothing is read there, and refuse the automation as one that
+  cannot run (`FR-AUTO-007`).
+- **FR-AUTO-213** (proposed, DR-0074) When an expression's Rhai text, in
+  code, spells a node without being one (a value's or a column's name of
+  ids, `user("<id>")`, or a call of `old`, `added`, `removed`, `edited`,
+  or `user` that is not exactly one node), the system shall say there to
+  pick the value or the user instead, and refuse the automation as one
+  that cannot run (`FR-AUTO-007`).
+- **FR-AUTO-214** (proposed, DR-0074) When a writer completes, in an
+  expression field, text that spells a node (the closing bracket of
+  `user("<id>")`, or of `old(`, `added(`, `removed(`, or `edited(` around
+  a value alone, or the last character of a value's name of ids), the
+  system shall replace that text with the node, in the same undo step as
+  the character typed.
+- **FR-AUTO-215** (proposed, DR-0074) When an automation stored with
+  rules holds an expression that is no expression document of this
+  version fitting the format (malformed, a plain string, an element where
+  the format does not allow it, or an attribute missing or wrong), the
+  system shall keep it as stored, not run the automation, and list it as
+  damaged.
+- **FR-AUTO-216** (proposed, DR-0074) When a writer types a text value as
+  text (`FR-AUTO-120`), the system shall store it as an expression
+  document holding one template of literal text, values, a For each
+  item's fields, and code.
+- **FR-AUTO-217** (proposed, DR-0074) The system shall store an action's
+  target as its value's ids, or, for a field of a For each's item, as the
+  field's name or its column's id.
+- **FR-AUTO-218** (proposed, DR-0074) The system shall take an
+  automation's values from the value nodes of its expression documents
+  and from its targets, each once however often it is named.
+- **FR-AUTO-219** (proposed, DR-0074) When a writer pastes into an
+  expression field what was copied from one, the system shall insert its
+  nodes as they were copied, a value of another page still naming that
+  page.
+- **FR-AUTO-220** (proposed, DR-0074) When a writer pastes text holding a
+  character XML 1.0 forbids into an expression field, the system shall
+  refuse the paste, say why, and change nothing.
 
 ### Plugins (DR-0073, proof of concept)
 
@@ -1818,6 +1957,41 @@ by their installation's alias.
   into rules) and `ValueTreePicker.browser.test.ts` in Chromium (an event
   picked with its kind and field); running app ("Feature tour"): a rule on
   a checklist's ticks and a formula of progress built, saved, and run.
+- `FR-AUTO-206`–`FR-AUTO-220` (proposed, DR-0074) — tests to come with the
+  record's packages. Package E1 (evidence, no requirement): the expression
+  format's fixtures (`fixtures/expression/v1/`, each input read, its tree,
+  its canonical XML, and its ProseMirror JSON) in `planrs-richtext`; in
+  `crates/planrs-automation/src/dsl/service/document.rs`, generation
+  against shared vectors (one document, one Rhai; every node's span),
+  import's round trip, the limits, seeded never-panic and linear tests in
+  `tests/robustness.rs`, and the exact-range vectors (`FR-AUTO-212`,
+  `FR-AUTO-213`). Package E2 (evidence, no requirement): check, complete,
+  derive, and run from documents, problems and run errors in positions
+  (over several lines, after non-ASCII text, after a `truthy(…)` the run
+  writes), and the canonical document returned when it differs, in the
+  crate's `check.rs` and `complete.rs`. Package E3 (`FR-AUTO-209`,
+  `FR-AUTO-210`, `FR-AUTO-214`, `FR-AUTO-219`, `FR-AUTO-220`), on shape 1:
+  `ExpressionField.test.ts` (paste of Rhai, of a copied fragment, and of
+  text holding a character XML forbids; problems on a node;
+  `user("<id>")` lifted as its bracket is typed, and undone in one step)
+  and `ExpressionField.browser.test.ts`. Package E4 (`FR-AUTO-206`–
+  `FR-AUTO-208`, `FR-AUTO-211`–`FR-AUTO-213`, `FR-AUTO-215`,
+  `FR-AUTO-217`, `FR-AUTO-218`, with DR-0070's package 2 and DR-0071's
+  T2): shape 2 stored, derived, and run, targets by ids, a document not
+  understood kept and never run as newer or damaged, the limits on the
+  document, a node in text and text spelling a node refused, in the
+  crate's `src/lib.rs`, `src/crdt.rs`, and `automations.test.ts` through
+  WASM. DR-0070's package 5 (`FR-AUTO-216`): a text value stored as a
+  template, in `ExpressionField.test.ts` and the crate's `src/lib.rs`.
+  The spike's evidence, before E1:
+  `crates/planrs-automation/src/dsl/service/document_spike.rs` (a
+  document generated, checked, and run; a problem in text and at a node,
+  and a run error after a `truthy(…)`, mapped to positions; a node in a
+  string found; import giving the document back), which E1 deletes, and
+  `web/src/lib/components/automations/expressionDocument.spike.test.ts`
+  (the field's ProseMirror JSON to the document and back, through a
+  Tiptap editor, with the positions the Rust spike computes), which E3
+  deletes.
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration

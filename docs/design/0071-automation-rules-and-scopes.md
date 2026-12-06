@@ -15,7 +15,16 @@ For each through a list value only), DR-0066 ("What fires it": triggers
 and `trigger.added`), and DR-0070 (decision 2, `old(<chip>)` everywhere;
 decision 4, the scanner's chips and calls of `old`; decision 5, a
 trigger's stored shape; decision 9, triggers picked as values). It follows
-DR-0070's chips and lands inside its packages 2 and 6.
+DR-0070's chips and lands inside its packages 2 and 6. DR-0074 (proposed)
+would amend decision 1 (a rule's `on`, conditions, and values stored as
+expression documents), decision 2 (a header's chips are nodes, its 2,048
+bytes counted on the document), decision 4 (`old`, `added`, `removed`,
+and `edited` of a value are one node, whose scope is checked on the node;
+the scanner's kinds for the three calls land in DR-0074's package E1, for
+import and to check the generated Rhai, not in T1), decision 11 (run
+errors map through the document's span map too), and package T1 (after
+DR-0074's E2, with no scanner kinds of its own), and place T2 inside its
+package E4, which first stores shape 2.
 
 ## Context
 
