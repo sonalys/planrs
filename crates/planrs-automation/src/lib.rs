@@ -4497,11 +4497,7 @@ mod worked_examples {
             Case {
                 id: "all or nothing",
                 rules: json!([
-                    rule(
-                        Some("#Tasks.changed"),
-                        &[],
-                        &[write("#Status = `Doing`")]
-                    ),
+                    rule(Some("#Tasks.changed"), &[], &[write("#Status = `Doing`")]),
                     rule(
                         Some("#Tasks.checked.changed"),
                         &[],
@@ -4604,11 +4600,7 @@ mod worked_examples {
             ),
             (
                 "R10 nine events in one header",
-                json!([rule(
-                    Some(&nine.join(", ")),
-                    &[],
-                    &[write("#Flag = `x`")]
-                )]),
+                json!([rule(Some(&nine.join(", ")), &[], &[write("#Flag = `x`")])]),
                 "at most 8 events",
             ),
             (
