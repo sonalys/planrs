@@ -1969,10 +1969,9 @@ impl<'a> Checker<'a> {
 fn boolean_made(expr: &Expr) -> bool {
     match &expr.kind {
         Kind::Bool(_) | Kind::Name(_) | Kind::Field { .. } => true,
-        Kind::Binary { op, .. } => matches!(
-            *op,
-            "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||"
-        ),
+        Kind::Binary { op, .. } => {
+            matches!(*op, "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||")
+        }
         Kind::Unary { op, .. } => *op == "!",
         Kind::Call { function, .. } => {
             let mut forms = functions()
@@ -3356,11 +3355,7 @@ mod tests {
                 "if truthy((if done { true })) { 1 } else { 2 }",
                 json!(2),
             ),
-            (
-                "!first([done])",
-                "!truthy(first([done]))",
-                json!(true),
-            ),
+            ("!first([done])", "!truthy(first([done]))", json!(true)),
         ] {
             assert_eq!(to_run(expression, &env()), rewritten, "{expression}");
             assert_eq!(ran(expression), gives, "{expression}");
@@ -3438,7 +3433,10 @@ mod tests {
         }
         // The `/` past `truthy(`, its place moved back by its 8 characters.
         let slash = written.find('/').unwrap() + 1;
-        assert!(mapped.contains(&format!("(line 1, position {slash})")), "{mapped}");
+        assert!(
+            mapped.contains(&format!("(line 1, position {slash})")),
+            "{mapped}"
+        );
         // An expression nothing rewrites keeps Rhai's place.
         let same = rewrite_of("progress / 0 > 1");
         let error = run(&same.text, &values()).unwrap_err();
