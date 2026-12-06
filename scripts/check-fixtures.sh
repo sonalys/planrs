@@ -164,11 +164,9 @@ dirs=(fixtures/rich-text/v*/)
 if ((${#dirs[@]} == 0)); then
   error "no fixtures/rich-text/v*/ directory"
 fi
-# DR-0074: the expression format's directories, checked alike below.
+# DR-0074: the expression format's directories, checked alike below; none
+# is required until package E4 freezes the format.
 expression_dirs=(fixtures/expression/v*/)
-if ((${#expression_dirs[@]} == 0)); then
-  error "no fixtures/expression/v*/ directory"
-fi
 dirs+=("${expression_dirs[@]}")
 
 if ! untracked="$(git ls-files --others --exclude-standard -- fixtures/rich-text)"; then

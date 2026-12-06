@@ -1957,15 +1957,26 @@ by their installation's alias.
   into rules) and `ValueTreePicker.browser.test.ts` in Chromium (an event
   picked with its kind and field); running app ("Feature tour"): a rule on
   a checklist's ticks and a formula of progress built, saved, and run.
-- `FR-AUTO-206`–`FR-AUTO-220` (proposed, DR-0074) — tests to come with the
-  record's packages. Package E1 (evidence, no requirement): the expression
-  format's fixtures (`fixtures/expression/v1/`, each input read, its tree,
-  its canonical XML, and its ProseMirror JSON) in `planrs-richtext`; in
-  `crates/planrs-automation/src/dsl/service/document.rs`, generation
-  against shared vectors (one document, one Rhai; every node's span),
-  import's round trip, the limits, seeded never-panic and linear tests in
-  `tests/robustness.rs`, and the exact-range vectors (`FR-AUTO-212`,
-  `FR-AUTO-213`). Package E2 (evidence, no requirement): check, complete,
+- `FR-AUTO-206`–`FR-AUTO-220` (proposed, DR-0074) — evidence with the
+  record's packages. Package E1 (evidence, no requirement; landed dark):
+  in `planrs-richtext`, the expression format's fixtures
+  (`fixtures/expression/v1/`: each input read as a document, newer, or
+  damaged, its tree, its canonical XML, and its ProseMirror JSON) in
+  `tests/expression_fixtures.rs`, and in `tests/expression.rs` input past
+  32 KiB refused unread, deep input on a 64 KiB stack, linear reading,
+  never-panic, and the field's JSON read as the canonical document; in
+  `crates/planrs-automation`, the shared vectors
+  (`tests/document-vectors.json`: one document, one Rhai; every span and
+  node's position; the exact-range problems of `FR-AUTO-212` and
+  `FR-AUTO-213`; each paste's import, `FR-AUTO-220`'s refusal included)
+  and `document.rs`'s tests (`generated_rhai_is_checked_and_run`,
+  `problems_and_errors_land_on_the_document`,
+  `nodes_and_code_agree_exactly`, `import_gives_the_document_back`,
+  `the_limits_count_the_document`), the scanner's new kinds in
+  `tests/scan-vectors.json` and `the_scanner_reads_chips_as_rhai_does`,
+  and in `tests/robustness.rs`
+  `documents_and_pastes_round_trip_without_stopping_anything` and
+  `import_and_the_check_walk_their_text_once`. Package E2 (evidence, no requirement): check, complete,
   derive, and run from documents, problems and run errors in positions
   (over several lines, after non-ASCII text, after a `truthy(…)` the run
   writes), and the canonical document returned when it differs, in the
@@ -1983,11 +1994,11 @@ by their installation's alias.
   crate's `src/lib.rs`, `src/crdt.rs`, and `automations.test.ts` through
   WASM. DR-0070's package 5 (`FR-AUTO-216`): a text value stored as a
   template, in `ExpressionField.test.ts` and the crate's `src/lib.rs`.
-  The spike's evidence, before E1:
-  `crates/planrs-automation/src/dsl/service/document_spike.rs` (a
-  document generated, checked, and run; a problem in text and at a node,
-  and a run error after a `truthy(…)`, mapped to positions; a node in a
-  string found; import giving the document back), which E1 deletes, and
+  The spike's evidence, before E1: a Rust spike (a document generated,
+  checked, and run; a problem in text and at a node, and a run error
+  after a `truthy(…)`, mapped to positions; a node in a string found;
+  import giving the document back), which E1 deleted, its cases taken
+  over by `document.rs`'s tests, and
   `web/src/lib/components/automations/expressionDocument.spike.test.ts`
   (the field's ProseMirror JSON to the document and back, through a
   Tiptap editor, with the positions the Rust spike computes), which E3
@@ -2469,6 +2480,27 @@ by their installation's alias.
   happens in the WASM write before anything is sent (core tests).
 
 ## Implementation notes
+
+- Expressions as documents (DR-0074, package E1, dark; `FR-AUTO-206`–
+  `FR-AUTO-220` stay proposed until their packages). The format is
+  `planrs_richtext::expression`: `read` (32 KiB at most, then the
+  canonical document, or `NotUnderstood::Newer` or `Damaged` with
+  `wording()` for `FR-AUTO-208` and `FR-AUTO-215`), `write` (the
+  canonical XML), `to_pm_json` and `from_pm_json` (the field's JSON,
+  canonicalized), `to_tree_json` and `from_tree_json`, `names_json`; it
+  reads with the XML layer the rich-text format uses (`xml_layer.rs`).
+  `planrs_automation::dsl::document` holds the rest: `within_limits`
+  (`MAX_TEXT_BYTES`, `MAX_NODES`, `FR-AUTO-211`), `generate` (the Rhai,
+  the span map, and the nodes, read in a For each's actions or outside
+  one), `Generated::positions` (a range of the Rhai to positions),
+  `Generated::problems` (the two-way check, `FR-AUTO-212`,
+  `FR-AUTO-213`, in positions), and `import` and `import_template`
+  (`FR-AUTO-209`, refusing a character XML forbids, `FR-AUTO-220`).
+  Import serves a paste and the lifting as the writer types; legacy
+  automations are reseeded, not imported (DR-0074, "Settled with package
+  E1"). The scanner (`scan.rs`) reports the calls of `added`, `removed`,
+  `edited`, and `user` beside `old`'s; `analysis.rs` refuses only what
+  it refused before.
 
 - The register is `map:automations` (an automation's id to its definition,
   a plain value). The core's `set_property` and `remove_property` note the
