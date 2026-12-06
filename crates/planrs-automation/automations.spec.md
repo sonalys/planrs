@@ -1679,22 +1679,25 @@ by their installation's alias.
   zero value and each other kind as `truthy` reads it, and through the
   checker, `to_run`, and the engine as the condition of `if` and of
   `choose`, an operand of `!`, `&&`, and `||`, and `truthy(…)` itself; a
-  test's body of any value; a boolean left as written; places past wide
-  characters and beside a `sum` given its zero), and
+  test's body of any value; a template's `${…}`; a value typed a boolean
+  that may give nothing wrapped, one made a boolean left as written;
+  places past wide characters and beside a `sum` given its zero), and
   `a_run_error_lands_on_the_written_text` there (DR-0071 decision 11: an
   error past an inserted `truthy(` placed on the expression as written,
   each place of a test's failing body too);
   `wrapping_counts_against_the_engines_depth` and
   `many_edits_are_written_in_one_pass` there (what the wrapping takes of
   the engine's depth refused when written; thousands of wraps in one
-  pass);
+  pass); `a_plugin_call_read_for_truth_is_wrapped` there (a plugin's
+  answer read through `truthy`);
   `truthy` in `every_entry_gives_what_the_catalog_says` and
   `every_entry_takes_a_value_that_is_not_there` (each entry run as `to_run`
   writes it; `&&` and `||` given nothing); `conditional_values` in
   `src/dsl/service/functions.rs` (`choose` of any value);
   `after_a_record_its_fields_then_the_functions_that_take_it` in
   `src/dsl/service/complete.rs` (`choose` and `truthy` offered after any
-  value); `a_condition_is_any_value_and_one_that_fails_fails_the_run`,
+  value); `a_condition_is_any_value_and_one_that_fails_fails_the_run`
+  (a duration and the `time` package at a condition's root too),
   `a_condition_the_checker_cannot_read_is_read_by_its_value`, and
   `a_refusal_on_saving_names_its_place_as_written` in `src/lib.rs`;
   "saves a condition that is any value" in `AutomationsPage.test.ts` (the

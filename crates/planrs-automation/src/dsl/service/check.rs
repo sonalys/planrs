@@ -3334,6 +3334,14 @@ mod tests {
         ] {
             assert_eq!(to_run(expression, &env()), expression);
         }
+        // Inside a template's `${…}` too.
+        let template = "`${if tags { \"some\" } else { \"none\" }} ${!status}`";
+        assert_eq!(clean(template), Type::String);
+        assert_eq!(
+            to_run(template, &env()),
+            "`${if truthy(tags) { \"some\" } else { \"none\" }} ${!truthy(status)}`"
+        );
+        assert_eq!(ran(template), json!("some false"));
         // A value typed a boolean that may give nothing is read through
         // `truthy`; one that is a boolean however it runs is left as
         // written.
@@ -4703,6 +4711,24 @@ mod plugin_tests {
         ] {
             assert_eq!(messages(expression), [OWN_NAME], "{expression}");
         }
+    }
+
+    // FR-AUTO-189, DR-0073: a plugin's call read for truth is wrapped
+    // around the call the run answers, whatever it gives: its answer may be
+    // nothing.
+    #[test]
+    fn a_plugin_call_read_for_truth_is_wrapped() {
+        let catalog = fixture();
+        let run = |expression: &str| to_run_with(expression, &env(), &catalog);
+        assert_eq!(checked("!weather.since(home, now)").diagnostics, []);
+        assert_eq!(
+            run("!weather.since(home, now)"),
+            "!truthy(__plugin(\"weather\", \"since\", [home, now]))"
+        );
+        assert_eq!(
+            run("if weather.forecast(home, 3) { 1 } else { 2 }"),
+            "if truthy(__plugin(\"weather\", \"forecast\", [home, 3])) { 1 } else { 2 }"
+        );
     }
 
     // FR-AUTO-135

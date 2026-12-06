@@ -2045,6 +2045,22 @@ mod tests {
         assert!(analyze(&automation).is_ok());
         assert!(matches!(ran(&automation, 100), Ok(Outcome::Ran { .. })));
         assert_eq!(ran(&automation, 0), Ok(Outcome::Skipped { condition: 0 }));
+        // At the root, values no write could store: a duration, true unless
+        // it is no time, and the `time` package, true.
+        for (condition, holds) in [
+            ("time.hour", true),
+            ("time.duration(\"0s\")", false),
+            ("time", true),
+        ] {
+            automation.conditions = vec![condition.to_owned()];
+            assert!(analyze(&automation).is_ok(), "{condition}");
+            let outcome = ran(&automation, 100).unwrap();
+            assert_eq!(
+                matches!(outcome, Outcome::Ran { .. }),
+                holds,
+                "{condition}: {outcome:?}"
+            );
+        }
         for failing in ["progress / 0 > 1", "0.0 / 0.0"] {
             automation.conditions = vec![failing.to_owned()];
             let failure = ran(&automation, 100).unwrap_err();
