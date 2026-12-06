@@ -72,7 +72,19 @@ export function richTextMisfit(
 ): string | null {
   if (type instanceof Y.XmlText) return textMisfit(type, schema)
   if (type instanceof Y.XmlElement) return elementMisfit(type, schema)
-  for (const child of type.toArray()) {
+  return richTextContentMisfit(type, schema)
+}
+
+/**
+ * Why what a bound unit holds (a root, or an element bound in place of one:
+ * a label's `doc`, DR-0068 5d-1) is content the schema cannot represent;
+ * the unit itself is not checked, its name being no node of the schema.
+ */
+export function richTextContentMisfit(
+  unit: Y.XmlFragment,
+  schema: Schema,
+): string | null {
+  for (const child of unit.toArray()) {
     if (!(child instanceof Y.XmlElement)) return 'content outside a block'
     const misfit = elementMisfit(child, schema)
     if (misfit) return misfit

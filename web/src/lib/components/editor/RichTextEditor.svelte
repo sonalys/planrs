@@ -18,6 +18,7 @@
     Fragment,
     type Node as ProseMirrorNode,
     type ResolvedPos,
+    type Schema,
     type Slice,
   } from '@tiptap/pm/model'
   import {
@@ -163,7 +164,10 @@
     editorSchemaExtensions,
     UserMentionNode,
   } from '@/lib/editor/editorSchema'
-  import { richTextMisfit } from '@/lib/editor/schemaFit'
+  import {
+    richTextContentMisfit,
+    richTextMisfit,
+  } from '@/lib/editor/schemaFit'
   import {
     HEADING_NODE,
     MENTION_NODE,
@@ -1269,6 +1273,22 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
      * so whoever owns the document must stop writing to it as well.
      */
     onSchemaBlocked?: () => void
+    /**
+     * DR-0068 (d), 5d-1: the element to bind in place of the section's
+     * root: an entry's label's `doc` in `text:labels` (Collaboration's
+     * `fragment` option). Nothing is seeded into it, and `section` only
+     * names it for the carets.
+     */
+    fragment?: Y.XmlElement | null
+  }
+
+  /** A writer's edit of the editor's content, as `onedit` reports it. */
+  interface RichTextEdit {
+    json: JSONContent
+    text: string
+    anchor: number
+    head: number
+    focused: boolean
   }
 
   interface Props {
@@ -1384,6 +1404,18 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     ) => (() => void) | boolean | undefined
     onFlowBlur?: (sections: SerializedFlowSection[]) => void
     onchange?: (html: string) => void
+    /**
+     * A writer's edit of the content, never a remote change or `value`
+     * shown again, reported once an IME composition has ended, with the
+     * content, its plain text, the selection, and whether the editor held
+     * focus (FR-CHECK-081: the first edit of a label still in its field).
+     */
+    onedit?: (edit: RichTextEdit) => void
+    /**
+     * Focus the editor at this selection once its shared text is first
+     * shown: an editor that takes over from another, at its caret.
+     */
+    initialSelection?: { anchor: number; head: number } | null
     onfocus?: () => void
     onblur?: (html: string) => void
     /** A copied checklist payload should recreate entries instead of text. */
@@ -1475,6 +1507,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     onRemoveCoveredSections,
     onFlowBlur,
     onchange,
+    onedit,
+    initialSelection = null,
     onfocus,
     onblur,
     onpastepage,
@@ -1681,6 +1715,34 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     const manager = yUndoPluginKey.getState(current.state)?.undoManager
     if (manager) return [manager.undoStack.length, manager.redoStack.length]
     return [undoDepth(current.state), redoDepth(current.state)]
+  }
+
+  // `onedit`: an edit made while an IME composition is open is reported
+  // once the composition has ended, never with half-composed text.
+  let editPending = false
+
+  function reportEdit(current: Editor): void {
+    editPending = false
+    if (!onedit || schemaBlocked || current.isDestroyed) return
+    const { anchor, head } = current.state.selection
+    onedit({
+      json: current.getJSON(),
+      text: current.getText(),
+      anchor,
+      head,
+      focused: current.isFocused,
+    })
+  }
+
+  function focusInitialSelection(): void {
+    const current = editor
+    if (!current || current.isDestroyed || !initialSelection) return
+    // Tiptap keeps a selection inside the content.
+    current
+      .chain()
+      .focus()
+      .setTextSelection({ from: initialSelection.anchor, to: initialSelection.head })
+      .run()
   }
 
   function stepOwnHistory(direction: 'undo' | 'redo'): void {
@@ -4786,8 +4848,11 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     // before binding to it, and on every change after. The observer is
     // registered before the binding's, so the editor is blocked before the
     // binding renders a change it could not write back intact.
+    // DR-0068 5d-1: a label's `doc` is bound in place of a root, and only
+    // what it holds is checked, never the element itself.
     const sharedText = collaboration
-      ? collaboration.doc.getXmlFragment(richTextRoot(collaboration.section))
+      ? (collaboration.fragment ??
+        collaboration.doc.getXmlFragment(richTextRoot(collaboration.section)))
       : null
     const sharedSchema = sharedText
       ? getSchema(
@@ -4797,6 +4862,13 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           }),
         )
       : null
+    const sharedMisfit = (
+      type: Y.XmlFragment | Y.XmlText,
+      schema: Schema,
+    ): string | null =>
+      type === sharedText
+        ? richTextContentMisfit(type, schema)
+        : richTextMisfit(type, schema)
     const checkSharedText: Parameters<Y.XmlFragment['observeDeep']>[0] = (
       events,
     ) => {
@@ -4805,14 +4877,14 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         const target: unknown = event.target
         if (
           (target instanceof Y.XmlFragment || target instanceof Y.XmlText) &&
-          richTextMisfit(target, sharedSchema) !== null
+          sharedMisfit(target, sharedSchema) !== null
         ) {
           blockUnknownSchema()
           return
         }
       }
     }
-    if (sharedText && sharedSchema && richTextMisfit(sharedText, sharedSchema)) {
+    if (sharedText && sharedSchema && sharedMisfit(sharedText, sharedSchema)) {
       blockUnknownSchema()
     }
     sharedText?.observeDeep(checkSharedText)
@@ -4912,9 +4984,15 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         ...(collaboration
           ? [
               Collaboration.configure({
-                document: collaboration.doc,
-                // NFR-RELIABILITY-025: rich text lives in `text:` roots.
-                field: richTextRoot(collaboration.section),
+                // DR-0068 5d-1: a label binds its `doc` element, making no
+                // root; any other text binds its section's root.
+                ...(collaboration.fragment
+                  ? { fragment: collaboration.fragment }
+                  : {
+                      document: collaboration.doc,
+                      // NFR-RELIABILITY-025: rich text lives in `text:` roots.
+                      field: richTextRoot(collaboration.section),
+                    }),
                 // FR-EDITOR-048: content the schema cannot represent is
                 // reported instead of deleted, and the binding stops writing.
                 // The binding also reports known content arranged as the
@@ -4925,8 +5003,11 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
                     blockUnknownSchema(
                       !sharedText ||
                         !sharedSchema ||
-                        richTextMisfit(sharedText, sharedSchema) !== null,
+                        sharedMisfit(sharedText, sharedSchema) !== null,
                     ),
+                  // An editor taking over from another (a label moved to
+                  // its root by its first edit) goes on at its caret.
+                  onFirstRender: () => focusInitialSelection(),
                 },
               }),
               collaborationCaret(collaboration, flowMode),
@@ -5652,6 +5733,10 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           if (flowMode) emitFlowSections()
           else onchange?.(current.getHTML())
         }
+        if (onedit && !syncing && transaction.docChanged) {
+          if (current.view.composing) editPending = true
+          else reportEdit(current)
+        }
         // Suggestion triggers must not fire while an IME composition is active.
         if (!current.view.composing) {
           detectReferenceTrigger(current)
@@ -6099,6 +6184,14 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     editorElement.addEventListener('planrs-edit-reference', editReference)
     editorElement.addEventListener('planrs-select-all', selectAllContent)
     editorElement.addEventListener(PLACE_CARET_EVENT, placeCaret)
+    // ProseMirror reads what the composition left in a microtask after its
+    // end; an edit it left pending is reported after that.
+    const endComposition = () => {
+      queueMicrotask(() => {
+        if (editPending && editor) reportEdit(editor)
+      })
+    }
+    editorElement.addEventListener('compositionend', endComposition)
     // DR-0026: this editor's history also holds the page's block list, so an
     // action that changes text and blocks is one step to undo and to redo.
     if (flowMode && collaboration) {
@@ -6119,7 +6212,9 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     ready = true
     if (editor) onselectionhandle?.(selectionHandle(editor.view))
     reportReferences()
-    if (collaboration && !schemaBlocked) {
+    // DR-0068 (h): a label is never filled from a value; its first edit
+    // writes it (FR-CHECK-081).
+    if (collaboration && !collaboration.fragment && !schemaBlocked) {
       void seedCollaborationFragment(
         collaboration,
         flowMode
@@ -6167,6 +6262,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       editorElement?.removeEventListener('planrs-edit-reference', editReference)
       editorElement?.removeEventListener('planrs-select-all', selectAllContent)
       editorElement?.removeEventListener(PLACE_CARET_EVENT, placeCaret)
+      editorElement?.removeEventListener('compositionend', endComposition)
+      editPending = false
       releaseClipboard()
       editorElement?.removeEventListener(
         'planrs-focus-section',
