@@ -2054,7 +2054,9 @@ mod tests {
         automation.conditions = vec!["!status || progress / 0 > 1".to_owned()];
         let failure = ran(&automation, 100).unwrap_err();
         assert!(
-            failure.problems[0].message.ends_with("(line 1, position 21)"),
+            failure.problems[0]
+                .message
+                .ends_with("(line 1, position 21)"),
             "{failure:?}"
         );
     }

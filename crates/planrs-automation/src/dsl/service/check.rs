@@ -473,12 +473,22 @@ pub(crate) fn rewrite(expression: &str, env: &Env, catalog: &PluginCatalog) -> R
         if from < written || to > chars.chars.len() {
             continue;
         }
-        let copied: String = chars.chars.get(written..from).unwrap_or_default().iter().collect();
+        let copied: String = chars
+            .chars
+            .get(written..from)
+            .unwrap_or_default()
+            .iter()
+            .collect();
         piece(&mut text, &copied, written, true);
         piece(&mut text, &with, from, false);
         written = to;
     }
-    let rest: String = chars.chars.get(written..).unwrap_or_default().iter().collect();
+    let rest: String = chars
+        .chars
+        .get(written..)
+        .unwrap_or_default()
+        .iter()
+        .collect();
     piece(&mut text, &rest, written, true);
     Rewrite { text, pieces }
 }
@@ -574,12 +584,12 @@ pub(super) fn fits_param(class: Class, arg: &Typed, first: &Typed, previous: &Ty
         return true;
     }
     match class {
-        Class::Any => true,
+        // FR-AUTO-189 (DR-0071): a condition is any value, read as true or
+        // false.
+        Class::Any | Class::Condition => true,
         Class::Text => is_text(&arg.ty),
         Class::Number => matches!(arg.ty, Type::Integer | Type::Float),
         Class::Integer => arg.ty == Type::Integer,
-        // FR-AUTO-189 (DR-0071): any value is read as true or false.
-        Class::Condition => true,
         Class::Time => arg.ty == Type::Time || arg.time,
         Class::Duration => arg.ty == Type::Duration,
         Class::List => matches!(arg.ty, Type::List { .. }),
@@ -1782,9 +1792,10 @@ impl<'a> Checker<'a> {
             };
             let (types, wanted) = match param.class {
                 // FR-AUTO-189: a test's body is any value, read as true or
-                // false.
-                Class::Test => (vec![item.clone()], None),
-                Class::Each | Class::AmountEach | Class::OrderedEach => (vec![item.clone()], None),
+                // false (`truth`, after it is typed).
+                Class::Test | Class::Each | Class::AmountEach | Class::OrderedEach => {
+                    (vec![item.clone()], None)
+                }
                 Class::Fold => {
                     let total = args
                         .get(2)
@@ -3198,7 +3209,11 @@ mod tests {
                 to_run(&condition, &env()),
                 format!("if {wrapped} {{ 1 }} else {{ 2 }}")
             );
-            assert_eq!(ran(&condition), json!(if holds { 1 } else { 2 }), "{condition}");
+            assert_eq!(
+                ran(&condition),
+                json!(if holds { 1 } else { 2 }),
+                "{condition}"
+            );
             for (expression, gives) in [
                 (format!("!{value}"), json!(!holds)),
                 (format!("{value} && true"), json!(holds)),
@@ -3286,7 +3301,11 @@ mod tests {
             let mapped = rewrite.written_message(written, &error);
             let (_, written_line, written_column) = rhai_position(&mapped).unwrap();
             assert_eq!((line, written_line), (1, 1));
-            assert_eq!(column - written_column, "truthy()".len(), "{error} / {mapped}");
+            assert_eq!(
+                column - written_column,
+                "truthy()".len(),
+                "{error} / {mapped}"
+            );
             assert_eq!(
                 written.chars().nth(written_column - 1),
                 rewrite.text.chars().nth(column - 1)
