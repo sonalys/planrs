@@ -266,8 +266,19 @@ pub(super) struct Name {
     pub(super) after_dot: bool,
 }
 
-/// What [`scan`] finds, and every name in code, in one walk.
-pub(super) fn scan_with_names(expression: &str) -> (Vec<Found>, Vec<Name>) {
+/// An edge of a template the walk read: what it is, where its first
+/// character is in UTF-16 code units, and how many templates and codes are
+/// open around it (a template at the top is at depth 2, its code at 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct EdgeAt {
+    pub(super) edge: Edge,
+    pub(super) at: usize,
+    pub(super) depth: usize,
+}
+
+/// What [`scan`] finds, every name in code, and every template's edges, in
+/// one walk.
+pub(super) fn scan_with_names(expression: &str) -> (Vec<Found>, Vec<Name>, Vec<EdgeAt>) {
     let chars = Chars::new(expression);
     let mut bytes = Vec::with_capacity(chars.chars.len() + 1);
     let mut byte = 0;
@@ -279,6 +290,7 @@ pub(super) fn scan_with_names(expression: &str) -> (Vec<Found>, Vec<Name>) {
     let byte_at = |index: usize| bytes.get(index).copied().unwrap_or(byte);
     let mut found = Vec::new();
     let mut names = Vec::new();
+    let mut edges = Vec::new();
     walk(
         &chars,
         |what, start, end| {
@@ -297,9 +309,15 @@ pub(super) fn scan_with_names(expression: &str) -> (Vec<Found>, Vec<Name>) {
                 after_dot,
             });
         },
-        |_, _, _| {},
+        |edge, index, depth| {
+            edges.push(EdgeAt {
+                edge,
+                at: chars.offset(index),
+                depth,
+            });
+        },
     );
-    (found, names)
+    (found, names, edges)
 }
 
 /// Where a template's text ends and its code begins, as the walk reads
@@ -347,6 +365,12 @@ pub(super) fn names(chars: &Chars, mut named: impl FnMut(usize, usize)) {
 thread_local! {
     /// The characters every walk on this thread was handed, all told.
     static WALKED: Cell<usize> = const { Cell::new(0) };
+    /// Every step the scanner and what reads its findings took on this
+    /// thread, all told: each character the walk passes, each it looks
+    /// ahead at (past a call's name to its bracket, a chip inside
+    /// `old(`, a user's id, a raw string), each character of a name it
+    /// reads, and each entry of the maps import builds.
+    static WORK: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Runs `run` and counts the characters the scanner walks in it, for the
@@ -356,6 +380,21 @@ pub(super) fn walked<R>(run: impl FnOnce() -> R) -> (R, usize) {
     let before = WALKED.with(Cell::get);
     let result = run();
     (result, WALKED.with(Cell::get).saturating_sub(before))
+}
+
+/// Counts `steps` of work toward [`worked`].
+pub(super) fn charge(steps: usize) {
+    WORK.with(|work| work.set(work.get().saturating_add(steps)));
+}
+
+/// Runs `run` and counts every step of work the scanner and what reads
+/// its findings take in it, lookaheads included, for the test that
+/// import and the two-way check cost a bounded multiple of their text
+/// (DR-0074 decision 4). Not an API.
+pub(super) fn worked<R>(run: impl FnOnce() -> R) -> (R, usize) {
+    let before = WORK.with(Cell::get);
+    let result = run();
+    (result, WORK.with(Cell::get).saturating_sub(before))
 }
 
 /// Walks the code of `chars`, handing `found` each chip and call (what it
@@ -381,6 +420,7 @@ fn walk(
     let mut open = false;
     let mut index = 0;
     while let Some(c) = chars.get(index) {
+        charge(1);
         let Some(frame) = frames.last_mut() else {
             break;
         };
@@ -455,6 +495,8 @@ fn walk(
                             index += 1;
                         }
                         named(start, index, after_dot);
+                        // The name read, then read as a chip's.
+                        charge(2 * (index - start));
                         let name: String = chars
                             .chars
                             .get(start..index)
@@ -496,9 +538,11 @@ fn walk(
                     }
                     // A number, with whatever name characters follow it.
                     c if c.is_ascii_digit() => {
+                        let start = index;
                         while chars.get(index).is_some_and(is_name_char) {
                             index += 1;
                         }
+                        charge(index - start);
                         true
                     }
                     _ => {
@@ -531,7 +575,14 @@ fn walk(
 
 /// Past the spaces and comments from `index`, and whether the last comment
 /// ended before the end of the text.
-fn trivia(chars: &Chars, mut index: usize) -> (usize, bool) {
+fn trivia(chars: &Chars, index: usize) -> (usize, bool) {
+    let (end, closed) = trivia_end(chars, index);
+    charge(end - index);
+    (end, closed)
+}
+
+/// [`trivia`], uncounted.
+fn trivia_end(chars: &Chars, mut index: usize) -> (usize, bool) {
     loop {
         match (chars.get(index), chars.get(index + 1)) {
             (Some(c), _) if c.is_whitespace() => index += 1,
@@ -575,7 +626,14 @@ fn trivia(chars: &Chars, mut index: usize) -> (usize, bool) {
 /// whether it ended before the end of the text. A backslash escapes the
 /// next character, and a line break after it (`\r\n` too) goes on to the
 /// next line.
-fn literal(chars: &Chars, mut index: usize, quote: char) -> (usize, bool) {
+fn literal(chars: &Chars, index: usize, quote: char) -> (usize, bool) {
+    let (end, closed) = literal_end(chars, index, quote);
+    charge(end - index);
+    (end, closed)
+}
+
+/// [`literal`], uncounted.
+fn literal_end(chars: &Chars, mut index: usize, quote: char) -> (usize, bool) {
     index += 1;
     loop {
         match chars.get(index) {
@@ -597,6 +655,13 @@ fn literal(chars: &Chars, mut index: usize, quote: char) -> (usize, bool) {
 /// `#`s counted), an object's `#{` (a brace opened), or the run alone; and
 /// whether a raw string ended before the end of the text.
 fn hash(chars: &Chars, index: usize, braces: &mut usize) -> (usize, bool) {
+    let (end, closed) = hash_end(chars, index, braces);
+    charge(end - index);
+    (end, closed)
+}
+
+/// [`hash`], uncounted.
+fn hash_end(chars: &Chars, index: usize, braces: &mut usize) -> (usize, bool) {
     let mut quote = index;
     while chars.get(quote) == Some('#') {
         quote += 1;
@@ -632,6 +697,8 @@ fn old_chip(chars: &Chars, start: usize) -> bool {
     while chars.get(end).is_some_and(is_name_char) {
         end += 1;
     }
+    // The name looked ahead at, then read as a chip's.
+    charge(2 * (end - start) + 1);
     let name: String = chars
         .chars
         .get(start..end)
@@ -644,6 +711,8 @@ fn old_chip(chars: &Chars, start: usize) -> bool {
 /// The id of `"<id>")` at `start`, the id a UUID in lower case with its
 /// hyphens: `user("<id>")`'s.
 fn user_id(chars: &Chars, start: usize) -> Option<String> {
+    // `"`, 36 characters, `"`, and `)` looked ahead at.
+    charge(39);
     let id: String = chars.chars.get(start + 1..start + 37)?.iter().collect();
     let sound = chars.get(start) == Some('"')
         && chars.get(start + 37) == Some('"')

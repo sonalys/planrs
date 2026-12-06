@@ -29,7 +29,7 @@ mod names;
 mod tree;
 mod xml;
 
-pub use json::{JsonError, from_pm_json, from_tree_json, to_pm_json, to_tree_json};
+pub use json::{JsonError, PmError, from_pm_json, from_tree_json, to_pm_json, to_tree_json};
 pub use names::names_json;
 pub use tree::{
     Expression, ItemField, ItemNode, MAX_FIELD_BYTES, Of, Part, Piece, ValueAt, ValueNode,

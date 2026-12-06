@@ -804,6 +804,110 @@ What it settled:
   and 39; the text value's at 10, 17, and 37, its `code` at 32–39, its
   content 40) hold.
 
+## Settled with package E2
+
+Package E2 landed dark: checking, completing, and running a document,
+every place told in its positions, the WASM exports, and the E1
+review's fixes. Nothing in the app calls them yet; users see no change.
+Legacy automations are reseeded (the user's decision, "Settled with
+package E1"), so E2 builds nothing for shape 1: its text keeps being
+checked and run as before only because E3 and E4 have not switched the
+field and the store yet. What it settled, its deviations from the
+record's text included:
+
+- **Check, complete, and run live in `document.rs`**, not in `check.rs`,
+  `complete.rs`, and `run.rs` as the code anchors foresaw: those stay
+  the text-level service, which the document service calls on the
+  generated Rhai. `check_document` counts the limits first and reads
+  nothing else past them; then the two-way check; then the checker,
+  each problem mapped through the span map. A checker's problem that
+  overlaps a two-way problem is left out, since it tells the same fault
+  twice (a node joined to a name is one problem, not also an unknown
+  name). `values` derives the values a document reads from its `value`
+  nodes, each once, a value read with `of` counted as the value it is
+  of. `complete_document` maps the caret to the Rhai (`rhai_at`), says
+  where it is (`code`, `template` for a text value's text, or `text` for
+  a string or a comment of code, where nothing is picked), and offers
+  completions only in code, their ranges in positions.
+- **Run errors through `run_document`, a separate entry.** The engine
+  keeps Rhai's place (`compile_placed`, `evaluate_placed`: the message
+  without any `(line L, position P)`, the line and column from
+  `rhai::Position`), and `Generated::run_positions` takes decision 9's
+  four steps, each its own unit. `run_document` refuses a document past
+  its limits or whose nodes and Rhai disagree, never running half of it.
+  `run.rs`'s shape-1 path still places errors by `written_message` until
+  E4 runs stored documents through `run_generated`. A message naming a
+  value's generated name is not yet renamed to the node's current name:
+  the core does not know names, so E4, which runs stored documents with
+  the documents at hand, renames it.
+- **Where Rhai places a character is a walk of its own** (`places.rs`,
+  `rhai_index`), held to Rhai's syntax tree by
+  `rhai_places_characters_as_its_tokenizer_does` for the backtick and
+  `\${` cases (its two `//`-plus-CR cases are refused by Rhai's parser
+  and skipped, so a bare CR after `//` is pinned against Rhai only by
+  `run_errors_land_on_the_document`, and CRLF after `//` by `places.rs`'s
+  own numbers; E3 rewrites them as `1 + // a\r…`): Rhai starts a line at
+  a line feed, and also at a carriage return that ends a `//` comment or
+  follows a template's opening backtick (a line feed after it the same
+  break); and it counts a template's `\${` as two columns, not three. A
+  split at line feeds misplaces both; E1's test helper did.
+  The checker's own placing of Rhai's compile refusals (`check.rs`
+  `place_index`/`index_place`) still splits at line feeds, as shape 1
+  always has; E3 moves it onto `rhai_index` before it draws positions.
+- **A template's `code` keeps to its `${…}`** (the E1 review's medium
+  finding). A `//` comment, an open `/*`, an open string, a `}`, or a
+  backtick inside a `code` would read the template's text as code, or
+  its code as text. Generation notes the edges it writes (each
+  interpolation's `${` and `}`, and the closing backtick); the two-way
+  check's one walk returns the edges the scanner reads, and where they
+  differ at the template's own depth, the `code` the place lies in after
+  its `${`, or the last one before it, is the problem
+  (`ProblemKind::Unclosed`, at the whole `code`). Code text in an
+  expression that leaves a string or a comment open across a node needs
+  nothing new: the node is read in text, `FR-AUTO-212`'s problem.
+- **A `code` of a character's escape is the character.** A template's
+  `code` holding exactly `"\\"`, `"\r"`, or `"\n"` gives the Rhai
+  generation writes for that character of the text, so import read it
+  back as text. Decision 2's canonical form gains a rule beside the
+  `code` of one node: such a `code` is the character, merged into the
+  text around it. A `code` of any other string (`"\t"`) stays code.
+- **`from_pm_json` takes the field's JSON as text** and refuses it past
+  32 KiB before parsing it (`PmError::TooLarge`), with its nesting
+  bounded as rich text's is; the reader of parsed JSON is private.
+- **Import's error is `ImportError`**: `TooLarge` past
+  `MAX_IMPORT_BYTES` (32 KiB, which the Rhai of every document within
+  decision 5's limits fits), `ItemName`, and `Forbidden` (`FR-AUTO-220`),
+  each before anything is read.
+- **An item name is an ASCII name or refused** (`is_item_name`:
+  `[A-Za-z_][A-Za-z0-9_]*`, at most 64 bytes). Generation reads a
+  document handed another as outside a For each (each `item` a problem
+  at its node), so no other name is written into the Rhai; import and
+  the exports refuse it.
+- **The reader tells attributes apart with a set**, as rich text's
+  `named` does, and counts the work it does (each name hashed, each
+  checked against the element's list), so many attributes cost their
+  bytes, not each pair of them.
+- **The scanner's work is counted whole** (`document::worked`): each
+  character walked, each looked ahead at (past a call's name to its
+  bracket over spaces and comments, a chip inside `old(`, a user's id, a
+  raw string), each character of a name read, and each entry of
+  import's maps; text built to make them costly stays within a fixed
+  multiple of its length. The seven-times bound has a real worst case in
+  the tests: 2,048 carriage returns, or backslashes, before a node.
+- **The exports** (`src/expression.rs`, wrapped in `mod wasm`):
+  `expressionFromPm` (`{ xml, canonical }`, the canonical JSON when it
+  differs from the field's, `null` when not), `expressionToPm` (`{ doc }`,
+  or `newer` or `damaged` with the wording), `checkExpressionDocument`
+  (`{ xml, canonical, type, type_name, understood, diagnostics, values }`,
+  each value its node's attributes and its generated name, by which the
+  web types it), `completeExpressionDocument` (`{ place, completions }`),
+  and `importExpression`. As rich text's, what a writer hands is answered,
+  never thrown: `{ error }`. Each refuses the document or the text it is
+  handed past 32 KiB before any work; the names' types the app hands are
+  bounded at 256 KiB, since a table's row type names each of its columns,
+  and malformed types throw, the caller's mistake. A For each's item
+  name is handed as a string, empty outside one.
+
 ## Consequences
 
 - **Positive** — A value counts as a value, not as 80 bytes. Values are
@@ -880,9 +984,16 @@ What it settled:
   `added`, `removed`, `edited`, and `user`, and the names in code, in one
   walk), `crates/planrs-automation/tests/document-vectors.json` (the
   shared vectors), `tests/scan-vectors.json`, and `tests/robustness.rs`.
-- To come in E2–E4: `crates/planrs-automation/src/model.rs` (stored shape
-  2's documents), `check.rs` and `complete.rs` (from documents), `run.rs`
-  (run errors through the span map), `src/crdt.rs` `mod wasm`;
+- Package E2: `crates/planrs-automation/src/dsl/service/document.rs`
+  (`check_document`, `complete_document`, `values`, `run_document`, and
+  the edges' check of a template's `code`),
+  `crates/planrs-automation/src/dsl/service/places.rs` (decision 9's
+  first step), `crates/planrs-automation/src/engine.rs` (`compile_placed`,
+  `evaluate_placed`), `src/expression.rs` and its exports in `src/crdt.rs`
+  `mod wasm`, `web/src/lib/api/expressionDocuments.test.ts`.
+- To come in E3–E4: `crates/planrs-automation/src/model.rs` (stored shape
+  2's documents), `run.rs` (stored documents run through
+  `run_generated`, their errors' names renamed);
   `web/src/lib/components/automations/expressionEditor.ts` (the schema),
   `web/src/lib/models/expressionDocument.ts` (removed).
 - The spike: `web/src/lib/components/automations/expressionDocument.spike.test.ts`

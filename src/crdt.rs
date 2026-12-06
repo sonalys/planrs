@@ -6827,6 +6827,94 @@ mod wasm {
         serde_json::to_string(&completions).map_err(js_error)
     }
 
+    /// DR-0074 decision 7: the expression field's `ProseMirror` JSON read
+    /// as a document, `{ xml, canonical }` (the canonical JSON when it
+    /// differs from the field's, `null` when not), or `{ error }`: see
+    /// [`crate::expression::from_pm`]. Input past 32 KiB is refused unread.
+    #[wasm_bindgen(js_name = expressionFromPm)]
+    #[must_use]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn expression_from_pm(pm_json: &str) -> String {
+        crate::expression::from_pm(pm_json).to_string()
+    }
+
+    /// DR-0074 decision 7: a stored expression's XML as the field's JSON,
+    /// `{ doc }`, or `{ error }` (`tooLarge`, `newer`, `damaged`): see
+    /// [`crate::expression::to_pm`]. Input past 32 KiB is refused unread.
+    #[wasm_bindgen(js_name = expressionToPm)]
+    #[must_use]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn expression_to_pm(xml: &str) -> String {
+        crate::expression::to_pm(xml).to_string()
+    }
+
+    /// DR-0074 decision 9: the field's document checked in the For each
+    /// whose item is named `item` (empty outside one) against the names'
+    /// types and the type expected, every problem in positions: see
+    /// [`crate::expression::check`]. A document past 32 KiB is refused
+    /// unread; types that are not the language's throw.
+    #[wasm_bindgen(js_name = checkExpressionDocument)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn check_expression_document(
+        pm_json: &str,
+        env_json: &str,
+        expected_json: &str,
+        item: &str,
+    ) -> Result<String, JsValue> {
+        crate::expression::check(pm_json, env_json, expected_json, item_named(item))
+            .map(|answer| answer.to_string())
+            .map_err(js_error)
+    }
+
+    /// DR-0074 decision 7: what can be written at `position` of the
+    /// field's document, read in the For each whose item is named `item`
+    /// (empty outside one), and where the caret is: see
+    /// [`crate::expression::complete`].
+    #[wasm_bindgen(js_name = completeExpressionDocument)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn complete_expression_document(
+        pm_json: &str,
+        position: usize,
+        env_json: &str,
+        expected_json: &str,
+        item: &str,
+    ) -> Result<String, JsValue> {
+        crate::expression::complete(pm_json, position, env_json, expected_json, item_named(item))
+            .map(|answer| answer.to_string())
+            .map_err(js_error)
+    }
+
+    /// DR-0074 decision 6: pasted Rhai read into a document, as code or,
+    /// with `template` true, as a text value; or why nothing is pasted:
+    /// see [`crate::expression::import`]. Text past 32 KiB is refused
+    /// unread.
+    #[wasm_bindgen(js_name = importExpression)]
+    #[must_use]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn import_expression(text: &str, item: &str, template: bool) -> String {
+        crate::expression::import(text, item_named(item), template).to_string()
+    }
+
+    /// A For each's item name as JavaScript hands it: empty outside one.
+    fn item_named(item: &str) -> Option<&str> {
+        (!item.is_empty()).then_some(item)
+    }
+
     /// DR-0068 (b): what a string a writer hands reads as under the limits
     /// `limits` (`root`, `body`, or `label`), as JSON: see
     /// [`crate::rich_text::parse`]. Throws only for a name of no limits.

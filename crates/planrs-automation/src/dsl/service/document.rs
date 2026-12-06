@@ -23,19 +23,35 @@
 //!   spells a node into the node and leaving the rest as text; text
 //!   holding a character XML forbids is refused (`FR-AUTO-209`,
 //!   `FR-AUTO-220`). It serves a paste and the lifting of text as the
-//!   writer types, nothing stored.
+//!   writer types, nothing stored. Text past [`MAX_IMPORT_BYTES`] and an
+//!   item name that is none ([`is_item_name`]) are refused before
+//!   anything is read.
+//! - **Checking, completing, and running a document** (DR-0074 decisions
+//!   7 and 9, package E2): [`check_document`] (the limits, the two-way
+//!   check, and the checker, every problem in positions, and the values
+//!   the document reads, [`values`]), [`complete_document`] (where the
+//!   caret is, and the completer's offers in positions), and
+//!   [`run_document`] (a run's error placed through decision 9's four
+//!   steps: [`rhai_index`], `to_run`'s edits, UTF-16 units, the span map).
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use planrs_richtext::expression::{
-    Expression, ItemField, ItemNode, Of, Part, Piece, ValueAt, ValueNode, is_field_name,
-    is_forbidden,
+    Expression, ItemField, ItemNode, MAX_INPUT_BYTES, Of, Part, Piece, ValueAt, ValueNode,
+    is_field_name, is_forbidden,
 };
 
-use super::scan::{Address, At, Edge, Name, What, scan_with_names, template_edges};
+use super::scan::{Address, At, Edge, EdgeAt, Name, What, charge, scan_with_names, template_edges};
 
+use super::check::{Rewrite, check_with, rewrite};
+use super::complete::complete_with;
+pub use super::places::rhai_index;
+use super::scan::{Place, place};
 use super::tokens::Chars;
+use crate::dsl::{Completion, Diagnostic, Env, Severity, Type};
+use crate::engine::{self, Bindings, Placed};
+use crate::plugins::PluginCatalog;
 
 /// How many bytes of text (code text and a template's text, in UTF-8) an
 /// expression's document holds at most (DR-0074 decision 5); a node counts
@@ -137,6 +153,17 @@ fn value_rhai(value: &ValueNode) -> String {
 
 fn user_rhai(id: &str) -> String {
     format!("user(\"{id}\")")
+}
+
+/// Whether `name` can be a For each's item name in the Rhai generation
+/// writes and import reads: an ASCII name the scanner reads as one
+/// (`[A-Za-z_][A-Za-z0-9_]*`), at most 64 bytes, as a field's name. Any
+/// other is refused: generation reads its `item` nodes as outside a For
+/// each, and import refuses the text ([`ImportError::ItemName`]), so no
+/// item name is ever written into the Rhai but one.
+#[must_use]
+pub fn is_item_name(name: &str) -> bool {
+    is_field_name(name)
 }
 
 /// An `item`'s Rhai, in the For each whose item is named `item`.
@@ -248,6 +275,14 @@ enum Expect {
     Outside,
 }
 
+/// A template's `code`: its positions, from its opening edge past its
+/// closing one, and its Rhai, from its `${` past its `}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeAt {
+    pub positions: Range<usize>,
+    pub rhai: Range<usize>,
+}
+
 /// The Rhai a document stands for, its span map, and its nodes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Generated {
@@ -256,7 +291,13 @@ pub struct Generated {
     pub spans: Vec<Span>,
     /// In order.
     pub nodes: Vec<NodeAt>,
+    /// A template's `code`s, in order.
+    pub codes: Vec<CodeAt>,
     expects: Vec<Expect>,
+    /// The edges of a template's interpolations and its closing backtick,
+    /// as generation writes them (UTF-16 units of the Rhai), in order: the
+    /// scanner must read exactly these at the template's own depth.
+    edges: Vec<(Edge, usize)>,
 }
 
 /// What an `item` generates outside a For each: nothing it could read.
@@ -270,6 +311,8 @@ struct Writer<'a> {
     spans: Vec<Span>,
     nodes: Vec<NodeAt>,
     expects: Vec<Expect>,
+    codes: Vec<CodeAt>,
+    edges: Vec<(Edge, usize)>,
 }
 
 /// One character of a template's text, or an escape standing for some.
@@ -306,6 +349,14 @@ impl Writer<'_> {
         self.push(text, width, false);
     }
 
+    /// An interpolation of a template, `${…}`, standing for `width`
+    /// positions whole: its edges noted where generation writes them.
+    fn interpolation(&mut self, text: &str, width: usize) {
+        self.edges.push((Edge::Code, self.units));
+        self.whole(text, width);
+        self.edges.push((Edge::Text, self.units - 1));
+    }
+
     /// A node: `before`, its Rhai, and `after` (a template's `${` and `}`),
     /// one position.
     fn node(&mut self, (before, rhai, after): (&str, &str, &str), kind: NodeKind, expect: Expect) {
@@ -316,7 +367,12 @@ impl Writer<'_> {
             rhai: start..start + rhai.encode_utf16().count(),
         });
         self.expects.push(expect);
-        self.whole(&format!("{before}{rhai}{after}"), 1);
+        let text = format!("{before}{rhai}{after}");
+        if before.is_empty() {
+            self.whole(&text, 1);
+        } else {
+            self.interpolation(&text, 1);
+        }
     }
 
     fn value(&mut self, value: &ValueNode, wrap: (&str, &str)) {
@@ -427,11 +483,15 @@ impl Writer<'_> {
                 Token::Backslash if !escaped => run.push('\\'),
                 Token::Backslash => {
                     self.linear(&std::mem::take(&mut run));
-                    self.whole("${\"\\\\\"}", 1);
+                    self.interpolation("${\"\\\\\"}", 1);
                 }
-                Token::Escape(rhai, width, _) => {
+                Token::Escape(rhai, width, interpolation) => {
                     self.linear(&std::mem::take(&mut run));
-                    self.whole(rhai, *width);
+                    if *interpolation {
+                        self.interpolation(rhai, *width);
+                    } else {
+                        self.whole(rhai, *width);
+                    }
                 }
             }
         }
@@ -441,18 +501,22 @@ impl Writer<'_> {
 
 /// The Rhai a document stands for, with its span map (DR-0074 decision
 /// 4), read in the actions of a For each whose item is named `item`, or
-/// outside one. Positions are those of the document's canonical form.
+/// outside one. Positions are those of the document's canonical form. An
+/// item name that is not one ([`is_item_name`]) is refused: the document
+/// is read as outside a For each, each `item` a problem at its node.
 #[must_use]
 pub fn generate(document: &Expression, item: Option<&str>) -> Generated {
     let document = document.canonical();
     let mut writer = Writer {
-        item,
+        item: item.filter(|name| is_item_name(name)),
         rhai: String::new(),
         units: 0,
         position: 0,
         spans: Vec::new(),
         nodes: Vec::new(),
         expects: Vec::new(),
+        codes: Vec::new(),
+        edges: Vec::new(),
     };
     match &document {
         Expression::Code(pieces) => {
@@ -481,12 +545,20 @@ pub fn generate(document: &Expression, item: Option<&str>) -> Generated {
                     Part::Value(value) => writer.value(value, ("${", "}")),
                     Part::Item(node) => writer.item(node, ("${", "}")),
                     Part::Code(pieces) => {
+                        let (units, position) = (writer.units, writer.position);
+                        writer.edges.push((Edge::Code, units));
                         writer.whole("${", 1);
                         writer.pieces(pieces);
+                        writer.edges.push((Edge::Text, writer.units));
                         writer.whole("}", 1);
+                        writer.codes.push(CodeAt {
+                            positions: position..writer.position,
+                            rhai: units..writer.units,
+                        });
                     }
                 }
             }
+            writer.edges.push((Edge::End, writer.units));
             writer.whole("`", 1);
         }
     }
@@ -494,7 +566,9 @@ pub fn generate(document: &Expression, item: Option<&str>) -> Generated {
         rhai: writer.rhai,
         spans: writer.spans,
         nodes: writer.nodes,
+        codes: writer.codes,
         expects: writer.expects,
+        edges: writer.edges,
     }
 }
 
@@ -573,6 +647,11 @@ pub enum ProblemKind {
     Spelled(Spelled),
     /// An `item` outside a For each's actions (DR-0074 decision 1).
     ItemOutsideForEach,
+    /// A template's `code` that does not close what it opens (a string, a
+    /// comment, a bracket, or a template), so the template's text or nodes
+    /// after it would be read as code, or its code as text (DR-0074,
+    /// "Settled with package E2").
+    Unclosed,
 }
 
 impl ProblemKind {
@@ -596,6 +675,11 @@ impl ProblemKind {
                 format!("pick the value's {call} value instead of writing {call}(…)")
             }
             Self::ItemOutsideForEach => "an item's field is read only in its For each".to_owned(),
+            Self::Unclosed => {
+                "this code does not close what it opens (a string, a comment, a bracket, or a \
+                 template), so what follows it in the text is read as code"
+                    .to_owned()
+            }
         }
     }
 }
@@ -693,7 +777,7 @@ impl Generated {
     /// One walk of the scanner.
     #[must_use]
     pub fn problems(&self) -> Vec<Problem> {
-        let (found, names) = scan_with_names(&self.rhai);
+        let (found, names, edges) = scan_with_names(&self.rhai);
         let mut units = units(&found);
         let mut consumed: Vec<usize> = Vec::new();
         let mut problems = Vec::new();
@@ -801,8 +885,68 @@ impl Generated {
                 });
             }
         }
+        problems.extend(self.unclosed(&edges));
         problems.sort_by_key(|problem| (problem.from, problem.to));
         problems
+    }
+
+    /// Each template `code` that does not keep to its `${…}` (DR-0074,
+    /// "Settled with package E2"): the edges the scanner read at the
+    /// template's own depth are compared with those generation wrote, and
+    /// each place they differ is the fault of the `code` it lies in after
+    /// its `${`, or of the last one before it, which left something open.
+    fn unclosed(&self, read: &[EdgeAt]) -> Vec<Problem> {
+        if self.edges.is_empty() {
+            return Vec::new();
+        }
+        // A template at the top is at depth 2, its interpolations at 3.
+        let read: Vec<(Edge, usize)> = read
+            .iter()
+            .filter(|edge| edge.depth <= 3)
+            .map(|edge| (edge.edge, edge.at))
+            .collect();
+        let mut faulty = vec![false; self.codes.len()];
+        let mut fault = |at: usize| {
+            let before = self.codes.partition_point(|code| code.rhai.start < at);
+            if let Some(slot) = before
+                .checked_sub(1)
+                .and_then(|index| faulty.get_mut(index))
+            {
+                *slot = true;
+            }
+        };
+        let (mut written, mut seen) = (self.edges.iter().peekable(), read.iter().peekable());
+        loop {
+            match (written.peek(), seen.peek()) {
+                (None, None) => break,
+                (Some(wrote), Some(saw)) if wrote == saw => {
+                    written.next();
+                    seen.next();
+                }
+                (Some(wrote), Some(saw)) if saw.1 < wrote.1 => {
+                    fault(saw.1);
+                    seen.next();
+                }
+                (Some(wrote), _) => {
+                    fault(wrote.1);
+                    written.next();
+                }
+                (None, Some(saw)) => {
+                    fault(saw.1);
+                    seen.next();
+                }
+            }
+        }
+        self.codes
+            .iter()
+            .zip(faulty)
+            .filter(|(_, faulty)| *faulty)
+            .map(|(code, _)| Problem {
+                from: code.positions.start,
+                to: code.positions.end,
+                kind: ProblemKind::Unclosed,
+            })
+            .collect()
     }
 }
 
@@ -812,6 +956,15 @@ impl Generated {
 #[doc(hidden)]
 pub fn walked<R>(run: impl FnOnce() -> R) -> (R, usize) {
     super::scan::walked(run)
+}
+
+/// Runs `run` and counts every step of work the scanner and what reads
+/// its findings take in it, lookaheads and import's maps included: for
+/// the test that import and the two-way check cost a bounded multiple of
+/// their text, not an API.
+#[doc(hidden)]
+pub fn worked<R>(run: impl FnOnce() -> R) -> (R, usize) {
+    super::scan::worked(run)
 }
 
 // ------------------------------------------------------------ Import
@@ -835,11 +988,52 @@ impl Forbidden {
     }
 }
 
-fn refuse_forbidden(text: &str) -> Result<(), Forbidden> {
+/// Why pasted Rhai is not imported: nothing is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportError {
+    /// Longer than [`MAX_IMPORT_BYTES`]: refused before it is read.
+    TooLarge,
+    /// The For each's item name is not one ([`is_item_name`]).
+    ItemName,
+    /// A character XML 1.0 forbids (`FR-AUTO-220`).
+    Forbidden(Forbidden),
+}
+
+impl ImportError {
+    /// How a writer is told.
+    #[must_use]
+    pub fn message(self) -> String {
+        match self {
+            Self::TooLarge => format!(
+                "the text is longer than an expression can hold ({MAX_IMPORT_BYTES} bytes): \
+                 nothing was pasted"
+            ),
+            Self::ItemName => "the For each's item has no name an expression can read".to_owned(),
+            Self::Forbidden(forbidden) => forbidden.message(),
+        }
+    }
+}
+
+/// The longest Rhai import reads, in bytes: the stored document's own
+/// bound (DR-0074 decision 2), which the Rhai of every document within
+/// decision 5's limits fits (at most 7 bytes for each of 2,048 bytes of
+/// text and 180 for each of 64 nodes).
+pub const MAX_IMPORT_BYTES: usize = MAX_INPUT_BYTES;
+
+/// What import refuses before it reads anything: text past
+/// [`MAX_IMPORT_BYTES`], an item name that is none, and a character XML
+/// 1.0 forbids.
+fn refuse(text: &str, item: Option<&str>) -> Result<(), ImportError> {
+    if text.len() > MAX_IMPORT_BYTES {
+        return Err(ImportError::TooLarge);
+    }
+    if item.is_some_and(|name| !is_item_name(name)) {
+        return Err(ImportError::ItemName);
+    }
     let mut at = 0;
     for c in text.chars() {
         if is_forbidden(c) {
-            return Err(Forbidden { character: c, at });
+            return Err(ImportError::Forbidden(Forbidden { character: c, at }));
         }
         at += c.len_utf16();
     }
@@ -857,10 +1051,13 @@ const USER_CALL: usize = 44;
 /// `<item>.<column chip>` an `item` (`old(` around one too); the rest text,
 /// nothing rewritten.
 fn lift(rhai: &str, item: Option<&str>) -> Vec<Piece> {
-    let (found, names) = scan_with_names(rhai);
+    let (found, names, _) = scan_with_names(rhai);
     let mut lifts: Vec<(Range<usize>, Piece)> = Vec::new();
     let mut taken: HashSet<usize> = HashSet::new();
     if let Some(item) = item {
+        // The maps of names and columns by where they start, each name
+        // compared with the item's, and each looked up after its `.`.
+        charge(2 * names.len() + found.len() + names.len() * item.len());
         let by_start: HashMap<usize, &Name> =
             names.iter().map(|name| (name.bytes.start, name)).collect();
         let columns: HashMap<usize, (usize, &str)> = found
@@ -938,6 +1135,9 @@ fn lift(rhai: &str, item: Option<&str>) -> Vec<Piece> {
         }
         index += 1;
     }
+    // What is lifted, sorted, and the text between copied.
+    charge(found.len() + lifts.len() * lifts.len().bit_width() as usize);
+    charge(rhai.len());
     lifts.sort_by_key(|(range, _)| range.start);
     let mut pieces = Vec::with_capacity(2 * lifts.len() + 1);
     let mut last = 0;
@@ -966,10 +1166,11 @@ fn lift(rhai: &str, item: Option<&str>) -> Vec<Piece> {
 ///
 /// # Errors
 ///
-/// [`Forbidden`] when the text holds a character XML 1.0 forbids
-/// (`FR-AUTO-220`): nothing is imported.
-pub fn import(rhai: &str, item: Option<&str>) -> Result<Expression, Forbidden> {
-    refuse_forbidden(rhai)?;
+/// [`ImportError`], before anything is read, when the text is past
+/// [`MAX_IMPORT_BYTES`], the item name is none, or the text holds a
+/// character XML 1.0 forbids (`FR-AUTO-220`): nothing is imported.
+pub fn import(rhai: &str, item: Option<&str>) -> Result<Expression, ImportError> {
+    refuse(rhai, item)?;
     Ok(Expression::Code(lift(rhai, item)).canonical())
 }
 
@@ -982,9 +1183,9 @@ pub fn import(rhai: &str, item: Option<&str>) -> Result<Expression, Forbidden> {
 ///
 /// # Errors
 ///
-/// [`Forbidden`] when the text holds a character XML 1.0 forbids.
-pub fn import_template(rhai: &str, item: Option<&str>) -> Result<Option<Expression>, Forbidden> {
-    refuse_forbidden(rhai)?;
+/// [`ImportError`], as [`import`] refuses.
+pub fn import_template(rhai: &str, item: Option<&str>) -> Result<Option<Expression>, ImportError> {
+    refuse(rhai, item)?;
     let text = rhai.trim();
     Ok(if text.starts_with('"') {
         string_template(text)
@@ -1116,6 +1317,353 @@ fn backtick_template(text: &str, item: Option<&str>) -> Option<Expression> {
         parts.push(Part::Text(literal));
     }
     Some(Expression::Template(parts).canonical())
+}
+
+// ------------------------------------- Checking, completing, running
+
+/// The values a document reads (DR-0074 decision 9, `FR-AUTO-218`): its
+/// `value` nodes, each once, in the order they first appear, a value read
+/// as the change's (`of`) counted as the value it is of.
+#[must_use]
+pub fn values(document: &Expression) -> Vec<ValueNode> {
+    let mut seen = HashSet::new();
+    let mut values = Vec::new();
+    let mut note = |value: &ValueNode| {
+        let value = ValueNode {
+            of: None,
+            ..value.clone()
+        };
+        if seen.insert(value.clone()) {
+            values.push(value);
+        }
+    };
+    let mut pieces = |pieces: &[Piece]| {
+        for piece in pieces {
+            if let Piece::Value(value) = piece {
+                note(value);
+            }
+        }
+    };
+    match document {
+        Expression::Code(code) => pieces(code),
+        Expression::Template(parts) => {
+            for part in parts {
+                match part {
+                    Part::Value(value) => pieces(&[Piece::Value(value.clone())]),
+                    Part::Code(code) => pieces(code),
+                    Part::Text(_) | Part::Item(_) => {}
+                }
+            }
+        }
+    }
+    values
+}
+
+/// What checking a document found (DR-0074 decision 9), every place a
+/// range of its positions (decision 3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentCheck {
+    /// The type the document gives; anything when not known.
+    pub ty: Type,
+    /// Whether the checker read all of its Rhai.
+    pub understood: bool,
+    /// The limits', the two-way check's, and the checker's problems, in
+    /// positions, in order.
+    pub diagnostics: Vec<Diagnostic>,
+    /// The values it reads ([`values`]).
+    pub values: Vec<ValueNode>,
+}
+
+/// Whether two ranges of positions share a position, or are one place.
+fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
+    a.start < b.end && b.start < a.end || a == b
+}
+
+/// Checks a document (DR-0074 decision 9): its limits first, counted on
+/// it, then its Rhai, generated in the For each whose item is named
+/// `item` or outside one, by the two-way check of its nodes and by the
+/// checker against `env` (each value by its generated name, as DR-0070
+/// names it) and the type it must give, with the plugins of `catalog`.
+/// Each problem is told in positions; a missing value at its node
+/// (`FR-AUTO-123`). Where the two-way check finds a problem, what the
+/// checker says of the same place is left out: it would tell the same
+/// fault twice.
+#[must_use]
+pub fn check_document(
+    document: &Expression,
+    item: Option<&str>,
+    env: &Env,
+    expected: Option<&Type>,
+    catalog: &PluginCatalog,
+) -> DocumentCheck {
+    let values = values(document);
+    if let Err(limit) = within_limits(document) {
+        return DocumentCheck {
+            ty: Type::Any,
+            understood: false,
+            diagnostics: vec![Diagnostic {
+                from: 0,
+                to: 0,
+                severity: Severity::Error,
+                message: limit.message(),
+            }],
+            values,
+        };
+    }
+    let generated = generate(document, item);
+    let mut diagnostics: Vec<Diagnostic> = generated
+        .problems()
+        .into_iter()
+        .map(|problem| Diagnostic {
+            from: problem.from,
+            to: problem.to,
+            severity: Severity::Error,
+            message: problem.kind.message(),
+        })
+        .collect();
+    let faulty: Vec<Range<usize>> = diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.from..diagnostic.to)
+        .collect();
+    let checked = check_with(&generated.rhai, env, expected, catalog);
+    for diagnostic in checked.diagnostics {
+        let at = generated.positions(diagnostic.from..diagnostic.to);
+        if faulty.iter().any(|fault| overlaps(fault, &at)) {
+            continue;
+        }
+        diagnostics.push(Diagnostic {
+            from: at.start,
+            to: at.end,
+            ..diagnostic
+        });
+    }
+    diagnostics.sort_by_key(|diagnostic| (diagnostic.from, diagnostic.to));
+    DocumentCheck {
+        ty: checked.ty,
+        understood: checked.understood,
+        diagnostics,
+        values,
+    }
+}
+
+/// Where a caret is in a document (DR-0074 decision 7): what a `#` or an
+/// `@` typed there can pick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaretPlace {
+    /// In code: a value, a column, a user, or an item's field can be
+    /// picked, and names are completed.
+    Code,
+    /// In a text value's text: a value or an item's field can be picked.
+    Template,
+    /// In a string, a template's text, or a comment of code: nothing is
+    /// read there (`FR-AUTO-212`), so nothing is picked.
+    Text,
+}
+
+impl CaretPlace {
+    /// Its name in the field's JSON.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Code => "code",
+            Self::Template => "template",
+            Self::Text => "text",
+        }
+    }
+}
+
+/// What can be written at a caret of a document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentCompletions {
+    pub place: CaretPlace,
+    /// Each replacing its `from..to`, in positions.
+    pub completions: Vec<Completion>,
+}
+
+impl Generated {
+    /// The offset of the Rhai (UTF-16 units) a caret at `position` stands
+    /// at: inside a linear entry at the same offset, at a whole entry's
+    /// start or end at its start or end, inside one at its start.
+    #[must_use]
+    pub fn rhai_at(&self, position: usize) -> usize {
+        let index = self
+            .spans
+            .partition_point(|span| span.positions.end < position);
+        match self.spans.get(index) {
+            Some(span) if span.positions.start <= position => {
+                if span.linear {
+                    span.rhai.start + (position - span.positions.start)
+                } else if position == span.positions.end {
+                    span.rhai.end
+                } else {
+                    span.rhai.start
+                }
+            }
+            Some(span) => span.rhai.start,
+            None => self.rhai.encode_utf16().count(),
+        }
+    }
+
+    /// Whether a Rhai offset is inside a template's `code`, past its `${`
+    /// and up to its `}`.
+    fn in_code(&self, at: usize) -> bool {
+        self.codes
+            .iter()
+            .any(|code| code.rhai.start + 2 <= at && at < code.rhai.end)
+    }
+}
+
+/// What can be written at `position` of a document (DR-0074 decision 7),
+/// read in the For each whose item is named `item` or outside one: where
+/// the caret is, and, in code, the completer's offers for the Rhai there
+/// against `env` and the type expected, each range in positions.
+#[must_use]
+pub fn complete_document(
+    document: &Expression,
+    item: Option<&str>,
+    position: usize,
+    env: &Env,
+    expected: Option<&Type>,
+    catalog: &PluginCatalog,
+) -> DocumentCompletions {
+    let generated = generate(document, item);
+    let at = generated.rhai_at(position);
+    let template = matches!(document, Expression::Template(_));
+    let place = if template && !generated.in_code(at) {
+        CaretPlace::Template
+    } else {
+        let chars = Chars::new(&generated.rhai);
+        let before: String = chars
+            .chars
+            .get(..chars.index(at).min(chars.chars.len()))
+            .unwrap_or_default()
+            .iter()
+            .collect();
+        match place(&Chars::new(&before)) {
+            Place::Text => CaretPlace::Text,
+            Place::Code | Place::Interpolation { .. } => CaretPlace::Code,
+        }
+    };
+    let completions = if place == CaretPlace::Code {
+        complete_with(&generated.rhai, at, env, expected, catalog)
+            .into_iter()
+            .map(|completion| {
+                let at = generated.positions(completion.from..completion.to);
+                Completion {
+                    from: at.start,
+                    to: at.end,
+                    ..completion
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    DocumentCompletions { place, completions }
+}
+
+/// A run's failure, at its place in the document (DR-0074 decision 9,
+/// `FR-AUTO-174`): Rhai's message without its place, and the positions it
+/// comes from; none when Rhai gives no place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunError {
+    pub message: String,
+    pub positions: Option<Range<usize>>,
+}
+
+impl Generated {
+    /// The positions a place Rhai gives in `ran` (the text a run compiled
+    /// for this Rhai: `to_run`'s rewrite of it) comes from, in decision
+    /// 9's four steps, each its own unit: Rhai's line and column to a
+    /// character of the text compiled, as Rhai's tokenizer counts them
+    /// ([`rhai_index`]); `to_run`'s edits back to a character of the
+    /// generated Rhai (`Rewrite::written_at`), which counts characters, so
+    /// it comes before the next step; that character to UTF-16 units
+    /// (`Chars`); and the span map to positions ([`Self::positions`]).
+    pub(crate) fn run_positions(&self, ran: &Rewrite, line: usize, column: usize) -> Range<usize> {
+        let index = rhai_index(&ran.text, line, column);
+        let written = ran.written_at(index);
+        let chars = Chars::new(&self.rhai);
+        self.positions(chars.offset(written)..chars.offset(written + 1))
+    }
+}
+
+/// Runs a document as a run runs an expression (DR-0074 decision 9), in
+/// the For each whose item is named `item` or outside one: each of
+/// `values` bound by its generated name (DR-0070's, as [`value_name`]
+/// gives it) to its value read as its type, `now` (milliseconds since the
+/// Unix epoch) as `now` and `today`, `trigger` as the change that fired
+/// it, with the plugins of `catalog` and the run's budget. A document past
+/// its limits, or whose nodes and Rhai disagree, is not run: half of it
+/// would be read (`FR-AUTO-002`).
+///
+/// # Errors
+///
+/// [`RunError`], with its positions: the first limit or problem of a
+/// document not run, Rhai's refusal, or the run's error.
+pub fn run_document(
+    document: &Expression,
+    item: Option<&str>,
+    values: &[(String, serde_json::Value, Type)],
+    now: i64,
+    trigger: &serde_json::Value,
+    catalog: &PluginCatalog,
+) -> Result<serde_json::Value, RunError> {
+    if let Err(limit) = within_limits(document) {
+        return Err(RunError {
+            message: limit.message(),
+            positions: None,
+        });
+    }
+    let generated = generate(document, item);
+    if let Some(problem) = generated.problems().first() {
+        return Err(RunError {
+            message: problem.kind.message(),
+            positions: Some(problem.from..problem.to),
+        });
+    }
+    let env: Env = values
+        .iter()
+        .map(|(name, _, ty)| (name.clone(), ty.clone()))
+        .collect();
+    let mut bindings = Bindings::values(
+        values.iter().cloned(),
+        now,
+        trigger,
+        (
+            serde_json::Value::Object(serde_json::Map::new()),
+            Type::Dict,
+        ),
+    )
+    .map_err(|message| RunError {
+        message,
+        positions: None,
+    })?;
+    engine::run_budget(|| run_generated(&generated, &env, catalog, &mut bindings))
+}
+
+/// Runs a document's Rhai as a run does (DR-0074 decision 9): `to_run`'s
+/// rewrite of it against `env` and `catalog` compiled and evaluated with
+/// `bindings`, a refusal or an error placed on the document.
+///
+/// # Errors
+///
+/// [`RunError`]: Rhai's refusal or the run's error, with its positions.
+pub(crate) fn run_generated(
+    generated: &Generated,
+    env: &Env,
+    catalog: &PluginCatalog,
+    bindings: &mut Bindings,
+) -> Result<serde_json::Value, RunError> {
+    let ran = rewrite(&generated.rhai, env, catalog);
+    let placed = |error: Placed| RunError {
+        message: error.message,
+        positions: error
+            .at
+            .map(|(line, column)| generated.run_positions(&ran, line, column)),
+    };
+    let ast = engine::compile_placed(bindings, &ran.text).map_err(placed)?;
+    engine::evaluate_placed(bindings, &ast).map_err(placed)
 }
 
 #[cfg(test)]
@@ -1326,6 +1874,27 @@ mod tests {
                     .to_owned(),
                 Some("t"),
             ),
+            // E2: a template's `code` keeps to its `${…}` (the E1 review).
+            (
+                "a template's code with a line comment",
+                "<template>A<code>1 // x</code>\n}B</template>".to_owned(),
+                None,
+            ),
+            (
+                "a template's code opening a comment another closes",
+                "<template><code>1 /* </code>text<code> */ + 2</code></template>".to_owned(),
+                None,
+            ),
+            (
+                "a template's code opening a string across a value",
+                format!("<template><code>&quot;a</code>{status}<code>b&quot;</code></template>"),
+                None,
+            ),
+            (
+                "a template's code of a character's escape is the character",
+                format!("<template>a<code>&quot;\\\\&quot;</code>{status}</template>"),
+                None,
+            ),
         ]
     }
 
@@ -1435,6 +2004,7 @@ mod tests {
         match kind {
             ProblemKind::NothingRead => "nothing-read".to_owned(),
             ProblemKind::ItemOutsideForEach => "item-outside-for-each".to_owned(),
+            ProblemKind::Unclosed => "unclosed".to_owned(),
             ProblemKind::Spelled(Spelled::Value) => "spelled-value".to_owned(),
             ProblemKind::Spelled(Spelled::Column) => "spelled-column".to_owned(),
             ProblemKind::Spelled(Spelled::User) => "spelled-user".to_owned(),
@@ -1494,7 +2064,11 @@ mod tests {
                     json!({ "name": case, "rhai": rhai, "item": item, "template": template });
                 match outcome {
                     Ok(xml) => entry["xml"] = json!(xml),
-                    Err(forbidden) => entry["forbidden"] = json!(forbidden.at),
+                    Err(ImportError::Forbidden(forbidden)) => {
+                        entry["forbidden"] = json!(forbidden.at);
+                    }
+                    Err(ImportError::TooLarge) => entry["refused"] = json!("tooLarge"),
+                    Err(ImportError::ItemName) => entry["refused"] = json!("itemName"),
                 }
                 entry
             })
@@ -1757,36 +2331,30 @@ mod tests {
             .collect()
     }
 
-    /// A run's error, and the positions it lands on (DR-0074 decision 9):
-    /// Rhai's line and character in the text the run compiled, the
-    /// character of the generated Rhai it comes from through `to_run`'s
-    /// rewrite, its UTF-16 offset, then the span map. E2 keeps Rhai's
-    /// position instead of parsing it from the message.
-    fn error_positions(generated: &Generated, env: &Env) -> (String, Range<usize>) {
-        let rewritten = rewritten(&generated.rhai, env);
-        let error = run(&generated.rhai, env).unwrap_err();
-        let (line, column) = error
-            .rsplit_once("(line ")
-            .and_then(|(_, place)| place.trim_end_matches(')').split_once(", position "))
-            .and_then(|(line, column)| {
-                Some((line.parse::<usize>().ok()?, column.parse::<usize>().ok()?))
+    /// Each value of [`values`] with its type.
+    fn typed_values() -> Vec<(String, Json, Type)> {
+        let env = env();
+        values()
+            .into_iter()
+            .map(|(name, value)| {
+                let ty = env[&name].clone();
+                (name, value, ty)
             })
-            .unwrap_or_else(|| panic!("no place in {error:?}"));
-        let ran: Vec<char> = rewritten.text.chars().collect();
-        let mut index = 0;
-        let mut at = (1, 1);
-        while index < ran.len() && at != (line, column) {
-            at = if ran[index] == '\n' {
-                (at.0 + 1, 1)
-            } else {
-                (at.0, at.1 + 1)
-            };
-            index += 1;
-        }
-        let written = rewritten.written_at(index);
-        let chars = Chars::new(&generated.rhai);
-        let units = chars.offset(written)..chars.offset(written + 1);
-        (error, generated.positions(units))
+            .collect()
+    }
+
+    /// A document run as a run runs it: its error, and the positions it
+    /// lands on.
+    fn run_error(inner: &str) -> RunError {
+        run_document(
+            &document(inner),
+            None,
+            &typed_values(),
+            NOON,
+            &json!({ "kind": "schedule", "handle": "" }),
+            &crate::plugins::catalog(),
+        )
+        .unwrap_err()
     }
 
     // DR-0074 decisions 3, 4, and 9 (the spike's (b)): a problem in text
@@ -1834,7 +2402,7 @@ mod tests {
             .map(|span| span.positions.clone())
             .collect();
         assert_eq!(edges, [32..33, 38..39]);
-        let mut no_column = env.clone();
+        let mut no_column = env;
         no_column.insert(
             "row".to_owned(),
             Type::Record {
@@ -1856,30 +2424,177 @@ mod tests {
             condition.spans.last().map(|span| span.positions.end),
             Some(60)
         );
+    }
 
-        // A run's error: Rhai points at the index `5`, and " > [1, 2][5]"
-        // starts at position 2.
-        let failing = generate(
-            &document(&format!("{} &gt; [1, 2][5]", value(PROGRESS, None))),
+    // DR-0074 decision 9 (E2): a document is checked from its nodes and
+    // its Rhai, every problem in positions: the limits first, the two-way
+    // check's problems without the checker telling the same place again,
+    // the checker's in text and at nodes; its values are its nodes'.
+    #[test]
+    fn a_document_is_checked_in_positions() {
+        let env = env();
+        let checked = |inner: &str, expected: Option<&Type>| {
+            check_document(
+                &document(inner),
+                None,
+                &env,
+                expected,
+                &crate::plugins::catalog(),
+            )
+        };
+        let places = |check: &DocumentCheck| -> Vec<(usize, usize)> {
+            check
+                .diagnostics
+                .iter()
+                .map(|diagnostic| (diagnostic.from, diagnostic.to))
+                .collect()
+        };
+        // In text, at a node, and a missing value at its node.
+        let in_text = checked(
+            &format!(
+                "{} &gt; 0 &amp;&amp; 1 - &quot;a&quot; &gt; 0",
+                value(PROGRESS, None)
+            ),
             None,
         );
+        assert_eq!(places(&in_text), [(10, 17)]);
+        let at_node = checked(&value(STATUS, None), Some(&Type::Integer));
+        assert_eq!(places(&at_node), [(1, 2)]);
+        let gone = "0190a000-0000-7000-8000-00000000ffff";
+        let missing = checked(&format!("{} == &quot;a&quot;", value(gone, None)), None);
+        assert_eq!(places(&missing), [(1, 2)]);
+        assert!(missing.diagnostics[0].message.contains("missing"));
+        // A node joined to a name: the two-way check says so, once.
+        let joined = checked(&format!("x{} == 1", value(STATUS, None)), None);
+        assert_eq!(places(&joined), [(2, 3)]);
+        assert_eq!(
+            joined.diagnostics[0].message,
+            ProblemKind::NothingRead.message()
+        );
+        // A clean condition: its type, and its values, each once.
+        let condition = checked(&condition(), Some(&Type::Boolean));
+        assert_eq!(condition.diagnostics, []);
+        assert_eq!(condition.ty, Type::Boolean);
+        let named: Vec<String> = condition.values.iter().map(value_name).collect();
+        assert_eq!(named, [name(STATUS), name(ASSIGNEES)]);
+        assert!(condition.values.iter().all(|value| value.of.is_none()));
+        // Past the limits: told first, nothing else read.
+        let values: Vec<String> = (0..65).map(|_| value(PROGRESS, None)).collect();
+        let over = checked(&values.join(" + "), None);
+        assert_eq!(over.diagnostics.len(), 1);
+        assert_eq!(
+            over.diagnostics[0].message,
+            Limit::Nodes { count: 65 }.message()
+        );
+        assert!(!over.understood);
+    }
+
+    // DR-0074 decision 7 (E2): at a caret of a document, where it is, and
+    // in code the completer's offers, their ranges in positions.
+    #[test]
+    fn a_document_is_completed_at_a_caret() {
+        let env = env();
+        let complete = |inner: &str, position: usize| {
+            complete_document(
+                &document(inner),
+                None,
+                position,
+                &env,
+                None,
+                &crate::plugins::catalog(),
+            )
+        };
+        // After a text value's `.le`: the node at 1, `.le` 2–5.
+        let after = complete(&format!("{}.le", value(STATUS, None)), 5);
+        assert_eq!(after.place, CaretPlace::Code);
+        let len = after
+            .completions
+            .iter()
+            .find(|completion| completion.label == "length")
+            .unwrap_or_else(|| panic!("{after:?}"));
+        assert_eq!((len.from, len.to), (3, 5));
+        // In a text value's `code`: `a` 1, the code 2–8, its node 3, `.le`
+        // 4–7.
+        let inside = complete(
+            &format!(
+                "<template>a<code>{}.le</code></template>",
+                value(STATUS, None)
+            ),
+            7,
+        );
+        assert_eq!(inside.place, CaretPlace::Code);
+        let len = inside
+            .completions
+            .iter()
+            .find(|completion| completion.label == "length")
+            .unwrap_or_else(|| panic!("{inside:?}"));
+        assert_eq!((len.from, len.to), (5, 7));
+        // In a text value's text, and in a string of code.
+        let text = complete(
+            &format!(
+                "<template>a b<code>{}.le</code></template>",
+                value(STATUS, None)
+            ),
+            2,
+        );
+        assert_eq!(
+            (text.place, text.completions.len()),
+            (CaretPlace::Template, 0)
+        );
+        let string = complete("x + &quot;ab&quot;", 7);
+        assert_eq!(
+            (string.place, string.completions.len()),
+            (CaretPlace::Text, 0)
+        );
+    }
+
+    // DR-0074 decision 9 (E2): a run's error lands on the document through
+    // the four steps, each where it can go wrong: Rhai's line and column
+    // over several lines and past its tokenizer's quirks, `to_run`'s edits,
+    // characters of two UTF-16 units, and the span map; its message holds
+    // no place of the Rhai run.
+    #[test]
+    fn run_errors_land_on_the_document() {
+        let env = env();
+        // Rhai points at the index `5`; " > [1, 2][5]" starts at 2.
+        let inner = format!("{} &gt; [1, 2][5]", value(PROGRESS, None));
+        let failing = generate(&document(&inner), None);
         assert_eq!(rewritten(&failing.rhai, &env).text, failing.rhai);
-        let (error, at) = error_positions(&failing, &env);
-        assert_eq!(at, 12..13, "{error}");
+        let error = run_error(&inner);
+        assert_eq!(error.positions, Some(12..13), "{error:?}");
+        assert!(!error.message.contains("(line "), "{error:?}");
         // On a second line, after a character of two UTF-16 units, and
         // after the `truthy(` `to_run` writes: the `/` is UTF-16 unit 22 of
         // the text, which starts at position 2.
-        let failing = generate(
-            &document(&format!(
-                "{} &amp;&amp;\n  &quot;\u{1F600}&quot; != &quot;&quot; &amp;&amp; 1 / 0 &gt; 0",
-                value(NOTES, None)
-            )),
-            None,
+        let inner = format!(
+            "{} &amp;&amp;\n  &quot;\u{1F600}&quot; != &quot;&quot; &amp;&amp; 1 / 0 &gt; 0",
+            value(NOTES, None)
         );
+        let failing = generate(&document(&inner), None);
         assert!(rewritten(&failing.rhai, &env).text.starts_with("truthy("));
-        let (error, at) = error_positions(&failing, &env);
-        assert!(error.contains("(line 2, "), "{error}");
-        assert_eq!(at, 24..25, "{error}");
+        let error = run_error(&inner);
+        assert_eq!(error.positions, Some(24..25), "{error:?}");
+        assert!(error.message.contains("zero"), "{error:?}");
+        // A carriage return ends a `//` comment and starts Rhai's line 2:
+        // the `/` is position 20.
+        let error = run_error(&format!(
+            "{} == &quot;x&quot; // a&#xD;|| 1 / 0 &gt; 0",
+            value(NOTES, None)
+        ));
+        assert_eq!(error.positions, Some(20..21), "{error:?}");
+        // A template's `\${` is a column short in Rhai's count: the `/` is
+        // position 19.
+        let error = run_error(&format!(
+            "{} == `\\${{x}}` || 1 / 0 &gt; 0",
+            value(NOTES, None)
+        ));
+        assert_eq!(error.positions, Some(19..20), "{error:?}");
+        // Inside a text value's `code`, at 2–9: the index `3` at 7.
+        let error = run_error("<template>a<code>[1][3]</code></template>");
+        assert_eq!(error.positions, Some(7..8), "{error:?}");
+        // A document whose nodes and Rhai disagree is not run.
+        let error = run_error(&format!("x{}", value(NOTES, None)));
+        assert_eq!(error.positions, Some(2..3), "{error:?}");
     }
 
     // DR-0074 decision 4, FR-AUTO-212, FR-AUTO-213: nodes and code agree
@@ -1976,6 +2691,136 @@ mod tests {
         );
     }
 
+    // DR-0074 E2 (the E1 review): a template's `code` keeps to its
+    // `${…}`. A comment, a string, a bracket, or a template it opens and
+    // does not close would read the template's text as code; the edges the
+    // scanner reads are compared with those generation wrote, and the
+    // `code` that left something open is the problem.
+    #[test]
+    fn a_templates_code_keeps_to_its_interpolation() {
+        let problems = |inner: &str| -> Vec<(Range<usize>, ProblemKind)> {
+            generate(&document(inner), None)
+                .problems()
+                .into_iter()
+                .map(|problem| (problem.from..problem.to, problem.kind))
+                .collect()
+        };
+        let status = value(STATUS, None);
+        // `A` is 1, the `code` 2–10 with its edges, `1 // x` 3–9.
+        assert_eq!(
+            problems("<template>A<code>1 // x</code>\n}B</template>"),
+            [(2..10, ProblemKind::Unclosed)]
+        );
+        // The comment the first opens swallows `text` and the second's
+        // `${`: only the first is at fault.
+        assert_eq!(
+            problems("<template><code>1 /* </code>text<code> */ + 2</code></template>"),
+            [(1..8, ProblemKind::Unclosed)]
+        );
+        // A `}` that ends the interpolation early, and a template opened.
+        assert_eq!(
+            problems("<template><code>1 } + 2</code>x</template>"),
+            [(1..10, ProblemKind::Unclosed)]
+        );
+        assert_eq!(
+            problems("<template><code>`x</code>y</template>"),
+            [(1..5, ProblemKind::Unclosed)]
+        );
+        // A string opened across a value: the code, and the value read in
+        // the string.
+        assert_eq!(
+            problems(&format!(
+                "<template><code>&quot;a</code>{status}<code>b&quot;</code></template>"
+            )),
+            [
+                (1..5, ProblemKind::Unclosed),
+                (5..6, ProblemKind::NothingRead)
+            ]
+        );
+        // What a code opens and closes itself is no problem.
+        assert_eq!(
+            problems(&format!(
+                "<template>a<code>`x ${{1}}` + &quot;}}&quot; + #{{b: 1}}.b /* }} */</code>{status}c</template>"
+            )),
+            []
+        );
+        // Code text that leaves a string or a comment open across a node:
+        // the node is read in text (FR-AUTO-212).
+        assert_eq!(
+            problems(&format!("&quot;a {status} b&quot;")),
+            [(4..5, ProblemKind::NothingRead)]
+        );
+        assert_eq!(
+            problems(&format!("1 // {status}")),
+            [(6..7, ProblemKind::NothingRead)]
+        );
+    }
+
+    // DR-0074 E2 (the E1 review): an item name is an ASCII name the
+    // scanner reads, or it is refused: generation reads the document as
+    // outside a For each, and import refuses the text.
+    #[test]
+    fn an_item_name_is_an_ascii_name_or_refused() {
+        let inner = "<item field=\"checked\"/> == true";
+        for name in ["t", "_t", "task_2", &"t".repeat(64)] {
+            assert!(is_item_name(name), "{name}");
+            let generated = generate(&document(inner), Some(name));
+            assert_eq!(generated.rhai, format!("{name}.checked == true"));
+            assert_eq!(generated.problems(), []);
+            assert!(import("t.checked", Some(name)).is_ok());
+        }
+        for name in [
+            "",
+            "1t",
+            "t t",
+            "t.x",
+            "x) + y(",
+            "tâche",
+            "t\u{1F600}",
+            "-t",
+            &"t".repeat(65),
+        ] {
+            assert!(!is_item_name(name), "{name}");
+            let generated = generate(&document(inner), Some(name));
+            assert_eq!(generated.rhai, "() == true", "{name}");
+            assert_eq!(
+                generated.problems(),
+                [Problem {
+                    from: 1,
+                    to: 2,
+                    kind: ProblemKind::ItemOutsideForEach
+                }],
+                "{name}"
+            );
+            assert_eq!(import("t.checked", Some(name)), Err(ImportError::ItemName));
+            assert_eq!(
+                import_template("`${t.label}`", Some(name)),
+                Err(ImportError::ItemName)
+            );
+        }
+    }
+
+    // DR-0074 E2 (the E1 review): import refuses text past its bound
+    // before it reads it; the Rhai of the largest document fits it.
+    #[test]
+    fn import_is_bounded_before_it_reads() {
+        let long = "x".repeat(MAX_IMPORT_BYTES + 1);
+        assert_eq!(import(&long, None), Err(ImportError::TooLarge));
+        assert_eq!(import_template(&long, None), Err(ImportError::TooLarge));
+        let (_, walked_long) = walked(|| import(&long, None));
+        assert_eq!(walked_long, 0);
+        // 2,048 carriage returns before a node, each written `${"\r"}`.
+        let returns = document(&format!(
+            "<template>{}{}</template>",
+            "&#xD;".repeat(MAX_TEXT_BYTES),
+            value(STATUS, None)
+        ));
+        assert_eq!(within_limits(&returns), Ok(()));
+        let rhai = generate(&returns, None).rhai;
+        assert!(rhai.len() <= MAX_IMPORT_BYTES, "{}", rhai.len());
+        assert_eq!(import_template(&rhai, None), Ok(Some(returns)));
+    }
+
     // DR-0074 decision 6, FR-AUTO-209: the generated Rhai of every
     // document whose nodes agree with it imports as the document, and
     // Rhai imports as a document that generates it unchanged.
@@ -2005,17 +2850,17 @@ mod tests {
         // FR-AUTO-220: refused, not stripped, where the character is.
         assert_eq!(
             import("a\u{1F600}\u{1}b", None),
-            Err(Forbidden {
+            Err(ImportError::Forbidden(Forbidden {
                 character: '\u{1}',
                 at: 3
-            })
+            }))
         );
         assert_eq!(
             import_template("`\u{FFFE}`", None).map(|_| ()),
-            Err(Forbidden {
+            Err(ImportError::Forbidden(Forbidden {
                 character: '\u{FFFE}',
                 at: 1
-            })
+            }))
         );
     }
 
@@ -2078,5 +2923,25 @@ mod tests {
         assert_eq!(within_limits(&largest), Ok(()));
         let generated = generate(&largest, None);
         assert!(generated.rhai.len() <= 2 * largest.text_bytes() + 180 * largest.nodes());
+        // In a template, a carriage return, or a backslash before a node,
+        // is written as an interpolation of seven bytes (DR-0074, "Settled
+        // with package E1"): 2,048 of them before a node reach the bound of
+        // seven times the text, and stay within it.
+        for character in ["&#xD;", "\\"] {
+            let worst = document(&format!(
+                "<template>{}{}</template>",
+                character.repeat(MAX_TEXT_BYTES),
+                value(STATUS, None)
+            ));
+            assert_eq!(within_limits(&worst), Ok(()));
+            assert_eq!((worst.text_bytes(), worst.nodes()), (MAX_TEXT_BYTES, 1));
+            let rhai = generate(&worst, None).rhai;
+            assert!(rhai.len() >= 7 * MAX_TEXT_BYTES, "{}", rhai.len());
+            assert!(
+                rhai.len() <= 7 * worst.text_bytes() + 180 * worst.nodes(),
+                "{}",
+                rhai.len()
+            );
+        }
     }
 }

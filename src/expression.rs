@@ -1,0 +1,340 @@
+//! Automation expressions as documents (DR-0074, package E2), as the
+//! browser reaches them through WASM: the expression format of
+//! `planrs-richtext` and the document service of `planrs-automation`. Each
+//! function takes and gives JSON that `mod wasm` in `src/crdt.rs` hands
+//! across as text, one call per change of the field.
+//!
+//! As in `rich_text.rs`, what a writer hands is never a reason to throw: a
+//! document that is not read is an answer (`{ "error": … }`). Every input
+//! a writer hands (the field's JSON, stored XML, pasted text) is refused
+//! past 32 KiB before any of it is read, as the format's reader refuses
+//! ([`planrs_richtext::expression::MAX_INPUT_BYTES`]); the names' types the app hands are bounded too
+//! ([`MAX_ENV_BYTES`]). Only types that are not JSON of the language's
+//! types are an error, the caller's mistake.
+
+use planrs_automation::dsl::document::{self, ImportError, is_item_name, value_name};
+use planrs_automation::dsl::{Env, Type};
+use planrs_richtext::expression::{
+    Expression, NotUnderstood, PmError, ReadError, from_pm_json, read, to_pm_json, value_attrs,
+    write,
+};
+use serde_json::{Map, Value, json};
+
+/// The longest JSON of the names' types (`env`) or of the type expected
+/// a check or a completion reads, in bytes: the app's own, not a writer's,
+/// and larger than a document, since a table's row type names each of its
+/// columns.
+pub(crate) const MAX_ENV_BYTES: usize = 256 * 1024;
+
+/// The answer for the field's JSON that is not read.
+fn pm_error(error: PmError) -> Value {
+    json!({
+        "error": match error {
+            PmError::TooLarge => "tooLarge",
+            PmError::Malformed => "malformed",
+        }
+    })
+}
+
+/// The field's JSON read as the canonical document, and that document's
+/// JSON when it differs from what the field holds (DR-0074 decision 7).
+fn read_pm(pm_json: &str) -> Result<(Expression, Option<Value>), Value> {
+    let document = from_pm_json(pm_json).map_err(pm_error)?;
+    let canonical = to_pm_json(&document);
+    let held: Option<Value> = serde_json::from_str(pm_json).ok();
+    let differs = held.as_ref() != Some(&canonical);
+    Ok((document, differs.then_some(canonical)))
+}
+
+/// An item name handed by the app: none, or one generation can write.
+fn item_name(item: Option<&str>) -> Result<Option<&str>, Value> {
+    match item {
+        Some(name) if !is_item_name(name) => Err(json!({ "error": "itemName" })),
+        item => Ok(item),
+    }
+}
+
+/// The names' types and the type expected, as `checkExpression` reads
+/// them (`null` or empty for no type expected).
+fn types(env_json: &str, expected_json: &str) -> Result<(Env, Option<Type>), String> {
+    if env_json.len() > MAX_ENV_BYTES || expected_json.len() > MAX_ENV_BYTES {
+        return Err(format!(
+            "the types handed are longer than {MAX_ENV_BYTES} bytes"
+        ));
+    }
+    let env: Env = serde_json::from_str(env_json).map_err(|error| error.to_string())?;
+    let expected = if expected_json.is_empty() || expected_json == "null" {
+        None
+    } else {
+        Some(serde_json::from_str(expected_json).map_err(|error| error.to_string())?)
+    };
+    Ok((env, expected))
+}
+
+/// The field's `ProseMirror` JSON read as a document: `{ xml, canonical }`,
+/// the stored XML and the canonical JSON when it differs from the field's
+/// (`null` when not), or `{ error: "tooLarge" | "malformed" }`.
+pub(crate) fn from_pm(pm_json: &str) -> Value {
+    match read_pm(pm_json) {
+        Ok((document, canonical)) => json!({ "xml": write(&document), "canonical": canonical }),
+        Err(error) => error,
+    }
+}
+
+/// A stored expression's XML as the field's JSON, `{ doc }`, or why it is
+/// not read: `{ error: "tooLarge" }`, or `{ error: "newer" | "damaged",
+/// wording }` (`FR-AUTO-208`, `FR-AUTO-215`).
+pub(crate) fn to_pm(xml: &str) -> Value {
+    match read(xml) {
+        Ok(document) => json!({ "doc": to_pm_json(&document) }),
+        Err(ReadError::TooLarge) => json!({ "error": "tooLarge" }),
+        Err(ReadError::NotUnderstood(why)) => json!({
+            "error": match why {
+                NotUnderstood::Newer => "newer",
+                NotUnderstood::Damaged => "damaged",
+            },
+            "wording": why.wording(),
+        }),
+    }
+}
+
+/// A value node's attributes, and the name its Rhai reads it by.
+fn value_json(value: &planrs_richtext::expression::ValueNode) -> Value {
+    let attrs: Map<String, Value> = value_attrs(value)
+        .into_iter()
+        .map(|(name, text)| (name.to_owned(), Value::from(text)))
+        .collect();
+    json!({ "value": attrs, "name": value_name(value) })
+}
+
+/// The field's document checked (DR-0074 decision 9), in the For each
+/// whose item is named `item` or outside one, against the names' types
+/// (`env_json`, each value by its generated name) and the type expected:
+/// `{ xml, canonical, type, type_name, understood, diagnostics, values }`,
+/// each diagnostic's `from` and `to` positions of the canonical document,
+/// and `values` the values it reads (`{ value, name }`); or `{ error }` as
+/// [`from_pm`], or `{ error: "itemName" }`.
+///
+/// # Errors
+///
+/// Types that are not JSON of the language's types.
+pub(crate) fn check(
+    pm_json: &str,
+    env_json: &str,
+    expected_json: &str,
+    item: Option<&str>,
+) -> Result<Value, String> {
+    let (document, canonical) = match read_pm(pm_json) {
+        Ok(read) => read,
+        Err(error) => return Ok(error),
+    };
+    let item = match item_name(item) {
+        Ok(item) => item,
+        Err(error) => return Ok(error),
+    };
+    let (env, expected) = types(env_json, expected_json)?;
+    let checked = document::check_document(
+        &document,
+        item,
+        &env,
+        expected.as_ref(),
+        &planrs_automation::plugins::catalog(),
+    );
+    Ok(json!({
+        "xml": write(&document),
+        "canonical": canonical,
+        "type": checked.ty,
+        "type_name": checked.ty.name(),
+        "understood": checked.understood,
+        "diagnostics": checked.diagnostics,
+        "values": checked.values.iter().map(value_json).collect::<Vec<_>>(),
+    }))
+}
+
+/// What can be written at `position` of the field's document (DR-0074
+/// decision 7): `{ place, completions }`, `place` one of `code`,
+/// `template` (a text value's text), and `text` (a string or a comment of
+/// code), each completion's `from` and `to` positions; or `{ error }` as
+/// [`check`].
+///
+/// # Errors
+///
+/// Types that are not JSON of the language's types.
+pub(crate) fn complete(
+    pm_json: &str,
+    position: usize,
+    env_json: &str,
+    expected_json: &str,
+    item: Option<&str>,
+) -> Result<Value, String> {
+    let (document, _) = match read_pm(pm_json) {
+        Ok(read) => read,
+        Err(error) => return Ok(error),
+    };
+    let item = match item_name(item) {
+        Ok(item) => item,
+        Err(error) => return Ok(error),
+    };
+    let (env, expected) = types(env_json, expected_json)?;
+    let completed = document::complete_document(
+        &document,
+        item,
+        position,
+        &env,
+        expected.as_ref(),
+        &planrs_automation::plugins::catalog(),
+    );
+    Ok(json!({ "place": completed.place.name(), "completions": completed.completions }))
+}
+
+/// Pasted Rhai read into a document (DR-0074 decision 6, `FR-AUTO-209`),
+/// in the For each whose item is named `item` or outside one, as code, or
+/// as a text value when `template`: `{ xml, doc }`, the stored XML and the
+/// field's JSON; `{ template: null }` when it is no text value; or why
+/// nothing is pasted, `{ error: "tooLarge" | "itemName" }` or `{ error:
+/// "forbidden", character, at, message }` (`FR-AUTO-220`).
+pub(crate) fn import(text: &str, item: Option<&str>, template: bool) -> Value {
+    let imported = if template {
+        document::import_template(text, item)
+    } else {
+        document::import(text, item).map(Some)
+    };
+    match imported {
+        Ok(Some(document)) => json!({ "xml": write(&document), "doc": to_pm_json(&document) }),
+        Ok(None) => json!({ "template": null }),
+        Err(ImportError::TooLarge) => json!({ "error": "tooLarge" }),
+        Err(ImportError::ItemName) => json!({ "error": "itemName" }),
+        Err(ImportError::Forbidden(forbidden)) => json!({
+            "error": "forbidden",
+            "character": format!("U+{:04X}", u32::from(forbidden.character)),
+            "at": forbidden.at,
+            "message": forbidden.message(),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::{MAX_ENV_BYTES, check, complete, from_pm, import, to_pm};
+    use planrs_richtext::expression::MAX_INPUT_BYTES;
+
+    const DOC: &str = "0190a000-0000-7000-8000-00000000d0c1";
+    const STATUS: &str = "0190a000-0000-7000-8000-00000000a001";
+
+    fn status_name() -> String {
+        format!(
+            "v_{}_prop_{}",
+            DOC.replace('-', "_"),
+            STATUS.replace('-', "_")
+        )
+    }
+
+    fn value_pm() -> Value {
+        json!({ "type": "value", "attrs": {
+            "doc": DOC, "property": STATUS, "of": null,
+            "block": null, "field": null, "row": null, "column": null,
+        } })
+    }
+
+    fn paragraph(content: &Value) -> String {
+        json!({ "type": "doc", "content": [{ "type": "paragraph", "content": content }] })
+            .to_string()
+    }
+
+    // DR-0074 decision 7 (E2): the field's JSON reads as the stored XML,
+    // its canonical JSON handed back only when it differs; stored XML
+    // reads as the field's JSON, or as newer or damaged.
+    #[test]
+    fn the_fields_json_and_the_stored_xml_go_both_ways() {
+        let held = paragraph(&json!([value_pm(), { "type": "text", "text": " == 1" }]));
+        let read = from_pm(&held);
+        let xml = format!(
+            "<expression v=\"1\"><value doc=\"{DOC}\" property=\"{STATUS}\"/> == 1</expression>"
+        );
+        assert_eq!(read, json!({ "xml": xml, "canonical": null }));
+        assert_eq!(to_pm(&xml)["doc"].to_string(), held);
+        // Two texts merge: the canonical JSON comes back.
+        let split = paragraph(&json!([
+            { "type": "text", "text": "a" },
+            { "type": "text", "text": "b" },
+        ]));
+        assert_eq!(
+            from_pm(&split)["canonical"],
+            json!({ "type": "doc", "content": [{ "type": "paragraph", "content": [
+                { "type": "text", "text": "ab" },
+            ] }] })
+        );
+        assert_eq!(from_pm("{"), json!({ "error": "malformed" }));
+        let long = format!("\"{}\"", "x".repeat(MAX_INPUT_BYTES));
+        assert_eq!(from_pm(&long), json!({ "error": "tooLarge" }));
+        assert_eq!(to_pm("<expression v=\"2\"/>")["error"], "newer");
+        assert_eq!(to_pm("1 + 1")["error"], "damaged");
+        assert_eq!(to_pm(&long)["error"], "tooLarge");
+    }
+
+    // DR-0074 decision 9 (E2): a check's problems are positions of the
+    // document, and it names the values it reads.
+    #[test]
+    fn a_check_and_a_completion_answer_in_positions() {
+        let env = json!({ status_name(): { "type": "string" } }).to_string();
+        let held = paragraph(&json!([value_pm(), { "type": "text", "text": " * 2" }]));
+        let checked = check(&held, &env, "{\"type\":\"integer\"}", None).unwrap();
+        assert_eq!(checked["canonical"], Value::Null);
+        assert_eq!(checked["diagnostics"][0]["from"], 1);
+        assert_eq!(checked["diagnostics"][0]["to"], 6);
+        assert_eq!(checked["values"][0]["name"], status_name());
+        assert_eq!(checked["values"][0]["value"]["property"], STATUS);
+        assert_eq!(
+            check(&held, &env, "null", Some("t t")).unwrap(),
+            json!({ "error": "itemName" })
+        );
+        assert!(check(&held, "[", "null", None).is_err());
+        let huge = format!("\"{}\"", "x".repeat(MAX_ENV_BYTES));
+        assert!(check(&held, &huge, "null", None).is_err());
+        let dotted = paragraph(&json!([value_pm(), { "type": "text", "text": ".le" }]));
+        let completed = complete(&dotted, 5, &env, "null", None).unwrap();
+        assert_eq!(completed["place"], "code");
+        let length = completed["completions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|completion| completion["label"] == "length")
+            .unwrap();
+        assert_eq!(
+            (length["from"].as_u64(), length["to"].as_u64()),
+            (Some(3), Some(5))
+        );
+    }
+
+    // DR-0074 decision 6 (E2): a paste imports as a document, or is
+    // refused before anything is read.
+    #[test]
+    fn a_paste_imports_or_is_refused() {
+        let pasted = format!("{} == 1", status_name());
+        let imported = import(&pasted, None, false);
+        assert_eq!(
+            imported["doc"].to_string(),
+            paragraph(&json!([
+                value_pm(),
+                { "type": "text", "text": " == 1" },
+            ]))
+        );
+        assert_eq!(import("1 + 1", None, true), json!({ "template": null }));
+        assert_eq!(
+            import("\"a\"", None, true)["xml"],
+            "<expression v=\"1\"><template>a</template></expression>"
+        );
+        assert_eq!(
+            import("t.checked", Some("1t"), false),
+            json!({ "error": "itemName" })
+        );
+        let long = "x".repeat(MAX_INPUT_BYTES + 1);
+        assert_eq!(import(&long, None, false), json!({ "error": "tooLarge" }));
+        let forbidden = import("a\u{1}", None, false);
+        assert_eq!(forbidden["error"], "forbidden");
+        assert_eq!(forbidden["character"], "U+0001");
+        assert_eq!(forbidden["at"], 1);
+    }
+}

@@ -172,8 +172,28 @@ pub(crate) fn canonical_pieces(pieces: &[Piece]) -> Vec<Piece> {
     out
 }
 
+/// The code texts that are the character they give, each as the escape
+/// generation writes for that character of a template's text (DR-0074,
+/// "Settled with package E1"): a `code` holding exactly one of them gives
+/// the same Rhai as the character, so its canonical form is the character
+/// (as a `code` holding one `value` is the `value`).
+const CHARACTER_CODES: [(&str, &str); 3] =
+    [("\"\\\\\"", "\\"), ("\"\\r\"", "\r"), ("\"\\n\"", "\n")];
+
+/// The character a `code` of these pieces is, when it holds exactly one of
+/// [`CHARACTER_CODES`].
+fn character_code(pieces: &[Piece]) -> Option<&'static str> {
+    match pieces {
+        [Piece::Text(text)] => CHARACTER_CODES
+            .iter()
+            .find_map(|(code, character)| (text == code).then_some(*character)),
+        _ => None,
+    }
+}
+
 /// A template's parts in their canonical form: as code's, and a `code`
-/// holding one `value` or one `item` that node, an empty `code` none.
+/// holding one `value` or one `item` that node, one holding exactly the
+/// escape of a character that character, an empty `code` none.
 pub(crate) fn canonical_parts(parts: &[Part]) -> Vec<Part> {
     let mut out = Vec::with_capacity(parts.len());
     for part in parts {
@@ -181,6 +201,10 @@ pub(crate) fn canonical_parts(parts: &[Part]) -> Vec<Part> {
             Part::Text(text) => push_text(&mut out, text, part_text, Part::Text),
             Part::Code(pieces) => {
                 let pieces = canonical_pieces(pieces);
+                if let Some(character) = character_code(&pieces) {
+                    push_text(&mut out, character, part_text, Part::Text);
+                    continue;
+                }
                 match pieces.as_slice() {
                     [] => {}
                     [Piece::Value(value)] => out.push(Part::Value(value.clone())),
@@ -197,8 +221,9 @@ pub(crate) fn canonical_parts(parts: &[Part]) -> Vec<Part> {
 impl Expression {
     /// The document in its canonical form (DR-0074 decision 2): adjacent
     /// texts merged, no empty text and no character XML forbids, a `code`
-    /// holding only one `value` or one `item` that node, and an empty
-    /// `code` dropped. Positions are counted on it.
+    /// holding only one `value` or one `item` that node, one holding
+    /// exactly `"\\"`, `"\r"`, or `"\n"` the character it gives, and an
+    /// empty `code` dropped. Positions are counted on it.
     #[must_use]
     pub fn canonical(&self) -> Self {
         match self {
@@ -227,6 +252,7 @@ impl Expression {
                     Part::Code(pieces) => {
                         pieces_canonical(pieces)
                             && !matches!(pieces.as_slice(), [] | [Piece::Value(_) | Piece::Item(_)])
+                            && character_code(pieces).is_none()
                     }
                     _ => true,
                 }) && parts

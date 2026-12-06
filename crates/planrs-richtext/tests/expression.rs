@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use planrs_richtext::expression::{
-    Expression, JsonError, MAX_INPUT_BYTES, NotUnderstood, Part, Piece, ReadError, from_pm_json,
+    Expression, MAX_INPUT_BYTES, NotUnderstood, Part, Piece, PmError, ReadError, from_pm_json,
     read, read_work, to_pm_json, write,
 };
 use serde_json::{Value, json};
@@ -148,6 +148,95 @@ fn reading_work_is_linear_in_the_input() {
     }
 }
 
+// DR-0074 decision 2 (E2, the E1 review): a tag's attributes are told
+// apart with a set, so as many as fit the size limit cost their bytes, not
+// each pair of them; the reader's count is the work it does, so a reader
+// comparing each name with every name before it would be past the bound.
+#[test]
+fn many_attributes_cost_their_bytes() {
+    let attributes = |n: usize, last: &str| {
+        doc(&format!(
+            "<value doc=\"{DOC}\"{}{last}/>",
+            (0..n).fold(String::new(), |mut out, index| {
+                let _ = write!(out, " a{index}=\"\"");
+                out
+            })
+        ))
+    };
+    // 3,000 attributes fit the size limit; a reader comparing each name
+    // with every one before it would count about 4.5 million comparisons
+    // for them, against 3 × 27,000 bytes.
+    assert!(attributes(3_000, " a0=\"\"").len() <= MAX_INPUT_BYTES);
+    for n in [100, 1_000, 3_000] {
+        for last in ["", " a0=\"\""] {
+            let input = attributes(n, last);
+            let work = read_work(&input);
+            assert!(
+                work <= 3 * input.len(),
+                "{n}: {work} for {} bytes",
+                input.len()
+            );
+        }
+        // Unlisted attributes make it newer; one repeated, malformed.
+        assert_eq!(read(&attributes(n, "")), NEWER);
+        assert_eq!(read(&attributes(n, " a0=\"\"")), DAMAGED);
+    }
+}
+
+// DR-0074 decision 2 (E2): the field's JSON text is refused past 32 KiB
+// before it is parsed, and nesting past what the crate reads is refused
+// without a parse that recurses.
+#[test]
+fn the_fields_json_is_bounded_before_it_is_read() {
+    let long = json!({
+        "type": "doc",
+        "content": [{ "type": "paragraph", "content": [
+            { "type": "text", "text": "x".repeat(MAX_INPUT_BYTES) },
+        ] }],
+    })
+    .to_string();
+    assert_eq!(from_pm_json(&long), Err(PmError::TooLarge));
+    let deep = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
+    assert_eq!(from_pm_json(&deep), Err(PmError::Malformed));
+    assert_eq!(from_pm_json("{"), Err(PmError::Malformed));
+}
+
+// DR-0074 decision 2 (E2, the E1 review): a template's `code` holding
+// exactly `"\\"`, `"\r"`, or `"\n"` gives the Rhai generation writes for
+// that character of the text, so its canonical form is the character, and
+// import, which reads that Rhai as the character, gives the document back.
+#[test]
+fn a_code_of_a_characters_escape_is_the_character() {
+    for (code, character) in [
+        ("&quot;\\\\&quot;", "\\"),
+        ("&quot;\\r&quot;", "&#xD;"),
+        ("&quot;\\n&quot;", "\n"),
+    ] {
+        let input = doc(&format!("<template>a<code>{code}</code>b</template>"));
+        let read = read(&input).unwrap();
+        assert!(read.is_canonical(), "{input}");
+        assert_eq!(
+            write(&read),
+            doc(&format!("<template>a{character}b</template>"))
+        );
+        // Not alone, it stays code.
+        let beside = doc(&format!("<template>a<code>{code} + x</code></template>"));
+        assert_eq!(write(&read_ok(&beside)), beside);
+    }
+    let tab = doc("<template><code>&quot;\\t&quot;</code></template>");
+    assert_eq!(write(&read_ok(&tab)), tab);
+    let raw = Expression::Template(vec![Part::Code(vec![Piece::Text("\"\\n\"".into())])]);
+    assert!(!raw.is_canonical());
+    assert_eq!(
+        raw.canonical(),
+        Expression::Template(vec![Part::Text("\n".into())])
+    );
+}
+
+fn read_ok(input: &str) -> Expression {
+    read(input).unwrap_or_else(|error| panic!("{input}: {error:?}"))
+}
+
 /// A small, seeded xorshift: the same inputs every run.
 struct Rng(u64);
 
@@ -223,7 +312,7 @@ fn any_input_reads_without_a_panic() {
         let canonical = write(&document);
         assert_eq!(read(&canonical), Ok(document.clone()), "{input:?}");
         assert_eq!(
-            from_pm_json(&to_pm_json(&document)),
+            from_pm_json(&to_pm_json(&document).to_string()),
             Ok(document),
             "{input:?}"
         );
@@ -258,7 +347,7 @@ fn the_fields_json_reads_as_the_canonical_document() {
             { "type": "text", "text": "c", "marks": [] },
         ]),
     );
-    let read = from_pm_json(&template).unwrap();
+    let read = from_pm_json(&template.to_string()).unwrap();
     assert_eq!(
         write(&read),
         doc(&format!(
@@ -270,15 +359,15 @@ fn the_fields_json_reads_as_the_canonical_document() {
         &json!([{ "type": "value", "attrs": { "doc": DOC, "property": STATUS } }]),
     );
     assert_eq!(
-        write(&from_pm_json(&missing_attrs).unwrap()),
+        write(&from_pm_json(&missing_attrs.to_string()).unwrap()),
         doc(&status())
     );
     assert_eq!(
-        from_pm_json(&json!({ "type": "doc" })),
+        from_pm_json(&json!({ "type": "doc" }).to_string()),
         Ok(Expression::default())
     );
     assert_eq!(
-        from_pm_json(&pm("template", &json!([]))),
+        from_pm_json(&pm("template", &json!([])).to_string()),
         Ok(Expression::Template(Vec::new()))
     );
     for refused in [
@@ -315,7 +404,11 @@ fn the_fields_json_reads_as_the_canonical_document() {
         ),
         pm("paragraph", &json!([{ "type": "text" }])),
     ] {
-        assert_eq!(from_pm_json(&refused), Err(JsonError), "{refused}");
+        assert_eq!(
+            from_pm_json(&refused.to_string()),
+            Err(PmError::Malformed),
+            "{refused}"
+        );
     }
     // A text value's parts, as the field holds them.
     let Expression::Template(parts) = read else {
@@ -325,10 +418,13 @@ fn the_fields_json_reads_as_the_canonical_document() {
         parts.as_slice(),
         [Part::Text(_), Part::Value(_), Part::Text(_)]
     ));
-    let code = from_pm_json(&pm(
-        "paragraph",
-        &json!([{ "type": "text", "text": "x" }, { "type": "text", "text": "\u{1}y" }]),
-    ))
+    let code = from_pm_json(
+        &pm(
+            "paragraph",
+            &json!([{ "type": "text", "text": "x" }, { "type": "text", "text": "\u{1}y" }]),
+        )
+        .to_string(),
+    )
     .unwrap();
     assert_eq!(code, Expression::Code(vec![Piece::Text("xy".into())]));
 }
