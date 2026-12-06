@@ -44,7 +44,7 @@ beforeAll(async () => {
 })
 
 function reportOf(automation: Automation): AutomationReport {
-  return JSON.parse(analyzeAutomation(JSON.stringify(automation))) as AutomationReport
+  return JSON.parse(analyzeAutomation(JSON.stringify(automation), '', '{}', '{}')) as AutomationReport
 }
 
 const analyze = (draft: AutomationDraft) => draftReport(draft, reportOf(automationFromDraft(draft)))
@@ -190,6 +190,38 @@ describe('AutomationsPage', () => {
     expect(refresh).toHaveBeenCalledTimes(1)
     await rerender({ draft: draftFromAutomation('a1', markDone) })
     expect(refresh).toHaveBeenCalledTimes(2)
+  })
+
+  // FR-AUTO-208, FR-AUTO-215 (DR-0074 package E4a): an automation stored
+  // with rules this version does not read is listed as newer or damaged,
+  // kept as stored: no editor opens it, and Delete says why it is offered.
+  it('lists an automation it does not read as newer or damaged, to delete only', async () => {
+    const stored = (condition: string): Automation =>
+      ({
+        name: condition === 'today' ? 'Damaged one' : 'Newer one',
+        enabled: true,
+        rules: [{ on: '<expression v="1">every(time.hour)</expression>', if: [condition], then: [] }],
+      }) as unknown as Automation
+    const newer = stored('<expression v="2">x</expression>')
+    const damaged = stored('today')
+    const { onremove } = setup({
+      automations: [
+        { id: 'n1', automation: newer, report: reportOf(newer) },
+        { id: 'd1', automation: damaged, report: reportOf(damaged) },
+      ],
+    })
+    const list = screen.getByRole('list', { name: 'Automations' })
+    const [first, second] = within(list).getAllByRole('listitem')
+    expect(first).toHaveTextContent('Written by a newer version of the app: it is kept as it is stored and never runs.')
+    expect(second).toHaveTextContent('Damaged: it is kept as it is stored and never runs.')
+    expect(within(first).queryByRole('button', { name: /^(Edit|View)$/ })).toBeNull()
+    const remove = within(first).getByRole('button', { name: 'Delete “Newer one”' })
+    expect(remove).toHaveAccessibleDescription(
+      'Written by a newer version of the app: it is kept as it is stored and never runs.',
+    )
+    await fireEvent.click(remove)
+    expect(onremove).toHaveBeenCalledWith('n1')
+    expect(within(first).getByRole('checkbox', { name: 'Enabled' })).toBeDisabled()
   })
 
   // FR-AUTO-030

@@ -4203,7 +4203,8 @@ impl CrdtDocument {
     pub fn rewrite_automation_ids(
         &mut self,
         ids: &BTreeMap<String, String>,
-    ) -> Result<(), CrdtError> {
+    ) -> Result<bool, CrdtError> {
+        let mut moved_any = false;
         for (id, value) in self.automations() {
             let moved = planrs_automation::rewrite_ids(&value, ids);
             if moved == value {
@@ -4212,8 +4213,9 @@ impl CrdtDocument {
             let moved = json_to_any(&moved)?;
             let mut txn = self.doc.transact_mut();
             self.automations.try_update(&mut txn, id.as_str(), moved);
+            moved_any = true;
         }
-        Ok(())
+        Ok(moved_any)
     }
 
     /// Tells this document which page it is, so its automations stored with
@@ -6046,9 +6048,14 @@ mod wasm {
         #[wasm_bindgen(js_name = rewriteAutomationIds)]
         pub fn rewrite_automation_ids(&mut self, ids_json: &str) -> Result<Vec<u8>, JsValue> {
             let ids: BTreeMap<String, String> = serde_json::from_str(ids_json).map_err(js_error)?;
-            self.document
+            // Nothing moved writes nothing (NFR-RELIABILITY-021).
+            if !self
+                .document
                 .rewrite_automation_ids(&ids)
-                .map_err(js_error)?;
+                .map_err(js_error)?
+            {
+                return Ok(Vec::new());
+            }
             self.take_update()
         }
 

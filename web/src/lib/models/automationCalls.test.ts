@@ -136,7 +136,7 @@ describe('plugin calls in the core', () => {
           if: [],
           // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062).
           then: [{ kind: 'call', value: 'chat.post("hi")' }],
-        }),
+        }), '', '{}', '{}',
       ),
     ) as { analysis: { needs_server: boolean } | null; problems: unknown[] }
     expect(report.problems).toEqual([])

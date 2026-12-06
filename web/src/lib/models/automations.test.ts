@@ -144,7 +144,7 @@ function countTicks(): AutomationDraft {
 function analyze(draft: AutomationDraft): AutomationReport {
   return draftReport(
     draft,
-    JSON.parse(analyzeAutomation(JSON.stringify(automationFromDraft(draft)))) as AutomationReport,
+    JSON.parse(analyzeAutomation(JSON.stringify(automationFromDraft(draft)), '', '{}', '{}')) as AutomationReport,
   )
 }
 
@@ -548,7 +548,7 @@ describe('automations in the core', () => {
         '{}',
         '{}',
         JSON.stringify({ kind: 'changed', handle: 'write_spec.checked' }),
-        Date.UTC(2026, 11, 4),
+        Date.UTC(2026, 11, 4), '', '{}', '{}',
       ),
     ) as { outcome: string; writes: Array<{ document?: string; property: string; value: unknown }> }
     expect(report).toEqual({
@@ -620,7 +620,7 @@ describe('automations in the core', () => {
     }
     expect(usesOtherDocuments(progress)).toBe(false)
     const analysed = (automation: unknown) =>
-      (JSON.parse(analyzeAutomation(JSON.stringify(automation))) as AutomationReport).analysis
+      (JSON.parse(analyzeAutomation(JSON.stringify(automation), '', '{}', '{}')) as AutomationReport).analysis
     expect(locationLabels(welcome, analysed(welcome)?.watches ?? [])).toEqual(['Tasks'])
     expect(locationLabels(progress, analysed(progress)?.watches ?? [])).toEqual(['Tasks › checked'])
 
@@ -743,7 +743,7 @@ describe('automations in the core', () => {
           JSON.stringify({ tasks: [own('e1'), own('e3')] }),
           JSON.stringify(before),
           JSON.stringify({ kind: 'changed', handle: 'tasks' }),
-          0,
+          0, '', '{}', '{}',
         ),
       ) as { outcome: string; writes?: unknown[] }
     expect(run({ tasks: [own('e1'), own('e2'), own('e3')] })).toEqual({
@@ -1024,7 +1024,7 @@ describe('the expression language', () => {
         '{}',
         '{}',
         JSON.stringify({ kind: 'changed', handle: 'write_spec.checked' }),
-        0,
+        0, '', '{}', '{}',
       ),
     ) as { outcome: string; writes: Array<{ property: string; value: unknown }> }
     expect(report.outcome).toBe('ran')

@@ -407,6 +407,54 @@ export class WasmCrdtDocument {
         }
     }
     /**
+     * The handles this document, the page `this`, resolves for the
+     * values an automation stored with rules of the page `page`
+     * names, as JSON `{ <generated name>: <handle> }` (DR-0074
+     * package E4a): what the device hands a run beside the write.
+     * @param {string} value_json
+     * @param {string} _this
+     * @param {string} page
+     * @returns {string}
+     */
+    automationHandles(value_json, _this, page) {
+        let deferred5_0;
+        let deferred5_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            let ptr0, len0, ptr1, len1, ptr2, len2;
+            try {
+                ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(_this, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+                len1 = WASM_VECTOR_LEN;
+                ptr2 = passStringToWasm0(page, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+                len2 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            wasm.wasmcrdtdocument_automationHandles(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr4 = r0;
+            var len4 = r1;
+            if (r3) {
+                ptr4 = 0; len4 = 0;
+                throw takeFromExternrefTable0(r2);
+            }
+            deferred5_0 = ptr4;
+            deferred5_1 = len4;
+            return getStringFromWasm0(ptr4, len4);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export5(deferred5_0, deferred5_1, 1);
+        }
+    }
+    /**
      * The automations this document holds, as a JSON object from id to
      * definition (DR-0062).
      * @returns {string}
@@ -1387,6 +1435,54 @@ export class WasmCrdtDocument {
         }
     }
     /**
+     * Moves the ids its automations stored with rules name, as a
+     * copy of its page holds them (`FR-AUTO-129`): `ids_json` maps
+     * each original's id to its copy's. Returns the update.
+     * @param {string} ids_json
+     * @returns {Uint8Array}
+     */
+    rewriteAutomationIds(ids_json) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            const ptr0 = passStringToWasm0(ids_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.wasmcrdtdocument_rewriteAutomationIds(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            if (r3) {
+                throw takeFromExternrefTable0(r2);
+            }
+            var v2 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
+            return v2;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * The names the app knows the values of its automations by, as
+     * JSON `{ <generated name>: <current name> }`: every message of a
+     * run names values so (DR-0074 decision 9).
+     * @param {string} labels_json
+     */
+    setAutomationLabels(labels_json) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            const ptr0 = passStringToWasm0(labels_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.wasmcrdtdocument_setAutomationLabels(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            if (r1) {
+                throw takeFromExternrefTable0(r0);
+            }
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * Writes an automation under its id; one that cannot run is
      * refused (FR-AUTO-007).
      * @param {string} id
@@ -1608,6 +1704,16 @@ export class WasmCrdtDocument {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
+    }
+    /**
+     * Tells the document which page it is, so its automations stored
+     * with rules read their own page's values (DR-0074 package E4a).
+     * @param {string} id
+     */
+    setPageId(id) {
+        const ptr0 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.wasmcrdtdocument_setPageId(this.__wbg_ptr, ptr0, len0);
     }
     /**
      * Writes the value of the property `id` (DR-0068 (l)).
@@ -2108,32 +2214,50 @@ if (Symbol.dispose) WorkspaceCore.prototype[Symbol.dispose] = WorkspaceCore.prot
  * `analysis` is `null` when there are problems and `listing` is `null`
  * when the value is no automation at all.
  * @param {string} value_json
+ * @param {string} page
+ * @param {string} handles_json
+ * @param {string} labels_json
  * @returns {string}
  */
-export function analyzeAutomation(value_json) {
-    let deferred3_0;
-    let deferred3_1;
+export function analyzeAutomation(value_json, page, handles_json, labels_json) {
+    let deferred6_0;
+    let deferred6_1;
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-        const ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
-        const len0 = WASM_VECTOR_LEN;
-        wasm.analyzeAutomation(retptr, ptr0, len0);
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+        try {
+            ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(page, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(handles_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len2 = WASM_VECTOR_LEN;
+            ptr3 = passStringToWasm0(labels_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len3 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr3) { wasm.__wbindgen_export5(ptr3, len3 * 1, 1); }
+            if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.analyzeAutomation(retptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
         var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-        var ptr2 = r0;
-        var len2 = r1;
+        var ptr5 = r0;
+        var len5 = r1;
         if (r3) {
-            ptr2 = 0; len2 = 0;
+            ptr5 = 0; len5 = 0;
             throw takeFromExternrefTable0(r2);
         }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
+        deferred6_0 = ptr5;
+        deferred6_1 = len5;
+        return getStringFromWasm0(ptr5, len5);
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
-        wasm.__wbindgen_export5(deferred3_0, deferred3_1, 1);
+        wasm.__wbindgen_export5(deferred6_0, deferred6_1, 1);
     }
 }
 
@@ -2675,6 +2799,55 @@ export function pagesById() {
 }
 
 /**
+ * An automation as a device's run gathers its values (DR-0074 package
+ * E4a): its values (`context`) and WHEN, derived from its rules and
+ * the handles the device found (`handles_json`), as JSON in the shape
+ * of one stored with WHEN, IF, and THEN; one stored so as it is.
+ * @param {string} definition_json
+ * @param {string} page
+ * @param {string} handles_json
+ * @returns {string}
+ */
+export function resolveAutomation(definition_json, page, handles_json) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(definition_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(page, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(handles_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.resolveAutomation(retptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        var ptr4 = r0;
+        var len4 = r1;
+        if (r3) {
+            ptr4 = 0; len4 = 0;
+            throw takeFromExternrefTable0(r2);
+        }
+        deferred5_0 = ptr4;
+        deferred5_1 = len4;
+        return getStringFromWasm0(ptr4, len4);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export5(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
  * DR-0068 (b): what a tree reads as in the format, or why its JSON is
  * not read, as JSON: see [`crate::rich_text::conform`].
  * @param {string} tree_json
@@ -2945,15 +3118,18 @@ export function richTextToPmJson(tree_json) {
  * @param {string} members_before_json
  * @param {string} fired_json
  * @param {number} now
+ * @param {string} page
+ * @param {string} handles_json
+ * @param {string} labels_json
  * @returns {string}
  */
-export function runAutomation(definition_json, stored_json, members_json, members_before_json, fired_json, now) {
-    let deferred8_0;
-    let deferred8_1;
+export function runAutomation(definition_json, stored_json, members_json, members_before_json, fired_json, now, page, handles_json, labels_json) {
+    let deferred11_0;
+    let deferred11_1;
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-        const val6 = +now;
-        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
+        const val9 = +now;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7;
         try {
             ptr0 = passStringToWasm0(definition_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             len0 = WASM_VECTOR_LEN;
@@ -2965,7 +3141,16 @@ export function runAutomation(definition_json, stored_json, members_json, member
             len3 = WASM_VECTOR_LEN;
             ptr4 = passStringToWasm0(fired_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             len4 = WASM_VECTOR_LEN;
+            ptr5 = passStringToWasm0(page, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len5 = WASM_VECTOR_LEN;
+            ptr6 = passStringToWasm0(handles_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len6 = WASM_VECTOR_LEN;
+            ptr7 = passStringToWasm0(labels_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len7 = WASM_VECTOR_LEN;
         } catch (e) {
+            if (ptr7) { wasm.__wbindgen_export5(ptr7, len7 * 1, 1); }
+            if (ptr6) { wasm.__wbindgen_export5(ptr6, len6 * 1, 1); }
+            if (ptr5) { wasm.__wbindgen_export5(ptr5, len5 * 1, 1); }
             if (ptr4) { wasm.__wbindgen_export5(ptr4, len4 * 1, 1); }
             if (ptr3) { wasm.__wbindgen_export5(ptr3, len3 * 1, 1); }
             if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
@@ -2973,23 +3158,23 @@ export function runAutomation(definition_json, stored_json, members_json, member
             if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
             throw e;
         }
-        wasm.runAutomation(retptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, val6);
+        wasm.runAutomation(retptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, val9, ptr5, len5, ptr6, len6, ptr7, len7);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
         var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-        var ptr7 = r0;
-        var len7 = r1;
+        var ptr10 = r0;
+        var len10 = r1;
         if (r3) {
-            ptr7 = 0; len7 = 0;
+            ptr10 = 0; len10 = 0;
             throw takeFromExternrefTable0(r2);
         }
-        deferred8_0 = ptr7;
-        deferred8_1 = len7;
-        return getStringFromWasm0(ptr7, len7);
+        deferred11_0 = ptr10;
+        deferred11_1 = len10;
+        return getStringFromWasm0(ptr10, len10);
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
-        wasm.__wbindgen_export5(deferred8_0, deferred8_1, 1);
+        wasm.__wbindgen_export5(deferred11_0, deferred11_1, 1);
     }
 }
 

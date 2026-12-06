@@ -142,6 +142,44 @@ export interface Automation {
   /** Rhai expressions that must all be `true`. */
   if: string[]
   then: AutomationAction[]
+  /**
+   * Stored shape 2 (DR-0071, DR-0074): its rules, each expression an
+   * expression document. Read beside shape 1, and written by no editor
+   * until DR-0074's package P4; the core derives its values and WHEN.
+   */
+  rules?: unknown[]
+  /**
+   * A table's values as the device resolved them when it saved the
+   * automation, by their generated names (DR-0074 package E4a, until
+   * DR-0060 stage 3): a row's fields keyed `v_col_<column id>`.
+   */
+  tables?: Record<string, AutomationHandle>
+}
+
+/** Whether `automation` is stored with rules (stored shape 2). */
+export function hasRules(automation: Automation): boolean {
+  return Array.isArray(automation.rules)
+}
+
+/**
+ * The names the app knows the values an automation reads by, each
+ * generated name to its current name (DR-0074 decision 9), from the
+ * handles the core resolved for them: a property by its name, a list or
+ * an entry by its label, a row's column by its property.
+ */
+export function automationLabels(handles: Record<string, AutomationHandle>): Record<string, string> {
+  const labels: Record<string, string> = {}
+  for (const [name, handle] of Object.entries(handles)) {
+    if (handle.kind === 'property') {
+      labels[name] = [handle.name, ...(handle.path ?? [])].join(' › ')
+      continue
+    }
+    if (handle.source?.label) labels[name] = handle.source.label
+    for (const [field, slot] of Object.entries(handle.fields)) {
+      if (field.startsWith('v_col_')) labels[field] = slot.name
+    }
+  }
+  return labels
 }
 
 /**
@@ -175,10 +213,16 @@ interface AutomationAnalysis {
 
 export type AutomationPart =
   | { part: 'definition' }
+  /** A rule's header (DR-0071), the rule named by `rule`. */
+  | { part: 'header' }
   | { part: 'context' | 'trigger' | 'condition' | 'action'; index: number }
 
 export type AutomationProblem = AutomationPart & {
   message: string
+  /** The rule it is in, of an automation stored with rules (DR-0071). */
+  rule?: number
+  /** Where in the part's document a run's failure comes from (FR-AUTO-174). */
+  positions?: { start: number; end: number }
   /**
    * Shown as the writer builds the automation, not only once a save is
    * tried: it keeps one automation from running another (FR-AUTO-064).
@@ -191,6 +235,20 @@ export interface AutomationReport {
   analysis: AutomationAnalysis | null
   problems: AutomationProblem[]
   listing: string | null
+  /**
+   * An automation stored with rules this version does not read: written
+   * by a newer version of the app (FR-AUTO-208) or damaged (FR-AUTO-215).
+   * It is kept as stored and never runs.
+   */
+  unread?: 'newer' | 'damaged'
+}
+
+/** What one rule of a run came to (DR-0071, FR-AUTO-202). */
+export interface RuleRun {
+  rule: number
+  /** The condition that did not hold; none when it ran. */
+  skipped?: number
+  writes: unknown[]
 }
 
 /** One run the core made (FR-AUTO-015). */
@@ -198,6 +256,8 @@ export type AutomationRun = { automation: string; name: string } & (
   | { result: 'ran'; changed: string[] }
   | { result: 'skipped'; condition: number }
   | { result: 'failed'; message: string }
+  /** An automation stored with rules, by rule (FR-AUTO-202). */
+  | { result: 'rules'; rules: RuleRun[]; changed: string[] }
 )
 
 /** What the server says of a scheduled automation (FR-AUTO-025, FR-AUTO-069). */
@@ -1311,6 +1371,7 @@ export function describeRun(run: AutomationRun): string | null {
   const name = run.name || 'An automation'
   switch (run.result) {
     case 'ran':
+    case 'rules':
       return run.changed.length > 0
         ? `Automation “${name}” changed ${run.changed.join(', ')}`
         : null
@@ -1331,7 +1392,7 @@ export function parseAutomationRuns(json: string): AutomationRun[] {
         !!run &&
         typeof run === 'object' &&
         typeof (run as { automation?: unknown }).automation === 'string' &&
-        ['ran', 'skipped', 'failed'].includes((run as { result?: unknown }).result as string),
+        ['ran', 'skipped', 'failed', 'rules'].includes((run as { result?: unknown }).result as string),
     )
   } catch {
     return []
@@ -1378,17 +1439,20 @@ export function draftReport(draft: AutomationDraft, report: AutomationReport): A
 
 /** Where a problem is, in words, for the summary of a failed save. */
 export function partLabel(problem: AutomationProblem): string {
+  const rule = problem.rule === undefined ? '' : `Rule ${problem.rule + 1} · `
   switch (problem.part) {
     case 'definition':
-      return 'Automation'
+      return problem.rule === undefined ? 'Automation' : `Rule ${problem.rule + 1}`
+    case 'header':
+      return `${rule}On`
     case 'context':
       return `Value ${problem.index + 1}`
     case 'trigger':
       return `When ${problem.index + 1}`
     case 'condition':
-      return `If ${problem.index + 1}`
+      return `${rule}If ${problem.index + 1}`
     case 'action':
-      return `Then ${problem.index + 1}`
+      return `${rule}Then ${problem.index + 1}`
   }
 }
 
