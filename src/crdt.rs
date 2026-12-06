@@ -10883,6 +10883,96 @@ mod tests {
         })
     }
 
+    const RULES_PAGE: &str = "0190a000-0000-7000-8000-00000000d0c1";
+    const RULES_LIST: &str = "0190a000-0000-7000-8000-0000000b10c1";
+
+    /// A device's copy of a page, `RULES_PAGE`, with the checklist
+    /// `RULES_LIST` of two entries and `automations` stored with rules.
+    fn rules_device(automations: &[(&str, Value)]) -> CrdtDocument {
+        let (mut device, _) = synced_pair(&json!([{ "id": RULES_LIST, "type": "checklist" }]));
+        let entries = [
+            entry("0190a000-0000-7000-8000-0000000e0001", "Plan", false),
+            entry("0190a000-0000-7000-8000-0000000e0002", "Ship", true),
+        ];
+        device
+            .add_blocks(
+                &entries
+                    .iter()
+                    .map(|block| NewBlock {
+                        block: block.clone(),
+                        parent: Some(RULES_LIST.into()),
+                        before: None,
+                        label: None,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        device.set_page_id(RULES_PAGE);
+        for (id, automation) in automations {
+            device.set_automation(id, automation).unwrap();
+        }
+        let mut device = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        device.set_page_id(RULES_PAGE);
+        device.enable_update_recording();
+        device
+    }
+
+    /// A rule of `on`, the condition `condition`, renaming every entry.
+    fn rename_all(on: &str, condition: &str) -> Value {
+        let list = format!("<value block=\"{RULES_LIST}\" doc=\"{RULES_PAGE}\"/>");
+        let document = |text: &str| format!("<expression v=\"1\">{}</expression>", text.replace("#Tasks", &list));
+        json!({
+            "name": "Rename all",
+            "rules": [{
+                "on": document(on),
+                "if": [document(condition)],
+                "then": [{
+                    "kind": "for_each",
+                    "list": document("#Tasks"),
+                    "item": "t",
+                    "then": [{
+                        "kind": "set",
+                        "target": { "item": { "field": "label" } },
+                        "value": document("&quot;Done&quot;")
+                    }]
+                }]
+            }]
+        })
+    }
+
+    // DR-0074 package E4a (FR-AUTO-010, FR-AUTO-158, FR-AUTO-202): a rule
+    // on a checklist of the page runs inside the tick, its members read
+    // through the derived values, reported by rule; on a schedule the
+    // server's run reads the page the same way.
+    #[test]
+    fn rules_run_on_a_change_and_on_a_schedule() {
+        let mut device = rules_device(&[(
+            "r1",
+            rename_all("#Tasks.checked.changed", "#Tasks.all(|t| t.checked)"),
+        )]);
+        device
+            .set_block_fields("0190a000-0000-7000-8000-0000000e0001", &json!({ "checked": true }))
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        let runs = device.run_automations_for(&mut changes, NOW);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        let AutomationResult::Rules { rules, changed, .. } = &runs[0].result else {
+            panic!("{runs:?}");
+        };
+        assert_eq!((rules.len(), rules[0].skipped), (1, None));
+        assert_eq!(changed.len(), 2, "{changed:?}");
+        assert!(changed.iter().all(|label| !label.contains("v_")), "{changed:?}");
+
+        let mut server = rules_device(&[(
+            "s1",
+            rename_all("schedule(&quot;0 9 * * *&quot;)", "true"),
+        )]);
+        let run = server
+            .run_scheduled_automation("s1", NOW, &PluginAnswers::new())
+            .unwrap();
+        assert!(matches!(run.result, AutomationResult::Rules { .. }), "{run:?}");
+    }
+
     /// Plan, Build (ticked), and Ship.
     fn three_entries() -> Vec<Value> {
         vec![
