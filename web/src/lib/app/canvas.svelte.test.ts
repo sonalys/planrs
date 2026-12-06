@@ -5,7 +5,10 @@ import {
   initWasm,
   readBlock,
   readBlocksInside,
+  readLabelRichText,
+  setLabelsInRootForTests,
   WasmCrdtDocument,
+  writeEntryLabel,
 } from '@/lib/api/wasm'
 import { readCanvasOverlays } from '@/lib/collab/canvasObjects'
 import {
@@ -1271,6 +1274,31 @@ describe('block objects', () => {
     expect(readBlock(page, id)).toBeNull()
     await history.steps[0]?.undo()
     expect(readBlocksInside(page, id)).toEqual(before)
+  })
+
+  // FR-CHECK-080, FR-CANVAS-203 (DR-0068 5d-1): with labels in text:labels,
+  // the undo puts each entry's label back as it was, formatting included.
+  it('puts a removed checklist object\'s labels back with its entries', async () => {
+    connectPage()
+    const { id, sectionId } = placeBlock({ type: 'checklist' })
+    const page = pageWithChecklist(sectionId, id, ['One', 'Two'])
+    pageDocumentState.crdt = page
+    setLabelsInRootForTests(true)
+    try {
+      const rich = '<rich-text v="1"><p>One <b>bold</b></p></rich-text>'
+      writeEntryLabel(page, `${id}-0`, rich, true)
+      vi.spyOn(workspace, 'deleteDocument').mockResolvedValue()
+      vi.spyOn(workspace, 'restoreDocument').mockResolvedValue({} as DocumentSummary)
+
+      await removeCanvasObjects(sectionId, [id])
+      expect(readLabelRichText(page, `${id}-0`)).toBeUndefined()
+
+      await history.steps[0]?.undo()
+      expect(readLabelRichText(page, `${id}-0`)).toBe(rich)
+      expect(readBlock(page, `${id}-1`)?.label).toBe('Two')
+    } finally {
+      setLabelsInRootForTests(null)
+    }
   })
 
   // FR-CANVAS-186, FR-CANVAS-032

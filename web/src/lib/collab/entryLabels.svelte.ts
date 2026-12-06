@@ -51,7 +51,8 @@ export function labelDocElement(label: Y.XmlElement): Y.XmlElement | null {
  * were removed.
  */
 export function removeEntryLabels(doc: Y.Doc, ids: ReadonlySet<string>): number {
-  if (ids.size === 0) return 0
+  // A document with no labels root is left without one.
+  if (ids.size === 0 || !doc.share.has(LABELS_ROOT)) return 0
   const root = doc.getXmlFragment(LABELS_ROOT)
   const children = root.toArray()
   let removed = 0
@@ -62,6 +63,58 @@ export function removeEntryLabels(doc: Y.Doc, ids: ReadonlySet<string>): number 
     removed += 1
   }
   return removed
+}
+
+/** Whether every change `transaction` made lies inside a label. */
+function onlyInsideLabels(labels: Y.XmlFragment, transaction: Y.Transaction): boolean {
+  let changed = false
+  for (const type of transaction.changed.keys()) {
+    changed = true
+    // A root has no item: the labels root itself is not inside a label.
+    if (type._item === null || !Y.isParentOf(labels, type._item)) return false
+  }
+  return changed
+}
+
+/**
+ * DR-0068, settled by the spike (5d-1): the page editor's undo manager
+ * (`manager`, the one Tiptap's undo plugin made) holds the labels root, so
+ * removing an entry with its label is one step undo takes back whole
+ * (FR-CHECK-080), and takes no transaction whose every change lies inside a
+ * label: typing in a label is its own editor's step, and a step held by both
+ * managers would go stale once the label's manager undid it. The rule the
+ * plugin's manager had still refuses what it refused. The page editor never
+ * writes inside an existing label; such a write goes through the core or the
+ * label's own editor.
+ *
+ * Typing so skipped is a new edit of this tab, which drops the page's redo
+ * order as a captured step would (the page's timeline dropped it already):
+ * the manager's redo stack is cleared, and `redoDropped` told, so the page
+ * editor does not read its next step as a redo.
+ */
+export function holdLabelsInPageHistory(
+  doc: Y.Doc,
+  manager: Y.UndoManager,
+  redoDropped: () => void,
+): void {
+  const labels = doc.getXmlFragment(LABELS_ROOT)
+  manager.addToScope(labels)
+  const captures = manager.captureTransaction
+  manager.captureTransaction = (transaction) => {
+    if (!captures(transaction)) return false
+    if (!onlyInsideLabels(labels, transaction)) return true
+    const origin: unknown = transaction.origin
+    const ownEdit =
+      manager.trackedOrigins.has(origin) ||
+      (typeof origin === 'object' &&
+        origin !== null &&
+        manager.trackedOrigins.has(origin.constructor))
+    if (ownEdit && !manager.undoing && !manager.redoing && manager.redoStack.length > 0) {
+      manager.clear(false, true)
+      redoDropped()
+    }
+    return false
+  }
 }
 
 /** The XML text form's start: what tells the core a label's rich text. */

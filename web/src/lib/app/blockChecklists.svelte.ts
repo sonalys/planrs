@@ -1,4 +1,11 @@
-import { readBlock, readBlocksInside, setBlockFields } from '@/lib/api/wasm'
+import {
+  labelsInRoot,
+  readBlock,
+  readBlocksInside,
+  readLabelRichText,
+  setBlockFields,
+  type WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import {
   checklistIndent,
@@ -269,10 +276,25 @@ export async function writeBlockChecklist(
  */
 const knownEntryBlocks = new Map<string, CoreBlock>()
 
+/**
+ * DR-0068 5d-1: the label in `text:labels` of an entry this session
+ * removed, as its XML text form, so that the undo of the removal adds it
+ * back with its formatting (FR-CHECK-080).
+ */
+const knownEntryLabels = new Map<string, string>()
+
 /** Remember an entry block whole, for the write that adds it (again). */
 export function rememberEntryBlock(entry: CoreBlock): void {
   const { parent: _parent, ...whole } = entry
   knownEntryBlocks.set(entry.id, whole)
+}
+
+/** Remember the label of entry `id` of `document` before it is removed. */
+function rememberEntryLabel(document: WasmCrdtDocument, id: string): void {
+  if (!labelsInRoot()) return
+  const label = readLabelRichText(document, id)
+  if (label === undefined) knownEntryLabels.delete(id)
+  else knownEntryLabels.set(id, label)
 }
 
 /**
@@ -333,7 +355,10 @@ function writeEntryChecklist(
     const removed = [...baseById.keys()].filter(
       (id) => !wantedIds.has(id) && current.has(id),
     )
-    for (const id of removed) rememberEntryBlock(current.get(id) as CoreBlock)
+    for (const id of removed) {
+      rememberEntryBlock(current.get(id) as CoreBlock)
+      rememberEntryLabel(document, id)
+    }
     if (removed.length > 0) made(document.removeBlockTrees(JSON.stringify(removed)))
     // The entries the change shows, in its order: kept, put back, or new.
     const shown: Array<{
@@ -392,15 +417,23 @@ function writeEntryChecklist(
     // an automation that watches the checklist runs once for them. Each goes
     // before the entry that follows it, the last first, so that one is there
     // already.
-    const adds: Array<{ block: CoreBlock; parent: string; before: string | null }> = []
+    const adds: Array<{
+      block: CoreBlock
+      parent: string
+      before: string | null
+      label?: string
+    }> = []
     for (let at = shown.length - 1; at >= 0; at -= 1) {
       const entry = shown[at]
       if (!entry?.add) continue
       const { indent: _indent, parent: _parent, ...whole } = entry.add
+      // FR-CHECK-080: an entry put back takes its label as it was.
+      const label = labelsInRoot() ? knownEntryLabels.get(entry.id) : undefined
       adds.push({
         block: entry.indent > 0 ? { ...whole, indent: entry.indent } : whole,
         parent,
         before: shown[at + 1]?.id ?? null,
+        ...(label === undefined ? {} : { label }),
       })
     }
     // FR-CANVAS-182, FR-CANVAS-205: a canvas checklist object's checklist

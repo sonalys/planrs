@@ -61,6 +61,8 @@
     repairPageBlocks,
     setPageBlock,
   } from '@/lib/collab/pageBlocks'
+  import { labelsInRoot } from '@/lib/api/wasm'
+  import { holdLabelsInPageHistory } from '@/lib/collab/entryLabels.svelte'
   import { mapRoot, richTextRoot } from '@/lib/collab/pageBody'
   import {
     MAX_SELECTION_PARTS,
@@ -2700,6 +2702,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       pruneFlowSections(ids, true)
       page.doc.transact(() => {
         const roots = pageBlockRoots(page.doc)
+        // With them go their entries' labels (FR-CHECK-080).
         for (const id of ids) removePageBlock(roots, id)
         if (placeholder) {
           insertPageBlock(roots, { id: placeholder, type: 'text', value: '' }, 0)
@@ -2707,6 +2710,9 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         repairPageBlocks(roots)
       }, ySyncPluginKey)
       page.manager.stopCapturing()
+      // DR-0068 5d-1: a step no ProseMirror transaction told the page's
+      // history of (the labels and blocks alone) is told here.
+      if (labelsInRoot() && editor) trackHistory(editor)
       return { restore: () => editor?.commands.undo(), recorded: true }
     }
     if (transaction.docChanged) view.dispatch(transaction.scrollIntoView())
@@ -6198,9 +6204,15 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     // DR-0026: this editor's history also holds the page's block list, so an
     // action that changes text and blocks is one step to undo and to redo.
     if (flowMode && collaboration) {
-      yUndoPluginKey
-        .getState(editor.state)
-        ?.undoManager.addToScope(pageBlockTypes(collaboration.doc))
+      const manager = yUndoPluginKey.getState(editor.state)?.undoManager
+      manager?.addToScope(pageBlockTypes(collaboration.doc))
+      // DR-0068 5d-1: and the labels root, typing inside a label left to
+      // the label's own editor.
+      if (manager && labelsInRoot()) {
+        holdLabelsInPageHistory(collaboration.doc, manager, () => {
+          if (editor) trackHistory(editor)
+        })
+      }
     }
     const clipboardView = editor.view
     const releaseClipboard = registerClipboardOwner(clipboardView.dom, {

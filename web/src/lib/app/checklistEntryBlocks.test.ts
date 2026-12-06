@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import type { DocumentSocket } from '@/lib/api/socket'
 import { pageBlockRoots } from '@/lib/collab/pageBlocks'
@@ -7,7 +7,10 @@ import {
   parseSnapshot,
   readBlock,
   readBlocksInside,
+  readLabelRichText,
+  setLabelsInRootForTests,
   WasmCrdtDocument,
+  writeEntryLabel,
 } from '@/lib/api/wasm'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import { moveChecklistSubtree } from '@/lib/models/checklistIndent'
@@ -476,6 +479,58 @@ describe('entries changed on two devices at once', () => {
     expect(entries(first).map((entry) => entry.id)).toEqual(['e1', 'e3'])
     expect(entries(second)).toEqual(entries(first))
     expect(readBlock(second.document, 'e2')).toBeNull()
+  })
+})
+
+describe('labels in text:labels (DR-0068 5d-1, the switch on)', () => {
+  const RICH = '<rich-text v="1"><p>Buy <b>milk</b></p></rich-text>'
+
+  afterEach(() => {
+    setLabelsInRootForTests(null)
+  })
+
+  // FR-CHECK-080: one step takes the entry and its label, and its undo puts
+  // both back, the label with its formatting.
+  it('undoes the removal of an entry with its label as it was', async () => {
+    setLabelsInRootForTests(true)
+    const copy = checklistPage(['A', 'B'])
+    writeEntryLabel(copy.document, 'e1', RICH, true)
+    refreshSnapshot()
+    await removeChecklistItem(row('e1'), checklist)
+    expect(readLabelRichText(copy.document, 'e1')).toBeUndefined()
+    await Promise.resolve()
+
+    await stepPageHistory('undo')
+    expect(entries(copy).map((entry) => entry.id)).toEqual(['e1', 'e2'])
+    expect(readLabelRichText(copy.document, 'e1')).toBe(RICH)
+    expect(readBlock(copy.document, 'e1')?.label).toBe('Buy milk')
+    await stepPageHistory('redo')
+    expect(readLabelRichText(copy.document, 'e1')).toBeUndefined()
+    expect(labels(copy)).toEqual(['B'])
+  })
+
+  // FR-CHECK-081, FR-CHECK-087: a label still in its field moves to the root
+  // on its first edit, in one update and one step whose undo writes back the
+  // text it showed; a blur, or anything not the label's XML text form,
+  // writes nothing.
+  it('moves a label still in its field on its first edit, and writes nothing on blur', async () => {
+    const copy = checklistPage(['<b>Old</b>', 'B'])
+    setLabelsInRootForTests(true)
+    expect(readLabelRichText(copy.document, 'e1')).toBeUndefined()
+    copy.sent.splice(0)
+
+    await saveChecklistLabel(row('e1'), '<p>Typed on blur</p>', checklist)
+    expect(copy.sent).toEqual([])
+
+    await saveChecklistLabel(row('e1'), RICH, checklist)
+    expect(copy.sent).toHaveLength(1)
+    expect(readLabelRichText(copy.document, 'e1')).toBe(RICH)
+    expect(readBlock(copy.document, 'e1')?.label).toBe('Buy milk')
+
+    await stepPageHistory('undo')
+    expect(readBlock(copy.document, 'e1')?.label).toBe('<b>Old</b>')
+    await stepPageHistory('redo')
+    expect(readBlock(copy.document, 'e1')?.label).toBe('Buy milk')
   })
 })
 

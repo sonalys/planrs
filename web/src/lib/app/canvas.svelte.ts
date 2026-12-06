@@ -13,9 +13,11 @@ import {
 } from '@/lib/api/pagePropertyWrites'
 import {
   errorText,
+  labelsInRoot,
   parseSnapshot,
   readBlock,
   readBlocksInside,
+  readLabelRichText,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
@@ -609,7 +611,8 @@ function withParts(
 
 /**
  * A block of the page and every block inside it, read whole, as `addBlocks`
- * adds them back: each before what lies inside it, in order.
+ * adds them back: each before what lies inside it, in order, an entry with
+ * its label in `text:labels` as it is (DR-0068 5d-1, FR-CHECK-080).
  */
 function blockTree(
   document: WasmCrdtDocument,
@@ -617,8 +620,9 @@ function blockTree(
   parent: string,
 ): NewPageBlock[] {
   const { parent: _parent, ...whole } = block
+  const label = labelsInRoot() ? readLabelRichText(document, block.id) : undefined
   return [
-    { block: whole, parent },
+    { block: whole, parent, ...(label === undefined ? {} : { label }) },
     ...readBlocksInside(document, block.id).flatMap((inner) =>
       blockTree(document, inner, block.id),
     ),
