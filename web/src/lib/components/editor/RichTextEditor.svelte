@@ -5005,12 +5005,13 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
                         !sharedSchema ||
                         sharedMisfit(sharedText, sharedSchema) !== null,
                     ),
-                  // An editor taking over from another (a label moved to
-                  // its root by its first edit) goes on at its caret. The
-                  // binding renders while the editor is being built, before
-                  // `editor` is set and the view may dispatch.
-                  onFirstRender: () => queueMicrotask(focusInitialSelection),
                 },
+                // An editor taking over from another (a label moved to its
+                // root by its first edit) goes on at its caret. The binding
+                // renders while the editor is being built, before `editor`
+                // is set and the view may dispatch. (Collaboration puts its
+                // own option over `ySyncOptions.onFirstRender`.)
+                onFirstRender: () => queueMicrotask(focusInitialSelection),
               }),
               collaborationCaret(collaboration, flowMode),
             ]
