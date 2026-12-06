@@ -49,6 +49,11 @@ pub struct Automation {
     /// rewritten on every save, and read only for a table's nodes.
     #[serde(skip)]
     pub tables: BTreeMap<String, Handle>,
+    /// The generated names of a table's values its rules name that
+    /// [`Self::tables`] holds no handle for: the automation is saved again
+    /// to run (`crate::resolve`).
+    #[serde(skip)]
+    pub unresolved_tables: std::collections::BTreeSet<String>,
 }
 
 const fn enabled() -> bool {
@@ -73,6 +78,9 @@ pub struct Rule {
     pub conditions: Vec<Expression>,
     /// THEN: what it writes, in order.
     pub then: Vec<RuleAction>,
+    /// The indices in the automation's derived WHEN of its header's
+    /// events, or of a formula's watched values (`crate::resolve`).
+    pub triggers: Vec<usize>,
 }
 
 /// What an action of a rule writes to: a value by its ids, or a field of
@@ -287,6 +295,7 @@ pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread
                 then: rule_actions(&rule.then, &|index| {
                     where_in(number, &format!("action {}", index + 1))
                 })?,
+                triggers: Vec::new(),
             })
         })
         .collect::<Result<_, Unread>>()?;
@@ -299,6 +308,7 @@ pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread
         then: Vec::new(),
         rules,
         tables: stored.tables,
+        unresolved_tables: std::collections::BTreeSet::new(),
     })
 }
 
@@ -675,6 +685,14 @@ impl Automation {
         let handle = self.context.get(name)?;
         match (handle, field) {
             (Handle::Object { fields, .. }, None) => Some(fields.values().cloned().collect()),
+            // A value inside a dictionary, by its keys after the chip
+            // (DR-0071 decision 2, `#Meta.owner.changed`).
+            (Handle::Property { .. }, Some(keys)) if !self.rules.is_empty() => {
+                handle.slot(None).map(|mut slot| {
+                    slot.path.extend(keys.split('.').map(str::to_owned));
+                    vec![slot]
+                })
+            }
             _ => handle.slot(field).map(|slot| vec![slot]),
         }
     }

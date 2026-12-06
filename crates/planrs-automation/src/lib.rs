@@ -13,6 +13,7 @@ mod engine;
 mod listing;
 mod model;
 pub mod plugins;
+mod rules;
 mod run;
 pub mod schedule;
 mod values;
@@ -27,6 +28,10 @@ pub use model::{
     Action, Automation, BLOCK_KEYS, Handle, Location, MAX_MEMBERS, Members, Part, RULES_FIELD,
     Rule, RuleAction, Slot, TABLES_FIELD, Target, Trigger, Unread, ValueType, has_rules,
     split_path,
+};
+pub use rules::{
+    Lookup, checklist_handle, entry_field_handle, entry_handle, parse_with, property_handle,
+    resolve, rule_values,
 };
 pub use run::{
     Answers, Failure, Fired, Outcome, Round, Write, fired, fired_in, fired_with, run, run_answered,
@@ -3413,6 +3418,131 @@ mod rules_tests {
              }\n  \
              }\n\
              }\n"
+        );
+    }
+
+    const PROGRESS: &str = "0190a000-0000-7000-8000-00000000a004";
+    const TABLE: &str = "0190a000-0000-7000-8000-0000000b10c2";
+    const ROW: &str = "0190a000-0000-7000-8000-000000000a01";
+    const COLUMN: &str = "0190a000-0000-7000-8000-00000000c011";
+    const META: &str = "0190a000-0000-7000-8000-00000000a005";
+
+    /// What the documents hold: the page's properties, Tasks a checklist
+    /// of it, and Table a table.
+    fn lookup(value: &planrs_richtext::expression::ValueNode) -> Lookup {
+        use planrs_richtext::expression::ValueAt;
+        let named = |name: &str, stored: Value| Lookup::Found(property_handle(name, None, &stored));
+        match &value.at {
+            ValueAt::Property { property } if property == STATUS => {
+                named("Status", json!({ "type": "string", "value": "Open" }))
+            }
+            ValueAt::Property { property } if property == COMPLETED => {
+                named("Completed", json!({ "type": "date", "value": null }))
+            }
+            ValueAt::Property { property } if property == PROGRESS => named("Progress", json!(3)),
+            ValueAt::Property { property } if property == META => {
+                named("Meta", json!({ "type": "dict", "value": { "owner": "Ada" } }))
+            }
+            ValueAt::Block { block } if block == TASKS => Lookup::Found(checklist_handle(TASKS)),
+            ValueAt::Block { block } if block == TABLE => Lookup::Table,
+            _ => Lookup::Gone,
+        }
+    }
+
+    fn name_of(inner: &str) -> String {
+        let Ok(planrs_richtext::expression::Expression::Code(pieces)) =
+            planrs_richtext::expression::read(&document(inner))
+        else {
+            unreachable!()
+        };
+        let [planrs_richtext::expression::Piece::Value(value)] = pieces.as_slice() else {
+            unreachable!()
+        };
+        dsl::document::value_name(value)
+    }
+
+    // FR-AUTO-218, FR-AUTO-158
+    #[test]
+    fn values_and_when_are_derived_from_the_nodes_each_once() {
+        let automation = parse_with(&close_when_done(), DOC, &lookup).unwrap();
+        let tasks = name_of(&block(TASKS));
+        assert_eq!(
+            automation.context.keys().cloned().collect::<Vec<_>>(),
+            [
+                name_of(&property(STATUS)),
+                name_of(&property(COMPLETED)),
+                tasks.clone()
+            ]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+        );
+        assert_eq!(automation.context[&tasks], checklist_handle(TASKS));
+        assert_eq!(automation.when, [Trigger::Changed { handle: tasks }]);
+        assert_eq!(automation.rules[0].triggers, [0]);
+        assert!(automation.unresolved_tables.is_empty());
+    }
+
+    // FR-AUTO-218: a table's values come from the handles the device stored.
+    #[test]
+    fn a_tables_values_come_from_the_stored_handles_or_ask_for_a_save() {
+        let cell = format!(
+            "<value block=\"{TABLE}\" column=\"{COLUMN}\" doc=\"{DOC}\" row=\"{ROW}\"/>"
+        );
+        let mut stored = close_when_done();
+        stored["rules"][0]["if"] = json!([document(&format!("{cell} == 1"))]);
+        let unsaved = parse_with(&stored, DOC, &lookup).unwrap();
+        let cell_name = name_of(&cell);
+        assert!(!unsaved.context.contains_key(&cell_name));
+        assert_eq!(unsaved.unresolved_tables, [cell_name.clone()].into());
+        let handle = property_handle("Points", Some(ROW), &json!({ "type": "integer" }));
+        stored[TABLES_FIELD] = json!({ cell_name.clone(): handle });
+        let saved = parse_with(&stored, DOC, &lookup).unwrap();
+        assert_eq!(saved.context[&cell_name], handle);
+        assert!(saved.unresolved_tables.is_empty());
+    }
+
+    // FR-AUTO-183, FR-AUTO-205: a formula watches what it reads, less what
+    // it writes; a header on a value inside a dictionary watches it there.
+    #[test]
+    fn a_formula_watches_what_it_reads_and_a_key_is_watched_inside_its_value() {
+        let formula = json!({
+            "name": "Progress",
+            "rules": [{
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": DOC, "property": PROGRESS } },
+                    "value": document(&format!(
+                        "{}.count(|t| t.checked) + {}",
+                        block(TASKS),
+                        property(PROGRESS)
+                    ))
+                }]
+            }]
+        });
+        let automation = parse_with(&formula, DOC, &lookup).unwrap();
+        let tasks = name_of(&block(TASKS));
+        assert!(automation.when.contains(&Trigger::Changed {
+            handle: format!("{tasks}.checked")
+        }));
+        assert!(automation.when.iter().all(|trigger| !matches!(
+            trigger,
+            Trigger::Changed { handle } if handle.contains("_prop_")
+        )));
+        let mut keyed = close_when_done();
+        keyed["rules"][0]["on"] = json!(document(&format!("{}.owner.changed", property(META))));
+        let automation = parse_with(&keyed, DOC, &lookup).unwrap();
+        let status = name_of(&property(META));
+        assert_eq!(
+            automation.when,
+            [Trigger::Changed {
+                handle: format!("{status}.owner")
+            }]
+        );
+        assert_eq!(
+            automation.locations_at(&format!("{status}.owner")).unwrap()[0].path,
+            ["owner"]
         );
     }
 

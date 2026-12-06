@@ -4165,6 +4165,65 @@ impl CrdtDocument {
         Ok((stored, previous))
     }
 
+    /// What this document, the page `this`, holds of a value node of an
+    /// automation of the page `page` (DR-0070 decision 4, DR-0074 package
+    /// E4a): a property by its id, typed from what it holds; on the
+    /// automation's own page also a checklist, an entry, or an entry's
+    /// field (DR-0066), and a table told as one, whose values the device
+    /// resolves ([`planrs_automation::Lookup::Table`]). Another page's
+    /// blocks are not read here (`FR-AUTO-044`); a value of another
+    /// document than this one is [`planrs_automation::Lookup::Gone`].
+    pub fn automation_lookup(
+        &self,
+        this: &str,
+        page: &str,
+        value: &planrs_richtext::expression::ValueNode,
+    ) -> planrs_automation::Lookup {
+        use planrs_automation::Lookup;
+        use planrs_richtext::expression::ValueAt;
+        if value.doc != this {
+            return Lookup::Gone;
+        }
+        let own = this == page;
+        match &value.at {
+            ValueAt::Property { property } => self
+                .properties_by_id()
+                .ok()
+                .and_then(|properties| {
+                    properties
+                        .into_iter()
+                        .find(|held| held.id == *property)
+                })
+                .map_or(Lookup::Gone, |held| {
+                    Lookup::Found(planrs_automation::property_handle(
+                        &held.name,
+                        (!own).then_some(this),
+                        &held.value,
+                    ))
+                }),
+            ValueAt::Block { block } if own => {
+                let txn = self.doc.transact();
+                match self.shown_block_type(&txn, block).as_deref() {
+                    Some("checklist") => Lookup::Found(planrs_automation::checklist_handle(block)),
+                    Some("entry") => Lookup::Found(planrs_automation::entry_handle(block)),
+                    Some("table") => Lookup::Table,
+                    _ => Lookup::Gone,
+                }
+            }
+            ValueAt::Field { block, field } if own => {
+                let txn = self.doc.transact();
+                if self.shown_block_type(&txn, block).as_deref() == Some("entry") {
+                    planrs_automation::entry_field_handle(block, field)
+                        .map_or(Lookup::Gone, Lookup::Found)
+                } else {
+                    Lookup::Gone
+                }
+            }
+            ValueAt::Row { .. } | ValueAt::Cell { .. } => Lookup::Table,
+            ValueAt::Block { .. } | ValueAt::Field { .. } => Lookup::Gone,
+        }
+    }
+
     /// Whether the page shows the block `id` as a checklist.
     fn is_page_checklist(&self, id: &str) -> bool {
         let txn = self.doc.transact();
