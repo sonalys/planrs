@@ -6922,6 +6922,18 @@ mod wasm {
         crate::expression::import(text, item_named(item), template).to_string()
     }
 
+    /// DR-0074 decisions 4 and 7: the Rhai the field's document generates,
+    /// in the For each whose item is named `item` (empty outside one), what
+    /// copying writes as plain text: see [`crate::expression::rhai`].
+    #[wasm_bindgen(js_name = expressionRhai)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn expression_rhai(pm_json: &str, item: &str) -> String {
+        crate::expression::rhai(pm_json, item_named(item)).to_string()
+    }
+
     /// A For each's item name as JavaScript hands it: empty outside one.
     fn item_named(item: &str) -> Option<&str> {
         (!item.is_empty()).then_some(item)

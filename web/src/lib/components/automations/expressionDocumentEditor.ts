@@ -12,9 +12,9 @@
  */
 import { Editor, Extension } from '@tiptap/core'
 import { history, redo, undo } from '@tiptap/pm/history'
-import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import type { Fragment, Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { type EditorState, Plugin, PluginKey, TextSelection, type Transaction } from '@tiptap/pm/state'
-import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import {
   checkExpressionDoc,
   completeExpressionDoc,
@@ -22,6 +22,7 @@ import {
   type ExpressionContext,
   type ExpressionDocumentCheck,
   type ExpressionPmNode,
+  expressionRhaiOf,
   importExpressionText,
 } from '@/lib/api/wasm'
 import type { Completion, Diagnostic } from '@/lib/models/automations'
@@ -208,6 +209,91 @@ function rootAttributes(state: EditorState): Record<string, string> {
   return { class: classes.join(' ') }
 }
 
+/** A typed character that can complete a node's spelling: a name's or `)`. */
+const COMPLETES = /[A-Za-z0-9_)]$/
+/** A change's call written right before a value: `old(`, not `x.old(`. */
+const CHANGE_CALL = /(?:^|[^A-Za-z0-9_.])(?:old|added|removed|edited)\($/
+
+/** The inline content of an imported document's paragraph. */
+function importedContent(
+  state: EditorState,
+  rhai: string,
+  item: string,
+): Fragment | null {
+  const imported = importExpressionText(rhai, item, false)
+  if (!('doc' in imported)) return null
+  return state.schema.nodeFromJSON(imported.doc).firstChild?.content ?? null
+}
+
+/** Whether `fragment` holds a node, not only text. */
+function holdsNode(fragment: Fragment): boolean {
+  let found = false
+  fragment.forEach((node) => {
+    if (!node.isText) found = true
+  })
+  return found
+}
+
+/**
+ * FR-AUTO-214 (DR-0074 decision 6, "lifting as the writer types"): `text`
+ * typed at `from..to` of code, as one transaction with the text that it
+ * completes replaced by the node it spells (`user("<id>")`'s bracket, a
+ * value's name of ids' last character, or the `)` of `old(` around a value
+ * alone), so one undo takes both back; null when it completes none. The
+ * core imports the code text around the caret: the field reads no Rhai.
+ */
+export function liftedInput(
+  state: EditorState,
+  from: number,
+  to: number,
+  text: string,
+  item: string,
+): Transaction | null {
+  const $from = state.doc.resolve(from)
+  if ($from.parent.type.name !== 'paragraph' || !COMPLETES.test(text)) return null
+  const tr = state.tr.insertText(text, from, to)
+  const caret = from + text.length
+  const $caret = tr.doc.resolve(caret)
+  const run = $caret.parent.childBefore($caret.parentOffset)
+  if (!run.node?.isText) return null
+  const runFrom = $caret.start() + run.offset
+  const runTo = runFrom + run.node.nodeSize
+  let windowFrom = runFrom
+  const rhai = run.node.text ?? ''
+  let lifted: Fragment | null = null
+  // The `)` of a change's call around the value right before it.
+  const before = state.doc.resolve(from).nodeBefore
+  if (text.endsWith(')') && caret - text.length === runFrom && before?.type.name === 'value' && !before.attrs.of) {
+    const $value = tr.doc.resolve(runFrom - before.nodeSize)
+    const call = $value.nodeBefore
+    if (call?.isText && CHANGE_CALL.test(call.text ?? '')) {
+      const valueRhai = expressionRhaiOf(
+        { type: 'doc', content: [{ type: 'paragraph', content: [before.toJSON()] }] },
+        item,
+      )
+      if (valueRhai === null) return null
+      windowFrom = $value.pos - call.nodeSize
+      lifted = importedContent(state, `${call.text}${valueRhai}${rhai}`, item)
+      let changed = false
+      lifted?.forEach((node) => {
+        if (node.type.name === 'value' && node.attrs.of) changed = true
+      })
+      if (!changed) return null
+    }
+  }
+  if (!lifted) {
+    // Only text that may spell a node is handed to the core.
+    if (!rhai.includes('v_') && !rhai.includes('user(')) return null
+    lifted = importedContent(state, rhai, item)
+    if (!lifted || !holdsNode(lifted)) return null
+  }
+  tr.replaceWith(windowFrom, runTo, lifted)
+  // What followed the caret in the run follows it still.
+  const at = windowFrom + lifted.size - (runTo - caret)
+  tr.setSelection(TextSelection.create(tr.doc, Math.max(windowFrom, at)))
+  return tr
+}
+
 export function createExpressionDocumentEditor(
   options: ExpressionDocumentEditorOptions,
 ): ExpressionDocumentEditor {
@@ -315,6 +401,16 @@ export function createExpressionDocumentEditor(
     enableInputRules: false,
     enablePasteRules: false,
     editorProps: {
+      // FR-AUTO-214: text that completes a node's spelling is lifted into
+      // the node with the character typed; never while an input method
+      // composes, whose text is its own until it is done.
+      handleTextInput: (view: EditorView, from, to, text) => {
+        if (composing || view.composing) return false
+        const tr = liftedInput(view.state, from, to, text, options.context().item)
+        if (!tr) return false
+        view.dispatch(tr.scrollIntoView())
+        return true
+      },
       handleDOMEvents: {
         keydown: (_view, event) => {
           if (options.onKeyDown(event)) return true

@@ -190,4 +190,67 @@ describe('the expression field on documents (DR-0074 E3)', () => {
     call.insertUser(6, 9, ANA)
     expect(call.doc()).toEqual(paragraph({ type: 'user', attrs: { id: ANA } }))
   })
+
+  describe('lifting as the writer types (FR-AUTO-214)', () => {
+    const ANA = '0190a000-0000-7000-8000-0000000000a1'
+    const USER: ExpressionPmNode = { type: 'user', attrs: { id: ANA } }
+
+    /** Types `typed` at the end of the field's one block, as the view does. */
+    function type(editor: ExpressionDocumentEditor, typed: string): void {
+      const { view } = editor.editor
+      const at = view.state.doc.content.size - 1
+      const taken = view.someProp('handleTextInput', (handle) =>
+        handle(view, at, at, typed, () => view.state.tr.insertText(typed, at, at)),
+      )
+      if (!taken) view.dispatch(view.state.tr.insertText(typed, at, at))
+    }
+
+    it('lifts `user("<id>")` as its bracket is typed, undone in one step', () => {
+      const editor = mount(paragraph(text(`x == user("${ANA}"`)))
+      type(editor, ')')
+      expect(editor.doc()).toEqual(paragraph(text('x == '), USER))
+      expect(editor.caret()).toBe(7)
+      const { view } = editor.editor
+      undo(view.state, view.dispatch)
+      expect(editor.doc()).toEqual(paragraph(text(`x == user("${ANA}"`)))
+    })
+
+    it('lifts a value’s name of ids at its last character', () => {
+      const editor = mount(paragraph(text(NAME.slice(0, -1))))
+      type(editor, NAME.slice(-1))
+      expect(editor.doc()).toEqual(paragraph(VALUE))
+    })
+
+    it('lifts `old(` around a value at its `)`', () => {
+      const editor = mount(paragraph(text('1 + old('), VALUE))
+      type(editor, ')')
+      expect(editor.doc()).toEqual(
+        paragraph(text('1 + '), { ...VALUE, attrs: { ...VALUE.attrs, of: 'old' } }),
+      )
+      const { view } = editor.editor
+      undo(view.state, view.dispatch)
+      expect(editor.doc()).toEqual(paragraph(text('1 + old('), VALUE))
+    })
+
+    it('lifts nothing in a string, after a `.`, or in a text value’s text', () => {
+      const string = mount(paragraph(text(`"user("${ANA}"`)))
+      type(string, ')')
+      expect(string.doc()).toEqual(paragraph(text(`"user("${ANA}")`)))
+      string.destroy()
+      const method = mount(paragraph(text('x.old('), VALUE))
+      type(method, ')')
+      expect(method.doc()).toEqual(paragraph(text('x.old('), VALUE, text(')')))
+      method.destroy()
+      const value = mount(template(text(`user("${ANA}"`)))
+      type(value, ')')
+      expect(value.doc()).toEqual(template(text(`user("${ANA}")`)))
+    })
+
+    it('lifts nothing while an input method composes', () => {
+      const editor = mount(paragraph(text(`user("${ANA}"`)))
+      editor.editor.view.dom.dispatchEvent(new CompositionEvent('compositionstart'))
+      type(editor, ')')
+      expect(editor.doc()).toEqual(paragraph(text(`user("${ANA}")`)))
+    })
+  })
 })

@@ -8,6 +8,7 @@ import init, {
   completeExpressionDocument,
   derivedPropertyId,
   expressionFromPm,
+  expressionRhai,
   expressionToPm,
   importExpression,
   labelsInRoot as wasmLabelsInRoot,
@@ -618,6 +619,17 @@ export function completeExpressionDoc(
       JSON.stringify(context.labels),
     ),
   ) as ExpressionDocumentCompletions | ExpressionPmError | { error: 'itemName' }
+}
+
+/**
+ * DR-0074 decisions 4 and 7: the Rhai the field's document generates, what
+ * copying writes as plain text; null when the core read no document.
+ */
+export function expressionRhaiOf(doc: ExpressionPmNode, item: string): string | null {
+  const answer = JSON.parse(expressionRhai(JSON.stringify(doc), item)) as
+    | { rhai: string }
+    | { error: string }
+  return 'rhai' in answer ? answer.rhai : null
 }
 
 /** DR-0074 decision 6: pasted Rhai read into a document (FR-AUTO-209, 220). */

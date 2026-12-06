@@ -227,6 +227,22 @@ pub(crate) fn complete(
     }))
 }
 
+/// The Rhai the field's document generates (DR-0074 decision 4), in the
+/// For each whose item is named `item` or outside one: `{ rhai }`, what
+/// copying writes as plain text and what the field's lifting imports
+/// (decisions 6 and 7); or `{ error }` as [`from_pm`], or `{ error:
+/// "itemName" }`.
+pub(crate) fn rhai(pm_json: &str, item: Option<&str>) -> Value {
+    let (document, _) = match read_pm(pm_json) {
+        Ok(read) => read,
+        Err(error) => return error,
+    };
+    match item_name(item) {
+        Ok(item) => json!({ "rhai": document::generate(&document, item).rhai }),
+        Err(error) => error,
+    }
+}
+
 /// Pasted Rhai read into a document (DR-0074 decision 6, `FR-AUTO-209`),
 /// in the For each whose item is named `item` or outside one, as code, or
 /// as a text value when `template`: `{ xml, doc }`, the stored XML and the
@@ -257,7 +273,7 @@ pub(crate) fn import(text: &str, item: Option<&str>, template: bool) -> Value {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{MAX_ENV_BYTES, check, complete, from_pm, import, to_pm};
+    use super::{MAX_ENV_BYTES, check, complete, from_pm, import, rhai, to_pm};
     use planrs_richtext::expression::MAX_INPUT_BYTES;
 
     const DOC: &str = "0190a000-0000-7000-8000-00000000d0c1";
@@ -349,6 +365,19 @@ mod tests {
             (length["from"].as_u64(), length["to"].as_u64()),
             (Some(3), Some(5))
         );
+    }
+
+    // DR-0074 decision 7 (E3): copying writes the document's Rhai, which
+    // imports as the document again.
+    #[test]
+    fn a_document_gives_its_rhai() {
+        let held = paragraph(&json!([value_pm(), { "type": "text", "text": " == 1" }]));
+        let generated = rhai(&held, None);
+        assert_eq!(generated["rhai"], format!("{} == 1", status_name()));
+        let back = import(generated["rhai"].as_str().unwrap_or_default(), None, false);
+        assert_eq!(back["doc"].to_string(), held);
+        assert_eq!(rhai(&held, Some("t t")), json!({ "error": "itemName" }));
+        assert_eq!(rhai("{", None), json!({ "error": "malformed" }));
     }
 
     // DR-0074 decision 6 (E2): a paste imports as a document, or is
