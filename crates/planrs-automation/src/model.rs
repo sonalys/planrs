@@ -14,7 +14,7 @@ use crate::dsl::{Env, Type};
 /// every action runs, in order.
 /// Unknown fields are refused here and in every part, so an automation a
 /// newer client wrote is never run half understood (FR-AUTO-002).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Automation {
     /// What people call it.
@@ -54,6 +54,10 @@ pub struct Automation {
     /// to run (`crate::resolve`).
     #[serde(skip)]
     pub unresolved_tables: std::collections::BTreeSet<String>,
+    /// The id of its page, for one stored with rules once resolved
+    /// (`crate::resolve`): a header names its values only (`FR-AUTO-155`).
+    #[serde(skip)]
+    pub page: String,
 }
 
 const fn enabled() -> bool {
@@ -309,6 +313,7 @@ pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread
         rules,
         tables: stored.tables,
         unresolved_tables: std::collections::BTreeSet::new(),
+        page: String::new(),
     })
 }
 

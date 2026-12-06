@@ -9,11 +9,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use planrs_richtext::expression::{Expression, ValueAt, ValueNode};
 use serde_json::Value;
 
-use crate::dsl::document::{value_name, values};
+use planrs_richtext::expression::ItemField;
+
+use crate::analysis::{Analysis, Problem, answer_name_problem, block_append, expected_value};
+use crate::dsl::document::{
+    check_rule_document, column_name, generate, is_item_name, value_name, values, within_limits,
+};
 use crate::dsl::header::{Event, HeaderContext, Timing, When, check_header};
 use crate::dsl::reads::reads_document;
-use crate::dsl::Env;
-use crate::model::{Automation, Handle, Rule, RuleAction, Slot, Target, Trigger, ValueType};
+use crate::dsl::scope::{Rule as ScopeRule, origin_of};
+use crate::dsl::{Env, PluginUse, Plugins, Severity, Type};
+use crate::model::{
+    Automation, Handle, Location, Part, Rule, RuleAction, Slot, Target, Trigger, ValueType,
+};
 use crate::schedule::Schedule;
 
 /// What the documents hold of a value node's ids ([`resolve`]).
@@ -301,6 +309,7 @@ pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNo
     if automation.rules.is_empty() {
         return;
     }
+    page.clone_into(&mut automation.page);
     let mut context = BTreeMap::new();
     let mut unresolved = BTreeSet::new();
     for value in rule_values(automation) {
@@ -372,4 +381,524 @@ pub fn parse_with(
     let mut automation = crate::parse(value)?;
     resolve(&mut automation, page, lookup);
     Ok(automation)
+}
+
+/// The most rules an automation holds (`FR-AUTO-152`).
+pub const MAX_RULES: usize = 16;
+
+/// The most distinct schedules over an automation's headers until
+/// DR-0071's package T3 runs several (question 12, `FR-AUTO-152`).
+const MAX_SCHEDULES_UNTIL_T3: usize = 1;
+
+/// Where a rule's checks report: the rule, and the plugin calls found.
+struct Checking<'a> {
+    automation: &'a Automation,
+    env: Env,
+    plugins: Plugins<'a>,
+    problems: Vec<Problem>,
+    calls: Vec<PluginUse>,
+}
+
+/// One write of a rule: where, whether it sets (rather than adds), and
+/// the action it is.
+struct Written {
+    action: usize,
+    location: Location,
+    sets: bool,
+    name: String,
+}
+
+impl Checking<'_> {
+    /// The errors of a document of rule `rule`'s `part`, read in `scope`,
+    /// in the For each whose item is `item`, giving `expected`; its plugin
+    /// calls noted.
+    fn document(
+        &mut self,
+        (rule, part): (usize, Part),
+        document: &Expression,
+        (scope, item, env): (&ScopeRule, Option<&str>, &Env),
+        expected: Option<&Type>,
+        call: bool,
+    ) {
+        let checked =
+            check_rule_document(document, item, env, expected, self.plugins.catalog, scope);
+        self.problems.extend(
+            checked
+                .diagnostics
+                .into_iter()
+                .filter(|diagnostic| diagnostic.severity == Severity::Error)
+                .map(|diagnostic| Problem::in_rule(rule, part, diagnostic.message)),
+        );
+        if within_limits(document).is_ok() {
+            let generated = generate(document, item);
+            if generated.problems().is_empty() {
+                let read = crate::dsl::read(&generated.rhai, env, expected, self.plugins, call);
+                self.calls.extend(read.calls);
+            }
+        }
+    }
+
+    /// The single value a target names, or why it names none.
+    fn target(&self, value: &ValueNode) -> Result<(String, Slot), String> {
+        let name = value_name(value);
+        match self.automation.context.get(&name) {
+            None => Err(format!("writes {name}, a missing value")),
+            Some(Handle::Property { .. }) => self
+                .automation
+                .slot_at(&name)
+                .map(|slot| (name.clone(), slot))
+                .ok_or_else(|| format!("writes {name}, which holds no value")),
+            Some(_) => Err(format!(
+                "writes {name}, which holds several values: write one of its values"
+            )),
+        }
+    }
+
+    /// Checks the actions `then` of rule `rule` (at `actions`, the index
+    /// of its first in the rule), in `scope`, in the For each over
+    /// `list`'s items named `item` when given; notes their writes.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "each kind of action and target, as analysis.rs checks shape 1's"
+    )]
+    fn actions(
+        &mut self,
+        rule: usize,
+        then: &[RuleAction],
+        (scope, each): (&ScopeRule, Option<(usize, &str, &Handle)>),
+        written: &mut Vec<Written>,
+    ) {
+        let formula = scope.formula;
+        for (index, action) in then.iter().enumerate() {
+            let at = each.map_or(index, |(outer, _, _)| outer);
+            let part = Part::Action(at);
+            let env = match each {
+                Some((_, item, list)) => {
+                    let mut env = self.env.clone();
+                    if let Type::List { item: Some(ty) } = list.ty() {
+                        env.insert(item.to_owned(), *ty);
+                    }
+                    env
+                }
+                None => self.env.clone(),
+            };
+            let item = each.map(|(_, item, _)| item);
+            match action {
+                RuleAction::Set { target, value } | RuleAction::Append { target, value } => {
+                    let append = matches!(action, RuleAction::Append { .. });
+                    if formula && append {
+                        self.problems.push(Problem::in_rule(
+                            rule,
+                            part,
+                            "A formula holds assignments only: adding to a list is a rule's \
+                             (on … { … })",
+                        ));
+                    }
+                    let (name, location, ty, block_field) = match target {
+                        Target::Value(target) => match self.target(target) {
+                            Ok((name, slot)) => {
+                                let ty = slot.ty();
+                                (name, vec![slot.location()], ty, slot.is_block_field())
+                            }
+                            Err(why) => {
+                                self.problems.push(Problem::in_rule(rule, part, why));
+                                self.document((rule, part), value, (scope, item, &env), None, false);
+                                continue;
+                            }
+                        },
+                        Target::Item(field) => {
+                            let Some((_, item_name, list)) = each else {
+                                self.problems.push(Problem::in_rule(
+                                    rule,
+                                    part,
+                                    "An item's field is written only in a For each",
+                                ));
+                                continue;
+                            };
+                            if let Some(why) = scope.item_write() {
+                                self.problems.push(Problem::in_rule(rule, part, why));
+                            }
+                            let key = match field {
+                                ItemField::Field(field) => field.clone(),
+                                ItemField::Column(column) => column_name(column),
+                            };
+                            let Some(locations) = list.list_locations(Some(&key)) else {
+                                continue;
+                            };
+                            if locations.is_empty() {
+                                self.problems.push(Problem::in_rule(
+                                    rule,
+                                    part,
+                                    format!("writes {item_name}.{key}, which its items do not have"),
+                                ));
+                                continue;
+                            }
+                            let ty = match list.ty() {
+                                Type::List {
+                                    item: Some(record),
+                                } => match *record {
+                                    Type::Record { fields } => {
+                                        fields.get(&key).cloned().unwrap_or(Type::Any)
+                                    }
+                                    _ => Type::Any,
+                                },
+                                _ => Type::Any,
+                            };
+                            let in_page = list.is_list_in_page();
+                            (format!("{item_name}.{key}"), locations, ty, in_page)
+                        }
+                    };
+                    if append && block_field {
+                        self.problems
+                            .push(Problem::in_rule(rule, part, block_append(&name)));
+                    }
+                    let expected = expected_value(append, &name, ty).unwrap_or_else(|why| {
+                        self.problems.push(Problem::in_rule(rule, part, why));
+                        None
+                    });
+                    self.document(
+                        (rule, part),
+                        value,
+                        (scope, item, &env),
+                        expected.as_ref(),
+                        false,
+                    );
+                    for location in location {
+                        written.push(Written {
+                            action: at,
+                            location,
+                            sets: !append,
+                            name: name.clone(),
+                        });
+                    }
+                }
+                RuleAction::ForEach {
+                    list,
+                    item: name,
+                    then,
+                } => {
+                    if formula {
+                        self.problems.push(Problem::in_rule(
+                            rule,
+                            part,
+                            "A formula holds assignments only: a For each is a rule's",
+                        ));
+                    }
+                    if each.is_some() {
+                        self.problems.push(Problem::in_rule(
+                            rule,
+                            part,
+                            "A For each is never inside another",
+                        ));
+                        continue;
+                    }
+                    if !is_item_name(name) {
+                        self.problems.push(Problem::in_rule(
+                            rule,
+                            part,
+                            format!("'{name}' is no name for an item: letters, digits, and _"),
+                        ));
+                        continue;
+                    }
+                    self.document((rule, part), list, (scope, None, &env), None, false);
+                    let origin = (within_limits(list).is_ok())
+                        .then(|| generate(list, None))
+                        .filter(|generated| generated.problems().is_empty())
+                        .and_then(|generated| origin_of(&generated.rhai));
+                    let Some(origin) = origin else {
+                        self.problems.push(Problem::in_rule(
+                            rule,
+                            part,
+                            "goes through no list: start it with a checklist or a table",
+                        ));
+                        continue;
+                    };
+                    let Some(handle @ Handle::List { .. }) =
+                        self.automation.context.get(&origin.value)
+                    else {
+                        self.problems.push(Problem::in_rule(
+                            rule,
+                            part,
+                            format!("goes through {}, which is no list", origin.value),
+                        ));
+                        continue;
+                    };
+                    let inner = ScopeRule {
+                        item: Some(origin.clone()),
+                        ..scope.clone()
+                    };
+                    self.actions(rule, then, (&inner, Some((at, name, handle))), written);
+                }
+                RuleAction::Call { value, name } => {
+                    self.document((rule, part), value, (scope, item, &env), None, true);
+                    if let Some(name) = name {
+                        if let Some(why) = answer_name_problem(name, &self.env, self.plugins) {
+                            self.problems.push(Problem::in_rule(rule, part, why));
+                        } else if within_limits(value).is_ok() {
+                            let rhai = generate(value, None).rhai;
+                            let ty = crate::dsl::typed_with(&rhai, &self.env, self.plugins.catalog);
+                            self.env.insert(name.clone(), ty);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The page values a formula's assignment reads that another assignment
+/// writes (DR-0071 question 11, `FR-AUTO-182`): each refused at the
+/// assignment that reads it, the other's expression written as the hint.
+fn formula_reads(rule: &Rule, problems: &mut Vec<Problem>) {
+    let assignments: Vec<(usize, String, &Expression)> = rule
+        .then
+        .iter()
+        .enumerate()
+        .filter_map(|(index, action)| match action {
+            RuleAction::Set {
+                target: Target::Value(target),
+                value,
+            } => Some((index, value_name(target), value)),
+            _ => None,
+        })
+        .collect();
+    for (index, _, value) in &assignments {
+        let read: BTreeSet<String> = values(value).iter().map(value_name).collect();
+        for (other, target, written) in &assignments {
+            if other == index || !read.contains(target) {
+                continue;
+            }
+            let hint = if within_limits(written).is_ok() {
+                generate(written, None).rhai
+            } else {
+                String::new()
+            };
+            problems.push(Problem::in_rule(
+                0,
+                Part::Action(*index),
+                format!(
+                    "reads {target}, which another assignment writes: every assignment reads \
+                     the values as they were before the run, so write ({hint}) in its place"
+                ),
+            ));
+        }
+    }
+}
+
+/// Checks an automation stored with rules (DR-0071, DR-0074 package
+/// E4a), into `analysis` and `problems`: its mode (`FR-AUTO-151`), its
+/// limits (`FR-AUTO-152`, one schedule until T3, question 12), each
+/// rule's header, conditions, and actions read in its scope, the values
+/// they write, two rules setting one value (question 3, `FR-AUTO-198`),
+/// a formula's refusals (`FR-AUTO-182`), and a table's value with no
+/// stored handle.
+pub(crate) fn check_rules(
+    automation: &Automation,
+    plugins: Plugins<'_>,
+    analysis: &mut Analysis,
+    problems: &mut Vec<Problem>,
+) {
+    let rules = &automation.rules;
+    if rules.len() > MAX_RULES {
+        problems.push(Problem::new(
+            Part::Definition,
+            format!("holds at most {MAX_RULES} rules"),
+        ));
+    }
+    let formula = rules.iter().all(|rule| rule.on.is_none());
+    for (index, rule) in rules.iter().enumerate() {
+        if formula && index > 0 {
+            problems.push(Problem::in_rule(
+                index,
+                Part::Definition,
+                "A formula is one rule of assignments: give this rule a header (on …), or \
+                 move its assignments into the first",
+            ));
+        } else if !formula && rule.on.is_none() {
+            problems.push(Problem::in_rule(
+                index,
+                Part::Definition,
+                "This rule has no header beside rules with one: write the events it starts \
+                 on (on …)",
+            ));
+        }
+    }
+    for name in &automation.unresolved_tables {
+        problems.push(Problem::new(
+            Part::Definition,
+            format!("reads {name}, a table's value this automation was not saved with: save the automation again"),
+        ));
+    }
+    let mut checking = Checking {
+        automation,
+        env: env_of(&automation.context),
+        plugins,
+        problems: Vec::new(),
+        calls: Vec::new(),
+    };
+    let mut schedules: Vec<Trigger> = Vec::new();
+    let mut writes: Vec<Vec<Written>> = Vec::new();
+    for (index, rule) in rules.iter().enumerate() {
+        let env = checking.env.clone();
+        let scope = match &rule.on {
+            None => crate::dsl::scope::FORMULA,
+            Some(on) => {
+                let header = check_header(
+                    on,
+                    HeaderContext {
+                        env: &env,
+                        page: &automation.page,
+                        now: 0,
+                    },
+                );
+                checking.problems.extend(
+                    header
+                        .diagnostics
+                        .iter()
+                        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+                        .map(|diagnostic| {
+                            Problem::in_rule(index, Part::Header, diagnostic.message.clone())
+                        }),
+                );
+                let Some(header) = header.header else {
+                    continue;
+                };
+                for event in &header.events {
+                    let Event::Schedule(timing) = event else {
+                        continue;
+                    };
+                    if matches!(timing.when, When::Every(_)) && timing.zone.is_some() {
+                        checking.problems.push(Problem::in_rule(
+                            index,
+                            Part::Header,
+                            "every(…) runs from the time it was saved until several schedules \
+                             are supported: leave out its zone, or write schedule(\"<pattern>\", \
+                             \"<zone>\")",
+                        ));
+                    }
+                    let schedule = trigger(event);
+                    if !schedules.contains(&schedule) {
+                        schedules.push(schedule);
+                        if schedules.len() > MAX_SCHEDULES_UNTIL_T3 {
+                            checking.problems.push(Problem::in_rule(
+                                index,
+                                Part::Header,
+                                "An automation's rules share one schedule until several are \
+                                 supported: use the same schedule, or another automation",
+                            ));
+                        }
+                    }
+                }
+                header.rule()
+            }
+        };
+        for (number, condition) in rule.conditions.iter().enumerate() {
+            let part = Part::Condition(number);
+            if scope.formula {
+                checking.problems.push(Problem::in_rule(
+                    index,
+                    part,
+                    "A formula holds assignments only: write the condition inside the value \
+                     (if … { … } else { … })",
+                ));
+            }
+            checking.document((index, part), condition, (&scope, None, &env), None, false);
+        }
+        let mut written = Vec::new();
+        checking.actions(index, &rule.then, (&scope, None), &mut written);
+        if rule.then.is_empty() {
+            checking.problems.push(Problem::in_rule(
+                index,
+                Part::Definition,
+                "needs an action",
+            ));
+        }
+        if scope.formula {
+            formula_reads(rule, &mut checking.problems);
+        }
+        // FR-AUTO-042: a rule the server runs on a schedule reads and
+        // writes this page's values only.
+        if scope.schedule
+            && rule_values(&Automation {
+                rules: vec![rule.clone()],
+                ..Automation::default()
+            })
+            .iter()
+            .filter_map(|value| automation.context.get(&value_name(value)))
+            .any(|handle| {
+                matches!(handle, Handle::List { in_page: false, .. })
+                    || handle
+                        .slots()
+                        .iter()
+                        .any(|(_, slot)| slot.location().document.is_some())
+            })
+        {
+            checking.problems.push(Problem::in_rule(
+                index,
+                Part::Header,
+                "a schedule can use only this page's own values, not another page's (a table's \
+                 cells, a linked entry)",
+            ));
+        }
+        analysis
+            .writes
+            .extend(written.iter().map(|write| write.location.clone()));
+        writes.push(written);
+    }
+    // Question 3 (FR-AUTO-198): with one snapshot, a later set would
+    // replace an earlier rule's write.
+    for (later, theirs) in writes.iter().enumerate() {
+        for (earlier, ours) in writes.iter().enumerate().take(later) {
+            if let Some(write) = theirs.iter().find(|write| {
+                ours.iter().any(|other| {
+                    (write.sets || other.sets) && write.location.overlaps(&other.location)
+                })
+            }) {
+                checking.problems.push(Problem::in_rule(
+                    later,
+                    Part::Action(write.action),
+                    format!(
+                        "writes {}, which rule {} writes too: rules read one snapshot, so the \
+                         later would replace the earlier; write it in one rule",
+                        write.name,
+                        earlier + 1
+                    ),
+                ));
+            }
+        }
+    }
+    analysis.plugins.extend(
+        checking
+            .calls
+            .iter()
+            .map(|call| (call.alias.clone(), call.function.clone())),
+    );
+    problems.extend(checking.problems);
+}
+
+/// The rule a problem of `part` about the derived WHEN's trigger
+/// `trigger` is in: the first whose header holds it, its header the part.
+pub(crate) fn trigger_problem(automation: &Automation, problem: Problem) -> Problem {
+    if automation.rules.is_empty() {
+        return problem;
+    }
+    match problem.part {
+        Part::Trigger(trigger) => automation
+            .rules
+            .iter()
+            .position(|rule| rule.triggers.contains(&trigger))
+            .map_or(
+                Problem {
+                    part: Part::Definition,
+                    ..problem.clone()
+                },
+                |rule| Problem::in_rule(rule, Part::Header, problem.message.clone()),
+            ),
+        // A derived value is no part of what is stored.
+        Part::Context(_) => Problem {
+            part: Part::Definition,
+            ..problem
+        },
+        _ => problem,
+    }
 }

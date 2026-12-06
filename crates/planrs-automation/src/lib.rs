@@ -30,7 +30,8 @@ pub use model::{
     split_path,
 };
 pub use rules::{
-    Lookup, checklist_handle, entry_field_handle, entry_handle, parse_with, property_handle,
+    Lookup, MAX_RULES, checklist_handle, entry_field_handle, entry_handle, parse_with,
+    property_handle,
     resolve, rule_values,
 };
 pub use run::{
