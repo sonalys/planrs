@@ -120,6 +120,16 @@ describe('ExpressionField', () => {
   })
 
   // FR-AUTO-049
+  // FR-AUTO-048, FR-AUTO-189: a condition takes any value, checked for
+  // none, while its suggestions offer what gives a boolean first.
+  it('ranks by the preferred type without asking for it', async () => {
+    const view = await loaded(setup('', { expected: null, prefer: { type: 'boolean' } }))
+    await type(view, 'status.')
+    expect(view.complete).toHaveBeenLastCalledWith('status.', 7, env, { type: 'boolean' })
+    await vi.advanceTimersByTimeAsync(600)
+    expect(view.check).toHaveBeenLastCalledWith('status.', env, null)
+  })
+
   it('closes the list with Escape and keeps the key from the dialog', async () => {
     const view = await loaded(setup())
     await type(view, 'status.')

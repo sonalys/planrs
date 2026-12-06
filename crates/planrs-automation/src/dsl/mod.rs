@@ -199,4 +199,6 @@ pub use service::{
     column_chip, complete, complete_with, filtered_list, from_script, functions, register, scan,
     time_package, time_value, to_run, to_run_with, to_script, value_chip,
 };
-pub(crate) use service::{PluginUse, Plugins, from_plugin, read, to_plugin, typed_with};
+pub(crate) use service::{
+    PluginUse, Plugins, Rewrite, from_plugin, read, rewrite, to_plugin, truthy, typed_with,
+};

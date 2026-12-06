@@ -105,6 +105,9 @@ pub fn register(engine: &mut Engine) {
     });
     engine.register_fn("trim", |(): ()| ImmutableString::new());
     engine.register_fn("text", |value: Dynamic| text(&value));
+    // FR-AUTO-190 (DR-0071): what a value counts as where a boolean is
+    // needed; `to_run` wraps such a value in it.
+    engine.register_fn("truthy", |value: Dynamic| truthy(&value));
 
     engine.register_fn("round", round);
     engine.register_fn("round", |number: INT| number);
@@ -287,17 +290,43 @@ fn either(name: &str, a: Dynamic, b: Dynamic) -> Outcome<Dynamic> {
     .into())
 }
 
-/// `value` when `condition` holds, `other` when it does not or is not
-/// there.
-fn choose(condition: &Dynamic, value: Dynamic, other: Dynamic) -> Outcome<Dynamic> {
-    if condition.is_unit() {
-        return Ok(other);
+/// `value` when `condition` counts as true ([`truthy`], FR-AUTO-189),
+/// `other` when it does not.
+fn choose(condition: &Dynamic, value: Dynamic, other: Dynamic) -> Dynamic {
+    if truthy(condition) { value } else { other }
+}
+
+/// FR-AUTO-189 (DR-0071): whether `value` counts as true where a boolean
+/// is needed: anything but its zero value (DR-0067): false, 0, 0.0, empty
+/// text, an empty list, an empty dictionary or object, a duration of no
+/// time, and nothing. A time, a user, a page, a place, a link, and the
+/// `time` package are true.
+pub(crate) fn truthy(value: &Dynamic) -> bool {
+    if value.is_unit() {
+        return false;
     }
-    match condition.as_bool() {
-        Ok(true) => Ok(value),
-        Ok(false) => Ok(other),
-        Err(found) => Err(format!("‘choose’ takes a boolean first, not {found}").into()),
+    if let Ok(boolean) = value.as_bool() {
+        return boolean;
     }
+    if let Ok(number) = value.as_int() {
+        return number != ZERO;
+    }
+    if let Ok(number) = value.as_float() {
+        return number != ZERO_FLOAT;
+    }
+    if let Ok(text) = value.as_immutable_string_ref() {
+        return !text.is_empty();
+    }
+    if let Ok(items) = value.as_array_ref() {
+        return !items.is_empty();
+    }
+    if let Ok(entries) = value.as_map_ref() {
+        return !entries.is_empty();
+    }
+    if let Some(duration) = value.read_lock::<super::times::Duration>() {
+        return duration.millis() != 0;
+    }
+    true
 }
 
 #[cfg(test)]
@@ -441,10 +470,14 @@ mod tests {
             ),
             ("if false { 1 }", Value::Null),
             ("1 + if true { 1 } else { 2 }", json!(2)),
+            // FR-AUTO-189: `choose` reads any value as true or false.
+            ("choose(1, 2, 3)", json!(2)),
+            ("choose(0, 2, 3)", json!(3)),
+            ("choose(\"\", 2, 3)", json!(3)),
+            ("choose([()], 2, 3)", json!(2)),
         ] {
             assert_eq!(value(expression), expected, "{expression}");
         }
-        assert!(fails("choose(1, 2, 3)"));
     }
 
     #[test]

@@ -29,10 +29,11 @@ mod times;
 mod tokens;
 
 pub use catalog::{Function, functions};
-pub(crate) use check::{PluginUse, Plugins, read, typed_with};
+pub(crate) use check::{PluginUse, Plugins, Rewrite, read, rewrite, typed_with};
 pub use check::{check, check_call, check_call_with, check_with, to_run, to_run_with};
 pub use complete::{complete, complete_with};
 pub use functions::register;
+pub(crate) use functions::truthy;
 pub use parser::filtered_list;
 pub use scan::{Address, At, Found, What, column_chip, scan, value_chip};
 pub(crate) use times::{from_plugin, to_plugin};

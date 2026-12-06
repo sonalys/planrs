@@ -36,7 +36,9 @@ pub(super) enum Class {
     Number,
     /// A whole number.
     Integer,
-    Boolean,
+    /// Any value, read as true unless it is its zero value where a boolean
+    /// is needed (FR-AUTO-189, DR-0071).
+    Condition,
     /// A time, or a text literal that reads as one (`"2026-12-04"`).
     Time,
     Duration,
@@ -105,7 +107,7 @@ impl Class {
             Self::Text => "text",
             Self::Number => "a number",
             Self::Integer => "a whole number",
-            Self::Boolean => "a boolean",
+            Self::Condition => "a condition (any value)",
             Self::Time => "a time",
             Self::Duration => "a duration",
             Self::List => "[]anything",
@@ -245,10 +247,10 @@ const DURS: &[Param] = &[
 ];
 const TEXTS: &[Param] = &[param("text", Class::Text), param("other", Class::Text)];
 const CONDS: &[Param] = &[
-    param("condition", Class::Boolean),
-    param("other", Class::Boolean),
+    param("condition", Class::Condition),
+    param("other", Class::Condition),
 ];
-const COND: &[Param] = &[param("condition", Class::Boolean)];
+const COND: &[Param] = &[param("condition", Class::Condition)];
 const TIME_DUR: &[Param] = &[
     param("time", Class::Time),
     param("duration", Class::Duration),
@@ -278,7 +280,7 @@ const PARSE: &[Param] = &[param("text", Class::Text)];
 const LIST: &[Param] = &[param("list", Class::List)];
 const LIST_ITEM: &[Param] = &[param("list", Class::List), param("item", Class::Item)];
 const CHOICE: &[Param] = &[
-    param("condition", Class::Boolean),
+    param("condition", Class::Condition),
     param("value", Class::Any),
     param("other", Class::Same),
 ];
@@ -1085,6 +1087,19 @@ static FUNCTIONS: &[Function] = &[
         CHOICE,
         Returns::Same,
     ),
+    // FR-AUTO-190 (DR-0071): what a value counts as where a boolean is
+    // needed, which a run reads every such value not known to be a boolean
+    // through.
+    entry(
+        "truthy",
+        "truthy",
+        Form::Call,
+        "counts as true",
+        "Whether the value counts as true: anything but false, 0, empty text, an empty \
+         list or object, no time, or nothing.",
+        VALUE,
+        Returns::Boolean,
+    ),
     entry(
         "round",
         "round",
@@ -1799,7 +1814,7 @@ mod tests {
                 "form": "prefix",
                 "label": "not",
                 "about": "Whether the condition does not hold.",
-                "params": [{ "name": "condition", "type": "boolean" }],
+                "params": [{ "name": "condition", "type": "condition" }],
                 "returns": "boolean"
             })
         );

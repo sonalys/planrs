@@ -996,7 +996,8 @@ describe('the expression language', () => {
   // written; a value that is not there fails no run.
   it('refuses a type error and runs with a missing value', () => {
     const draft = countTicks()
-    draft.conditions = ['status + 1']
+    // FR-AUTO-189: any value is a condition; one that fails to type is not.
+    draft.conditions = ['status - 1']
     expect(problemsOf(analyze(draft), 'condition', 0).length).toBeGreaterThan(0)
     draft.conditions = ['write_spec.checked']
     draft.actions = [{ kind: 'set', target: 'ticked', value: '"three"' }]

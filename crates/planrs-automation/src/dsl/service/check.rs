@@ -6,7 +6,8 @@
 //! refuses is reported too, and Rhai the reader does not read is still
 //! accepted, untyped.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use super::catalog::{
     Class, Form, Function, OLD_AT, Returns, USER, aggregated, functions, param_at, takes_count,
@@ -237,11 +238,16 @@ pub(crate) fn read(
         .iter()
         .map(|call| call.alias.clone())
         .collect();
+    // What runs is compiled, its refusal placed on the written text: Rhai
+    // refuses a literal that is no boolean where it needs one (`if 0`),
+    // which runs as `truthy(0)` (FR-AUTO-189).
+    let run = rewrite(expression, env, plugins.catalog);
     let refused = engine::compile(
         &Bindings::names(names.into_iter().chain(aliases.iter().map(String::as_str))),
-        expression,
+        &run.text,
     )
-    .err();
+    .err()
+    .map(|message| run.written_message(expression, &message));
     let failed = checker
         .diagnostics
         .iter()
@@ -319,14 +325,87 @@ pub fn to_run(expression: &str, env: &Env) -> String {
 /// `env`, with the plugins of `catalog`: each `sum` the checker types as a
 /// duration or a number is given the zero of that type last (`"duration"`,
 /// `"number"`, FR-AUTO-102), so an empty list sums to a zero duration or
-/// 0.0, not the whole number 0; and each plugin call `alias.function(a, b)`
-/// is written `__plugin("alias", "function", [a, b])` (DR-0073), the call
-/// the run answers. The expression as it is when the checker does not read
-/// it. The marker is text, which no `sum` the checker accepts is given.
+/// 0.0, not the whole number 0; each plugin call `alias.function(a, b)` is
+/// written `__plugin("alias", "function", [a, b])` (DR-0073), the call the
+/// run answers; and each value read where a boolean is needed that is not
+/// known to be one is written `truthy(value)` (FR-AUTO-189, FR-AUTO-190).
+/// The expression as it is when the checker does not read it. The marker
+/// is text, which no `sum` the checker accepts is given.
 #[must_use]
 pub fn to_run_with(expression: &str, env: &Env, catalog: &PluginCatalog) -> String {
+    rewrite(expression, env, catalog).text
+}
+
+/// What [`rewrite`] gives: the text a run compiles, and where each piece
+/// of it comes from in the written expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Rewrite {
+    pub(crate) text: String,
+    /// Each piece of `text`, in order: where it starts and ends in `text`,
+    /// where it starts in the written expression, and whether it is copied
+    /// from there (rather than inserted), all in characters.
+    pieces: Vec<(usize, usize, usize, bool)>,
+}
+
+impl Rewrite {
+    /// The character of the written expression the character `index` of
+    /// [`Self::text`] comes from: an inserted piece, `truthy(` among them,
+    /// comes from where it is inserted, the start of what it wraps.
+    pub(crate) fn written_at(&self, index: usize) -> usize {
+        // The pieces follow each other from 0: the last starting at or
+        // before `index` holds it, unless `index` is past the end.
+        let at = self.pieces.partition_point(|(from, ..)| *from <= index);
+        at.checked_sub(1)
+            .and_then(|at| self.pieces.get(at))
+            .filter(|(_, to, ..)| index < *to)
+            .or_else(|| self.pieces.last())
+            .map_or(index, |(from, to, written, copied)| {
+                if *copied {
+                    written + index.min(*to) - from
+                } else {
+                    *written
+                }
+            })
+    }
+
+    /// A run's error `message` with each of Rhai's places in
+    /// [`Self::text`] (`(line L, position P)`: a lambda's error has its own
+    /// and then its call's) moved to where it comes from in `written`, the
+    /// expression as written: an error inside an inserted `truthy(…)` lands
+    /// on the value it wraps.
+    pub(crate) fn written_message(&self, written: &str, message: &str) -> String {
+        const OPEN: &str = "(line ";
+        let run: Vec<char> = self.text.chars().collect();
+        let written: Vec<char> = written.chars().collect();
+        let mut moved = String::new();
+        let mut rest = message;
+        while let Some(at) = rest.find(OPEN) {
+            let (before, place) = rest.split_at(at);
+            moved.push_str(before);
+            let Some((line, column, length)) = rhai_place(place) else {
+                moved.push_str(OPEN);
+                rest = &place[OPEN.len()..];
+                continue;
+            };
+            let index = place_index(&run, line, column);
+            let (line, column) = index_place(&written, self.written_at(index));
+            let _ = write!(moved, "(line {line}, position {column})");
+            rest = &place[length..];
+        }
+        moved.push_str(rest);
+        moved
+    }
+}
+
+/// [`to_run_with`], with where each piece of the text comes from.
+pub(crate) fn rewrite(expression: &str, env: &Env, catalog: &PluginCatalog) -> Rewrite {
+    let length = expression.chars().count();
+    let unchanged = || Rewrite {
+        text: expression.to_owned(),
+        pieces: vec![(0, length, 0, true)],
+    };
     let Some(tree) = parse(expression) else {
-        return expression.to_owned();
+        return unchanged();
     };
     let plugins = Plugins {
         catalog,
@@ -339,8 +418,11 @@ pub fn to_run_with(expression: &str, env: &Env, catalog: &PluginCatalog) -> Stri
     zeros.dedup_by_key(|zero| zero.at);
     let chars = Chars::new(expression);
     // Each edit replaces the characters `from..to` with its text; none
-    // overlaps another.
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    // overlaps another. Of those at one place, the text holds first the
+    // closing brackets of `truthy(…)` (each inside the ones after it), then
+    // what comes before a call's `)`, then the openings, then what replaces
+    // characters there: `(from, order, with, to)`.
+    let mut edits: Vec<(usize, (u8, usize), String, usize)> = Vec::new();
     for zero in zeros {
         let index = chars.index(zero.at);
         if chars.get(index) != Some(')') {
@@ -351,7 +433,7 @@ pub fn to_run_with(expression: &str, env: &Env, catalog: &PluginCatalog) -> Stri
         } else {
             format!(", \"{}\"", zero.kind)
         };
-        edits.push((index, index, marker));
+        edits.push((index, (1, 0), marker, index));
     }
     for call in &checker.calls {
         let start = chars.index(call.from);
@@ -365,28 +447,69 @@ pub fn to_run_with(expression: &str, env: &Env, catalog: &PluginCatalog) -> Stri
         }
         edits.push((
             start,
-            paren + 1,
+            (3, 0),
             format!(
                 "{}({:?}, {:?}, [",
                 crate::plugins::CALL,
                 call.alias,
                 call.function
             ),
+            paren + 1,
         ));
-        edits.push((close, close, "]".to_owned()));
+        edits.push((close, (1, 0), "]".to_owned(), close));
+    }
+    // FR-AUTO-189: noted inner ones first; one noted twice is wrapped once.
+    let mut seen = BTreeSet::new();
+    let truths: Vec<(usize, usize)> = checker
+        .truths
+        .into_iter()
+        .filter(|truth| seen.insert(*truth))
+        .collect();
+    let count = truths.len();
+    for (seq, (from, to)) in truths.into_iter().enumerate() {
+        let (from, to) = (chars.index(from), chars.index(to));
+        edits.push((from, (2, count - seq), "truthy(".to_owned(), from));
+        edits.push((to, (0, seq), ")".to_owned(), to));
     }
     if edits.is_empty() {
-        return expression.to_owned();
+        return unchanged();
     }
-    // From the last, so the places before stay where they are.
-    edits.sort_by_key(|(from, ..)| std::cmp::Reverse(*from));
-    let mut text = chars.chars;
-    for (from, to, with) in edits {
-        if from <= to && to <= text.len() {
-            text.splice(from..to, with.chars());
+    edits.sort_by_key(|(from, order, ..)| (*from, *order));
+    let mut text = String::new();
+    let mut written = 0;
+    let mut pieces = Vec::new();
+    // The characters of `text` so far, counted as it grows.
+    let mut length = 0;
+    let mut piece = |text: &mut String, with: &str, from: usize, copied: bool| {
+        let start = length;
+        text.push_str(with);
+        length += with.chars().count();
+        if length > start {
+            pieces.push((start, length, from, copied));
         }
+    };
+    for (from, _, with, to) in edits {
+        if from < written || to > chars.chars.len() {
+            continue;
+        }
+        let copied: String = chars
+            .chars
+            .get(written..from)
+            .unwrap_or_default()
+            .iter()
+            .collect();
+        piece(&mut text, &copied, written, true);
+        piece(&mut text, &with, from, false);
+        written = to;
     }
-    text.into_iter().collect()
+    let rest: String = chars
+        .chars
+        .get(written..)
+        .unwrap_or_default()
+        .iter()
+        .collect();
+    piece(&mut text, &rest, written, true);
+    Rewrite { text, pieces }
 }
 
 /// Whether an argument of type `arg` fits a plugin's parameter of type
@@ -480,11 +603,12 @@ pub(super) fn fits_param(class: Class, arg: &Typed, first: &Typed, previous: &Ty
         return true;
     }
     match class {
-        Class::Any => true,
+        // FR-AUTO-189 (DR-0071): a condition is any value, read as true or
+        // false.
+        Class::Any | Class::Condition => true,
         Class::Text => is_text(&arg.ty),
         Class::Number => matches!(arg.ty, Type::Integer | Type::Float),
         Class::Integer => arg.ty == Type::Integer,
-        Class::Boolean => arg.ty == Type::Boolean,
         Class::Time => arg.ty == Type::Time || arg.time,
         Class::Duration => arg.ty == Type::Duration,
         Class::List => matches!(arg.ty, Type::List { .. }),
@@ -797,6 +921,10 @@ struct Checker<'a> {
     diagnostics: Vec<Diagnostic>,
     /// Each `sum` typed as a duration or a number (FR-AUTO-102).
     zeros: Vec<Zero>,
+    /// Where a value not known to be a boolean is read as true or false
+    /// (FR-AUTO-189): its place, in UTF-16 code units, each inside the
+    /// ones after it.
+    truths: Vec<(usize, usize)>,
     /// Each plugin call, in the order read (DR-0073).
     calls: Vec<PluginUse>,
     /// Where a command may be called: a Call action's whole value
@@ -828,6 +956,7 @@ impl<'a> Checker<'a> {
             ask_engine,
             diagnostics: Vec::new(),
             zeros: Vec::new(),
+            truths: Vec::new(),
             calls: Vec::new(),
             command_at: None,
         }
@@ -998,6 +1127,24 @@ impl<'a> Checker<'a> {
                 bare: written == 0,
                 kind,
             });
+        }
+    }
+
+    /// Notes `expr`, giving `ty` where a boolean is needed, to be read
+    /// through `truthy` unless it is a boolean however it runs
+    /// (FR-AUTO-189, FR-AUTO-190): typed a boolean and made one
+    /// ([`boolean_made`]), and no plugin's call, whose answer may be
+    /// nothing.
+    fn truth(&mut self, expr: &Expr, ty: &Type) {
+        // A plugin's call is looked for only where it could be left.
+        if *ty != Type::Boolean
+            || !boolean_made(expr)
+            || self
+                .calls
+                .iter()
+                .any(|call| call.from == expr.from && call.to == expr.to)
+        {
+            self.truths.push((expr.from, expr.to));
         }
     }
 
@@ -1258,6 +1405,11 @@ impl<'a> Checker<'a> {
             }
             Kind::Binary { op, left, right } => {
                 let args = [self.expr(left), self.expr(right)];
+                // FR-AUTO-189: the operands of `&&` and `||` are any values.
+                if matches!(*op, "&&" | "||") {
+                    self.truth(left, &args[0].ty);
+                    self.truth(right, &args[1].ty);
+                }
                 self.call(
                     op,
                     Form::Infix,
@@ -1268,6 +1420,9 @@ impl<'a> Checker<'a> {
             }
             Kind::Unary { op, operand } => {
                 let args = [self.expr(operand)];
+                if *op == "!" {
+                    self.truth(operand, &args[0].ty);
+                }
                 self.call(
                     op,
                     Form::Prefix,
@@ -1285,8 +1440,9 @@ impl<'a> Checker<'a> {
         Typed::plain(ty)
     }
 
-    /// `if condition { then } else { otherwise }`: the condition is yes or
-    /// no, and the branches give one type, which the expression gives.
+    /// `if condition { then } else { otherwise }`: the condition is any
+    /// value, read as true or false (FR-AUTO-189), and the branches give one
+    /// type, which the expression gives.
     fn if_else(
         &mut self,
         expr: &Expr,
@@ -1295,17 +1451,7 @@ impl<'a> Checker<'a> {
         otherwise: Option<&Expr>,
     ) -> Typed {
         let tested = self.expr(condition);
-        if !matches!(tested.ty, Type::Boolean | Type::Any | Type::Nothing) {
-            self.report(
-                condition.from,
-                condition.to,
-                Severity::Error,
-                format!(
-                    "The condition of ‘if’ is a boolean; this gives {}",
-                    tested.ty.name()
-                ),
-            );
-        }
+        self.truth(condition, &tested.ty);
         let then = self.expr(then);
         // Without `else`, nothing when the condition does not hold: the
         // branch's type, as for any value that may not be there.
@@ -1674,8 +1820,11 @@ impl<'a> Checker<'a> {
                 continue;
             };
             let (types, wanted) = match param.class {
-                Class::Test => (vec![item.clone()], Some(Type::Boolean)),
-                Class::Each | Class::AmountEach | Class::OrderedEach => (vec![item.clone()], None),
+                // FR-AUTO-189: a test's body is any value, read as true or
+                // false (`truth`, after it is typed).
+                Class::Test | Class::Each | Class::AmountEach | Class::OrderedEach => {
+                    (vec![item.clone()], None)
+                }
                 Class::Fold => {
                     let total = args
                         .get(2)
@@ -1714,6 +1863,9 @@ impl<'a> Checker<'a> {
             }
             let params: Vec<(Ident, Type)> = params.iter().cloned().zip(types).collect();
             let ty = self.lambda_body(&params, body, wanted.as_ref());
+            if param.class == Class::Test {
+                self.truth(body, &ty);
+            }
             // FR-AUTO-101: an aggregate's lambda gives what it reads.
             if let Some(needed) = misfit(param.class, &ty) {
                 self.report(
@@ -1789,6 +1941,7 @@ impl<'a> Checker<'a> {
         let typed = inner.expr(body);
         self.diagnostics.append(&mut inner.diagnostics);
         self.zeros.append(&mut inner.zeros);
+        self.truths.append(&mut inner.truths);
         self.calls.append(&mut inner.calls);
         if let Some(wanted) = wanted
             && !fits(&typed, wanted)
@@ -1805,6 +1958,29 @@ impl<'a> Checker<'a> {
             );
         }
         typed.ty
+    }
+}
+
+/// Whether `expr`, typed a boolean, gives one however it runs: a literal,
+/// a comparison, `!`, `&&`, `||`, a call whose every form in the catalog
+/// gives a boolean, or a value's name or field, which reads a boolean that
+/// is not there as false (FR-AUTO-046). Anything else typed a boolean may
+/// still give nothing (`if c { done }`, `choose(c, true, ())`).
+fn boolean_made(expr: &Expr) -> bool {
+    match &expr.kind {
+        Kind::Bool(_) | Kind::Name(_) | Kind::Field { .. } => true,
+        Kind::Binary { op, .. } => {
+            matches!(*op, "==" | "!=" | "<" | "<=" | ">" | ">=" | "&&" | "||")
+        }
+        Kind::Unary { op, .. } => *op == "!",
+        Kind::Call { function, .. } => {
+            let mut forms = functions()
+                .iter()
+                .filter(|form| form.name == function.text && form.form == Form::Call)
+                .peekable();
+            forms.peek().is_some() && forms.all(|form| form.returns == Returns::Boolean)
+        }
+        _ => false,
     }
 }
 
@@ -1956,17 +2132,7 @@ fn rhai_error(expression: &str, message: &str) -> Diagnostic {
     let Some((text, line, column)) = rhai_position(message) else {
         return diagnostic(0, chars.offset(usize::MAX), Severity::Error, message);
     };
-    let mut index = 0;
-    let (mut at_line, mut at_column) = (1, 1);
-    while index < chars.chars.len() && (at_line, at_column) != (line, column) {
-        if chars.get(index) == Some('\n') {
-            at_line += 1;
-            at_column = 1;
-        } else {
-            at_column += 1;
-        }
-        index += 1;
-    }
+    let index = place_index(&chars.chars, line, column);
     let mut end = index;
     if chars.get(end).is_some_and(is_name_char) {
         while chars.get(end).is_some_and(is_name_char) {
@@ -1981,6 +2147,45 @@ fn rhai_error(expression: &str, message: &str) -> Diagnostic {
         Severity::Error,
         text,
     )
+}
+
+/// The index of the character Rhai places at `line`, `position` (each
+/// counted from 1); the end when there is none.
+fn place_index(chars: &[char], line: usize, column: usize) -> usize {
+    let mut index = 0;
+    let (mut at_line, mut at_column) = (1, 1);
+    while index < chars.len() && (at_line, at_column) != (line, column) {
+        if chars.get(index) == Some(&'\n') {
+            at_line += 1;
+            at_column = 1;
+        } else {
+            at_column += 1;
+        }
+        index += 1;
+    }
+    index
+}
+
+/// Where Rhai places the character `index`: its line and position, each
+/// counted from 1.
+fn index_place(chars: &[char], index: usize) -> (usize, usize) {
+    let before = chars.get(..index).unwrap_or(chars);
+    let line = 1 + before.iter().filter(|c| **c == '\n').count();
+    let column = 1 + before.iter().rev().take_while(|c| **c != '\n').count();
+    (line, column)
+}
+
+/// The line and position of `(line L, position P)` at the start of
+/// `text`, and how many bytes it takes.
+fn rhai_place(text: &str) -> Option<(usize, usize, usize)> {
+    let rest = text.strip_prefix("(line ")?;
+    let close = rest.find(')')?;
+    let (line, column) = rest.get(..close)?.split_once(", position ")?;
+    Some((
+        line.parse().ok()?,
+        column.parse().ok()?,
+        "(line ".len() + close + 1,
+    ))
 }
 
 /// Splits `message (line L, position P)` into its parts.
@@ -2980,16 +3185,6 @@ mod tests {
             assert_eq!(clean(expression), ty, "{expression}");
             assert_eq!(stored(expression), value, "{expression}");
         }
-        let expression = "if progress { 1 } else { 2 }";
-        let (from, to) = span(expression, "progress");
-        assert_eq!(
-            only(expression, None),
-            error(
-                from,
-                to,
-                "The condition of ‘if’ is a boolean; this gives a whole number"
-            )
-        );
         assert_eq!(
             only("if done { 1 } else { \"x\" }", None),
             error(
@@ -3006,11 +3201,303 @@ mod tests {
             only("status ?? 1", None).message,
             "‘??’ takes anything, the same type; got text, a whole number"
         );
+    }
+
+    // FR-AUTO-189, FR-AUTO-190 (DR-0071): where a boolean is needed, any
+    // value is true unless it is its zero value. The checker takes each;
+    // `to_run` reads each one not known to be a boolean through `truthy`
+    // and leaves a boolean as written; the run gives what truthiness says.
+    #[test]
+    fn every_value_is_true_but_its_zero() {
+        use super::super::functions::truthy;
+        use super::super::times::Duration;
+        let mut keyed = rhai::Map::new();
+        keyed.insert("a".into(), Dynamic::UNIT);
+        for (value, holds) in [
+            (Dynamic::UNIT, false),
+            (Dynamic::FALSE, false),
+            (Dynamic::from_int(0), false),
+            (Dynamic::from_float(0.0), false),
+            (Dynamic::from(""), false),
+            (Dynamic::from_array(Vec::new()), false),
+            (Dynamic::from_map(rhai::Map::new()), false),
+            (Dynamic::from(Duration::from_millis(0)), false),
+            (Dynamic::TRUE, true),
+            (Dynamic::from_int(-1), true),
+            (Dynamic::from_float(0.5), true),
+            (Dynamic::from(" "), true),
+            (Dynamic::from_array(vec![Dynamic::from_int(0)]), true),
+            (Dynamic::from_map(keyed), true),
+            (Dynamic::from(Duration::from_millis(1)), true),
+        ] {
+            assert_eq!(truthy(&value), holds, "{value:?}");
+        }
+        let ran = |expression: &str| {
+            let given = run(&to_run(expression, &env()), &values())
+                .unwrap_or_else(|error| panic!("{expression}: {error}"));
+            from_script(&given).unwrap_or_else(|error| panic!("{expression}: {error}"))
+        };
+        for (value, holds) in [
+            ("false", false),
+            ("0", false),
+            ("0.0", false),
+            ("\"\"", false),
+            ("[]", false),
+            ("#{}", false),
+            ("()", false),
+            ("time.duration(\"0s\")", false),
+            ("tasks.filter(|t| t.label == \"none\")", false),
+            ("true", true),
+            ("progress", true),
+            ("score", true),
+            ("status", true),
+            ("tags", true),
+            ("tasks", true),
+            ("task", true),
+            ("due", true),
+            ("today", true),
+            ("link", true),
+            ("page", true),
+            ("user", true),
+            ("time.hour", true),
+            ("#{ a: () }", true),
+            ("[0]", true),
+        ] {
+            let condition = format!("if {value} {{ 1 }} else {{ 2 }}");
+            assert_eq!(clean(&condition), Type::Integer, "{condition}");
+            let wrapped = if matches!(value, "true" | "false") {
+                value.to_owned()
+            } else {
+                format!("truthy({value})")
+            };
+            assert_eq!(
+                to_run(&condition, &env()),
+                format!("if {wrapped} {{ 1 }} else {{ 2 }}")
+            );
+            assert_eq!(
+                ran(&condition),
+                json!(if holds { 1 } else { 2 }),
+                "{condition}"
+            );
+            for (expression, gives) in [
+                (format!("!{value}"), json!(!holds)),
+                (format!("{value} && true"), json!(holds)),
+                (format!("false || {value}"), json!(holds)),
+                (format!("truthy({value})"), json!(holds)),
+                (
+                    format!("choose({value}, \"a\", \"b\")"),
+                    json!(if holds { "a" } else { "b" }),
+                ),
+            ] {
+                let ty = clean(&expression);
+                assert_ne!(ty, Type::Any, "{expression}");
+                assert_eq!(ran(&expression), gives, "{expression}");
+            }
+        }
+        // FR-AUTO-072: a test's body is any value.
+        for (expression, rewritten, ty, gives) in [
+            (
+                "tasks.count(|t| t.label)",
+                "tasks.count(|t| truthy(t.label))",
+                Type::Integer,
+                json!(3),
+            ),
+            (
+                "tasks.any(|t| ())",
+                "tasks.any(|t| truthy(()))",
+                Type::Boolean,
+                json!(false),
+            ),
+            (
+                "tasks.find(|t| t.label).label",
+                "tasks.find(|t| truthy(t.label)).label",
+                Type::String,
+                json!("Ship"),
+            ),
+            (
+                "tasks.filter(|t| !t.checked && t.label).count()",
+                "tasks.filter(|t| !t.checked && truthy(t.label)).count()",
+                Type::Integer,
+                json!(2),
+            ),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+            assert_eq!(to_run(expression, &env()), rewritten);
+            assert_eq!(ran(expression), gives, "{expression}");
+        }
+        // A boolean is left as written.
+        for expression in [
+            "done || progress > 3 && !done",
+            "tasks.all(|t| t.checked)",
+            "if done { 1 } else { 2 }",
+        ] {
+            assert_eq!(to_run(expression, &env()), expression);
+        }
+        // Inside a template's `${…}` too.
+        let template = "`${if tags { \"some\" } else { \"none\" }} ${!status}`";
+        assert_eq!(clean(template), Type::String);
         assert_eq!(
-            only("choose(progress, 1, 2)", None).message,
-            "‘choose’ takes a boolean, anything, the same type; got a whole number, a whole \
-             number, a whole number"
+            to_run(template, &env()),
+            "`${if truthy(tags) { \"some\" } else { \"none\" }} ${!truthy(status)}`"
         );
+        assert_eq!(ran(template), json!("some false"));
+        // A value typed a boolean that may give nothing is read through
+        // `truthy`; one that is a boolean however it runs is left as
+        // written.
+        for (expression, rewritten, gives) in [
+            (
+                "choose(done, true, ()) || false",
+                "truthy(choose(done, true, ())) || false",
+                json!(false),
+            ),
+            (
+                "if (if done { true }) { 1 } else { 2 }",
+                "if truthy((if done { true })) { 1 } else { 2 }",
+                json!(2),
+            ),
+            ("!first([done])", "!truthy(first([done]))", json!(true)),
+        ] {
+            assert_eq!(to_run(expression, &env()), rewritten, "{expression}");
+            assert_eq!(ran(expression), gives, "{expression}");
+        }
+        let made = "done && task.checked && tasks.any(|t| t.checked) && \
+                    status.contains(\"D\") && due.before(today) && !done";
+        assert_eq!(to_run(made, &env()), made);
+        // Inside a `sum` given its zero and around a plugin call, each edit
+        // keeps its place: what wraps closes after what it holds.
+        assert_eq!(
+            to_run("!tasks.map(|t| time.hour).sum() || status", &env()),
+            "!truthy(tasks.map(|t| time.hour).sum(\"duration\")) || truthy(status)"
+        );
+        // Places are read in UTF-16 units, past wide characters.
+        assert_eq!(
+            to_run("if \"😀\" != status && tags { 1 } else { 2 }", &env()),
+            "if \"😀\" != status && truthy(tags) { 1 } else { 2 }"
+        );
+    }
+
+    // DR-0071 decision 11: a run's error names its place in the expression
+    // as written: a character copied keeps its place, one inserted is at
+    // the start of what `truthy(…)` wraps, or past its end for its `)`.
+    #[test]
+    fn a_run_error_lands_on_the_written_text() {
+        let rewrite = rewrite_of("!status || progress / 0 > 1");
+        assert_eq!(rewrite.text, "!truthy(status) || progress / 0 > 1");
+        assert_eq!(rewrite.written_at(1), 1);
+        assert_eq!(rewrite.written_at(8), 1);
+        assert_eq!(rewrite.written_at(14), 7);
+        for written in [
+            "!status || progress / 0 > 1",
+            "\"😀\" == status || !status || progress / 0 > 1",
+        ] {
+            let rewrite = rewrite_of(written);
+            let error = run(&rewrite.text, &values()).unwrap_err();
+            let (text, line, column) = rhai_position(&error).unwrap();
+            let mapped = rewrite.written_message(written, &error);
+            let (_, written_line, written_column) = rhai_position(&mapped).unwrap();
+            assert_eq!((line, written_line), (1, 1));
+            assert_eq!(
+                column - written_column,
+                "truthy()".len(),
+                "{error} / {mapped}"
+            );
+            assert_eq!(
+                written.chars().nth(written_column - 1),
+                rewrite.text.chars().nth(column - 1)
+            );
+            assert!(mapped.starts_with(text));
+        }
+        // A test's body failing: Rhai names the place in the body, then the
+        // call's; each is moved (`t.label` runs as `truthy(t.label)`).
+        let written = "tasks.any(|t| t.label && 1 / 0 > 1)";
+        let rewrite = rewrite_of(written);
+        assert_eq!(rewrite.text, "tasks.any(|t| truthy(t.label) && 1 / 0 > 1)");
+        let error = run(&rewrite.text, &values()).unwrap_err();
+        let mapped = rewrite.written_message(written, &error);
+        let places = |message: &str| -> Vec<(usize, usize)> {
+            message
+                .match_indices("(line ")
+                .filter_map(|(at, _)| rhai_place(&message[at..]))
+                .map(|(line, column, _)| (line, column))
+                .collect()
+        };
+        let (ran, told) = (places(&error), places(&mapped));
+        assert_eq!(ran.len(), 2, "{error}");
+        assert_eq!(told.len(), 2, "{mapped}");
+        for ((_, column), (_, written_column)) in ran.into_iter().zip(told) {
+            assert_eq!(
+                written.chars().nth(written_column - 1),
+                rewrite.text.chars().nth(column - 1),
+                "{error} / {mapped}"
+            );
+        }
+        // The `/` past `truthy(`, its place moved back by its 8 characters.
+        let slash = written.find('/').unwrap() + 1;
+        assert!(
+            mapped.contains(&format!("(line 1, position {slash})")),
+            "{mapped}"
+        );
+        // An expression nothing rewrites keeps Rhai's place.
+        let same = rewrite_of("progress / 0 > 1");
+        let error = run(&same.text, &values()).unwrap_err();
+        assert_eq!(same.written_message("progress / 0 > 1", &error), error);
+    }
+
+    // The rewrite takes time in proportion to the expression: thousands of
+    // values read for truth, each wrapped once and placed back.
+    #[test]
+    fn many_edits_are_written_in_one_pass() {
+        const COUNT: usize = 5_000;
+        let item = "if status { 1 } else { tasks.map(|t| time.hour).sum().hours() }";
+        let written = format!("[{}]", vec![item; COUNT].join(", "));
+        let rewrite = rewrite_of(&written);
+        assert_eq!(rewrite.text.matches("truthy(status)").count(), COUNT);
+        assert_eq!(rewrite.text.matches(".sum(\"duration\")").count(), COUNT);
+        let last = rewrite.text.rfind("truthy(status)").unwrap();
+        let status = rewrite.text[..last].chars().count() + "truthy(".len();
+        let written_status = written[..written.rfind("status").unwrap()].chars().count();
+        assert_eq!(rewrite.written_at(status), written_status);
+    }
+
+    // Each `truthy(…)` nests what runs one level deeper against the
+    // engine's depth (`MAX_EXPRESSION_DEPTH`). The checker compiles what
+    // runs, so an expression the wrapping takes past it is refused when it
+    // is written, at its place as written, never at a run.
+    #[test]
+    fn wrapping_counts_against_the_engines_depth() {
+        let nots = |count: usize, value: &str| format!("{}{value}", "!".repeat(count));
+        // The most `!` before a boolean, which nothing wraps, the engine takes.
+        let deepest = (1..engine::MAX_EXPRESSION_DEPTH * 2)
+            .take_while(|count| checked(&nots(*count, "done")).diagnostics.is_empty())
+            .last()
+            .unwrap();
+        assert!(deepest < engine::MAX_EXPRESSION_DEPTH * 2);
+        // Before text, which runs as `truthy(status)`, fewer: the wrapping
+        // takes depth. The most it takes is run.
+        let wrapped = (1..deepest)
+            .take_while(|count| checked(&nots(*count, "status")).diagnostics.is_empty())
+            .last()
+            .unwrap();
+        assert!(wrapped < deepest, "{wrapped} {deepest}");
+        let fits = nots(wrapped, "status");
+        assert_eq!(clean(&fits), Type::Boolean);
+        assert_eq!(
+            run(&to_run(&fits, &env()), &values()).map(|value| value.as_bool()),
+            Ok(Ok(wrapped % 2 == 0))
+        );
+        // One more is refused, on the value wrapped as written.
+        assert_eq!(
+            only(&nots(wrapped + 1, "status"), None),
+            error(
+                wrapped + 1,
+                wrapped + 1 + "status".len(),
+                "Expression exceeds maximum complexity"
+            )
+        );
+    }
+
+    fn rewrite_of(expression: &str) -> Rewrite {
+        rewrite(expression, &env(), &crate::plugins::catalog())
     }
 
     #[test]
@@ -3219,7 +3706,8 @@ mod tests {
             (_, Class::Text) => &["\"abc\"", "status"],
             (_, Class::Number) => &["2", "2.5"],
             (_, Class::Integer) => &["3"],
-            (_, Class::Boolean) => &["true", "false"],
+            // FR-AUTO-189: any value, each zero value among them.
+            (_, Class::Condition) => &["true", "false", "0", "2.5", "\"a\"", "[]", "today"],
             (_, Class::Time) => &["today", "now", "\"2026-12-03\""],
             (_, Class::Duration) => &["time.hour", "time.duration(\"90m\")"],
             (_, Class::List) => &["[1, 2]", "[\"a\", \"b\"]", "[1.5]", "[today]"],
@@ -3330,7 +3818,9 @@ mod tests {
                     "{expression}: {found:?}"
                 );
                 assert_ne!(found.ty, Type::Any, "{expression}");
-                let value = run(&expression, &values())
+                // What runs: a condition not known to be a boolean read
+                // through `truthy` (FR-AUTO-189, FR-AUTO-190).
+                let value = run(&to_run(&expression, &env()), &values())
                     .unwrap_or_else(|error| panic!("{expression}: {error}"));
                 // FR-AUTO-113: `old(<chip>)` runs as the value before the
                 // change the automation's values give it; as written,
@@ -3353,8 +3843,8 @@ mod tests {
     }
 
     // A value that is not there fails no call; it gives the type the
-    // catalog says, or nothing. `&&` and `||` take a missing boolean as
-    // false where it is read; a number divided by nothing is divided by zero.
+    // catalog says, or nothing. `&&` and `||` read it as false
+    // (FR-AUTO-189); a number divided by nothing is divided by zero.
     #[test]
     fn every_entry_takes_a_value_that_is_not_there() {
         for function in functions() {
@@ -3362,8 +3852,7 @@ mod tests {
                 continue;
             };
             for index in 0..args.len() {
-                if matches!(function.name, "&&" | "||")
-                    || (function.name == "/" && index == 1)
+                if (function.name == "/" && index == 1)
                     // A lambda is written, never missing (DR-0065).
                     || function
                         .params
@@ -3376,7 +3865,7 @@ mod tests {
                 args[index] = "()".to_owned();
                 let expression = written(function, &args);
                 let found = check(&expression, &env(), None);
-                let value = run(&expression, &values())
+                let value = run(&to_run(&expression, &env()), &values())
                     .unwrap_or_else(|error| panic!("{expression}: {error}"));
                 // FR-AUTO-107, FR-AUTO-113: a user is written by their id
                 // and an old value by its chip, which the checker asks for;
@@ -3995,10 +4484,6 @@ mod tests {
             )
         );
         assert_eq!(
-            only("tasks.filter(|t| t.label)", None).message,
-            "This gives text; a boolean is needed"
-        );
-        assert_eq!(
             only("tasks.filter(|a, b| a)", None).message,
             "The function given to ‘filter’ takes one item: |item| …"
         );
@@ -4224,6 +4709,24 @@ mod plugin_tests {
         ] {
             assert_eq!(messages(expression), [OWN_NAME], "{expression}");
         }
+    }
+
+    // FR-AUTO-189, DR-0073: a plugin's call read for truth is wrapped
+    // around the call the run answers, whatever it gives: its answer may be
+    // nothing.
+    #[test]
+    fn a_plugin_call_read_for_truth_is_wrapped() {
+        let catalog = fixture();
+        let run = |expression: &str| to_run_with(expression, &env(), &catalog);
+        assert_eq!(checked("!weather.since(home, now)").diagnostics, []);
+        assert_eq!(
+            run("!weather.since(home, now)"),
+            "!truthy(__plugin(\"weather\", \"since\", [home, now]))"
+        );
+        assert_eq!(
+            run("if weather.forecast(home, 3) { 1 } else { 2 }"),
+            "if truthy(__plugin(\"weather\", \"forecast\", [home, 3])) { 1 } else { 2 }"
+        );
     }
 
     // FR-AUTO-135

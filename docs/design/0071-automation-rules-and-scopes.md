@@ -71,7 +71,8 @@ applies.
 
 The behavior is specified in
 [`automations.spec.md`](../../crates/planrs-automation/automations.spec.md)
-(`FR-AUTO-150`–`FR-AUTO-205`, proposed).
+(`FR-AUTO-150`–`FR-AUTO-205`, proposed; `FR-AUTO-189`–`FR-AUTO-191`
+accepted with package L1).
 
 ## Decision
 
@@ -653,6 +654,29 @@ existing requirement names the package whose acceptance changes it.
   the `to_run` rewrite, the root conversion, the checker no longer asking
   for a boolean. Accepts `FR-AUTO-189`–`FR-AUTO-191`; changes
   `FR-AUTO-011`, `FR-AUTO-047`, `FR-AUTO-059`, `FR-AUTO-072`.
+  *Settled with package L1 (2026-12-06):* the conditions of `&&`, `||`,
+  `!`, and `choose` take a condition class that fits any value; `choose`
+  reads its condition by truthiness itself, so `to_run` wraps only the
+  operands of `&&`, `||`, and `!`, the condition of `if`, and a test's
+  body, and the checker compiles that rewritten text, since Rhai refuses
+  a literal that is no boolean where it needs one (`if 0 { … }`). An IF
+  condition is checked for no type on saving and in the editor, while a
+  value written to a boolean is still checked as one (`FR-AUTO-047`). At a
+  condition's root, a number that is not finite still fails the run
+  (`FR-AUTO-011`). A run's error is placed on the written expression for
+  every rewrite (decision 11), `sum`'s zero and plugin calls included,
+  each place in it (a lambda's own and its call's), and so is Rhai's
+  refusal on saving. A value typed a boolean is left as written only when
+  it is one however it runs (a literal, a comparison, `!`, `&&`, `||`, a
+  catalog call giving a boolean, a value's name or field); `if c { done }`
+  may give nothing and is wrapped. Each `truthy(…)` nests what runs
+  deeper against the engine's depth (`MAX_EXPRESSION_DEPTH`, 32; Rhai
+  counts a call and its argument, so a wrap costs more than one level):
+  since the checker compiles what runs, an expression the wrapping takes
+  past it is refused when written, on the wrapped value, never at a run.
+  The If field offers what gives a boolean first without asking for one
+  (`FR-AUTO-048`): `ExpressionField`'s `prefer` ranks its suggestions,
+  while its check is given no type.
 - **L2 a time as text** (independent of the rest; waits for open
   question 14) — `text()` of a time, a template's `${…}`, and a time
   written to text always with its time (question 6), a date printing as
