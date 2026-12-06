@@ -3789,6 +3789,83 @@ mod rules_tests {
         assert_eq!(rewrite_ids(&legacy, &ids), legacy);
     }
 
+    // The T1 review's test cases: a header's edge cases, the change's
+    // functions out of scope in each kind of rule, and a lambda's item
+    // shadowing another.
+    #[test]
+    fn t1_review_cases() {
+        use dsl::document::{check_rule_document, import};
+        use dsl::header::{Event, HeaderContext, When, read_header};
+        use dsl::scope::{FORMULA, Rule as Scope};
+        let tasks = name_of(&block(TASKS));
+        let status = name_of(&property(STATUS));
+        let env = dsl::Env::from([
+            (tasks.clone(), checklist_handle(TASKS).ty()),
+            (status.clone(), dsl::Type::String),
+        ]);
+        let context = HeaderContext {
+            env: &env,
+            page: DOC,
+            now: 0,
+        };
+        let read = |header: &str| read_header(header, context);
+        // The stored form of an `at` is read.
+        assert_eq!(
+            read("at(\"2027-01-01T09:00\")").header.map(|header| header.events),
+            Some(vec![Event::Schedule(dsl::header::Timing {
+                when: When::At("2027-01-01T09:00".to_owned()),
+                zone: None,
+            })])
+        );
+        for refused in [
+            "schedule(\"0 9 * * *\", zone)",
+            "schedule(\"0 9 * * *\", \"\")",
+            "schedule(\"0 9 * * *\", \"UTC\", \"x\")",
+            "every(600000 * time.minute)",
+        ] {
+            assert!(read(refused).header.is_none(), "{refused}");
+        }
+        // The change's functions out of scope: a header with a schedule, a
+        // header on two values, a formula.
+        let catalog = plugins::PluginCatalog::default();
+        let refused = |rhai: &str, rule: &Scope| {
+            let document = import(rhai, None).unwrap();
+            check_rule_document(&document, None, &env, None, &catalog, rule)
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.severity == dsl::Severity::Error)
+        };
+        let scheduled = Scope {
+            schedule: true,
+            ..Scope::default()
+        };
+        for call in ["added", "removed", "edited", "old"] {
+            let rhai = format!("{call}({tasks})");
+            for rule in [&scheduled, &Scope::default(), &FORMULA] {
+                assert!(refused(&rhai, rule), "{rhai} in {rule:?}");
+            }
+        }
+        // A lambda's item never shadows another, so `old(t.checked)` names
+        // one item only: the inner `t` is refused.
+        let scoped = Scope {
+            scope: Some(tasks.clone()),
+            ..Scope::default()
+        };
+        let document = import(
+            &format!("added({tasks}).any(|t| {status} != \"\" && [1].any(|t| old(t.checked)))"),
+            None,
+        )
+        .unwrap();
+        let found = check_rule_document(&document, None, &env, None, &catalog, &scoped);
+        assert!(
+            found
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("call the item something else")),
+            "{found:?}"
+        );
+    }
+
     // FR-AUTO-208, FR-AUTO-215, FR-AUTO-002
     #[test]
     fn a_rule_not_understood_is_newer_or_damaged_and_never_read() {
