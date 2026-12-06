@@ -358,6 +358,21 @@ impl Rewrite {
                 }
             })
     }
+
+    /// A run's error `message` with Rhai's place in [`Self::text`] (`line
+    /// L, position P`) moved to where it comes from in `written`, the
+    /// expression as written: an error inside an inserted `truthy(…)` lands
+    /// on the value it wraps.
+    pub(crate) fn written_message(&self, written: &str, message: &str) -> String {
+        let Some((text, line, column)) = rhai_position(message) else {
+            return message.to_owned();
+        };
+        let run: Vec<char> = self.text.chars().collect();
+        let index = place_index(&run, line, column);
+        let written: Vec<char> = written.chars().collect();
+        let (line, column) = index_place(&written, self.written_at(index));
+        format!("{text} (line {line}, position {column})")
+    }
 }
 
 /// [`to_run_with`], with where each piece of the text comes from.
@@ -2049,17 +2064,7 @@ fn rhai_error(expression: &str, message: &str) -> Diagnostic {
     let Some((text, line, column)) = rhai_position(message) else {
         return diagnostic(0, chars.offset(usize::MAX), Severity::Error, message);
     };
-    let mut index = 0;
-    let (mut at_line, mut at_column) = (1, 1);
-    while index < chars.chars.len() && (at_line, at_column) != (line, column) {
-        if chars.get(index) == Some('\n') {
-            at_line += 1;
-            at_column = 1;
-        } else {
-            at_column += 1;
-        }
-        index += 1;
-    }
+    let index = place_index(&chars.chars, line, column);
     let mut end = index;
     if chars.get(end).is_some_and(is_name_char) {
         while chars.get(end).is_some_and(is_name_char) {
@@ -2074,6 +2079,32 @@ fn rhai_error(expression: &str, message: &str) -> Diagnostic {
         Severity::Error,
         text,
     )
+}
+
+/// The index of the character Rhai places at `line`, `position` (each
+/// counted from 1); the end when there is none.
+fn place_index(chars: &[char], line: usize, column: usize) -> usize {
+    let mut index = 0;
+    let (mut at_line, mut at_column) = (1, 1);
+    while index < chars.len() && (at_line, at_column) != (line, column) {
+        if chars.get(index) == Some(&'\n') {
+            at_line += 1;
+            at_column = 1;
+        } else {
+            at_column += 1;
+        }
+        index += 1;
+    }
+    index
+}
+
+/// Where Rhai places the character `index`: its line and position, each
+/// counted from 1.
+fn index_place(chars: &[char], index: usize) -> (usize, usize) {
+    let before = chars.get(..index).unwrap_or(chars);
+    let line = 1 + before.iter().filter(|c| **c == '\n').count();
+    let column = 1 + before.iter().rev().take_while(|c| **c != '\n').count();
+    (line, column)
 }
 
 /// Splits `message (line L, position P)` into its parts.

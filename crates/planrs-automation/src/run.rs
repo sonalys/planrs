@@ -416,6 +416,26 @@ pub struct Failure {
     pub problems: Vec<Problem>,
 }
 
+/// An expression compiled for a run, with what it was compiled from.
+struct Compiled {
+    ast: rhai::AST,
+    rewrite: crate::dsl::Rewrite,
+    /// The expression as written.
+    written: String,
+}
+
+impl Compiled {
+    /// `error`, at its place in the expression as written.
+    fn error(&self, error: &str) -> String {
+        self.rewrite.written_message(&self.written, error)
+    }
+
+    /// Runs it, its error at its place in the expression as written.
+    fn evaluate(&self, bindings: &mut Bindings) -> Result<Value, String> {
+        engine::evaluate(bindings, &self.ast).map_err(|error| self.error(&error))
+    }
+}
+
 impl Failure {
     fn one(part: Part, message: impl Into<String>) -> Self {
         Self {
@@ -652,16 +672,24 @@ fn run_checked(
     // of its type (FR-AUTO-102).
     // A plugin call runs as the call the run answers (DR-0073).
     let mut env = automation.env();
+    // A run's error names its place in the expression as written (DR-0071
+    // decision 11), not in what runs.
     let compile = |bindings: &Bindings, env: &crate::dsl::Env, part: Part, expression: &str| {
-        engine::compile(bindings, &crate::dsl::to_run_with(expression, env, catalog))
-            .map_err(|error| Failure::one(part, error))
+        let rewrite = crate::dsl::rewrite(expression, env, catalog);
+        let ast = engine::compile(bindings, &rewrite.text)
+            .map_err(|error| Failure::one(part, rewrite.written_message(expression, &error)))?;
+        Ok::<_, Failure>(Compiled {
+            ast,
+            rewrite,
+            written: expression.to_owned(),
+        })
     };
 
     for (index, condition) in automation.conditions.iter().enumerate() {
         let part = Part::Condition(index);
-        let ast = compile(&bindings, &env, part, condition)?;
-        let value = engine::evaluate_value(&mut bindings, &ast)
-            .map_err(|error| Failure::one(part, error))?;
+        let compiled = compile(&bindings, &env, part, condition)?;
+        let value = engine::evaluate_value(&mut bindings, &compiled.ast)
+            .map_err(|error| Failure::one(part, compiled.error(&error)))?;
         // FR-AUTO-011: a number that is not finite fails the run.
         if value.as_float().is_ok_and(|number| !number.is_finite()) {
             return Err(Failure::one(part, "is not a finite number"));
@@ -682,9 +710,9 @@ fn run_checked(
         let part = Part::Action(index);
         match action {
             Action::Set { handle, value } | Action::Append { handle, value } => {
-                let ast = compile(&bindings, &env, part, value)?;
-                let value = engine::evaluate(&mut bindings, &ast)
-                    .map_err(|error| Failure::one(part, error))?;
+                let compiled = compile(&bindings, &env, part, value)?;
+                let value = engine::evaluate(&mut bindings, &compiled.ast)
+                    .map_err(|error| Failure::one(part, compiled.error(&error)))?;
                 let Some(slot) = automation.slot_at(handle) else {
                     return Err(Failure::one(part, "names no value"));
                 };
@@ -711,7 +739,7 @@ fn run_checked(
                 let list_type = crate::dsl::Type::List {
                     item: Some(Box::new(item_type.clone())),
                 };
-                let kept_ast = compile(&bindings, &env, part, list)?;
+                let kept = compile(&bindings, &env, part, list)?;
                 let mut item_env = env.clone();
                 item_env.insert(item.clone(), item_type.clone());
                 let asts = bindings.with_name(item, |bindings| {
@@ -726,21 +754,21 @@ fn run_checked(
                     let entry = object(member, &read_member);
                     // The list narrowed to this item: kept when what
                     // `filter` keeps of it is not empty.
-                    let kept = bindings
+                    let narrowed = bindings
                         .with(
                             &root,
                             &Value::Array(vec![entry.clone()]),
                             &list_type,
-                            |bindings| engine::evaluate(bindings, &kept_ast),
+                            |bindings| kept.evaluate(bindings),
                         )
                         .map_err(at)?;
-                    if !matches!(&kept, Value::Array(items) if !items.is_empty()) {
+                    if !matches!(&narrowed, Value::Array(items) if !items.is_empty()) {
                         continue;
                     }
                     let values = bindings
                         .with(item, &entry, &item_type, |bindings| {
                             asts.iter()
-                                .map(|ast| engine::evaluate(bindings, ast))
+                                .map(|compiled| compiled.evaluate(bindings))
                                 .collect::<Result<Vec<_>, _>>()
                         })
                         .map_err(at)?;
@@ -763,10 +791,11 @@ fn run_checked(
             // FR-AUTO-132 (DR-0073): the command is made once its turn
             // comes; the actions after it read its answer by its name.
             Action::Call { value, name } => {
-                let ast = compile(&bindings, &env, part, value)?;
-                let answer =
-                    crate::plugins::in_call_action(|| engine::evaluate_value(&mut bindings, &ast))
-                        .map_err(|error| Failure::one(part, error))?;
+                let compiled = compile(&bindings, &env, part, value)?;
+                let answer = crate::plugins::in_call_action(|| {
+                    engine::evaluate_value(&mut bindings, &compiled.ast)
+                })
+                .map_err(|error| Failure::one(part, compiled.error(&error)))?;
                 if let Some(name) = name {
                     let ty = crate::dsl::typed_with(value, &env, catalog);
                     bindings.bind(name, answer);
