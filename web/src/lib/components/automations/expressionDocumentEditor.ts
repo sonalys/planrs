@@ -295,9 +295,14 @@ export function liftedInput(
   const run = $caret.parent.childBefore($caret.parentOffset)
   if (!run.node?.isText) return null
   const runFrom = $caret.start() + run.offset
-  const runTo = runFrom + run.node.nodeSize
+  // Only the run up to the caret is read and replaced: what follows the
+  // caret stays as it is, so the caret stays right after what was typed
+  // even when a name spelled after it would lift too.
+  const rhai = (run.node.text ?? '').slice(0, caret - runFrom)
+  // A name's character typed inside a word is no name's end.
+  const next = tr.doc.textBetween(caret, Math.min(caret + 1, $caret.end()))
+  if (/[A-Za-z0-9_]$/.test(text) && /^[A-Za-z0-9_]/.test(next)) return null
   let windowFrom = runFrom
-  const rhai = run.node.text ?? ''
   let lifted: Fragment | null = null
   // The `)` of a change's call around the value right before it.
   const before = state.doc.resolve(from).nodeBefore
@@ -325,10 +330,8 @@ export function liftedInput(
     lifted = importedContent(state, rhai, item)
     if (!lifted || !holdsNode(lifted)) return null
   }
-  tr.replaceWith(windowFrom, runTo, lifted)
-  // What followed the caret in the run follows it still.
-  const at = windowFrom + lifted.size - (runTo - caret)
-  tr.setSelection(TextSelection.create(tr.doc, Math.max(windowFrom, at)))
+  tr.replaceWith(windowFrom, caret, lifted)
+  tr.setSelection(TextSelection.create(tr.doc, windowFrom + lifted.size))
   return tr
 }
 

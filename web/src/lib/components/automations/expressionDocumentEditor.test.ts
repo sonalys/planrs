@@ -279,10 +279,10 @@ describe('the expression field on documents (DR-0074 E3)', () => {
     const ANA = '0190a000-0000-7000-8000-0000000000a1'
     const USER: ExpressionPmNode = { type: 'user', attrs: { id: ANA } }
 
-    /** Types `typed` at the end of the field's one block, as the view does. */
-    function type(editor: ExpressionDocumentEditor, typed: string): void {
+    /** Types `typed` at `at` (the end of the field's one block), as the view does. */
+    function type(editor: ExpressionDocumentEditor, typed: string, where?: number): void {
       const { view } = editor.editor
-      const at = view.state.doc.content.size - 1
+      const at = where ?? view.state.doc.content.size - 1
       const taken = view.someProp('handleTextInput', (handle) =>
         handle(view, at, at, typed, () => view.state.tr.insertText(typed, at, at)),
       )
@@ -303,6 +303,26 @@ describe('the expression field on documents (DR-0074 E3)', () => {
       const editor = mount(paragraph(text(NAME.slice(0, -1))))
       type(editor, NAME.slice(-1))
       expect(editor.doc()).toEqual(paragraph(VALUE))
+    })
+
+    it('lifts only what is before the caret, which stays right after it (P3a)', () => {
+      // A name spelled after the caret stays text; the caret follows the node.
+      const before = NAME.slice(0, -1)
+      const editor = mount(paragraph(text(`${before} + ${NAME}`)))
+      type(editor, NAME.slice(-1), 1 + before.length)
+      expect(editor.doc()).toEqual(paragraph(VALUE, text(` + ${NAME}`)))
+      expect(editor.caret()).toBe(2)
+      editor.destroy()
+      // A name's last character typed inside a word, or inside a string, lifts nothing.
+      for (const [written, at] of [
+        [`${before}x`, 1 + before.length],
+        [`"${before}"`, 2 + before.length],
+      ] as const) {
+        const word = mount(paragraph(text(written)))
+        type(word, NAME.slice(-1), at)
+        expect(word.doc().content?.[0]?.content?.some((node) => node.type === 'value')).toBe(false)
+        word.destroy()
+      }
     })
 
     it('lifts `old(` around a value at its `)`', () => {
