@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import type { Snippet } from 'svelte'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
 import { richTextRoot } from '@/lib/collab/pageBody'
@@ -139,6 +139,68 @@ describe('RichTextEditor flow collaboration', () => {
         'sectionwidget',
       )
     })
+  })
+
+  // A page opened on a document already holding its sections: the binding
+  // renders them over the editor's first, empty document and keeps its
+  // cursor, which can then land outside any text (here, in the widget that
+  // starts the page). The patched binding moves it to the nearest text
+  // position, so ProseMirror has nothing to warn about
+  // (web/patches/@tiptap%2Fy-tiptap@3.3.1.patch).
+  it('opens a page whose sections are stored, starting with a widget, without a selection warning', async () => {
+    const doc = new Y.Doc()
+    const section = 'page-body'
+    const props = () => ({
+      value: '',
+      flowSections: [
+        {
+          id: '0190a000-0000-7000-8000-000000000121',
+          type: 'widget' as const,
+          widget: 'checklist',
+        },
+        {
+          id: '0190a000-0000-7000-8000-000000000122',
+          type: 'text' as const,
+          value: '<p>After the widget</p>',
+        },
+      ],
+      collaboration: {
+        doc,
+        section,
+        awareness: new Awareness(doc),
+        user: { name: 'Alice', color: '#ff0000' },
+      },
+      sectionContext: {
+        widget: (() => {}) as unknown as Snippet<[string]>,
+        dropzone: (() => {}) as unknown as Snippet<[number]>,
+        draft: (() => {}) as unknown as Snippet<[string]>,
+        caret: (() => {}) as unknown as Snippet<[string]>,
+        indexOf: () => 0,
+      },
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+    const seeded = render(RichTextEditor, props())
+    await waitFor(
+      () => expect(doc.getXmlFragment(richTextRoot(section)).length).toBeGreaterThan(0),
+      { timeout: 2000 },
+    )
+    seeded.unmount()
+
+    const warn = vi.spyOn(console, 'warn')
+    try {
+      render(RichTextEditor, props())
+      const editor = await screen.findByRole('textbox', { name: 'Rich text' })
+      await waitFor(() => expect(editor).toHaveTextContent('After the widget'), {
+        timeout: 2000,
+      })
+      const warned = warn.mock.calls.filter((call) =>
+        String(call[0]).includes('TextSelection endpoint'),
+      )
+      expect(warned).toEqual([])
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   // FR-EDITOR-014 (heading persistence)
