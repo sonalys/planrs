@@ -272,6 +272,9 @@ impl CrdtDocument {
         if pages_by_id && content_type == Some("page") {
             self.declare_page(id)?;
         }
+        // Its automations stored with rules name its values by its id
+        // (DR-0074 package E4a), whatever its properties are read by.
+        self.set_page_id(&id.to_ascii_lowercase());
         Ok(())
     }
 

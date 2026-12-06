@@ -399,7 +399,9 @@ fn event(item: &Expr, context: HeaderContext<'_>) -> Result<(Event, Option<Strin
                 return Err(whole());
             };
             let chip_at = Some(chip.from..chip.to);
-            if address.document != context.page {
+            // A page not known (empty) refuses no value for its page: a
+            // header is then read for its events alone, never run.
+            if !context.page.is_empty() && address.document != context.page {
                 return Err((
                     chip_at,
                     "A rule starts only on values of its own page: this value is another \

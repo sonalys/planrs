@@ -1491,23 +1491,6 @@ pub fn labels_of(automation: &Automation) -> BTreeMap<String, String> {
     labels
 }
 
-/// The page an automation stored with rules is of, as its nodes say: the
-/// page its headers' values are of (`FR-AUTO-155`), or else its targets';
-/// none when it names no value.
-#[must_use]
-pub fn own_page(automation: &Automation) -> Option<String> {
-    let headers = automation
-        .rules
-        .iter()
-        .filter_map(|rule| rule.on.as_ref())
-        .flat_map(values);
-    let mut written = Vec::new();
-    for rule in &automation.rules {
-        targets(&rule.then, &mut written);
-    }
-    headers.chain(written).next().map(|value| value.doc)
-}
-
 /// The value node `value` with its ids moved by `ids`: its page's, and a
 /// table's row's.
 fn moved(value: &mut ValueNode, ids: &BTreeMap<String, String>) {

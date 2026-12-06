@@ -3848,9 +3848,12 @@ impl CrdtDocument {
             return Err(CrdtError::EmptyName("automation id"));
         }
         let automation = self.parse_automation(value).map_err(CrdtError::InvalidAutomation)?;
+        // Values named as the page names them, never by their ids (DR-0074
+        // decision 9).
+        let labels = planrs_automation::labels_of(&automation);
         planrs_automation::analyze_with(&automation, catalog).map_err(|problems| {
             CrdtError::InvalidAutomation(
-                problems
+                planrs_automation::labelled_problems(problems, &labels)
                     .iter()
                     .map(|problem| problem.message.as_str())
                     .collect::<Vec<_>>()
@@ -3861,7 +3864,7 @@ impl CrdtDocument {
         let conflicts = self.automation_conflicts(id, &automation);
         if !conflicts.is_empty() {
             return Err(CrdtError::InvalidAutomation(
-                conflicts
+                planrs_automation::labelled_problems(conflicts, &labels)
                     .iter()
                     .map(|problem| problem.message.as_str())
                     .collect::<Vec<_>>()
@@ -4219,14 +4222,13 @@ impl CrdtDocument {
             return planrs_automation::parse(value);
         }
         let mut automation = planrs_automation::parse(value)?;
-        // A copy whose page was not set (the server's) takes the page its
-        // rules' headers, or else its targets, name: a header names only
-        // its page's values (FR-AUTO-155), and every value is looked up in
-        // this document, so another page's ids find nothing here.
+        // The page its loader declared, never one its nodes name: a copy
+        // whose page is not known finds none of its own values, so such an
+        // automation is refused and never runs on another page.
         let page = self
             .automation_page
             .clone()
-            .or_else(|| planrs_automation::own_page(&automation))
+            .or_else(|| self.declared_page().map(str::to_owned))
             .unwrap_or_default();
         planrs_automation::resolve(&mut automation, &page, &|node| {
             self.automation_lookup(&page, &page, node)

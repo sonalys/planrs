@@ -30,7 +30,7 @@ pub use model::{
     split_path,
 };
 pub use rules::{
-    Lookup, MAX_RULES, checklist_handle, labels_of, own_page, rewrite_ids, entry_field_handle, entry_handle, parse_with,
+    Lookup, MAX_RULES, checklist_handle, labels_of, rewrite_ids, entry_field_handle, entry_handle, parse_with,
     property_handle,
     resolve, rule_values,
 };
@@ -66,9 +66,9 @@ pub fn contained<T>(body: impl FnOnce() -> T) -> Result<T, String> {
 pub fn parse(value: &serde_json::Value) -> Result<Automation, String> {
     if has_rules(value) {
         let mut automation = model::read_rules(value).map_err(|unread| unread.message)?;
-        // Its WHEN, its schedules included, with no value found yet.
-        let page = own_page(&automation).unwrap_or_default();
-        resolve(&mut automation, &page, &|_| Lookup::Gone);
+        // Its WHEN, its schedules included, with no value found yet and
+        // its page not known: nothing of it runs so.
+        resolve(&mut automation, "", &|_| Lookup::Gone);
         return Ok(automation);
     }
     Automation::deserialize(value).map_err(|error| error.to_string())
