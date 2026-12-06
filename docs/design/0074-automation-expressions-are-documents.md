@@ -285,9 +285,11 @@ writer types the closing bracket (DR-0069's `user(` before `@`).
 - **The schema is the format's.** The field's Tiptap schema has the
   format's nodes under the format's names: `value`, `column`, and `user`
   as inline atoms with the format's attributes, `template` as the block of
-  a text value, `code` as an inline atom holding code (drawn read-only as
-  its code and chips, edited by switching to an expression), and a
-  `paragraph` holding code, its whitespace kept and no marks. The field's
+  a text value, `code` as an inline node that holds its code as content
+  and is marked `atom` (selected and deleted whole, drawn read-only as its
+  code and chips, edited by switching to an expression), so ProseMirror
+  counts it as decision 3 does, one at each edge and its content between,
+  and a `paragraph` holding code, its whitespace kept and no marks. The field's
   document is `doc` holding one `paragraph` (an expression) or one
   `template` (a text value), so positions are ProseMirror's (decision 3).
   The page's reference chip and mention are extended under these names
@@ -473,7 +475,89 @@ DR-0070's 6 and T5.
 
 ## Proof of concept
 
-To come with the spike (below, "Code anchors").
+A spike on this branch, tests only and marked as such, with the crate's
+own checker, scanner, and engine and a Tiptap editor:
+`crates/planrs-automation/src/dsl/service/document_spike.rs` (a document
+type, a canonical XML writer and a reader of what it writes, generation
+with a span map, and import over `scan`; four tests) and
+`web/src/lib/components/automations/expressionDocument.spike.test.ts`
+(the field's schema under the format's names and a stand-in for the
+core's ProseMirror mapping; seven tests). Run them with
+`scripts/cargo test -p planrs-automation --lib document_spike` and
+`cd web && bun run test src/lib/components/automations/expressionDocument.spike.test.ts`.
+The design holds; nothing the spike found asks for another one.
+
+- **(a) Generated Rhai is checked and run.** A condition of a value
+  chip, an old value, a list's `.contains(` of a user, and a Rhai template
+  holding a chip generates
+  ``v_… != old(v_…) && v_….contains(user("…")) && `Status: ${v_…}` == "…"``,
+  which the checker accepts as a boolean with no problem and the engine
+  runs through `to_run` (true: `old(<chip>)` runs as nothing until
+  DR-0070's package 2 binds it). A text value of literal text, a chip, an
+  old value, a backtick, a literal `${`, and a backslash right before a
+  `code` holding `row.` and a column generates
+  ``` `Shipped: ${v_…} (was ${old(v_…)}) ``q`` \${lit} ${"\\"}${row.v_col_…}` ```,
+  which the checker types as text and the engine runs to
+  ``Shipped: N (was ) `q` ${lit} \Blocked``: DR-0070 decision 10's
+  escapes, moved into generation, read as Rhai reads them. A text value of
+  text only generates a string literal with `\\ \" \n \t`. The canonical
+  XML reads back as the document, `<`, `&&`, quotes, and a carriage return
+  (`&#xD;`) included.
+- **(b) Problems land on the node or the characters.** Mapped through the
+  span map: a type error inside text (`1 - "a"`) lands on its characters,
+  positions 10–17; a missing value on its node, 1–2; a value of the wrong
+  type with the text around it on both, 1–6; a column missing from a row,
+  inside a template's `code`, on the column, 37–38. That last one settles
+  how a `code` counts: as two edges and its content (decision 3), or a
+  problem inside an interpolation could only be told on the whole `code`.
+  ProseMirror counts it the same when the field's `code` holds its content
+  and is marked `atom` (spike (d)); decision 7 said "an inline atom",
+  which read as a leaf counting one, and now says so. A node inside a Rhai
+  string or a comment is found from the generated Rhai (the scanner's
+  `place` before the node), and one in a template's `${…}` is in code.
+- **A run's error lands too.** The engine reports
+  `Array index 5 out of bounds … (line 1, position 91)`: Rhai's line and
+  1-based character column in the Rhai it ran. Parsed from that text and
+  mapped, it lands on position 12, the `5` of the text written. Found for
+  E2: the runner turns Rhai's errors into text (`engine::evaluate`), so E2
+  keeps `rhai::Position` instead of parsing it; Rhai counts characters,
+  not UTF-16 units, so a position goes through `Chars` before the span
+  map; and `to_run`'s edits compose before it (none here).
+- **(c) Import gives the document back.** The generated Rhai of the
+  condition, of the text value (asked for a template), of a string
+  literal, and of `added(<chip>)` imports as the document it came from.
+  Rhai written by hand imports with only code lifted: a chip in a string
+  and in a comment, and `x.user("…")`, stay text, `old (<chip>)` (a space
+  before the bracket, which the scanner does not read as `old(`) stays
+  `old (` and a value, and generating what was imported gives the same
+  text back. One string literal or one template is a template; `` `a` + x ``
+  is not.
+- **(d) The field holds the document.** Five documents (the text value,
+  the condition, Rhai that XML escapes with a carriage return and runs of
+  whitespace, an empty expression, an empty text value) load into a Tiptap
+  editor of the format's names, whose ProseMirror JSON is the mapping's
+  unchanged, and write back as the same XML byte for byte; `whitespace:
+  'pre'` keeps spaces, tabs, line breaks, and the carriage return. The
+  editor's positions are the Rust spike's: the chips at 10 and 17, the
+  `code` at 32 holding seven positions, the column at 37, the template's
+  content 40; the condition's nodes at 1, 6, 11, 22, and 39. Text inserted
+  after a node, with a line break, and a node deleted whole write back as
+  the format.
+- **Limits.** 64 values and 136 bytes of text (`[#P, #P, …].count()`)
+  are within decision 5's limits and generate more than twice the 2,048
+  bytes `FR-AUTO-124` counts today; the checker accepts the Rhai. Rhai's
+  own nesting limit (`MAX_EXPRESSION_DEPTH`, 32) still applies to what the
+  text writes: the same 64 values joined by 63 `+` are refused, by the
+  checker, as "Expression exceeds maximum complexity". The node cap does
+  not make every shape of 64 nodes runnable, and need not.
+- **Found for E1.** The scanner reports no `user(` calls: the spike lifts
+  them through its `names` walk, and E1 makes the scanner report them.
+  The spike looks up the place of each node with a scan of the Rhai before
+  it, quadratic in the nodes; E1 does it in one walk, handing the walk the
+  nodes' generated offsets (decision 4 says one pass). A `code` holding
+  only a `value` generates what the `value` alone does, so import gives the
+  `value`: the canonical form's rule (decision 2) is needed for import's
+  round trip, and holds.
 
 ## Consequences
 
