@@ -1151,6 +1151,13 @@ deviations included:
   automation's headers, and no zone on `every`; a header's zone is
   trimmed, and UTC, the one left out, stored as none; a pattern or a date
   with none is read in UTC.
+- **Before the flip (P4), in a follow-up package.** Two of what E4a
+  left open must land before package P4 stores shape 2 from the editor:
+  an item's `__old` kept out of `==`, `unique`, `has`, and `text` of the
+  item (the rest of the T1 review's first obligation), and the web's
+  lookup across every document the device holds, so a rule reading
+  another page's value runs instead of being refused as reading a missing
+  value.
 - **Deviations.** A lambda's item never shadows another, so `old(t.f)`
   names one item only (the checker refuses the shadowing). The relaxed
   two-way check of `old(<item>.<field>)` applies only in a rule and only
