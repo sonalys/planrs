@@ -19,6 +19,7 @@
   } from '@/lib/models/automations'
   import { MAX_RULES, newRule, type RulesDraft } from '@/lib/models/rulesDraft'
   import ExpressionDocumentField from './ExpressionDocumentField.svelte'
+  import { valueNames } from './expressionValues'
   import RuleActions from './RuleActions.svelte'
 
   interface Props {
@@ -52,14 +53,16 @@
   const report = $derived(analyze($state.snapshot(edited)))
   const checked = $derived(context($state.snapshot(edited)))
   const values = $derived(pageExpressionValues(null))
+  const names = $derived(valueNames(values))
 
   // A writer starts at the name, as the other editor does.
   onMount(() => {
     if (canEdit) nameInput?.focus()
   })
 
+  // forms: a rule's problems are shown once a save is tried, not while it is written.
   function ruleProblems(index: number): AutomationProblem[] {
-    return report.problems.filter((problem) => problem.rule === index)
+    return triedSave ? report.problems.filter((problem) => problem.rule === index) : []
   }
 
   function headerRule(): ExpressionRule {
@@ -202,6 +205,7 @@
                   labels={checked.labels}
                   rule={headerRule()}
                   {values}
+                  {names}
                   disabled={!canEdit}
                   ariaLabel={`${name}: on`}
                   placeholder="#Tasks.added, every(time.day)"
@@ -221,6 +225,7 @@
                         labels={checked.labels}
                         rule={bodyRule(rule.on)}
                         {values}
+                        {names}
                         disabled={!canEdit}
                         ariaLabel={`${name}: condition ${conditionIndex + 1}`}
                         placeholder="#Done"

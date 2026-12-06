@@ -16,7 +16,7 @@
     type RuleTarget,
   } from '@/lib/models/rulesDraft'
   import ExpressionDocumentField from './ExpressionDocumentField.svelte'
-  import type { ExpressionValue } from './expressionValues'
+  import { type ExpressionValue, valueNames } from './expressionValues'
   import RuleActions from './RuleActions.svelte'
   import ValueTreePicker from './ValueTreePicker.svelte'
 
@@ -47,6 +47,7 @@
 
   const uid = $props.id()
   const values = $derived(pageExpressionValues(forEach))
+  const names = $derived(valueNames(values))
   const itemFields = $derived(values.values.filter((value) => value.node === 'item'))
   let list: HTMLOListElement | undefined = $state()
 
@@ -166,6 +167,7 @@
             {rule}
             {disabled}
             {values}
+            {names}
             ariaLabel={`${name}: the list`}
             placeholder="#Tasks"
             onchange={(xml) => (action.list = xml)}
@@ -203,6 +205,7 @@
           {rule}
           {disabled}
           {values}
+          {names}
           ariaLabel={`${name}: the value`}
           placeholder="`Done`"
           onchange={(xml) => (action.value = xml)}

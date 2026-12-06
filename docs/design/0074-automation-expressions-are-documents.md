@@ -1164,6 +1164,51 @@ deviations included:
   to `old(` written exactly. A header holds code text, values, and
   columns only, each other node refused at it.
 
+## Settled with package P3 (the rules editor, a developer's preview)
+
+Landed 2026-12-06, worked directly by the lead (the delivery plan's P3,
+`/home/raicon/.local/share/opencode/plans/dr0074-e3-e4-plan.md`), so the
+new triggers can be tried before the flip (P4):
+
+- **Behind a developer switch.** The automations list offers "New
+  automations use the rules editor (preview)" in development builds only
+  (`import.meta.env.DEV`), kept on the device. With it on, a new automation
+  is written as rules; an automation stored with rules opens in the rules
+  editor whatever the switch says. Production builds offer neither, so no
+  client writes shape 2 outside a developer's preview until P4.
+- **Rule cards** (`AutomationRulesEditor.svelte`, `RuleActions.svelte`,
+  `models/rulesDraft.ts`): a name and Enabled; each rule its header
+  ("On"), its conditions ("If"), and its actions ("Then": set a value, add
+  to a list, For each with actions of its own); up to 16 rules. A target is
+  picked in the value tree (or, in a For each, from its item's fields), and
+  stored as `{ value: { <ids> } }` or `{ item: { field | column } }`.
+- **A field is checked as its rule reads it.** New exports
+  `checkRuleExpressionDocument` and `completeRuleExpressionDocument`
+  (`src/expression.rs` `check_rule`, `complete_rule`) take a rule role: the
+  header checked as one (`check_header_with`), a formula's body, or the
+  rest in the scope its header gives (`check_rule_document_with`,
+  `complete_rule_document`); a header that does not read gives no scope, so
+  the change's functions are refused until it does. The field takes the
+  rule as a prop (`ExpressionContext.rule`).
+- **What is checked while a target is not picked.** The core reads no
+  automation holding a write with no target, so the editor's values and
+  problems are read from the draft without those writes
+  (`withTargetsOnly`), and each is its own problem, "pick what it writes
+  to" (`untargeted`). A rule's problems are shown once a save is tried.
+- **Names.** Chips are drawn with the names `#` lists (`valueNames`), and a
+  list's handle the core resolves without a name is named as the page's
+  values name it (`automationHandles.ts`), so the list of automations says
+  "watches Checklist: Checklist 1" and messages name it the same way.
+- **Checked in the running app**: a rule `#Checklist.added` setting Status
+  was written with `#`, saved, reopened as saved, and ran on the device when
+  an entry was added (Status became its value); the console stayed clean.
+
+Left for P4 and after: a plugin's Call action in the editor; formula mode
+and the mode at creation, moving rules (T4b); the `tables` map written on
+save (a rule reading a table is refused until it is); the editor's own
+component and browser tests and the acceptance of FR-AUTO-193 with them;
+keeping unsaved rules drafts (FR-AUTO-035); `@` users in the rule fields.
+
 ## Consequences
 
 - **Positive** — A value counts as a value, not as 80 bytes. Values are

@@ -4,6 +4,8 @@ import {
   newAction,
   newRulesDraft,
   rulesDraftFromAutomation,
+  untargeted,
+  withTargetsOnly,
 } from './rulesDraft'
 
 const DOC = '0190a000-0000-7000-8000-00000000d0c1'
@@ -18,20 +20,36 @@ describe('rulesDraft (DR-0074 package P3)', () => {
     const rule = draft.rules[0]
     if (!rule) throw new Error('a new draft holds one rule')
     rule.if = ['', header]
-    rule.actions = [{ kind: 'set', target: { doc: DOC, property: STATUS }, value }]
+    rule.actions = [
+      { kind: 'set', target: { doc: DOC, property: STATUS }, value },
+    ]
     draft.rules.push({ on: header, if: [], actions: [newAction('for_each')] })
-    const stored = automationFromRulesDraft(draft) as unknown as Record<string, unknown>
+    const stored = automationFromRulesDraft(draft) as unknown as Record<
+      string,
+      unknown
+    >
     expect(Object.keys(stored).sort()).toEqual(['enabled', 'name', 'rules'])
     expect(stored.rules).toEqual([
       {
         if: [header],
-        then: [{ kind: 'set', target: { doc: DOC, property: STATUS }, value }],
+        then: [
+          {
+            kind: 'set',
+            target: { value: { doc: DOC, property: STATUS } },
+            value,
+          },
+        ],
       },
       {
         on: header,
         if: [],
         then: [
-          { kind: 'for_each', list: '<expression v="1"/>', item: 'item', then: [] },
+          {
+            kind: 'for_each',
+            list: '<expression v="1"/>',
+            item: 'item',
+            then: [],
+          },
         ],
       },
     ])
@@ -50,7 +68,13 @@ describe('rulesDraft (DR-0074 package P3)', () => {
             kind: 'for_each',
             list: '',
             item: 't',
-            actions: [{ kind: 'append', target: { item: { field: 'label' } }, value: '' }],
+            actions: [
+              {
+                kind: 'append',
+                target: { item: { field: 'label' } },
+                value: '',
+              },
+            ],
           },
           { kind: 'set', target: null, value },
         ],
@@ -58,5 +82,33 @@ describe('rulesDraft (DR-0074 package P3)', () => {
     ]
     const back = rulesDraftFromAutomation('a', automationFromRulesDraft(draft))
     expect(back).toEqual(draft)
+  })
+
+  it('leaves out the writes whose target is not picked, and says where they are', () => {
+    const draft = newRulesDraft('a')
+    draft.rules = [
+      {
+        on: header,
+        if: [],
+        actions: [
+          { kind: 'set', target: { doc: DOC, property: STATUS }, value },
+          {
+            kind: 'for_each',
+            list: '',
+            item: 't',
+            actions: [{ kind: 'set', target: null, value }],
+          },
+          { kind: 'append', target: null, value },
+        ],
+      },
+    ]
+    expect(untargeted(draft)).toEqual([
+      { rule: 0, index: 1 },
+      { rule: 0, index: 2 },
+    ])
+    expect(withTargetsOnly(draft).rules[0]?.actions).toEqual([
+      { kind: 'set', target: { doc: DOC, property: STATUS }, value },
+      { kind: 'for_each', list: '', item: 't', actions: [] },
+    ])
   })
 })

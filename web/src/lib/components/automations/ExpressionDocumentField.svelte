@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte'
-  import { announceStatus, clearStatus } from '@/lib/app/notices.svelte'
-  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import {
     type ExpressionContext,
-    type ExpressionRule,
     type ExpressionLabels,
     type ExpressionPmNode,
+    type ExpressionRule,
     expressionPmFromXml,
   } from '@/lib/api/wasm'
+  import { announceStatus, clearStatus } from '@/lib/app/notices.svelte'
+  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import type { Completion, Diagnostic, DslType } from '@/lib/models/automations'
   import {
     hasFullName,
@@ -572,7 +572,7 @@
     {/if}
   </div>
 
-  <p class="muted small expression-type" id={`${uid}-help`}>{#if value === '' && !disabled}Ctrl+Space lists what you can write;{#if values} # picks a value;{/if} @ picks a user.{/if}</p>
+  <p class="muted small expression-type" id={`${uid}-help`}>{#if value === '' && !disabled}Ctrl+Space lists what you can write;{' '}{#if values}# picks a value;{' '}{/if}@ picks a user.{/if}</p>
   {#if values}
     <!-- "Browse all values…": the page's value tree, whose pick is written
          where the `#` was, the focus and caret given back to the field. -->

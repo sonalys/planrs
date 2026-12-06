@@ -10,6 +10,7 @@ import {
 import {
   type Automation,
   type AutomationDraft,
+  type AutomationHandle,
   type AutomationProblem,
   type AutomationReport,
   type AutomationServerStatus,
@@ -32,6 +33,8 @@ import {
   newRulesDraft,
   type RulesDraft,
   rulesDraftFromAutomation,
+  untargeted,
+  withTargetsOnly,
 } from '@/lib/models/rulesDraft'
 import type { AutomationsRoute } from '@/lib/navigation/router'
 import { guardUnload } from '@/lib/utils/unloadGuard'
@@ -139,6 +142,8 @@ export interface PageAutomation {
   id: string
   automation: Automation
   report: AutomationReport
+  /** The values an automation with rules reads, as the core resolves them on the page. */
+  values?: Record<string, AutomationHandle>
 }
 
 /** What the core says of an automation, without running it. */
@@ -179,10 +184,14 @@ export function pageAutomations(): PageAutomation[] {
     held.map(([, automation]) => automation),
     routingState.selectedId ?? '',
   )
+  const page = routingState.selectedId ?? ''
   return held.map(([id, automation]) => ({
     id,
     automation,
     report: reportFor(automation),
+    ...(hasRules(automation)
+      ? { values: automationValuesFor(automation, page).handles }
+      : {}),
   }))
 }
 
@@ -496,9 +505,22 @@ export function setRulesEditor(on: boolean): void {
   }
 }
 
-/** What the core says of a rules draft, as it would be stored. */
+/**
+ * What the core says of a rules draft, as it would be stored, and each
+ * write whose target is not picked yet (which the core would read no
+ * automation for, so it reads the rest: `withTargetsOnly`).
+ */
 export function reportForRules(draft: RulesDraft): AutomationReport {
-  return reportFor(automationFromRulesDraft(draft))
+  const report = reportFor(automationFromRulesDraft(withTargetsOnly(draft)))
+  const unpicked: AutomationProblem[] = untargeted(draft).map(
+    ({ rule, index }) => ({
+      part: 'action',
+      index,
+      rule,
+      message: 'pick what it writes to',
+    }),
+  )
+  return { ...report, problems: [...unpicked, ...report.problems] }
 }
 
 /**
@@ -511,7 +533,7 @@ export function rulesContext(draft: RulesDraft): {
   labels: Record<string, string>
 } {
   const { handles, labels } = automationValuesFor(
-    automationFromRulesDraft(draft),
+    automationFromRulesDraft(withTargetsOnly(draft)),
     routingState.selectedId ?? '',
   )
   const env: Record<string, DslType> = {}

@@ -73,6 +73,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
+/** A stored target, `{ value: { <ids> } }` or `{ item: { field | column } }` (DR-0074 decision 8). */
 function targetOf(stored: unknown): RuleTarget | null {
   if (!isRecord(stored)) return null
   const item = stored.item
@@ -82,11 +83,18 @@ function targetOf(stored: unknown): RuleTarget | null {
       return { item: { column: item.column } }
     return null
   }
+  if (!isRecord(stored.value)) return null
   const attrs: Record<string, string> = {}
-  for (const [name, value] of Object.entries(stored)) {
+  for (const [name, value] of Object.entries(stored.value)) {
     if (typeof value === 'string') attrs[name] = value
   }
   return Object.keys(attrs).length > 0 ? attrs : null
+}
+
+/** A target as it is stored: a value's ids under `value`, an item's field as it is. */
+function storedTarget(target: RuleTarget | null): unknown {
+  if (target === null) return null
+  return 'item' in target ? target : { value: target }
 }
 
 function actionOf(stored: unknown): RuleActionDraft | null {
@@ -150,7 +158,7 @@ function storedAction(action: RuleActionDraft): Record<string, unknown> {
   }
   return {
     kind: action.kind,
-    target: action.target,
+    target: storedTarget(action.target),
     value: storedXml(action.value),
   }
 }
@@ -174,4 +182,43 @@ export function automationFromRulesDraft(draft: RulesDraft): Automation {
   }
   // Shape 2 holds none of shape 1's keys (`context`, `when`, `if`, `then`).
   return stored as unknown as Automation
+}
+
+function targeted(actions: readonly RuleActionDraft[]): RuleActionDraft[] {
+  return actions.flatMap((action): RuleActionDraft[] => {
+    if (action.kind === 'for_each')
+      return [{ ...action, actions: targeted(action.actions) }]
+    return action.target ? [action] : []
+  })
+}
+
+/**
+ * The draft with every write whose target is not picked yet left out: the
+ * core reads no automation holding one, so its values and problems are
+ * read from this while the writer is still picking (`untargeted` says
+ * where the left-out ones are).
+ */
+export function withTargetsOnly(draft: RulesDraft): RulesDraft {
+  return {
+    ...draft,
+    rules: draft.rules.map((rule) => ({
+      ...rule,
+      actions: targeted(rule.actions),
+    })),
+  }
+}
+
+/** Each rule's top-level actions holding a write whose target is not picked yet, by rule. */
+export function untargeted(
+  draft: RulesDraft,
+): Array<{ rule: number; index: number }> {
+  const missing = (action: RuleActionDraft): boolean =>
+    action.kind === 'for_each'
+      ? action.actions.some(missing)
+      : action.target === null
+  return draft.rules.flatMap((rule, ruleIndex) =>
+    rule.actions.flatMap((action, index) =>
+      missing(action) ? [{ rule: ruleIndex, index }] : [],
+    ),
+  )
 }

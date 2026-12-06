@@ -5,7 +5,37 @@ import {
   automationLabels,
   hasRules,
 } from '@/lib/models/automations'
+import { pageExpressionValues } from './automationValues.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
+
+/**
+ * The core resolves a list's handle by its block and names none of it
+ * (DR-0074 package P3): it is named as the page's values name it, so the
+ * list of automations and every message say `Checklist: Checklist 1`, not
+ * its id.
+ */
+function named(
+  handles: Record<string, AutomationHandle>,
+): Record<string, AutomationHandle> {
+  const values = pageExpressionValues(null).values
+  const named: Record<string, AutomationHandle> = {}
+  for (const [name, handle] of Object.entries(handles)) {
+    if (handle.kind !== 'list' || handle.source?.label) {
+      named[name] = handle
+      continue
+    }
+    const label = values.find(
+      (value) =>
+        value.node === 'value' &&
+        value.attrs.block === handle.block &&
+        !value.attrs.field,
+    )?.name
+    named[name] = label
+      ? { ...handle, source: { kind: 'checklist', label } }
+      : handle
+  }
+  return named
+}
 
 /**
  * What the core reads an automation stored with rules by on this device
@@ -18,13 +48,19 @@ import { pageDocumentState } from './pageDocument.svelte'
 export function automationValuesFor(
   automation: Automation,
   page: string,
-): { handles: Record<string, AutomationHandle>; labels: Record<string, string> } {
+): {
+  handles: Record<string, AutomationHandle>
+  labels: Record<string, string>
+} {
   const crdt = pageDocumentState.crdt
-  if (!hasRules(automation) || !crdt || !page) return { handles: {}, labels: {} }
+  if (!hasRules(automation) || !crdt || !page)
+    return { handles: {}, labels: {} }
   try {
-    const handles = JSON.parse(
-      crdt.automationHandles(JSON.stringify(automation), page, page),
-    ) as Record<string, AutomationHandle>
+    const handles = named(
+      JSON.parse(
+        crdt.automationHandles(JSON.stringify(automation), page, page),
+      ) as Record<string, AutomationHandle>,
+    )
     return { handles, labels: automationLabels(handles) }
   } catch {
     return { handles: {}, labels: {} }
@@ -43,7 +79,11 @@ export function resolvedForRun(
 ): Automation {
   if (!hasRules(automation)) return automation
   return JSON.parse(
-    resolveAutomation(JSON.stringify(automation), page, JSON.stringify(handles)),
+    resolveAutomation(
+      JSON.stringify(automation),
+      page,
+      JSON.stringify(handles),
+    ),
   ) as Automation
 }
 
@@ -52,7 +92,10 @@ export function resolvedForRun(
  * the values of `automations` by, so a run inside a write reads its own
  * page's values and names them as the app does (DR-0074 decision 9).
  */
-export function tellAutomationValues(automations: readonly Automation[], page: string): void {
+export function tellAutomationValues(
+  automations: readonly Automation[],
+  page: string,
+): void {
   const crdt = pageDocumentState.crdt
   if (!crdt || !page || !automations.some(hasRules)) return
   const labels: Record<string, string> = {}

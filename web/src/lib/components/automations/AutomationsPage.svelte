@@ -318,15 +318,15 @@
                     Cannot run: {entry.report.problems[0]?.message ??
                       'this version does not understand it'}
                   {:else if analysis.runs_offline}
-                    Runs offline · watches {locationLabels(entry.automation, analysis.watches).join(', ')}
+                    Runs offline · watches {locationLabels(entry.automation, analysis.watches, entry.values).join(', ')}
                   {:else}
                     Needs the server · {schedulesOf(entry.automation) || 'on a schedule'}{analysis
                       .watches.length > 0
-                      ? ` · watches ${locationLabels(entry.automation, analysis.watches).join(', ')}`
+                      ? ` · watches ${locationLabels(entry.automation, analysis.watches, entry.values).join(', ')}`
                       : ''}
                   {/if}
                   {#if analysis && analysis.writes.length > 0}
-                    · writes {locationLabels(entry.automation, analysis.writes).join(', ')}
+                    · writes {locationLabels(entry.automation, analysis.writes, entry.values).join(', ')}
                   {/if}
                 </span>
                 {#if status?.schedule_error && status.last_run_at}
@@ -359,9 +359,9 @@
                   />
                   <label for={`${uid}-enabled-${entry.id}`}>Enabled</label>
                 </span>
-                <!-- An automation stored with rules opens in no editor until
-                     DR-0074's package P3; one not read, in none. -->
-                {#if !unread && !hasRules(entry.automation)}
+                <!-- An automation stored with rules opens in the rules editor
+                     (DR-0074 package P3) where it is offered; one not read, in none. -->
+                {#if !unread && (!hasRules(entry.automation) || rulesEditor?.offered)}
                   <button
                     type="button"
                     class="secondary small"
