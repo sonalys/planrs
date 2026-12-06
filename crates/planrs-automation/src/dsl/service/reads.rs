@@ -202,3 +202,75 @@ fn source(expr: &Expr) -> Option<String> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::document::import;
+    use super::super::testing::page;
+    use super::*;
+
+    fn watch(whole: bool, entries: bool, fields: &[&str], keys: &[&[&str]]) -> Watch {
+        Watch {
+            whole,
+            entries,
+            fields: fields.iter().map(|field| (*field).to_owned()).collect(),
+            keys: keys
+                .iter()
+                .map(|path| path.iter().map(|key| (*key).to_owned()).collect())
+                .collect(),
+        }
+    }
+
+    // DR-0071 decision 7 (package T1, for FR-AUTO-183 in package T2): what
+    // an expression reads, at the grain of a list's entries and its
+    // entries' fields, and of a dictionary's keys; through a list function
+    // that keeps its items, a lambda's item, and the For each's item.
+    #[test]
+    fn reads_are_told_at_the_grain_of_fields() {
+        let p = page();
+        let (status, tasks, tags, meta) = (&p.status, &p.tasks, &p.tags, &p.meta);
+        for (rhai, read) in [
+            (format!("{tasks}.count(|t| t.checked)"), vec![(tasks, watch(false, true, &["checked"], &[]))]),
+            (format!("{tasks}.count()"), vec![(tasks, watch(false, true, &[], &[]))]),
+            (
+                format!("{tasks}.filter(|t| t.checked).map(|t| t.label)"),
+                vec![(tasks, watch(false, true, &["checked", "label"], &[]))],
+            ),
+            (
+                format!("{tasks}.filter(|t| !t.checked).count() == 0 && {status} != \"Done\""),
+                vec![
+                    (tasks, watch(false, true, &["checked"], &[])),
+                    (status, watch(true, false, &[], &[])),
+                ],
+            ),
+            (
+                format!("{tasks}.reduce(|n, t| if t.checked {{ n + 1 }} else {{ n }}, 0)"),
+                vec![(tasks, watch(false, true, &["checked"], &[]))],
+            ),
+            (format!("{tasks}.any(|t| t == #{{}})"), vec![(tasks, watch(true, true, &[], &[]))]),
+            (format!("{tags}.contains(\"a\")"), vec![(tags, watch(true, false, &[], &[]))]),
+            (
+                format!("{meta}.owner.email == \"a\""),
+                vec![(meta, watch(false, false, &[], &[&["owner", "email"]]))],
+            ),
+        ] {
+            let expected: Reads = read
+                .into_iter()
+                .map(|(value, watch)| (value.clone(), watch))
+                .collect();
+            assert_eq!(reads(&rhai, None), Some(expected), "{rhai}");
+        }
+        // The For each's item reads the fields of its list's entries.
+        let document = import("t.checked && !t.label.is_empty()", Some("t")).unwrap_or_default();
+        assert_eq!(
+            reads_document(&document, Some("t"), Some(tasks)),
+            Reads::from([(tasks.clone(), watch(false, false, &["checked", "label"], &[]))])
+        );
+        // Where the checker does not read the Rhai, each value whole.
+        let document = import(&format!("\"a\" in {status}"), None).unwrap_or_default();
+        assert_eq!(
+            reads_document(&document, None, None),
+            Reads::from([(status.clone(), watch(true, false, &[], &[]))])
+        );
+    }
+}
