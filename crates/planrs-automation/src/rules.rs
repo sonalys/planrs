@@ -209,11 +209,14 @@ const fn is_table_value(value: &ValueNode) -> bool {
 
 /// The schedule a header's timing names, as DR-0064 stores one.
 fn schedule(timing: &Timing) -> Schedule {
+    // A pattern and a date are read in a zone (DR-0064), UTC when the
+    // header names none (`FR-AUTO-176`); an interval in none until T3.
     let zone = timing.zone.clone();
+    let zoned = || Some(zone.clone().unwrap_or_else(|| "UTC".to_owned()));
     match &timing.when {
         When::Cron(pattern) => Schedule {
             cron: Some(pattern.clone()),
-            time_zone: zone,
+            time_zone: zoned(),
             ..Schedule::default()
         },
         When::Every(minutes) => Schedule {
@@ -223,7 +226,7 @@ fn schedule(timing: &Timing) -> Schedule {
         },
         When::At(local) => Schedule {
             at: Some(local.clone()),
-            time_zone: zone,
+            time_zone: zoned(),
             ..Schedule::default()
         },
     }

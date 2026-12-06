@@ -3727,3 +3727,439 @@ mod rules_tests {
         assert_eq!(unread(&json!({ "name": "x", "when": [] })), None);
     }
 }
+
+#[cfg(test)]
+mod worked_examples {
+    //! DR-0071's worked examples, rewritten against the real model from the
+    //! proof of concept's table test (branch `planrs-poc-scopes`,
+    //! `2e50b104`, `poc/tests.rs`): each stored as rules, each step a change
+    //! of the page and what the run came to, rule by rule.
+
+    use std::collections::BTreeMap;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const DOC: &str = "0190a000-0000-7000-8000-00000000d0c1";
+    const TASKS: &str = "0190a000-0000-7000-8000-0000000b10c1";
+    /// 2026-12-03 12:00 UTC.
+    const NOON: i64 = 1_796_299_200_000;
+
+    /// The page's properties: name, id, type.
+    const PROPERTIES: [(&str, &str, &str); 8] = [
+        ("Status", "0190a000-0000-7000-8000-00000000a001", "string"),
+        ("Completed", "0190a000-0000-7000-8000-00000000a002", "date"),
+        ("Progress", "0190a000-0000-7000-8000-00000000a003", "integer"),
+        ("Activity", "0190a000-0000-7000-8000-00000000a004", "string"),
+        ("Due", "0190a000-0000-7000-8000-00000000a005", "date"),
+        ("Log", "0190a000-0000-7000-8000-00000000a006", "list"),
+        ("Newly", "0190a000-0000-7000-8000-00000000a007", "integer"),
+        ("Flag", "0190a000-0000-7000-8000-00000000a008", "string"),
+    ];
+
+    fn node(name: &str, of: Option<&str>) -> String {
+        let of = of.map_or_else(String::new, |of| format!(" of=\"{of}\""));
+        if name == "Tasks" {
+            return format!("<value block=\"{TASKS}\" doc=\"{DOC}\"{of}/>");
+        }
+        let (_, id, _) = PROPERTIES.iter().find(|(named, ..)| *named == name).unwrap();
+        format!("<value doc=\"{DOC}\"{of} property=\"{id}\"/>")
+    }
+
+    /// A document of `text`, each `#Name` a value's node, `old(#Name)` (and
+    /// `added`, `removed`, `edited`) its change's.
+    fn doc(text: &str) -> String {
+        let mut xml = text
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;");
+        for name in ["Tasks"].into_iter().chain(PROPERTIES.iter().map(|(name, ..)| *name)) {
+            for of in ["old", "added", "removed", "edited"] {
+                xml = xml.replace(&format!("{of}(#{name})"), &node(name, Some(of)));
+            }
+            xml = xml.replace(&format!("#{name}"), &node(name, None));
+        }
+        format!("<expression v=\"1\">{xml}</expression>")
+    }
+
+    fn target(name: &str) -> Value {
+        let (_, id, _) = PROPERTIES.iter().find(|(named, ..)| *named == name).unwrap();
+        json!({ "value": { "doc": DOC, "property": id } })
+    }
+
+    /// `#Name = value` or `#Name += value` (an addition to a list).
+    fn write(line: &str) -> Value {
+        let (append, (name, value)) = match line.split_once(" += ") {
+            Some(split) => (true, split),
+            None => (false, line.split_once(" = ").unwrap()),
+        };
+        json!({
+            "kind": if append { "append" } else { "set" },
+            "target": target(name.trim_start_matches('#')),
+            "value": doc(value)
+        })
+    }
+
+    /// A rule: its header (none for a formula), its conditions, its writes.
+    fn rule(on: Option<&str>, conditions: &[&str], then: Vec<Value>) -> Value {
+        let mut rule = json!({
+            "if": conditions.iter().map(|condition| doc(condition)).collect::<Vec<_>>(),
+            "then": then
+        });
+        if let Some(on) = on {
+            rule["on"] = json!(doc(on));
+        }
+        rule
+    }
+
+    fn lookup(value: &planrs_richtext::expression::ValueNode) -> Lookup {
+        use planrs_richtext::expression::ValueAt;
+        match &value.at {
+            ValueAt::Block { block } if block == TASKS => Lookup::Found(checklist_handle(TASKS)),
+            ValueAt::Property { property } => PROPERTIES
+                .iter()
+                .find(|(_, id, _)| id == property)
+                .map_or(Lookup::Gone, |(name, _, ty)| {
+                    Lookup::Found(property_handle(name, None, &json!({ "type": ty })))
+                }),
+            _ => Lookup::Gone,
+        }
+    }
+
+    /// The page at one moment: its properties' values, its entries
+    /// (`id`, ticked, label).
+    #[derive(Clone, Default)]
+    struct Page {
+        properties: BTreeMap<&'static str, Value>,
+        entries: Vec<(&'static str, bool, &'static str)>,
+    }
+
+    impl Page {
+        fn with(&self, name: &'static str, value: Value) -> Self {
+            let mut page = self.clone();
+            page.properties.insert(name, value);
+            page
+        }
+
+        fn entries(&self, entries: &[(&'static str, bool, &'static str)]) -> Self {
+            Self {
+                entries: entries.to_vec(),
+                ..self.clone()
+            }
+        }
+
+        fn stored(&self) -> BTreeMap<Location, Value> {
+            let mut stored: BTreeMap<Location, Value> = self
+                .properties
+                .iter()
+                .map(|(name, value)| {
+                    let (_, _, ty) = PROPERTIES.iter().find(|(named, ..)| named == name).unwrap();
+                    (
+                        Location::property(None, (*name).to_owned()),
+                        json!({ "type": ty, "value": value }),
+                    )
+                })
+                .collect();
+            for (id, checked, label) in &self.entries {
+                stored.insert(Location::field(entry(id), "checked".to_owned()), json!(checked));
+                stored.insert(Location::field(entry(id), "label".to_owned()), json!(label));
+            }
+            stored
+        }
+
+        fn members(&self) -> Vec<BTreeMap<String, Slot>> {
+            self.entries
+                .iter()
+                .map(|(id, ..)| {
+                    let Handle::Object { fields, .. } = entry_handle(&entry(id)) else {
+                        unreachable!()
+                    };
+                    fields
+                })
+                .collect()
+        }
+    }
+
+    fn entry(id: &str) -> String {
+        format!("0190a000-0000-7000-8000-0000000e00{id}")
+    }
+
+    /// One step: the page before and after a change, or a schedule due.
+    enum Step {
+        Change(Page, Page),
+        Due(Page),
+    }
+
+    /// What a step came to, as the proof of concept's report prints it.
+    fn outcome(automation: &Automation, step: &Step) -> String {
+        let tasks = automation
+            .context
+            .iter()
+            .find(|(_, handle)| matches!(handle, Handle::List { .. }))
+            .map(|(name, _)| name.clone());
+        let lists = |page: &Page| -> Members {
+            tasks
+                .iter()
+                .map(|name| (name.clone(), page.members()))
+                .collect()
+        };
+        let (after, previous, before, fired) = match step {
+            Step::Change(was, is) => {
+                let stored = is.stored();
+                let old = was.stored();
+                let previous: BTreeMap<Location, Option<Value>> = stored
+                    .keys()
+                    .chain(old.keys())
+                    .filter(|location| stored.get(*location) != old.get(*location))
+                    .map(|location| (location.clone(), old.get(location).cloned()))
+                    .collect();
+                let fired = fired_in(automation, &stored, &previous, &lists(is), &lists(was));
+                (is, previous, lists(was), fired)
+            }
+            Step::Due(page) => (page, BTreeMap::new(), lists(page), Some(Fired::Schedule)),
+        };
+        let Some(fired) = fired else {
+            return "—".to_owned();
+        };
+        match run_in(automation, &after.stored(), &previous, &lists(after), &before, &fired, NOON) {
+            Err(failure) => {
+                let problem = &failure.problems[0];
+                let message = problem.message.lines().next().unwrap_or_default();
+                format!("failed: rule {}: {message}", problem.rule.unwrap_or(0) + 1)
+            }
+            Ok(Outcome::Rules { rules, .. }) => rules
+                .iter()
+                .map(|run| match run.skipped {
+                    Some(condition) => {
+                        format!("rule {} skipped (if {} is false)", run.rule + 1, condition + 1)
+                    }
+                    None if run.writes.is_empty() => format!("rule {} ran, wrote nothing", run.rule + 1),
+                    None => format!(
+                        "rule {} ran: {}",
+                        run.rule + 1,
+                        run.writes
+                            .iter()
+                            .map(|write| {
+                                let value = write.value.as_ref().map_or(Value::Null, |value| {
+                                    value.get("value").cloned().unwrap_or_else(|| value.clone())
+                                });
+                                let place = write.block.as_deref().map_or_else(String::new, |block| {
+                                    format!("entry {}.", &block[block.len() - 2..])
+                                });
+                                format!("{place}{} = {value}", write.property)
+                            })
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    ),
+                })
+                .collect::<Vec<_>>()
+                .join(" | "),
+            Ok(other) => format!("{other:?}"),
+        }
+    }
+
+    struct Case {
+        id: &'static str,
+        rules: Value,
+        steps: Vec<(Step, &'static str)>,
+    }
+
+    fn cases() -> Vec<Case> {
+        let open = Page::default()
+            .with("Status", json!("Open"))
+            .with("Activity", json!("Log"))
+            .with("Log", json!([]))
+            .entries(&[("01", false, "Write docs"), ("02", false, "Ship")]);
+        let one = open.entries(&[("01", true, "Write docs"), ("02", false, "Ship")]);
+        let both = open.entries(&[("01", true, "Write docs"), ("02", true, "Ship")]);
+        let done = both.with("Status", json!("Done"));
+        let added = done.entries(&[("01", true, "Write docs"), ("02", true, "Ship"), ("03", false, "Hotfix")]);
+        vec![
+            // 1. Close when done.
+            Case {
+                id: "1",
+                rules: json!([rule(
+                    Some("#Tasks.changed"),
+                    &["#Status != \"Done\" && #Tasks.all(|t| t.checked)"],
+                    vec![write("#Status = `Done`"), write("#Completed = today")]
+                )]),
+                steps: vec![
+                    (Step::Change(open.clone(), one.clone()), "rule 1 skipped (if 1 is false)"),
+                    (
+                        Step::Change(one.clone(), both.clone()),
+                        "rule 1 ran: Status = \"Done\"; Completed = \"2026-12-03\"",
+                    ),
+                    (Step::Change(done.clone(), done.with("Progress", json!(1))), "—"),
+                ],
+            },
+            // 2. Reopen when something new comes in.
+            Case {
+                id: "2",
+                rules: json!([rule(
+                    Some("#Tasks.changed"),
+                    &["#Status == \"Done\" && (added(#Tasks) || !#Tasks.all(|t| t.checked))"],
+                    vec![write("#Status = \"In progress\"")]
+                )]),
+                steps: vec![
+                    (Step::Change(done.clone(), added.clone()), "rule 1 ran: Status = \"In progress\""),
+                    (Step::Change(open.clone(), one.clone()), "rule 1 skipped (if 1 is false)"),
+                ],
+            },
+            // 3. Progress, a formula: it watches the ticks and the entries.
+            Case {
+                id: "3",
+                rules: json!([rule(
+                    None,
+                    &[],
+                    vec![write(
+                        "#Progress = if #Tasks { #Tasks.count(|t| t.checked) * 100 / #Tasks.count() } else { 0 }"
+                    )]
+                )]),
+                steps: vec![
+                    (Step::Change(open.clone(), one.clone()), "rule 1 ran: Progress = 50"),
+                    // `if #Tasks` reads the list whole for its truth, so a
+                    // label's change runs it too (reads.rs), writing what
+                    // Progress holds, which writes nothing (FR-AUTO-010).
+                    (
+                        Step::Change(one.clone(), one.entries(&[("01", true, "Docs v2"), ("02", false, "Ship")])),
+                        "rule 1 ran: Progress = 50",
+                    ),
+                    (Step::Change(both.clone(), open.entries(&[])), "rule 1 ran: Progress = 0"),
+                ],
+            },
+            // 4. A log of what was added and removed.
+            Case {
+                id: "4",
+                rules: json!([rule(
+                    Some("#Tasks.added, #Tasks.removed"),
+                    &[],
+                    vec![write(
+                        "#Activity = #Activity + \"\\nAdded: \" + added(#Tasks).map(|t| t.label).join(\", \") + \"\\nRemoved: \" + removed(#Tasks).map(|t| t.label).join(\", \")"
+                    )]
+                )]),
+                steps: vec![
+                    (
+                        Step::Change(done.clone(), added.clone()),
+                        "rule 1 ran: Activity = \"Log\\nAdded: Hotfix\\nRemoved: \"",
+                    ),
+                    (Step::Change(open.clone(), one.clone()), "—"),
+                ],
+            },
+            // 5. Overdue: on its date, and every day at midnight.
+            Case {
+                id: "5",
+                rules: json!([rule(
+                    Some("#Due.changed, schedule(\"0 0 * * *\")"),
+                    &["#Due < today && #Status != \"Done\""],
+                    vec![write("#Status = \"Overdue\"")]
+                )]),
+                steps: vec![
+                    (
+                        Step::Change(open.clone(), open.with("Due", json!("2026-12-24"))),
+                        "rule 1 skipped (if 1 is false)",
+                    ),
+                    (Step::Due(open.with("Due", json!("2026-12-01"))), "rule 1 ran: Status = \"Overdue\""),
+                ],
+            },
+            // 8b. Newly ticked, through an item read as it was: an entry the
+            // change added was not ticked before (the T1 review, item 3).
+            Case {
+                id: "8b",
+                rules: json!([rule(
+                    Some("#Tasks.checked.changed"),
+                    &[],
+                    vec![write("#Newly = #Tasks.count(|t| t.checked && !old(t.checked))")]
+                )]),
+                steps: vec![
+                    (Step::Change(open.clone(), one.clone()), "rule 1 ran: Newly = 1"),
+                    (
+                        Step::Change(
+                            one.clone(),
+                            one.entries(&[("01", true, "Write docs"), ("02", false, "Ship"), ("03", true, "Hotfix")]),
+                        ),
+                        "rule 1 ran: Newly = 1",
+                    ),
+                ],
+            },
+            // A For each writes each entry's field.
+            Case {
+                id: "for each",
+                rules: json!([{
+                    "on": doc("#Status.changed"),
+                    "if": [doc("#Status == \"Done\"")],
+                    "then": [{
+                        "kind": "for_each",
+                        "list": doc("#Tasks"),
+                        "item": "t",
+                        "then": [{
+                            "kind": "set",
+                            "target": { "item": { "field": "checked" } },
+                            "value": doc("true")
+                        }]
+                    }]
+                }]),
+                steps: vec![(
+                    Step::Change(open.clone(), open.with("Status", json!("Done"))),
+                    "rule 1 ran: entry 01.checked = true; entry 02.checked = true",
+                )],
+            },
+            // 11. Two rules adding to one list both add (FR-AUTO-197), each
+            // reading the one snapshot (FR-AUTO-172).
+            Case {
+                id: "11",
+                rules: json!([
+                    rule(Some("#Tasks.added"), &[], vec![write("#Log += `added`")]),
+                    rule(Some("#Tasks.changed"), &["#Log.count() == 0"], vec![write("#Log += `changed`")])
+                ]),
+                steps: vec![(
+                    Step::Change(done.clone(), added.clone()),
+                    "rule 1 ran: Log = [\"added\"] | rule 2 ran: Log = [\"added\",\"changed\"]",
+                )],
+            },
+            // All or nothing (FR-AUTO-173): the second rule fails, so the
+            // run writes nothing, and says which rule and why.
+            Case {
+                id: "all or nothing",
+                rules: json!([
+                    rule(Some("#Tasks.changed"), &[], vec![write("#Status = `Doing`")]),
+                    rule(Some("#Tasks.checked.changed"), &[], vec![write("#Progress = [1].reduce(|a, b| a / 0, 1)")])
+                ]),
+                steps: vec![(Step::Change(open.clone(), one.clone()), "failed: rule 2: Division by zero: 1 / 0")],
+            },
+        ]
+    }
+
+    // FR-AUTO-158, FR-AUTO-163–FR-AUTO-165, FR-AUTO-167, FR-AUTO-171–
+    // FR-AUTO-173, FR-AUTO-183, FR-AUTO-197, FR-AUTO-202
+    #[test]
+    fn the_worked_examples_come_to_what_the_design_says() {
+        let mut failures = Vec::new();
+        for case in cases() {
+            let stored = json!({ "name": case.id, "rules": case.rules });
+            let automation = match parse_with(&stored, DOC, &lookup) {
+                Ok(automation) => automation,
+                Err(error) => {
+                    failures.push(format!("{}: not read: {error}", case.id));
+                    continue;
+                }
+            };
+            if let Err(problems) = analyze(&automation) {
+                failures.push(format!("{}: refused: {problems:?}", case.id));
+                continue;
+            }
+            for (number, (step, expected)) in case.steps.iter().enumerate() {
+                let got = outcome(&automation, step);
+                if got != *expected {
+                    failures.push(format!(
+                        "{} step {}: expected {expected:?}, got {got:?}",
+                        case.id,
+                        number + 1
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+}
