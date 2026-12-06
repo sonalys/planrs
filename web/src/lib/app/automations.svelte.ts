@@ -1,9 +1,9 @@
 import { tick } from 'svelte'
 import {
   analyzeAutomation,
+  automationNextRun,
   checkExpression,
   completeExpression,
-  automationNextRun,
   errorText,
   scheduleNextRuns,
 } from '@/lib/api/wasm'
@@ -13,28 +13,40 @@ import {
   type AutomationProblem,
   type AutomationReport,
   type AutomationServerStatus,
+  automationFromDraft,
   type Checked,
   type Completion,
   type DslType,
-  type SchedulePreview,
-  type ScheduleTrigger,
-  automationFromDraft,
   draftFromAutomation,
   draftReport,
+  handleType,
+  hasRules,
   newAutomationDraft,
   parseAutomations,
+  type SchedulePreview,
+  type ScheduleTrigger,
 } from '@/lib/models/automations'
 import { uuidv7 } from '@/lib/models/ids'
-import { guardUnload } from '@/lib/utils/unloadGuard'
+import {
+  automationFromRulesDraft,
+  newRulesDraft,
+  type RulesDraft,
+  rulesDraftFromAutomation,
+} from '@/lib/models/rulesDraft'
 import type { AutomationsRoute } from '@/lib/navigation/router'
+import { guardUnload } from '@/lib/utils/unloadGuard'
 import { accessState, requireLocalWrite } from './access.svelte'
 // FR-AUTO-044: automations that use other documents run beside the writes
 // that trigger them.
 import './automationRunner'
+import { automationValuesFor, tellAutomationValues } from './automationHandles'
 import { connectionState } from './connection.svelte'
 import { noticesState } from './notices.svelte'
-import { automationValuesFor, tellAutomationValues } from './automationHandles'
-import { pageDocumentState, refreshSnapshot, sendPageUpdate } from './pageDocument.svelte'
+import {
+  pageDocumentState,
+  refreshSnapshot,
+  sendPageUpdate,
+} from './pageDocument.svelte'
 import { pushCurrentRoute, routingState } from './routing.svelte'
 
 /**
@@ -47,6 +59,11 @@ class AutomationsState {
   pageId = $state<string | null>(null)
   /** The automation being edited; `null` shows the list. */
   draft = $state<AutomationDraft | null>(null)
+  /**
+   * The automation with rules being edited (DR-0074 package P3), in place
+   * of `draft`; `null` when none is.
+   */
+  rules = $state<RulesDraft | null>(null)
   /** Whether the draft is a new automation. */
   creating = $state(false)
   /** What the server says of each scheduled automation, by id. */
@@ -62,7 +79,11 @@ export const automationsState = new AutomationsState()
  */
 const unsaved = new Map<string, AutomationDraft>()
 
-function unsavedKey(pageId: string | null, draft: AutomationDraft | null, creating: boolean): string {
+function unsavedKey(
+  pageId: string | null,
+  draft: AutomationDraft | null,
+  creating: boolean,
+): string {
   return `${pageId ?? ''}:${creating ? 'new' : (draft?.id ?? '')}`
 }
 
@@ -73,7 +94,11 @@ export function hasUnsavedChanges(id: string): boolean {
 
 /** The editor tells what it holds: the changed draft, or `null` when none. */
 export function keepUnsaved(edited: AutomationDraft | null): void {
-  const key = unsavedKey(automationsState.pageId, automationsState.draft, automationsState.creating)
+  const key = unsavedKey(
+    automationsState.pageId,
+    automationsState.draft,
+    automationsState.creating,
+  )
   if (edited) unsaved.set(key, edited)
   else unsaved.delete(key)
 }
@@ -87,7 +112,11 @@ export function keptDraft(): AutomationDraft | null {
   if (!automationsState.draft) return null
   return (
     unsaved.get(
-      unsavedKey(automationsState.pageId, automationsState.draft, automationsState.creating),
+      unsavedKey(
+        automationsState.pageId,
+        automationsState.draft,
+        automationsState.creating,
+      ),
     ) ?? null
   )
 }
@@ -170,7 +199,12 @@ export function checkExpressionOf(
 ): Checked {
   try {
     return JSON.parse(
-      checkExpression(expression, JSON.stringify(env), JSON.stringify(expected), call),
+      checkExpression(
+        expression,
+        JSON.stringify(env),
+        JSON.stringify(expected),
+        call,
+      ),
     ) as Checked
   } catch (error) {
     return {
@@ -178,7 +212,12 @@ export function checkExpressionOf(
       type_name: 'anything',
       understood: false,
       diagnostics: [
-        { from: 0, to: expression.length, severity: 'error', message: errorText(error) },
+        {
+          from: 0,
+          to: expression.length,
+          severity: 'error',
+          message: errorText(error),
+        },
       ],
     }
   }
@@ -193,7 +232,12 @@ export function completeExpressionOf(
 ): Completion[] {
   try {
     return JSON.parse(
-      completeExpression(expression, cursor, JSON.stringify(env), JSON.stringify(expected)),
+      completeExpression(
+        expression,
+        cursor,
+        JSON.stringify(env),
+        JSON.stringify(expected),
+      ),
     ) as Completion[]
   } catch {
     return []
@@ -228,13 +272,17 @@ export function reportForDraft(draft: AutomationDraft): AutomationReport {
   }))
   return draftReport(
     draft,
-    conflicts.length === 0 ? report : { ...report, problems: [...report.problems, ...conflicts] },
+    conflicts.length === 0
+      ? report
+      : { ...report, problems: [...report.problems, ...conflicts] },
   )
 }
 
 /** Whether the automations page belongs to the page that is open. */
 export function automationsShown(): boolean {
-  return automationsState.open && automationsState.pageId === routingState.selectedId
+  return (
+    automationsState.open && automationsState.pageId === routingState.selectedId
+  )
 }
 
 /** What the automations page shows, as its route; `null` when it is not shown. */
@@ -242,7 +290,9 @@ export function automationsRoute(): AutomationsRoute | null {
   if (!automationsShown()) return null
   const draft = automationsState.draft
   if (!draft) return { view: 'list' }
-  return automationsState.creating ? { view: 'new' } : { view: 'edit', id: draft.id }
+  return automationsState.creating
+    ? { view: 'new' }
+    : { view: 'edit', id: draft.id }
 }
 
 /** Whether the member may change the open page's automations (FR-AUTO-033). */
@@ -261,6 +311,7 @@ export function showAutomations(route: AutomationsRoute | null): void {
     automationsState.open = false
     automationsState.pageId = null
     automationsState.draft = null
+    automationsState.rules = null
     automationsState.creating = false
     automationsState.serverStatus = {}
     return
@@ -271,11 +322,19 @@ export function showAutomations(route: AutomationsRoute | null): void {
     automationsState.open = true
     automationsState.pageId = pageId
     automationsState.draft = null
+    automationsState.rules = null
     automationsState.creating = false
     automationsState.serverStatus = {}
     void loadServerStatus()
   }
   pruneUnsaved(pageId)
+  if (route.view === 'new' && canEditAutomations() && rulesEditorOn()) {
+    if (automationsState.rules && automationsState.creating) return
+    automationsState.draft = null
+    automationsState.rules = newRulesDraft(uuidv7())
+    automationsState.creating = true
+    return
+  }
   if (route.view === 'new' && canEditAutomations()) {
     if (automationsState.draft && automationsState.creating) return
     const kept = unsaved.get(`${pageId ?? ''}:new`) ?? null
@@ -284,13 +343,30 @@ export function showAutomations(route: AutomationsRoute | null): void {
     return
   }
   const found =
-    route.view === 'edit' ? pageAutomations().find((entry) => entry.id === route.id) : null
+    route.view === 'edit'
+      ? pageAutomations().find((entry) => entry.id === route.id)
+      : null
   if (!found) {
     automationsState.draft = null
+    automationsState.rules = null
     automationsState.creating = false
     return
   }
-  if (automationsState.draft?.id === found.id && !automationsState.creating) return
+  // DR-0074 package P3: one stored with rules opens in the rules editor.
+  if (hasRules(found.automation)) {
+    if (automationsState.rules?.id === found.id && !automationsState.creating)
+      return
+    automationsState.draft = null
+    automationsState.rules = rulesDraftFromAutomation(
+      found.id,
+      found.automation,
+    )
+    automationsState.creating = false
+    return
+  }
+  if (automationsState.draft?.id === found.id && !automationsState.creating)
+    return
+  automationsState.rules = null
   automationsState.draft = draftFromAutomation(found.id, found.automation)
   automationsState.creating = false
 }
@@ -313,7 +389,9 @@ export function openAutomations(): void {
 export function closeAutomations(): void {
   go(null)
   void tick().then(() =>
-    document.querySelector<HTMLElement>('.topbar button[aria-label="Automations"]')?.focus(),
+    document
+      .querySelector<HTMLElement>('.topbar button[aria-label="Automations"]')
+      ?.focus(),
   )
 }
 
@@ -336,7 +414,9 @@ export function closeEditor(): void {
   go({ view: 'list' })
 }
 
-function write(change: (crdt: NonNullable<typeof pageDocumentState.crdt>) => Uint8Array): boolean {
+function write(
+  change: (crdt: NonNullable<typeof pageDocumentState.crdt>) => Uint8Array,
+): boolean {
   // Only the page whose automations are shown is written.
   if (automationsState.pageId !== routingState.selectedId) return false
   if (!requireLocalWrite()) return false
@@ -362,9 +442,93 @@ function write(change: (crdt: NonNullable<typeof pageDocumentState.crdt>) => Uin
 export function saveDraft(draft: AutomationDraft): boolean {
   if (reportForDraft(draft).problems.length > 0) return false
   const automation = automationFromDraft(draft)
-  const saved = write((crdt) => crdt.setAutomation(draft.id, JSON.stringify(automation)))
+  const saved = write((crdt) =>
+    crdt.setAutomation(draft.id, JSON.stringify(automation)),
+  )
   if (saved) {
     keepUnsaved(null)
+    go({ view: 'list' })
+    void loadServerStatus()
+  }
+  return saved
+}
+
+/**
+ * DR-0074 package P3: the rules editor, a developer's preview until the
+ * flip (P4). It is offered in development builds only, and holds new
+ * automations while its switch, kept on this device, is on.
+ */
+const RULES_EDITOR_KEY = 'planrs.rulesEditor'
+
+class RulesEditorSwitch {
+  on = $state(readRulesEditorSwitch())
+}
+
+function readRulesEditorSwitch(): boolean {
+  if (!import.meta.env.DEV || typeof localStorage === 'undefined') return false
+  try {
+    return localStorage.getItem(RULES_EDITOR_KEY) === 'on'
+  } catch {
+    return false
+  }
+}
+
+const rulesEditorSwitch = new RulesEditorSwitch()
+
+/** Whether the rules editor's switch is offered: development builds only. */
+export function rulesEditorOffered(): boolean {
+  return import.meta.env.DEV
+}
+
+/** Whether new automations open in the rules editor. */
+export function rulesEditorOn(): boolean {
+  return rulesEditorOffered() && rulesEditorSwitch.on
+}
+
+export function setRulesEditor(on: boolean): void {
+  if (!rulesEditorOffered()) return
+  rulesEditorSwitch.on = on
+  try {
+    if (on) localStorage.setItem(RULES_EDITOR_KEY, 'on')
+    else localStorage.removeItem(RULES_EDITOR_KEY)
+  } catch {
+    // Kept for this session only.
+  }
+}
+
+/** What the core says of a rules draft, as it would be stored. */
+export function reportForRules(draft: RulesDraft): AutomationReport {
+  return reportFor(automationFromRulesDraft(draft))
+}
+
+/**
+ * The types and names a rules draft's fields are checked with: each value
+ * its nodes name, by its generated name, as the core resolves it on the
+ * open page (DR-0074 decision 9).
+ */
+export function rulesContext(draft: RulesDraft): {
+  env: Record<string, DslType>
+  labels: Record<string, string>
+} {
+  const { handles, labels } = automationValuesFor(
+    automationFromRulesDraft(draft),
+    routingState.selectedId ?? '',
+  )
+  const env: Record<string, DslType> = {}
+  for (const [name, handle] of Object.entries(handles))
+    env[name] = handleType(handle)
+  return { env, labels }
+}
+
+/** Saves a rules draft; the core refuses what does not read (DR-0074 package P3). */
+export function saveRules(draft: RulesDraft): boolean {
+  if (draft.name.trim() === '' || reportForRules(draft).problems.length > 0)
+    return false
+  const automation = automationFromRulesDraft(draft)
+  const saved = write((crdt) =>
+    crdt.setAutomation(draft.id, JSON.stringify(automation)),
+  )
+  if (saved) {
     go({ view: 'list' })
     void loadServerStatus()
   }
@@ -394,7 +558,9 @@ export function setAutomationEnabled(id: string, enabled: boolean): boolean {
  */
 export function previewSchedule(trigger: ScheduleTrigger): SchedulePreview {
   try {
-    const result = JSON.parse(scheduleNextRuns(JSON.stringify(trigger), Date.now(), 5)) as {
+    const result = JSON.parse(
+      scheduleNextRuns(JSON.stringify(trigger), Date.now(), 5),
+    ) as {
       next?: number[]
       error?: string
     }
@@ -425,7 +591,9 @@ export function nextRunAfter(
     const result = JSON.parse(
       automationNextRun(JSON.stringify(automation), ms(anchor), ms(due), now),
     ) as { next?: number | null }
-    return typeof result.next === 'number' ? new Date(result.next).toISOString() : null
+    return typeof result.next === 'number'
+      ? new Date(result.next).toISOString()
+      : null
   } catch {
     return null
   }
@@ -439,15 +607,19 @@ export async function loadServerStatus(): Promise<void> {
   const pageId = routingState.selectedId
   if (!pageId || !connectionState.connectionOnline) return
   try {
-    const response = await fetch(`/api/documents/${encodeURIComponent(pageId)}/automations`, {
-      credentials: 'include',
-    })
+    const response = await fetch(
+      `/api/documents/${encodeURIComponent(pageId)}/automations`,
+      {
+        credentials: 'include',
+      },
+    )
     if (!response.ok) return
     const statuses = (await response.json()) as unknown
     if (!Array.isArray(statuses) || routingState.selectedId !== pageId) return
     const byId: Record<string, AutomationServerStatus> = {}
     for (const status of statuses as AutomationServerStatus[]) {
-      if (status && typeof status.automation === 'string') byId[status.automation] = status
+      if (status && typeof status.automation === 'string')
+        byId[status.automation] = status
     }
     automationsState.serverStatus = byId
   } catch {
