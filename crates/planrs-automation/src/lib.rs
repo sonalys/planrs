@@ -4435,6 +4435,64 @@ mod worked_examples {
                     ),
                 ],
             },
+            // 8c. An item that carries what it was is compared, found, made
+            // unique, and written as text as it is now (FR-AUTO-221).
+            Case {
+                id: "8c",
+                rules: json!([rule(
+                    Some("#Tasks.checked.changed"),
+                    &[],
+                    &[write(
+                        "#Flag = text(#Tasks.unique().count()) \
+                         + \" \" + text(#Tasks.has(#{ checked: false, label: \"Same\" })) \
+                         + \" \" + text(#Tasks.find(|t| t.label == \"Ship\") == #{ checked: true, label: \"Ship\" }) \
+                         + \" \" + text(#Tasks.count(|t| old(t.checked))) \
+                         + \" \" + text(#Tasks.find(|t| t.label == \"Ship\"))"
+                    )]
+                )]),
+                steps: vec![(
+                    Step::Change(
+                        open.entries(&[
+                            ("01", true, "Same"),
+                            ("02", false, "Same"),
+                            ("03", false, "Ship"),
+                        ]),
+                        open.entries(&[
+                            ("01", false, "Same"),
+                            ("02", false, "Same"),
+                            ("03", true, "Ship"),
+                        ]),
+                    ),
+                    r#"rule 1 ran: Flag = "2 true true 1 #{\"checked\": true, \"label\": \"Ship\"}""#,
+                )],
+            },
+            // 8d. A For each's item likewise (FR-AUTO-221), and as it was
+            // (FR-AUTO-167).
+            Case {
+                id: "8d",
+                rules: json!([{
+                    "on": doc("#Tasks.checked.changed"),
+                    "if": [],
+                    "then": [{
+                        "kind": "for_each",
+                        "list": doc("#Tasks"),
+                        "item": "t",
+                        "then": [{
+                            "kind": "set",
+                            "target": { "item": { "field": "label" } },
+                            "value": "<expression v=\"1\">text(<item field=\"checked\" of=\"old\"/>) \
+                                      + &quot; &quot; + text(t == #{ checked: <item field=\"checked\"/>, \
+                                      label: <item field=\"label\"/> }) + &quot; &quot; + text(t)</expression>"
+                        }]
+                    }]
+                }]),
+                steps: vec![(
+                    Step::Change(open.clone(), one.clone()),
+                    "rule 1 ran: \
+                     entry 01.label = \"false true #{\\\"checked\\\": true, \\\"label\\\": \\\"Write docs\\\"}\"; \
+                     entry 02.label = \"false true #{\\\"checked\\\": false, \\\"label\\\": \\\"Ship\\\"}\"",
+                )],
+            },
             // A For each writes each entry's field.
             Case {
                 id: "for each",
@@ -4651,7 +4709,7 @@ mod worked_examples {
     }
 
     // FR-AUTO-158, FR-AUTO-163–FR-AUTO-165, FR-AUTO-167, FR-AUTO-171–
-    // FR-AUTO-173, FR-AUTO-183, FR-AUTO-197, FR-AUTO-202
+    // FR-AUTO-173, FR-AUTO-183, FR-AUTO-197, FR-AUTO-202, FR-AUTO-221
     #[test]
     fn the_worked_examples_come_to_what_the_design_says() {
         let mut failures = Vec::new();

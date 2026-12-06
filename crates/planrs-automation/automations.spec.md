@@ -1300,9 +1300,18 @@ each carries a note naming that package, and until then stands as written:
   *Package T1 reads `old(item.field)` on the checker's tree, for an item
   of a lambda or of the For each whose list comes from `#X` or
   `edited(#X)` (kept by a list function that keeps its items), types it as
-  the field, and runs it as the item's hidden old field
-  (`item._old.field`); the run gives each item that field, nothing for an
-  entry the change added, with package P2 (DR-0074's E4a, with T2).*
+  the field, and runs it as `__old_of(item).field`; the run keeps what
+  each item was beside the item, nothing for an entry the change added,
+  with package P2 (DR-0074's E4a, with T2), each item naming it by a tag
+  no expression reads (package P2c, `FR-AUTO-221`).*
+- **FR-AUTO-221** (DR-0071, DR-0074) When an expression compares, looks
+  for, keeps one of equal, or writes as text an item whose fields
+  `old(item.field)` reads as they were (`FR-AUTO-167`), the system shall
+  read the item by its fields as they are, as it reads an item that
+  carries nothing of what it was.
+  *Package P2c keeps what an item was out of the item: `==`, `!=`, `has`,
+  `contains`, `unique`, and `text` see its fields alone, and
+  `old(item.field)` reads the field as its type (a date as a time).*
 - **FR-AUTO-168** (DR-0071) When `old(item.field)` reads an item
   of `added(#X)`, of `removed(#X)`, or of any other list, the system shall
   refuse it at the call.
@@ -1948,8 +1957,10 @@ by their installation's alias.
   `FR-AUTO-165` typed, a table's `added` and `removed` included),
   `an_items_field_is_read_as_it_was` (`FR-AUTO-167` read on the checker's
   tree through lambdas, `edited(#X)`, list functions that keep their
-  items, and the For each's `item` node; run as `item._old.field` through
-  the engine; `item._old` written by hand refused; the For each's item
+  items, and the For each's `item` node; run as `__old_of(item).field`
+  through the engine, an old date read as a time and an item that carries
+  nothing read as nothing; `item._old`, `item.__old`, and `__old_of`
+  written by hand refused; the For each's item
   spelled `old(t.checked)` in text refused, `FR-AUTO-213`),
   `a_removed_item_is_never_written` (`FR-AUTO-169`: what `Rule::item_write`
   tells), and `the_change_is_offered_only_in_scope` (`FR-AUTO-170`: the
@@ -1969,7 +1980,14 @@ by their installation's alias.
   `FR-AUTO-163`–`FR-AUTO-165` and `FR-AUTO-167` (the change's values and an
   item as it was, `the_worked_examples_come_to_what_the_design_says`:
   examples 2, 4, and 8b, an entry the change added reading `old` as
-  nothing), `FR-AUTO-171`–`FR-AUTO-173`, `FR-AUTO-197`, and `FR-AUTO-202`
+  nothing), `FR-AUTO-221` (the same table test, with package P2c: examples
+  8c and 8d, the items of a rule scoped to a checklist and a For each's
+  item compared with `==`, found with `has`, made unique, and written as
+  text by their fields alone;
+  `past_the_most_items_that_carry_what_they_were_one_was_nothing` in
+  `src/dsl/service/scope.rs`: 32,767 items carry what they were, on the
+  server as in the browser, one more reads it as nothing, and unbinding
+  frees their room), `FR-AUTO-171`–`FR-AUTO-173`, `FR-AUTO-197`, and `FR-AUTO-202`
   (the same table test: matching rules once, in order, one snapshot, all
   or nothing, two additions to one list, reports by rule;
   `rules_run_on_a_change_and_on_a_schedule` in `src/crdt.rs`),
@@ -2001,7 +2019,7 @@ by their installation's alias.
   DR-0071, except those packages T1 and P2 accepted, above) — tests to come
   with the record's packages. The table test: `the_worked_examples_come_to_what_the_design_says`
   in the crate's `src/lib.rs` (`mod worked_examples`, with package P2:
-  examples 1–5, 7, 8b, and 11, a For each, all or nothing, and the
+  examples 1–5, 7, 8b–8d, and 11, a For each, all or nothing, and the
   refusals the model holds; 6 waits for T3b, and 8 with refusals R8 and
   R11 for DR-0060 stage 3), the proof of concept's worked examples (1–9,
   8b, 10a, 10b, and 11–15) and refusals (each automation, its changes and
