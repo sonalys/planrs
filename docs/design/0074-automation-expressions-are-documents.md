@@ -95,7 +95,7 @@ the user approved it:
 
 The behavior is specified in
 [`automations.spec.md`](../../crates/planrs-automation/automations.spec.md)
-(`FR-AUTO-206`–`FR-AUTO-215`, proposed, and notes on the requirements they
+(`FR-AUTO-206`–`FR-AUTO-220`, proposed, and notes on the requirements they
 change).
 
 ## Decision
@@ -290,8 +290,13 @@ completer, the header's grammar, and the runner read, with a span map:
   just before `#Status`, `1` just after it, a `column` not right after a
   `.`) generates a longer name, or no chip, and is a problem at the node
   (`FR-AUTO-212`). An `item` generates plain names, which the scanner does
-  not report: it must lie in code and be joined to no name beside it. The
-  scanner checks; it no longer derives.
+  not report: it must lie in code and be joined to no name beside it.
+- **What the scanner still does.** It no longer derives; it checks, on
+  the generated Rhai, as it checked the stored text: the two-way rule
+  above, a schedule called anywhere but a header (`FR-AUTO-157`), and a
+  call of `old` not written around a value alone, or a function's
+  parameter or a For each's item named as a chip (`FR-AUTO-114`); and it
+  reads pasted Rhai for import (decision 6).
 - **What stays on the generated Rhai.** `to_run`'s rewrites (`truthy(…)`,
   a `sum`'s zero, a plugin call) and DR-0071's hidden names run on the
   generated Rhai, and their own map of edits composes with the span map, so
@@ -324,6 +329,9 @@ document by the scanner of DR-0070, extended with what it lifts:
   `<item>.label`, or `<item>.<column chip>` in code an `item`, and
   `old(` around one an `item` with `of="old"`;
 - everything else stays code text, nothing rewritten;
+- text holding a character XML 1.0 forbids is refused, not stripped: the
+  paste changes nothing and says why (`FR-AUTO-220`), so what the writer
+  sees is what would be stored;
 - asked for a template (the field's switch back to text, `FR-AUTO-121`),
   a script that is one string literal or one template becomes a
   `template`: its text unescaped, each `${…}` holding a value alone (or
@@ -383,8 +391,9 @@ generalised; `FR-AUTO-214`).
   DR-0069's decorations).
 - **Copy and paste.** Copying writes the generated Rhai of the selection as
   plain text and the document fragment for planrs; pasting a fragment
-  inserts its nodes as they are (`FR-AUTO-117`'s chip keeps its page),
-  and pasting plain text imports it (decision 6).
+  inserts its nodes as they are (`FR-AUTO-219`; `FR-AUTO-117`'s chip
+  keeps its page), and pasting plain text imports it (decision 6,
+  `FR-AUTO-209`), refusing a character XML forbids (`FR-AUTO-220`).
 - **Loading never rewrites.** The field opens a document as it is stored:
   as text when it is a `template`, as an expression otherwise
   (`FR-AUTO-120`), with no reading back.
@@ -513,7 +522,7 @@ freezes the expression format (its manifest append-only) and raises the
 wire version. DR-0070's packages 3–5 and DR-0071's T4, which build the
 editor of shape 2, come after E4.
 
-- **E0** — this record, `FR-AUTO-206`–`FR-AUTO-215` proposed, the notes
+- **E0** — this record, `FR-AUTO-206`–`FR-AUTO-220` proposed, the notes
   on the requirements they change, and the index rows.
 - **E1 the format and its Rhai** (dark; independent of DR-0071's L2) —
   in `planrs-richtext`: the XML layer factored out of `xml.rs` (the
@@ -529,14 +538,17 @@ editor of shape 2, come after E4.
   the exact-range rule (a node just after and just before a name
   character, a `column` after and not after a `.`, a node in a `${…}`, in
   a string, and in a comment, and text spelling each node).
-  Accepts no requirement; its tests are evidence. It deletes the Rust
-  spike (`document_spike.rs`).
+  It may land before DR-0068's package 5 makes the rich-text manifest
+  append-only, provided its `xml.rs` refactor changes the output of no
+  rich-text fixture, which the manifest check (`scripts/check-fixtures.sh`
+  under `make spec-check`) proves. Accepts no requirement; its tests are
+  evidence. It deletes the Rust spike (`document_spike.rs`), whose cases
+  its own tests take over.
 - **E2 the crate on documents** (dark) — check, complete, and run from a
-  document, problems and run errors in positions (decision 9), the
-  derived values from nodes, run errors through decision 9's four steps
-  (tested over several lines, with non-ASCII text, and after a `to_run`
-  edit), the canonical document returned when it differs, and the WASM
-  exports (`expressionFromPm`,
+  document, problems in positions, the derived values from nodes, run
+  errors through decision 9's four steps (tested over several lines, with
+  non-ASCII text, and after a `to_run` edit), the canonical document
+  returned when it differs, and the WASM exports (`expressionFromPm`,
   `expressionToPm`, `checkExpressionDocument`,
   `completeExpressionDocument`, `importExpression`). Nothing is stored as
   a document: shape 1's text is checked and run as before. Accepts no
@@ -548,9 +560,11 @@ editor of shape 2, come after E4.
   expression is imported when loaded and generated when saved, the old
   round trip kept at the field's edge for shape 1 until DR-0070's package 6
   removes shape 1. Shape 1 names values by variables, not chips, so `#`
-  waits for DR-0070's package 3. Accepts `FR-AUTO-209`, `FR-AUTO-210`,
-  `FR-AUTO-214`;
-  changes `FR-AUTO-107`, `FR-AUTO-109`, `FR-AUTO-110`.
+  waits for DR-0070's package 3. It deletes the web spike
+  (`expressionDocument.spike.test.ts`), whose checks its own tests take
+  over. Accepts `FR-AUTO-209`, `FR-AUTO-210`, `FR-AUTO-214`,
+  `FR-AUTO-219`, `FR-AUTO-220`; changes `FR-AUTO-107`, `FR-AUTO-109`,
+  `FR-AUTO-110`.
 - **E4 shape 2** (one package with DR-0070's package 2 and DR-0071's T2)
   — the core reads, checks, runs, and stores shape 2: T2's rules and runs,
   each part of a rule a document, targets as their node's attributes, and
@@ -561,17 +575,19 @@ editor of shape 2, come after E4.
   runs, and saves as shape 1, through E3's import and generation. A new
   automation is created as shape 2 from DR-0070's package 3, when the
   editor can name a value in it, and as shape 1 until then. Accepts
-  `FR-AUTO-206`, `FR-AUTO-207`, `FR-AUTO-208`, `FR-AUTO-211`,
-  `FR-AUTO-212`, `FR-AUTO-213`, `FR-AUTO-215`; changes `FR-AUTO-112`, `FR-AUTO-113`, `FR-AUTO-114`,
-  `FR-AUTO-122`, `FR-AUTO-123`, `FR-AUTO-150`, `FR-AUTO-152`,
-  `FR-AUTO-174`; replaces `FR-AUTO-124` by `FR-AUTO-211`.
+  `FR-AUTO-206`–`FR-AUTO-208`, `FR-AUTO-211`–`FR-AUTO-213`,
+  `FR-AUTO-215`, `FR-AUTO-217`, `FR-AUTO-218`; changes `FR-AUTO-112`,
+  `FR-AUTO-113`, `FR-AUTO-114`, `FR-AUTO-122`, `FR-AUTO-123`,
+  `FR-AUTO-150`, `FR-AUTO-152`, `FR-AUTO-174`; replaces `FR-AUTO-124` by
+  `FR-AUTO-211`.
 - **After E4** — DR-0071's T3 and T3b; DR-0070's package 3 (`#` inserts
   a `value` node; a new automation is created as shape 2), package 4
   (targets pick values, stored as their node's attributes), and package 5
   (a text value is a `template`; the switch is generation one way and
   import the other), and DR-0071's T4 (rule cards whose fields bind
-  documents). These change `FR-AUTO-116`, `FR-AUTO-117`, `FR-AUTO-120`,
-  and `FR-AUTO-121` as their notes say.
+  documents). DR-0070's package 5 accepts `FR-AUTO-216`; these change
+  `FR-AUTO-116`, `FR-AUTO-117`, `FR-AUTO-120`, and `FR-AUTO-121` as their
+  notes say.
 - **Last, DR-0070's package 6 with DR-0071's T5** — shape 1 and its text
   path removed from Rust and the web (E3's import on loading and
   generation on saving included), what is still stored as shape 1 reset
@@ -671,7 +687,8 @@ The design holds; nothing the spike found asks for another one.
   'pre'` keeps spaces, tabs, line breaks, and the carriage return. The
   editor's positions are the Rust spike's: the chips at 10 and 17, the
   `code` at 32 holding seven positions, the column at 37, the template's
-  content 40; the condition's nodes at 1, 6, 11, 22, and 39. Text inserted
+  content 38 (40 with its two edges); the condition's nodes at 1, 6, 11,
+  22, and 39. Text inserted
   after a node, with a line break, and a node deleted whole write back as
   the format.
 - **Limits.** 64 values and 136 bytes of text (`[#P, #P, …].count()`)
