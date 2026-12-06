@@ -5480,7 +5480,8 @@ progress.image-upload-spinner:indeterminate::-moz-progress-bar {
 }
 
 .rich-text-content .user-mention,
-.expression-text .user-mention {
+.expression-text .user-mention,
+.expression-text .expression-chip {
   padding: 0 3px;
   border-radius: 3px;
   background: var(--accent-soft);
@@ -9426,6 +9427,47 @@ button.automation-add:hover:not(:disabled) {
 }
 
 .expression-mark-error {
+  text-decoration: underline wavy var(--bad);
+}
+
+/* DR-0074: a text value's block, and its code drawn read-only between the
+   `${` and `}` it is written in. */
+.expression-text .expression-template {
+  margin: 0;
+}
+
+.expression-text .expression-code {
+  border-radius: 3px;
+  background: var(--accent-soft);
+  font-family: var(--mono);
+}
+
+.expression-text .expression-code::before {
+  content: "${";
+  color: var(--muted);
+}
+
+.expression-text .expression-code::after {
+  content: "}";
+  color: var(--muted);
+}
+
+/* Something missing at the end: a mark of its own, a dotted line where it
+   is wanted (not colour alone), with no text. */
+.expression-end-mark {
+  display: inline-block;
+  inline-size: 0.75em;
+  block-size: 1em;
+  vertical-align: text-bottom;
+  border-block-end: 2px dotted var(--bad);
+}
+
+.expression-end-mark.expression-mark-warning {
+  border-block-end-color: var(--muted);
+}
+
+/* A limit (FR-AUTO-211): the whole field is wrong, underlined whole. */
+.expression-text.expression-whole-error {
   text-decoration: underline wavy var(--bad);
 }
 

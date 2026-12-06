@@ -549,7 +549,7 @@ export function createExpressionDocumentEditor(
       },
     },
     onUpdate: ({ transaction }) => {
-      if (transaction.getMeta(EXTERNAL)) return
+      if (!transaction.docChanged || transaction.getMeta(EXTERNAL)) return
       options.onChange()
     },
     onSelectionUpdate: ({ transaction }) => {
