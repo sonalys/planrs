@@ -9,3 +9,9 @@ web/src/lib/api/wire.vectors.json linguist-generated=true
 # crates/planrs-richtext/tests/fixtures.rs and hashed in each version's
 # MANIFEST.sha256, so no line-ending conversion or whitespace rule applies.
 fixtures/rich-text/** -text -whitespace
+
+# The expression format's fixtures (DR-0074 decision 1): byte-exact data
+# written by crates/planrs-richtext/tests/expression_fixtures.rs and hashed
+# in each version's MANIFEST.sha256; their text is content, whitespace and
+# line breaks included.
+fixtures/expression/** -text -whitespace
