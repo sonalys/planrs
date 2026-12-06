@@ -983,7 +983,10 @@ mod tests {
                 "is_empty",
                 "is_set",
                 "text",
-                "to_string"
+                "to_string",
+                // FR-AUTO-189, FR-AUTO-190: any value is a condition.
+                "choose",
+                "truthy"
             ]
         );
         assert_eq!(offered[0].kind, CompletionKind::Field);

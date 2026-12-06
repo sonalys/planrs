@@ -2023,20 +2023,55 @@ mod tests {
         );
     }
 
-    // FR-AUTO-011: a condition that is not a truth value fails the run.
-    #[test]
-    fn a_condition_must_be_true_or_false() {
-        let mut automation = mark_done();
-        automation.conditions = vec!["progress".to_owned()];
-        let failure = run(
-            &automation,
-            &stored(100, "Doing"),
+    /// `automation` run on a schedule with Progress at `progress`.
+    fn ran(automation: &Automation, progress: i64) -> Result<Outcome, Failure> {
+        run(
+            automation,
+            &stored(progress, "Doing"),
             &BTreeMap::new(),
             &Fired::Schedule,
             NOON_2026_12_03,
         )
-        .unwrap_err();
-        assert_eq!(failure.problems[0].part, Part::Condition(0));
+    }
+
+    // FR-AUTO-011, FR-AUTO-047, FR-AUTO-189 (DR-0071): a condition is any
+    // value, read as true unless it is its zero value, and saved without a
+    // problem; one that fails, or gives a number that is not finite, fails
+    // the run, its error placed on the condition as written.
+    #[test]
+    fn a_condition_is_any_value_and_one_that_fails_fails_the_run() {
+        let mut automation = mark_done();
+        automation.conditions = vec!["progress".to_owned()];
+        assert!(analyze(&automation).is_ok());
+        assert!(matches!(ran(&automation, 100), Ok(Outcome::Ran { .. })));
+        assert_eq!(ran(&automation, 0), Ok(Outcome::Skipped { condition: 0 }));
+        for failing in ["progress / 0 > 1", "0.0 / 0.0"] {
+            automation.conditions = vec![failing.to_owned()];
+            let failure = ran(&automation, 100).unwrap_err();
+            assert_eq!(failure.problems[0].part, Part::Condition(0), "{failing}");
+        }
+        // `!truthy(status)` runs; the error is where `/` is as written.
+        automation.conditions = vec!["!status || progress / 0 > 1".to_owned()];
+        let failure = ran(&automation, 100).unwrap_err();
+        assert!(
+            failure.problems[0].message.ends_with("(line 1, position 21)"),
+            "{failure:?}"
+        );
+    }
+
+    // FR-AUTO-191 (DR-0071): a condition in Rhai the checker does not read
+    // runs unchecked, and the run reads the value it gives as true or false
+    // rather than fail when it is no boolean.
+    #[test]
+    fn a_condition_the_checker_cannot_read_is_read_by_its_value() {
+        let mut automation = mark_done();
+        automation.conditions = vec!["progress % 2".to_owned()];
+        assert!(analyze(&automation).is_ok());
+        assert!(matches!(ran(&automation, 101), Ok(Outcome::Ran { .. })));
+        assert_eq!(ran(&automation, 100), Ok(Outcome::Skipped { condition: 0 }));
+        // Text that is not empty is true, "0" too.
+        automation.conditions = vec!["`${progress % 2}`".to_owned()];
+        assert!(matches!(ran(&automation, 100), Ok(Outcome::Ran { .. })));
     }
 
     // FR-AUTO-008

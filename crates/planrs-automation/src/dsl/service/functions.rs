@@ -470,10 +470,14 @@ mod tests {
             ),
             ("if false { 1 }", Value::Null),
             ("1 + if true { 1 } else { 2 }", json!(2)),
+            // FR-AUTO-189: `choose` reads any value as true or false.
+            ("choose(1, 2, 3)", json!(2)),
+            ("choose(0, 2, 3)", json!(3)),
+            ("choose(\"\", 2, 3)", json!(3)),
+            ("choose([()], 2, 3)", json!(2)),
         ] {
             assert_eq!(value(expression), expected, "{expression}");
         }
-        assert!(fails("choose(1, 2, 3)"));
     }
 
     #[test]

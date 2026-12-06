@@ -237,11 +237,16 @@ pub(crate) fn read(
         .iter()
         .map(|call| call.alias.clone())
         .collect();
+    // What runs is compiled, its refusal placed on the written text: Rhai
+    // refuses a literal that is no boolean where it needs one (`if 0`),
+    // which runs as `truthy(0)` (FR-AUTO-189).
+    let run = rewrite(expression, env, plugins.catalog);
     let refused = engine::compile(
         &Bindings::names(names.into_iter().chain(aliases.iter().map(String::as_str))),
-        expression,
+        &run.text,
     )
-    .err();
+    .err()
+    .map(|message| run.written_message(expression, &message));
     let failed = checker
         .diagnostics
         .iter()
@@ -3104,16 +3109,6 @@ mod tests {
             assert_eq!(clean(expression), ty, "{expression}");
             assert_eq!(stored(expression), value, "{expression}");
         }
-        let expression = "if progress { 1 } else { 2 }";
-        let (from, to) = span(expression, "progress");
-        assert_eq!(
-            only(expression, None),
-            error(
-                from,
-                to,
-                "The condition of ‘if’ is a boolean; this gives a whole number"
-            )
-        );
         assert_eq!(
             only("if done { 1 } else { \"x\" }", None),
             error(
@@ -3130,11 +3125,182 @@ mod tests {
             only("status ?? 1", None).message,
             "‘??’ takes anything, the same type; got text, a whole number"
         );
+    }
+
+    // FR-AUTO-189, FR-AUTO-190 (DR-0071): where a boolean is needed, any
+    // value is true unless it is its zero value. The checker takes each;
+    // `to_run` reads each one not known to be a boolean through `truthy`
+    // and leaves a boolean as written; the run gives what truthiness says.
+    #[test]
+    fn every_value_is_true_but_its_zero() {
+        use super::super::functions::truthy;
+        use super::super::times::Duration;
+        let mut keyed = rhai::Map::new();
+        keyed.insert("a".into(), Dynamic::UNIT);
+        for (value, holds) in [
+            (Dynamic::UNIT, false),
+            (Dynamic::FALSE, false),
+            (Dynamic::from_int(0), false),
+            (Dynamic::from_float(0.0), false),
+            (Dynamic::from(""), false),
+            (Dynamic::from_array(Vec::new()), false),
+            (Dynamic::from_map(rhai::Map::new()), false),
+            (Dynamic::from(Duration::from_millis(0)), false),
+            (Dynamic::TRUE, true),
+            (Dynamic::from_int(-1), true),
+            (Dynamic::from_float(0.5), true),
+            (Dynamic::from(" "), true),
+            (Dynamic::from_array(vec![Dynamic::from_int(0)]), true),
+            (Dynamic::from_map(keyed), true),
+            (Dynamic::from(Duration::from_millis(1)), true),
+        ] {
+            assert_eq!(truthy(&value), holds, "{value:?}");
+        }
+        let ran = |expression: &str| {
+            let given = run(&to_run(expression, &env()), &values())
+                .unwrap_or_else(|error| panic!("{expression}: {error}"));
+            from_script(&given).unwrap_or_else(|error| panic!("{expression}: {error}"))
+        };
+        for (value, holds) in [
+            ("false", false),
+            ("0", false),
+            ("0.0", false),
+            ("\"\"", false),
+            ("[]", false),
+            ("#{}", false),
+            ("()", false),
+            ("time.duration(\"0s\")", false),
+            ("tasks.filter(|t| t.label == \"none\")", false),
+            ("true", true),
+            ("progress", true),
+            ("score", true),
+            ("status", true),
+            ("tags", true),
+            ("tasks", true),
+            ("task", true),
+            ("due", true),
+            ("today", true),
+            ("link", true),
+            ("page", true),
+            ("user", true),
+            ("time.hour", true),
+            ("#{ a: () }", true),
+            ("[0]", true),
+        ] {
+            let condition = format!("if {value} {{ 1 }} else {{ 2 }}");
+            assert_eq!(clean(&condition), Type::Integer, "{condition}");
+            let wrapped = if matches!(value, "true" | "false") {
+                value.to_owned()
+            } else {
+                format!("truthy({value})")
+            };
+            assert_eq!(
+                to_run(&condition, &env()),
+                format!("if {wrapped} {{ 1 }} else {{ 2 }}")
+            );
+            assert_eq!(ran(&condition), json!(if holds { 1 } else { 2 }), "{condition}");
+            for (expression, gives) in [
+                (format!("!{value}"), json!(!holds)),
+                (format!("{value} && true"), json!(holds)),
+                (format!("false || {value}"), json!(holds)),
+                (format!("truthy({value})"), json!(holds)),
+                (
+                    format!("choose({value}, \"a\", \"b\")"),
+                    json!(if holds { "a" } else { "b" }),
+                ),
+            ] {
+                let ty = clean(&expression);
+                assert_ne!(ty, Type::Any, "{expression}");
+                assert_eq!(ran(&expression), gives, "{expression}");
+            }
+        }
+        // FR-AUTO-072: a test's body is any value.
+        for (expression, rewritten, ty, gives) in [
+            (
+                "tasks.count(|t| t.label)",
+                "tasks.count(|t| truthy(t.label))",
+                Type::Integer,
+                json!(3),
+            ),
+            (
+                "tasks.any(|t| ())",
+                "tasks.any(|t| truthy(()))",
+                Type::Boolean,
+                json!(false),
+            ),
+            (
+                "tasks.find(|t| t.label).label",
+                "tasks.find(|t| truthy(t.label)).label",
+                Type::String,
+                json!("Ship"),
+            ),
+            (
+                "tasks.filter(|t| !t.checked && t.label).count()",
+                "tasks.filter(|t| !t.checked && truthy(t.label)).count()",
+                Type::Integer,
+                json!(2),
+            ),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+            assert_eq!(to_run(expression, &env()), rewritten);
+            assert_eq!(ran(expression), gives, "{expression}");
+        }
+        // A boolean is left as written.
+        for expression in [
+            "done || progress > 3 && !done",
+            "tasks.all(|t| t.checked)",
+            "if done { 1 } else { 2 }",
+        ] {
+            assert_eq!(to_run(expression, &env()), expression);
+        }
+        // Inside a `sum` given its zero and around a plugin call, each edit
+        // keeps its place: what wraps closes after what it holds.
         assert_eq!(
-            only("choose(progress, 1, 2)", None).message,
-            "‘choose’ takes a boolean, anything, the same type; got a whole number, a whole \
-             number, a whole number"
+            to_run("!tasks.map(|t| time.hour).sum() || status", &env()),
+            "!truthy(tasks.map(|t| time.hour).sum(\"duration\")) || truthy(status)"
         );
+        // Places are read in UTF-16 units, past wide characters.
+        assert_eq!(
+            to_run("if \"😀\" != status && tags { 1 } else { 2 }", &env()),
+            "if \"😀\" != status && truthy(tags) { 1 } else { 2 }"
+        );
+    }
+
+    // DR-0071 decision 11: a run's error names its place in the expression
+    // as written: a character copied keeps its place, one inserted is at
+    // the start of what `truthy(…)` wraps, or past its end for its `)`.
+    #[test]
+    fn a_run_error_lands_on_the_written_text() {
+        let rewrite = rewrite_of("!status || progress / 0 > 1");
+        assert_eq!(rewrite.text, "!truthy(status) || progress / 0 > 1");
+        assert_eq!(rewrite.written_at(1), 1);
+        assert_eq!(rewrite.written_at(8), 1);
+        assert_eq!(rewrite.written_at(14), 7);
+        for written in [
+            "!status || progress / 0 > 1",
+            "\"😀\" == status || !status || progress / 0 > 1",
+        ] {
+            let rewrite = rewrite_of(written);
+            let error = run(&rewrite.text, &values()).unwrap_err();
+            let (text, line, column) = rhai_position(&error).unwrap();
+            let mapped = rewrite.written_message(written, &error);
+            let (_, written_line, written_column) = rhai_position(&mapped).unwrap();
+            assert_eq!((line, written_line), (1, 1));
+            assert_eq!(column - written_column, "truthy()".len(), "{error} / {mapped}");
+            assert_eq!(
+                written.chars().nth(written_column - 1),
+                rewrite.text.chars().nth(column - 1)
+            );
+            assert!(mapped.starts_with(text));
+        }
+        // An expression nothing rewrites keeps Rhai's place.
+        let same = rewrite_of("progress / 0 > 1");
+        let error = run(&same.text, &values()).unwrap_err();
+        assert_eq!(same.written_message("progress / 0 > 1", &error), error);
+    }
+
+    fn rewrite_of(expression: &str) -> Rewrite {
+        rewrite(expression, &env(), &crate::plugins::catalog())
     }
 
     #[test]
@@ -3455,7 +3621,9 @@ mod tests {
                     "{expression}: {found:?}"
                 );
                 assert_ne!(found.ty, Type::Any, "{expression}");
-                let value = run(&expression, &values())
+                // What runs: a condition not known to be a boolean read
+                // through `truthy` (FR-AUTO-189, FR-AUTO-190).
+                let value = run(&to_run(&expression, &env()), &values())
                     .unwrap_or_else(|error| panic!("{expression}: {error}"));
                 // FR-AUTO-113: `old(<chip>)` runs as the value before the
                 // change the automation's values give it; as written,
@@ -3478,8 +3646,8 @@ mod tests {
     }
 
     // A value that is not there fails no call; it gives the type the
-    // catalog says, or nothing. `&&` and `||` take a missing boolean as
-    // false where it is read; a number divided by nothing is divided by zero.
+    // catalog says, or nothing. `&&` and `||` read it as false
+    // (FR-AUTO-189); a number divided by nothing is divided by zero.
     #[test]
     fn every_entry_takes_a_value_that_is_not_there() {
         for function in functions() {
@@ -3487,8 +3655,7 @@ mod tests {
                 continue;
             };
             for index in 0..args.len() {
-                if matches!(function.name, "&&" | "||")
-                    || (function.name == "/" && index == 1)
+                if (function.name == "/" && index == 1)
                     // A lambda is written, never missing (DR-0065).
                     || function
                         .params
@@ -3501,7 +3668,7 @@ mod tests {
                 args[index] = "()".to_owned();
                 let expression = written(function, &args);
                 let found = check(&expression, &env(), None);
-                let value = run(&expression, &values())
+                let value = run(&to_run(&expression, &env()), &values())
                     .unwrap_or_else(|error| panic!("{expression}: {error}"));
                 // FR-AUTO-107, FR-AUTO-113: a user is written by their id
                 // and an old value by its chip, which the checker asks for;
@@ -4118,10 +4285,6 @@ mod tests {
                 span("tasks.filter(|t| tasks.count() > 1)", "tasks.count").0 + 5,
                 "The function given to ‘filter’ cannot read ‘tasks’, which it goes through"
             )
-        );
-        assert_eq!(
-            only("tasks.filter(|t| t.label)", None).message,
-            "This gives text; a boolean is needed"
         );
         assert_eq!(
             only("tasks.filter(|a, b| a)", None).message,
