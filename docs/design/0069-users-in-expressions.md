@@ -5,6 +5,10 @@ Status: accepted (2026-12-04), for the language (`FR-AUTO-107`,
 DR-0063, which chose no editor framework for the expression field.
 DR-0070 (proposed) would amend the field's document and scanner: values
 are chips beside mentions, `#` picks one, and templates are typed.
+DR-0074 (proposed) would supersede `user("<id>")` stored in the text, the
+field's document as a view of the text, and the offset map: an expression
+is stored as a document whose `user` node generates `user("<id>")`, and
+the field binds that document.
 
 ## Context
 
