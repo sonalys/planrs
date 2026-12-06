@@ -739,6 +739,15 @@ waits for question 14 and is independent of the rest.
   `FR-AUTO-079`, `FR-AUTO-082`, `FR-AUTO-083`, `FR-AUTO-085`,
   `FR-AUTO-086` (its events, and its refusal on a table),
   `FR-AUTO-092`, `FR-AUTO-129`.
+  *Landed dark with DR-0074's package P2 (2026-12-06): see DR-0074's
+  "Settled with package E4a". It accepted `FR-AUTO-151`, `FR-AUTO-163`–
+  `FR-AUTO-165`, `FR-AUTO-167`, `FR-AUTO-171`–`FR-AUTO-173`,
+  `FR-AUTO-197`, `FR-AUTO-198`, and `FR-AUTO-202`, and left the others
+  proposed with notes until DR-0074's package P4 stores rules from the
+  editor; the table test holds examples 1–5, 7, 8b, and 11 and the
+  refusals the model has (6 waits for T3b, 8 for DR-0060 stage 3). The
+  item's hidden old field is `__old`, and the change's values run as
+  `__<call>_<value>`.*
 - **T3 schedules** — several schedules (lifting T2's one), `every` on the
   clock with zones (question 5), `rules_due`, catch-up, the status per
   schedule, `anchor_at` dropped; PostgreSQL tests. Accepts `FR-AUTO-176`,

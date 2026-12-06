@@ -1186,7 +1186,7 @@ each carries a note naming that package, and until then stands as written:
   is one rule with none.
   *On acceptance of DR-0074's package E4 (`FR-AUTO-206`), a rule's header,
   conditions, and values are expression documents.*
-- **FR-AUTO-151** (proposed, DR-0071) When an automation is written with
+- **FR-AUTO-151** (DR-0071) When an automation is written with
   no rule, with rules with a header beside rules without one, or with more
   than one rule without a header, the system shall refuse it as one that
   cannot run (`FR-AUTO-007`) and name the rule.
@@ -1262,14 +1262,14 @@ each carries a note naming that package, and until then stands as written:
   (`#Tasks.count(…)`): they are about the change, not the value, and
   member access after a chip is a dictionary's key. The help of `old`,
   `added`, `removed`, and `edited` says so (DR-0071's question 8).*
-- **FR-AUTO-163** (proposed, DR-0071) The system shall give `old(#X)` the
+- **FR-AUTO-163** (DR-0071) The system shall give `old(#X)` the
   value X held before the change that started the rule, of X's type:
   nothing when it held none, and a checklist's entries or a table's rows as
   they were.
   *Package T1 types `old(#X)` as X's type and reads it only in X's scope
   (`FR-AUTO-162`); the value the run gives comes with package P2
   (DR-0074's E4a, with T2), which runs rules.*
-- **FR-AUTO-164** (proposed, DR-0071) The system shall give `added(#X)` and
+- **FR-AUTO-164** (DR-0071) The system shall give `added(#X)` and
   `removed(#X)` a value of X's kind holding only what the change added to X
   or removed from it (entries, items as often as they were added or
   removed, rows, or keys with their values), a removed one as it was, and
@@ -1278,7 +1278,7 @@ each carries a note naming that package, and until then stands as written:
   included (DR-0071's question 1), refused where X gains and loses nothing
   (`FR-AUTO-166`); the values the run gives come with package P2
   (DR-0074's E4a, with T2).*
-- **FR-AUTO-165** (proposed, DR-0071) The system shall give `edited(#X)`,
+- **FR-AUTO-165** (DR-0071) The system shall give `edited(#X)`,
   for a checklist or a table, the entries or rows X held before and after
   the change whose fields read otherwise, in their order, and no entry or
   row the change added, removed, or only moved.
@@ -1292,7 +1292,7 @@ each carries a note naming that package, and until then stands as written:
 - **FR-AUTO-166** (DR-0071) When `added` or `removed` is given a
   single value, or `edited` anything but a checklist or a table, the
   system shall refuse it at the call.
-- **FR-AUTO-167** (proposed, DR-0071) The system shall give
+- **FR-AUTO-167** (DR-0071) The system shall give
   `old(item.field)`, for an item of `#X` in a rule whose events are all on
   X or an item of `edited(#X)` (or of what a list function that keeps its
   items gives of either), the field as it was before the change, and
@@ -1322,11 +1322,11 @@ each carries a note naming that package, and until then stands as written:
 
 ### Runs of several rules (proposed, DR-0071)
 
-- **FR-AUTO-171** (proposed, DR-0071) When one change, or one minute on the
+- **FR-AUTO-171** (DR-0071) When one change, or one minute on the
   server, makes events of several rules of an automation true, the system
   shall run the automation once, each such rule once however many of its
   events are true, in the order of its rules.
-- **FR-AUTO-172** (proposed, DR-0071) The system shall give every rule of a
+- **FR-AUTO-172** (DR-0071) The system shall give every rule of a
   run the same values: the page's values as the change left them, after
   the automations before it (`FR-AUTO-010`), or, for a run beside the
   write, as the device's copy of the page holds them when the run starts;
@@ -1335,20 +1335,20 @@ each carries a note naming that package, and until then stands as written:
   *On acceptance of DR-0071's package T3b, a formula recomputed on a
   stored update (`FR-AUTO-204`) reads the stored document after that
   update.*
-- **FR-AUTO-197** (proposed, DR-0071) The system shall make the writes of
+- **FR-AUTO-197** (DR-0071) The system shall make the writes of
   a run's rules in the order of the rules, each on what the earlier ones
   wrote, so two rules that add to one list both add.
-- **FR-AUTO-198** (proposed, DR-0071) When two rules of an automation write
+- **FR-AUTO-198** (DR-0071) When two rules of an automation write
   one value, or values that overlap (`FR-AUTO-079`), and either sets it,
   the system shall refuse the automation as one that cannot run
   (`FR-AUTO-007`), naming both rules and the value, and say to write it in
   one rule.
-- **FR-AUTO-173** (proposed, DR-0071) When any rule of a run fails before
+- **FR-AUTO-173** (DR-0071) When any rule of a run fails before
   anything is written (a condition or a value that fails, a write that
   cannot be made of its values), the system shall write nothing of the
   run, and report the rule that failed and why; a failure while writing
   several documents is told as `FR-AUTO-083` says.
-- **FR-AUTO-202** (proposed, DR-0071) The system shall report a run rule by
+- **FR-AUTO-202** (DR-0071) The system shall report a run rule by
   rule: each matching rule, and whether it ran with what it wrote, skipped
   at a condition, or failed with why.
 - **FR-AUTO-199** (proposed, DR-0071) When any rule a change runs uses a
@@ -1572,7 +1572,7 @@ then they stand as written.
 - **FR-AUTO-217** (proposed, DR-0074) The system shall store an action's
   target as its value's ids, or, for a field of a For each's item, as the
   field's name or its column's id.
-- **FR-AUTO-218** (proposed, DR-0074) The system shall take an
+- **FR-AUTO-218** (DR-0074) The system shall take an
   automation's values from the value nodes of its expression documents
   and from its targets, each once however often it is named.
 - **FR-AUTO-219** (proposed, DR-0074) When a writer pastes into an
@@ -1962,10 +1962,48 @@ by their installation's alias.
   `headers_and_rules_never_stop_the_checker` in `tests/robustness.rs`
   (seeded headers as Rhai and as documents, and documents checked,
   completed, and read in any rule).
+- DR-0074's package P2 (E4a, with DR-0071's T2 and DR-0070's package 2;
+  landed dark, 2026-12-06: the core and the web model read, check, run, and
+  store stored shape 2, and no client writes it yet) accepts, its whole
+  text evidenced while dark: `FR-AUTO-151` (`rules_are_refused_by_rule_and_part`),
+  `FR-AUTO-163`–`FR-AUTO-165` and `FR-AUTO-167` (the change's values and an
+  item as it was, `the_worked_examples_come_to_what_the_design_says`:
+  examples 2, 4, and 8b, an entry the change added reading `old` as
+  nothing), `FR-AUTO-171`–`FR-AUTO-173`, `FR-AUTO-197`, and `FR-AUTO-202`
+  (the same table test: matching rules once, in order, one snapshot, all
+  or nothing, two additions to one list, reports by rule;
+  `rules_run_on_a_change_and_on_a_schedule` in `src/crdt.rs`),
+  `FR-AUTO-198` (`rules_are_refused_by_rule_and_part`), and `FR-AUTO-218`
+  (`values_and_when_are_derived_from_the_nodes_each_once`,
+  `a_tables_values_come_from_the_stored_handles_or_ask_for_a_save`). The
+  others it landed stay proposed until DR-0074's package P4 stores shape 2
+  from the editor, each evidenced so far by: `FR-AUTO-150`, `FR-AUTO-152`
+  (one schedule and no zone on `every` until T3), `FR-AUTO-182`, and
+  `FR-AUTO-175` (`rules_are_refused_by_rule_and_part`,
+  `missing_values_loops_and_other_pages_are_refused`,
+  `the_proof_of_concepts_refusals_are_refused`); `FR-AUTO-158`–`FR-AUTO-161`,
+  `FR-AUTO-183` (a formula's watched values, a value read for its truth
+  watching a list's entries), and `FR-AUTO-205` (`a_formula_watches_what_it_reads_and_a_key_is_watched_inside_its_value`);
+  `FR-AUTO-174` (`Problem.positions`, `RunDoc` through `run_generated`'s
+  steps); `FR-AUTO-169` (a For each's item's write refused through
+  `removed`); `FR-AUTO-129` (`a_copy_names_the_copy_and_its_rows`,
+  `rewriteAutomationIds` from `planDeepClone`); `FR-AUTO-206`,
+  `FR-AUTO-207`, `FR-AUTO-211`–`FR-AUTO-213`, and `FR-AUTO-217`
+  (`rules_are_read_as_documents_and_listed_as_written`); `FR-AUTO-208` and
+  `FR-AUTO-215` (`a_rule_not_understood_is_newer_or_damaged_and_never_read`,
+  and the list's rows in `AutomationsPage.test.ts`); the server's schedule
+  (`a_rule_on_a_schedule_runs_on_the_page_the_server_loaded` in
+  `src/controller/automations_tests.rs`, `a_rule_on_a_schedule_is_projected`
+  in `tests/postgres_repository.rs`); an automation of rules read only on
+  the page its loader declares
+  (`an_automation_of_rules_reads_only_the_page_its_loader_declared`).
 - `FR-AUTO-150`–`FR-AUTO-188`, `FR-AUTO-192`–`FR-AUTO-205` (proposed,
-  DR-0071, except those package T1 accepted, above) — tests to come with the
-  record's packages. The table test: `the_worked_examples_come_to_what_the_design_says`
-  in the crate's `src/lib.rs`, the proof of concept's worked examples (1–9,
+  DR-0071, except those packages T1 and P2 accepted, above) — tests to come
+  with the record's packages. The table test: `the_worked_examples_come_to_what_the_design_says`
+  in the crate's `src/lib.rs` (`mod worked_examples`, with package P2:
+  examples 1–5, 7, 8b, and 11, a For each, all or nothing, and the
+  refusals the model holds; 6 waits for T3b, and 8 with refusals R8 and
+  R11 for DR-0060 stage 3), the proof of concept's worked examples (1–9,
   8b, 10a, 10b, and 11–15) and refusals (each automation, its changes and
   firings, the rules each run ran, skipped, or failed, what it wrote, and
   the problems and warnings told), carried over from branch
