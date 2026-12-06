@@ -1223,6 +1223,17 @@ the page no longer holds is left out, and the core asks for the automation
 to be saved again. Checked in the running app: a rule setting the page's
 Status to a row's Status cell when Visibility changes saved and ran.
 
+A table whole is stored the same way (`automationTableValues` lists every
+block; the web keeps one only when the page's value tree has it as a
+table, its fields and their labels keyed by their columns), since the
+core reads a table block as one whose handle the device stored
+(`Lookup::Table`). A header's `.` offers the events its value has
+(`complete_header_document`: `changed`; `added` and `removed` of a list or
+a dictionary; an entry's or a row's fields, matched by the names the
+writer reads), and a column picked there is drawn by its name. A table's
+`.added` and `.removed` stay refused while its rows are pages of their own
+(until DR-0060 stage 3); its `.changed` and a column's `.changed` are read.
+
 Still open from P2b: an item's hidden old field (`__old`) is seen by `==`,
 `unique`, `has`, and a map's text; the web's lookup of another document's
 values.

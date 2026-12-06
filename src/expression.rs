@@ -230,8 +230,8 @@ pub(crate) fn complete(
     }))
 }
 
-/// The table values (a row, a cell) an automation stored with rules names
-/// (DR-0074 package E4a): `[{ value, name }]`, each node's attributes and its
+/// The table values (a row, a cell, a block that may be a table, whole) an
+/// automation stored with rules names (DR-0074 package E4a): `[{ value, name }]`, each node's attributes and its
 /// generated name, which the device resolves and stores beside the rules
 /// (`tables`) until DR-0060 stage 3. An automation stored with WHEN, IF, and
 /// THEN names none.
@@ -252,10 +252,13 @@ pub(crate) fn table_values(definition_json: &str) -> Result<Value, String> {
         planrs_automation::rule_values(&automation)
             .iter()
             .filter(|value| {
+                // A block may be a table, whole: the device stores it only
+                // when it is one (`tablesFor`).
                 matches!(
                     value.at,
                     planrs_richtext::expression::ValueAt::Row { .. }
                         | planrs_richtext::expression::ValueAt::Cell { .. }
+                        | planrs_richtext::expression::ValueAt::Block { .. }
                 )
             })
             .map(value_json)
@@ -418,7 +421,8 @@ pub(crate) fn complete_rule(
     let role = rule_role(rule_json)?;
     let catalog = planrs_automation::plugins::catalog();
     let mut completed = if role.header {
-        document::complete_document(&document, item, position, &env, expected.as_ref(), &catalog)
+        // A header's `.` offers the events its value has (P3).
+        document::complete_header_document(&document, position, &env, &catalog, &labels)
     } else {
         document::complete_rule_document(
             &document,
@@ -707,6 +711,47 @@ mod tests {
         let in_scope = json!({ "on": header_xml(), "page": DOC }).to_string();
         assert!(offers(&in_scope));
         assert!(!offers("{}"));
+    }
+
+    // FR-AUTO-156 (P3): in a header, a value's `.` offers the events its
+    // kind has, and a list's entries' fields; a single value only changes.
+    #[test]
+    fn a_headers_dot_offers_the_events_its_value_has() {
+        let tasks = "0190a000-0000-7000-8000-00000000b0b1";
+        let tasks_name = format!(
+            "v_{}_blk_{}",
+            DOC.replace('-', "_"),
+            tasks.replace('-', "_")
+        );
+        let env = json!({
+            status_name(): { "type": "string" },
+            tasks_name: { "type": "list", "item": { "type": "record", "fields": {
+                "checked": { "type": "boolean" }, "label": { "type": "string" },
+            } } },
+        })
+        .to_string();
+        let list = json!({ "type": "value", "attrs": {
+            "doc": DOC, "block": tasks, "of": null,
+            "property": null, "field": null, "row": null, "column": null,
+        } });
+        let header = json!({ "header": true, "page": DOC }).to_string();
+        let offered = |doc: &str, at: usize| -> Vec<String> {
+            complete_rule(doc, at, (&env, "null"), None, "", &header).unwrap()["completions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|completion| completion["label"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let dot = paragraph(&json!([list, { "type": "text", "text": "." }]));
+        assert_eq!(
+            offered(&dot, 3),
+            ["changed", "added", "removed", "checked", "label"]
+        );
+        let typed = paragraph(&json!([list, { "type": "text", "text": ".a" }]));
+        assert_eq!(offered(&typed, 4), ["added"]);
+        let single = paragraph(&json!([value_pm(), { "type": "text", "text": "." }]));
+        assert_eq!(offered(&single, 3), ["changed"]);
     }
 
     // FR-AUTO-218 (P2b): the table values an automation's rules name, each

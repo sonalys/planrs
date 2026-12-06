@@ -52,20 +52,30 @@ function sameIds(listed: Readonly<Record<string, string>>, ids: Record<string, s
 }
 
 /**
- * A row's handle with its fields keyed by their columns (`v_col_<id>`), as
- * the core reads it; `columns` is its table's, each field's column id.
+ * A row's or a table's handle with its fields keyed by their columns
+ * (`v_col_<id>`), as the core reads it; `columns` is the table's, each
+ * field's column id.
  */
 function keyedByColumn(
   handle: AutomationHandle,
   columns: Readonly<Record<string, string>>,
 ): AutomationHandle {
-  if (handle.kind !== 'object') return handle
-  const fields: typeof handle.fields = {}
-  for (const [field, slot] of Object.entries(handle.fields)) {
+  if (handle.kind === 'property') return handle
+  const key = (field: string): string => {
     const column = columns[field]
-    fields[column ? automationColumnName(column) : field] = slot
+    return column ? automationColumnName(column) : field
   }
-  return { ...handle, fields }
+  const rekeyed = <T>(map: Readonly<Record<string, T>> | undefined): Record<string, T> | undefined =>
+    map && Object.fromEntries(Object.entries(map).map(([field, value]) => [key(field), value]))
+  const fields: typeof handle.fields = rekeyed(handle.fields) ?? {}
+  // The labels and columns kept beside the fields move with them, so the
+  // list of automations names a column, not its key.
+  const source = handle.source && {
+    ...handle.source,
+    ...(handle.source.fields ? { fields: rekeyed(handle.source.fields) } : {}),
+    ...(handle.source.columns ? { columns: rekeyed(handle.source.columns) } : {}),
+  }
+  return { ...handle, fields, ...(source ? { source } : {}) }
 }
 
 /**
@@ -93,6 +103,9 @@ export function tablesFor(automation: Automation): Record<string, AutomationHand
       ? values.variables.find((entry) => entry.key === found.key)
       : undefined
     if (!variable) continue
+    // A block is stored only as a table, whole: the core finds a checklist.
+    if (!value.row && !(variable.handle.kind === 'list' && variable.handle.source?.kind === 'table'))
+      continue
     // A row's handle names no columns: its table's list does.
     const table = values.variables.find(
       (entry) => entry.handle.kind === 'list' && entry.handle.block === value.block,
