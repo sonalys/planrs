@@ -28,17 +28,21 @@ pub enum Fired {
     Removed { handle: String, items: Vec<Value> },
     /// Its schedule came due.
     Schedule,
+    /// The rules of an automation stored with rules a change starts, by
+    /// their index, in order (DR-0071 decision 5, `FR-AUTO-171`).
+    Rules { rules: Vec<usize> },
 }
 
 impl Fired {
     /// What expressions read as `trigger`: its kind, the path that fired,
     /// and what was added and removed (empty for other kinds).
-    fn script_value(&self) -> Value {
+    pub(crate) fn script_value(&self) -> Value {
         let (kind, handle, added, removed): (&str, &str, &[Value], &[Value]) = match self {
             Self::Changed { handle } => ("changed", handle, &[], &[]),
             Self::Added { handle, items } => ("added", handle, items, &[]),
             Self::Removed { handle, items } => ("removed", handle, &[], items),
             Self::Schedule => ("schedule", "", &[], &[]),
+            Self::Rules { .. } => ("rules", "", &[], &[]),
         };
         json!({ "kind": kind, "handle": handle, "added": added, "removed": removed })
     }
@@ -46,7 +50,7 @@ impl Fired {
 
 /// The items of a list, or the keys of a dictionary, as an expression
 /// reads them; nothing for any other value.
-fn items_of(value: &Value) -> Vec<Value> {
+pub(crate) fn items_of(value: &Value) -> Vec<Value> {
     match value {
         Value::Array(items) => items.clone(),
         Value::Object(entries) => entries.keys().cloned().map(Value::String).collect(),
@@ -56,7 +60,7 @@ fn items_of(value: &Value) -> Vec<Value> {
 
 /// What `after` holds that `before` does not, counting an item as often
 /// as it is there: `[a, a]` after `[a]` has one `a` more.
-fn gained(before: &[Value], after: &[Value]) -> Vec<Value> {
+pub(crate) fn gained(before: &[Value], after: &[Value]) -> Vec<Value> {
     let mut left: Vec<&Value> = before.iter().collect();
     after
         .iter()
@@ -72,9 +76,9 @@ fn gained(before: &[Value], after: &[Value]) -> Vec<Value> {
 
 /// The values a run reads: each as stored now, and, for each a change
 /// replaced, what it held before (`None`: nothing).
-struct Values<'a> {
-    stored: &'a BTreeMap<Location, Value>,
-    previous: &'a BTreeMap<Location, Option<Value>>,
+pub(crate) struct Values<'a> {
+    pub(crate) stored: &'a BTreeMap<Location, Value>,
+    pub(crate) previous: &'a BTreeMap<Location, Option<Value>>,
 }
 
 impl Values<'_> {
@@ -124,13 +128,13 @@ impl Values<'_> {
 
     /// What an expression reads of `slot`: [`Self::value`], a boolean
     /// value that is not there false (FR-AUTO-046).
-    fn read(&self, slot: &Slot, old: bool, member: bool) -> Value {
+    pub(crate) fn read(&self, slot: &Slot, old: bool, member: bool) -> Value {
         present(slot, self.value(slot, old, member))
     }
 
     /// One member of a list as an object of its fields (DR-0065), as it is
     /// or as it was.
-    fn member(&self, member: &BTreeMap<String, Slot>, old: bool) -> Value {
+    pub(crate) fn member(&self, member: &BTreeMap<String, Slot>, old: bool) -> Value {
         Value::Object(
             member
                 .iter()
@@ -242,111 +246,133 @@ pub fn fired_in(
         let was = before.get(name).map_or(now, Vec::as_slice);
         (now, was)
     };
-    automation.when.iter().find_map(|trigger| match trigger {
-        Trigger::Changed { handle } => {
-            let (name, field) = split_path(handle);
-            let fires = match automation.context.get(name)? {
-                Handle::List { fields, .. } => {
-                    if field.is_some_and(|field| !fields.contains_key(field)) {
-                        return None;
+    let trigger_fires = |trigger: &Trigger| -> Option<Fired> {
+        match trigger {
+            Trigger::Changed { handle } => {
+                let (name, field) = split_path(handle);
+                let fires = match automation.context.get(name)? {
+                    Handle::List { fields, .. } => {
+                        if field.is_some_and(|field| !fields.contains_key(field)) {
+                            return None;
+                        }
+                        let (now, was) = lists(name);
+                        if now.len() > MAX_MEMBERS || was.len() > MAX_MEMBERS {
+                            // Above the cap no member is compared: it fires
+                            // when its members or a value of theirs changed,
+                            // and the run fails with why (FR-AUTO-092).
+                            now != was
+                                || now
+                                    .iter()
+                                    .chain(was)
+                                    .flat_map(BTreeMap::values)
+                                    .any(|slot| previous.contains_key(&slot.location().whole()))
+                        } else {
+                            list_changed(&values, now, was, field)
+                        }
                     }
-                    let (now, was) = lists(name);
-                    if now.len() > MAX_MEMBERS || was.len() > MAX_MEMBERS {
-                        // Above the cap no member is compared: it fires
-                        // when its members or a value of theirs changed,
-                        // and the run fails with why (FR-AUTO-092).
-                        now != was
-                            || now
-                                .iter()
-                                .chain(was)
-                                .flat_map(BTreeMap::values)
-                                .any(|slot| previous.contains_key(&slot.location().whole()))
+                    _ => automation
+                        .slots_at(handle)?
+                        .iter()
+                        .any(|slot| changed(&slot.location())),
+                };
+                fires.then(|| Fired::Changed {
+                    handle: handle.clone(),
+                })
+            }
+            // A list's members got and lost (DR-0066): each an object of its
+            // fields, a lost one as it was; one moved within the list is
+            // neither.
+            Trigger::Added { handle } | Trigger::Removed { handle }
+                if matches!(
+                    automation.context.get(handle.trim()),
+                    Some(Handle::List { .. })
+                ) =>
+            {
+                let (now, was) = lists(handle.trim());
+                if now == was {
+                    return None;
+                }
+                let added = matches!(trigger, Trigger::Added { .. });
+                // In time bounded by the list's size (FR-AUTO-092): above the
+                // cap no member is compared, and the run fails with why.
+                let items: Vec<Value> = if now.len() > MAX_MEMBERS || was.len() > MAX_MEMBERS {
+                    Vec::new()
+                } else if added {
+                    let held: BTreeSet<&BTreeMap<String, Slot>> = was.iter().collect();
+                    now.iter()
+                        .filter(|member| !held.contains(member))
+                        .map(|member| values.member(member, false))
+                        .collect()
+                } else {
+                    let held: BTreeSet<&BTreeMap<String, Slot>> = now.iter().collect();
+                    was.iter()
+                        .filter(|member| !held.contains(member))
+                        .map(|member| values.member(member, true))
+                        .collect()
+                };
+                if now.len() > MAX_MEMBERS || was.len() > MAX_MEMBERS {
+                    let handle = handle.clone();
+                    return Some(if added {
+                        Fired::Added { handle, items }
                     } else {
-                        list_changed(&values, now, was, field)
+                        Fired::Removed { handle, items }
+                    });
+                }
+                (!items.is_empty()).then(|| {
+                    let handle = handle.clone();
+                    if added {
+                        Fired::Added { handle, items }
+                    } else {
+                        Fired::Removed { handle, items }
                     }
-                }
-                _ => automation
-                    .slots_at(handle)?
-                    .iter()
-                    .any(|slot| changed(&slot.location())),
-            };
-            fires.then(|| Fired::Changed {
-                handle: handle.clone(),
-            })
-        }
-        // A list's members got and lost (DR-0066): each an object of its
-        // fields, a lost one as it was; one moved within the list is
-        // neither.
-        Trigger::Added { handle } | Trigger::Removed { handle }
-            if matches!(
-                automation.context.get(handle.trim()),
-                Some(Handle::List { .. })
-            ) =>
-        {
-            let (now, was) = lists(handle.trim());
-            if now == was {
-                return None;
+                })
             }
-            let added = matches!(trigger, Trigger::Added { .. });
-            // In time bounded by the list's size (FR-AUTO-092): above the
-            // cap no member is compared, and the run fails with why.
-            let items: Vec<Value> = if now.len() > MAX_MEMBERS || was.len() > MAX_MEMBERS {
-                Vec::new()
-            } else if added {
-                let held: BTreeSet<&BTreeMap<String, Slot>> = was.iter().collect();
-                now.iter()
-                    .filter(|member| !held.contains(member))
-                    .map(|member| values.member(member, false))
-                    .collect()
-            } else {
-                let held: BTreeSet<&BTreeMap<String, Slot>> = now.iter().collect();
-                was.iter()
-                    .filter(|member| !held.contains(member))
-                    .map(|member| values.member(member, true))
-                    .collect()
-            };
-            if now.len() > MAX_MEMBERS || was.len() > MAX_MEMBERS {
-                let handle = handle.clone();
-                return Some(if added {
-                    Fired::Added { handle, items }
-                } else {
-                    Fired::Removed { handle, items }
-                });
+            Trigger::Added { handle } | Trigger::Removed { handle } => {
+                let location = automation.slot_at(handle)?.location();
+                let before = items_of(&values::script_value(values::value_at(
+                    previous.get(&location.whole())?.as_ref(),
+                    &location.path,
+                )));
+                let after = items_of(&values::script_value(values::value_at(
+                    stored.get(&location.whole()),
+                    &location.path,
+                )));
+                let (items, added) = match trigger {
+                    Trigger::Added { .. } => (gained(&before, &after), true),
+                    _ => (gained(&after, &before), false),
+                };
+                (!items.is_empty()).then(|| {
+                    let handle = handle.clone();
+                    if added {
+                        Fired::Added { handle, items }
+                    } else {
+                        Fired::Removed { handle, items }
+                    }
+                })
             }
-            (!items.is_empty()).then(|| {
-                let handle = handle.clone();
-                if added {
-                    Fired::Added { handle, items }
-                } else {
-                    Fired::Removed { handle, items }
-                }
-            })
+            Trigger::Schedule(_) => None,
         }
-        Trigger::Added { handle } | Trigger::Removed { handle } => {
-            let location = automation.slot_at(handle)?.location();
-            let before = items_of(&values::script_value(values::value_at(
-                previous.get(&location.whole())?.as_ref(),
-                &location.path,
-            )));
-            let after = items_of(&values::script_value(values::value_at(
-                stored.get(&location.whole()),
-                &location.path,
-            )));
-            let (items, added) = match trigger {
-                Trigger::Added { .. } => (gained(&before, &after), true),
-                _ => (gained(&after, &before), false),
-            };
-            (!items.is_empty()).then(|| {
-                let handle = handle.clone();
-                if added {
-                    Fired::Added { handle, items }
-                } else {
-                    Fired::Removed { handle, items }
-                }
-            })
-        }
-        Trigger::Schedule(_) => None,
-    })
+    };
+    if automation.rules.is_empty() {
+        return automation.when.iter().find_map(trigger_fires);
+    }
+    // DR-0071 decision 5: each rule whose header holds an event the change
+    // makes true, once, in the order of the rules (FR-AUTO-171).
+    let fired: BTreeSet<usize> = automation
+        .when
+        .iter()
+        .enumerate()
+        .filter(|(_, trigger)| trigger_fires(trigger).is_some())
+        .map(|(index, _)| index)
+        .collect();
+    let rules: Vec<usize> = automation
+        .rules
+        .iter()
+        .enumerate()
+        .filter(|(_, rule)| rule.triggers.iter().any(|trigger| fired.contains(trigger)))
+        .map(|(index, _)| index)
+        .collect();
+    (!rules.is_empty()).then_some(Fired::Rules { rules })
 }
 
 /// One write the automation asks for: where, and what it stores there,
@@ -373,6 +399,24 @@ pub enum Outcome {
     /// Every condition held; these writes, in order (none when every value
     /// is already what the actions write is still a run).
     Ran { writes: Vec<Write> },
+    /// An automation stored with rules (DR-0071 decision 5,
+    /// `FR-AUTO-202`): each matching rule, in order, skipped at a condition
+    /// or run with what it wrote; `writes` every rule's, in order, to make.
+    Rules {
+        rules: Vec<RuleRun>,
+        writes: Vec<Write>,
+    },
+}
+
+/// What one rule of a run came to (`FR-AUTO-202`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleRun {
+    pub rule: usize,
+    /// The condition that did not hold; none when it ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<usize>,
+    /// What it wrote: each value it wrote as the run leaves it after it.
+    pub writes: Vec<Write>,
 }
 
 /// What one round of a run came to (DR-0073): a run evaluates until it
@@ -403,11 +447,11 @@ pub struct Answers<'a> {
 
 /// One write a run asks for: where, whether it adds to a list, and the
 /// value.
-struct Planned {
-    part: Part,
-    slot: Slot,
-    append: bool,
-    value: Value,
+pub(crate) struct Planned {
+    pub(crate) part: Part,
+    pub(crate) slot: Slot,
+    pub(crate) append: bool,
+    pub(crate) value: Value,
 }
 
 /// Why an automation could not run. Nothing is written.
@@ -437,12 +481,9 @@ impl Compiled {
 }
 
 impl Failure {
-    fn one(part: Part, message: impl Into<String>) -> Self {
+    pub(crate) fn one(part: Part, message: impl Into<String>) -> Self {
         Self {
-            problems: vec![Problem {
-                part,
-                message: message.into(),
-            }],
+            problems: vec![Problem::new(part, message)],
         }
     }
 }
@@ -452,6 +493,9 @@ impl std::fmt::Display for Failure {
         for (index, problem) in self.problems.iter().enumerate() {
             if index > 0 {
                 f.write_str("; ")?;
+            }
+            if let Some(rule) = problem.rule {
+                write!(f, "rule {}, ", rule + 1)?;
             }
             write!(f, "{:?}: {}", problem.part, problem.message)?;
         }
@@ -566,7 +610,18 @@ pub fn run_answered(
     let lists = Lists { members, before };
     let (ran, stop) = engine::run_budget(|| {
         crate::plugins::with_answers(catalog, answers, || {
-            run_checked(automation, stored, previous, &lists, fired, now, catalog)
+            if automation.rules.is_empty() {
+                run_checked(automation, stored, previous, &lists, fired, now, catalog)
+            } else {
+                crate::rules::run_rules(
+                    automation,
+                    (stored, previous),
+                    (lists.members, lists.before),
+                    fired,
+                    now,
+                    catalog,
+                )
+            }
         })
     });
     let part = |failure: &Failure| {
@@ -805,11 +860,50 @@ fn run_checked(
         }
     }
 
-    // The writes build on each other: the second append to a list adds to
-    // what the first left.
-    let mut working: BTreeMap<Location, Option<Value>> = BTreeMap::new();
-    let mut order: Vec<Location> = Vec::new();
-    let mut ordered: BTreeSet<Location> = BTreeSet::new();
+    let mut combined = Combined::default();
+    combine(stored, planned, &mut combined)?;
+    Ok(Outcome::Ran {
+        writes: combined.writes(None),
+    })
+}
+
+/// The writes of a run so far: each value written whole, as the writes so
+/// far leave it, in the order first written.
+#[derive(Default)]
+pub(crate) struct Combined {
+    working: BTreeMap<Location, Option<Value>>,
+    order: Vec<Location>,
+    // The locations in `order`, so adding one stays O(log n) (FR-AUTO-092).
+    ordered: BTreeSet<Location>,
+}
+
+impl Combined {
+    /// The writes to make, of the values in `only` when given.
+    pub(crate) fn writes(&self, only: Option<&BTreeSet<Location>>) -> Vec<Write> {
+        self.order
+            .iter()
+            .filter(|location| only.is_none_or(|only| only.contains(*location)))
+            .filter_map(|location| {
+                Some(Write {
+                    document: location.document.clone(),
+                    block: location.block.clone(),
+                    property: location.property.clone(),
+                    value: self.working.get(location)?.clone(),
+                })
+            })
+            .collect()
+    }
+}
+
+/// Makes `planned` on what `combined` and `stored` hold: the writes build
+/// on each other, so the second append to a list adds to what the first
+/// left. Gives the values written, whole.
+pub(crate) fn combine(
+    stored: &BTreeMap<Location, Value>,
+    planned: Vec<Planned>,
+    combined: &mut Combined,
+) -> Result<BTreeSet<Location>, Failure> {
+    let mut touched = BTreeSet::new();
     for Planned {
         part,
         slot,
@@ -821,7 +915,8 @@ fn run_checked(
         // there, the dictionaries on the way kept (DR-0065).
         let location = slot.location();
         let whole = location.whole();
-        let current = working
+        let current = combined
+            .working
             .get(&whole)
             .cloned()
             .unwrap_or_else(|| stored.get(&whole).cloned());
@@ -845,24 +940,13 @@ fn run_checked(
         }
         .and_then(|entry| values::with_value_at(current.as_ref(), &location.path, entry))
         .map_err(|error| Failure::one(part, format!("'{}' {error}", location.label())))?;
-        if ordered.insert(whole.clone()) {
-            order.push(whole.clone());
+        if combined.ordered.insert(whole.clone()) {
+            combined.order.push(whole.clone());
         }
-        working.insert(whole, next);
+        touched.insert(whole.clone());
+        combined.working.insert(whole, next);
     }
-    let writes = order
-        .into_iter()
-        .filter_map(|location| {
-            let value = working.remove(&location)?;
-            Some(Write {
-                document: location.document,
-                block: location.block,
-                property: location.property,
-                value,
-            })
-        })
-        .collect();
-    Ok(Outcome::Ran { writes })
+    Ok(touched)
 }
 
 /// Refuses members that are not the lists' (DR-0065): a list the context

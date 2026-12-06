@@ -14,6 +14,7 @@ import {
   handleSlots,
   locationLabels,
   parseAutomations,
+  type RuleRun,
   type Slot,
   slotsAt,
   usesOtherDocuments,
@@ -21,6 +22,7 @@ import {
 import { isEntryBlock } from '@/lib/models/blockFields'
 import type { DocumentId } from '@/lib/models/ids'
 import { accessState, canReadReference, canWriteLocally } from './access.svelte'
+import { automationValuesFor, resolvedForRun } from './automationHandles'
 import { entryMember, listMembers } from './automationValues.svelte'
 import { showError, showNotice } from './notices.svelte'
 import { pageDocumentState, refreshSnapshot, sendPageUpdate } from './pageDocument.svelte'
@@ -49,6 +51,8 @@ interface Write {
 
 type Report =
   | { outcome: 'ran'; writes: Write[] }
+  /** One stored with rules, by rule (DR-0071, FR-AUTO-202). */
+  | { outcome: 'rules'; rules: RuleRun[]; writes: Write[] }
   | { outcome: 'skipped'; condition: number }
   | { outcome: 'idle' }
   | { outcome: 'failed'; problems: Array<{ message: string }> }
@@ -183,9 +187,12 @@ function watching(document: string, properties: readonly string[]): Fired[] {
   const crdt = pageDocumentState.crdt
   if (!crdt) return []
   const fired: Fired[] = []
-  for (const [id, automation] of parseAutomations(crdt.automations())) {
-    if (automation.enabled === false) continue
-    if (!usesOtherDocuments(automation)) continue
+  for (const [id, stored] of parseAutomations(crdt.automations())) {
+    if (stored.enabled === false) continue
+    // DR-0074 package E4a: one stored with rules is watched by the values
+    // and WHEN derived from its rules.
+    const automation = resolvedOrNone(stored)
+    if (!automation || !usesOtherDocuments(automation)) continue
     // A list that is gone watches nothing; one with too many items fires,
     // and its run says why.
     const { members } = membersOf(automation)
@@ -196,7 +203,7 @@ function watching(document: string, properties: readonly string[]): Fired[] {
           (slot) => slot.document === document && properties.includes(slot.name),
         ),
     )
-    if (watched) fired.push({ id, automation })
+    if (watched) fired.push({ id, automation: stored })
   }
   return fired
 }
@@ -211,7 +218,8 @@ function leftToDevice(ids: readonly string[]): Fired[] {
   if (!crdt || ids.length === 0) return []
   return parseAutomations(crdt.automations()).flatMap(([id, automation]) => {
     if (!ids.includes(id) || automation.enabled === false) return []
-    return automation.when?.some((entry) => entry.kind !== 'schedule') ? [{ id, automation }] : []
+    const resolved = resolvedOrNone(automation)
+    return resolved?.when?.some((entry) => entry.kind !== 'schedule') ? [{ id, automation }] : []
   })
 }
 
@@ -359,12 +367,36 @@ function writeLabel(automation: Automation, members: Members, write: Write): str
   return locationLabels(automation, [write])[0]
 }
 
+/**
+ * `automation` as a run gathers its values: one stored with rules
+ * resolved on the open page (DR-0074 package E4a); none when it cannot be.
+ */
+function resolvedOrNone(automation: Automation): Automation | null {
+  const page = routingState.selectedId ?? ''
+  try {
+    return resolvedForRun(automation, page, automationValuesFor(automation, page).handles)
+  } catch {
+    return null
+  }
+}
+
 async function run(
   pageId: string,
-  automation: Automation,
+  definition: Automation,
   changed: { document: string; changes: LocalChanges },
 ): Promise<void> {
-  const name = automation.name || 'An automation'
+  const name = definition.name || 'An automation'
+  // DR-0074 package E4a: one stored with rules runs by the values its page
+  // resolves for it, named as the app names them; it gathers them as one
+  // stored with WHEN, IF, and THEN does, by its derived values.
+  const { handles, labels } = automationValuesFor(definition, pageId)
+  let automation: Automation
+  try {
+    automation = resolvedForRun(definition, pageId, handles)
+  } catch (error) {
+    showError(`Automation “${name}” failed: ${errorText(error)}`)
+    return
+  }
   const onPage = changed.document === pageId
   // DR-0065, DR-0066: a list's members are the block's as it is when it
   // runs, and, for a change of the page, as they were before it.
@@ -427,13 +459,16 @@ async function run(
     )
     const report = JSON.parse(
       runAutomation(
-        JSON.stringify(automation),
+        JSON.stringify(definition),
         JSON.stringify(stored),
         JSON.stringify(members),
         JSON.stringify(membersBefore),
         // The core tells the trigger fired from the changed values (FR-AUTO-056).
         JSON.stringify({ kind: 'changed' }),
         Date.now(),
+        pageId,
+        JSON.stringify(handles),
+        JSON.stringify(labels),
       ),
     ) as Report
     // Idle: the change touched a watched value and fired no trigger (a

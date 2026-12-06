@@ -34,7 +34,7 @@
 
 use std::ops::Range;
 
-use planrs_richtext::expression::Expression;
+use planrs_richtext::expression::{Expression, Piece};
 
 use super::check::is_chip;
 use super::document::{Generated, generate, within_limits};
@@ -311,6 +311,34 @@ pub fn check_header(document: &Expression, context: HeaderContext<'_>) -> Header
             message: problem.kind.message(),
         })
         .collect();
+    // DR-0074 decision 8: a header holds code text, values, and columns
+    // only; each other node is refused at it.
+    if let Expression::Code(pieces) = document {
+        let nodes = pieces
+            .iter()
+            .filter(|piece| !matches!(piece, Piece::Text(_)));
+        for (piece, at) in nodes.zip(&generated.nodes) {
+            let refused = match piece {
+                Piece::Value(value) => value.of.map(|of| {
+                    format!(
+                        "A header names a value, never {}(…) of one: {FORMS}",
+                        of.name()
+                    )
+                }),
+                Piece::User(_) => Some(format!("A header names no user: {FORMS}")),
+                Piece::Item(_) => Some(format!("A header names no item's field: {FORMS}")),
+                Piece::Text(_) | Piece::Column(_) => None,
+            };
+            if let Some(message) = refused {
+                diagnostics.push(Diagnostic {
+                    from: at.position,
+                    to: at.position + 1,
+                    severity: Severity::Error,
+                    message,
+                });
+            }
+        }
+    }
     let faulty = !diagnostics.is_empty();
     let read = read_header(&generated.rhai, context);
     diagnostics.extend(placed(&generated, read.diagnostics, &diagnostics.clone()));
@@ -318,6 +346,21 @@ pub fn check_header(document: &Expression, context: HeaderContext<'_>) -> Header
     HeaderCheck {
         header: read.header.filter(|_| !faulty),
         diagnostics,
+    }
+}
+
+/// [`check_header`], each message naming values and columns as the writer
+/// knows them (`labels`, DR-0074 decision 9).
+#[must_use]
+pub fn check_header_with(
+    document: &Expression,
+    context: HeaderContext<'_>,
+    labels: &super::document::Labels,
+) -> HeaderCheck {
+    let checked = check_header(document, context);
+    HeaderCheck {
+        diagnostics: super::document::labelled_diagnostics(checked.diagnostics, labels),
+        ..checked
     }
 }
 
@@ -371,7 +414,9 @@ fn event(item: &Expr, context: HeaderContext<'_>) -> Result<(Event, Option<Strin
                 return Err(whole());
             };
             let chip_at = Some(chip.from..chip.to);
-            if address.document != context.page {
+            // A page not known (empty) refuses no value for its page: a
+            // header is then read for its events alone, never run.
+            if !context.page.is_empty() && address.document != context.page {
                 return Err((
                     chip_at,
                     "A rule starts only on values of its own page: this value is another \
@@ -476,6 +521,31 @@ fn event(item: &Expr, context: HeaderContext<'_>) -> Result<(Event, Option<Strin
                         None,
                     ))
                 }
+                // A value whose type is not known, or a list whose items' is
+                // not, has every part: a field of its entries, or a value at
+                // its keys, is refused of it no more (the T1 review).
+                (_, Type::Any | Type::List { item: None }) => {
+                    if kind != "changed" {
+                        return Err((
+                            Some(field.from..field.to),
+                            "A field or a key only changes: write .changed after it".to_owned(),
+                        ));
+                    }
+                    let event = if rest.is_empty() {
+                        Event::Changed {
+                            value,
+                            field: Some(first.text.clone()),
+                            keys: Vec::new(),
+                        }
+                    } else {
+                        Event::Changed {
+                            value,
+                            field: None,
+                            keys: path.iter().map(|key| key.text.clone()).collect(),
+                        }
+                    };
+                    Ok((event, None))
+                }
                 _ => Err((
                     Some(names),
                     format!(
@@ -530,7 +600,10 @@ fn schedule(
                     "A time zone is written as text: \"Europe/Lisbon\"".to_owned(),
                 ));
             };
-            // The zone is read as a pattern's is.
+            // The zone is read as a pattern's is, trimmed; UTC is the one
+            // left out (`FR-AUTO-176`), so it is stored as none (the T1
+            // review).
+            let name = name.trim();
             Schedule {
                 cron: Some("* * * * *".to_owned()),
                 time_zone: Some(name.to_owned()),
@@ -538,7 +611,7 @@ fn schedule(
             }
             .rule()
             .map_err(|error| (Some(arg.from..arg.to), format!("The time zone {error}")))?;
-            Some(name.to_owned())
+            (name != "UTC").then(|| name.to_owned())
         }
     };
     let at = || Some(first.from..first.to);
@@ -811,6 +884,21 @@ mod tests {
                 Event::Schedule(Timing {
                     when: When::At("2027-01-01T09:00".to_owned()),
                     zone: Some("Europe/Lisbon".to_owned()),
+                }),
+            ]
+        );
+        // A zone is trimmed, and UTC, the one left out, is stored as none
+        // (the T1 review).
+        assert_eq!(
+            events(
+                "every(time.hour, \" Asia/Tokyo \"), schedule(\"0 9 * * *\", \"UTC\")",
+                &p
+            ),
+            [
+                every(60, Some("Asia/Tokyo")),
+                Event::Schedule(Timing {
+                    when: When::Cron("0 9 * * *".to_owned()),
+                    zone: None,
                 }),
             ]
         );

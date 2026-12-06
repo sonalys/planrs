@@ -71,13 +71,31 @@ pub struct Problem {
     #[serde(flatten)]
     pub part: Part,
     pub message: String,
+    /// The rule it is in, of an automation stored with rules (DR-0071
+    /// decision 5); none for one stored with WHEN, IF, and THEN.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<usize>,
+    /// Where in the part's document a run's failure comes from, in its
+    /// positions (DR-0074 decision 9, `FR-AUTO-174`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub positions: Option<std::ops::Range<usize>>,
 }
 
 impl Problem {
-    fn new(part: Part, message: impl Into<String>) -> Self {
+    pub(crate) fn new(part: Part, message: impl Into<String>) -> Self {
         Self {
             part,
             message: message.into(),
+            rule: None,
+            positions: None,
+        }
+    }
+
+    /// A problem of `part` of the rule at `rule`.
+    pub(crate) fn in_rule(rule: usize, part: Part, message: impl Into<String>) -> Self {
+        Self {
+            rule: Some(rule),
+            ..Self::new(part, message)
         }
     }
 }
@@ -172,7 +190,7 @@ fn written(automation: &Automation, action: &Action) -> Vec<Location> {
 
 /// Why an addition to a block's field is refused (DR-0066): the field holds
 /// one value of its own kind.
-fn block_append(handle: &str) -> String {
+pub(crate) fn block_append(handle: &str) -> String {
     format!("adds to '{handle}', a field of a block, which holds one value: set it instead")
 }
 
@@ -190,18 +208,18 @@ fn action_target(action: &Action) -> &str {
 /// give: the type for a set, the type of its items for an addition; none
 /// where the write decides (FR-AUTO-018). An addition to no list is an
 /// error.
-fn expected_value(action: &Action, handle: &str, ty: Type) -> Result<Option<Type>, String> {
-    Ok(match (action, ty) {
+pub(crate) fn expected_value(append: bool, handle: &str, ty: Type) -> Result<Option<Type>, String> {
+    Ok(match (append, ty) {
         // A link, a colour, a page, a member, a place, and a dictionary
         // are written as text or as an object: the write decides whether
         // the value fits (FR-AUTO-018), not the checker.
         (_, Type::Any)
         | (
-            Action::Set { .. },
+            false,
             Type::Url | Type::Color | Type::Reference | Type::User | Type::Coordinates | Type::Dict,
         ) => None,
-        (Action::Append { .. }, Type::List { item }) => item.map(|item| *item),
-        (Action::Append { .. }, ty) => {
+        (true, Type::List { item }) => item.map(|item| *item),
+        (true, ty) => {
             return Err(format!(
                 "adds to '{handle}', which holds {} and not a list",
                 ty.name()
@@ -432,6 +450,30 @@ pub fn conflicts(
             ));
         }
     }
+    // An automation stored with rules: each value its rules write.
+    if !automation.rules.is_empty()
+        && let Ok(own) = analyze(automation)
+        && let Some((location, other)) = own.writes.iter().find_map(|location| {
+            others
+                .iter()
+                .find(|(_, analysis)| {
+                    analysis
+                        .watches
+                        .iter()
+                        .any(|watched| watched.overlaps(location))
+                })
+                .map(|(other, _)| (location, other))
+        })
+    {
+        problems.push(Problem::new(
+            Part::Definition,
+            format!(
+                "writes '{}', which {} watches: one automation would run another",
+                location.label(),
+                name(other)
+            ),
+        ));
+    }
     for (index, action) in automation.then.iter().enumerate() {
         // A For each's writes each by its target, in each item.
         let writes: Vec<(String, Vec<Location>)> = match action {
@@ -473,6 +515,9 @@ pub fn conflicts(
         }
     }
     problems
+        .into_iter()
+        .map(|problem| crate::rules::trigger_problem(automation, problem))
+        .collect()
 }
 
 /// Checks `automation` and tells what it does, its plugin calls by the
@@ -530,13 +575,16 @@ pub(crate) fn analyze_in(
             format!("a name holds at most {MAX_NAME_BYTES} bytes"),
         ));
     }
+    let rules = !automation.rules.is_empty();
     for (count, limit, what) in [
         (automation.context.len(), MAX_HANDLES, "values"),
         (automation.when.len(), MAX_TRIGGERS, "triggers"),
         (automation.conditions.len(), MAX_CONDITIONS, "conditions"),
         (automation.then.len(), MAX_ACTIONS, "actions"),
     ] {
-        if count > limit {
+        // An automation stored with rules counts its rules and their
+        // events (FR-AUTO-152), and its derived values (MAX_HANDLES).
+        if count > limit && (!rules || what == "values") {
             problems.push(Problem::new(
                 Part::Definition,
                 format!("holds at most {limit} {what}"),
@@ -551,16 +599,19 @@ pub(crate) fn analyze_in(
             "holds a NUL character, which no text may hold",
         ));
     }
-    if automation.when.is_empty() {
+    if automation.when.is_empty() && !rules {
         problems.push(Problem::new(Part::Definition, "needs a trigger: WHEN"));
     }
-    if automation.then.is_empty() {
+    if automation.then.is_empty() && !rules {
         problems.push(Problem::new(Part::Definition, "needs an action: THEN"));
     }
 
     for (index, (name, handle)) in automation.context.iter().enumerate() {
         let part = Part::Context(index);
-        if !is_identifier(name) {
+        // A derived value's name is generated from its ids (DR-0070).
+        if rules {
+            // Nothing to check of its name.
+        } else if !is_identifier(name) {
             problems.push(Problem::new(
                 part,
                 format!("'{name}' is no name: letters, digits, and _, not first a digit"),
@@ -774,7 +825,9 @@ pub(crate) fn analyze_in(
         }
     }
     analysis.runs_offline = !automation.when.is_empty() && on_device == automation.when.len();
-    if automation.uses_other_documents() {
+    // An automation stored with rules is told so rule by rule
+    // (crate::rules::check_rules).
+    if automation.uses_other_documents() && !rules {
         // The server runs a schedule on the automation's own document: its
         // properties and its blocks' fields (DR-0066); values of other
         // documents are read and written on the device.
@@ -794,6 +847,9 @@ pub(crate) fn analyze_in(
         plugins,
         calls: Vec::new(),
     };
+    if rules {
+        crate::rules::check_rules(automation, plugins, &mut analysis, &mut problems);
+    }
     // FR-AUTO-189 (DR-0071): a condition reads any value as true or false.
     for (index, condition) in automation.conditions.iter().enumerate() {
         problems.extend(check_expression(
@@ -868,10 +924,11 @@ pub(crate) fn analyze_in(
         if matches!(action, Action::Append { .. }) && slot.is_block_field() {
             problems.push(Problem::new(part, block_append(handle)));
         }
-        let expected = expected_value(action, handle, slot.ty()).unwrap_or_else(|problem| {
-            problems.push(Problem::new(part, problem));
-            None
-        });
+        let expected = expected_value(matches!(action, Action::Append { .. }), handle, slot.ty())
+            .unwrap_or_else(|problem| {
+                problems.push(Problem::new(part, problem));
+                None
+            });
         problems.extend(check_expression(
             &bindings,
             &env,
@@ -885,11 +942,12 @@ pub(crate) fn analyze_in(
 
     // FR-AUTO-133 (DR-0073): an automation that calls a plugin runs on the
     // server, on a schedule only, so no device meets a plugin call.
-    analysis.plugins = reading
-        .calls
-        .iter()
-        .map(|call| (call.alias.clone(), call.function.clone()))
-        .collect();
+    analysis.plugins.extend(
+        reading
+            .calls
+            .iter()
+            .map(|call| (call.alias.clone(), call.function.clone())),
+    );
     if let Some((alias, function)) = analysis.plugins.first() {
         analysis.needs_server = true;
         analysis.runs_offline = false;
@@ -906,14 +964,21 @@ pub(crate) fn analyze_in(
     if problems.is_empty() {
         Ok(analysis)
     } else {
-        Err(problems)
+        Err(problems
+            .into_iter()
+            .map(|problem| crate::rules::trigger_problem(automation, problem))
+            .collect())
     }
 }
 
 /// Why a Call action's answer may not be called `name` (FR-AUTO-132): it
 /// must be a name, none of the language's, none the automation's
 /// expressions already read, and no plugin's alias.
-fn answer_name_problem(name: &str, env: &crate::dsl::Env, plugins: Plugins<'_>) -> Option<String> {
+pub(crate) fn answer_name_problem(
+    name: &str,
+    env: &crate::dsl::Env,
+    plugins: Plugins<'_>,
+) -> Option<String> {
     if !is_identifier(name) {
         Some(format!(
             "'{name}' is no name for the answer: letters, digits, and _, not first a digit"
@@ -1042,7 +1107,7 @@ fn check_for_each(
         if of_block && matches!(inner, Action::Append { .. }) {
             problems.push(at(block_append(handle)));
         }
-        let expected = match expected_value(inner, handle, ty) {
+        let expected = match expected_value(matches!(inner, Action::Append { .. }), handle, ty) {
             Ok(expected) => expected,
             Err(problem) => {
                 problems.push(at(problem));

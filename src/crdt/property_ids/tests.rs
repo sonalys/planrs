@@ -1775,3 +1775,54 @@ fn a_declared_page_keeps_its_view_only_when_recording_and_through_a_refused_upda
     page.set_property_value(&id, &json!("Done")).unwrap();
     assert_eq!(changed(&mut page), [before("Status", Some(json!("Open")))]);
 }
+
+/// A formula of rules (DR-0071, DR-0074 package E4a) setting the property
+/// `property` of the page `doc` to 1.
+fn formula_setting(doc: &str, property: &str) -> Value {
+    json!({
+        "name": "Formula",
+        "rules": [{
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": doc, "property": property } },
+                "value": "<expression v=\"1\">1</expression>"
+            }]
+        }]
+    })
+}
+
+// DR-0074 package E4a: an automation stored with rules reads its values
+// on the page its loader declared, never on one its nodes name: a formula
+// whose target is another page's property finds nothing here and is
+// refused, and a copy whose page is not known finds none of its own.
+#[test]
+fn an_automation_of_rules_reads_only_the_page_its_loader_declared() {
+    let mut page = device_page();
+    let points = page
+        .create_property(PAGE, "Points", &json!({ "type": "integer", "value": 0 }), 1)
+        .unwrap();
+    page.set_automation("own", &formula_setting(PAGE, &points))
+        .unwrap();
+    let other = "01a24223-0aeb-76e9-8b37-c011d5f64fcd";
+    let refused = page
+        .set_automation("other", &formula_setting(other, &points))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("a missing value") && !refused.contains("v_"),
+        "{refused}"
+    );
+    let mut undeclared = CrdtDocument::restore(&page.encode_state(), &[]).unwrap();
+    let unknown = undeclared
+        .set_automation("again", &formula_setting(PAGE, &points))
+        .unwrap_err()
+        .to_string();
+    assert!(unknown.contains("a missing value"), "{unknown}");
+    // Once its loader declares it, the same automation is read.
+    undeclared
+        .declare_from_row(false, PAGE, Some("page"))
+        .unwrap();
+    undeclared
+        .set_automation("again", &formula_setting(PAGE, &points))
+        .unwrap();
+}

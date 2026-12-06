@@ -94,7 +94,9 @@ describe('expression document exports (DR-0074 E2, E3)', () => {
       context({ labels: { nope: 'Nope' } }),
     )
     expect('diagnostics' in named && named.diagnostics[0]?.message).toBe(
-      '‘Nope’ is not a value of this automation',
+      // Only a generated name is named by its label: a word of the message
+      // that is a key stays as it is (the P1 review, DR-0074 package P2).
+      '‘nope’ is not a value of this automation',
     )
     expect(
       checkExpressionDoc(paragraph([VALUE]), context({ item: 't t' })),

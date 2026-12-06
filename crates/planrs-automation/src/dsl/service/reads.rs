@@ -30,6 +30,10 @@ pub struct Watch {
     pub fields: BTreeSet<String>,
     /// The values inside it at these keys.
     pub keys: BTreeSet<Vec<String>>,
+    /// It for its truth alone (`if #Tasks`, `#A && #B`, `!#X`,
+    /// FR-AUTO-189): a list's entries, which there are; a single value
+    /// whole. Which it is, the value's type tells.
+    pub truth: bool,
 }
 
 /// What an expression reads, by each value's generated name.
@@ -122,6 +126,24 @@ impl Walk {
                     _ => self.visit(at),
                 }
             }
+            // A value read for its truth (FR-AUTO-189): a list only for
+            // which entries it has (DR-0071 decision 7).
+            Kind::If {
+                condition,
+                then,
+                otherwise,
+            } => {
+                self.truth(condition);
+                self.visit(then);
+                if let Some(otherwise) = otherwise {
+                    self.visit(otherwise);
+                }
+            }
+            Kind::Binary { op, left, right } if matches!(*op, "&&" | "||") => {
+                self.truth(left);
+                self.truth(right);
+            }
+            Kind::Unary { op: "!", operand } => self.truth(operand),
             Kind::Call {
                 function,
                 args,
@@ -148,6 +170,16 @@ impl Walk {
                     self.visit(child);
                 }
             }
+        }
+    }
+
+    /// `expr` read for its truth alone: a value's name is read so.
+    fn truth(&mut self, expr: &Expr) {
+        match &expr.kind {
+            Kind::Name(name) if value_chip(&name.text).is_some() => {
+                self.watch(&name.text).truth = true;
+            }
+            _ => self.visit(expr),
         }
     }
 
@@ -218,6 +250,7 @@ mod tests {
                 .iter()
                 .map(|path| path.iter().map(|key| (*key).to_owned()).collect())
                 .collect(),
+            truth: false,
         }
     }
 

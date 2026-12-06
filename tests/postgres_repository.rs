@@ -583,6 +583,49 @@ async fn projected(
     .unwrap()
 }
 
+// DR-0074 package E4a (FR-AUTO-021, FR-AUTO-152): an automation stored
+// with rules whose header holds a schedule is projected from the stored
+// document, whose page the load declares, its interval as `every` names it.
+#[tokio::test]
+async fn a_rule_on_a_schedule_is_projected() {
+    with_database(|database| async move {
+        let ann = UserId::new();
+        let id = database.seed(ann, json!({ "content_type": "page" })).await;
+        let page = id.to_string();
+        let mut client = CrdtDocument::restore(&database.state(id).await, &[]).unwrap();
+        client.declare_page(&page).unwrap();
+        let before = client.state_vector();
+        let stamp = client
+            .create_property(&page, "Stamp", &json!({ "type": "integer", "value": 0 }), 1)
+            .unwrap();
+        let rules = json!({
+            "name": "Hourly",
+            "rules": [{
+                "on": "<expression v=\"1\">every(time.hour)</expression>",
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": page, "property": stamp } },
+                    "value": "<expression v=\"1\">1</expression>"
+                }]
+            }]
+        });
+        client.set_automation("hourly", &rules).unwrap();
+        database
+            .repository
+            .append_update(id, ann, &client.encode_state_since(&before))
+            .await
+            .unwrap()
+            .unwrap();
+        let saved = projected(&database.pool, id).await;
+        assert_eq!(saved.len(), 1, "{saved:?}");
+        assert_eq!(
+            (saved[0].0.as_str(), saved[0].1, saved[0].2),
+            ("hourly", ann.as_uuid(), 60)
+        );
+    })
+    .await;
+}
+
 // FR-AUTO-021: what a document schedules is stored with the update that
 // changes its automations: the author is whoever last changed a
 // definition, and an update that leaves it keeps its author and its next

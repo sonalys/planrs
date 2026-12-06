@@ -228,6 +228,9 @@ pub(super) fn origin(expr: &Expr) -> Option<Origin> {
                 }),
                 _ => None,
             },
+            // A list function called as a function, `filter(#X, …)`, keeps
+            // its items as its method's form does (the T1 review).
+            (None, [first, ..]) if keeps(&function.text) => origin(first),
             _ => None,
         },
         Kind::Call {
@@ -730,7 +733,7 @@ mod tests {
         // truthiness (FR-AUTO-189).
         assert_eq!(
             ran.text,
-            format!("{tasks}.any(|t| !truthy(t._old.checked))")
+            format!("{tasks}.any(|t| !truthy(t.__old.checked))")
         );
         let entry = |checked: bool, was: bool| {
             let mut old = rhai::Map::new();
@@ -750,7 +753,7 @@ mod tests {
             Some(&each),
             Some("t"),
         );
-        assert_eq!(ran.text, "t._old.checked != t.checked");
+        assert_eq!(ran.text, "t.__old.checked != t.checked");
         // Written by hand, a field the item lacks.
         let (message, _) = refused(
             &format!("{tasks}.any(|t| t._old.checked)"),
@@ -759,6 +762,15 @@ mod tests {
             &p,
         );
         assert!(message.contains("‘_old’"), "{message}");
+        // The hidden field's own name is the language's: never forged or
+        // read (the T1 review).
+        let (message, _) = refused(
+            &format!("{tasks}.any(|t| t.__old.checked)"),
+            &on(tasks),
+            false,
+            &p,
+        );
+        assert_eq!(message, crate::dsl::service::check::OWN_NAME, "{message}");
         // A lambda's item read as it was spells no node; the For each's
         // item written so as text does (FR-AUTO-213).
         let text = Expression::Code(vec![Piece::Text("old(t.checked)".to_owned())]);

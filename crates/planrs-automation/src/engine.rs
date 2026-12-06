@@ -37,8 +37,17 @@ pub(crate) const TRIGGER: &str = "trigger";
 pub(crate) const OLD: &str = "old";
 /// The hidden field an item of a rule's change carries, holding its
 /// fields as they were (DR-0071 decision 4): `old(item.field)` runs as
-/// `item._old.field`. Written by hand, it is a field the item lacks.
-pub(crate) const OLD_FIELD: &str = "_old";
+/// `item.__old.field`. Written by hand, it is refused as the language's own
+/// name (`__`), so it is neither forged nor read (the T1 review).
+pub(crate) const OLD_FIELD: &str = "__old";
+
+/// The hidden name a run binds the change's value `call` (`old`, `added`,
+/// `removed`, `edited`) of the value named `value` to, in a rule scoped to
+/// it (DR-0071 decision 4): `old(#X)` runs as `__old_<X>`. The language's
+/// own (`__`), so it is never written by hand.
+pub(crate) fn change_name(call: &str, value: &str) -> String {
+    format!("__{call}_{value}")
+}
 /// The time package, as Go's: `time.hour`, `time.since(t)`.
 pub(crate) const TIME: &str = "time";
 
@@ -257,6 +266,29 @@ impl Bindings {
         self.scope.push_constant_dynamic(name.to_owned(), value);
     }
 
+    /// How many names are bound, for [`Self::rewind`].
+    pub(crate) fn len(&self) -> usize {
+        self.scope.len()
+    }
+
+    /// Unbinds every name bound after `size` were ([`Self::len`]).
+    pub(crate) fn rewind(&mut self, size: usize) {
+        self.scope.rewind(size);
+    }
+
+    /// Binds `name` to `value` read as `ty`, hiding a value of that name,
+    /// until [`Self::rewind`]: a rule's change's values (DR-0071).
+    pub(crate) fn bind_value(
+        &mut self,
+        name: &str,
+        value: &Value,
+        ty: &Type,
+    ) -> Result<(), String> {
+        let value = crate::dsl::to_script(value, ty)?;
+        self.scope.push_constant_dynamic(name.to_owned(), value);
+        Ok(())
+    }
+
     /// The same as [`Self::with`] for compiling: `name` bound to `()`.
     pub(crate) fn with_name<T>(&mut self, name: &str, body: impl FnOnce(&Self) -> T) -> T {
         let size = self.scope.len();
@@ -351,15 +383,21 @@ pub(crate) fn compile_placed(bindings: &Bindings, expression: &str) -> Result<AS
 /// [`evaluate`], its error with its place: where in the expression the
 /// call or the operation that failed is.
 pub(crate) fn evaluate_placed(bindings: &mut Bindings, ast: &AST) -> Result<Value, Placed> {
+    let value = evaluate_value_placed(bindings, ast)?;
+    crate::dsl::from_script(&value).map_err(|message| Placed { message, at: None })
+}
+
+/// [`evaluate_placed`], the value as the script holds it: a condition's,
+/// read by its truthiness (FR-AUTO-189).
+pub(crate) fn evaluate_value_placed(bindings: &mut Bindings, ast: &AST) -> Result<Dynamic, Placed> {
     start_expression();
-    let value = ENGINE
+    ENGINE
         .with(|engine| engine.eval_ast_with_scope::<Dynamic>(&mut bindings.scope, ast))
         .map_err(|mut error| {
             let at = place_of(error.take_position());
             let message = stopped(&error).unwrap_or_else(|| without_places(&error.to_string()));
             Placed { message, at }
-        })?;
-    crate::dsl::from_script(&value).map_err(|message| Placed { message, at: None })
+        })
 }
 
 /// Why the operations' count stopped an evaluation, at any depth of the

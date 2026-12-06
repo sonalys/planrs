@@ -60,6 +60,13 @@ export class WasmCrdtDocument {
      */
     automationConflicts(id: string, value_json: string): string;
     /**
+     * The handles this document, the page `this`, resolves for the
+     * values an automation stored with rules of the page `page`
+     * names, as JSON `{ <generated name>: <handle> }` (DR-0074
+     * package E4a): what the device hands a run beside the write.
+     */
+    automationHandles(value_json: string, _this: string, page: string): string;
+    /**
      * The automations this document holds, as a JSON object from id to
      * definition (DR-0062).
      */
@@ -210,6 +217,18 @@ export class WasmCrdtDocument {
      */
     renameProperty(id: string, name: string): Uint8Array;
     /**
+     * Moves the ids its automations stored with rules name, as a
+     * copy of its page holds them (`FR-AUTO-129`): `ids_json` maps
+     * each original's id to its copy's. Returns the update.
+     */
+    rewriteAutomationIds(ids_json: string): Uint8Array;
+    /**
+     * The names the app knows the values of its automations by, as
+     * JSON `{ <generated name>: <current name> }`: every message of a
+     * run names values so (DR-0074 decision 9).
+     */
+    setAutomationLabels(labels_json: string): void;
+    /**
      * Writes an automation under its id; one that cannot run is
      * refused (FR-AUTO-007).
      */
@@ -237,6 +256,11 @@ export class WasmCrdtDocument {
     setMention(id: string, tagged: boolean): Uint8Array;
     setPageBlock(index: number, value_json: string): Uint8Array;
     setPageBlocks(blocks_json: string): Uint8Array;
+    /**
+     * Tells the document which page it is, so its automations stored
+     * with rules read their own page's values (DR-0074 package E4a).
+     */
+    setPageId(id: string): void;
     /**
      * Writes the value of the property `id` (DR-0068 (l)).
      */
@@ -298,7 +322,7 @@ export class WorkspaceCore {
  * `analysis` is `null` when there are problems and `listing` is `null`
  * when the value is no automation at all.
  */
-export function analyzeAutomation(value_json: string): string;
+export function analyzeAutomation(value_json: string, page: string, handles_json: string, labels_json: string): string;
 
 export function authModel(): string;
 
@@ -414,6 +438,14 @@ export function localCredentialVerifier(password: string, salt: string): string;
 export function pagesById(): boolean;
 
 /**
+ * An automation as a device's run gathers its values (DR-0074 package
+ * E4a): its values (`context`) and WHEN, derived from its rules and
+ * the handles the device found (`handles_json`), as JSON in the shape
+ * of one stored with WHEN, IF, and THEN; one stored so as it is.
+ */
+export function resolveAutomation(definition_json: string, page: string, handles_json: string): string;
+
+/**
  * DR-0068 (b): what a tree reads as in the format, or why its JSON is
  * not read, as JSON: see [`crate::rich_text::conform`].
  */
@@ -485,7 +517,7 @@ export function richTextToPmJson(tree_json: string): string;
  * or `{ outcome: "idle" }` when the change fires none of its triggers;
  * nothing is written.
  */
-export function runAutomation(definition_json: string, stored_json: string, members_json: string, members_before_json: string, fired_json: string, now: number): string;
+export function runAutomation(definition_json: string, stored_json: string, members_json: string, members_before_json: string, fired_json: string, now: number, page: string, handles_json: string, labels_json: string): string;
 
 /**
  * FR-AUTO-070 (DR-0064): the next `count` times a schedule trigger runs
@@ -530,7 +562,7 @@ export interface InitOutput {
     readonly __wbg_wasmaccesscontrol_free: (a: number, b: number) => void;
     readonly __wbg_wasmcrdtdocument_free: (a: number, b: number) => void;
     readonly __wbg_workspacecore_free: (a: number, b: number) => void;
-    readonly analyzeAutomation: (a: number, b: number, c: number) => void;
+    readonly analyzeAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly authModel: (a: number) => void;
     readonly automationFunctions: (a: number) => void;
     readonly automationNextRun: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
@@ -548,6 +580,7 @@ export interface InitOutput {
     readonly labelsInRoot: () => number;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly pagesById: () => number;
+    readonly resolveAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly richTextConform: (a: number, b: number, c: number) => void;
     readonly richTextFromPmJson: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly richTextIsCanonicalV1: (a: number, b: number, c: number, d: number, e: number) => void;
@@ -556,7 +589,7 @@ export interface InitOutput {
     readonly richTextPlain: (a: number, b: number, c: number) => void;
     readonly richTextSerialize: (a: number, b: number, c: number) => void;
     readonly richTextToPmJson: (a: number, b: number, c: number) => void;
-    readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
+    readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number) => void;
     readonly scheduleNextRuns: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly setLabelsInRootForTests: (a: number) => void;
     readonly setPluginCatalog: (a: number, b: number, c: number) => void;
@@ -581,6 +614,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_applyAutomationWrites: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_applyUpdate: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_automationConflicts: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly wasmcrdtdocument_automationHandles: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly wasmcrdtdocument_automations: (a: number, b: number) => void;
     readonly wasmcrdtdocument_block: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_blocksInside: (a: number, b: number, c: number, d: number) => void;
@@ -616,13 +650,16 @@ export interface InitOutput {
     readonly wasmcrdtdocument_removeProperty: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_removePropertyById: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_renameProperty: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly wasmcrdtdocument_rewriteAutomationIds: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_setAutomation: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly wasmcrdtdocument_setAutomationLabels: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setBlockFields: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setBlockParent: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setMention: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wasmcrdtdocument_setPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wasmcrdtdocument_setPageBlocks: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_setPageId: (a: number, b: number, c: number) => void;
     readonly wasmcrdtdocument_setProperty: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setPropertyValue: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setReference: (a: number, b: number, c: number, d: number, e: number, f: number) => void;

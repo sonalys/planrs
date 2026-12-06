@@ -15,6 +15,7 @@
     type SchedulePreview,
     type ScheduleTrigger,
     formatRunTime,
+    hasRules,
     locationLabels,
     scheduleDescription,
   } from '@/lib/models/automations'
@@ -258,14 +259,26 @@
             {@const analysis = entry.report.analysis}
             {@const status = serverStatus[entry.id]}
             {@const next = nextRun(entry, status)}
+            <!-- FR-AUTO-208, FR-AUTO-215: one this version does not read is
+                 kept as stored, never runs, and is only removed. -->
+            {@const unread = entry.report.unread}
             <li class="access-row automation-entry">
               <div class="automation-entry-text">
                 <strong>{entry.automation.name || 'Unnamed automation'}</strong>
                 {#if unsaved?.(entry.id)}
                   <span class="small automation-entry-unsaved">Has changes you did not save</span>
                 {/if}
+                {#if unread}
+                  <span class="automation-problem" id={`${uid}-unread-${entry.id}`}>
+                    {unread === 'newer'
+                      ? 'Written by a newer version of the app'
+                      : 'Damaged'}: it is kept as it is stored and never runs.
+                  </span>
+                {/if}
                 <span class="muted small">
-                  {#if !analysis}
+                  {#if unread}
+                    {entry.report.problems[0]?.message ?? ''}
+                  {:else if !analysis}
                     Cannot run: {entry.report.problems[0]?.message ??
                       'this version does not understand it'}
                   {:else if analysis.runs_offline}
@@ -310,18 +323,23 @@
                   />
                   <label for={`${uid}-enabled-${entry.id}`}>Enabled</label>
                 </span>
-                <button
-                  type="button"
-                  class="secondary small"
-                  onclick={() => onedit(entry.id)}
-                >
-                  {canEdit ? 'Edit' : 'View'}
-                </button>
+                <!-- An automation stored with rules opens in no editor until
+                     DR-0074's package P3; one not read, in none. -->
+                {#if !unread && !hasRules(entry.automation)}
+                  <button
+                    type="button"
+                    class="secondary small"
+                    onclick={() => onedit(entry.id)}
+                  >
+                    {canEdit ? 'Edit' : 'View'}
+                  </button>
+                {/if}
                 {#if canEdit}
                   <button
                     type="button"
                     class="icon-button danger"
                     aria-label={`Delete “${entry.automation.name}”`}
+                    aria-describedby={unread ? `${uid}-unread-${entry.id}` : undefined}
                     onclick={() => onremove(entry.id)}
                   >
                     <Icon name="trash" size={14} />

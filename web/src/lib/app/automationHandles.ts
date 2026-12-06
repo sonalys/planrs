@@ -1,0 +1,64 @@
+import { resolveAutomation } from '@/lib/api/wasm'
+import {
+  type Automation,
+  type AutomationHandle,
+  automationLabels,
+  hasRules,
+} from '@/lib/models/automations'
+import { pageDocumentState } from './pageDocument.svelte'
+
+/**
+ * What the core reads an automation stored with rules by on this device
+ * (DR-0074 package E4a): its page, the handles the page's document
+ * resolves for its values by their generated names, and the names the app
+ * knows them by. None for one stored with WHEN, IF, and THEN, or when the
+ * page is not loaded. Another page's values are not resolved here yet: a
+ * rule reading one is refused as reading a missing value.
+ */
+export function automationValuesFor(
+  automation: Automation,
+  page: string,
+): { handles: Record<string, AutomationHandle>; labels: Record<string, string> } {
+  const crdt = pageDocumentState.crdt
+  if (!hasRules(automation) || !crdt || !page) return { handles: {}, labels: {} }
+  try {
+    const handles = JSON.parse(
+      crdt.automationHandles(JSON.stringify(automation), page, page),
+    ) as Record<string, AutomationHandle>
+    return { handles, labels: automationLabels(handles) }
+  } catch {
+    return { handles: {}, labels: {} }
+  }
+}
+
+/**
+ * An automation as a device's run gathers its values: one stored with
+ * rules with its values and WHEN derived (`resolveAutomation`), in the
+ * shape of one stored with WHEN, IF, and THEN; any other as it is.
+ */
+export function resolvedForRun(
+  automation: Automation,
+  page: string,
+  handles: Record<string, AutomationHandle>,
+): Automation {
+  if (!hasRules(automation)) return automation
+  return JSON.parse(
+    resolveAutomation(JSON.stringify(automation), page, JSON.stringify(handles)),
+  ) as Automation
+}
+
+/**
+ * Tells the page's document which page it is and the names the app knows
+ * the values of `automations` by, so a run inside a write reads its own
+ * page's values and names them as the app does (DR-0074 decision 9).
+ */
+export function tellAutomationValues(automations: readonly Automation[], page: string): void {
+  const crdt = pageDocumentState.crdt
+  if (!crdt || !page || !automations.some(hasRules)) return
+  const labels: Record<string, string> = {}
+  for (const automation of automations) {
+    Object.assign(labels, automationValuesFor(automation, page).labels)
+  }
+  crdt.setPageId(page)
+  crdt.setAutomationLabels(JSON.stringify(labels))
+}

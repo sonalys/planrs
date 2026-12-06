@@ -21,6 +21,7 @@ import init, {
   richTextPlain as wasmRichTextPlain,
   richTextSerialize,
   richTextToPmJson,
+  resolveAutomation,
   runAutomation,
   scheduleNextRuns,
   setLabelsInRootForTests as wasmSetLabelsInRootForTests,
@@ -81,6 +82,13 @@ export {
   checkExpression,
   completeExpression,
   runAutomation,
+  /**
+   * DR-0074 package E4a: an automation stored with rules as a device's run
+   * gathers its values, its values and WHEN derived from its rules and the
+   * handles the device found (`automationHandles` of each document it
+   * holds), in the shape of one stored with WHEN, IF, and THEN.
+   */
+  resolveAutomation,
   /**
    * FR-AUTO-130, FR-AUTO-134 (DR-0073): the plugins' catalog every check,
    * completion, and analysis reads, as `GET /api/plugins/catalog` gives it.

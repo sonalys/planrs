@@ -299,6 +299,47 @@ async fn a_saved_schedule_runs_when_due_as_its_author() {
     );
 }
 
+// DR-0074 package E4a (FR-AUTO-020, FR-AUTO-152): an automation stored
+// with rules whose header holds a schedule is projected as the server's
+// and run by its tick on the page the server loaded, by rule.
+#[tokio::test]
+async fn a_rule_on_a_schedule_runs_on_the_page_the_server_loaded() {
+    let workspace = Workspace::new().await;
+    let author = workspace.member("ann", Some("editor")).await;
+    let page = workspace.document.to_string();
+    let mut stamp = String::new();
+    workspace
+        .save(author, |document| {
+            stamp = document
+                .create_property(&page, "Stamp", &json!({ "type": "integer", "value": 0 }), 1)
+                .unwrap();
+        })
+        .await;
+    let rules = json!({
+        "name": "Hourly",
+        "rules": [{
+            "on": "<expression v=\"1\">every(time.hour)</expression>",
+            "then": [{
+                "kind": "set",
+                "target": { "value": { "doc": page, "property": stamp } },
+                "value": "<expression v=\"1\">1</expression>"
+            }]
+        }]
+    });
+    workspace.save_automation(author, "hourly", &rules).await;
+    let schedules = workspace.schedules().await;
+    assert_eq!(schedules.len(), 1, "{schedules:?}");
+    assert_eq!(schedules[0].every_minutes, Some(60));
+    let next_run = schedules[0].next_run_at.expect("a next run");
+    assert_eq!(workspace.tick(next_run).await.stored, 1);
+    assert_eq!(
+        workspace.property("Stamp").await.unwrap()["value"],
+        json!(1)
+    );
+    let result = workspace.schedules().await[0].last_result.clone().unwrap();
+    assert_eq!(result["result"], json!("rules"), "{result}");
+}
+
 // FR-AUTO-023: a schedule missed for many intervals runs once, and runs
 // next one interval after that.
 #[tokio::test]

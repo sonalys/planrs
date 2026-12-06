@@ -17,7 +17,7 @@ use super::functions::is_user_id;
 use super::parser::{Expr, Ident, Kind, parse};
 use super::places::{rhai_index, rhai_line_column};
 use super::rhai_own::is_rhai_function;
-use super::scan::{column_chip, value_chip};
+use super::scan::{What, column_chip, value_chip};
 use super::scope::{CHANGES, Origin, Parts, Rule, lacks, origin, time_warnings};
 use super::times::parse_time;
 use super::tokens::{Chars, is_name_char};
@@ -155,7 +155,7 @@ fn chip_of(expr: &Expr) -> Option<String> {
 
 /// What no expression may name: the language's own names, `__plugin`
 /// among them (DR-0073).
-const OWN_NAME: &str = "Names starting with __ are the language's own";
+pub(super) const OWN_NAME: &str = "Names starting with __ are the language's own";
 
 /// What a Call action's value must be (FR-AUTO-131).
 const ONE_COMMAND: &str =
@@ -309,8 +309,26 @@ fn read_in(
     // refuses a literal that is no boolean where it needs one (`if 0`),
     // which runs as `truthy(0)` (FR-AUTO-189).
     let run = rewrite_in(expression, env, plugins.catalog, rule, item);
+    // In a rule, a change's call around a value runs as its hidden name
+    // (DR-0071 decision 4); out of its scope the checker refused it above.
+    let hidden: Vec<String> = if rule.is_some() {
+        env.keys()
+            .flat_map(|name| {
+                CHANGES
+                    .iter()
+                    .map(move |call| engine::change_name(call, name))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let refused = engine::compile(
-        &Bindings::names(names.into_iter().chain(aliases.iter().map(String::as_str))),
+        &Bindings::names(
+            names
+                .into_iter()
+                .chain(aliases.iter().map(String::as_str))
+                .chain(hidden.iter().map(String::as_str)),
+        ),
         &run.text,
     )
     .err()
@@ -469,7 +487,7 @@ pub(crate) fn rewrite(expression: &str, env: &Env, catalog: &PluginCatalog) -> R
 
 /// [`rewrite`] in `rule` when given (DR-0071 decision 4), in the For each
 /// whose item is named `item`: each `old(<item>.<field>)` it reads runs as
-/// the item's hidden old field, `<item>._old.<field>`
+/// the item's hidden old field, `<item>.__old.<field>`
 /// ([`crate::engine::OLD_FIELD`]).
 pub(crate) fn rewrite_in(
     expression: &str,
@@ -541,7 +559,7 @@ pub(crate) fn rewrite_in(
         ));
         edits.push((close, (1, 0), "]".to_owned(), close));
     }
-    // DR-0071 decision 4: `old(t.f)` runs as `t._old.f`.
+    // DR-0071 decision 4: `old(t.f)` runs as `t.__old.f`.
     for (call, name_to, close) in &checker.item_olds {
         let (call, name_to, close) = (
             chars.index(*call),
@@ -554,6 +572,50 @@ pub(crate) fn rewrite_in(
         edits.push((call, (3, 0), String::new(), call + 4));
         edits.push((name_to, (3, 0), format!(".{}", engine::OLD_FIELD), name_to));
         edits.push((close, (1, 0), String::new(), close + 1));
+    }
+    // DR-0071 decision 4 (DR-0074 package E4a): a change's call around a
+    // value, `old(#X)`, runs as the hidden name the run binds it to.
+    if rule.is_some() {
+        let found = super::scan::scan(expression);
+        for pair in found.windows(2) {
+            let [call, chip] = pair else {
+                continue;
+            };
+            let (
+                What::Old { chip: true }
+                | What::Added { chip: true }
+                | What::Removed { chip: true }
+                | What::Edited { chip: true },
+                What::Value(_),
+            ) = (&call.what, &chip.what)
+            else {
+                continue;
+            };
+            let Some(name) = call.what.call() else {
+                continue;
+            };
+            let start = chars.index(call.from);
+            let value: String = chars
+                .chars
+                .get(chars.index(chip.from)..chars.index(chip.to))
+                .unwrap_or_default()
+                .iter()
+                .collect();
+            let mut close = chars.index(chip.to);
+            while chars.get(close).is_some_and(char::is_whitespace) {
+                close += 1;
+            }
+            if chars.get(close) != Some(')') {
+                continue;
+            }
+            edits.push((
+                start,
+                (3, 0),
+                engine::change_name(name, &value),
+                chars.index(chip.to),
+            ));
+            edits.push((close, (1, 0), String::new(), close + 1));
+        }
     }
     // FR-AUTO-189: noted inner ones first; one noted twice is wrapped once.
     let mut seen = BTreeSet::new();

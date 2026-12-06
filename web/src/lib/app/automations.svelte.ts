@@ -33,6 +33,7 @@ import { accessState, requireLocalWrite } from './access.svelte'
 import './automationRunner'
 import { connectionState } from './connection.svelte'
 import { noticesState } from './notices.svelte'
+import { automationValuesFor, tellAutomationValues } from './automationHandles'
 import { pageDocumentState, refreshSnapshot, sendPageUpdate } from './pageDocument.svelte'
 import { pushCurrentRoute, routingState } from './routing.svelte'
 
@@ -114,7 +115,18 @@ export interface PageAutomation {
 /** What the core says of an automation, without running it. */
 export function reportFor(automation: Automation): AutomationReport {
   try {
-    return JSON.parse(analyzeAutomation(JSON.stringify(automation))) as AutomationReport
+    // DR-0074 package E4a: one stored with rules is read with the values
+    // its page resolves and the names the app knows them by.
+    const page = routingState.selectedId ?? ''
+    const { handles, labels } = automationValuesFor(automation, page)
+    return JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(automation),
+        page,
+        JSON.stringify(handles),
+        JSON.stringify(labels),
+      ),
+    ) as AutomationReport
   } catch (error) {
     return {
       analysis: null,
@@ -133,7 +145,12 @@ export function pageAutomations(): PageAutomation[] {
   void pageDocumentState.snapshot
   const crdt = pageDocumentState.crdt
   if (!crdt) return []
-  return parseAutomations(crdt.automations()).map(([id, automation]) => ({
+  const held = parseAutomations(crdt.automations())
+  tellAutomationValues(
+    held.map(([, automation]) => automation),
+    routingState.selectedId ?? '',
+  )
+  return held.map(([id, automation]) => ({
     id,
     automation,
     report: reportFor(automation),

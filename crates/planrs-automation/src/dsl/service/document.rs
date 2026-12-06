@@ -785,6 +785,15 @@ impl Generated {
     /// One walk of the scanner.
     #[must_use]
     pub fn problems(&self) -> Vec<Problem> {
+        self.problems_in(false)
+    }
+
+    /// [`Self::problems`] of an expression of a rule when `in_rule`
+    /// (DR-0071 decision 4): there `old(<name>.<field>)` around a lambda's
+    /// item spells no node, the checker's tree reads it; outside a rule it
+    /// is a call of `old` that is no node, as any other (the T1 review).
+    #[must_use]
+    pub fn problems_in(&self, in_rule: bool) -> Vec<Problem> {
         let (found, names, edges) = scan_with_names(&self.rhai);
         let mut units = units(&found);
         let mut consumed: Vec<usize> = Vec::new();
@@ -886,7 +895,7 @@ impl Generated {
         for unit in &units {
             // DR-0071 (package T1): a lambda's item read as it was,
             // `old(r.<field>)`, spells no node; the checker's tree reads it.
-            if !unit.consumed && !unit.inner && !self.lambda_old(unit) {
+            if !unit.consumed && !unit.inner && (!in_rule || !self.lambda_old(unit)) {
                 let positions = self.positions(unit.range.clone());
                 problems.push(Problem {
                     from: positions.start,
@@ -909,6 +918,15 @@ impl Generated {
         }
         let chars = Chars::new(&self.rhai);
         let start = chars.index(unit.range.end);
+        let from = chars.index(unit.range.start);
+        // Written exactly `old(`, a function's call: not `old (`, `old!(`,
+        // or a method's `y.old(`.
+        let before = chars.chars.get(..from).unwrap_or_default();
+        if chars.chars.get(from..start) != Some(&['o', 'l', 'd', '('][..])
+            || before.iter().rev().find(|c| !c.is_whitespace()) == Some(&'.')
+        {
+            return false;
+        }
         let rest = chars.chars.get(start..).unwrap_or_default();
         let name = |from: usize| {
             rest.get(from..).map_or(0, |rest| {
@@ -1473,6 +1491,37 @@ pub fn check_rule_document(
     check_in(document, item, env, expected, catalog, Some(rule))
 }
 
+/// [`check_rule_document`], each message of its final problems naming
+/// values and columns as the writer knows them (`labels`, DR-0074
+/// decision 9, decision 7 of its delivery plan).
+#[must_use]
+pub fn check_rule_document_with(
+    document: &Expression,
+    (item, env, expected): (Option<&str>, &Env, Option<&Type>),
+    catalog: &PluginCatalog,
+    rule: &Rule,
+    labels: &Labels,
+) -> DocumentCheck {
+    let checked = check_rule_document(document, item, env, expected, catalog, rule);
+    DocumentCheck {
+        diagnostics: labelled_diagnostics(checked.diagnostics, labels),
+        ..checked
+    }
+}
+
+/// `diagnostics`, each message naming values and columns by `labels`
+/// ([`labelled`]).
+#[must_use]
+pub fn labelled_diagnostics(diagnostics: Vec<Diagnostic>, labels: &Labels) -> Vec<Diagnostic> {
+    diagnostics
+        .into_iter()
+        .map(|diagnostic| Diagnostic {
+            message: labelled(&diagnostic.message, labels),
+            ..diagnostic
+        })
+        .collect()
+}
+
 /// [`check_document`], in `rule` when given.
 fn check_in(
     document: &Expression,
@@ -1499,7 +1548,7 @@ fn check_in(
     let values = values(document);
     let generated = generate(document, item);
     let mut diagnostics: Vec<Diagnostic> = generated
-        .problems()
+        .problems_in(rule.is_some())
         .into_iter()
         .map(|problem| Diagnostic {
             from: problem.from,
@@ -1711,7 +1760,13 @@ pub type Labels = BTreeMap<String, String>;
 /// `text` (a problem's message, a completion's words) with each generated
 /// name in it written as the writer knows it (DR-0074 decision 9): its
 /// label, or, for a value or a column `labels` does not hold, "a missing
-/// value" or "a missing column", never its ids. One pass over `text`.
+/// value" or "a missing column", never its ids. Only a generated name is
+/// written so: a word of the message that is a key of `labels` but no
+/// generated name (`is`, `value`) stays as it is. A generated name joined
+/// to more name characters (`<name>_x`, as a hidden name of a run is
+/// built) is written as its label and the rest, the rest left out when it
+/// holds what may be an id (eight hex digits in a row). One pass over
+/// `text`.
 #[must_use]
 pub fn labelled(text: &str, labels: &Labels) -> String {
     let mut out = String::with_capacity(text.len());
@@ -1720,17 +1775,62 @@ pub fn labelled(text: &str, labels: &Labels) -> String {
         let (before, from) = rest.split_at(start);
         out.push_str(before);
         let end = from.find(|c: char| !is_name_char(c)).unwrap_or(from.len());
-        let (name, after) = from.split_at(end);
-        match labels.get(name) {
-            Some(label) => out.push_str(label),
-            None if value_chip(name).is_some() => out.push_str("a missing value"),
-            None if column_chip(name).is_some() => out.push_str("a missing column"),
-            None => out.push_str(name),
+        let (word, after) = from.split_at(end);
+        match generated_prefix(word) {
+            Some((name, missing)) => {
+                out.push_str(labels.get(name).map_or(missing, String::as_str));
+                let suffix = &word[name.len()..];
+                if !holds_id(suffix) {
+                    out.push_str(suffix);
+                }
+            }
+            None => out.push_str(word),
         }
         rest = after;
     }
     out.push_str(rest);
     out
+}
+
+/// The lengths a generated name of ids may have: a cell's, a row's, a
+/// property's, a block's, and a column's. A block's field's name runs to
+/// the end of its word, so it is a word whole or nothing.
+const GENERATED_LENGTHS: [usize; 5] = [161, 120, 80, 79, 42];
+
+/// The generated name `word` is or starts with, and how a missing one is
+/// told; none when it is no generated name and starts with none.
+fn generated_prefix(word: &str) -> Option<(&str, &'static str)> {
+    let told = |name: &str| {
+        if value_chip(name).is_some() {
+            Some("a missing value")
+        } else if column_chip(name).is_some() {
+            Some("a missing column")
+        } else {
+            None
+        }
+    };
+    if !word.starts_with("v_") {
+        return None;
+    }
+    if let Some(missing) = told(word) {
+        return Some((word, missing));
+    }
+    GENERATED_LENGTHS.into_iter().find_map(|length| {
+        let name = word.get(..length)?;
+        told(name).map(|missing| (name, missing))
+    })
+}
+
+/// Whether `text` holds what may be an id: eight hex digits in a row.
+fn holds_id(text: &str) -> bool {
+    let mut run = 0;
+    for c in text.chars() {
+        run = if c.is_ascii_hexdigit() { run + 1 } else { 0 };
+        if run >= 8 {
+            return true;
+        }
+    }
+    false
 }
 
 /// A run's failure, at its place in the document (DR-0074 decision 9,
@@ -2067,10 +2167,12 @@ mod tests {
                 None,
             ),
             // DR-0071 package T1: a lambda's item read as it was is code,
-            // no node (the checker's tree reads it); the For each's item
-            // written so is text spelling a node (FR-AUTO-213).
+            // no node, in a rule (the checker's tree reads it); outside
+            // one, as here, a call of old that is no node (the T1 review).
+            // The For each's item written so is text spelling a node
+            // (FR-AUTO-213).
             (
-                "a lambda's item read as it was spells no node",
+                "a lambda's item read as it was outside a rule is a call of old",
                 format!(
                     "<value doc=\"{DOC}\" block=\"{TASKS}\"/>.any(|r| old(r.checked) != r.{col})"
                 ),
@@ -2334,6 +2436,23 @@ mod tests {
         write_value(&mut out, value, 0, false);
         out.push('\n');
         out
+    }
+
+    // The T1 review: a lambda's item read as it was spells no node only in
+    // a rule, and only written exactly `old(`, a function's call.
+    #[test]
+    fn a_lambdas_item_read_as_it_was_is_code_only_in_a_rule() {
+        let tasks = format!("<value doc=\"{DOC}\" block=\"{TASKS}\"/>");
+        for (call, in_rule) in [
+            ("old(r.checked)", 0),
+            ("old (r.checked)", 1),
+            ("old!(r.checked)", 1),
+            ("y.old(r.checked)", 1),
+        ] {
+            let generated = generate(&document(&format!("{tasks}.any(|r| {call})")), Some("t"));
+            assert_eq!(generated.problems_in(true).len(), in_rule, "{call}");
+            assert_eq!(generated.problems_in(false).len(), 1, "{call}");
+        }
     }
 
     const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/document-vectors.json");
@@ -3308,6 +3427,36 @@ mod tests {
             "a missing value and x.a missing column"
         );
         assert_eq!(labelled("a_b + 1", &labels), "a_b + 1");
+        // Only a generated name is written by its label: a key that is a
+        // word of the message is left alone (the P1 review's finding).
+        let words = Labels::from([
+            ("is".to_owned(), "WRONG".to_owned()),
+            ("value".to_owned(), "WRONG".to_owned()),
+            (name(STATUS), "Status".to_owned()),
+        ]);
+        assert_eq!(
+            labelled(&format!("{} is no value", name(STATUS)), &words),
+            "Status is no value"
+        );
+        // A generated name joined to a suffix never prints its ids.
+        assert_eq!(
+            labelled(&format!("{}_old is unknown", name(STATUS)), &labels),
+            "Status_old is unknown"
+        );
+        assert_eq!(
+            labelled(
+                &format!("{}{} is unknown", name(STATUS), name(NOTES)),
+                &labels
+            ),
+            "Status is unknown"
+        );
+        assert_eq!(
+            labelled(&format!("{}_x and {}", name(NOTES), column_rhai()), &labels),
+            "a missing value_x and a missing column"
+        );
+        let joined = labelled(&format!("{}_old", column_rhai()), &labels);
+        assert_eq!(joined, "a missing column_old");
+        assert!(!labelled(&format!("{}{}", name(NOTES), name(STATUS)), &labels).contains("0190"));
     }
 
     // DR-0074 decision 5 (E3): a completion counts the limits first, and

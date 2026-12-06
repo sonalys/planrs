@@ -1,0 +1,1672 @@
+//! Automations stored with rules (stored shape 2; DR-0070 decision 4,
+//! DR-0071 decisions 1 and 5, DR-0074 package E4a): the values derived
+//! from the documents' value nodes and the targets, each once, as handles
+//! by their generated names, and the derived WHEN, the union of the
+//! headers' events, so what reads `context` and `when` keeps working.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use planrs_richtext::expression::{Expression, ValueAt, ValueNode};
+use serde_json::Value;
+
+use planrs_richtext::expression::ItemField;
+
+use crate::analysis::{Analysis, Problem, answer_name_problem, block_append, expected_value};
+use crate::dsl::Rewrite;
+use crate::dsl::document::{Generated, RunError};
+use crate::dsl::document::{
+    check_rule_document, column_name, generate, is_item_name, value_name, values, within_limits,
+};
+use crate::dsl::header::{Event, HeaderContext, Timing, When, check_header};
+use crate::dsl::reads::reads_document;
+use crate::dsl::rewrite_in;
+use crate::dsl::scope::{Rule as ScopeRule, origin_of};
+use crate::dsl::{Env, PluginUse, Plugins, Severity, Type};
+use crate::engine::{self, Bindings, OLD_FIELD, change_name};
+use crate::model::{
+    Automation, Handle, Location, Members, Part, Rule, RuleAction, Slot, Target, Trigger, ValueType,
+};
+use crate::plugins::PluginCatalog;
+use crate::run::{
+    Combined, Failure, Fired, Outcome, Planned, RuleRun, Values, combine, gained, items_of,
+};
+use crate::schedule::Schedule;
+
+/// What the documents hold of a value node's ids ([`resolve`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lookup {
+    /// The value, as a handle.
+    Found(Handle),
+    /// A table's value (the table, a row, a cell): until DR-0060 stage 3
+    /// only the device knows which document holds each cell, so it is
+    /// read from the handles the device stored ([`Automation::tables`]).
+    Table,
+    /// Nothing the documents hold (`FR-AUTO-123`), or a page not loaded.
+    Gone,
+}
+
+/// The type a stored property value is read as (`{ type, value,
+/// item_type? }`, or a bare value), and its items' for a list.
+fn stored_type(stored: &Value) -> (Option<ValueType>, Option<ValueType>) {
+    let typed = |key: &str| {
+        stored
+            .get(key)
+            .and_then(|kind| ValueType::deserialize(kind).ok())
+    };
+    if let Some(kind) = typed("type") {
+        return (Some(kind), typed("item_type"));
+    }
+    let bare = match stored {
+        Value::String(_) => Some(ValueType::String),
+        Value::Bool(_) => Some(ValueType::Boolean),
+        Value::Number(number) if number.is_f64() => Some(ValueType::Float),
+        Value::Number(_) => Some(ValueType::Integer),
+        Value::Array(_) => Some(ValueType::List),
+        Value::Object(_) => Some(ValueType::Dict),
+        Value::Null => None,
+    };
+    (bare, None)
+}
+
+use serde::Deserialize as _;
+
+/// A property of a page by its current name, typed from what it holds
+/// (`stored`): of another document when `document` is given.
+#[must_use]
+pub fn property_handle(name: &str, document: Option<&str>, stored: &Value) -> Handle {
+    let (value_type, item_type) = stored_type(stored);
+    Handle::Property {
+        name: name.to_owned(),
+        document: document.map(str::to_owned),
+        block: None,
+        value_type,
+        item_type,
+        path: Vec::new(),
+        source: None,
+    }
+}
+
+/// The fields of a checklist's entry: its tick and its label (DR-0066).
+fn entry_fields(block: Option<&str>) -> BTreeMap<String, Slot> {
+    [
+        ("checked", ValueType::Boolean),
+        ("label", ValueType::String),
+    ]
+    .into_iter()
+    .map(|(field, value_type)| {
+        (
+            field.to_owned(),
+            Slot {
+                name: field.to_owned(),
+                document: None,
+                block: block.map(str::to_owned),
+                value_type: Some(value_type),
+                item_type: None,
+                path: Vec::new(),
+            },
+        )
+    })
+    .collect()
+}
+
+/// A checklist of the page whose entries are its blocks (DR-0066), as a
+/// list of its entries.
+#[must_use]
+pub fn checklist_handle(block: &str) -> Handle {
+    Handle::List {
+        block: block.to_owned(),
+        in_page: true,
+        fields: entry_fields(None),
+        source: None,
+    }
+}
+
+/// An entry of a checklist of the page, as an object of its fields.
+#[must_use]
+pub fn entry_handle(block: &str) -> Handle {
+    Handle::Object {
+        fields: entry_fields(Some(block)),
+        source: None,
+    }
+}
+
+/// One field of an entry of the page (`checked`, `label`); none for a
+/// field an entry does not have.
+#[must_use]
+pub fn entry_field_handle(block: &str, field: &str) -> Option<Handle> {
+    let slot = entry_fields(Some(block)).remove(field)?;
+    Some(Handle::Property {
+        name: slot.name,
+        document: None,
+        block: slot.block,
+        value_type: slot.value_type,
+        item_type: None,
+        path: Vec::new(),
+        source: None,
+    })
+}
+
+/// Every document of a rule: its header, its conditions, and its actions'.
+fn documents(rule: &Rule) -> Vec<&Expression> {
+    fn actions<'a>(then: &'a [RuleAction], out: &mut Vec<&'a Expression>) {
+        for action in then {
+            match action {
+                RuleAction::Set { value, .. }
+                | RuleAction::Append { value, .. }
+                | RuleAction::Call { value, .. } => out.push(value),
+                RuleAction::ForEach { list, then, .. } => {
+                    out.push(list);
+                    actions(then, out);
+                }
+            }
+        }
+    }
+    let mut out: Vec<&Expression> = rule.on.iter().chain(&rule.conditions).collect();
+    actions(&rule.then, &mut out);
+    out
+}
+
+/// The values a rule's targets write, each once.
+fn targets(then: &[RuleAction], out: &mut Vec<ValueNode>) {
+    for action in then {
+        match action {
+            RuleAction::Set {
+                target: Target::Value(value),
+                ..
+            }
+            | RuleAction::Append {
+                target: Target::Value(value),
+                ..
+            } => out.push(value.clone()),
+            RuleAction::ForEach { then, .. } => targets(then, out),
+            _ => {}
+        }
+    }
+}
+
+/// The values an automation's rules name (`FR-AUTO-218`): each value
+/// node of its documents and each target, once, `of` left out, in the
+/// order first named.
+#[must_use]
+pub fn rule_values(automation: &Automation) -> Vec<ValueNode> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for rule in &automation.rules {
+        let mut named: Vec<ValueNode> = documents(rule).into_iter().flat_map(values).collect();
+        targets(&rule.then, &mut named);
+        for value in named {
+            if seen.insert(value_name(&value)) {
+                out.push(value);
+            }
+        }
+    }
+    out
+}
+
+/// A value of a table: a row, or a cell; a table itself is told by the
+/// documents ([`Lookup::Table`]).
+const fn is_table_value(value: &ValueNode) -> bool {
+    matches!(value.at, ValueAt::Row { .. } | ValueAt::Cell { .. })
+}
+
+/// The schedule a header's timing names, as DR-0064 stores one.
+fn schedule(timing: &Timing) -> Schedule {
+    // A pattern and a date are read in a zone (DR-0064), UTC when the
+    // header names none (`FR-AUTO-176`); an interval in none until T3.
+    let zone = timing.zone.clone();
+    let zoned = || Some(zone.clone().unwrap_or_else(|| "UTC".to_owned()));
+    match &timing.when {
+        When::Cron(pattern) => Schedule {
+            cron: Some(pattern.clone()),
+            time_zone: zoned(),
+            ..Schedule::default()
+        },
+        When::Every(minutes) => Schedule {
+            every_minutes: Some(*minutes),
+            time_zone: zone,
+            ..Schedule::default()
+        },
+        When::At(local) => Schedule {
+            at: Some(local.clone()),
+            time_zone: zoned(),
+            ..Schedule::default()
+        },
+    }
+}
+
+/// The trigger an event of a header is: a value's path (`<name>`,
+/// `<name>.<field>`, `<name>.<key>.<key>`), or a schedule.
+fn trigger(event: &Event) -> Trigger {
+    match event {
+        Event::Changed { value, field, keys } => Trigger::Changed {
+            handle: std::iter::once(value.as_str())
+                .chain(field.as_deref())
+                .chain(keys.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join("."),
+        },
+        Event::Added { value } => Trigger::Added {
+            handle: value.clone(),
+        },
+        Event::Removed { value } => Trigger::Removed {
+            handle: value.clone(),
+        },
+        Event::Schedule(timing) => Trigger::Schedule(schedule(timing)),
+    }
+}
+
+/// The values each name stands for, as an expression reads them.
+fn env_of(context: &BTreeMap<String, Handle>) -> Env {
+    context
+        .iter()
+        .map(|(name, handle)| (name.clone(), handle.ty()))
+        .collect()
+}
+
+/// The page's own values a formula watches (DR-0071 decision 7,
+/// `FR-AUTO-183`): what its assignments read, less what they write, at
+/// the grain a change is told at; another page's values never.
+fn formula_triggers(rule: &Rule, page: &str, context: &BTreeMap<String, Handle>) -> Vec<Trigger> {
+    let mut written = Vec::new();
+    targets(&rule.then, &mut written);
+    let written: BTreeSet<String> = written.iter().map(value_name).collect();
+    let own = format!("v_{}_", page.replace('-', "_"));
+    let mut triggers = Vec::new();
+    for document in documents(rule) {
+        for (name, watch) in reads_document(document, None, None) {
+            if written.contains(&name) || !name.starts_with(&own) {
+                continue;
+            }
+            let list = matches!(context.get(&name), Some(Handle::List { .. }));
+            // A single value read for its truth is read whole.
+            if watch.whole || watch.truth && !list {
+                triggers.push(Trigger::Changed { handle: name });
+                continue;
+            }
+            if watch.entries || watch.truth {
+                triggers.push(Trigger::Added {
+                    handle: name.clone(),
+                });
+                triggers.push(Trigger::Removed {
+                    handle: name.clone(),
+                });
+            }
+            for field in &watch.fields {
+                triggers.push(Trigger::Changed {
+                    handle: format!("{name}.{field}"),
+                });
+            }
+            for keys in &watch.keys {
+                triggers.push(Trigger::Changed {
+                    handle: std::iter::once(name.clone())
+                        .chain(keys.iter().cloned())
+                        .collect::<Vec<_>>()
+                        .join("."),
+                });
+            }
+        }
+    }
+    triggers
+}
+
+/// Derives an automation stored with rules' values and WHEN (DR-0070
+/// decision 4, DR-0071 decision 5): each value its rules name
+/// ([`rule_values`]) as `lookup` finds it by its ids, a table's from the
+/// handles the device stored ([`Automation::tables`]), into `context` by
+/// its generated name; a value found nowhere is left out, a missing value
+/// the checker tells at its node (`FR-AUTO-123`), and a table's value with
+/// no stored handle noted in [`Automation::unresolved_tables`]. `when` is
+/// the union of the headers' events, a formula's watched values its own,
+/// and each rule notes the indices of its own. `page` is the automation's
+/// page's id. Does nothing to one stored with WHEN, IF, and THEN.
+pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNode) -> Lookup) {
+    if automation.rules.is_empty() {
+        return;
+    }
+    page.clone_into(&mut automation.page);
+    let mut context = BTreeMap::new();
+    let mut unresolved = BTreeSet::new();
+    for value in rule_values(automation) {
+        let name = value_name(&value);
+        let found = if is_table_value(&value) {
+            Lookup::Table
+        } else {
+            lookup(&value)
+        };
+        match found {
+            Lookup::Found(handle) => {
+                context.insert(name, handle);
+            }
+            Lookup::Table => match automation.tables.get(&name) {
+                Some(handle) => {
+                    context.insert(name, handle.clone());
+                }
+                None => {
+                    unresolved.insert(name);
+                }
+            },
+            Lookup::Gone => {}
+        }
+    }
+    // The headers' events are derived whatever their values are found as:
+    // one missing is read as a value of any type, so a schedule beside it
+    // is projected; checking tells the missing value (FR-AUTO-123).
+    let mut env = env_of(&context);
+    for rule in &automation.rules {
+        for value in rule.on.iter().flat_map(values) {
+            env.entry(value_name(&value)).or_insert(Type::Any);
+        }
+    }
+    let header_context = HeaderContext {
+        env: &env,
+        page,
+        now: 0,
+    };
+    let mut when: Vec<Trigger> = Vec::new();
+    for rule in &mut automation.rules {
+        let triggers = match &rule.on {
+            Some(on) => check_header(on, header_context)
+                .header
+                .map_or_default(|header| header.events.iter().map(trigger).collect()),
+            None => formula_triggers(rule, page, &context),
+        };
+        rule.triggers = triggers
+            .into_iter()
+            .map(|trigger| {
+                when.iter()
+                    .position(|known| *known == trigger)
+                    .unwrap_or_else(|| {
+                        when.push(trigger);
+                        when.len() - 1
+                    })
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+    }
+    automation.context = context;
+    automation.when = when;
+    automation.unresolved_tables = unresolved;
+}
+
+/// [`crate::parse`] and [`resolve`] in one.
+///
+/// # Errors
+///
+/// What is not read, as a message.
+pub fn parse_with(
+    value: &Value,
+    page: &str,
+    lookup: &dyn Fn(&ValueNode) -> Lookup,
+) -> Result<Automation, String> {
+    let mut automation = crate::parse(value)?;
+    resolve(&mut automation, page, lookup);
+    Ok(automation)
+}
+
+/// The most rules an automation holds (`FR-AUTO-152`).
+pub const MAX_RULES: usize = 16;
+
+/// The most distinct schedules over an automation's headers until
+/// DR-0071's package T3 runs several (question 12, `FR-AUTO-152`).
+const MAX_SCHEDULES_UNTIL_T3: usize = 1;
+
+/// Where a rule's checks report: the rule, and the plugin calls found.
+struct Checking<'a> {
+    automation: &'a Automation,
+    env: Env,
+    plugins: Plugins<'a>,
+    problems: Vec<Problem>,
+    calls: Vec<PluginUse>,
+}
+
+/// One write of a rule: where, whether it sets (rather than adds), and
+/// the action it is.
+struct Written {
+    action: usize,
+    location: Location,
+    sets: bool,
+    name: String,
+}
+
+impl Checking<'_> {
+    /// The errors of a document of rule `rule`'s `part`, read in `scope`,
+    /// in the For each whose item is `item`, giving `expected`; its plugin
+    /// calls noted.
+    fn document(
+        &mut self,
+        (rule, part): (usize, Part),
+        document: &Expression,
+        (scope, item, env): (&ScopeRule, Option<&str>, &Env),
+        expected: Option<&Type>,
+        call: bool,
+    ) {
+        let checked =
+            check_rule_document(document, item, env, expected, self.plugins.catalog, scope);
+        self.problems.extend(
+            checked
+                .diagnostics
+                .into_iter()
+                .filter(|diagnostic| diagnostic.severity == Severity::Error)
+                .map(|diagnostic| Problem::in_rule(rule, part, diagnostic.message)),
+        );
+        if within_limits(document).is_ok() {
+            let generated = generate(document, item);
+            if generated.problems_in(true).is_empty() {
+                let read = crate::dsl::read(&generated.rhai, env, expected, self.plugins, call);
+                self.calls.extend(read.calls);
+            }
+        }
+    }
+
+    /// The single value a target names, or why it names none.
+    fn target(&self, value: &ValueNode) -> Result<(String, Slot), String> {
+        let name = value_name(value);
+        match self.automation.context.get(&name) {
+            None => Err(format!("writes {name}, a missing value")),
+            Some(Handle::Property { .. }) => self
+                .automation
+                .slot_at(&name)
+                .map(|slot| (name.clone(), slot))
+                .ok_or_else(|| format!("writes {name}, which holds no value")),
+            Some(_) => Err(format!(
+                "writes {name}, which holds several values: write one of its values"
+            )),
+        }
+    }
+
+    /// Checks the actions `then` of rule `rule` (at `actions`, the index
+    /// of its first in the rule), in `scope`, in the For each over
+    /// `list`'s items named `item` when given; notes their writes.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "each kind of action and target, as analysis.rs checks shape 1's"
+    )]
+    fn actions(
+        &mut self,
+        rule: usize,
+        then: &[RuleAction],
+        (scope, each): (&ScopeRule, Option<(usize, &str, &Handle)>),
+        written: &mut Vec<Written>,
+    ) {
+        let formula = scope.formula;
+        for (index, action) in then.iter().enumerate() {
+            let at = each.map_or(index, |(outer, _, _)| outer);
+            let part = Part::Action(at);
+            let env = match each {
+                Some((_, item, list)) => {
+                    let mut env = self.env.clone();
+                    if let Type::List { item: Some(ty) } = list.ty() {
+                        env.insert(item.to_owned(), *ty);
+                    }
+                    env
+                }
+                None => self.env.clone(),
+            };
+            let item = each.map(|(_, item, _)| item);
+            match action {
+                RuleAction::Set { target, value } | RuleAction::Append { target, value } => {
+                    let append = matches!(action, RuleAction::Append { .. });
+                    if formula && append {
+                        self.problems.push(Problem::in_rule(
+                            rule,
+                            part,
+                            "A formula holds assignments only: adding to a list is a rule's \
+                             (on … { … })",
+                        ));
+                    }
+                    let (name, location, ty, block_field) = match target {
+                        Target::Value(target) => match self.target(target) {
+                            Ok((name, slot)) => {
+                                let ty = slot.ty();
+                                (name, vec![slot.location()], ty, slot.is_block_field())
+                            }
+                            Err(why) => {
+                                self.problems.push(Problem::in_rule(rule, part, why));
+                                self.document(
+                                    (rule, part),
+                                    value,
+                                    (scope, item, &env),
+                                    None,
+                                    false,
+                                );
+                                continue;
+                            }
+                        },
+                        Target::Item(field) => {
+                            let Some((_, item_name, list)) = each else {
+                                self.problems.push(Problem::in_rule(
+                                    rule,
+                                    part,
+                                    "An item's field is written only in a For each",
+                                ));
+                                continue;
+                            };
+                            if let Some(why) = scope.item_write() {
+                                self.problems.push(Problem::in_rule(rule, part, why));
+                            }
+                            let key = match field {
+                                ItemField::Field(field) => field.clone(),
+                                ItemField::Column(column) => column_name(column),
+                            };
+                            let Some(locations) = list.list_locations(Some(&key)) else {
+                                continue;
+                            };
+                            if locations.is_empty() {
+                                self.problems.push(Problem::in_rule(
+                                    rule,
+                                    part,
+                                    format!(
+                                        "writes {item_name}.{key}, which its items do not have"
+                                    ),
+                                ));
+                                continue;
+                            }
+                            let ty = match list.ty() {
+                                Type::List { item: Some(record) } => match *record {
+                                    Type::Record { fields } => {
+                                        fields.get(&key).cloned().unwrap_or(Type::Any)
+                                    }
+                                    _ => Type::Any,
+                                },
+                                _ => Type::Any,
+                            };
+                            let in_page = list.is_list_in_page();
+                            (format!("{item_name}.{key}"), locations, ty, in_page)
+                        }
+                    };
+                    if append && block_field {
+                        self.problems
+                            .push(Problem::in_rule(rule, part, block_append(&name)));
+                    }
+                    let expected = expected_value(append, &name, ty).unwrap_or_else(|why| {
+                        self.problems.push(Problem::in_rule(rule, part, why));
+                        None
+                    });
+                    self.document(
+                        (rule, part),
+                        value,
+                        (scope, item, &env),
+                        expected.as_ref(),
+                        false,
+                    );
+                    for location in location {
+                        written.push(Written {
+                            action: at,
+                            location,
+                            sets: !append,
+                            name: name.clone(),
+                        });
+                    }
+                }
+                RuleAction::ForEach {
+                    list,
+                    item: name,
+                    then,
+                } => {
+                    if formula {
+                        self.problems.push(Problem::in_rule(
+                            rule,
+                            part,
+                            "A formula holds assignments only: a For each is a rule's",
+                        ));
+                    }
+                    if each.is_some() {
+                        self.problems.push(Problem::in_rule(
+                            rule,
+                            part,
+                            "A For each is never inside another",
+                        ));
+                        continue;
+                    }
+                    if !is_item_name(name) {
+                        self.problems.push(Problem::in_rule(
+                            rule,
+                            part,
+                            format!("'{name}' is no name for an item: letters, digits, and _"),
+                        ));
+                        continue;
+                    }
+                    self.document((rule, part), list, (scope, None, &env), None, false);
+                    let origin = (within_limits(list).is_ok())
+                        .then(|| generate(list, None))
+                        .filter(|generated| generated.problems_in(true).is_empty())
+                        .and_then(|generated| origin_of(&generated.rhai));
+                    let Some(origin) = origin else {
+                        self.problems.push(Problem::in_rule(
+                            rule,
+                            part,
+                            "goes through no list: start it with a checklist or a table",
+                        ));
+                        continue;
+                    };
+                    let Some(handle @ Handle::List { .. }) =
+                        self.automation.context.get(&origin.value)
+                    else {
+                        self.problems.push(Problem::in_rule(
+                            rule,
+                            part,
+                            format!("goes through {}, which is no list", origin.value),
+                        ));
+                        continue;
+                    };
+                    let inner = ScopeRule {
+                        item: Some(origin.clone()),
+                        ..scope.clone()
+                    };
+                    self.actions(rule, then, (&inner, Some((at, name, handle))), written);
+                }
+                RuleAction::Call { value, name } => {
+                    self.document((rule, part), value, (scope, item, &env), None, true);
+                    if let Some(name) = name {
+                        if let Some(why) = answer_name_problem(name, &self.env, self.plugins) {
+                            self.problems.push(Problem::in_rule(rule, part, why));
+                        } else if within_limits(value).is_ok() {
+                            let rhai = generate(value, None).rhai;
+                            let ty = crate::dsl::typed_with(&rhai, &self.env, self.plugins.catalog);
+                            self.env.insert(name.clone(), ty);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The page values a formula's assignment reads that another assignment
+/// writes (DR-0071 question 11, `FR-AUTO-182`): each refused at the
+/// assignment that reads it, the other's expression written as the hint.
+fn formula_reads(rule: &Rule, problems: &mut Vec<Problem>) {
+    let assignments: Vec<(usize, String, &Expression)> = rule
+        .then
+        .iter()
+        .enumerate()
+        .filter_map(|(index, action)| match action {
+            RuleAction::Set {
+                target: Target::Value(target),
+                value,
+            } => Some((index, value_name(target), value)),
+            _ => None,
+        })
+        .collect();
+    for (index, _, value) in &assignments {
+        let read: BTreeSet<String> = values(value).iter().map(value_name).collect();
+        for (other, target, written) in &assignments {
+            if other == index || !read.contains(target) {
+                continue;
+            }
+            let hint = if within_limits(written).is_ok() {
+                generate(written, None).rhai
+            } else {
+                String::new()
+            };
+            problems.push(Problem::in_rule(
+                0,
+                Part::Action(*index),
+                format!(
+                    "reads {target}, which another assignment writes: every assignment reads \
+                     the values as they were before the run, so write ({hint}) in its place"
+                ),
+            ));
+        }
+    }
+}
+
+/// Checks an automation stored with rules (DR-0071, DR-0074 package
+/// E4a), into `analysis` and `problems`: its mode (`FR-AUTO-151`), its
+/// limits (`FR-AUTO-152`, one schedule until T3, question 12), each
+/// rule's header, conditions, and actions read in its scope, the values
+/// they write, two rules setting one value (question 3, `FR-AUTO-198`),
+/// a formula's refusals (`FR-AUTO-182`), and a table's value with no
+/// stored handle.
+pub(crate) fn check_rules(
+    automation: &Automation,
+    plugins: Plugins<'_>,
+    analysis: &mut Analysis,
+    problems: &mut Vec<Problem>,
+) {
+    let rules = &automation.rules;
+    if rules.len() > MAX_RULES {
+        problems.push(Problem::new(
+            Part::Definition,
+            format!("holds at most {MAX_RULES} rules"),
+        ));
+    }
+    let formula = rules.iter().all(|rule| rule.on.is_none());
+    for (index, rule) in rules.iter().enumerate() {
+        if formula && index > 0 {
+            problems.push(Problem::in_rule(
+                index,
+                Part::Definition,
+                "A formula is one rule of assignments: give this rule a header (on …), or \
+                 move its assignments into the first",
+            ));
+        } else if !formula && rule.on.is_none() {
+            problems.push(Problem::in_rule(
+                index,
+                Part::Definition,
+                "This rule has no header beside rules with one: write the events it starts \
+                 on (on …)",
+            ));
+        }
+    }
+    for name in &automation.unresolved_tables {
+        problems.push(Problem::new(
+            Part::Definition,
+            format!("reads {name}, a table's value this automation was not saved with: save the automation again"),
+        ));
+    }
+    let mut checking = Checking {
+        automation,
+        env: env_of(&automation.context),
+        plugins,
+        problems: Vec::new(),
+        calls: Vec::new(),
+    };
+    let mut schedules: Vec<Trigger> = Vec::new();
+    let mut writes: Vec<Vec<Written>> = Vec::new();
+    for (index, rule) in rules.iter().enumerate() {
+        let env = checking.env.clone();
+        let scope = match &rule.on {
+            None => crate::dsl::scope::FORMULA,
+            Some(on) => {
+                let header = check_header(
+                    on,
+                    HeaderContext {
+                        env: &env,
+                        page: &automation.page,
+                        now: 0,
+                    },
+                );
+                checking.problems.extend(
+                    header
+                        .diagnostics
+                        .iter()
+                        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+                        .map(|diagnostic| {
+                            Problem::in_rule(index, Part::Header, diagnostic.message.clone())
+                        }),
+                );
+                let Some(header) = header.header else {
+                    continue;
+                };
+                for event in &header.events {
+                    let Event::Schedule(timing) = event else {
+                        continue;
+                    };
+                    if matches!(timing.when, When::Every(_)) && timing.zone.is_some() {
+                        checking.problems.push(Problem::in_rule(
+                            index,
+                            Part::Header,
+                            "every(…) runs from the time it was saved until several schedules \
+                             are supported: leave out its zone, or write schedule(\"<pattern>\", \
+                             \"<zone>\")",
+                        ));
+                    }
+                    let schedule = trigger(event);
+                    if !schedules.contains(&schedule) {
+                        schedules.push(schedule);
+                        if schedules.len() > MAX_SCHEDULES_UNTIL_T3 {
+                            checking.problems.push(Problem::in_rule(
+                                index,
+                                Part::Header,
+                                "An automation's rules share one schedule until several are \
+                                 supported: use the same schedule, or another automation",
+                            ));
+                        }
+                    }
+                }
+                header.rule()
+            }
+        };
+        for (number, condition) in rule.conditions.iter().enumerate() {
+            let part = Part::Condition(number);
+            if scope.formula {
+                checking.problems.push(Problem::in_rule(
+                    index,
+                    part,
+                    "A formula holds assignments only: write the condition inside the value \
+                     (if … { … } else { … })",
+                ));
+            }
+            checking.document((index, part), condition, (&scope, None, &env), None, false);
+        }
+        let mut written = Vec::new();
+        checking.actions(index, &rule.then, (&scope, None), &mut written);
+        if rule.then.is_empty() {
+            checking
+                .problems
+                .push(Problem::in_rule(index, Part::Definition, "needs an action"));
+        }
+        if scope.formula {
+            formula_reads(rule, &mut checking.problems);
+        }
+        // FR-AUTO-042: a rule the server runs on a schedule reads and
+        // writes this page's values only.
+        if scope.schedule
+            && rule_values(&Automation {
+                rules: vec![rule.clone()],
+                ..Automation::default()
+            })
+            .iter()
+            .filter_map(|value| automation.context.get(&value_name(value)))
+            .any(|handle| {
+                matches!(handle, Handle::List { in_page: false, .. })
+                    || handle
+                        .slots()
+                        .iter()
+                        .any(|(_, slot)| slot.location().document.is_some())
+            })
+        {
+            checking.problems.push(Problem::in_rule(
+                index,
+                Part::Header,
+                "a schedule can use only this page's own values, not another page's (a table's \
+                 cells, a linked entry)",
+            ));
+        }
+        analysis
+            .writes
+            .extend(written.iter().map(|write| write.location.clone()));
+        writes.push(written);
+    }
+    // Question 3 (FR-AUTO-198): with one snapshot, a later set would
+    // replace an earlier rule's write.
+    for (later, theirs) in writes.iter().enumerate() {
+        for (earlier, ours) in writes.iter().enumerate().take(later) {
+            if let Some(write) = theirs.iter().find(|write| {
+                ours.iter().any(|other| {
+                    (write.sets || other.sets) && write.location.overlaps(&other.location)
+                })
+            }) {
+                checking.problems.push(Problem::in_rule(
+                    later,
+                    Part::Action(write.action),
+                    format!(
+                        "writes {}, which rule {} writes too: rules read one snapshot, so the \
+                         later would replace the earlier; write it in one rule",
+                        write.name,
+                        earlier + 1
+                    ),
+                ));
+            }
+        }
+    }
+    analysis.plugins.extend(
+        checking
+            .calls
+            .iter()
+            .map(|call| (call.alias.clone(), call.function.clone())),
+    );
+    problems.extend(checking.problems);
+}
+
+/// The rule a problem of `part` about the derived WHEN's trigger
+/// `trigger` is in: the first whose header holds it, its header the part.
+pub(crate) fn trigger_problem(automation: &Automation, problem: Problem) -> Problem {
+    if automation.rules.is_empty() {
+        return problem;
+    }
+    match problem.part {
+        Part::Trigger(trigger) => automation
+            .rules
+            .iter()
+            .position(|rule| rule.triggers.contains(&trigger))
+            .map_or_else(
+                || Problem {
+                    part: Part::Definition,
+                    ..problem.clone()
+                },
+                |rule| Problem::in_rule(rule, Part::Header, problem.message.clone()),
+            ),
+        // A derived value is no part of what is stored.
+        Part::Context(_) => Problem {
+            part: Part::Definition,
+            ..problem
+        },
+        _ => problem,
+    }
+}
+
+/// What a value is read as in a run: a property its value, an object its
+/// fields, a list each of its members, as they are or as they were.
+fn variable(
+    values: &Values<'_>,
+    (members, before): (&Members, &Members),
+    name: &str,
+    handle: &Handle,
+    old: bool,
+) -> Value {
+    let object = |fields: &BTreeMap<String, Slot>, member: bool| {
+        Value::Object(
+            fields
+                .iter()
+                .map(|(field, slot)| (field.clone(), values.read(slot, old, member)))
+                .collect(),
+        )
+    };
+    match handle {
+        Handle::Property { .. } => handle
+            .slot(None)
+            .map_or(Value::Null, |slot| values.read(&slot, old, false)),
+        Handle::Object { fields, .. } => object(fields, false),
+        Handle::List { .. } => {
+            let now = members.get(name);
+            let held = if old { before.get(name).or(now) } else { now };
+            Value::Array(
+                held.into_iter()
+                    .flatten()
+                    .map(|member| object(member, true))
+                    .collect(),
+            )
+        }
+    }
+}
+
+/// A list's members now and before the change, by its name.
+/// The members of a list, each its fields.
+type MemberList<'a> = &'a [BTreeMap<String, Slot>];
+
+fn lists_of<'a>(
+    (members, before): (&'a Members, &'a Members),
+    name: &str,
+) -> (MemberList<'a>, MemberList<'a>) {
+    let now = members.get(name).map_or(&[][..], Vec::as_slice);
+    let was = before.get(name).map_or(now, Vec::as_slice);
+    (now, was)
+}
+
+/// `entry` with its hidden old field: `was`, or an empty map for an
+/// entry the change added (DR-0071 decision 4, the T1 review).
+fn with_old(mut entry: Value, was: Option<Value>) -> Value {
+    if let Value::Object(fields) = &mut entry {
+        fields.insert(
+            OLD_FIELD.to_owned(),
+            was.unwrap_or_else(|| Value::Object(serde_json::Map::new())),
+        );
+    }
+    entry
+}
+
+/// The items of a list a For each goes through, or a change's value
+/// reads, with the member each is: `part` of the list `name`, an item of
+/// the whole list carrying what it was when `scoped`.
+fn items(
+    values: &Values<'_>,
+    lists: (&Members, &Members),
+    name: &str,
+    part: Part2,
+    scoped: bool,
+) -> Vec<(BTreeMap<String, Slot>, Value)> {
+    let (now, was) = lists_of(lists, name);
+    let held =
+        |member: &BTreeMap<String, Slot>, among: &[BTreeMap<String, Slot>]| among.contains(member);
+    let pick = |members: &[BTreeMap<String, Slot>],
+                keep: &dyn Fn(&BTreeMap<String, Slot>) -> bool,
+                read: &dyn Fn(&BTreeMap<String, Slot>) -> Value| {
+        members
+            .iter()
+            .filter(|member| keep(member))
+            .map(|member| (member.clone(), read(member)))
+            .collect::<Vec<_>>()
+    };
+    match part {
+        Part2::Whole => pick(now, &|_| true, &|member| {
+            let entry = values.member(member, false);
+            if scoped {
+                with_old(
+                    entry,
+                    held(member, was).then(|| values.member(member, true)),
+                )
+            } else {
+                entry
+            }
+        }),
+        Part2::Old => pick(was, &|_| true, &|member| values.member(member, true)),
+        Part2::Added => pick(now, &|member| !held(member, was), &|member| {
+            with_old(values.member(member, false), None)
+        }),
+        Part2::Removed => pick(was, &|member| !held(member, now), &|member| {
+            values.member(member, true)
+        }),
+        Part2::Edited => pick(
+            now,
+            &|member| {
+                held(member, was) && values.member(member, false) != values.member(member, true)
+            },
+            &|member| {
+                with_old(
+                    values.member(member, false),
+                    Some(values.member(member, true)),
+                )
+            },
+        ),
+    }
+}
+
+use crate::dsl::scope::Part as Part2;
+
+/// The name a change's part of a value runs as: the value's own for the
+/// whole, the hidden one otherwise.
+fn part_name(part: Part2, value: &str) -> String {
+    let call = match part {
+        Part2::Whole => return value.to_owned(),
+        Part2::Old => "old",
+        Part2::Added => "added",
+        Part2::Removed => "removed",
+        Part2::Edited => "edited",
+    };
+    change_name(call, value)
+}
+
+/// The change's values of `name` a rule scoped to it reads (DR-0071
+/// decision 4, `FR-AUTO-163`–`FR-AUTO-165`), each by the name it runs as;
+/// a list's own items then carry what they were.
+fn change_values(
+    values: &Values<'_>,
+    lists: (&Members, &Members),
+    name: &str,
+    handle: &Handle,
+) -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    if matches!(handle, Handle::List { .. }) {
+        for part in [
+            Part2::Whole,
+            Part2::Old,
+            Part2::Added,
+            Part2::Removed,
+            Part2::Edited,
+        ] {
+            let held = items(values, lists, name, part, true)
+                .into_iter()
+                .map(|(_, item)| item)
+                .collect();
+            out.push((part_name(part, name), Value::Array(held)));
+        }
+        return out;
+    }
+    let now = variable(values, lists, name, handle, false);
+    let old = variable(values, lists, name, handle, true);
+    let (added, removed) = match (&old, &now) {
+        (Value::Object(was), Value::Object(is)) => {
+            let only = |a: &serde_json::Map<String, Value>, b: &serde_json::Map<String, Value>| {
+                Value::Object(
+                    a.iter()
+                        .filter(|(key, _)| !b.contains_key(*key))
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect(),
+                )
+            };
+            (only(is, was), only(was, is))
+        }
+        _ => (
+            Value::Array(gained(&items_of(&old), &items_of(&now))),
+            Value::Array(gained(&items_of(&now), &items_of(&old))),
+        ),
+    };
+    out.push((part_name(Part2::Old, name), old));
+    out.push((part_name(Part2::Added, name), added));
+    out.push((part_name(Part2::Removed, name), removed));
+    out
+}
+
+/// A value with no item's hidden old field, at any depth: what a run
+/// writes never holds one (the T1 review).
+fn strip_old(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            fields.remove(OLD_FIELD);
+            fields.values_mut().for_each(strip_old);
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_old),
+        _ => {}
+    }
+}
+
+/// A document of a rule compiled for a run, with what places its errors
+/// on the document (DR-0074 decision 9).
+struct RunDoc {
+    generated: Generated,
+    ran: Rewrite,
+    ast: rhai::AST,
+}
+
+impl RunDoc {
+    fn new(
+        document: &Expression,
+        (item, env, scope): (Option<&str>, &Env, &ScopeRule),
+        catalog: &PluginCatalog,
+        bindings: &Bindings,
+    ) -> Result<Self, RunError> {
+        if let Err(limit) = within_limits(document) {
+            return Err(RunError {
+                message: limit.message(),
+                positions: None,
+            });
+        }
+        let generated = generate(document, item);
+        if let Some(problem) = generated.problems_in(true).first() {
+            return Err(RunError {
+                message: problem.kind.message(),
+                positions: Some(problem.from..problem.to),
+            });
+        }
+        let ran = rewrite_in(&generated.rhai, env, catalog, Some(scope), item);
+        match engine::compile_placed(bindings, &ran.text) {
+            Ok(ast) => Ok(Self {
+                generated,
+                ran,
+                ast,
+            }),
+            Err(error) => Err(placed(&generated, &ran, error)),
+        }
+    }
+
+    fn value(&self, bindings: &mut Bindings) -> Result<rhai::Dynamic, RunError> {
+        engine::evaluate_value_placed(bindings, &self.ast)
+            .map_err(|error| placed(&self.generated, &self.ran, error))
+    }
+
+    fn json(&self, bindings: &mut Bindings) -> Result<Value, RunError> {
+        engine::evaluate_placed(bindings, &self.ast)
+            .map_err(|error| placed(&self.generated, &self.ran, error))
+    }
+}
+
+fn placed(generated: &Generated, ran: &Rewrite, error: engine::Placed) -> RunError {
+    RunError {
+        message: error.message,
+        positions: error
+            .at
+            .map(|(line, column)| generated.run_positions(ran, line, column)),
+    }
+}
+
+/// A run's failure in rule `rule`'s `part`, at its place.
+fn failed(rule: usize, part: Part, error: RunError) -> Failure {
+    Failure {
+        problems: vec![Problem {
+            positions: error.positions,
+            ..Problem::in_rule(rule, part, error.message)
+        }],
+    }
+}
+
+/// What a run of one rule reads and writes into.
+struct RuleInputs<'a> {
+    automation: &'a Automation,
+    values: Values<'a>,
+    lists: (&'a Members, &'a Members),
+    catalog: &'a PluginCatalog,
+}
+
+/// The rule a header's events start it in, or a formula's.
+fn scope_of(automation: &Automation, rule: &Rule, env: &Env) -> ScopeRule {
+    rule.on.as_ref().map_or(crate::dsl::scope::FORMULA, |on| {
+        check_header(
+            on,
+            HeaderContext {
+                env,
+                page: &automation.page,
+                now: 0,
+            },
+        )
+        .header
+        .map_or_else(ScopeRule::default, |header| header.rule())
+    })
+}
+
+/// Runs rule `index` on the run's one snapshot (`bindings`), its writes
+/// made on `combined` (DR-0071 decision 5).
+#[expect(
+    clippy::too_many_lines,
+    reason = "the rule's conditions, then each kind of action, as run_checked does shape 1's"
+)]
+fn run_rule(
+    inputs: &RuleInputs<'_>,
+    index: usize,
+    bindings: &mut Bindings,
+    base: &Env,
+    combined: &mut Combined,
+) -> Result<RuleRun, Failure> {
+    let automation = inputs.automation;
+    let rule = &automation.rules[index];
+    let scope = scope_of(automation, rule, base);
+    let mut env = base.clone();
+    if let Some(value) = &scope.scope
+        && let Some(handle) = automation.context.get(value)
+    {
+        for (name, held) in change_values(&inputs.values, inputs.lists, value, handle) {
+            bindings
+                .bind_value(&name, &held, &handle.ty())
+                .map_err(|error| Failure {
+                    problems: vec![Problem::in_rule(index, Part::Header, error)],
+                })?;
+            env.insert(name, handle.ty());
+        }
+    }
+    let catalog = inputs.catalog;
+    for (number, condition) in rule.conditions.iter().enumerate() {
+        let part = Part::Condition(number);
+        let fail = |error| failed(index, part, error);
+        let document =
+            RunDoc::new(condition, (None, &env, &scope), catalog, bindings).map_err(fail)?;
+        let value = document.value(bindings).map_err(fail)?;
+        // FR-AUTO-011: a number that is not finite fails the run.
+        if value.as_float().is_ok_and(|number| !number.is_finite()) {
+            return Err(Failure {
+                problems: vec![Problem::in_rule(index, part, "is not a finite number")],
+            });
+        }
+        if !crate::dsl::truthy(&value) {
+            return Ok(RuleRun {
+                rule: index,
+                skipped: Some(number),
+                writes: Vec::new(),
+            });
+        }
+    }
+    let mut planned: Vec<Planned> = Vec::new();
+    let names_no_value = |part: Part| Failure {
+        problems: vec![Problem::in_rule(index, part, "names no value")],
+    };
+    for (number, action) in rule.then.iter().enumerate() {
+        let part = Part::Action(number);
+        let fail = |error| failed(index, part, error);
+        match action {
+            RuleAction::Set { target, value } | RuleAction::Append { target, value } => {
+                let Target::Value(target) = target else {
+                    return Err(names_no_value(part));
+                };
+                let document =
+                    RunDoc::new(value, (None, &env, &scope), catalog, bindings).map_err(fail)?;
+                let mut value = document.json(bindings).map_err(fail)?;
+                strip_old(&mut value);
+                let slot = automation
+                    .slot_at(&value_name(target))
+                    .ok_or_else(|| names_no_value(part))?;
+                planned.push(Planned {
+                    part,
+                    slot,
+                    append: matches!(action, RuleAction::Append { .. }),
+                    value,
+                });
+            }
+            RuleAction::ForEach { list, item, then } => {
+                let document =
+                    RunDoc::new(list, (None, &env, &scope), catalog, bindings).map_err(fail)?;
+                let message = |message: &str| Failure {
+                    problems: vec![Problem::in_rule(index, part, message)],
+                };
+                let origin = origin_of(&document.generated.rhai)
+                    .ok_or_else(|| message("goes through no list"))?;
+                let Some(Handle::List { fields, .. }) = automation.context.get(&origin.value)
+                else {
+                    return Err(message("goes through no list"));
+                };
+                let item_type = Type::Record {
+                    fields: fields
+                        .iter()
+                        .map(|(name, slot)| (name.clone(), slot.ty()))
+                        .collect(),
+                };
+                let list_type = Type::List {
+                    item: Some(Box::new(item_type.clone())),
+                };
+                let inner_scope = ScopeRule {
+                    item: Some(origin.clone()),
+                    ..scope.clone()
+                };
+                let mut item_env = env.clone();
+                item_env.insert(item.clone(), item_type.clone());
+                let compiled = bindings.with_name(item, |bindings| {
+                    then.iter()
+                        .map(|inner| match inner {
+                            RuleAction::Set { value, .. } | RuleAction::Append { value, .. } => {
+                                RunDoc::new(
+                                    value,
+                                    (Some(item), &item_env, &inner_scope),
+                                    catalog,
+                                    bindings,
+                                )
+                            }
+                            _ => Err(RunError {
+                                message: "A For each holds writes only".to_owned(),
+                                positions: None,
+                            }),
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                });
+                let compiled = compiled.map_err(fail)?;
+                let root = part_name(origin.part, &origin.value);
+                let scoped = scope.scope.as_deref() == Some(origin.value.as_str());
+                for (number, (member, entry)) in items(
+                    &inputs.values,
+                    inputs.lists,
+                    &origin.value,
+                    origin.part,
+                    scoped,
+                )
+                .into_iter()
+                .enumerate()
+                {
+                    let at = |error: String| message(&format!("item {}: {error}", number + 1));
+                    // The list narrowed to this item: kept when what it
+                    // keeps of it is not empty.
+                    let narrowed = bindings
+                        .with(
+                            &root,
+                            &Value::Array(vec![entry.clone()]),
+                            &list_type,
+                            |bindings| Ok(document.json(bindings)),
+                        )
+                        .map_err(at)?
+                        .map_err(fail)?;
+                    if !matches!(&narrowed, Value::Array(kept) if !kept.is_empty()) {
+                        continue;
+                    }
+                    let written = bindings
+                        .with(item, &entry, &item_type, |bindings| {
+                            Ok(compiled
+                                .iter()
+                                .map(|document| document.json(bindings))
+                                .collect::<Result<Vec<_>, _>>())
+                        })
+                        .map_err(at)?
+                        .map_err(fail)?;
+                    for (inner, mut value) in then.iter().zip(written) {
+                        strip_old(&mut value);
+                        let (RuleAction::Set { target, .. } | RuleAction::Append { target, .. }) =
+                            inner
+                        else {
+                            continue;
+                        };
+                        let slot = match target {
+                            Target::Item(field) => member
+                                .get(&match field {
+                                    ItemField::Field(field) => field.clone(),
+                                    ItemField::Column(column) => column_name(column),
+                                })
+                                .cloned(),
+                            Target::Value(value) => automation.slot_at(&value_name(value)),
+                        }
+                        .ok_or_else(|| names_no_value(part))?;
+                        planned.push(Planned {
+                            part,
+                            slot,
+                            append: matches!(inner, RuleAction::Append { .. }),
+                            value,
+                        });
+                    }
+                }
+            }
+            // FR-AUTO-132 (DR-0073): the command is made once its turn
+            // comes; the actions after it read its answer by its name.
+            RuleAction::Call { value, name } => {
+                let document =
+                    RunDoc::new(value, (None, &env, &scope), catalog, bindings).map_err(fail)?;
+                let answer =
+                    crate::plugins::in_call_action(|| document.value(bindings)).map_err(fail)?;
+                if let Some(name) = name {
+                    let ty = crate::dsl::typed_with(&document.generated.rhai, &env, catalog);
+                    bindings.bind(name, answer);
+                    env.insert(name.clone(), ty);
+                }
+            }
+        }
+    }
+    let touched = combine(inputs.values.stored, planned, combined).map_err(|failure| Failure {
+        problems: failure
+            .problems
+            .into_iter()
+            .map(|problem| Problem {
+                rule: Some(index),
+                ..problem
+            })
+            .collect(),
+    })?;
+    Ok(RuleRun {
+        rule: index,
+        skipped: None,
+        writes: combined.writes(Some(&touched)),
+    })
+}
+
+/// Runs the rules `fired` starts of an automation stored with rules
+/// (DR-0071 decision 5): each matching rule once, in order, on one
+/// snapshot of the values (`FR-AUTO-172`), its writes made on the earlier
+/// rules' (`FR-AUTO-197`); a failure anywhere fails the run, which writes
+/// nothing (`FR-AUTO-173`), and names the rule, the part, and the place
+/// (`FR-AUTO-174`); the report says each rule's outcome (`FR-AUTO-202`).
+pub(crate) fn run_rules(
+    automation: &Automation,
+    (stored, previous): (
+        &BTreeMap<Location, Value>,
+        &BTreeMap<Location, Option<Value>>,
+    ),
+    lists: (&Members, &Members),
+    fired: &Fired,
+    now: i64,
+    catalog: &PluginCatalog,
+) -> Result<Outcome, Failure> {
+    let matching: Vec<usize> = match fired {
+        Fired::Rules { rules } => rules.clone(),
+        // A minute due starts each rule whose header holds a schedule.
+        Fired::Schedule => automation
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| {
+                rule.triggers.iter().any(|trigger| {
+                    matches!(automation.when.get(*trigger), Some(Trigger::Schedule(_)))
+                })
+            })
+            .map(|(index, _)| index)
+            .collect(),
+        _ => Vec::new(),
+    };
+    let values = Values { stored, previous };
+    let env = env_of(&automation.context);
+    let snapshot: Vec<(String, Value, Type)> = automation
+        .context
+        .iter()
+        .map(|(name, handle)| {
+            (
+                name.clone(),
+                variable(&values, lists, name, handle, false),
+                handle.ty(),
+            )
+        })
+        .collect();
+    let mut bindings = Bindings::values(
+        snapshot,
+        now,
+        &fired.script_value(),
+        (Value::Object(serde_json::Map::new()), Type::Dict),
+    )
+    .map_err(|error| Failure::one(Part::Definition, error))?;
+    let inputs = RuleInputs {
+        automation,
+        values,
+        lists,
+        catalog,
+    };
+    let mut combined = Combined::default();
+    let mut runs = Vec::new();
+    for index in matching {
+        if index >= automation.rules.len() {
+            continue;
+        }
+        let size = bindings.len();
+        let ran = run_rule(&inputs, index, &mut bindings, &env, &mut combined);
+        bindings.rewind(size);
+        runs.push(ran?);
+    }
+    Ok(Outcome::Rules {
+        rules: runs,
+        writes: combined.writes(None),
+    })
+}
+
+/// The names a run's messages give the values of `automation`, by their
+/// generated names (DR-0074 decision 9): a property's own name, a list's
+/// or an entry's label, a table's column's property; what the core knows
+/// of them where the app hands it no names.
+#[must_use]
+pub fn labels_of(automation: &Automation) -> BTreeMap<String, String> {
+    let mut labels = BTreeMap::new();
+    for (name, handle) in &automation.context {
+        let label = match handle {
+            Handle::Property { name, path, .. } => std::iter::once(name.as_str())
+                .chain(path.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" › "),
+            Handle::Object { .. } => handle.label().unwrap_or("an entry").to_owned(),
+            Handle::List { fields, .. } => {
+                for (field, slot) in fields {
+                    if field.starts_with("v_col_") {
+                        labels.insert(field.clone(), slot.name.clone());
+                    }
+                }
+                handle.label().unwrap_or("the checklist").to_owned()
+            }
+        };
+        labels.insert(name.clone(), label);
+    }
+    labels
+}
+
+/// The value node `value` with its ids moved by `ids`: its page's, and a
+/// table's row's.
+fn moved(value: &mut ValueNode, ids: &BTreeMap<String, String>) {
+    if let Some(to) = ids.get(&value.doc) {
+        to.clone_into(&mut value.doc);
+    }
+    if let ValueAt::Row { row, .. } | ValueAt::Cell { row, .. } = &mut value.at
+        && let Some(to) = ids.get(row.as_str())
+    {
+        to.clone_into(row);
+    }
+}
+
+/// A stored document with its value nodes' ids moved by `ids`, written
+/// back in its canonical form; one not read is left as it is.
+fn moved_document(text: &str, ids: &BTreeMap<String, String>) -> String {
+    use planrs_richtext::expression::{Part as TemplatePart, Piece, read, write};
+    let Ok(mut document) = read(text) else {
+        return text.to_owned();
+    };
+    let pieces = |pieces: &mut Vec<Piece>| {
+        for piece in pieces {
+            if let Piece::Value(value) = piece {
+                moved(value, ids);
+            }
+        }
+    };
+    match &mut document {
+        Expression::Code(code) => pieces(code),
+        Expression::Template(parts) => {
+            for part in parts {
+                match part {
+                    TemplatePart::Value(value) => moved(value, ids),
+                    TemplatePart::Code(code) => pieces(code),
+                    TemplatePart::Text(_) | TemplatePart::Item(_) => {}
+                }
+            }
+        }
+    }
+    write(&document)
+}
+
+/// Every string of `json` that is an id `ids` moves, moved.
+fn moved_json(json: &mut Value, ids: &BTreeMap<String, String>) {
+    match json {
+        Value::String(text) => {
+            if let Some(to) = ids.get(text.as_str()) {
+                to.clone_into(text);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| moved_json(item, ids)),
+        Value::Object(fields) => fields.values_mut().for_each(|field| moved_json(field, ids)),
+        _ => {}
+    }
+}
+
+/// An automation stored with rules as a copy of its page holds it
+/// (`FR-AUTO-129`, DR-0074 decision 8): each value node's and target's
+/// `doc` and `row` attributes moved by `ids` (each original's id to its
+/// copy's: the page's, its rows'), and the table handles stored with it
+/// likewise; never its text. A page's blocks keep their ids in its copy.
+/// One stored with WHEN, IF, and THEN, or not read, is given back as it
+/// is.
+#[must_use]
+pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
+    fn actions(then: &mut Value, ids: &BTreeMap<String, String>) {
+        let Some(then) = then.as_array_mut() else {
+            return;
+        };
+        for action in then {
+            for key in ["value", "list"] {
+                if let Some(Value::String(text)) = action.get_mut(key) {
+                    *text = moved_document(text, ids);
+                }
+            }
+            if let Some(target) = action
+                .get_mut("target")
+                .and_then(|target| target.get_mut("value"))
+            {
+                for key in ["doc", "row"] {
+                    if let Some(Value::String(id)) = target.get_mut(key)
+                        && let Some(to) = ids.get(id.as_str())
+                    {
+                        to.clone_into(id);
+                    }
+                }
+            }
+            if let Some(inner) = action.get_mut("then") {
+                actions(inner, ids);
+            }
+        }
+    }
+    let mut stored = stored.clone();
+    if !crate::model::has_rules(&stored) || crate::parse(&stored).is_err() {
+        return stored;
+    }
+    if let Some(rules) = stored
+        .get_mut(crate::model::RULES_FIELD)
+        .and_then(Value::as_array_mut)
+    {
+        for rule in rules {
+            if let Some(Value::String(on)) = rule.get_mut("on") {
+                *on = moved_document(on, ids);
+            }
+            if let Some(conditions) = rule.get_mut("if").and_then(Value::as_array_mut) {
+                for condition in conditions {
+                    if let Value::String(text) = condition {
+                        *text = moved_document(text, ids);
+                    }
+                }
+            }
+            if let Some(then) = rule.get_mut("then") {
+                actions(then, ids);
+            }
+        }
+    }
+    if let Some(Value::Object(tables)) = stored.get_mut(crate::model::TABLES_FIELD) {
+        let underscored: Vec<(String, String)> = ids
+            .iter()
+            .map(|(from, to)| (from.replace('-', "_"), to.replace('-', "_")))
+            .collect();
+        *tables = std::mem::take(tables)
+            .into_iter()
+            .map(|(name, mut handle)| {
+                moved_json(&mut handle, ids);
+                let name = underscored
+                    .iter()
+                    .fold(name, |name, (from, to)| name.replace(from.as_str(), to));
+                (name, handle)
+            })
+            .collect();
+    }
+    stored
+}

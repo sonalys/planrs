@@ -633,7 +633,7 @@ pub fn scheduled_automations(document: &CrdtDocument) -> Vec<ScheduledAutomation
             // NFR-AUTO-002: one that cannot be read, or stops reading it,
             // is not scheduled; the others are.
             let read = planrs_automation::contained(|| {
-                let automation = planrs_automation::parse(&definition).ok()?;
+                let automation = document.parse_automation(&definition).ok()?;
                 let analysis = planrs_automation::analyze_stored(&automation).ok()?;
                 Some((automation, analysis))
             });

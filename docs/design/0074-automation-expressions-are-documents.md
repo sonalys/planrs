@@ -1071,6 +1071,99 @@ dark (part of plan package P3):
   core offers it only in a rule's scope, with the rules editor), and the
   tree opened from the field draws no block preview (`blockOf`).
 
+## Settled with package E4a
+
+Package P2 of the delivery plan (E4a, with DR-0071's package T2 and
+DR-0070's package 2) landed dark (2026-12-06): the core and the web model
+read, check, run, and store stored shape 2 beside shape 1, and no client
+writes it until package P4, when the editor (P3) can. Legacy automations
+are reseeded, so nothing converts shape 1. What it settled, its
+deviations included:
+
+- **The stored shape, as built.** `{ name, enabled, rules: [{ on?, if,
+  then }], tables? }`: each expression a document's canonical XML, a
+  target `{ "value": { <a value node's attributes but of> } }` or
+  `{ "item": { "field" | "column": … } }`. Shape 2 is told apart by its
+  `rules` key (`has_rules`); `parse` reads every document with this
+  version's reader, and one not read is newer (another version, an
+  element or an attribute it does not list, or a field or an action kind
+  it does not know) or damaged (`unread`, `FR-AUTO-208`, `FR-AUTO-215`):
+  it is kept, never runs, and is listed to be deleted only.
+- **`tables`: a table's values as the device resolved them, bounded by
+  DR-0060 stage 3.** Until a table's rows are the page's blocks, only the
+  device knows which document holds a row's cell, so the device writes a
+  derived map, by each table node's generated name, of the handle it
+  resolved (a row's fields keyed `v_col_<column id>`), never authored and
+  rewritten on every save; the core reads it for a table's nodes only. A
+  table node with no stored handle is a problem ("save the automation
+  again"), never a crash. The map serves checking and the device's runs;
+  a rule the server runs on a schedule reads the page's own values only
+  (`FR-AUTO-042`), so a schedule over a table waits for stage 3, as it
+  did for shape 1's stored context.
+- **Values from nodes** (DR-0070 decision 4). `resolve` derives each
+  value its rules name (`rule_values`: the documents' value nodes and the
+  targets, each once) into `context` by its generated name, as a
+  `Lookup` finds it: the core's `automation_lookup` resolves, on the
+  document it is called on, a property by its id (named and typed from
+  what it holds), and on the automation's own page a checklist, an entry,
+  or an entry's field; another loaded page's properties through that
+  page's document (`automationHandles`, which the web calls on the open
+  page today; a lookup across every document the device holds is still to
+  come, and a rule reading another page's value is refused as reading a
+  missing value until it does). `when` is the union of the headers'
+  events, a header read with values not found typed as anything so its
+  schedules are projected; a formula's is its watched values, the page's
+  only, less its targets; each rule keeps the indices of its own.
+- **The page is the loader's, never one a node names.** A copy is told
+  its page by whoever loads it (`declare_from_row`, `declare_page`,
+  `setPageId`); one whose page is not known finds none of its own values,
+  so its automations of rules are refused and never run on another page.
+- **Runs** (DR-0071 decision 5). `fired_in` gives `Fired::Rules` (each
+  rule whose header holds an event the change makes true); `run_in` runs
+  each once, in order, on one snapshot, its writes made on the earlier
+  rules', all or nothing, and reports `Outcome::Rules` (a `RuleRun` each:
+  skipped at a condition, or what it wrote); the core's
+  `AutomationResult::Rules` tells the device. The change's values run as
+  hidden names the run binds in a rule scoped to the value
+  (`old(#X)` as `__old_<X>`, and `__added_`, `__removed_`, `__edited_`),
+  rewritten by `rewrite_in` so a run's error lands on the written text;
+  an item's hidden old field is `__old` (the language's own name, so never
+  forged or read by hand), an empty map for an entry the change added,
+  and stripped from what a run writes (`==`, `unique`, `has`, and `text`
+  of such an item still see it: a follow-up). A run's failure carries its
+  rule, part, and positions.
+- **A value read for its truth alone** (`if #Tasks`, `&&`, `||`, `!`)
+  reads a list's entries, which there are, and a single value whole
+  (`reads.rs`), so a formula `if #Tasks { … }` watches no label.
+- **Names in messages.** The app hands the core the names it knows values
+  by (`setAutomationLabels`; `analyzeAutomation` and `runAutomation` take
+  them), over the names the core knows (`labels_of`) where it hands none;
+  `labelled` writes only generated names (a key that is a word of the
+  message is left alone), and a generated name joined to a suffix prints
+  no id. `check_rule_document_with` and `check_header_with` label a
+  rule's and a header's problems.
+- **Duplicating a page** (`FR-AUTO-129`): `rewrite_ids` moves the `doc`
+  and `row` ids of the nodes and the targets, and the `tables` map's keys
+  and handles, to the copy's (blocks keep their ids in a copy);
+  `planDeepClone` calls `rewriteAutomationIds`, which writes nothing when
+  nothing moved.
+- **Until T3** (DR-0071 question 12): one distinct schedule over an
+  automation's headers, and no zone on `every`; a header's zone is
+  trimmed, and UTC, the one left out, stored as none; a pattern or a date
+  with none is read in UTC.
+- **Before the flip (P4), in a follow-up package.** Two of what E4a
+  left open must land before package P4 stores shape 2 from the editor:
+  an item's `__old` kept out of `==`, `unique`, `has`, and `text` of the
+  item (the rest of the T1 review's first obligation), and the web's
+  lookup across every document the device holds, so a rule reading
+  another page's value runs instead of being refused as reading a missing
+  value.
+- **Deviations.** A lambda's item never shadows another, so `old(t.f)`
+  names one item only (the checker refuses the shadowing). The relaxed
+  two-way check of `old(<item>.<field>)` applies only in a rule and only
+  to `old(` written exactly. A header holds code text, values, and
+  columns only, each other node refused at it.
+
 ## Consequences
 
 - **Positive** — A value counts as a value, not as 80 bytes. Values are
