@@ -289,6 +289,75 @@ pub(crate) fn evaluate_value(bindings: &mut Bindings, ast: &AST) -> Result<Dynam
         .map_err(|error| stopped(&error).unwrap_or_else(|| error.to_string()))
 }
 
+/// Rhai's error and the place it gives, kept as Rhai holds it rather than
+/// read back from its text (DR-0074 decision 9): the message without any
+/// place, and the line and the column (each from 1) in the text compiled;
+/// none when Rhai gives no place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Placed {
+    pub(crate) message: String,
+    pub(crate) at: Option<(usize, usize)>,
+}
+
+/// A message with every place Rhai wrote into it (`(line L, position P)`,
+/// a lambda's inside its call's) left out: its places are in the text Rhai
+/// compiled, not in what was written.
+fn without_places(message: &str) -> String {
+    const OPEN: &str = " (line ";
+    let mut out = String::with_capacity(message.len());
+    let mut rest = message;
+    while let Some(at) = rest.find(OPEN) {
+        let (before, place) = rest.split_at(at);
+        out.push_str(before);
+        let close = place.find(')').filter(|close| {
+            place
+                .get(OPEN.len()..*close)
+                .and_then(|inside| inside.split_once(", position "))
+                .is_some_and(|(line, column)| {
+                    line.bytes().all(|byte| byte.is_ascii_digit())
+                        && column.bytes().all(|byte| byte.is_ascii_digit())
+                })
+        });
+        if let Some(close) = close {
+            rest = place.get(close + 1..).unwrap_or_default();
+        } else {
+            out.push_str(OPEN);
+            rest = place.get(OPEN.len()..).unwrap_or_default();
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The line and the column of a place of Rhai's, each from 1.
+fn place_of(position: rhai::Position) -> Option<(usize, usize)> {
+    Some((position.line()?, position.position()?))
+}
+
+/// [`compile`], its refusal with its place.
+pub(crate) fn compile_placed(bindings: &Bindings, expression: &str) -> Result<AST, Placed> {
+    ENGINE
+        .with(|engine| engine.compile_expression_with_scope(&bindings.scope, expression))
+        .map_err(|error| Placed {
+            message: without_places(&error.err_type().to_string()),
+            at: place_of(error.position()),
+        })
+}
+
+/// [`evaluate`], its error with its place: where in the expression the
+/// call or the operation that failed is.
+pub(crate) fn evaluate_placed(bindings: &mut Bindings, ast: &AST) -> Result<Value, Placed> {
+    start_expression();
+    let value = ENGINE
+        .with(|engine| engine.eval_ast_with_scope::<Dynamic>(&mut bindings.scope, ast))
+        .map_err(|mut error| {
+            let at = place_of(error.take_position());
+            let message = stopped(&error).unwrap_or_else(|| without_places(&error.to_string()));
+            Placed { message, at }
+        })?;
+    crate::dsl::from_script(&value).map_err(|message| Placed { message, at: None })
+}
+
 /// Why the operations' count stopped an evaluation, at any depth of the
 /// calls it was in (a lambda's call is in its list function's).
 fn stopped(error: &rhai::EvalAltResult) -> Option<String> {
