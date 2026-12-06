@@ -39,6 +39,7 @@
 //! field reads documents, not text).
 //! The scan is one pass, with no recursion, and ends on any text.
 
+use std::cell::Cell;
 use std::ops::Range;
 
 use serde::Serialize;
@@ -343,6 +344,20 @@ pub(super) fn names(chars: &Chars, mut named: impl FnMut(usize, usize)) {
     );
 }
 
+thread_local! {
+    /// The characters every walk on this thread was handed, all told.
+    static WALKED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Runs `run` and counts the characters the scanner walks in it, for the
+/// test that the document's import and two-way check walk their text a
+/// fixed number of times (DR-0074 decision 4: one pass). Not an API.
+pub(super) fn walked<R>(run: impl FnOnce() -> R) -> (R, usize) {
+    let before = WALKED.with(Cell::get);
+    let result = run();
+    (result, WALKED.with(Cell::get).saturating_sub(before))
+}
+
 /// Walks the code of `chars`, handing `found` each chip and call (what it
 /// is, and the indexes of its first character and past its last) and
 /// `named` each name (the same, and whether it is right after a `.`), and
@@ -354,6 +369,7 @@ fn walk(
     mut named: impl FnMut(usize, usize, bool),
     mut edge: impl FnMut(Edge, usize, usize),
 ) -> Place {
+    WALKED.with(|walked| walked.set(walked.get().saturating_add(chars.chars.len())));
     let mut frames = vec![Frame::Code {
         braces: 0,
         interpolation: None,

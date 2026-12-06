@@ -1,0 +1,544 @@
+{
+  "about": "DR-0074 package E1's shared vectors, pinning positions for packages E2 and E3: for each document (its canonical XML, read in a For each whose item is named item, or outside one), the Rhai it generates, its span map (each entry [rhai from, rhai to, position from, position to, linear or whole], the Rhai in UTF-16 units, positions as ProseMirror counts the field's document), its nodes (position, and the range of the Rhai that is its own), and the problems of the two-way exact-range rule (FR-AUTO-212, FR-AUTO-213), in positions; and for each Rhai text pasted, as code or as a text value (template), the document it imports as (its canonical XML; null when it is no template), or where the first character XML forbids is (FR-AUTO-220). Written by crates/planrs-automation/src/dsl/service/document.rs: UPDATE_DOCUMENT_VECTORS=1 scripts/cargo test -p planrs-automation --lib document::tests.",
+  "generation": [
+    {
+      "item": null,
+      "name": "a condition",
+      "nodes": [
+        {"kind":"value","position":1,"rhai":[0,80]},
+        {"kind":"value","position":6,"rhai":[84,169]},
+        {"kind":"value","position":11,"rhai":[173,253]},
+        {"kind":"user","position":22,"rhai":[263,307]},
+        {"kind":"value","position":39,"rhai":[323,403]}
+      ],
+      "problems": [],
+      "rhai": "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001 != old(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001) && v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a002.contains(user(\"0190a000-0000-7000-8000-0000000000a1\")) && `Status: ${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001}` == \"Status: Done\"",
+      "spans": [
+        [0,80,1,2,"whole"],
+        [80,84,2,6,"linear"],
+        [84,169,6,7,"whole"],
+        [169,173,7,11,"linear"],
+        [173,253,11,12,"whole"],
+        [253,263,12,22,"linear"],
+        [263,307,22,23,"whole"],
+        [307,323,23,39,"linear"],
+        [323,403,39,40,"whole"],
+        [403,423,40,60,"linear"]
+      ],
+      "xml": "<expression v=\"1\"><value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/> != <value doc=\"0190a000-0000-7000-8000-00000000d0c1\" of=\"old\" property=\"0190a000-0000-7000-8000-00000000a001\"/> &amp;&amp; <value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a002\"/>.contains(<user id=\"0190a000-0000-7000-8000-0000000000a1\"/>) &amp;&amp; `Status: ${<value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/>}` == &quot;Status: Done&quot;</expression>"
+    },
+    {
+      "item": null,
+      "name": "a text value with a template",
+      "nodes": [
+        {"kind":"value","position":10,"rhai":[12,92]},
+        {"kind":"value","position":17,"rhai":[101,186]},
+        {"kind":"column","position":37,"rhai":[216,258]}
+      ],
+      "problems": [],
+      "rhai": "`Shipped: ${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a003} (was ${old(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001)}) ``q`` \\${lit} ${\"\\\\\"}${row.v_col_0190a000_0000_7000_8000_00000000c011}`",
+      "spans": [
+        [0,1,0,1,"whole"],
+        [1,10,1,10,"linear"],
+        [10,93,10,11,"whole"],
+        [93,99,11,17,"linear"],
+        [99,187,17,18,"whole"],
+        [187,189,18,20,"linear"],
+        [189,191,20,21,"whole"],
+        [191,192,21,22,"linear"],
+        [192,194,22,23,"whole"],
+        [194,195,23,24,"linear"],
+        [195,198,24,26,"whole"],
+        [198,203,26,31,"linear"],
+        [203,210,31,32,"whole"],
+        [210,212,32,33,"whole"],
+        [212,216,33,37,"linear"],
+        [216,258,37,38,"whole"],
+        [258,259,38,39,"whole"],
+        [259,260,39,40,"whole"]
+      ],
+      "xml": "<expression v=\"1\"><template>Shipped: <value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a003\"/> (was <value doc=\"0190a000-0000-7000-8000-00000000d0c1\" of=\"old\" property=\"0190a000-0000-7000-8000-00000000a001\"/>) `q` ${lit} \\<code>row.<column id=\"0190a000-0000-7000-8000-00000000c011\"/></code></template></expression>"
+    },
+    {
+      "item": null,
+      "name": "a text value of text only",
+      "nodes": [],
+      "problems": [],
+      "rhai": "\"Done \\\"now\\\"\\n\\tok \\\\\"",
+      "spans": [
+        [0,1,0,1,"whole"],
+        [1,6,1,6,"linear"],
+        [6,8,6,7,"whole"],
+        [8,11,7,10,"linear"],
+        [11,13,10,11,"whole"],
+        [13,15,11,12,"whole"],
+        [15,17,12,13,"whole"],
+        [17,20,13,16,"linear"],
+        [20,22,16,17,"whole"],
+        [22,23,17,18,"whole"]
+      ],
+      "xml": "<expression v=\"1\"><template>Done &quot;now&quot;\n\tok \\</template></expression>"
+    },
+    {
+      "item": null,
+      "name": "the empty expression",
+      "nodes": [],
+      "problems": [],
+      "rhai": "",
+      "spans": [],
+      "xml": "<expression v=\"1\"/>"
+    },
+    {
+      "item": null,
+      "name": "an empty text value",
+      "nodes": [],
+      "problems": [],
+      "rhai": "\"\"",
+      "spans": [
+        [0,1,0,1,"whole"],
+        [1,2,1,2,"whole"]
+      ],
+      "xml": "<expression v=\"1\"><template/></expression>"
+    },
+    {
+      "item": null,
+      "name": "Rhai that XML escapes",
+      "nodes": [
+        {"kind":"value","position":1,"rhai":[0,80]}
+      ],
+      "problems": [],
+      "rhai": "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a004 < 3 && \"a\" != \"b\"\r\n// done",
+      "spans": [
+        [0,80,1,2,"whole"],
+        [80,107,2,29,"linear"]
+      ],
+      "xml": "<expression v=\"1\"><value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a004\"/> &lt; 3 &amp;&amp; &quot;a&quot; != &quot;b&quot;&#xD;\n// done</expression>"
+    },
+    {
+      "item": null,
+      "name": "text of two UTF-16 units before a node",
+      "nodes": [
+        {"kind":"value","position":8,"rhai":[7,87]}
+      ],
+      "problems": [],
+      "rhai": "\"😀\" + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a003 != \"é\"",
+      "spans": [
+        [0,7,1,8,"linear"],
+        [7,87,8,9,"whole"],
+        [87,94,9,16,"linear"]
+      ],
+      "xml": "<expression v=\"1\">&quot;😀&quot; + <value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a003\"/> != &quot;é&quot;</expression>"
+    },
+    {
+      "item": null,
+      "name": "a value of each place, and the change's values",
+      "nodes": [
+        {"kind":"value","position":2,"rhai":[1,80]},
+        {"kind":"value","position":5,"rhai":[82,171]},
+        {"kind":"value","position":8,"rhai":[173,293]},
+        {"kind":"value","position":11,"rhai":[295,456]},
+        {"kind":"value","position":14,"rhai":[458,544]},
+        {"kind":"value","position":17,"rhai":[546,634]},
+        {"kind":"value","position":20,"rhai":[636,723]},
+        {"kind":"value","position":23,"rhai":[725,810]}
+      ],
+      "problems": [],
+      "rhai": "[v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1, v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1_f_checked, v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1_row_0190a000_0000_7000_8000_000000000a01, v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1_row_0190a000_0000_7000_8000_000000000a01_col_0190a000_0000_7000_8000_00000000c011, added(v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1), removed(v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1), edited(v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1), old(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001)]",
+      "spans": [
+        [0,1,1,2,"linear"],
+        [1,80,2,3,"whole"],
+        [80,82,3,5,"linear"],
+        [82,171,5,6,"whole"],
+        [171,173,6,8,"linear"],
+        [173,293,8,9,"whole"],
+        [293,295,9,11,"linear"],
+        [295,456,11,12,"whole"],
+        [456,458,12,14,"linear"],
+        [458,544,14,15,"whole"],
+        [544,546,15,17,"linear"],
+        [546,634,17,18,"whole"],
+        [634,636,18,20,"linear"],
+        [636,723,20,21,"whole"],
+        [723,725,21,23,"linear"],
+        [725,810,23,24,"whole"],
+        [810,811,24,25,"linear"]
+      ],
+      "xml": "<expression v=\"1\">[<value block=\"0190a000-0000-7000-8000-0000000b10c1\" doc=\"0190a000-0000-7000-8000-00000000d0c1\"/>, <value block=\"0190a000-0000-7000-8000-0000000b10c1\" doc=\"0190a000-0000-7000-8000-00000000d0c1\" field=\"checked\"/>, <value block=\"0190a000-0000-7000-8000-0000000b10c1\" doc=\"0190a000-0000-7000-8000-00000000d0c1\" row=\"0190a000-0000-7000-8000-000000000a01\"/>, <value block=\"0190a000-0000-7000-8000-0000000b10c1\" column=\"0190a000-0000-7000-8000-00000000c011\" doc=\"0190a000-0000-7000-8000-00000000d0c1\" row=\"0190a000-0000-7000-8000-000000000a01\"/>, <value block=\"0190a000-0000-7000-8000-0000000b10c1\" doc=\"0190a000-0000-7000-8000-00000000d0c1\" of=\"added\"/>, <value block=\"0190a000-0000-7000-8000-0000000b10c1\" doc=\"0190a000-0000-7000-8000-00000000d0c1\" of=\"removed\"/>, <value block=\"0190a000-0000-7000-8000-0000000b10c1\" doc=\"0190a000-0000-7000-8000-00000000d0c1\" of=\"edited\"/>, <value doc=\"0190a000-0000-7000-8000-00000000d0c1\" of=\"old\" property=\"0190a000-0000-7000-8000-00000000a001\"/>]</expression>"
+    },
+    {
+      "item": null,
+      "name": "a row's field after a dot",
+      "nodes": [
+        {"kind":"column","position":5,"rhai":[4,46]}
+      ],
+      "problems": [],
+      "rhai": "row.v_col_0190a000_0000_7000_8000_00000000c011 == \"Open\"",
+      "spans": [
+        [0,4,1,5,"linear"],
+        [4,46,5,6,"whole"],
+        [46,56,6,16,"linear"]
+      ],
+      "xml": "<expression v=\"1\">row.<column id=\"0190a000-0000-7000-8000-00000000c011\"/> == &quot;Open&quot;</expression>"
+    },
+    {
+      "item": "t",
+      "name": "an item's fields in a For each",
+      "nodes": [
+        {"kind":"item","position":1,"rhai":[0,9]},
+        {"kind":"item","position":6,"rhai":[13,25]},
+        {"kind":"item","position":11,"rhai":[29,36]},
+        {"kind":"item","position":16,"rhai":[40,84]},
+        {"kind":"item","position":21,"rhai":[88,137]}
+      ],
+      "problems": [],
+      "rhai": "t.checked && old(t.label) != t.label && t.v_col_0190a000_0000_7000_8000_00000000c011 != old(t.v_col_0190a000_0000_7000_8000_00000000c011)",
+      "spans": [
+        [0,9,1,2,"whole"],
+        [9,13,2,6,"linear"],
+        [13,25,6,7,"whole"],
+        [25,29,7,11,"linear"],
+        [29,36,11,12,"whole"],
+        [36,40,12,16,"linear"],
+        [40,84,16,17,"whole"],
+        [84,88,17,21,"linear"],
+        [88,137,21,22,"whole"]
+      ],
+      "xml": "<expression v=\"1\"><item field=\"checked\"/> &amp;&amp; <item field=\"label\" of=\"old\"/> != <item field=\"label\"/> &amp;&amp; <item column=\"0190a000-0000-7000-8000-00000000c011\"/> != <item column=\"0190a000-0000-7000-8000-00000000c011\" of=\"old\"/></expression>"
+    },
+    {
+      "item": null,
+      "name": "an item outside a For each",
+      "nodes": [
+        {"kind":"item","position":1,"rhai":[0,2]}
+      ],
+      "problems": [
+        {"from":1,"kind":"item-outside-for-each","to":2}
+      ],
+      "rhai": "() == true",
+      "spans": [
+        [0,2,1,2,"whole"],
+        [2,10,2,10,"linear"]
+      ],
+      "xml": "<expression v=\"1\"><item field=\"checked\"/> == true</expression>"
+    },
+    {
+      "item": "t",
+      "name": "a text value with an item and code",
+      "nodes": [
+        {"kind":"item","position":6,"rhai":[8,15]},
+        {"kind":"value","position":10,"rhai":[20,100]}
+      ],
+      "problems": [],
+      "rhai": "`Task ${t.label}: ${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a004 + 1}`",
+      "spans": [
+        [0,1,0,1,"whole"],
+        [1,6,1,6,"linear"],
+        [6,16,6,7,"whole"],
+        [16,18,7,9,"linear"],
+        [18,20,9,10,"whole"],
+        [20,100,10,11,"whole"],
+        [100,104,11,15,"linear"],
+        [104,105,15,16,"whole"],
+        [105,106,16,17,"whole"]
+      ],
+      "xml": "<expression v=\"1\"><template>Task <item field=\"label\"/>: <code><value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a004\"/> + 1</code></template></expression>"
+    },
+    {
+      "item": null,
+      "name": "a text value's escapes",
+      "nodes": [
+        {"kind":"value","position":20,"rhai":[37,117]},
+        {"kind":"value","position":24,"rhai":[135,215]},
+        {"kind":"value","position":28,"rhai":[227,307]}
+      ],
+      "problems": [],
+      "rhai": "`${\"\\n\"}first ``q`` \\${lit} ${\"\\\\\"}${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a003} ${\"\\\\\"}${\"\\\\\"}${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001}${\"\\r\"}\n$${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a003} end \\`",
+      "spans": [
+        [0,1,0,1,"whole"],
+        [1,8,1,2,"whole"],
+        [8,14,2,8,"linear"],
+        [14,16,8,9,"whole"],
+        [16,17,9,10,"linear"],
+        [17,19,10,11,"whole"],
+        [19,20,11,12,"linear"],
+        [20,23,12,14,"whole"],
+        [23,28,14,19,"linear"],
+        [28,35,19,20,"whole"],
+        [35,118,20,21,"whole"],
+        [118,119,21,22,"linear"],
+        [119,126,22,23,"whole"],
+        [126,133,23,24,"whole"],
+        [133,216,24,25,"whole"],
+        [216,223,25,26,"whole"],
+        [223,225,26,28,"linear"],
+        [225,308,28,29,"whole"],
+        [308,314,29,35,"linear"],
+        [314,315,35,36,"whole"]
+      ],
+      "xml": "<expression v=\"1\"><template>\nfirst `q` ${lit} \\<value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a003\"/> \\\\<value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/>&#xD;\n$<value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a003\"/> end \\</template></expression>"
+    },
+    {
+      "item": null,
+      "name": "a node joined to a name before it",
+      "nodes": [
+        {"kind":"value","position":2,"rhai":[1,81]}
+      ],
+      "problems": [
+        {"from":2,"kind":"nothing-read","to":3}
+      ],
+      "rhai": "xv_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001 == 1",
+      "spans": [
+        [0,1,1,2,"linear"],
+        [1,81,2,3,"whole"],
+        [81,86,3,8,"linear"]
+      ],
+      "xml": "<expression v=\"1\">x<value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/> == 1</expression>"
+    },
+    {
+      "item": null,
+      "name": "a node joined to a name after it",
+      "nodes": [
+        {"kind":"value","position":1,"rhai":[0,80]}
+      ],
+      "problems": [
+        {"from":1,"kind":"nothing-read","to":2}
+      ],
+      "rhai": "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a0011 == 1",
+      "spans": [
+        [0,80,1,2,"whole"],
+        [80,86,2,8,"linear"]
+      ],
+      "xml": "<expression v=\"1\"><value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/>1 == 1</expression>"
+    },
+    {
+      "item": null,
+      "name": "a column after a dot, and one not",
+      "nodes": [
+        {"kind":"column","position":5,"rhai":[4,46]},
+        {"kind":"column","position":9,"rhai":[49,91]}
+      ],
+      "problems": [
+        {"from":9,"kind":"nothing-read","to":10}
+      ],
+      "rhai": "row.v_col_0190a000_0000_7000_8000_00000000c011 + v_col_0190a000_0000_7000_8000_00000000c011",
+      "spans": [
+        [0,4,1,5,"linear"],
+        [4,46,5,6,"whole"],
+        [46,49,6,9,"linear"],
+        [49,91,9,10,"whole"]
+      ],
+      "xml": "<expression v=\"1\">row.<column id=\"0190a000-0000-7000-8000-00000000c011\"/> + <column id=\"0190a000-0000-7000-8000-00000000c011\"/></expression>"
+    },
+    {
+      "item": null,
+      "name": "a node in a Rhai template's code, in its text, in a string, and in a comment",
+      "nodes": [
+        {"kind":"value","position":4,"rhai":[3,83]},
+        {"kind":"value","position":13,"rhai":[91,171]},
+        {"kind":"value","position":19,"rhai":[176,256]},
+        {"kind":"user","position":25,"rhai":[261,305]}
+      ],
+      "problems": [
+        {"from":13,"kind":"nothing-read","to":14},
+        {"from":19,"kind":"nothing-read","to":20},
+        {"from":25,"kind":"nothing-read","to":26}
+      ],
+      "rhai": "`${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001}` + `a v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001` + \"v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001\" /* user(\"0190a000-0000-7000-8000-0000000000a1\") */ + 1",
+      "spans": [
+        [0,3,1,4,"linear"],
+        [3,83,4,5,"whole"],
+        [83,91,5,13,"linear"],
+        [91,171,13,14,"whole"],
+        [171,176,14,19,"linear"],
+        [176,256,19,20,"whole"],
+        [256,261,20,25,"linear"],
+        [261,305,25,26,"whole"],
+        [305,312,26,33,"linear"]
+      ],
+      "xml": "<expression v=\"1\">`${<value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/>}` + `a <value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/>` + &quot;<value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/>&quot; /* <user id=\"0190a000-0000-7000-8000-0000000000a1\"/> */ + 1</expression>"
+    },
+    {
+      "item": null,
+      "name": "text spelling each node",
+      "nodes": [
+        {"kind":"value","position":184,"rhai":[183,263]}
+      ],
+      "problems": [
+        {"from":1,"kind":"spelled-value","to":81},
+        {"from":88,"kind":"spelled-column","to":130},
+        {"from":133,"kind":"spelled-user","to":177},
+        {"from":180,"kind":"spelled-call-old","to":186},
+        {"from":189,"kind":"spelled-call-added","to":275},
+        {"from":278,"kind":"spelled-call-user","to":283},
+        {"from":295,"kind":"spelled-call-user","to":300}
+      ],
+      "rhai": "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001 + row.v_col_0190a000_0000_7000_8000_00000000c011 + user(\"0190a000-0000-7000-8000-0000000000a1\") + old(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001) + added(v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1) + user(status) + x.user(\"0190a000-0000-7000-8000-0000000000a1\")",
+      "spans": [
+        [0,183,1,184,"linear"],
+        [183,263,184,185,"whole"],
+        [263,417,185,339,"linear"]
+      ],
+      "xml": "<expression v=\"1\">v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001 + row.v_col_0190a000_0000_7000_8000_00000000c011 + user(&quot;0190a000-0000-7000-8000-0000000000a1&quot;) + old(<value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/>) + added(v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1) + user(status) + x.user(&quot;0190a000-0000-7000-8000-0000000000a1&quot;)</expression>"
+    },
+    {
+      "item": "t",
+      "name": "an item joined to what is beside it",
+      "nodes": [
+        {"kind":"item","position":3,"rhai":[2,11]},
+        {"kind":"item","position":8,"rhai":[15,22]},
+        {"kind":"item","position":12,"rhai":[25,32]}
+      ],
+      "problems": [
+        {"from":3,"kind":"nothing-read","to":4},
+        {"from":8,"kind":"nothing-read","to":9},
+        {"from":12,"kind":"nothing-read","to":13}
+      ],
+      "rhai": "x.t.checked + 1t.label + t.labely",
+      "spans": [
+        [0,2,1,3,"linear"],
+        [2,11,3,4,"whole"],
+        [11,15,4,8,"linear"],
+        [15,22,8,9,"whole"],
+        [22,25,9,12,"linear"],
+        [25,32,12,13,"whole"],
+        [32,33,13,14,"linear"]
+      ],
+      "xml": "<expression v=\"1\">x.<item field=\"checked\"/> + 1<item field=\"label\"/> + <item field=\"label\"/>y</expression>"
+    }
+  ],
+  "import": [
+    {
+      "item": null,
+      "name": "a condition's generated Rhai",
+      "rhai": "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001 != old(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001) && v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a002.contains(user(\"0190a000-0000-7000-8000-0000000000a1\")) && `Status: ${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001}` == \"Status: Done\"",
+      "template": false,
+      "xml": "<expression v=\"1\"><value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/> != <value doc=\"0190a000-0000-7000-8000-00000000d0c1\" of=\"old\" property=\"0190a000-0000-7000-8000-00000000a001\"/> &amp;&amp; <value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a002\"/>.contains(<user id=\"0190a000-0000-7000-8000-0000000000a1\"/>) &amp;&amp; `Status: ${<value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/>}` == &quot;Status: Done&quot;</expression>"
+    },
+    {
+      "item": null,
+      "name": "a chip in a string and a comment, a method user, and old with a space",
+      "rhai": "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001 == \"v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001\" /* v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001 */ && x.user(\"0190a000-0000-7000-8000-0000000000a1\") == user(\"0190a000-0000-7000-8000-0000000000a1\") && old (v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001) == 1",
+      "template": false,
+      "xml": "<expression v=\"1\"><value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/> == &quot;v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001&quot; /* v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001 */ &amp;&amp; x.user(&quot;0190a000-0000-7000-8000-0000000000a1&quot;) == <user id=\"0190a000-0000-7000-8000-0000000000a1\"/> &amp;&amp; old (<value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/>) == 1</expression>"
+    },
+    {
+      "item": "t",
+      "name": "an item's fields in a For each",
+      "rhai": "t.checked && old(t.label) != t.label && t.v_col_0190a000_0000_7000_8000_00000000c011 != old(t.v_col_0190a000_0000_7000_8000_00000000c011)",
+      "template": false,
+      "xml": "<expression v=\"1\"><item field=\"checked\"/> &amp;&amp; <item field=\"label\" of=\"old\"/> != <item field=\"label\"/> &amp;&amp; <item column=\"0190a000-0000-7000-8000-00000000c011\"/> != <item column=\"0190a000-0000-7000-8000-00000000c011\" of=\"old\"/></expression>"
+    },
+    {
+      "item": "t",
+      "name": "an item's fields spelled otherwise stay text",
+      "rhai": "t . checked && t.checkedx && x.t.label && old (t.label)",
+      "template": false,
+      "xml": "<expression v=\"1\">t . checked &amp;&amp; t.checkedx &amp;&amp; x.t.label &amp;&amp; old (<item field=\"label\"/>)</expression>"
+    },
+    {
+      "item": null,
+      "name": "an item's fields outside a For each",
+      "rhai": "t.checked && t.v_col_0190a000_0000_7000_8000_00000000c011",
+      "template": false,
+      "xml": "<expression v=\"1\">t.checked &amp;&amp; t.<column id=\"0190a000-0000-7000-8000-00000000c011\"/></expression>"
+    },
+    {
+      "item": null,
+      "name": "a chip whose field the format cannot hold stays text",
+      "rhai": "v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1_f_1st",
+      "template": false,
+      "xml": "<expression v=\"1\">v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1_f_1st</expression>"
+    },
+    {
+      "item": null,
+      "name": "a text value's generated Rhai",
+      "rhai": "`Shipped: ${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a003} (was ${old(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001)}) ``q`` \\${lit} ${\"\\\\\"}${row.v_col_0190a000_0000_7000_8000_00000000c011}`",
+      "template": true,
+      "xml": "<expression v=\"1\"><template>Shipped: <value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a003\"/> (was <value doc=\"0190a000-0000-7000-8000-00000000d0c1\" of=\"old\" property=\"0190a000-0000-7000-8000-00000000a001\"/>) `q` ${lit} \\<code>row.<column id=\"0190a000-0000-7000-8000-00000000c011\"/></code></template></expression>"
+    },
+    {
+      "item": null,
+      "name": "a text value's escapes, generated",
+      "rhai": "`${\"\\n\"}first ``q`` \\${lit} ${\"\\\\\"}${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a003} ${\"\\\\\"}${\"\\\\\"}${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001}${\"\\r\"}\n$${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a003} end \\`",
+      "template": true,
+      "xml": "<expression v=\"1\"><template>\nfirst `q` ${lit} \\<value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a003\"/> \\\\<value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/>&#xD;\n$<value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a003\"/> end \\</template></expression>"
+    },
+    {
+      "item": null,
+      "name": "a string literal",
+      "rhai": "\"Done \\\"now\\\"\\n\\tok \\\\\"",
+      "template": true,
+      "xml": "<expression v=\"1\"><template>Done &quot;now&quot;\n\tok \\</template></expression>"
+    },
+    {
+      "item": null,
+      "name": "a template of text only",
+      "rhai": "  `a ``b`` \\${c}`  ",
+      "template": true,
+      "xml": "<expression v=\"1\"><template>a `b` ${c}</template></expression>"
+    },
+    {
+      "item": null,
+      "name": "a template as Rhai reads its line breaks",
+      "rhai": "`\r\nfirst\r\nsecond ${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001}`",
+      "template": true,
+      "xml": "<expression v=\"1\"><template>first\nsecond <value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/></template></expression>"
+    },
+    {
+      "item": "t",
+      "name": "a template with an item and code",
+      "rhai": "`Task ${t.label}: ${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001 + 1} ${\"\\\\\"}x`",
+      "template": true,
+      "xml": "<expression v=\"1\"><template>Task <item field=\"label\"/>: <code><value doc=\"0190a000-0000-7000-8000-00000000d0c1\" property=\"0190a000-0000-7000-8000-00000000a001\"/> + 1</code> \\x</template></expression>"
+    },
+    {
+      "item": null,
+      "name": "two templates are no template",
+      "rhai": "`a` + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001",
+      "template": true,
+      "xml": null
+    },
+    {
+      "item": null,
+      "name": "an escape generation never writes",
+      "rhai": "\"\\x41\"",
+      "template": true,
+      "xml": null
+    },
+    {
+      "item": null,
+      "name": "an empty interpolation",
+      "rhai": "`a ${}`",
+      "template": true,
+      "xml": null
+    },
+    {
+      "item": null,
+      "name": "a template not closed",
+      "rhai": "`a ${b}",
+      "template": true,
+      "xml": null
+    },
+    {
+      "item": null,
+      "name": "code is no template",
+      "rhai": "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001",
+      "template": true,
+      "xml": null
+    },
+    {
+      "forbidden": 3,
+      "item": null,
+      "name": "a character XML forbids",
+      "rhai": "1 +\u0001 2",
+      "template": false
+    },
+    {
+      "forbidden": 2,
+      "item": null,
+      "name": "a character XML forbids, in a template",
+      "rhai": "`a\u000b`",
+      "template": true
+    }
+  ]
+}

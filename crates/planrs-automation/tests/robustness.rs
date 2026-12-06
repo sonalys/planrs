@@ -1255,3 +1255,219 @@ fn the_scanner_reads_chips_as_rhai_does() {
     }
     assert!(compared > rounds(3_000) / 2, "{compared}");
 }
+
+// ------------------------------------------------------------ DR-0074 E1
+
+/// Pieces of Rhai that hold, or come close to, what import lifts: chips,
+/// columns, users, the change's calls, an item's fields, and the text
+/// around them that hides or joins them.
+const PASTE: &[&str] = &[
+    "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001",
+    "v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1",
+    "v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1_f_1st",
+    ".v_col_0190a000_0000_7000_8000_00000000c011",
+    "user(\"0190a000-0000-7000-8000-0000000000a1\")",
+    "user(\"0190A000-0000-7000-8000-0000000000a1\")",
+    "old(",
+    "added(",
+    "removed (",
+    "edited!(",
+    ")",
+    "t.checked",
+    "t.label",
+    "t",
+    ".",
+    "x",
+    "1",
+    " ",
+    "\n",
+    "\r\n",
+    "\"",
+    "\\",
+    "`",
+    "${",
+    "}",
+    "\\${",
+    "/*",
+    "*/",
+    "//",
+    "#\"",
+    "\"#",
+    "'",
+    "😀",
+    "é",
+    "${\"\\\\\"}",
+    "${\"\\r\"}",
+];
+
+fn paste(rng: &mut Rng) -> String {
+    (0..rng.below(16)).map(|_| *rng.pick(PASTE)).collect()
+}
+
+/// Code text that is Rhai of its own, closing what it opens, and spells
+/// no node: what a document's code holds when it reads back as itself.
+const CLEAN: &[&str] = &[
+    " + ", " == ", "x", "1", "é", "😀", "\n", " ", "(", ")", ".len()", "[", "]",
+];
+
+/// A document of random pieces: code, or a template, its code text
+/// [`CLEAN`] when `clean`, and its template text any text.
+fn random_document(rng: &mut Rng, clean: bool) -> planrs_richtext::expression::Expression {
+    use planrs_richtext::expression::{
+        Expression, ItemField, ItemNode, Of, Part, Piece, ValueAt, ValueNode,
+    };
+    const ID: &str = "0190a000-0000-7000-8000-00000000a001";
+    let value = |rng: &mut Rng| ValueNode {
+        doc: ID.to_owned(),
+        at: match rng.below(3) {
+            0 => ValueAt::Property {
+                property: ID.to_owned(),
+            },
+            1 => ValueAt::Field {
+                block: ID.to_owned(),
+                field: "checked".to_owned(),
+            },
+            _ => ValueAt::Cell {
+                block: ID.to_owned(),
+                row: ID.to_owned(),
+                column: ID.to_owned(),
+            },
+        },
+        of: rng.chance(30).then(|| *rng.pick(&Of::ALL)),
+    };
+    let item = |rng: &mut Rng| ItemNode {
+        field: if rng.chance(50) {
+            ItemField::Field("label".to_owned())
+        } else {
+            ItemField::Column(ID.to_owned())
+        },
+        old: rng.chance(30),
+    };
+    let code = |rng: &mut Rng| -> String {
+        if clean {
+            (0..=rng.below(6)).map(|_| *rng.pick(CLEAN)).collect()
+        } else {
+            paste(rng)
+        }
+    };
+    let pieces = |rng: &mut Rng| -> Vec<Piece> {
+        (0..rng.below(8))
+            .map(|_| match rng.below(6) {
+                0 => Piece::Value(value(rng)),
+                1 => Piece::Column(ID.to_owned()),
+                2 => Piece::User(ID.to_owned()),
+                3 => Piece::Item(item(rng)),
+                _ => Piece::Text(code(rng)),
+            })
+            .collect()
+    };
+    if rng.chance(60) {
+        Expression::Code(pieces(rng))
+    } else {
+        Expression::Template(
+            (0..rng.below(8))
+                .map(|_| match rng.below(5) {
+                    0 => Part::Value(value(rng)),
+                    1 => Part::Item(item(rng)),
+                    2 => Part::Code(pieces(rng)),
+                    _ => Part::Text(paste(rng)),
+                })
+                .collect(),
+        )
+    }
+}
+
+// NFR-AUTO-002, DR-0074 decisions 4 and 6: any document generates, its
+// span map maps any range, its nodes are checked, and any paste imports,
+// without a panic. A paste imports as a document that generates it
+// unchanged, and so does a code document's Rhai; the Rhai stays within
+// decision 4's bound; and a document whose nodes agree with its Rhai and
+// whose code is Rhai of its own (a template's text any text) imports back
+// as itself.
+#[test]
+fn documents_and_pastes_round_trip_without_stopping_anything() {
+    use planrs_automation::dsl::document::{generate, import, import_template};
+    use planrs_richtext::expression::Expression;
+    quiet_findings();
+    let mut rng = Rng(0x5eed_1234_abcd_0074);
+    let mut findings = Vec::new();
+    for _ in 0..rounds(3_000) {
+        let item = rng.chance(50).then_some("t");
+        let text = paste(&mut rng);
+        contained(
+            &mut findings,
+            || format!("import {text:?} in {item:?}"),
+            || {
+                let imported = import(&text, item).unwrap();
+                assert_eq!(generate(&imported, item).rhai, text);
+                if let Some(template) = import_template(&text, item).unwrap() {
+                    let again = generate(&template, item).rhai;
+                    assert_eq!(import_template(&again, item).unwrap(), Some(template));
+                }
+            },
+        );
+        let clean = rng.chance(50);
+        let document = random_document(&mut rng, clean).canonical();
+        contained(
+            &mut findings,
+            || format!("generate {document:?} in {item:?}"),
+            || {
+                let generated = generate(&document, item);
+                let units = generated.rhai.encode_utf16().count();
+                let end = generated.positions(units..units).start;
+                for at in [0, units / 3, units / 2, units, units + 5] {
+                    let range = generated.positions(at.min(units / 2)..at);
+                    assert!(range.start <= range.end && range.end <= end.max(1));
+                }
+                let bound = 7 * document.text_bytes() + 180 * document.nodes() + 16;
+                assert!(generated.rhai.len() <= bound, "{}", generated.rhai);
+                let back = match &document {
+                    Expression::Template(_) => import_template(&generated.rhai, item).unwrap(),
+                    Expression::Code(_) => Some(import(&generated.rhai, item).unwrap()),
+                };
+                // Code imports as Rhai that generates the same text; a
+                // template reads its text as Rhai does.
+                if let (Expression::Code(_), Some(back)) = (&document, &back) {
+                    assert_eq!(generate(back, item).rhai, generated.rhai);
+                }
+                if clean && generated.problems().is_empty() {
+                    assert_eq!(back.as_ref(), Some(&document), "{}", generated.rhai);
+                }
+            },
+        );
+    }
+    report(&findings);
+}
+
+// DR-0074 decision 4: import and the two-way check walk their text once,
+// however many nodes it holds, so their cost is linear in it (the spike
+// looked each node's place up with a walk of its own).
+#[test]
+fn import_and_the_check_walk_their_text_once() {
+    use planrs_automation::dsl::document::{generate, import, import_template, walked};
+    let chip = "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001";
+    let user = "user(\"0190a000-0000-7000-8000-0000000000a1\")";
+    for count in [10, 100, 1_000] {
+        let text: String = (0..count)
+            .map(|index| match index % 4 {
+                0 => format!("{chip} + "),
+                1 => format!("old({chip}) + "),
+                2 => format!("{user} + "),
+                _ => "t.checked + \"x\" + ".to_owned(),
+            })
+            .collect();
+        let chars = text.chars().count();
+        let (document, walked_import) = walked(|| import(&text, Some("t")).unwrap());
+        assert!(
+            walked_import <= chars,
+            "{count}: {walked_import} for {chars}"
+        );
+        let generated = generate(&document, Some("t"));
+        let (problems, walked_check) = walked(|| generated.problems());
+        assert!(problems.is_empty());
+        assert!(walked_check <= generated.rhai.chars().count(), "{count}");
+        let template = format!("`{}`", text.replace(" + ", "${1} "));
+        let (_, walked_template) = walked(|| import_template(&template, Some("t")));
+        assert!(walked_template <= 2 * template.chars().count(), "{count}");
+    }
+}
