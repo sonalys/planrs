@@ -1256,6 +1256,67 @@ fn the_scanner_reads_chips_as_rhai_does() {
     assert!(compared > rounds(3_000) / 2, "{compared}");
 }
 
+// DR-0074 decision 9, step 1 (E2, the E1 review): Rhai's line and column
+// of every name and call its syntax tree holds is the character where the
+// scanner finds it, carriage returns (a line of their own after a `//`
+// comment and after a template's backtick) and a template's `\${` (a
+// column short) included, which a split at line feeds misplaces.
+#[test]
+fn rhai_places_characters_as_its_tokenizer_does() {
+    use planrs_automation::dsl::document::rhai_index;
+    let vectors: Value = serde_json::from_str(include_str!("scan-vectors.json")).unwrap();
+    let chip = "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001";
+    let mut texts: Vec<String> = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|case| case["text"].as_str().unwrap().to_owned())
+        .collect();
+    texts.extend([
+        format!("1 // a\r{chip}"),
+        format!("1 // a\r\n{chip} + // b\r\r{chip}"),
+        format!("`\r{chip}` + {chip}"),
+        format!("`\r\n${{{chip}}}` + {chip}"),
+        format!("`\\${{a}} \\${{b}} ${{{chip}}}` + {chip}"),
+        format!("`a\r\nb` + /* \r */ {chip} + \"\\\r\nc\" + {chip}"),
+        format!("#\"a\r\n\"# + old({chip})"),
+    ]);
+    let mut rng = Rng(0x5eed_1234_abcd_e2e2);
+    texts.extend((0..rounds(3_000)).map(|_| chip_expression(&mut rng)));
+    let (mut compared, mut quirky) = (0, 0);
+    for text in texts {
+        let Some((rhai, _)) = rhai_chips(&text) else {
+            continue;
+        };
+        let scanned: BTreeMap<usize, String> = dsl::scan(&text)
+            .into_iter()
+            .map(|found| {
+                let index = text[..found.bytes.start].chars().count();
+                let name = match found.what.call() {
+                    Some(call) => format!("{call}("),
+                    None => text[found.bytes].to_owned(),
+                };
+                (index, name)
+            })
+            .collect();
+        for (line, column, name) in &rhai {
+            let index = rhai_index(&text, *line, *column);
+            assert_eq!(
+                scanned.get(&index),
+                Some(name),
+                "{text:?}: Rhai holds {name} at line {line}, column {column}, placed at {index}; \
+                 the scanner found {scanned:?}"
+            );
+        }
+        compared += 1;
+        if !rhai.is_empty() && (text.contains('\r') || text.contains("\\${")) {
+            quirky += 1;
+        }
+    }
+    assert!(compared > rounds(3_000) / 2, "{compared}");
+    assert!(quirky >= 7, "{quirky}");
+}
+
 // ------------------------------------------------------------ DR-0074 E1
 
 /// Pieces of Rhai that hold, or come close to, what import lifts: chips,

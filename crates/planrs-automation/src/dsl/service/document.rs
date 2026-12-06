@@ -35,6 +35,7 @@ use planrs_richtext::expression::{
 
 use super::scan::{Address, At, Edge, EdgeAt, Name, What, charge, scan_with_names, template_edges};
 
+pub use super::places::rhai_index;
 use super::tokens::Chars;
 
 /// How many bytes of text (code text and a template's text, in UTF-8) an

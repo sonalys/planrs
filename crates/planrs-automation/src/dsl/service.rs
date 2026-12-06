@@ -13,7 +13,10 @@
 //!   calls of `old`, found by their characters alone (DR-0070).
 //! - `document`: expressions as documents (DR-0074): the Rhai a document
 //!   generates with its span map, the limits, the two-way check of its
-//!   nodes, and the import of pasted Rhai.
+//!   nodes, the import of pasted Rhai, and checking, completing, and
+//!   running a document, everything told in its positions.
+//! - `places`: where Rhai places a character, line and column, as its
+//!   tokenizer counts them (DR-0074 decision 9, step 1).
 //! - `check`: types an expression and says what is wrong with it.
 //! - `complete`: what can be written at a cursor.
 
@@ -25,6 +28,7 @@ mod functions;
 mod lists;
 mod numbers;
 mod parser;
+mod places;
 mod rhai_own;
 mod scan;
 #[cfg(test)]
