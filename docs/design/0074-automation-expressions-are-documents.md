@@ -95,7 +95,7 @@ the user approved it:
 
 The behavior is specified in
 [`automations.spec.md`](../../crates/planrs-automation/automations.spec.md)
-(`FR-AUTO-206`–`FR-AUTO-214`, proposed, and notes on the requirements they
+(`FR-AUTO-206`–`FR-AUTO-215`, proposed, and notes on the requirements they
 change).
 
 ## Decision
@@ -113,14 +113,15 @@ vocabulary separate from the rich-text format (DR-0068), in the same crate
 | Element | Where | Attributes | Holds |
 | --- | --- | --- | --- |
 | `expression` | the root | `v`, the version: `1` | code, or exactly one `template` and nothing else |
-| `template` | the root, alone | — | literal text, `value`, `code` |
+| `template` | the root, alone | — | literal text, `value`, `item`, `code` |
 | `code` | a `template` | — | code |
 | `value` | code, a `template` | `doc` required (a page id); then `property` (a property id), or `block` (a block id) with at most one of `field` (a block's field name) and `row` (a row id), and with `row` an optional `column` (a column id); `of` optional, one of `old`, `added`, `removed`, `edited` | nothing |
 | `column` | code | `id` required (a column id) | nothing |
 | `user` | code | `id` required (a user id) | nothing |
+| `item` | code, a `template`, inside a For each | exactly one of `field` (a checklist entry's field name) and `column` (a column id); `of` optional: `old` | nothing |
 
-**Code** is Rhai source text and the elements `value`, `column`, and
-`user`, in any order. Ids are UUIDs in lower case, with their hyphens, as
+**Code** is Rhai source text and the elements `value`, `column`, `user`,
+and `item`, in any order. Ids are UUIDs in lower case, with their hyphens, as
 the documents hold them; a `field` is a name (`[A-Za-z_][A-Za-z0-9_]*`, at
 most 64 bytes). No name the format lists is ever stored by a writer, and no
 attribute it does not list.
@@ -134,11 +135,18 @@ attribute it does not list.
 - **`column`** is a row's field (`row.#Status`), right after a `.` in
   code.
 - **`user`** is a user named by their id (DR-0069).
+- **`item`** is a field of a For each's item: a checklist entry's
+  `checked` or `label`, or a table row's column. DR-0070 decision 10 keeps
+  an item's field a chip in a text value, so it is a node, usable in a
+  template and in code alike, not code drawn read-only. `of="old"` is the
+  field as it was (`old(<item>.<field>)`, DR-0071 decision 4). It is valid
+  only in a For each's actions, whose `item` name generation writes
+  (decision 4).
 - **`template`** is a text value typed as text (`FR-AUTO-120`): its
-  characters are the text itself, not Rhai, beside `value` chips and
-  `code`, an interpolation of code (an item's field in a For each,
-  `t.label`, or anything the text field inserts that is not a value). A
-  `template` is the whole of a document or absent: in code, a Rhai
+  characters are the text itself, not Rhai, beside `value` and `item`
+  chips and `code`, an interpolation of code (anything a text value holds
+  that is no single node, as the switch back to text or a paste gives
+  it). A `template` is the whole of a document or absent: in code, a Rhai
   template is Rhai text, written with backticks as any other.
 
 **Why a vocabulary of its own.** An expression is code, not prose: it has
@@ -179,29 +187,51 @@ change of meaning takes `v="2"`.
   names' bytes, an element without children spelled `<x/>` (the empty
   expression `<expression v="1"/>`), adjacent texts merged, no empty
   text; `v="1"` is the root's one attribute. A `code` holding only one
-  `value` is spelled as that `value`, since both give the same Rhai.
+  `value` or one `item` is spelled as that node, since both give the same
+  Rhai, and an empty `code` is dropped, since it gives nothing a template
+  needs.
 - **Total, and documents only.** The reader is DR-0068 (b)'s: linear,
   never recursing, never panicking, all or nothing. Shape 2 holds
-  documents only: a string there that is no well-formed `expression`
-  document, malformed XML and plain Rhai included, is **not
-  understood**, as is a well-formed `expression` of another version, or
-  one holding an element or an attribute the format does not list, or an
-  id that is no UUID in lower case. What is not understood is kept and
-  spelled back as it was, never generated, and its automation is not run
-  (`FR-AUTO-002`, DR-0062: never run half understood), listed as written
-  by a newer app (`FR-AUTO-208`). There is no fallback that reads a stored
-  string as Rhai source: reading Rhai into a document is import (decision
-  6), for a paste, for the field's lifting, and for shape 1's text.
-- **Bounded.** A document's input is refused past 16 KiB before it is
-  read; what it holds is bounded by decision 5.
+  documents only, and a stored expression that is not a version 1
+  document fitting decision 1's table is **not understood**, told one of
+  two ways:
+  - **written by a newer app**: a well-formed `expression` of another
+    version, or one holding an element or an attribute version 1 does not
+    list (`FR-AUTO-208`);
+  - **damaged**: anything else that does not fit, malformed XML and a
+    plain string (Rhai included) among it, an element where the table
+    does not allow it (a `template` beside code, a `code` outside a
+    template), or an attribute missing, extra in its combination, or
+    wrong (a `value` with both `property` and `block`, an id that is no
+    UUID in lower case, an `of` not listed) (`FR-AUTO-215`).
+
+  What is not understood is kept and spelled back as it was, never
+  generated, and its automation is not run (`FR-AUTO-002`, DR-0062: never
+  run half understood). There is no fallback that reads a stored string as
+  Rhai source: reading Rhai into a document is import (decision 6), for a
+  paste, for the field's lifting, and for shape 1's text.
+- **Stricter than rich text, on purpose.** DR-0068 (g) reads unknown
+  content tolerantly and keeps the rest of a value in use. An expression is
+  not read around what it does not understand: a run with a part skipped
+  or guessed would write other values than the writer meant, so the whole
+  expression is refused. It keeps DR-0068 (g)'s other half: nothing is
+  deleted.
+- **Bounded.** A document's input is refused past 32 KiB before it is
+  read. The largest version 1 document decision 5 allows spells about 25
+  KB: 2,048 bytes of text that are all `"` (`&quot;`, 12,288 bytes) and 64
+  nodes of about 200 bytes each (a cell's `value` with `of`, 198). What it
+  holds is bounded by decision 5.
 
 ### 3. Positions
 
 A **position** in a document counts as ProseMirror counts the field's
 document (decision 7): the content of the root (code) or of its
 `template` starts at 1; a character of text counts its UTF-16 units; a
-`value`, a `column`, and a `user` count one each; a `code` counts one at
-each edge and its content between. The checker's problems, the
+`value`, a `column`, a `user`, and an `item` count one each; a `code`
+counts one at each edge and its content between. Positions are those of
+the **canonical** document (decision 2): the core canonicalizes the field's
+document after each change and hands its JSON back when it differs
+(decision 7), so the field and the core count one document. The checker's problems, the
 completer's ranges, the caret, and a run's errors are given to the field
 in positions, so the field keeps no map of its own.
 
@@ -217,6 +247,7 @@ completer, the header's grammar, and the runner read, with a span map:
 | `value` with `of` | the call around it: `old(v_…)`, `added(v_…)`, `removed(v_…)`, `edited(v_…)` |
 | `column` | `v_col_<id>` |
 | `user` | `user("<id>")` |
+| `item` | the For each's item name, a `.`, and the field: `<item>.<field>`, or `<item>.v_col_<id>`; with `of`, `old(<item>.<field>)`; outside a For each, a problem at the node |
 | `template` of text only | a string literal, escaping `\` `"` and a line feed, carriage return, and tab as `\\` `\"` `\n` `\r` `\t` |
 | `template` with a node | a template: `` ` `` written ```` `` ````, `${` written `\${`, a `\` right before a node written `${"\\"}`; a `value` as `${<its Rhai>}`, a `code` as `${<its Rhai>}` |
 
@@ -253,8 +284,14 @@ completer, the header's grammar, and the runner read, with a span map:
   hold each node, and the values derived from its nodes are all the values
   its Rhai reads. The field lifts text spelling a node as the writer types
   (decision 6), so the problem is seen only where no lift can be made
-  (`old (#X)` with a space, `user(status)`). The scanner checks; it no
-  longer derives.
+  (`old (#X)` with a space, `user(status)`). **Exactly** means that the
+  chip or the call the scanner finds starts where the node's Rhai starts
+  and ends where it ends: a node joined to a name written beside it (`x`
+  just before `#Status`, `1` just after it, a `column` not right after a
+  `.`) generates a longer name, or no chip, and is a problem at the node
+  (`FR-AUTO-212`). An `item` generates plain names, which the scanner does
+  not report: it must lie in code and be joined to no name beside it. The
+  scanner checks; it no longer derives.
 - **What stays on the generated Rhai.** `to_run`'s rewrites (`truthy(…)`,
   a `sum`'s zero, a plugin call) and DR-0071's hidden names run on the
   generated Rhai, and their own map of edits composes with the span map, so
@@ -268,7 +305,11 @@ a template's text, in UTF-8) and at most 64 nodes (`value`, `column`,
 none of the bytes (this record's choice 5). A header is counted the same
 way (`FR-AUTO-152`). An automation still derives at most 32 values
 (`MAX_HANDLES`, `FR-AUTO-122`). The generated Rhai is not counted: it is
-bounded by the document (decision 4).
+bounded by the document (decision 4). Rhai's own limits still apply to
+it: `MAX_EXPRESSION_DEPTH` (32) refuses deeper nesting, which the checker
+tells as "Expression exceeds maximum complexity" (64 values joined by 63
+`+` are refused, as the proof of concept found), whatever the node cap
+allows.
 
 ### 6. Import from Rhai text, only for paste and import
 
@@ -279,6 +320,9 @@ document by the scanner of DR-0070, extended with what it lifts:
   a `column`, each `user("<lower-case uuid>")` in code (not after a `.` or
   a name character) a `user`, and each `old(`, `added(`, `removed(`, or
   `edited(` written around a value chip alone a `value` with `of`;
+- inside a For each, given its item's name, each `<item>.checked`,
+  `<item>.label`, or `<item>.<column chip>` in code an `item`, and
+  `old(` around one an `item` with `of="old"`;
 - everything else stays code text, nothing rewritten;
 - asked for a template (the field's switch back to text, `FR-AUTO-121`),
   a script that is one string literal or one template becomes a
@@ -304,8 +348,8 @@ generalised; `FR-AUTO-214`).
 ### 7. The field binds the document
 
 - **The schema is the format's.** The field's Tiptap schema has the
-  format's nodes under the format's names: `value`, `column`, and `user`
-  as inline atoms with the format's attributes, `template` as the block of
+  format's nodes under the format's names: `value`, `column`, `user`, and
+  `item` as inline atoms with the format's attributes, `template` as the block of
   a text value, `code` as an inline node that holds its code as content
   and is marked `atom` (selected and deleted whole, drawn read-only as its
   code and chips, edited by switching to an expression), so ProseMirror
@@ -324,6 +368,12 @@ generalised; `FR-AUTO-214`).
   the caret is in code, text, or a comment (where `#` and `@` pick). The
   fixtures' `.pm.json` pin the mapping; a replacement for Tiptap is a new
   adapter that reads and writes the same JSON.
+- **Canonical after each change.** The core canonicalizes the document it
+  is handed (decision 2: a `code` holding one node becomes that node, an
+  empty `code` goes, adjacent texts merge) and returns the canonical
+  ProseMirror JSON whenever it differs from the field's; the field
+  replaces its document with it in the same undo step, so the positions
+  the core gives are always those of the document the field shows.
 - **What goes from `expressionDocument.ts`.** Its text reading
   (`inertRanges`, `expressionSegments`, `segmentsText`), its offset map
   (`offsetMap`, `textToDoc`, `docToText`), and `mentionQueryAt`'s scan of
@@ -373,15 +423,17 @@ value node's attributes as JSON (this record's choice 6):
 }
 ```
 
-- A rule's `on`, each `if`, each write's `value`, and a For each's `list`
-  are documents; a For each's `item` stays a plain name; a target is
-  `{ "value": { <the value node's attributes but of> } }` or
-  `{ "item": "<field>" }`.
+- A rule's `on`, each `if`, each write's `value`, a For each's `list`,
+  and a Call action's `value` (DR-0073) are documents; a For each's `item`
+  stays a plain name; a target is `{ "value": { <the value node's
+  attributes but of> } }`, or, for a For each's item, `{ "item": {
+  "field": "<name>" } }` (a checklist entry's) or `{ "item": { "column":
+  "<id>" } }` (a table row's), as an `item` node's attributes.
 - A header holds only code text, `value`, and `column` (DR-0071 decision
-  2); a `user`, a `value` with `of`, or a `template` there is refused at
-  the node.
-- Duplicating a page (`FR-AUTO-129`) rewrites the nodes' `doc` and `block`
-  attributes, never text.
+  2); a `user`, a `value` with `of`, an `item`, or a `template` there is
+  refused at the node.
+- Duplicating a page (`FR-AUTO-129`) rewrites the `doc` and `block`
+  attributes of the nodes and of the targets, never text.
 - The listing (`FR-AUTO-008`) prints a document's code text and each node
   as `#Name`, `@name`, or `old(#Name)`, with no scan.
 - The register (`map:automations`) and its JSON values are unchanged; the
@@ -395,11 +447,23 @@ value node's attributes as JSON (this record's choice 6):
   give every problem and range in positions through the span map. A
   value's type comes from the documents by its ids, as DR-0070 decision 3
   says, and a missing value is told at its node (`FR-AUTO-123`).
-- **Run errors.** A run compiles `to_run` of the generated Rhai; Rhai's
-  place in it maps back through `to_run`'s edits, then the span map, to the
-  rule, the part, and the positions (`FR-AUTO-174`). A message naming a
-  value's generated name names the node's current name instead, never an
-  id.
+- **Run errors.** A run compiles `to_run` of the generated Rhai, and
+  Rhai's place in it (`rhai::Position`, kept by the runner, not parsed
+  from the message) goes to the rule, the part, and the positions
+  (`FR-AUTO-174`) in four steps, each in its own unit:
+  1. Rhai's line and character to a character of the text the run
+     compiled, splitting lines as Rhai does;
+  2. `to_run`'s edit map (`Rewrite::written_at`, DR-0071's package L1) to
+     a character of the generated Rhai; that map counts characters, so it
+     comes before the next step;
+  3. a character to UTF-16 units of the generated Rhai (`Chars`);
+  4. the span map to positions (decision 4).
+
+  E2 tests each step where it can go wrong: text over several lines,
+  non-ASCII text (a character of two UTF-16 units) before the error, and a
+  `to_run` edit (`truthy(…)`) before it, as the proof of concept does for
+  one error. A message naming a value's generated name names the node's
+  current name instead, never an id.
 - **The derived values** are the document's `value` nodes, each once,
   with the values a header's nodes watch and targets write (DR-0070
   decision 4, without the scan); a `value` with `of` is a read of the
@@ -412,7 +476,7 @@ value node's attributes as JSON (this record's choice 6):
    `names.json`, fixtures, and version, frozen at package E4; not
    additive elements of the rich-text format (decision 1).
 2. **Templates only as a whole text value** (`template` with literal
-   text, `value`, and `code`); in code a template is Rhai text (decision
+   text, `value`, `item`, and `code`); in code a template is Rhai text (decision
    1). A template inside code would need a nested editable node in the
    field.
 3. **The change's values as `of` on `value`**, one node for `old`,
@@ -422,10 +486,11 @@ value node's attributes as JSON (this record's choice 6):
    names per automation: everything that reads chips today reads them,
    and an expression's Rhai does not depend on the automation's other
    expressions (decision 4).
-5. **The limits**: 2,048 bytes of text and 64 nodes an expression, and 16
+5. **The limits**: 2,048 bytes of text and 64 nodes an expression, and 32
    KiB of input (decisions 2 and 5).
-6. **A target as its value node's attributes in JSON**, not a document of
-   one node (decision 8).
+6. **A target as its node's attributes in JSON** (a `value`'s, or an
+   `item`'s for a For each's item), not a document of one node (decision
+   8).
 7. **Documents only in shape 2**: a string there that is no expression
    document, an expression of another version, or one holding what the
    format does not list, is kept and not run; no stored string is read as
@@ -448,7 +513,7 @@ freezes the expression format (its manifest append-only) and raises the
 wire version. DR-0070's packages 3–5 and DR-0071's T4, which build the
 editor of shape 2, come after E4.
 
-- **E0** — this record, `FR-AUTO-206`–`FR-AUTO-214` proposed, the notes
+- **E0** — this record, `FR-AUTO-206`–`FR-AUTO-215` proposed, the notes
   on the requirements they change, and the index rows.
 - **E1 the format and its Rhai** (dark; independent of DR-0071's L2) —
   in `planrs-richtext`: the XML layer factored out of `xml.rs` (the
@@ -460,12 +525,18 @@ editor of shape 2, come after E4.
   new kinds (`user(`, and `added(`, `removed(`, and `edited(` beside
   `old(`) in `scan.rs` and `tests/scan-vectors.json`, used both by import
   and on the generated Rhai by the two-way check, and seeded never-panic,
-  linear, and round-trip tests (`tests/robustness.rs`).
+  linear, and round-trip tests (`tests/robustness.rs`); the vectors hold
+  the exact-range rule (a node just after and just before a name
+  character, a `column` after and not after a `.`, a node in a `${…}`, in
+  a string, and in a comment, and text spelling each node).
   Accepts no requirement; its tests are evidence. It deletes the Rust
   spike (`document_spike.rs`).
 - **E2 the crate on documents** (dark) — check, complete, and run from a
   document, problems and run errors in positions (decision 9), the
-  derived values from nodes, and the WASM exports (`expressionFromPm`,
+  derived values from nodes, run errors through decision 9's four steps
+  (tested over several lines, with non-ASCII text, and after a `to_run`
+  edit), the canonical document returned when it differs, and the WASM
+  exports (`expressionFromPm`,
   `expressionToPm`, `checkExpressionDocument`,
   `completeExpressionDocument`, `importExpression`). Nothing is stored as
   a document: shape 1's text is checked and run as before. Accepts no
@@ -491,7 +562,7 @@ editor of shape 2, come after E4.
   automation is created as shape 2 from DR-0070's package 3, when the
   editor can name a value in it, and as shape 1 until then. Accepts
   `FR-AUTO-206`, `FR-AUTO-207`, `FR-AUTO-208`, `FR-AUTO-211`,
-  `FR-AUTO-212`, `FR-AUTO-213`; changes `FR-AUTO-112`, `FR-AUTO-113`, `FR-AUTO-114`,
+  `FR-AUTO-212`, `FR-AUTO-213`, `FR-AUTO-215`; changes `FR-AUTO-112`, `FR-AUTO-113`, `FR-AUTO-114`,
   `FR-AUTO-122`, `FR-AUTO-123`, `FR-AUTO-150`, `FR-AUTO-152`,
   `FR-AUTO-174`; replaces `FR-AUTO-124` by `FR-AUTO-211`.
 - **After E4** — DR-0071's T3 and T3b; DR-0070's package 3 (`#` inserts
@@ -610,6 +681,10 @@ The design holds; nothing the spike found asks for another one.
   text writes: the same 64 values joined by 63 `+` are refused, by the
   checker, as "Expression exceeds maximum complexity". The node cap does
   not make every shape of 64 nodes runnable, and need not.
+- **After the review.** The spike's `code` holds `row.` and a column; with
+  the `item` node (decision 1), a For each item's field is one `item`,
+  and a `code` stands for any other interpolation. How a `code` counts is
+  unchanged.
 - **Found for E1.** The scanner reports no `user(` calls: the spike lifts
   them through its `names` walk, and E1 makes the scanner report them.
   The spike looks up the place of each node with a scan of the Rhai before

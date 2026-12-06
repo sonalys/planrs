@@ -1463,9 +1463,8 @@ then they stand as written.
   take an automation's values from its documents' value nodes.
 - **FR-AUTO-208** (proposed, DR-0074) When an automation holds an
   expression document of another version, or with an element or an
-  attribute the format does not list, or an expression stored as a string
-  that is no expression document, the system shall keep it as stored, not
-  run the automation, and list it as written by a newer version of the
+  attribute the format does not list, the system shall keep it as stored,
+  not run the automation, and list it as written by a newer version of the
   app.
 - **FR-AUTO-209** (proposed, DR-0074) When a writer pastes plain text into
   an expression field, the system shall read it as Rhai once: each value
@@ -1480,19 +1479,26 @@ then they stand as written.
   and on the characters of the text it comes from otherwise.
 - **FR-AUTO-211** (proposed, DR-0074) When an automation is written with
   an expression whose document holds more than 2,048 bytes of text or more
-  than 64 nodes, or is given as more than 16 KiB, the system shall refuse
+  than 64 nodes, or is given as more than 32 KiB, the system shall refuse
   it as one that cannot run (`FR-AUTO-007`) and name the part, before
   reading anything else of it; a node shall count none of the bytes.
 - **FR-AUTO-212** (proposed, DR-0074) When a node of an expression lies
   inside a string, a template's text, or a comment of the Rhai around it,
-  the system shall say at the node that nothing is read there, and refuse
-  the automation as one that cannot run (`FR-AUTO-007`).
+  or is joined to a name written beside it, the system shall say at the
+  node that nothing is read there, and refuse the automation as one that
+  cannot run (`FR-AUTO-007`).
 - **FR-AUTO-213** (proposed, DR-0074) When an expression's Rhai text, in
   code, spells a node without being one (a value's or a column's name of
   ids, `user("<id>")`, or a call of `old`, `added`, `removed`, `edited`,
   or `user` that is not exactly one node), the system shall say there to
   pick the value or the user instead, and refuse the automation as one
   that cannot run (`FR-AUTO-007`).
+- **FR-AUTO-215** (proposed, DR-0074) When an automation stored with
+  rules holds an expression that is no expression document of this
+  version fitting the format (malformed, a plain string, an element where
+  the format does not allow it, or an attribute missing or wrong), the
+  system shall keep it as stored, not run the automation, and list it as
+  damaged.
 - **FR-AUTO-214** (proposed, DR-0074) When a writer completes, in an
   expression field, text that spells a node (the closing bracket of
   `user("<id>")`, or of `old(`, `added(`, `removed(`, or `edited(` around
@@ -1929,21 +1935,25 @@ by their installation's alias.
   into rules) and `ValueTreePicker.browser.test.ts` in Chromium (an event
   picked with its kind and field); running app ("Feature tour"): a rule on
   a checklist's ticks and a formula of progress built, saved, and run.
-- `FR-AUTO-206`–`FR-AUTO-214` (proposed, DR-0074) — tests to come with the
+- `FR-AUTO-206`–`FR-AUTO-215` (proposed, DR-0074) — tests to come with the
   record's packages. Package E1 (evidence, no requirement): the expression
   format's fixtures (`fixtures/expression/v1/`, each input read, its tree,
   its canonical XML, and its ProseMirror JSON) in `planrs-richtext`; in
   `crates/planrs-automation/src/dsl/service/document.rs`, generation
   against shared vectors (one document, one Rhai; every node's span),
   import's round trip, the limits, and seeded never-panic and linear tests
-  in `tests/robustness.rs`. Package E2 (evidence, no requirement): check,
-  complete, derive, and run from documents, problems and run errors in
-  positions, in the crate's `check.rs` and `complete.rs`. Package E3
+  in `tests/robustness.rs`, and the exact-range vectors (`FR-AUTO-212`,
+  `FR-AUTO-213`). Package E2 (evidence, no requirement): check, complete,
+  derive, and run from documents, problems and run errors in positions
+  (over several lines, after non-ASCII text, after a `truthy(…)` the run
+  writes), the canonical document returned when it differs, in the
+  crate's `check.rs` and `complete.rs`. Package E3
   (`FR-AUTO-209`, `FR-AUTO-210`, `FR-AUTO-214`): `ExpressionField.test.ts`
   (paste of Rhai, of a copied fragment, problems on a node, `user("<id>")`
   lifted as its bracket is typed and undone in one step) and
   `ExpressionField.browser.test.ts`, on shape 1. Package E4
-  (`FR-AUTO-206`–`FR-AUTO-208`, `FR-AUTO-211`–`FR-AUTO-213`, with
+  (`FR-AUTO-206`–`FR-AUTO-208`, `FR-AUTO-211`–`FR-AUTO-213`,
+  `FR-AUTO-215`, with
   DR-0070's package 2 and DR-0071's T2): shape 2 stored, derived, and run,
   a document not understood kept and never run, the limits on the
   document, a node in text and text spelling a node refused, in the
