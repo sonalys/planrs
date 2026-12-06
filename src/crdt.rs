@@ -1640,6 +1640,12 @@ fn touched_by(
     })
 }
 
+/// A write's label with the generated names in it named as the app names
+/// them (DR-0074 decision 9).
+fn labelled_write(label: String, labels: &BTreeMap<String, String>) -> String {
+    planrs_automation::dsl::document::labelled(&label, labels)
+}
+
 /// How a run's write is told (FR-AUTO-015, FR-AUTO-054): a property by its
 /// name; a field of a block by the variable that names it, or the list,
 /// the entry's place, and the field, never by what it holds.
@@ -1680,9 +1686,7 @@ fn written_label(
             if let Some((field, _)) = member.iter().find(|(_, slot)| names(slot)) {
                 // A value derived from a rule's nodes has no label, and
                 // its generated name is no name (DR-0074 decision 9).
-                let label = handle
-                    .label()
-                    .unwrap_or(if automation.rules.is_empty() { name } else { "Checklist" });
+                let label = handle.label().unwrap_or(name);
                 return format!(
                     "{label} › Entry {} › {}",
                     index + 1,
@@ -1694,9 +1698,7 @@ fn written_label(
     for (name, handle) in &automation.context {
         for (field, slot) in handle.slots() {
             if names(&slot) {
-                let label = handle
-                    .label()
-                    .unwrap_or(if automation.rules.is_empty() { name } else { "Entry" });
+                let label = handle.label().unwrap_or(name);
                 return field.map_or_else(
                     || label.to_owned(),
                     |field| format!("{label} › {}", field_label(handle, field)),
@@ -1756,6 +1758,11 @@ pub struct CrdtDocument {
     /// whoever loads it ([`Self::set_page_id`]); none, and such an
     /// automation's values of the page are missing.
     automation_page: Option<String>,
+    /// The names the app knows its values by, each generated name to its
+    /// current name (DR-0074 decision 9, decision 7 of its delivery
+    /// plan), which runs' messages give ([`Self::set_automation_labels`]);
+    /// what the core knows of them where the app gave none.
+    automation_labels: BTreeMap<String, String>,
     /// The entries inside each block when the local changes were last
     /// taken in, which a local write's are compared to (DR-0066); `None`
     /// on a copy that does not record its own edits (the server's).
@@ -2063,6 +2070,7 @@ impl CrdtDocument {
         }
         Self {
             automation_page: None,
+            automation_labels: BTreeMap::new(),
             doc,
             shape,
             sections,
@@ -3850,7 +3858,7 @@ impl CrdtDocument {
         let automation = self.parse_automation(value).map_err(CrdtError::InvalidAutomation)?;
         // Values named as the page names them, never by their ids (DR-0074
         // decision 9).
-        let labels = planrs_automation::labels_of(&automation);
+        let labels = self.labels_for(&automation);
         planrs_automation::analyze_with(&automation, catalog).map_err(|problems| {
             CrdtError::InvalidAutomation(
                 planrs_automation::labelled_problems(problems, &labels)
@@ -4214,6 +4222,41 @@ impl CrdtDocument {
         self.automation_page = Some(id.to_owned());
     }
 
+    /// The names the app knows the values of its automations by, each
+    /// generated name to its current name: every message of a run names
+    /// values so (DR-0074 decision 9).
+    pub fn set_automation_labels(&mut self, labels: BTreeMap<String, String>) {
+        self.automation_labels = labels;
+    }
+
+    /// The names a message of `automation` gives its values: the app's,
+    /// over what the core knows of them.
+    fn labels_for(&self, automation: &planrs_automation::Automation) -> BTreeMap<String, String> {
+        let mut labels = planrs_automation::labels_of(automation);
+        labels.extend(
+            self.automation_labels
+                .iter()
+                .map(|(name, label)| (name.clone(), label.clone())),
+        );
+        labels
+    }
+
+    /// The handles this document, the page `this`, resolves for the values
+    /// an automation of the page `page` names (DR-0074 package E4a), by
+    /// their generated names: what a device hands a run beside the write.
+    pub fn automation_handles(
+        &self,
+        value: &Value,
+        this: &str,
+        page: &str,
+    ) -> Result<BTreeMap<String, planrs_automation::Handle>, String> {
+        let mut automation = planrs_automation::parse(value)?;
+        planrs_automation::resolve(&mut automation, page, &|node| {
+            self.automation_lookup(this, page, node)
+        });
+        Ok(automation.context)
+    }
+
     /// Reads a stored automation (DR-0062): one stored with rules resolved
     /// against this page's values ([`Self::automation_lookup`]), a table's
     /// from the handles the device stored with it.
@@ -4308,7 +4351,14 @@ impl CrdtDocument {
     /// block of another page: nothing reads or writes through it.
     fn misnamed_block(&self, automation: &planrs_automation::Automation) -> Option<String> {
         use planrs_automation::Handle;
-        let label = |variable: &str, handle: &Handle| handle.label().unwrap_or(variable).to_owned();
+        let labels = self.labels_for(automation);
+        let label = |variable: &str, handle: &Handle| {
+            handle
+                .label()
+                .or_else(|| labels.get(variable).map(String::as_str))
+                .unwrap_or(variable)
+                .to_owned()
+        };
         {
             let txn = self.doc.transact();
             for (variable, handle) in &automation.context {
@@ -4424,7 +4474,7 @@ impl CrdtDocument {
             outcome.map_err(|failure| {
                 // Values named as the page names them, never by their ids
                 // (DR-0074 decision 9).
-                let labels = planrs_automation::labels_of(automation);
+                let labels = self.labels_for(automation);
                 planrs_automation::Failure {
                     problems: planrs_automation::labelled_problems(failure.problems, &labels),
                 }
@@ -4469,7 +4519,12 @@ impl CrdtDocument {
                     changed: written
                         .into_iter()
                         .filter_map(|index| writes.get(index))
-                        .map(|write| written_label(automation, &inputs.members, write))
+                        .map(|write| {
+                            labelled_write(
+                                written_label(automation, &inputs.members, write),
+                                &self.labels_for(automation),
+                            )
+                        })
                         .collect(),
                     made,
                 },
@@ -5997,6 +6052,35 @@ mod wasm {
             self.take_update()
         }
 
+        /// The names the app knows the values of its automations by, as
+        /// JSON `{ <generated name>: <current name> }`: every message of a
+        /// run names values so (DR-0074 decision 9).
+        #[wasm_bindgen(js_name = setAutomationLabels)]
+        pub fn set_automation_labels(&mut self, labels_json: &str) -> Result<(), JsValue> {
+            self.document
+                .set_automation_labels(serde_json::from_str(labels_json).map_err(js_error)?);
+            Ok(())
+        }
+
+        /// The handles this document, the page `this`, resolves for the
+        /// values an automation stored with rules of the page `page`
+        /// names, as JSON `{ <generated name>: <handle> }` (DR-0074
+        /// package E4a): what the device hands a run beside the write.
+        #[wasm_bindgen(js_name = automationHandles)]
+        pub fn automation_handles(
+            &self,
+            value_json: &str,
+            this: &str,
+            page: &str,
+        ) -> Result<String, JsValue> {
+            let value: serde_json::Value = serde_json::from_str(value_json).map_err(js_error)?;
+            let handles = self
+                .document
+                .automation_handles(&value, this, page)
+                .map_err(|error| JsValue::from_str(&error))?;
+            serde_json::to_string(&handles).map_err(js_error)
+        }
+
         /// Tells the document which page it is, so its automations stored
         /// with rules read their own page's values (DR-0074 package E4a).
         #[wasm_bindgen(js_name = setPageId)]
@@ -6772,16 +6856,41 @@ mod wasm {
         unreachable_pub,
         reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
     )]
-    pub fn analyze_automation(value_json: &str) -> Result<String, JsValue> {
+    pub fn analyze_automation(
+        value_json: &str,
+        page: &str,
+        handles_json: &str,
+        labels_json: &str,
+    ) -> Result<String, JsValue> {
         let value: serde_json::Value = serde_json::from_str(value_json).map_err(js_error)?;
-        let report = match planrs_automation::parse(&value) {
+        let labels: BTreeMap<String, String> =
+            serde_json::from_str(labels_json).map_err(js_error)?;
+        // FR-AUTO-208, FR-AUTO-215: one stored with rules not read is newer
+        // or damaged, kept as stored and never run.
+        if let Some(unread) = planrs_automation::unread(&value) {
+            let why = match unread.why {
+                planrs_richtext::expression::NotUnderstood::Newer => "newer",
+                planrs_richtext::expression::NotUnderstood::Damaged => "damaged",
+            };
+            let report = serde_json::json!({
+                "analysis": null,
+                "problems": [{ "part": "definition", "message": unread.message }],
+                "listing": null,
+                "unread": why,
+            });
+            return serde_json::to_string(&report).map_err(js_error);
+        }
+        let report = match handed_automation(&value, page, handles_json) {
             Err(error) => serde_json::json!({
                 "analysis": null,
                 "problems": [{ "part": "definition", "message": error }],
                 "listing": null,
             }),
             Ok(automation) => {
-                let listing = planrs_automation::listing(&automation);
+                let mut names = planrs_automation::labels_of(&automation);
+                names.extend(labels);
+                let labels = names;
+                let listing = planrs_automation::listing_with(&automation, &labels);
                 match planrs_automation::analyze(&automation) {
                     Ok(analysis) => serde_json::json!({
                         "analysis": analysis,
@@ -6790,7 +6899,7 @@ mod wasm {
                     }),
                     Err(problems) => serde_json::json!({
                         "analysis": null,
-                        "problems": problems,
+                        "problems": planrs_automation::labelled_problems(problems, &labels),
                         "listing": listing,
                     }),
                 }
@@ -6830,6 +6939,9 @@ mod wasm {
         members_before_json: &str,
         fired_json: &str,
         now: f64,
+        page: &str,
+        handles_json: &str,
+        labels_json: &str,
     ) -> Result<String, JsValue> {
         #[derive(serde::Deserialize)]
         struct Stored {
@@ -6848,7 +6960,10 @@ mod wasm {
         }
         let definition: serde_json::Value =
             serde_json::from_str(definition_json).map_err(js_error)?;
-        let automation = planrs_automation::parse(&definition).map_err(js_error)?;
+        let automation = handed_automation(&definition, page, handles_json)
+            .map_err(|error| JsValue::from_str(&error))?;
+        let labels: BTreeMap<String, String> =
+            serde_json::from_str(labels_json).map_err(js_error)?;
         let stored: Vec<Stored> = serde_json::from_str(stored_json).map_err(js_error)?;
         let mut values = BTreeMap::new();
         let mut previous = BTreeMap::new();
@@ -6903,12 +7018,58 @@ mod wasm {
             now,
         ) {
             Ok(outcome) => serde_json::to_value(outcome).map_err(js_error)?,
-            Err(failure) => serde_json::json!({
-                "outcome": "failed",
-                "problems": failure.problems,
-            }),
+            Err(failure) => {
+                let mut names = planrs_automation::labels_of(&automation);
+                names.extend(labels);
+                serde_json::json!({
+                    "outcome": "failed",
+                    "problems": planrs_automation::labelled_problems(failure.problems, &names),
+                })
+            }
         };
         serde_json::to_string(&report).map_err(js_error)
+    }
+
+    /// An automation read for a device's run (DR-0074 package E4a): one
+    /// stored with rules resolved against `handles_json`, the handles the
+    /// device found for its values by their generated names
+    /// (`automationHandles` of each document it holds), on the page `page`.
+    fn handed_automation(
+        value: &serde_json::Value,
+        page: &str,
+        handles_json: &str,
+    ) -> Result<planrs_automation::Automation, String> {
+        let handles: BTreeMap<String, planrs_automation::Handle> =
+            serde_json::from_str(handles_json).map_err(|error| error.to_string())?;
+        let mut automation = planrs_automation::parse(value)?;
+        planrs_automation::resolve(&mut automation, page, &|node| {
+            handles
+                .get(&planrs_automation::dsl::document::value_name(node))
+                .cloned()
+                .map_or(planrs_automation::Lookup::Gone, planrs_automation::Lookup::Found)
+        });
+        Ok(automation)
+    }
+
+    /// An automation as a device's run gathers its values (DR-0074 package
+    /// E4a): its values (`context`) and WHEN, derived from its rules and
+    /// the handles the device found (`handles_json`), as JSON in the shape
+    /// of one stored with WHEN, IF, and THEN; one stored so as it is.
+    #[wasm_bindgen(js_name = resolveAutomation)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn resolve_automation(
+        definition_json: &str,
+        page: &str,
+        handles_json: &str,
+    ) -> Result<String, JsValue> {
+        let definition: serde_json::Value =
+            serde_json::from_str(definition_json).map_err(js_error)?;
+        let automation = handed_automation(&definition, page, handles_json)
+            .map_err(|error| JsValue::from_str(&error))?;
+        serde_json::to_string(&automation).map_err(js_error)
     }
 
     /// The DSL's functions and operators, each `[types in] -> name ->

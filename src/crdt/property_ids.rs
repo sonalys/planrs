@@ -244,6 +244,7 @@ impl CrdtDocument {
         self.absorb_local_changes();
         self.local_changes.properties.clear();
         self.page = Some(page_id.to_ascii_lowercase());
+        self.set_page_id(&page_id.to_ascii_lowercase());
         self.property_view = if self.entries_view.is_some() {
             self.get_properties().ok()
         } else {
