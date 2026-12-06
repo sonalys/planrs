@@ -1,0 +1,319 @@
+// DR-0074 decision 7 (package E3): the field's editor on documents. One
+// check of the core a change; the canonical document replacing the field's
+// in the same undo step; problems drawn where they come from (FR-AUTO-210):
+// a node whole, the characters of text, the whole field for a limit, the
+// field's end for what is missing there.
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { undo } from '@tiptap/pm/history'
+import { TextSelection } from '@tiptap/pm/state'
+import * as wasm from '@/lib/api/wasm'
+import type { ExpressionContext, ExpressionPmNode } from '@/lib/api/wasm'
+import {
+  createExpressionDocumentEditor,
+  type ExpressionDocumentEditor,
+} from './expressionDocumentEditor'
+import { NO_NAMES } from './expressionSchema'
+
+vi.mock('@/lib/api/wasm', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api/wasm')>()
+  return { ...actual, checkExpressionDoc: vi.fn(actual.checkExpressionDoc) }
+})
+
+const DOC = '0190a000-0000-7000-8000-00000000d0c1'
+const STATUS = '0190a000-0000-7000-8000-00000000a001'
+const NAME = `v_${DOC.replaceAll('-', '_')}_prop_${STATUS.replaceAll('-', '_')}`
+const VALUE: ExpressionPmNode = {
+  type: 'value',
+  attrs: { block: null, column: null, doc: DOC, field: null, of: null, property: STATUS, row: null },
+}
+
+const text = (value: string): ExpressionPmNode => ({ type: 'text', text: value })
+const paragraph = (...content: ExpressionPmNode[]): ExpressionPmNode => ({
+  type: 'doc',
+  content: [content.length ? { type: 'paragraph', content } : { type: 'paragraph' }],
+})
+const template = (...content: ExpressionPmNode[]): ExpressionPmNode => ({
+  type: 'doc',
+  content: [{ type: 'template', content }],
+})
+
+let context: ExpressionContext
+let field: ExpressionDocumentEditor | null = null
+let refused: string[] = []
+
+function mount(doc: ExpressionPmNode, onChange = (): void => {}): ExpressionDocumentEditor {
+  const element = document.createElement('div')
+  document.body.append(element)
+  field = createExpressionDocumentEditor({
+    element,
+    doc,
+    context: () => context,
+    names: () => NO_NAMES,
+    onChange,
+    onSelect: () => {},
+    onKeyDown: () => false,
+    onBlur: () => {},
+    onRefused: (message) => refused.push(message),
+  })
+  return field
+}
+
+beforeAll(async () => {
+  await wasm.initWasm()
+})
+
+afterEach(() => {
+  field?.destroy()
+  field = null
+  document.body.innerHTML = ''
+  vi.mocked(wasm.checkExpressionDoc).mockClear()
+  refused = []
+  context = { env: { [NAME]: { type: 'string' } }, expected: null, item: '', labels: {} }
+})
+
+context = { env: { [NAME]: { type: 'string' } }, expected: null, item: '', labels: {} }
+
+describe('the expression field on documents (DR-0074 E3)', () => {
+  it('checks once a change, and gives the stored XML', () => {
+    const changes: string[] = []
+    const editor = mount(paragraph(VALUE, text(' == "a"')), () => {
+      changes.push(editor.findings().xml ?? '')
+    })
+    vi.mocked(wasm.checkExpressionDoc).mockClear()
+    const { view } = editor.editor
+    view.dispatch(view.state.tr.insertText('b', 8))
+    expect(wasm.checkExpressionDoc).toHaveBeenCalledTimes(1)
+    expect(changes).toEqual([
+      `<expression v="1"><value doc="${DOC}" property="${STATUS}"/> == &quot;ab&quot;</expression>`,
+    ])
+    // The caret moving checks nothing.
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 3)))
+    expect(wasm.checkExpressionDoc).toHaveBeenCalledTimes(1)
+  })
+
+  it('replaces the document with the canonical one in the same undo step', () => {
+    const editor = mount(template(text('a')))
+    const { view } = editor.editor
+    const { schema } = view.state
+    // A `code` holding one value is that value (decision 2).
+    const code = schema.nodes.code.create(null, schema.nodeFromJSON(VALUE))
+    vi.mocked(wasm.checkExpressionDoc).mockClear()
+    view.dispatch(view.state.tr.insert(2, code))
+    expect(wasm.checkExpressionDoc).toHaveBeenCalledTimes(1)
+    expect(editor.doc()).toEqual(template(text('a'), VALUE))
+    expect(editor.findings().check?.canonical).toBeNull()
+    undo(view.state, view.dispatch)
+    expect(editor.doc()).toEqual(template(text('a')))
+  })
+
+  it('marks a problem on a node whole and on the characters of text (FR-AUTO-210)', () => {
+    context = { ...context, expected: { type: 'integer' } }
+    const editor = mount(paragraph(VALUE, text(' * 2')))
+    // 1–6: the node and " * 2".
+    expect(editor.findings().diagnostics).toMatchObject([{ from: 1, to: 6, severity: 'error' }])
+    const root = editor.editor.view.dom
+    const chip = root.querySelector('[data-expression="value"]')
+    expect(chip?.classList.contains('expression-mark-error')).toBe(true)
+    const marked = [...root.querySelectorAll('span.expression-mark-error:not([data-expression])')]
+    expect(marked.map((span) => span.textContent).join('')).toBe(' * 2')
+  })
+
+  it('marks what is missing at the end, and a limit on the whole field', () => {
+    const editor = mount(paragraph(text('1 +')))
+    expect(editor.findings().diagnostics).toMatchObject([{ from: 4, to: 4 }])
+    const end = editor.editor.view.dom.querySelector('.expression-end-mark')
+    expect(end?.getAttribute('aria-hidden')).toBe('true')
+    editor.destroy()
+    const many = Array.from({ length: 65 }, (_, index) => (index ? [text('+'), VALUE] : [VALUE])).flat()
+    const over = mount(paragraph(...many))
+    expect(over.findings().diagnostics).toMatchObject([{ from: 0, to: 0 }])
+    expect(over.findings().check?.values).toEqual([])
+    expect(over.editor.view.dom.classList.contains('expression-whole-error')).toBe(true)
+    expect(over.editor.view.dom.querySelector('.expression-mark')).toBeNull()
+  })
+
+  it('shows a document set from outside without a change or an undo step', () => {
+    const changed = vi.fn()
+    const editor = mount(paragraph(text('1')), changed)
+    editor.setDoc(paragraph(text('2')))
+    expect(editor.doc()).toEqual(paragraph(text('2')))
+    expect(changed).not.toHaveBeenCalled()
+    expect(undo(editor.editor.view.state)).toBe(false)
+  })
+
+  it('completes at the caret in positions, and writes a completion’s nodes', () => {
+    const editor = mount(paragraph(VALUE, text('.le')))
+    const { view } = editor.editor
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 5)))
+    const answer = editor.completions()
+    expect(answer?.place).toBe('code')
+    const length = answer?.completions.find((completion) => completion.label === 'length')
+    expect(length).toMatchObject({ from: 3, to: 5 })
+    editor.destroy()
+    // A value written by its name of ids is written as its node.
+    const empty = mount(paragraph())
+    empty.acceptCompletion({
+      label: 'Status',
+      kind: 'value',
+      detail: '',
+      info: '',
+      insert: `${NAME} == `,
+      from: 1,
+      to: 1,
+    })
+    expect(empty.doc()).toEqual(paragraph(VALUE, text(' == ')))
+    expect(empty.caret()).toBe(6)
+  })
+
+  it('lists users after `@` in code only, and writes the user node (FR-AUTO-109)', () => {
+    const ANA = '0190a000-0000-7000-8000-0000000000a1'
+    const at = (doc: ExpressionPmNode, caret: number) => {
+      const editor = mount(doc)
+      const { view } = editor.editor
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, caret)))
+      return editor
+    }
+    const code = at(paragraph(text('x == @an')), 9)
+    expect(code.mentionQuery()).toEqual({ from: 6, to: 9, query: 'an' })
+    code.insertUser(6, 9, ANA)
+    expect(code.doc()).toEqual(paragraph(text('x == '), { type: 'user', attrs: { id: ANA } }))
+    expect(code.caret()).toBe(7)
+    code.destroy()
+    // In a string, and in a text value's text, `@` is a character.
+    const string = at(paragraph(text('"@an')), 5)
+    expect(string.mentionQuery()).toBeNull()
+    string.destroy()
+    const textValue = at(template(text('@an')), 4)
+    expect(textValue.mentionQuery()).toBeNull()
+    textValue.destroy()
+    // `user(@an)` is the call the node is.
+    const call = at(paragraph(text('user(@an)')), 9)
+    const query = call.mentionQuery()
+    expect(query).toEqual({ from: 6, to: 9, query: 'an' })
+    call.insertUser(6, 9, ANA)
+    expect(call.doc()).toEqual(paragraph({ type: 'user', attrs: { id: ANA } }))
+  })
+
+  describe('lifting as the writer types (FR-AUTO-214)', () => {
+    const ANA = '0190a000-0000-7000-8000-0000000000a1'
+    const USER: ExpressionPmNode = { type: 'user', attrs: { id: ANA } }
+
+    /** Types `typed` at the end of the field's one block, as the view does. */
+    function type(editor: ExpressionDocumentEditor, typed: string): void {
+      const { view } = editor.editor
+      const at = view.state.doc.content.size - 1
+      const taken = view.someProp('handleTextInput', (handle) =>
+        handle(view, at, at, typed, () => view.state.tr.insertText(typed, at, at)),
+      )
+      if (!taken) view.dispatch(view.state.tr.insertText(typed, at, at))
+    }
+
+    it('lifts `user("<id>")` as its bracket is typed, undone in one step', () => {
+      const editor = mount(paragraph(text(`x == user("${ANA}"`)))
+      type(editor, ')')
+      expect(editor.doc()).toEqual(paragraph(text('x == '), USER))
+      expect(editor.caret()).toBe(7)
+      const { view } = editor.editor
+      undo(view.state, view.dispatch)
+      expect(editor.doc()).toEqual(paragraph(text(`x == user("${ANA}"`)))
+    })
+
+    it('lifts a value’s name of ids at its last character', () => {
+      const editor = mount(paragraph(text(NAME.slice(0, -1))))
+      type(editor, NAME.slice(-1))
+      expect(editor.doc()).toEqual(paragraph(VALUE))
+    })
+
+    it('lifts `old(` around a value at its `)`', () => {
+      const editor = mount(paragraph(text('1 + old('), VALUE))
+      type(editor, ')')
+      expect(editor.doc()).toEqual(
+        paragraph(text('1 + '), { ...VALUE, attrs: { ...VALUE.attrs, of: 'old' } }),
+      )
+      const { view } = editor.editor
+      undo(view.state, view.dispatch)
+      expect(editor.doc()).toEqual(paragraph(text('1 + old('), VALUE))
+    })
+
+    it('lifts nothing in a string, after a `.`, or in a text value’s text', () => {
+      const string = mount(paragraph(text(`"user("${ANA}"`)))
+      type(string, ')')
+      expect(string.doc()).toEqual(paragraph(text(`"user("${ANA}")`)))
+      string.destroy()
+      const method = mount(paragraph(text('x.old('), VALUE))
+      type(method, ')')
+      expect(method.doc()).toEqual(paragraph(text('x.old('), VALUE, text(')')))
+      method.destroy()
+      const value = mount(template(text(`user("${ANA}"`)))
+      type(value, ')')
+      expect(value.doc()).toEqual(template(text(`user("${ANA}")`)))
+    })
+
+    it('lifts nothing while an input method composes', () => {
+      const editor = mount(paragraph(text(`user("${ANA}"`)))
+      editor.editor.view.dom.dispatchEvent(new CompositionEvent('compositionstart'))
+      type(editor, ')')
+      expect(editor.doc()).toEqual(paragraph(text(`user("${ANA}")`)))
+    })
+  })
+
+  describe('copy and paste', () => {
+    const OTHER = '0190a000-0000-7000-8000-00000000d0c2'
+
+    /** A paste of `data` (type to text) into the field, as the view hands it. */
+    function paste(editor: ExpressionDocumentEditor, data: Record<string, string>): void {
+      const { view } = editor.editor
+      const event = {
+        clipboardData: { getData: (type: string) => data[type] ?? '' },
+        preventDefault: () => {},
+      } as unknown as ClipboardEvent
+      // As the view pastes: the HTML read by the schema, handed to the
+      // field's `handlePaste` first.
+      if (data['text/html']) view.pasteHTML(data['text/html'], event)
+      else view.pasteText(data['text/plain'] ?? '', event)
+    }
+
+    it('imports pasted Rhai, each spelled node lifted (FR-AUTO-209)', () => {
+      const editor = mount(paragraph())
+      paste(editor, { 'text/plain': `${NAME} != old(${NAME})\r\n&& x` })
+      expect(editor.doc()).toEqual(
+        paragraph(VALUE, text(' != '), { ...VALUE, attrs: { ...VALUE.attrs, of: 'old' } }, text('\n&& x')),
+      )
+    })
+
+    it('pastes text into a text value’s text as it is', () => {
+      const editor = mount(template(text('a')))
+      const { view } = editor.editor
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 2)))
+      paste(editor, { 'text/plain': `"b" ${NAME}` })
+      expect(editor.doc()).toEqual(template(text(`a"b" ${NAME}`)))
+    })
+
+    it('refuses text holding a character XML forbids, and says why (FR-AUTO-220)', () => {
+      const editor = mount(paragraph(text('1')))
+      paste(editor, { 'text/plain': '2 +\u0001 3' })
+      expect(editor.doc()).toEqual(paragraph(text('1')))
+      expect(refused).toEqual([
+        'the text holds a character an expression cannot hold (U+0001): nothing was pasted',
+      ])
+    })
+
+    it('copies the Rhai of the selection, and its fragment as nodes (FR-AUTO-219)', () => {
+      const other: ExpressionPmNode = { ...VALUE, attrs: { ...VALUE.attrs, doc: OTHER } }
+      const source = mount(paragraph(other, text(' == 1')))
+      const { view } = source.editor
+      const slice = view.state.doc.slice(1, 7)
+      const { dom, text: plain } = view.serializeForClipboard(slice)
+      expect(plain).toBe(`v_${OTHER.replaceAll('-', '_')}_prop_${STATUS.replaceAll('-', '_')} == 1`)
+      source.destroy()
+      const target = mount(paragraph(text('x && ')))
+      const end = target.editor.view.state.doc.content.size - 1
+      target.editor.view.dispatch(
+        target.editor.view.state.tr.setSelection(TextSelection.create(target.editor.view.state.doc, end)),
+      )
+      paste(target, { 'text/html': dom.innerHTML, 'text/plain': plain })
+      // The value still names the page it was copied from.
+      expect(target.doc()).toEqual(paragraph(text('x && '), other, text(' == 1')))
+    })
+  })
+})

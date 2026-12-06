@@ -912,6 +912,86 @@ record's text included:
   and malformed types throw, the caller's mistake. A For each's item
   name is handed as a string, empty outside one.
 
+## Settled with package E3a
+
+Package E3a landed dark: the field bound to the document
+(`ExpressionDocumentField.svelte`, built and tested, mounted by nothing
+until the flip), and the E2 review's obligations. Legacy automations are
+reseeded, so it builds no shape-1 round trip; the flip (with E4) mounts
+the field, deletes `ExpressionField.svelte`, `expressionEditor.ts`, and
+`expressionDocument.ts`, and accepts `FR-AUTO-209`, `FR-AUTO-210`,
+`FR-AUTO-214`, `FR-AUTO-219`, and `FR-AUTO-220`. What it settled, its
+deviations from the record's text included:
+
+- **The checker's compile refusals are placed as Rhai counts.**
+  `check.rs`'s `rhai_error` and `written_message` read Rhai's line and
+  column through `places.rs` (`rhai_index`, and its inverse
+  `rhai_line_column`), so a carriage return ending a `//` comment and a
+  template's `\${` no longer misplace them ("Settled with package E2"
+  said E3 would). The robustness test's two `//`-plus-CR cases are
+  written `1 + // a\r…`, which Rhai's parser reads, and each quirk case is
+  asserted to compile, so all seven are held to Rhai's syntax tree.
+- **Limits first, everywhere.** `check_document` gives no values past the
+  limits; `complete_document` counts them first and, past them, offers
+  nothing and says the caret is in `text`, where nothing is picked; the
+  `complete` export counts them before it reads the types, and returns the
+  canonical document as `check` does. The limit's problem is `0..0` and
+  the field draws it on the whole field; a problem of no width at the end
+  (`1 +`) is drawn at the field's end, with a mark of its own.
+- **An edge with no `code` before it is the whole template's fault.**
+  Where the edges generation wrote and those the scanner read differ
+  before any `code`, the problem is `Unclosed` over the whole template
+  (positions 0 to its end), so no difference goes unreported.
+- **Messages name values as the writer knows them** (the plan's decision
+  7): `check` and `complete` take a labels map (each generated name to its
+  current name), and `labelled` writes each generated name in a message
+  or a completion's words by its label; a value or a column the map does
+  not hold reads "a missing value" or "a missing column", never its ids.
+  The labelling is the core's (`document::labelled`), so E4 labels a run's
+  errors with it.
+- **`expressionRhai`, an export the record did not list.** Copying writes
+  the selection's generated Rhai as plain text, and lifting `old(` around
+  a value hands the core that value's Rhai: both need generation through
+  WASM.
+- **The schema** (`expressionSchema.ts`) is the format's: `value`,
+  `column`, `user`, and `item` inline atoms with the format's attributes,
+  `template`, `code` an inline atom holding its content (drawn read-only
+  between `${` and `}`), and a `paragraph` of code, whitespace kept, no
+  marks. There is no page reference chip to extend: `user` extends
+  DR-0069's mention under the format's name and `id`; `value`, `column`,
+  and `item` are drawn by a node view of their own (`#Status`,
+  `old(#Status)`, `t.checked`) from the names the field is handed. Each
+  node is written to HTML with its attributes, so a copied fragment pastes
+  as its nodes. The shared vectors' every document loads into it as the
+  core's JSON, unchanged, at the core's positions, in jsdom and in
+  Chromium.
+- **One call of the core a change.** The editor checks the document in
+  its plugin's state; when the answer holds the canonical document, it is
+  appended to the change (one undo step), and that answer's positions,
+  already the canonical document's, draw the marks. A composition is
+  never redrawn or replaced under the input method: both wait for its end.
+  Completions are asked for only when a list is open or wanted (after a
+  `.`, on Ctrl+Space, on `@`).
+- **`@` finds its query in the field, and the core decides the place.**
+  The field matches `@` and the name typed after it before the caret (the
+  gesture, not Rhai), and the core says whether that place is code;
+  outside code `@` is a character. A `user(` written right before it and a
+  `)` right after it are taken into the node.
+- **Lifting** imports the text run around the caret, only when the
+  character typed can complete a spelling (a name's or `)`) and the run
+  may spell a node; for `)` right after a value, the run before the value,
+  the value's Rhai, and the run after it, lifted only when the result is
+  the value read with a change's call. Never while an input method
+  composes.
+- **Paste into a text value's text** inserts the text as it is (after the
+  same refusal of a character XML forbids); in code it is imported. A
+  fragment copied from a field (ProseMirror's HTML of the format's nodes)
+  pastes as its nodes, a value of another page naming that page.
+- **The field says its findings once the writer pauses or leaves**, in one
+  polite region (the count and the first), and a refused paste at once;
+  the list below the field is named by the field only while it holds
+  something, and the field is invalid only then.
+
 ## Consequences
 
 - **Positive** — A value counts as a value, not as 80 bytes. Values are
@@ -995,10 +1075,18 @@ record's text included:
   first step), `crates/planrs-automation/src/engine.rs` (`compile_placed`,
   `evaluate_placed`), `src/expression.rs` and its exports in `src/crdt.rs`
   `mod wasm`, `web/src/lib/api/expressionDocuments.test.ts`.
-- To come in E3–E4: `crates/planrs-automation/src/model.rs` (stored shape
-  2's documents), `run.rs` (stored documents run through
-  `run_generated`, their errors' names renamed);
-  `web/src/lib/components/automations/expressionEditor.ts` (the schema),
-  `web/src/lib/models/expressionDocument.ts` (removed).
-- The spike: `web/src/lib/components/automations/expressionDocument.spike.test.ts`
-  (E3 deletes it); the Rust spike went with E1.
+- Package E3a: `web/src/lib/components/automations/expressionSchema.ts`
+  (the schema), `expressionDocumentEditor.ts` (checking, canonical
+  documents, marks, completions, `@`, lifting, copy and paste),
+  `expressionDocumentEditorLoader.ts`, `ExpressionDocumentField.svelte`,
+  and their tests; `labelled` and `Labels` in `document.rs`;
+  `rhai_line_column` in `places.rs`; the `expressionRhai` export and the
+  typed wrappers in `web/src/lib/api/wasm.ts`.
+- To come in E4 and the flip: `crates/planrs-automation/src/model.rs`
+  (stored shape 2's documents), `run.rs` (stored documents run through
+  `run_generated`, their errors labelled);
+  `web/src/lib/components/automations/ExpressionField.svelte`,
+  `expressionEditor.ts`, and `web/src/lib/models/expressionDocument.ts`
+  (removed).
+- The spikes: the web spike (`expressionDocument.spike.test.ts`) went with
+  E3a, the Rust spike with E1.

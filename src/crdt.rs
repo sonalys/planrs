@@ -6856,9 +6856,11 @@ mod wasm {
 
     /// DR-0074 decision 9: the field's document checked in the For each
     /// whose item is named `item` (empty outside one) against the names'
-    /// types and the type expected, every problem in positions: see
-    /// [`crate::expression::check`]. A document past 32 KiB is refused
-    /// unread; types that are not the language's throw.
+    /// types and the type expected, every problem in positions and each
+    /// message naming values by the labels handed (each generated name to
+    /// its current name): see [`crate::expression::check`]. A document
+    /// past 32 KiB is refused unread; types or labels that are not JSON of
+    /// the language's types or of names throw.
     #[wasm_bindgen(js_name = checkExpressionDocument)]
     #[allow(
         unreachable_pub,
@@ -6869,15 +6871,23 @@ mod wasm {
         env_json: &str,
         expected_json: &str,
         item: &str,
+        labels_json: &str,
     ) -> Result<String, JsValue> {
-        crate::expression::check(pm_json, env_json, expected_json, item_named(item))
-            .map(|answer| answer.to_string())
-            .map_err(js_error)
+        crate::expression::check(
+            pm_json,
+            env_json,
+            expected_json,
+            item_named(item),
+            labels_json,
+        )
+        .map(|answer| answer.to_string())
+        .map_err(js_error)
     }
 
     /// DR-0074 decision 7: what can be written at `position` of the
     /// field's document, read in the For each whose item is named `item`
-    /// (empty outside one), and where the caret is: see
+    /// (empty outside one), and where the caret is, each completion's words
+    /// naming values by the labels handed: see
     /// [`crate::expression::complete`].
     #[wasm_bindgen(js_name = completeExpressionDocument)]
     #[allow(
@@ -6890,10 +6900,18 @@ mod wasm {
         env_json: &str,
         expected_json: &str,
         item: &str,
+        labels_json: &str,
     ) -> Result<String, JsValue> {
-        crate::expression::complete(pm_json, position, env_json, expected_json, item_named(item))
-            .map(|answer| answer.to_string())
-            .map_err(js_error)
+        crate::expression::complete(
+            pm_json,
+            position,
+            env_json,
+            expected_json,
+            item_named(item),
+            labels_json,
+        )
+        .map(|answer| answer.to_string())
+        .map_err(js_error)
     }
 
     /// DR-0074 decision 6: pasted Rhai read into a document, as code or,
@@ -6908,6 +6926,18 @@ mod wasm {
     )]
     pub fn import_expression(text: &str, item: &str, template: bool) -> String {
         crate::expression::import(text, item_named(item), template).to_string()
+    }
+
+    /// DR-0074 decisions 4 and 7: the Rhai the field's document generates,
+    /// in the For each whose item is named `item` (empty outside one), what
+    /// copying writes as plain text: see [`crate::expression::rhai`].
+    #[wasm_bindgen(js_name = expressionRhai)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn expression_rhai(pm_json: &str, item: &str) -> String {
+        crate::expression::rhai(pm_json, item_named(item)).to_string()
     }
 
     /// A For each's item name as JavaScript hands it: empty outside one.

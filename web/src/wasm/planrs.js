@@ -2277,21 +2277,24 @@ export function checkExpression(expression, env_json, expected_json, call) {
 /**
  * DR-0074 decision 9: the field's document checked in the For each
  * whose item is named `item` (empty outside one) against the names'
- * types and the type expected, every problem in positions: see
- * [`crate::expression::check`]. A document past 32 KiB is refused
- * unread; types that are not the language's throw.
+ * types and the type expected, every problem in positions and each
+ * message naming values by the labels handed (each generated name to
+ * its current name): see [`crate::expression::check`]. A document
+ * past 32 KiB is refused unread; types or labels that are not JSON of
+ * the language's types or of names throw.
  * @param {string} pm_json
  * @param {string} env_json
  * @param {string} expected_json
  * @param {string} item
+ * @param {string} labels_json
  * @returns {string}
  */
-export function checkExpressionDocument(pm_json, env_json, expected_json, item) {
-    let deferred6_0;
-    let deferred6_1;
+export function checkExpressionDocument(pm_json, env_json, expected_json, item, labels_json) {
+    let deferred7_0;
+    let deferred7_1;
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
         try {
             ptr0 = passStringToWasm0(pm_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             len0 = WASM_VECTOR_LEN;
@@ -2301,30 +2304,33 @@ export function checkExpressionDocument(pm_json, env_json, expected_json, item) 
             len2 = WASM_VECTOR_LEN;
             ptr3 = passStringToWasm0(item, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             len3 = WASM_VECTOR_LEN;
+            ptr4 = passStringToWasm0(labels_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len4 = WASM_VECTOR_LEN;
         } catch (e) {
+            if (ptr4) { wasm.__wbindgen_export5(ptr4, len4 * 1, 1); }
             if (ptr3) { wasm.__wbindgen_export5(ptr3, len3 * 1, 1); }
             if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
             if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
             if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
             throw e;
         }
-        wasm.checkExpressionDocument(retptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
+        wasm.checkExpressionDocument(retptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
         var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-        var ptr5 = r0;
-        var len5 = r1;
+        var ptr6 = r0;
+        var len6 = r1;
         if (r3) {
-            ptr5 = 0; len5 = 0;
+            ptr6 = 0; len6 = 0;
             throw takeFromExternrefTable0(r2);
         }
-        deferred6_0 = ptr5;
-        deferred6_1 = len5;
-        return getStringFromWasm0(ptr5, len5);
+        deferred7_0 = ptr6;
+        deferred7_1 = len6;
+        return getStringFromWasm0(ptr6, len6);
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
-        wasm.__wbindgen_export5(deferred6_0, deferred6_1, 1);
+        wasm.__wbindgen_export5(deferred7_0, deferred7_1, 1);
     }
 }
 
@@ -2381,22 +2387,24 @@ export function completeExpression(expression, cursor, env_json, expected_json) 
 /**
  * DR-0074 decision 7: what can be written at `position` of the
  * field's document, read in the For each whose item is named `item`
- * (empty outside one), and where the caret is: see
+ * (empty outside one), and where the caret is, each completion's words
+ * naming values by the labels handed: see
  * [`crate::expression::complete`].
  * @param {string} pm_json
  * @param {number} position
  * @param {string} env_json
  * @param {string} expected_json
  * @param {string} item
+ * @param {string} labels_json
  * @returns {string}
  */
-export function completeExpressionDocument(pm_json, position, env_json, expected_json, item) {
-    let deferred7_0;
-    let deferred7_1;
+export function completeExpressionDocument(pm_json, position, env_json, expected_json, item, labels_json) {
+    let deferred8_0;
+    let deferred8_1;
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-        const val5 = +position;
-        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+        const val6 = +position;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
         try {
             ptr0 = passStringToWasm0(pm_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             len0 = WASM_VECTOR_LEN;
@@ -2406,30 +2414,33 @@ export function completeExpressionDocument(pm_json, position, env_json, expected
             len2 = WASM_VECTOR_LEN;
             ptr3 = passStringToWasm0(item, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             len3 = WASM_VECTOR_LEN;
+            ptr4 = passStringToWasm0(labels_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len4 = WASM_VECTOR_LEN;
         } catch (e) {
+            if (ptr4) { wasm.__wbindgen_export5(ptr4, len4 * 1, 1); }
             if (ptr3) { wasm.__wbindgen_export5(ptr3, len3 * 1, 1); }
             if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
             if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
             if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
             throw e;
         }
-        wasm.completeExpressionDocument(retptr, ptr0, len0, val5, ptr1, len1, ptr2, len2, ptr3, len3);
+        wasm.completeExpressionDocument(retptr, ptr0, len0, val6, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
         var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-        var ptr6 = r0;
-        var len6 = r1;
+        var ptr7 = r0;
+        var len7 = r1;
         if (r3) {
-            ptr6 = 0; len6 = 0;
+            ptr7 = 0; len7 = 0;
             throw takeFromExternrefTable0(r2);
         }
-        deferred7_0 = ptr6;
-        deferred7_1 = len6;
-        return getStringFromWasm0(ptr6, len6);
+        deferred8_0 = ptr7;
+        deferred8_1 = len7;
+        return getStringFromWasm0(ptr7, len7);
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
-        wasm.__wbindgen_export5(deferred7_0, deferred7_1, 1);
+        wasm.__wbindgen_export5(deferred8_0, deferred8_1, 1);
     }
 }
 
@@ -2500,6 +2511,42 @@ export function expressionFromPm(pm_json) {
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
         wasm.__wbindgen_export5(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * DR-0074 decisions 4 and 7: the Rhai the field's document generates,
+ * in the For each whose item is named `item` (empty outside one), what
+ * copying writes as plain text: see [`crate::expression::rhai`].
+ * @param {string} pm_json
+ * @param {string} item
+ * @returns {string}
+ */
+export function expressionRhai(pm_json, item) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(pm_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(item, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.expressionRhai(retptr, ptr0, len0, ptr1, len1);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        deferred3_0 = r0;
+        deferred3_1 = r1;
+        return getStringFromWasm0(r0, r1);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export5(deferred3_0, deferred3_1, 1);
     }
 }
 

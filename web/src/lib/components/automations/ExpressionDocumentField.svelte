@@ -1,0 +1,453 @@
+<script lang="ts">
+  import { onDestroy, tick, untrack } from 'svelte'
+  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
+  import {
+    type ExpressionContext,
+    type ExpressionLabels,
+    type ExpressionPmNode,
+    expressionPmFromXml,
+  } from '@/lib/api/wasm'
+  import type { Completion, Diagnostic, DslType } from '@/lib/models/automations'
+  import {
+    hasFullName,
+    type MentionUser,
+    memberDisplayName,
+    userMentionOptions,
+  } from '@/lib/models/users'
+  import type { ExpressionDocumentEditor } from './expressionDocumentEditor'
+  import { loadExpressionDocumentEditor } from './expressionDocumentEditorLoader'
+  import type { ExpressionNames, NodeAttrs } from './expressionSchema'
+
+  /*
+   * An expression of an automation bound to its document (DR-0074 decision
+   * 7): the field's document is the stored expression, its nodes drawn with
+   * their current names, checked by the core one call a change, every
+   * problem marked where it comes from (FR-AUTO-210). `@` picks a user in
+   * code (FR-AUTO-109); text spelling a node is lifted as it is typed
+   * (FR-AUTO-214); paste imports Rhai, keeps a copied fragment's nodes, and
+   * refuses a character XML forbids (FR-AUTO-209, FR-AUTO-219,
+   * FR-AUTO-220). Dark until DR-0074's flip mounts it (package E4).
+   */
+
+  interface Props {
+    /** The expression's stored XML; empty for an empty expression. */
+    value: string
+    /** Each value's generated name and the names the expression may use, with their types. */
+    env: Record<string, DslType>
+    /** The type the expression must give; null for any. */
+    expected: DslType | null
+    /** The For each's item name; empty outside one. */
+    item?: string
+    /** Each generated name to the name the writer knows it by, for messages. */
+    labels?: ExpressionLabels
+    /** The current names of values and columns, which nodes are drawn with. */
+    names?: Partial<Pick<ExpressionNames, 'value' | 'column'>>
+    ariaLabel: string
+    placeholder?: string
+    disabled?: boolean
+    /** The workspace's users, which `@` lists and user nodes are drawn with. */
+    users?: readonly MentionUser[]
+    /** The writer, listed first by `@`. */
+    currentUser?: MentionUser | null
+    /** The stored XML after each change of the writer's. */
+    onchange: (xml: string) => void
+  }
+
+  let {
+    value,
+    env,
+    expected,
+    item = '',
+    labels = {},
+    names = {},
+    ariaLabel,
+    placeholder = '',
+    disabled = false,
+    users = [],
+    currentUser = null,
+    onchange,
+  }: Props = $props()
+  const uid = $props.id()
+
+  type Suggestion = { kind: 'completion'; item: Completion } | { kind: 'user'; user: MentionUser }
+
+  const EMPTY: ExpressionPmNode = { type: 'doc', content: [{ type: 'paragraph' }] }
+
+  /** The stored XML read as the field's document; loading never rewrites. */
+  function read(xml: string): { doc: ExpressionPmNode } | { wording: string } {
+    if (xml === '') return { doc: EMPTY }
+    const answer = expressionPmFromXml(xml)
+    if ('doc' in answer) return answer
+    return {
+      wording:
+        'wording' in answer ? answer.wording : 'This expression is too long to read.',
+    }
+  }
+
+  let host = $state<HTMLElement | null>(null)
+  let field = $state.raw<ExpressionDocumentEditor | null>(null)
+  let loadFailed = $state(false)
+  let destroyed = false
+  /**
+   * The XML the field shows: the owner handing back what the field wrote is
+   * read again by nothing (one call of the core a change).
+   */
+  let written = untrack(() => value)
+  const first = untrack(() => read(value))
+  /** The document the editor opens with. */
+  let opening: ExpressionPmNode | null = 'doc' in first ? first.doc : null
+  /** A stored expression this version does not read (FR-AUTO-208, FR-AUTO-215). */
+  let unread = $state<string | null>('wording' in first ? first.wording : null)
+
+  let findings = $state.raw<Diagnostic[]>([])
+  /** Whether findings are said: once the writer paused or left, not at each key. */
+  let settled = $state(untrack(() => value !== ''))
+  let settle: ReturnType<typeof setTimeout> | null = null
+  /** A paste refused, and why (FR-AUTO-220), until the next change. */
+  let refusal = $state('')
+  /** The field's one polite live region. */
+  let announcement = $state('')
+  let announced = ''
+
+  let suggestions = $state.raw<Suggestion[]>([])
+  let open = $state(false)
+  let active = $state(0)
+  /** Where `@` and the name after it are, while a user is picked. */
+  let picking = $state<{ from: number; to: number } | null>(null)
+  let accepting = false
+
+  const shown = $derived(settled ? findings : [])
+  const errors = $derived(shown.filter((entry) => entry.severity === 'error'))
+  const invalid = $derived(errors.length > 0 || refusal !== '')
+  const describedBy = $derived(
+    shown.length > 0 || refusal ? `${uid}-help ${uid}-findings` : `${uid}-help`,
+  )
+  const listed = $derived(open && suggestions.length > 0)
+  const shownInfo = $derived.by(() => {
+    const current = suggestions[active]
+    return current?.kind === 'completion' ? current.item.info : ''
+  })
+
+  const context = (): ExpressionContext => ({ env, expected, item, labels })
+  const drawnNames = (): ExpressionNames => ({
+    value: (attrs: NodeAttrs) => names.value?.(attrs) ?? null,
+    column: (id: string) => names.column?.(id) ?? null,
+    user: (id: string) => users.find((user) => user.id === id)?.username ?? null,
+    item: () => item,
+  })
+
+  $effect(() => {
+    if (!host || field || loadFailed || unread !== null) return
+    const element = host
+    loadExpressionDocumentEditor().then(
+      ({ createExpressionDocumentEditor }) => {
+        if (destroyed || field || !opening) return
+        field = createExpressionDocumentEditor({
+          element,
+          doc: opening,
+          context,
+          names: drawnNames,
+          onChange: handleChange,
+          onSelect: () => refresh(open),
+          onKeyDown: handleKeydown,
+          onBlur: handleBlur,
+          onRefused: (message) => {
+            refusal = message
+            say(message)
+          },
+        })
+        findings = field.findings().diagnostics
+      },
+      () => {
+        if (!destroyed) loadFailed = true
+      },
+    )
+  })
+
+  // A value changed by the owner is shown; the writer's own is already.
+  $effect(() => {
+    const [target, next] = [field, value]
+    untrack(() => {
+      if (next === written) return
+      written = next
+      const shownNext = read(next)
+      if ('wording' in shownNext) {
+        unread = shownNext.wording
+        target?.destroy()
+        field = null
+        return
+      }
+      unread = null
+      opening = shownNext.doc
+      if (!target) return
+      target.setDoc(shownNext.doc)
+      findings = target.findings().diagnostics
+    })
+  })
+  // Types, item, or labels changed: checked again.
+  $effect(() => {
+    const target = field
+    void [env, expected, item, labels]
+    untrack(() => {
+      target?.recheck()
+      if (target) findings = target.findings().diagnostics
+    })
+  })
+  $effect(() => {
+    const target = field
+    void [users, names, item]
+    untrack(() => target?.redraw())
+  })
+  $effect(() => {
+    // Not an update: nothing the writer changed.
+    field?.editor.setEditable(!disabled, false)
+  })
+  $effect(() => {
+    field?.setAttributes({
+      role: 'textbox',
+      'aria-multiline': 'true',
+      'aria-label': ariaLabel,
+      'aria-placeholder': placeholder || undefined,
+      'aria-readonly': disabled ? 'true' : undefined,
+      'aria-autocomplete': 'list',
+      'aria-controls': listed ? `${uid}-suggestions` : undefined,
+      'aria-activedescendant': listed ? `${uid}-option-${active}` : undefined,
+      'aria-invalid': invalid ? 'true' : 'false',
+      'aria-describedby': describedBy,
+      'data-placeholder': placeholder || undefined,
+      autocapitalize: 'none',
+      autocorrect: 'off',
+      spellcheck: 'false',
+    })
+  })
+
+  onDestroy(() => {
+    destroyed = true
+    if (settle) clearTimeout(settle)
+    field?.destroy()
+  })
+
+  /** Says `message` in the field's one polite region. */
+  function say(message: string): void {
+    announcement = ''
+    void tick().then(() => {
+      announcement = message
+    })
+  }
+
+  /** What the findings say, once: the count and the first. */
+  function sayFindings(): void {
+    const problems = findings.filter((entry) => entry.severity === 'error')
+    const summary =
+      problems.length === 0
+        ? ''
+        : `${problems.length === 1 ? '1 problem' : `${problems.length} problems`}: ${problems[0]?.message}`
+    if (summary === announced) return
+    announced = summary
+    if (summary) say(summary)
+  }
+
+  function settleLater(): void {
+    settled = false
+    if (settle) clearTimeout(settle)
+    settle = setTimeout(() => {
+      if (picking) return
+      settled = true
+      sayFindings()
+    }, 500)
+  }
+
+  function handleChange(): void {
+    if (!field) return
+    const now = field.findings()
+    findings = now.diagnostics
+    refusal = ''
+    if (now.xml !== null) {
+      written = now.xml
+      onchange(now.xml)
+    }
+    settleLater()
+    if (!accepting) void tick().then(() => refresh('auto'))
+  }
+
+  /**
+   * Reads what can be written at the caret. `auto`: after typing, the list
+   * opens on `@` in code and after a `.`, and stays open while it is.
+   */
+  function refresh(show: boolean | 'auto'): void {
+    if (!field || disabled) return
+    active = 0
+    const mention = field.mentionQuery()
+    if (mention && show !== false) {
+      picking = { from: mention.from, to: mention.to }
+      suggestions = userMentionOptions(users, mention.query, currentUser, {
+        writerFirst: true,
+        ids: false,
+      }).map((user) => ({ kind: 'user', user }))
+      open = true
+      if (suggestions.length === 0) say('No users found')
+      return
+    }
+    picking = null
+    const { state } = field.editor
+    const caret = state.selection.head
+    const afterDot = caret > 1 && state.doc.textBetween(caret - 1, caret) === '.'
+    if (show === false || (show === 'auto' && !open && !afterDot)) {
+      open = false
+      return
+    }
+    const items = field.completions()?.completions ?? []
+    suggestions = items.map((entry) => ({ kind: 'completion', item: entry }))
+    open = items.length > 0
+  }
+
+  async function accept(suggestion: Suggestion | undefined): Promise<void> {
+    if (!field || !suggestion) return
+    accepting = true
+    try {
+      if (suggestion.kind === 'user') {
+        const range = picking ?? { from: field.caret(), to: field.caret() }
+        picking = null
+        open = false
+        field.insertUser(range.from, range.to, suggestion.user.id)
+      } else {
+        field.acceptCompletion(suggestion.item)
+      }
+    } finally {
+      accepting = false
+    }
+    field.focus()
+    if (suggestion.kind === 'completion') {
+      await tick()
+      const insert = suggestion.item.insert
+      refresh(insert.endsWith('(') || insert.endsWith('.'))
+    }
+  }
+
+  function handleKeydown(event: KeyboardEvent): boolean {
+    // Keys that compose a character are the input method's
+    // (ime-safe-enter-submit: Safari reports 229 on the confirming Enter).
+    if (event.isComposing || event.keyCode === 229) return false
+    if (event.key === ' ' && event.ctrlKey) {
+      event.preventDefault()
+      refresh(true)
+      return true
+    }
+    if (!open) return false
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (suggestions.length === 0) return false
+      event.preventDefault()
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      active = (active + step + suggestions.length) % suggestions.length
+      document.getElementById(`${uid}-option-${active}`)?.scrollIntoView?.({ block: 'nearest' })
+      return true
+    }
+    if (event.key === 'Enter' || event.key === 'Tab') {
+      if (suggestions.length === 0) return false
+      event.preventDefault()
+      void accept(suggestions[active])
+      return true
+    }
+    if (event.key === 'Escape') {
+      // Closes the list, not the dialog or page the field is in.
+      event.preventDefault()
+      event.stopPropagation()
+      open = false
+      picking = null
+      return true
+    }
+    return false
+  }
+
+  function handleBlur(): void {
+    open = false
+    picking = null
+    if (settle) clearTimeout(settle)
+    settled = true
+    sayFindings()
+  }
+</script>
+
+<div class="expression-field" class:invalid>
+  <div class="expression-input">
+    {#if unread !== null}
+      <!-- A stored expression this version does not read: kept as stored,
+           said, and not edited (loading never rewrites). -->
+      <p class="automation-problem" role="status">{unread}</p>
+    {:else}
+      <div class="expression-editor" bind:this={host}></div>
+    {/if}
+    {#if open && field}
+      <div class="expression-popup">
+        {#if suggestions.length === 0}
+          <p class="muted small expression-info">No users found</p>
+        {:else}
+          <ul
+            class="expression-suggestions"
+            role="listbox"
+            id={`${uid}-suggestions`}
+            aria-label={picking ? 'Users' : 'Suggestions'}
+          >
+            {#each suggestions as suggestion, index (index)}
+              <!-- The field keeps the focus: a press on a suggestion writes it. -->
+              <li
+                role="option"
+                id={`${uid}-option-${index}`}
+                class="expression-suggestion"
+                class:active={index === active}
+                aria-selected={index === active}
+                onpointerdown={(event) => {
+                  event.preventDefault()
+                  void accept(suggestion)
+                }}
+              >
+                {#if suggestion.kind === 'user'}
+                  {@const user = suggestion.user}
+                  <span class="mention-picker-avatar" aria-hidden="true">
+                    <MemberAvatar name={memberDisplayName(user) || user.username} avatarUrl={user.avatar_url} />
+                  </span>
+                  {#if hasFullName(user)}
+                    <span class="mention-picker-name">{memberDisplayName(user)}</span>
+                    <span class="muted small">@{user.username}</span>
+                  {:else}
+                    <span class="mention-picker-name">@{user.username}</span>
+                  {/if}
+                  {#if currentUser?.id === user.id}
+                    <span class="mention-picker-you">you</span>
+                  {/if}
+                {:else}
+                  <span class="expression-suggestion-label">{suggestion.item.label}</span>
+                  <span class="expression-suggestion-kind">{suggestion.item.kind}</span>
+                  <span class="muted small expression-suggestion-detail">{suggestion.item.detail}</span>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+          {#if shownInfo}
+            <p class="muted small expression-info">{shownInfo}</p>
+          {/if}
+        {/if}
+      </div>
+    {/if}
+  </div>
+
+  <p class="muted small expression-type" id={`${uid}-help`}>{#if value === '' && !disabled}Ctrl+Space lists what you can write; @ picks a user.{/if}</p>
+  {#if loadFailed}
+    <p class="muted small">The editor didn't load. Reload the page to edit.</p>
+  {/if}
+
+  <!-- accessible-error-announcement: one polite region for the field, said
+       after a pause or on leaving, and when a paste is refused; the list
+       below is named by the field only while it holds something. -->
+  <span class="visually-hidden" aria-live="polite">{announcement}</span>
+  <ul class="expression-findings" id={`${uid}-findings`}>
+    {#if refusal}
+      <li class="automation-problem">{refusal}</li>
+    {/if}
+    {#each shown as entry, index (index)}
+      <li class={entry.severity === 'error' ? 'automation-problem' : 'expression-warning'}>
+        {entry.message}
+      </li>
+    {/each}
+  </ul>
+</div>

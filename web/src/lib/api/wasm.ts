@@ -3,8 +3,14 @@ import init, {
   automationFunctions,
   automationNextRun,
   checkExpression,
+  checkExpressionDocument,
   completeExpression,
+  completeExpressionDocument,
   derivedPropertyId,
+  expressionFromPm,
+  expressionRhai,
+  expressionToPm,
+  importExpression,
   labelsInRoot as wasmLabelsInRoot,
   pagesById,
   richTextConform,
@@ -32,6 +38,11 @@ import type {
   PagePropertyById,
   Snapshot,
 } from '@/lib/models/types'
+import type {
+  Checked,
+  Completion,
+  DslType,
+} from '@/lib/models/automations'
 
 let ready: Promise<void> | null = null
 let loaded = false
@@ -490,4 +501,142 @@ export function richTextNames(): RichTextNames {
 
 export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+// ---------------------------------------------------------------------------
+// Expression documents (DR-0074): the field's ProseMirror JSON, the stored
+// XML, and the language service in positions, one call per change.
+// ---------------------------------------------------------------------------
+
+/** A node of an expression field's ProseMirror JSON (DR-0074 decision 7). */
+export interface ExpressionPmNode {
+  type: string
+  attrs?: Record<string, unknown>
+  content?: ExpressionPmNode[]
+  text?: string
+}
+
+/** Why the field's JSON is not read. */
+export interface ExpressionPmError {
+  error: 'tooLarge' | 'malformed'
+}
+
+/** Each generated name (`v_…`) to the name the writer knows it by. */
+export type ExpressionLabels = Record<string, string>
+
+/** Where a caret stands: what `#` and `@` typed there can pick. */
+export type ExpressionCaretPlace = 'code' | 'template' | 'text'
+
+/** A value a document reads: its node's attributes and its generated name. */
+export interface ExpressionValueRead {
+  value: Record<string, string>
+  name: string
+}
+
+/** What checking a field's document found, every range in positions. */
+export interface ExpressionDocumentCheck extends Checked {
+  xml: string
+  /** The canonical document when it differs from the field's. */
+  canonical: ExpressionPmNode | null
+  values: ExpressionValueRead[]
+}
+
+/** What can be written at a caret, every range in positions. */
+export interface ExpressionDocumentCompletions {
+  place: ExpressionCaretPlace
+  completions: Completion[]
+  canonical: ExpressionPmNode | null
+}
+
+/** Pasted text read into a document, or why it is not. */
+export type ExpressionImport =
+  | { xml: string; doc: ExpressionPmNode }
+  | { template: null }
+  | { error: 'tooLarge' | 'itemName' }
+  | { error: 'forbidden'; character: string; at: number; message: string }
+
+/** The language service's context for one field. */
+export interface ExpressionContext {
+  /** Each value's generated name to its type. */
+  env: Record<string, DslType>
+  expected: DslType | null
+  /** The For each's item name; empty outside one. */
+  item: string
+  labels: ExpressionLabels
+}
+
+/** The field's JSON as the stored XML, and the canonical JSON if it differs. */
+export function expressionXmlFromPm(
+  doc: ExpressionPmNode,
+): { xml: string; canonical: ExpressionPmNode | null } | ExpressionPmError {
+  return JSON.parse(expressionFromPm(JSON.stringify(doc))) as
+    | { xml: string; canonical: ExpressionPmNode | null }
+    | ExpressionPmError
+}
+
+/** Stored XML as the field's JSON, or why it is not read (FR-AUTO-208). */
+export function expressionPmFromXml(
+  xml: string,
+):
+  | { doc: ExpressionPmNode }
+  | { error: 'tooLarge' }
+  | { error: 'newer' | 'damaged'; wording: string } {
+  return JSON.parse(expressionToPm(xml)) as
+    | { doc: ExpressionPmNode }
+    | { error: 'tooLarge' }
+    | { error: 'newer' | 'damaged'; wording: string }
+}
+
+/** DR-0074 decision 9: the field's document checked; messages use `labels`. */
+export function checkExpressionDoc(
+  doc: ExpressionPmNode,
+  context: ExpressionContext,
+): ExpressionDocumentCheck | ExpressionPmError | { error: 'itemName' } {
+  return JSON.parse(
+    checkExpressionDocument(
+      JSON.stringify(doc),
+      JSON.stringify(context.env),
+      JSON.stringify(context.expected),
+      context.item,
+      JSON.stringify(context.labels),
+    ),
+  ) as ExpressionDocumentCheck | ExpressionPmError | { error: 'itemName' }
+}
+
+/** DR-0074 decision 7: what can be written at `position`, and where it is. */
+export function completeExpressionDoc(
+  doc: ExpressionPmNode,
+  position: number,
+  context: ExpressionContext,
+): ExpressionDocumentCompletions | ExpressionPmError | { error: 'itemName' } {
+  return JSON.parse(
+    completeExpressionDocument(
+      JSON.stringify(doc),
+      position,
+      JSON.stringify(context.env),
+      JSON.stringify(context.expected),
+      context.item,
+      JSON.stringify(context.labels),
+    ),
+  ) as ExpressionDocumentCompletions | ExpressionPmError | { error: 'itemName' }
+}
+
+/**
+ * DR-0074 decisions 4 and 7: the Rhai the field's document generates, what
+ * copying writes as plain text; null when the core read no document.
+ */
+export function expressionRhaiOf(doc: ExpressionPmNode, item: string): string | null {
+  const answer = JSON.parse(expressionRhai(JSON.stringify(doc), item)) as
+    | { rhai: string }
+    | { error: string }
+  return 'rhai' in answer ? answer.rhai : null
+}
+
+/** DR-0074 decision 6: pasted Rhai read into a document (FR-AUTO-209, 220). */
+export function importExpressionText(
+  text: string,
+  item: string,
+  template: boolean,
+): ExpressionImport {
+  return JSON.parse(importExpression(text, item, template)) as ExpressionImport
 }

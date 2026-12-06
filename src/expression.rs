@@ -12,7 +12,9 @@
 //! ([`MAX_ENV_BYTES`]). Only types that are not JSON of the language's
 //! types are an error, the caller's mistake.
 
-use planrs_automation::dsl::document::{self, ImportError, is_item_name, value_name};
+use planrs_automation::dsl::document::{
+    self, ImportError, Labels, is_item_name, labelled, value_name, within_limits,
+};
 use planrs_automation::dsl::{Env, Type};
 use planrs_richtext::expression::{
     Expression, NotUnderstood, PmError, ReadError, from_pm_json, read, to_pm_json, value_attrs,
@@ -71,6 +73,21 @@ fn types(env_json: &str, expected_json: &str) -> Result<(Env, Option<Type>), Str
     Ok((env, expected))
 }
 
+/// The names the writer knows values and columns by (`labels_json`, each
+/// generated name to its current name; empty or `null` for none), which
+/// messages use instead of the generated names (DR-0074 decision 9).
+fn labels(labels_json: &str) -> Result<Labels, String> {
+    if labels_json.len() > MAX_ENV_BYTES {
+        return Err(format!(
+            "the labels handed are longer than {MAX_ENV_BYTES} bytes"
+        ));
+    }
+    if labels_json.is_empty() || labels_json == "null" {
+        return Ok(Labels::new());
+    }
+    serde_json::from_str(labels_json).map_err(|error| error.to_string())
+}
+
 /// The field's `ProseMirror` JSON read as a document: `{ xml, canonical }`,
 /// the stored XML and the canonical JSON when it differs from the field's
 /// (`null` when not), or `{ error: "tooLarge" | "malformed" }`.
@@ -111,18 +128,20 @@ fn value_json(value: &planrs_richtext::expression::ValueNode) -> Value {
 /// whose item is named `item` or outside one, against the names' types
 /// (`env_json`, each value by its generated name) and the type expected:
 /// `{ xml, canonical, type, type_name, understood, diagnostics, values }`,
-/// each diagnostic's `from` and `to` positions of the canonical document,
-/// and `values` the values it reads (`{ value, name }`); or `{ error }` as
-/// [`from_pm`], or `{ error: "itemName" }`.
+/// each diagnostic's `from` and `to` positions of the canonical document
+/// and its message naming values by `labels_json` ([`labels`]), and
+/// `values` the values it reads (`{ value, name }`), none past the limits;
+/// or `{ error }` as [`from_pm`], or `{ error: "itemName" }`.
 ///
 /// # Errors
 ///
-/// Types that are not JSON of the language's types.
+/// Types or labels that are not JSON of the language's types or of names.
 pub(crate) fn check(
     pm_json: &str,
     env_json: &str,
     expected_json: &str,
     item: Option<&str>,
+    labels_json: &str,
 ) -> Result<Value, String> {
     let (document, canonical) = match read_pm(pm_json) {
         Ok(read) => read,
@@ -133,13 +152,17 @@ pub(crate) fn check(
         Err(error) => return Ok(error),
     };
     let (env, expected) = types(env_json, expected_json)?;
-    let checked = document::check_document(
+    let labels = labels(labels_json)?;
+    let mut checked = document::check_document(
         &document,
         item,
         &env,
         expected.as_ref(),
         &planrs_automation::plugins::catalog(),
     );
+    for diagnostic in &mut checked.diagnostics {
+        diagnostic.message = labelled(&diagnostic.message, &labels);
+    }
     Ok(json!({
         "xml": write(&document),
         "canonical": canonical,
@@ -152,22 +175,26 @@ pub(crate) fn check(
 }
 
 /// What can be written at `position` of the field's document (DR-0074
-/// decision 7): `{ place, completions }`, `place` one of `code`,
-/// `template` (a text value's text), and `text` (a string or a comment of
-/// code), each completion's `from` and `to` positions; or `{ error }` as
-/// [`check`].
+/// decision 7): `{ place, completions, canonical }`, `place` one of
+/// `code`, `template` (a text value's text), and `text` (a string or a
+/// comment of code, or a document past its limits, where nothing is
+/// picked), each completion's `from` and `to` positions of the canonical
+/// document and its words naming values by `labels_json` ([`labels`]),
+/// and `canonical` as [`from_pm`]'s; or `{ error }` as [`check`]. The
+/// limits are counted before the types are read.
 ///
 /// # Errors
 ///
-/// Types that are not JSON of the language's types.
+/// Types or labels that are not JSON of the language's types or of names.
 pub(crate) fn complete(
     pm_json: &str,
     position: usize,
     env_json: &str,
     expected_json: &str,
     item: Option<&str>,
+    labels_json: &str,
 ) -> Result<Value, String> {
-    let (document, _) = match read_pm(pm_json) {
+    let (document, canonical) = match read_pm(pm_json) {
         Ok(read) => read,
         Err(error) => return Ok(error),
     };
@@ -175,8 +202,12 @@ pub(crate) fn complete(
         Ok(item) => item,
         Err(error) => return Ok(error),
     };
+    if within_limits(&document).is_err() {
+        return Ok(json!({ "place": "text", "completions": [], "canonical": canonical }));
+    }
     let (env, expected) = types(env_json, expected_json)?;
-    let completed = document::complete_document(
+    let labels = labels(labels_json)?;
+    let mut completed = document::complete_document(
         &document,
         item,
         position,
@@ -184,7 +215,32 @@ pub(crate) fn complete(
         expected.as_ref(),
         &planrs_automation::plugins::catalog(),
     );
-    Ok(json!({ "place": completed.place.name(), "completions": completed.completions }))
+    for completion in &mut completed.completions {
+        completion.label = labelled(&completion.label, &labels);
+        completion.detail = labelled(&completion.detail, &labels);
+        completion.info = labelled(&completion.info, &labels);
+    }
+    Ok(json!({
+        "place": completed.place.name(),
+        "completions": completed.completions,
+        "canonical": canonical,
+    }))
+}
+
+/// The Rhai the field's document generates (DR-0074 decision 4), in the
+/// For each whose item is named `item` or outside one: `{ rhai }`, what
+/// copying writes as plain text and what the field's lifting imports
+/// (decisions 6 and 7); or `{ error }` as [`from_pm`], or `{ error:
+/// "itemName" }`.
+pub(crate) fn rhai(pm_json: &str, item: Option<&str>) -> Value {
+    let (document, _) = match read_pm(pm_json) {
+        Ok(read) => read,
+        Err(error) => return error,
+    };
+    match item_name(item) {
+        Ok(item) => json!({ "rhai": document::generate(&document, item).rhai }),
+        Err(error) => error,
+    }
 }
 
 /// Pasted Rhai read into a document (DR-0074 decision 6, `FR-AUTO-209`),
@@ -217,7 +273,7 @@ pub(crate) fn import(text: &str, item: Option<&str>, template: bool) -> Value {
 mod tests {
     use serde_json::{Value, json};
 
-    use super::{MAX_ENV_BYTES, check, complete, from_pm, import, to_pm};
+    use super::{MAX_ENV_BYTES, check, complete, from_pm, import, rhai, to_pm};
     use planrs_richtext::expression::MAX_INPUT_BYTES;
 
     const DOC: &str = "0190a000-0000-7000-8000-00000000d0c1";
@@ -280,22 +336,25 @@ mod tests {
     fn a_check_and_a_completion_answer_in_positions() {
         let env = json!({ status_name(): { "type": "string" } }).to_string();
         let held = paragraph(&json!([value_pm(), { "type": "text", "text": " * 2" }]));
-        let checked = check(&held, &env, "{\"type\":\"integer\"}", None).unwrap();
+        let checked = check(&held, &env, "{\"type\":\"integer\"}", None, "").unwrap();
         assert_eq!(checked["canonical"], Value::Null);
         assert_eq!(checked["diagnostics"][0]["from"], 1);
         assert_eq!(checked["diagnostics"][0]["to"], 6);
         assert_eq!(checked["values"][0]["name"], status_name());
         assert_eq!(checked["values"][0]["value"]["property"], STATUS);
         assert_eq!(
-            check(&held, &env, "null", Some("t t")).unwrap(),
+            check(&held, &env, "null", Some("t t"), "").unwrap(),
             json!({ "error": "itemName" })
         );
-        assert!(check(&held, "[", "null", None).is_err());
+        assert!(check(&held, "[", "null", None, "").is_err());
+        assert!(check(&held, &env, "null", None, "[").is_err());
         let huge = format!("\"{}\"", "x".repeat(MAX_ENV_BYTES));
-        assert!(check(&held, &huge, "null", None).is_err());
+        assert!(check(&held, &huge, "null", None, "").is_err());
+        assert!(check(&held, &env, "null", None, &huge).is_err());
         let dotted = paragraph(&json!([value_pm(), { "type": "text", "text": ".le" }]));
-        let completed = complete(&dotted, 5, &env, "null", None).unwrap();
+        let completed = complete(&dotted, 5, &env, "null", None, "null").unwrap();
         assert_eq!(completed["place"], "code");
+        assert_eq!(completed["canonical"], Value::Null);
         let length = completed["completions"]
             .as_array()
             .unwrap()
@@ -306,6 +365,19 @@ mod tests {
             (length["from"].as_u64(), length["to"].as_u64()),
             (Some(3), Some(5))
         );
+    }
+
+    // DR-0074 decision 7 (E3): copying writes the document's Rhai, which
+    // imports as the document again.
+    #[test]
+    fn a_document_gives_its_rhai() {
+        let held = paragraph(&json!([value_pm(), { "type": "text", "text": " == 1" }]));
+        let generated = rhai(&held, None);
+        assert_eq!(generated["rhai"], format!("{} == 1", status_name()));
+        let back = import(generated["rhai"].as_str().unwrap_or_default(), None, false);
+        assert_eq!(back["doc"].to_string(), held);
+        assert_eq!(rhai(&held, Some("t t")), json!({ "error": "itemName" }));
+        assert_eq!(rhai("{", None), json!({ "error": "malformed" }));
     }
 
     // DR-0074 decision 6 (E2): a paste imports as a document, or is
@@ -336,5 +408,45 @@ mod tests {
         assert_eq!(forbidden["error"], "forbidden");
         assert_eq!(forbidden["character"], "U+0001");
         assert_eq!(forbidden["at"], 1);
+    }
+
+    // DR-0074 decision 9 (E3): messages name values as the writer knows
+    // them, by the labels the app hands, never by a generated name.
+    #[test]
+    fn messages_name_values_by_their_labels() {
+        let held = paragraph(&json!([
+            value_pm(),
+            { "type": "text", "text": " == nope" },
+        ]));
+        let env = json!({ status_name(): { "type": "string" } }).to_string();
+        let labels = json!({ status_name(): "Status", "nope": "Nope" }).to_string();
+        let checked = check(&held, &env, "null", None, &labels).unwrap();
+        assert_eq!(
+            checked["diagnostics"][0]["message"], "‘Nope’ is not a value of this automation",
+            "{checked}"
+        );
+    }
+
+    // DR-0074 decisions 5 and 7 (E3): a completion counts the limits
+    // before it reads the types, and hands the canonical document back.
+    #[test]
+    fn a_completion_counts_the_limits_and_gives_the_canonical() {
+        let values: Vec<Value> = (0..65)
+            .flat_map(|_| [value_pm(), json!({ "type": "text", "text": "+" })])
+            .collect();
+        let over = paragraph(&Value::Array(values));
+        assert_eq!(
+            complete(&over, 1, "[", "null", None, "").unwrap(),
+            json!({ "place": "text", "completions": [], "canonical": null })
+        );
+        let split = paragraph(&json!([
+            { "type": "text", "text": "a" },
+            { "type": "text", "text": "b" },
+        ]));
+        let completed = complete(&split, 3, "{}", "null", None, "").unwrap();
+        assert_eq!(
+            completed["canonical"]["content"][0]["content"][0]["text"],
+            "ab"
+        );
     }
 }
