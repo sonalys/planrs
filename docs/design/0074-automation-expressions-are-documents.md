@@ -842,11 +842,18 @@ record's text included:
   the documents at hand, renames it.
 - **Where Rhai places a character is a walk of its own** (`places.rs`,
   `rhai_index`), held to Rhai's syntax tree by
-  `rhai_places_characters_as_its_tokenizer_does`: Rhai starts a line at
+  `rhai_places_characters_as_its_tokenizer_does` for the backtick and
+  `\${` cases (its two `//`-plus-CR cases are refused by Rhai's parser
+  and skipped, so a bare CR after `//` is pinned against Rhai only by
+  `run_errors_land_on_the_document`, and CRLF after `//` by `places.rs`'s
+  own numbers; E3 rewrites them as `1 + // a\r…`): Rhai starts a line at
   a line feed, and also at a carriage return that ends a `//` comment or
   follows a template's opening backtick (a line feed after it the same
   break); and it counts a template's `\${` as two columns, not three. A
   split at line feeds misplaces both; E1's test helper did.
+  The checker's own placing of Rhai's compile refusals (`check.rs`
+  `place_index`/`index_place`) still splits at line feeds, as shape 1
+  always has; E3 moves it onto `rhai_index` before it draws positions.
 - **A template's `code` keeps to its `${…}`** (the E1 review's medium
   finding). A `//` comment, an open `/*`, an open string, a `}`, or a
   backtick inside a `code` would read the template's text as code, or
