@@ -17,7 +17,7 @@ import type { DocumentId } from '@/lib/models/ids'
 const user = { name: 'Alice', color: '#ff0000' }
 
 /** `<label id="<id>"><doc><paragraph>text</paragraph></doc></label>`. */
-export function labelElement(id: string, text: string): Y.XmlElement {
+function labelElement(id: string, text: string): Y.XmlElement {
   const run = new Y.XmlText()
   run.insert(0, text)
   const paragraph = new Y.XmlElement(PARAGRAPH_NODE)
