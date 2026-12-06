@@ -349,6 +349,21 @@ pub fn check_header(document: &Expression, context: HeaderContext<'_>) -> Header
     }
 }
 
+/// [`check_header`], each message naming values and columns as the writer
+/// knows them (`labels`, DR-0074 decision 9).
+#[must_use]
+pub fn check_header_with(
+    document: &Expression,
+    context: HeaderContext<'_>,
+    labels: &super::document::Labels,
+) -> HeaderCheck {
+    let checked = check_header(document, context);
+    HeaderCheck {
+        diagnostics: super::document::labelled_diagnostics(checked.diagnostics, labels),
+        ..checked
+    }
+}
+
 /// `diagnostics` of `generated`'s Rhai in its document's positions, less
 /// those at a place one of `known` already tells.
 pub(super) fn placed(

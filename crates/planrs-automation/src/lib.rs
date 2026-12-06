@@ -3866,6 +3866,39 @@ mod rules_tests {
         );
     }
 
+    // DR-0074 decision 9 (decision 7 of its delivery plan): a rule's
+    // document's and a header's problems name values as the writer knows
+    // them, never by their ids.
+    #[test]
+    fn a_rules_problems_name_values_by_their_labels() {
+        use dsl::document::{check_rule_document_with, import};
+        use dsl::header::{HeaderContext, check_header_with};
+        let status = name_of(&property(STATUS));
+        let labels = BTreeMap::from([(status.clone(), "Status".to_owned())]);
+        let env = dsl::Env::from([(status.clone(), dsl::Type::String)]);
+        let catalog = plugins::PluginCatalog::default();
+        let document = import(&format!("old({status}) != {status}"), None).unwrap();
+        let found = check_rule_document_with(
+            &document,
+            (None, &env, None),
+            &catalog,
+            &dsl::scope::Rule::default(),
+            &labels,
+        );
+        assert!(!found.diagnostics.is_empty());
+        assert!(found.diagnostics.iter().all(|diagnostic| !diagnostic.message.contains("v_")));
+        assert!(found.diagnostics.iter().any(|diagnostic| diagnostic.message.contains("Status")));
+        let header = import(&format!("{status}.added"), None).unwrap();
+        let context = HeaderContext {
+            env: &env,
+            page: DOC,
+            now: 0,
+        };
+        let read = check_header_with(&header, context, &labels);
+        assert!(read.header.is_none());
+        assert!(read.diagnostics.iter().all(|diagnostic| !diagnostic.message.contains("v_")));
+    }
+
     // FR-AUTO-208, FR-AUTO-215, FR-AUTO-002
     #[test]
     fn a_rule_not_understood_is_newer_or_damaged_and_never_read() {

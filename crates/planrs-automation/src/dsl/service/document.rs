@@ -1491,6 +1491,37 @@ pub fn check_rule_document(
     check_in(document, item, env, expected, catalog, Some(rule))
 }
 
+/// [`check_rule_document`], each message of its final problems naming
+/// values and columns as the writer knows them (`labels`, DR-0074
+/// decision 9, decision 7 of its delivery plan).
+#[must_use]
+pub fn check_rule_document_with(
+    document: &Expression,
+    (item, env, expected): (Option<&str>, &Env, Option<&Type>),
+    catalog: &PluginCatalog,
+    rule: &Rule,
+    labels: &Labels,
+) -> DocumentCheck {
+    let checked = check_rule_document(document, item, env, expected, catalog, rule);
+    DocumentCheck {
+        diagnostics: labelled_diagnostics(checked.diagnostics, labels),
+        ..checked
+    }
+}
+
+/// `diagnostics`, each message naming values and columns by `labels`
+/// ([`labelled`]).
+#[must_use]
+pub fn labelled_diagnostics(diagnostics: Vec<Diagnostic>, labels: &Labels) -> Vec<Diagnostic> {
+    diagnostics
+        .into_iter()
+        .map(|diagnostic| Diagnostic {
+            message: labelled(&diagnostic.message, labels),
+            ..diagnostic
+        })
+        .collect()
+}
+
 /// [`check_document`], in `rule` when given.
 fn check_in(
     document: &Expression,
