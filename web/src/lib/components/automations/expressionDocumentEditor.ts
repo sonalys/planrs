@@ -1,0 +1,375 @@
+/**
+ * The expression field's editor on documents (DR-0074 decision 7): a Tiptap
+ * editor of the format's schema (`expressionSchema.ts`) whose document is
+ * the expression. The core converts and checks it, one call a change: the
+ * field hands its JSON and gets the stored XML, the problems in positions,
+ * and the canonical document when it differs, which replaces the field's in
+ * the same undo step, so the positions the core gives are always those of
+ * the document shown. The field keeps no offset map and reads no Rhai.
+ *
+ * Every Tiptap import of the field is in this module and the schema's,
+ * which the field loads when it first mounts.
+ */
+import { Editor, Extension } from '@tiptap/core'
+import { history, redo, undo } from '@tiptap/pm/history'
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { type EditorState, Plugin, PluginKey, TextSelection, type Transaction } from '@tiptap/pm/state'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import {
+  checkExpressionDoc,
+  type ExpressionContext,
+  type ExpressionDocumentCheck,
+  type ExpressionPmNode,
+} from '@/lib/api/wasm'
+import type { Diagnostic } from '@/lib/models/automations'
+import { type ExpressionNames, expressionExtensions } from './expressionSchema'
+
+export interface ExpressionDocumentEditorOptions {
+  element: HTMLElement
+  /** The document shown first, as the core reads it from the stored XML. */
+  doc: ExpressionPmNode
+  /** The language service's context now: types, item, and labels. */
+  context: () => ExpressionContext
+  /** The names the nodes are drawn with now. */
+  names: () => ExpressionNames
+  /** After each change of the document by the writer. */
+  onChange: () => void
+  /** The caret moved with no change of the document. */
+  onSelect: () => void
+  /**
+   * A key pressed in the field, before the editor's own handling; true when
+   * the field took it (and prevented what it does by default).
+   */
+  onKeyDown: (event: KeyboardEvent) => boolean
+  onBlur: () => void
+}
+
+/** The attributes the field sets on the editable element. */
+export type ExpressionAttributes = Record<string, string | undefined>
+
+/** What the field says of its document: the check's problems, in positions. */
+export interface ExpressionFindings {
+  /** The stored XML of the document shown; null when the core read none. */
+  xml: string | null
+  diagnostics: Diagnostic[]
+  /** The check's answer, when the core read the document. */
+  check: ExpressionDocumentCheck | null
+}
+
+export interface ExpressionDocumentEditor {
+  /** The Tiptap editor, for tests. */
+  readonly editor: Editor
+  /** The field's ProseMirror JSON. */
+  doc(): ExpressionPmNode
+  /** What the last check of the document shown found. */
+  findings(): ExpressionFindings
+  /** Shows `doc`, unless it is the document shown; not undoable. */
+  setDoc(doc: ExpressionPmNode): void
+  /** Checks the document again (the context changed); not undoable. */
+  recheck(): void
+  /** The caret's position. */
+  caret(): number
+  /** Draws each node with the current names. */
+  redraw(): void
+  setAttributes(attributes: ExpressionAttributes): void
+  focus(): void
+  destroy(): void
+}
+
+/** A transaction that sets the document from outside: no `onChange`. */
+const EXTERNAL = 'expressionExternal'
+
+interface CheckState {
+  findings: ExpressionFindings
+  decorations: DecorationSet
+}
+
+const checkKey = new PluginKey<CheckState>('expressionCheck')
+/** The canonical document replacing the field's: its check is the last one. */
+const canonicalKey = new PluginKey('expressionCanonical')
+/** Check again, or draw the last check again (after a composition). */
+const recheckKey = new PluginKey<'check' | 'draw'>('expressionRecheck')
+
+/** The position past the field's content: where an error at the end is. */
+export function contentEnd(doc: ProseMirrorNode): number {
+  // The block's content starts at 1 and ends one before its closing edge.
+  return doc.content.size - 1
+}
+
+/** Whether a diagnostic is the whole field's (a limit, `0..0`). */
+export function isWholeField(diagnostic: Diagnostic): boolean {
+  return diagnostic.from === 0 && diagnostic.to === 0
+}
+
+/** The check of `doc`: one call of the core. */
+function runCheck(doc: ProseMirrorNode, context: ExpressionContext): ExpressionFindings {
+  const answer = checkExpressionDoc(doc.toJSON() as ExpressionPmNode, context)
+  if ('error' in answer) {
+    const message =
+      answer.error === 'tooLarge'
+        ? 'This expression is too long to read.'
+        : answer.error === 'itemName'
+          ? 'This For each’s item name cannot be read.'
+          : 'This expression cannot be read.'
+    return {
+      xml: null,
+      diagnostics: [{ from: 0, to: 0, severity: 'error', message }],
+      check: null,
+    }
+  }
+  return { xml: answer.xml, diagnostics: answer.diagnostics, check: answer }
+}
+
+/**
+ * Decorations for `diagnostics` (positions of `doc`), never colour alone
+ * (a wavy or dotted line, and the message below the field): a node whole
+ * when the range covers it, the characters of text otherwise, both when it
+ * spans both (decision 7). A problem of no width marks the character after
+ * it, or the field's end with a mark of its own; a limit (`0..0`) is the
+ * whole field's, drawn on the editor itself (see `rootAttributes`).
+ */
+export function diagnosticDecorations(
+  doc: ProseMirrorNode,
+  diagnostics: readonly Diagnostic[],
+): DecorationSet {
+  const end = contentEnd(doc)
+  const decorations: Decoration[] = []
+  // Warnings first, so an error over the same place is the class read last.
+  const ordered = [...diagnostics].sort((left, right) =>
+    left.severity === right.severity ? 0 : left.severity === 'warning' ? -1 : 1,
+  )
+  for (const diagnostic of ordered) {
+    if (isWholeField(diagnostic)) continue
+    const attrs = { class: `expression-mark expression-mark-${diagnostic.severity}` }
+    const from = Math.max(0, Math.min(diagnostic.from, end))
+    let to = Math.max(from, Math.min(diagnostic.to, doc.content.size))
+    if (from === to) {
+      if (from >= end) {
+        // Something is missing at the end: a mark there, with no text.
+        decorations.push(
+          Decoration.widget(end, () => {
+            const mark = document.createElement('span')
+            mark.className = `expression-end-mark ${attrs.class}`
+            mark.setAttribute('aria-hidden', 'true')
+            return mark
+          }, { side: -1, key: `end-${diagnostic.severity}` }),
+        )
+        continue
+      }
+      to = from + 1
+    }
+    doc.nodesBetween(from, to, (node, pos) => {
+      if (node.isText) {
+        const start = Math.max(pos, from)
+        const stop = Math.min(pos + node.nodeSize, to)
+        if (start < stop) decorations.push(Decoration.inline(start, stop, attrs))
+        return false
+      }
+      const whole = from <= pos && pos + node.nodeSize <= to
+      if (whole && (node.isInline || node.type.name === 'template')) {
+        decorations.push(Decoration.node(pos, pos + node.nodeSize, attrs))
+        return false
+      }
+      return true
+    })
+  }
+  return DecorationSet.create(doc, decorations)
+}
+
+/** The editor's own classes: empty, and wrong as a whole. */
+function rootAttributes(state: EditorState): Record<string, string> {
+  const classes = ['expression-text']
+  if (state.doc.firstChild?.childCount === 0) classes.push('is-empty')
+  const findings = checkKey.getState(state)?.findings
+  if (findings?.diagnostics.some((entry) => isWholeField(entry) && entry.severity === 'error'))
+    classes.push('expression-whole-error')
+  return { class: classes.join(' ') }
+}
+
+export function createExpressionDocumentEditor(
+  options: ExpressionDocumentEditorOptions,
+): ExpressionDocumentEditor {
+  const drawn = new Set<() => void>()
+  let composing = false
+
+  const findingsOf = (state: EditorState, findings: ExpressionFindings): CheckState => ({
+    findings,
+    decorations: diagnosticDecorations(state.doc, findings.diagnostics),
+  })
+
+  const ExpressionChecking = Extension.create({
+    name: 'expressionChecking',
+    priority: 1000,
+    addKeyboardShortcuts() {
+      const newline = (): boolean => {
+        const { state, view } = this.editor
+        view.dispatch(state.tr.insertText('\n').scrollIntoView())
+        return true
+      }
+      return {
+        // An expression and a text value may run over lines.
+        Enter: newline,
+        'Shift-Enter': newline,
+        'Mod-z': () => undo(this.editor.state, this.editor.view.dispatch),
+        'Mod-y': () => redo(this.editor.state, this.editor.view.dispatch),
+        'Shift-Mod-z': () => redo(this.editor.state, this.editor.view.dispatch),
+      }
+    },
+    addProseMirrorPlugins() {
+      return [
+        history(),
+        new Plugin<CheckState>({
+          key: checkKey,
+          state: {
+            init: (_config, state) => findingsOf(state, runCheck(state.doc, options.context())),
+            apply: (tr, previous, _old, next) => {
+              // The canonical document the last check gave: that check's
+              // positions are this document's.
+              if (tr.getMeta(canonicalKey)) {
+                const findings = previous.findings.check
+                  ? {
+                      ...previous.findings,
+                      check: { ...previous.findings.check, canonical: null },
+                    }
+                  : previous.findings
+                return findingsOf(next, findings)
+              }
+              const recheck = tr.getMeta(recheckKey) as 'check' | 'draw' | undefined
+              if (!tr.docChanged && !recheck) {
+                return {
+                  findings: previous.findings,
+                  decorations: previous.decorations.map(tr.mapping, tr.doc),
+                }
+              }
+              const findings =
+                recheck === 'draw' ? previous.findings : runCheck(next.doc, options.context())
+              // While an input method composes, nothing is redrawn under it:
+              // the marks follow the text, and are drawn once it is done.
+              if (composing && recheck !== 'draw') {
+                return { findings, decorations: previous.decorations.map(tr.mapping, tr.doc) }
+              }
+              // A document the core canonicalizes is replaced first; its
+              // marks are drawn then.
+              if (findings.check?.canonical) return { findings, decorations: DecorationSet.empty }
+              return findingsOf(next, findings)
+            },
+          },
+          appendTransaction: (_transactions, _old, state) => {
+            const canonical = checkKey.getState(state)?.findings.check?.canonical
+            if (!canonical || composing) return null
+            return replaceWithCanonical(state, canonical)
+          },
+          props: {
+            decorations: (state) => checkKey.getState(state)?.decorations,
+            attributes: rootAttributes,
+          },
+        }),
+      ]
+    },
+  })
+
+  /**
+   * The canonical document in place of the field's, in the transaction
+   * appended to the change (one undo step with it), the caret kept where
+   * it was, as near as the canonical document allows.
+   */
+  function replaceWithCanonical(state: EditorState, canonical: ExpressionPmNode): Transaction {
+    const doc = state.schema.nodeFromJSON(canonical)
+    const { head } = state.selection
+    const tr = state.tr.replaceWith(0, state.doc.content.size, doc.content)
+    const at = Math.min(Math.max(head, 1), tr.doc.content.size - 1)
+    tr.setSelection(TextSelection.near(tr.doc.resolve(at)))
+    tr.setMeta(canonicalKey, true)
+    return tr
+  }
+
+  const editor: Editor = new Editor({
+    element: options.element,
+    extensions: [
+      ...expressionExtensions({ names: options.names, drawn }),
+      ExpressionChecking,
+    ],
+    content: options.doc,
+    enableInputRules: false,
+    enablePasteRules: false,
+    editorProps: {
+      handleDOMEvents: {
+        keydown: (_view, event) => {
+          if (options.onKeyDown(event)) return true
+          // Escape is no key of the field's: leave it, not prevented, to
+          // the page or the dialog around it.
+          return event.key === 'Escape'
+        },
+        compositionstart: () => {
+          composing = true
+          return false
+        },
+        compositionend: (view) => {
+          composing = false
+          // What a composition changed is checked already; it is drawn,
+          // and canonicalized, once the input method is done.
+          queueMicrotask(() => {
+            if (editor.isDestroyed || view.composing) return
+            const { state } = view
+            const canonical = checkKey.getState(state)?.findings.check?.canonical
+            view.dispatch(
+              canonical
+                ? replaceWithCanonical(state, canonical)
+                : state.tr.setMeta(recheckKey, 'draw').setMeta('addToHistory', false),
+            )
+          })
+          return false
+        },
+      },
+    },
+    onUpdate: ({ transaction }) => {
+      if (transaction.getMeta(EXTERNAL)) return
+      options.onChange()
+    },
+    onSelectionUpdate: ({ transaction }) => {
+      if (!transaction.docChanged) options.onSelect()
+    },
+    onBlur: () => options.onBlur(),
+  })
+
+  return {
+    editor,
+    doc: () => editor.state.doc.toJSON() as ExpressionPmNode,
+    findings: () =>
+      checkKey.getState(editor.state)?.findings ?? { xml: null, diagnostics: [], check: null },
+    setDoc(next) {
+      const { state, view } = editor
+      const doc = state.schema.nodeFromJSON(next)
+      if (doc.eq(state.doc)) return
+      view.dispatch(
+        state.tr
+          .replaceWith(0, state.doc.content.size, doc.content)
+          .setMeta('addToHistory', false)
+          .setMeta(EXTERNAL, true),
+      )
+    },
+    recheck() {
+      if (editor.isDestroyed) return
+      const { state, view } = editor
+      view.dispatch(state.tr.setMeta(recheckKey, 'check').setMeta('addToHistory', false))
+    },
+    caret: () => editor.state.selection.head,
+    redraw() {
+      for (const draw of drawn) draw()
+    },
+    setAttributes(attributes) {
+      if (editor.isDestroyed) return
+      const defined: Record<string, string> = {}
+      for (const [name, entry] of Object.entries(attributes))
+        if (entry !== undefined) defined[name] = entry
+      editor.view.setProps({ attributes: defined })
+    },
+    focus() {
+      editor.view.focus()
+    },
+    destroy() {
+      drawn.clear()
+      editor.destroy()
+    },
+  }
+}

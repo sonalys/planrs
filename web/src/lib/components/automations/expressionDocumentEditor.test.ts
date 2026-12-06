@@ -1,0 +1,140 @@
+// DR-0074 decision 7 (package E3): the field's editor on documents. One
+// check of the core a change; the canonical document replacing the field's
+// in the same undo step; problems drawn where they come from (FR-AUTO-210):
+// a node whole, the characters of text, the whole field for a limit, the
+// field's end for what is missing there.
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { undo } from '@tiptap/pm/history'
+import { TextSelection } from '@tiptap/pm/state'
+import * as wasm from '@/lib/api/wasm'
+import type { ExpressionContext, ExpressionPmNode } from '@/lib/api/wasm'
+import {
+  createExpressionDocumentEditor,
+  type ExpressionDocumentEditor,
+} from './expressionDocumentEditor'
+import { NO_NAMES } from './expressionSchema'
+
+vi.mock('@/lib/api/wasm', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api/wasm')>()
+  return { ...actual, checkExpressionDoc: vi.fn(actual.checkExpressionDoc) }
+})
+
+const DOC = '0190a000-0000-7000-8000-00000000d0c1'
+const STATUS = '0190a000-0000-7000-8000-00000000a001'
+const NAME = `v_${DOC.replaceAll('-', '_')}_prop_${STATUS.replaceAll('-', '_')}`
+const VALUE: ExpressionPmNode = {
+  type: 'value',
+  attrs: { block: null, column: null, doc: DOC, field: null, of: null, property: STATUS, row: null },
+}
+
+const text = (value: string): ExpressionPmNode => ({ type: 'text', text: value })
+const paragraph = (...content: ExpressionPmNode[]): ExpressionPmNode => ({
+  type: 'doc',
+  content: [content.length ? { type: 'paragraph', content } : { type: 'paragraph' }],
+})
+const template = (...content: ExpressionPmNode[]): ExpressionPmNode => ({
+  type: 'doc',
+  content: [{ type: 'template', content }],
+})
+
+let context: ExpressionContext
+let field: ExpressionDocumentEditor | null = null
+
+function mount(doc: ExpressionPmNode, onChange = (): void => {}): ExpressionDocumentEditor {
+  const element = document.createElement('div')
+  document.body.append(element)
+  field = createExpressionDocumentEditor({
+    element,
+    doc,
+    context: () => context,
+    names: () => NO_NAMES,
+    onChange,
+    onSelect: () => {},
+    onKeyDown: () => false,
+    onBlur: () => {},
+  })
+  return field
+}
+
+beforeAll(async () => {
+  await wasm.initWasm()
+})
+
+afterEach(() => {
+  field?.destroy()
+  field = null
+  document.body.innerHTML = ''
+  vi.mocked(wasm.checkExpressionDoc).mockClear()
+  context = { env: { [NAME]: { type: 'string' } }, expected: null, item: '', labels: {} }
+})
+
+context = { env: { [NAME]: { type: 'string' } }, expected: null, item: '', labels: {} }
+
+describe('the expression field on documents (DR-0074 E3)', () => {
+  it('checks once a change, and gives the stored XML', () => {
+    const changes: string[] = []
+    const editor = mount(paragraph(VALUE, text(' == "a"')), () => {
+      changes.push(editor.findings().xml ?? '')
+    })
+    vi.mocked(wasm.checkExpressionDoc).mockClear()
+    const { view } = editor.editor
+    view.dispatch(view.state.tr.insertText('b', 8))
+    expect(wasm.checkExpressionDoc).toHaveBeenCalledTimes(1)
+    expect(changes).toEqual([
+      `<expression v="1"><value doc="${DOC}" property="${STATUS}"/> == &quot;ab&quot;</expression>`,
+    ])
+    // The caret moving checks nothing.
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 3)))
+    expect(wasm.checkExpressionDoc).toHaveBeenCalledTimes(1)
+  })
+
+  it('replaces the document with the canonical one in the same undo step', () => {
+    const editor = mount(template(text('a')))
+    const { view } = editor.editor
+    const { schema } = view.state
+    // A `code` holding one value is that value (decision 2).
+    const code = schema.nodes.code.create(null, schema.nodeFromJSON(VALUE))
+    vi.mocked(wasm.checkExpressionDoc).mockClear()
+    view.dispatch(view.state.tr.insert(2, code))
+    expect(wasm.checkExpressionDoc).toHaveBeenCalledTimes(1)
+    expect(editor.doc()).toEqual(template(text('a'), VALUE))
+    expect(editor.findings().check?.canonical).toBeNull()
+    undo(view.state, view.dispatch)
+    expect(editor.doc()).toEqual(template(text('a')))
+  })
+
+  it('marks a problem on a node whole and on the characters of text (FR-AUTO-210)', () => {
+    context = { ...context, expected: { type: 'integer' } }
+    const editor = mount(paragraph(VALUE, text(' * 2')))
+    // 1–6: the node and " * 2".
+    expect(editor.findings().diagnostics).toMatchObject([{ from: 1, to: 6, severity: 'error' }])
+    const root = editor.editor.view.dom
+    const chip = root.querySelector('[data-expression="value"]')
+    expect(chip?.classList.contains('expression-mark-error')).toBe(true)
+    const marked = [...root.querySelectorAll('span.expression-mark-error:not([data-expression])')]
+    expect(marked.map((span) => span.textContent).join('')).toBe(' * 2')
+  })
+
+  it('marks what is missing at the end, and a limit on the whole field', () => {
+    const editor = mount(paragraph(text('1 +')))
+    expect(editor.findings().diagnostics).toMatchObject([{ from: 4, to: 4 }])
+    const end = editor.editor.view.dom.querySelector('.expression-end-mark')
+    expect(end?.getAttribute('aria-hidden')).toBe('true')
+    editor.destroy()
+    const many = Array.from({ length: 65 }, (_, index) => (index ? [text('+'), VALUE] : [VALUE])).flat()
+    const over = mount(paragraph(...many))
+    expect(over.findings().diagnostics).toMatchObject([{ from: 0, to: 0 }])
+    expect(over.findings().check?.values).toEqual([])
+    expect(over.editor.view.dom.classList.contains('expression-whole-error')).toBe(true)
+    expect(over.editor.view.dom.querySelector('.expression-mark')).toBeNull()
+  })
+
+  it('shows a document set from outside without a change or an undo step', () => {
+    const changed = vi.fn()
+    const editor = mount(paragraph(text('1')), changed)
+    editor.setDoc(paragraph(text('2')))
+    expect(editor.doc()).toEqual(paragraph(text('2')))
+    expect(changed).not.toHaveBeenCalled()
+    expect(undo(editor.editor.view.state)).toBe(false)
+  })
+})
