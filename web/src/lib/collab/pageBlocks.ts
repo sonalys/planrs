@@ -406,6 +406,13 @@ export interface NewPageBlock {
   block: object
   parent?: string | null
   before?: string | null
+  /**
+   * DR-0068 5d-1: an entry's label as its XML text form
+   * (`readLabelRichText`), which the core's add writes over the entry's
+   * label in `text:labels` while `labelsInRoot()` holds: how an undo puts
+   * a label back with its formatting. Only the core reads it.
+   */
+  label?: string
 }
 
 /**

@@ -431,14 +431,8 @@ pub(crate) fn write_edits(
 
 /// Makes the unit hold `tree` (as the format reads it): the edits of
 /// [`diff_rich`] against the unit as stored, written as
-/// [`write_edits`] writes them.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no writer replaces a tree until DR-0068 package 4 (Repair)"
-    )
-)]
+/// [`write_edits`] writes them: how an entry's label is put back with its
+/// formatting (DR-0068 5d-1).
 pub(crate) fn write_tree(
     txn: &mut TransactionMut<'_>,
     unit: &Unit,
