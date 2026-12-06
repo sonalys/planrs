@@ -411,7 +411,9 @@ mod tests {
     }
 
     // DR-0074 decision 9 (E3): messages name values as the writer knows
-    // them, by the labels the app hands, never by a generated name.
+    // them, by the labels the app hands, never by a generated name; a word
+    // of the message that is a key but no generated name stays as it is
+    // (the P1 review, package P2).
     #[test]
     fn messages_name_values_by_their_labels() {
         let held = paragraph(&json!([
@@ -422,7 +424,7 @@ mod tests {
         let labels = json!({ status_name(): "Status", "nope": "Nope" }).to_string();
         let checked = check(&held, &env, "null", None, &labels).unwrap();
         assert_eq!(
-            checked["diagnostics"][0]["message"], "‘Nope’ is not a value of this automation",
+            checked["diagnostics"][0]["message"], "‘nope’ is not a value of this automation",
             "{checked}"
         );
     }

@@ -4347,7 +4347,13 @@ impl CrdtDocument {
     /// block of another page: nothing reads or writes through it.
     fn misnamed_block(&self, automation: &planrs_automation::Automation) -> Option<String> {
         use planrs_automation::Handle;
-        let labels = self.labels_for(automation);
+        // A variable of one stored with WHEN, IF, and THEN is named as
+        // written; a value of one with rules by its label.
+        let labels = if automation.rules.is_empty() {
+            BTreeMap::new()
+        } else {
+            self.labels_for(automation)
+        };
         let label = |variable: &str, handle: &Handle| {
             handle
                 .label()
