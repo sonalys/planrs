@@ -1711,7 +1711,13 @@ pub type Labels = BTreeMap<String, String>;
 /// `text` (a problem's message, a completion's words) with each generated
 /// name in it written as the writer knows it (DR-0074 decision 9): its
 /// label, or, for a value or a column `labels` does not hold, "a missing
-/// value" or "a missing column", never its ids. One pass over `text`.
+/// value" or "a missing column", never its ids. Only a generated name is
+/// written so: a word of the message that is a key of `labels` but no
+/// generated name (`is`, `value`) stays as it is. A generated name joined
+/// to more name characters (`<name>_x`, as a hidden name of a run is
+/// built) is written as its label and the rest, the rest left out when it
+/// holds what may be an id (eight hex digits in a row). One pass over
+/// `text`.
 #[must_use]
 pub fn labelled(text: &str, labels: &Labels) -> String {
     let mut out = String::with_capacity(text.len());
@@ -1720,17 +1726,62 @@ pub fn labelled(text: &str, labels: &Labels) -> String {
         let (before, from) = rest.split_at(start);
         out.push_str(before);
         let end = from.find(|c: char| !is_name_char(c)).unwrap_or(from.len());
-        let (name, after) = from.split_at(end);
-        match labels.get(name) {
-            Some(label) => out.push_str(label),
-            None if value_chip(name).is_some() => out.push_str("a missing value"),
-            None if column_chip(name).is_some() => out.push_str("a missing column"),
-            None => out.push_str(name),
+        let (word, after) = from.split_at(end);
+        match generated_prefix(word) {
+            Some((name, missing)) => {
+                out.push_str(labels.get(name).map_or(missing, String::as_str));
+                let suffix = &word[name.len()..];
+                if !holds_id(suffix) {
+                    out.push_str(suffix);
+                }
+            }
+            None => out.push_str(word),
         }
         rest = after;
     }
     out.push_str(rest);
     out
+}
+
+/// The lengths a generated name of ids may have: a cell's, a row's, a
+/// property's, a block's, and a column's. A block's field's name runs to
+/// the end of its word, so it is a word whole or nothing.
+const GENERATED_LENGTHS: [usize; 5] = [161, 120, 80, 79, 42];
+
+/// The generated name `word` is or starts with, and how a missing one is
+/// told; none when it is no generated name and starts with none.
+fn generated_prefix(word: &str) -> Option<(&str, &'static str)> {
+    let told = |name: &str| {
+        if value_chip(name).is_some() {
+            Some("a missing value")
+        } else if column_chip(name).is_some() {
+            Some("a missing column")
+        } else {
+            None
+        }
+    };
+    if !word.starts_with("v_") {
+        return None;
+    }
+    if let Some(missing) = told(word) {
+        return Some((word, missing));
+    }
+    GENERATED_LENGTHS.into_iter().find_map(|length| {
+        let name = word.get(..length)?;
+        told(name).map(|missing| (name, missing))
+    })
+}
+
+/// Whether `text` holds what may be an id: eight hex digits in a row.
+fn holds_id(text: &str) -> bool {
+    let mut run = 0;
+    for c in text.chars() {
+        run = if c.is_ascii_hexdigit() { run + 1 } else { 0 };
+        if run >= 8 {
+            return true;
+        }
+    }
+    false
 }
 
 /// A run's failure, at its place in the document (DR-0074 decision 9,
@@ -3308,6 +3359,33 @@ mod tests {
             "a missing value and x.a missing column"
         );
         assert_eq!(labelled("a_b + 1", &labels), "a_b + 1");
+        // Only a generated name is written by its label: a key that is a
+        // word of the message is left alone (the P1 review's finding).
+        let words = Labels::from([
+            ("is".to_owned(), "WRONG".to_owned()),
+            ("value".to_owned(), "WRONG".to_owned()),
+            (name(STATUS), "Status".to_owned()),
+        ]);
+        assert_eq!(
+            labelled(&format!("{} is no value", name(STATUS)), &words),
+            "Status is no value"
+        );
+        // A generated name joined to a suffix never prints its ids.
+        assert_eq!(
+            labelled(&format!("{}_old is unknown", name(STATUS)), &labels),
+            "Status_old is unknown"
+        );
+        assert_eq!(
+            labelled(&format!("{}{} is unknown", name(STATUS), name(NOTES)), &labels),
+            "Status is unknown"
+        );
+        assert_eq!(
+            labelled(&format!("{}_x and {}", name(NOTES), column_rhai()), &labels),
+            "a missing value_x and a missing column"
+        );
+        let joined = labelled(&format!("{}_old", column_rhai()), &labels);
+        assert_eq!(joined, "a missing column_old");
+        assert!(!labelled(&format!("{}{}", name(NOTES), name(STATUS)), &labels).contains("0190"));
     }
 
     // DR-0074 decision 5 (E3): a completion counts the limits first, and
