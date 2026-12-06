@@ -12,7 +12,7 @@
  */
 import { Editor, Extension } from '@tiptap/core'
 import { history, redo, undo } from '@tiptap/pm/history'
-import type { Fragment, Node as ProseMirrorNode } from '@tiptap/pm/model'
+import { Fragment, type Node as ProseMirrorNode, type Schema, Slice } from '@tiptap/pm/model'
 import { type EditorState, Plugin, PluginKey, TextSelection, type Transaction } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import {
@@ -46,6 +46,8 @@ export interface ExpressionDocumentEditorOptions {
    */
   onKeyDown: (event: KeyboardEvent) => boolean
   onBlur: () => void
+  /** A paste refused, and why (FR-AUTO-220): nothing was changed. */
+  onRefused: (message: string) => void
 }
 
 /** The attributes the field sets on the editable element. */
@@ -294,6 +296,67 @@ export function liftedInput(
   return tr
 }
 
+/** Line breaks as a clipboard may write them, as the field writes them. */
+function droppedText(text: string): string {
+  return text.replace(/\r\n?/g, '\n')
+}
+
+/**
+ * A slice of the field as a document of its own: its block (a paragraph or
+ * a template) whole, or its inline content in a block of `blockType`.
+ */
+export function sliceDocument(slice: Slice, blockType: string): ExpressionPmNode {
+  const first = slice.content.firstChild
+  if (first?.isBlock) return { type: 'doc', content: [first.toJSON() as ExpressionPmNode] }
+  const content = slice.content.toJSON() as ExpressionPmNode[] | null
+  return { type: 'doc', content: [content ? { type: blockType, content } : { type: blockType }] }
+}
+
+/** Whether clipboard HTML is a fragment copied from an expression field. */
+function isExpressionFragment(html: string): boolean {
+  return html.includes('data-pm-slice') && html.includes('data-expression=')
+}
+
+/**
+ * What pasted plain text inserts where the selection is (DR-0074 decision
+ * 6): in code, the text read as Rhai once, each spelled node lifted
+ * (FR-AUTO-209); in a text value's text, the text as it is. Text holding a
+ * character XML forbids, or too long, is refused before anything is read
+ * (FR-AUTO-220): `{ refused }`, and nothing changes.
+ */
+export function pastedText(
+  state: EditorState,
+  text: string,
+  item: string,
+): { slice: Slice } | { refused: string } {
+  const inTemplate = state.selection.$from.parent.type.name === 'template'
+  const imported = importExpressionText(text, item, inTemplate)
+  if ('error' in imported) {
+    return {
+      refused:
+        imported.error === 'forbidden'
+          ? imported.message
+          : imported.error === 'tooLarge'
+            ? 'The text is too long to paste into an expression: nothing was pasted.'
+            : 'This For each’s item name cannot be read: nothing was pasted.',
+    }
+  }
+  if (inTemplate) return { slice: new Slice(Fragment.from(text ? state.schema.text(text) : []), 0, 0) }
+  const content = 'doc' in imported ? state.schema.nodeFromJSON(imported.doc).firstChild?.content : null
+  return { slice: new Slice(content ?? Fragment.empty, 0, 0) }
+}
+
+/** The Rhai a slice generates, as copying writes it (decision 7). */
+export function copiedRhai(schema: Schema, slice: Slice, blockType: string, item: string): string {
+  const doc = sliceDocument(slice, blockType)
+  try {
+    schema.nodeFromJSON(doc).check()
+  } catch {
+    return slice.content.textBetween(0, slice.content.size, '\n')
+  }
+  return expressionRhaiOf(doc, item) ?? slice.content.textBetween(0, slice.content.size, '\n')
+}
+
 export function createExpressionDocumentEditor(
   options: ExpressionDocumentEditorOptions,
 ): ExpressionDocumentEditor {
@@ -409,6 +472,51 @@ export function createExpressionDocumentEditor(
         const tr = liftedInput(view.state, from, to, text, options.context().item)
         if (!tr) return false
         view.dispatch(tr.scrollIntoView())
+        return true
+      },
+      // Copying writes the selection's Rhai as plain text, and its fragment
+      // (ProseMirror's HTML of the format's nodes) for planrs.
+      clipboardTextSerializer: (slice, view) =>
+        copiedRhai(
+          view.state.schema,
+          slice,
+          view.state.doc.firstChild?.type.name ?? 'paragraph',
+          options.context().item,
+        ),
+      // FR-AUTO-219: a fragment copied from a field pastes as its nodes,
+      // as they were copied (ProseMirror reads its HTML by the schema);
+      // FR-AUTO-209, FR-AUTO-220: plain text is imported, or refused.
+      handlePaste: (view, event) => {
+        const html = event.clipboardData?.getData('text/html') ?? ''
+        if (isExpressionFragment(html)) return false
+        const text = droppedText(event.clipboardData?.getData('text/plain') ?? '')
+        if (text === '') return true
+        const pasted = pastedText(view.state, text, options.context().item)
+        if ('refused' in pasted) {
+          options.onRefused(pasted.refused)
+          return true
+        }
+        view.dispatch(view.state.tr.replaceSelection(pasted.slice).scrollIntoView())
+        return true
+      },
+      // Text dropped from elsewhere is read as pasted text is; what is moved
+      // inside the field stays as it is.
+      handleDrop: (view, event, _slice, moved) => {
+        if (moved) return false
+        const html = event.dataTransfer?.getData('text/html') ?? ''
+        if (isExpressionFragment(html)) return false
+        const text = droppedText(event.dataTransfer?.getData('text/plain') ?? '')
+        const at = view.posAtCoords({ left: event.clientX, top: event.clientY })
+        if (text === '' || !at) return true
+        const pos = Math.min(Math.max(at.pos, 1), view.state.doc.content.size - 1)
+        const placed = view.state.tr.setSelection(TextSelection.create(view.state.doc, pos))
+        const pasted = pastedText(view.state.apply(placed), text, options.context().item)
+        if ('refused' in pasted) {
+          options.onRefused(pasted.refused)
+          return true
+        }
+        view.dispatch(placed.replaceSelection(pasted.slice).scrollIntoView())
+        view.focus()
         return true
       },
       handleDOMEvents: {

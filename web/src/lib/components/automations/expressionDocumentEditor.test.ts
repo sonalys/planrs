@@ -39,6 +39,7 @@ const template = (...content: ExpressionPmNode[]): ExpressionPmNode => ({
 
 let context: ExpressionContext
 let field: ExpressionDocumentEditor | null = null
+let refused: string[] = []
 
 function mount(doc: ExpressionPmNode, onChange = (): void => {}): ExpressionDocumentEditor {
   const element = document.createElement('div')
@@ -52,6 +53,7 @@ function mount(doc: ExpressionPmNode, onChange = (): void => {}): ExpressionDocu
     onSelect: () => {},
     onKeyDown: () => false,
     onBlur: () => {},
+    onRefused: (message) => refused.push(message),
   })
   return field
 }
@@ -65,6 +67,7 @@ afterEach(() => {
   field = null
   document.body.innerHTML = ''
   vi.mocked(wasm.checkExpressionDoc).mockClear()
+  refused = []
   context = { env: { [NAME]: { type: 'string' } }, expected: null, item: '', labels: {} }
 })
 
@@ -251,6 +254,66 @@ describe('the expression field on documents (DR-0074 E3)', () => {
       editor.editor.view.dom.dispatchEvent(new CompositionEvent('compositionstart'))
       type(editor, ')')
       expect(editor.doc()).toEqual(paragraph(text(`user("${ANA}")`)))
+    })
+  })
+
+  describe('copy and paste', () => {
+    const OTHER = '0190a000-0000-7000-8000-00000000d0c2'
+
+    /** A paste of `data` (type to text) into the field, as the view hands it. */
+    function paste(editor: ExpressionDocumentEditor, data: Record<string, string>): void {
+      const { view } = editor.editor
+      const event = {
+        clipboardData: { getData: (type: string) => data[type] ?? '' },
+        preventDefault: () => {},
+      } as unknown as ClipboardEvent
+      // As the view pastes: the HTML read by the schema, handed to the
+      // field's `handlePaste` first.
+      if (data['text/html']) view.pasteHTML(data['text/html'], event)
+      else view.pasteText(data['text/plain'] ?? '', event)
+    }
+
+    it('imports pasted Rhai, each spelled node lifted (FR-AUTO-209)', () => {
+      const editor = mount(paragraph())
+      paste(editor, { 'text/plain': `${NAME} != old(${NAME})\r\n&& x` })
+      expect(editor.doc()).toEqual(
+        paragraph(VALUE, text(' != '), { ...VALUE, attrs: { ...VALUE.attrs, of: 'old' } }, text('\n&& x')),
+      )
+    })
+
+    it('pastes text into a text value’s text as it is', () => {
+      const editor = mount(template(text('a')))
+      const { view } = editor.editor
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 2)))
+      paste(editor, { 'text/plain': `"b" ${NAME}` })
+      expect(editor.doc()).toEqual(template(text(`a"b" ${NAME}`)))
+    })
+
+    it('refuses text holding a character XML forbids, and says why (FR-AUTO-220)', () => {
+      const editor = mount(paragraph(text('1')))
+      paste(editor, { 'text/plain': '2 +\u0001 3' })
+      expect(editor.doc()).toEqual(paragraph(text('1')))
+      expect(refused).toEqual([
+        'the text holds a character an expression cannot hold (U+0001): nothing was pasted',
+      ])
+    })
+
+    it('copies the Rhai of the selection, and its fragment as nodes (FR-AUTO-219)', () => {
+      const other: ExpressionPmNode = { ...VALUE, attrs: { ...VALUE.attrs, doc: OTHER } }
+      const source = mount(paragraph(other, text(' == 1')))
+      const { view } = source.editor
+      const slice = view.state.doc.slice(1, 7)
+      const { dom, text: plain } = view.serializeForClipboard(slice)
+      expect(plain).toBe(`v_${OTHER.replaceAll('-', '_')}_prop_${STATUS.replaceAll('-', '_')} == 1`)
+      source.destroy()
+      const target = mount(paragraph(text('x && ')))
+      const end = target.editor.view.state.doc.content.size - 1
+      target.editor.view.dispatch(
+        target.editor.view.state.tr.setSelection(TextSelection.create(target.editor.view.state.doc, end)),
+      )
+      paste(target, { 'text/html': dom.innerHTML, 'text/plain': plain })
+      // The value still names the page it was copied from.
+      expect(target.doc()).toEqual(paragraph(text('x && '), other, text(' == 1')))
     })
   })
 })
