@@ -142,20 +142,27 @@
     loadExpressionDocumentEditor().then(
       ({ createExpressionDocumentEditor }) => {
         if (destroyed || field || !opening) return
-        field = createExpressionDocumentEditor({
-          element,
-          doc: opening,
-          context,
-          names: drawnNames,
-          onChange: handleChange,
-          onSelect: () => refresh(open),
-          onKeyDown: handleKeydown,
-          onBlur: handleBlur,
-          onRefused: (message) => {
-            refusal = message
-            say(message)
-          },
-        })
+        try {
+          field = createExpressionDocumentEditor({
+            element,
+            doc: opening,
+            context,
+            names: drawnNames,
+            onChange: handleChange,
+            onSelect: () => refresh(open),
+            onKeyDown: handleKeydown,
+            onBlur: handleBlur,
+            onRefused: (message) => {
+              refusal = message
+              say(message)
+            },
+          })
+        } catch {
+          // Said as a load that failed, never a blank field.
+          element.replaceChildren()
+          loadFailed = true
+          return
+        }
         findings = field.findings().diagnostics
       },
       () => {

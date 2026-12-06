@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { initWasm } from '@/lib/api/wasm'
+import { expressionXmlFromPm, initWasm } from '@/lib/api/wasm'
 import { userId } from '@/lib/models/ids'
 import type { MentionUser } from '@/lib/models/users'
 import type { LoadedExpressionField } from '@/test/expressionField'
@@ -167,6 +167,29 @@ describe('ExpressionDocumentField (DR-0074 E3)', () => {
     expect(screen.queryByRole('listbox')).toBeNull()
     expect(outside).toHaveBeenCalledTimes(1)
     document.removeEventListener('keydown', outside)
+  })
+
+  it('shows a text value handed by the owner in an editor of its kind (P3a)', async () => {
+    const converted = expressionXmlFromPm({
+      type: 'doc',
+      content: [{ type: 'template', content: [{ type: 'text', text: 'hi' }] }],
+    })
+    if (!('xml' in converted)) throw new Error('no XML')
+    const { rerender } = setup(xml('1'))
+    const before = await loadedExpressionField('If 1')
+    await rerender({ value: converted.xml })
+    const field = await loadedExpressionField('If 1')
+    expect(field).not.toBe(before)
+    expect(field.editor.state.doc.firstChild?.type.name).toBe('template')
+    expect(field.textContent).toBe('hi')
+  })
+
+  it('keeps typing, and storing, when the core cannot read the context (P3a)', async () => {
+    const { onchange } = setup(xml('1'), { labels: { [NAME]: 'x'.repeat(300 * 1024) } })
+    const field = await loadedExpressionField('If 1')
+    await write(field, ' + 2')
+    expect(onchange).toHaveBeenLastCalledWith(xml('1 + 2'))
+    expect(field.textContent).toBe('1 + 2')
   })
 
   it('says a stored expression it does not read, and opens no editor', async () => {

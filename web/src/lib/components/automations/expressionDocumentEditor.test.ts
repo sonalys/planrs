@@ -206,6 +206,22 @@ describe('the expression field on documents (DR-0074 E3)', () => {
     })
   })
 
+  it('keeps typing when the core throws on a context it cannot read (P3a)', () => {
+    // Labels over the core's limit: each call of the core throws.
+    context = { ...context, labels: { [NAME]: 'x'.repeat(300 * 1024) } }
+    expect(() => wasm.checkExpressionDoc(paragraph(text('1')), context)).toThrow()
+    const changes: (string | null)[] = []
+    const editor = mount(paragraph(text('1')), () => changes.push(editor.findings().xml))
+    expect(editor.findings().diagnostics).toMatchObject([{ from: 0, to: 0, severity: 'error' }])
+    const { view } = editor.editor
+    view.dispatch(view.state.tr.insertText(' + 2', 2))
+    // The writer's document is still stored.
+    expect(changes).toEqual(['<expression v="1">1 + 2</expression>'])
+    expect(editor.completions()).toBeNull()
+    view.dispatch(view.state.tr.insertText(' @a', 6))
+    expect(editor.mentionQuery()).toBeNull()
+  })
+
   it('completes at the caret in positions, and writes a completion’s nodes', () => {
     const editor = mount(paragraph(VALUE, text('.le')))
     const { view } = editor.editor

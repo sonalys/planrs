@@ -21,8 +21,10 @@ import {
   type ExpressionCaretPlace,
   type ExpressionContext,
   type ExpressionDocumentCheck,
+  type ExpressionDocumentCompletions,
   type ExpressionPmNode,
   expressionRhaiOf,
+  expressionXmlFromPm,
   importExpressionText,
 } from '@/lib/api/wasm'
 import type { Completion, Diagnostic } from '@/lib/models/automations'
@@ -131,9 +133,38 @@ export function isWholeField(diagnostic: Diagnostic): boolean {
   return diagnostic.from === 0 && diagnostic.to === 0
 }
 
+/**
+ * What the field says when the core throws checking (a context it cannot
+ * read: malformed, or types, expected type, or labels over its limit): the
+ * whole field's problem, the writer's document still stored, and typing
+ * never broken.
+ */
+function uncheckedFindings(doc: ExpressionPmNode): ExpressionFindings {
+  let xml: string | null = null
+  try {
+    const converted = expressionXmlFromPm(doc)
+    if ('xml' in converted) xml = converted.xml
+  } catch {
+    xml = null
+  }
+  return {
+    xml,
+    diagnostics: [
+      { from: 0, to: 0, severity: 'error', message: 'This expression cannot be checked.' },
+    ],
+    check: null,
+  }
+}
+
 /** The check of `doc`: one call of the core. */
 function runCheck(doc: ProseMirrorNode, context: ExpressionContext): ExpressionFindings {
-  const answer = checkExpressionDoc(doc.toJSON() as ExpressionPmNode, context)
+  const json = doc.toJSON() as ExpressionPmNode
+  let answer: ReturnType<typeof checkExpressionDoc>
+  try {
+    answer = checkExpressionDoc(json, context)
+  } catch {
+    return uncheckedFindings(json)
+  }
   if ('error' in answer) {
     const message =
       answer.error === 'tooLarge'
@@ -464,6 +495,19 @@ export function createExpressionDocumentEditor(
     return tr
   }
 
+  /**
+   * What the core completes at `position` of `doc`; null when it read no
+   * document, or threw (a context it cannot read: typing goes on).
+   */
+  function completedAt(doc: ProseMirrorNode, position: number): ExpressionDocumentCompletions | null {
+    try {
+      const answer = completeExpressionDoc(doc.toJSON() as ExpressionPmNode, position, options.context())
+      return 'error' in answer ? null : answer
+    } catch {
+      return null
+    }
+  }
+
   const editor: Editor = new Editor({
     element: options.element,
     extensions: [
@@ -479,7 +523,13 @@ export function createExpressionDocumentEditor(
       // composes, whose text is its own until it is done.
       handleTextInput: (view: EditorView, from, to, text) => {
         if (composing || view.composing) return false
-        const tr = liftedInput(view.state, from, to, text, options.context().item)
+        let tr: Transaction | null = null
+        try {
+          tr = liftedInput(view.state, from, to, text, options.context().item)
+        } catch {
+          // The core threw: the character is typed as it is.
+          tr = null
+        }
         if (!tr) return false
         view.dispatch(tr.scrollIntoView())
         return true
@@ -593,12 +643,8 @@ export function createExpressionDocumentEditor(
     },
     caret: () => editor.state.selection.head,
     completions() {
-      const answer = completeExpressionDoc(
-        editor.state.doc.toJSON() as ExpressionPmNode,
-        editor.state.selection.head,
-        options.context(),
-      )
-      return 'error' in answer ? null : answer
+      const answer = completedAt(editor.state.doc, editor.state.selection.head)
+      return answer ? { place: answer.place, completions: answer.completions } : null
     },
     mentionQuery() {
       const { state } = editor
@@ -609,12 +655,7 @@ export function createExpressionDocumentEditor(
       if (!found) return null
       const from = $head.pos - found[0].length
       // Where the `@` is typed: a user is picked only in code.
-      const answer = completeExpressionDoc(
-        state.doc.toJSON() as ExpressionPmNode,
-        from,
-        options.context(),
-      )
-      if ('error' in answer || answer.place !== 'code') return null
+      if (completedAt(state.doc, from)?.place !== 'code') return null
       return { from, to: $head.pos, query: found[1] ?? '' }
     },
     insertUser(from, to, id) {
