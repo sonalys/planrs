@@ -327,6 +327,12 @@ export function analyzeAutomation(value_json: string, page: string, handles_json
 export function authModel(): string;
 
 /**
+ * DR-0070's name of a table row's field by its column's id
+ * (`v_col_<id>`), which a row's stored handle keys its fields by.
+ */
+export function automationColumnName(id: string): string;
+
+/**
  * The DSL's functions and operators, each `[types in] -> name ->
  * [type out]`, as a JSON array (FR-AUTO-046).
  */
@@ -341,6 +347,14 @@ export function automationFunctions(): string;
  * the server says again.
  */
 export function automationNextRun(automation_json: string, anchor: number | null | undefined, due: number | null | undefined, now: number): string;
+
+/**
+ * DR-0074 package P2b: the table values an automation stored with
+ * rules names, `[{ value, name }]` (see
+ * [`crate::expression::table_values`]): what the device resolves and
+ * stores beside the rules when it saves them.
+ */
+export function automationTableValues(definition_json: string): string;
 
 /**
  * Checks an expression against the types of the names it may use
@@ -581,8 +595,10 @@ export interface InitOutput {
     readonly __wbg_workspacecore_free: (a: number, b: number) => void;
     readonly analyzeAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly authModel: (a: number) => void;
+    readonly automationColumnName: (a: number, b: number, c: number) => void;
     readonly automationFunctions: (a: number) => void;
     readonly automationNextRun: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly automationTableValues: (a: number, b: number, c: number) => void;
     readonly checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly checkExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
     readonly checkRuleExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => void;

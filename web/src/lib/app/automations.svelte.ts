@@ -44,7 +44,7 @@ import { accessState, requireLocalWrite } from './access.svelte'
 import './automationRunner'
 import { connectionState } from './connection.svelte'
 import { noticesState } from './notices.svelte'
-import { automationValuesFor, tellAutomationValues } from './automationHandles'
+import { automationValuesFor, tellAutomationValues, withTables } from './automationHandles'
 import { pageDocumentState, refreshSnapshot, sendPageUpdate } from './pageDocument.svelte'
 import { pushCurrentRoute, routingState } from './routing.svelte'
 
@@ -501,7 +501,7 @@ export function setRulesEditor(on: boolean): void {
  * automation for, so it reads the rest: `withTargetsOnly`).
  */
 export function reportForRules(draft: RulesDraft): AutomationReport {
-  const report = reportFor(automationFromRulesDraft(withTargetsOnly(draft)))
+  const report = reportFor(withTables(automationFromRulesDraft(withTargetsOnly(draft))))
   const unpicked: AutomationProblem[] = untargeted(draft).map(({ rule, index }) => ({
     part: 'action',
     index,
@@ -521,7 +521,7 @@ export function rulesContext(draft: RulesDraft): {
   labels: Record<string, string>
 } {
   const { handles, labels } = automationValuesFor(
-    automationFromRulesDraft(withTargetsOnly(draft)),
+    withTables(automationFromRulesDraft(withTargetsOnly(draft))),
     routingState.selectedId ?? '',
   )
   const env: Record<string, DslType> = {}
@@ -532,7 +532,8 @@ export function rulesContext(draft: RulesDraft): {
 /** Saves a rules draft; the core refuses what does not read (DR-0074 package P3). */
 export function saveRules(draft: RulesDraft): boolean {
   if (draft.name.trim() === '' || reportForRules(draft).problems.length > 0) return false
-  const automation = automationFromRulesDraft(draft)
+  // P2b: a table's values are stored beside the rules, as the page resolves them.
+  const automation = withTables(automationFromRulesDraft(draft))
   const saved = write((crdt) => crdt.setAutomation(draft.id, JSON.stringify(automation)))
   if (saved) {
     unsavedRules.delete(rulesKey(automationsState.pageId, automationsState.creating, draft.id))

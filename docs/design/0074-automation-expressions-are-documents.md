@@ -1209,6 +1209,24 @@ save (a rule reading a table is refused until it is); the editor's own
 component and browser tests and the acceptance of FR-AUTO-193 with them;
 keeping unsaved rules drafts (FR-AUTO-035); `@` users in the rule fields.
 
+## Settled with package P2b (a table's values stored on save)
+
+Landed 2026-12-06 (lead, directly). The rules editor stores the `tables`
+map E4a reads: `automationTableValues` lists the table values (rows,
+cells) an automation's rules name by their generated names, and the web
+fills each from the handle the page's value tree already holds for it
+(`tablesFor`, `withTables` in `automationHandles.ts`), a row's fields
+keyed by their columns (`automationColumnName`, from its table's
+`source.columns`). The editor checks and analyses with the map too, so a
+table's value is typed while it is written and a saved one runs. A value
+the page no longer holds is left out, and the core asks for the automation
+to be saved again. Checked in the running app: a rule setting the page's
+Status to a row's Status cell when Visibility changes saved and ran.
+
+Still open from P2b: an item's hidden old field (`__old`) is seen by `==`,
+`unique`, `has`, and a map's text; the web's lookup of another document's
+values.
+
 ## Consequences
 
 - **Positive** — A value counts as a value, not as 80 bytes. Values are
