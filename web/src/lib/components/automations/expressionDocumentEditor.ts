@@ -485,17 +485,31 @@ export function createExpressionDocumentEditor(
 
   /**
    * The canonical document in place of the field's, in the transaction
-   * appended to the change (one undo step with it), the caret kept where
-   * it was, as near as the canonical document allows.
+   * appended to the change (one undo step with it). Only the part that
+   * differs is replaced, so the selection (a caret or a range) is mapped
+   * through the replacement: what it was on, it is on still.
    */
   function replaceWithCanonical(state: EditorState, canonical: ExpressionPmNode): Transaction {
     const doc = state.schema.nodeFromJSON(canonical)
-    const { head } = state.selection
-    const tr = state.tr.replaceWith(0, state.doc.content.size, doc.content)
-    const at = Math.min(Math.max(head, 1), tr.doc.content.size - 1)
-    tr.setSelection(TextSelection.near(tr.doc.resolve(at)))
-    tr.setMeta(canonicalKey, true)
-    return tr
+    const tr = state.tr.setMeta(canonicalKey, true)
+    const start = state.doc.content.findDiffStart(doc.content)
+    const ends = state.doc.content.findDiffEnd(doc.content)
+    if (start === null || !ends) return tr
+    let { a: endA, b: endB } = ends
+    // Where the two ends overlap (a repeated run), both move past the start.
+    const overlap = start - Math.min(endA, endB)
+    if (overlap > 0) {
+      endA += overlap
+      endB += overlap
+    }
+    try {
+      return tr.replace(start, endA, doc.slice(start, endB))
+    } catch {
+      // A replacement the field's schema does not fit: the whole document.
+      const whole = state.tr.replaceWith(0, state.doc.content.size, doc.content)
+      const at = Math.min(Math.max(state.selection.head, 1), whole.doc.content.size - 1)
+      return whole.setSelection(TextSelection.near(whole.doc.resolve(at))).setMeta(canonicalKey, true)
+    }
   }
 
   /**

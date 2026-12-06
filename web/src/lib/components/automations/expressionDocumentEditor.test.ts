@@ -119,6 +119,24 @@ describe('the expression field on documents (DR-0074 E3)', () => {
     expect(editor.doc()).toEqual(template(text('a')))
   })
 
+  it('maps the caret and a range through the canonical document (P3a)', () => {
+    const editor = mount(template(text('xy')))
+    const { view } = editor.editor
+    const { schema } = view.state
+    const code = schema.nodes.code.create(null, schema.nodeFromJSON(VALUE))
+    // The code (1–4) before "xy" (4–6), "xy" selected: the canonical value
+    // is one position, and "xy" (2–4) is selected still.
+    const tr = view.state.tr.insert(1, code)
+    view.dispatch(tr.setSelection(TextSelection.create(tr.doc, 4, 6)))
+    expect(editor.doc()).toEqual(template(VALUE, text('xy')))
+    expect(view.state.selection).toMatchObject({ from: 2, to: 4 })
+    // A caret after a code the canonical document makes a value is after the value.
+    const again = view.state.tr.insert(4, code)
+    view.dispatch(again.setSelection(TextSelection.create(again.doc, 7)))
+    expect(editor.doc()).toEqual(template(VALUE, text('xy'), VALUE))
+    expect(view.state.selection.head).toBe(5)
+  })
+
   it('marks a problem on a node whole and on the characters of text (FR-AUTO-210)', () => {
     context = { ...context, expected: { type: 'integer' } }
     const editor = mount(paragraph(VALUE, text(' * 2')))
