@@ -5,7 +5,7 @@
 // field's end for what is missing there.
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { undo } from '@tiptap/pm/history'
-import { TextSelection } from '@tiptap/pm/state'
+import { NodeSelection, TextSelection } from '@tiptap/pm/state'
 import * as wasm from '@/lib/api/wasm'
 import type { ExpressionContext, ExpressionPmNode } from '@/lib/api/wasm'
 import {
@@ -441,7 +441,9 @@ describe('the expression field on documents (DR-0074 E3)', () => {
     function copied(doc: ExpressionPmNode, from: number, to: number): Record<string, string> {
       const source = mount(doc)
       const { view } = source.editor
-      const { dom, text: plain } = view.serializeForClipboard(view.state.doc.slice(from, to))
+      // As the view copies and drags: the selection's content, its block taken in.
+      const selection = TextSelection.create(view.state.doc, from, to)
+      const { dom, text: plain } = view.serializeForClipboard(selection.content())
       source.destroy()
       return { 'text/html': dom.innerHTML, 'text/plain': plain }
     }
@@ -456,12 +458,19 @@ describe('the expression field on documents (DR-0074 E3)', () => {
     }
 
     it('holds a pasted fragment to FR-AUTO-220 as it holds text (P3a)', () => {
-      const clipboard = copied(paragraph(text('2 +\u0001 3')), 1, 7)
+      // A fragment as a field copies it: its block, and a node of the format.
+      const chip = `<span data-expression="value" data-doc="${DOC}" data-property="${STATUS}">#Status</span>`
+      const fragment = (inner: string) => `<p data-pm-slice="1 1 []">${chip}${inner}</p>`
       const editor = target(paragraph(text('1')))
-      paste(editor, clipboard)
+      // A character XML forbids in the fragment's text, its plain text clean.
+      paste(editor, { 'text/html': fragment('+ 2 &#1;'), 'text/plain': '+ 2' })
+      // A fragment past the core's import limit (32 KiB).
+      const long = '1'.repeat(33 * 1024)
+      paste(editor, { 'text/html': fragment(`+ ${long}`), 'text/plain': `+ ${long}` })
       expect(editor.doc()).toEqual(paragraph(text('1')))
       expect(refused).toEqual([
         'the text holds a character an expression cannot hold (U+0001): nothing was pasted',
+        'The text is too long to paste into an expression: nothing was pasted.',
       ])
     })
 
@@ -476,6 +485,16 @@ describe('the expression field on documents (DR-0074 E3)', () => {
       const back = target(template(text('a ')))
       paste(back, copied(paragraph(VALUE, text(' + 1')), 1, 6))
       expect(back.doc()).toEqual(template(text('a '), code))
+      back.destroy()
+      // A user copied alone (no block around it) is code's: an interpolation of it.
+      const USER: ExpressionPmNode = { type: 'user', attrs: { id: '0190a000-0000-7000-8000-0000000000a1' } }
+      const source = mount(paragraph(USER))
+      const { view } = source.editor
+      const { dom, text: plain } = view.serializeForClipboard(NodeSelection.create(view.state.doc, 1).content())
+      source.destroy()
+      const alone = target(template(text('a ')))
+      paste(alone, { 'text/html': dom.innerHTML, 'text/plain': plain })
+      expect(alone.doc()).toEqual(template(text('a '), { type: 'code', content: [USER] }))
     })
 
     it('copies the Rhai of the selection, and its fragment as nodes (FR-AUTO-219)', () => {

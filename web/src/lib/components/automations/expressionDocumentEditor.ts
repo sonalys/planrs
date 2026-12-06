@@ -402,13 +402,19 @@ function kindAt(state: EditorState): 'paragraph' | 'template' {
 
 /**
  * The kind of field a fragment was copied from: its HTML's outer element
- * (ProseMirror's `data-pm-slice`) is the block it was copied out of; null
- * when that is not said (a chip copied alone, which both kinds hold).
+ * (ProseMirror's `data-pm-slice`) is the block a selection was copied out
+ * of. A node copied alone has none: an interpolation is a text value's, a
+ * column or a user is code's; null when the fragment fits both (a value or
+ * an item alone).
  */
 function fragmentKind(html: string): 'paragraph' | 'template' | null {
-  const outer = new DOMParser().parseFromString(html, 'text/html').querySelector('[data-pm-slice]')
+  const body = new DOMParser().parseFromString(html, 'text/html').body
+  const outer = body.querySelector('[data-pm-slice]')
   if (outer?.tagName === 'P') return 'paragraph'
-  return outer?.getAttribute('data-expression') === 'template' ? 'template' : null
+  if (outer?.getAttribute('data-expression') === 'template') return 'template'
+  if (body.querySelector('[data-expression="code"]')) return 'template'
+  if (body.querySelector('[data-expression="column"], [data-expression="user"]')) return 'paragraph'
+  return null
 }
 
 /**
