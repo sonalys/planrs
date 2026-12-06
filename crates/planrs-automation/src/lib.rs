@@ -2061,6 +2061,21 @@ mod tests {
         );
     }
 
+    // FR-AUTO-047, DR-0071 decision 11: what Rhai refuses on saving is
+    // placed on the condition as written, not on what runs (`nope` runs as
+    // `truthy(nope)`, 15 characters further on).
+    #[test]
+    fn a_refusal_on_saving_names_its_place_as_written() {
+        let mut automation = mark_done();
+        automation.conditions = vec!["!status || nope".to_owned()];
+        let problems = analyze(&automation).unwrap_err();
+        assert_eq!(problems[0].part, Part::Condition(0));
+        assert!(
+            problems[0].message.ends_with("(line 1, position 12)"),
+            "{problems:?}"
+        );
+    }
+
     // FR-AUTO-191 (DR-0071): a condition in Rhai the checker does not read
     // runs unchecked, and the run reads the value it gives as true or false
     // rather than fail when it is no boolean.

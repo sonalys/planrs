@@ -264,10 +264,15 @@ fn read_expression(
         )];
     }
     // What runs is compiled: each plugin call as the run makes it
-    // (DR-0073).
-    let run = crate::dsl::to_run_with(expression, env, reading.plugins.catalog);
-    if let Err(error) = engine::compile(bindings, &run) {
-        return vec![Problem::new(part, error)];
+    // (DR-0073), each value read for truth through `truthy` (FR-AUTO-189);
+    // Rhai's refusal is placed on the expression as written (DR-0071
+    // decision 11).
+    let rewrite = crate::dsl::rewrite(expression, env, reading.plugins.catalog);
+    if let Err(error) = engine::compile(bindings, &rewrite.text) {
+        return vec![Problem::new(
+            part,
+            rewrite.written_message(expression, &error),
+        )];
     }
     let read = crate::dsl::read(expression, env, expected, reading.plugins, action);
     reading.calls.extend(read.calls);
