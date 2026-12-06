@@ -82,9 +82,41 @@ function unsavedKey(pageId: string | null, draft: AutomationDraft | null, creati
   return `${pageId ?? ''}:${creating ? 'new' : (draft?.id ?? '')}`
 }
 
+/**
+ * FR-AUTO-035 for the rules editor (DR-0074 package P3): the rules drafts
+ * left unsaved, by page and automation, as `unsaved` keeps the others.
+ */
+const unsavedRules = new Map<string, RulesDraft>()
+
+function rulesKey(pageId: string | null, creating: boolean, id: string): string {
+  return `${pageId ?? ''}:${creating ? 'new' : id}`
+}
+
 /** Whether an automation of the shown page has changes that are not saved. */
 export function hasUnsavedChanges(id: string): boolean {
-  return unsaved.has(`${automationsState.pageId ?? ''}:${id}`)
+  const key = `${automationsState.pageId ?? ''}:${id}`
+  return unsaved.has(key) || unsavedRules.has(key)
+}
+
+/** A rules draft as it compares: what it would store. */
+function storedForm(draft: RulesDraft): string {
+  return JSON.stringify(automationFromRulesDraft(draft))
+}
+
+/**
+ * The rules editor tells what it holds; kept unless it is what is stored
+ * (or, for a new automation, an untouched one), FR-AUTO-035.
+ */
+export function keepUnsavedRules(edited: RulesDraft): void {
+  const key = rulesKey(automationsState.pageId, automationsState.creating, edited.id)
+  const stored = automationsState.creating
+    ? newRulesDraft(edited.id)
+    : (() => {
+        const found = pageAutomations().find((entry) => entry.id === edited.id)
+        return found ? rulesDraftFromAutomation(found.id, found.automation) : null
+      })()
+  if (stored && storedForm(stored) === storedForm(edited)) unsavedRules.delete(key)
+  else unsavedRules.set(key, edited)
 }
 
 /** The editor tells what it holds: the changed draft, or `null` when none. */
@@ -117,10 +149,15 @@ function pruneUnsaved(pageId: string | null): void {
     const id = key.slice(prefix.length)
     if (id !== 'new' && !held.has(id)) unsaved.delete(key)
   }
+  for (const key of [...unsavedRules.keys()]) {
+    if (!key.startsWith(prefix)) continue
+    const id = key.slice(prefix.length)
+    if (id !== 'new' && !held.has(id)) unsavedRules.delete(key)
+  }
 }
 
 // FR-AUTO-035: closing or reloading the app would lose them.
-guardUnload(() => unsaved.size > 0)
+guardUnload(() => unsaved.size > 0 || unsavedRules.size > 0)
 
 export interface PageAutomation {
   id: string
@@ -301,7 +338,8 @@ export function showAutomations(route: AutomationsRoute | null): void {
   if (route.view === 'new' && canEditAutomations() && rulesEditorOn()) {
     if (automationsState.rules && automationsState.creating) return
     automationsState.draft = null
-    automationsState.rules = newRulesDraft(uuidv7())
+    automationsState.rules =
+      unsavedRules.get(rulesKey(pageId, true, '')) ?? newRulesDraft(uuidv7())
     automationsState.creating = true
     return
   }
@@ -324,7 +362,9 @@ export function showAutomations(route: AutomationsRoute | null): void {
   if (hasRules(found.automation)) {
     if (automationsState.rules?.id === found.id && !automationsState.creating) return
     automationsState.draft = null
-    automationsState.rules = rulesDraftFromAutomation(found.id, found.automation)
+    automationsState.rules =
+      unsavedRules.get(rulesKey(pageId, false, found.id)) ??
+      rulesDraftFromAutomation(found.id, found.automation)
     automationsState.creating = false
     return
   }
@@ -372,6 +412,8 @@ export function showAutomationList(): void {
 /** Cancel: what the editor held is discarded, and the list is shown. */
 export function closeEditor(): void {
   keepUnsaved(null)
+  const rules = automationsState.rules
+  if (rules) unsavedRules.delete(rulesKey(automationsState.pageId, automationsState.creating, rules.id))
   go({ view: 'list' })
 }
 
@@ -493,6 +535,7 @@ export function saveRules(draft: RulesDraft): boolean {
   const automation = automationFromRulesDraft(draft)
   const saved = write((crdt) => crdt.setAutomation(draft.id, JSON.stringify(automation)))
   if (saved) {
+    unsavedRules.delete(rulesKey(automationsState.pageId, automationsState.creating, draft.id))
     go({ view: 'list' })
     void loadServerStatus()
   }

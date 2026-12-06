@@ -141,11 +141,13 @@
           {/if}
           <ValueTreePicker
             variables={values.variables}
-            ariaLabel={`${name}: what it writes to`}
-            label={targetName(action.target) ?? 'Pick what it writes to'}
+            ariaLabel={`${name}: ${targetName(action.target) ?? 'Pick what it writes to'}`}
             {disabled}
             onpick={(key) => pickValue(action, key)}
-          />
+          >
+            <!-- accessibility: its name holds what it shows. -->
+            {targetName(action.target) ?? 'Pick what it writes to'}
+          </ValueTreePicker>
           <span class="rule-action-to">to</span>
         {/if}
         <button

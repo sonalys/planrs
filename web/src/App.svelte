@@ -45,6 +45,7 @@
     reportForDraft,
     saveDraft,
     saveRules,
+    keepUnsavedRules,
     reportForRules,
     rulesContext,
     rulesEditorOffered,
@@ -363,6 +364,7 @@
         analyzeRules={reportForRules}
         {rulesContext}
         onsaverules={saveRules}
+        onchangerules={keepUnsavedRules}
         rulesEditor={{
           offered: rulesEditorOffered(),
           on: rulesEditorOn(),

@@ -36,9 +36,12 @@
     context: (draft: RulesDraft) => { env: Record<string, DslType>; labels: ExpressionLabels }
     onsave: (draft: RulesDraft) => boolean
     oncancel: () => void
+    /** What it holds after each change, kept while it is not saved (FR-AUTO-035). */
+    onchange?: (edited: RulesDraft) => void
   }
 
-  let { draft, page, canEdit, labelledby, analyze, context, onsave, oncancel }: Props = $props()
+  let { draft, page, canEdit, labelledby, analyze, context, onsave, oncancel, onchange }: Props =
+    $props()
 
   const uid = $props.id()
   // Edited apart from what is stored until it is saved.
@@ -56,6 +59,12 @@
   const checked = $derived(context($state.snapshot(edited)))
   const values = $derived(pageExpressionValues(null))
   const names = $derived(valueNames(values))
+
+  // FR-AUTO-035: what it holds is told after each change.
+  $effect(() => {
+    const held = $state.snapshot(edited)
+    untrack(() => onchange?.(held))
+  })
 
   // A writer starts at the name, as the other editor does.
   onMount(() => {
