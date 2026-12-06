@@ -7,6 +7,7 @@
  * here: the list is read from the tree each time it is built.
  */
 import type { PageVariable } from '@/lib/models/automations'
+import type { ExpressionNames, NodeAttrs } from './expressionSchema'
 
 /** The node a pick writes. */
 type ExpressionValueNode = 'value' | 'item' | 'column'
@@ -64,7 +65,8 @@ function valueAttrs(
 ): { attrs: Record<string, string>; name: string } | null {
   const { handle, place, name } = variable
   // A value inside a dictionary is member access after its property's node.
-  if (handle.kind === 'property' && handle.path && handle.path.length > 0) return null
+  if (handle.kind === 'property' && handle.path && handle.path.length > 0)
+    return null
   if (place) {
     const { block, entry, field, row, column } = place
     if (entry) {
@@ -80,7 +82,9 @@ function valueAttrs(
   }
   if (handle.kind !== 'property' || handle.document || handle.block) return null
   const named = property(handle.name)
-  return named && UUID.test(named.id) ? { attrs: { doc, property: named.id }, name: named.name } : null
+  return named && UUID.test(named.id)
+    ? { attrs: { doc, property: named.id }, name: named.name }
+    : null
 }
 
 /** What a variable holds, in a word. */
@@ -102,8 +106,13 @@ function itemFields(list: PageVariable): ExpressionValue[] {
     const column = source?.columns?.[field]
     const name = source?.fields?.[field] ?? field
     const type = slot.type ?? 'any'
-    if (column) return UUID.test(column) ? [{ node: 'item', attrs: { column }, name, path, type }] : []
-    return FIELD.test(field) ? [{ node: 'item', attrs: { field }, name, path, type }] : []
+    if (column)
+      return UUID.test(column)
+        ? [{ node: 'item', attrs: { column }, name, path, type }]
+        : []
+    return FIELD.test(field)
+      ? [{ node: 'item', attrs: { field }, name, path, type }]
+      : []
   })
 }
 
@@ -117,19 +126,32 @@ function tableColumns(list: PageVariable): ExpressionValue[] {
     if (!id || !UUID.test(id)) return []
     const name = source.fields?.[field] ?? field
     const type = fields[field]?.type ?? 'any'
-    return [{ node: 'column', attrs: { id }, name, path: [list.name], type, table: handle.block }]
+    return [
+      {
+        node: 'column',
+        attrs: { id },
+        name,
+        path: [list.name],
+        type,
+        table: handle.block,
+      },
+    ]
   })
 }
 
 /** What `#` lists for a field of the page `doc` (`FR-AUTO-116`). */
-export function expressionValues(source: ExpressionValuesSource): ExpressionValues {
+export function expressionValues(
+  source: ExpressionValuesSource,
+): ExpressionValues {
   const { variables, doc, property, forEach = null } = source
   if (!UUID.test(doc)) return { values: [], columns: [], variables: [] }
   const values: ExpressionValue[] = []
   const pickable: PageVariable[] = []
   const columns = new Map<string, ExpressionValue>()
   const list = forEach
-    ? variables.find(({ handle }) => handle.kind === 'list' && handle.block === forEach)
+    ? variables.find(
+        ({ handle }) => handle.kind === 'list' && handle.block === forEach,
+      )
     : undefined
   for (const variable of variables) {
     const written = valueAttrs(variable, doc, property)
@@ -170,4 +192,33 @@ export function matchingValues(
     if (words.every((word) => said.includes(word))) found.push(value)
   }
   return found
+}
+
+/**
+ * The names a field draws its value and column nodes with, from what `#`
+ * lists (DR-0074 package P3): a value by its node's ids (`of` aside), a
+ * column by its id; null for one the page no longer holds.
+ */
+export function valueNames(
+  values: ExpressionValues,
+): Pick<ExpressionNames, 'value' | 'column'> {
+  return {
+    value(attrs: NodeAttrs): string | null {
+      const held = Object.entries(attrs).filter(
+        ([name, id]) => name !== 'of' && typeof id === 'string' && id !== '',
+      )
+      const found = values.values.find(
+        (value) =>
+          value.node === 'value' &&
+          Object.keys(value.attrs).length === held.length &&
+          held.every(([name, id]) => value.attrs[name] === id),
+      )
+      return found?.name ?? null
+    },
+    column(id: string): string | null {
+      return (
+        values.columns.find((value) => value.attrs.column === id)?.name ?? null
+      )
+    },
+  }
 }

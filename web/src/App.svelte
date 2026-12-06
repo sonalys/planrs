@@ -44,6 +44,12 @@
     removeAutomation,
     reportForDraft,
     saveDraft,
+    saveRules,
+    reportForRules,
+    rulesContext,
+    rulesEditorOffered,
+    rulesEditorOn,
+    setRulesEditor,
     setAutomationEnabled,
     showAutomationList,
   } from './lib/app/automations.svelte'
@@ -352,6 +358,16 @@
         pageTitle={pageTitle(routingState.selectedId) || 'Untitled'}
         automations={pageAutomations()}
         draft={automationsState.draft}
+        rules={automationsState.rules}
+        page={routingState.selectedId ?? ''}
+        analyzeRules={reportForRules}
+        {rulesContext}
+        onsaverules={saveRules}
+        rulesEditor={{
+          offered: rulesEditorOffered(),
+          on: rulesEditorOn(),
+          set: setRulesEditor,
+        }}
         restored={keptDraft()}
         unsaved={hasUnsavedChanges}
         creating={automationsState.creating}

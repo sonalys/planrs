@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import AutomationEditor from './AutomationEditor.svelte'
+  import AutomationRulesEditor from './AutomationRulesEditor.svelte'
+  import type { ExpressionLabels } from '@/lib/api/wasm'
+  import type { RulesDraft } from '@/lib/models/rulesDraft'
   import { refreshPluginCatalog } from '@/lib/app/pluginCatalog.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
@@ -25,6 +28,18 @@
     pageTitle: string
     automations: PageAutomation[]
     draft: AutomationDraft | null
+    /** The automation with rules being edited, in place of `draft` (DR-0074 package P3). */
+    rules?: RulesDraft | null
+    /** The page the automations are of. */
+    page?: string
+    analyzeRules?: (draft: RulesDraft) => AutomationReport
+    rulesContext?: (draft: RulesDraft) => {
+      env: Record<string, DslType>
+      labels: ExpressionLabels
+    }
+    onsaverules?: (draft: RulesDraft) => boolean
+    /** Whether the rules editor's switch is offered (development builds), and its state. */
+    rulesEditor?: { offered: boolean; on: boolean; set: (on: boolean) => void }
     /** The draft as it was left with unsaved changes (FR-AUTO-035). */
     restored?: AutomationDraft | null
     /** Whether an automation of the list has changes that are not saved. */
@@ -76,6 +91,12 @@
     pageTitle,
     automations,
     draft,
+    rules = null,
+    page = '',
+    analyzeRules,
+    rulesContext,
+    onsaverules,
+    rulesEditor,
     restored = null,
     unsaved,
     creating,
@@ -100,6 +121,8 @@
     oncancel,
   }: Props = $props()
   const uid = $props.id()
+  // The automation being edited, in either editor.
+  const open = $derived<{ name: string } | null>(draft ?? rules)
 
   // FR-AUTO-134: opened, the page reads the plugins' catalog again, so what
   // an administrator installed or removed since sign-in is known; offline,
@@ -159,7 +182,7 @@
   // list asks again every 5 seconds, every 30 once it is 2 minutes late.
   // Nothing runs while no time is ahead.
   $effect(() => {
-    if (draft) return
+    if (open) return
     const times = automations
       .map((entry) => serverStatus[entry.id]?.next_run_at)
       .filter((time): time is string => Boolean(time))
@@ -192,7 +215,7 @@
   // A new place: its heading takes the focus, so the keyboard and a screen
   // reader start there; a writer's editor focuses its first field instead.
   $effect(() => {
-    if (!draft || !canEdit) heading?.focus()
+    if (!open || !canEdit) heading?.focus()
   })
 </script>
 
@@ -202,16 +225,16 @@
     <!-- One title: the list's, or the automation's being edited. -->
     <div>
       <h1 id={`${uid}-title`} tabindex="-1" bind:this={heading}>
-        {#if !draft}
+        {#if !open}
           Automations
         {:else if creating}
           New automation
         {:else}
-          {draft.name.trim() || 'Unnamed automation'}
+          {open.name.trim() || 'Unnamed automation'}
         {/if}
       </h1>
       <p class="muted small">
-        {#if draft}
+        {#if open}
           An automation of “{pageTitle}”.
         {:else}
           Of “{pageTitle}”. When something happens, if every condition holds, then write. A
@@ -223,16 +246,29 @@
     <button
       type="button"
       class="settings-back"
-      aria-label={draft ? 'Back to the automations' : 'Back to the page'}
-      title={draft ? 'Back to the automations' : 'Back to the page'}
-      onclick={draft ? onlist : onclose}
+      aria-label={open ? 'Back to the automations' : 'Back to the page'}
+      title={open ? 'Back to the automations' : 'Back to the page'}
+      onclick={open ? onlist : onclose}
     >
       <Icon name="arrow-left" />
       <span>Back</span>
     </button>
   </header>
   <div class="automations-page-content">
-    {#if draft}
+    {#if rules && analyzeRules && rulesContext && onsaverules}
+      {#key rules.id}
+        <AutomationRulesEditor
+          draft={rules}
+          {page}
+          {canEdit}
+          labelledby={`${uid}-title`}
+          analyze={analyzeRules}
+          context={rulesContext}
+          onsave={onsaverules}
+          {oncancel}
+        />
+      {/key}
+    {:else if draft}
       {#key draft.id}
         <AutomationEditor
           {draft}
@@ -282,15 +318,15 @@
                     Cannot run: {entry.report.problems[0]?.message ??
                       'this version does not understand it'}
                   {:else if analysis.runs_offline}
-                    Runs offline · watches {locationLabels(entry.automation, analysis.watches).join(', ')}
+                    Runs offline · watches {locationLabels(entry.automation, analysis.watches, entry.values).join(', ')}
                   {:else}
                     Needs the server · {schedulesOf(entry.automation) || 'on a schedule'}{analysis
                       .watches.length > 0
-                      ? ` · watches ${locationLabels(entry.automation, analysis.watches).join(', ')}`
+                      ? ` · watches ${locationLabels(entry.automation, analysis.watches, entry.values).join(', ')}`
                       : ''}
                   {/if}
                   {#if analysis && analysis.writes.length > 0}
-                    · writes {locationLabels(entry.automation, analysis.writes).join(', ')}
+                    · writes {locationLabels(entry.automation, analysis.writes, entry.values).join(', ')}
                   {/if}
                 </span>
                 {#if status?.schedule_error && status.last_run_at}
@@ -323,9 +359,9 @@
                   />
                   <label for={`${uid}-enabled-${entry.id}`}>Enabled</label>
                 </span>
-                <!-- An automation stored with rules opens in no editor until
-                     DR-0074's package P3; one not read, in none. -->
-                {#if !unread && !hasRules(entry.automation)}
+                <!-- An automation stored with rules opens in the rules editor
+                     (DR-0074 package P3) where it is offered; one not read, in none. -->
+                {#if !unread && (!hasRules(entry.automation) || rulesEditor?.offered)}
                   <button
                     type="button"
                     class="secondary small"
@@ -352,11 +388,23 @@
       {/if}
     {/if}
   </div>
-  {#if !draft}
+  {#if !open}
     <div class="automations-page-footer">
       <span class="muted small">
         {canEdit ? 'Automations are part of this page.' : 'You can view these automations.'}
       </span>
+      {#if canEdit && rulesEditor?.offered}
+        <!-- DR-0074 package P3: a developer's preview, development builds only. -->
+        <label class="automation-check">
+          <input
+            type="checkbox"
+            class="property-boolean"
+            checked={rulesEditor.on}
+            onchange={(event) => rulesEditor.set(event.currentTarget.checked)}
+          />
+          New automations use the rules editor (preview)
+        </label>
+      {/if}
       {#if canEdit}
         <button type="button" onclick={onnew}>
           {unsaved?.('new') ? 'Continue the new automation' : 'New automation'}

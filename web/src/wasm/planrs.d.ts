@@ -364,6 +364,16 @@ export function checkExpression(expression: string, env_json: string, expected_j
 export function checkExpressionDocument(pm_json: string, env_json: string, expected_json: string, item: string, labels_json: string): string;
 
 /**
+ * DR-0074 package P3: a field of a rule checked as its rule reads it
+ * (`rule_json`: `{ header: true }` for the rule's header, `{ formula:
+ * true }`, or `{ on }`, the header's stored XML, for the rest; each
+ * with the automation's `page` and the clock `now`): see
+ * [`crate::expression::check_rule`]. The same answer as
+ * `checkExpressionDocument`'s.
+ */
+export function checkRuleExpressionDocument(pm_json: string, env_json: string, expected_json: string, item: string, labels_json: string, rule_json: string): string;
+
+/**
  * What can be written at `cursor` (a UTF-16 offset) of an expression:
  * names, the fields of an object, and the functions that take the type
  * before a `.`, as a JSON array (FR-AUTO-048).
@@ -378,6 +388,13 @@ export function completeExpression(expression: string, cursor: number, env_json:
  * [`crate::expression::complete`].
  */
 export function completeExpressionDocument(pm_json: string, position: number, env_json: string, expected_json: string, item: string, labels_json: string): string;
+
+/**
+ * DR-0074 package P3 (`FR-AUTO-170`): what can be written at
+ * `position` of a rule's field, as `checkRuleExpressionDocument` reads
+ * `rule_json`: see [`crate::expression::complete_rule`].
+ */
+export function completeRuleExpressionDocument(pm_json: string, position: number, env_json: string, expected_json: string, item: string, labels_json: string, rule_json: string): string;
 
 /**
  * The id a create of `name` on the page `page_id` derives (DR-0068
@@ -568,8 +585,10 @@ export interface InitOutput {
     readonly automationNextRun: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly checkExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
+    readonly checkRuleExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => void;
     readonly completeExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly completeExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
+    readonly completeRuleExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => void;
     readonly createdproperty_id: (a: number, b: number) => void;
     readonly createdproperty_update: (a: number, b: number) => void;
     readonly derivedPropertyId: (a: number, b: number, c: number, d: number, e: number) => void;

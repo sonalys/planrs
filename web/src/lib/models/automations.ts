@@ -1323,9 +1323,14 @@ export function parseAutomations(json: string): Array<[string, Automation]> {
 }
 
 /** The labels of the values an automation names at `locations`. */
-export function locationLabels(automation: Automation, locations: readonly Location[]): string[] {
+export function locationLabels(
+  automation: Automation,
+  locations: readonly Location[],
+  /** The values an automation with rules reads, as the core resolved them (it stores none). */
+  values?: Record<string, AutomationHandle>,
+): string[] {
   return locations.map((location) => {
-    for (const handle of Object.values(automation.context ?? {})) {
+    for (const handle of Object.values(values ?? automation.context ?? {})) {
       if (handle.kind === 'list') {
         if (location.list === undefined || handle.block.trim() !== location.list) continue
         const label = handle.source?.label ?? handle.block

@@ -4,8 +4,10 @@ import init, {
   automationNextRun,
   checkExpression,
   checkExpressionDocument,
+  checkRuleExpressionDocument,
   completeExpression,
   completeExpressionDocument,
+  completeRuleExpressionDocument,
   derivedPropertyId,
   expressionFromPm,
   expressionRhai,
@@ -563,6 +565,16 @@ export type ExpressionImport =
   | { error: 'tooLarge' | 'itemName' }
   | { error: 'forbidden'; character: string; at: number; message: string }
 
+/**
+ * How a rule reads a field (DR-0074 package P3): as the rule's header, as a
+ * formula's body, or as a part of a rule read in the scope its header gives
+ * (`on`, the header's stored XML; empty for a rule with no header yet).
+ */
+export type ExpressionRule =
+  | { header: true; page: string; now: number }
+  | { formula: true; page: string; now: number }
+  | { on: string; page: string; now: number }
+
 /** The language service's context for one field. */
 export interface ExpressionContext {
   /** Each value's generated name to its type. */
@@ -571,6 +583,8 @@ export interface ExpressionContext {
   /** The For each's item name; empty outside one. */
   item: string
   labels: ExpressionLabels
+  /** The rule the field is of; none for a field of no rule. */
+  rule?: ExpressionRule | null
 }
 
 /** The field's JSON as the stored XML, and the canonical JSON if it differs. */
@@ -600,14 +614,17 @@ export function checkExpressionDoc(
   doc: ExpressionPmNode,
   context: ExpressionContext,
 ): ExpressionDocumentCheck | ExpressionPmError | { error: 'itemName' } {
+  const args = [
+    JSON.stringify(doc),
+    JSON.stringify(context.env),
+    JSON.stringify(context.expected),
+    context.item,
+    JSON.stringify(context.labels),
+  ] as const
   return JSON.parse(
-    checkExpressionDocument(
-      JSON.stringify(doc),
-      JSON.stringify(context.env),
-      JSON.stringify(context.expected),
-      context.item,
-      JSON.stringify(context.labels),
-    ),
+    context.rule
+      ? checkRuleExpressionDocument(...args, JSON.stringify(context.rule))
+      : checkExpressionDocument(...args),
   ) as ExpressionDocumentCheck | ExpressionPmError | { error: 'itemName' }
 }
 
@@ -617,15 +634,18 @@ export function completeExpressionDoc(
   position: number,
   context: ExpressionContext,
 ): ExpressionDocumentCompletions | ExpressionPmError | { error: 'itemName' } {
+  const args = [
+    JSON.stringify(doc),
+    position,
+    JSON.stringify(context.env),
+    JSON.stringify(context.expected),
+    context.item,
+    JSON.stringify(context.labels),
+  ] as const
   return JSON.parse(
-    completeExpressionDocument(
-      JSON.stringify(doc),
-      position,
-      JSON.stringify(context.env),
-      JSON.stringify(context.expected),
-      context.item,
-      JSON.stringify(context.labels),
-    ),
+    context.rule
+      ? completeRuleExpressionDocument(...args, JSON.stringify(context.rule))
+      : completeExpressionDocument(...args),
   ) as ExpressionDocumentCompletions | ExpressionPmError | { error: 'itemName' }
 }
 

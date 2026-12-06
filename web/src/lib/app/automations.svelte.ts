@@ -10,6 +10,7 @@ import {
 import {
   type Automation,
   type AutomationDraft,
+  type AutomationHandle,
   type AutomationProblem,
   type AutomationReport,
   type AutomationServerStatus,
@@ -21,10 +22,20 @@ import {
   automationFromDraft,
   draftFromAutomation,
   draftReport,
+  handleType,
+  hasRules,
   newAutomationDraft,
   parseAutomations,
 } from '@/lib/models/automations'
 import { uuidv7 } from '@/lib/models/ids'
+import {
+  type RulesDraft,
+  automationFromRulesDraft,
+  newRulesDraft,
+  rulesDraftFromAutomation,
+  untargeted,
+  withTargetsOnly,
+} from '@/lib/models/rulesDraft'
 import { guardUnload } from '@/lib/utils/unloadGuard'
 import type { AutomationsRoute } from '@/lib/navigation/router'
 import { accessState, requireLocalWrite } from './access.svelte'
@@ -47,6 +58,11 @@ class AutomationsState {
   pageId = $state<string | null>(null)
   /** The automation being edited; `null` shows the list. */
   draft = $state<AutomationDraft | null>(null)
+  /**
+   * The automation with rules being edited (DR-0074 package P3), in place
+   * of `draft`; `null` when none is.
+   */
+  rules = $state<RulesDraft | null>(null)
   /** Whether the draft is a new automation. */
   creating = $state(false)
   /** What the server says of each scheduled automation, by id. */
@@ -110,6 +126,8 @@ export interface PageAutomation {
   id: string
   automation: Automation
   report: AutomationReport
+  /** The values an automation with rules reads, as the core resolves them on the page. */
+  values?: Record<string, AutomationHandle>
 }
 
 /** What the core says of an automation, without running it. */
@@ -150,10 +168,12 @@ export function pageAutomations(): PageAutomation[] {
     held.map(([, automation]) => automation),
     routingState.selectedId ?? '',
   )
+  const page = routingState.selectedId ?? ''
   return held.map(([id, automation]) => ({
     id,
     automation,
     report: reportFor(automation),
+    ...(hasRules(automation) ? { values: automationValuesFor(automation, page).handles } : {}),
   }))
 }
 
@@ -261,6 +281,7 @@ export function showAutomations(route: AutomationsRoute | null): void {
     automationsState.open = false
     automationsState.pageId = null
     automationsState.draft = null
+    automationsState.rules = null
     automationsState.creating = false
     automationsState.serverStatus = {}
     return
@@ -271,11 +292,19 @@ export function showAutomations(route: AutomationsRoute | null): void {
     automationsState.open = true
     automationsState.pageId = pageId
     automationsState.draft = null
+    automationsState.rules = null
     automationsState.creating = false
     automationsState.serverStatus = {}
     void loadServerStatus()
   }
   pruneUnsaved(pageId)
+  if (route.view === 'new' && canEditAutomations() && rulesEditorOn()) {
+    if (automationsState.rules && automationsState.creating) return
+    automationsState.draft = null
+    automationsState.rules = newRulesDraft(uuidv7())
+    automationsState.creating = true
+    return
+  }
   if (route.view === 'new' && canEditAutomations()) {
     if (automationsState.draft && automationsState.creating) return
     const kept = unsaved.get(`${pageId ?? ''}:new`) ?? null
@@ -287,10 +316,20 @@ export function showAutomations(route: AutomationsRoute | null): void {
     route.view === 'edit' ? pageAutomations().find((entry) => entry.id === route.id) : null
   if (!found) {
     automationsState.draft = null
+    automationsState.rules = null
+    automationsState.creating = false
+    return
+  }
+  // DR-0074 package P3: one stored with rules opens in the rules editor.
+  if (hasRules(found.automation)) {
+    if (automationsState.rules?.id === found.id && !automationsState.creating) return
+    automationsState.draft = null
+    automationsState.rules = rulesDraftFromAutomation(found.id, found.automation)
     automationsState.creating = false
     return
   }
   if (automationsState.draft?.id === found.id && !automationsState.creating) return
+  automationsState.rules = null
   automationsState.draft = draftFromAutomation(found.id, found.automation)
   automationsState.creating = false
 }
@@ -365,6 +404,95 @@ export function saveDraft(draft: AutomationDraft): boolean {
   const saved = write((crdt) => crdt.setAutomation(draft.id, JSON.stringify(automation)))
   if (saved) {
     keepUnsaved(null)
+    go({ view: 'list' })
+    void loadServerStatus()
+  }
+  return saved
+}
+
+/**
+ * DR-0074 package P3: the rules editor, a developer's preview until the
+ * flip (P4). It is offered in development builds only, and holds new
+ * automations while its switch, kept on this device, is on.
+ */
+const RULES_EDITOR_KEY = 'planrs.rulesEditor'
+
+class RulesEditorSwitch {
+  on = $state(readRulesEditorSwitch())
+}
+
+function readRulesEditorSwitch(): boolean {
+  if (!import.meta.env.DEV || typeof localStorage === 'undefined') return false
+  try {
+    return localStorage.getItem(RULES_EDITOR_KEY) === 'on'
+  } catch {
+    return false
+  }
+}
+
+const rulesEditorSwitch = new RulesEditorSwitch()
+
+/** Whether the rules editor's switch is offered: development builds only. */
+export function rulesEditorOffered(): boolean {
+  return import.meta.env.DEV
+}
+
+/** Whether new automations open in the rules editor. */
+export function rulesEditorOn(): boolean {
+  return rulesEditorOffered() && rulesEditorSwitch.on
+}
+
+export function setRulesEditor(on: boolean): void {
+  if (!rulesEditorOffered()) return
+  rulesEditorSwitch.on = on
+  try {
+    if (on) localStorage.setItem(RULES_EDITOR_KEY, 'on')
+    else localStorage.removeItem(RULES_EDITOR_KEY)
+  } catch {
+    // Kept for this session only.
+  }
+}
+
+/**
+ * What the core says of a rules draft, as it would be stored, and each
+ * write whose target is not picked yet (which the core would read no
+ * automation for, so it reads the rest: `withTargetsOnly`).
+ */
+export function reportForRules(draft: RulesDraft): AutomationReport {
+  const report = reportFor(automationFromRulesDraft(withTargetsOnly(draft)))
+  const unpicked: AutomationProblem[] = untargeted(draft).map(({ rule, index }) => ({
+    part: 'action',
+    index,
+    rule,
+    message: 'pick what it writes to',
+  }))
+  return { ...report, problems: [...unpicked, ...report.problems] }
+}
+
+/**
+ * The types and names a rules draft's fields are checked with: each value
+ * its nodes name, by its generated name, as the core resolves it on the
+ * open page (DR-0074 decision 9).
+ */
+export function rulesContext(draft: RulesDraft): {
+  env: Record<string, DslType>
+  labels: Record<string, string>
+} {
+  const { handles, labels } = automationValuesFor(
+    automationFromRulesDraft(withTargetsOnly(draft)),
+    routingState.selectedId ?? '',
+  )
+  const env: Record<string, DslType> = {}
+  for (const [name, handle] of Object.entries(handles)) env[name] = handleType(handle)
+  return { env, labels }
+}
+
+/** Saves a rules draft; the core refuses what does not read (DR-0074 package P3). */
+export function saveRules(draft: RulesDraft): boolean {
+  if (draft.name.trim() === '' || reportForRules(draft).problems.length > 0) return false
+  const automation = automationFromRulesDraft(draft)
+  const saved = write((crdt) => crdt.setAutomation(draft.id, JSON.stringify(automation)))
+  if (saved) {
     go({ view: 'list' })
     void loadServerStatus()
   }

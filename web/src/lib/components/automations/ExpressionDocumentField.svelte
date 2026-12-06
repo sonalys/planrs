@@ -1,13 +1,14 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte'
-  import { announceStatus, clearStatus } from '@/lib/app/notices.svelte'
-  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import {
     type ExpressionContext,
     type ExpressionLabels,
     type ExpressionPmNode,
+    type ExpressionRule,
     expressionPmFromXml,
   } from '@/lib/api/wasm'
+  import { announceStatus, clearStatus } from '@/lib/app/notices.svelte'
+  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import type { Completion, Diagnostic, DslType } from '@/lib/models/automations'
   import {
     hasFullName,
@@ -56,6 +57,8 @@
     currentUser?: MentionUser | null
     /** The values `#` lists (`pageExpressionValues`); none lists nothing. */
     values?: ExpressionValues | null
+    /** The rule the field is of, which it is checked in (DR-0074 package P3); none for no rule. */
+    rule?: ExpressionRule | null
     /** The stored XML after each change of the writer's. */
     onchange: (xml: string) => void
   }
@@ -73,6 +76,7 @@
     users = [],
     currentUser = null,
     values = null,
+    rule = null,
     onchange,
   }: Props = $props()
   const uid = $props.id()
@@ -151,7 +155,7 @@
     return current?.kind === 'completion' ? current.item.info : ''
   })
 
-  const context = (): ExpressionContext => ({ env, expected, item, labels })
+  const context = (): ExpressionContext => ({ env, expected, item, labels, rule })
   const drawnNames = (): ExpressionNames => ({
     value: (attrs: NodeAttrs) => names.value?.(attrs) ?? null,
     column: (id: string) => names.column?.(id) ?? null,
@@ -221,10 +225,10 @@
       findings = target.findings().diagnostics
     })
   })
-  // Types, item, or labels changed: checked again.
+  // Types, item, labels, or the rule it is of changed: checked again.
   $effect(() => {
     const target = field
-    void [env, expected, item, labels]
+    void [env, expected, item, labels, rule]
     untrack(() => {
       target?.recheck()
       if (target) findings = target.findings().diagnostics
@@ -568,7 +572,7 @@
     {/if}
   </div>
 
-  <p class="muted small expression-type" id={`${uid}-help`}>{#if value === '' && !disabled}Ctrl+Space lists what you can write;{#if values} # picks a value;{/if} @ picks a user.{/if}</p>
+  <p class="muted small expression-type" id={`${uid}-help`}>{#if value === '' && !disabled}Ctrl+Space lists what you can write;{' '}{#if values}# picks a value;{' '}{/if}@ picks a user.{/if}</p>
   {#if values}
     <!-- "Browse all values…": the page's value tree, whose pick is written
          where the `#` was, the focus and caret given back to the field. -->
