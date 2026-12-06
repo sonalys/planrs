@@ -228,6 +228,9 @@ pub(super) fn origin(expr: &Expr) -> Option<Origin> {
                 }),
                 _ => None,
             },
+            // A list function called as a function, `filter(#X, …)`, keeps
+            // its items as its method's form does (the T1 review).
+            (None, [first, ..]) if keeps(&function.text) => origin(first),
             _ => None,
         },
         Kind::Call {

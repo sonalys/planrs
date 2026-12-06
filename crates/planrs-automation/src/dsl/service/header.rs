@@ -504,6 +504,31 @@ fn event(item: &Expr, context: HeaderContext<'_>) -> Result<(Event, Option<Strin
                         None,
                     ))
                 }
+                // A value whose type is not known, or a list whose items' is
+                // not, has every part: a field of its entries, or a value at
+                // its keys, is refused of it no more (the T1 review).
+                (_, Type::Any | Type::List { item: None }) => {
+                    if kind != "changed" {
+                        return Err((
+                            Some(field.from..field.to),
+                            "A field or a key only changes: write .changed after it".to_owned(),
+                        ));
+                    }
+                    let event = if rest.is_empty() {
+                        Event::Changed {
+                            value,
+                            field: Some(first.text.clone()),
+                            keys: Vec::new(),
+                        }
+                    } else {
+                        Event::Changed {
+                            value,
+                            field: None,
+                            keys: path.iter().map(|key| key.text.clone()).collect(),
+                        }
+                    };
+                    Ok((event, None))
+                }
                 _ => Err((
                     Some(names),
                     format!(

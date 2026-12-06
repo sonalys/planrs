@@ -70,6 +70,21 @@ pub fn parse(value: &serde_json::Value) -> Result<Automation, String> {
     Automation::deserialize(value).map_err(|error| error.to_string())
 }
 
+/// `problems` with each value's and column's generated name in their
+/// messages written as the writer knows it (DR-0074 decision 9, decision 7
+/// of its delivery plan): an analysis's, a run's failure, a header's or a
+/// rule's document's, where the app hands the core the names.
+#[must_use]
+pub fn labelled_problems(problems: Vec<Problem>, labels: &dsl::document::Labels) -> Vec<Problem> {
+    problems
+        .into_iter()
+        .map(|problem| Problem {
+            message: dsl::document::labelled(&problem.message, labels),
+            ..problem
+        })
+        .collect()
+}
+
 /// Why an automation stored with rules is not read: written by a newer
 /// version of the app (`FR-AUTO-208`) or damaged (`FR-AUTO-215`); none
 /// when it is read, or is stored with WHEN, IF, and THEN.
@@ -3693,6 +3708,43 @@ mod rules_tests {
         assert!(problems_of(&old).iter().any(|(rule, part, message)| *rule == Some(0)
             && *part == Part::Header
             && message.starts_with("A header names a value, never old(…)")));
+    }
+
+    // The T1 review's low items: a path on a value whose type is not
+    // known, and a list function called as a function keeps its items.
+    #[test]
+    fn untyped_values_take_paths_and_list_functions_keep_items_either_way() {
+        use dsl::header::{Event, HeaderContext, read_header};
+        use dsl::scope::{Part as Of, origin_of};
+        let tasks = name_of(&block(TASKS));
+        for ty in [dsl::Type::Any, dsl::Type::List { item: None }] {
+            let env = dsl::Env::from([(tasks.clone(), ty)]);
+            let context = HeaderContext {
+                env: &env,
+                page: DOC,
+                now: 0,
+            };
+            let read = read_header(&format!("{tasks}.checked.changed, {tasks}.a.b.changed"), context);
+            assert_eq!(
+                read.header.map(|header| header.events),
+                Some(vec![
+                    Event::Changed {
+                        value: tasks.clone(),
+                        field: Some("checked".to_owned()),
+                        keys: Vec::new()
+                    },
+                    Event::Changed {
+                        value: tasks.clone(),
+                        field: None,
+                        keys: vec!["a".to_owned(), "b".to_owned()]
+                    }
+                ]),
+                "{:?}",
+                read.diagnostics
+            );
+        }
+        let origin = origin_of(&format!("filter(edited({tasks}), |t| t.checked)")).unwrap();
+        assert_eq!((origin.value, origin.part), (tasks, Of::Edited));
     }
 
     // FR-AUTO-208, FR-AUTO-215, FR-AUTO-002
