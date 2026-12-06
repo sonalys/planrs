@@ -3547,6 +3547,144 @@ mod rules_tests {
         );
     }
 
+    /// A rule of `on` (a header's inner XML), no condition, and `then`.
+    fn rule(on: Option<&str>, then: Value) -> Value {
+        let mut rule = json!({ "then": then });
+        if let Some(on) = on {
+            rule["on"] = json!(document(on));
+        }
+        rule
+    }
+
+    fn set(id: &str, value: &str) -> Value {
+        json!({
+            "kind": "set",
+            "target": { "value": { "doc": DOC, "property": id } },
+            "value": document(value)
+        })
+    }
+
+    fn rules(rules: Value) -> Automation {
+        parse_with(&json!({ "name": "Rules", "rules": rules }), DOC, &lookup).unwrap()
+    }
+
+    /// Each problem as `(rule, part, message)`.
+    fn problems_of(automation: &Automation) -> Vec<(Option<usize>, Part, String)> {
+        analyze(automation)
+            .err()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|problem| (problem.rule, problem.part, problem.message))
+            .collect()
+    }
+
+    // FR-AUTO-151, FR-AUTO-152, FR-AUTO-198, FR-AUTO-182
+    #[test]
+    fn rules_are_refused_by_rule_and_part() {
+        let tasks_changed = format!("{}.changed", block(TASKS));
+        let analysis = analyze(&parse_with(&close_when_done(), DOC, &lookup).unwrap()).unwrap();
+        assert!(analysis.runs_offline && !analysis.needs_server);
+        assert_eq!(analysis.writes.len(), 3);
+
+        // FR-AUTO-151: no rule; a header beside none; two formulas.
+        assert!(problems_of(&rules(json!([])))
+            .iter()
+            .any(|(rule, part, _)| rule.is_none() && *part == Part::Definition));
+        let mixed = rules(json!([
+            rule(Some(&tasks_changed), json!([set(STATUS, "<template>a</template>")])),
+            rule(None, json!([set(PROGRESS, "1")]))
+        ]));
+        assert!(problems_of(&mixed)
+            .iter()
+            .any(|(rule, _, message)| *rule == Some(1) && message.contains("no header")));
+        let two = rules(json!([
+            rule(None, json!([set(PROGRESS, "1")])),
+            rule(None, json!([set(STATUS, "<template>a</template>")]))
+        ]));
+        assert!(problems_of(&two)
+            .iter()
+            .any(|(rule, _, message)| *rule == Some(1) && message.contains("one rule")));
+
+        // Question 12: one schedule, and no zone on every, until T3.
+        let schedules = rules(json!([
+            rule(Some("every(time.hour)"), json!([set(STATUS, "<template>a</template>")])),
+            rule(Some("schedule(&quot;0 9 * * *&quot;)"), json!([set(PROGRESS, "1")]))
+        ]));
+        assert!(problems_of(&schedules)
+            .iter()
+            .any(|(rule, part, _)| *rule == Some(1) && *part == Part::Header));
+        let zoned = rules(json!([rule(
+            Some("every(time.hour, &quot;Europe/Paris&quot;)"),
+            json!([set(STATUS, "<template>a</template>")])
+        )]));
+        assert!(problems_of(&zoned)
+            .iter()
+            .any(|(_, part, message)| *part == Part::Header && message.contains("zone")));
+
+        // Question 3: two rules setting one value.
+        let twice = rules(json!([
+            rule(Some(&tasks_changed), json!([set(STATUS, "<template>a</template>")])),
+            rule(Some(&format!("{}.changed", property(PROGRESS))), json!([set(STATUS, "<template>b</template>")]))
+        ]));
+        assert_eq!(
+            problems_of(&twice),
+            [(
+                Some(1),
+                Part::Action(0),
+                format!(
+                    "writes {}, which rule 1 writes too: rules read one snapshot, so the later \
+                     would replace the earlier; write it in one rule",
+                    name_of(&property(STATUS))
+                )
+            )]
+        );
+
+        // FR-AUTO-182: a formula is assignments only, none reading another's target.
+        let formula = rules(json!([{
+            "if": [document("true")],
+            "then": [
+                set(PROGRESS, &format!("{}.count()", block(TASKS))),
+                set(STATUS, &format!("text({})", property(PROGRESS)))
+            ]
+        }]));
+        let found = problems_of(&formula);
+        assert!(found
+            .iter()
+            .any(|(_, part, message)| *part == Part::Condition(0) && message.contains("inside the value")));
+        assert!(found.iter().any(|(_, part, message)| *part == Part::Action(1)
+            && message.contains(&format!("write ({}.count())", name_of(&block(TASKS))))));
+    }
+
+    // FR-AUTO-123, FR-AUTO-175, FR-AUTO-155
+    #[test]
+    fn missing_values_loops_and_other_pages_are_refused() {
+        let gone = "0190a000-0000-7000-8000-00000000dead";
+        let missing = rules(json!([rule(
+            Some(&format!("{}.changed", block(TASKS))),
+            json!([set(gone, "1")])
+        )]));
+        assert!(problems_of(&missing)
+            .iter()
+            .any(|(rule, _, message)| *rule == Some(0) && message.contains("a missing value")));
+        // A header on a value its own rules write starts it again.
+        let looping = rules(json!([rule(
+            Some(&format!("{}.changed", property(STATUS))),
+            json!([set(STATUS, "<template>a</template>")])
+        )]));
+        let conflicts = conflicts("a", &looping, &[]);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!((conflicts[0].rule, conflicts[0].part), (Some(0), Part::Header));
+        // A header on another page's value is refused at the event.
+        let other = "0190a000-0000-7000-8000-00000000d0c2";
+        let elsewhere = rules(json!([rule(
+            Some(&format!("<value doc=\"{other}\" property=\"{STATUS}\"/>.changed")),
+            json!([set(PROGRESS, "1")])
+        )]));
+        assert!(problems_of(&elsewhere)
+            .iter()
+            .any(|(rule, part, _)| *rule == Some(0) && *part == Part::Header));
+    }
+
     // FR-AUTO-208, FR-AUTO-215, FR-AUTO-002
     #[test]
     fn a_rule_not_understood_is_newer_or_damaged_and_never_read() {

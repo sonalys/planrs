@@ -607,7 +607,10 @@ pub(crate) fn analyze_in(
 
     for (index, (name, handle)) in automation.context.iter().enumerate() {
         let part = Part::Context(index);
-        if !is_identifier(name) {
+        // A derived value's name is generated from its ids (DR-0070).
+        if rules {
+            // Nothing to check of its name.
+        } else if !is_identifier(name) {
             problems.push(Problem::new(
                 part,
                 format!("'{name}' is no name: letters, digits, and _, not first a digit"),
