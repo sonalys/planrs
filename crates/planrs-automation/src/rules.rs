@@ -264,7 +264,7 @@ fn env_of(context: &BTreeMap<String, Handle>) -> Env {
 /// The page's own values a formula watches (DR-0071 decision 7,
 /// `FR-AUTO-183`): what its assignments read, less what they write, at
 /// the grain a change is told at; another page's values never.
-fn formula_triggers(rule: &Rule, page: &str) -> Vec<Trigger> {
+fn formula_triggers(rule: &Rule, page: &str, context: &BTreeMap<String, Handle>) -> Vec<Trigger> {
     let mut written = Vec::new();
     targets(&rule.then, &mut written);
     let written: BTreeSet<String> = written.iter().map(value_name).collect();
@@ -275,13 +275,15 @@ fn formula_triggers(rule: &Rule, page: &str) -> Vec<Trigger> {
             if written.contains(&name) || !name.starts_with(&own) {
                 continue;
             }
-            if watch.whole {
+            let list = matches!(context.get(&name), Some(Handle::List { .. }));
+            // A single value read for its truth is read whole.
+            if watch.whole || watch.truth && !list {
                 triggers.push(Trigger::Changed {
                     handle: name.clone(),
                 });
                 continue;
             }
-            if watch.entries {
+            if watch.entries || watch.truth {
                 triggers.push(Trigger::Added {
                     handle: name.clone(),
                 });
@@ -367,7 +369,7 @@ pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNo
                 .header
                 .map(|header| header.events.iter().map(trigger).collect())
                 .unwrap_or_default(),
-            None => formula_triggers(rule, page),
+            None => formula_triggers(rule, page, &context),
         };
         rule.triggers = triggers
             .into_iter()

@@ -4076,12 +4076,11 @@ mod worked_examples {
                 )]),
                 steps: vec![
                     (Step::Change(open.clone(), one.clone()), "rule 1 ran: Progress = 50"),
-                    // `if #Tasks` reads the list whole for its truth, so a
-                    // label's change runs it too (reads.rs), writing what
-                    // Progress holds, which writes nothing (FR-AUTO-010).
+                    // `if #Tasks` reads only which entries there are, so a
+                    // label's change runs nothing (DR-0071 decision 7).
                     (
                         Step::Change(one.clone(), one.entries(&[("01", true, "Docs v2"), ("02", false, "Ship")])),
-                        "rule 1 ran: Progress = 50",
+                        "—",
                     ),
                     (Step::Change(both.clone(), open.entries(&[])), "rule 1 ran: Progress = 0"),
                 ],
