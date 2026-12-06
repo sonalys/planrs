@@ -6,11 +6,14 @@ FROM rust:1.100-bookworm AS builder
 WORKDIR /app
 
 # Copy the workspace manifests, crates, migrations, and server sources needed to
-# build the release binary and the WebAssembly module.
+# build the release binary and the WebAssembly module. The plugin host's
+# bindings are generated from the WIT world at compile time (DR-0072,
+# crates/planrs-plugins/src/runtime/host.rs reads ../../wit/planrs-plugin).
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY migrations ./migrations
 COPY src ./src
+COPY wit ./wit
 
 RUN cargo build --release --locked --bin planrs
 RUN rustup target add wasm32-unknown-unknown \
@@ -26,7 +29,9 @@ FROM oven/bun:1 AS web
 
 WORKDIR /web
 
+# The patches bun applies while installing (DR-0075) must be there first.
 COPY web/package.json web/bun.lock ./
+COPY web/patches ./patches
 RUN bun install --frozen-lockfile
 
 COPY web/ ./
