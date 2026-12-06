@@ -9,6 +9,7 @@ import { TextSelection } from '@tiptap/pm/state'
 import * as wasm from '@/lib/api/wasm'
 import type { ExpressionContext, ExpressionPmNode } from '@/lib/api/wasm'
 import {
+  COMPOSE_END_MS,
   createExpressionDocumentEditor,
   type ExpressionDocumentEditor,
 } from './expressionDocumentEditor'
@@ -262,6 +263,26 @@ describe('the expression field on documents (DR-0074 E3)', () => {
     })
     expect(empty.doc()).toEqual(paragraph(VALUE, text(' == ')))
     expect(empty.caret()).toBe(6)
+  })
+
+  it('draws a composition once ProseMirror’s own compose end is past (P3a)', () => {
+    vi.useFakeTimers()
+    try {
+      const editor = mount(template(text('a')))
+      const { view } = editor.editor
+      view.dom.dispatchEvent(new CompositionEvent('compositionstart'))
+      const code = view.state.schema.nodes.code.create(null, view.state.schema.nodeFromJSON(VALUE))
+      view.dispatch(view.state.tr.insert(2, code))
+      view.dom.dispatchEvent(new CompositionEvent('compositionend'))
+      // Not under ProseMirror's compose end (20 ms), which reads the last text.
+      vi.advanceTimersByTime(20)
+      expect(editor.doc().content?.[0]?.content?.[1]?.type).toBe('code')
+      vi.advanceTimersByTime(COMPOSE_END_MS - 20)
+      expect(editor.doc()).toEqual(template(text('a'), VALUE))
+      expect(editor.findings().check?.canonical).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('offers nothing on a document that is not canonical (P3a)', () => {

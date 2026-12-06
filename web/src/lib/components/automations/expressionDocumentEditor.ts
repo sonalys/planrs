@@ -122,6 +122,12 @@ const canonicalKey = new PluginKey('expressionCanonical')
 /** Check again, or draw the last check again (after a composition). */
 const recheckKey = new PluginKey<'check' | 'draw'>('expressionRecheck')
 
+/**
+ * How long after a composition ends its text is drawn: past ProseMirror's
+ * own compose end (20 ms), which reads the composition's last text.
+ */
+export const COMPOSE_END_MS = 50
+
 /** The position past the field's content: where an error at the end is. */
 export function contentEnd(doc: ProseMirrorNode): number {
   // The block's content starts at 1 and ends one before its closing edge.
@@ -404,6 +410,8 @@ export function createExpressionDocumentEditor(
 ): ExpressionDocumentEditor {
   const drawn = new Set<() => void>()
   let composing = false
+  /** The draw after a composition, once ProseMirror's own compose end is past. */
+  let composeEnd: ReturnType<typeof setTimeout> | null = null
   /** The document's one kind of block, its opening document's. */
   const block = blockOf(options.doc)
 
@@ -607,14 +615,20 @@ export function createExpressionDocumentEditor(
         },
         compositionstart: () => {
           composing = true
+          if (composeEnd) clearTimeout(composeEnd)
+          composeEnd = null
           return false
         },
         compositionend: (view) => {
           composing = false
           // What a composition changed is checked already; it is drawn,
-          // and canonicalized, once the input method is done.
-          queueMicrotask(() => {
-            if (editor.isDestroyed || view.composing) return
+          // and canonicalized, once the input method is done: after
+          // ProseMirror has read the composition's last text (its own
+          // compose end, 20 ms on), never under it.
+          if (composeEnd) clearTimeout(composeEnd)
+          composeEnd = setTimeout(() => {
+            composeEnd = null
+            if (editor.isDestroyed || composing || view.composing) return
             const { state } = view
             const canonical = checkKey.getState(state)?.findings.check?.canonical
             view.dispatch(
@@ -622,7 +636,7 @@ export function createExpressionDocumentEditor(
                 ? replaceWithCanonical(state, canonical)
                 : state.tr.setMeta(recheckKey, 'draw').setMeta('addToHistory', false),
             )
-          })
+          }, COMPOSE_END_MS)
           return false
         },
       },
@@ -718,6 +732,7 @@ export function createExpressionDocumentEditor(
       editor.view.focus()
     },
     destroy() {
+      if (composeEnd) clearTimeout(composeEnd)
       drawn.clear()
       editor.destroy()
     },
