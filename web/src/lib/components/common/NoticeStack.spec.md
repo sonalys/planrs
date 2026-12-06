@@ -116,6 +116,12 @@ and popovers.
   its place, or, when no notice is left, back to where focus was before it
   entered the stack, if that element is still on the page. When a repeat moves
   the notice that holds focus, the system shall keep focus on it.
+- **FR-NOTICE-019** When a feature says a status that is not a notice (for
+  example an expression field's problems once the writer leaves it), the
+  system shall announce it politely through the same announcement as
+  FR-NOTICE-016, show no notice for it, and, when the feature withdraws it
+  while it is still the last one announced, remove it so it is not found
+  later reading the page.
 
 ## Out of scope
 
@@ -131,7 +137,7 @@ and popovers.
 ## Acceptance criteria
 
 - `FR-NOTICE-001`–`FR-NOTICE-003`, `FR-NOTICE-009`–`FR-NOTICE-012`,
-  `FR-NOTICE-016` — `web/src/lib/app/notices.test.ts` covers stacking order,
+  `FR-NOTICE-016`, `FR-NOTICE-019` — `web/src/lib/app/notices.test.ts` covers stacking order,
   the four-notice limit, repeats, the 5-second timers (errors assigned to
   `editorError` included), the exit before removal, pausing and resuming with
   the time left, clearing on page change, and the announcements (`ariaNotify`

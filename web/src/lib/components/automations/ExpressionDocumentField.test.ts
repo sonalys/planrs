@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { expressionXmlFromPm, initWasm } from '@/lib/api/wasm'
+import { noticesState } from '@/lib/app/notices.svelte'
 import { userId } from '@/lib/models/ids'
 import type { MentionUser } from '@/lib/models/users'
 import type { LoadedExpressionField } from '@/test/expressionField'
@@ -11,7 +12,8 @@ import ExpressionDocumentField from './ExpressionDocumentField.svelte'
  * DR-0074 decision 7 (package E3): the field bound to the expression's
  * document, through the real core. It draws nodes with their current
  * names and writes the stored XML; once the writer pauses, each problem is
- * said below the field and in its one polite region, and the field is
+ * said below the field and in the page's one polite region (FR-NOTICE-019),
+ * a moment later when the writer leaves, and the field is
  * invalid (FR-AUTO-210); a paste holding a character XML forbids is
  * refused and said (FR-AUTO-220); `@` lists the users in code and Enter
  * picks one, never while an input method composes (FR-AUTO-109); Escape
@@ -112,9 +114,34 @@ describe('ExpressionDocumentField (DR-0074 E3)', () => {
     expect(field).toHaveAttribute('aria-invalid', 'true')
     expect(field.getAttribute('aria-describedby')).toContain(list?.id)
     expect(field.querySelector('[data-expression="value"]')).toHaveClass('expression-mark-error')
-    const region = container.querySelector('[aria-live="polite"]')
-    expect(region?.textContent).toMatch(/^1 problem: ‘\*’ takes a number/)
-    expect(container.querySelectorAll('[aria-live]')).toHaveLength(1)
+    // Said through the page's one polite region, the field having none of its own.
+    expect(noticesState.announcement?.message).toMatch(/^1 problem: ‘\*’ takes a number/)
+    expect(container.querySelectorAll('[aria-live], [role="status"]')).toHaveLength(0)
+  })
+
+  it('says problems a moment after leaving, and withdraws them once fixed (P3a)', async () => {
+    noticesState.announcement = null
+    setup(xml('1 +'))
+    const field = await loadedExpressionField('If 1')
+    await fireEvent.blur(field)
+    // Not over what is said of the field focused next.
+    expect(noticesState.announcement).toBeNull()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(noticesState.announcement?.message).toMatch(/^1 problem: /)
+    await write(field, ' 2')
+    await vi.advanceTimersByTimeAsync(500)
+    expect(noticesState.announcement).toBeNull()
+  })
+
+  it('says the list opening, once (P3a)', async () => {
+    setup(xml(`${VALUE}.le`))
+    const field = await loadedExpressionField('If 1')
+    await fireEvent.keyDown(field, { key: ' ', ctrlKey: true })
+    const count = screen.getAllByRole('option').length
+    expect(noticesState.announcement?.message).toBe(`${count} suggestion${count === 1 ? '' : 's'}`)
+    const said = noticesState.announcement?.id
+    await fireEvent.keyDown(field, { key: 'ArrowDown' })
+    expect(noticesState.announcement?.id).toBe(said)
   })
 
   it('refuses a paste holding a character XML forbids, and says why (FR-AUTO-220)', async () => {
@@ -131,7 +158,7 @@ describe('ExpressionDocumentField (DR-0074 E3)', () => {
     expect(onchange).not.toHaveBeenCalled()
     const said = 'the text holds a character an expression cannot hold (U+0001): nothing was pasted'
     expect(container.querySelector('.expression-findings')?.textContent).toContain(said)
-    expect(container.querySelector('[aria-live="polite"]')?.textContent).toBe(said)
+    expect(noticesState.announcement?.message).toBe(said)
     expect(field).toHaveAttribute('aria-invalid', 'true')
   })
 

@@ -133,15 +133,35 @@ type AriaNotify = (
 ) => void
 
 // FR-NOTICE-016: only the message is announced, never the Dismiss button.
-function announce(message: string, tone: NoticeTone): void {
-  if (typeof document === 'undefined') return
+// The fallback's id, or 0 when `ariaNotify` said it (nothing left to clear).
+function announce(message: string, tone: NoticeTone): number {
+  if (typeof document === 'undefined') return 0
   const urgent = tone === 'error'
   const notify = (document as Document & { ariaNotify?: AriaNotify }).ariaNotify
   if (typeof notify === 'function') {
     notify.call(document, message, { priority: urgent ? 'high' : 'normal' })
-    return
+    return 0
   }
-  noticesState.announcement = { id: ++lastAnnouncementId, message, urgent }
+  lastAnnouncementId += 1
+  noticesState.announcement = { id: lastAnnouncementId, message, urgent }
+  return lastAnnouncementId
+}
+
+/**
+ * FR-NOTICE-019: a status said politely through the page's one polite
+ * region (or `ariaNotify`), shown as no notice: a field's problems once the
+ * writer leaves it, a list of suggestions opening. Its id, for `clearStatus`.
+ */
+export function announceStatus(message: string): number {
+  return announce(message, 'success')
+}
+
+/**
+ * FR-NOTICE-019: the status `id` taken out of the region while it is still
+ * the one said, so a problem since fixed is not found later reading the page.
+ */
+export function clearStatus(id: number): void {
+  if (id !== 0 && noticesState.announcement?.id === id) noticesState.announcement = null
 }
 
 function pushNotice(message: string, tone: NoticeTone, source: NoticeSource) {

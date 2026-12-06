@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  announceStatus,
   clearNotices,
+  clearStatus,
   dismissNotice,
   holdNotices,
   NOTICE_DURATION_MS,
@@ -214,5 +216,19 @@ describe('announcing notices', () => {
       message: 'Could not upload.',
       urgent: true,
     })
+  })
+
+  // FR-NOTICE-019
+  it('says a status politely as no notice, and withdraws it only while it is the last', () => {
+    const before = noticesState.notices.length
+    const id = announceStatus('1 problem: x is unknown')
+    expect(noticesState.announcement).toMatchObject({ id, message: '1 problem: x is unknown', urgent: false })
+    expect(noticesState.notices).toHaveLength(before)
+    clearStatus(id)
+    expect(noticesState.announcement).toBeNull()
+    const stale = announceStatus('Suggestions: 3')
+    showWarning('Some images were not copied.')
+    clearStatus(stale)
+    expect(noticesState.announcement?.message).toBe('Some images were not copied.')
   })
 })
