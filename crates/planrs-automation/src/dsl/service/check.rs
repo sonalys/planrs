@@ -3453,6 +3453,43 @@ mod tests {
         assert_eq!(rewrite.written_at(status), written_status);
     }
 
+    // Each `truthy(…)` nests what runs one level deeper against the
+    // engine's depth (`MAX_EXPRESSION_DEPTH`). The checker compiles what
+    // runs, so an expression the wrapping takes past it is refused when it
+    // is written, at its place as written, never at a run.
+    #[test]
+    fn wrapping_counts_against_the_engines_depth() {
+        let nots = |count: usize, value: &str| format!("{}{value}", "!".repeat(count));
+        // The most `!` before a boolean, which nothing wraps, the engine takes.
+        let deepest = (1..engine::MAX_EXPRESSION_DEPTH * 2)
+            .take_while(|count| checked(&nots(*count, "done")).diagnostics.is_empty())
+            .last()
+            .unwrap();
+        assert!(deepest < engine::MAX_EXPRESSION_DEPTH * 2);
+        // Before text, which runs as `truthy(status)`, fewer: the wrapping
+        // takes depth. The most it takes is run.
+        let wrapped = (1..deepest)
+            .take_while(|count| checked(&nots(*count, "status")).diagnostics.is_empty())
+            .last()
+            .unwrap();
+        assert!(wrapped < deepest, "{wrapped} {deepest}");
+        let fits = nots(wrapped, "status");
+        assert_eq!(clean(&fits), Type::Boolean);
+        assert_eq!(
+            run(&to_run(&fits, &env()), &values()).map(|value| value.as_bool()),
+            Ok(Ok(wrapped % 2 == 0))
+        );
+        // One more is refused, on the value wrapped as written.
+        assert_eq!(
+            only(&nots(wrapped + 1, "status"), None),
+            error(
+                wrapped + 1,
+                wrapped + 1 + "status".len(),
+                "Expression exceeds maximum complexity"
+            )
+        );
+    }
+
     fn rewrite_of(expression: &str) -> Rewrite {
         rewrite(expression, &env(), &crate::plugins::catalog())
     }

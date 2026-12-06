@@ -664,7 +664,16 @@ existing requirement names the package whose acceptance changes it.
   value written to a boolean is still checked as one (`FR-AUTO-047`). At a
   condition's root, a number that is not finite still fails the run
   (`FR-AUTO-011`). A run's error is placed on the written expression for
-  every rewrite (decision 11), `sum`'s zero and plugin calls included.
+  every rewrite (decision 11), `sum`'s zero and plugin calls included,
+  each place in it (a lambda's own and its call's), and so is Rhai's
+  refusal on saving. A value typed a boolean is left as written only when
+  it is one however it runs (a literal, a comparison, `!`, `&&`, `||`, a
+  catalog call giving a boolean, a value's name or field); `if c { done }`
+  may give nothing and is wrapped. Each `truthy(…)` nests what runs
+  deeper against the engine's depth (`MAX_EXPRESSION_DEPTH`, 32; Rhai
+  counts a call and its argument, so a wrap costs more than one level):
+  since the checker compiles what runs, an expression the wrapping takes
+  past it is refused when written, on the wrapped value, never at a run.
 - **L2 a time as text** (independent of the rest; waits for open
   question 14) — `text()` of a time, a template's `${…}`, and a time
   written to text always with its time (question 6), a date printing as

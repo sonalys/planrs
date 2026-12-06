@@ -1680,16 +1680,21 @@ by their installation's alias.
   test's body of any value; a boolean left as written; places past wide
   characters and beside a `sum` given its zero), and
   `a_run_error_lands_on_the_written_text` there (DR-0071 decision 11: an
-  error past an inserted `truthy(` placed on the expression as written);
+  error past an inserted `truthy(` placed on the expression as written,
+  each place of a test's failing body too);
+  `wrapping_counts_against_the_engines_depth` and
+  `many_edits_are_written_in_one_pass` there (what the wrapping takes of
+  the engine's depth refused when written; thousands of wraps in one
+  pass);
   `truthy` in `every_entry_gives_what_the_catalog_says` and
   `every_entry_takes_a_value_that_is_not_there` (each entry run as `to_run`
   writes it; `&&` and `||` given nothing); `conditional_values` in
   `src/dsl/service/functions.rs` (`choose` of any value);
   `after_a_record_its_fields_then_the_functions_that_take_it` in
   `src/dsl/service/complete.rs` (`choose` and `truthy` offered after any
-  value); `a_condition_is_any_value_and_one_that_fails_fails_the_run` and
-  `a_condition_the_checker_cannot_read_is_read_by_its_value` in
-  `src/lib.rs`; and "saves a condition that is any value" in
+  value); `a_condition_is_any_value_and_one_that_fails_fails_the_run`,
+  `a_condition_the_checker_cannot_read_is_read_by_its_value`, and
+  `a_refusal_on_saving_names_its_place_as_written` in `src/lib.rs`; and "saves a condition that is any value" in
   `AutomationsPage.test.ts` (the If field asks for no boolean).
 - `FR-AUTO-150`–`FR-AUTO-188`, `FR-AUTO-192`–`FR-AUTO-205` (proposed,
   DR-0071) — tests to come with the
