@@ -27,7 +27,7 @@ use std::ops::Range;
 
 use serde_json::{Value as Json, json};
 
-use super::check::{check, to_run};
+use super::check::{Rewrite, check, rewrite};
 use super::scan::{Address, At, Place, What, names, place, scan};
 use super::tokens::Chars;
 use crate::dsl::{Env, Severity, Type};
@@ -865,13 +865,20 @@ fn env() -> Env {
     ])
 }
 
-/// Runs generated Rhai as a run does: `to_run`'s rewrites, then the
-/// engine with every value of `env` bound.
+/// `to_run`'s rewrite of generated Rhai (a `sum`'s zero, a plugin call,
+/// and, since DR-0071's package L1, `truthy(…)` around a value read where a
+/// boolean is needed), with where each piece of it comes from.
+fn rewritten(rhai: &str, env: &Env) -> Rewrite {
+    rewrite(rhai, env, &crate::plugins::catalog())
+}
+
+/// Runs generated Rhai as a run does: `to_run`'s rewrite, then the engine
+/// with every value of `env` bound.
 fn run(rhai: &str, env: &Env, values: &[(String, Json)]) -> Result<Json, String> {
-    let rewritten = to_run(rhai, env);
+    let rewritten = rewritten(rhai, env);
     let ast = engine::compile(
         &Bindings::names(values.iter().map(|(name, _)| name.as_str())),
-        &rewritten,
+        &rewritten.text,
     )?;
     let mut bindings = Bindings::values(
         values
@@ -882,6 +889,38 @@ fn run(rhai: &str, env: &Env, values: &[(String, Json)]) -> Result<Json, String>
         (json!({}), Type::Dict),
     )?;
     engine::run_budget(|| engine::evaluate(&mut bindings, &ast))
+}
+
+/// A run's error, and the positions of the document it lands on (DR-0074
+/// decision 9): Rhai's line and character in the text the run compiled, the
+/// character of the generated Rhai it comes from through `to_run`'s
+/// rewrite, its UTF-16 offset there, then the span map.
+fn error_positions(generated: &Generated, env: &Env) -> (String, Range<usize>) {
+    let rewritten = rewritten(&generated.rhai, env);
+    let error = run(&generated.rhai, env, &values()).unwrap_err();
+    let (line, column) = error
+        .rsplit_once("(line ")
+        .and_then(|(_, place)| place.trim_end_matches(')').split_once(", position "))
+        .and_then(|(line, column)| {
+            Some((line.parse::<usize>().ok()?, column.parse::<usize>().ok()?))
+        })
+        .unwrap_or_else(|| panic!("no place in {error:?}"));
+    // Rhai's lines end at a line feed; its positions count characters from 1.
+    let run: Vec<char> = rewritten.text.chars().collect();
+    let mut index = 0;
+    let mut at = (1, 1);
+    while index < run.len() && at != (line, column) {
+        at = if run[index] == '\n' {
+            (at.0 + 1, 1)
+        } else {
+            (at.0, at.1 + 1)
+        };
+        index += 1;
+    }
+    let written = rewritten.written_at(index);
+    let chars = Chars::new(&generated.rhai);
+    let units = chars.offset(written)..chars.offset(written + 1);
+    (error, to_positions(&generated.spans, units))
 }
 
 fn values() -> Vec<(String, Json)> {
@@ -955,8 +994,10 @@ fn a_document_generates_rhai_the_checker_accepts_and_the_engine_runs() {
     let checked = check(&condition.rhai, &env, Some(&Type::Boolean));
     assert_eq!(checked.diagnostics, []);
     assert!(checked.understood);
-    // `old(<chip>)` runs as nothing until DR-0070's package 2 binds it, so
-    // `"Done" != ()` holds.
+    // Every operand of `&&` is a boolean, so `to_run` writes no `truthy(…)`
+    // (DR-0071 L1), and `old(<chip>)` runs as nothing until DR-0070's
+    // package 2 binds it, so `"Done" != ()` holds.
+    assert_eq!(rewritten(&condition.rhai, &env).text, condition.rhai);
     assert_eq!(run(&condition.rhai, &env, &values()), Ok(json!(true)));
 
     let shipped_doc = shipped();
@@ -1105,19 +1146,30 @@ fn problems_map_to_the_node_or_the_text_they_come_from() {
     );
     assert!(nodes_in_code(&shipped).iter().all(|(_, code)| *code));
 
-    // A run's error: Rhai says where in the generated Rhai (its line and
-    // character), which maps back onto the text it comes from.
+    // A run's error: Rhai says where in the text it ran (its line and
+    // character), which maps back onto the text it comes from. No rewrite
+    // here (indexing is Rhai the checker does not read, so `to_run` leaves
+    // it as written): Rhai points at the index `5`, and " > [1, 2][5]"
+    // starts at position 2.
     let failing = Document::Code(vec![Piece::Value(property(PROGRESS)), text(" > [1, 2][5]")]);
     let generated = generate(&failing);
-    let error = run(&generated.rhai, &env, &values()).unwrap_err();
-    let column: usize = error
-        .rsplit_once("position ")
-        .and_then(|(_, rest)| rest.trim_end_matches(')').parse().ok())
-        .unwrap_or_else(|| panic!("no position in {error:?}"));
-    // A character of the ASCII Rhai is one UTF-16 unit; Rhai counts from 1.
-    let at = to_positions(&generated.spans, column - 1..column);
-    // Rhai points at the index `5`: " > [1, 2][5]" starts at position 2.
+    assert_eq!(rewritten(&generated.rhai, &env).text, generated.rhai);
+    let (error, at) = error_positions(&generated, &env);
     assert_eq!(at, 12..13, "{error}");
+    // On a second line, after a character of two UTF-16 units, and after
+    // the `truthy(` `to_run` writes before it (Notes is text read by `&&`):
+    // Rhai says "(line 2, position 18)", counting the emoji as one
+    // character, and the `/` is UTF-16 unit 22 of the text, which starts
+    // at position 2.
+    let failing = Document::Code(vec![
+        Piece::Value(property(NOTES)),
+        text(" &&\n  \"\u{1F600}\" != \"\" && 1 / 0 > 0"),
+    ]);
+    let generated = generate(&failing);
+    assert!(rewritten(&generated.rhai, &env).text.starts_with("truthy("));
+    let (error, at) = error_positions(&generated, &env);
+    assert!(error.contains("(line 2, "), "{error}");
+    assert_eq!(at, 24..25, "{error}");
 }
 
 // (c) The generated Rhai imports back as the document; Rhai written by

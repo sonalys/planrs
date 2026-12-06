@@ -518,11 +518,19 @@ The design holds; nothing the spike found asks for another one.
 - **A run's error lands too.** The engine reports
   `Array index 5 out of bounds … (line 1, position 91)`: Rhai's line and
   1-based character column in the Rhai it ran. Parsed from that text and
-  mapped, it lands on position 12, the `5` of the text written. Found for
-  E2: the runner turns Rhai's errors into text (`engine::evaluate`), so E2
-  keeps `rhai::Position` instead of parsing it; Rhai counts characters,
-  not UTF-16 units, so a position goes through `Chars` before the span
-  map; and `to_run`'s edits compose before it (none here).
+  mapped, it lands on position 12, the `5` of the text written (indexing
+  is Rhai the checker does not read, so `to_run` leaves it as written).
+  Since DR-0071's package L1, `to_run` writes `truthy(…)` around a value
+  read where a boolean is needed, and its `Rewrite` says where each piece
+  of its text comes from (`written_at`): `#Notes &&` then, on a second
+  line, `"😀" != "" && 1 / 0 > 0` runs as `truthy(v_…) && …`, and Rhai's
+  `Division by zero … (line 2, position 18)`, counting the emoji as one
+  character, goes from line and character to a character of the run's
+  text, back through the rewrite to the generated Rhai, to UTF-16 units
+  (`Chars`), and through the span map to position 24, the `/` written.
+  Found for E2: the runner turns Rhai's errors into text
+  (`engine::evaluate`), so E2 keeps `rhai::Position` instead of parsing
+  it (decision 9 states the order of the conversions).
 - **(c) Import gives the document back.** The generated Rhai of the
   condition, of the text value (asked for a template), of a string
   literal, and of `added(<chip>)` imports as the document it came from.
