@@ -6,7 +6,7 @@
 //! refuses is reported too, and Rhai the reader does not read is still
 //! accepted, untyped.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use super::catalog::{
@@ -352,9 +352,12 @@ impl Rewrite {
     /// [`Self::text`] comes from: an inserted piece, `truthy(` among them,
     /// comes from where it is inserted, the start of what it wraps.
     pub(crate) fn written_at(&self, index: usize) -> usize {
-        self.pieces
-            .iter()
-            .find(|(from, to, ..)| *from <= index && index < *to)
+        // The pieces follow each other from 0: the last starting at or
+        // before `index` holds it, unless `index` is past the end.
+        let at = self.pieces.partition_point(|(from, ..)| *from <= index);
+        at.checked_sub(1)
+            .and_then(|at| self.pieces.get(at))
+            .filter(|(_, to, ..)| index < *to)
             .or_else(|| self.pieces.last())
             .map_or(index, |(from, to, written, copied)| {
                 if *copied {
@@ -456,12 +459,12 @@ pub(crate) fn rewrite(expression: &str, env: &Env, catalog: &PluginCatalog) -> R
         edits.push((close, (1, 0), "]".to_owned(), close));
     }
     // FR-AUTO-189: noted inner ones first; one noted twice is wrapped once.
-    let mut truths: Vec<(usize, usize)> = Vec::new();
-    for truth in checker.truths {
-        if !truths.contains(&truth) {
-            truths.push(truth);
-        }
-    }
+    let mut seen = BTreeSet::new();
+    let truths: Vec<(usize, usize)> = checker
+        .truths
+        .into_iter()
+        .filter(|truth| seen.insert(*truth))
+        .collect();
     let count = truths.len();
     for (seq, (from, to)) in truths.into_iter().enumerate() {
         let (from, to) = (chars.index(from), chars.index(to));
@@ -475,12 +478,14 @@ pub(crate) fn rewrite(expression: &str, env: &Env, catalog: &PluginCatalog) -> R
     let mut text = String::new();
     let mut written = 0;
     let mut pieces = Vec::new();
+    // The characters of `text` so far, counted as it grows.
+    let mut length = 0;
     let mut piece = |text: &mut String, with: &str, from: usize, copied: bool| {
-        let start = text.chars().count();
+        let start = length;
         text.push_str(with);
-        let end = text.chars().count();
-        if end > start {
-            pieces.push((start, end, from, copied));
+        length += with.chars().count();
+        if length > start {
+            pieces.push((start, length, from, copied));
         }
     };
     for (from, _, with, to) in edits {
@@ -1131,11 +1136,14 @@ impl<'a> Checker<'a> {
     /// ([`boolean_made`]), and no plugin's call, whose answer may be
     /// nothing.
     fn truth(&mut self, expr: &Expr, ty: &Type) {
-        let plugin = self
-            .calls
-            .iter()
-            .any(|call| call.from == expr.from && call.to == expr.to);
-        if *ty != Type::Boolean || plugin || !boolean_made(expr) {
+        // A plugin's call is looked for only where it could be left.
+        if *ty != Type::Boolean
+            || !boolean_made(expr)
+            || self
+                .calls
+                .iter()
+                .any(|call| call.from == expr.from && call.to == expr.to)
+        {
             self.truths.push((expr.from, expr.to));
         }
     }
@@ -3427,6 +3435,22 @@ mod tests {
         let same = rewrite_of("progress / 0 > 1");
         let error = run(&same.text, &values()).unwrap_err();
         assert_eq!(same.written_message("progress / 0 > 1", &error), error);
+    }
+
+    // The rewrite takes time in proportion to the expression: thousands of
+    // values read for truth, each wrapped once and placed back.
+    #[test]
+    fn many_edits_are_written_in_one_pass() {
+        const COUNT: usize = 5_000;
+        let item = "if status { 1 } else { tasks.map(|t| time.hour).sum().hours() }";
+        let written = format!("[{}]", vec![item; COUNT].join(", "));
+        let rewrite = rewrite_of(&written);
+        assert_eq!(rewrite.text.matches("truthy(status)").count(), COUNT);
+        assert_eq!(rewrite.text.matches(".sum(\"duration\")").count(), COUNT);
+        let last = rewrite.text.rfind("truthy(status)").unwrap();
+        let status = rewrite.text[..last].chars().count() + "truthy(".len();
+        let written_status = written[..written.rfind("status").unwrap()].chars().count();
+        assert_eq!(rewrite.written_at(status), written_status);
     }
 
     fn rewrite_of(expression: &str) -> Rewrite {
