@@ -1,0 +1,28 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index c0c4c65b0e1f3a6b4e44e021ccbd81bce0f9ab7d..b7bbeefe99745dee7deff62427f01bde5bc9cc57 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -1375,7 +1375,8 @@ var ProsemirrorBinding = class {
+ 			if (sel) {
+ 				const clampedAnchor = lib0_math.min(lib0_math.max(sel.anchor, 0), tr.doc.content.size);
+ 				const clampedHead = lib0_math.min(lib0_math.max(sel.head, 0), tr.doc.content.size);
+-				tr.setSelection(prosemirror_state.TextSelection.create(tr.doc, clampedAnchor, clampedHead));
++				// planrs patch: the nearest valid text positions, as a clamped position may be no text position (no warning).
++				tr.setSelection(prosemirror_state.TextSelection.between(tr.doc.resolve(clampedAnchor), tr.doc.resolve(clampedHead)));
+ 			}
+ 			this.view.dispatch(tr.setMeta(ySyncPluginKey, {
+ 				isChangeOrigin: true,
+diff --git a/dist/index.js b/dist/index.js
+index 186b363b7d87eb2e935882ca3b72919378df1041..033fef73a250f2a6896426baaaaf7afe9a8fd9a2 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1342,7 +1342,8 @@ var ProsemirrorBinding = class {
+ 			if (sel) {
+ 				const clampedAnchor = math.min(math.max(sel.anchor, 0), tr.doc.content.size);
+ 				const clampedHead = math.min(math.max(sel.head, 0), tr.doc.content.size);
+-				tr.setSelection(TextSelection.create(tr.doc, clampedAnchor, clampedHead));
++				// planrs patch: the nearest valid text positions, as a clamped position may be no text position (no warning).
++				tr.setSelection(TextSelection.between(tr.doc.resolve(clampedAnchor), tr.doc.resolve(clampedHead)));
+ 			}
+ 			this.view.dispatch(tr.setMeta(ySyncPluginKey, {
+ 				isChangeOrigin: true,
