@@ -1,3 +1,4 @@
+import { type ExpressionValues, expressionValues } from '@/lib/components/automations/expressionValues'
 import { richTextToPlainText } from '@/lib/editor/richText'
 import {
   type AutomationHandle,
@@ -23,7 +24,7 @@ import type { CoreBlock, PageSectionEntry, TableColumnConfig, TableSectionConfig
 import { tableCellConfig } from '@/lib/table/tableCells'
 import { blockChecklistForSection } from './blockChecklists.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
-import { pagePropertiesState } from './pageProperties.svelte'
+import { pagePropertiesState, pagePropertyKey } from './pageProperties.svelte'
 import { pageSectionsState } from './pageSections.svelte'
 import { routingState } from './routing.svelte'
 import { tableDataState } from './tableData.svelte'
@@ -278,6 +279,25 @@ function propertyVariables(): Placed[] {
     )
   }
   return handles
+}
+
+/**
+ * What `#` lists in an expression field of the open page's automation
+ * (DR-0070 decision 9): the values `pageVariables()` lists, each with the
+ * node it is written as, a For each's item fields first when `forEach`
+ * names the block of its list (`FR-AUTO-116`). Nothing is stored.
+ */
+export function pageExpressionValues(forEach: string | null = null): ExpressionValues {
+  return expressionValues({
+    variables: pageVariables(),
+    doc: routingState.selectedId ?? '',
+    property: (key) => {
+      const id = pagePropertyKey(key)
+      const shown = pagePropertiesState.userPageProperties.find((property) => property.key === id)
+      return { id, name: shown?.name ?? key }
+    },
+    forEach,
+  })
 }
 
 /** How a block of the page is called: the heading above it, or its kind. */

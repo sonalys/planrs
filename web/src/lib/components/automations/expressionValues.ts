@@ -1,0 +1,173 @@
+/**
+ * What `#` picks in an expression field (DR-0070 decision 9, package 3, on
+ * DR-0074's document field): the page's values as the value tree lists
+ * them (`pageVariables()`), each with the attributes of the node it is
+ * written as (`expressionSchema.ts`: a `value`, a For each's `item`, or a
+ * `column` after a `.`), its current name, and its type. Nothing is stored
+ * here: the list is read from the tree each time it is built.
+ */
+import type { PageVariable } from '@/lib/models/automations'
+
+/** The node a pick writes. */
+export type ExpressionValueNode = 'value' | 'item' | 'column'
+
+/** A value `#` can pick. */
+export interface ExpressionValue {
+  node: ExpressionValueNode
+  /** The node's attributes, ids only (the format's `names.json`). */
+  attrs: Readonly<Record<string, string>>
+  /** Its current name: `Status`, `Row 1`, `Done`. */
+  name: string
+  /** Where the tree has it, from the top down: `['Table: Tasks', 'Row 1']`. */
+  path: readonly string[]
+  /** What it holds: a value's type (`string`), or what it is (`table`, `row`). */
+  type: string
+  /** The tree's key of the variable it is, to find what the tree picks. */
+  key?: string
+  /** A column's table: the block it is of. */
+  table?: string
+}
+
+/** What a field's `#` lists, and the tree "Browse all values…" opens. */
+export interface ExpressionValues {
+  /** The For each's item's fields first, then the page's values. */
+  values: readonly ExpressionValue[]
+  /** The page's tables' columns, which `#` lists after a `.` in code. */
+  columns: readonly ExpressionValue[]
+  /** The values the tree lists: those `#` can write as a node. */
+  variables: readonly PageVariable[]
+}
+
+/** How many values the list shows before "Browse all values…". */
+export const SHOWN_VALUES = 8
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+/** A block's field name (`names.json`). */
+const FIELD = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+
+export interface ExpressionValuesSource {
+  /** The page's values, as the value tree lists them. */
+  variables: readonly PageVariable[]
+  /** The page's id: every value of the list is of its page. */
+  doc: string
+  /** A property's id and current name, from its key in the tree; null when it has no id. */
+  property: (key: string) => { id: string; name: string } | null
+  /** The block of the list a For each runs over; none outside one. */
+  forEach?: string | null
+}
+
+/** The attributes of the `value` node `variable` is written as; null when none. */
+function valueAttrs(
+  variable: PageVariable,
+  doc: string,
+  property: ExpressionValuesSource['property'],
+): { attrs: Record<string, string>; name: string } | null {
+  const { handle, place, name } = variable
+  // A value inside a dictionary is member access after its property's node.
+  if (handle.kind === 'property' && handle.path && handle.path.length > 0) return null
+  if (place) {
+    const { block, entry, field, row, column } = place
+    if (entry) {
+      if (!UUID.test(entry)) return null
+      return { attrs: { doc, block: entry, ...(field ? { field } : {}) }, name }
+    }
+    if (!UUID.test(block)) return null
+    if (row) {
+      if (!UUID.test(row) || (column && !UUID.test(column))) return null
+      return { attrs: { doc, block, row, ...(column ? { column } : {}) }, name }
+    }
+    return { attrs: { doc, block }, name }
+  }
+  if (handle.kind !== 'property' || handle.document || handle.block) return null
+  const named = property(handle.name)
+  return named && UUID.test(named.id) ? { attrs: { doc, property: named.id }, name: named.name } : null
+}
+
+/** What a variable holds, in a word. */
+function typeOf(variable: PageVariable): string {
+  const { handle } = variable
+  if (handle.kind === 'property') return handle.type ?? 'any'
+  return handle.source?.kind ?? handle.kind
+}
+
+/**
+ * The For each's item's fields, as `item` nodes: a checklist entry's
+ * `checked` and `label`, or a table row's columns.
+ */
+function itemFields(list: PageVariable): ExpressionValue[] {
+  if (list.handle.kind !== 'list') return []
+  const { fields, source } = list.handle
+  const path = [list.name]
+  return Object.entries(fields).flatMap(([field, slot]): ExpressionValue[] => {
+    const column = source?.columns?.[field]
+    const name = source?.fields?.[field] ?? field
+    const type = slot.type ?? 'any'
+    if (column) return UUID.test(column) ? [{ node: 'item', attrs: { column }, name, path, type }] : []
+    return FIELD.test(field) ? [{ node: 'item', attrs: { field }, name, path, type }] : []
+  })
+}
+
+/** A table's columns, as `column` nodes. */
+function tableColumns(list: PageVariable): ExpressionValue[] {
+  const { handle } = list
+  if (handle.kind !== 'list' || handle.source?.kind !== 'table') return []
+  const { source, fields } = handle
+  return Object.keys(fields).flatMap((field): ExpressionValue[] => {
+    const id = source.columns?.[field]
+    if (!id || !UUID.test(id)) return []
+    const name = source.fields?.[field] ?? field
+    const type = fields[field]?.type ?? 'any'
+    return [{ node: 'column', attrs: { id }, name, path: [list.name], type, table: handle.block }]
+  })
+}
+
+/** What `#` lists for a field of the page `doc` (`FR-AUTO-116`). */
+export function expressionValues(source: ExpressionValuesSource): ExpressionValues {
+  const { variables, doc, property, forEach = null } = source
+  if (!UUID.test(doc)) return { values: [], columns: [], variables: [] }
+  const values: ExpressionValue[] = []
+  const pickable: PageVariable[] = []
+  const columns = new Map<string, ExpressionValue>()
+  const list = forEach
+    ? variables.find(({ handle }) => handle.kind === 'list' && handle.block === forEach)
+    : undefined
+  for (const variable of variables) {
+    const written = valueAttrs(variable, doc, property)
+    if (!written) continue
+    pickable.push(variable)
+    values.push({
+      node: 'value',
+      attrs: written.attrs,
+      name: written.name,
+      path: variable.path,
+      type: typeOf(variable),
+      key: variable.key,
+    })
+    for (const column of tableColumns(variable))
+      if (!columns.has(column.attrs.id)) columns.set(column.attrs.id, column)
+  }
+  return {
+    values: [...(list ? itemFields(list) : []), ...values],
+    columns: [...columns.values()],
+    variables: pickable,
+  }
+}
+
+/**
+ * The first `limit` of `values` whose name or path holds every word of
+ * `query`, ignoring case, in their order (a For each's fields first).
+ */
+export function matchingValues(
+  values: readonly ExpressionValue[],
+  query: string,
+  limit = SHOWN_VALUES,
+): ExpressionValue[] {
+  const words = query.toLocaleLowerCase().split(/\s+/).filter(Boolean)
+  const found: ExpressionValue[] = []
+  for (const value of values) {
+    if (found.length >= limit) break
+    const said = [value.name, ...value.path].join(' ').toLocaleLowerCase()
+    if (words.every((word) => said.includes(word))) found.push(value)
+  }
+  return found
+}
