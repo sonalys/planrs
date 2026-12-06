@@ -1,8 +1,16 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
+import * as Y from 'yjs'
+import { initWasm, setLabelsInRootForTests } from '@/lib/api/wasm'
+import { RICH_TEXT_START } from '@/lib/collab/entryLabels.svelte'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import { newDocumentId } from '@/lib/models/ids'
+import {
+  checklistLabelProps,
+  entryRow,
+  labelsPage,
+} from '@/test/checklistLabels'
 import ChecklistBlock from './ChecklistBlock.svelte'
 
 /*
@@ -245,5 +253,51 @@ describe('ChecklistBlock resilience', () => {
     expect(
       row('row:hostile')?.querySelector('[onerror], [ontoggle], x-row-probe'),
     ).toBeNull()
+  })
+})
+
+/*
+ * FR-CHECK-084 (DR-0068 (h), 5d-1, the switch on): an entry whose label was
+ * stored in a root of its own (`text:checklist:<id>`, holding names this
+ * build's schema does not) opens with no notice: that root is never bound,
+ * and the row shows the label's field, editable.
+ */
+describe('ChecklistBlock with labels stored before text:labels', () => {
+  afterEach(() => {
+    setLabelsInRootForTests(null)
+  })
+
+  it('never binds an entry\'s old label root, and shows the entry with no notice', async () => {
+    await initWasm()
+    setLabelsInRootForTests(true)
+    const id = newDocumentId()
+    const oldRoot = `text:checklist:${id}`
+    const doc = labelsPage([], (source) => {
+      const section = new Y.XmlElement('flowSection')
+      const paragraph = new Y.XmlElement('paragraph')
+      paragraph.insert(0, [new Y.XmlText('Stored in its own root')])
+      section.insert(0, [paragraph])
+      source.getXmlFragment(oldRoot).insert(0, [section])
+    })
+    const before = doc.getXmlFragment(oldRoot).toString()
+    const props = checklistLabelProps(doc, [entryRow(id, '<p>Old</p>')])
+    const { container } = render(ChecklistBlock, props)
+
+    const editor = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('.rich-text-content')
+      expect(found?.textContent).toBe('<p>Old</p>')
+      return found as HTMLElement
+    })
+    expect(editor.getAttribute('contenteditable')).toBe('true')
+    expect(editor.hasAttribute('aria-describedby')).toBe(false)
+    expect(container.querySelector('.rich-text-schema-note')).toBeNull()
+
+    await userEvent.click(editor)
+    await userEvent.keyboard('{End}!')
+
+    await waitFor(() => expect(props.onSaveLabel).toHaveBeenCalled())
+    const [, xml] = props.onSaveLabel.mock.calls.at(-1) as [unknown, string]
+    expect(xml.startsWith(RICH_TEXT_START)).toBe(true)
+    expect(doc.getXmlFragment(oldRoot).toString()).toBe(before)
   })
 })

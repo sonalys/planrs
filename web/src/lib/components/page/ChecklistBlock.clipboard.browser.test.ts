@@ -1,13 +1,21 @@
 import { render, waitFor } from '@testing-library/svelte'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
+import { initWasm, setLabelsInRootForTests } from '@/lib/api/wasm'
+import { RICH_TEXT_START } from '@/lib/collab/entryLabels.svelte'
+import {
+  checklistLabelProps,
+  entryRow,
+  labelsPage,
+  labelsXml,
+} from '@/test/checklistLabels'
 import {
   CHECKLIST_CLIPBOARD_MIME,
   parseChecklistClipboard,
   serializeChecklistClipboard,
 } from '@/lib/editor/checklistClipboard'
 import type { ChecklistItemState } from '@/lib/models/checklist'
-import { newDocumentId } from '@/lib/models/ids'
+import { type DocumentId, newDocumentId } from '@/lib/models/ids'
 import { copiedContent } from '@/test/clipboard'
 import ChecklistBlock from './ChecklistBlock.svelte'
 
@@ -321,5 +329,73 @@ describe('ChecklistBlock paste', () => {
       { html: 'Copied two', text: 'Copied two' },
     ])
     expect(labelText(second)).toBe('second entry text')
+  })
+})
+
+/*
+ * DR-0068 5d-1, the switch on: a cut that wholly covers one entry and part of
+ * the next removes the first and trims the second in its label: in its label
+ * in `text:labels`, as its editor writes it, or, for a label still in its
+ * field, by that label's first edit (FR-CHECK-081, FR-CHECK-087).
+ */
+describe('ChecklistBlock cut with labels in text:labels', () => {
+  afterEach(() => {
+    setLabelsInRootForTests(null)
+  })
+
+  async function cutAcross(labels: Array<[string, string]>) {
+    await initWasm()
+    setLabelsInRootForTests(true)
+    const first = newDocumentId()
+    const second = newDocumentId()
+    const doc = labelsPage(
+      labels.map(([at, text]) => [at === 'first' ? first : second, text]),
+    )
+    const onCutSelection = vi.fn()
+    const props = checklistLabelProps(
+      doc,
+      [
+        { ...entryRow(first, 'alpha beta gamma'), key: 'checklist:a' },
+        { ...entryRow(second as DocumentId, 'second entry text'), key: 'checklist:b', index: 1 },
+      ],
+      { onCutSelection },
+    )
+    const { container } = render(ChecklistBlock, props)
+    const editors = () => [
+      ...container.querySelectorAll<HTMLElement>('.rich-text-content'),
+    ]
+    await waitFor(() => {
+      expect(editors().map((editor) => editor.textContent)).toEqual([
+        'alpha beta gamma',
+        'second entry text',
+      ])
+    })
+    const [one, two] = editors()
+    const oneText = one?.querySelector('p')?.firstChild
+    const twoText = two?.querySelector('p')?.firstChild
+    if (!one || !oneText || !twoText) throw new Error('missing label text')
+    selectBetween(oneText, 0, twoText, 3)
+    const { event } = clipEvent('cut')
+    one.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    return { doc, props, onCutSelection }
+  }
+
+  it('trims a label bound in the root in that label', async () => {
+    const { doc, onCutSelection } = await cutAcross([
+      ['first', 'alpha beta gamma'],
+      ['second', 'second entry text'],
+    ])
+    expect(onCutSelection).toHaveBeenCalledOnce()
+    await waitFor(() => expect(labelsXml(doc)).toContain('>ond entry text<'))
+    expect(labelsXml(doc)).not.toContain('second entry text')
+  })
+
+  it('trims a label still in its field by its first edit', async () => {
+    const { props } = await cutAcross([['first', 'alpha beta gamma']])
+    await waitFor(() => expect(props.onSaveLabel).toHaveBeenCalled())
+    const [, xml] = props.onSaveLabel.mock.calls.at(-1) as [unknown, string]
+    expect(xml.startsWith(RICH_TEXT_START)).toBe(true)
+    expect(xml).toContain('>ond entry text<')
   })
 })

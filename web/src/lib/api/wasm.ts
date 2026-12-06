@@ -5,6 +5,7 @@ import init, {
   checkExpression,
   completeExpression,
   derivedPropertyId,
+  labelsInRoot as wasmLabelsInRoot,
   pagesById,
   richTextConform,
   richTextFromPmJson,
@@ -16,6 +17,7 @@ import init, {
   richTextToPmJson,
   runAutomation,
   scheduleNextRuns,
+  setLabelsInRootForTests as wasmSetLabelsInRootForTests,
   setPluginCatalog,
   trimPropertyName,
   updateId,
@@ -105,6 +107,61 @@ export {
   verifyLocalCredential,
 }
 
+
+/** A test's override of `labelsInRoot`, or null for the core's switch. */
+let labelsInRootOverride: boolean | null = null
+
+/**
+ * DR-0068 5d-1: whether entries' labels live in `text:labels`: the core's
+ * `LABELS_IN_ROOT`, off until 5d-2, or a test's override. While it holds, a
+ * label editor binds its label's `doc`, saves nothing on blur, and the
+ * page's history holds the labels root; while it does not, labels are
+ * edited as before. False until the module is loaded.
+ */
+export function labelsInRoot(): boolean {
+  if (labelsInRootOverride !== null) return labelsInRootOverride
+  return loaded && wasmLabelsInRoot()
+}
+
+/**
+ * Tests only: turn the switch on, in the core too (its writers of labels),
+ * or back to the core's value with `null`. Call it once the module is
+ * loaded.
+ */
+export function setLabelsInRootForTests(on: boolean | null): void {
+  labelsInRootOverride = on
+  wasmSetLabelsInRootForTests(on === true)
+}
+
+/**
+ * DR-0068 5d-1: the entry `id`'s label in `text:labels` as its XML text form
+ * (`<rich-text v="1">…`), what an add hands back to put the label back with
+ * its formatting (`NewPageBlock.label`); undefined when the root holds no
+ * label naming it.
+ */
+export function readLabelRichText(
+  document: WasmCrdtDocument,
+  id: string,
+): string | undefined {
+  return document.labelRichText(id)
+}
+
+/**
+ * FR-CHECK-081 (DR-0068 5d-1): writes the shown entry `id`'s label into
+ * `text:labels` (made when it has none) and removes its `label` field, in
+ * one update: `label` is the XML text form when `rich`, plain text
+ * otherwise, and only what differs is written. The update is empty when the
+ * entry is not shown; throws while `labelsInRoot()` does not hold, or when
+ * the label holds what the format does not list (nothing written).
+ */
+export function writeEntryLabel(
+  document: WasmCrdtDocument,
+  id: string,
+  label: string,
+  rich: boolean,
+): Uint8Array {
+  return document.writeEntryLabel(id, label, rich)
+}
 
 /**
  * A property's value as the JSON text the core takes; `undefined`, a

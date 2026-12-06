@@ -1,4 +1,10 @@
-import { errorText } from '@/lib/api/wasm'
+import {
+  errorText,
+  labelsInRoot,
+  readLabelRichText,
+  writeEntryLabel,
+} from '@/lib/api/wasm'
+import { RICH_TEXT_START } from '@/lib/collab/entryLabels.svelte'
 import {
   checklistEntryValue,
   type ChecklistItemState,
@@ -14,7 +20,10 @@ import {
 import { beginChecklistDraft } from './checklistEntries.svelte'
 import { checklistPasteState } from './checklistPaste'
 import { noticesState, showWarning } from './notices.svelte'
-import { pageDocumentState } from './pageDocument.svelte'
+import {
+  pageDocumentState,
+  writePageBlocksOutcome,
+} from './pageDocument.svelte'
 import {
   type PageHistoryEntry,
   pageHistoryState,
@@ -136,6 +145,10 @@ async function writeChecklistLabel(
   ) {
     return
   }
+  if (labelsInRoot()) {
+    storeEntryLabel(item, value)
+    return
+  }
   // DR-0060: an entry block holds its label as rich text.
   const next = value
   const previous = item.values
@@ -153,6 +166,36 @@ async function writeChecklistLabel(
       },
     })
   }
+}
+
+/**
+ * DR-0068 5d-1 (FR-CHECK-087): with labels in `text:labels`, a label is
+ * written by its own editor as it is typed, and nothing on a blur or a
+ * cut's trim (the editor wrote that already). Only an editor showing a label
+ * still in its field hands its content, as the XML text form
+ * (`entryLabelXml`): its first edit writes the label into the root and
+ * removes the field in one update, one step of the page's history whose undo
+ * writes back the text the field showed (FR-CHECK-081); an edit made before
+ * its editor rebinds writes over that label.
+ */
+function storeEntryLabel(item: ChecklistItemState, value: string): void {
+  const document = pageDocumentState.crdt
+  if (!document || !value.startsWith(RICH_TEXT_START)) return
+  const first = readLabelRichText(document, item.targetId) === undefined
+  const write = (label: string, rich: boolean): boolean =>
+    writePageBlocksOutcome((page, made) => {
+      made(writeEntryLabel(page, item.targetId, label, rich))
+    }).sent
+  if (!write(value, true) || !first) return
+  const shown = item.label
+  pushPageHistory({
+    undo: () => {
+      write(shown, false)
+    },
+    redo: () => {
+      write(value, true)
+    },
+  })
 }
 
 export async function removeChecklistItem(

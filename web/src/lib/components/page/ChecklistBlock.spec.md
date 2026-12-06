@@ -994,6 +994,34 @@ A checklist stored in a list document before is reset, not converted
   `src/crdt.rs`. The core's add takes the label's text as plain text; the
   undo re-add with its rich text, the labels' undo step, and the old field
   read literally come with 5d.
+- Package 5 step 5d-1, the web's half of `FR-CHECK-079`–`FR-CHECK-082`,
+  `FR-CHECK-084`, `FR-CHECK-086`–`FR-CHECK-087`, and the core's re-add of
+  `FR-CHECK-080` (still proposed; dark until 5d-2 flips `LABELS_IN_ROOT`
+  with the schema rename; the tests turn it on with
+  `setLabelsInRootForTests`; DR-0068, "Settled with package 5 step 5d-1"):
+  a row binds the `doc` of its entry's first label in `text:labels`, keyed
+  by it, and writes typing there with nothing saved on blur
+  (`ChecklistRowContent.svelte`, `entryLabels.svelte.ts`;
+  `ChecklistBlock.labels.test.ts`, `ChecklistBlock.focus.browser.test.ts`);
+  another person's removal closes the editor, which writes nothing into the
+  removed label, not even on the blur before it unmounts (`BoundUnitGuard`
+  in `RichTextEditor.svelte`; the same two files); a first label of the
+  entry arriving rebinds it (`ChecklistBlock.labels.test.ts`); an old
+  `text:checklist:<id>` root is never bound and the row opens with no
+  notice (`ChecklistBlock.resilience.browser.test.ts`); a label still in
+  its field shows literally and its first edit moves it into the root in
+  one update and one undo step (`storeEntryLabel` in
+  `checklistItems.svelte.ts`, `write_entry_label` in `src/crdt.rs`;
+  `ChecklistBlock.labels.test.ts`, `checklistEntryBlocks.test.ts`,
+  `writing_an_entry_label_moves_it_from_its_field_in_one_update`); a cut
+  trims a label in it (`ChecklistBlock.clipboard.browser.test.ts`); the
+  page's undo manager holds the labels root and skips typing inside a label
+  (`holdLabelsInPageHistory`; `RichTextEditor.roots.collab.test.ts`); and
+  the undo of an entry's removal, from its checklist or with a canvas
+  checklist object, adds it back with its label's rich text in one update
+  (`NewBlock.label`, `an_entry_put_back_takes_its_label_s_rich_text`;
+  `checklistEntryBlocks.test.ts`, `canvas.svelte.test.ts`). With the switch
+  off, every row is edited as before.
 - `FR-CHECK-089` — `canvasBlocks.svelte.test.ts` adds a checklist object
   whose value names no list and makes no document; `ChecklistBlock.test.ts`
   offers no "Edit entry" on any row; `checklistPaste.test.ts` makes every

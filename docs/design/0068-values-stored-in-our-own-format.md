@@ -1625,6 +1625,109 @@ requirements stay proposed):
   `a_discarded_write_keeps_the_copys_own_state`), and every earlier test
   unchanged with the flag off.
 
+Settled with package 5 step 5d-1 (the web's half of the labels, dark: every
+change below holds only while `LABELS_IN_ROOT` does, and the switch stays
+off; no wire bump; the requirements stay proposed):
+
+- **The switch.** `labelsInRoot()` in `wasm.ts` reads the core's
+  `LABELS_IN_ROOT` (the wasm export `labelsInRoot`, as `pagesById`).
+  `setLabelsInRootForTests` turns it on for a test, in the core's writers too
+  (an atomic the wasm build alone reads, beside the Rust tests' per-thread
+  override); it ships in the bundle while the switch is dark, and 5d-2
+  deletes it. 5d-2 flips the switch together with the schema rename, in one
+  merge: until the editor's names are the format's, a label the core writes
+  (`p`, `b`) is content the editor's schema does not hold, so the misfit
+  check would show it read-only (FR-EDITOR-048), and the tests here write
+  labels with the editor's names.
+- **The core's calls for the web.** `label_rich_text` (`labelRichText`)
+  gives an entry's label as its XML text form, read tolerantly; an add's
+  `NewBlock.label` takes that form back and writes it through the bridge's
+  `write_tree` (no longer dead code) over the entry's label, in place of its
+  `label` field; text that is no `<rich-text v="1">` document is plain
+  text. `write_entry_label` (`writeEntryLabel`) writes a shown entry's label
+  into the root and removes its field in one guarded update, refused while
+  the switch is off and, with nothing written, over a label the format does
+  not list (FR-CHECK-083). A label an undo puts back is a new element
+  appended to the root, not put at its old place: no reader reads the
+  root's order but to find the first label naming an entry.
+- **The label editor binds the label's `doc`.** `entryLabels.svelte.ts`
+  reads the root as the core does (the first `label` with a non-empty string
+  `id` naming the entry, FR-CHECK-086; anything else skipped), reactively:
+  a lookup is read again when a child of the root, or a label's own
+  children or attributes, change, never for typing. `ChecklistRowContent`
+  binds that label's `doc` (`CollaborationConfig.fragment`, Collaboration's
+  `fragment` option), keyed by the element, so a removal or a first label
+  arriving remounts the editor (FR-CHECK-082, FR-CHECK-086). The editor
+  checks only what the `doc` holds against its schema, seeds nothing into
+  it, makes no root, and never binds `text:checklist:<id>` (FR-CHECK-084);
+  nothing is saved on blur (FR-CHECK-087). The browser showed that a
+  removal is not enough by itself: before the row unmounts, the blur of the
+  editor losing its DOM is a transaction, on which the binding writes what
+  the editor shows into the removed element. The editor therefore sees its
+  element removed (`beforeObserverCalls`, before the binding's observer)
+  and takes no transaction from then on (`BoundUnitGuard`).
+- **A label still in its field (FR-CHECK-081).** The row shows the field's
+  characters as one literal paragraph, unbound. Its first edit, reported
+  once an IME composition ends (`onedit`), hands the editor's content as the
+  XML text form (`entryLabelXml`: its ProseMirror JSON read as the format
+  reads it) to `saveChecklistLabel`, which writes it through
+  `writeEntryLabel` in one update and one step of the page's history whose
+  undo writes back the text the field showed; the row then binds the label
+  and its editor goes on at the caret (`initialSelection`, through
+  Collaboration's own `onFirstRender` option, which overrides
+  `ySyncOptions.onFirstRender`). Until the rename the editor's names are
+  not the format's, and `conform` reads them as their text: formatting typed
+  during that first edit is dropped (the field held literal text, so only
+  that edit's formatting goes). With the switch on, `saveChecklistLabel`
+  writes nothing that is not that form: a blur's HTML, and a cut's trim,
+  which the label's editor already wrote into the label (or, for a field,
+  its first edit).
+- **The page's history (the spike's arrangement).**
+  `holdLabelsInPageHistory` adds the labels root to the scope of the manager
+  Tiptap's undo plugin made for the page editor and wraps its
+  `captureTransaction`: a transaction whose every change lies inside a label
+  is not taken; the plugin's rule still refuses what it refused. Label
+  editors keep their own managers. Typing so skipped is an edit of this
+  tab, so it clears the page manager's redo stack, as a captured step would,
+  and tells `trackHistory`, whose next reading would otherwise take the
+  page's next step for a redo. The page editor writes inside no existing
+  label; its cross-section deletion removes its blocks' labels in its own
+  transaction (`removePageBlockTrees`, mirroring `remove_labels`) and tells
+  `trackHistory` after it, as a label-only step needs. That removal runs
+  whatever the switch says, as the core's does; it removes nothing while no
+  label exists, and leaves a document with no labels root without one.
+- **A removal's undo puts the labels back.** `writeEntryChecklist`
+  remembers each removed entry's label (`readLabelRichText`) beside the
+  entry (`knownEntryBlocks`), and the undo's add hands it back
+  (`NewPageBlock.label`); a canvas checklist object's removal (6a-1b) reads
+  each entry's label into the blocks it puts back (`blockTree`). Both are
+  one update of the core, under `REMOTE_ORIGIN` in the editor's replica, so
+  no manager takes them; their steps are the page history's.
+- **The spike's file** is gone: its four pins of library behaviour are in
+  `RichTextEditor.roots.collab.test.ts`, beside the tests of
+  `holdLabelsInPageHistory`.
+- **Costs, for 5e to measure.** One module counter is bumped by any change
+  of a labels root's children, and every row's lookup then reads the root's
+  children again: an added or removed label costs O(rows × labels); typing
+  costs none. `writeEntryChecklist` and `blockTree` read a label's tree per
+  removed entry.
+- **Left for 5d-2.** Flipping the switch with the schema rename; deleting
+  `setLabelsInRootForTests`; the web's readers of `LocalChanges::labels`; a
+  block's other writers of `label` (5c's list); a paste's redo, which adds
+  its entries from their plain labels.
+- **Evidence:** `labelsInRoot.test.ts`; `src/crdt.rs`'s
+  `the_labels_switch_is_off_until_5d_2`,
+  `an_entry_put_back_takes_its_label_s_rich_text`,
+  `an_entry_added_with_a_label_writes_it_only_while_the_switch_holds`, and
+  `writing_an_entry_label_moves_it_from_its_field_in_one_update`;
+  `entryLabels.test.ts`, `ChecklistBlock.labels.test.ts`,
+  `RichTextEditor.roots.collab.test.ts`, `checklistEntryBlocks.test.ts`
+  ("labels in text:labels"), `canvas.svelte.test.ts` (a checklist object's
+  labels put back); the browser's `ChecklistBlock.focus.browser.test.ts`,
+  `ChecklistBlock.resilience.browser.test.ts`, and
+  `ChecklistBlock.clipboard.browser.test.ts`; every earlier test unchanged
+  with the switch off.
+
 ## Consequences
 
 - **Positive** — The stored representation no longer depends on an editor:
@@ -1930,7 +2033,17 @@ its tests take over what they keep of the spike's.
   `web/src/lib/collab/pageBody.ts` (root names).
 - `web/src/lib/components/page/ChecklistRowContent.svelte`,
   `web/src/lib/app/blockChecklists.svelte.ts`,
-  `web/src/lib/collab/blocksInside.ts` — labels.
+  `web/src/lib/collab/blocksInside.ts` — labels; with 5d-1,
+  `web/src/lib/collab/entryLabels.svelte.ts` (the labels root read, the
+  first edit's XML text form, `holdLabelsInPageHistory`), the label binding
+  in `RichTextEditor.svelte` (`CollaborationConfig.fragment`,
+  `BoundUnitGuard`, `onedit`, `initialSelection`), `storeEntryLabel` in
+  `web/src/lib/app/checklistItems.svelte.ts`, `removePageBlockTrees` in
+  `web/src/lib/collab/pageBlocks.ts`, `blockTree` in
+  `web/src/lib/app/canvas.svelte.ts`; `labelsInRoot`,
+  `setLabelsInRootForTests`, `readLabelRichText`, `writeEntryLabel` in
+  `web/src/lib/api/wasm.ts`; `NewBlock::label`, `label_rich_text`,
+  `write_entry_label`, `parsed_label`, `write_label` in `src/crdt.rs`.
 - `web/src/lib/components/page/DictValueEditor.svelte`,
   `ListValueEditor.svelte`, `PropertyValueEditor.svelte`,
   `web/src/lib/app/pageProperties.svelte.ts`,

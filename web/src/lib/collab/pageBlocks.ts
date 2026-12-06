@@ -1,6 +1,7 @@
 import * as Y from 'yjs'
 import { APP_BLOCK_KEYS, normalizePageBlock } from '@/lib/models/blockFields'
 import { sameValue } from '@/lib/utils/equality'
+import { removeEntryLabels } from './entryLabels.svelte'
 import { listRoot, mapRoot } from './pageBody'
 
 /**
@@ -406,6 +407,13 @@ export interface NewPageBlock {
   block: object
   parent?: string | null
   before?: string | null
+  /**
+   * DR-0068 5d-1: an entry's label as its XML text form
+   * (`readLabelRichText`), which the core's add writes over the entry's
+   * label in `text:labels` while `labelsInRoot()` holds: how an undo puts
+   * a label back with its formatting. Only the core reads it.
+   */
+  label?: string
 }
 
 /**
@@ -567,6 +575,10 @@ export function removePageBlockTrees(
     if (had || listed.has(id)) removed += 1
   }
   deleteFields(roots.fields, (id) => doomed.has(id))
+  // FR-CHECK-080 (DR-0068 5d-1): and every label naming them, as the core
+  // removes them whatever its switch says; nothing before labels exist.
+  const doc = roots.blocks.doc
+  if (doc) removeEntryLabels(doc, doomed)
   return removed
 }
 

@@ -14,6 +14,7 @@ export const completeExpression: (a: number, b: number, c: number, d: number, e:
 export const createdproperty_id: (a: number, b: number) => void;
 export const createdproperty_update: (a: number, b: number) => void;
 export const derivedPropertyId: (a: number, b: number, c: number, d: number, e: number) => void;
+export const labelsInRoot: () => number;
 export const localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
 export const pagesById: () => number;
 export const richTextConform: (a: number, b: number, c: number) => void;
@@ -26,6 +27,7 @@ export const richTextSerialize: (a: number, b: number, c: number) => void;
 export const richTextToPmJson: (a: number, b: number, c: number) => void;
 export const runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
 export const scheduleNextRuns: (a: number, b: number, c: number, d: number, e: number) => void;
+export const setLabelsInRootForTests: (a: number) => void;
 export const setPluginCatalog: (a: number, b: number, c: number) => void;
 export const trimPropertyName: (a: number, b: number, c: number) => void;
 export const updateId: (a: number, b: number, c: number) => void;
@@ -57,6 +59,7 @@ export const wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: 
 export const wasmcrdtdocument_encodeState: (a: number, b: number) => void;
 export const wasmcrdtdocument_getSection: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_insertPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;
+export const wasmcrdtdocument_labelRichText: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_listIds: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_loadSnapshot: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_mentions: (a: number, b: number) => void;
@@ -96,6 +99,7 @@ export const wasmcrdtdocument_setSection: (a: number, b: number, c: number, d: n
 export const wasmcrdtdocument_snapshot: (a: number, b: number) => void;
 export const wasmcrdtdocument_takeAutomationRuns: (a: number, b: number) => void;
 export const wasmcrdtdocument_takeLocalChanges: (a: number, b: number) => void;
+export const wasmcrdtdocument_writeEntryLabel: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
 export const workspacecore_applyUpdate: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const workspacecore_canCreateFolder: (a: number, b: number, c: number) => number;
 export const workspacecore_canRead: (a: number, b: number, c: number) => number;

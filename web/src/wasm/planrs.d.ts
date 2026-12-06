@@ -95,6 +95,12 @@ export class WasmCrdtDocument {
     getSection(section: string): string;
     insertPageBlock(index: number, value_json: string): Uint8Array;
     /**
+     * The entry `id`'s label in `text:labels` as its XML text form,
+     * or `undefined` when the root holds none naming it: see
+     * [`super::CrdtDocument::label_rich_text`].
+     */
+    labelRichText(id: string): string | undefined;
+    /**
      * The ids the list root `list:<name>` holds, as a JSON array.
      */
     listIds(name: string): string;
@@ -260,6 +266,13 @@ export class WasmCrdtDocument {
      * was is not there.
      */
     takeLocalChanges(): string;
+    /**
+     * Writes the shown entry `id`'s label into `text:labels` and
+     * removes its field, in one update (FR-CHECK-081): see
+     * [`super::CrdtDocument::write_entry_label`]. The update is empty
+     * when the entry is not shown.
+     */
+    writeEntryLabel(id: string, label: string, rich: boolean): Uint8Array;
 }
 
 export class WorkspaceCore {
@@ -327,6 +340,14 @@ export function completeExpression(expression: string, cursor: number, env_json:
  * (l)): see [`super::derived_property_id`].
  */
 export function derivedPropertyId(page_id: string, name: string): string;
+
+/**
+ * Whether entries' labels live in `text:labels` (DR-0068 5d-1):
+ * [`super::LABELS_IN_ROOT`], off until 5d-2. While it holds, the
+ * web's label editor binds a label's `doc` and the page's history
+ * holds the labels root; until then, both stay as they were.
+ */
+export function labelsInRoot(): boolean;
 
 /**
  * Device-local credential verifier for cached offline sign-in. This is
@@ -424,6 +445,12 @@ export function runAutomation(definition_json: string, stored_json: string, memb
 export function scheduleNextRuns(trigger_json: string, now: number, count: number): string;
 
 /**
+ * Turns [`super::LABELS_IN_ROOT`] on (or back to its value) in this
+ * module, for the web's tests of 5d-1 only: nothing else calls it.
+ */
+export function setLabelsInRootForTests(on: boolean): void;
+
+/**
  * Makes `catalog_json`, the plugins' catalog (`GET
  * /api/plugins/catalog`: `{ plugins: [{ alias, name, summary?,
  * functions }] }`), the one every check, completion, and analysis of
@@ -462,6 +489,7 @@ export interface InitOutput {
     readonly createdproperty_id: (a: number, b: number) => void;
     readonly createdproperty_update: (a: number, b: number) => void;
     readonly derivedPropertyId: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly labelsInRoot: () => number;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly pagesById: () => number;
     readonly richTextConform: (a: number, b: number, c: number) => void;
@@ -474,6 +502,7 @@ export interface InitOutput {
     readonly richTextToPmJson: (a: number, b: number, c: number) => void;
     readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
     readonly scheduleNextRuns: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly setLabelsInRootForTests: (a: number) => void;
     readonly setPluginCatalog: (a: number, b: number, c: number) => void;
     readonly trimPropertyName: (a: number, b: number, c: number) => void;
     readonly updateId: (a: number, b: number, c: number) => void;
@@ -505,6 +534,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_encodeState: (a: number, b: number) => void;
     readonly wasmcrdtdocument_getSection: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_insertPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly wasmcrdtdocument_labelRichText: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_listIds: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_loadSnapshot: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_mentions: (a: number, b: number) => void;
@@ -544,6 +574,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_snapshot: (a: number, b: number) => void;
     readonly wasmcrdtdocument_takeAutomationRuns: (a: number, b: number) => void;
     readonly wasmcrdtdocument_takeLocalChanges: (a: number, b: number) => void;
+    readonly wasmcrdtdocument_writeEntryLabel: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly workspacecore_applyUpdate: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly workspacecore_canCreateFolder: (a: number, b: number, c: number) => number;
     readonly workspacecore_canRead: (a: number, b: number, c: number) => number;
