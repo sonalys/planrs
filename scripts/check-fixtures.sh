@@ -11,6 +11,11 @@
 # The fixtures and the manifest are written by the crate:
 #   UPDATE_RICHTEXT_FIXTURES=1 scripts/cargo test -p planrs-richtext --test fixtures
 # Called from scripts/check-specs.sh, so `make spec-check` runs it.
+# The expression format's fixtures (DR-0074 decision 1), each
+# fixtures/expression/v*/ directory, get the same manifest checks, but not
+# the append-only check until DR-0074 package E4 freezes them; they are
+# written by
+#   UPDATE_EXPRESSION_FIXTURES=1 scripts/cargo test -p planrs-richtext --test expression_fixtures
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -159,12 +164,25 @@ dirs=(fixtures/rich-text/v*/)
 if ((${#dirs[@]} == 0)); then
   error "no fixtures/rich-text/v*/ directory"
 fi
+# DR-0074: the expression format's directories, checked alike below.
+expression_dirs=(fixtures/expression/v*/)
+if ((${#expression_dirs[@]} == 0)); then
+  error "no fixtures/expression/v*/ directory"
+fi
+dirs+=("${expression_dirs[@]}")
 
 if ! untracked="$(git ls-files --others --exclude-standard -- fixtures/rich-text)"; then
   error "cannot list the untracked files of fixtures/rich-text"
 elif [[ -n "$untracked" ]]; then
   while IFS= read -r file; do
     error "$file is untracked: run \`git add fixtures/rich-text\` (or remove it) before the check"
+  done <<< "$untracked"
+fi
+if ! untracked="$(git ls-files --others --exclude-standard -- fixtures/expression)"; then
+  error "cannot list the untracked files of fixtures/expression"
+elif [[ -n "$untracked" ]]; then
+  while IFS= read -r file; do
+    error "$file is untracked: run \`git add fixtures/expression\` (or remove it) before the check"
   done <<< "$untracked"
 fi
 
@@ -199,7 +217,8 @@ for dir in "${dirs[@]}"; do
     error "$dir holds something other than files"
   fi
 
-  if [[ "$append_only" == 1 ]]; then
+  # Not the expression format's until DR-0074 package E4.
+  if [[ "$append_only" == 1 && "$dir" != fixtures/expression/* ]]; then
     check_append_only "$dir"
   fi
 
