@@ -159,12 +159,12 @@ the change's values in scope only under a header on that value, is
   *On acceptance of DR-0071's package T2 (`FR-AUTO-171`, `FR-AUTO-199`), a
   change runs each rule of an automation whose header it makes true, once,
   in the rules' order.*
-- **FR-AUTO-011** When a condition is not `true` or `false`, an expression
-  fails or gives a number that is not finite, or a write fails, the system
-  shall fail that run and write nothing of it.
-  *On acceptance of DR-0071's package L1 (`FR-AUTO-189`), its clause on a
-  condition that is not `true` or `false` is withdrawn: a condition reads
-  any value.*
+- **FR-AUTO-011** When an expression fails or gives a number that is not
+  finite, or a write fails, the system shall fail that run and write
+  nothing of it.
+  *Changed with DR-0071's package L1 (`FR-AUTO-189`): a condition that is
+  not `true` or `false` no longer fails a run; a condition reads any
+  value.*
 - **FR-AUTO-012** When a device receives an update from another device or
   from the server, the system shall run no automation for it on the
   receiving device.
@@ -272,10 +272,12 @@ the change's values in scope only under a header on that value, is
   (`filter`, `map`, `reduce`, `all`, `any`, `count`, `find`, those of
   `FR-AUTO-101` and `FR-AUTO-103`, and `sort_by`) a function
   written there (`|item| …`, `|total, item| …`), and type its parameters
-  from the list's items (and `reduce`'s initial value), its body (a boolean
-  for `filter`, `all`, `any`, `count`, `find`), and what the call gives.
-  *On acceptance of DR-0071's package L1 (`FR-AUTO-189`), its body, a
-  boolean for `filter`, `all`, `any`, `count`, and `find`, is any value.*
+  from the list's items (and `reduce`'s initial value), its body (any
+  value for `filter`, `all`, `any`, `count`, `find`, read as `FR-AUTO-189`
+  says), and what the call gives.
+  *Changed with DR-0071's package L1 (`FR-AUTO-189`): the body given to
+  `filter`, `all`, `any`, `count`, and `find`, a boolean before, is any
+  value.*
 - **FR-AUTO-073** The system shall refuse to save an expression that writes
   a function anywhere other than as what a list function is given, that
   reads, inside the function, what the list function goes through or the
@@ -796,14 +798,15 @@ the change's values in scope only under a header on that value, is
 - **FR-AUTO-047** The system shall tell, for an expression and the types of
   the names it may use, the type it gives and each problem with where it
   is: a name or a field that is not there, a function given types it does
-  not take, a condition that does not give a boolean, a written value that
-  does not fit the type of what it is written to; a call given a value of
+  not take, a written value that does not fit the type of what it is
+  written to; a call given a value of
   a type not known, which several forms of a function take that give
   different types (`abs` of a dictionary's value), shall give a type not
   known; Rhai the checker does not read shall run unchecked, with a
   warning.
-  *On acceptance of DR-0071's package L1 (`FR-AUTO-189`), its clause on a
-  condition that does not give a boolean is withdrawn.*
+  *Changed with DR-0071's package L1 (`FR-AUTO-189`): a condition that
+  does not give a boolean is no longer a problem; a value written to a
+  boolean still is one when it does not give a boolean.*
 - **FR-AUTO-048** The system shall tell what can be written at a place in
   an expression: the names, the fields of an object after a `.`, and the
   functions that take the type before a `.`, each with its types, those
@@ -837,13 +840,14 @@ the change's values in scope only under a header on that value, is
   read with `time.parse`) is written to text waits for DR-0071's open
   question 14, which recommends its date alone.*
 - **FR-AUTO-059** The system shall type a value chosen by a condition
-  (`if c { a } else { b }`, `choose(c, a, b)`: the condition a boolean,
-  the result the type the branches share), a value with a fallback
+  (`if c { a } else { b }`, `choose(c, a, b)`: the condition any value,
+  read as `FR-AUTO-189` says, the result the type the branches share), a
+  value with a fallback
   (`a ?? b`), and an object built in an expression (`#{ name: value }`,
   merged with `+`), which fits where an object is needed when every field
   it names is one of that object's, of that field's type.
-  *On acceptance of DR-0071's package L1 (`FR-AUTO-189`), the condition of
-  `if` and of `choose`, a boolean, is any value.*
+  *Changed with DR-0071's package L1 (`FR-AUTO-189`): the condition of
+  `if` and of `choose`, a boolean before, is any value.*
 - **FR-AUTO-100** Wherever the system names a type to a writer (a problem
   the checker finds, a completion's detail, a run's failure, the picker's
   type of a node, a variable's description), it shall name a list's type
@@ -1026,7 +1030,8 @@ then they stand as written.
 ### Rules and their headers (proposed, DR-0071)
 
 These requirements are proposed; each is accepted with the package of
-DR-0071 that delivers it (L1, L2, T1–T5). The record is accepted: the
+DR-0071 that delivers it (L1, L2, T1–T5); L1 accepted `FR-AUTO-189`–
+`FR-AUTO-191`. The record is accepted: the
 user confirmed its choices 1–9 and decided its questions 1–13 (DR-0071,
 "Decided after review"), and the requirements below state those
 decisions; choice 10 (`FR-AUTO-204`) and open question 14 (package L2)
@@ -1041,7 +1046,7 @@ value written in place as a chip (DR-0070).
 When a package is accepted, the requirements it changes change with it;
 each carries a note naming that package, and until then stands as written:
 
-- L1 (any value as a condition, `FR-AUTO-189`): `FR-AUTO-011`,
+- L1 (any value as a condition, `FR-AUTO-189`), accepted: `FR-AUTO-011`,
   `FR-AUTO-047`, `FR-AUTO-059`, `FR-AUTO-072`.
 - L2 (a time written as text always with its time; waits for DR-0071's
   open question 14, how a date prints): `FR-AUTO-017`, `FR-AUTO-058`,
@@ -1345,18 +1350,18 @@ each carries a note naming that package, and until then stands as written:
 - **FR-AUTO-188** (proposed, DR-0071) When a formula watches no value and
   reads no time, the system shall warn that it never runs.
 
-### Any value as a condition (proposed, DR-0071)
+### Any value as a condition (DR-0071, package L1)
 
-- **FR-AUTO-189** (proposed, DR-0071) Where a boolean is needed (a
+- **FR-AUTO-189** (DR-0071) Where a boolean is needed (a
   condition, the condition of `if` and of `choose(c, a, b)`, an operand of
   `&&`, `||`, or `!`, and the body of the function `filter`, `all`, `any`,
   `count`, or `find` is given), the system shall read any value as true
   unless it is its zero value: false, 0, 0.0, empty text, an empty list, an
   empty dictionary or object, a duration of no time, or nothing.
-- **FR-AUTO-190** (proposed, DR-0071) The system shall give an expression
+- **FR-AUTO-190** (DR-0071) The system shall give an expression
   `truthy(x)`, the boolean `x` counts as where a boolean is needed, typed,
   offered, and run as every function of the catalog is.
-- **FR-AUTO-191** (proposed, DR-0071) When a condition is Rhai the checker
+- **FR-AUTO-191** (DR-0071) When a condition is Rhai the checker
   does not read, the system shall read the value it gives as `FR-AUTO-189`
   says, rather than fail the run when it is no boolean.
 
@@ -1465,8 +1470,10 @@ by their installation's alias.
   `eval`, `print`, and unknown names refused; `sleep`, `exit`, and
   `parse_json` not there, also named as a string, without any wait; runs
   bounded in operations and size, a chain of calls as long as an
-  expression may be included; a condition that is no truth value and a
-  value that is no finite number fail; an unknown trigger or field is not
+  expression may be included; a condition that fails or gives no finite
+  number fails, and one of any other value is read as true or false
+  (`a_condition_is_any_value_and_one_that_fails_fails_the_run`, DR-0071
+  package L1); an unknown trigger or field is not
   understood; Rhai's reserved words are no names; the trigger and the time;
   types kept or inferred, the title text only, strict dates, appends of the
   list's item type, unsafe integers refused; the listing.
@@ -1665,20 +1672,33 @@ by their installation's alias.
   `AutomationsPage.test.ts`, and `tests/postgres_repository.rs`, and a
   duplicated page's automations naming the copy (package 6: `FR-AUTO-115`,
   `FR-AUTO-129`).
-- `FR-AUTO-150`–`FR-AUTO-205` (proposed, DR-0071) — tests to come with the
+- `FR-AUTO-189`–`FR-AUTO-191` (DR-0071, package L1) —
+  `every_value_is_true_but_its_zero` in `src/dsl/service/check.rs` (each
+  zero value and each other kind as `truthy` reads it, and through the
+  checker, `to_run`, and the engine as the condition of `if` and of
+  `choose`, an operand of `!`, `&&`, and `||`, and `truthy(…)` itself; a
+  test's body of any value; a boolean left as written; places past wide
+  characters and beside a `sum` given its zero), and
+  `a_run_error_lands_on_the_written_text` there (DR-0071 decision 11: an
+  error past an inserted `truthy(` placed on the expression as written);
+  `truthy` in `every_entry_gives_what_the_catalog_says` and
+  `every_entry_takes_a_value_that_is_not_there` (each entry run as `to_run`
+  writes it; `&&` and `||` given nothing); `conditional_values` in
+  `src/dsl/service/functions.rs` (`choose` of any value);
+  `after_a_record_its_fields_then_the_functions_that_take_it` in
+  `src/dsl/service/complete.rs` (`choose` and `truthy` offered after any
+  value); `a_condition_is_any_value_and_one_that_fails_fails_the_run` and
+  `a_condition_the_checker_cannot_read_is_read_by_its_value` in
+  `src/lib.rs`; and "saves a condition that is any value" in
+  `AutomationsPage.test.ts` (the If field asks for no boolean).
+- `FR-AUTO-150`–`FR-AUTO-188`, `FR-AUTO-192`–`FR-AUTO-205` (proposed,
+  DR-0071) — tests to come with the
   record's packages. The table test: `the_worked_examples_come_to_what_the_design_says`
   in the crate's `src/lib.rs`, the proof of concept's worked examples (1–9,
   8b, 10a, 10b, and 11–15) and refusals (each automation, its changes and
   firings, the rules each run ran, skipped, or failed, what it wrote, and
   the problems and warnings told), carried over from branch
-  `planrs-poc-scopes` (T2). Truthiness (L1: `FR-AUTO-189`–`FR-AUTO-191`):
-  `every_value_is_true_but_its_zero` in `src/dsl/service/check.rs` (each
-  zero value and each other kind, typed, rewritten with `truthy`, and run;
-  the conditions of `if` and `choose`; a boolean operand left as written),
-  `truthy` in `every_entry_gives_what_the_catalog_says` and
-  `every_entry_takes_a_value_that_is_not_there`, and
-  `a_condition_the_checker_cannot_read_is_read_by_its_value` in
-  `src/lib.rs`. A time as text (L2, `FR-AUTO-017`, `FR-AUTO-058`,
+  `planrs-poc-scopes` (T2). A time as text (L2, `FR-AUTO-017`, `FR-AUTO-058`,
   `FR-AUTO-119`): `times_are_written_as_dates_at_midnight_else_rfc_3339`
   in `src/dsl/service/times.rs`, renamed `times_are_written_with_their_time`
   (`now` at midnight written `2026-12-05T00:00:00Z`; a time written to a
@@ -1913,7 +1933,8 @@ by their installation's alias.
   cannot run; a pattern described in the list).
 - `FR-AUTO-072` — `list_functions_take_typed_lambdas` in
   `src/dsl/service/check.rs` (each list function's lambda typed from the
-  list's items, what each call gives, and what it gives when run);
+  list's items, what each call gives, and what it gives when run), with a
+  test's body of any value in `every_value_is_true_but_its_zero`;
   `reads_lambdas` in `src/dsl/service/parser.rs`; a list's item type sent
   whole (`tells what an action must give by what it writes` in
   `web/src/lib/models/automations.test.ts`).
