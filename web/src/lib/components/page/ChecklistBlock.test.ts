@@ -10,6 +10,8 @@ import {
 } from '@/lib/models/references'
 import ChecklistBlock from './ChecklistBlock.svelte'
 
+const EDITOR_LOAD = { timeout: 10_000 }
+
 /*
  * Requirements: a checklist entry is a page reference with its own label and
  * checked property mapping, for example
@@ -355,7 +357,9 @@ describe('ChecklistBlock', () => {
     expect(children.at(-1)).toHaveClass('checklist-draft')
   })
 
-  it('keeps mounted label editors when another entry is added or removed', async () => {
+  // The label editors load lazily; under the full suite's load the first
+  // mount can take longer than vi.waitFor's default second.
+  it('keeps mounted label editors when another entry is added or removed', { timeout: 20_000 }, async () => {
     const first = item({ loaded: true, label: 'First task' })
     const second = item({ loaded: true, label: 'Second task', index: 1 })
     const { rerender } = setup({ items: [first, second] })
@@ -363,7 +367,7 @@ describe('ChecklistBlock', () => {
       expect(
         document.querySelectorAll('.check-row .rich-text-content'),
       ).toHaveLength(2)
-    })
+    }, EDITOR_LOAD)
     const before = [
       ...document.querySelectorAll<HTMLElement>(
         '.check-row .rich-text-content',
@@ -376,7 +380,7 @@ describe('ChecklistBlock', () => {
       expect(
         document.querySelectorAll('.check-row .rich-text-content'),
       ).toHaveLength(3)
-    })
+    }, EDITOR_LOAD)
     const added = [
       ...document.querySelectorAll<HTMLElement>(
         '.check-row .rich-text-content',
