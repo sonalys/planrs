@@ -38,6 +38,8 @@
       labels: ExpressionLabels
     }
     onsaverules?: (draft: RulesDraft) => boolean
+    /** The rules editor tells what it holds after each change (FR-AUTO-035). */
+    onchangerules?: (edited: RulesDraft) => void
     /** Whether the rules editor's switch is offered (development builds), and its state. */
     rulesEditor?: { offered: boolean; on: boolean; set: (on: boolean) => void }
     /** The draft as it was left with unsaved changes (FR-AUTO-035). */
@@ -96,6 +98,7 @@
     analyzeRules,
     rulesContext,
     onsaverules,
+    onchangerules,
     rulesEditor,
     restored = null,
     unsaved,
@@ -265,6 +268,7 @@
           analyze={analyzeRules}
           context={rulesContext}
           onsave={onsaverules}
+          onchange={onchangerules}
           {oncancel}
         />
       {/key}
