@@ -3837,6 +3837,7 @@ mod worked_examples {
 
     const DOC: &str = "0190a000-0000-7000-8000-00000000d0c1";
     const TASKS: &str = "0190a000-0000-7000-8000-0000000b10c1";
+    const OTHER_PAGE: &str = "0190a000-0000-7000-8000-00000000d0c2";
     /// 2026-12-03 12:00 UTC.
     const NOON: i64 = 1_796_299_200_000;
 
@@ -3869,6 +3870,11 @@ mod worked_examples {
             .replace('<', "&lt;")
             .replace('>', "&gt;")
             .replace('"', "&quot;");
+        // Another page's value, read and never watched (FR-AUTO-155).
+        xml = xml.replace(
+            "#Other",
+            &format!("<value doc=\"{OTHER_PAGE}\" property=\"{}\"/>", PROPERTIES[0].1),
+        );
         for name in ["Tasks"].into_iter().chain(PROPERTIES.iter().map(|(name, ..)| *name)) {
             for of in ["old", "added", "removed", "edited"] {
                 xml = xml.replace(&format!("{of}(#{name})"), &node(name, Some(of)));
@@ -4211,6 +4217,19 @@ mod worked_examples {
                     "rule 1 ran: Log = [\"added\"] | rule 2 ran: Log = [\"added\",\"changed\"]",
                 )],
             },
+            // 7. A morning flag on weekdays, on the server's schedule.
+            Case {
+                id: "7",
+                rules: json!([rule(
+                    Some("schedule(\"0 9 * * 1-5\")"),
+                    &[],
+                    vec![write("#Flag = text(#Tasks.count(|t| !t.checked)) + \" open tasks\"")]
+                )]),
+                steps: vec![(Step::Due(one.clone()), "rule 1 ran: Flag = \"1 open tasks\"")],
+            },
+            // Example 6 (a wake-up when a time is reached) waits for DR-0071's
+            // package T3b, and example 8 (a table's rows edited) for DR-0060
+            // stage 3, when a table's rows are the page's.
             // All or nothing (FR-AUTO-173): the second rule fails, so the
             // run writes nothing, and says which rule and why.
             Case {
@@ -4222,6 +4241,98 @@ mod worked_examples {
                 steps: vec![(Step::Change(open.clone(), one.clone()), "failed: rule 2: Division by zero: 1 / 0")],
             },
         ]
+    }
+
+    /// The proof of concept's refusals the model holds now, each with what
+    /// its problem says; R8 and R11 (a table's rows) wait for DR-0060
+    /// stage 3, and R11 is no refusal since question 1 decided a table's
+    /// `.added`.
+    fn refusals() -> Vec<(&'static str, Value, &'static str)> {
+        let nine: Vec<String> = (0..9).map(|minute| format!("schedule(\"{minute} * * * *\")")).collect();
+        vec![
+            (
+                "R1 old out of scope: the header names two values",
+                json!([rule(Some("#Status.changed, #Due.changed"), &["old(#Status) != #Status"], vec![write("#Flag = `x`")])]),
+                "needs a rule that starts only on",
+            ),
+            (
+                "R2 a header on another page's value",
+                json!([rule(Some("#Tasks.changed, #Other.changed"), &[], vec![write("#Flag = `x`")])]),
+                "only on values of its own page",
+            ),
+            (
+                "R3 mixed modes",
+                json!([
+                    rule(Some("#Tasks.changed"), &[], vec![write("#Flag = `x`")]),
+                    rule(None, &[], vec![write("#Progress = 1")])
+                ]),
+                "no header beside",
+            ),
+            (
+                "R4 a schedule outside a header",
+                json!([rule(None, &[], vec![write("#Flag = if schedule(\"0 9 * * *\") { `a` } else { `b` }")])]),
+                "",
+            ),
+            (
+                "R5 a schedule in the header puts the change's parts out of scope",
+                json!([rule(Some("#Tasks.changed, every(time.hour)"), &["added(#Tasks)"], vec![write("#Flag = `x`")])]),
+                "needs a rule that starts only on",
+            ),
+            (
+                "R6 old of an added entry",
+                json!([rule(Some("#Tasks.added"), &[], vec![write("#Flag = added(#Tasks).map(|e| old(e.label)).join(\", \")")])]),
+                "",
+            ),
+            (
+                "R7 a formula with old",
+                json!([rule(None, &[], vec![write("#Flag = if #Status != old(#Status) { `moved` } else { #Flag }")])]),
+                "",
+            ),
+            (
+                "R9 a header's event written as a list's member",
+                json!([rule(Some("#Tasks.changed"), &["#Tasks.added"], vec![write("#Flag = `x`")])]),
+                "",
+            ),
+            (
+                "R10 nine events in one header",
+                json!([rule(Some(&nine.join(", ")), &[], vec![write("#Flag = `x`")])]),
+                "at most 8 events",
+            ),
+            ("R12 an empty header", json!([rule(Some(" "), &[], vec![write("#Flag = `x`")])]), "at least one event"),
+            (
+                "R13 a formula with an IF list",
+                json!([rule(None, &["#Tasks"], vec![write("#Progress = #Tasks.count()")])]),
+                "inside the value",
+            ),
+            (
+                "R14 a formula that adds to a list",
+                json!([rule(None, &[], vec![write("#Log += `again`")])]),
+                "adding to a list is a rule's",
+            ),
+        ]
+    }
+
+    // FR-AUTO-151–FR-AUTO-157, FR-AUTO-162, FR-AUTO-168, FR-AUTO-182: the
+    // proof of concept's refusals, each refused saying why.
+    #[test]
+    fn the_proof_of_concepts_refusals_are_refused() {
+        let mut failures = Vec::new();
+        for (id, rules, says) in refusals() {
+            let stored = json!({ "name": id, "rules": rules });
+            let problems = parse_with(&stored, DOC, &lookup)
+                .map_or_else(|error| vec![error], |automation| {
+                    analyze(&automation)
+                        .err()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|problem| problem.message)
+                        .collect()
+                });
+            if problems.is_empty() || !problems.iter().any(|message| message.contains(says)) {
+                failures.push(format!("{id}: {problems:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     // FR-AUTO-158, FR-AUTO-163–FR-AUTO-165, FR-AUTO-167, FR-AUTO-171–
