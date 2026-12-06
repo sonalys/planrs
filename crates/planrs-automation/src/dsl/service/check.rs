@@ -319,14 +319,56 @@ pub fn to_run(expression: &str, env: &Env) -> String {
 /// `env`, with the plugins of `catalog`: each `sum` the checker types as a
 /// duration or a number is given the zero of that type last (`"duration"`,
 /// `"number"`, FR-AUTO-102), so an empty list sums to a zero duration or
-/// 0.0, not the whole number 0; and each plugin call `alias.function(a, b)`
-/// is written `__plugin("alias", "function", [a, b])` (DR-0073), the call
-/// the run answers. The expression as it is when the checker does not read
-/// it. The marker is text, which no `sum` the checker accepts is given.
+/// 0.0, not the whole number 0; each plugin call `alias.function(a, b)` is
+/// written `__plugin("alias", "function", [a, b])` (DR-0073), the call the
+/// run answers; and each value read where a boolean is needed that is not
+/// known to be one is written `truthy(value)` (FR-AUTO-189, FR-AUTO-190).
+/// The expression as it is when the checker does not read it. The marker
+/// is text, which no `sum` the checker accepts is given.
 #[must_use]
 pub fn to_run_with(expression: &str, env: &Env, catalog: &PluginCatalog) -> String {
+    rewrite(expression, env, catalog).text
+}
+
+/// What [`rewrite`] gives: the text a run compiles, and where each piece
+/// of it comes from in the written expression.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Rewrite {
+    pub(crate) text: String,
+    /// Each piece of `text`, in order: where it starts and ends in `text`,
+    /// where it starts in the written expression, and whether it is copied
+    /// from there (rather than inserted), all in characters.
+    pieces: Vec<(usize, usize, usize, bool)>,
+}
+
+impl Rewrite {
+    /// The character of the written expression the character `index` of
+    /// [`Self::text`] comes from: an inserted piece, `truthy(` among them,
+    /// comes from where it is inserted, the start of what it wraps.
+    pub(crate) fn written_at(&self, index: usize) -> usize {
+        self.pieces
+            .iter()
+            .find(|(from, to, ..)| *from <= index && index < *to)
+            .or_else(|| self.pieces.last())
+            .map_or(index, |(from, to, written, copied)| {
+                if *copied {
+                    written + index.min(*to) - from
+                } else {
+                    *written
+                }
+            })
+    }
+}
+
+/// [`to_run_with`], with where each piece of the text comes from.
+pub(crate) fn rewrite(expression: &str, env: &Env, catalog: &PluginCatalog) -> Rewrite {
+    let length = expression.chars().count();
+    let unchanged = || Rewrite {
+        text: expression.to_owned(),
+        pieces: vec![(0, length, 0, true)],
+    };
     let Some(tree) = parse(expression) else {
-        return expression.to_owned();
+        return unchanged();
     };
     let plugins = Plugins {
         catalog,
@@ -339,8 +381,11 @@ pub fn to_run_with(expression: &str, env: &Env, catalog: &PluginCatalog) -> Stri
     zeros.dedup_by_key(|zero| zero.at);
     let chars = Chars::new(expression);
     // Each edit replaces the characters `from..to` with its text; none
-    // overlaps another.
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    // overlaps another. Of those at one place, the text holds first the
+    // closing brackets of `truthy(…)` (each inside the ones after it), then
+    // what comes before a call's `)`, then the openings, then what replaces
+    // characters there: `(from, order, with, to)`.
+    let mut edits: Vec<(usize, (u8, usize), String, usize)> = Vec::new();
     for zero in zeros {
         let index = chars.index(zero.at);
         if chars.get(index) != Some(')') {
@@ -351,7 +396,7 @@ pub fn to_run_with(expression: &str, env: &Env, catalog: &PluginCatalog) -> Stri
         } else {
             format!(", \"{}\"", zero.kind)
         };
-        edits.push((index, index, marker));
+        edits.push((index, (1, 0), marker, index));
     }
     for call in &checker.calls {
         let start = chars.index(call.from);
@@ -365,28 +410,57 @@ pub fn to_run_with(expression: &str, env: &Env, catalog: &PluginCatalog) -> Stri
         }
         edits.push((
             start,
-            paren + 1,
+            (3, 0),
             format!(
                 "{}({:?}, {:?}, [",
                 crate::plugins::CALL,
                 call.alias,
                 call.function
             ),
+            paren + 1,
         ));
-        edits.push((close, close, "]".to_owned()));
+        edits.push((close, (1, 0), "]".to_owned(), close));
     }
-    if edits.is_empty() {
-        return expression.to_owned();
-    }
-    // From the last, so the places before stay where they are.
-    edits.sort_by_key(|(from, ..)| std::cmp::Reverse(*from));
-    let mut text = chars.chars;
-    for (from, to, with) in edits {
-        if from <= to && to <= text.len() {
-            text.splice(from..to, with.chars());
+    // FR-AUTO-189: noted inner ones first; one noted twice is wrapped once.
+    let mut truths: Vec<(usize, usize)> = Vec::new();
+    for truth in checker.truths {
+        if !truths.contains(&truth) {
+            truths.push(truth);
         }
     }
-    text.into_iter().collect()
+    let count = truths.len();
+    for (seq, (from, to)) in truths.into_iter().enumerate() {
+        let (from, to) = (chars.index(from), chars.index(to));
+        edits.push((from, (2, count - seq), "truthy(".to_owned(), from));
+        edits.push((to, (0, seq), ")".to_owned(), to));
+    }
+    if edits.is_empty() {
+        return unchanged();
+    }
+    edits.sort_by_key(|(from, order, ..)| (*from, *order));
+    let mut text = String::new();
+    let mut written = 0;
+    let mut pieces = Vec::new();
+    let mut piece = |text: &mut String, with: &str, from: usize, copied: bool| {
+        let start = text.chars().count();
+        text.push_str(with);
+        let end = text.chars().count();
+        if end > start {
+            pieces.push((start, end, from, copied));
+        }
+    };
+    for (from, _, with, to) in edits {
+        if from < written || to > chars.chars.len() {
+            continue;
+        }
+        let copied: String = chars.chars.get(written..from).unwrap_or_default().iter().collect();
+        piece(&mut text, &copied, written, true);
+        piece(&mut text, &with, from, false);
+        written = to;
+    }
+    let rest: String = chars.chars.get(written..).unwrap_or_default().iter().collect();
+    piece(&mut text, &rest, written, true);
+    Rewrite { text, pieces }
 }
 
 /// Whether an argument of type `arg` fits a plugin's parameter of type
