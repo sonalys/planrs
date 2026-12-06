@@ -331,11 +331,13 @@ export function checkExpression(expression: string, env_json: string, expected_j
 /**
  * DR-0074 decision 9: the field's document checked in the For each
  * whose item is named `item` (empty outside one) against the names'
- * types and the type expected, every problem in positions: see
- * [`crate::expression::check`]. A document past 32 KiB is refused
- * unread; types that are not the language's throw.
+ * types and the type expected, every problem in positions and each
+ * message naming values by the labels handed (each generated name to
+ * its current name): see [`crate::expression::check`]. A document
+ * past 32 KiB is refused unread; types or labels that are not JSON of
+ * the language's types or of names throw.
  */
-export function checkExpressionDocument(pm_json: string, env_json: string, expected_json: string, item: string): string;
+export function checkExpressionDocument(pm_json: string, env_json: string, expected_json: string, item: string, labels_json: string): string;
 
 /**
  * What can be written at `cursor` (a UTF-16 offset) of an expression:
@@ -347,10 +349,11 @@ export function completeExpression(expression: string, cursor: number, env_json:
 /**
  * DR-0074 decision 7: what can be written at `position` of the
  * field's document, read in the For each whose item is named `item`
- * (empty outside one), and where the caret is: see
+ * (empty outside one), and where the caret is, each completion's words
+ * naming values by the labels handed: see
  * [`crate::expression::complete`].
  */
-export function completeExpressionDocument(pm_json: string, position: number, env_json: string, expected_json: string, item: string): string;
+export function completeExpressionDocument(pm_json: string, position: number, env_json: string, expected_json: string, item: string, labels_json: string): string;
 
 /**
  * The id a create of `name` on the page `page_id` derives (DR-0068
@@ -365,6 +368,13 @@ export function derivedPropertyId(page_id: string, name: string): string;
  * [`crate::expression::from_pm`]. Input past 32 KiB is refused unread.
  */
 export function expressionFromPm(pm_json: string): string;
+
+/**
+ * DR-0074 decisions 4 and 7: the Rhai the field's document generates,
+ * in the For each whose item is named `item` (empty outside one), what
+ * copying writes as plain text: see [`crate::expression::rhai`].
+ */
+export function expressionRhai(pm_json: string, item: string): string;
 
 /**
  * DR-0074 decision 7: a stored expression's XML as the field's JSON,
@@ -525,13 +535,14 @@ export interface InitOutput {
     readonly automationFunctions: (a: number) => void;
     readonly automationNextRun: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
-    readonly checkExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
+    readonly checkExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
     readonly completeExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
-    readonly completeExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+    readonly completeExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
     readonly createdproperty_id: (a: number, b: number) => void;
     readonly createdproperty_update: (a: number, b: number) => void;
     readonly derivedPropertyId: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly expressionFromPm: (a: number, b: number, c: number) => void;
+    readonly expressionRhai: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly expressionToPm: (a: number, b: number, c: number) => void;
     readonly importExpression: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly labelsInRoot: () => number;
