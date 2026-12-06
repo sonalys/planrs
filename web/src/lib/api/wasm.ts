@@ -1,5 +1,3 @@
-import type { Checked, Completion, DslType } from '@/lib/models/automations'
-import type { CoreBlock, PagePropertyById, Snapshot } from '@/lib/models/types'
 import init, {
   analyzeAutomation,
   automationFunctions,
@@ -15,29 +13,39 @@ import init, {
   expressionRhai,
   expressionToPm,
   importExpression,
-  localCredentialVerifier,
+  labelsInRoot as wasmLabelsInRoot,
   pagesById,
-  resolveAutomation,
   richTextConform,
   richTextFromPmJson,
   richTextIsCanonicalV1,
+  richTextNames as wasmRichTextNames,
   richTextParse,
+  richTextPlain as wasmRichTextPlain,
   richTextSerialize,
   richTextToPmJson,
+  resolveAutomation,
   runAutomation,
   scheduleNextRuns,
+  setLabelsInRootForTests as wasmSetLabelsInRootForTests,
   setPluginCatalog,
   trimPropertyName,
   updateId,
-  verifyLocalCredential,
   WasmAccessControl,
   WasmCrdtDocument,
   WorkspaceCore,
-  labelsInRoot as wasmLabelsInRoot,
-  richTextNames as wasmRichTextNames,
-  richTextPlain as wasmRichTextPlain,
-  setLabelsInRootForTests as wasmSetLabelsInRootForTests,
+  localCredentialVerifier,
+  verifyLocalCredential,
 } from '@/wasm/planrs.js'
+import type {
+  CoreBlock,
+  PagePropertyById,
+  Snapshot,
+} from '@/lib/models/types'
+import type {
+  Checked,
+  Completion,
+  DslType,
+} from '@/lib/models/automations'
 
 let ready: Promise<void> | null = null
 let loaded = false
@@ -73,18 +81,9 @@ export {
    * now and held before the change (DR-0066). All take and return JSON.
    */
   automationFunctions,
-  /** FR-AUTO-025: when the server runs an automation next, by its function. */
-  automationNextRun,
   checkExpression,
   completeExpression,
-  derivedPropertyId,
-  localCredentialVerifier,
-  /**
-   * DR-0068 6a-3b: whether a page's document is declared the page it is,
-   * so a page the browser builds is written as the server will read it;
-   * the core's `PAGES_BY_ID`, off until 6a-3c.
-   */
-  pagesById,
+  runAutomation,
   /**
    * DR-0074 package E4a: an automation stored with rules as a device's run
    * gathers its values, its values and WHEN derived from its rules and the
@@ -92,33 +91,43 @@ export {
    * holds), in the shape of one stored with WHEN, IF, and THEN.
    */
   resolveAutomation,
-  runAutomation,
-  /**
-   * FR-AUTO-070 (DR-0064): the next times a schedule runs after a time, or
-   * why it cannot, by the function the server runs it by, offline too.
-   */
-  scheduleNextRuns,
   /**
    * FR-AUTO-130, FR-AUTO-134 (DR-0073): the plugins' catalog every check,
    * completion, and analysis reads, as `GET /api/plugins/catalog` gives it.
    */
   setPluginCatalog,
   /**
-   * DR-0068 (l): a property name trimmed as the core trims it (White_Space
-   * and U+FEFF, never normalized), and the id a create of a name on a page
-   * derives.
+   * FR-AUTO-070 (DR-0064): the next times a schedule runs after a time, or
+   * why it cannot, by the function the server runs it by, offline too.
    */
-  trimPropertyName,
+  scheduleNextRuns,
+  /** FR-AUTO-025: when the server runs an automation next, by its function. */
+  automationNextRun,
   /**
    * FR-COLLAB-018: the id the server names an update by in its answer,
    * computed from the update's bytes by the same Rust code.
    */
   updateId,
-  verifyLocalCredential,
+  /**
+   * DR-0068 (l): a property name trimmed as the core trims it (White_Space
+   * and U+FEFF, never normalized), and the id a create of a name on a page
+   * derives.
+   */
+  trimPropertyName,
+  derivedPropertyId,
+  /**
+   * DR-0068 6a-3b: whether a page's document is declared the page it is,
+   * so a page the browser builds is written as the server will read it;
+   * the core's `PAGES_BY_ID`, off until 6a-3c.
+   */
+  pagesById,
   WasmAccessControl,
   WasmCrdtDocument,
   WorkspaceCore,
+  localCredentialVerifier,
+  verifyLocalCredential,
 }
+
 
 /** A test's override of `labelsInRoot`, or null for the core's switch. */
 let labelsInRootOverride: boolean | null = null
@@ -262,7 +271,9 @@ export function removePropertyById(
 }
 
 /** DR-0068 (l): the page's properties by id, oldest first, in one call. */
-export function propertiesById(document: WasmCrdtDocument): PagePropertyById[] {
+export function propertiesById(
+  document: WasmCrdtDocument,
+): PagePropertyById[] {
   return JSON.parse(document.propertiesById()) as PagePropertyById[]
 }
 
@@ -642,10 +653,7 @@ export function completeExpressionDoc(
  * DR-0074 decisions 4 and 7: the Rhai the field's document generates, what
  * copying writes as plain text; null when the core read no document.
  */
-export function expressionRhaiOf(
-  doc: ExpressionPmNode,
-  item: string,
-): string | null {
+export function expressionRhaiOf(doc: ExpressionPmNode, item: string): string | null {
   const answer = JSON.parse(expressionRhai(JSON.stringify(doc), item)) as
     | { rhai: string }
     | { error: string }

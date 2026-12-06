@@ -1,17 +1,29 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import AppOverlays from './lib/components/app/AppOverlays.svelte'
+  import AppSidebar from './lib/components/app/AppSidebar.svelte'
+  import AppTopbar from './lib/components/app/AppTopbar.svelte'
+  import PageView from './lib/components/app/PageView.svelte'
+  import WindowEvents from './lib/components/app/WindowEvents.svelte'
+  import AutomationsPage from './lib/components/automations/AutomationsPage.svelte'
+  import InvitationScreen from './lib/components/auth/InvitationScreen.svelte'
+  import OtherAccountScreen from './lib/components/auth/OtherAccountScreen.svelte'
+  import SettingsPage from './lib/components/auth/SettingsPage.svelte'
+  import SetupScreen from './lib/components/auth/SetupScreen.svelte'
+  import SignInScreen from './lib/components/auth/SignInScreen.svelte'
+  import UserProfile from './lib/components/auth/UserProfile.svelte'
+  import NoticeStack from './lib/components/common/NoticeStack.svelte'
+  import EmptyWorkspace from './lib/components/page/EmptyWorkspace.svelte'
+  import FolderView from './lib/components/page/FolderView.svelte'
+  import {
+    handleFolderDocumentKeydown,
+  } from './lib/navigation/folderNavigation'
+  import { avatarColor } from './lib/utils/avatar'
   import {
     canCreateFolderKey,
     resetReferenceAccessOnChange,
   } from './lib/app/access.svelte'
   import { keepArrangeModeValid } from './lib/app/arrange.svelte'
-  import {
-    authState,
-    joinWithInvitation,
-    leaveInvitation,
-    login,
-    submitSetup,
-  } from './lib/app/auth.svelte'
   import {
     automationsShown,
     automationsState,
@@ -24,26 +36,32 @@
     hasUnsavedChanges,
     keepUnsaved,
     keptDraft,
-    loadServerStatus,
     newAutomation,
-    nextRunAfter,
     pageAutomations,
+    nextRunAfter,
+    loadServerStatus,
     previewSchedule,
     removeAutomation,
     reportForDraft,
+    saveDraft,
+    saveRules,
     reportForRules,
     rulesContext,
     rulesEditorOffered,
     rulesEditorOn,
-    saveDraft,
-    saveRules,
-    setAutomationEnabled,
     setRulesEditor,
+    setAutomationEnabled,
     showAutomationList,
   } from './lib/app/automations.svelte'
   import { pageVariables } from './lib/app/automationValues.svelte'
+  import {
+    authState,
+    joinWithInvitation,
+    leaveInvitation,
+    login,
+    submitSetup,
+  } from './lib/app/auth.svelte'
   import { installPageLifecycle, startApp } from './lib/app/boot'
-  import { unbindDeletedCanvasLinks } from './lib/app/canvas.svelte'
   import { focusChecklistDraft } from './lib/app/checklistEntries.svelte'
   import { watchClipboardPaste } from './lib/app/checklistPaste'
   import {
@@ -99,18 +117,19 @@
     pageDragActive,
   } from './lib/app/sectionDrag.svelte'
   import {
+    closeSettings,
+    setSettingsTab,
+    settingsState,
+  } from './lib/app/settings.svelte'
+  import {
     discardOtherAccountChanges,
     endedSignInNotice,
     requestSignOut,
     sessionState,
     signOutKeepingDeviceData,
   } from './lib/app/session.svelte'
-  import {
-    closeSettings,
-    setSettingsTab,
-    settingsState,
-  } from './lib/app/settings.svelte'
   import { openFolder } from './lib/app/sidebarSelection.svelte'
+  import { unbindDeletedCanvasLinks } from './lib/app/canvas.svelte'
   import { startSso } from './lib/app/sso'
   import { closeStaleTableColumnMenu } from './lib/app/tableColumns.svelte'
   import {
@@ -128,25 +147,6 @@
     focusFirstFolderDocument,
     workspaceTreeState,
   } from './lib/app/workspaceTree.svelte'
-  import AppOverlays from './lib/components/app/AppOverlays.svelte'
-  import AppSidebar from './lib/components/app/AppSidebar.svelte'
-  import AppTopbar from './lib/components/app/AppTopbar.svelte'
-  import PageView from './lib/components/app/PageView.svelte'
-  import WindowEvents from './lib/components/app/WindowEvents.svelte'
-  import InvitationScreen from './lib/components/auth/InvitationScreen.svelte'
-  import OtherAccountScreen from './lib/components/auth/OtherAccountScreen.svelte'
-  import SettingsPage from './lib/components/auth/SettingsPage.svelte'
-  import SetupScreen from './lib/components/auth/SetupScreen.svelte'
-  import SignInScreen from './lib/components/auth/SignInScreen.svelte'
-  import UserProfile from './lib/components/auth/UserProfile.svelte'
-  import AutomationsPage from './lib/components/automations/AutomationsPage.svelte'
-  import NoticeStack from './lib/components/common/NoticeStack.svelte'
-  import EmptyWorkspace from './lib/components/page/EmptyWorkspace.svelte'
-  import FolderView from './lib/components/page/FolderView.svelte'
-  import {
-    handleFolderDocumentKeydown,
-  } from './lib/navigation/folderNavigation'
-  import { avatarColor } from './lib/utils/avatar'
 
   $effect(syncTransportWithNetwork)
   $effect(syncTabTitle)

@@ -32,6 +32,7 @@ describe('rulesDraft (DR-0074 package P3)', () => {
     expect(stored.rules).toEqual([
       {
         if: [header],
+        // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0071); a stored rule is no thenable.
         then: [
           {
             kind: 'set',
@@ -43,11 +44,13 @@ describe('rulesDraft (DR-0074 package P3)', () => {
       {
         on: header,
         if: [],
+        // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0071); a stored rule is no thenable.
         then: [
           {
             kind: 'for_each',
             list: '<expression v="1"/>',
             item: 'item',
+            // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0071); a stored rule is no thenable.
             then: [],
           },
         ],

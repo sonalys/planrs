@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import AutomationEditor from './AutomationEditor.svelte'
+  import AutomationRulesEditor from './AutomationRulesEditor.svelte'
   import type { ExpressionLabels } from '@/lib/api/wasm'
-  import type { PageAutomation } from '@/lib/app/automations.svelte'
+  import type { RulesDraft } from '@/lib/models/rulesDraft'
   import { refreshPluginCatalog } from '@/lib/app/pluginCatalog.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
@@ -12,17 +14,15 @@
     type Checked,
     type Completion,
     type DslType,
-    formatRunTime,
-    hasRules,
-    locationLabels,
     type PageVariable,
     type SchedulePreview,
     type ScheduleTrigger,
+    formatRunTime,
+    hasRules,
+    locationLabels,
     scheduleDescription,
   } from '@/lib/models/automations'
-  import type { RulesDraft } from '@/lib/models/rulesDraft'
-  import AutomationEditor from './AutomationEditor.svelte'
-  import AutomationRulesEditor from './AutomationRulesEditor.svelte'
+  import type { PageAutomation } from '@/lib/app/automations.svelte'
 
   interface Props {
     pageTitle: string
