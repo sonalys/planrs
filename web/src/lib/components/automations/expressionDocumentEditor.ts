@@ -514,12 +514,14 @@ export function createExpressionDocumentEditor(
 
   /**
    * What the core completes at `position` of `doc`; null when it read no
-   * document, or threw (a context it cannot read: typing goes on).
+   * document, or threw (a context it cannot read: typing goes on), or when
+   * `doc` is not canonical: its answer's positions are then the canonical
+   * document's, not those shown, so nothing is offered.
    */
   function completedAt(doc: ProseMirrorNode, position: number): ExpressionDocumentCompletions | null {
     try {
       const answer = completeExpressionDoc(doc.toJSON() as ExpressionPmNode, position, options.context())
-      return 'error' in answer ? null : answer
+      return 'error' in answer || answer.canonical !== null ? null : answer
     } catch {
       return null
     }

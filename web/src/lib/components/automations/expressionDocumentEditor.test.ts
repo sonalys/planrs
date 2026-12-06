@@ -264,6 +264,18 @@ describe('the expression field on documents (DR-0074 E3)', () => {
     expect(empty.caret()).toBe(6)
   })
 
+  it('offers nothing on a document that is not canonical (P3a)', () => {
+    // A composition holds the canonical replacement back: the document
+    // shown is not canonical, and the core's positions are not its.
+    const editor = mount(template(text('a')))
+    const { view } = editor.editor
+    view.dom.dispatchEvent(new CompositionEvent('compositionstart'))
+    const code = view.state.schema.nodes.code.create(null, view.state.schema.nodeFromJSON(VALUE))
+    view.dispatch(view.state.tr.insert(2, code))
+    expect(editor.findings().check?.canonical).not.toBeNull()
+    expect(editor.completions()).toBeNull()
+  })
+
   it('lists users after `@` in code only, and writes the user node (FR-AUTO-109)', () => {
     const ANA = '0190a000-0000-7000-8000-0000000000a1'
     const at = (doc: ExpressionPmNode, caret: number) => {
