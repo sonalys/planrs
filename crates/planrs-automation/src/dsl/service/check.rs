@@ -7,6 +7,7 @@
 //! accepted, untyped.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use super::catalog::{
     Class, Form, Function, OLD_AT, Returns, USER, aggregated, functions, param_at, takes_count,
@@ -364,19 +365,32 @@ impl Rewrite {
             })
     }
 
-    /// A run's error `message` with Rhai's place in [`Self::text`] (`line
-    /// L, position P`) moved to where it comes from in `written`, the
+    /// A run's error `message` with each of Rhai's places in
+    /// [`Self::text`] (`(line L, position P)`: a lambda's error has its own
+    /// and then its call's) moved to where it comes from in `written`, the
     /// expression as written: an error inside an inserted `truthy(…)` lands
     /// on the value it wraps.
     pub(crate) fn written_message(&self, written: &str, message: &str) -> String {
-        let Some((text, line, column)) = rhai_position(message) else {
-            return message.to_owned();
-        };
+        const OPEN: &str = "(line ";
         let run: Vec<char> = self.text.chars().collect();
-        let index = place_index(&run, line, column);
         let written: Vec<char> = written.chars().collect();
-        let (line, column) = index_place(&written, self.written_at(index));
-        format!("{text} (line {line}, position {column})")
+        let mut moved = String::new();
+        let mut rest = message;
+        while let Some(at) = rest.find(OPEN) {
+            let (before, place) = rest.split_at(at);
+            moved.push_str(before);
+            let Some((line, column, length)) = rhai_place(place) else {
+                moved.push_str(OPEN);
+                rest = &place[OPEN.len()..];
+                continue;
+            };
+            let index = place_index(&run, line, column);
+            let (line, column) = index_place(&written, self.written_at(index));
+            let _ = write!(moved, "(line {line}, position {column})");
+            rest = &place[length..];
+        }
+        moved.push_str(rest);
+        moved
     }
 }
 
@@ -2123,6 +2137,19 @@ fn index_place(chars: &[char], index: usize) -> (usize, usize) {
     (line, column)
 }
 
+/// The line and position of `(line L, position P)` at the start of
+/// `text`, and how many bytes it takes.
+fn rhai_place(text: &str) -> Option<(usize, usize, usize)> {
+    let rest = text.strip_prefix("(line ")?;
+    let close = rest.find(')')?;
+    let (line, column) = rest.get(..close)?.split_once(", position ")?;
+    Some((
+        line.parse().ok()?,
+        column.parse().ok()?,
+        "(line ".len() + close + 1,
+    ))
+}
+
 /// Splits `message (line L, position P)` into its parts.
 fn rhai_position(message: &str) -> Option<(&str, usize, usize)> {
     let open = message.rfind(" (line ")?;
@@ -3312,6 +3339,33 @@ mod tests {
             );
             assert!(mapped.starts_with(text));
         }
+        // A test's body failing: Rhai names the place in the body, then the
+        // call's; each is moved (`t.label` runs as `truthy(t.label)`).
+        let written = "tasks.any(|t| t.label && 1 / 0 > 1)";
+        let rewrite = rewrite_of(written);
+        assert_eq!(rewrite.text, "tasks.any(|t| truthy(t.label) && 1 / 0 > 1)");
+        let error = run(&rewrite.text, &values()).unwrap_err();
+        let mapped = rewrite.written_message(written, &error);
+        let places = |message: &str| -> Vec<(usize, usize)> {
+            message
+                .match_indices("(line ")
+                .filter_map(|(at, _)| rhai_place(&message[at..]))
+                .map(|(line, column, _)| (line, column))
+                .collect()
+        };
+        let (ran, told) = (places(&error), places(&mapped));
+        assert_eq!(ran.len(), 2, "{error}");
+        assert_eq!(told.len(), 2, "{mapped}");
+        for ((_, column), (_, written_column)) in ran.into_iter().zip(told) {
+            assert_eq!(
+                written.chars().nth(written_column - 1),
+                rewrite.text.chars().nth(column - 1),
+                "{error} / {mapped}"
+            );
+        }
+        // The `/` past `truthy(`, its place moved back by its 8 characters.
+        let slash = written.find('/').unwrap() + 1;
+        assert!(mapped.contains(&format!("(line 1, position {slash})")), "{mapped}");
         // An expression nothing rewrites keeps Rhai's place.
         let same = rewrite_of("progress / 0 > 1");
         let error = run(&same.text, &values()).unwrap_err();
