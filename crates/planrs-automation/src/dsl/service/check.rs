@@ -309,8 +309,22 @@ fn read_in(
     // refuses a literal that is no boolean where it needs one (`if 0`),
     // which runs as `truthy(0)` (FR-AUTO-189).
     let run = rewrite_in(expression, env, plugins.catalog, rule, item);
+    // In a rule, a change's call around a value runs as its hidden name
+    // (DR-0071 decision 4); out of its scope the checker refused it above.
+    let hidden: Vec<String> = if rule.is_some() {
+        env.keys()
+            .flat_map(|name| CHANGES.iter().map(move |call| engine::change_name(call, name)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let refused = engine::compile(
-        &Bindings::names(names.into_iter().chain(aliases.iter().map(String::as_str))),
+        &Bindings::names(
+            names
+                .into_iter()
+                .chain(aliases.iter().map(String::as_str))
+                .chain(hidden.iter().map(String::as_str)),
+        ),
         &run.text,
     )
     .err()

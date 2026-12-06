@@ -2661,7 +2661,7 @@ mod tests {
                 match &fired {
                     Fired::Added { items, .. } | Fired::Removed { items, .. } => items.is_empty(),
                     Fired::Changed { .. } => when == "changed",
-                    Fired::Schedule => false,
+                    Fired::Schedule | Fired::Rules { .. } => false,
                 },
                 "{when}: {fired:?}"
             );
