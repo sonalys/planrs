@@ -1,30 +1,32 @@
-// DR-0074 package E2: the expression document exports, each called once
-// through the WASM core. Nothing in the app calls them yet (E3 binds the
-// field to them); this proves they are exported and answer as the core's
-// tests (`src/expression.rs`) say.
+// DR-0074 packages E2 and E3: the expression document exports through the
+// WASM core and `wasm.ts`'s typed wrappers. They answer as the core's tests
+// (`src/expression.rs`) say: positions of the canonical document, messages
+// naming values by the labels handed, an item name, a text value, and input
+// past 32 KiB refused unread.
 import { beforeAll, describe, expect, it } from 'vitest'
-import { initWasm } from '@/lib/api/wasm'
 import {
-  checkExpressionDocument,
-  completeExpressionDocument,
-  expressionFromPm,
-  expressionToPm,
-  importExpression,
-} from '@/wasm/planrs.js'
+  checkExpressionDoc,
+  completeExpressionDoc,
+  type ExpressionContext,
+  type ExpressionPmNode,
+  expressionPmFromXml,
+  expressionXmlFromPm,
+  importExpressionText,
+  initWasm,
+} from '@/lib/api/wasm'
 
 const DOC = '0190a000-0000-7000-8000-00000000d0c1'
 const STATUS = '0190a000-0000-7000-8000-00000000a001'
 const NAME = `v_${DOC.replaceAll('-', '_')}_prop_${STATUS.replaceAll('-', '_')}`
 const XML = `<expression v="1"><value doc="${DOC}" property="${STATUS}"/>.le</expression>`
+/** Past the 32 KiB every input is refused at. */
+const HUGE = 'x'.repeat(32 * 1024 + 1)
 
-function paragraph(content: unknown[]): string {
-  return JSON.stringify({
-    type: 'doc',
-    content: [{ type: 'paragraph', content }],
-  })
+function paragraph(content: ExpressionPmNode[]): ExpressionPmNode {
+  return { type: 'doc', content: [{ type: 'paragraph', content }] }
 }
 
-const VALUE = {
+const VALUE: ExpressionPmNode = {
   type: 'value',
   attrs: {
     block: null,
@@ -37,71 +39,116 @@ const VALUE = {
   },
 }
 
+function context(over: Partial<ExpressionContext> = {}): ExpressionContext {
+  return {
+    env: { [NAME]: { type: 'string' } },
+    expected: null,
+    item: '',
+    labels: { [NAME]: 'Status' },
+    ...over,
+  }
+}
+
 beforeAll(async () => {
   await initWasm()
 })
 
-describe('expression document exports (DR-0074 E2)', () => {
-  it('expressionToPm reads stored XML as the field’s JSON', () => {
-    const answer = JSON.parse(expressionToPm(XML))
-    expect(answer.doc.content[0].type).toBe('paragraph')
-    expect(answer.doc.content[0].content[1]).toEqual({
+describe('expression document exports (DR-0074 E2, E3)', () => {
+  it('reads stored XML as the field’s JSON, or refuses it', () => {
+    const answer = expressionPmFromXml(XML)
+    expect('doc' in answer && answer.doc.content?.[0]?.content?.[1]).toEqual({
       type: 'text',
       text: '.le',
     })
+    expect(expressionPmFromXml(HUGE)).toEqual({ error: 'tooLarge' })
   })
 
-  it('expressionFromPm gives the stored XML and the canonical JSON when it differs', () => {
+  it('gives the stored XML and the canonical JSON when it differs', () => {
     const split = paragraph([
       VALUE,
       { type: 'text', text: '.' },
       { type: 'text', text: 'le' },
     ])
-    const answer = JSON.parse(expressionFromPm(split))
-    expect(answer.xml).toBe(XML)
-    expect(answer.canonical.content[0].content[1]).toEqual({
-      type: 'text',
-      text: '.le',
+    const answer = expressionXmlFromPm(split)
+    expect(answer).toMatchObject({ xml: XML })
+    expect(
+      'canonical' in answer && answer.canonical?.content?.[0]?.content?.[1],
+    ).toEqual({ type: 'text', text: '.le' })
+    expect(
+      expressionXmlFromPm(paragraph([{ type: 'text', text: HUGE }])),
+    ).toEqual({ error: 'tooLarge' })
+  })
+
+  it('checks in positions, naming values by their labels', () => {
+    const answer = checkExpressionDoc(
+      paragraph([VALUE, { type: 'text', text: ' * 2' }]),
+      context({ expected: { type: 'integer' } }),
+    )
+    expect(answer).toMatchObject({
+      canonical: null,
+      diagnostics: [{ from: 1, to: 6 }],
+      values: [{ name: NAME, value: { doc: DOC, property: STATUS } }],
+    })
+    const named = checkExpressionDoc(
+      paragraph([VALUE, { type: 'text', text: ' == nope' }]),
+      context({ labels: { nope: 'Nope' } }),
+    )
+    expect('diagnostics' in named && named.diagnostics[0]?.message).toBe(
+      '‘Nope’ is not a value of this automation',
+    )
+    expect(
+      checkExpressionDoc(paragraph([VALUE]), context({ item: 't t' })),
+    ).toEqual({ error: 'itemName' })
+  })
+
+  it('reads an item’s field in its For each', () => {
+    const item: ExpressionPmNode = {
+      type: 'item',
+      attrs: { field: 'checked', column: null, of: null },
+    }
+    const inside = checkExpressionDoc(
+      paragraph([item]),
+      context({
+        env: { t: { type: 'record', fields: { checked: { type: 'boolean' } } } },
+        item: 't',
+      }),
+    )
+    expect(inside).toMatchObject({ diagnostics: [], type_name: 'a boolean' })
+    const outside = checkExpressionDoc(paragraph([item]), context())
+    expect('diagnostics' in outside && outside.diagnostics[0]).toMatchObject({
+      from: 1,
+      to: 2,
     })
   })
 
-  it('checkExpressionDocument tells problems in positions and the values read', () => {
-    const answer = JSON.parse(
-      checkExpressionDocument(
-        paragraph([VALUE, { type: 'text', text: ' * 2' }]),
-        JSON.stringify({ [NAME]: { type: 'string' } }),
-        JSON.stringify({ type: 'integer' }),
-        '',
-      ),
+  it('completes in positions, and hands the canonical document back', () => {
+    const answer = completeExpressionDoc(
+      paragraph([VALUE, { type: 'text', text: '.le' }]),
+      5,
+      context(),
     )
-    expect(answer.canonical).toBeNull()
-    expect(answer.diagnostics[0]).toMatchObject({ from: 1, to: 6 })
-    expect(answer.values).toEqual([
-      { name: NAME, value: { doc: DOC, property: STATUS } },
-    ])
-  })
-
-  it('completeExpressionDocument offers completions in positions', () => {
-    const answer = JSON.parse(
-      completeExpressionDocument(
-        paragraph([VALUE, { type: 'text', text: '.le' }]),
-        5,
-        JSON.stringify({ [NAME]: { type: 'string' } }),
-        'null',
-        '',
-      ),
-    )
-    expect(answer.place).toBe('code')
+    expect(answer).toMatchObject({ place: 'code', canonical: null })
     expect(
-      answer.completions.find((c: { label: string }) => c.label === 'length'),
+      'completions' in answer &&
+        answer.completions.find((c) => c.label === 'length'),
     ).toMatchObject({ from: 3, to: 5 })
   })
 
-  it('importExpression lifts pasted Rhai, or refuses it', () => {
-    expect(JSON.parse(importExpression(`${NAME}.le`, '', false)).xml).toBe(XML)
-    expect(JSON.parse(importExpression('a\u0001', '', false))).toMatchObject({
+  it('imports pasted Rhai, as a text value too, or refuses it', () => {
+    expect(importExpressionText(`${NAME}.le`, '', false)).toMatchObject({
+      xml: XML,
+    })
+    expect(importExpressionText('"a b"', '', true)).toMatchObject({
+      xml: '<expression v="1"><template>a b</template></expression>',
+    })
+    expect(importExpressionText('1 + 1', '', true)).toEqual({ template: null })
+    expect(importExpressionText('t.checked', 't', false)).toMatchObject({
+      xml: '<expression v="1"><item field="checked"/></expression>',
+    })
+    expect(importExpressionText('a\u0001', '', false)).toMatchObject({
       error: 'forbidden',
       at: 1,
     })
+    expect(importExpressionText(HUGE, '', false)).toEqual({ error: 'tooLarge' })
   })
 })
