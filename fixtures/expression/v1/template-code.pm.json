@@ -1,0 +1,54 @@
+{
+  "content": [
+    {
+      "content": [
+        {
+          "text": "Total: ",
+          "type": "text"
+        },
+        {
+          "content": [
+            {
+              "attrs": {
+                "block": null,
+                "column": null,
+                "doc": "0190a000-0000-7000-8000-00000000d0c1",
+                "field": null,
+                "of": null,
+                "property": "0190a000-0000-7000-8000-00000000a004",
+                "row": null
+              },
+              "type": "value"
+            },
+            {
+              "text": " + 1",
+              "type": "text"
+            }
+          ],
+          "type": "code"
+        },
+        {
+          "text": ", by ",
+          "type": "text"
+        },
+        {
+          "content": [
+            {
+              "attrs": {
+                "id": "0190a000-0000-7000-8000-0000000000a1"
+              },
+              "type": "user"
+            },
+            {
+              "text": ".name",
+              "type": "text"
+            }
+          ],
+          "type": "code"
+        }
+      ],
+      "type": "template"
+    }
+  ],
+  "type": "doc"
+}

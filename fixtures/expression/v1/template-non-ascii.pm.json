@@ -1,0 +1,30 @@
+{
+  "content": [
+    {
+      "content": [
+        {
+          "text": "😀 ",
+          "type": "text"
+        },
+        {
+          "attrs": {
+            "block": null,
+            "column": null,
+            "doc": "0190a000-0000-7000-8000-00000000d0c1",
+            "field": null,
+            "of": null,
+            "property": "0190a000-0000-7000-8000-00000000a001",
+            "row": null
+          },
+          "type": "value"
+        },
+        {
+          "text": " é",
+          "type": "text"
+        }
+      ],
+      "type": "template"
+    }
+  ],
+  "type": "doc"
+}

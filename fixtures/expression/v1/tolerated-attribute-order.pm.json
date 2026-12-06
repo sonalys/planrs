@@ -1,0 +1,38 @@
+{
+  "content": [
+    {
+      "content": [
+        {
+          "attrs": {
+            "block": null,
+            "column": null,
+            "doc": "0190a000-0000-7000-8000-00000000d0c1",
+            "field": null,
+            "of": "old",
+            "property": "0190a000-0000-7000-8000-00000000a001",
+            "row": null
+          },
+          "type": "value"
+        },
+        {
+          "text": " == ",
+          "type": "text"
+        },
+        {
+          "attrs": {
+            "block": "0190a000-0000-7000-8000-0000000b10c1",
+            "column": "0190a000-0000-7000-8000-00000000c011",
+            "doc": "0190a000-0000-7000-8000-00000000d0c1",
+            "field": null,
+            "of": null,
+            "property": null,
+            "row": "0190a000-0000-7000-8000-000000000a01"
+          },
+          "type": "value"
+        }
+      ],
+      "type": "paragraph"
+    }
+  ],
+  "type": "doc"
+}

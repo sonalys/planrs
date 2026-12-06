@@ -1,0 +1,21 @@
+{
+  "template": [
+    {
+      "text": "Task "
+    },
+    {
+      "item": {
+        "field": "label"
+      }
+    },
+    {
+      "text": " was "
+    },
+    {
+      "item": {
+        "field": "checked",
+        "of": "old"
+      }
+    }
+  ]
+}

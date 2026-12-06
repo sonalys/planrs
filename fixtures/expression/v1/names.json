@@ -1,0 +1,163 @@
+{
+  "canonical": {
+    "attributes": "in the order of their names' bytes; v=\"1\" is the root's one attribute",
+    "code": "a code holding only one value or one item is spelled as that node, and an empty code is dropped",
+    "empty": "an element without children is spelled <x/>, the empty expression <expression v=\"1\"/>",
+    "texts": "adjacent texts are one, and no text is empty"
+  },
+  "code": "Rhai source text and the elements value, column, user, and item, in any order",
+  "elements": {
+    "code": {
+      "attributes": {},
+      "holds": "code: an interpolation of the text value",
+      "where": "a template"
+    },
+    "column": {
+      "attributes": {
+        "id": {
+          "holds": "a column id",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "required": true,
+          "type": "string"
+        }
+      },
+      "holds": "nothing",
+      "where": "code, right after a . for a row's field"
+    },
+    "item": {
+      "attributes": {
+        "column": {
+          "holds": "a column id of the table row the item is",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "required": false,
+          "type": "string"
+        },
+        "field": {
+          "holds": "a checklist entry's field name: checked, label",
+          "maxBytes": 64,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+          "required": false,
+          "type": "string"
+        },
+        "of": {
+          "holds": "the field as it was",
+          "oneOf": [
+            "old"
+          ],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "combinations": "exactly one of field and column; of optional",
+      "holds": "nothing",
+      "where": "code, a template, inside a For each's actions"
+    },
+    "template": {
+      "attributes": {},
+      "holds": "literal text (the text itself, not Rhai), value, item, and code, in any order",
+      "where": "the root, alone"
+    },
+    "user": {
+      "attributes": {
+        "id": {
+          "holds": "a user id",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "required": true,
+          "type": "string"
+        }
+      },
+      "holds": "nothing",
+      "where": "code"
+    },
+    "value": {
+      "attributes": {
+        "block": {
+          "holds": "a block id of the page doc names: a checklist, a table, an entry",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "required": false,
+          "type": "string"
+        },
+        "column": {
+          "holds": "a column id of the table block names: one cell of row",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "required": false,
+          "type": "string"
+        },
+        "doc": {
+          "holds": "a page id",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "required": true,
+          "type": "string"
+        },
+        "field": {
+          "holds": "a field name of the block",
+          "maxBytes": 64,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+          "required": false,
+          "type": "string"
+        },
+        "of": {
+          "holds": "the change's value of the value: old(#X), added(#X), removed(#X), edited(#X)",
+          "oneOf": [
+            "old",
+            "added",
+            "removed",
+            "edited"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "property": {
+          "holds": "a property id of the page doc names",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "required": false,
+          "type": "string"
+        },
+        "row": {
+          "holds": "a row id of the table block names",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "required": false,
+          "type": "string"
+        }
+      },
+      "combinations": "doc, then property, or block with at most one of field and row, and with row an optional column; of optional",
+      "holds": "nothing",
+      "where": "code, a template"
+    }
+  },
+  "escapes": {
+    "attribute": "as text, and a tab as &#x9; and a line break as &#xA;",
+    "malformed": "an XML comment, CDATA, a processing instruction, a declaration, and any other markup XML does not read are malformed",
+    "read": "the five named references, and decimal and hex numeric ones with any number of leading zeros; a carriage return (with the line break after it) in text reads as a line break; attributes in either quote; whitespace around the root is not read",
+    "text": "& < > \" as &amp; &lt; &gt; &quot;, a carriage return as &#xD;"
+  },
+  "forbidden": {
+    "characters": "U+0000-U+0008, U+000B, U+000C, U+000E-U+001F, U+FFFE, U+FFFF",
+    "rule": "never stored; input holding one, raw or as a reference, is malformed; Rhai pasted or imported holding one is refused, not stripped"
+  },
+  "format": "expression",
+  "listed": "no name the format lists is ever stored by a writer without its meaning, and no attribute it does not list",
+  "maxInputBytes": 32768,
+  "notUnderstood": {
+    "damaged": "anything else that does not fit: malformed XML, a plain string (Rhai included), an element where the format does not allow it (a template beside code, a code outside a template), or an attribute missing, extra in its combination, or wrong (an id that is no UUID in lower case, an of not listed)",
+    "newer": "a well-formed expression of another version, or one holding an element or an attribute version 1 does not list",
+    "rule": "what is not understood is kept and spelled back as it was, never generated, and its automation is not run; nothing of it is read"
+  },
+  "positions": "as ProseMirror counts the field's document: the content of the root (a paragraph) or of its template starts at 1; a character of text counts its UTF-16 units; a value, a column, a user, and an item count one each; a code counts one at each edge and its content between; positions are those of the canonical document",
+  "root": {
+    "attributes": {
+      "v": {
+        "oneOf": [
+          "1"
+        ],
+        "required": true,
+        "type": "string"
+      }
+    },
+    "holds": "code, or exactly one template and nothing else",
+    "name": "expression"
+  },
+  "size": "maxInputBytes bounds the input, in UTF-8 bytes: longer input is refused before it is read",
+  "text": "text is content everywhere inside the root, whitespace and line breaks included: code text is Rhai, a template's text is the text itself; Rhai's comments are text like any other",
+  "version": 1
+}

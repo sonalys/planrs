@@ -26,10 +26,14 @@
 //!
 //! Nothing here panics on any input, and no walk is driven deeper than the
 //! nesting a stored tree may have.
+//!
+//! The crate also owns a second vocabulary with the same XML conventions,
+//! the expression format of automations (DR-0074), in [`expression`].
 
 mod canonical;
 mod cost;
 mod diff;
+pub mod expression;
 mod json;
 mod number;
 mod pm;

@@ -1,0 +1,14 @@
+{
+  "content": [
+    {
+      "content": [
+        {
+          "text": "Done \"now\"\n\tok \\ & `${x}`\r",
+          "type": "text"
+        }
+      ],
+      "type": "template"
+    }
+  ],
+  "type": "doc"
+}

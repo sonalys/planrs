@@ -1,0 +1,34 @@
+{
+  "content": [
+    {
+      "content": [
+        {
+          "text": "Task ",
+          "type": "text"
+        },
+        {
+          "attrs": {
+            "column": null,
+            "field": "label",
+            "of": null
+          },
+          "type": "item"
+        },
+        {
+          "text": " was ",
+          "type": "text"
+        },
+        {
+          "attrs": {
+            "column": null,
+            "field": "checked",
+            "of": "old"
+          },
+          "type": "item"
+        }
+      ],
+      "type": "template"
+    }
+  ],
+  "type": "doc"
+}
