@@ -22,6 +22,7 @@ import {
   type ExpressionContext,
   type ExpressionDocumentCheck,
   type ExpressionDocumentCompletions,
+  type ExpressionImport,
   type ExpressionPmNode,
   expressionRhaiOf,
   expressionXmlFromPm,
@@ -375,23 +376,72 @@ export function pastedText(
   item: string,
 ): { slice: Slice } | { refused: string } {
   // A selection of the whole document (select all) is in its block.
-  const { $from } = state.selection
-  const inTemplate =
-    ($from.parent.inlineContent ? $from.parent : state.doc.firstChild)?.type.name === 'template'
+  const inTemplate = kindAt(state) === 'template'
   const imported = importExpressionText(text, item, inTemplate)
-  if ('error' in imported) {
-    return {
-      refused:
-        imported.error === 'forbidden'
-          ? imported.message
-          : imported.error === 'tooLarge'
-            ? 'The text is too long to paste into an expression: nothing was pasted.'
-            : 'This For each’s item name cannot be read: nothing was pasted.',
-    }
-  }
+  if ('error' in imported) return { refused: refusalOf(imported) }
   if (inTemplate) return { slice: new Slice(Fragment.from(text ? state.schema.text(text) : []), 0, 0) }
   const content = 'doc' in imported ? state.schema.nodeFromJSON(imported.doc).firstChild?.content : null
   return { slice: new Slice(content ?? Fragment.empty, 0, 0) }
+}
+
+/** Why an import refused what was pasted (FR-AUTO-220): nothing was pasted. */
+function refusalOf(imported: Extract<ExpressionImport, { error: string }>): string {
+  return imported.error === 'forbidden'
+    ? imported.message
+    : imported.error === 'tooLarge'
+      ? 'The text is too long to paste into an expression: nothing was pasted.'
+      : 'This For each’s item name cannot be read: nothing was pasted.'
+}
+
+/** An expression (code) or a text value: the kind of what the selection is in. */
+function kindAt(state: EditorState): 'paragraph' | 'template' {
+  const { $from } = state.selection
+  const parent = $from.parent.inlineContent ? $from.parent : state.doc.firstChild
+  return parent?.type.name === 'template' ? 'template' : 'paragraph'
+}
+
+/**
+ * The kind of field a fragment was copied from: its HTML's outer element
+ * (ProseMirror's `data-pm-slice`) is the block it was copied out of; null
+ * when that is not said (a chip copied alone, which both kinds hold).
+ */
+function fragmentKind(html: string): 'paragraph' | 'template' | null {
+  const outer = new DOMParser().parseFromString(html, 'text/html').querySelector('[data-pm-slice]')
+  if (outer?.tagName === 'P') return 'paragraph'
+  return outer?.getAttribute('data-expression') === 'template' ? 'template' : null
+}
+
+/**
+ * What a fragment copied from an expression field inserts where the
+ * selection is (FR-AUTO-219): `slice` (its HTML read by the schema), held
+ * to FR-AUTO-220 as plain text is (its text, or the Rhai copied with it,
+ * holding a character XML forbids, or too long, refuses it). A fragment of
+ * the other kind keeps what it means, no node of it dropped: it is read
+ * from the Rhai copied with it (`text`), never from `slice`, which the
+ * schema fitted to the field: a text value's pasted into code is a template
+ * string, each spelled node lifted; code pasted into a text value is an
+ * interpolation of it.
+ */
+export function pastedFragment(
+  state: EditorState,
+  slice: Slice,
+  clipboard: { html: string; text: string },
+  item: string,
+): { slice: Slice } | { refused: string } {
+  for (const held of [slice.content.textBetween(0, slice.content.size, '\n', ''), clipboard.text]) {
+    const checked = importExpressionText(held, item, true)
+    if ('error' in checked) return { refused: refusalOf(checked) }
+  }
+  const target = kindAt(state)
+  const source = fragmentKind(clipboard.html)
+  if (source === null || source === target) return { slice }
+  if (target === 'paragraph') return pastedText(state, clipboard.text, item)
+  const imported = importExpressionText(clipboard.text, item, false)
+  if ('error' in imported) return { refused: refusalOf(imported) }
+  const content = 'doc' in imported ? state.schema.nodeFromJSON(imported.doc).firstChild?.content : null
+  if (!content || content.size === 0) return { slice: Slice.empty }
+  const code = state.schema.nodes.code.createChecked(null, content)
+  return { slice: new Slice(Fragment.from(code), 0, 0) }
 }
 
 /** The Rhai a slice generates, as copying writes it (decision 7). */
@@ -571,14 +621,21 @@ export function createExpressionDocumentEditor(
           options.context().item,
         ),
       // FR-AUTO-219: a fragment copied from a field pastes as its nodes,
-      // as they were copied (ProseMirror reads its HTML by the schema);
+      // as they were copied (ProseMirror reads its HTML by the schema),
+      // held to FR-AUTO-220 and kept whole across kinds (`pastedFragment`);
       // FR-AUTO-209, FR-AUTO-220: plain text is imported, or refused.
-      handlePaste: (view, event) => {
+      handlePaste: (view, event, slice) => {
         const html = event.clipboardData?.getData('text/html') ?? ''
-        if (isExpressionFragment(html)) return false
+        const item = options.context().item
+        let pasted: { slice: Slice } | { refused: string }
         const text = droppedText(event.clipboardData?.getData('text/plain') ?? '')
-        if (text === '') return true
-        const pasted = pastedText(view.state, text, options.context().item)
+        if (isExpressionFragment(html)) {
+          pasted = pastedFragment(view.state, slice, { html, text }, item)
+          if ('slice' in pasted && pasted.slice === slice) return false
+        } else {
+          if (text === '') return true
+          pasted = pastedText(view.state, text, item)
+        }
         if ('refused' in pasted) {
           options.onRefused(pasted.refused)
           return true
@@ -586,18 +643,21 @@ export function createExpressionDocumentEditor(
         view.dispatch(view.state.tr.replaceSelection(pasted.slice).scrollIntoView())
         return true
       },
-      // Text dropped from elsewhere is read as pasted text is; what is moved
-      // inside the field stays as it is.
-      handleDrop: (view, event, _slice, moved) => {
+      // What is dropped from elsewhere is read as a paste of it is; what is
+      // moved inside the field stays as it is.
+      handleDrop: (view, event, slice, moved) => {
         if (moved) return false
         const html = event.dataTransfer?.getData('text/html') ?? ''
-        if (isExpressionFragment(html)) return false
+        const fragment = isExpressionFragment(html)
         const text = droppedText(event.dataTransfer?.getData('text/plain') ?? '')
         const at = view.posAtCoords({ left: event.clientX, top: event.clientY })
-        if (text === '' || !at) return true
+        if ((!fragment && text === '') || !at) return true
         const pos = Math.min(Math.max(at.pos, 1), view.state.doc.content.size - 1)
         const placed = view.state.tr.setSelection(TextSelection.create(view.state.doc, pos))
-        const pasted = pastedText(view.state.apply(placed), text, options.context().item)
+        const item = options.context().item
+        const pasted = fragment
+          ? pastedFragment(view.state.apply(placed), slice, { html, text }, item)
+          : pastedText(view.state.apply(placed), text, item)
         if ('refused' in pasted) {
           options.onRefused(pasted.refused)
           return true

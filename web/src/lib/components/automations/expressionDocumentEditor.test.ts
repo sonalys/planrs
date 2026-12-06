@@ -437,6 +437,47 @@ describe('the expression field on documents (DR-0074 E3)', () => {
       ])
     })
 
+    /** The clipboard of `from..to` of `doc` copied from a field. */
+    function copied(doc: ExpressionPmNode, from: number, to: number): Record<string, string> {
+      const source = mount(doc)
+      const { view } = source.editor
+      const { dom, text: plain } = view.serializeForClipboard(view.state.doc.slice(from, to))
+      source.destroy()
+      return { 'text/html': dom.innerHTML, 'text/plain': plain }
+    }
+
+    /** A field showing `doc`, the caret at its end. */
+    function target(doc: ExpressionPmNode): ExpressionDocumentEditor {
+      const editor = mount(doc)
+      const { view } = editor.editor
+      const end = view.state.doc.content.size - 1
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, end)))
+      return editor
+    }
+
+    it('holds a pasted fragment to FR-AUTO-220 as it holds text (P3a)', () => {
+      const clipboard = copied(paragraph(text('2 +\u0001 3')), 1, 7)
+      const editor = target(paragraph(text('1')))
+      paste(editor, clipboard)
+      expect(editor.doc()).toEqual(paragraph(text('1')))
+      expect(refused).toEqual([
+        'the text holds a character an expression cannot hold (U+0001): nothing was pasted',
+      ])
+    })
+
+    it('keeps a fragment of the other kind whole, and what it means (P3a)', () => {
+      // A text value's text with a value, into code: a template string.
+      const into = target(paragraph(text('x == ')))
+      paste(into, copied(template(text('hi '), VALUE), 1, 5))
+      expect(into.doc()).toEqual(paragraph(text('x == `hi ${'), VALUE, text('}`')))
+      into.destroy()
+      // Code, into a text value: an interpolation of it.
+      const code: ExpressionPmNode = { type: 'code', content: [VALUE, text(' + 1')] }
+      const back = target(template(text('a ')))
+      paste(back, copied(paragraph(VALUE, text(' + 1')), 1, 6))
+      expect(back.doc()).toEqual(template(text('a '), code))
+    })
+
     it('copies the Rhai of the selection, and its fragment as nodes (FR-AUTO-219)', () => {
       const other: ExpressionPmNode = { ...VALUE, attrs: { ...VALUE.attrs, doc: OTHER } }
       const source = mount(paragraph(other, text(' == 1')))
