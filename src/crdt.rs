@@ -7091,6 +7091,33 @@ mod wasm {
         serde_json::to_string(&automation).map_err(js_error)
     }
 
+    /// DR-0074 package P2b: the table values an automation stored with
+    /// rules names, `[{ value, name }]` (see
+    /// [`crate::expression::table_values`]): what the device resolves and
+    /// stores beside the rules when it saves them.
+    #[wasm_bindgen(js_name = automationTableValues)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn automation_table_values(definition_json: &str) -> Result<String, JsValue> {
+        crate::expression::table_values(definition_json)
+            .map(|values| values.to_string())
+            .map_err(|error| JsValue::from_str(&error))
+    }
+
+    /// DR-0070's name of a table row's field by its column's id
+    /// (`v_col_<id>`), which a row's stored handle keys its fields by.
+    #[wasm_bindgen(js_name = automationColumnName)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    #[must_use]
+    pub fn automation_column_name(id: &str) -> String {
+        planrs_automation::dsl::document::column_name(id)
+    }
+
     /// The DSL's functions and operators, each `[types in] -> name ->
     /// [type out]`, as a JSON array (FR-AUTO-046).
     #[wasm_bindgen(js_name = automationFunctions)]
