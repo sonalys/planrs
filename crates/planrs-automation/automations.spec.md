@@ -2085,13 +2085,33 @@ by their installation's alias.
   `a_code_of_a_characters_escape_is_the_character`; the WASM exports in
   `src/expression.rs`'s tests (the canonical document returned when it
   differs) and `web/src/lib/api/expressionDocuments.test.ts` (each
-  export called once). Package E3 (`FR-AUTO-209`,
-  `FR-AUTO-210`, `FR-AUTO-214`, `FR-AUTO-219`, `FR-AUTO-220`; no shape-1
-  interim, as legacy data is reseeded):
-  `ExpressionField.test.ts` (paste of Rhai, of a copied fragment, and of
-  text holding a character XML forbids; problems on a node;
-  `user("<id>")` lifted as its bracket is typed, and undone in one step)
-  and `ExpressionField.browser.test.ts`. Package E4 (`FR-AUTO-206`–
+  export called once). Package E3a (evidence for `FR-AUTO-209`,
+  `FR-AUTO-210`, `FR-AUTO-214`, `FR-AUTO-219`, `FR-AUTO-220`, which stay
+  proposed until the flip mounts the field; landed dark; no shape-1
+  interim, as legacy data is reseeded): in `document.rs`'s tests
+  `compile_refusals_land_on_the_document`,
+  `run_errors_land_at_the_edges`, `a_caret_at_edges_is_placed`,
+  `the_overlap_rule_keeps_other_problems`,
+  `an_edge_with_no_code_before_it_faults_the_template`,
+  `messages_name_values_by_their_labels`, and
+  `a_completion_counts_the_limits_first`; `places.rs`'s
+  `rhai_line_column_inverts_rhai_index`; in `tests/robustness.rs`,
+  `rhai_places_characters_as_its_tokenizer_does` with every quirk case
+  compiled; `src/expression.rs`'s tests (labels, limits, canonical,
+  `expressionRhai`); in `web/src/lib/components/automations/`,
+  `expressionSchema.test.ts` (every vector's document held at the core's
+  positions, each paste's import), `expressionDocumentEditor.test.ts` (one
+  check a change, the canonical document in the same undo step, problems
+  on a node, on text, at the end, and on the whole field, `FR-AUTO-210`;
+  `@` in code only; `user("<id>")`, a value's name, and `old(` around a
+  value lifted as typed and undone in one step, never while composing,
+  `FR-AUTO-214`; paste of Rhai, `FR-AUTO-209`; of a copied fragment,
+  `FR-AUTO-219`; of text holding a character XML forbids, `FR-AUTO-220`),
+  `ExpressionDocumentField.test.ts` (findings after a pause in one polite
+  region, a refused paste said, Enter never picking while composing), and
+  `ExpressionDocumentField.browser.test.ts` (in Chromium: the vectors'
+  nodes at the core's positions, lifting undone, real paste and copy
+  events, marks as lines); `web/src/lib/api/expressionDocuments.test.ts`. Package E4 (`FR-AUTO-206`–
   `FR-AUTO-208`, `FR-AUTO-211`–`FR-AUTO-213`, `FR-AUTO-215`,
   `FR-AUTO-217`, `FR-AUTO-218`, with DR-0070's package 2 and DR-0071's
   T2): shape 2 stored, derived, and run, targets by ids, a document not
