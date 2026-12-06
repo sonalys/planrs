@@ -558,7 +558,10 @@ fn schedule(
                     "A time zone is written as text: \"Europe/Lisbon\"".to_owned(),
                 ));
             };
-            // The zone is read as a pattern's is.
+            // The zone is read as a pattern's is, trimmed; UTC is the one
+            // left out (`FR-AUTO-176`), so it is stored as none (the T1
+            // review).
+            let name = name.trim();
             Schedule {
                 cron: Some("* * * * *".to_owned()),
                 time_zone: Some(name.to_owned()),
@@ -566,7 +569,7 @@ fn schedule(
             }
             .rule()
             .map_err(|error| (Some(arg.from..arg.to), format!("The time zone {error}")))?;
-            Some(name.to_owned())
+            (name != "UTC").then(|| name.to_owned())
         }
     };
     let at = || Some(first.from..first.to);
@@ -839,6 +842,21 @@ mod tests {
                 Event::Schedule(Timing {
                     when: When::At("2027-01-01T09:00".to_owned()),
                     zone: Some("Europe/Lisbon".to_owned()),
+                }),
+            ]
+        );
+        // A zone is trimmed, and UTC, the one left out, is stored as none
+        // (the T1 review).
+        assert_eq!(
+            events(
+                "every(time.hour, \" Asia/Tokyo \"), schedule(\"0 9 * * *\", \"UTC\")",
+                &p
+            ),
+            [
+                every(60, Some("Asia/Tokyo")),
+                Event::Schedule(Timing {
+                    when: When::Cron("0 9 * * *".to_owned()),
+                    zone: None,
                 }),
             ]
         );
