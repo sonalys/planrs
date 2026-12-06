@@ -1981,7 +1981,8 @@ by their installation's alias.
   (over several lines, after non-ASCII text, after a `truthy(…)` the run
   writes), and the canonical document returned when it differs, in the
   crate's `check.rs` and `complete.rs`. Package E3 (`FR-AUTO-209`,
-  `FR-AUTO-210`, `FR-AUTO-214`, `FR-AUTO-219`, `FR-AUTO-220`), on shape 1:
+  `FR-AUTO-210`, `FR-AUTO-214`, `FR-AUTO-219`, `FR-AUTO-220`; no shape-1
+  interim, as legacy data is reseeded):
   `ExpressionField.test.ts` (paste of Rhai, of a copied fragment, and of
   text holding a character XML forbids; problems on a node;
   `user("<id>")` lifted as its bracket is typed, and undone in one step)

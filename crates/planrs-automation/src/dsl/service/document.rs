@@ -64,7 +64,9 @@ impl Limit {
                 format!("an expression holds at most {MAX_TEXT_BYTES} bytes of text")
             }
             Self::Nodes { .. } => {
-                format!("an expression holds at most {MAX_NODES} values, users, and fields")
+                format!(
+                    "an expression holds at most {MAX_NODES} values, users, fields, and pieces of code"
+                )
             }
         }
     }

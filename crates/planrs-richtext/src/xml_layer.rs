@@ -4,7 +4,7 @@
 //! tags, and the decoding of text with its character references. What a
 //! name, an element, or a text means is each vocabulary's own: the
 //! rich-text format's in `xml.rs`, the expression format's in
-//! `expression/read.rs`.
+//! `expression/xml.rs`.
 
 /// The input is not well-formed as the format reads it.
 pub(crate) struct Malformed;
