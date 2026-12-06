@@ -14,14 +14,20 @@
 //!         | "v_" DOC "_blk_" BLOCK "_row_" ROW             a row of a table
 //!         | "v_" DOC "_blk_" BLOCK "_row_" ROW "_col_" COLUMN   one cell
 //! column := "." "v_col_" COLUMN                           a row's field
-//! old    := "old(" value ")"
+//! change := ("old" | "added" | "removed" | "edited") "(" value ")"
+//! user   := "user(\"" USER "\")"                         a user, by their id
 //! ```
 //!
 //! `FIELD` is one or more name characters. A value chip is a name in the
 //! code that is not after a `.`; a column chip is one right after a `.`
-//! (`?.` too). Every call of `old` (`old(`, `old!(`, `x.old(`) is reported,
-//! as a chip's when it is written exactly `old(<value chip>)`, not after a
-//! `.`.
+//! (`?.` too). Every call of `old`, `added`, `removed`, `edited`, and
+//! `user` (`old(`, `old!(`, `x.old(`) is reported: a change's call as a
+//! chip's when it is written exactly `old(<value chip>)`, not after a `.`
+//! (DR-0071 decision 4), and a call of `user` with the user's id when it is
+//! written exactly `user("<id>")`, the id a UUID in lower case with its
+//! hyphens, not after a `.` (DR-0069). DR-0074 imports pasted Rhai with
+//! them and checks, on the Rhai generated from a document, that each node
+//! is exactly one of them and each of them exactly one node.
 //!
 //! Code is told from text as Rhai tells it: string and character literals
 //! (a backslash escapes the next character, also a line break, `\r\n`
@@ -29,8 +35,8 @@
 //! `##"…"##`), templates (`` `…` ``, in which ```` `` ```` is a backtick,
 //! `\${` is `${`, and `${` starts code that its own closing `}` ends), and
 //! comments (`//` to a line feed or a carriage return, `/* … */`, nested).
-//! The field's scanner will read the same cases (`tests/scan-vectors.json`,
-//! package 3).
+//! The cases are `tests/scan-vectors.json`, Rust's alone (DR-0074: the
+//! field reads documents, not text).
 //! The scan is one pass, with no recursion, and ends on any text.
 
 use std::ops::Range;
@@ -80,13 +86,65 @@ pub enum What {
     /// A value of a document, written in place (FR-AUTO-112).
     Value(Address),
     /// A field of a table's row, after a `.`: the column's id.
-    Column { column: String },
+    Column {
+        column: String,
+    },
     /// A call of `old`; `chip` when it is written exactly
     /// `old(<value chip>)` (FR-AUTO-113).
-    Old { chip: bool },
+    Old {
+        chip: bool,
+    },
+    /// A call of `added`, `removed`, or `edited`, as `old`'s is reported
+    /// (DR-0071 decision 4).
+    Added {
+        chip: bool,
+    },
+    Removed {
+        chip: bool,
+    },
+    Edited {
+        chip: bool,
+    },
+    /// A call of `user`; `user` the id when it is written exactly
+    /// `user("<id>")` (DR-0069).
+    User {
+        user: Option<String>,
+    },
 }
 
-/// A chip, or a call of `old`, in an expression's code.
+/// The functions whose calls [`scan`] reports: the change's values, and
+/// a user by their id.
+const CALLS: [&str; 5] = ["old", "added", "removed", "edited", "user"];
+
+impl What {
+    /// The function a call is of; none for a chip.
+    #[must_use]
+    pub const fn call(&self) -> Option<&'static str> {
+        match self {
+            Self::Old { .. } => Some("old"),
+            Self::Added { .. } => Some("added"),
+            Self::Removed { .. } => Some("removed"),
+            Self::Edited { .. } => Some("edited"),
+            Self::User { .. } => Some("user"),
+            Self::Value(_) | Self::Column { .. } => None,
+        }
+    }
+
+    /// Whether it is a change's call written exactly around a value chip:
+    /// `old(<chip>)`, `added(<chip>)`, `removed(<chip>)`, `edited(<chip>)`.
+    #[must_use]
+    pub const fn is_change_chip(&self) -> bool {
+        matches!(
+            self,
+            Self::Old { chip: true }
+                | Self::Added { chip: true }
+                | Self::Removed { chip: true }
+                | Self::Edited { chip: true }
+        )
+    }
+}
+
+/// A chip, or a call, in an expression's code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Found {
     #[serde(flatten)]
@@ -190,10 +248,25 @@ enum Frame {
     Template { start: usize },
 }
 
-/// Every chip and every call of `old` in the code of `expression`, in
-/// order.
+/// Every chip and every call of `old`, `added`, `removed`, `edited`, and
+/// `user` in the code of `expression`, in order.
 #[must_use]
 pub fn scan(expression: &str) -> Vec<Found> {
+    scan_with_names(expression).0
+}
+
+/// A name in code, a field's or a method's too: where it is, in UTF-16
+/// code units and in bytes, and whether it is right after a `.`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Name {
+    pub(super) from: usize,
+    pub(super) to: usize,
+    pub(super) bytes: Range<usize>,
+    pub(super) after_dot: bool,
+}
+
+/// What [`scan`] finds, and every name in code, in one walk.
+pub(super) fn scan_with_names(expression: &str) -> (Vec<Found>, Vec<Name>) {
     let chars = Chars::new(expression);
     let mut bytes = Vec::with_capacity(chars.chars.len() + 1);
     let mut byte = 0;
@@ -204,6 +277,7 @@ pub fn scan(expression: &str) -> Vec<Found> {
     bytes.push(byte);
     let byte_at = |index: usize| bytes.get(index).copied().unwrap_or(byte);
     let mut found = Vec::new();
+    let mut names = Vec::new();
     walk(
         &chars,
         |what, start, end| {
@@ -214,30 +288,38 @@ pub fn scan(expression: &str) -> Vec<Found> {
                 bytes: byte_at(start)..byte_at(end),
             });
         },
-        |_, _| {},
+        |start, end, after_dot| {
+            names.push(Name {
+                from: chars.offset(start),
+                to: chars.offset(end),
+                bytes: byte_at(start)..byte_at(end),
+                after_dot,
+            });
+        },
     );
-    found
+    (found, names)
 }
 
 /// Where the end of `chars` is: in code, in text, or in a template's
 /// `${…}` (FR-AUTO-119).
 pub(super) fn place(chars: &Chars) -> Place {
-    walk(chars, |_, _, _| {}, |_, _| {})
+    walk(chars, |_, _, _| {}, |_, _, _| {})
 }
 
 /// Hands `named` the indexes of the first character of each name in the
 /// code of `chars` and past its last, a field's or a method's too.
-pub(super) fn names(chars: &Chars, named: impl FnMut(usize, usize)) {
-    walk(chars, |_, _, _| {}, named);
+pub(super) fn names(chars: &Chars, mut named: impl FnMut(usize, usize)) {
+    walk(chars, |_, _, _| {}, |start, end, _| named(start, end));
 }
 
-/// Walks the code of `chars`, handing `found` each chip and call of `old`
-/// (what it is, and the indexes of its first character and past its
-/// last) and `named` each name, and says where its end is.
+/// Walks the code of `chars`, handing `found` each chip and call (what it
+/// is, and the indexes of its first character and past its last) and
+/// `named` each name (the same, and whether it is right after a `.`), and
+/// says where its end is.
 fn walk(
     chars: &Chars,
     mut found: impl FnMut(What, usize, usize),
-    mut named: impl FnMut(usize, usize),
+    mut named: impl FnMut(usize, usize, bool),
 ) -> Place {
     let mut frames = vec![Frame::Code {
         braces: 0,
@@ -320,25 +402,36 @@ fn walk(
                         while chars.get(index).is_some_and(is_name_char) {
                             index += 1;
                         }
-                        named(start, index);
+                        named(start, index, after_dot);
                         let name: String = chars
                             .chars
                             .get(start..index)
                             .unwrap_or_default()
                             .iter()
                             .collect();
-                        if name == "old" {
+                        if CALLS.contains(&name.as_str()) {
                             // `old(`, `old!(` (Rhai's call with the
                             // caller's scope), and a method `x.old(`: only
-                            // `old(<chip>)` not after a `.` is a chip's.
+                            // `old(<chip>)` not after a `.` is a chip's,
+                            // and only `user("<id>")` not after a `.` names
+                            // a user.
                             let (mut bracket, _) = trivia(chars, index);
                             if chars.get(bracket) == Some('!') {
                                 bracket = trivia(chars, bracket + 1).0;
                             }
                             if chars.get(bracket) == Some('(') {
-                                let chip =
-                                    !after_dot && bracket == index && old_chip(chars, bracket + 1);
-                                found(What::Old { chip }, start, bracket + 1);
+                                let exact = !after_dot && bracket == index;
+                                let chip = exact && old_chip(chars, bracket + 1);
+                                let what = match name.as_str() {
+                                    "added" => What::Added { chip },
+                                    "removed" => What::Removed { chip },
+                                    "edited" => What::Edited { chip },
+                                    "user" => What::User {
+                                        user: exact.then(|| user_id(chars, bracket + 1)).flatten(),
+                                    },
+                                    _ => What::Old { chip },
+                                };
+                                found(what, start, bracket + 1);
                             }
                         } else if after_dot {
                             if let Some(column) = column_chip(&name) {
@@ -494,6 +587,21 @@ fn old_chip(chars: &Chars, start: usize) -> bool {
         .iter()
         .collect();
     chars.get(end) == Some(')') && value_chip(&name).is_some()
+}
+
+/// The id of `"<id>")` at `start`, the id a UUID in lower case with its
+/// hyphens: `user("<id>")`'s.
+fn user_id(chars: &Chars, start: usize) -> Option<String> {
+    let id: String = chars.chars.get(start + 1..start + 37)?.iter().collect();
+    let sound = chars.get(start) == Some('"')
+        && chars.get(start + 37) == Some('"')
+        && chars.get(start + 38) == Some(')')
+        && id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        });
+    sound.then_some(id)
 }
 
 #[cfg(test)]

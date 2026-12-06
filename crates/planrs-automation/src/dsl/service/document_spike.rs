@@ -664,7 +664,7 @@ fn import_code(rhai: &str) -> Vec<Piece> {
                 lifts.push((range, Piece::Value(ValueNode { address, of })));
             }
             What::Column { column } => lifts.push((found.bytes, Piece::Column(column))),
-            What::Old { .. } => {}
+            _ => {}
         }
     }
     let chars = Chars::new(rhai);

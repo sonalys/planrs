@@ -1,5 +1,5 @@
 {
-  "about": "The chips of an expression's code and its calls of old (DR-0070, FR-AUTO-112-FR-AUTO-114), read by the Rust scanner (crates/planrs-automation/src/dsl/service/scan.rs), and to be read by the expression field's (web/src/lib/models/expressionDocument.ts, package 3). Each found: its kind (value, column, or old), where it is in UTF-16 code units (a chip's name; a call of old from its name to past its '('), and the ids a chip names (a value's document, and its property, block, field, row, or cell; a column's id), or whether a call of old is written exactly old(<value chip>).",
+  "about": "The chips of an expression's code and its calls of old, added, removed, edited, and user (DR-0070, DR-0071 decision 4, DR-0074, FR-AUTO-112-FR-AUTO-114, FR-AUTO-212, FR-AUTO-213), read by the Rust scanner (crates/planrs-automation/src/dsl/service/scan.rs) alone: DR-0074 imports pasted Rhai with them and checks the Rhai generated from a document against them. Each found: its kind (value, column, old, added, removed, edited, or user), where it is in UTF-16 code units (a chip's name; a call from its name to past its '('), and the ids a chip names (a value's document, and its property, block, field, row, or cell; a column's id), whether a change's call is written exactly <call>(<value chip>), or the id a call of user names when it is written exactly user(\"<id>\").",
   "cases": [
     {
       "name": "a property's chip",
@@ -968,6 +968,212 @@
       "name": "nothing",
       "text": "",
       "found": []
+    },
+    {
+      "name": "a user by their id",
+      "text": "user(\"0190a000-0000-7000-8000-0000000000a1\") == x",
+      "found": [
+        {
+          "kind": "user",
+          "user": "0190a000-0000-7000-8000-0000000000a1",
+          "from": 0,
+          "to": 5
+        }
+      ]
+    },
+    {
+      "name": "a user's call that names no user by its id",
+      "text": "user(status) + user(\"0190A000-0000-7000-8000-0000000000A1\") + user(\"0190a000-0000-7000-8000-0000000000a1\" ) + user (\"0190a000-0000-7000-8000-0000000000a1\")",
+      "found": [
+        {
+          "kind": "user",
+          "user": null,
+          "from": 0,
+          "to": 5
+        },
+        {
+          "kind": "user",
+          "user": null,
+          "from": 15,
+          "to": 20
+        },
+        {
+          "kind": "user",
+          "user": null,
+          "from": 62,
+          "to": 67
+        },
+        {
+          "kind": "user",
+          "user": null,
+          "from": 110,
+          "to": 116
+        }
+      ]
+    },
+    {
+      "name": "a method user and user! name no user",
+      "text": "x.user(\"0190a000-0000-7000-8000-0000000000a1\") + user!(\"0190a000-0000-7000-8000-0000000000a1\")",
+      "found": [
+        {
+          "kind": "user",
+          "user": null,
+          "from": 2,
+          "to": 7
+        },
+        {
+          "kind": "user",
+          "user": null,
+          "from": 49,
+          "to": 55
+        }
+      ]
+    },
+    {
+      "name": "a user's call in a string, a template's text, and a comment",
+      "text": "\"user(\\\"0190a000-0000-7000-8000-0000000000a1\\\")\" + `user(\"0190a000-0000-7000-8000-0000000000a1\") ${user(\"0190a000-0000-7000-8000-0000000000a1\")}` /* user(\"0190a000-0000-7000-8000-0000000000a1\") */",
+      "found": [
+        {
+          "kind": "user",
+          "user": "0190a000-0000-7000-8000-0000000000a1",
+          "from": 99,
+          "to": 104
+        }
+      ]
+    },
+    {
+      "name": "the change's calls around a value chip",
+      "text": "added(v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1).len() + removed(v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1).len() + edited(v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1).len()",
+      "found": [
+        {
+          "kind": "added",
+          "chip": true,
+          "from": 0,
+          "to": 6
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "block",
+          "block": "0190a000-0000-7000-8000-0000000b10c1",
+          "from": 6,
+          "to": 85
+        },
+        {
+          "kind": "removed",
+          "chip": true,
+          "from": 95,
+          "to": 103
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "block",
+          "block": "0190a000-0000-7000-8000-0000000b10c1",
+          "from": 103,
+          "to": 182
+        },
+        {
+          "kind": "edited",
+          "chip": true,
+          "from": 192,
+          "to": 199
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "block",
+          "block": "0190a000-0000-7000-8000-0000000b10c1",
+          "from": 199,
+          "to": 278
+        }
+      ]
+    },
+    {
+      "name": "the change's calls not written around a chip alone",
+      "text": "added (v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1) + removed(v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1.x) + x.edited(v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1) + edited!(v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1)",
+      "found": [
+        {
+          "kind": "added",
+          "chip": false,
+          "from": 0,
+          "to": 7
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "block",
+          "block": "0190a000-0000-7000-8000-0000000b10c1",
+          "from": 7,
+          "to": 86
+        },
+        {
+          "kind": "removed",
+          "chip": false,
+          "from": 90,
+          "to": 98
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "block",
+          "block": "0190a000-0000-7000-8000-0000000b10c1",
+          "from": 98,
+          "to": 177
+        },
+        {
+          "kind": "edited",
+          "chip": false,
+          "from": 185,
+          "to": 192
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "block",
+          "block": "0190a000-0000-7000-8000-0000000b10c1",
+          "from": 192,
+          "to": 271
+        },
+        {
+          "kind": "edited",
+          "chip": false,
+          "from": 275,
+          "to": 283
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "block",
+          "block": "0190a000-0000-7000-8000-0000000b10c1",
+          "from": 283,
+          "to": 362
+        }
+      ]
+    },
+    {
+      "name": "an old value of a For each's item",
+      "text": "old(item.checked) != item.checked",
+      "found": [
+        {
+          "kind": "old",
+          "chip": false,
+          "from": 0,
+          "to": 4
+        }
+      ]
+    },
+    {
+      "name": "a user's call in a template's code",
+      "text": "`by ${user(\"0190a000-0000-7000-8000-0000000000a1\").name}`",
+      "found": [
+        {
+          "kind": "user",
+          "user": "0190a000-0000-7000-8000-0000000000a1",
+          "from": 6,
+          "to": 11
+        }
+      ]
     }
   ]
 }

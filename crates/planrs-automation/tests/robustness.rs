@@ -1034,15 +1034,17 @@ fn no_definition_stops_what_reads_it() {
     report(&findings);
 }
 
-/// A chip or a call of `old` by its line, its column (in characters, from
-/// 1), and its name (`old(` for a call).
+/// A chip or a call by its line, its column (in characters, from 1), and
+/// its name (`old(`, `added(`, `removed(`, `edited(`, or `user(` for a
+/// call).
 type Place = (usize, usize, String);
 type Places = BTreeSet<Place>;
 
-/// Where Rhai's own syntax tree holds a chip or a call of `old` (DR-0070),
-/// each as its line, its column (in characters, from 1), and what it is:
-/// a value chip's or a column chip's name, or `old(`; and the parameters
-/// of the functions written in it. None when Rhai does not compile it.
+/// Where Rhai's own syntax tree holds a chip or a call of `old`, `added`,
+/// `removed`, `edited`, or `user` (DR-0070, DR-0074), each as its line, its
+/// column (in characters, from 1), and what it is: a value chip's or a
+/// column chip's name, or the call's name and `(`; and the parameters of
+/// the functions written in it. None when Rhai does not compile it.
 fn rhai_chips(text: &str) -> Option<(Places, BTreeSet<String>)> {
     let is_chip = |name: &str| dsl::value_chip(name).is_some() || dsl::column_chip(name).is_some();
     let mut engine = rhai::Engine::new_raw();
@@ -1066,7 +1068,9 @@ fn rhai_chips(text: &str) -> Option<(Places, BTreeSet<String>)> {
             }
             Some(rhai::ASTNode::Expr(
                 rhai::Expr::FnCall(call, position) | rhai::Expr::MethodCall(call, position),
-            )) if call.name == "old" => Some((*position, "old(".to_owned())),
+            )) if SCANNED_CALLS.contains(&call.name.as_str()) => {
+                Some((*position, format!("{}(", call.name)))
+            }
             Some(rhai::ASTNode::Expr(
                 rhai::Expr::FnCall(call, _) | rhai::Expr::MethodCall(call, _),
             )) if is_chip(&call.name) => {
@@ -1098,8 +1102,11 @@ fn rhai_chips(text: &str) -> Option<(Places, BTreeSet<String>)> {
     Some((found, elsewhere))
 }
 
+/// The functions whose calls the scanner reports (DR-0070, DR-0074).
+const SCANNED_CALLS: [&str; 5] = ["old", "added", "removed", "edited", "user"];
+
 /// Rhai that compiles, built of terms holding chips in code, in text, and
-/// in comments, and calls of `old` (DR-0070).
+/// in comments, and calls the scanner reports (DR-0070, DR-0074).
 fn chip_expression(rng: &mut Rng) -> String {
     const CHIPS: &[&str] = &[
         "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001",
@@ -1136,6 +1143,18 @@ fn chip_expression(rng: &mut Rng) -> String {
         "old!(@)",
         "@.old()",
         "r?.%",
+        // The change's calls and users (DR-0074): around a chip, around
+        // more, as a method, and in text.
+        "added(@).len()",
+        "removed( @ )",
+        "x.edited(@)",
+        "user(\"0190a000-0000-7000-8000-0000000000a1\")",
+        "user!(\"0190a000-0000-7000-8000-0000000000a1\")",
+        "x.user(\"0190a000-0000-7000-8000-0000000000a1\")",
+        "user(@)",
+        "\"user(\\\"0190a000-0000-7000-8000-0000000000a1\\\")\"",
+        "`${user(\"0190a000-0000-7000-8000-0000000000a1\")}`",
+        "old(r.checked)",
     ];
     let mut text = String::new();
     for index in 0..=rng.below(5) {
@@ -1169,9 +1188,9 @@ fn scanned_chips(text: &str) -> Places {
                 .chars()
                 .count()
                 + 1;
-            let name = match found.what {
-                dsl::What::Old { .. } => "old(".to_owned(),
-                _ => text[found.bytes].to_owned(),
+            let name = match found.what.call() {
+                Some(call) => format!("{call}("),
+                None => text[found.bytes].to_owned(),
             };
             (line, column, name)
         })
