@@ -332,7 +332,10 @@ async fn a_rule_on_a_schedule_runs_on_the_page_the_server_loaded() {
     assert_eq!(schedules[0].every_minutes, Some(60));
     let next_run = schedules[0].next_run_at.expect("a next run");
     assert_eq!(workspace.tick(next_run).await.stored, 1);
-    assert_eq!(workspace.property("Stamp").await.unwrap()["value"], json!(1));
+    assert_eq!(
+        workspace.property("Stamp").await.unwrap()["value"],
+        json!(1)
+    );
     let result = workspace.schedules().await[0].last_result.clone().unwrap();
     assert_eq!(result["result"], json!("rules"), "{result}");
 }

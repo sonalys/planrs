@@ -278,7 +278,12 @@ impl Bindings {
 
     /// Binds `name` to `value` read as `ty`, hiding a value of that name,
     /// until [`Self::rewind`]: a rule's change's values (DR-0071).
-    pub(crate) fn bind_value(&mut self, name: &str, value: &Value, ty: &Type) -> Result<(), String> {
+    pub(crate) fn bind_value(
+        &mut self,
+        name: &str,
+        value: &Value,
+        ty: &Type,
+    ) -> Result<(), String> {
         let value = crate::dsl::to_script(value, ty)?;
         self.scope.push_constant_dynamic(name.to_owned(), value);
         Ok(())

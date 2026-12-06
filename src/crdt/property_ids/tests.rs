@@ -1808,7 +1808,10 @@ fn an_automation_of_rules_reads_only_the_page_its_loader_declared() {
         .set_automation("other", &formula_setting(other, &points))
         .unwrap_err()
         .to_string();
-    assert!(refused.contains("a missing value") && !refused.contains("v_"), "{refused}");
+    assert!(
+        refused.contains("a missing value") && !refused.contains("v_"),
+        "{refused}"
+    );
     let mut undeclared = CrdtDocument::restore(&page.encode_state(), &[]).unwrap();
     let unknown = undeclared
         .set_automation("again", &formula_setting(PAGE, &points))

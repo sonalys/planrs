@@ -313,7 +313,11 @@ fn read_in(
     // (DR-0071 decision 4); out of its scope the checker refused it above.
     let hidden: Vec<String> = if rule.is_some() {
         env.keys()
-            .flat_map(|name| CHANGES.iter().map(move |call| engine::change_name(call, name)))
+            .flat_map(|name| {
+                CHANGES
+                    .iter()
+                    .map(move |call| engine::change_name(call, name))
+            })
             .collect()
     } else {
         Vec::new()

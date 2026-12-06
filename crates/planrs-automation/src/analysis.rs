@@ -208,11 +208,7 @@ fn action_target(action: &Action) -> &str {
 /// give: the type for a set, the type of its items for an addition; none
 /// where the write decides (FR-AUTO-018). An addition to no list is an
 /// error.
-pub(crate) fn expected_value(
-    append: bool,
-    handle: &str,
-    ty: Type,
-) -> Result<Option<Type>, String> {
+pub(crate) fn expected_value(append: bool, handle: &str, ty: Type) -> Result<Option<Type>, String> {
     Ok(match (append, ty) {
         // A link, a colour, a page, a member, a place, and a dictionary
         // are written as text or as an object: the write decides whether
@@ -928,10 +924,11 @@ pub(crate) fn analyze_in(
         if matches!(action, Action::Append { .. }) && slot.is_block_field() {
             problems.push(Problem::new(part, block_append(handle)));
         }
-        let expected = expected_value(matches!(action, Action::Append { .. }), handle, slot.ty()).unwrap_or_else(|problem| {
-            problems.push(Problem::new(part, problem));
-            None
-        });
+        let expected = expected_value(matches!(action, Action::Append { .. }), handle, slot.ty())
+            .unwrap_or_else(|problem| {
+                problems.push(Problem::new(part, problem));
+                None
+            });
         problems.extend(check_expression(
             &bindings,
             &env,

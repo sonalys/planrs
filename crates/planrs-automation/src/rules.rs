@@ -12,20 +12,19 @@ use serde_json::Value;
 use planrs_richtext::expression::ItemField;
 
 use crate::analysis::{Analysis, Problem, answer_name_problem, block_append, expected_value};
+use crate::dsl::Rewrite;
+use crate::dsl::document::{Generated, RunError};
 use crate::dsl::document::{
     check_rule_document, column_name, generate, is_item_name, value_name, values, within_limits,
 };
 use crate::dsl::header::{Event, HeaderContext, Timing, When, check_header};
 use crate::dsl::reads::reads_document;
+use crate::dsl::rewrite_in;
 use crate::dsl::scope::{Rule as ScopeRule, origin_of};
 use crate::dsl::{Env, PluginUse, Plugins, Severity, Type};
-use crate::dsl::Rewrite;
-use crate::dsl::document::{Generated, RunError};
 use crate::engine::{self, Bindings, OLD_FIELD, change_name};
-use crate::dsl::rewrite_in;
 use crate::model::{
-    Automation, Handle, Location, Members, Part, Rule, RuleAction, Slot, Target, Trigger,
-    ValueType,
+    Automation, Handle, Location, Members, Part, Rule, RuleAction, Slot, Target, Trigger, ValueType,
 };
 use crate::plugins::PluginCatalog;
 use crate::run::{
@@ -89,22 +88,25 @@ pub fn property_handle(name: &str, document: Option<&str>, stored: &Value) -> Ha
 
 /// The fields of a checklist's entry: its tick and its label (DR-0066).
 fn entry_fields(block: Option<&str>) -> BTreeMap<String, Slot> {
-    [("checked", ValueType::Boolean), ("label", ValueType::String)]
-        .into_iter()
-        .map(|(field, value_type)| {
-            (
-                field.to_owned(),
-                Slot {
-                    name: field.to_owned(),
-                    document: None,
-                    block: block.map(str::to_owned),
-                    value_type: Some(value_type),
-                    item_type: None,
-                    path: Vec::new(),
-                },
-            )
-        })
-        .collect()
+    [
+        ("checked", ValueType::Boolean),
+        ("label", ValueType::String),
+    ]
+    .into_iter()
+    .map(|(field, value_type)| {
+        (
+            field.to_owned(),
+            Slot {
+                name: field.to_owned(),
+                document: None,
+                block: block.map(str::to_owned),
+                value_type: Some(value_type),
+                item_type: None,
+                path: Vec::new(),
+            },
+        )
+    })
+    .collect()
 }
 
 /// A checklist of the page whose entries are its blocks (DR-0066), as a
@@ -278,9 +280,7 @@ fn formula_triggers(rule: &Rule, page: &str, context: &BTreeMap<String, Handle>)
             let list = matches!(context.get(&name), Some(Handle::List { .. }));
             // A single value read for its truth is read whole.
             if watch.whole || watch.truth && !list {
-                triggers.push(Trigger::Changed {
-                    handle: name.clone(),
-                });
+                triggers.push(Trigger::Changed { handle: name });
                 continue;
             }
             if watch.entries || watch.truth {
@@ -367,8 +367,7 @@ pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNo
         let triggers = match &rule.on {
             Some(on) => check_header(on, header_context)
                 .header
-                .map(|header| header.events.iter().map(trigger).collect())
-                .unwrap_or_default(),
+                .map_or_default(|header| header.events.iter().map(trigger).collect()),
             None => formula_triggers(rule, page, &context),
         };
         rule.triggers = triggers
@@ -524,7 +523,13 @@ impl Checking<'_> {
                             }
                             Err(why) => {
                                 self.problems.push(Problem::in_rule(rule, part, why));
-                                self.document((rule, part), value, (scope, item, &env), None, false);
+                                self.document(
+                                    (rule, part),
+                                    value,
+                                    (scope, item, &env),
+                                    None,
+                                    false,
+                                );
                                 continue;
                             }
                         },
@@ -551,14 +556,14 @@ impl Checking<'_> {
                                 self.problems.push(Problem::in_rule(
                                     rule,
                                     part,
-                                    format!("writes {item_name}.{key}, which its items do not have"),
+                                    format!(
+                                        "writes {item_name}.{key}, which its items do not have"
+                                    ),
                                 ));
                                 continue;
                             }
                             let ty = match list.ty() {
-                                Type::List {
-                                    item: Some(record),
-                                } => match *record {
+                                Type::List { item: Some(record) } => match *record {
                                     Type::Record { fields } => {
                                         fields.get(&key).cloned().unwrap_or(Type::Any)
                                     }
@@ -829,11 +834,9 @@ pub(crate) fn check_rules(
         let mut written = Vec::new();
         checking.actions(index, &rule.then, (&scope, None), &mut written);
         if rule.then.is_empty() {
-            checking.problems.push(Problem::in_rule(
-                index,
-                Part::Definition,
-                "needs an action",
-            ));
+            checking
+                .problems
+                .push(Problem::in_rule(index, Part::Definition, "needs an action"));
         }
         if scope.formula {
             formula_reads(rule, &mut checking.problems);
@@ -909,8 +912,8 @@ pub(crate) fn trigger_problem(automation: &Automation, problem: Problem) -> Prob
             .rules
             .iter()
             .position(|rule| rule.triggers.contains(&trigger))
-            .map_or(
-                Problem {
+            .map_or_else(
+                || Problem {
                     part: Part::Definition,
                     ..problem.clone()
                 },
@@ -961,10 +964,13 @@ fn variable(
 }
 
 /// A list's members now and before the change, by its name.
+/// The members of a list, each its fields.
+type MemberList<'a> = &'a [BTreeMap<String, Slot>];
+
 fn lists_of<'a>(
     (members, before): (&'a Members, &'a Members),
     name: &str,
-) -> (&'a [BTreeMap<String, Slot>], &'a [BTreeMap<String, Slot>]) {
+) -> (MemberList<'a>, MemberList<'a>) {
     let now = members.get(name).map_or(&[][..], Vec::as_slice);
     let was = before.get(name).map_or(now, Vec::as_slice);
     (now, was)
@@ -993,10 +999,11 @@ fn items(
     scoped: bool,
 ) -> Vec<(BTreeMap<String, Slot>, Value)> {
     let (now, was) = lists_of(lists, name);
-    let held = |member: &BTreeMap<String, Slot>, among: &[BTreeMap<String, Slot>]| {
-        among.contains(member)
-    };
-    let pick = |members: &[BTreeMap<String, Slot>], keep: &dyn Fn(&BTreeMap<String, Slot>) -> bool, read: &dyn Fn(&BTreeMap<String, Slot>) -> Value| {
+    let held =
+        |member: &BTreeMap<String, Slot>, among: &[BTreeMap<String, Slot>]| among.contains(member);
+    let pick = |members: &[BTreeMap<String, Slot>],
+                keep: &dyn Fn(&BTreeMap<String, Slot>) -> bool,
+                read: &dyn Fn(&BTreeMap<String, Slot>) -> Value| {
         members
             .iter()
             .filter(|member| keep(member))
@@ -1007,7 +1014,10 @@ fn items(
         Part2::Whole => pick(now, &|_| true, &|member| {
             let entry = values.member(member, false);
             if scoped {
-                with_old(entry, held(member, was).then(|| values.member(member, true)))
+                with_old(
+                    entry,
+                    held(member, was).then(|| values.member(member, true)),
+                )
             } else {
                 entry
             }
@@ -1021,8 +1031,15 @@ fn items(
         }),
         Part2::Edited => pick(
             now,
-            &|member| held(member, was) && values.member(member, false) != values.member(member, true),
-            &|member| with_old(values.member(member, false), Some(values.member(member, true))),
+            &|member| {
+                held(member, was) && values.member(member, false) != values.member(member, true)
+            },
+            &|member| {
+                with_old(
+                    values.member(member, false),
+                    Some(values.member(member, true)),
+                )
+            },
         ),
     }
 }
@@ -1053,7 +1070,13 @@ fn change_values(
 ) -> Vec<(String, Value)> {
     let mut out = Vec::new();
     if matches!(handle, Handle::List { .. }) {
-        for part in [Part2::Whole, Part2::Old, Part2::Added, Part2::Removed, Part2::Edited] {
+        for part in [
+            Part2::Whole,
+            Part2::Old,
+            Part2::Added,
+            Part2::Removed,
+            Part2::Edited,
+        ] {
             let held = items(values, lists, name, part, true)
                 .into_iter()
                 .map(|(_, item)| item)
@@ -1226,7 +1249,8 @@ fn run_rule(
     for (number, condition) in rule.conditions.iter().enumerate() {
         let part = Part::Condition(number);
         let fail = |error| failed(index, part, error);
-        let document = RunDoc::new(condition, (None, &env, &scope), catalog, bindings).map_err(fail)?;
+        let document =
+            RunDoc::new(condition, (None, &env, &scope), catalog, bindings).map_err(fail)?;
         let value = document.value(bindings).map_err(fail)?;
         // FR-AUTO-011: a number that is not finite fails the run.
         if value.as_float().is_ok_and(|number| !number.is_finite()) {
@@ -1254,7 +1278,8 @@ fn run_rule(
                 let Target::Value(target) = target else {
                     return Err(names_no_value(part));
                 };
-                let document = RunDoc::new(value, (None, &env, &scope), catalog, bindings).map_err(fail)?;
+                let document =
+                    RunDoc::new(value, (None, &env, &scope), catalog, bindings).map_err(fail)?;
                 let mut value = document.json(bindings).map_err(fail)?;
                 strip_old(&mut value);
                 let slot = automation
@@ -1268,13 +1293,15 @@ fn run_rule(
                 });
             }
             RuleAction::ForEach { list, item, then } => {
-                let document = RunDoc::new(list, (None, &env, &scope), catalog, bindings).map_err(fail)?;
+                let document =
+                    RunDoc::new(list, (None, &env, &scope), catalog, bindings).map_err(fail)?;
                 let message = |message: &str| Failure {
                     problems: vec![Problem::in_rule(index, part, message)],
                 };
                 let origin = origin_of(&document.generated.rhai)
                     .ok_or_else(|| message("goes through no list"))?;
-                let Some(Handle::List { fields, .. }) = automation.context.get(&origin.value) else {
+                let Some(Handle::List { fields, .. }) = automation.context.get(&origin.value)
+                else {
                     return Err(message("goes through no list"));
                 };
                 let item_type = Type::Record {
@@ -1296,7 +1323,12 @@ fn run_rule(
                     then.iter()
                         .map(|inner| match inner {
                             RuleAction::Set { value, .. } | RuleAction::Append { value, .. } => {
-                                RunDoc::new(value, (Some(item), &item_env, &inner_scope), catalog, bindings)
+                                RunDoc::new(
+                                    value,
+                                    (Some(item), &item_env, &inner_scope),
+                                    catalog,
+                                    bindings,
+                                )
                             }
                             _ => Err(RunError {
                                 message: "A For each holds writes only".to_owned(),
@@ -1308,18 +1340,26 @@ fn run_rule(
                 let compiled = compiled.map_err(fail)?;
                 let root = part_name(origin.part, &origin.value);
                 let scoped = scope.scope.as_deref() == Some(origin.value.as_str());
-                for (number, (member, entry)) in
-                    items(&inputs.values, inputs.lists, &origin.value, origin.part, scoped)
-                        .into_iter()
-                        .enumerate()
+                for (number, (member, entry)) in items(
+                    &inputs.values,
+                    inputs.lists,
+                    &origin.value,
+                    origin.part,
+                    scoped,
+                )
+                .into_iter()
+                .enumerate()
                 {
                     let at = |error: String| message(&format!("item {}: {error}", number + 1));
                     // The list narrowed to this item: kept when what it
                     // keeps of it is not empty.
                     let narrowed = bindings
-                        .with(&root, &Value::Array(vec![entry.clone()]), &list_type, |bindings| {
-                            Ok(document.json(bindings))
-                        })
+                        .with(
+                            &root,
+                            &Value::Array(vec![entry.clone()]),
+                            &list_type,
+                            |bindings| Ok(document.json(bindings)),
+                        )
                         .map_err(at)?
                         .map_err(fail)?;
                     if !matches!(&narrowed, Value::Array(kept) if !kept.is_empty()) {
@@ -1336,7 +1376,8 @@ fn run_rule(
                         .map_err(fail)?;
                     for (inner, mut value) in then.iter().zip(written) {
                         strip_old(&mut value);
-                        let (RuleAction::Set { target, .. } | RuleAction::Append { target, .. }) = inner
+                        let (RuleAction::Set { target, .. } | RuleAction::Append { target, .. }) =
+                            inner
                         else {
                             continue;
                         };
@@ -1362,7 +1403,8 @@ fn run_rule(
             // FR-AUTO-132 (DR-0073): the command is made once its turn
             // comes; the actions after it read its answer by its name.
             RuleAction::Call { value, name } => {
-                let document = RunDoc::new(value, (None, &env, &scope), catalog, bindings).map_err(fail)?;
+                let document =
+                    RunDoc::new(value, (None, &env, &scope), catalog, bindings).map_err(fail)?;
                 let answer =
                     crate::plugins::in_call_action(|| document.value(bindings)).map_err(fail)?;
                 if let Some(name) = name {
@@ -1398,7 +1440,10 @@ fn run_rule(
 /// (`FR-AUTO-174`); the report says each rule's outcome (`FR-AUTO-202`).
 pub(crate) fn run_rules(
     automation: &Automation,
-    (stored, previous): (&BTreeMap<Location, Value>, &BTreeMap<Location, Option<Value>>),
+    (stored, previous): (
+        &BTreeMap<Location, Value>,
+        &BTreeMap<Location, Option<Value>>,
+    ),
     lists: (&Members, &Members),
     fired: &Fired,
     now: i64,
@@ -1556,10 +1601,6 @@ fn moved_json(json: &mut Value, ids: &BTreeMap<String, String>) {
 /// is.
 #[must_use]
 pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
-    let mut stored = stored.clone();
-    if !crate::model::has_rules(&stored) || crate::parse(&stored).is_err() {
-        return stored;
-    }
     fn actions(then: &mut Value, ids: &BTreeMap<String, String>) {
         let Some(then) = then.as_array_mut() else {
             return;
@@ -1570,7 +1611,10 @@ pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
                     *text = moved_document(text, ids);
                 }
             }
-            if let Some(target) = action.get_mut("target").and_then(|target| target.get_mut("value")) {
+            if let Some(target) = action
+                .get_mut("target")
+                .and_then(|target| target.get_mut("value"))
+            {
                 for key in ["doc", "row"] {
                     if let Some(Value::String(id)) = target.get_mut(key)
                         && let Some(to) = ids.get(id.as_str())
@@ -1583,6 +1627,10 @@ pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
                 actions(inner, ids);
             }
         }
+    }
+    let mut stored = stored.clone();
+    if !crate::model::has_rules(&stored) || crate::parse(&stored).is_err() {
+        return stored;
     }
     if let Some(rules) = stored
         .get_mut(crate::model::RULES_FIELD)

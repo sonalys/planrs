@@ -895,7 +895,7 @@ impl Generated {
         for unit in &units {
             // DR-0071 (package T1): a lambda's item read as it was,
             // `old(r.<field>)`, spells no node; the checker's tree reads it.
-            if !unit.consumed && !unit.inner && !(in_rule && self.lambda_old(unit)) {
+            if !unit.consumed && !unit.inner && (!in_rule || !self.lambda_old(unit)) {
                 let positions = self.positions(unit.range.clone());
                 problems.push(Problem {
                     from: positions.start,
@@ -3444,7 +3444,10 @@ mod tests {
             "Status_old is unknown"
         );
         assert_eq!(
-            labelled(&format!("{}{} is unknown", name(STATUS), name(NOTES)), &labels),
+            labelled(
+                &format!("{}{} is unknown", name(STATUS), name(NOTES)),
+                &labels
+            ),
             "Status is unknown"
         );
         assert_eq!(

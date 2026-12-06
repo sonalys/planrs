@@ -240,9 +240,7 @@ fn rule_actions(
                 StoredAction::ForEach { list, item, then } => RuleAction::ForEach {
                     list: document(list, || format!("{}'s list", at()))?,
                     item: item.clone(),
-                    then: rule_actions(then, &|inner| {
-                        format!("{}'s action {}", at(), inner + 1)
-                    })?,
+                    then: rule_actions(then, &|inner| format!("{}'s action {}", at(), inner + 1))?,
                 },
                 StoredAction::Call { value, name } => RuleAction::Call {
                     value: document(value, || format!("{}'s value", at()))?,

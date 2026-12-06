@@ -3855,7 +3855,9 @@ impl CrdtDocument {
         if id.trim().is_empty() {
             return Err(CrdtError::EmptyName("automation id"));
         }
-        let automation = self.parse_automation(value).map_err(CrdtError::InvalidAutomation)?;
+        let automation = self
+            .parse_automation(value)
+            .map_err(CrdtError::InvalidAutomation)?;
         // Values named as the page names them, never by their ids (DR-0074
         // decision 9).
         let labels = self.labels_for(&automation);
@@ -4037,7 +4039,9 @@ impl CrdtDocument {
             .into_iter()
             .find_map(|(key, value)| (key == id).then_some(value))
             .ok_or_else(|| CrdtError::InvalidAutomation(format!("no automation '{id}'")))?;
-        let automation = self.parse_automation(&value).map_err(CrdtError::InvalidAutomation)?;
+        let automation = self
+            .parse_automation(&value)
+            .map_err(CrdtError::InvalidAutomation)?;
         if !automation.enabled {
             return Err(CrdtError::InvalidAutomation(format!(
                 "automation '{id}' is disabled"
@@ -4305,11 +4309,7 @@ impl CrdtDocument {
             ValueAt::Property { property } => self
                 .properties_by_id()
                 .ok()
-                .and_then(|properties| {
-                    properties
-                        .into_iter()
-                        .find(|held| held.id == *property)
-                })
+                .and_then(|properties| properties.into_iter().find(|held| held.id == *property))
                 .map_or(Lookup::Gone, |held| {
                     Lookup::Found(planrs_automation::property_handle(
                         &held.name,
@@ -7053,7 +7053,10 @@ mod wasm {
             handles
                 .get(&planrs_automation::dsl::document::value_name(node))
                 .cloned()
-                .map_or(planrs_automation::Lookup::Gone, planrs_automation::Lookup::Found)
+                .map_or(
+                    planrs_automation::Lookup::Gone,
+                    planrs_automation::Lookup::Found,
+                )
         });
         Ok(automation)
     }
@@ -11088,7 +11091,12 @@ mod tests {
     /// A rule of `on`, the condition `condition`, renaming every entry.
     fn rename_all(on: &str, condition: &str) -> Value {
         let list = format!("<value block=\"{RULES_LIST}\" doc=\"{RULES_PAGE}\"/>");
-        let document = |text: &str| format!("<expression v=\"1\">{}</expression>", text.replace("#Tasks", &list));
+        let document = |text: &str| {
+            format!(
+                "<expression v=\"1\">{}</expression>",
+                text.replace("#Tasks", &list)
+            )
+        };
         json!({
             "name": "Rename all",
             "rules": [{
@@ -11119,7 +11127,10 @@ mod tests {
             rename_all("#Tasks.checked.changed", "#Tasks.all(|t| t.checked)"),
         )]);
         device
-            .set_block_fields("0190a000-0000-7000-8000-0000000e0001", &json!({ "checked": true }))
+            .set_block_fields(
+                "0190a000-0000-7000-8000-0000000e0001",
+                &json!({ "checked": true }),
+            )
             .unwrap();
         let mut changes = device.take_local_changes();
         let runs = device.run_automations_for(&mut changes, NOW);
@@ -11129,16 +11140,20 @@ mod tests {
         };
         assert_eq!((rules.len(), rules[0].skipped), (1, None));
         assert_eq!(changed.len(), 2, "{changed:?}");
-        assert!(changed.iter().all(|label| !label.contains("v_")), "{changed:?}");
+        assert!(
+            changed.iter().all(|label| !label.contains("v_")),
+            "{changed:?}"
+        );
 
-        let mut server = rules_device(&[(
-            "s1",
-            rename_all("schedule(&quot;0 9 * * *&quot;)", "true"),
-        )]);
+        let mut server =
+            rules_device(&[("s1", rename_all("schedule(&quot;0 9 * * *&quot;)", "true"))]);
         let run = server
             .run_scheduled_automation("s1", NOW, &PluginAnswers::new())
             .unwrap();
-        assert!(matches!(run.result, AutomationResult::Rules { .. }), "{run:?}");
+        assert!(
+            matches!(run.result, AutomationResult::Rules { .. }),
+            "{run:?}"
+        );
     }
 
     /// Plan, Build (ticked), and Ship.

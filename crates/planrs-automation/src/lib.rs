@@ -30,14 +30,12 @@ pub use model::{
     split_path,
 };
 pub use rules::{
-    Lookup, MAX_RULES, checklist_handle, labels_of, rewrite_ids, entry_field_handle, entry_handle, parse_with,
-    property_handle,
-    resolve, rule_values,
+    Lookup, MAX_RULES, checklist_handle, entry_field_handle, entry_handle, labels_of, parse_with,
+    property_handle, resolve, rewrite_ids, rule_values,
 };
 pub use run::{
     Answers, Failure, Fired, Outcome, Round, RuleRun, Write, fired, fired_in, fired_with, run,
-    run_answered,
-    run_in, run_with,
+    run_answered, run_in, run_with,
 };
 pub use schedule::{MAX_SCHEDULE_MINUTES, MIN_SCHEDULE_MINUTES, Schedule};
 
@@ -3463,9 +3461,10 @@ mod rules_tests {
                 named("Completed", json!({ "type": "date", "value": null }))
             }
             ValueAt::Property { property } if property == PROGRESS => named("Progress", json!(3)),
-            ValueAt::Property { property } if property == META => {
-                named("Meta", json!({ "type": "dict", "value": { "owner": "Ada" } }))
-            }
+            ValueAt::Property { property } if property == META => named(
+                "Meta",
+                json!({ "type": "dict", "value": { "owner": "Ada" } }),
+            ),
             ValueAt::Block { block } if block == TASKS => Lookup::Found(checklist_handle(TASKS)),
             ValueAt::Block { block } if block == TABLE => Lookup::Table,
             _ => Lookup::Gone,
@@ -3510,9 +3509,8 @@ mod rules_tests {
     // FR-AUTO-218: a table's values come from the handles the device stored.
     #[test]
     fn a_tables_values_come_from_the_stored_handles_or_ask_for_a_save() {
-        let cell = format!(
-            "<value block=\"{TABLE}\" column=\"{COLUMN}\" doc=\"{DOC}\" row=\"{ROW}\"/>"
-        );
+        let cell =
+            format!("<value block=\"{TABLE}\" column=\"{COLUMN}\" doc=\"{DOC}\" row=\"{ROW}\"/>");
         let mut stored = close_when_done();
         stored["rules"][0]["if"] = json!([document(&format!("{cell} == 1"))]);
         let unsaved = parse_with(&stored, DOC, &lookup).unwrap();
@@ -3570,7 +3568,7 @@ mod rules_tests {
     }
 
     /// A rule of `on` (a header's inner XML), no condition, and `then`.
-    fn rule(on: Option<&str>, then: Value) -> Value {
+    fn rule(on: Option<&str>, then: &Value) -> Value {
         let mut rule = json!({ "then": then });
         if let Some(on) = on {
             rule["on"] = json!(document(on));
@@ -3586,7 +3584,7 @@ mod rules_tests {
         })
     }
 
-    fn rules(rules: Value) -> Automation {
+    fn rules(rules: &Value) -> Automation {
         parse_with(&json!({ "name": "Rules", "rules": rules }), DOC, &lookup).unwrap()
     }
 
@@ -3609,44 +3607,69 @@ mod rules_tests {
         assert_eq!(analysis.writes.len(), 3);
 
         // FR-AUTO-151: no rule; a header beside none; two formulas.
-        assert!(problems_of(&rules(json!([])))
-            .iter()
-            .any(|(rule, part, _)| rule.is_none() && *part == Part::Definition));
-        let mixed = rules(json!([
-            rule(Some(&tasks_changed), json!([set(STATUS, "<template>a</template>")])),
-            rule(None, json!([set(PROGRESS, "1")]))
+        assert!(
+            problems_of(&rules(&json!([])))
+                .iter()
+                .any(|(rule, part, _)| rule.is_none() && *part == Part::Definition)
+        );
+        let mixed = rules(&json!([
+            rule(
+                Some(&tasks_changed),
+                &json!([set(STATUS, "<template>a</template>")])
+            ),
+            rule(None, &json!([set(PROGRESS, "1")]))
         ]));
-        assert!(problems_of(&mixed)
-            .iter()
-            .any(|(rule, _, message)| *rule == Some(1) && message.contains("no header")));
-        let two = rules(json!([
-            rule(None, json!([set(PROGRESS, "1")])),
-            rule(None, json!([set(STATUS, "<template>a</template>")]))
+        assert!(
+            problems_of(&mixed)
+                .iter()
+                .any(|(rule, _, message)| *rule == Some(1) && message.contains("no header"))
+        );
+        let two = rules(&json!([
+            rule(None, &json!([set(PROGRESS, "1")])),
+            rule(None, &json!([set(STATUS, "<template>a</template>")]))
         ]));
-        assert!(problems_of(&two)
-            .iter()
-            .any(|(rule, _, message)| *rule == Some(1) && message.contains("one rule")));
+        assert!(
+            problems_of(&two)
+                .iter()
+                .any(|(rule, _, message)| *rule == Some(1) && message.contains("one rule"))
+        );
 
         // Question 12: one schedule, and no zone on every, until T3.
-        let schedules = rules(json!([
-            rule(Some("every(time.hour)"), json!([set(STATUS, "<template>a</template>")])),
-            rule(Some("schedule(&quot;0 9 * * *&quot;)"), json!([set(PROGRESS, "1")]))
+        let schedules = rules(&json!([
+            rule(
+                Some("every(time.hour)"),
+                &json!([set(STATUS, "<template>a</template>")])
+            ),
+            rule(
+                Some("schedule(&quot;0 9 * * *&quot;)"),
+                &json!([set(PROGRESS, "1")])
+            )
         ]));
-        assert!(problems_of(&schedules)
-            .iter()
-            .any(|(rule, part, _)| *rule == Some(1) && *part == Part::Header));
-        let zoned = rules(json!([rule(
+        assert!(
+            problems_of(&schedules)
+                .iter()
+                .any(|(rule, part, _)| *rule == Some(1) && *part == Part::Header)
+        );
+        let zoned = rules(&json!([rule(
             Some("every(time.hour, &quot;Europe/Paris&quot;)"),
-            json!([set(STATUS, "<template>a</template>")])
+            &json!([set(STATUS, "<template>a</template>")])
         )]));
-        assert!(problems_of(&zoned)
-            .iter()
-            .any(|(_, part, message)| *part == Part::Header && message.contains("zone")));
+        assert!(
+            problems_of(&zoned)
+                .iter()
+                .any(|(_, part, message)| *part == Part::Header && message.contains("zone"))
+        );
 
         // Question 3: two rules setting one value.
-        let twice = rules(json!([
-            rule(Some(&tasks_changed), json!([set(STATUS, "<template>a</template>")])),
-            rule(Some(&format!("{}.changed", property(PROGRESS))), json!([set(STATUS, "<template>b</template>")]))
+        let twice = rules(&json!([
+            rule(
+                Some(&tasks_changed),
+                &json!([set(STATUS, "<template>a</template>")])
+            ),
+            rule(
+                Some(&format!("{}.changed", property(PROGRESS))),
+                &json!([set(STATUS, "<template>b</template>")])
+            )
         ]));
         assert_eq!(
             problems_of(&twice),
@@ -3662,7 +3685,7 @@ mod rules_tests {
         );
 
         // FR-AUTO-182: a formula is assignments only, none reading another's target.
-        let formula = rules(json!([{
+        let formula = rules(&json!([{
             "if": [document("true")],
             "then": [
                 set(PROGRESS, &format!("{}.count()", block(TASKS))),
@@ -3670,49 +3693,71 @@ mod rules_tests {
             ]
         }]));
         let found = problems_of(&formula);
-        assert!(found
-            .iter()
-            .any(|(_, part, message)| *part == Part::Condition(0) && message.contains("inside the value")));
-        assert!(found.iter().any(|(_, part, message)| *part == Part::Action(1)
-            && message.contains(&format!("write ({}.count())", name_of(&block(TASKS))))));
+        assert!(
+            found
+                .iter()
+                .any(|(_, part, message)| *part == Part::Condition(0)
+                    && message.contains("inside the value"))
+        );
+        assert!(
+            found
+                .iter()
+                .any(|(_, part, message)| *part == Part::Action(1)
+                    && message.contains(&format!("write ({}.count())", name_of(&block(TASKS)))))
+        );
     }
 
     // FR-AUTO-123, FR-AUTO-175, FR-AUTO-155
     #[test]
     fn missing_values_loops_and_other_pages_are_refused() {
         let gone = "0190a000-0000-7000-8000-00000000dead";
-        let missing = rules(json!([rule(
+        let missing = rules(&json!([rule(
             Some(&format!("{}.changed", block(TASKS))),
-            json!([set(gone, "1")])
+            &json!([set(gone, "1")])
         )]));
-        assert!(problems_of(&missing)
-            .iter()
-            .any(|(rule, _, message)| *rule == Some(0) && message.contains("a missing value")));
+        assert!(
+            problems_of(&missing)
+                .iter()
+                .any(|(rule, _, message)| *rule == Some(0) && message.contains("a missing value"))
+        );
         // A header on a value its own rules write starts it again.
-        let looping = rules(json!([rule(
+        let looping = rules(&json!([rule(
             Some(&format!("{}.changed", property(STATUS))),
-            json!([set(STATUS, "<template>a</template>")])
+            &json!([set(STATUS, "<template>a</template>")])
         )]));
         let conflicts = conflicts("a", &looping, &[]);
         assert_eq!(conflicts.len(), 1);
-        assert_eq!((conflicts[0].rule, conflicts[0].part), (Some(0), Part::Header));
+        assert_eq!(
+            (conflicts[0].rule, conflicts[0].part),
+            (Some(0), Part::Header)
+        );
         // A header on another page's value is refused at the event.
         let other = "0190a000-0000-7000-8000-00000000d0c2";
-        let elsewhere = rules(json!([rule(
-            Some(&format!("<value doc=\"{other}\" property=\"{STATUS}\"/>.changed")),
-            json!([set(PROGRESS, "1")])
+        let elsewhere = rules(&json!([rule(
+            Some(&format!(
+                "<value doc=\"{other}\" property=\"{STATUS}\"/>.changed"
+            )),
+            &json!([set(PROGRESS, "1")])
         )]));
-        assert!(problems_of(&elsewhere)
-            .iter()
-            .any(|(rule, part, _)| *rule == Some(0) && *part == Part::Header));
+        assert!(
+            problems_of(&elsewhere)
+                .iter()
+                .any(|(rule, part, _)| *rule == Some(0) && *part == Part::Header)
+        );
         // DR-0074 decision 8: a header holds no change's value, user, or item.
-        let old = rules(json!([rule(
-            Some(&format!("<value doc=\"{DOC}\" of=\"old\" property=\"{STATUS}\"/>.changed")),
-            json!([set(PROGRESS, "1")])
+        let old = rules(&json!([rule(
+            Some(&format!(
+                "<value doc=\"{DOC}\" of=\"old\" property=\"{STATUS}\"/>.changed"
+            )),
+            &json!([set(PROGRESS, "1")])
         )]));
-        assert!(problems_of(&old).iter().any(|(rule, part, message)| *rule == Some(0)
-            && *part == Part::Header
-            && message.starts_with("A header names a value, never old(…)")));
+        assert!(
+            problems_of(&old)
+                .iter()
+                .any(|(rule, part, message)| *rule == Some(0)
+                    && *part == Part::Header
+                    && message.starts_with("A header names a value, never old(…)"))
+        );
     }
 
     // The T1 review's low items: a path on a value whose type is not
@@ -3729,7 +3774,10 @@ mod rules_tests {
                 page: DOC,
                 now: 0,
             };
-            let read = read_header(&format!("{tasks}.checked.changed, {tasks}.a.b.changed"), context);
+            let read = read_header(
+                &format!("{tasks}.checked.changed, {tasks}.a.b.changed"),
+                context,
+            );
             assert_eq!(
                 read.header.map(|header| header.events),
                 Some(vec![
@@ -3759,26 +3807,34 @@ mod rules_tests {
         const COPY: &str = "0190a000-0000-7000-8000-00000000c0b1";
         const ROW_COPY: &str = "0190a000-0000-7000-8000-000000000b01";
         const OTHER: &str = "0190a000-0000-7000-8000-00000000d0c2";
-        let cell = format!(
-            "<value block=\"{TABLE}\" column=\"{COLUMN}\" doc=\"{DOC}\" row=\"{ROW}\"/>"
-        );
+        let cell =
+            format!("<value block=\"{TABLE}\" column=\"{COLUMN}\" doc=\"{DOC}\" row=\"{ROW}\"/>");
         let mut stored = close_when_done();
         stored["rules"][0]["if"] = json!([document(&format!(
             "{cell} == 1 &amp;&amp; <value doc=\"{OTHER}\" property=\"{STATUS}\"/> != 2"
         ))]);
         let handle = property_handle("Points", Some(ROW), &json!({ "type": "integer" }));
         stored[TABLES_FIELD] = json!({ name_of(&cell): handle });
-        let ids = BTreeMap::from([(DOC.to_owned(), COPY.to_owned()), (ROW.to_owned(), ROW_COPY.to_owned())]);
+        let ids = BTreeMap::from([
+            (DOC.to_owned(), COPY.to_owned()),
+            (ROW.to_owned(), ROW_COPY.to_owned()),
+        ]);
         let copied = rewrite_ids(&stored, &ids);
         let automation = parse(&copied).unwrap();
-        let pages: std::collections::BTreeSet<String> =
-            rule_values(&automation).into_iter().map(|value| value.doc).collect();
+        let pages: std::collections::BTreeSet<String> = rule_values(&automation)
+            .into_iter()
+            .map(|value| value.doc)
+            .collect();
         assert_eq!(pages, [COPY.to_owned(), OTHER.to_owned()].into());
         let moved_cell = cell.replace(DOC, COPY).replace(ROW, ROW_COPY);
         let moved = automation.tables.get(&name_of(&moved_cell)).cloned();
         assert_eq!(
             moved,
-            Some(property_handle("Points", Some(ROW_COPY), &json!({ "type": "integer" })))
+            Some(property_handle(
+                "Points",
+                Some(ROW_COPY),
+                &json!({ "type": "integer" })
+            ))
         );
         assert_eq!(
             copied["rules"][0]["then"][0]["target"]["value"]["doc"],
@@ -3811,7 +3867,9 @@ mod rules_tests {
         let read = |header: &str| read_header(header, context);
         // The stored form of an `at` is read.
         assert_eq!(
-            read("at(\"2027-01-01T09:00\")").header.map(|header| header.events),
+            read("at(\"2027-01-01T09:00\")")
+                .header
+                .map(|header| header.events),
             Some(vec![Event::Schedule(dsl::header::Timing {
                 when: When::At("2027-01-01T09:00".to_owned()),
                 zone: None,
@@ -3886,8 +3944,18 @@ mod rules_tests {
             &labels,
         );
         assert!(!found.diagnostics.is_empty());
-        assert!(found.diagnostics.iter().all(|diagnostic| !diagnostic.message.contains("v_")));
-        assert!(found.diagnostics.iter().any(|diagnostic| diagnostic.message.contains("Status")));
+        assert!(
+            found
+                .diagnostics
+                .iter()
+                .all(|diagnostic| !diagnostic.message.contains("v_"))
+        );
+        assert!(
+            found
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("Status"))
+        );
         let header = import(&format!("{status}.added"), None).unwrap();
         let context = HeaderContext {
             env: &env,
@@ -3896,7 +3964,11 @@ mod rules_tests {
         };
         let read = check_header_with(&header, context, &labels);
         assert!(read.header.is_none());
-        assert!(read.diagnostics.iter().all(|diagnostic| !diagnostic.message.contains("v_")));
+        assert!(
+            read.diagnostics
+                .iter()
+                .all(|diagnostic| !diagnostic.message.contains("v_"))
+        );
     }
 
     // FR-AUTO-208, FR-AUTO-215, FR-AUTO-002
@@ -3955,7 +4027,11 @@ mod worked_examples {
     const PROPERTIES: [(&str, &str, &str); 8] = [
         ("Status", "0190a000-0000-7000-8000-00000000a001", "string"),
         ("Completed", "0190a000-0000-7000-8000-00000000a002", "date"),
-        ("Progress", "0190a000-0000-7000-8000-00000000a003", "integer"),
+        (
+            "Progress",
+            "0190a000-0000-7000-8000-00000000a003",
+            "integer",
+        ),
         ("Activity", "0190a000-0000-7000-8000-00000000a004", "string"),
         ("Due", "0190a000-0000-7000-8000-00000000a005", "date"),
         ("Log", "0190a000-0000-7000-8000-00000000a006", "list"),
@@ -3968,7 +4044,10 @@ mod worked_examples {
         if name == "Tasks" {
             return format!("<value block=\"{TASKS}\" doc=\"{DOC}\"{of}/>");
         }
-        let (_, id, _) = PROPERTIES.iter().find(|(named, ..)| *named == name).unwrap();
+        let (_, id, _) = PROPERTIES
+            .iter()
+            .find(|(named, ..)| *named == name)
+            .unwrap();
         format!("<value doc=\"{DOC}\"{of} property=\"{id}\"/>")
     }
 
@@ -3983,9 +4062,15 @@ mod worked_examples {
         // Another page's value, read and never watched (FR-AUTO-155).
         xml = xml.replace(
             "#Other",
-            &format!("<value doc=\"{OTHER_PAGE}\" property=\"{}\"/>", PROPERTIES[0].1),
+            &format!(
+                "<value doc=\"{OTHER_PAGE}\" property=\"{}\"/>",
+                PROPERTIES[0].1
+            ),
         );
-        for name in ["Tasks"].into_iter().chain(PROPERTIES.iter().map(|(name, ..)| *name)) {
+        for name in ["Tasks"]
+            .into_iter()
+            .chain(PROPERTIES.iter().map(|(name, ..)| *name))
+        {
             for of in ["old", "added", "removed", "edited"] {
                 xml = xml.replace(&format!("{of}(#{name})"), &node(name, Some(of)));
             }
@@ -3995,7 +4080,10 @@ mod worked_examples {
     }
 
     fn target(name: &str) -> Value {
-        let (_, id, _) = PROPERTIES.iter().find(|(named, ..)| *named == name).unwrap();
+        let (_, id, _) = PROPERTIES
+            .iter()
+            .find(|(named, ..)| *named == name)
+            .unwrap();
         json!({ "value": { "doc": DOC, "property": id } })
     }
 
@@ -4013,7 +4101,7 @@ mod worked_examples {
     }
 
     /// A rule: its header (none for a formula), its conditions, its writes.
-    fn rule(on: Option<&str>, conditions: &[&str], then: Vec<Value>) -> Value {
+    fn rule(on: Option<&str>, conditions: &[&str], then: &[Value]) -> Value {
         let mut rule = json!({
             "if": conditions.iter().map(|condition| doc(condition)).collect::<Vec<_>>(),
             "then": then
@@ -4073,7 +4161,10 @@ mod worked_examples {
                 })
                 .collect();
             for (id, checked, label) in &self.entries {
-                stored.insert(Location::field(entry(id), "checked".to_owned()), json!(checked));
+                stored.insert(
+                    Location::field(entry(id), "checked".to_owned()),
+                    json!(checked),
+                );
                 stored.insert(Location::field(entry(id), "label".to_owned()), json!(label));
             }
             stored
@@ -4133,7 +4224,15 @@ mod worked_examples {
         let Some(fired) = fired else {
             return "—".to_owned();
         };
-        match run_in(automation, &after.stored(), &previous, &lists(after), &before, &fired, NOON) {
+        match run_in(
+            automation,
+            &after.stored(),
+            &previous,
+            &lists(after),
+            &before,
+            &fired,
+            NOON,
+        ) {
             Err(failure) => {
                 let problem = &failure.problems[0];
                 let message = problem.message.lines().next().unwrap_or_default();
@@ -4143,9 +4242,15 @@ mod worked_examples {
                 .iter()
                 .map(|run| match run.skipped {
                     Some(condition) => {
-                        format!("rule {} skipped (if {} is false)", run.rule + 1, condition + 1)
+                        format!(
+                            "rule {} skipped (if {} is false)",
+                            run.rule + 1,
+                            condition + 1
+                        )
                     }
-                    None if run.writes.is_empty() => format!("rule {} ran, wrote nothing", run.rule + 1),
+                    None if run.writes.is_empty() => {
+                        format!("rule {} ran, wrote nothing", run.rule + 1)
+                    }
                     None => format!(
                         "rule {} ran: {}",
                         run.rule + 1,
@@ -4155,9 +4260,10 @@ mod worked_examples {
                                 let value = write.value.as_ref().map_or(Value::Null, |value| {
                                     value.get("value").cloned().unwrap_or_else(|| value.clone())
                                 });
-                                let place = write.block.as_deref().map_or_else(String::new, |block| {
-                                    format!("entry {}.", &block[block.len() - 2..])
-                                });
+                                let place =
+                                    write.block.as_deref().map_or_else(String::new, |block| {
+                                        format!("entry {}.", &block[block.len() - 2..])
+                                    });
                                 format!("{place}{} = {value}", write.property)
                             })
                             .collect::<Vec<_>>()
@@ -4185,7 +4291,11 @@ mod worked_examples {
         let one = open.entries(&[("01", true, "Write docs"), ("02", false, "Ship")]);
         let both = open.entries(&[("01", true, "Write docs"), ("02", true, "Ship")]);
         let done = both.with("Status", json!("Done"));
-        let added = done.entries(&[("01", true, "Write docs"), ("02", true, "Ship"), ("03", false, "Hotfix")]);
+        let added = done.entries(&[
+            ("01", true, "Write docs"),
+            ("02", true, "Ship"),
+            ("03", false, "Hotfix"),
+        ]);
         vec![
             // 1. Close when done.
             Case {
@@ -4193,15 +4303,21 @@ mod worked_examples {
                 rules: json!([rule(
                     Some("#Tasks.changed"),
                     &["#Status != \"Done\" && #Tasks.all(|t| t.checked)"],
-                    vec![write("#Status = `Done`"), write("#Completed = today")]
+                    &[write("#Status = `Done`"), write("#Completed = today")]
                 )]),
                 steps: vec![
-                    (Step::Change(open.clone(), one.clone()), "rule 1 skipped (if 1 is false)"),
+                    (
+                        Step::Change(open.clone(), one.clone()),
+                        "rule 1 skipped (if 1 is false)",
+                    ),
                     (
                         Step::Change(one.clone(), both.clone()),
                         "rule 1 ran: Status = \"Done\"; Completed = \"2026-12-03\"",
                     ),
-                    (Step::Change(done.clone(), done.with("Progress", json!(1))), "—"),
+                    (
+                        Step::Change(done.clone(), done.with("Progress", json!(1))),
+                        "—",
+                    ),
                 ],
             },
             // 2. Reopen when something new comes in.
@@ -4210,11 +4326,17 @@ mod worked_examples {
                 rules: json!([rule(
                     Some("#Tasks.changed"),
                     &["#Status == \"Done\" && (added(#Tasks) || !#Tasks.all(|t| t.checked))"],
-                    vec![write("#Status = \"In progress\"")]
+                    &[write("#Status = \"In progress\"")]
                 )]),
                 steps: vec![
-                    (Step::Change(done.clone(), added.clone()), "rule 1 ran: Status = \"In progress\""),
-                    (Step::Change(open.clone(), one.clone()), "rule 1 skipped (if 1 is false)"),
+                    (
+                        Step::Change(done.clone(), added.clone()),
+                        "rule 1 ran: Status = \"In progress\"",
+                    ),
+                    (
+                        Step::Change(open.clone(), one.clone()),
+                        "rule 1 skipped (if 1 is false)",
+                    ),
                 ],
             },
             // 3. Progress, a formula: it watches the ticks and the entries.
@@ -4223,19 +4345,28 @@ mod worked_examples {
                 rules: json!([rule(
                     None,
                     &[],
-                    vec![write(
+                    &[write(
                         "#Progress = if #Tasks { #Tasks.count(|t| t.checked) * 100 / #Tasks.count() } else { 0 }"
                     )]
                 )]),
                 steps: vec![
-                    (Step::Change(open.clone(), one.clone()), "rule 1 ran: Progress = 50"),
+                    (
+                        Step::Change(open.clone(), one.clone()),
+                        "rule 1 ran: Progress = 50",
+                    ),
                     // `if #Tasks` reads only which entries there are, so a
                     // label's change runs nothing (DR-0071 decision 7).
                     (
-                        Step::Change(one.clone(), one.entries(&[("01", true, "Docs v2"), ("02", false, "Ship")])),
+                        Step::Change(
+                            one.clone(),
+                            one.entries(&[("01", true, "Docs v2"), ("02", false, "Ship")]),
+                        ),
                         "—",
                     ),
-                    (Step::Change(both.clone(), open.entries(&[])), "rule 1 ran: Progress = 0"),
+                    (
+                        Step::Change(both, open.entries(&[])),
+                        "rule 1 ran: Progress = 0",
+                    ),
                 ],
             },
             // 4. A log of what was added and removed.
@@ -4244,7 +4375,7 @@ mod worked_examples {
                 rules: json!([rule(
                     Some("#Tasks.added, #Tasks.removed"),
                     &[],
-                    vec![write(
+                    &[write(
                         "#Activity = #Activity + \"\\nAdded: \" + added(#Tasks).map(|t| t.label).join(\", \") + \"\\nRemoved: \" + removed(#Tasks).map(|t| t.label).join(\", \")"
                     )]
                 )]),
@@ -4262,14 +4393,17 @@ mod worked_examples {
                 rules: json!([rule(
                     Some("#Due.changed, schedule(\"0 0 * * *\")"),
                     &["#Due < today && #Status != \"Done\""],
-                    vec![write("#Status = \"Overdue\"")]
+                    &[write("#Status = \"Overdue\"")]
                 )]),
                 steps: vec![
                     (
                         Step::Change(open.clone(), open.with("Due", json!("2026-12-24"))),
                         "rule 1 skipped (if 1 is false)",
                     ),
-                    (Step::Due(open.with("Due", json!("2026-12-01"))), "rule 1 ran: Status = \"Overdue\""),
+                    (
+                        Step::Due(open.with("Due", json!("2026-12-01"))),
+                        "rule 1 ran: Status = \"Overdue\"",
+                    ),
                 ],
             },
             // 8b. Newly ticked, through an item read as it was: an entry the
@@ -4279,14 +4413,23 @@ mod worked_examples {
                 rules: json!([rule(
                     Some("#Tasks.checked.changed"),
                     &[],
-                    vec![write("#Newly = #Tasks.count(|t| t.checked && !old(t.checked))")]
+                    &[write(
+                        "#Newly = #Tasks.count(|t| t.checked && !old(t.checked))"
+                    )]
                 )]),
                 steps: vec![
-                    (Step::Change(open.clone(), one.clone()), "rule 1 ran: Newly = 1"),
+                    (
+                        Step::Change(open.clone(), one.clone()),
+                        "rule 1 ran: Newly = 1",
+                    ),
                     (
                         Step::Change(
                             one.clone(),
-                            one.entries(&[("01", true, "Write docs"), ("02", false, "Ship"), ("03", true, "Hotfix")]),
+                            one.entries(&[
+                                ("01", true, "Write docs"),
+                                ("02", false, "Ship"),
+                                ("03", true, "Hotfix"),
+                            ]),
                         ),
                         "rule 1 ran: Newly = 1",
                     ),
@@ -4319,11 +4462,15 @@ mod worked_examples {
             Case {
                 id: "11",
                 rules: json!([
-                    rule(Some("#Tasks.added"), &[], vec![write("#Log += `added`")]),
-                    rule(Some("#Tasks.changed"), &["#Log.count() == 0"], vec![write("#Log += `changed`")])
+                    rule(Some("#Tasks.added"), &[], &[write("#Log += `added`")]),
+                    rule(
+                        Some("#Tasks.changed"),
+                        &["#Log.count() == 0"],
+                        &[write("#Log += `changed`")]
+                    )
                 ]),
                 steps: vec![(
-                    Step::Change(done.clone(), added.clone()),
+                    Step::Change(done, added),
                     "rule 1 ran: Log = [\"added\"] | rule 2 ran: Log = [\"added\",\"changed\"]",
                 )],
             },
@@ -4333,9 +4480,14 @@ mod worked_examples {
                 rules: json!([rule(
                     Some("schedule(\"0 9 * * 1-5\")"),
                     &[],
-                    vec![write("#Flag = text(#Tasks.count(|t| !t.checked)) + \" open tasks\"")]
+                    &[write(
+                        "#Flag = text(#Tasks.count(|t| !t.checked)) + \" open tasks\""
+                    )]
                 )]),
-                steps: vec![(Step::Due(one.clone()), "rule 1 ran: Flag = \"1 open tasks\"")],
+                steps: vec![(
+                    Step::Due(one.clone()),
+                    "rule 1 ran: Flag = \"1 open tasks\"",
+                )],
             },
             // Example 6 (a wake-up when a time is reached) waits for DR-0071's
             // package T3b, and example 8 (a table's rows edited) for DR-0060
@@ -4345,10 +4497,21 @@ mod worked_examples {
             Case {
                 id: "all or nothing",
                 rules: json!([
-                    rule(Some("#Tasks.changed"), &[], vec![write("#Status = `Doing`")]),
-                    rule(Some("#Tasks.checked.changed"), &[], vec![write("#Progress = [1].reduce(|a, b| a / 0, 1)")])
+                    rule(
+                        Some("#Tasks.changed"),
+                        &[],
+                        &[write("#Status = `Doing`")]
+                    ),
+                    rule(
+                        Some("#Tasks.checked.changed"),
+                        &[],
+                        &[write("#Progress = [1].reduce(|a, b| a / 0, 1)")]
+                    )
                 ]),
-                steps: vec![(Step::Change(open.clone(), one.clone()), "failed: rule 2: Division by zero: 1 / 0")],
+                steps: vec![(
+                    Step::Change(open, one),
+                    "failed: rule 2: Division by zero: 1 / 0",
+                )],
             },
         ]
     }
@@ -4358,65 +4521,113 @@ mod worked_examples {
     /// stage 3, and R11 is no refusal since question 1 decided a table's
     /// `.added`.
     fn refusals() -> Vec<(&'static str, Value, &'static str)> {
-        let nine: Vec<String> = (0..9).map(|minute| format!("schedule(\"{minute} * * * *\")")).collect();
+        let nine: Vec<String> = (0..9)
+            .map(|minute| format!("schedule(\"{minute} * * * *\")"))
+            .collect();
         vec![
             (
                 "R1 old out of scope: the header names two values",
-                json!([rule(Some("#Status.changed, #Due.changed"), &["old(#Status) != #Status"], vec![write("#Flag = `x`")])]),
+                json!([rule(
+                    Some("#Status.changed, #Due.changed"),
+                    &["old(#Status) != #Status"],
+                    &[write("#Flag = `x`")]
+                )]),
                 "needs a rule that starts only on",
             ),
             (
                 "R2 a header on another page's value",
-                json!([rule(Some("#Tasks.changed, #Other.changed"), &[], vec![write("#Flag = `x`")])]),
+                json!([rule(
+                    Some("#Tasks.changed, #Other.changed"),
+                    &[],
+                    &[write("#Flag = `x`")]
+                )]),
                 "only on values of its own page",
             ),
             (
                 "R3 mixed modes",
                 json!([
-                    rule(Some("#Tasks.changed"), &[], vec![write("#Flag = `x`")]),
-                    rule(None, &[], vec![write("#Progress = 1")])
+                    rule(Some("#Tasks.changed"), &[], &[write("#Flag = `x`")]),
+                    rule(None, &[], &[write("#Progress = 1")])
                 ]),
                 "no header beside",
             ),
             (
                 "R4 a schedule outside a header",
-                json!([rule(None, &[], vec![write("#Flag = if schedule(\"0 9 * * *\") { `a` } else { `b` }")])]),
+                json!([rule(
+                    None,
+                    &[],
+                    &[write(
+                        "#Flag = if schedule(\"0 9 * * *\") { `a` } else { `b` }"
+                    )]
+                )]),
                 "",
             ),
             (
                 "R5 a schedule in the header puts the change's parts out of scope",
-                json!([rule(Some("#Tasks.changed, every(time.hour)"), &["added(#Tasks)"], vec![write("#Flag = `x`")])]),
+                json!([rule(
+                    Some("#Tasks.changed, every(time.hour)"),
+                    &["added(#Tasks)"],
+                    &[write("#Flag = `x`")]
+                )]),
                 "needs a rule that starts only on",
             ),
             (
                 "R6 old of an added entry",
-                json!([rule(Some("#Tasks.added"), &[], vec![write("#Flag = added(#Tasks).map(|e| old(e.label)).join(\", \")")])]),
+                json!([rule(
+                    Some("#Tasks.added"),
+                    &[],
+                    &[write(
+                        "#Flag = added(#Tasks).map(|e| old(e.label)).join(\", \")"
+                    )]
+                )]),
                 "",
             ),
             (
                 "R7 a formula with old",
-                json!([rule(None, &[], vec![write("#Flag = if #Status != old(#Status) { `moved` } else { #Flag }")])]),
+                json!([rule(
+                    None,
+                    &[],
+                    &[write(
+                        "#Flag = if #Status != old(#Status) { `moved` } else { #Flag }"
+                    )]
+                )]),
                 "",
             ),
             (
                 "R9 a header's event written as a list's member",
-                json!([rule(Some("#Tasks.changed"), &["#Tasks.added"], vec![write("#Flag = `x`")])]),
+                json!([rule(
+                    Some("#Tasks.changed"),
+                    &["#Tasks.added"],
+                    &[write("#Flag = `x`")]
+                )]),
                 "",
             ),
             (
                 "R10 nine events in one header",
-                json!([rule(Some(&nine.join(", ")), &[], vec![write("#Flag = `x`")])]),
+                json!([rule(
+                    Some(&nine.join(", ")),
+                    &[],
+                    &[write("#Flag = `x`")]
+                )]),
                 "at most 8 events",
             ),
-            ("R12 an empty header", json!([rule(Some(" "), &[], vec![write("#Flag = `x`")])]), "at least one event"),
+            (
+                "R12 an empty header",
+                json!([rule(Some(" "), &[], &[write("#Flag = `x`")])]),
+                "at least one event",
+            ),
             (
                 "R13 a formula with an IF list",
-                json!([rule(None, &["#Tasks"], vec![write("#Progress = #Tasks.count()")])]),
+                json!([rule(
+                    None,
+                    &["#Tasks"],
+                    &[write("#Progress = #Tasks.count()")]
+                )]),
                 "inside the value",
             ),
             (
                 "R14 a formula that adds to a list",
-                json!([rule(None, &[], vec![write("#Log += `again`")])]),
+                json!([rule(None, &[], &[write("#Log += `again`")])]),
                 "adding to a list is a rule's",
             ),
         ]
@@ -4429,15 +4640,17 @@ mod worked_examples {
         let mut failures = Vec::new();
         for (id, rules, says) in refusals() {
             let stored = json!({ "name": id, "rules": rules });
-            let problems = parse_with(&stored, DOC, &lookup)
-                .map_or_else(|error| vec![error], |automation| {
+            let problems = parse_with(&stored, DOC, &lookup).map_or_else(
+                |error| vec![error],
+                |automation| {
                     analyze(&automation)
                         .err()
                         .unwrap_or_default()
                         .into_iter()
                         .map(|problem| problem.message)
                         .collect()
-                });
+                },
+            );
             if problems.is_empty() || !problems.iter().any(|message| message.contains(says)) {
                 failures.push(format!("{id}: {problems:?}"));
             }
