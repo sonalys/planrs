@@ -798,6 +798,10 @@ struct Checker<'a> {
     diagnostics: Vec<Diagnostic>,
     /// Each `sum` typed as a duration or a number (FR-AUTO-102).
     zeros: Vec<Zero>,
+    /// Where a value not known to be a boolean is read as true or false
+    /// (FR-AUTO-189): its place, in UTF-16 code units, each inside the
+    /// ones after it.
+    truths: Vec<(usize, usize)>,
     /// Each plugin call, in the order read (DR-0073).
     calls: Vec<PluginUse>,
     /// Where a command may be called: a Call action's whole value
@@ -829,6 +833,7 @@ impl<'a> Checker<'a> {
             ask_engine,
             diagnostics: Vec::new(),
             zeros: Vec::new(),
+            truths: Vec::new(),
             calls: Vec::new(),
             command_at: None,
         }
@@ -999,6 +1004,14 @@ impl<'a> Checker<'a> {
                 bare: written == 0,
                 kind,
             });
+        }
+    }
+
+    /// Notes `expr`, giving `ty` where a boolean is needed, to be read
+    /// through `truthy` unless it is a boolean (FR-AUTO-189, FR-AUTO-190).
+    fn truth(&mut self, expr: &Expr, ty: &Type) {
+        if *ty != Type::Boolean {
+            self.truths.push((expr.from, expr.to));
         }
     }
 
@@ -1259,6 +1272,11 @@ impl<'a> Checker<'a> {
             }
             Kind::Binary { op, left, right } => {
                 let args = [self.expr(left), self.expr(right)];
+                // FR-AUTO-189: the operands of `&&` and `||` are any values.
+                if matches!(*op, "&&" | "||") {
+                    self.truth(left, &args[0].ty);
+                    self.truth(right, &args[1].ty);
+                }
                 self.call(
                     op,
                     Form::Infix,
@@ -1269,6 +1287,9 @@ impl<'a> Checker<'a> {
             }
             Kind::Unary { op, operand } => {
                 let args = [self.expr(operand)];
+                if *op == "!" {
+                    self.truth(operand, &args[0].ty);
+                }
                 self.call(
                     op,
                     Form::Prefix,
@@ -1286,8 +1307,9 @@ impl<'a> Checker<'a> {
         Typed::plain(ty)
     }
 
-    /// `if condition { then } else { otherwise }`: the condition is yes or
-    /// no, and the branches give one type, which the expression gives.
+    /// `if condition { then } else { otherwise }`: the condition is any
+    /// value, read as true or false (FR-AUTO-189), and the branches give one
+    /// type, which the expression gives.
     fn if_else(
         &mut self,
         expr: &Expr,
@@ -1296,17 +1318,7 @@ impl<'a> Checker<'a> {
         otherwise: Option<&Expr>,
     ) -> Typed {
         let tested = self.expr(condition);
-        if !matches!(tested.ty, Type::Boolean | Type::Any | Type::Nothing) {
-            self.report(
-                condition.from,
-                condition.to,
-                Severity::Error,
-                format!(
-                    "The condition of ‘if’ is a boolean; this gives {}",
-                    tested.ty.name()
-                ),
-            );
-        }
+        self.truth(condition, &tested.ty);
         let then = self.expr(then);
         // Without `else`, nothing when the condition does not hold: the
         // branch's type, as for any value that may not be there.
@@ -1675,7 +1687,9 @@ impl<'a> Checker<'a> {
                 continue;
             };
             let (types, wanted) = match param.class {
-                Class::Test => (vec![item.clone()], Some(Type::Boolean)),
+                // FR-AUTO-189: a test's body is any value, read as true or
+                // false.
+                Class::Test => (vec![item.clone()], None),
                 Class::Each | Class::AmountEach | Class::OrderedEach => (vec![item.clone()], None),
                 Class::Fold => {
                     let total = args
@@ -1715,6 +1729,9 @@ impl<'a> Checker<'a> {
             }
             let params: Vec<(Ident, Type)> = params.iter().cloned().zip(types).collect();
             let ty = self.lambda_body(&params, body, wanted.as_ref());
+            if param.class == Class::Test {
+                self.truth(body, &ty);
+            }
             // FR-AUTO-101: an aggregate's lambda gives what it reads.
             if let Some(needed) = misfit(param.class, &ty) {
                 self.report(
@@ -1790,6 +1807,7 @@ impl<'a> Checker<'a> {
         let typed = inner.expr(body);
         self.diagnostics.append(&mut inner.diagnostics);
         self.zeros.append(&mut inner.zeros);
+        self.truths.append(&mut inner.truths);
         self.calls.append(&mut inner.calls);
         if let Some(wanted) = wanted
             && !fits(&typed, wanted)
