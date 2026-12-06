@@ -257,7 +257,8 @@ describe('AutomationsPage', () => {
   // FR-AUTO-032, FR-AUTO-050: a type error keeps it unsaved; problems show
   // after a save is tried, with the part they are of.
   it('names what keeps an automation from running and does not save it', async () => {
-    const draft = draftFromAutomation('a1', { ...markDone, if: ['status + 1'] })
+    // FR-AUTO-189: any value is a condition; one that fails to type is not.
+    const draft = draftFromAutomation('a1', { ...markDone, if: ['status - 1'] })
     const { onsave } = setup({ draft })
     expect(document.querySelector('.automation-summary')).toBeNull()
     await fireEvent.click(screen.getByRole('button', { name: 'Save automation' }))
@@ -267,6 +268,18 @@ describe('AutomationsPage', () => {
     expect(summary).toHaveTextContent('If 1:')
     expect(document.activeElement).toBe(summary)
     expect(screen.getByRole('textbox', { name: 'If 1' })).toHaveAttribute('aria-invalid', 'true')
+  })
+
+  // FR-AUTO-189 (DR-0071): any value is a condition; the If field asks
+  // for no boolean, and the automation saves.
+  it('saves a condition that is any value', async () => {
+    const draft = draftFromAutomation('a1', { ...markDone, if: ['status'] })
+    const { onsave } = setup({ draft })
+    await loadedExpressionField('If 1')
+    expect(screen.getByRole('textbox', { name: 'If 1' })).not.toHaveAttribute('aria-invalid', 'true')
+    await fireEvent.click(screen.getByRole('button', { name: 'Save automation' }))
+    expect(onsave).toHaveBeenCalledTimes(1)
+    expect(automationFromDraft(onsave.mock.calls[0][0]).if).toEqual(['status'])
   })
 
   // FR-AUTO-052: a renamed value is renamed in the rest of the automation.
