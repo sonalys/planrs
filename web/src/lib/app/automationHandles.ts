@@ -1,4 +1,9 @@
-import { resolveAutomation } from '@/lib/api/wasm'
+import {
+  automationColumnName,
+  automationTableValues,
+  type ExpressionValueRead,
+  resolveAutomation,
+} from '@/lib/api/wasm'
 import {
   type Automation,
   type AutomationHandle,
@@ -35,6 +40,85 @@ function named(
       : handle
   }
   return named
+}
+
+/** Whether a value `#` lists is the node `ids` names (`of` aside). */
+function sameIds(listed: Readonly<Record<string, string>>, ids: Record<string, string>): boolean {
+  const held = Object.entries(ids).filter(([name]) => name !== 'of')
+  return (
+    Object.keys(listed).length === held.length &&
+    held.every(([name, id]) => listed[name] === id)
+  )
+}
+
+/**
+ * A row's or a table's handle with its fields keyed by their columns
+ * (`v_col_<id>`), as the core reads it; `columns` is the table's, each
+ * field's column id.
+ */
+function keyedByColumn(
+  handle: AutomationHandle,
+  columns: Readonly<Record<string, string>>,
+): AutomationHandle {
+  if (handle.kind === 'property') return handle
+  const key = (field: string): string => {
+    const column = columns[field]
+    return column ? automationColumnName(column) : field
+  }
+  const rekeyed = <T>(map: Readonly<Record<string, T>> | undefined): Record<string, T> | undefined =>
+    map && Object.fromEntries(Object.entries(map).map(([field, value]) => [key(field), value]))
+  const fields: typeof handle.fields = rekeyed(handle.fields) ?? {}
+  // The labels and columns kept beside the fields move with them, so the
+  // list of automations names a column, not its key.
+  const source = handle.source && {
+    ...handle.source,
+    ...(handle.source.fields ? { fields: rekeyed(handle.source.fields) } : {}),
+    ...(handle.source.columns ? { columns: rekeyed(handle.source.columns) } : {}),
+  }
+  return { ...handle, fields, ...(source ? { source } : {}) }
+}
+
+/**
+ * DR-0074 package P2b: the handles of the table values (rows, cells) an
+ * automation stored with rules names, by their generated names, as the open
+ * page resolves them; what is stored beside its rules (`tables`) until
+ * DR-0060 stage 3, since the core cannot read a table. A value the page no
+ * longer holds is left out, and the core asks for the automation to be
+ * saved again.
+ */
+export function tablesFor(automation: Automation): Record<string, AutomationHandle> {
+  if (!hasRules(automation)) return {}
+  let listed: ExpressionValueRead[]
+  try {
+    listed = JSON.parse(automationTableValues(JSON.stringify(automation))) as ExpressionValueRead[]
+  } catch {
+    return {}
+  }
+  if (listed.length === 0) return {}
+  const values = pageExpressionValues(null)
+  const tables: Record<string, AutomationHandle> = {}
+  for (const { value, name } of listed) {
+    const found = values.values.find((entry) => entry.node === 'value' && sameIds(entry.attrs, value))
+    const variable = found?.key
+      ? values.variables.find((entry) => entry.key === found.key)
+      : undefined
+    if (!variable) continue
+    // A block is stored only as a table, whole: the core finds a checklist.
+    if (!value.row && !(variable.handle.kind === 'list' && variable.handle.source?.kind === 'table'))
+      continue
+    // A row's handle names no columns: its table's list does.
+    const table = values.variables.find(
+      (entry) => entry.handle.kind === 'list' && entry.handle.block === value.block,
+    )
+    tables[name] = keyedByColumn(variable.handle, table?.handle.source?.columns ?? {})
+  }
+  return tables
+}
+
+/** `automation` with the handles of its table values stored beside its rules (`tablesFor`). */
+export function withTables(automation: Automation): Automation {
+  const tables = tablesFor(automation)
+  return Object.keys(tables).length > 0 ? { ...automation, tables } : automation
 }
 
 /**

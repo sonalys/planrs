@@ -217,7 +217,7 @@ export function valueNames(
     },
     column(id: string): string | null {
       return (
-        values.columns.find((value) => value.attrs.column === id)?.name ?? null
+        values.columns.find((value) => value.attrs.id === id)?.name ?? null
       )
     },
   }

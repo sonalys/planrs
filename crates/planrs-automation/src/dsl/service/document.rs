@@ -52,9 +52,9 @@ use super::complete::{complete_rule, complete_with};
 use super::header::placed;
 pub use super::places::rhai_index;
 use super::scan::{Place, place};
-use super::scope::{Rule, called, unread};
+use super::scope::{Parts, Rule, called, unread};
 use super::tokens::{Chars, is_name_char};
-use crate::dsl::{Completion, Diagnostic, Env, Severity, Type};
+use crate::dsl::{Completion, CompletionKind, Diagnostic, Env, Severity, Type};
 use crate::engine::{self, Bindings, Placed};
 use crate::plugins::PluginCatalog;
 
@@ -1679,6 +1679,104 @@ pub fn complete_document(
     catalog: &PluginCatalog,
 ) -> DocumentCompletions {
     complete_in(document, item, position, env, expected, catalog, None)
+}
+
+/// What can be written at `position` of a rule's header (DR-0071, DR-0074
+/// package P3): after a value and a `.`, the events its kind has
+/// (`FR-AUTO-156`): `changed`; `added` and `removed` of a list, a table, or
+/// a dictionary; a checklist entry's or a table row's field, to name its
+/// `.changed`; after such a field, its `changed`; each matched against
+/// what is typed as the writer reads it (`labels`: a column by its name).
+/// Anywhere else, what [`complete_document`] offers. Each range in
+/// positions.
+#[must_use]
+pub fn complete_header_document(
+    document: &Expression,
+    position: usize,
+    env: &Env,
+    catalog: &PluginCatalog,
+    labels: &Labels,
+) -> DocumentCompletions {
+    let plain = complete_document(document, None, position, env, None, catalog);
+    if plain.place != CaretPlace::Code {
+        return plain;
+    }
+    let generated = generate(document, None);
+    let units: Vec<u16> = generated.rhai.encode_utf16().collect();
+    let before = String::from_utf16_lossy(units.get(..generated.rhai_at(position)).unwrap_or(&[]));
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    // The word being typed, after a `.`.
+    let word_start = before.trim_end_matches(is_name).len();
+    let (head, word) = before.split_at(word_start);
+    let Some(head) = head.strip_suffix('.') else {
+        return plain;
+    };
+    // What stands before the `.`: a value, or a value's field.
+    let last_start = head.trim_end_matches(is_name).len();
+    let (rest, last) = head.split_at(last_start);
+    let (base, field) = if last.starts_with("v_") {
+        (last, None)
+    } else if let Some(rest) = rest.strip_suffix('.') {
+        (&rest[rest.trim_end_matches(is_name).len()..], Some(last))
+    } else {
+        return plain;
+    };
+    let Some(ty) = base.starts_with("v_").then(|| env.get(base)).flatten() else {
+        return plain;
+    };
+    let parts = Parts::of(ty);
+    let mut offers: Vec<(String, CompletionKind, &str, &str)> = Vec::new();
+    let event = |name: &str, info: &'static str| {
+        (name.to_owned(), CompletionKind::Keyword, "an event", info)
+    };
+    match field {
+        Some(_) if parts == Parts::Entries => {
+            offers.push(event(
+                "changed",
+                "Runs when this field of an entry changes.",
+            ));
+        }
+        Some(_) => return plain,
+        None => {
+            offers.push(event("changed", "Runs when it changes."));
+            if parts != Parts::Single {
+                offers.push(event("added", "Runs when something is added to it."));
+                offers.push(event("removed", "Runs when something is removed from it."));
+            }
+            if let Type::List { item: Some(item) } = ty
+                && let Type::Record { fields } = item.as_ref()
+            {
+                for name in fields.keys() {
+                    offers.push((
+                        name.clone(),
+                        CompletionKind::Field,
+                        "a field",
+                        "Its .changed runs when this field of an entry changes.",
+                    ));
+                }
+            }
+        }
+    }
+    let word_units = word.encode_utf16().count();
+    let from = position.saturating_sub(word_units);
+    DocumentCompletions {
+        place: CaretPlace::Code,
+        completions: offers
+            .into_iter()
+            // Matched as the writer reads it: a table's column by its name.
+            .map(|(name, kind, detail, info)| (labelled(&name, labels), name, kind, detail, info))
+            .filter(|(label, ..)| label.to_lowercase().starts_with(&word.to_lowercase()))
+            .map(|(label, name, kind, detail, info)| Completion {
+                label,
+                kind,
+                detail: detail.to_owned(),
+                info: info.to_owned(),
+                insert: name,
+                from,
+                to: position,
+            })
+            .collect(),
+    }
 }
 
 /// [`complete_document`] for an expression of a rule (DR-0071,

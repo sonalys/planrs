@@ -230,6 +230,42 @@ pub(crate) fn complete(
     }))
 }
 
+/// The table values (a row, a cell, a block that may be a table, whole) an
+/// automation stored with rules names (DR-0074 package E4a): `[{ value, name }]`, each node's attributes and its
+/// generated name, which the device resolves and stores beside the rules
+/// (`tables`) until DR-0060 stage 3. An automation stored with WHEN, IF, and
+/// THEN names none.
+///
+/// # Errors
+///
+/// An automation that does not read, with why.
+pub(crate) fn table_values(definition_json: &str) -> Result<Value, String> {
+    if definition_json.len() > MAX_ENV_BYTES {
+        return Err(format!(
+            "the automation handed is longer than {MAX_ENV_BYTES} bytes"
+        ));
+    }
+    let definition: Value =
+        serde_json::from_str(definition_json).map_err(|error| error.to_string())?;
+    let automation = planrs_automation::parse(&definition)?;
+    Ok(Value::Array(
+        planrs_automation::rule_values(&automation)
+            .iter()
+            .filter(|value| {
+                // A block may be a table, whole: the device stores it only
+                // when it is one (`tablesFor`).
+                matches!(
+                    value.at,
+                    planrs_richtext::expression::ValueAt::Row { .. }
+                        | planrs_richtext::expression::ValueAt::Cell { .. }
+                        | planrs_richtext::expression::ValueAt::Block { .. }
+                )
+            })
+            .map(value_json)
+            .collect(),
+    ))
+}
+
 /// How a rule reads a field (DR-0071, DR-0074 package P3): as the rule's
 /// header (`header`), as a formula's one body (`formula`), or as a part of
 /// a rule read in the scope its header gives (`on`, the header's stored
@@ -385,7 +421,8 @@ pub(crate) fn complete_rule(
     let role = rule_role(rule_json)?;
     let catalog = planrs_automation::plugins::catalog();
     let mut completed = if role.header {
-        document::complete_document(&document, item, position, &env, expected.as_ref(), &catalog)
+        // A header's `.` offers the events its value has (P3).
+        document::complete_header_document(&document, position, &env, &catalog, &labels)
     } else {
         document::complete_rule_document(
             &document,
@@ -456,7 +493,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        MAX_ENV_BYTES, check, check_rule, complete, complete_rule, from_pm, import, rhai, to_pm,
+        MAX_ENV_BYTES, check, check_rule, complete, complete_rule, from_pm, import, rhai,
+        table_values, to_pm,
     };
     use planrs_richtext::expression::MAX_INPUT_BYTES;
 
@@ -673,6 +711,80 @@ mod tests {
         let in_scope = json!({ "on": header_xml(), "page": DOC }).to_string();
         assert!(offers(&in_scope));
         assert!(!offers("{}"));
+    }
+
+    // FR-AUTO-156 (P3): in a header, a value's `.` offers the events its
+    // kind has, and a list's entries' fields; a single value only changes.
+    #[test]
+    fn a_headers_dot_offers_the_events_its_value_has() {
+        let tasks = "0190a000-0000-7000-8000-00000000b0b1";
+        let tasks_name = format!(
+            "v_{}_blk_{}",
+            DOC.replace('-', "_"),
+            tasks.replace('-', "_")
+        );
+        let env = json!({
+            status_name(): { "type": "string" },
+            tasks_name: { "type": "list", "item": { "type": "record", "fields": {
+                "checked": { "type": "boolean" }, "label": { "type": "string" },
+            } } },
+        })
+        .to_string();
+        let list = json!({ "type": "value", "attrs": {
+            "doc": DOC, "block": tasks, "of": null,
+            "property": null, "field": null, "row": null, "column": null,
+        } });
+        let header = json!({ "header": true, "page": DOC }).to_string();
+        let offered = |doc: &str, at: usize| -> Vec<String> {
+            complete_rule(doc, at, (&env, "null"), None, "", &header).unwrap()["completions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|completion| completion["label"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let dot = paragraph(&json!([list, { "type": "text", "text": "." }]));
+        assert_eq!(
+            offered(&dot, 3),
+            ["changed", "added", "removed", "checked", "label"]
+        );
+        let typed = paragraph(&json!([list, { "type": "text", "text": ".a" }]));
+        assert_eq!(offered(&typed, 4), ["added"]);
+        let single = paragraph(&json!([value_pm(), { "type": "text", "text": "." }]));
+        assert_eq!(offered(&single, 3), ["changed"]);
+    }
+
+    // FR-AUTO-218 (P2b): the table values an automation's rules name, each
+    // by its generated name, are what the device resolves and stores beside
+    // them; a page's property is none of them.
+    #[test]
+    fn an_automations_table_values_are_listed_by_their_names() {
+        let table = "0190a000-0000-7000-8000-00000000b001";
+        let row = "0190a000-0000-7000-8000-00000000c001";
+        let column = "0190a000-0000-7000-8000-00000000c0c1";
+        let cell =
+            format!("<value block=\"{table}\" column=\"{column}\" doc=\"{DOC}\" row=\"{row}\"/>");
+        let status = format!("<value doc=\"{DOC}\" property=\"{STATUS}\"/>");
+        let automation = json!({
+            "name": "Copy",
+            "rules": [{
+                "on": format!("<expression v=\"1\">{status}.changed</expression>"),
+                "if": [format!("<expression v=\"1\">{cell} == 1</expression>")],
+                "then": [],
+            }],
+        });
+        let listed = table_values(&automation.to_string()).unwrap();
+        let listed = listed.as_array().unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0]["value"]["row"], row);
+        assert_eq!(listed[0]["value"]["column"], column);
+        assert!(
+            listed[0]["name"]
+                .as_str()
+                .unwrap()
+                .ends_with(&column.replace('-', "_"))
+        );
+        assert!(table_values("{").is_err());
     }
 
     // DR-0074 decisions 5 and 7 (E3): a completion counts the limits

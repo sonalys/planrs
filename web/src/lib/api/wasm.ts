@@ -1,5 +1,7 @@
 import init, {
   analyzeAutomation,
+  automationColumnName,
+  automationTableValues,
   automationFunctions,
   automationNextRun,
   checkExpression,
@@ -91,6 +93,13 @@ export {
    * holds), in the shape of one stored with WHEN, IF, and THEN.
    */
   resolveAutomation,
+  /**
+   * DR-0074 package P2b: the table values an automation's rules name, by
+   * their generated names (`[{ value, name }]`), which the device resolves
+   * and stores beside the rules; and a row's field's name by its column.
+   */
+  automationTableValues,
+  automationColumnName,
   /**
    * FR-AUTO-130, FR-AUTO-134 (DR-0073): the plugins' catalog every check,
    * completion, and analysis reads, as `GET /api/plugins/catalog` gives it.
