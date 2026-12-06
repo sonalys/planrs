@@ -34,7 +34,7 @@
 
 use std::ops::Range;
 
-use planrs_richtext::expression::Expression;
+use planrs_richtext::expression::{Expression, Piece};
 
 use super::check::is_chip;
 use super::document::{Generated, generate, within_limits};
@@ -311,6 +311,34 @@ pub fn check_header(document: &Expression, context: HeaderContext<'_>) -> Header
             message: problem.kind.message(),
         })
         .collect();
+    // DR-0074 decision 8: a header holds code text, values, and columns
+    // only; each other node is refused at it.
+    if let Expression::Code(pieces) = document {
+        let nodes = pieces
+            .iter()
+            .filter(|piece| !matches!(piece, Piece::Text(_)));
+        for (piece, at) in nodes.zip(&generated.nodes) {
+            let refused = match piece {
+                Piece::Value(value) => value.of.map(|of| {
+                    format!(
+                        "A header names a value, never {}(…) of one: {FORMS}",
+                        of.name()
+                    )
+                }),
+                Piece::User(_) => Some(format!("A header names no user: {FORMS}")),
+                Piece::Item(_) => Some(format!("A header names no item's field: {FORMS}")),
+                Piece::Text(_) | Piece::Column(_) => None,
+            };
+            if let Some(message) = refused {
+                diagnostics.push(Diagnostic {
+                    from: at.position,
+                    to: at.position + 1,
+                    severity: Severity::Error,
+                    message,
+                });
+            }
+        }
+    }
     let faulty = !diagnostics.is_empty();
     let read = read_header(&generated.rhai, context);
     diagnostics.extend(placed(&generated, read.diagnostics, &diagnostics.clone()));

@@ -488,12 +488,14 @@
     },
     {
       "item": "t",
-      "name": "a lambda's item read as it was spells no node",
+      "name": "a lambda's item read as it was outside a rule is a call of old",
       "nodes": [
         {"kind":"value","position":1,"rhai":[0,79]},
         {"kind":"column","position":31,"rhai":[108,150]}
       ],
-      "problems": [],
+      "problems": [
+        {"from":11,"kind":"spelled-call-old","to":15}
+      ],
       "rhai": "v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1.any(|r| old(r.checked) != r.v_col_0190a000_0000_7000_8000_00000000c011)",
       "spans": [
         [0,79,1,2,"whole"],
@@ -508,7 +510,8 @@
       "name": "the For each's item read as it was in text spells a node",
       "nodes": [],
       "problems": [
-        {"from":1,"kind":"spelled-call-old","to":5}
+        {"from":1,"kind":"spelled-call-old","to":5},
+        {"from":19,"kind":"spelled-call-old","to":23}
       ],
       "rhai": "old(t.checked) || old(r.label)",
       "spans": [

@@ -37,8 +37,9 @@ pub(crate) const TRIGGER: &str = "trigger";
 pub(crate) const OLD: &str = "old";
 /// The hidden field an item of a rule's change carries, holding its
 /// fields as they were (DR-0071 decision 4): `old(item.field)` runs as
-/// `item._old.field`. Written by hand, it is a field the item lacks.
-pub(crate) const OLD_FIELD: &str = "_old";
+/// `item.__old.field`. Written by hand, it is refused as the language's own
+/// name (`__`), so it is neither forged nor read (the T1 review).
+pub(crate) const OLD_FIELD: &str = "__old";
 /// The time package, as Go's: `time.hour`, `time.since(t)`.
 pub(crate) const TIME: &str = "time";
 

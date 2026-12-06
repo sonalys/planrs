@@ -785,6 +785,15 @@ impl Generated {
     /// One walk of the scanner.
     #[must_use]
     pub fn problems(&self) -> Vec<Problem> {
+        self.problems_in(false)
+    }
+
+    /// [`Self::problems`] of an expression of a rule when `in_rule`
+    /// (DR-0071 decision 4): there `old(<name>.<field>)` around a lambda's
+    /// item spells no node, the checker's tree reads it; outside a rule it
+    /// is a call of `old` that is no node, as any other (the T1 review).
+    #[must_use]
+    pub fn problems_in(&self, in_rule: bool) -> Vec<Problem> {
         let (found, names, edges) = scan_with_names(&self.rhai);
         let mut units = units(&found);
         let mut consumed: Vec<usize> = Vec::new();
@@ -886,7 +895,7 @@ impl Generated {
         for unit in &units {
             // DR-0071 (package T1): a lambda's item read as it was,
             // `old(r.<field>)`, spells no node; the checker's tree reads it.
-            if !unit.consumed && !unit.inner && !self.lambda_old(unit) {
+            if !unit.consumed && !unit.inner && !(in_rule && self.lambda_old(unit)) {
                 let positions = self.positions(unit.range.clone());
                 problems.push(Problem {
                     from: positions.start,
@@ -909,6 +918,15 @@ impl Generated {
         }
         let chars = Chars::new(&self.rhai);
         let start = chars.index(unit.range.end);
+        let from = chars.index(unit.range.start);
+        // Written exactly `old(`, a function's call: not `old (`, `old!(`,
+        // or a method's `y.old(`.
+        let before = chars.chars.get(..from).unwrap_or_default();
+        if chars.chars.get(from..start) != Some(&['o', 'l', 'd', '('][..])
+            || before.iter().rev().find(|c| !c.is_whitespace()) == Some(&'.')
+        {
+            return false;
+        }
         let rest = chars.chars.get(start..).unwrap_or_default();
         let name = |from: usize| {
             rest.get(from..).map_or(0, |rest| {
@@ -1499,7 +1517,7 @@ fn check_in(
     let values = values(document);
     let generated = generate(document, item);
     let mut diagnostics: Vec<Diagnostic> = generated
-        .problems()
+        .problems_in(rule.is_some())
         .into_iter()
         .map(|problem| Diagnostic {
             from: problem.from,
@@ -2118,10 +2136,12 @@ mod tests {
                 None,
             ),
             // DR-0071 package T1: a lambda's item read as it was is code,
-            // no node (the checker's tree reads it); the For each's item
-            // written so is text spelling a node (FR-AUTO-213).
+            // no node, in a rule (the checker's tree reads it); outside
+            // one, as here, a call of old that is no node (the T1 review).
+            // The For each's item written so is text spelling a node
+            // (FR-AUTO-213).
             (
-                "a lambda's item read as it was spells no node",
+                "a lambda's item read as it was outside a rule is a call of old",
                 format!(
                     "<value doc=\"{DOC}\" block=\"{TASKS}\"/>.any(|r| old(r.checked) != r.{col})"
                 ),
@@ -2385,6 +2405,23 @@ mod tests {
         write_value(&mut out, value, 0, false);
         out.push('\n');
         out
+    }
+
+    // The T1 review: a lambda's item read as it was spells no node only in
+    // a rule, and only written exactly `old(`, a function's call.
+    #[test]
+    fn a_lambdas_item_read_as_it_was_is_code_only_in_a_rule() {
+        let tasks = format!("<value doc=\"{DOC}\" block=\"{TASKS}\"/>");
+        for (call, in_rule) in [
+            ("old(r.checked)", 0),
+            ("old (r.checked)", 1),
+            ("old!(r.checked)", 1),
+            ("y.old(r.checked)", 1),
+        ] {
+            let generated = generate(&document(&format!("{tasks}.any(|r| {call})")), Some("t"));
+            assert_eq!(generated.problems_in(true).len(), in_rule, "{call}");
+            assert_eq!(generated.problems_in(false).len(), 1, "{call}");
+        }
     }
 
     const VECTORS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/document-vectors.json");

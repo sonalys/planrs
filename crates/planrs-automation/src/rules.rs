@@ -431,7 +431,7 @@ impl Checking<'_> {
         );
         if within_limits(document).is_ok() {
             let generated = generate(document, item);
-            if generated.problems().is_empty() {
+            if generated.problems_in(true).is_empty() {
                 let read = crate::dsl::read(&generated.rhai, env, expected, self.plugins, call);
                 self.calls.extend(read.calls);
             }
@@ -603,7 +603,7 @@ impl Checking<'_> {
                     self.document((rule, part), list, (scope, None, &env), None, false);
                     let origin = (within_limits(list).is_ok())
                         .then(|| generate(list, None))
-                        .filter(|generated| generated.problems().is_empty())
+                        .filter(|generated| generated.problems_in(true).is_empty())
                         .and_then(|generated| origin_of(&generated.rhai));
                     let Some(origin) = origin else {
                         self.problems.push(Problem::in_rule(

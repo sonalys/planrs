@@ -155,7 +155,7 @@ fn chip_of(expr: &Expr) -> Option<String> {
 
 /// What no expression may name: the language's own names, `__plugin`
 /// among them (DR-0073).
-const OWN_NAME: &str = "Names starting with __ are the language's own";
+pub(super) const OWN_NAME: &str = "Names starting with __ are the language's own";
 
 /// What a Call action's value must be (FR-AUTO-131).
 const ONE_COMMAND: &str =
@@ -469,7 +469,7 @@ pub(crate) fn rewrite(expression: &str, env: &Env, catalog: &PluginCatalog) -> R
 
 /// [`rewrite`] in `rule` when given (DR-0071 decision 4), in the For each
 /// whose item is named `item`: each `old(<item>.<field>)` it reads runs as
-/// the item's hidden old field, `<item>._old.<field>`
+/// the item's hidden old field, `<item>.__old.<field>`
 /// ([`crate::engine::OLD_FIELD`]).
 pub(crate) fn rewrite_in(
     expression: &str,
@@ -541,7 +541,7 @@ pub(crate) fn rewrite_in(
         ));
         edits.push((close, (1, 0), "]".to_owned(), close));
     }
-    // DR-0071 decision 4: `old(t.f)` runs as `t._old.f`.
+    // DR-0071 decision 4: `old(t.f)` runs as `t.__old.f`.
     for (call, name_to, close) in &checker.item_olds {
         let (call, name_to, close) = (
             chars.index(*call),

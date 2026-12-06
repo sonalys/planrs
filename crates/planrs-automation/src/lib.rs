@@ -3683,6 +3683,14 @@ mod rules_tests {
         assert!(problems_of(&elsewhere)
             .iter()
             .any(|(rule, part, _)| *rule == Some(0) && *part == Part::Header));
+        // DR-0074 decision 8: a header holds no change's value, user, or item.
+        let old = rules(json!([rule(
+            Some(&format!("<value doc=\"{DOC}\" of=\"old\" property=\"{STATUS}\"/>.changed")),
+            json!([set(PROGRESS, "1")])
+        )]));
+        assert!(problems_of(&old).iter().any(|(rule, part, message)| *rule == Some(0)
+            && *part == Part::Header
+            && message.starts_with("A header names a value, never old(…)")));
     }
 
     // FR-AUTO-208, FR-AUTO-215, FR-AUTO-002
