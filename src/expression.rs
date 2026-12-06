@@ -240,14 +240,7 @@ pub(crate) fn complete(
 ///
 /// An automation that does not read, with why.
 pub(crate) fn table_values(definition_json: &str) -> Result<Value, String> {
-    if definition_json.len() > MAX_ENV_BYTES {
-        return Err(format!(
-            "the automation handed is longer than {MAX_ENV_BYTES} bytes"
-        ));
-    }
-    let definition: Value =
-        serde_json::from_str(definition_json).map_err(|error| error.to_string())?;
-    let automation = planrs_automation::parse(&definition)?;
+    let automation = handed(definition_json)?;
     Ok(Value::Array(
         planrs_automation::rule_values(&automation)
             .iter()
@@ -264,6 +257,44 @@ pub(crate) fn table_values(definition_json: &str) -> Result<Value, String> {
             .map(value_json)
             .collect(),
     ))
+}
+
+/// DR-0074 package P2d (`FR-AUTO-222`): the pages other than `page` an
+/// automation's rules name values of, each with the generated names of
+/// those values: `{ <page>: [<name>, …] }`, which the device resolves each
+/// from that page's own document. An automation stored with WHEN, IF, and
+/// THEN names none.
+///
+/// # Errors
+///
+/// An automation that does not read, with why.
+pub(crate) fn other_pages(definition_json: &str, page: &str) -> Result<Value, String> {
+    let automation = handed(definition_json)?;
+    let mut pages = Map::new();
+    for value in planrs_automation::rule_values(&automation) {
+        if value.doc == page {
+            continue;
+        }
+        if let Value::Array(names) = pages
+            .entry(value.doc.clone())
+            .or_insert_with(|| Value::Array(Vec::new()))
+        {
+            names.push(Value::from(value_name(&value)));
+        }
+    }
+    Ok(Value::Object(pages))
+}
+
+/// An automation the device hands, read.
+fn handed(definition_json: &str) -> Result<planrs_automation::Automation, String> {
+    if definition_json.len() > MAX_ENV_BYTES {
+        return Err(format!(
+            "the automation handed is longer than {MAX_ENV_BYTES} bytes"
+        ));
+    }
+    let definition: Value =
+        serde_json::from_str(definition_json).map_err(|error| error.to_string())?;
+    planrs_automation::parse(&definition)
 }
 
 /// How a rule reads a field (DR-0071, DR-0074 package P3): as the rule's
@@ -493,8 +524,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        MAX_ENV_BYTES, check, check_rule, complete, complete_rule, from_pm, import, rhai,
-        table_values, to_pm,
+        MAX_ENV_BYTES, check, check_rule, complete, complete_rule, from_pm, import, other_pages,
+        rhai, table_values, to_pm,
     };
     use planrs_richtext::expression::MAX_INPUT_BYTES;
 
@@ -785,6 +816,40 @@ mod tests {
                 .ends_with(&column.replace('-', "_"))
         );
         assert!(table_values("{").is_err());
+    }
+
+    // FR-AUTO-222 (P2d): the other pages an automation's rules name values
+    // of, each with those values' generated names, once each; the page's
+    // own are none of them.
+    #[test]
+    fn an_automations_other_pages_are_listed_with_their_values() {
+        let other = "0190a000-0000-7000-8000-00000000f001";
+        let theirs = "0190a000-0000-7000-8000-00000000f0a1";
+        let status = format!("<value doc=\"{DOC}\" property=\"{STATUS}\"/>");
+        let their = format!("<value doc=\"{other}\" property=\"{theirs}\"/>");
+        let automation = json!({
+            "name": "Copy",
+            "rules": [{
+                "on": format!("<expression v=\"1\">{status}.changed</expression>"),
+                "if": [format!("<expression v=\"1\">{their} == {their}</expression>")],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": other, "property": theirs } },
+                    "value": format!("<expression v=\"1\">{status}</expression>"),
+                }],
+            }],
+        });
+        let listed = other_pages(&automation.to_string(), DOC).unwrap();
+        let name = format!(
+            "v_{}_prop_{}",
+            other.replace('-', "_"),
+            theirs.replace('-', "_")
+        );
+        assert_eq!(listed, json!({ other: [name] }));
+        // One stored with WHEN, IF, and THEN names none.
+        let shape_1 = json!({ "name": "Old", "when": [], "if": [], "then": [] });
+        assert_eq!(other_pages(&shape_1.to_string(), DOC).unwrap(), json!({}));
+        assert!(other_pages("{", DOC).is_err());
     }
 
     // DR-0074 decisions 5 and 7 (E3): a completion counts the limits

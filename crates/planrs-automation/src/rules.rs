@@ -326,6 +326,7 @@ pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNo
     page.clone_into(&mut automation.page);
     let mut context = BTreeMap::new();
     let mut unresolved = BTreeSet::new();
+    let mut other_page_values = BTreeSet::new();
     for value in rule_values(automation) {
         let name = value_name(&value);
         let found = if is_table_value(&value) {
@@ -345,7 +346,14 @@ pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNo
                     unresolved.insert(name);
                 }
             },
-            Lookup::Gone => {}
+            // Another page's value this document does not hold: the device
+            // reads it from that page (FR-AUTO-222). None on a page not
+            // known, which finds nothing of its own either.
+            Lookup::Gone => {
+                if !page.is_empty() && value.doc != page {
+                    other_page_values.insert(name);
+                }
+            }
         }
     }
     // The headers' events are derived whatever their values are found as:
@@ -387,6 +395,7 @@ pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNo
     automation.context = context;
     automation.when = when;
     automation.unresolved_tables = unresolved;
+    automation.other_page_values = other_page_values;
 }
 
 /// [`crate::parse`] and [`resolve`] in one.
@@ -756,9 +765,15 @@ pub(crate) fn check_rules(
             format!("reads {name}, a table's value this automation was not saved with: save the automation again"),
         ));
     }
+    let mut env = env_of(&automation.context);
+    // Another page's value this document does not hold is of a type not
+    // known here (FR-AUTO-222): the device that reads it checks it.
+    for name in &automation.other_page_values {
+        env.entry(name.clone()).or_insert(Type::Any);
+    }
     let mut checking = Checking {
         automation,
-        env: env_of(&automation.context),
+        env,
         plugins,
         problems: Vec::new(),
         calls: Vec::new(),
@@ -849,13 +864,16 @@ pub(crate) fn check_rules(
                 ..Automation::default()
             })
             .iter()
-            .filter_map(|value| automation.context.get(&value_name(value)))
-            .any(|handle| {
-                matches!(handle, Handle::List { in_page: false, .. })
-                    || handle
-                        .slots()
-                        .iter()
-                        .any(|(_, slot)| slot.location().document.is_some())
+            .any(|value| {
+                let name = value_name(value);
+                automation.other_page_values.contains(&name)
+                    || automation.context.get(&name).is_some_and(|handle| {
+                        matches!(handle, Handle::List { in_page: false, .. })
+                            || handle
+                                .slots()
+                                .iter()
+                                .any(|(_, slot)| slot.location().document.is_some())
+                    })
             })
         {
             checking.problems.push(Problem::in_rule(

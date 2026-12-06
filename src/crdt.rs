@@ -7106,6 +7106,21 @@ mod wasm {
             .map_err(|error| JsValue::from_str(&error))
     }
 
+    /// DR-0074 package P2d (`FR-AUTO-222`): the pages other than `page` an
+    /// automation's rules name values of, each with those values' generated
+    /// names, as JSON `{ <page>: [<name>, …] }`; the device resolves each
+    /// from that page's own document (`automationHandles`).
+    #[wasm_bindgen(js_name = automationOtherPages)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn automation_other_pages(definition_json: &str, page: &str) -> Result<String, JsValue> {
+        crate::expression::other_pages(definition_json, page)
+            .map(|pages| pages.to_string())
+            .map_err(|error| JsValue::from_str(&error))
+    }
+
     /// DR-0070's name of a table row's field by its column's id
     /// (`v_col_<id>`), which a row's stored handle keys its fields by.
     #[wasm_bindgen(js_name = automationColumnName)]
@@ -11248,6 +11263,41 @@ mod tests {
         assert!(
             matches!(run.result, AutomationResult::Rules { .. }),
             "{run:?}"
+        );
+    }
+
+    // FR-AUTO-044, FR-AUTO-222 (DR-0074 package P2d): a rule reading a
+    // value of another page is left to the device, which reads that page,
+    // however this page's document finds the value: never run inside the
+    // write, where it would fail as reading a missing value.
+    #[test]
+    fn a_rule_reading_another_pages_value_is_left_to_the_device() {
+        let theirs = "<value doc=\"0190a000-0000-7000-8000-00000000f001\" \
+                      property=\"0190a000-0000-7000-8000-00000000f0a1\"/>";
+        let mut device = rules_device(&[(
+            "o1",
+            rename_all("#Tasks.checked.changed", &format!("{theirs} == 1")),
+        )]);
+        device
+            .set_block_fields(
+                "0190a000-0000-7000-8000-0000000e0001",
+                &json!({ "checked": true }),
+            )
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        let runs = device.run_automations_for(&mut changes, NOW);
+        assert!(runs.is_empty(), "{runs:?}");
+        assert_eq!(changes.automations, BTreeSet::from(["o1".to_owned()]));
+        // FR-AUTO-042: the server, which runs a schedule, reads none of
+        // another page's values, found here or not.
+        let refused = device.set_automation(
+            "s1",
+            &rename_all("schedule(&quot;0 9 * * *&quot;)", &format!("{theirs} == 1")),
+        );
+        assert!(
+            matches!(&refused, Err(CrdtError::InvalidAutomation(message))
+                if message.contains("a schedule can use only")),
+            "{refused:?}"
         );
     }
 

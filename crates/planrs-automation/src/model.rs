@@ -58,6 +58,13 @@ pub struct Automation {
     /// (`crate::resolve`): a header names its values only (`FR-AUTO-155`).
     #[serde(skip)]
     pub page: String,
+    /// The generated names of the values of pages other than
+    /// [`Self::page`] its rules name that the lookup did not find
+    /// (`crate::resolve`): a page's document holds none of another's, so it
+    /// reads each as a value of any type, and the device, which reads that
+    /// page, checks and runs it (`FR-AUTO-044`, `FR-AUTO-222`).
+    #[serde(skip)]
+    pub other_page_values: std::collections::BTreeSet<String>,
 }
 
 const fn enabled() -> bool {
@@ -312,6 +319,7 @@ pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread
         tables: stored.tables,
         unresolved_tables: std::collections::BTreeSet::new(),
         page: String::new(),
+        other_page_values: std::collections::BTreeSet::new(),
     })
 }
 
@@ -731,13 +739,14 @@ impl Automation {
     /// stored pointing at a page among them (FR-CHECK-092).
     #[must_use]
     pub fn uses_other_documents(&self) -> bool {
-        self.context.values().any(|handle| {
-            matches!(handle, Handle::List { in_page: false, .. })
-                || handle
-                    .slots()
-                    .iter()
-                    .any(|(_, slot)| slot.location().document.is_some())
-        })
+        !self.other_page_values.is_empty()
+            || self.context.values().any(|handle| {
+                matches!(handle, Handle::List { in_page: false, .. })
+                    || handle
+                        .slots()
+                        .iter()
+                        .any(|(_, slot)| slot.location().document.is_some())
+            })
     }
 
     /// Where the values a path names are (the value, or each field of an
