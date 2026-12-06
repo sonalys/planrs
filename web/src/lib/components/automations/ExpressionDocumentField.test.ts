@@ -1,4 +1,6 @@
-import { fireEvent, render, screen, within } from '@testing-library/svelte'
+import { undo } from '@tiptap/pm/history'
+import { TextSelection } from '@tiptap/pm/state'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { expressionXmlFromPm, initWasm } from '@/lib/api/wasm'
@@ -7,6 +9,7 @@ import { userId } from '@/lib/models/ids'
 import type { MentionUser } from '@/lib/models/users'
 import type { LoadedExpressionField } from '@/test/expressionField'
 import ExpressionDocumentField from './ExpressionDocumentField.svelte'
+import type { ExpressionValue, ExpressionValues } from './expressionValues'
 
 /*
  * DR-0074 decision 7 (package E3): the field bound to the expression's
@@ -226,5 +229,157 @@ describe('ExpressionDocumentField (DR-0074 E3)', () => {
     await vi.dynamicImportSettled()
     expect(screen.queryByRole('textbox')).toBeNull()
     expect(screen.getByRole('status')).not.toBeEmptyDOMElement()
+  })
+})
+
+/*
+ * FR-AUTO-116 (DR-0070 package 3, decision 9): `#` in code or a text
+ * value's text lists the page's values, a For each's item fields first,
+ * narrowed by the words typed after it, the first 8, then "Browse all
+ * values…" (opened in Chromium: `ExpressionDocumentField.browser.test.ts`);
+ * picking one writes its node, never text: a `value`, an `item`, or after
+ * a `.` in code a `column`; an `old(` before the `#` is taken in. Enter
+ * picks nothing while an input method composes; a pick is undone in one
+ * step; Escape closes the list and nothing else.
+ */
+describe('ExpressionDocumentField: `#` picks a value (FR-AUTO-116)', () => {
+  const PRIORITY = '0190a000-0000-7000-8000-00000000a002'
+  const TASKS = '0190a000-0000-7000-8000-00000000b001'
+  const ROW = '0190a000-0000-7000-8000-00000000b002'
+  const DONE = '0190a000-0000-7000-8000-00000000c001'
+  const property = (id: string, name: string, key: string): ExpressionValue => ({
+    node: 'value',
+    attrs: { doc: DOC, property: id },
+    name,
+    path: ['Properties'],
+    type: 'string',
+    key,
+  })
+  const VALUES: ExpressionValues = {
+    values: [
+      property(STATUS, 'Status', 'status'),
+      property(PRIORITY, 'Priority', 'priority'),
+      { node: 'value', attrs: { doc: DOC, block: TASKS, row: ROW }, name: 'Row 1', path: ['Table: Tasks'], type: 'row', key: 'row' },
+      ...Array.from({ length: 8 }, (_, index) => property(STATUS, `Extra ${index}`, `extra${index}`)),
+    ],
+    columns: [{ node: 'column', attrs: { id: DONE }, name: 'Done', path: ['Table: Tasks'], type: 'boolean', table: TASKS }],
+    variables: [],
+  }
+  const ITEM_DONE: ExpressionValue = { node: 'item', attrs: { column: DONE }, name: 'Done', path: ['Table: Tasks'], type: 'boolean' }
+  const options = (): string[] =>
+    within(screen.getByRole('listbox', { name: 'Values' }))
+      .getAllByRole('option')
+      .map((option) => option.querySelector('.expression-suggestion-label')?.textContent ?? '')
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('lists the first 8 values, then Browse all values…, narrowed as typed; Enter writes a value node', async () => {
+    const { onchange } = setup('', { values: VALUES })
+    const field = await loadedExpressionField('If 1')
+    await write(field, '#', 1)
+    expect(options()).toHaveLength(9)
+    expect(options()[0]).toBe('#Status')
+    expect(options()[8]).toBe('Browse all values…')
+    expect(noticesState.announcement?.message).toBe('8 values')
+    expect(field).toHaveAttribute('aria-activedescendant')
+    await write(field, 'pri')
+    expect(options()).toEqual(['#Priority', 'Browse all values…'])
+    await fireEvent.keyDown(field, { key: 'Enter' })
+    expect(onchange).toHaveBeenLastCalledWith(xml(`<value doc="${DOC}" property="${PRIORITY}"/>`))
+    expect(field.querySelector('[data-expression="value"]')).not.toBeNull()
+    expect(field.textContent).not.toContain('#pri')
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
+  it('picks nothing while an input method composes, and Escape closes only the list', async () => {
+    setup('', { values: VALUES })
+    const field = await loadedExpressionField('If 1')
+    await write(field, '#Sta', 1)
+    await fireEvent(field, composingEnter({ isComposing: true }))
+    await fireEvent(field, composingEnter({ keyCode: 229 }))
+    expect(field.querySelector('[data-expression="value"]')).toBeNull()
+    await write(field, '#Sta')
+    const outside = vi.fn()
+    document.addEventListener('keydown', outside)
+    await fireEvent.keyDown(field, { key: 'Escape' })
+    document.removeEventListener('keydown', outside)
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(outside).not.toHaveBeenCalled()
+    expect(field.textContent).toContain('#Sta')
+  })
+
+  it('undoes a pick in one step, back to the `#` and the words typed', async () => {
+    setup('', { values: VALUES })
+    const field = await loadedExpressionField('If 1')
+    await write(field, '#Sta', 1)
+    await fireEvent.keyDown(field, { key: 'Enter' })
+    expect(field.textContent).toBe('#Status')
+    undo(field.editor.state, field.editor.view.dispatch)
+    await tick()
+    expect(field.editor.state.doc.textContent).toBe('#Sta')
+  })
+
+  it('lists a For each’s item fields first, and writes an item node', async () => {
+    const { onchange } = setup('', { item: 't', values: { ...VALUES, values: [ITEM_DONE, ...VALUES.values] } })
+    const field = await loadedExpressionField('If 1')
+    await write(field, '#', 1)
+    expect(options()[0]).toBe('t.Done')
+    await fireEvent.keyDown(field, { key: 'Enter' })
+    expect(onchange).toHaveBeenLastCalledWith(xml(`<item column="${DONE}"/>`))
+  })
+
+  it('lists the columns of the table before a `.`, and writes a column node', async () => {
+    const { onchange } = setup('', { values: VALUES })
+    const field = await loadedExpressionField('If 1')
+    await write(field, '#Row', 1)
+    await fireEvent.keyDown(field, { key: 'Enter' })
+    await write(field, '.#')
+    expect(options()).toEqual(['#Done'])
+    await fireEvent.keyDown(field, { key: 'Enter' })
+    expect(onchange.mock.lastCall?.[0]).toMatch(
+      new RegExp(`^<expression v="1"><value [^>]*row="${ROW}"/>\\.<column id="${DONE}"/></expression>$`),
+    )
+  })
+
+  it('takes in an `old(` written before the `#`, and the `)` after it', async () => {
+    const { onchange } = setup('', { values: VALUES })
+    const field = await loadedExpressionField('If 1')
+    await write(field, 'old()', 1)
+    field.editor.view.dispatch(
+      field.editor.state.tr.setSelection(TextSelection.create(field.editor.state.doc, 5)),
+    )
+    await write(field, '#Sta', 5)
+    await fireEvent.keyDown(field, { key: 'Enter' })
+    expect(field.textContent).toBe('old(#Status)')
+    expect(onchange.mock.lastCall?.[0]).toMatch(/^<expression v="1"><value [^>]*of="old"[^>]*\/><\/expression>$/)
+  })
+
+  it('writes the node in a text value’s text, and lists nothing in a string of code', async () => {
+    const { onchange } = setup(xml('<template>Hi </template>'), { values: VALUES })
+    const field = await loadedExpressionField('If 1')
+    // The caret after `Hi `, where the writer types.
+    field.editor.view.dispatch(field.editor.state.tr.setSelection(TextSelection.create(field.editor.state.doc, 4)))
+    await write(field, '#Sta', 4)
+    expect(options()[0]).toBe('#Status')
+    await fireEvent.keyDown(field, { key: 'Enter' })
+    expect(onchange).toHaveBeenLastCalledWith(
+      xml(`<template>Hi <value doc="${DOC}" property="${STATUS}"/></template>`),
+    )
+    cleanup()
+    setup(xml('&quot;a &quot;'), { values: VALUES })
+    const code = await loadedExpressionField('If 1')
+    code.editor.view.dispatch(code.editor.state.tr.setSelection(TextSelection.create(code.editor.state.doc, 4)))
+    await write(code, '#', 4)
+    expect(code.editor.state.selection.head).toBe(5)
+    expect(screen.queryByRole('listbox')).toBeNull()
+    // Past the closing quote, `#` is code again.
+    code.editor.view.dispatch(code.editor.state.tr.setSelection(TextSelection.create(code.editor.state.doc, 6)))
+    await write(code, ' + #', 6)
+    expect(options()[0]).toBe('#Status')
   })
 })
