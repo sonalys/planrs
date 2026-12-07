@@ -210,13 +210,14 @@ pub(crate) fn complete(
     }
     let (env, expected) = types(env_json, expected_json)?;
     let labels = labels(labels_json)?;
-    let mut completed = document::complete_document(
+    let mut completed = document::complete_document_with(
         &document,
         item,
         position,
         &env,
         expected.as_ref(),
         &planrs_automation::plugins::catalog(),
+        &labels,
     );
     for completion in &mut completed.completions {
         completion.label = labelled(&completion.label, &labels);
@@ -478,7 +479,7 @@ pub(crate) fn complete_rule(
         // A header's `.` offers the events its value has (P3).
         document::complete_header_document(&document, position, &env, &catalog, &labels)
     } else {
-        document::complete_rule_document(
+        document::complete_rule_document_with(
             &document,
             item,
             position,
@@ -486,6 +487,7 @@ pub(crate) fn complete_rule(
             expected.as_ref(),
             &catalog,
             &rule_of(&role, &env),
+            &labels,
         )
     };
     for completion in &mut completed.completions {
@@ -920,5 +922,241 @@ mod tests {
             completed["canonical"]["content"][0]["content"][0]["text"],
             "ab"
         );
+    }
+
+    // FR-AUTO-226: in a header, `#Table.` offers events and table columns
+    // (inserting `.v_col_<id>` from the dot so `import` lifts them into
+    // `<column/>` chips), and `#Table.#Col.` offers `changed`.
+    #[test]
+    fn header_dot_completion_offers_columns_and_column_changed() {
+        let table = "0190a000-0000-7000-8000-00000000b0b2";
+        let col_amount = "0190a000-0000-7000-8000-00000000c001";
+        let col_status = "0190a000-0000-7000-8000-00000000c002";
+        let col_unnamed = "0190a000-0000-7000-8000-00000000c003";
+        let table_name = format!(
+            "v_{}_blk_{}",
+            DOC.replace('-', "_"),
+            table.replace('-', "_")
+        );
+        let amount_key = planrs_automation::dsl::document::column_name(col_amount);
+        let status_key = planrs_automation::dsl::document::column_name(col_status);
+        let unnamed_key = planrs_automation::dsl::document::column_name(col_unnamed);
+        let env = json!({
+            table_name: {
+                "type": "list",
+                "item": {
+                    "type": "record",
+                    "fields": {
+                        amount_key.clone(): { "type": "integer" },
+                        status_key.clone(): { "type": "string" },
+                        unnamed_key: { "type": "string" },
+                    }
+                }
+            }
+        })
+        .to_string();
+        let labels = json!({
+            amount_key.clone(): "Amount",
+            status_key: "Status",
+        })
+        .to_string();
+        let table_node = json!({ "type": "value", "attrs": {
+            "doc": DOC, "block": table, "of": null,
+            "property": null, "field": null, "row": null, "column": null,
+        } });
+        let col_node = json!({ "type": "column", "attrs": { "id": col_amount } });
+        let header = json!({ "header": true, "page": DOC }).to_string();
+
+        // `#Table.` offers events + columns by display label, with `from` at `.`
+        // and `insert` as `.v_col_<id>` so `import` produces `[Text("."), Column]`,
+        // while skipping unlabelled columns (never offering `"a missing column"`).
+        let after_table = paragraph(&json!([table_node, { "type": "text", "text": "." }]));
+        let offered = complete_rule(&after_table, 3, (&env, "null"), None, &labels, &header)
+            .unwrap()["completions"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(
+            !offered.iter().any(|item| {
+                let label = item["label"].as_str().unwrap_or_default();
+                let insert = item["insert"].as_str().unwrap_or_default();
+                label.contains("missing column") || insert.contains(col_unnamed)
+            }),
+            "unlabelled column must be skipped: {offered:?}"
+        );
+        let amount_item = offered
+            .iter()
+            .find(|item| item["label"] == "Amount")
+            .expect("Amount column offered");
+        assert_eq!(amount_item["from"], 2);
+        assert_eq!(amount_item["to"], 3);
+        assert_eq!(amount_item["insert"], format!(".{amount_key}"));
+        let lifted = import(amount_item["insert"].as_str().unwrap(), None, false);
+        assert_eq!(
+            lifted["doc"]["content"][0]["content"],
+            json!([{ "type": "text", "text": "." }, col_node])
+        );
+
+        // `#Table.#Amount.` offers `changed` (fixing `last.starts_with("v_")`).
+        let after_col = paragraph(&json!([
+            table_node,
+            { "type": "text", "text": "." },
+            col_node,
+            { "type": "text", "text": "." },
+        ]));
+        let col_events = complete_rule(&after_col, 5, (&env, "null"), None, &labels, &header)
+            .unwrap()["completions"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(col_events.len(), 1, "{col_events:?}");
+        assert_eq!(col_events[0]["label"], "changed");
+        assert_eq!(col_events[0]["from"], 5);
+        assert_eq!(col_events[0]["to"], 5);
+        assert!(
+            col_events[0]["info"]
+                .as_str()
+                .unwrap()
+                .contains("entry or row")
+        );
+    }
+
+    // FR-AUTO-228: in expressions, `#Table.` offers labelled table columns
+    // (inserting `.v_col_<id>` from the dot), and `#Table.#Col.` offers
+    // type-matched aggregations (`sum`/`avg`/`median`/`percentile` for numbers,
+    // `join`/`unique` for text, `min`/`max` for dates).
+    #[test]
+    fn expression_dot_completion_offers_table_columns_and_type_matched_aggregations() {
+        let table = "0190a000-0000-7000-8000-00000000b0b2";
+        let col_amount = "0190a000-0000-7000-8000-00000000c001";
+        let col_status = "0190a000-0000-7000-8000-00000000c002";
+        let col_due = "0190a000-0000-7000-8000-00000000c003";
+        let table_name = format!(
+            "v_{}_blk_{}",
+            DOC.replace('-', "_"),
+            table.replace('-', "_")
+        );
+        let amount_key = planrs_automation::dsl::document::column_name(col_amount);
+        let status_key = planrs_automation::dsl::document::column_name(col_status);
+        let due_key = planrs_automation::dsl::document::column_name(col_due);
+        let env = json!({
+            table_name: {
+                "type": "list",
+                "item": {
+                    "type": "record",
+                    "fields": {
+                        amount_key.clone(): { "type": "integer" },
+                        status_key.clone(): { "type": "string" },
+                        due_key.clone(): { "type": "time" },
+                    }
+                }
+            }
+        })
+        .to_string();
+        let labels = json!({
+            amount_key.clone(): "Amount",
+            status_key: "Status",
+            due_key: "Due",
+        })
+        .to_string();
+        let table_node = json!({ "type": "value", "attrs": {
+            "doc": DOC, "block": table, "of": null,
+            "property": null, "field": null, "row": null, "column": null,
+        } });
+        let formula = json!({ "formula": true, "page": DOC }).to_string();
+
+        // `#Table.am` filters to `Amount` with `from` covering `.` and `insert = ".v_col_<id>"`.
+        let typing_col = paragraph(&json!([table_node, { "type": "text", "text": ".am" }]));
+        let col_offers = complete_rule(&typing_col, 5, (&env, "null"), None, &labels, &formula)
+            .unwrap()["completions"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let amount = col_offers
+            .iter()
+            .find(|item| item["label"] == "Amount")
+            .expect("Amount offered");
+        assert_eq!(amount["kind"], "field");
+        assert_eq!(amount["detail"], "[]whole number");
+        assert_eq!(amount["from"], 2);
+        assert_eq!(amount["to"], 5);
+        assert_eq!(amount["insert"], format!(".{amount_key}"));
+        let lifted = import(amount["insert"].as_str().unwrap(), None, false);
+        assert_eq!(
+            lifted["doc"]["content"][0]["content"],
+            json!([
+                { "type": "text", "text": "." },
+                { "type": "column", "attrs": { "id": col_amount } }
+            ])
+        );
+
+        let offers_after_col = |col_id: &str| -> Vec<(String, String, String)> {
+            let doc = paragraph(&json!([
+                table_node,
+                { "type": "text", "text": "." },
+                { "type": "column", "attrs": { "id": col_id } },
+                { "type": "text", "text": "." },
+            ]));
+            complete_rule(&doc, 5, (&env, "null"), None, &labels, &formula).unwrap()["completions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| {
+                    (
+                        item["label"].as_str().unwrap().to_owned(),
+                        item["insert"].as_str().unwrap().to_owned(),
+                        item["detail"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect()
+        };
+        let has_insert = |ops: &[(String, String, String)], insert: &str| {
+            ops.iter().any(|(_, ins, _)| ins == insert)
+        };
+        let has_direct_percentile = |ops: &[(String, String, String)]| {
+            ops.iter()
+                .any(|(label, _, detail)| label == "percentile" && detail == "a number → a number")
+        };
+
+        let num_ops = offers_after_col(col_amount);
+        for ins in [
+            "sum()", "avg()", "median()", "min()", "max()", "count()", "unique()",
+        ] {
+            assert!(has_insert(&num_ops, ins), "missing {ins} in {num_ops:?}");
+        }
+        assert!(
+            has_direct_percentile(&num_ops),
+            "missing direct percentile in {num_ops:?}"
+        );
+        assert!(
+            !has_insert(&num_ops, "join("),
+            "unexpected join( in {num_ops:?}"
+        );
+
+        let text_ops = offers_after_col(col_status);
+        for ins in ["join(", "unique()", "count()"] {
+            assert!(has_insert(&text_ops, ins), "missing {ins} in {text_ops:?}");
+        }
+        for ins in ["sum()", "avg()", "median()"] {
+            assert!(
+                !has_insert(&text_ops, ins),
+                "unexpected direct {ins} in {text_ops:?}"
+            );
+        }
+        assert!(
+            !has_direct_percentile(&text_ops),
+            "unexpected direct percentile in {text_ops:?}"
+        );
+
+        let date_ops = offers_after_col(col_due);
+        for ins in ["min()", "max()", "count()", "unique()"] {
+            assert!(has_insert(&date_ops, ins), "missing {ins} in {date_ops:?}");
+        }
+        for ins in ["sum()", "avg()", "join("] {
+            assert!(
+                !has_insert(&date_ops, ins),
+                "unexpected direct {ins} in {date_ops:?}"
+            );
+        }
     }
 }

@@ -1,13 +1,15 @@
 # DR-0060: A document is blocks by id, their order, their fields, properties, and a register of what it depends on; entries, rows, and canvas objects are blocks of the page, not documents; no shape, no sections; the server edits no document
 
-Status: accepted (2026-12-03); stage 1 is implemented and supersedes how
-DR-0009 stores the workspace index; the later stages follow and will
-supersede the shape and sections of DR-0001 and DR-0002, the server
-commands of DR-0056, and the `sections` subscription mode of DR-0052;
-builds on DR-0058; its invariant that the server writes to no document is
-amended by DR-0062 (the server writes one to run a scheduled automation,
-as its author); what a block's field may hold and how a block is read
-whole in stage 2 are amended by DR-0067; DR-0068 (proposed) would amend
+Status: accepted (2026-12-03); stages 1, 2, and 3 are implemented (stage 3
+amended 2026-12-07: plain `row` blocks only, cell values in `map:fields`
+until DR-0068 package 6, legacy `block.table` tables reseeded and unread);
+stage 1 supersedes how DR-0009 stores the workspace index; the later stages
+follow and will supersede the shape and sections of DR-0001 and DR-0002,
+the server commands of DR-0056, and the `sections` subscription mode of
+DR-0052; builds on DR-0058; its invariant that the server writes to no
+document is amended by DR-0062 (the server writes one to run a scheduled
+automation, as its author); what a block's field may hold and how a block is
+read whole in stage 2 are amended by DR-0067; DR-0068 (proposed) would amend
 stage 2 (an entry's `label` is no field; an entry is a plain block that
 never points at a page, and no checklist lists documents) and the rule
 that nothing derives an id from a name (a property's id is derived from
@@ -221,6 +223,49 @@ knows:
 - **`sections` becomes `properties`.** A subscription that needs a
   document's properties, and not its state, gets them as one value.
 
+### Stage 3 amendments (2026-12-07)
+
+User-confirmed amendments when implementing stage 3 (tables as page blocks,
+`FR-COLLAB-080`–`084`, `NFR-RELIABILITY-042`, `FR-TABLE-100`–`109`,
+`FR-CANVAS-181`, `FR-CANVAS-219`–`223`, `FR-SEED-024`, `FR-SECTION-133`,
+`FR-AUTO-223`–`228`):
+
+- **Plain `row` blocks only.** Amending the "A row or an entry may point at
+  a page" clause above (mirroring DR-0068 package 6a-1a for checklist
+  entries): no table row points at a page document, and no table creates row
+  documents. A `reference`-typed column stores
+  `{ type: "reference", value: { $ref, section?, property? } }` directly in
+  each row's cell field and links, redacts, or offline-masks its target
+  subject to access (`FR-TABLE-006`, `FR-TABLE-104`).
+- **Cells in `map:fields` keyed `<rowId>|<colId>` for now.** Cell values
+  are stored as typed property values `{ type, value, item_type? }` directly
+  in `map:fields` (single source of truth; extra keys in a `row` block's
+  record are ignored, and retyping a `row` block drops all of its fields in
+  the same write, `FR-COLLAB-081`–`082`). Splitting compound list/dictionary
+  cells into DR-0068's `map:cells` + `list:cell-order` remains for DR-0068
+  package 6.
+- **`column` block fields avoid `type`.** Because every block record
+  reserves `id`, `type`, and `parent` (`FR-COLLAB-041`), a `column` block
+  declares `name` and `columnType` as string fields in `map:fields` (never
+  `type`, `FR-COLLAB-080`). Removing a `column` block whose parent table
+  remains atomically deletes `<siblingRowId>|<colId>` from every sibling
+  `row` block of that table (`FR-COLLAB-083`). Multi-block field writes
+  (`set_blocks_fields`) validate and apply all edits across rows in one
+  atomic update (`FR-COLLAB-084`), powering synchronous column type
+  conversion (`FR-TABLE-105`) and single-step column-delete undo.
+- **Legacy `block.table` tables reseeded and left unread.** Matching
+  DR-0068's treatment of legacy list-document checklists, `block.table`
+  configs stored before stage 3 are not read and legacy row documents are
+  neither subscribed to nor modified (`FR-TABLE-106`); new and seeded tables
+  create zero row documents (`FR-SEED-024`).
+- **Native table automations, column triggers, and column projection.**
+  Own-page tables resolve directly in the page CRDT with no `tables` sidecar,
+  run inside the write and on server schedules, support `.added`/`.removed`,
+  typed cell writes/clearing/list-appending, `#Table.<Column>.changed`
+  triggers with header dot-completion, and `List<Record>.<field>` column
+  projection and aggregations with automatic formula watching
+  (`FR-AUTO-223`–`228`; see DR-0066, DR-0071, DR-0074).
+
 ## Consequences
 
 - **Positive** — One way to hold a collection, in every kind of document,
@@ -337,4 +382,20 @@ Each stage is merged by itself and leaves the product working.
   within the document's limits; a known field of another type reads as its
   zero value, each name of a block read whole has one source, and a write
   that changes a block's type removes its old type's declared fields.
+- Stage 3 (core & automations): `src/crdt.rs` (`block_fields("column")`
+  declaring `name` and `columnType`, `record_names("column" | "row")`,
+  dynamic `row` cell routing in `stored_page_block`/`patch_block`/`whole_block`,
+  `row` retype field removal, atomic sibling-row `<rowId>|<colId>` cleanup in
+  `remove_in` when removing a `column`, `set_blocks_fields` and WASM
+  `setBlocksFields`, native `table`/`row`/`column` lookup and typed cell
+  writes in `automation_lookup`/`page_list_members`/`misnamed_block`/
+  `write_automation_properties`, 100×10 mixed-type table scale and growth
+  tests); `web/src/lib/api/wasm.ts` (`setBlocksFields`, `BlockFieldsUpdate`);
+  `crates/planrs-automation/src/` (native own-page table resolution,
+  `Automation::location_label`, typed row cell writes/clearing/append,
+  `#Table.<Column>.changed` header completion, `List<Record>.<field>` column
+  projection, `__column`, formula auto-watching, completions); `src/expression.rs`.
+- Stage 3 (web): to be filled in as Stage B lands (`blockTables.svelte.ts`,
+  `blocksInside.ts`, `pageBlocks.ts`, table/canvas/seed/view/automation web
+  modules).
 - Later stages: to be filled in as each lands.

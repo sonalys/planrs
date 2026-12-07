@@ -10,7 +10,10 @@ named. DR-0071 (accepted 2026-12-05) amends "What fires it": a rule's header
 events (`.changed`, `.<field>.changed`, `.added`, `.removed`) start it, a
 field's event also on a table's rows added and removed, and the entries a
 change added, removed, and edited are `added`, `removed`, and `edited` of
-the value.
+the value. Amended by DR-0060 stage 3 (2026-12-07): extends own-page block
+automations to `table`, `column`, and `row` blocks (`FR-AUTO-223`–`228`),
+with typed cell property values, cell clearing (`()`), list-cell appending,
+in-write and scheduled table runs, and `.added`/`.removed` on tables.
 
 ## Context
 
@@ -156,6 +159,36 @@ The behavior is specified in
   — as DR-0065 did; two updates for one change, no schedule over a
   checklist, and the device would look up members the core holds.
 
+## Amended by DR-0060 stage 3 (2026-12-07)
+
+DR-0060 stage 3 moves tables into the page CRDT as `column` and plain `row`
+blocks inside a `table` block, closing the "table rows as blocks of the page"
+follow-up above (`FR-AUTO-223`–`228`):
+
+- **Own-page table handles.** A `table` block resolves natively as an
+  `in_page: true` `Handle::List` whose members are its shown `row` blocks in
+  display order (ignoring sibling `column` blocks so column reorders neither
+  create phantom rows nor trigger `.added`/`.removed`). Each column field is
+  keyed `v_col_<colId>` in expressions and handles, with `Slot.name = <colId>`
+  matching `<rowId>|<colId>` in `map:fields` and display column names carried
+  in `source.fields` (so labels and errors never leak raw UUIDs). Individual
+  rows (`Handle::Object`) and cells (`Handle::Property`) resolve only when on
+  the automation's own page (`if own`).
+- **Typed row cells vs bare checklist fields.** Unlike checklist `entry`
+  fields (which stay bare scalars and non-nullable per `FR-AUTO-084`), table
+  `row` cell fields hold typed property values `{ type, value, item_type? }`.
+  Automations unwrap typed property values when reading `row` cells, wrap
+  them when writing, allow clearing a cell with `()`, and allow appending to
+  `list`-typed cells (`FR-AUTO-224`). Before writing any row cell, the core
+  verifies that the target block is a shown `row` inside a shown `table` and
+  that the field names a shown `column` of that same table (`FR-AUTO-090`,
+  `FR-AUTO-224`).
+- **In-write and scheduled runs.** Because own-page tables no longer live in
+  separate row documents, change-triggered automations touching only the
+  page's own properties, checklists, and tables run inside the write
+  (`FR-AUTO-010`, `FR-AUTO-014`), and scheduled automations on the server
+  accept own-page tables (`FR-AUTO-042`, `FR-AUTO-223`).
+
 ## Code anchors
 
 - `crates/planrs-automation/src/model.rs` — `Slot::block`,
@@ -186,3 +219,11 @@ The behavior is specified in
   (`blockVariables`, `entryMember`: the picker's entries as block fields),
   `web/src/lib/app/automationRunner.ts` (`leftToDevice`, `membersOf`,
   `misnamedBlock`: the device's runs with members now and before).
+- DR-0060 stage 3 (own-page tables): `src/crdt.rs` (`automation_lookup`,
+  `page_list_members`, `misnamed_block`, `automation_field_value`,
+  `written_label`, `write_automation_properties` for `table`/`row`/`column`);
+  `crates/planrs-automation/src/` (`model.rs` `Automation::location_label`,
+  `rules.rs` removing `Lookup::Table` bypass and reading display column names
+  in `labels_of`; `run.rs` and `analysis.rs` for typed row cell
+  unwrapping/wrapping, `()` clearing, `list` appending, and updated
+  `FR-AUTO-042` schedule refusal wording).

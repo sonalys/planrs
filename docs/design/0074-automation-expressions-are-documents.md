@@ -1339,6 +1339,34 @@ Landed 2026-12-07, closing the second of the two gaps P2b left
 
 Both follow-up gaps left open by P2b are now closed.
 
+## Settled with DR-0060 stage 3 (native own-page tables, retiring the `tables` sidecar)
+
+Landed 2026-12-07 (`FR-AUTO-223`–`228`):
+
+- **Native own-page table lookup.** `CrdtDocument::automation_lookup` now
+  resolves `ValueAt::Block("table")`, `ValueAt::Row`, and `ValueAt::Cell`
+  directly from the page's shown `column` and `row` blocks (all guarded
+  `if own`), retiring P2b's `Lookup::Table` / `is_table_value` bypass and
+  derived `tables` sidecar. Previously stored shape-2 automations that still
+  carry a `tables` map remain readable (tolerated and ignored on load).
+- **Column names, header completion, and column projection.** `labels_of`
+  and `Automation::location_label` read display column names from
+  `source.fields[field]` instead of raw `slot.name` UUIDs (`FR-AUTO-225`).
+  `complete_header_document` checks `value_chip(last)` so `#Table.<Column>.`
+  offers `.changed` (`FR-AUTO-226`). Both header and expression
+  dot-completions emit table columns by display label with `kind: "field"`,
+  `from` at `.`, `to` at the caret, and `insert: ".v_col_<id>"` so
+  `importExpressionText` lifts them cleanly into `[Text("."), Column(id)]`.
+  `Checker::field` + `rewrite_in` (suffix-only rewrite to `.__column`) +
+  `lists::__column` + `reads.rs` + `complete.rs` deliver direct
+  `List<Record>.<field>` column projection, aggregations, exact span mapping,
+  formula watching, and column/aggregation completions with zero changes to
+  the `<expression v="1">` XML schema (`FR-AUTO-227`–`228`).
+- **Transitional WASM surface.** `automationTableValues` remains as a
+  pass-through export during Stage A until Stage B removes the last web
+  callers (`tablesFor`/`withTables`/`keyedByColumn` in
+  `automationHandles.ts`).
+
 ## Consequences
 
 - **Positive** — A value counts as a value, not as 80 bytes. Values are
@@ -1446,6 +1474,13 @@ Both follow-up gaps left open by P2b are now closed.
   `readOtherPages`, `fromOtherPages`, `forgetOtherPages`),
   `automations.svelte.ts`, `automationRunner.ts`,
   `automationRunner.test.ts`, and `automationHandles.svelte.test.ts`.
+- DR-0060 stage 3: `src/crdt.rs` (`automation_lookup`, `page_list_members`,
+  `misnamed_block`, `written_label`, `write_automation_properties` for
+  own-page tables); `crates/planrs-automation/src/rules.rs` (retiring
+  `Lookup::Table`, reading `source.fields` in `labels_of`);
+  `crates/planrs-automation/src/dsl/service/` (`document.rs`, `check.rs`,
+  `lists.rs`, `reads.rs`, `complete.rs` for `#Table.<Column>.changed` header
+  completion and `List<Record>.<field>` column projection/aggregations).
 - To come in E4 and the flip: `crates/planrs-automation/src/model.rs`
   (stored shape 2's documents), `run.rs` (stored documents run through
   `run_generated`, their errors labelled);

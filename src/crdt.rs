@@ -114,13 +114,19 @@ impl FieldKind {
 
 /// The fields a block of `block_type` has, stored apart from the block
 /// (DR-0060): a checklist entry's tick, its label (HTML), and its indent,
-/// which readers clamp. A block of any other type has none.
+/// which readers clamp; a table column's name and data type (`columnType`,
+/// never `type`, FR-COLLAB-080). A block of any other type declares none
+/// (a table row holds dynamic cell fields in `map:fields`, FR-COLLAB-081).
 fn block_fields(block_type: &str) -> &'static [(&'static str, FieldKind)] {
     match block_type {
         "entry" => &[
             ("checked", FieldKind::Bool),
             ("label", FieldKind::String),
             ("indent", FieldKind::Integer),
+        ],
+        "column" => &[
+            ("name", FieldKind::String),
+            ("columnType", FieldKind::String),
         ],
         _ => &[],
     }
@@ -137,11 +143,13 @@ fn field_kind(block_type: &str, name: &str) -> Option<FieldKind> {
 
 /// The names a block of `block_type` keeps in its record, never in a
 /// field of the same name (FR-COLLAB-041, DR-0067): an entry's `page`,
-/// which is read from neither (FR-CHECK-092), and the value of every other
+/// which is read from neither (FR-CHECK-092), none for a table column or
+/// row (`FR-COLLAB-080`, `FR-COLLAB-081`), and the value of every other
 /// block.
 fn record_names(block_type: &str) -> &'static [&'static str] {
     match block_type {
         "entry" => &["page"],
+        "column" | "row" => &[],
         _ => &[
             "value",
             "level",
@@ -213,9 +221,11 @@ fn is_rich_text_field(name: &str) -> bool {
     name == "label"
 }
 
-/// A block's field as an automation reads it (FR-AUTO-040, FR-AUTO-091):
-/// a field an entry declares holding another kind is not there (`None`);
-/// an entry's label as the plain text it shows; any other field as stored.
+/// A block's field as an automation reads it (FR-AUTO-040, FR-AUTO-091,
+/// FR-AUTO-224): for a checklist entry, a field holding another kind than its
+/// type declares is not there (`None`) and its label is the plain text it
+/// shows; for a table row (`block_type == Some("row")`) or any other block,
+/// the field is read as stored without applying entry-field rules.
 ///
 /// A label in the labels root is read as its plain text already
 /// ([`label_plain_text`]) and does not come through here; this reads the
@@ -223,14 +233,21 @@ fn is_rich_text_field(name: &str) -> bool {
 /// 5's step 5d reads that field as literal text (FR-CHECK-081), after which
 /// the label read by the wasm `runAutomation`, `whole_block`'s, is plain
 /// whichever source it came from.
-fn automation_field_value(name: &str, value: Value) -> Option<Value> {
-    if field_kind("entry", name).is_some_and(|kind| !kind.accepts(&value)) {
-        return None;
+fn automation_field_value(block_type: Option<&str>, name: &str, value: Value) -> Option<Value> {
+    if block_type == Some("row") {
+        return Some(value);
     }
-    Some(match value {
-        Value::String(html) if is_rich_text_field(name) => Value::String(rich_text_to_plain(&html)),
-        value => value,
-    })
+    if block_type.is_none_or(|kind| kind == "entry") {
+        if field_kind("entry", name).is_some_and(|kind| !kind.accepts(&value)) {
+            return None;
+        }
+        if is_rich_text_field(name)
+            && let Value::String(html) = value
+        {
+            return Some(Value::String(rich_text_to_plain(&html)));
+        }
+    }
+    Some(value)
 }
 
 /// Drops from `previous` each entry's label a change left showing the same
@@ -238,13 +255,17 @@ fn automation_field_value(name: &str, value: Value) -> Option<Value> {
 /// change (DR-0066). `stored` holds a label as read, from the labels root
 /// when it has one there; a change of the field of a label read from the
 /// root is no change of what a run reads and is left out before this
-/// (`automation_inputs`).
+/// (`automation_inputs`). Row cells are never treated as entry labels.
 fn keep_changed_labels(
     stored: &BTreeMap<planrs_automation::Location, Value>,
     previous: &mut BTreeMap<planrs_automation::Location, Option<Value>>,
+    block_types: &std::collections::HashMap<String, String>,
 ) {
     previous.retain(|location, before| {
-        location.block.is_none()
+        let Some(block) = location.block.as_deref() else {
+            return true;
+        };
+        block_types.get(block).map(String::as_str) == Some("row")
             || !is_rich_text_field(&location.property)
             || before.as_ref() != stored.get(location)
     });
@@ -955,6 +976,11 @@ fn whole_block(
     if block_type == "entry" {
         object.remove("page");
     }
+    if block_type == "row" {
+        // FR-COLLAB-081: `map:fields` is the single source of truth for a
+        // table row's cells; extra keys in the block record are ignored.
+        object.retain(|name, _| matches!(name.as_str(), "id" | "type"));
+    }
     let owned = record_names(&block_type);
     let mut read = Vec::new();
     for (name, value) in fields.into_iter().flatten() {
@@ -1549,16 +1575,17 @@ fn entry_slot(slot: &planrs_automation::Slot, entry: &EntryBlock) -> planrs_auto
     }
 }
 
-/// The members of `automation`'s lists of the page (DR-0066): now, the
-/// entries `view` holds inside each list's block when `checklist` says it
-/// is a checklist of the page (a view, or a block of another type, holds
-/// none: FR-AUTO-090), and before the change, those `inside` says the
-/// block held, or those it holds now.
+/// The members of `automation`'s lists of the page (DR-0066, `FR-AUTO-223`):
+/// now, the entries (`"entry"` inside `"checklist"`) or rows (`"row"` inside
+/// `"table"`, ignoring `"column"` blocks) `view` holds inside each list's
+/// block (a view, or a block of another type, holds none: FR-AUTO-090), and
+/// before the change, those `inside` says the block held, or those it holds
+/// now.
 fn page_list_members(
     automation: &planrs_automation::Automation,
     view: &EntriesView,
     inside: &BTreeMap<String, Vec<EntryBlock>>,
-    checklist: impl Fn(&str) -> bool,
+    block_types: &std::collections::HashMap<String, String>,
 ) -> (planrs_automation::Members, planrs_automation::Members) {
     let mut now = planrs_automation::Members::new();
     let mut before = planrs_automation::Members::new();
@@ -1573,16 +1600,22 @@ fn page_list_members(
             continue;
         };
         let block = block.trim();
+        let (expected_parent, expected_member) = if handle.source_kind() == Some("table") {
+            ("table", "row")
+        } else {
+            ("checklist", "entry")
+        };
         let held = view
             .get(block)
-            .filter(|_| checklist(block))
+            .filter(|_| block_types.get(block).map(String::as_str) == Some(expected_parent))
             .map_or(&[][..], Vec::as_slice);
         let was = inside.get(block).map_or(held, Vec::as_slice);
-        // Only entries are members, and numbered (FR-AUTO-091, FR-AUTO-054).
+        // Only entries (for checklists) or rows (for tables) are members,
+        // never columns or other children (FR-AUTO-091, FR-AUTO-054, FR-AUTO-223).
         let members = |entries: &[EntryBlock]| {
             entries
                 .iter()
-                .filter(|entry| entry.block_type == "entry")
+                .filter(|entry| entry.block_type == expected_member)
                 .map(|entry| {
                     fields
                         .iter()
@@ -1615,12 +1648,8 @@ fn touched_by(
         };
         let (name, field) = planrs_automation::split_path(handle);
         match automation.context.get(name) {
-            Some(Handle::List {
-                block,
-                in_page: true,
-                ..
-            }) => {
-                changes.inside.contains_key(block.trim())
+            Some(Handle::List { in_page: true, .. }) => {
+                members.get(name) != before.get(name)
                     || [members, before]
                         .iter()
                         .filter_map(|lists| lists.get(name))
@@ -1640,9 +1669,10 @@ fn touched_by(
     })
 }
 
-/// How a run's write is told (FR-AUTO-015, FR-AUTO-054): a property by its
-/// name; a field of a block by the variable that names it, or the list,
-/// the entry's place, and the field, never by what it holds.
+/// How a run's write is told (FR-AUTO-015, FR-AUTO-054, FR-AUTO-225): a
+/// property by its name; a field of a block by the variable that names it,
+/// or the list, the entry's or row's place, and the field, never by what it
+/// holds.
 fn written_label(
     automation: &planrs_automation::Automation,
     members: &planrs_automation::Members,
@@ -1665,9 +1695,18 @@ fn written_label(
                     .get("fields")?
                     .get(field)?
                     .as_str()
+                    .filter(|label| !label.is_empty())
                     .map(str::to_owned)
             })
-            .unwrap_or_else(|| field.to_owned())
+            .unwrap_or_else(|| {
+                if field.starts_with("v_col_")
+                    || matches!(handle.source_kind(), Some("table" | "row"))
+                {
+                    "Column".to_owned()
+                } else {
+                    field.to_owned()
+                }
+            })
     };
     let names = |slot: &planrs_automation::Slot| {
         slot.location().block.as_deref() == Some(block) && slot.name.trim() == write.property
@@ -1680,9 +1719,17 @@ fn written_label(
             if let Some((field, _)) = member.iter().find(|(_, slot)| names(slot)) {
                 // A value derived from a rule's nodes has no label, and
                 // its generated name is no name (DR-0074 decision 9).
-                let label = handle.label().unwrap_or(name);
+                let label = handle
+                    .label()
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or(name);
+                let item_word = if handle.source_kind() == Some("table") {
+                    "Row"
+                } else {
+                    "Entry"
+                };
                 return format!(
-                    "{label} › Entry {} › {}",
+                    "{label} › {item_word} {} › {}",
                     index + 1,
                     field_label(handle, field)
                 );
@@ -1692,7 +1739,16 @@ fn written_label(
     for (name, handle) in &automation.context {
         for (field, slot) in handle.slots() {
             if names(&slot) {
-                let label = handle.label().unwrap_or(name);
+                let label = handle
+                    .label()
+                    .filter(|label| !label.is_empty())
+                    .unwrap_or_else(|| {
+                        if handle.source_kind() == Some("cell") {
+                            "Column"
+                        } else {
+                            name
+                        }
+                    });
                 return field.map_or_else(
                     || label.to_owned(),
                     |field| format!("{label} › {}", field_label(handle, field)),
@@ -2394,6 +2450,31 @@ impl CrdtDocument {
         })
     }
 
+    /// One-pass map of every shown block's id to its `"type"` string.
+    fn shown_block_types<T: ReadTxn>(&self, txn: &T) -> std::collections::HashMap<String, String> {
+        let mut types = std::collections::HashMap::new();
+        for value in self.page_block_order.iter(txn) {
+            let yrs::Out::Any(Any::String(id)) = value else {
+                continue;
+            };
+            if types.contains_key(id.as_ref()) {
+                continue;
+            }
+            let Some(yrs::Out::Any(record)) = self.page_blocks.get(txn, &id) else {
+                continue;
+            };
+            let block_type = match &record {
+                Any::Map(entries) => match entries.get("type") {
+                    Some(Any::String(kind)) => kind.to_string(),
+                    _ => String::new(),
+                },
+                _ => String::new(),
+            };
+            types.insert(id.to_string(), block_type);
+        }
+        types
+    }
+
     /// The updates recorded since recording started or was last taken or
     /// cleared, merged into one: the items those transactions added and only
     /// the deletions they made. The empty update when nothing was recorded.
@@ -2847,9 +2928,24 @@ impl CrdtDocument {
             .unwrap_or_default()
             .to_owned();
         let mut fields = Vec::new();
-        for (name, _) in block_fields(&block_type) {
-            if let Some(value) = record.remove(*name) {
-                fields.push(field_write(name, &value)?);
+        if block_type == "row" {
+            // FR-COLLAB-081: every cell key on a row routes into `map:fields`
+            // so `add_blocks` writes rows and their cells in one update.
+            let extra: Vec<String> = record
+                .keys()
+                .filter(|name| !matches!(name.as_str(), "id" | "type"))
+                .cloned()
+                .collect();
+            for name in extra {
+                if let Some(value) = record.remove(&name) {
+                    fields.push(field_write(&name, &value)?);
+                }
+            }
+        } else {
+            for (name, _) in block_fields(&block_type) {
+                if let Some(value) = record.remove(*name) {
+                    fields.push(field_write(name, &value)?);
+                }
             }
         }
         let record = json_to_any(&Value::Object(record))?;
@@ -3136,9 +3232,35 @@ impl CrdtDocument {
         if let Some(old_type) = old_type
             && old_type != block_type
         {
-            written |= self.write_fields(txn, id, retyped_fields(&old_type, block_type));
+            if old_type == "row" {
+                // FR-COLLAB-082: retyping a row drops every existing field of
+                // its block in `map:fields` in the same transaction.
+                let incoming: std::collections::HashSet<&str> =
+                    fields.iter().map(|(name, _)| name.as_str()).collect();
+                let removals = self.existing_field_removals(txn, id, &incoming);
+                written |= self.write_fields(txn, id, removals);
+            } else {
+                written |= self.write_fields(txn, id, retyped_fields(&old_type, block_type));
+            }
         }
         self.write_fields(txn, id, fields) || written
+    }
+
+    /// Writes that remove every existing field of `id` in [`FIELDS_ROOT`]
+    /// whose name is not in `keep` (`FR-COLLAB-082`).
+    fn existing_field_removals<T: ReadTxn>(
+        &self,
+        txn: &T,
+        id: &str,
+        keep: &std::collections::HashSet<&str>,
+    ) -> Vec<FieldWrite> {
+        self.fields
+            .keys(txn)
+            .filter_map(|key| {
+                let (block, name) = split_field_key(key)?;
+                (block == id && !keep.contains(name)).then(|| (name.to_owned(), None))
+            })
+            .collect()
     }
 
     /// Adds several blocks in one transaction, each with its fields, inside
@@ -3366,10 +3488,63 @@ impl CrdtDocument {
     }
 
     /// Removes blocks: every place of theirs in the order list, the blocks,
-    /// where they lay, their fields, and their labels in [`LABELS_ROOT`]
-    /// (FR-CHECK-080). Returns how many the document held or listed.
+    /// where they lay, their fields, their labels in [`LABELS_ROOT`]
+    /// (FR-CHECK-080), and, for every removed `column` block whose parent
+    /// table stays, the corresponding `<siblingRowId>|<colId>` cell fields on
+    /// every sibling `row` block in that same parent table (FR-COLLAB-083).
+    /// Returns how many blocks the document held or listed.
     fn remove_in(&self, txn: &mut yrs::TransactionMut<'_>, ids: &[String]) -> usize {
         let doomed: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        // FR-COLLAB-083: collect doomed `column` blocks whose parent table is
+        // not also being removed so their sibling rows' cell fields are
+        // cleaned in the same transaction.
+        let mut deleted_columns: std::collections::HashMap<String, Vec<&str>> =
+            std::collections::HashMap::new();
+        for id in &doomed {
+            let is_column = matches!(
+                self.page_blocks.get(txn, id),
+                Some(yrs::Out::Any(Any::Map(entries)))
+                    if matches!(entries.get("type"), Some(Any::String(kind)) if kind.as_ref() == "column")
+            );
+            if !is_column {
+                continue;
+            }
+            if let Some(yrs::Out::Any(Any::String(parent))) = self.block_parents.get(txn, id)
+                && !doomed.contains(parent.as_ref())
+            {
+                deleted_columns
+                    .entry(parent.to_string())
+                    .or_default()
+                    .push(*id);
+            }
+        }
+        let orphan_cell_keys: Vec<String> = if deleted_columns.is_empty() {
+            Vec::new()
+        } else {
+            let mut keys = Vec::new();
+            for (sibling, parent) in self.block_parents.iter(txn) {
+                let yrs::Out::Any(Any::String(parent)) = parent else {
+                    continue;
+                };
+                if doomed.contains(sibling) {
+                    continue;
+                }
+                let Some(col_ids) = deleted_columns.get(parent.as_ref()) else {
+                    continue;
+                };
+                let is_row = matches!(
+                    self.page_blocks.get(txn, sibling),
+                    Some(yrs::Out::Any(Any::Map(entries)))
+                        if matches!(entries.get("type"), Some(Any::String(kind)) if kind.as_ref() == "row")
+                );
+                if is_row {
+                    for col_id in col_ids {
+                        keys.push(field_key(sibling, col_id));
+                    }
+                }
+            }
+            keys
+        };
         // The order list is read once, and its places removed from the
         // end, so earlier places stay what they were.
         let order = self.stored_block_order(txn);
@@ -3390,6 +3565,9 @@ impl CrdtDocument {
             removed += usize::from(held || listed.contains(id));
         }
         self.remove_fields(txn, &doomed);
+        for key in orphan_cell_keys {
+            self.fields.remove(txn, &key);
+        }
         remove_labels(txn, &doomed);
         removed
     }
@@ -3437,7 +3615,9 @@ impl CrdtDocument {
                 if name == "id" || name == BLOCK_PARENT_KEY {
                     continue;
                 }
-                if field_kind(&block_type, name).is_some() {
+                if (block_type == "row" && name != "type")
+                    || field_kind(&block_type, name).is_some()
+                {
                     fields.push(field_write(name, value)?);
                 } else if value.is_null() {
                     stored.remove(name);
@@ -3446,17 +3626,24 @@ impl CrdtDocument {
                 }
             }
         }
-        // A change of type drops the old type's fields (FR-COLLAB-042).
+        // A change of type drops the old type's fields (FR-COLLAB-042,
+        // FR-COLLAB-082).
         let old_type = before
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
         if old_type != block_type {
-            fields.extend(
-                retyped_fields(old_type, &block_type)
-                    .into_iter()
-                    .filter(|(name, _)| !patch.contains_key(name)),
-            );
+            if old_type == "row" {
+                let keep: std::collections::HashSet<&str> =
+                    fields.iter().map(|(name, _)| name.as_str()).collect();
+                fields.extend(self.existing_field_removals(&txn, id, &keep));
+            } else {
+                fields.extend(
+                    retyped_fields(old_type, &block_type)
+                        .into_iter()
+                        .filter(|(name, _)| !patch.contains_key(name)),
+                );
+            }
         }
         let mut changed = false;
         if block != before {
@@ -3496,6 +3683,77 @@ impl CrdtDocument {
             .collect::<Result<Vec<_>, _>>()?;
         self.write_fields(&mut txn, id, writes);
         Ok(true)
+    }
+
+    /// Changes fields across several shown blocks in one transaction
+    /// (FR-COLLAB-084): every field write is validated against `FR-COLLAB-038`
+    /// (and `MAX_BLOCK_FIELDS`) before anything is written, so an error
+    /// leaves the document untouched. Unshown blocks are skipped; returns how
+    /// many shown block entries were processed.
+    pub fn set_blocks_fields(
+        &mut self,
+        updates: &[(String, BTreeMap<String, Value>)],
+    ) -> Result<usize, CrdtError> {
+        let mut validated: Vec<(&str, Vec<FieldWrite>)> = Vec::with_capacity(updates.len());
+        for (id, fields) in updates {
+            let writes = fields
+                .iter()
+                .map(|(name, value)| field_write(name, value))
+                .collect::<Result<Vec<_>, _>>()?;
+            validated.push((id.as_str(), writes));
+        }
+        let mut txn = self.doc.transact_mut();
+        let order: std::collections::HashSet<String> =
+            self.stored_block_order(&txn).into_iter().collect();
+        let shown: Vec<(&str, Vec<FieldWrite>)> = validated
+            .into_iter()
+            .filter(|(id, _)| order.contains(*id) && self.page_blocks.get(&txn, id).is_some())
+            .collect();
+        let adding_ids: std::collections::HashSet<&str> = shown
+            .iter()
+            .filter(|(_, writes)| writes.iter().any(|(_, value)| value.is_some()))
+            .map(|(id, _)| *id)
+            .collect();
+        if !adding_ids.is_empty() {
+            let mut per_block: std::collections::HashMap<&str, std::collections::HashSet<String>> =
+                std::collections::HashMap::with_capacity(adding_ids.len());
+            for key in self.fields.keys(&txn) {
+                if let Some((block, name)) = split_field_key(key)
+                    && adding_ids.contains(block)
+                {
+                    per_block.entry(block).or_default().insert(name.to_owned());
+                }
+            }
+            for (id, writes) in &shown {
+                if !adding_ids.contains(id) {
+                    continue;
+                }
+                let names = per_block.entry(id).or_default();
+                for (name, value) in writes {
+                    match value {
+                        Some(_) => {
+                            names.insert(name.clone());
+                        }
+                        None => {
+                            names.remove(name);
+                        }
+                    }
+                }
+            }
+            if per_block
+                .values()
+                .any(|names| names.len() > MAX_BLOCK_FIELDS)
+            {
+                return Err(CrdtError::InvalidSnapshot(format!(
+                    "a block has at most {MAX_BLOCK_FIELDS} fields"
+                )));
+            }
+        }
+        let count = shown.len();
+        for (id, writes) in shown {
+            self.write_fields(&mut txn, id, writes);
+        }
+        Ok(count)
     }
 
     /// Removes several blocks in one transaction, as [`Self::remove_block`]
@@ -3942,6 +4200,7 @@ impl CrdtDocument {
         // What is tracked from here on is what the automations write.
         self.absorb_local_changes();
         let mut view: Option<EntriesView> = None;
+        let mut shown_types: Option<std::collections::HashMap<String, String>> = None;
         let mut runs = Vec::new();
         for (id, value) in self.automations().into_iter().take(MAX_AUTOMATIONS) {
             let Ok(automation) = self.parse_automation(&value) else {
@@ -3956,9 +4215,9 @@ impl CrdtDocument {
                 .any(planrs_automation::Handle::is_list_in_page);
             let (members, before) = if has_page_lists {
                 let view = view.get_or_insert_with(|| self.read_entries_view());
-                page_list_members(&automation, view, &changes.inside, |block| {
-                    self.is_page_checklist(block)
-                })
+                let types =
+                    shown_types.get_or_insert_with(|| self.shown_block_types(&self.doc.transact()));
+                page_list_members(&automation, view, &changes.inside, types)
             } else {
                 Default::default()
             };
@@ -4052,11 +4311,12 @@ impl CrdtDocument {
         }
         // What this copy's own writes changed stays theirs.
         self.absorb_local_changes();
+        let shown_types = self.shown_block_types(&self.doc.transact());
         let (members, _) = page_list_members(
             &automation,
             &self.read_entries_view(),
             &BTreeMap::new(),
-            |block| self.is_page_checklist(block),
+            &shown_types,
         );
         let (stored, previous) =
             self.automation_inputs(&automation, &LocalChanges::default(), [&members, &members])?;
@@ -4121,6 +4381,16 @@ impl CrdtDocument {
         // `whole_block` reads it (DR-0068 (h)): its field is no longer what
         // a run reads.
         let mut labelled = BTreeSet::new();
+        let mut block_types = if blocks.is_empty() && changes.fields.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            self.shown_block_types(&self.doc.transact())
+        };
+        for entry in changes.inside.values().flatten() {
+            block_types
+                .entry(entry.id.clone())
+                .or_insert_with(|| entry.block_type.clone());
+        }
         if !blocks.is_empty() {
             let txn = self.doc.transact();
             for (key, value) in self.fields.iter(&txn) {
@@ -4130,17 +4400,18 @@ impl CrdtDocument {
                 };
                 // A field of another kind than its block's type declares
                 // is not there (FR-AUTO-091).
+                let block_type = block_types.get(block).map(String::as_str);
                 if blocks.contains(block)
                     && let Some(value) = any_to_json(value)
                         .ok()
-                        .and_then(|value| automation_field_value(field, value))
+                        .and_then(|value| automation_field_value(block_type, field, value))
                 {
                     stored.insert(Location::field(block.to_owned(), field.to_owned()), value);
                 }
             }
             for (block, label) in root_labels(&txn) {
                 if blocks.contains(&block)
-                    && self.shown_block_type(&txn, &block).as_deref() == Some("entry")
+                    && block_types.get(&block).map(String::as_str) == Some("entry")
                 {
                     stored.insert(
                         Location::field(block.clone(), LABEL_FIELD.to_owned()),
@@ -4166,7 +4437,7 @@ impl CrdtDocument {
                     .and_then(|fields| fields.get(LABEL_FIELD))
                     .cloned()
                     .flatten()
-                    .and_then(|value| automation_field_value(LABEL_FIELD, value)),
+                    .and_then(|value| automation_field_value(Some("entry"), LABEL_FIELD, value)),
             };
             previous.insert(
                 Location::field(block.clone(), LABEL_FIELD.to_owned()),
@@ -4174,11 +4445,13 @@ impl CrdtDocument {
             );
         }
         for (block, fields) in &changes.fields {
+            let block_type = block_types.get(block).map(String::as_str);
             for (field, before) in fields {
                 // The label's field is not what a run reads of an entry
                 // labelled in the root, and a change of the root's label
                 // was told above.
-                if is_rich_text_field(field)
+                if block_type != Some("row")
+                    && is_rich_text_field(field)
                     && (labelled.contains(block) || changes.labels.contains_key(block))
                 {
                     continue;
@@ -4187,11 +4460,11 @@ impl CrdtDocument {
                     Location::field(block.clone(), field.clone()),
                     before
                         .clone()
-                        .and_then(|value| automation_field_value(field, value)),
+                        .and_then(|value| automation_field_value(block_type, field, value)),
                 );
             }
         }
-        keep_changed_labels(&stored, &mut previous);
+        keep_changed_labels(&stored, &mut previous, &block_types);
         Ok((stored, previous))
     }
 
@@ -4251,11 +4524,6 @@ impl CrdtDocument {
         page: &str,
     ) -> Result<BTreeMap<String, planrs_automation::Handle>, String> {
         let mut automation = planrs_automation::parse(value)?;
-        // A table's stored handles belong to the automation's own page,
-        // never to another page queried for its own properties (FR-AUTO-222).
-        if this != page {
-            automation.tables.clear();
-        }
         planrs_automation::resolve(&mut automation, page, &|node| {
             self.automation_lookup(this, page, node)
         });
@@ -4263,8 +4531,7 @@ impl CrdtDocument {
     }
 
     /// Reads a stored automation (DR-0062): one stored with rules resolved
-    /// against this page's values ([`Self::automation_lookup`]), a table's
-    /// from the handles the device stored with it.
+    /// against this page's values ([`Self::automation_lookup`]).
     pub fn parse_automation(&self, value: &Value) -> Result<planrs_automation::Automation, String> {
         if !planrs_automation::has_rules(value) {
             return planrs_automation::parse(value);
@@ -4284,14 +4551,76 @@ impl CrdtDocument {
         Ok(automation)
     }
 
+    /// Extracts a table's columns from its shown children (`blocks_inside`),
+    /// inferring `item_type` for `list` columns from `preferred_row` (if any)
+    /// or the first row cell that carries one (`FR-AUTO-223`).
+    fn columns_from_inside(
+        inside: &[Value],
+        preferred_row: Option<&str>,
+    ) -> Vec<planrs_automation::TableColumn> {
+        let rows: Vec<&serde_json::Map<String, Value>> = inside
+            .iter()
+            .filter_map(Value::as_object)
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("row"))
+            .collect();
+        let preferred = preferred_row.and_then(|row_id| {
+            rows.iter()
+                .copied()
+                .find(|row| row.get("id").and_then(Value::as_str) == Some(row_id))
+        });
+        let cell_item_type = |row: &serde_json::Map<String, Value>, col_id: &str| {
+            row.get(col_id)
+                .filter(|cell| cell.get("type").and_then(Value::as_str) == Some("list"))
+                .and_then(|cell| cell.get("item_type"))
+                .and_then(|kind| {
+                    serde_json::from_value::<planrs_automation::ValueType>(kind.clone()).ok()
+                })
+        };
+        inside
+            .iter()
+            .filter_map(Value::as_object)
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("column"))
+            .filter_map(|col| {
+                let id = col.get("id").and_then(Value::as_str)?.to_owned();
+                let name = col
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let col_type = col
+                    .get("columnType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("string");
+                let value_type = serde_json::from_value::<planrs_automation::ValueType>(
+                    Value::String(col_type.to_owned()),
+                )
+                .unwrap_or(planrs_automation::ValueType::String);
+                let item_type = if value_type == planrs_automation::ValueType::List {
+                    preferred
+                        .and_then(|row| cell_item_type(row, &id))
+                        .or_else(|| rows.iter().find_map(|row| cell_item_type(row, &id)))
+                } else {
+                    None
+                };
+                Some(planrs_automation::TableColumn {
+                    id,
+                    name,
+                    value_type,
+                    item_type,
+                })
+            })
+            .collect()
+    }
+
     /// What this document, the page `this`, holds of a value node of an
     /// automation of the page `page` (DR-0070 decision 4, DR-0074 package
-    /// E4a): a property by its id, typed from what it holds; on the
-    /// automation's own page also a checklist, an entry, or an entry's
-    /// field (DR-0066), and a table told as one, whose values the device
-    /// resolves ([`planrs_automation::Lookup::Table`]). Another page's
-    /// property on the automation's own page is [`planrs_automation::Lookup::Unloaded`]
-    /// (`FR-AUTO-222`); another page's blocks or entries are never read here
+    /// E4a, DR-0060 stage 3, `FR-AUTO-223`): a property by its id, typed
+    /// from what it holds; on the automation's own page also a checklist,
+    /// an entry, an entry's field (DR-0066), or a table, a row, or a cell
+    /// resolved natively from the page's shown `column` and `row` blocks.
+    /// Another page's property on the automation's own page is
+    /// [`planrs_automation::Lookup::Unloaded`] (`FR-AUTO-222`); another
+    /// page's blocks, entries, rows, or cells are never read here
     /// (`FR-AUTO-044`, [`planrs_automation::Lookup::Gone`]).
     pub fn automation_lookup(
         &self,
@@ -4325,11 +4654,15 @@ impl CrdtDocument {
                     ))
                 }),
             ValueAt::Block { block } if own => {
-                let txn = self.doc.transact();
-                match self.shown_block_type(&txn, block).as_deref() {
+                let kind = self.shown_block_type(&self.doc.transact(), block);
+                match kind.as_deref() {
                     Some("checklist") => Lookup::Found(planrs_automation::checklist_handle(block)),
                     Some("entry") => Lookup::Found(planrs_automation::entry_handle(block)),
-                    Some("table") => Lookup::Table,
+                    Some("table") => {
+                        let inside = self.blocks_inside(block).unwrap_or_default();
+                        let columns = Self::columns_from_inside(&inside, None);
+                        Lookup::Found(planrs_automation::table_handle(block, &columns))
+                    }
                     _ => Lookup::Gone,
                 }
             }
@@ -4342,22 +4675,62 @@ impl CrdtDocument {
                     Lookup::Gone
                 }
             }
-            ValueAt::Row { .. } | ValueAt::Cell { .. } => Lookup::Table,
-            ValueAt::Block { .. } | ValueAt::Field { .. } => Lookup::Gone,
+            ValueAt::Row { block, row } if own => {
+                if self
+                    .shown_block_type(&self.doc.transact(), block)
+                    .as_deref()
+                    != Some("table")
+                {
+                    return Lookup::Gone;
+                }
+                let inside = self.blocks_inside(block).unwrap_or_default();
+                let has_row = inside.iter().any(|child| {
+                    page_block_id(child) == Some(row.as_str())
+                        && child.get("type").and_then(Value::as_str) == Some("row")
+                });
+                if !has_row {
+                    return Lookup::Gone;
+                }
+                let columns = Self::columns_from_inside(&inside, Some(row));
+                Lookup::Found(planrs_automation::table_row_handle(row, &columns))
+            }
+            ValueAt::Cell { block, row, column } if own => {
+                if self
+                    .shown_block_type(&self.doc.transact(), block)
+                    .as_deref()
+                    != Some("table")
+                {
+                    return Lookup::Gone;
+                }
+                let inside = self.blocks_inside(block).unwrap_or_default();
+                let has_row = inside.iter().any(|child| {
+                    page_block_id(child) == Some(row.as_str())
+                        && child.get("type").and_then(Value::as_str) == Some("row")
+                });
+                if !has_row {
+                    return Lookup::Gone;
+                }
+                let columns = Self::columns_from_inside(&inside, Some(row));
+                columns
+                    .into_iter()
+                    .find(|col| col.id == *column)
+                    .map_or(Lookup::Gone, |col| {
+                        Lookup::Found(planrs_automation::table_cell_handle(row, &col))
+                    })
+            }
+            ValueAt::Block { .. }
+            | ValueAt::Field { .. }
+            | ValueAt::Row { .. }
+            | ValueAt::Cell { .. } => Lookup::Gone,
         }
     }
 
-    /// Whether the page shows the block `id` as a checklist.
-    fn is_page_checklist(&self, id: &str) -> bool {
-        let txn = self.doc.transact();
-        self.shown_block_type(&txn, id).as_deref() == Some("checklist")
-    }
-
     /// Why `automation` cannot read a block of the page it names, or `None`
-    /// (FR-AUTO-081, FR-AUTO-090): a list of the page whose block the page
-    /// no longer shows or is no checklist, or an entry whose block is gone
-    /// or no entry inside a checklist of the page. A view only points at a
-    /// block of another page: nothing reads or writes through it.
+    /// (FR-AUTO-081, FR-AUTO-090, FR-AUTO-223): a list of the page whose
+    /// block the page no longer shows or is neither the checklist nor table
+    /// expected, or an entry/row whose block is gone or not inside a
+    /// checklist/table of the page. A view only points at a block of another
+    /// page: nothing reads or writes through it.
     fn misnamed_block(&self, automation: &planrs_automation::Automation) -> Option<String> {
         use planrs_automation::Handle;
         // A variable of one stored with WHEN, IF, and THEN is named as
@@ -4374,38 +4747,42 @@ impl CrdtDocument {
                 .unwrap_or(variable)
                 .to_owned()
         };
-        {
-            let txn = self.doc.transact();
-            for (variable, handle) in &automation.context {
-                let Handle::List {
-                    block,
-                    in_page: true,
-                    ..
-                } = handle
-                else {
-                    continue;
-                };
-                match self.shown_block_type(&txn, block.trim()).as_deref() {
-                    Some("checklist") => {}
-                    None => {
-                        let list = label(variable, handle);
-                        return Some(format!("its list ‘{list}’ is no longer on this page"));
-                    }
-                    Some(_) => {
-                        let list = label(variable, handle);
-                        return Some(format!("its list ‘{list}’ names no checklist of this page"));
-                    }
+        let shown_types = self.shown_block_types(&self.doc.transact());
+        for (variable, handle) in &automation.context {
+            let Handle::List {
+                block,
+                in_page: true,
+                ..
+            } = handle
+            else {
+                continue;
+            };
+            let is_table = handle.source_kind() == Some("table");
+            let expected = if is_table { "table" } else { "checklist" };
+            match shown_types.get(block.trim()).map(String::as_str) {
+                Some(kind) if kind == expected => {}
+                None => {
+                    let list = label(variable, handle);
+                    return Some(format!("its list ‘{list}’ is no longer on this page"));
+                }
+                Some(_) => {
+                    let list = label(variable, handle);
+                    return Some(format!(
+                        "its list ‘{list}’ names no {expected} of this page"
+                    ));
                 }
             }
         }
-        let entries: Vec<(&str, &Handle, String)> = automation
+        let entries: Vec<(&str, &Handle, bool, String)> = automation
             .context
             .iter()
             .flat_map(|(variable, handle)| {
+                let row_handle = matches!(handle.source_kind(), Some("row" | "cell"));
                 handle.slots().into_iter().filter_map(move |(_, slot)| {
+                    let is_row = row_handle || slot.is_typed_cell();
                     slot.location()
                         .block
-                        .map(|block| (variable.as_str(), handle, block))
+                        .map(|block| (variable.as_str(), handle, is_row, block))
                 })
             })
             .collect();
@@ -4413,11 +4790,10 @@ impl CrdtDocument {
             return None;
         }
         let view = self.read_entries_view();
-        let txn = self.doc.transact();
         let in_checklists: BTreeSet<&str> = view
             .iter()
             .filter(|(parent, _)| {
-                self.shown_block_type(&txn, parent).as_deref() == Some("checklist")
+                shown_types.get(parent.as_str()).map(String::as_str) == Some("checklist")
             })
             .flat_map(|(_, entries)| {
                 entries
@@ -4426,12 +4802,35 @@ impl CrdtDocument {
                     .map(|entry| entry.id.as_str())
             })
             .collect();
-        let (variable, handle, block) = entries
-            .into_iter()
-            .find(|(_, _, block)| !in_checklists.contains(block.as_str()))?;
+        let in_tables: BTreeSet<&str> = view
+            .iter()
+            .filter(|(parent, _)| {
+                shown_types.get(parent.as_str()).map(String::as_str) == Some("table")
+            })
+            .flat_map(|(_, entries)| {
+                entries
+                    .iter()
+                    .filter(|entry| entry.block_type == "row")
+                    .map(|entry| entry.id.as_str())
+            })
+            .collect();
+        let (variable, handle, is_row, block) =
+            entries.into_iter().find(|(_, _, is_row, block)| {
+                if *is_row {
+                    !in_tables.contains(block.as_str())
+                } else {
+                    !in_checklists.contains(block.as_str())
+                }
+            })?;
         let entry = label(variable, handle);
-        Some(if self.shown_block_type(&txn, &block).is_none() {
-            format!("its entry ‘{entry}’ is no longer on this page")
+        Some(if !shown_types.contains_key(&block) {
+            if is_row {
+                format!("its row ‘{entry}’ is no longer on this page")
+            } else {
+                format!("its entry ‘{entry}’ is no longer on this page")
+            }
+        } else if is_row {
+            format!("its row ‘{entry}’ names no row of a table of this page")
         } else {
             format!("its entry ‘{entry}’ names no entry of a checklist of this page")
         })
@@ -4579,6 +4978,7 @@ impl CrdtDocument {
             Property(&'a str, Option<Any>),
             ById(property_ids::WriteById, Option<Any>),
             Field(String, Any),
+            RemoveField(String),
             /// Plain text over an entry's label in the labels root: the
             /// entry's id and the text.
             Label(String, String),
@@ -4592,6 +4992,12 @@ impl CrdtDocument {
         let mut run = property_ids::ByIdRun::default();
         {
             let txn = self.doc.transact();
+            let shown_types = if writes.iter().any(|write| write.block.is_some()) {
+                self.shown_block_types(&txn)
+            } else {
+                std::collections::HashMap::new()
+            };
+            let mut row_tables = None;
             for write in writes {
                 let name = write.property.trim();
                 match (&write.document, &write.block) {
@@ -4606,11 +5012,70 @@ impl CrdtDocument {
                         ));
                     }
                     (None, Some(block)) => {
-                        let Some(block_type) = self.shown_block_type(&txn, block) else {
+                        let Some(block_type) = shown_types.get(block.as_str()).map(String::as_str)
+                        else {
                             return Err(refused(format!(
                                 "'{name}' is a field of a block the page no longer shows"
                             )));
                         };
+                        if block_type == "row" {
+                            // FR-AUTO-224: verify the row lies inside a shown
+                            // table and `name` is a shown column inside that
+                            // same table; allow clearing via `None`/`null`.
+                            let (parents, table_columns) = row_tables.get_or_insert_with(|| {
+                                let ids: std::collections::HashSet<&str> =
+                                    shown_types.keys().map(String::as_str).collect();
+                                let parents = self.shown_block_parents(&txn, &ids);
+                                let mut columns: std::collections::HashMap<
+                                    String,
+                                    std::collections::HashSet<String>,
+                                > = std::collections::HashMap::new();
+                                for (child, parent) in &parents {
+                                    if shown_types.get(child.as_str()).map(String::as_str)
+                                        == Some("column")
+                                        && shown_types.get(parent.as_str()).map(String::as_str)
+                                            == Some("table")
+                                    {
+                                        columns
+                                            .entry(parent.clone())
+                                            .or_default()
+                                            .insert(child.clone());
+                                    }
+                                }
+                                (parents, columns)
+                            });
+                            let Some(table_id) = parents.get(block.as_str()).filter(|parent| {
+                                shown_types.get(parent.as_str()).map(String::as_str)
+                                    == Some("table")
+                            }) else {
+                                return Err(refused(format!(
+                                    "'{name}' is a field of a row not in a table of this page"
+                                )));
+                            };
+                            let has_column = table_columns
+                                .get(table_id.as_str())
+                                .is_some_and(|columns| columns.contains(name));
+                            if !has_column {
+                                return Err(refused(format!(
+                                    "'{name}' is no column of this row's table"
+                                )));
+                            }
+                            match &write.value {
+                                None => {
+                                    planned.push(Planned::RemoveField(field_key(block, name)));
+                                }
+                                Some(value) => match field_write(name, value)? {
+                                    (field, Some(any)) => {
+                                        planned.push(Planned::Field(field_key(block, &field), any));
+                                    }
+                                    (field, None) => {
+                                        planned
+                                            .push(Planned::RemoveField(field_key(block, &field)));
+                                    }
+                                },
+                            }
+                            continue;
+                        }
                         let Some(value) = &write.value else {
                             return Err(refused(format!(
                                 "'{name}' is a field of a block, which is set, never removed"
@@ -4650,7 +5115,7 @@ impl CrdtDocument {
                         // The kind the block's type declares is the
                         // automation's to keep (FR-AUTO-084); the document
                         // takes any (FR-COLLAB-038).
-                        let Some(kind) = field_kind(&block_type, name) else {
+                        let Some(kind) = field_kind(block_type, name) else {
                             return Err(CrdtError::InvalidSnapshot(format!(
                                 "'{name}' is no field of a block of type '{block_type}'"
                             )));
@@ -4717,6 +5182,7 @@ impl CrdtDocument {
                     Planned::Property(name, None) => self.properties.remove(txn, name).is_some(),
                     Planned::ById(write, value) => self.write_by_id(txn, write, value),
                     Planned::Field(key, value) => self.fields.try_update(txn, key, value),
+                    Planned::RemoveField(key) => self.fields.remove(txn, &key).is_some(),
                     Planned::Label(block, text) => {
                         write_label_plain(txn, &block, &text)?;
                         // The label lives in one place (FR-CHECK-081).
@@ -5994,7 +6460,7 @@ fn any_to_json(value: Any) -> Result<Value, CrdtError> {
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use super::{CrdtDocument, SetSection, automation_field_value, keep_changed_labels};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, HashMap};
     use wasm_bindgen::prelude::*;
 
     #[wasm_bindgen]
@@ -6480,6 +6946,30 @@ mod wasm {
         ) -> Result<Vec<u8>, JsValue> {
             self.document
                 .set_block_fields(id, &serde_json::from_str(fields_json).map_err(js_error)?)
+                .map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// Sets fields across several shown blocks in one update
+        /// (FR-COLLAB-084): `updates_json` is a JSON array of
+        /// `{ id, fields }` objects (`null` removes a field). Every field
+        /// write is validated before anything is written; unshown blocks are
+        /// skipped.
+        #[wasm_bindgen(js_name = setBlocksFields)]
+        pub fn set_blocks_fields(&mut self, updates_json: &str) -> Result<Vec<u8>, JsValue> {
+            #[derive(serde::Deserialize)]
+            struct BlockFieldsUpdate {
+                id: String,
+                fields: BTreeMap<String, serde_json::Value>,
+            }
+            let updates: Vec<(String, BTreeMap<String, serde_json::Value>)> =
+                serde_json::from_str::<Vec<BlockFieldsUpdate>>(updates_json)
+                    .map_err(js_error)?
+                    .into_iter()
+                    .map(|update| (update.id, update.fields))
+                    .collect();
+            self.document
+                .set_blocks_fields(&updates)
                 .map_err(js_error)?;
             self.take_update()
         }
@@ -7002,13 +7492,56 @@ mod wasm {
             .map_err(|error| JsValue::from_str(&error))?;
         let labels: BTreeMap<String, String> =
             serde_json::from_str(labels_json).map_err(js_error)?;
+        let members: planrs_automation::Members =
+            serde_json::from_str(members_json).map_err(js_error)?;
+        let before: planrs_automation::Members =
+            serde_json::from_str(members_before_json).map_err(js_error)?;
+        let mut block_types: HashMap<String, String> = HashMap::new();
+        for (handle_name, handle) in &automation.context {
+            match handle {
+                planrs_automation::Handle::Property {
+                    block: Some(id), ..
+                } if handle.source_kind() == Some("cell") => {
+                    block_types.insert(id.clone(), "row".to_owned());
+                }
+                planrs_automation::Handle::Object { fields, .. }
+                    if handle.source_kind() == Some("row") =>
+                {
+                    for slot in fields.values() {
+                        if let Some(id) = &slot.block {
+                            block_types.insert(id.clone(), "row".to_owned());
+                        }
+                    }
+                }
+                planrs_automation::Handle::List { .. } if handle.source_kind() == Some("table") => {
+                    for list in [members.get(handle_name), before.get(handle_name)]
+                        .into_iter()
+                        .flatten()
+                    {
+                        for row in list {
+                            for slot in row.values() {
+                                if let Some(id) = &slot.block {
+                                    block_types.insert(id.clone(), "row".to_owned());
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         let stored: Vec<Stored> = serde_json::from_str(stored_json).map_err(js_error)?;
         let mut values = BTreeMap::new();
         let mut previous = BTreeMap::new();
         for entry in stored {
-            // A block's field as a run reads it: an entry's label as text.
+            // A block's field as a run reads it: an entry's label as text;
+            // a table row's typed cell untouched.
+            let block_type = entry
+                .block
+                .as_deref()
+                .and_then(|id| block_types.get(id).map(String::as_str));
             let read = |value: serde_json::Value| match &entry.block {
-                Some(_) => automation_field_value(&entry.property, value)
+                Some(_) => automation_field_value(block_type, &entry.property, value)
                     .unwrap_or(serde_json::Value::Null),
                 None => value,
             };
@@ -7025,11 +7558,7 @@ mod wasm {
                 values.insert(location, value);
             }
         }
-        keep_changed_labels(&values, &mut previous);
-        let members: planrs_automation::Members =
-            serde_json::from_str(members_json).map_err(js_error)?;
-        let before: planrs_automation::Members =
-            serde_json::from_str(members_before_json).map_err(js_error)?;
+        keep_changed_labels(&values, &mut previous, &block_types);
         let fired: serde_json::Value = serde_json::from_str(fired_json).map_err(js_error)?;
         let scheduled = fired.get("kind").and_then(serde_json::Value::as_str) == Some("schedule");
         let fired = if scheduled {
@@ -12062,16 +12591,30 @@ mod tests {
             assert_eq!(rich_text_to_plain(&plain_to_rich_text(text)), text);
         }
         assert_eq!(
-            automation_field_value("label", json!("<b>x</b>")),
+            automation_field_value(Some("entry"), "label", json!("<b>x</b>")),
             Some(json!("x"))
         );
         // FR-AUTO-091: a tick holding text is not there; a field no entry
-        // declares is read as stored.
-        assert_eq!(automation_field_value("checked", json!("<b>x</b>")), None);
-        assert_eq!(automation_field_value("label", json!(3)), None);
+        // declares is read as stored; a row block never applies entry rules.
         assert_eq!(
-            automation_field_value("note", json!("<b>x</b>")),
+            automation_field_value(Some("entry"), "checked", json!("<b>x</b>")),
+            None
+        );
+        assert_eq!(
+            automation_field_value(Some("entry"), "label", json!(3)),
+            None
+        );
+        assert_eq!(
+            automation_field_value(Some("entry"), "note", json!("<b>x</b>")),
             Some(json!("<b>x</b>"))
+        );
+        assert_eq!(
+            automation_field_value(
+                Some("row"),
+                "label",
+                json!({ "type": "string", "value": "<b>x</b>" })
+            ),
+            Some(json!({ "type": "string", "value": "<b>x</b>" }))
         );
     }
 
@@ -14089,5 +14632,1356 @@ mod tests {
         });
         device.merge_trusted_update(&update).unwrap();
         assert!(device.mentioned_members().contains("ann"));
+    }
+
+    /// Helper: builds a page with one table block, given columns `(id, name,
+    /// column_type)`, and given rows `(id, cells_object)`.
+    fn table_device(
+        page_id: &str,
+        table_id: &str,
+        columns: &[(&str, &str, &str)],
+        rows: &[(&str, serde_json::Map<String, Value>)],
+    ) -> CrdtDocument {
+        let mut doc = CrdtDocument::new();
+        doc.set_page_id(page_id);
+        doc.declare_page(page_id).unwrap();
+        let mut blocks = vec![NewBlock {
+            block: json!({ "id": table_id, "type": "table" }),
+            parent: None,
+            before: None,
+            label: None,
+        }];
+        for (id, name, col_type) in columns {
+            blocks.push(NewBlock {
+                block: json!({
+                    "id": id,
+                    "type": "column",
+                    "name": name,
+                    "columnType": col_type,
+                }),
+                parent: Some(table_id.to_owned()),
+                before: None,
+                label: None,
+            });
+        }
+        for (id, cells) in rows {
+            let mut obj = serde_json::Map::new();
+            obj.insert("id".to_owned(), json!(id));
+            obj.insert("type".to_owned(), json!("row"));
+            for (k, v) in cells {
+                obj.insert(k.clone(), v.clone());
+            }
+            blocks.push(NewBlock {
+                block: Value::Object(obj),
+                parent: Some(table_id.to_owned()),
+                before: None,
+                label: None,
+            });
+        }
+        doc.add_blocks(&blocks).unwrap();
+        doc.enable_update_recording();
+        let _ = doc.take_recorded_update();
+        let _ = doc.take_local_changes();
+        doc
+    }
+
+    // FR-COLLAB-080: `column` blocks declare `name` and `columnType` string
+    // fields (zero `""`, never `type`); malformed values read tolerantly,
+    // record copies are ignored, retyping drops them, and concurrent rename +
+    // retype + reorder merge cleanly.
+    #[test]
+    fn table_column_blocks_declare_name_and_column_type_and_merge_concurrent_edits() {
+        const PAGE: &str = "0190a000-0000-7000-8000-000000000001";
+        let mut a = table_device(
+            PAGE,
+            "t1",
+            &[("c1", "Title", "string"), ("c2", "Count", "integer")],
+            &[],
+        );
+        // Declared fields live in `map:fields`, not in `map:blocks`.
+        {
+            let txn = a.doc.transact();
+            let Some(yrs::Out::Any(Any::Map(rec))) = a.page_blocks.get(&txn, "c1") else {
+                panic!("column record missing");
+            };
+            assert_eq!(rec.get("type"), Some(&Any::String("column".into())));
+            assert!(rec.get("name").is_none());
+            assert!(rec.get("columnType").is_none());
+            assert_eq!(
+                a.fields.get(&txn, "c1|name"),
+                Some(yrs::Out::Any(Any::String("Title".into())))
+            );
+            assert_eq!(
+                a.fields.get(&txn, "c1|columnType"),
+                Some(yrs::Out::Any(Any::String("string".into())))
+            );
+        }
+
+        // Concurrent rename (A) + columnType change (B) + column reorder (C) all merge.
+        let base_state = a.encode_state();
+        let mut b = CrdtDocument::restore(&base_state, &[]).unwrap();
+        b.enable_update_recording();
+        let mut c = CrdtDocument::restore(&base_state, &[]).unwrap();
+        c.enable_update_recording();
+
+        a.set_block_fields("c1", &json!({ "name": "Summary" }))
+            .unwrap();
+        let up_a = a.take_recorded_update().unwrap();
+
+        b.set_block_fields("c1", &json!({ "columnType": "url" }))
+            .unwrap();
+        let up_b = b.take_recorded_update().unwrap();
+
+        c.move_blocks(&["c2".to_owned()], Some("t1"), Some("c1"))
+            .unwrap();
+        let up_c = c.take_recorded_update().unwrap();
+
+        a.merge_trusted_update(&up_b).unwrap();
+        a.merge_trusted_update(&up_c).unwrap();
+        b.merge_trusted_update(&up_a).unwrap();
+        b.merge_trusted_update(&up_c).unwrap();
+        c.merge_trusted_update(&up_a).unwrap();
+        c.merge_trusted_update(&up_b).unwrap();
+        let inside = a.blocks_inside("t1").unwrap();
+        assert_eq!(inside, b.blocks_inside("t1").unwrap());
+        assert_eq!(inside, c.blocks_inside("t1").unwrap());
+        assert_eq!(inside.len(), 2);
+        assert_eq!(inside[0]["id"], "c2");
+        assert_eq!(inside[1]["id"], "c1");
+        assert_eq!(inside[1]["type"], "column");
+        assert_eq!(inside[1]["name"], "Summary");
+        assert_eq!(inside[1]["columnType"], "url");
+
+        // Tolerant reading (FR-COLLAB-040, FR-COLLAB-041): malformed field
+        // kinds zero to `""` and record copies of `name`/`columnType` are ignored.
+        {
+            let mut txn = a.doc.transact_mut();
+            a.fields.insert(&mut txn, "c1|name", Any::from(123_i64));
+            a.fields.insert(&mut txn, "c1|columnType", Any::Bool(true));
+            a.page_blocks.insert(
+                &mut txn,
+                "c1",
+                json_to_any(&json!({
+                    "id": "c1",
+                    "type": "column",
+                    "name": "Shadow",
+                    "columnType": "integer"
+                }))
+                .unwrap(),
+            );
+        }
+        let col = a.block("c1").unwrap().unwrap();
+        assert_eq!(col["type"], "column");
+        assert_eq!(col["name"], "");
+        assert_eq!(col["columnType"], "");
+
+        // Retyping a column drops `name` and `columnType` (FR-COLLAB-042).
+        a.patch_block("c2", &json!({ "type": "text", "value": "hi" }))
+            .unwrap();
+        let txn = a.doc.transact();
+        assert!(a.fields.get(&txn, "c2|name").is_none());
+        assert!(a.fields.get(&txn, "c2|columnType").is_none());
+    }
+
+    // FR-COLLAB-081: `row` blocks store cell values solely in `map:fields`
+    // (add_blocks & patch_block route non-id/type/parent keys into map:fields,
+    // skipping null on add and removing on patch; extra record keys are stripped).
+    #[test]
+    fn table_row_blocks_keep_cells_solely_in_fields() {
+        const PAGE: &str = "0190a000-0000-7000-8000-000000000001";
+        let mut cells = serde_json::Map::new();
+        cells.insert(
+            "c1".to_owned(),
+            json!({ "type": "string", "value": "Alpha" }),
+        );
+        cells.insert("c2".to_owned(), Value::Null);
+        let mut a = table_device(
+            PAGE,
+            "t1",
+            &[("c1", "Name", "string"), ("c2", "Qty", "integer")],
+            &[("r1", cells)],
+        );
+
+        // `map:blocks` holds ONLY `id` and `type`; `c2: null` wrote no field.
+        {
+            let txn = a.doc.transact();
+            let Some(yrs::Out::Any(Any::Map(rec))) = a.page_blocks.get(&txn, "r1") else {
+                panic!("row record missing");
+            };
+            assert_eq!(rec.len(), 2, "{rec:?}");
+            assert_eq!(rec.get("id"), Some(&Any::String("r1".into())));
+            assert_eq!(rec.get("type"), Some(&Any::String("row".into())));
+            assert!(a.fields.get(&txn, "r1|c1").is_some());
+            assert!(a.fields.get(&txn, "r1|c2").is_none());
+        }
+
+        // `patch_block` routes cell writes into `map:fields` and removes on `null`.
+        assert!(
+            a.patch_block(
+                "r1",
+                &json!({
+                    "c1": null,
+                    "c2": { "type": "integer", "value": 9 }
+                })
+            )
+            .unwrap()
+        );
+        let row = a.block("r1").unwrap().unwrap();
+        assert!(row.get("c1").is_none());
+        assert_eq!(row["c2"], json!({ "type": "integer", "value": 9 }));
+
+        // Extra keys stuffed directly in `map:blocks` (even `value` or `c2`)
+        // are ignored; `map:fields` is the single source of truth (FR-COLLAB-041).
+        {
+            let mut txn = a.doc.transact_mut();
+            a.page_blocks.insert(
+                &mut txn,
+                "r1",
+                json_to_any(&json!({
+                    "id": "r1",
+                    "type": "row",
+                    "value": "bogus",
+                    "table": "bogus",
+                    "c2": "shadow"
+                }))
+                .unwrap(),
+            );
+        }
+        let row = a.block("r1").unwrap().unwrap();
+        assert!(row.get("value").is_none());
+        assert!(row.get("table").is_none());
+        assert_eq!(row["c2"], json!({ "type": "integer", "value": 9 }));
+        assert_eq!(row["parent"], "t1");
+
+        // Concurrent edits to two columns of one row merge cleanly.
+        let mut b = CrdtDocument::restore(&a.encode_state(), &[]).unwrap();
+        b.enable_update_recording();
+        let _ = a.take_recorded_update();
+        a.set_block_fields(
+            "r1",
+            &json!({ "c1": { "type": "string", "value": "Beta" } }),
+        )
+        .unwrap();
+        let up_a = a.take_recorded_update().unwrap();
+        b.set_block_fields("r1", &json!({ "c2": { "type": "integer", "value": 42 } }))
+            .unwrap();
+        let up_b = b.take_recorded_update().unwrap();
+        a.merge_trusted_update(&up_b).unwrap();
+        b.merge_trusted_update(&up_a).unwrap();
+        assert_eq!(a.block("r1").unwrap(), b.block("r1").unwrap());
+        let merged = a.block("r1").unwrap().unwrap();
+        assert_eq!(merged["c1"], json!({ "type": "string", "value": "Beta" }));
+        assert_eq!(merged["c2"], json!({ "type": "integer", "value": 42 }));
+    }
+
+    // FR-COLLAB-082: retyping a `row` block removes all its existing fields
+    // in `map:fields` in the same transaction (both via `patch_block` and
+    // `set_block`/`store_block`).
+    #[test]
+    fn retyping_a_row_block_drops_all_existing_fields() {
+        const PAGE: &str = "0190a000-0000-7000-8000-000000000002";
+        let mut r1_cells = serde_json::Map::new();
+        r1_cells.insert("c1".to_owned(), json!({ "type": "string", "value": "A" }));
+        r1_cells.insert("name".to_owned(), json!({ "type": "string", "value": "B" }));
+        let mut r2_cells = serde_json::Map::new();
+        r2_cells.insert("c1".to_owned(), json!({ "type": "integer", "value": 7 }));
+        r2_cells.insert(
+            "value".to_owned(),
+            json!({ "type": "string", "value": "Z" }),
+        );
+        let mut doc = table_device(
+            PAGE,
+            "t1",
+            &[("c1", "Col", "string")],
+            &[("r1", r1_cells), ("r2", r2_cells)],
+        );
+
+        // Retype r1 via `patch_block` to `column` (without specifying `name`).
+        doc.patch_block("r1", &json!({ "type": "column" })).unwrap();
+        {
+            let txn = doc.doc.transact();
+            assert!(doc.fields.get(&txn, "r1|c1").is_none());
+            assert!(doc.fields.get(&txn, "r1|name").is_none());
+        }
+
+        // Retype r2 via `patch_block` to `text` specifying `value` (record key,
+        // NOT a field in `map:fields`) — old `r2|value` field must still be dropped.
+        doc.patch_block("r2", &json!({ "type": "text", "value": "plain" }))
+            .unwrap();
+        {
+            let txn = doc.doc.transact();
+            assert!(doc.fields.get(&txn, "r2|c1").is_none());
+            assert!(doc.fields.get(&txn, "r2|value").is_none());
+        }
+        let r2 = doc.block("r2").unwrap().unwrap();
+        assert_eq!(r2["type"], "text");
+        assert_eq!(r2["value"], "plain");
+
+        // Also retype a row via `set_block` (`store_block`).
+        doc.add_block(
+            &json!({ "id": "r3", "type": "row", "c1": { "type": "string", "value": "C" } }),
+            None,
+            Some("t1"),
+        )
+        .unwrap();
+        doc.set_block(
+            &json!({ "id": "r3", "type": "entry", "checked": true }),
+            None,
+        )
+        .unwrap();
+        let txn = doc.doc.transact();
+        assert!(doc.fields.get(&txn, "r3|c1").is_none());
+        assert_eq!(
+            doc.fields.get(&txn, "r3|checked"),
+            Some(yrs::Out::Any(Any::Bool(true)))
+        );
+    }
+
+    // FR-COLLAB-083: removing a `column` block whose parent table remains
+    // atomically deletes `<siblingRowId>|<colId>` across every sibling `row` in
+    // that parent table (cleaning mentions), while leaving other tables untouched.
+    #[test]
+    fn removing_a_column_block_cleans_sibling_row_cells_and_mentions_atomically() {
+        const PAGE: &str = "0190a000-0000-7000-8000-000000000002";
+        let mut r1 = serde_json::Map::new();
+        r1.insert(
+            "c1".to_owned(),
+            json!({ "type": "string", "value": "Keep" }),
+        );
+        r1.insert(
+            "c2".to_owned(),
+            json!({ "type": "user", "value": { "$user": "user-ann" } }),
+        );
+        let mut r2 = serde_json::Map::new();
+        r2.insert(
+            "c1".to_owned(),
+            json!({ "type": "string", "value": "Keep2" }),
+        );
+        r2.insert(
+            "c2".to_owned(),
+            json!({ "type": "user", "value": { "$user": "user-bob" } }),
+        );
+        let mut doc = table_device(
+            PAGE,
+            "t1",
+            &[("c1", "Name", "string"), ("c2", "Owner", "user")],
+            &[("r1", r1), ("r2", r2)],
+        );
+        // Add a second table `t2` with a row carrying a field also named `c2`.
+        doc.add_blocks(&[
+            NewBlock {
+                block: json!({ "id": "t2", "type": "table" }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({ "id": "t2r1", "type": "row", "c2": { "type": "user", "value": { "$user": "user-keep" } } }),
+                parent: Some("t2".to_owned()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+        assert!(doc.mentioned_members().contains("user-ann"));
+        assert!(doc.mentioned_members().contains("user-bob"));
+        assert!(doc.mentioned_members().contains("user-keep"));
+
+        let _ = doc.take_recorded_update();
+        let before = recorded(&doc);
+        assert_eq!(doc.remove_block_trees(&["c2".to_owned()]).unwrap(), 1);
+        assert_eq!(recorded(&doc), before + 1, "one atomic update");
+
+        {
+            let txn = doc.doc.transact();
+            assert!(doc.fields.get(&txn, "c2|name").is_none());
+            assert!(doc.fields.get(&txn, "r1|c2").is_none());
+            assert!(doc.fields.get(&txn, "r2|c2").is_none());
+            assert!(doc.fields.get(&txn, "r1|c1").is_some());
+            assert!(doc.fields.get(&txn, "r2|c1").is_some());
+            // Other table's row is completely untouched!
+            assert!(doc.fields.get(&txn, "t2r1|c2").is_some());
+        }
+        let mentions = doc.mentioned_members();
+        assert!(!mentions.contains("user-ann"));
+        assert!(!mentions.contains("user-bob"));
+        assert!(mentions.contains("user-keep"));
+
+        // Deleting the whole table removes all columns, rows, and fields cleanly.
+        doc.remove_block_trees(&["t1".to_owned()]).unwrap();
+        let txn = doc.doc.transact();
+        assert!(doc.fields.get(&txn, "r1|c1").is_none());
+        assert!(doc.fields.get(&txn, "r2|c1").is_none());
+        assert!(doc.fields.get(&txn, "t2r1|c2").is_some());
+    }
+
+    // FR-COLLAB-084: `set_blocks_fields` validates every field write upfront
+    // (writing nothing on any error) and applies all changes across shown
+    // blocks in one single transaction/update.
+    #[test]
+    fn set_blocks_fields_updates_multiple_blocks_atomically_and_rejects_invalid_writes() {
+        const PAGE: &str = "0190a000-0000-7000-8000-000000000003";
+        let mut r1 = serde_json::Map::new();
+        r1.insert("c1".to_owned(), json!({ "type": "string", "value": "10" }));
+        let mut r2 = serde_json::Map::new();
+        r2.insert("c1".to_owned(), json!({ "type": "string", "value": "bad" }));
+        let mut doc = table_device(
+            PAGE,
+            "t1",
+            &[("c1", "Amount", "string")],
+            &[("r1", r1), ("r2", r2)],
+        );
+
+        // Invalid write on the second block leaves the first block untouched.
+        let state_before = doc.state_vector();
+        let bad_updates = vec![
+            (
+                "r1".to_owned(),
+                BTreeMap::from([("c1".to_owned(), json!({ "type": "integer", "value": 10 }))]),
+            ),
+            (
+                "r2".to_owned(),
+                BTreeMap::from([(String::new(), json!({ "type": "integer", "value": 1 }))]),
+            ),
+        ];
+        assert!(doc.set_blocks_fields(&bad_updates).is_err());
+        assert_eq!(doc.state_vector(), state_before);
+
+        // Unsafe JS integer is rejected with nothing written.
+        let unsafe_int = vec![
+            (
+                "r1".to_owned(),
+                BTreeMap::from([("c1".to_owned(), json!({ "type": "integer", "value": 10 }))]),
+            ),
+            (
+                "r2".to_owned(),
+                BTreeMap::from([(
+                    "c1".to_owned(),
+                    json!({ "type": "integer", "value": 9_007_199_254_740_993_i64 }),
+                )]),
+            ),
+        ];
+        assert!(doc.set_blocks_fields(&unsafe_int).is_err());
+        assert_eq!(doc.state_vector(), state_before);
+
+        // Exceeding `MAX_FIELD_BYTES` is rejected with nothing written.
+        let oversized = vec![(
+            "r1".to_owned(),
+            BTreeMap::from([("c1".to_owned(), json!("x".repeat(MAX_FIELD_BYTES + 1)))]),
+        )];
+        assert!(doc.set_blocks_fields(&oversized).is_err());
+        assert_eq!(doc.state_vector(), state_before);
+
+        // Exceeding `MAX_BLOCK_FIELDS` is rejected with nothing written.
+        let too_many: BTreeMap<String, Value> = (0..=MAX_BLOCK_FIELDS)
+            .map(|i| (format!("f{i}"), json!(1)))
+            .collect();
+        assert!(
+            doc.set_blocks_fields(&[("r1".to_owned(), too_many)])
+                .is_err()
+        );
+        assert_eq!(doc.state_vector(), state_before);
+
+        // Valid batch (including an unshown block skipped and a `null` clear)
+        // lands in ONE recorded update.
+        let before_updates = recorded(&doc);
+        let ok_updates = vec![
+            (
+                "c1".to_owned(),
+                BTreeMap::from([("columnType".to_owned(), json!("integer"))]),
+            ),
+            (
+                "r1".to_owned(),
+                BTreeMap::from([("c1".to_owned(), json!({ "type": "integer", "value": 10 }))]),
+            ),
+            (
+                "r2".to_owned(),
+                BTreeMap::from([("c1".to_owned(), Value::Null)]),
+            ),
+            (
+                "missing-row".to_owned(),
+                BTreeMap::from([("c1".to_owned(), json!(1))]),
+            ),
+        ];
+        assert_eq!(doc.set_blocks_fields(&ok_updates).unwrap(), 3);
+        assert_eq!(recorded(&doc), before_updates + 1, "one atomic update");
+        assert_eq!(doc.block("c1").unwrap().unwrap()["columnType"], "integer");
+        assert_eq!(
+            doc.block("r1").unwrap().unwrap()["c1"],
+            json!({ "type": "integer", "value": 10 })
+        );
+        assert!(doc.block("r2").unwrap().unwrap().get("c1").is_none());
+
+        // Re-applying identical values writes nothing (NFR-RELIABILITY-021).
+        let _ = doc.take_recorded_update();
+        assert_eq!(doc.set_blocks_fields(&ok_updates).unwrap(), 3);
+        assert_eq!(doc.take_recorded_update().unwrap(), EMPTY_UPDATE);
+    }
+
+    // FR-AUTO-223: own-page tables (`Block`/`Row`/`Cell`) resolve natively
+    // without a `tables` sidecar (other-page tables/rows/cells return `Gone`),
+    // run inside the write (`FR-AUTO-010`/`014`) and on server schedules
+    // (`FR-AUTO-042`), and fail cleanly if the table or row is removed/retyped.
+    #[test]
+    fn native_table_automations_resolve_run_in_write_and_on_schedule() {
+        use planrs_automation::plugins::PluginAnswers;
+        use planrs_richtext::expression::{ValueAt, ValueNode};
+
+        const PAGE: &str = "0190a000-0000-7000-8000-00000000d101";
+        const OTHER: &str = "0190a000-0000-7000-8000-00000000d102";
+        const TABLE: &str = "0190a000-0000-7000-8000-00000000b101";
+        const COL_AMT: &str = "0190a000-0000-7000-8000-00000000c101";
+        const ROW1: &str = "0190a000-0000-7000-8000-00000000f101";
+        const ROW2: &str = "0190a000-0000-7000-8000-00000000f102";
+        const TOTAL_PROP: &str = "0190a000-0000-7000-8000-00000000a101";
+
+        let mut r1 = serde_json::Map::new();
+        r1.insert(
+            COL_AMT.to_owned(),
+            json!({ "type": "integer", "value": 10 }),
+        );
+        let mut r2 = serde_json::Map::new();
+        r2.insert(
+            COL_AMT.to_owned(),
+            json!({ "type": "integer", "value": 25 }),
+        );
+        let mut doc = table_device(
+            PAGE,
+            TABLE,
+            &[(COL_AMT, "Amount", "integer")],
+            &[(ROW1, r1), (ROW2, r2)],
+        );
+        doc.create_property(PAGE, "Total", &json!({ "type": "integer", "value": 0 }), 1)
+            .unwrap();
+        let total_id = doc
+            .properties_by_id()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == "Total")
+            .unwrap()
+            .id;
+
+        // Native lookup for own page resolves Block, Row, and Cell; `!own`
+        // returns `Gone`.
+        let node = |doc_id: &str, at: ValueAt| ValueNode {
+            doc: doc_id.to_owned(),
+            at,
+            of: None,
+        };
+        assert!(matches!(
+            doc.automation_lookup(
+                PAGE,
+                PAGE,
+                &node(
+                    PAGE,
+                    ValueAt::Block {
+                        block: TABLE.into()
+                    }
+                )
+            ),
+            planrs_automation::Lookup::Found(planrs_automation::Handle::List { in_page: true, .. })
+        ));
+        assert!(matches!(
+            doc.automation_lookup(
+                PAGE,
+                PAGE,
+                &node(
+                    PAGE,
+                    ValueAt::Row {
+                        block: TABLE.into(),
+                        row: ROW1.into()
+                    }
+                )
+            ),
+            planrs_automation::Lookup::Found(planrs_automation::Handle::Object { .. })
+        ));
+        assert!(matches!(
+            doc.automation_lookup(
+                PAGE,
+                PAGE,
+                &node(
+                    PAGE,
+                    ValueAt::Cell {
+                        block: TABLE.into(),
+                        row: ROW1.into(),
+                        column: COL_AMT.into()
+                    }
+                )
+            ),
+            planrs_automation::Lookup::Found(planrs_automation::Handle::Property {
+                block: Some(_),
+                ..
+            })
+        ));
+        // Other-page lookup (`this != page`) never resolves tables, rows, or cells.
+        for at in [
+            ValueAt::Block {
+                block: TABLE.into(),
+            },
+            ValueAt::Row {
+                block: TABLE.into(),
+                row: ROW1.into(),
+            },
+            ValueAt::Cell {
+                block: TABLE.into(),
+                row: ROW1.into(),
+                column: COL_AMT.into(),
+            },
+        ] {
+            assert_eq!(
+                doc.automation_lookup(PAGE, OTHER, &node(PAGE, at)),
+                planrs_automation::Lookup::Gone
+            );
+        }
+
+        // In-write formula using `#Table.#Amount.sum()` runs without sidecar.
+        let formula = json!({
+            "name": "Sum amounts",
+            "rules": [{
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE, "property": total_id } },
+                    "value": format!(
+                        "<expression v=\"1\"><value block=\"{TABLE}\" doc=\"{PAGE}\"/>.<column id=\"{COL_AMT}\"/>.sum()</expression>"
+                    )
+                }]
+            }]
+        });
+        doc.set_automation("sum", &formula).unwrap();
+        let _ = doc.take_local_changes();
+        doc.set_block_fields(
+            ROW1,
+            &json!({ COL_AMT: { "type": "integer", "value": 15 } }),
+        )
+        .unwrap();
+        let mut changes = doc.take_local_changes();
+        let runs = doc.run_automations_for(&mut changes, NOW);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert!(
+            changes.automations.is_empty(),
+            "runs in-write, not on device"
+        );
+        assert!(matches!(runs[0].result, AutomationResult::Rules { .. }));
+        assert_eq!(
+            doc.get_properties().unwrap()["Total"],
+            json!({ "type": "integer", "value": 40 })
+        );
+
+        // Scheduled table automation runs natively on the server (FR-AUTO-042).
+        let scheduled = json!({
+            "name": "Scheduled double",
+            "rules": [{
+                "on": "<expression v=\"1\">schedule(&quot;0 9 * * *&quot;)</expression>",
+                "if": [],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE, "block": TABLE, "row": ROW2, "column": COL_AMT } },
+                    "value": format!(
+                        "<expression v=\"1\"><value block=\"{TABLE}\" column=\"{COL_AMT}\" doc=\"{PAGE}\" row=\"{ROW2}\"/> * 2</expression>"
+                    )
+                }]
+            }]
+        });
+        // Overlap check against "Sum amounts" refuses writing Amount and names
+        // the cell by its display label, never the raw column UUID (FR-AUTO-225).
+        let overlap_err = doc.set_automation("sched", &scheduled).unwrap_err();
+        let overlap_msg = overlap_err.to_string();
+        assert!(
+            overlap_msg.contains("Amount") && !overlap_msg.contains(COL_AMT),
+            "{overlap_msg}"
+        );
+        assert!(doc.remove_automation("sum"));
+        doc.set_automation("sched", &scheduled).unwrap();
+        let sched_run = doc
+            .run_scheduled_automation("sched", NOW, &PluginAnswers::new())
+            .unwrap();
+        assert!(
+            matches!(sched_run.result, AutomationResult::Rules { .. }),
+            "{sched_run:?}"
+        );
+        assert_eq!(
+            doc.block(ROW2).unwrap().unwrap()[COL_AMT],
+            json!({ "type": "integer", "value": 50 })
+        );
+
+        // Schedule referencing another page's property still refused with updated
+        // wording (no stale "(a table's cells, a linked entry)" text).
+        let cross_sched = json!({
+            "name": "Bad sched",
+            "rules": [{
+                "on": "<expression v=\"1\">schedule(&quot;0 9 * * *&quot;)</expression>",
+                "if": [format!("<expression v=\"1\"><value doc=\"{OTHER}\" property=\"{TOTAL_PROP}\"/> == 1</expression>")],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE, "property": total_id } },
+                    "value": "<expression v=\"1\">1</expression>"
+                }]
+            }]
+        });
+        let err = doc.set_automation("bad_sched", &cross_sched).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("a schedule can use only this page's own values"),
+            "{msg}"
+        );
+        assert!(!msg.contains("a table's cells"), "{msg}");
+    }
+
+    // FR-AUTO-224: table row cells read/write/clear/append typed values,
+    // validate column membership in the row's parent table, and leave checklist
+    // `checked`/`label` fields bare & non-nullable.
+    #[test]
+    fn table_row_cells_read_write_clear_append_typed_and_validate_table_membership() {
+        const PAGE: &str = "0190a000-0000-7000-8000-00000000d201";
+        const TABLE: &str = "0190a000-0000-7000-8000-00000000b201";
+        const OTHER_TABLE: &str = "0190a000-0000-7000-8000-00000000b202";
+        const COL_STATUS: &str = "0190a000-0000-7000-8000-00000000c201";
+        const COL_TAGS: &str = "0190a000-0000-7000-8000-00000000c202";
+        const COL_NOTE: &str = "0190a000-0000-7000-8000-00000000c203";
+        const OTHER_COL: &str = "0190a000-0000-7000-8000-00000000c299";
+        const ROW1: &str = "0190a000-0000-7000-8000-00000000f201";
+
+        let mut r1 = serde_json::Map::new();
+        r1.insert(
+            COL_STATUS.to_owned(),
+            json!({ "type": "string", "value": "Open" }),
+        );
+        r1.insert(
+            COL_NOTE.to_owned(),
+            json!({ "type": "string", "value": "Temporary" }),
+        );
+        let mut doc = table_device(
+            PAGE,
+            TABLE,
+            &[
+                (COL_STATUS, "Status", "string"),
+                (COL_TAGS, "Tags", "list"),
+                (COL_NOTE, "Note", "string"),
+            ],
+            &[(ROW1, r1)],
+        );
+        // Second table with its own column `OTHER_COL`.
+        doc.add_blocks(&[
+            NewBlock {
+                block: json!({ "id": OTHER_TABLE, "type": "table" }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({
+                    "id": OTHER_COL,
+                    "type": "column",
+                    "name": "Foreign",
+                    "columnType": "string"
+                }),
+                parent: Some(OTHER_TABLE.to_owned()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+
+        // Automation: when Status becomes Done, append `"done"` to Tags (empty
+        // list cell!) and clear Note with `()`.
+        let auto = json!({
+            "name": "Finish row",
+            "rules": [{
+                "on": format!(
+                    "<expression v=\"1\"><value block=\"{TABLE}\" doc=\"{PAGE}\"/>.<column id=\"{COL_STATUS}\"/>.changed</expression>"
+                ),
+                "if": [],
+                "then": [{
+                    "kind": "for_each",
+                    "list": format!(
+                        "<expression v=\"1\"><value block=\"{TABLE}\" doc=\"{PAGE}\"/>.filter(|r| r.<column id=\"{COL_STATUS}\"/> == &quot;Done&quot;)</expression>"
+                    ),
+                    "item": "r",
+                    "then": [
+                        {
+                            "kind": "append",
+                            "target": { "item": { "column": COL_TAGS } },
+                            "value": "<expression v=\"1\">&quot;done&quot;</expression>"
+                        },
+                        {
+                            "kind": "set",
+                            "target": { "item": { "column": COL_NOTE } },
+                            "value": "<expression v=\"1\">()</expression>"
+                        }
+                    ]
+                }]
+            }]
+        });
+        doc.set_automation("finish", &auto).unwrap();
+        let _ = doc.take_local_changes();
+        doc.set_block_fields(
+            ROW1,
+            &json!({ COL_STATUS: { "type": "string", "value": "Done" } }),
+        )
+        .unwrap();
+        let runs = doc.run_triggered_automations(NOW);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        let AutomationResult::Rules { changed, .. } = &runs[0].result else {
+            panic!("{runs:?}");
+        };
+        assert_eq!(
+            changed,
+            &["Table › Row 1 › Tags", "Table › Row 1 › Note"],
+            "{changed:?}"
+        );
+        let row = doc.block(ROW1).unwrap().unwrap();
+        assert_eq!(
+            row[COL_TAGS],
+            json!({ "type": "list", "item_type": "string", "value": ["done"] })
+        );
+        assert!(row.get(COL_NOTE).is_none(), "Note cell cleared by ()");
+
+        // `write_automation_properties` refuses writing a column belonging to a
+        // DIFFERENT table or a nonexistent column (all-or-nothing!).
+        let bad_col = planrs_automation::Write {
+            document: None,
+            block: Some(ROW1.to_owned()),
+            property: OTHER_COL.to_owned(),
+            value: Some(json!({ "type": "string", "value": "x" })),
+        };
+        assert!(
+            doc.write_automation_properties(&[bad_col], NOW).is_err(),
+            "column from another table must be refused"
+        );
+        // And removing an entry's bare field via `None` is still refused.
+        doc.add_blocks(&[
+            NewBlock {
+                block: json!({ "id": "chk1", "type": "checklist" }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({ "id": "ent1", "type": "entry", "checked": false, "label": "Hi" }),
+                parent: Some("chk1".to_owned()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+        let clear_entry = planrs_automation::Write {
+            document: None,
+            block: Some("ent1".to_owned()),
+            property: "checked".to_owned(),
+            value: None,
+        };
+        assert!(
+            doc.write_automation_properties(&[clear_entry], NOW)
+                .is_err()
+        );
+    }
+
+    // FR-AUTO-225: table `.added` / `.removed` fire on row add/remove (never on
+    // column add/remove/reorder), and `labels_of` / `written_label` use `"Row N"`
+    // and column display names rather than column UUIDs.
+    #[test]
+    fn table_added_removed_and_row_labels_never_leak_column_uuids() {
+        const PAGE: &str = "0190a000-0000-7000-8000-00000000d301";
+        const TABLE: &str = "0190a000-0000-7000-8000-00000000b301";
+        const COL_TITLE: &str = "0190a000-0000-7000-8000-00000000c301";
+        const COL_EXTRA: &str = "0190a000-0000-7000-8000-00000000c302";
+        const COL_UNNAMED: &str = "0190a000-0000-7000-8000-00000000c303";
+        const ROW1: &str = "0190a000-0000-7000-8000-00000000f301";
+        const ROW2: &str = "0190a000-0000-7000-8000-00000000f302";
+
+        let mut r1 = serde_json::Map::new();
+        r1.insert(
+            COL_TITLE.to_owned(),
+            json!({ "type": "string", "value": "First" }),
+        );
+        let mut doc = table_device(
+            PAGE,
+            TABLE,
+            &[
+                (COL_TITLE, "Title", "string"),
+                (COL_EXTRA, "Extra", "string"),
+                (COL_UNNAMED, "", "string"),
+            ],
+            &[(ROW1, r1)],
+        );
+        doc.create_property(PAGE, "Log", &json!({ "type": "string", "value": "" }), 1)
+            .unwrap();
+        let log_id = doc
+            .properties_by_id()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == "Log")
+            .unwrap()
+            .id;
+
+        let auto = json!({
+            "name": "Track rows",
+            "rules": [
+                {
+                    "on": format!("<expression v=\"1\"><value block=\"{TABLE}\" doc=\"{PAGE}\"/>.added, <value block=\"{TABLE}\" doc=\"{PAGE}\"/>.removed</expression>"),
+                    "if": [],
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": PAGE, "property": log_id } },
+                        "value": format!(
+                            "<expression v=\"1\">&quot;+&quot; + <value block=\"{TABLE}\" doc=\"{PAGE}\" of=\"added\"/>.<column id=\"{COL_TITLE}\"/>.join(&quot;,&quot;) + &quot; -&quot; + <value block=\"{TABLE}\" doc=\"{PAGE}\" of=\"removed\"/>.<column id=\"{COL_TITLE}\"/>.join(&quot;,&quot;)</expression>"
+                        )
+                    }]
+                }
+            ]
+        });
+        let parsed = doc.parse_automation(&auto).unwrap();
+        let labels = planrs_automation::labels_of(&parsed);
+        let title_col_key = planrs_automation::dsl::document::column_name(COL_TITLE);
+        let unnamed_col_key = planrs_automation::dsl::document::column_name(COL_UNNAMED);
+        assert_eq!(
+            labels.get(&title_col_key).map(String::as_str),
+            Some("Title")
+        );
+        assert_eq!(
+            labels.get(&unnamed_col_key).map(String::as_str),
+            Some("Column")
+        );
+        assert!(
+            !labels
+                .values()
+                .any(|v| v.contains(COL_TITLE) || v.contains(COL_UNNAMED)),
+            "{labels:?}"
+        );
+        // `location_label` also falls back to `"Column"` for an unnamed column
+        // instead of leaking its raw UUID.
+        assert_eq!(
+            parsed.location_label(&planrs_automation::Location::field(
+                ROW1.to_owned(),
+                COL_UNNAMED.to_owned(),
+            )),
+            "Column"
+        );
+        // `written_label` uses `"Row N › Column"` for an unnamed column (never UUID or `v_col_`).
+        let shown_types = doc.shown_block_types(&doc.doc.transact());
+        let members = page_list_members(
+            &parsed,
+            &doc.read_entries_view(),
+            &BTreeMap::new(),
+            &shown_types,
+        )
+        .0;
+        let unnamed_write = planrs_automation::Write {
+            document: None,
+            block: Some(ROW1.to_owned()),
+            property: COL_UNNAMED.to_owned(),
+            value: Some(json!({ "type": "string", "value": "x" })),
+        };
+        let label = written_label(&parsed, &members, &unnamed_write);
+        assert_eq!(label, "Table › Row 1 › Column");
+        assert!(!label.contains(COL_UNNAMED) && !label.contains("v_col_"));
+
+        doc.set_automation("track", &auto).unwrap();
+        let _ = doc.take_local_changes();
+
+        // Reordering columns must NOT fire `.added` or `.removed`.
+        doc.move_blocks(&[COL_EXTRA.to_owned()], Some(TABLE), Some(COL_TITLE))
+            .unwrap();
+        assert!(doc.run_triggered_automations(NOW).is_empty());
+
+        // Adding a row fires `.added`.
+        doc.add_block(
+            &json!({ "id": ROW2, "type": "row", COL_TITLE: { "type": "string", "value": "Second" } }),
+            None,
+            Some(TABLE),
+        )
+        .unwrap();
+        let runs = doc.run_triggered_automations(NOW);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(
+            doc.get_properties().unwrap()["Log"],
+            json!({ "type": "string", "value": "+Second -" })
+        );
+
+        // Removing a row fires `.removed`.
+        doc.remove_block_trees(&[ROW1.to_owned()]).unwrap();
+        let runs = doc.run_triggered_automations(NOW);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(
+            doc.get_properties().unwrap()["Log"],
+            json!({ "type": "string", "value": "+ -First" })
+        );
+    }
+
+    // FR-AUTO-226: `#Table.#Col.changed` fires in-write on cell edit, row add
+    // with non-null cell, and row remove with non-null cell; does NOT fire when
+    // another column changes, a row is added with an empty cell, or columns
+    // are reordered.
+    #[test]
+    fn table_column_changed_trigger_fires_only_for_its_column() {
+        const PAGE: &str = "0190a000-0000-7000-8000-00000000d401";
+        const TABLE: &str = "0190a000-0000-7000-8000-00000000b401";
+        const COL_STATUS: &str = "0190a000-0000-7000-8000-00000000c401";
+        const COL_NOTES: &str = "0190a000-0000-7000-8000-00000000c402";
+        const ROW1: &str = "0190a000-0000-7000-8000-00000000f401";
+        const ROW2: &str = "0190a000-0000-7000-8000-00000000f402";
+        const ROW3: &str = "0190a000-0000-7000-8000-00000000f403";
+
+        let mut r1 = serde_json::Map::new();
+        r1.insert(
+            COL_STATUS.to_owned(),
+            json!({ "type": "string", "value": "Open" }),
+        );
+        r1.insert(
+            COL_NOTES.to_owned(),
+            json!({ "type": "string", "value": "Initial" }),
+        );
+        let mut doc = table_device(
+            PAGE,
+            TABLE,
+            &[
+                (COL_STATUS, "Status", "string"),
+                (COL_NOTES, "Notes", "string"),
+            ],
+            &[(ROW1, r1)],
+        );
+        doc.create_property(PAGE, "Hits", &json!({ "type": "integer", "value": 0 }), 1)
+            .unwrap();
+        let hits_id = doc
+            .properties_by_id()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == "Hits")
+            .unwrap()
+            .id;
+
+        let auto = json!({
+            "name": "Watch status",
+            "rules": [{
+                "on": format!(
+                    "<expression v=\"1\"><value block=\"{TABLE}\" doc=\"{PAGE}\"/>.<column id=\"{COL_STATUS}\"/>.changed</expression>"
+                ),
+                "if": [],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE, "property": hits_id } },
+                    "value": format!(
+                        "<expression v=\"1\"><value doc=\"{PAGE}\" property=\"{hits_id}\"/> + 1</expression>"
+                    )
+                }]
+            }]
+        });
+        doc.set_automation("watch", &auto).unwrap();
+        let _ = doc.take_local_changes();
+
+        // 1. Editing another column (`Notes`) does NOT fire.
+        doc.set_block_fields(
+            ROW1,
+            &json!({ COL_NOTES: { "type": "string", "value": "Edited" } }),
+        )
+        .unwrap();
+        assert!(doc.run_triggered_automations(NOW).is_empty());
+
+        // 2. Reordering columns does NOT fire.
+        doc.move_blocks(&[COL_NOTES.to_owned()], Some(TABLE), Some(COL_STATUS))
+            .unwrap();
+        assert!(doc.run_triggered_automations(NOW).is_empty());
+
+        // 3. Adding a row with an empty `Status` cell does NOT fire.
+        doc.add_block(
+            &json!({ "id": ROW2, "type": "row", COL_NOTES: { "type": "string", "value": "Blank status" } }),
+            None,
+            Some(TABLE),
+        )
+        .unwrap();
+        assert!(doc.run_triggered_automations(NOW).is_empty());
+
+        // 4. Editing `Status` cell DOES fire (hits -> 1).
+        doc.set_block_fields(
+            ROW1,
+            &json!({ COL_STATUS: { "type": "string", "value": "Done" } }),
+        )
+        .unwrap();
+        assert_eq!(doc.run_triggered_automations(NOW).len(), 1);
+        assert_eq!(
+            doc.get_properties().unwrap()["Hits"],
+            json!({ "type": "integer", "value": 1 })
+        );
+
+        // 5. Adding a row with non-null `Status` DOES fire (hits -> 2).
+        doc.add_block(
+            &json!({ "id": ROW3, "type": "row", COL_STATUS: { "type": "string", "value": "Blocked" } }),
+            None,
+            Some(TABLE),
+        )
+        .unwrap();
+        assert_eq!(doc.run_triggered_automations(NOW).len(), 1);
+        assert_eq!(
+            doc.get_properties().unwrap()["Hits"],
+            json!({ "type": "integer", "value": 2 })
+        );
+
+        // 6. Removing a row holding non-null `Status` DOES fire (hits -> 3).
+        doc.remove_block_trees(&[ROW3.to_owned()]).unwrap();
+        assert_eq!(doc.run_triggered_automations(NOW).len(), 1);
+        assert_eq!(
+            doc.get_properties().unwrap()["Hits"],
+            json!({ "type": "integer", "value": 3 })
+        );
+    }
+
+    // NFR-RELIABILITY-042, FR-AUTO-226, FR-AUTO-227 (DR-0068 (k)): a 100-row ×
+    // 10-column mixed-type table produces small proportional CRDT updates for
+    // single-cell edits and row add/remove/reorder, stays bounded across 100
+    // repeated edits of one cell, and runs in-write column-projection
+    // aggregations (`sum`, `avg`) and `#Table.#Status.changed` cleanly.
+    #[test]
+    fn hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_growth() {
+        const PAGE: &str = "0190a000-0000-7000-8000-00000000d501";
+        const TABLE: &str = "0190a000-0000-7000-8000-00000000b501";
+        const COLS: [(&str, &str, &str); 10] = [
+            ("0190a000-0000-7000-8000-00000000c501", "Status", "string"),
+            ("0190a000-0000-7000-8000-00000000c502", "Amount", "integer"),
+            ("0190a000-0000-7000-8000-00000000c503", "Score", "float"),
+            ("0190a000-0000-7000-8000-00000000c504", "Active", "boolean"),
+            ("0190a000-0000-7000-8000-00000000c505", "Due", "date"),
+            ("0190a000-0000-7000-8000-00000000c506", "Owner", "user"),
+            (
+                "0190a000-0000-7000-8000-00000000c507",
+                "LinkPage",
+                "reference",
+            ),
+            ("0190a000-0000-7000-8000-00000000c508", "Website", "url"),
+            ("0190a000-0000-7000-8000-00000000c509", "Tags", "list"),
+            ("0190a000-0000-7000-8000-00000000c510", "Meta", "dict"),
+        ];
+        let row_id = |i: usize| format!("0190a000-0000-7000-8000-00000000f{:03}", i + 1);
+        let row_cells = |i: usize| {
+            let n = u32::try_from(i).expect("small test row index");
+            let mut cells = serde_json::Map::new();
+            cells.insert(
+                COLS[0].0.to_owned(),
+                json!({ "type": "string", "value": if i.is_multiple_of(2) { "Open" } else { "Done" } }),
+            );
+            cells.insert(
+                COLS[1].0.to_owned(),
+                json!({ "type": "integer", "value": i64::from(n) + 1 }),
+            );
+            cells.insert(
+                COLS[2].0.to_owned(),
+                json!({ "type": "float", "value": f64::from(n) + 0.5 }),
+            );
+            cells.insert(
+                COLS[3].0.to_owned(),
+                json!({ "type": "boolean", "value": i.is_multiple_of(2) }),
+            );
+            cells.insert(
+                COLS[4].0.to_owned(),
+                json!({ "type": "date", "value": format!("2026-12-{:02}", (i % 28) + 1) }),
+            );
+            cells.insert(
+                COLS[5].0.to_owned(),
+                json!({ "type": "user", "value": { "$user": format!("user-{}", i % 5) } }),
+            );
+            cells.insert(
+                COLS[6].0.to_owned(),
+                json!({ "type": "reference", "value": { "$ref": format!("page-{}", i % 10) } }),
+            );
+            cells.insert(
+                COLS[7].0.to_owned(),
+                json!({ "type": "url", "value": { "href": format!("https://example.com/{i}") } }),
+            );
+            cells.insert(
+                COLS[8].0.to_owned(),
+                json!({ "type": "list", "item_type": "string", "value": [format!("tag-{i}")] }),
+            );
+            cells.insert(
+                COLS[9].0.to_owned(),
+                json!({ "type": "dict", "value": { "k": i } }),
+            );
+            cells
+        };
+
+        let mut doc = CrdtDocument::new();
+        doc.set_page_id(PAGE);
+        doc.declare_page(PAGE).unwrap();
+        let mut blocks = vec![NewBlock {
+            block: json!({ "id": TABLE, "type": "table" }),
+            parent: None,
+            before: None,
+            label: None,
+        }];
+        for (id, name, col_type) in COLS {
+            blocks.push(NewBlock {
+                block: json!({
+                    "id": id,
+                    "type": "column",
+                    "name": name,
+                    "columnType": col_type
+                }),
+                parent: Some(TABLE.to_owned()),
+                before: None,
+                label: None,
+            });
+        }
+        for i in 0..100 {
+            let mut obj = row_cells(i);
+            obj.insert("id".to_owned(), json!(row_id(i)));
+            obj.insert("type".to_owned(), json!("row"));
+            blocks.push(NewBlock {
+                block: Value::Object(obj),
+                parent: Some(TABLE.to_owned()),
+                before: None,
+                label: None,
+            });
+        }
+        assert_eq!(doc.add_blocks(&blocks).unwrap(), 111);
+        doc.validate().unwrap();
+        assert_eq!(doc.blocks_inside(TABLE).unwrap().len(), 110);
+
+        let initial_state_bytes = doc.encode_state().len();
+        assert!(
+            initial_state_bytes > 10_000,
+            "100x10 table should be non-trivial ({initial_state_bytes} bytes)"
+        );
+
+        doc.enable_update_recording();
+        let _ = doc.take_recorded_update();
+
+        // 1. Single cell edit update is small and proportional to 1 cell.
+        doc.set_block_fields(
+            &row_id(50),
+            &json!({ COLS[1].0: { "type": "integer", "value": 51 } }),
+        )
+        .unwrap();
+        let _ = doc.take_recorded_update();
+        doc.set_block_fields(
+            &row_id(50),
+            &json!({ COLS[1].0: { "type": "integer", "value": 999 } }),
+        )
+        .unwrap();
+        let cell_edit_bytes = doc.take_recorded_update().unwrap().len();
+        assert!(
+            cell_edit_bytes < 512 && cell_edit_bytes * 20 < initial_state_bytes,
+            "single cell edit should be tiny: {cell_edit_bytes} bytes vs {initial_state_bytes} full state"
+        );
+        // Restore row 50 amount to 51 for exact sum assertions below.
+        doc.set_block_fields(
+            &row_id(50),
+            &json!({ COLS[1].0: { "type": "integer", "value": 51 } }),
+        )
+        .unwrap();
+        let _ = doc.take_recorded_update();
+
+        // 2. Row add, reorder, and remove updates are small and proportional.
+        let extra_row = "0190a000-0000-7000-8000-00000000f999";
+        let mut extra_obj = row_cells(100);
+        extra_obj.insert("id".to_owned(), json!(extra_row));
+        extra_obj.insert("type".to_owned(), json!("row"));
+        doc.add_block(&Value::Object(extra_obj), None, Some(TABLE))
+            .unwrap();
+        let add_row_bytes = doc.take_recorded_update().unwrap().len();
+        assert!(
+            add_row_bytes < 2048,
+            "single row add should be proportional to 1 row: {add_row_bytes} bytes"
+        );
+
+        doc.move_blocks(&[extra_row.to_owned()], Some(TABLE), Some(&row_id(0)))
+            .unwrap();
+        let reorder_row_bytes = doc.take_recorded_update().unwrap().len();
+        assert!(
+            reorder_row_bytes < 512,
+            "single row reorder should be tiny: {reorder_row_bytes} bytes"
+        );
+
+        doc.remove_block_trees(&[extra_row.to_owned()]).unwrap();
+        let remove_row_bytes = doc.take_recorded_update().unwrap().len();
+        assert!(
+            remove_row_bytes < 1024,
+            "single row remove should be tiny: {remove_row_bytes} bytes"
+        );
+
+        // 3. 100 repeated edits of one cell stay tightly bounded in encoded doc size.
+        let before_100 = doc.encode_state().len();
+        for n in 0..100 {
+            doc.set_block_fields(
+                &row_id(0),
+                &json!({ COLS[0].0: { "type": "string", "value": format!("State-{n}") } }),
+            )
+            .unwrap();
+        }
+        let after_100 = doc.encode_state().len();
+        let growth = after_100.saturating_sub(before_100);
+        assert!(
+            growth < 8 * 1024,
+            "100 repeated edits of one cell grew state by {growth} bytes (before={before_100}, after={after_100})"
+        );
+
+        // 4. Native automation aggregating all 100 rows (`sum`, `avg`) on
+        // `#Table.#Status.changed` runs cleanly in-write.
+        doc.create_property(PAGE, "SumAmt", &json!({ "type": "integer", "value": 0 }), 1)
+            .unwrap();
+        doc.create_property(PAGE, "AvgAmt", &json!({ "type": "float", "value": 0.0 }), 2)
+            .unwrap();
+        let props = doc.properties_by_id().unwrap();
+        let sum_id = props
+            .iter()
+            .find(|p| p.name == "SumAmt")
+            .unwrap()
+            .id
+            .clone();
+        let avg_id = props
+            .iter()
+            .find(|p| p.name == "AvgAmt")
+            .unwrap()
+            .id
+            .clone();
+
+        let auto = json!({
+            "name": "Aggregate 100 rows",
+            "rules": [{
+                "on": format!(
+                    "<expression v=\"1\"><value block=\"{TABLE}\" doc=\"{PAGE}\"/>.<column id=\"{}\"/>.changed</expression>",
+                    COLS[0].0
+                ),
+                "if": [],
+                "then": [
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": PAGE, "property": sum_id } },
+                        "value": format!(
+                            "<expression v=\"1\"><value block=\"{TABLE}\" doc=\"{PAGE}\"/>.<column id=\"{}\"/>.sum()</expression>",
+                            COLS[1].0
+                        )
+                    },
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": PAGE, "property": avg_id } },
+                        "value": format!(
+                            "<expression v=\"1\"><value block=\"{TABLE}\" doc=\"{PAGE}\"/>.<column id=\"{}\"/>.avg()</expression>",
+                            COLS[1].0
+                        )
+                    }
+                ]
+            }]
+        });
+        doc.set_automation("agg100", &auto).unwrap();
+        let _ = doc.take_local_changes();
+        doc.set_block_fields(
+            &row_id(0),
+            &json!({ COLS[0].0: { "type": "string", "value": "Updated" } }),
+        )
+        .unwrap();
+        let runs = doc.run_triggered_automations(NOW);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert!(
+            matches!(runs[0].result, AutomationResult::Rules { .. }),
+            "{runs:?}"
+        );
+        // Sum of 1..=100 is 5050; average is 50.5.
+        let props_after = doc.get_properties().unwrap();
+        assert_eq!(
+            props_after["SumAmt"],
+            json!({ "type": "integer", "value": 5050 })
+        );
+        assert_eq!(
+            props_after["AvgAmt"],
+            json!({ "type": "float", "value": 50.5 })
+        );
     }
 }

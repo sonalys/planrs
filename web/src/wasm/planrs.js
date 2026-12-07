@@ -1235,6 +1235,26 @@ export class WasmCrdtDocument {
         return v3;
     }
     /**
+     * Sets fields across several shown blocks in one update
+     * (FR-COLLAB-084): `updates_json` is a JSON array of
+     * `{ id, fields }` objects (`null` removes a field). Every field
+     * write is validated before anything is written; unshown blocks are
+     * skipped.
+     * @param {string} updates_json
+     * @returns {Uint8Array}
+     */
+    setBlocksFields(updates_json) {
+        const ptr0 = passStringToWasm0(updates_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmcrdtdocument_setBlocksFields(this.__wbg_ptr, ptr0, len0);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v2;
+    }
+    /**
      * Registers a member this document tags, or with `tagged` false
      * takes the member out of the register.
      * @param {string} id

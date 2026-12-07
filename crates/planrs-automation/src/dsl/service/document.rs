@@ -48,7 +48,7 @@ use super::scan::{
 };
 
 use super::check::{Plugins, Rewrite, check_with, read_rule, rewrite};
-use super::complete::{complete_rule, complete_with};
+use super::complete::{complete_rule_with_labels, complete_with_labels};
 use super::header::placed;
 pub use super::places::rhai_index;
 use super::scan::{Place, place};
@@ -1722,11 +1722,37 @@ pub fn complete_document(
     expected: Option<&Type>,
     catalog: &PluginCatalog,
 ) -> DocumentCompletions {
-    complete_in(document, item, position, env, expected, catalog, None)
+    complete_in(
+        document,
+        item,
+        position,
+        env,
+        expected,
+        catalog,
+        None,
+        &Labels::new(),
+    )
+}
+
+/// [`complete_document`] with display labels (`FR-AUTO-228`), so dot-completion
+/// after `#Table.` offers labelled table columns.
+#[must_use]
+pub fn complete_document_with(
+    document: &Expression,
+    item: Option<&str>,
+    position: usize,
+    env: &Env,
+    expected: Option<&Type>,
+    catalog: &PluginCatalog,
+    labels: &Labels,
+) -> DocumentCompletions {
+    complete_in(
+        document, item, position, env, expected, catalog, None, labels,
+    )
 }
 
 /// What can be written at `position` of a rule's header (DR-0071, DR-0074
-/// package P3): after a value and a `.`, the events its kind has
+/// package P3, `FR-AUTO-226`): after a value and a `.`, the events its kind has
 /// (`FR-AUTO-156`): `changed`; `added` and `removed` of a list, a table, or
 /// a dictionary; a checklist entry's or a table row's field, to name its
 /// `.changed`; after such a field, its `changed`; each matched against
@@ -1741,7 +1767,7 @@ pub fn complete_header_document(
     catalog: &PluginCatalog,
     labels: &Labels,
 ) -> DocumentCompletions {
-    let plain = complete_document(document, None, position, env, None, catalog);
+    let plain = complete_document_with(document, None, position, env, None, catalog, labels);
     if plain.place != CaretPlace::Code {
         return plain;
     }
@@ -1755,17 +1781,19 @@ pub fn complete_header_document(
     let Some(head) = head.strip_suffix('.') else {
         return plain;
     };
-    // What stands before the `.`: a value, or a value's field.
+    // What stands before the `.`: a value chip, or a value chip's field/column
+    // (FR-AUTO-226: check `value_chip(last)` so `v_col_<id>` is recognized as a
+    // column field rather than a top-level value chip).
     let last_start = head.trim_end_matches(is_name).len();
     let (rest, last) = head.split_at(last_start);
-    let (base, field) = if last.starts_with("v_") {
+    let (base, field) = if value_chip(last).is_some() {
         (last, None)
     } else if let Some(rest) = rest.strip_suffix('.') {
         (&rest[rest.trim_end_matches(is_name).len()..], Some(last))
     } else {
         return plain;
     };
-    let Some(ty) = base.starts_with("v_").then(|| env.get(base)).flatten() else {
+    let Some(ty) = value_chip(base).and_then(|_| env.get(base)) else {
         return plain;
     };
     let parts = Parts::of(ty);
@@ -1774,10 +1802,21 @@ pub fn complete_header_document(
         (name.to_owned(), CompletionKind::Keyword, "an event", info)
     };
     match field {
-        Some(_) if parts == Parts::Entries => {
+        Some(field) if parts == Parts::Entries => {
+            let valid_field = match ty {
+                Type::List { item: Some(item) } => match item.as_ref() {
+                    Type::Record { fields } => fields.contains_key(field),
+                    _ => false,
+                },
+                Type::Any => true,
+                _ => false,
+            };
+            if !valid_field {
+                return plain;
+            }
             offers.push(event(
                 "changed",
-                "Runs when this field of an entry changes.",
+                "Runs when this field of an entry or row changes.",
             ));
         }
         Some(_) => return plain,
@@ -1791,11 +1830,15 @@ pub fn complete_header_document(
                 && let Type::Record { fields } = item.as_ref()
             {
                 for name in fields.keys() {
+                    if column_chip(name).is_some() && labels.get(name).is_none_or(String::is_empty)
+                    {
+                        continue;
+                    }
                     offers.push((
                         name.clone(),
                         CompletionKind::Field,
                         "a field",
-                        "Its .changed runs when this field of an entry changes.",
+                        "Its .changed runs when this field of an entry or row changes.",
                     ));
                 }
             }
@@ -1803,6 +1846,7 @@ pub fn complete_header_document(
     }
     let word_units = word.encode_utf16().count();
     let from = position.saturating_sub(word_units);
+    let dot_from = from.saturating_sub(1);
     DocumentCompletions {
         place: CaretPlace::Code,
         completions: offers
@@ -1810,14 +1854,17 @@ pub fn complete_header_document(
             // Matched as the writer reads it: a table's column by its name.
             .map(|(name, kind, detail, info)| (labelled(&name, labels), name, kind, detail, info))
             .filter(|(label, ..)| label.to_lowercase().starts_with(&word.to_lowercase()))
-            .map(|(label, name, kind, detail, info)| Completion {
-                label,
-                kind,
-                detail: detail.to_owned(),
-                info: info.to_owned(),
-                insert: name,
-                from,
-                to: position,
+            .map(|(label, name, kind, detail, info)| {
+                let is_column = column_chip(&name).is_some();
+                Completion {
+                    label,
+                    kind,
+                    detail: detail.to_owned(),
+                    info: info.to_owned(),
+                    insert: if is_column { format!(".{name}") } else { name },
+                    from: if is_column { dot_from } else { from },
+                    to: position,
+                }
             })
             .collect(),
     }
@@ -1836,10 +1883,51 @@ pub fn complete_rule_document(
     catalog: &PluginCatalog,
     rule: &Rule,
 ) -> DocumentCompletions {
-    complete_in(document, item, position, env, expected, catalog, Some(rule))
+    complete_in(
+        document,
+        item,
+        position,
+        env,
+        expected,
+        catalog,
+        Some(rule),
+        &Labels::new(),
+    )
+}
+
+/// [`complete_rule_document`] with display labels (`FR-AUTO-228`).
+#[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors complete_rule_document with display labels"
+)]
+pub fn complete_rule_document_with(
+    document: &Expression,
+    item: Option<&str>,
+    position: usize,
+    env: &Env,
+    expected: Option<&Type>,
+    catalog: &PluginCatalog,
+    rule: &Rule,
+    labels: &Labels,
+) -> DocumentCompletions {
+    complete_in(
+        document,
+        item,
+        position,
+        env,
+        expected,
+        catalog,
+        Some(rule),
+        labels,
+    )
 }
 
 /// [`complete_document`], in `rule` when given.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared document completion core taking rule and labels"
+)]
 fn complete_in(
     document: &Expression,
     item: Option<&str>,
@@ -1848,6 +1936,7 @@ fn complete_in(
     expected: Option<&Type>,
     catalog: &PluginCatalog,
     rule: Option<&Rule>,
+    labels: &Labels,
 ) -> DocumentCompletions {
     if within_limits(document).is_err() {
         return DocumentCompletions {
@@ -1875,8 +1964,10 @@ fn complete_in(
     };
     let completions = if place == CaretPlace::Code {
         match rule {
-            None => complete_with(&generated.rhai, at, env, expected, catalog),
-            Some(rule) => complete_rule(&generated.rhai, at, env, expected, catalog, rule),
+            None => complete_with_labels(&generated.rhai, at, env, expected, catalog, labels),
+            Some(rule) => {
+                complete_rule_with_labels(&generated.rhai, at, env, expected, catalog, rule, labels)
+            }
         }
         .into_iter()
         .map(|completion| {

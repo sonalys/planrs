@@ -511,6 +511,16 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
 - **FR-SECTION-132** When a writer manually activates **Load preview** on a
   link block and no preview can be fetched, the page shall show a concise
   inline status message on that block indicating the preview is unavailable.
+- **FR-SECTION-133** (DR-0060 stage 3) When a view's block is a table whose
+  columns and rows are blocks of its page (DR-0060 stage 3), the system shall
+  read those `column` and `row` blocks and their cell fields live from the
+  viewed page's stream in their order and present them read-only
+  (`FR-TABLE-058`) without opening per-row subscriptions or reading legacy
+  `block.table` (`FR-TABLE-106`): a column or row added, removed, reordered, or
+  edited on the source page shall appear, disappear, move, or update in the
+  view and its preview without a reload, and when that table is removed from
+  its page, the view shall show no rows and say so in its place
+  (`FR-SECTION-081`).
 
 ### Copying, removing, and pasting whole blocks
 
@@ -641,6 +651,9 @@ block tolerantly and lets one block cost only itself.
   name's zero value and leave the stored value as it is; a change to the
   block shall write only the names it edits and keep every name the app does
   not own.
+  *With DR-0060 stage 3 (`FR-TABLE-106`, `FR-TABLE-107`), a `table` block no
+  longer reads `table` from its record; its columns and rows are read tolerantly
+  from its child `column` and `row` blocks.*
 - **FR-SECTION-121** Rich text read from a block's field or from a referenced
   value shall be untrusted: the system shall parse it in an inert document,
   never in an element of the page, show it only through the editor's schema,
@@ -1057,6 +1070,16 @@ block's text and labels as `FR-SECTION-124` says.
   once the checklist is removed from its page the view has no rows and
   resolves to "The block this view shows was removed from …"
   (`resolveViewTarget` in `viewSource.svelte.ts`).
+- `FR-SECTION-133` — `blocksInside.test.ts` reads `column` (`name`,
+  `columnType`) and `row` (cell fields) blocks inside a `table` block from a
+  page's JavaScript copy in order, matching the core's `blocksInside` and
+  snapshot `inside`; `viewSources.test.ts` and Stage B table view tests verify
+  that a viewed table and `ViewBlockPreview` (`viewPreviews.test.ts`,
+  `ViewBlockPreview.test.ts`) read columns, rows, and cells live from
+  `viewSourceBlocksInside` without opening per-row subscriptions or reading
+  legacy `block.table`, reactively reflect additions, removals, reorders, and
+  cell edits, stay read-only (`FR-TABLE-058`), and report removal when the
+  source table is deleted (`FR-SECTION-081`).
 - `FR-SECTION-021` — `PageSections.selection.browser.test.ts` presses inside a
   table widget and asserts the page selection bridge stays non-editable and the
   page editor is not focused.

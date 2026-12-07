@@ -250,6 +250,14 @@ export class WasmCrdtDocument {
      */
     setBlock(value_json: string, before?: string | null): Uint8Array;
     /**
+     * Sets fields across several shown blocks in one update
+     * (FR-COLLAB-084): `updates_json` is a JSON array of
+     * `{ id, fields }` objects (`null` removes a field). Every field
+     * write is validated before anything is written; unshown blocks are
+     * skipped.
+     */
+    setBlocksFields(updates_json: string): Uint8Array;
+    /**
      * Registers a member this document tags, or with `tagged` false
      * takes the member out of the register.
      */
@@ -700,6 +708,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setBlockFields: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setBlockParent: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_setBlocksFields: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setMention: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setPageBlock: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setPageBlocks: (a: number, b: number, c: number) => [number, number, number, number];

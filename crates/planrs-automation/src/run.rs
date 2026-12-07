@@ -101,10 +101,11 @@ impl Values<'_> {
         values::script_value(values::value_at(before, &location.path))
     }
 
-    /// What `slot` holds, as it is or as it was: a field of a block bare,
-    /// as stored (DR-0066), never unwrapped as a typed property; a field of
-    /// a block, and a list's member's value (`member`), that is not of the
-    /// type the automation gives it, nothing (FR-AUTO-091).
+    /// What `slot` holds, as it is or as it was: a checklist entry's bare
+    /// field as stored (DR-0066), never unwrapped as a typed property; a
+    /// table row's cell field unwrapped as a typed property (`FR-AUTO-224`);
+    /// a field of a block, and a list's member's value (`member`), that is
+    /// not of the type the automation gives it, nothing (FR-AUTO-091).
     fn value(&self, slot: &Slot, old: bool, member: bool) -> Value {
         let location = slot.location();
         let value = if location.block.is_some() {
@@ -113,7 +114,11 @@ impl Values<'_> {
                 Some(before) if old => before.as_ref(),
                 _ => self.stored.get(&whole),
             };
-            held.cloned().unwrap_or(Value::Null)
+            if slot.is_entry_field() {
+                held.cloned().unwrap_or(Value::Null)
+            } else {
+                values::script_value(values::value_at(held, &location.path))
+            }
         } else if old {
             self.before(&location)
         } else {
@@ -861,7 +866,7 @@ fn run_checked(
     }
 
     let mut combined = Combined::default();
-    combine(stored, planned, &mut combined)?;
+    combine(automation, stored, planned, &mut combined)?;
     Ok(Outcome::Ran {
         writes: combined.writes(None),
     })
@@ -899,6 +904,7 @@ impl Combined {
 /// on each other, so the second append to a list adds to what the first
 /// left. Gives the values written, whole.
 pub(crate) fn combine(
+    automation: &Automation,
     stored: &BTreeMap<Location, Value>,
     planned: Vec<Planned>,
     combined: &mut Combined,
@@ -925,13 +931,24 @@ pub(crate) fn combine(
             .path
             .is_empty()
             .then_some(location.property.as_str());
-        let next = if slot.is_block_field() {
-            // A block's field keeps its kind: it is set, never removed or
-            // added to (DR-0066).
+        let next = if slot.is_entry_field() {
+            // A checklist entry's bare field keeps its kind: it is set, never
+            // removed or added to (DR-0066).
             if append {
                 Err("is a field of a block: it is set, not added to".to_owned())
             } else {
                 values::field_value(slot.value_type, current.as_ref(), value).map(Some)
+            }
+        } else if slot.is_typed_cell() && location.path.is_empty() {
+            // A table row's cell field stores a typed property object, may be
+            // cleared by `()`, and may be appended to when list-typed
+            // (DR-0060 stage 3, FR-AUTO-224). Nested writes into a `dict` cell
+            // (`!location.path.is_empty()`) fall through to `appended_value` /
+            // `stored_value` and update the dict via `with_value_at`.
+            if append {
+                values::cell_appended_value(slot.value_type, slot.item_type, at, value).map(Some)
+            } else {
+                values::cell_value(slot.value_type, slot.item_type, at, value)
             }
         } else if append {
             values::appended_value(at, value).map(Some)
@@ -939,7 +956,12 @@ pub(crate) fn combine(
             values::stored_value(property, at, value)
         }
         .and_then(|entry| values::with_value_at(current.as_ref(), &location.path, entry))
-        .map_err(|error| Failure::one(part, format!("'{}' {error}", location.label())))?;
+        .map_err(|error| {
+            Failure::one(
+                part,
+                format!("'{}' {error}", automation.location_label(&location)),
+            )
+        })?;
         if combined.ordered.insert(whole.clone()) {
             combined.order.push(whole.clone());
         }

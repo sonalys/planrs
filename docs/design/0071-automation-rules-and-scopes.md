@@ -24,7 +24,13 @@ the scanner's kinds for the three calls land in DR-0074's package E1, for
 import and to check the generated Rhai, not in T1), decision 11 (run
 errors map through the document's span map too), and package T1 (after
 DR-0074's E2, with no scanner kinds of its own), and place T2 inside its
-package E4, which first stores shape 2.
+package E4, which first stores shape 2. Extended with DR-0060 stage 3
+(2026-12-07): native own-page table events unlock PoC Example 8, R8, R11, and
+`.added`/`.removed` on tables (`FR-AUTO-223`–`225`), header dot-completion
+offers `.changed` after `#Table.<Column>.` (`FR-AUTO-226`), and lists of
+records support direct column/field projection (`List<Record>.<field>` →
+`[]<type>`) for aggregations, formula auto-watching, and completions
+(`FR-AUTO-227`–`228`).
 
 ## Context
 
@@ -1167,6 +1173,44 @@ it, and package L2 waits for it.
     included. Touches `FR-AUTO-017`, `FR-AUTO-058`, `FR-AUTO-119`; package
     L2.
 
+## Settled with DR-0060 stage 3 (2026-12-07)
+
+Landing tables as own-page `column` and `row` blocks closes the stage-3
+table items above and adds direct column triggers and column projection
+(`FR-AUTO-223`–`228`):
+
+- **Native own-page table runs and PoC Example 8 / R8 / R11.** Because
+  tables now resolve as `in_page: true` lists of `row` blocks, `.added`,
+  `.removed`, `added(#Table)`, `removed(#Table)`, `edited(#Table)`, and
+  `old(row.#Col)` run natively inside the write and on server schedules,
+  unlocking PoC Example 8 and Refusals R8 and R11 (`FR-AUTO-223`–`225`).
+- **Column changed trigger (`#Table.<Column>.changed`).** Watching a single
+  table column fires whenever any row's cell in that column changes or a row
+  holding a non-null cell in that column is added or removed, and ignores
+  changes to other columns and column reorders (`FR-AUTO-161`,
+  `FR-AUTO-226`). Header dot-completion (`complete_header_document`) checks
+  `value_chip(last)` rather than a `v_` prefix so `v_col_<id>` column chips
+  are recognized as fields of the preceding table chip and offer `.changed`.
+- **Column / field projection on lists of records (`List<Record>.<field>`).**
+  Reading a column or field directly on a list of records (`#Table.#Amount`,
+  `#Table.filter(|r| r.#Active).#Amount`, `added(#Table).#Amount`,
+  `old(#Table).#Amount`, `#Tasks.checked`) is typed as `[]<field_type>` by
+  `Checker::field`, requiring zero XML or grammar changes (`FR-AUTO-227`).
+  `rewrite_in` performs a suffix-only rewrite of `.<field>` to
+  `.__column("<field>")` so it never overlaps `old(...)`, `truthy(...)`, or
+  `sum` zero-markers and preserves exact span mapping; native `__column` in
+  `lists.rs` charges one engine operation per item (`FR-AUTO-074`) and yields
+  `()` for missing cells so every aggregation (`sum`, `avg`, `median`,
+  `percentile`, `min`, `max`, `count`, `unique`, `join`) works directly.
+- **Formula auto-watching and completions.** `reads.rs` records
+  `entries = true` and the projected field on the source list for
+  `List<Record>.<field>` (including through `filter` and chained
+  aggregations), and dot-completion in both headers and expressions offers
+  table columns by display label (`kind: "field"`, `from` at the `.`, `to` at
+  the caret, `insert: ".v_col_<id>"` so `importExpressionText` lifts it into
+  `.<column/>`) after `#Table.` and type-matched list/aggregation functions
+  after `#Table.<Column>.` (`FR-AUTO-228`).
+
 ## Code anchors
 
 - Reference implementation (never merged): branch `planrs-poc-scopes`,
@@ -1191,3 +1235,11 @@ it, and package L2 waits for it.
   server's store of an update (`src/controller/automations.rs`, a formula
   recomputed, question 10), `web/src/lib/components/automations/` (rule
   cards, the formula).
+- Landed with DR-0060 stage 3: `crates/planrs-automation/src/dsl/service/`
+  `document.rs` (`complete_header_document` recognizing `v_col_<id>` chips),
+  `check.rs` (`Checker::field` list-record projection and suffix-only
+  `rewrite_in` to `.__column`), `lists.rs` (`__column` with `charged`),
+  `reads.rs` (auto-watching projected fields across chained calls),
+  `complete.rs` (column and aggregation completions);
+  `crates/planrs-automation/src/lib.rs` (PoC Example 8, R8, R11, column
+  trigger and projection tests).

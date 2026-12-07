@@ -4,12 +4,13 @@ Status: implemented (2026-12-07)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
-Scope: dragging and reordering rows in a local table block, focusing a cell
-and editing it inline, the editor surface that gives a narrow cell room to be
-edited, column widths remembered on the device, the column header and its
-menu of column actions, changing a column's type and what happens to the
-values already in it, and preserving reference targets in table cells and
-linked table views.
+Scope: local table blocks stored as `column` and plain `row` blocks inside the
+page document (DR-0060 stage 3), dragging and reordering rows in a local table
+block, focusing a cell and editing it inline, the editor surface that gives a
+narrow cell room to be edited, column widths remembered on the device, the
+column header and its menu of column actions, changing a column's type
+synchronously across rows, and preserving reference targets in `reference`
+table cells and linked table views.
 
 Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`,
 `TableColumnEditorPanel.svelte`, and the table row drag, cell editing, and
@@ -27,36 +28,38 @@ block inside the page editor. `ViewTableCell.svelte` supplies the focusable
 cell wrapper for linked table views. `PropertyValueDisplay.svelte` supplies the
 cell links that participate in the drag; `tableCells.ts` handles typed cell
 paste.
-`deepClone.ts` decides which row documents a duplicated page copies.
-`tableColumns.svelte.ts` (`saveTableColumn`) applies a column type change,
-planned by `tableColumnTypeChangePlan` in `tableCells.ts`
-([DR-0043](../../../../../docs/design/0043-column-type-change.md)).
+`deepClone.ts` clones pages and canvas table objects with their `column` and
+`row` blocks (with zero row documents).
+`tableColumns.svelte.ts` (`saveTableColumn`) applies a synchronous column type
+change across `row` block fields in one atomic page update
+(`FR-COLLAB-084`, `FR-TABLE-105`;
+[DR-0043](../../../../../docs/design/0043-column-type-change.md), amended by
+[DR-0060](../../../../../docs/design/0060-document-schema.md) stage 3).
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
-(`FR-DOC`, `FR-COLLAB`) and
-[DR-0002](../../../../../docs/design/README.md) for the CRDT document model.
+(`FR-DOC`, `FR-COLLAB`, `FR-COLLAB-080`–`084`, `NFR-RELIABILITY-042`) and
+[DR-0060](../../../../../docs/design/0060-document-schema.md) (stage 3:
+tables as `column` and plain `row` blocks of the page) and
+[DR-0067](../../../../../docs/design/0067-blocks-are-read-tolerantly.md).
 
 ## Context
 
-A local table renders `page_blocks` rows as table rows. A writer reorders
-them by dragging the row handle in the gutter, or on touch by holding the row.
-Cells of a reference column can show a linked page as a reference link, and
-URL cells show a URL; every other cell shows its value as its column type does.
-Only a reference column's cells, and the cells of a column whose rows were
-unlinked when its type changed, can be linked by hand to another page or
-property; any other column keeps its values on the row's own page. Linking a
-cell used to give its column the linked property's type, so an older table
-can have a cell of another type that reads another page: it keeps reading and
-saving that page's property, and changing its column to `reference` makes it
-linkable again. Those anchors
-must not replace the row as the browser's native drag source, otherwise the
-preview and the drop feedback follow the link instead of the row. Cell text
-stays a normal text surface: a mouse press that starts there must select text
-rather than start a row drag.
+A local table stores its columns as `column` blocks (`name`, `columnType`) and
+its rows as plain `row` blocks (cell values in block fields keyed by column id)
+inside its `table` block in the page document (DR-0060 stage 3). A writer
+reorders rows by dragging the row handle in the gutter, or on touch by holding
+the row. Cells of a `reference` column hold `{ type: "reference", value: {
+$ref, section?, property? } }` values directly and render a reference link
+subject to access (`FR-TABLE-006`), URL cells show a URL, and every other cell
+shows its typed value as its column type does. Those anchors must not replace
+the row as the browser's native drag source, otherwise the preview and the drop
+feedback follow the link instead of the row. Cell text stays a normal text
+surface: a mouse press that starts there must select text rather than start a
+row drag.
 
-A page may contain more than one local table. Row keys are document ids, so the
-same row key can legitimately appear in more than one table; drag feedback
-therefore has to be scoped to the table where the drag started.
+A page may contain more than one local table, or both a local table and a view
+of one; drag feedback and cell focus therefore stay scoped to the table block
+where the interaction started.
 
 Column widths are a preference of the device, not part of the page: they are
 kept in the browser's local storage per table block, by the product owner's
@@ -72,17 +75,20 @@ reader can arrange a table they cannot edit.
 
 ## Definitions
 
+- **Column block** — a block (`type: "column"`) inside a `table` block whose
+  fields declare the column's `name` and `columnType` (`FR-COLLAB-080`).
+- **Row block** — a plain block (`type: "row"`) inside a `table` block holding
+  typed cell values in its block fields keyed by column id (`FR-COLLAB-081`).
 - **Row drag** — a native HTML5 drag whose source is the table row and whose
   payload is marked as an internal move.
 - **Drop placeholder** — the empty row rendered before or after a target row to
   show where the dragged row will land.
-- **Row document** — the document a table makes for a row when the row is
-  first filled in, as opposed to a page of its own that a row points at. It
-  belongs to that table alone
-  ([DR-0023](../../../../../docs/design/0023-part-ownership.md)).
-- **Unlinked column** — a column whose rows were unlinked when its type was
-  changed (`FR-TABLE-074`). Its cells are not linked to the row's own page
-  automatically; each one is linked by hand
+- **Row document** *(historical, retired by DR-0060 stage 3)* — the separate
+  document tables previously created per row
+  ([DR-0023](../../../../../docs/design/0023-part-ownership.md)); left unread
+  and untouched under `FR-TABLE-106`.
+- **Unlinked column** *(historical, retired by DR-0060 stage 3)* — a column
+  whose rows were unlinked under withdrawn `FR-TABLE-074`
   ([DR-0043](../../../../../docs/design/0043-column-type-change.md)).
 
 ## Functional requirements
@@ -147,9 +153,14 @@ reader can arrange a table they cannot edit.
 - **FR-TABLE-013** When a cell editor opens, the system shall place keyboard
   focus in its field, with the caret after any existing text, including when
   opening it first creates the row's page.
+  *Its clause on creating a row's page is withdrawn with DR-0060 stage 3
+  (`FR-TABLE-100`, `FR-TABLE-104`): rows are plain blocks of the page.*
 - **FR-TABLE-014** When a writer edits the title cell of a row, the system shall
   start the editor from the stored title, which is empty for an untitled row,
   so the placeholder label is never saved as part of the title.
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`): rows are plain blocks with
+  no row-document `title` property; every cell edits its own stored value
+  (`FR-TABLE-028`).*
 - **FR-TABLE-015** When a writer presses Escape in a cell editor, the system
   shall close the editor without saving the draft and return focus to the cell.
 - **FR-TABLE-016** When a writer commits a cell draft that is not valid for the
@@ -167,6 +178,8 @@ reader can arrange a table they cannot edit.
   user, numeric, text, list, or dictionary value, the system shall show the
   same empty placeholder. A writer's cell that must be linked before it takes
   a value is marked instead (`FR-TABLE-082`).
+  *Its clause on cells that must be linked before taking a value is withdrawn
+  with DR-0060 stage 3 (`FR-TABLE-104`, `FR-TABLE-082`).*
 - **FR-TABLE-094** Empty `list`, `dict`, and unset `integer` or `float` table
   cells shall render the same empty placeholder (`—`) as empty scalar cells,
   and new or cleared numeric cells shall store an unset (`null`) value rather
@@ -177,9 +190,13 @@ reader can arrange a table they cannot edit.
   starting from the stored value read as that type, so a value entered before
   the column type was changed is saved in the new type the next time the cell
   is edited.
+  *Amended with DR-0060 stage 3 (`FR-TABLE-100`, `FR-TABLE-104`): applies to
+  the row block's cell field for that column rather than a row-page link.*
 - **FR-TABLE-030** While such a cell holds a value that cannot be read as the
   column's current type, the system shall mark the cell and say why, and shall
   leave the stored value as it is until the writer replaces it.
+  *Amended with DR-0060 stage 3 (`FR-TABLE-100`, `FR-TABLE-104`): applies to
+  the row block's cell field for that column.*
 
 ### Cell editor surface
 
@@ -224,11 +241,17 @@ reader can arrange a table they cannot edit.
 - **FR-TABLE-020** When a writer adds a column to a table that already has
   rows, the system shall let the writer type into that column's cell on every
   existing row without first linking the cell by hand.
+  *Amended with DR-0060 stage 3 (`FR-TABLE-100`, `FR-TABLE-104`): cell values
+  live directly on each `row` block keyed by column id; no cell links to a
+  row document.*
 - **FR-TABLE-021** When a writer saves a column whose name would store its
   values in the same place as another column of the table, including `Name`
   and `Title`, which both show the row title, the system shall keep the column
   dialog open, show the reason on the name field, and leave the table
   unchanged.
+  *Amended with DR-0060 stage 3 (`FR-TABLE-100`, `FR-TABLE-104`): cell values
+  are keyed by column id rather than a row-document property name, so `Name`
+  and `Title` no longer collide on a row document's `title` property.*
 - **FR-TABLE-022** When a writer presses Enter in the column name field, the
   system shall save the column as the dialog's save button does.
 - **FR-TABLE-023** While a page is writable, the system shall show an
@@ -249,6 +272,10 @@ reader can arrange a table they cannot edit.
   its `Change linked property` control shall be a Tab stop after the cell's own
   fields; it shall not be shown or focusable while the cell is not being
   edited. Other columns have no such control (`FR-TABLE-065`).
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`): rows are plain blocks with
+  no row-document cell links; `reference` column cells edit their reference
+  value directly through the reference value editor (`FR-TABLE-005`,
+  `FR-TABLE-006`).*
 - **FR-TABLE-026** When a table's columns do not fit the block's width, the
   system shall keep every column at least wide enough for a short word, keep
   the row tools column at its full width, and let the table scroll sideways
@@ -270,6 +297,11 @@ reader can arrange a table they cannot edit.
   shall advance directly to the cell's link action (when shown) or adjacent
   cell, and read-only or redacted table cells shall not display a clickable
   text-editing cursor.
+  *Its cell link setup panel (`Page` above `Property`) and cell link action
+  clauses are withdrawn with DR-0060 stage 3 (`FR-TABLE-104`: plain `row`
+  blocks retire `TableCellSetupPanel`); `Delete column` wording, single-step
+  Tab/Shift+Tab from a list cell editor to the adjacent cell, and the
+  non-clickable cursor on read-only cells remain active.*
 - **FR-TABLE-099** When a local table has more than 30 rows, rows past the
   initial 30-row fold that are neither focused, being edited, dragged, nor drop
   placeholders shall defer off-screen layout and paint with a remembered
@@ -279,60 +311,96 @@ reader can arrange a table they cannot edit.
 
 ### Row documents
 
+*Superseded by DR-0060 stage 3 (`FR-TABLE-100`–`109`): table rows are plain
+`row` blocks inside their `table` block in the page document, with no separate
+row documents and no rows pointing at page documents. `FR-TABLE-006` still
+governs `reference`-typed cells.*
+
 - **FR-TABLE-059** When a writer removes a row, the system shall delete the
   row document the table made for it.
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-100`, `FR-TABLE-103`,
+  `FR-TABLE-104`): a row is a block of the page with no document of its own.*
 - **FR-TABLE-093** When a writer removes a local table row, the system shall
   record the removal in the page undo history so undoing from either page text
   or a focused table cell restores the row, its cell bindings, and its
   table-owned row document with all stored cell values intact, and redoing
   removes them again; pressing Ctrl/Cmd+Z or Ctrl/Cmd+Shift+Z on a focused
   table cell shall invoke page undo or redo.
+  *Amended with DR-0060 stage 3 (`FR-TABLE-100`, `FR-TABLE-103`): undoing a
+  row removal restores the `row` block and its cell fields in one atomic page
+  update with no separate row document; Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z on a
+  focused table cell invoke page undo/redo.*
 - **FR-TABLE-060** When a writer removes a row that points at a page of its
   own, or at a row document made for another table, the system shall remove
   only the row and leave that document in place.
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`): no table row points at a
+  page document or another table's row document.*
 - **FR-TABLE-061** When a page is duplicated, the system shall copy the row
   documents made for each of its tables, and a row that points at a page of
   its own or at another table's row document shall keep pointing at it.
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-100`, `FR-TABLE-109`): a table's
+  `column` and `row` blocks belong to the page document and copy with it.*
 - **FR-TABLE-062** Withdrawn (2026-12-01): a cell that points at a page of its
   own no longer renders as a reference to that page whatever its column type;
   `FR-TABLE-063`, `FR-TABLE-064`, and `FR-TABLE-068` replace it.
 - **FR-TABLE-063** A cell of a column whose type is not `reference` shall not
   render as a link to the page its value is read from.
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`): rows do not read values
+  from separate row documents; only `reference`-typed cells hold and render
+  document references (`FR-TABLE-006`).*
 - **FR-TABLE-068** A title cell of a column whose type is not `reference`
   shall show the page title as text.
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`): rows do not point at page
+  documents.*
 - **FR-TABLE-064** A cell of a `reference` column whose value is read from a
   page of its own shall render as a reference to that page.
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`): replaced by `FR-TABLE-006`,
+  under which a `reference` column's cell stores a reference value directly and
+  links to its target subject to access.*
 - **FR-TABLE-087** When the connection to the server closes and opens again,
   a table shall keep showing its rows' values and shall not redact them; it
   shall redact a row only when the server drops the row's document
   (`FR-SYNC-040`).
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-100`, `FR-TABLE-108`): table rows
+  are blocks of the page and are never subscribed to or redacted separately
+  from their page; `reference`-typed cells still redact or offline-mask their
+  targets (`FR-TABLE-006`, `FR-ACCESS-012`).*
 
 ### Linking a cell
+
+*Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`): rows are plain blocks holding
+typed cell values directly in their fields, with no cell-linking panel or
+row-document property bindings. `reference` columns store reference values
+directly via `FR-TABLE-005` and `FR-TABLE-006`.*
 
 - **FR-TABLE-065** While a writer edits a cell of a column whose type is not
   `reference` and that is not an unlinked column, the system shall not offer
   `Change linked property` or any other way to link that cell to another page
   or property. An unlinked column follows `FR-TABLE-075` and `FR-TABLE-076`.
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`).*
 - **FR-TABLE-066** When a writer links a cell of a `reference` column to a
   page or one of its properties, the system shall keep the column's type as
   `reference`.
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`).*
 - **FR-TABLE-067** When a writer opens a cell of a column whose type is not
   `reference` and that is not an unlinked column, and the cell is not yet
   linked to a property, the system shall
   link it to the row page's property that the column's other cells read, or
   that its name gives as for a new column (`FR-TABLE-020`), and shall then
   handle the cell as any linked cell.
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`).*
 - **FR-TABLE-069** When a writer opens such a cell and the column has no
   row-page property to link it to, the system shall say why and leave the
   table unchanged.
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`).*
 
 ### Changing a column type
 
-Product owner's decisions (2026-12-02): a type change offers exactly three
-choices; values that cannot be converted become empty rather than being kept;
-only row documents made for the table are rewritten; after unlinking, a cell
-is linked by hand before it takes a value; and a cell waiting to be linked
-shows it outside edit mode.
+Product owner's decisions (2026-12-02, amended 2026-12-07 for DR-0060 stage 3):
+with plain `row` blocks, a type change offers two choices (`Convert values`
+and `Start empty`, no `Unlink rows`), values that cannot be converted become
+empty, and the rewrite runs synchronously in one atomic page update and one
+page history step (`FR-TABLE-105`).
 
 - **FR-TABLE-070** When a writer changes the type of an existing column in the
   column dialog and at least one of the choices below has something to act on,
@@ -340,10 +408,14 @@ shows it outside edit mode.
   `Convert values`, `Start empty`, and `Unlink rows`, with the first available
   of them, in that order, chosen; it shall apply the choice when the column is
   saved. A new column and an unchanged type ask nothing.
+  *Amended with DR-0060 stage 3 (`FR-TABLE-105`): offers `Convert values` and
+  `Start empty` only; `Unlink rows` is withdrawn (`FR-TABLE-074`).*
 - **FR-TABLE-071** When a writer saves a type change with `Convert values`, the
   system shall rewrite the value that each row document made for the table
   holds for the column as a value of the new type, and shall store the new
   type's empty value where the stored value cannot be read as the new type.
+  *Amended with DR-0060 stage 3 (`FR-TABLE-105`): rewrites each `row` block's
+  cell field synchronously in one atomic page update.*
 - **FR-TABLE-072** The system shall not offer `Convert values` when values of
   the column's old type can never be read as the new type: a list or a
   dictionary to or from any other type, and a reference or a user to or from
@@ -353,46 +425,67 @@ shows it outside edit mode.
   every row document made for the table whose cell is not linked to another
   page, adding the property where it is missing, and shall link that row's
   cell to it.
+  *Amended with DR-0060 stage 3 (`FR-TABLE-105`): clears or resets the
+  column's cell field across every `row` block synchronously in one atomic
+  page update with no row-document linking.*
 - **FR-TABLE-074** When a writer saves a type change with `Unlink rows`, the
   system shall remove the link of every cell of the column, make it an
   unlinked column, and leave every document's values as they are.
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`, `FR-TABLE-105`): plain row
+  blocks have no unlinked columns or per-cell document links.*
 - **FR-TABLE-075** When a writer opens a cell of an unlinked column that is not
   linked, the system shall open the link panel, offering the row's own page
   first and a new property of the column's type, so the cell is linked before
   it takes a value, whatever the column type.
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`, `FR-TABLE-105`).*
 - **FR-TABLE-076** While a writer edits a linked cell of an unlinked column,
   the system shall offer `Change linked property`, as for a reference column
   (`FR-TABLE-032`).
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`, `FR-TABLE-105`).*
 - **FR-TABLE-077** When a writer adds a row to a table, the system shall not
   link the new row's cell of an unlinked column.
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`, `FR-TABLE-105`).*
 - **FR-TABLE-078** When a writer saves `Start empty` on an unlinked column, the
   system shall make it a column like any other again, so later rows are linked
   to their own page (`FR-TABLE-020`, `FR-TABLE-067`).
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`, `FR-TABLE-105`).*
 - **FR-TABLE-079** Converting or starting empty shall not write to a page of
   its own that a row points at, to another page a cell is linked to, or to a
   row's title; those cells keep reading their value as the new type
   (`FR-TABLE-029`, `FR-TABLE-030`).
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`, `FR-TABLE-105`): no row
+  points at a page document or links cells to another page.*
 - **FR-TABLE-080** When a choice has nothing to act on (no row document of the
   table holds or can hold the column's property, or no cell of the column is
   linked), the system shall show it unavailable with the reason beside it.
+  *Amended with DR-0060 stage 3 (`FR-TABLE-105`): applies to `Convert values`
+  and `Start empty` over the table's `row` blocks.*
 - **FR-TABLE-081** When a row document cannot be rewritten, because the writer
   cannot write or read it or the write fails, the system shall leave it as it
   is, save the rest, and tell the writer how many rows were not rewritten. A
   document that turns out not to be made for the table is left alone and not
   counted (`FR-TABLE-079`).
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-105`): conversion rewrites all
+  rows synchronously in one atomic page update.*
 - **FR-TABLE-082** While a page is writable, a cell that must be linked by hand
   before it takes a value and is not linked (a cell of a reference column or
   of an unlinked column) shall show, without being edited, that it is not
   linked, in text and with a link icon, distinct from the empty placeholder.
   A reader sees the empty placeholder (`FR-TABLE-028`).
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`, `FR-TABLE-105`): no cell
+  requires manual document linking before taking a value; empty cells of every
+  column show the empty placeholder (`FR-TABLE-028`).*
 - **FR-TABLE-083** When a writer links a cell of an unlinked column that is not
   a reference column to a page without choosing one of its properties, the
   system shall leave the cell unlinked and ask for a property.
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-104`, `FR-TABLE-105`).*
 - **FR-TABLE-084** When a column's type changes again, the change is undone,
   or the column is removed while the row documents of a type change are still
   being rewritten, the system shall stop that rewrite, so the table as it is
   now decides the values; a change that could not be saved shall not stop
   it.
+  *Withdrawn with DR-0060 stage 3 (`FR-TABLE-105`): conversion is synchronous
+  in one atomic page update.*
 
 ### Column header and menu
 
@@ -486,19 +579,80 @@ shows it outside edit mode.
   reader; from below it shall focus the last cell, or the last column's
   header when the table has no rows.
 
+### Tables as page blocks (DR-0060 stage 3)
+
+- **FR-TABLE-100** (DR-0060 stage 3) Each local table block of a page shall
+  hold its columns as `column` blocks (`name` and `columnType` fields,
+  `FR-COLLAB-080`) and its rows as plain `row` blocks (typed cell values in
+  fields keyed by column id, `FR-COLLAB-081`) inside that `table` block in
+  the page document, ordered by the page's display order and creating no
+  separate row documents; adding a new table block (from the block menu or
+  `/table`) shall insert the `table` block, its initial `Name` string column,
+  and its initial empty row in one atomic page update and one step of the
+  page's history.
+- **FR-TABLE-101** (DR-0060 stage 3) When two people concurrently edit
+  different cells of the same row, add or reorder rows, rename or retype a
+  column, or add columns to one table, the system shall preserve every
+  non-conflicting change once each device has the other's updates.
+- **FR-TABLE-102** (DR-0060 stage 3) When one person removes a row or a
+  column while another concurrently edits its cells or fields, the system
+  shall keep the removed row or column removed on both devices; removing a
+  column whose table remains shall remove that column's cell fields from
+  every row of that table in the same update (`FR-COLLAB-083`), and undoing
+  that removal shall restore the column and those cell values in one step.
+- **FR-TABLE-103** (DR-0060 stage 3) When a writer adds, removes, or reorders
+  a row or a column, edits a cell, converts or clears a column's type
+  (`FR-TABLE-105`), or removes a table block from the page, the system shall
+  record the mutation as one atomic page update and one step of the page's
+  history, so undo and redo revert or reapply it (including restoring a
+  removed table's columns, rows, and cell values) without reverting
+  concurrent edits made by others.
+- **FR-TABLE-104** (DR-0060 stage 3) Table rows shall be plain `row` blocks
+  only: the system shall offer no way to point a table row at a page document
+  or link a cell to another document's property through a row document; a
+  `reference`-typed column shall store `{ type: "reference", value: { $ref,
+  section?, property? } }` directly in each row's cell field and resolve,
+  link, redact, or offline-mask its target subject to the reader's access
+  (`FR-TABLE-005`, `FR-TABLE-006`, `FR-ACCESS-012`).
+- **FR-TABLE-105** (DR-0060 stage 3) When a writer changes an existing
+  column's type and chooses `Convert values` or `Start empty`
+  (`FR-TABLE-070`–`073`), the system shall update the column's `columnType`
+  and rewrite or clear every row's cell field for that column synchronously
+  in one atomic page update (`FR-COLLAB-084`) and one step of the page's
+  history, offering no `Unlink rows` choice.
+- **FR-TABLE-106** (DR-0060 stage 3) When a page holds a legacy `table` block
+  stored before DR-0060 stage 3 (carrying columns, rows, or cell links in
+  `block.table`), the system shall not read `block.table` or subscribe to any
+  legacy row documents; it shall read only the `column` and `row` blocks
+  inside that `table` block (empty if none exist) and leave any legacy row
+  documents untouched.
+- **FR-TABLE-107** (DR-0060 stage 3, DR-0067) When a `table` block contains a
+  child block that is neither a `column` nor a `row`, or a `column` or `row`
+  block holds malformed or wrong-typed fields, the system shall ignore foreign
+  child blocks without crashing or deleting them, treat missing or
+  wrong-typed `column` `name` or `columnType` fields as empty/default, and
+  render every valid column and row (`NFR-RELIABILITY-030`).
+- **FR-TABLE-108** (DR-0060 stage 3) A table's rows and non-reference cells
+  shall follow the access of the page holding the table and shall never be
+  subscribed to or redacted separately from that page; only `reference`-typed
+  cells shall resolve, redact, or mark their targets not available offline
+  according to access to the referenced target (`FR-TABLE-006`,
+  `FR-ACCESS-012`).
+- **FR-TABLE-109** (DR-0060 stage 3) When a page holding a local table is
+  duplicated or when a whole `table` block is copied and pasted, the system
+  shall copy the table's columns, rows, and cell values as page blocks with
+  zero row documents (sharing link-preview thumbnail blobs referenced by URL
+  cells on page duplication, `FR-PROP-071`), so editing the copy leaves the
+  original unchanged.
+
 ## Out of scope
 
 - The column type list, which belongs to `FR-PROP`.
 - The rules that decide whether a value is valid for a type and the wording of
   the reason, which belong to `FR-PROP`; this spec only covers how a cell
-  reacts. Rewriting the values of pages of their own, or of other pages a cell
-  is linked to, when a column type changes; those values are read as the new
-  type cell by cell as they are edited (`FR-TABLE-029`, `FR-TABLE-079`).
-  Undoing a type change; the values it rewrote are not restored. Cell value
-  rendering and linked view behavior beyond
-  reference-valued cells and which cells link to a page (`FR-TABLE-063`,
-  `FR-TABLE-064`).
-- Whether a row or cell whose page the device does not know is hidden as
+  reacts. Cell value rendering and linked view behavior beyond
+  reference-valued cells (`FR-TABLE-006`).
+- Whether a referenced target whose page the device does not know is hidden as
   redacted or as not available offline, which belongs to `FR-ACCESS-007` and
   `FR-ACCESS-012` in
   [product.spec.md](../../../../../docs/specs/product.spec.md) (DR-0054).
@@ -844,22 +998,22 @@ shows it outside edit mode.
   while a second type change is saved, while the change is undone, while the
   column is removed, and while a second change fails to save, and finds only
   the later change written, nothing written, nothing written, and the first
-  change written.
+  change written. *(Withdrawn with DR-0060 stage 3, `FR-TABLE-105`.)*
 - `FR-TABLE-092` — `tableCells.svelte.test.ts` clicks a reference link in an
   unfocused local table cell (focuses the cell and suppresses navigation),
   then clicks the link again while focused (allows navigation without opening
   the cell editor), and verifies `F2` opens inline editing.
-- `FR-TABLE-093` — `tableRows.svelte.test.ts` removes a table-owned row,
-  verifies the row document is trashed and a page history step is recorded,
-  undoes to verify `workspace.restoreDocument` restores the row document, row
-  entry, cell bindings, and cached values, and redoes to delete again;
+- `FR-TABLE-093` — `tableRows.svelte.test.ts` removes a row block, records a
+  page history step, undoes to restore the row block and all stored cell
+  fields in one page update (amended under DR-0060 stage 3, `FR-TABLE-103`:
+  no separate row document), and redoes to remove it again;
   `tableCells.svelte.test.ts` verifies `Ctrl+Z` / `Ctrl+Shift+Z` on a focused
   table cell invokes page undo/redo.
 - `FR-TABLE-094` — `tableCells.test.ts` verifies empty `list` and `dict`
-  report `tableCellDisplayEmpty === true`, new `integer`/`float` row bindings
-  store `null`, and converting an untouched `integer` cell to `string` yields
-  `""` instead of `"0"`; `tableColumns.svelte.test.ts` verifies `Start empty`
-  and unconvertible `Convert values` store `null` for `integer`.
+  report `tableCellDisplayEmpty === true`, new `integer`/`float` cells store
+  `null`, and converting an untouched `integer` cell to `string` yields `""`
+  instead of `"0"`; `tableColumns.svelte.test.ts` verifies `Start empty` and
+  unconvertible `Convert values` store `null` for `integer`.
 - `FR-TABLE-095` — `cellEditorSurface.test.ts` verifies a widened surface over
   a narrow tall wrapped cell (`80×246`) caps `minHeight` to a compact floor
   (`40`) while keeping full cell height when the surface does not widen.
@@ -870,14 +1024,15 @@ shows it outside edit mode.
   table and verifies `.data-table-wrap` receives `.is-scrollable`,
   `role="region"`, `tabindex="0"`, aligns flush with `.table-add-row`, and
   toggles `.can-scroll-right` / `.can-scroll-left` as the table scrolls.
-- `FR-TABLE-098` — `TableCellSetupPanel.test.ts` verifies the `Page` label
-  wraps the page picker above `Property`; `TableColumnEditorPanel.browser.test.ts`
-  and `tableColumns.svelte.test.ts` verify consistent `Delete column` /
+- `FR-TABLE-098` — `TableColumnEditorPanel.browser.test.ts` and
+  `tableColumns.svelte.test.ts` verify consistent `Delete column` /
   `Delete column?` wording; `tableCells.svelte.test.ts` verifies `Tab` and
   `Shift+Tab` in a `.list-editor` cell editor advance in one step;
   `tableCells.test.ts` verifies `glueLeadingIcon` keeps leading emojis joined
   to the first word; `TableBlock.browser.test.ts` checks zero `derived_inert`
-  warnings during cell editing, setup panel closing, and column editing.
+  warnings during cell and column editing *(its `TableCellSetupPanel` `Page`
+  label and cell link action clauses are withdrawn with DR-0060 stage 3,
+  `FR-TABLE-104`)*.
 - `FR-TABLE-099` — `TableBlock.browser.test.ts` mounts a 40-row table in
   Chromium and verifies the first 30 rows stay `content-visibility: visible`,
   unfocused rows from row 31 onward apply `content-visibility: auto` and
@@ -885,3 +1040,24 @@ shows it outside edit mode.
   row restores `content-visibility: visible` with sequential keyboard
   reachability intact, and the `@supports not (content-visibility: auto)`
   fallback defines `contain: layout style`.
+- `FR-TABLE-100`–`FR-TABLE-109` (DR-0060 stage 3) — Stage A core CRDT tests in
+  `src/crdt.rs` (`table_column_blocks_declare_name_and_column_type_and_merge_concurrent_edits`,
+  `table_row_blocks_keep_cells_solely_in_fields`,
+  `retyping_a_row_block_drops_all_existing_fields`,
+  `removing_a_column_block_cleans_sibling_row_cells_and_mentions_atomically`,
+  `set_blocks_fields_updates_multiple_blocks_atomically_and_rejects_invalid_writes`,
+  `hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_growth`;
+  `FR-COLLAB-080`–`084`, `NFR-RELIABILITY-042`) verify `column` and `row` block
+  storage, concurrent cell/column/row merges, delete-wins and atomic
+  column-delete cell cleanup, `set_blocks_fields`, and tolerant DR-0067
+  reading; Stage B web unit and browser tests (`blocksInside.test.ts`,
+  `pageBlocks.test.ts`, table block/cell/column/row suites, `deepClone.test.ts`,
+  `pageClipboard.test.ts`, `staleReferenceRedaction.test.ts`,
+  `TableBlock.browser.test.ts`, `TableColumnEditorPanel.browser.test.ts`,
+  `PageSections.paste.browser.test.ts`, `PageSections.structure.browser.test.ts`)
+  verify `/table` single-update creation, page-level undo/redo (including
+  column delete, type conversion, and removed tables), synchronous column type
+  conversion with no `Unlink rows`, plain rows with `reference` cell
+  redaction/offline masking (`FR-TABLE-006`), legacy `block.table` unread,
+  DR-0067 resilience, and duplication/copy-paste with zero row documents
+  (exact Stage B test anchors folded in as Stage B lands).

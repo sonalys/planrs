@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use super::catalog::{Form, Function, OLD_AT, USER, functions, returns_name, signature};
 use super::check::{
     LIST_FUNCTIONS, Of, TIME, Typed, builtin, fits, fits_param, members as time_members, result,
-    type_of,
+    type_of_in,
 };
 use super::parser::{Expr, Kind, parse};
 use super::scan::{Place, column_chip, place, value_chip};
@@ -28,6 +28,10 @@ struct Offer {
     detail: String,
     info: String,
     insert: String,
+    /// Replaces from the preceding `.` (covering it) when `true`: used for
+    /// column-chip inserts (`.v_col_<id>`) so `import` lifts them into a
+    /// `<column/>` chip node (`FR-AUTO-228`).
+    from_dot: bool,
     /// What it gives, for sorting by the type expected.
     gives: Type,
 }
@@ -71,19 +75,47 @@ pub fn complete_with(
     catalog: &PluginCatalog,
 ) -> Vec<Completion> {
     let changes: &[&str] = if OFFER_OLD_CALL { &[OLD_AT] } else { &[] };
-    complete_in(expression, cursor, env, expected, catalog, changes, 0)
+    complete_in(
+        expression,
+        cursor,
+        env,
+        expected,
+        catalog,
+        changes,
+        None,
+        &BTreeMap::new(),
+        0,
+    )
+}
+
+/// [`complete_with`] with display labels (`v_col_<id>` -> column name), so
+/// dot-completion after `#Table.` (and row records) offers labelled columns
+/// without ever leaking raw column ids (`FR-AUTO-228`).
+pub(super) fn complete_with_labels(
+    expression: &str,
+    cursor: usize,
+    env: &Env,
+    expected: Option<&Type>,
+    catalog: &PluginCatalog,
+    labels: &BTreeMap<String, String>,
+) -> Vec<Completion> {
+    let changes: &[&str] = if OFFER_OLD_CALL { &[OLD_AT] } else { &[] };
+    complete_in(
+        expression, cursor, env, expected, catalog, changes, None, labels, 0,
+    )
 }
 
 /// [`complete_with`] in `rule` (DR-0071, FR-AUTO-170): the change's
 /// functions offered only where they are in scope, each only for a value
 /// that has that part.
-pub(super) fn complete_rule(
+pub(super) fn complete_rule_with_labels(
     expression: &str,
     cursor: usize,
     env: &Env,
     expected: Option<&Type>,
     catalog: &PluginCatalog,
     rule: &Rule,
+    labels: &BTreeMap<String, String>,
 ) -> Vec<Completion> {
     let changes: Vec<&str> = rule
         .scope
@@ -95,11 +127,25 @@ pub(super) fn complete_rule(
                 .filter(|call| Parts::of(ty).has(call))
                 .collect()
         });
-    complete_in(expression, cursor, env, expected, catalog, &changes, 0)
+    complete_in(
+        expression,
+        cursor,
+        env,
+        expected,
+        catalog,
+        &changes,
+        Some(rule),
+        labels,
+        0,
+    )
 }
 
 /// [`complete_with`], inside `depth` templates, offering the change's
 /// functions `changes`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "recursive template completion passes context through unchanged"
+)]
 fn complete_in(
     expression: &str,
     cursor: usize,
@@ -107,6 +153,8 @@ fn complete_in(
     expected: Option<&Type>,
     catalog: &PluginCatalog,
     changes: &[&str],
+    rule: Option<&Rule>,
+    labels: &BTreeMap<String, String>,
     depth: usize,
 ) -> Vec<Completion> {
     let chars = Chars::new(expression);
@@ -122,7 +170,12 @@ fn complete_in(
             if depth >= MAX_TEMPLATE_DEPTH {
                 return Vec::new();
             }
-            let scope = lambda_scope(before.get(..template).unwrap_or_default(), env, catalog);
+            let scope = lambda_scope(
+                before.get(..template).unwrap_or_default(),
+                env,
+                catalog,
+                rule,
+            );
             let inner: String = chars.chars.get(code..).unwrap_or_default().iter().collect();
             let shift = chars.offset(code);
             return complete_in(
@@ -132,6 +185,8 @@ fn complete_in(
                 None,
                 catalog,
                 changes,
+                rule,
+                labels,
                 depth + 1,
             )
             .into_iter()
@@ -159,6 +214,8 @@ fn complete_in(
         return Vec::new();
     }
     let (from, to) = (chars.offset(start), chars.offset(end));
+    let dot = dot_before(before, start);
+    let dot_from = dot.map_or(from, |dot| chars.offset(dot));
     let place = |offers: Vec<Offer>| -> Vec<Completion> {
         ranked(offers, &fragment, expected)
             .into_iter()
@@ -168,7 +225,7 @@ fn complete_in(
                 detail: offer.detail,
                 info: offer.info,
                 insert: offer.insert,
-                from,
+                from: if offer.from_dot { dot_from } else { from },
                 to,
             })
             .collect()
@@ -177,9 +234,9 @@ fn complete_in(
         return place(offers);
     }
     // FR-AUTO-075: inside a lambda, its parameters are names too.
-    let scoped = lambda_scope(before, env, catalog);
+    let scoped = lambda_scope(before, env, catalog, rule);
     let env = &scoped;
-    let offers = match dot_before(before, start) {
+    let offers = match dot {
         Some(dot) => {
             let receiver_start = receiver_start(before, dot);
             let receiver: String = before
@@ -190,8 +247,9 @@ fn complete_in(
             match plugin_alias(receiver.trim(), env, catalog) {
                 Some(plugin) => plugin_members(plugin),
                 None => members(
-                    &type_of(&receiver, env, catalog),
+                    &type_of_in(&receiver, env, catalog, rule),
                     &field_docs(&receiver, env, catalog),
+                    labels,
                 ),
             }
         }
@@ -273,6 +331,7 @@ fn field_names(chars: &[char], start: usize, expected: Option<&Type>) -> Option<
                 } else {
                     format!("{name:?}: ")
                 },
+                from_dot: false,
                 gives: ty.clone(),
             })
             .collect(),
@@ -357,7 +416,7 @@ fn dot_before(chars: &[char], start: usize) -> Option<usize> {
 /// `env` with the parameters of every lambda the end of `before` is inside
 /// (DR-0065): one given to `.filter(`, `.map(`, … whose `|params|` is
 /// written, each typed from the list it is given to, outer ones first.
-fn lambda_scope(before: &[char], env: &Env, catalog: &PluginCatalog) -> Env {
+fn lambda_scope(before: &[char], env: &Env, catalog: &PluginCatalog, rule: Option<&Rule>) -> Env {
     let mut scope = env.clone();
     // The brackets still open, strings skipped.
     let mut open: Vec<usize> = Vec::new();
@@ -456,7 +515,7 @@ fn lambda_scope(before: &[char], env: &Env, catalog: &PluginCatalog) -> Env {
             .map(str::trim)
             .filter(|param| !param.is_empty())
             .collect();
-        let item = match type_of(&receiver, &scope, catalog).ty {
+        let item = match type_of_in(&receiver, &scope, catalog, rule).ty {
             Type::List { item: Some(item) } => *item,
             _ => Type::Any,
         };
@@ -558,31 +617,75 @@ fn receiver_start(chars: &[char], dot: usize) -> usize {
 }
 
 /// After a `.`: a record's fields (each with its doc in `docs`, a plugin's
-/// result's), then every function whose first parameter takes the
+/// result's), a table list's labelled columns for column projection
+/// (`FR-AUTO-228`), then every function whose first parameter takes the
 /// receiver.
-fn members(receiver: &Typed, docs: &BTreeMap<String, String>) -> Vec<Offer> {
+fn members(
+    receiver: &Typed,
+    docs: &BTreeMap<String, String>,
+    labels: &BTreeMap<String, String>,
+) -> Vec<Offer> {
     if receiver.of == Of::Package {
         return package_members();
     }
     let mut offers = Vec::new();
-    if let Type::Record { fields } = &receiver.ty {
-        // A column is picked with `#` (DR-0070), never offered by its id.
-        for (name, ty) in fields
-            .iter()
-            .filter(|(name, _)| column_chip(name).is_none())
-        {
-            offers.push(Offer {
-                label: name.clone(),
-                kind: CompletionKind::Field,
-                detail: ty.name(),
-                info: docs
-                    .get(name)
-                    .cloned()
-                    .unwrap_or_else(|| format!("The object's ‘{name}’.")),
-                insert: name.clone(),
-                gives: ty.clone(),
-            });
+    match &receiver.ty {
+        Type::Record { fields } => {
+            for (name, ty) in fields {
+                if column_chip(name).is_some() {
+                    // Offer columns only by display label (never raw id),
+                    // replacing from `.` with `.v_col_<id>` so `import` lifts
+                    // it into a `<column/>` chip (`FR-AUTO-228`).
+                    if let Some(display) = labels.get(name).filter(|label| !label.is_empty()) {
+                        offers.push(Offer {
+                            label: display.clone(),
+                            kind: CompletionKind::Field,
+                            detail: ty.name(),
+                            info: format!("This row's ‘{display}’."),
+                            insert: format!(".{name}"),
+                            from_dot: true,
+                            gives: ty.clone(),
+                        });
+                    }
+                } else {
+                    offers.push(Offer {
+                        label: name.clone(),
+                        kind: CompletionKind::Field,
+                        detail: ty.name(),
+                        info: docs
+                            .get(name)
+                            .cloned()
+                            .unwrap_or_else(|| format!("The object's ‘{name}’.")),
+                        insert: name.clone(),
+                        from_dot: false,
+                        gives: ty.clone(),
+                    });
+                }
+            }
         }
+        Type::List { item: Some(item) } if matches!(item.as_ref(), Type::Record { .. }) => {
+            if let Type::Record { fields } = item.as_ref() {
+                for (name, ty) in fields {
+                    if column_chip(name).is_some()
+                        && let Some(display) = labels.get(name).filter(|label| !label.is_empty())
+                    {
+                        let list_ty = Type::List {
+                            item: Some(Box::new(ty.clone())),
+                        };
+                        offers.push(Offer {
+                            label: display.clone(),
+                            kind: CompletionKind::Field,
+                            detail: list_ty.name(),
+                            info: format!("Every row's ‘{display}’, as a list."),
+                            insert: format!(".{name}"),
+                            from_dot: true,
+                            gives: list_ty,
+                        });
+                    }
+                }
+            }
+        }
+        _ => {}
     }
     // FR-AUTO-107, FR-AUTO-113: a user and an old value are written by
     // themselves, never as a method.
@@ -613,6 +716,7 @@ fn members(receiver: &Typed, docs: &BTreeMap<String, String>) -> Vec<Offer> {
             } else {
                 format!("{}()", function.name)
             },
+            from_dot: false,
             gives: result(function, &args),
         });
     }
@@ -642,6 +746,7 @@ fn package_members() -> Vec<Offer> {
                 } else {
                     format!("{label}(")
                 },
+                from_dot: false,
                 gives: result(function, &[]),
             }
         })
@@ -676,6 +781,7 @@ fn names(
             detail: ty.name(),
             info: "A value of this automation.".to_owned(),
             insert: name.clone(),
+            from_dot: false,
             gives: ty.clone(),
         })
         .collect();
@@ -694,6 +800,7 @@ fn names(
             detail: ty.name(),
             info: info.to_owned(),
             insert: name.to_owned(),
+            from_dot: false,
             gives: ty,
         });
     }
@@ -704,6 +811,7 @@ fn names(
             detail: Type::Boolean.name(),
             info: info.to_owned(),
             insert: word.to_owned(),
+            from_dot: false,
             gives: Type::Boolean,
         });
     }
@@ -713,6 +821,7 @@ fn names(
         detail: "if condition { value } else { other }".to_owned(),
         info: "A value that depends on a condition: the first when it holds, the other when it does not.".to_owned(),
         insert: "if ".to_owned(),
+        from_dot: false,
         gives: Type::Any,
     });
     offers.push(Offer {
@@ -721,6 +830,7 @@ fn names(
         detail: "the time package: time.hour, time.since(…)".to_owned(),
         info: "Go's time package: units of time, and times from dates, text, and now.".to_owned(),
         insert: TIME.to_owned(),
+        from_dot: false,
         gives: Type::Any,
     });
     // FR-AUTO-130 (DR-0073): each plugin by its alias, as a package.
@@ -744,6 +854,7 @@ fn names(
                 plugin.summary.clone()
             },
             insert: plugin.alias.clone(),
+            from_dot: false,
             gives: Type::Any,
         });
     }
@@ -765,6 +876,7 @@ fn names(
             detail: format!("({params}) → {}", returns_name(function, None)),
             info: function.about.to_owned(),
             insert: format!("{}(", function.name),
+            from_dot: false,
             gives: result(function, &args),
         };
         // FR-AUTO-107: where a user is expected, `user(` comes first; the
@@ -822,6 +934,7 @@ fn plugin_members(plugin: &CatalogPlugin) -> Vec<Offer> {
                 } else {
                     format!("{}(", function.name)
                 },
+                from_dot: false,
                 gives: function.returns.clone(),
             }
         })

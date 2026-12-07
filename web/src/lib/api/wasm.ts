@@ -369,6 +369,24 @@ export function setBlockFields(
   return document.setBlockFields(id, JSON.stringify(fields))
 }
 
+/** One block's field updates for {@link setBlocksFields} (FR-COLLAB-084). */
+export interface BlockFieldsUpdate {
+  id: string
+  fields: Readonly<Record<string, unknown>>
+}
+
+/**
+ * FR-COLLAB-084: sets fields across several shown blocks in one update
+ * (`null` removes a field). Every field write is validated before anything is
+ * written; unshown blocks are skipped.
+ */
+export function setBlocksFields(
+  document: WasmCrdtDocument,
+  updates: readonly BlockFieldsUpdate[],
+): Uint8Array {
+  return document.setBlocksFields(JSON.stringify(updates))
+}
+
 /**
  * DR-0068: a rich-text value's tree as stored, as its JSON spells it: an
  * element with its attributes and children, or a Yjs text, its runs each

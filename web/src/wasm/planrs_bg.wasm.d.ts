@@ -104,6 +104,7 @@ export const wasmcrdtdocument_setAutomationLabels: (a: number, b: number, c: num
 export const wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const wasmcrdtdocument_setBlockFields: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
 export const wasmcrdtdocument_setBlockParent: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+export const wasmcrdtdocument_setBlocksFields: (a: number, b: number, c: number) => [number, number, number, number];
 export const wasmcrdtdocument_setMention: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const wasmcrdtdocument_setPageBlock: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const wasmcrdtdocument_setPageBlocks: (a: number, b: number, c: number) => [number, number, number, number];

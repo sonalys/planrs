@@ -436,6 +436,7 @@ style panel for the selection, and zoom controls in a corner.
 - **FR-CANVAS-141** When a view on another page shows a canvas
   (`FR-SECTION-077`), the system shall draw that canvas's objects in its
   stacking order at its height, a checklist object with the entries the
+  viewed page holds for it, a table object with the columns and rows the
   viewed page holds for it, and redraw them when the canvas changes, and
   shall treat every viewer of the view as a reader (`FR-CANVAS-004`): no
   object can be added, moved, resized, restyled, edited, linked, or removed
@@ -464,7 +465,8 @@ style panel for the selection, and zoom controls in a corner.
 
 - **FR-CANVAS-040** When a page is duplicated, the system shall give the copy
   its own copies of the objects that are parts of its canvases, with the
-  entries of their checklist objects (`FR-CANVAS-204`), and shall keep any
+  entries of their checklist objects (`FR-CANVAS-204`) and the columns and
+  rows of their table objects (`FR-CANVAS-220`), and shall keep any
   other listed document shared.
 - **FR-CANVAS-041** When a selection that wholly covers a canvas is copied and
   pasted, the system shall insert a canvas with its own copies of the parts of
@@ -637,9 +639,14 @@ style panel for the selection, and zoom controls in a corner.
   focus, the system shall add a link object for it and ask for its preview.
   A link object added from the menu shall ask a writer for the address.
 - **FR-CANVAS-181** A table object shall be a table a writer edits in place
-  as a table block (`FR-TABLE`): its cells, rows, and columns; its rows shall
-  be documents that are parts of the object, and its content shall scroll
-  inside the object when it does not fit.
+  as a table block (`FR-TABLE`), scrolling inside the object when it does not
+  fit. Its columns and rows shall be `column` and plain `row` blocks of the
+  page inside a `table` block that carries the object's id and lies inside the
+  canvas block (created with its initial `Name` string column and one empty
+  row when the table object is added, with no separate row documents); the
+  object's value holds no legacy `block.table` configuration (`FR-TABLE-106`),
+  and a table object stored holding one shows only the `column` and `row`
+  blocks inside its `table` block (none at first) (DR-0060 stage 3).
 - **FR-CANVAS-182** A checklist object shall be a checklist a writer edits
   in place as a checklist block (`FR-CHECK`), scrolling inside the object
   when it does not fit. Its entries shall be entry blocks of the page inside
@@ -660,14 +667,14 @@ style panel for the selection, and zoom controls in a corner.
   whose value is linked to that property (`FR-CANVAS-052`), shown and edited
   as in `FR-CANVAS-184`, read only when the viewer cannot write that page.
 - **FR-CANVAS-186** When a block object is taken off a canvas, the system
-  shall move the documents that are parts of it (a table's rows) to the
-  trash in the same step, and undo shall bring them back; a checklist
-  object's entries go as `FR-CANVAS-203` says.
+  shall remove a checklist object's entries as `FR-CANVAS-203` says and a
+  table object's columns and rows as `FR-CANVAS-219` says, creating and
+  trashing no table row documents (DR-0060 stage 3).
 - **FR-CANVAS-187** When a block object is duplicated, its canvas is copied
   and pasted, or its page is duplicated, the copy shall get its own copies of
-  the documents that are parts of it (a table's rows) and of a checklist
-  object's entries (`FR-CANVAS-204`), and shall share the image, the link,
-  and the viewed block with the original.
+  a checklist object's entries (`FR-CANVAS-204`) and of a table object's
+  columns and rows (`FR-CANVAS-220`), and shall share the image, the link,
+  and the viewed block with the original (DR-0060 stage 3).
 - **FR-CANVAS-203** When a writer takes a checklist object off a canvas,
   the system shall remove its checklist block and entries from the page in
   the same step of the page's history, and an undo of that step shall bring
@@ -702,6 +709,36 @@ style panel for the selection, and zoom controls in a corner.
   meanwhile), the system shall refuse the entry, write nothing, and tell
   the writer which entry could not be added (`FR-CHECK-057`), instead of
   dropping it without a word.
+- **FR-CANVAS-219** (DR-0060 stage 3) When a writer takes a table object off
+  a canvas, the system shall remove its `table` block together with its
+  `column` and `row` blocks and their cell fields from the page in the same
+  step of the page's history, and an undo of that step shall bring them back
+  with their columns, rows, cell values, and order. When another person
+  changes the table at the same time, the system shall keep both changes and
+  drop no column or row: a column or row another person adds while the object
+  is removed shall be preserved until an undo of the removal restores the
+  table block with it inside.
+- **FR-CANVAS-220** (DR-0060 stage 3) When a table object is duplicated, its
+  canvas is copied and pasted, or its page is duplicated, the copy shall get
+  its own `table` block keyed to the copied object's id holding copies of the
+  original's `column` and `row` blocks with their cell values and order, and
+  changing a column, row, or cell of one shall leave the other unchanged.
+- **FR-CANVAS-221** (DR-0060 stage 3) When a canvas lists a table object that
+  another page owns (an object a pasted canvas shares with the page it came
+  from, `FR-CANVAS-041`), the system shall read that page's `column` and
+  `row` blocks for that table read-only, follow their changes live as a view
+  of that table does (`FR-SECTION-133`), and write nothing to either page
+  through it.
+- **FR-CANVAS-222** (DR-0060 stage 3) When a writer edits a table object
+  whose canvas the page no longer holds (another person removed the canvas
+  meanwhile), the system shall refuse the edit, write nothing, and tell the
+  writer instead of dropping the change silently.
+- **FR-CANVAS-223** (DR-0060 stage 3) When two people concurrently initialize
+  or edit one canvas table object, or one person removes the canvas while
+  another edits its table object, the system shall converge to one `table`
+  block under the object's id preserving non-conflicting column, row, and
+  cell edits (surfacing the `table` block at the top of the page on every
+  device if the canvas was concurrently removed).
 - **FR-CANVAS-188** While the viewer cannot write the page, or the canvas is
   shown in a view on another page, a block object's content shall change
   nothing: no cell, entry, value, address, or chosen block can be changed
@@ -1097,19 +1134,16 @@ style panel for the selection, and zoom controls in a corner.
   the card and the writer's address field; `CanvasBlock.test.ts` hands pasted
   and dropped files and a pasted link to the app; running app: an address
   typed into a link object shows its preview.
-- `FR-CANVAS-181`, `FR-CANVAS-182` — `canvasSections.svelte.test.ts` makes
-  table and checklist objects sections of their own, routes their saves to
-  the object, makes a canvas table's new row a part of the object, and reads
-  no list an old checklist object names; `checklistEntryBlocks.test.ts` ("a
-  canvas checklist object") shows no entries for an object stored naming a
-  list, writes its first entry with its checklist block, inside the canvas,
-  in one update and with no document, and reads the entries from that
-  block; `canvasBlocks.svelte.test.ts` adds a checklist object as
-  `{ type: 'checklist' }`; `canvasBlock.test.ts` reads that value and an
-  object stored naming a list as it; `CanvasTableEmbed.test.ts` and
-  `CanvasChecklistEmbed.test.ts` offer a writer the table's and the
-  checklist's controls; running app: a cell edited in a canvas table is kept
-  after a reload.
+- `FR-CANVAS-181`, `FR-CANVAS-182` — `canvasSections.svelte.test.ts`,
+  `canvasBlocks.svelte.test.ts`, `canvasBlock.test.ts`,
+  `CanvasTableEmbed.test.ts`, and `CanvasChecklistEmbed.test.ts` cover table
+  and checklist objects as page blocks inside their canvas block (Stage 3
+  table objects create `{ id: objectId, type: 'table' }` with an initial
+  `Name` column and empty row inside `canvasId`, hold no legacy `block.table`
+  payload, create zero row documents, and ignore legacy `block.table` configs
+  stored before Stage 3); `checklistEntryBlocks.test.ts` ("a canvas checklist
+  object") covers checklist objects. Running app: a cell edited in a canvas
+  table is kept after a reload.
 - `FR-CANVAS-183` — `canvasSections.svelte.test.ts` keys a viewed table by
   the view object's id; `viewSource.test.ts` holds a view object's source
   page; `canvasViewObjects.test.ts` opens, saves, and refuses the picker's
@@ -1121,13 +1155,22 @@ style panel for the selection, and zoom controls in a corner.
   locks a linked value the viewer cannot write; `canvas.svelte.test.ts` stores
   an own and a linked value and adds a list object from a page's list
   property; running app: items added to a list object.
-- `FR-CANVAS-186` — `canvas.svelte.test.ts` trashes a table object's rows
-  with it and restores them on undo and redo;
-  `canvasSections.svelte.test.ts` lists the parts.
-- `FR-CANVAS-187` — `canvas.svelte.test.ts` (duplicate, and a pasted canvas
-  through `pastePageBlocks`) and `deepClone.test.ts` (page duplication) copy
-  a table object's rows in the batch that copies the object, and share the
-  rest.
+- `FR-CANVAS-186`, `FR-CANVAS-219` — `canvas.svelte.test.ts` removes a table
+  object's `table` block, `column` and `row` blocks, and cell fields from the
+  page in the removal's one history step and restores them on undo and redo
+  without creating or trashing row documents; concurrent column/row edits
+  during removal preserve non-deleted data per CRDT rules.
+- `FR-CANVAS-187`, `FR-CANVAS-220` — `canvas.svelte.test.ts` (duplicate and
+  pasted canvas through `pastePageBlocks`) and `deepClone.test.ts` (page
+  duplication) copy a table object's `table` block and its `column` and `row`
+  blocks under the copy's object id so original and copy edit independently,
+  and share the image, link, and viewed block.
+- `FR-CANVAS-221`–`FR-CANVAS-223` — Stage B canvas table block tests verify
+  read-only streaming of another page's owned canvas table object
+  (`CanvasTableEmbed.svelte` + `viewSourceBlocksInside`), refusal with notice
+  when the canvas block was removed concurrently, and two-device convergence
+  on concurrent table edits or canvas removal (mirroring `FR-CANVAS-205`–`207`
+  tests in `checklistEntryBlocks.test.ts` and `src/crdt.rs`).
 - `FR-CANVAS-203` — `canvas.svelte.test.ts` ("removes a checklist object's
   entries with it in one step") removes the object's checklist block and
   entries in the removal's one step, an undo puts them back as they were

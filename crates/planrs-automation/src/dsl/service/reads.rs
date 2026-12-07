@@ -16,7 +16,7 @@ use planrs_richtext::expression::Expression;
 
 use super::document::{generate, value_name, values};
 use super::parser::{Expr, Kind, parse};
-use super::scan::value_chip;
+use super::scan::{Address, At, column_chip, value_chip};
 use super::scope::children;
 
 /// How much of a value an expression reads.
@@ -120,10 +120,39 @@ impl Walk {
                             self.watch(&value).fields.insert(field.clone());
                         }
                     }
+                    Kind::Name(name)
+                        if matches!(
+                            value_chip(&name.text),
+                            Some(Address {
+                                at: At::Block { .. },
+                                ..
+                            })
+                        ) && path.len() == 1
+                            && column_chip(&path[0]).is_some() =>
+                    {
+                        // FR-AUTO-228: `#Table.#Col` watches the table's rows
+                        // and that column.
+                        let watch = self.watch(&name.text);
+                        watch.entries = true;
+                        watch.fields.insert(path[0].clone());
+                    }
                     Kind::Name(name) if value_chip(&name.text).is_some() => {
                         self.watch(&name.text).keys.insert(path);
                     }
-                    _ => self.visit(at),
+                    _ => {
+                        if let Some(value) = source(at) {
+                            // FR-AUTO-228: chained column/field projection
+                            // (e.g. `#Table.filter(...).#Col.sum()`) watches
+                            // entries, filter predicates, and the projected
+                            // column/field.
+                            self.list(at, &value);
+                            if let Some(field) = path.first() {
+                                self.watch(&value).fields.insert(field.clone());
+                            }
+                        } else {
+                            self.visit(at);
+                        }
+                    }
                 }
             }
             // A value read for its truth (FR-AUTO-189): a list only for
@@ -320,5 +349,61 @@ mod tests {
             reads_document(&document, None, None),
             Reads::from([(status.clone(), watch(true, false, &[], &[]))])
         );
+    }
+
+    // FR-AUTO-228: column projections (`#Table.#Amount`, chained
+    // `.filter(...).#Amount.sum()`, `.unique().join(...)`) watch `entries = true`
+    // and every projected/filtered column; a single row object still watches keys.
+    #[test]
+    fn column_projections_watch_entries_and_projected_fields() {
+        let p = page();
+        let doc = "0190a000_0000_7000_8000_00000000d0c1";
+        let table = format!("v_{doc}_blk_0190a000_0000_7000_8000_0000000b10c2");
+        let row = format!(
+            "v_{doc}_blk_0190a000_0000_7000_8000_0000000b10c2_row_0190a000_0000_7000_8000_00000000f001"
+        );
+        let col_amount = "v_col_0190a000_0000_7000_8000_00000000c001";
+        let col_active = "v_col_0190a000_0000_7000_8000_00000000c002";
+        let col_status = "v_col_0190a000_0000_7000_8000_00000000c003";
+        let tasks = &p.tasks;
+
+        for (rhai, expected_value, expected_watch) in [
+            (
+                format!("{table}.{col_amount}.sum()"),
+                table.clone(),
+                watch(false, true, &[col_amount], &[]),
+            ),
+            (
+                format!("{table}.filter(|r| r.{col_active}).{col_amount}.sum()"),
+                table.clone(),
+                watch(false, true, &[col_active, col_amount], &[]),
+            ),
+            (
+                format!("{table}.{col_status}.unique().join(\", \")"),
+                table.clone(),
+                watch(false, true, &[col_status], &[]),
+            ),
+            (
+                format!("{table}.{col_amount}.filter(|a| a > 0).sum()"),
+                table,
+                watch(false, true, &[col_amount], &[]),
+            ),
+            (
+                format!("{tasks}.filter(|t| t.checked).label.join(\", \")"),
+                tasks.clone(),
+                watch(false, true, &["checked", "label"], &[]),
+            ),
+            (
+                format!("{row}.{col_amount}"),
+                row,
+                watch(false, false, &[], &[&[col_amount]]),
+            ),
+        ] {
+            assert_eq!(
+                reads(&rhai, None),
+                Some(Reads::from([(expected_value, expected_watch)])),
+                "{rhai}"
+            );
+        }
     }
 }
