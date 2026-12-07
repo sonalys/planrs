@@ -132,6 +132,11 @@ function shape(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject
 
 let block = 0
 
+async function nextFrame(): Promise<void> {
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  await tick()
+}
+
 function setup(props: Record<string, unknown> = {}) {
   const handlers = {
     oncreate: vi.fn(async () => made as DocumentId | null),
@@ -475,6 +480,7 @@ describe('CanvasBlock', () => {
     const { pointer, onchange, container } = setup()
     await pointer('pointerdown', 150, 130)
     await pointer('pointermove', 190, 150)
+    await nextFrame()
     expect(onchange).not.toHaveBeenCalled()
     const moving = container.querySelector<HTMLElement>(
       `[data-canvas-object="${first}"]`,
@@ -1099,6 +1105,7 @@ describe('CanvasBlock', () => {
       new MouseEvent('pointerdown', { bubbles: true, clientX: 220, clientY: 130 }),
     )
     await pointer('pointermove', 300, 140)
+    await nextFrame()
     // While it is pulled, the arrow is drawn from the point it left.
     const pending = container.querySelector('.canvas-arrow.pending .canvas-line')
     expect((pending as HTMLElement | null)?.style.left).toBe('200px')
@@ -1133,9 +1140,11 @@ describe('CanvasBlock', () => {
     // Near the ellipse, its points are shown; within reach of the left one,
     // that point is taken.
     await pointer('pointermove', 285, 140)
+    await nextFrame()
     expect(container.querySelectorAll('[data-canvas-anchor]')).toHaveLength(8)
     expect(container.querySelector('.canvas-anchor.active')).toBeNull()
     await pointer('pointermove', 296, 134)
+    await nextFrame()
     expect(
       container.querySelector('.canvas-anchor.active')?.getAttribute(
         'data-canvas-anchor',
@@ -1157,6 +1166,7 @@ describe('CanvasBlock', () => {
       key: 'a',
     })
     await pointer('pointermove', 150, 130)
+    await nextFrame()
     expect(container.querySelectorAll('[data-canvas-anchor]')).toHaveLength(8)
     await pointer('pointerdown', 197, 103)
     await pointer('pointermove', 350, 165)
@@ -1584,13 +1594,16 @@ describe('CanvasBlock', () => {
     // was between the fingers, (200, 130), is between them still, at
     // (250, 130): 200 × 2 − 150 = 250.
     await finger(surface, 'pointermove', 2, 350, 130)
+    await nextFrame()
     expect(world()).toBe('translate(-150px, -130px) scale(2)')
     // Both down by 50: the view follows.
     await finger(surface, 'pointermove', 1, 150, 180)
     await finger(surface, 'pointermove', 2, 350, 180)
+    await nextFrame()
     expect(world()).toBe('translate(-150px, -80px) scale(2)')
     // Never past 400%.
     await finger(surface, 'pointermove', 2, 3000, 180)
+    await nextFrame()
     expect(world()).toMatch(/scale\(4\)$/)
     await finger(surface, 'pointerup', 2, 3000, 180)
     await finger(surface, 'pointerup', 1, 150, 180)
@@ -1641,6 +1654,7 @@ describe('CanvasBlock', () => {
         ?.style.left
     await finger(surface, 'pointerdown', 1, 150, 130, true)
     await finger(surface, 'pointermove', 1, 180, 130)
+    await nextFrame()
     expect(left()).toBe('130px')
     await finger(surface, 'pointerdown', 2, 300, 300)
     expect(left()).toBe('100px')
@@ -1660,6 +1674,7 @@ describe('CanvasBlock', () => {
     await finger(surface, 'pointercancel', 3, 250, 300)
     await finger(surface, 'pointermove', 2, 150, 340)
     await finger(surface, 'pointermove', 1, 50, 340)
+    await nextFrame()
     expect(world()).toBe('translate(0px, 40px) scale(1)')
     // Finger 2's lift never reaches the canvas. A new primary touch is the
     // only finger down, so it drags the box as one finger does.
@@ -1871,6 +1886,7 @@ describe('CanvasBlock', () => {
       ],
     })
     await pointer('pointermove', 120, 80)
+    await nextFrame()
     expect(onpointer).toHaveBeenLastCalledWith({ x: 120, y: 80 })
     await fireEvent(surface, new MouseEvent('pointerleave'))
     expect(onpointer).toHaveBeenLastCalledWith(null)
@@ -2526,6 +2542,7 @@ describe('block objects', () => {
     expect(context(blockId)?.selected).toBe(true)
     expect(surface.setPointerCapture).toHaveBeenCalled()
     await pointer('pointermove', 190, 140)
+    await nextFrame()
     expect(frame()?.style.left).toBe('140px')
     expect(onchange).not.toHaveBeenCalled()
     await pointer('pointerup', 190, 140)
@@ -2863,6 +2880,7 @@ describe('block objects', () => {
       view.frame()?.querySelector<HTMLElement>('.canvas-block-frame')?.style
     // Drawn while it is dragged, stored once it is let go.
     await press('se', { x: 400, y: 300 }, { x: 350, y: 270 })
+    await nextFrame()
     expect(view.frame()?.style.width).toBe('255px')
     expect(view.frame()?.style.height).toBe('170px')
     expect(inner()?.transform).toBe('scale(0.85)')
@@ -3150,6 +3168,7 @@ describe('block objects', () => {
     expect(press.defaultPrevented).toBe(true)
     expect(surface.setPointerCapture).toHaveBeenCalled()
     await pointer('pointermove', 190, 240, { button: -1, buttons: 4 })
+    await nextFrame()
     expect(world()).not.toBe(before)
     await pointer('pointerup', 190, 240, { button: 1, buttons: 0 })
     expect(selectedIds()).toEqual([])
@@ -3233,6 +3252,7 @@ describe('block objects', () => {
     await finger(surface, 'pointerdown', 2, 150, 380)
     // Apart to twice the distance: twice the zoom.
     await finger(surface, 'pointermove', 2, 150, 560)
+    await nextFrame()
     expect(world()).toMatch(/scale\(2\)$/)
     await finger(surface, 'pointerup', 2, 150, 560)
     await finger(surface, 'pointerup', 1, 150, 200)
@@ -3791,5 +3811,158 @@ describe('canvas usability regressions', () => {
       objects: [blockObject(blockId, { fill: 'yellow' })],
     })
     expect(tinted.frame()?.classList.contains('tinted')).toBe(true)
+  })
+})
+
+describe('CanvasBlock pointermove and route performance', () => {
+  // NFR-CANVAS-002
+  it('coalesces rapid pointermove bursts to one animation frame and flushes final coordinates on pointerup', async () => {
+    const callbacks: FrameRequestCallback[] = []
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        callbacks.push(cb)
+        return callbacks.length
+      })
+    const cancelSpy = vi
+      .spyOn(window, 'cancelAnimationFrame')
+      .mockImplementation(() => undefined)
+    try {
+      const { pointer, onchange, onpointer, container } = setup()
+      const left = () =>
+        container.querySelector<HTMLElement>(`[data-canvas-object="${first}"]`)
+          ?.style.left
+
+      await pointer('pointerdown', 150, 130)
+      await pointer('pointermove', 160, 135)
+      await pointer('pointermove', 175, 142)
+      await pointer('pointermove', 210, 165)
+
+      // All three moves inside one frame schedule only a single rAF pass.
+      expect(rafSpy).toHaveBeenCalledTimes(1)
+      expect(left()).toBe('100px')
+      expect(onpointer).not.toHaveBeenCalled()
+
+      // Running that frame applies only the latest coalesced coordinates once.
+      callbacks.shift()?.(16)
+      await tick()
+      expect(left()).toBe('160px')
+      expect(onpointer).toHaveBeenCalledTimes(1)
+      expect(onpointer).toHaveBeenLastCalledWith({ x: 210, y: 165 })
+
+      // A further move followed immediately by pointerup before rAF fires
+      // flushes synchronously so the final coordinates are committed intact.
+      await pointer('pointermove', 235, 185)
+      expect(rafSpy).toHaveBeenCalledTimes(2)
+      await pointer('pointerup', 235, 185)
+      expect(cancelSpy).toHaveBeenCalled()
+      expect(onchange).toHaveBeenCalledExactlyOnceWith([
+        { id: first, values: { x: 185, y: 155 } },
+      ])
+    } finally {
+      rafSpy.mockRestore()
+      cancelSpy.mockRestore()
+    }
+  })
+
+  // NFR-CANVAS-003
+  it('caches surface bounds across pointermoves, refreshes on pointerdown, and invalidates on scroll', async () => {
+    const { pointer, surface, onpointer } = setup()
+    let rectTop = 20
+    const rectSpy = vi
+      .spyOn(surface, 'getBoundingClientRect')
+      .mockImplementation(() => new DOMRect(10, rectTop, 800, 420))
+
+    // Idle pointermove burst reads layout bounds once, then reuses the cache.
+    await pointer('pointermove', 110, 120)
+    await nextFrame()
+    await pointer('pointermove', 130, 140)
+    await nextFrame()
+    await pointer('pointermove', 150, 160)
+    await nextFrame()
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+    expect(onpointer).toHaveBeenCalledWith({ x: 100, y: 100 })
+
+    // A drag refreshes bounds once at pointerdown, then reuses them across moves.
+    rectSpy.mockClear()
+    await pointer('pointerdown', 150, 160)
+    await pointer('pointermove', 170, 170)
+    await nextFrame()
+    await pointer('pointermove', 190, 180)
+    await nextFrame()
+    await pointer('pointerup', 190, 180)
+    expect(rectSpy).toHaveBeenCalledTimes(1)
+
+    // Scrolling an ancestor invalidates the cache without measuring during scroll;
+    // the next pointermove re-measures once and uses the new offset.
+    rectSpy.mockClear()
+    rectTop = 60
+    const scroller = document.createElement('div')
+    document.body.append(scroller)
+    try {
+      scroller.dispatchEvent(new Event('scroll'))
+      expect(rectSpy).not.toHaveBeenCalled()
+      onpointer.mockClear()
+      await pointer('pointermove', 110, 160)
+      await nextFrame()
+      expect(rectSpy).toHaveBeenCalledTimes(1)
+      // Wait for pointer throttle if needed: verify coordinate reflects top=60 -> y=100.
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(onpointer).toHaveBeenLastCalledWith({ x: 100, y: 100 })
+    } finally {
+      scroller.remove()
+    }
+  })
+
+  // NFR-CANVAS-004
+  it('reuses cached arrow routes without JSON.stringify while still rerouting connected arrows', async () => {
+    const third = documentId('0190a000-0000-7000-8000-00000000d099')
+    const arrowId = documentId('0190a000-0000-7000-8000-00000000d098')
+    const { pointer, container } = setup({
+      objects: [
+        shape(first, { x: 100, y: 100, width: 100, height: 60 }),
+        shape(second, { x: 300, y: 100, width: 100, height: 60 }),
+        shape(third, { x: 100, y: 260, width: 100, height: 60 }),
+        shape(arrowId, {
+          shape: 'arrow',
+          start: first,
+          end: second,
+          start_anchor: 'e',
+          end_anchor: 'w',
+          points: [],
+        }),
+      ],
+    })
+    const arrowLineLeft = () =>
+      container.querySelector<HTMLElement>(
+        `[data-canvas-object="${arrowId}"] .canvas-line`,
+      )?.style.left
+
+    expect(arrowLineLeft()).toBe('200px')
+
+    // Dragging an unrelated shape must not serialize arrow route dependencies.
+    const stringifySpy = vi.spyOn(JSON, 'stringify')
+    const routeSerializations = () =>
+      stringifySpy.mock.calls.filter(
+        ([arg]) => Array.isArray(arg) && Array.isArray(arg[0]),
+      )
+    try {
+      await pointer('pointerdown', 150, 290)
+      await pointer('pointermove', 210, 290)
+      await nextFrame()
+      expect(arrowLineLeft()).toBe('200px')
+      expect(routeSerializations()).toEqual([])
+      await pointer('pointerup', 210, 290)
+
+      // Dragging an attached endpoint still reroutes the arrow without JSON.stringify.
+      await pointer('pointerdown', 150, 130)
+      await pointer('pointermove', 190, 130)
+      await nextFrame()
+      expect(arrowLineLeft()).toBe('240px')
+      expect(routeSerializations()).toEqual([])
+      await pointer('pointerup', 190, 130)
+    } finally {
+      stringifySpy.mockRestore()
+    }
   })
 })

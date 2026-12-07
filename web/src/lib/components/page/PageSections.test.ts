@@ -338,9 +338,9 @@ describe('PageSections command menu binding', () => {
         'section[data-page-section]',
       )
       expect(found).toHaveLength(2)
+      expect(found[0]?.querySelector('.table-drop-placeholder')).not.toBeNull()
       return found
     })
-    expect(sections[0]?.querySelector('.table-drop-placeholder')).not.toBeNull()
     expect(sections[0]?.querySelector('tr.dragging')).not.toBeNull()
     expect(sections[1]?.querySelector('.table-drop-placeholder')).toBeNull()
     expect(sections[1]?.querySelector('tr.dragging')).toBeNull()

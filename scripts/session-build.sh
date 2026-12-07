@@ -6,7 +6,7 @@
 # (scripts/worktree-env.sh, DR-0041). A checkout that still shares one,
 # such as the main checkout with `build.target-dir` in ~/.cargo/config.toml,
 # is protected as well: `debug/planrs` and
-# `wasm32-unknown-unknown/release/planrs.wasm` are single files there, so the
+# `wasm32-unknown-unknown/wasm-release/planrs.wasm` are single files there, so the
 # build and the copy run under one lock, after forcing this checkout's crate
 # to relink. The server binary is copied to a session-owned path, so a later
 # build does not replace a binary that is running.
@@ -96,9 +96,9 @@ build_wasm() {
   if [[ -n $if_stale ]] && ! wasm_stale; then
     return 0
   fi
-  # Rebuild this checkout's crate so release/planrs.wasm is its own.
+  # Rebuild this checkout's crate so wasm-release/planrs.wasm is its own.
   touch src/lib.rs
-  cargo build -p planrs --target wasm32-unknown-unknown --lib --release
+  cargo build -p planrs --target wasm32-unknown-unknown --lib --profile wasm-release
   # Generate beside the output, then rename each file into place, the
   # binary last: a test run reading web/src/wasm meanwhile never sees a
   # half-written file, and a binary newer than the sources has its
@@ -107,8 +107,23 @@ build_wasm() {
   wasm_tmp=$(mktemp -d "$wasm_dir/.build.XXXXXX")
   trap 'rm -rf "$wasm_tmp"' EXIT
   wasm-bindgen --target web --typescript \
-    "$target_dir/wasm32-unknown-unknown/release/planrs.wasm" \
+    --remove-name-section --remove-producers-section \
+    "$target_dir/wasm32-unknown-unknown/wasm-release/planrs.wasm" \
     --out-dir "$wasm_tmp"
+  if command -v wasm-opt >/dev/null 2>&1; then
+    if wasm-opt -Oz \
+      --enable-bulk-memory \
+      --enable-sign-ext \
+      --enable-nontrapping-float-to-int \
+      --enable-reference-types \
+      --enable-multivalue \
+      "$wasm_tmp/planrs_bg.wasm" -o "$wasm_tmp/planrs_bg.opt.wasm"; then
+      mv -f "$wasm_tmp/planrs_bg.opt.wasm" "$wasm_tmp/planrs_bg.wasm"
+    else
+      rm -f "$wasm_tmp/planrs_bg.opt.wasm"
+      echo "session-build: skipping wasm-opt (installed version failed to optimize planrs_bg.wasm)" >&2
+    fi
+  fi
   local file
   for file in "$wasm_tmp"/*; do
     [[ $file == */planrs_bg.wasm ]] || mv -f "$file" "$wasm_dir/"

@@ -32,6 +32,7 @@ import {
 } from '@/lib/models/documentAccess'
 import { type DocumentId, isDocumentId, tryDocumentId } from '@/lib/models/ids'
 import type { AccessRelation, DocumentSummary } from '@/lib/models/types'
+import { createYieldBudget, type YieldBudget } from '@/lib/utils/yieldToMain'
 import { accessState, rebuildAccessControl } from './access.svelte'
 import { authState } from './auth.svelte'
 import { connectionState } from './connection.svelte'
@@ -515,9 +516,11 @@ async function trimOfflineRotation(): Promise<void> {
     const candidates = autoEntries.toSorted(
       (left, right) => left.accessedAt - right.accessedAt,
     )
+    const budget = createYieldBudget()
     let remaining = autoEntries.length
     const evictedIds = new Set<DocumentId>()
     for (const entry of candidates) {
+      if (budget.shouldYield()) await budget.yield()
       if (remaining <= offlineState.offlineLimit) break
       if (
         entry.id === routingState.selectedId ||
@@ -620,6 +623,7 @@ const OFFLINE_PREFETCH_BATCH = 256
 
 async function prefetchOfflineDocumentsNow(ids: DocumentId[]): Promise<void> {
   if (!connectionState.networkOnline || ids.length === 0) return
+  const budget = createYieldBudget()
   const seen = new Set<DocumentId>()
   let level = [...ids]
   // Follow the link graph so a pinned or recently opened page also brings
@@ -630,6 +634,7 @@ async function prefetchOfflineDocumentsNow(ids: DocumentId[]): Promise<void> {
   while (level.length > 0 && seen.size < OFFLINE_PREFETCH_LIMIT) {
     const batch: DocumentId[] = []
     for (const id of level) {
+      if (budget.shouldYield()) await budget.yield()
       if (seen.size >= OFFLINE_PREFETCH_LIMIT) break
       if (seen.has(id) || offlinePolicyFor(id) === 'excluded') continue
       seen.add(id)
@@ -641,7 +646,8 @@ async function prefetchOfflineDocumentsNow(ids: DocumentId[]): Promise<void> {
     // against one timeout.
     for (let start = 0; start < batch.length; start += OFFLINE_PREFETCH_BATCH) {
       const part = batch.slice(start, start + OFFLINE_PREFETCH_BATCH)
-      for (const linked of await prefetchOfflineLevel(part)) {
+      for (const linked of await prefetchOfflineLevel(part, budget)) {
+        if (budget.shouldYield()) await budget.yield()
         for (const dependency of linked) {
           if (!seen.has(dependency)) next.push(dependency)
         }
@@ -659,49 +665,76 @@ async function prefetchOfflineDocumentsNow(ids: DocumentId[]): Promise<void> {
  */
 async function prefetchOfflineLevel(
   ids: readonly DocumentId[],
+  budget: YieldBudget,
 ): Promise<DocumentId[][]> {
-  const sockets = ids.map((id) => {
-    offlineStatus = { ...offlineStatus, [id]: 'caching' }
-    return new DocumentSocket(
-      id,
-      { kind: 'stream' },
-      {
-        onError: () => {
-          offlineStatus = { ...offlineStatus, [id]: 'error' }
+  const cachingStatus = { ...offlineStatus }
+  for (const id of ids) cachingStatus[id] = 'caching'
+  offlineStatus = cachingStatus
+  const sockets = ids.map(
+    (id) =>
+      new DocumentSocket(
+        id,
+        { kind: 'stream' },
+        {
+          onError: () => {
+            offlineStatus = { ...offlineStatus, [id]: 'error' }
+          },
         },
-      },
-    )
-  })
+      ),
+  )
   const initials = await Promise.allSettled(
     sockets.map((socket) => {
       socket.connect()
       return socket.waitForInitial(20_000)
     }),
   )
+  for (const socket of sockets) socket.close()
   const excluded: DocumentId[] = []
-  const links = ids.map((id, index) => {
+  const links: DocumentId[][] = []
+  let statusBatch: Record<DocumentId, 'idle' | 'caching' | 'cached' | 'error'> =
+    {}
+  let hasStatusUpdates = false
+  const flushStatus = () => {
+    if (!hasStatusUpdates) return
+    offlineStatus = { ...offlineStatus, ...statusBatch }
+    statusBatch = {}
+    hasStatusUpdates = false
+  }
+  for (let index = 0; index < ids.length; index += 1) {
+    if (budget.shouldYield()) {
+      flushStatus()
+      await budget.yield()
+    }
+    const id = ids[index]
     const initial = initials[index]
+    if (!id || !initial) continue
     if (initial.status === 'rejected') {
-      offlineStatus = { ...offlineStatus, [id]: 'error' }
-      return []
+      statusBatch[id] = 'error'
+      hasStatusUpdates = true
+      links.push([])
+      continue
     }
     if (offlinePolicyFor(id) === 'excluded') {
       excluded.push(id)
-      return []
+      links.push([])
+      continue
     }
     try {
-      offlineStatus = { ...offlineStatus, [id]: 'cached' }
+      statusBatch[id] = 'cached'
+      hasStatusUpdates = true
       const document = loadedCopy(initial.value, id)
-      return linkedDocumentIds(parseSnapshot(document))
+      links.push(linkedDocumentIds(parseSnapshot(document)))
     } catch {
-      offlineStatus = { ...offlineStatus, [id]: 'error' }
-      return []
+      statusBatch[id] = 'error'
+      hasStatusUpdates = true
+      links.push([])
     }
-  })
-  for (const socket of sockets) socket.close()
+  }
+  flushStatus()
   // A page excluded while it was downloading is deleted only now that its
   // socket is closed, so a late update cannot recreate the copy.
   for (const id of excluded) {
+    if (budget.shouldYield()) await budget.yield()
     await forgetSyncedDocument(id)
     const nextStatus = { ...offlineStatus }
     delete nextStatus[id]

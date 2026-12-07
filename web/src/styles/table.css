@@ -653,6 +653,29 @@ div.table-column-button:hover {
   background: var(--table-stripe);
 }
 
+/* FR-TABLE-099: defer off-screen layout and paint only for rows past the first
+   30-row fold, paired with a remembered intrinsic block size. Focused, editing,
+   dragged, and placeholder rows stay rendered immediately so keyboard
+   navigation, inline editors, and drag feedback never clip or skip. */
+.data-table
+  tbody
+  > tr:nth-child(n + 31):not(.table-drop-placeholder):not(.dragging):not(
+    :focus-within
+  ):not(:has(.is-editing)) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 34px;
+}
+
+@supports not (content-visibility: auto) {
+  .data-table
+    tbody
+    > tr:nth-child(n + 31):not(.table-drop-placeholder):not(.dragging):not(
+      :focus-within
+    ):not(:has(.is-editing)) {
+    contain: layout style;
+  }
+}
+
 .data-table tbody tr:hover .row-action,
 .data-table tbody .row-action:focus-visible {
   opacity: 1;

@@ -18,10 +18,21 @@ COPY wit ./wit
 RUN cargo build --release --locked --bin planrs
 RUN rustup target add wasm32-unknown-unknown \
     && cargo install wasm-bindgen-cli --version 0.2.130 --locked
-RUN cargo build --release --locked --target wasm32-unknown-unknown --lib \
+RUN cargo build --profile wasm-release --locked --target wasm32-unknown-unknown --lib \
     && wasm-bindgen --target web --typescript \
-        target/wasm32-unknown-unknown/release/planrs.wasm \
-        --out-dir /wasm
+        --remove-name-section --remove-producers-section \
+        target/wasm32-unknown-unknown/wasm-release/planrs.wasm \
+        --out-dir /wasm \
+    && if command -v wasm-opt >/dev/null 2>&1; then \
+        wasm-opt -Oz \
+            --enable-bulk-memory \
+            --enable-sign-ext \
+            --enable-nontrapping-float-to-int \
+            --enable-reference-types \
+            --enable-multivalue \
+            /wasm/planrs_bg.wasm -o /wasm/planrs_bg.opt.wasm \
+        && mv -f /wasm/planrs_bg.opt.wasm /wasm/planrs_bg.wasm; \
+    fi
 
 # Build the web frontend. The WASM bindings are generated above, so this stage
 # only needs Bun and the locked frontend dependencies.

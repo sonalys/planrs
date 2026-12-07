@@ -1,22 +1,25 @@
 # Notice Stack Specification
 
-Status: implemented (2026-12-03)
+Status: implemented (2026-12-07)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: the short messages the app shows in the bottom right corner of the
 window after an action finishes, fails, or needs attention (for example
-"Duplicated 1 page." or "Could not copy the cell value."), and the startup
-error. It covers where they appear, how several messages stack, how each one
-looks and moves, how long it stays, how it is dismissed, and how it reaches
-assistive technology. What each feature reports stays in that feature's spec.
+"Duplicated 1 page." or "Could not copy the cell value."), the startup error,
+and the standing update prompt when a newer frontend build is deployed. It
+covers where they appear, how several messages stack, how each one looks and
+moves, how long it stays, how it is dismissed, and how it reaches assistive
+technology. What each feature reports stays in that feature's spec.
 
 Implemented by: `web/src/lib/app/notices.svelte.ts` (the queue, its timers,
-and the announcements), `web/src/lib/components/common/NoticeStack.svelte`,
-the `alert-triangle`, `alert-circle`, and `ring` icons in `icons.ts`,
-`.notice-*` in `web/src/app.css`, `App.svelte` (mounts the stack),
-`pageDocument.svelte.ts` (clears it on page change), and `boot.ts` (clears it
-on teardown).
+and the announcements), `web/src/lib/app/appUpdate.svelte.ts` (build-update
+detection and reload handoff), `web/src/lib/components/common/NoticeStack.svelte`,
+the `alert-triangle`, `alert-circle`, `refresh`, and `ring` icons in `icons.ts`,
+`.notice-*` in `web/src/styles/notices.css`, `App.svelte` (mounts the stack),
+`web/public/sw.js`, `web/vite.config.ts`, `pageDocument.svelte.ts` (clears
+timed notices on page change), and `boot.ts` (clears notices on teardown and
+starts update watching).
 
 Related specs: [accessibility.spec.md](accessibility.spec.md) (modal dialogs
 and focus return).
@@ -102,6 +105,21 @@ and popovers.
 - **FR-NOTICE-014** The system shall keep the startup error until the member
   dismisses it.
 
+### Build update prompt
+
+- **FR-NOTICE-020** When a newer frontend build is available, the system shall
+  show a standing update notice ("A new version of planrs is available.") with
+  an "Update" action button beside its Dismiss button, without a countdown
+  timer or ring, announced politely without moving focus, and kept across page
+  navigation until the member updates or dismisses it.
+- **FR-NOTICE-021** In production builds, the system shall detect a newer
+  frontend build through a waiting service worker, a newer version in
+  `/sw-assets.json` (checked when the tab becomes visible, when the browser
+  reconnects, periodically while visible, or on a Vite chunk preload error),
+  shall activate any waiting service worker and reload once when the member
+  activates **Update**, and shall keep the notice dismissed for that build
+  version until an even newer build arrives.
+
 ### Assistive technology
 
 - **FR-NOTICE-015** The system shall keep every notice inside one region named
@@ -143,16 +161,26 @@ and popovers.
   the time left, clearing on page change, and the announcements (`ariaNotify`
   and the live-region fallback, errors with high priority).
 - `FR-NOTICE-001`, `FR-NOTICE-003`, `FR-NOTICE-005`, `FR-NOTICE-010`,
-  `FR-NOTICE-011`, `FR-NOTICE-013`–`FR-NOTICE-018` —
+  `FR-NOTICE-011`, `FR-NOTICE-013`–`FR-NOTICE-018`, `FR-NOTICE-020` —
   `web/src/lib/components/common/NoticeStack.test.ts` covers the named region,
   one list item per notice in order, the tone text, the repeat count, a ring on
-  every notice but the startup error that restarts with the timer and is marked
-  paused while the timers are, Dismiss removing one notice and clearing the
-  startup error through its binding, holding timers on hover (until the pointer
-  leaves the window) and keyboard focus, the live-region fallback, focus
-  staying put when a notice appears, and focus moving to the next notice or
-  back after a dismissal, after the limit pushes out the focused notice, and
-  after `editorError` is cleared.
+  every notice but standing notices (the startup error and build update prompt)
+  that restarts with the timer and is marked paused while the timers are,
+  Dismiss removing one notice and clearing the startup error through its
+  binding, the standing update notice's "Update" action and survival across
+  page-navigation clears, holding timers on hover (until the pointer leaves the
+  window) and keyboard focus, the live-region fallback, focus staying put when
+  a notice appears, and focus moving to the next notice or back after a
+  dismissal, after the limit pushes out the focused notice, and after
+  `editorError` is cleared.
+- `FR-NOTICE-021` — `web/src/lib/app/appUpdate.svelte.test.ts` covers waiting
+  service worker detection, `/sw-assets.json` version checks (on visibility
+  with throttling, online reconnect, periodic polling, and `vite:preloadError`),
+  activating a waiting service worker via `SKIP_WAITING` with single-reload
+  guard and fallback timeout, and per-version dismissal that re-surfaces only
+  when a newer build version arrives. `web/src/lib/api/swAssets.test.ts` covers
+  service worker waiting behavior, `SKIP_WAITING` handling, manifest filtering,
+  pre-compression eligibility, and stale `/assets/*` cache pruning on activate.
 - `FR-NOTICE-004`, `FR-NOTICE-006`–`FR-NOTICE-008`, `FR-NOTICE-013` —
   `web/src/lib/components/common/NoticeStack.browser.test.ts` renders the stack
   in a real browser and checks the bottom right corner, the surface against

@@ -166,3 +166,111 @@ describe('a checklist label bound in text:labels', () => {
     expect(labelsXml(doc)).toBe('')
   })
 })
+
+describe('ChecklistBlock below-the-fold containment', () => {
+  // FR-CHECK-098
+  it('defers rendering only beyond row 40 while keeping off-screen entries keyboard reachable', async () => {
+    const items = Array.from({ length: 45 }, (_, index) =>
+      item(`Entry number ${index + 1}`, `checklist:row-${index}`),
+    )
+    const onFocusAdjacent = vi.fn(
+      (current: ChecklistItemState, direction: -1 | 1) => {
+        const index = items.findIndex((entry) => entry.key === current.key)
+        const next = index + direction
+        if (next < 0 || next >= items.length) return
+        const target = result.container.querySelectorAll<HTMLElement>(
+          '.check-row .rich-text-content',
+        )[next]
+        target?.focus()
+      },
+    )
+    const result = render(ChecklistBlock, {
+      items,
+      draft: null,
+      supported: true,
+      labelName: 'Checklist item',
+      dragKey: null,
+      drop: null,
+      dropActive: false,
+      canWriteSource: () => true,
+      itemCanWrite: () => true,
+      collaborationFor: () => null,
+      remoteSelections: {},
+      linkOptions: [],
+      currentUser: null,
+      users: [],
+      referenceValues: {},
+      resolveReferenceValue: async () => '',
+      resolveReferencePropertyValue: async () => '',
+      openDocumentReference: vi.fn(),
+      openUser: vi.fn(),
+      loadReferenceTarget: async () => ({ properties: [], sections: [] }),
+      onToggle: vi.fn(),
+      onIndent: vi.fn(),
+      onSaveLabel: vi.fn(),
+      onRemove: vi.fn(),
+      onEnterItem: vi.fn(),
+      onDraftEnter: vi.fn(),
+      onDraftLabel: vi.fn(),
+      onDraftBlur: vi.fn(),
+      onDraftNavigate: vi.fn(),
+      onDraftIndent: vi.fn(),
+      onReferencesChange: vi.fn(),
+      onPasteEntries: vi.fn(),
+      onFocusAdjacent,
+      onDragStart: vi.fn(),
+      onDragEnd: vi.fn(),
+      onSlotDragOver: vi.fn(),
+      onSlotDrop: vi.fn(),
+      onReorderKeydown: vi.fn(),
+    })
+
+    const editors = () => [
+      ...result.container.querySelectorAll<HTMLElement>(
+        '.check-row .rich-text-content',
+      ),
+    ]
+    await waitFor(() => expect(editors()).toHaveLength(45))
+
+    // FR-EDITOR-068: zero idle toolbars mounted across all 45 rows.
+    expect(document.querySelectorAll('.rich-text-toolbar')).toHaveLength(0)
+
+    const rows = [
+      ...result.container.querySelectorAll<HTMLElement>('.check-row'),
+    ]
+    expect(rows).toHaveLength(45)
+    const row1 = rows[0]
+    const row40 = rows[39]
+    const row41 = rows[40]
+    const row45 = rows[44]
+    if (!row1 || !row40 || !row41 || !row45) {
+      throw new Error('expected checklist rows missing')
+    }
+    expect(getComputedStyle(row1).contentVisibility).toBe('visible')
+    expect(getComputedStyle(row40).contentVisibility).toBe('visible')
+    expect(getComputedStyle(row41).contentVisibility).toBe('auto')
+    expect(getComputedStyle(row45).contentVisibility).toBe('auto')
+    expect(getComputedStyle(row45).containIntrinsicBlockSize).toContain('28px')
+
+    // Keyboard ArrowDown crosses from row 40 into deferred row 41 and suspends
+    // containment on `:focus-within`.
+    const row40Editor = editors()[39]
+    const row41Editor = editors()[40]
+    if (!row40Editor || !row41Editor) throw new Error('boundary editors missing')
+    row40Editor.focus()
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(onFocusAdjacent).toHaveBeenCalledWith(items[39], 1))
+    expect(document.activeElement).toBe(row41Editor)
+    expect(getComputedStyle(row41).contentVisibility).toBe('visible')
+
+    // Off-screen row 45 stays reachable and editable by keyboard.
+    const row45Editor = editors()[44]
+    if (!row45Editor) throw new Error('last editor missing')
+    row45Editor.focus()
+    expect(document.activeElement).toBe(row45Editor)
+    expect(getComputedStyle(row45).contentVisibility).toBe('visible')
+    expect(row45.getBoundingClientRect().height).toBeGreaterThan(0)
+    await userEvent.keyboard('{End}!')
+    await waitFor(() => expect(row45Editor.textContent).toContain('!'))
+  })
+})

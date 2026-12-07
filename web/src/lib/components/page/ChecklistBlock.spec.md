@@ -589,6 +589,12 @@ A checklist stored in a list document before is reset, not converted
 - **FR-CHECK-097** On coarse-pointer or non-hover devices, each writable
   checklist row's remove control shall remain visibly discoverable and sized
   as a touch target (`>= 36px`).
+- **FR-CHECK-098** When a checklist contains more than forty entries, the
+  system shall defer off-screen layout and paint work only for entries beyond
+  the fortieth while leaving the first forty entries uncontained, suspending
+  deferred rendering during focus, hover, drag reordering, and cross-entry
+  selection, and keeping off-screen entries reachable through sequential
+  keyboard navigation.
 
 ## Out of scope
 
@@ -1113,3 +1119,11 @@ A checklist stored in a list document before is reset, not converted
 - `FR-CHECK-097` — `web/src/styles/checklist.css` keeps `.check-row .row-action`
   visible (`opacity: 0.7`, `36px × 36px`, `pointer-events: auto`) under
   `@media (hover: none), (pointer: coarse)`.
+- `FR-CHECK-098` — `ChecklistBlock.test.ts` renders 45 entries and asserts
+  `.check-row-deferred` applies only to entries 41–45 (never 1–40);
+  `ChecklistBlock.focus.browser.test.ts` verifies rows 1–40 keep
+  `content-visibility: visible`, rows 41+ apply `content-visibility: auto`
+  with `contain-intrinsic-block-size: auto 28px`, sequential keyboard
+  navigation crosses into deferred rows and clears containment on
+  `:focus-within`, and `web/src/styles/checklist.css` provides the
+  `@supports not (content-visibility: auto)` `contain: layout style` fallback.

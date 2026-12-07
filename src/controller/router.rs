@@ -104,8 +104,28 @@ fn serve_web_dir(state: Arc<AppState>, web_dir: impl AsRef<FsPath>) -> Router {
     let index = web_dir.join("index.html");
     if index.is_file() {
         // The frontend uses hash routes, so `index.html` only has to answer
-        // `/` and the SPA fallback for missing paths.
-        router.fallback_service(ServeDir::new(web_dir).fallback(ServeFile::new(index)))
+        // `/` and the SPA fallback for missing paths. Marking fallback
+        // responses `no-cache` here ensures a missing `/assets/*` path that
+        // falls back to `index.html` is never cached as an immutable asset
+        // (FR-API-009, FR-API-010).
+        let index_fallback = Router::new()
+            .fallback_service(
+                ServeFile::new(index)
+                    .precompressed_br()
+                    .precompressed_gzip(),
+            )
+            .layer(from_fn(static_no_cache));
+
+        let static_files = Router::new()
+            .fallback_service(
+                ServeDir::new(web_dir)
+                    .precompressed_br()
+                    .precompressed_gzip()
+                    .fallback(index_fallback),
+            )
+            .layer(from_fn(static_cache_control));
+
+        router.fallback_service(static_files)
     } else {
         tracing::info!(
             path = %web_dir.display(),
@@ -181,6 +201,47 @@ async fn no_store(request: Request, next: Next) -> Response {
         .headers_mut()
         .entry(CACHE_CONTROL)
         .or_insert(HeaderValue::from_static("no-store"));
+    response
+}
+
+fn is_cacheable_static_status(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::OK | StatusCode::PARTIAL_CONTENT | StatusCode::NOT_MODIFIED
+    )
+}
+
+/// Marks SPA fallback `index.html` responses with `Cache-Control: no-cache`
+/// before the outer static cache layer inspects the request path (FR-API-009).
+async fn static_no_cache(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    if is_cacheable_static_status(response.status()) {
+        response
+            .headers_mut()
+            .entry(CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static("no-cache"));
+    }
+    response
+}
+
+/// Applies immutable caching to fingerprinted `/assets/*` responses and
+/// `no-cache` to the HTML shell, `/sw.js`, `/sw-assets.json`, and other
+/// non-fingerprinted static files (FR-API-009). Preserves any explicit
+/// `Cache-Control` already set.
+async fn static_cache_control(request: Request, next: Next) -> Response {
+    let is_fingerprinted_asset = request.uri().path().starts_with("/assets/");
+    let mut response = next.run(request).await;
+    if is_cacheable_static_status(response.status()) {
+        let policy = if is_fingerprinted_asset {
+            HeaderValue::from_static("public, max-age=31536000, immutable")
+        } else {
+            HeaderValue::from_static("no-cache")
+        };
+        response
+            .headers_mut()
+            .entry(CACHE_CONTROL)
+            .or_insert(policy);
+    }
     response
 }
 

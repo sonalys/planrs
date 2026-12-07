@@ -1,6 +1,8 @@
 <script lang="ts">
-  import CanvasBlock from '@/lib/components/canvas/CanvasBlock.svelte'
-  import CanvasEmbed from '@/lib/components/canvas/embeds/CanvasEmbed.svelte'
+  import {
+    lazyCanvasBlock,
+    lazyCanvasEmbed,
+  } from '@/lib/components/canvas/lazyCanvas.svelte'
   import { CANVAS_DEFAULT_HEIGHT } from '@/lib/models/canvas'
   import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
   import type { DocumentId } from '@/lib/models/ids'
@@ -40,15 +42,22 @@
   } = $props()
 
   function ignore(): void {}
+
+  const CanvasBlock = $derived(lazyCanvasBlock.get())
+  const canvasHeight = $derived(canvas.canvas?.height ?? CANVAS_DEFAULT_HEIGHT)
 </script>
 
 <!-- FR-CANVAS-188: block objects of a viewed canvas change nothing. -->
-{#snippet blockContent(ctx: CanvasEmbedContext)}<CanvasEmbed {ctx} />{/snippet}
+{#snippet blockContent(ctx: CanvasEmbedContext)}
+  {@const CanvasEmbed = lazyCanvasEmbed.get()}
+  {#if CanvasEmbed}<CanvasEmbed {ctx} />{/if}
+{/snippet}
 
+{#if CanvasBlock}
 <CanvasBlock
   sectionId={section.id}
   objects={canvasObjects(canvas, false)}
-  height={canvas.canvas?.height ?? CANVAS_DEFAULT_HEIGHT}
+  height={canvasHeight}
   canWrite={false}
   loading={canvasLoading(canvas)}
   values={{
@@ -78,3 +87,10 @@
   {blockContent}
   inView
 />
+{:else}
+  <div
+    class="rich-text-loading skeleton"
+    style:height={`${canvasHeight}px`}
+    aria-hidden="true"
+  ></div>
+{/if}

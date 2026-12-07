@@ -270,6 +270,12 @@ reader can arrange a table they cannot edit.
   shall advance directly to the cell's link action (when shown) or adjacent
   cell, and read-only or redacted table cells shall not display a clickable
   text-editing cursor.
+- **FR-TABLE-099** When a local table has more than 30 rows, rows past the
+  initial 30-row fold that are neither focused, being edited, dragged, nor drop
+  placeholders shall defer off-screen layout and paint with a remembered
+  intrinsic block size (falling back to layout and style containment where
+  deferred rendering is unsupported), while leaving the first 30 rows and
+  sequential keyboard reachability unaffected.
 
 ### Row documents
 
@@ -872,3 +878,10 @@ shows it outside edit mode.
   `tableCells.test.ts` verifies `glueLeadingIcon` keeps leading emojis joined
   to the first word; `TableBlock.browser.test.ts` checks zero `derived_inert`
   warnings during cell editing, setup panel closing, and column editing.
+- `FR-TABLE-099` — `TableBlock.browser.test.ts` mounts a 40-row table in
+  Chromium and verifies the first 30 rows stay `content-visibility: visible`,
+  unfocused rows from row 31 onward apply `content-visibility: auto` and
+  `contain-intrinsic-block-size: auto 34px`, focusing or editing a below-the-fold
+  row restores `content-visibility: visible` with sequential keyboard
+  reachability intact, and the `@supports not (content-visibility: auto)`
+  fallback defines `contain: layout style`.

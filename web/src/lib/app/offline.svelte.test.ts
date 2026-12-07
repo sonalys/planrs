@@ -182,6 +182,80 @@ describe('offline download of a page and what it links to', () => {
       ...rest.map(() => 'close'),
     ])
   })
+
+  // FR-SYNC-042, NFR-WS-004: large prefetch processing yields once the 50ms
+  // main-thread budget elapses without splitting single-frame subscribe/close steps.
+  it('yields to the main thread when prefetch processing exceeds the 50ms budget', async () => {
+    const yieldSpy = vi.fn(() => Promise.resolve())
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      globalThis,
+      'scheduler',
+    )
+    Object.defineProperty(globalThis, 'scheduler', {
+      value: { yield: yieldSpy },
+      configurable: true,
+      writable: true,
+    })
+    let fakeNow = 0
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => {
+      fakeNow += 30
+      return fakeNow
+    })
+    try {
+      const page = newDocumentId()
+      const list = newDocumentId()
+      const entries = Array.from({ length: 4 }, () => newDocumentId())
+      states.set(
+        page,
+        stateOf((document) => {
+          document.setPageBlocks(
+            JSON.stringify([
+              { id: 'c', type: 'checklist', checklist: { $ref: list } },
+            ]),
+          )
+        }),
+      )
+      states.set(
+        list,
+        stateOf((document) => {
+          document.defineShape('page', JSON.stringify({ checklist: 'array' }))
+          document.setSection(
+            'checklist',
+            JSON.stringify(entries.map(($ref) => ({ $ref }))),
+          )
+        }),
+      )
+      for (const id of entries) {
+        states.set(
+          id,
+          stateOf((document) => document.setProperty('title', '"Yield entry"')),
+        )
+      }
+      const from = log.length
+
+      setOfflinePolicy(page, 'pinned')
+      await vi.waitFor(() => {
+        for (const id of entries) expect(log).toContain(`close ${id}`)
+      })
+
+      expect(yieldSpy).toHaveBeenCalled()
+      const steps = log
+        .slice(from)
+        .filter((entry) => entries.some((id) => entry.endsWith(id)))
+      expect(steps.map((entry) => entry.split(' ')[0])).toEqual([
+        ...entries.map(() => 'connect'),
+        ...entries.map(() => 'state'),
+        ...entries.map(() => 'close'),
+      ])
+    } finally {
+      nowSpy.mockRestore()
+      if (originalDescriptor) {
+        Object.defineProperty(globalThis, 'scheduler', originalDescriptor)
+      } else {
+        delete (globalThis as { scheduler?: unknown }).scheduler
+      }
+    }
+  })
 })
 
 describe('the documents the canvases of a page name', () => {

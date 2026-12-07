@@ -29,6 +29,7 @@ import {
   rebuildAccessControl,
   refreshAccessRelations,
 } from './access.svelte'
+import { startAppUpdateWatcher } from './appUpdate.svelte'
 import {
   authState,
   autoRedirectToSso,
@@ -221,6 +222,7 @@ export function startApp() {
   const unsubscribeAccess = workspace.subscribeAccess(applyAccessRelations)
   // The sidebar dot represents the physical socket, not the currently open
   // page, so it stays accurate on folder screens and while pages reconnect.
+  const stopUpdateWatcher = startAppUpdateWatcher()
   const unsubscribeConnection = subscribeConnectionStatus((status, detail) => {
     const opened = status === 'open' && connectionState.transportStatus !== 'open'
     connectionState.transportStatus = status
@@ -236,13 +238,17 @@ export function startApp() {
   })
 
   void (async () => {
-    try {
-      await initWasm()
-    } catch (error) {
-      authState.bootError = `WASM failed to load: ${errorText(error)}`
-    }
-    // An access snapshot may have arrived while WASM was loading.
-    rebuildAccessControl()
+    // Start WASM initialization immediately without blocking the initial setup,
+    // auth-method, or session HTTP checks. Every branch awaits `wasmReady`
+    // before touching WASM-backed access control, local auth, or CRDTs.
+    const wasmReady = initWasm()
+      .then(() => {
+        // An access snapshot may have arrived while WASM was loading.
+        rebuildAccessControl()
+      })
+      .catch((error) => {
+        authState.bootError = `WASM failed to load: ${errorText(error)}`
+      })
 
     // FR-OIDC-042: a refused single sign-on comes back with `sso_error`; keep
     // its message for the sign-in screen and drop it from the address.
@@ -252,7 +258,14 @@ export function startApp() {
     // sign-on from starting by itself and drop it from the address.
     adoptSignOutFromAddress()
     // Offline, the methods the server named last stand.
-    const methodsRequest = refreshAuthMethods()
+    const methodsRequest = refreshAuthMethods().then(() => {
+      if (ssoErrorCode !== null) {
+        authState.ssoError = ssoErrorMessage(
+          ssoErrorCode,
+          authState.authMethods.oidc?.name ?? 'Single sign-on',
+        )
+      }
+    })
 
     // A fresh workspace belongs to the first visitor. The setup screen is
     // shown before any login or cached-session path so no generated
@@ -262,18 +275,11 @@ export function startApp() {
     } catch (error) {
       if (isNetworkError(error)) connectionState.networkOnline = false
     }
-    await methodsRequest
-    if (ssoErrorCode !== null) {
-      authState.ssoError = ssoErrorMessage(
-        ssoErrorCode,
-        authState.authMethods.oidc?.name ?? 'Single sign-on',
-      )
-    }
     if (authState.setupRequired) {
       // A workspace without accounts cannot own any cached page, route, or
       // session on this device. Drop them before the admin screen so the
       // first authenticated load starts from the freshly seeded workspace.
-      await resetWorkspaceCaches()
+      await Promise.all([methodsRequest, resetWorkspaceCaches(), wasmReady])
       resetDeviceStateForSetup()
       authState.booting = false
       return
@@ -284,7 +290,11 @@ export function startApp() {
     const pendingInvite = routingState.pendingRoute?.inviteCode ?? null
     if (pendingInvite) {
       authState.invitationCode = pendingInvite
-      await loadInvitation(pendingInvite)
+      await Promise.all([
+        loadInvitation(pendingInvite),
+        methodsRequest,
+        wasmReady,
+      ])
       authState.booting = false
       return
     }
@@ -311,6 +321,7 @@ export function startApp() {
         }
       }
       if (ended) {
+        await Promise.all([wasmReady, methodsRequest])
         authState.session = cachedSession
         try {
           await handleSessionEnded()
@@ -334,7 +345,10 @@ export function startApp() {
       if (fresh) {
         const check = await confirmSignedInAccount(fresh)
         // A reload is under way: the splash stays until it lands.
-        if (check === 'blocked') authState.booting = false
+        if (check === 'blocked') {
+          await Promise.all([wasmReady, methodsRequest])
+          authState.booting = false
+        }
         if (check !== 'proceed') return
       }
       authState.session = fresh ?? cachedSession
@@ -345,7 +359,7 @@ export function startApp() {
       updateLocalAuthIdentity()
       refreshCollaborationIdentity()
       applyOfflineAccessContext()
-      await refreshAccessRelations()
+      await Promise.all([refreshAccessRelations(), wasmReady])
       rebuildAccessControl()
       try {
         await loadWorkspace()
@@ -359,22 +373,28 @@ export function startApp() {
     try {
       const fresh = await graphqlMe()
       if (!fresh) {
+        await Promise.all([wasmReady, methodsRequest])
         await continueSignedOut(false)
         return
       }
       // FR-SESSION-020: another account's sign-in, single sign-on included,
       // replays nothing of the device owner's; a reload may be under way
       // (FR-SESSION-022).
-      if ((await confirmSignedInAccount(fresh)) !== 'proceed') return
+      if ((await confirmSignedInAccount(fresh)) !== 'proceed') {
+        await Promise.all([wasmReady, methodsRequest])
+        return
+      }
       authState.session = fresh
       connectionState.networkOnline = true
       cacheJson('session', authState.session)
       updateLocalAuthIdentity()
       refreshCollaborationIdentity()
-      await refreshAccessRelations()
+      await Promise.all([refreshAccessRelations(), wasmReady])
+      rebuildAccessControl()
       await flushQueuedProperties()
       await loadWorkspace()
     } catch (error) {
+      await Promise.all([wasmReady, methodsRequest])
       if (isSessionEndedError(error)) {
         await continueSignedOut(true)
       } else if (isNetworkError(error)) {
@@ -399,6 +419,7 @@ export function startApp() {
     autoRedirectToSso()
   })
   return () => {
+    stopUpdateWatcher()
     setSessionEndedHandler(null)
     unwatchSignOut()
     uninstallTouchDrag()

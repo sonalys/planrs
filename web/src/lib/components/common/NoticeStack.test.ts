@@ -260,4 +260,57 @@ describe('NoticeStack', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Could not upload.')
     expect(screen.getByRole('status')).toHaveTextContent('')
   })
+
+  // FR-NOTICE-020, FR-NOTICE-012, FR-NOTICE-016, FR-NOTICE-017, FR-NOTICE-018
+  it('shows a standing update notice with Update and Dismiss that survives navigation clears', async () => {
+    const onUpdate = vi.fn()
+    render(NoticeStackHarness, {
+      initialUpdateAvailable: true,
+      onUpdate,
+    })
+    const title = screen.getByLabelText('Page title')
+    title.focus()
+    await settle()
+
+    expect(items()).toHaveLength(1)
+    const updateItem = items()[0]
+    expect(updateItem.dataset.tone).toBe('info')
+    expect(updateItem).toHaveTextContent('A new version of planrs is available.')
+    expect(updateItem.querySelector('.notice-ring')).toBeNull()
+    expect(document.activeElement).toBe(title)
+    // FR-NOTICE-016: announced politely without button labels.
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'A new version of planrs is available.',
+    )
+    expect(screen.getByRole('status')).not.toHaveTextContent('Update')
+    expect(screen.getByRole('status')).not.toHaveTextContent('Dismiss')
+
+    // FR-NOTICE-012, FR-NOTICE-020: timed notices clear on navigation, but the
+    // standing update prompt stays and never expires on its own.
+    showNotice('Saved.')
+    await settle()
+    expect(items()).toHaveLength(2)
+    vi.advanceTimersByTime(NOTICE_DURATION_MS * 3)
+    await settle()
+    expect(items()).toHaveLength(1)
+    clearNotices()
+    await settle()
+    expect(items()).toHaveLength(1)
+
+    const updateButton = within(items()[0]).getByRole('button', {
+      name: 'Update',
+    })
+    expect(updateButton).toHaveAttribute('type', 'button')
+    await fireEvent.click(updateButton)
+    expect(onUpdate).toHaveBeenCalledOnce()
+
+    // FR-NOTICE-018: dismissing returns focus to where it came from.
+    title.focus()
+    dismissButtons()[0].focus()
+    await fireEvent.click(dismissButtons()[0])
+    await settle()
+    expect(items()).toHaveLength(0)
+    expect(screen.getByTestId('update-available')).toHaveTextContent('no')
+    expect(document.activeElement).toBe(title)
+  })
 })

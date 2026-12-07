@@ -216,6 +216,10 @@
      edge would otherwise scroll the surface, and the objects would be drawn
      away from where presses find them (FR-CANVAS-176). */
   overflow: clip;
+  /* NFR-CANVAS-003: isolate drag, pan, and zoom mutations inside the drawing
+     surface from triggering page-wide layout or paint recalculations without
+     clipping sibling canvas controls. */
+  contain: layout style paint;
   outline: none;
   cursor: default;
   /* A canvas in the page lets a touch scroll the page until it is in use. */

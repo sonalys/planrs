@@ -512,6 +512,7 @@ describe('CanvasBlock with real fingers', () => {
       fingers = [at(100, 200 + step * 10), at(160, 200 + step * 10)]
       await touch('touchMove', fingers)
     }
+    await new Promise((resolve) => requestAnimationFrame(resolve))
     const panned = view(container)
     expect(panned.zoom).toBeCloseTo(before.zoom)
     expect(panned.y - before.y).toBeCloseTo(50, 0)
@@ -817,5 +818,65 @@ describe('CanvasBlock usability in Chromium', () => {
     } finally {
       warn.mockRestore()
     }
+  })
+
+  // NFR-CANVAS-002, NFR-CANVAS-003
+  it('isolates drawing surface containment without clipping controls and commits fast drags accurately', async () => {
+    const onchange = vi.fn()
+    block += 1
+    const { container } = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-browser-${block}`,
+        objects: [
+          shape(first, { x: 60, y: 120, width: 100, height: 60 }),
+          shape(second, { x: 260, y: 120, width: 100, height: 60 }),
+        ],
+        height: 420,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange,
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+        oninsert: vi.fn(),
+      },
+    })
+    const surface = container.querySelector<HTMLElement>('.canvas-surface')
+    if (!surface) throw new Error('no canvas surface')
+    // Chromium serializes `contain: layout style paint` as `content`.
+    expect(getComputedStyle(surface).contain).toMatch(
+      /^(content|layout style paint)$/,
+    )
+
+    // Floating toolbar, Next object panel, and Insert menu remain unclipped.
+    await userEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
+    const panel = container.querySelector<HTMLElement>('.canvas-panel')
+    const toolbar = container.querySelector<HTMLElement>('.canvas-toolbar')
+    expect(panel?.getBoundingClientRect().height).toBeGreaterThan(0)
+    expect(toolbar?.getBoundingClientRect().height).toBeGreaterThan(0)
+    await userEvent.click(screen.getByRole('button', { name: 'Insert' }))
+    const insertMenu = container.querySelector<HTMLElement>('.canvas-insert-menu')
+    expect(insertMenu?.getBoundingClientRect().height).toBeGreaterThan(0)
+    await userEvent.click(screen.getByRole('button', { name: 'Selection' }))
+
+    // Fast multi-step drag flushes final coordinates synchronously on release.
+    const box = surface.getBoundingClientRect()
+    const start = { x: box.left + 110, y: box.top + 150 }
+    await mouse('mousePressed', start)
+    await mouse('mouseMoved', { x: start.x + 15, y: start.y + 10 })
+    await mouse('mouseMoved', { x: start.x + 55, y: start.y + 35 })
+    await mouse('mouseReleased', { x: start.x + 55, y: start.y + 35 })
+    await expect.poll(() => onchange.mock.calls.length).toBe(1)
+    expect(onchange).toHaveBeenCalledWith([
+      { id: first, values: { x: 115, y: 155 } },
+    ])
   })
 })

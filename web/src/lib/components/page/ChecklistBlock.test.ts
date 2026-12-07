@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
@@ -1151,5 +1157,128 @@ describe('ChecklistBlock', () => {
       },
     })
     expect(screen.queryByRole('button', { name: 'Add item' })).toBeNull()
+  })
+
+  // FR-EDITOR-067, FR-EDITOR-068
+  it('avoids mounting idle toolbars across a 30-item writable or read-only checklist', async () => {
+    const thirty = Array.from({ length: 30 }, (_, index) =>
+      item({ label: `Item ${index + 1}`, index }),
+    )
+    setup({ items: thirty, canWriteSource: true, itemCanWrite: true })
+    const writableLabels = await screen.findAllByRole(
+      'textbox',
+      { name: 'Checklist item' },
+      EDITOR_LOAD,
+    )
+    expect(writableLabels).toHaveLength(30)
+    expect(document.querySelectorAll('.rich-text-toolbar')).toHaveLength(0)
+    const countNodes = (root: Element | null) => {
+      if (!root) return { elements: 0, nodes: 0 }
+      const elements = root.querySelectorAll('*').length
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ALL)
+      let nodes = 0
+      while (walker.nextNode()) nodes += 1
+      return { elements, nodes }
+    }
+    const writableRoot = document.body.querySelector('.checklist')
+    const afterWritable = countNodes(writableRoot)
+    expect(afterWritable.elements).toBeLessThan(850)
+    expect(afterWritable.nodes).toBeLessThan(2500)
+
+    const firstLabel = writableLabels[0]
+    if (!firstLabel) throw new Error('first label missing')
+    await userEvent.click(firstLabel)
+    expect(document.querySelectorAll('.rich-text-toolbar')).toHaveLength(1)
+
+    const outside = document.createElement('button')
+    outside.type = 'button'
+    document.body.appendChild(outside)
+    try {
+      outside.focus()
+      await waitFor(() => {
+        expect(document.querySelectorAll('.rich-text-toolbar')).toHaveLength(0)
+      })
+    } finally {
+      outside.remove()
+    }
+    cleanup()
+
+    setup({
+      items: thirty,
+      canWriteSource: false,
+      itemCanWrite: false,
+      reorderable: false,
+    })
+    const readOnlyLabels = await screen.findAllByRole(
+      'textbox',
+      { name: 'Checklist item' },
+      EDITOR_LOAD,
+    )
+    expect(readOnlyLabels).toHaveLength(30)
+    expect(document.querySelectorAll('.rich-text-toolbar')).toHaveLength(0)
+    const readOnlyRoot = document.body.querySelector('.checklist')
+    const afterReadOnly = countNodes(readOnlyRoot)
+    expect(afterReadOnly.elements).toBeLessThan(400)
+    expect(afterReadOnly.nodes).toBeLessThan(1200)
+  })
+
+  // FR-CHECK-098
+  it('marks only checklist entries beyond the fortieth as deferred below the fold', async () => {
+    const fortyFive = Array.from({ length: 45 }, (_, index) =>
+      item({ label: `Task ${index + 1}`, index }),
+    )
+    const { rerender } = setup({ items: fortyFive })
+    const rows = screen.getAllByRole('listitem')
+    expect(rows).toHaveLength(45)
+    for (let index = 0; index < 40; index += 1) {
+      expect(rows[index]).not.toHaveClass('check-row-deferred')
+    }
+    for (let index = 40; index < 45; index += 1) {
+      expect(rows[index]).toHaveClass('check-row-deferred')
+    }
+    expect(document.querySelector('.checklist')).not.toHaveClass('is-dragging')
+
+    await rerender({
+      items: fortyFive,
+      draft: null,
+      supported: true,
+      labelName: 'Checklist item',
+      dragKey: fortyFive[0]?.key ?? null,
+      drop: null,
+      dropActive: true,
+      reorderable: true,
+      canWriteSource: () => true,
+      itemCanWrite: () => true,
+      collaborationFor: () => null,
+      remoteSelections: {},
+      linkOptions: [],
+      currentUser: null,
+      users: [],
+      referenceValues: {},
+      resolveReferenceValue: async () => '',
+      resolveReferencePropertyValue: async () => '',
+      openDocumentReference: vi.fn(),
+      openUser: vi.fn(),
+      loadReferenceTarget: async () => ({ properties: [], sections: [] }),
+      onToggle: vi.fn(),
+      onIndent: vi.fn(),
+      onSaveLabel: vi.fn(),
+      onRemove: vi.fn(),
+      onEnterItem: vi.fn(),
+      onDraftEnter: vi.fn(),
+      onDraftLabel: vi.fn(),
+      onDraftBlur: vi.fn(),
+      onDraftNavigate: vi.fn(),
+      onDraftIndent: vi.fn(),
+      onReferencesChange: vi.fn(),
+      onPasteEntries: vi.fn(),
+      onFocusAdjacent: vi.fn(),
+      onDragStart: vi.fn(),
+      onDragEnd: vi.fn(),
+      onSlotDragOver: vi.fn(),
+      onSlotDrop: vi.fn(),
+      onReorderKeydown: vi.fn(),
+    })
+    expect(document.querySelector('.checklist')).toHaveClass('is-dragging')
   })
 })
