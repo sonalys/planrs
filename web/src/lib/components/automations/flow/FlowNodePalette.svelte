@@ -1,19 +1,34 @@
 <!--
   @component
-  Searchable `+ Add Step` popover filtered by valid flow context (DR-0076,
-  FR-AUTO-230): uses `canAddNodeKind` from `flowGraph.ts` so invalid nesting
-  (nested For-Each), formula restrictions, and schedule-only Plugin Call rules
-  are prevented by construction while explaining disabled reasons accessibly.
+  Searchable Step Palette popover supporting two modes (DR-0076 v2, FR-AUTO-230,
+  FR-AUTO-236):
+  1. Add mode: context-filtered block catalog backed by `canAddNodeKind`
+     (with optional kind filter for `+ Transform` / `+ Action` in the bottom bar).
+  2. Bidirectional wire-splice mode (`spliceSteps` from `insertableStepsBetween`):
+     offers ONLY steps compatible with both the left upstream output type and
+     the right downstream input port type, splicing cleanly via `insertStepOnEdge`.
 -->
 <script module lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
-  import { type AddableNodeKind, canAddNodeKind, type FlowGraph } from '@/lib/models/flowGraph'
+  import {
+    type AddableNodeKind,
+    canAddNodeKind,
+    type FlowGraph,
+    type InsertableStep,
+  } from '@/lib/models/flowGraph'
   import type { FlowIconName } from './FlowIcon.svelte'
 
   export interface FlowPaletteOption {
     kind: AddableNodeKind
-    group: 'Logic & Data' | 'Actions & Plugins'
-    category: 'condition' | 'transform' | 'loop' | 'action' | 'plugin'
+    group: 'Inputs & Logic' | 'Transforms' | 'Actions & Plugins'
+    category:
+      | 'value_source'
+      | 'condition'
+      | 'logic_gate'
+      | 'transform'
+      | 'loop'
+      | 'action'
+      | 'plugin'
     icon: FlowIconName
     title: string
     description: string
@@ -22,16 +37,32 @@
 
   const CATALOG_SPECS: ReadonlyArray<Omit<FlowPaletteOption, 'disabledReason'>> = [
     {
+      kind: 'value_source',
+      group: 'Inputs & Logic',
+      category: 'value_source',
+      icon: 'value',
+      title: 'Value Input',
+      description: 'Place a typed page, trigger, or clock value block on the left.',
+    },
+    {
       kind: 'condition',
-      group: 'Logic & Data',
+      group: 'Inputs & Logic',
       category: 'condition',
       icon: 'condition',
       title: 'Condition',
-      description: 'Only continue when type-checked rules hold (AND / OR).',
+      description: 'Atomic single comparison outputting a boolean.',
+    },
+    {
+      kind: 'logic_gate',
+      group: 'Inputs & Logic',
+      category: 'logic_gate',
+      icon: 'gate',
+      title: 'Logic Gate (AND / OR / NOT)',
+      description: 'Combine or invert boolean checks with AND, OR, or NOT.',
     },
     {
       kind: 'filter_rows',
-      group: 'Logic & Data',
+      group: 'Transforms',
       category: 'transform',
       icon: 'transform',
       title: 'Filter Rows / Entries',
@@ -39,7 +70,7 @@
     },
     {
       kind: 'column_aggregate',
-      group: 'Logic & Data',
+      group: 'Transforms',
       category: 'transform',
       icon: 'transform',
       title: 'Column Aggregate',
@@ -47,19 +78,27 @@
     },
     {
       kind: 'math',
-      group: 'Logic & Data',
+      group: 'Transforms',
       category: 'transform',
       icon: 'transform',
       title: 'Math',
-      description: 'Add, subtract, multiply, divide, round, floor, ceil, or abs.',
+      description: 'Add, subtract, multiply, divide, round, floor, ceil, abs, or clamp.',
     },
     {
       kind: 'date_calc',
-      group: 'Logic & Data',
+      group: 'Transforms',
       category: 'transform',
       icon: 'schedule',
       title: 'Date / Time',
       description: 'Offset a date by days or hours, measure elapsed time, or format.',
+    },
+    {
+      kind: 'string_op',
+      group: 'Transforms',
+      category: 'transform',
+      icon: 'text',
+      title: 'Text Transform',
+      description: 'Trim whitespace, lowercase, uppercase, or measure text length.',
     },
     {
       kind: 'set',
@@ -101,8 +140,12 @@
     laneIndex: number,
     parentLoopId: string | undefined,
     catalog: PluginCatalog | null,
+    filterKinds?: readonly AddableNodeKind[],
   ): FlowPaletteOption[] {
-    return CATALOG_SPECS.map((spec) => {
+    const specs = filterKinds
+      ? CATALOG_SPECS.filter((spec) => filterKinds.includes(spec.kind))
+      : CATALOG_SPECS
+    return specs.map((spec) => {
       const result = canAddNodeKind(graph, laneIndex, spec.kind, parentLoopId, catalog)
       return {
         ...spec,
@@ -110,26 +153,81 @@
       }
     })
   }
+
+  function iconForSpliceStep(step: InsertableStep): FlowIconName {
+    switch (step.kind) {
+      case 'condition':
+        return 'condition'
+      case 'logic_gate':
+        return 'gate'
+      case 'string_op':
+        return 'text'
+      case 'date_calc':
+        return 'schedule'
+      case 'filter_rows':
+      case 'column_aggregate':
+      case 'math':
+        return 'transform'
+      case 'for_each':
+        return 'loop'
+      case 'set':
+        return 'set'
+      case 'append':
+        return 'append'
+      case 'call':
+        return 'plugin'
+    }
+  }
+
+  function categoryVarForSpliceStep(step: InsertableStep): string {
+    return step.category === 'for_each' ? 'loop' : step.category
+  }
 </script>
 
 <script lang="ts">
   import { tick } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import { typeLabel } from '@/lib/models/automations'
   import FlowIcon from './FlowIcon.svelte'
 
   interface Props {
     open: boolean
     options: readonly FlowPaletteOption[]
+    /** When provided, renders bidirectional type-constrained wire-splice steps instead of `options`. */
+    spliceSteps?: readonly InsertableStep[] | null
     anchorRect: { left: number; top: number; bottom: number; right: number } | null
     onselect: (kind: AddableNodeKind) => void
+    onselectstep?: (step: InsertableStep) => void
     onclose: () => void
   }
 
-  let { open, options, anchorRect, onselect, onclose }: Props = $props()
+  let {
+    open,
+    options,
+    spliceSteps = null,
+    anchorRect,
+    onselect,
+    onselectstep,
+    onclose,
+  }: Props = $props()
 
   let query = $state('')
   let panel = $state<HTMLDivElement | null>(null)
   let searchInput = $state<HTMLInputElement | null>(null)
+
+  const isSpliceMode = $derived(spliceSteps !== null)
+
+  const filteredSplice = $derived.by(() => {
+    if (!spliceSteps) return []
+    const q = query.trim().toLowerCase()
+    if (!q) return spliceSteps
+    return spliceSteps.filter(
+      (step) =>
+        step.label.toLowerCase().includes(q) ||
+        step.detail.toLowerCase().includes(q) ||
+        step.kind.toLowerCase().includes(q),
+    )
+  })
 
   const filtered = $derived.by(() => {
     const q = query.trim().toLowerCase()
@@ -143,7 +241,11 @@
   })
 
   const grouped = $derived.by(() => {
-    const order: Array<FlowPaletteOption['group']> = ['Logic & Data', 'Actions & Plugins']
+    const order: Array<FlowPaletteOption['group']> = [
+      'Inputs & Logic',
+      'Transforms',
+      'Actions & Plugins',
+    ]
     return order
       .map((group) => ({
         group,
@@ -156,7 +258,7 @@
     if (!anchorRect || typeof window === 'undefined') {
       return { left: 24, top: 80 }
     }
-    const width = Math.min(320, Math.max(240, window.innerWidth - 24))
+    const width = Math.min(340, Math.max(240, window.innerWidth - 24))
     const maxHeight = Math.min(440, Math.max(200, window.innerHeight - 32))
     const left = Math.max(12, Math.min(anchorRect.left, window.innerWidth - width - 12))
     const fitsBelow = anchorRect.bottom + maxHeight + 12 <= window.innerHeight
@@ -203,8 +305,20 @@
     onselect(option.kind)
   }
 
+  function chooseSplice(step: InsertableStep): void {
+    onselectstep?.(step)
+  }
+
   function handleSearchKeydown(event: KeyboardEvent): void {
     if (event.key === 'Enter') {
+      if (isSpliceMode) {
+        const first = filteredSplice[0]
+        if (first) {
+          event.preventDefault()
+          chooseSplice(first)
+        }
+        return
+      }
       const firstEnabled = filtered.find((opt) => !opt.disabledReason)
       if (firstEnabled) {
         event.preventDefault()
@@ -238,7 +352,7 @@
     class="flow-palette-popover"
     role="dialog"
     tabindex="-1"
-    aria-label="Add step"
+    aria-label={isSpliceMode ? 'Insert step on wire' : 'Add step'}
     style:left={`${position.left}px`}
     style:top={`${position.top}px`}
     bind:this={panel}
@@ -250,8 +364,8 @@
         type="search"
         bind:this={searchInput}
         bind:value={query}
-        placeholder="Search steps…"
-        aria-label="Search steps"
+        placeholder={isSpliceMode ? 'Filter compatible steps…' : 'Search steps…'}
+        aria-label={isSpliceMode ? 'Filter compatible steps' : 'Search steps'}
         autocomplete="off"
         onkeydown={handleSearchKeydown}
       />
@@ -266,7 +380,47 @@
     </div>
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="flow-palette-list" onkeydown={handleListKeydown}>
-      {#if grouped.length === 0}
+      {#if isSpliceMode}
+        {#if filteredSplice.length === 0}
+          <p class="muted small" style="margin: 8px 10px;">
+            No type-compatible steps can be inserted on this wire.
+          </p>
+        {:else}
+          <div>
+            <div class="flow-palette-group-label">Compatible Steps</div>
+            <ul class="flow-palette-items">
+              {#each filteredSplice as step (step.id)}
+                {@const cat = categoryVarForSpliceStep(step)}
+                <li>
+                  <button
+                    type="button"
+                    class="flow-palette-item"
+                    data-step-id={step.id}
+                    onclick={() => chooseSplice(step)}
+                  >
+                    <span
+                      class="flow-node-icon"
+                      style:--node-accent={`var(--flow-cat-${cat})`}
+                      style:--node-accent-bg={`var(--flow-cat-${cat}-bg)`}
+                    >
+                      <FlowIcon name={iconForSpliceStep(step)} size={15} />
+                    </span>
+                    <span class="flow-palette-item-body">
+                      <span class="flow-palette-item-head">
+                        <span class="flow-palette-item-title">{step.label}</span>
+                        {#if step.outputType}
+                          <span class="flow-type-badge">→ {typeLabel(step.outputType)}</span>
+                        {/if}
+                      </span>
+                      <span class="flow-palette-item-desc">{step.detail}</span>
+                    </span>
+                  </button>
+                </li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
+      {:else if grouped.length === 0}
         <p class="muted small" style="margin: 8px 10px;">No matching steps.</p>
       {:else}
         {#each grouped as section (section.group)}
@@ -288,7 +442,7 @@
                     >
                       <FlowIcon name={option.icon} size={15} />
                     </span>
-                    <span>
+                    <span class="flow-palette-item-body">
                       <span class="flow-palette-item-title">{option.title}</span>
                       <span class="flow-palette-item-desc">
                         {option.disabledReason ?? option.description}

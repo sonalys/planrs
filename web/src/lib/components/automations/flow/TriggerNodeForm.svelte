@@ -39,9 +39,14 @@
     values: ExpressionValues
     headerContext: FlowExpressionContext
     hasPluginCall: boolean
+    isSharedBranch?: boolean
+    branchEventCount?: number
+    canAddSharedTrigger?: boolean
     disabled?: boolean
     preview?: (trigger: ScheduleTrigger) => SchedulePreview
     onchange: (next: TriggerNode) => void
+    onaddsharedtrigger?: () => void
+    onsplittrigger?: () => void
   }
 
   let {
@@ -49,9 +54,14 @@
     values,
     headerContext,
     hasPluginCall,
+    isSharedBranch = false,
+    branchEventCount,
+    canAddSharedTrigger = true,
     disabled = false,
     preview,
     onchange,
+    onaddsharedtrigger,
+    onsplittrigger,
   }: Props = $props()
 
   const uid = $props.id()
@@ -64,7 +74,8 @@
   })
 
   const hasSchedule = $derived(node.events.some((e) => e.kind === 'schedule'))
-  const atLimit = $derived(node.events.length >= MAX_EVENTS)
+  const totalBranchEvents = $derived(branchEventCount ?? node.events.length)
+  const atLimit = $derived(totalBranchEvents >= MAX_EVENTS)
 
   let picker = $state<ValueTreePicker | null>(null)
   let pickingForIndex = $state<number | null>(null)
@@ -140,18 +151,18 @@
 
 <div class="flow-inspector-section">
   <div class="flow-inspector-section-head">
-    <span class="flow-inspector-label">Trigger Events ({node.events.length}/{MAX_EVENTS})</span>
+    <span class="flow-inspector-label">Trigger Events ({totalBranchEvents}/{MAX_EVENTS})</span>
   </div>
 
   {#if hasPluginCall}
     <p class="muted small" style="margin: 0;">
-      This rule calls a plugin, so only scheduled triggers are allowed (FR-AUTO-133).
+      This branch calls a plugin, so only scheduled triggers are allowed (FR-AUTO-133).
     </p>
   {/if}
 
   {#if node.events.length === 0}
     <p class="muted small" style="margin: 0;">
-      Choose a value/table/column change or a schedule to start this rule.
+      Pick a trigger to start — watch a value, table, or column change, or run on a schedule.
     </p>
   {:else}
     {#each node.events as event, index (index)}
@@ -326,6 +337,28 @@
       >
         Expression
       </button>
+    </div>
+
+    <div class="flow-field-row">
+      {#if onaddsharedtrigger}
+        <button
+          type="button"
+          class="secondary small"
+          disabled={atLimit || !canAddSharedTrigger}
+          onclick={onaddsharedtrigger}
+        >
+          <Icon name="plus" size={12} /> Add converging trigger
+        </button>
+      {/if}
+      {#if isSharedBranch && onsplittrigger}
+        <button
+          type="button"
+          class="secondary small"
+          onclick={onsplittrigger}
+        >
+          Split into own branch
+        </button>
+      {/if}
     </div>
 
     <ValueTreePicker

@@ -1,14 +1,27 @@
 <!--
   @component
-  Unified node card chrome for the Visual Automation Flow Canvas (DR-0076):
-  color + icon + shape-coded category indicator, live summary preview, typed
-  input/output port rings, live WASM validation badges, drag-to-reposition header,
-  and keyboard roving-tabindex focusability.
+  Postman Flows-style multi-port node card chrome for the Visual Automation Flow
+  Canvas v2 (DR-0076, FR-AUTO-229, FR-AUTO-231, FR-AUTO-234):
+  - Shared exact pixel geometry (`NODE_HEADER_HEIGHT`, `GATE_HEADER_HEIGHT`,
+    `PORT_ROW_HEIGHT`, `NODE_PAD_BOTTOM`) so every magnetic port dot sits at
+    exact `port.offsetY` with 0px drift from SVG wires.
+  - Supports compact far-left `ValueSourceNode` cards (`variant="value"`),
+    compact `LogicGateNode` cards (`variant="gate"`), and standard multi-port cards.
+  - Interactive magnetic ports (`.flow-port-in` / `.flow-port-out`) with drag-to-connect
+    and keyboard click-to-connect states (`compatible` / `incompatible` / `active`).
 -->
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
-  import { NODE_PORT_Y } from '@/lib/models/flowLayout'
+  import { typeLabel } from '@/lib/models/automations'
+  import type { NodePort } from '@/lib/models/flowGraph'
+  import {
+    GATE_HEADER_HEIGHT,
+    NODE_HEADER_HEIGHT,
+    NODE_PAD_BOTTOM,
+    NODE_PORT_Y,
+    PORT_ROW_HEIGHT,
+  } from '@/lib/models/flowLayout'
   import FlowIcon, { type FlowIconName } from './FlowIcon.svelte'
 
   export interface FlowRemoteSelector {
@@ -21,15 +34,20 @@
   export type FlowCardCategory =
     | 'trigger'
     | 'formula'
+    | 'value_source'
     | 'condition'
+    | 'logic_gate'
     | 'transform'
     | 'loop'
     | 'action'
     | 'plugin'
 
+  export type FlowPortVisualState = 'compatible' | 'incompatible' | 'active'
+
   interface Props {
     id: string
     category: FlowCardCategory
+    variant?: 'standard' | 'value' | 'gate'
     icon: FlowIconName
     kindLabel: string
     title: string
@@ -40,13 +58,12 @@
     width: number
     height: number
     portY?: number
+    ports: readonly NodePort[]
+    portStates?: Readonly<Record<string, FlowPortVisualState>>
     selected: boolean
     focused: boolean
     canEdit: boolean
     deletable?: boolean
-    hasInPort?: boolean
-    hasOutPort?: boolean
-    dataPortOut?: boolean
     errorCount?: number
     warningText?: string | null
     collisionText?: string | null
@@ -55,6 +72,8 @@
     onfocus?: (id: string) => void
     ondelete?: (id: string) => void
     onpointerdragstart?: (id: string, event: PointerEvent) => void
+    onportpointerdown?: (nodeId: string, port: NodePort, event: PointerEvent) => void
+    onportclick?: (nodeId: string, port: NodePort, event: MouseEvent) => void
     onhover?: (id: string | null) => void
     onkeydown?: (id: string, event: KeyboardEvent) => void
   }
@@ -62,6 +81,7 @@
   let {
     id,
     category,
+    variant = 'standard',
     icon,
     kindLabel,
     title,
@@ -72,13 +92,12 @@
     width,
     height,
     portY = NODE_PORT_Y,
+    ports,
+    portStates = {},
     selected,
     focused,
     canEdit,
     deletable = true,
-    hasInPort = true,
-    hasOutPort = true,
-    dataPortOut = false,
     errorCount = 0,
     warningText = null,
     collisionText = null,
@@ -87,13 +106,20 @@
     onfocus,
     ondelete,
     onpointerdragstart,
+    onportpointerdown,
+    onportclick,
     onhover,
     onkeydown,
   }: Props = $props()
 
+  const inPorts = $derived(ports.filter((p) => p.side === 'in'))
+  const outPorts = $derived(ports.filter((p) => p.side === 'out'))
+  const rowCount = $derived(Math.max(1, inPorts.length, outPorts.length))
+
   const accessibleName = $derived.by(() => {
     const parts = [`${kindLabel}: ${title}`]
-    if (summary) parts.push(summary)
+    if (summary && summary !== title) parts.push(summary)
+    if (outputTypeLabel) parts.push(`type ${outputTypeLabel}`)
     if (errorCount > 0) parts.push(errorCount === 1 ? '1 error' : `${errorCount} errors`)
     if (collisionText) parts.push(collisionText)
     else if (warningText) parts.push(warningText)
@@ -102,6 +128,25 @@
     }
     return parts.join('. ')
   })
+
+  function portStateKey(port: NodePort): string {
+    return `${port.side}:${port.id}`
+  }
+
+  function portAriaLabel(port: NodePort): string {
+    const dir = port.side === 'in' ? 'Input port' : 'Output port'
+    const typeText = port.valueType ? ` (${typeLabel(port.valueType)})` : ''
+    return `${title} ${dir}: ${port.label}${typeText}`
+  }
+
+  function portTitle(port: NodePort): string {
+    const typeText = port.valueType ? ` (${typeLabel(port.valueType)})` : ''
+    const hint =
+      port.side === 'out'
+        ? ' — drag or click to connect'
+        : ' — drop or click to connect here'
+    return `${port.label}${typeText}${canEdit ? hint : ''}`
+  }
 
   function handleKeyDown(event: KeyboardEvent): void {
     if (event.target !== event.currentTarget) return
@@ -127,7 +172,9 @@
 </script>
 
 <div
-  class="flow-node"
+  class="flow-node flow-node-card"
+  class:flow-node-value={variant === 'value'}
+  class:flow-node-gate={variant === 'gate'}
   class:selected
   class:has-error={errorCount > 0}
   class:collision={Boolean(collisionText)}
@@ -141,7 +188,7 @@
   style:left={`${x}px`}
   style:top={`${y}px`}
   style:width={`${width}px`}
-  style:min-height={`${height}px`}
+  style:height={`${height}px`}
   style:--flow-port-y={`${portY}px`}
   onclick={(event) => {
     event.stopPropagation()
@@ -178,30 +225,110 @@
     </div>
   {/if}
 
-  {#if hasInPort}
-    <span class="flow-port flow-port-in" aria-hidden="true"></span>
-  {/if}
+  <!-- Explicit magnetic input & output port dots positioned at exact port.offsetY -->
+  {#each ports as port (`${port.side}:${port.id}`)}
+    {@const state = portStates[portStateKey(port)]}
+    <button
+      type="button"
+      class="flow-port"
+      class:flow-port-in={port.side === 'in'}
+      class:flow-port-out={port.side === 'out'}
+      class:flow-port-exec={port.kind === 'exec'}
+      class:flow-port-bool={port.kind === 'bool'}
+      class:flow-port-data={port.kind === 'data'}
+      class:port-compatible={state === 'compatible'}
+      class:port-incompatible={state === 'incompatible'}
+      class:port-active={state === 'active'}
+      data-port-node-id={id}
+      data-port-id={port.id}
+      data-port-side={port.side}
+      data-port-kind={port.kind}
+      data-port-type={port.valueType?.type ?? ''}
+      style:--flow-port-y={`${port.offsetY}px`}
+      aria-label={portAriaLabel(port)}
+      title={portTitle(port)}
+      tabindex={canEdit ? 0 : -1}
+      disabled={!canEdit}
+      onpointerdown={(event) => {
+        event.stopPropagation()
+        if (canEdit && onportpointerdown) onportpointerdown(id, port, event)
+      }}
+      onclick={(event) => {
+        event.stopPropagation()
+        if (canEdit && onportclick) onportclick(id, port, event)
+      }}
+    ></button>
+  {/each}
 
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div
-    class="flow-node-header"
-    class:draggable={canEdit && Boolean(onpointerdragstart)}
-    onpointerdown={(event) => {
-      if ((event.target as HTMLElement).closest('button')) return
-      if (canEdit && onpointerdragstart) {
-        onpointerdragstart(id, event)
-      }
-    }}
-  >
-    <span class="flow-node-icon">
-      <FlowIcon name={icon} size={15} />
-    </span>
-    <span class="flow-node-title-wrap">
-      <span class="flow-node-kind">{kindLabel}</span>
-      <span class="flow-node-title">{title}</span>
-    </span>
-    {#if canEdit && deletable && ondelete}
-      <span class="flow-node-actions">
+  {#if variant === 'value'}
+    <!-- Compact far-left typed Value Source block (`VALUE_NODE_WIDTH × VALUE_NODE_HEIGHT`) -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="flow-node-header flow-value-card-inner"
+      class:draggable={canEdit && Boolean(onpointerdragstart)}
+      onpointerdown={(event) => {
+        if ((event.target as HTMLElement).closest('button')) return
+        if (canEdit && onpointerdragstart) onpointerdragstart(id, event)
+      }}
+    >
+      <span class="flow-node-icon flow-value-icon">
+        <FlowIcon name={icon} size={14} />
+      </span>
+      <span class="flow-node-title-wrap">
+        <span class="flow-node-kind-row">
+          <span class="flow-node-kind">{kindLabel}</span>
+          {#if outputTypeLabel}
+            <span class="flow-type-badge" title={`Type: ${outputTypeLabel}`}>
+              {outputTypeLabel}
+            </span>
+          {/if}
+          {#if errorCount > 0}
+            <span class="flow-status-badge error">
+              <Icon name="alert-circle" size={10} />
+              <span>{errorCount === 1 ? '1 issue' : `${errorCount} issues`}</span>
+            </span>
+          {/if}
+        </span>
+        <span class="flow-node-title" title={summary || title}>{summary || title}</span>
+      </span>
+      {#if canEdit && deletable && ondelete}
+        <span class="flow-node-actions">
+          <button
+            type="button"
+            class="flow-node-action-btn danger"
+            aria-label={`Remove ${title}`}
+            title={`Remove ${title}`}
+            onclick={(event) => {
+              event.stopPropagation()
+              ondelete(id)
+            }}
+          >
+            <Icon name="trash" size={12} />
+          </button>
+        </span>
+      {/if}
+    </div>
+  {:else if variant === 'gate'}
+    <!-- Compact AND / OR / NOT Logic Gate card (`GATE_NODE_WIDTH × dynamic height`) -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="flow-node-header flow-gate-header"
+      class:draggable={canEdit && Boolean(onpointerdragstart)}
+      style:height={`calc(${GATE_HEADER_HEIGHT}px - var(--flow-border-top, 1px))`}
+      onpointerdown={(event) => {
+        if ((event.target as HTMLElement).closest('button')) return
+        if (canEdit && onpointerdragstart) onpointerdragstart(id, event)
+      }}
+    >
+      <span class="flow-gate-badge">{kindLabel}</span>
+      <span class="flow-gate-title" title={title}>{title}</span>
+      {#if errorCount > 0}
+        <span class="flow-status-badge error" title={errorCount === 1 ? '1 issue' : `${errorCount} issues`}>
+          <Icon name="alert-circle" size={10} />
+          <span>{errorCount}</span>
+        </span>
+      {/if}
+      {#if canEdit && deletable && ondelete}
         <button
           type="button"
           class="flow-node-action-btn danger"
@@ -212,44 +339,123 @@
             ondelete(id)
           }}
         >
-          <Icon name="trash" size={13} />
+          <Icon name="trash" size={12} />
         </button>
-      </span>
-    {/if}
-  </div>
-
-  <div class="flow-node-body">
-    <p class="flow-node-summary">{summary || 'Click to configure'}</p>
-    <div class="flow-node-meta">
-      {#if outputTypeLabel}
-        <span class="flow-type-badge" title={`Output type: ${outputTypeLabel}`}>
-          {outputTypeLabel}
-        </span>
       {/if}
-      {#if errorCount > 0}
-        <span class="flow-status-badge error">
-          <Icon name="alert-circle" size={11} />
-          <span>{errorCount === 1 ? '1 issue' : `${errorCount} issues`}</span>
+    </div>
+
+    <div
+      class="flow-node-ports"
+      style:padding-bottom={`${NODE_PAD_BOTTOM}px`}
+    >
+      {#each inPorts as inPort, idx (inPort.id)}
+        <div class="flow-port-row" style:height={`${PORT_ROW_HEIGHT}px`}>
+          <span class="flow-port-label flow-port-label-in" class:is-add={inPort.id === 'in:add'}>
+            {inPort.id === 'in:add' ? '+ Add' : inPort.label}
+          </span>
+          {#if idx === Math.floor(inPorts.length / 2) && outPorts[0]}
+            <span class="flow-port-label flow-port-label-out">
+              {outPorts[0].label}
+            </span>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  {:else}
+    <!-- Standard Postman Flows multi-port card (`NODE_HEADER_HEIGHT` + `N × PORT_ROW_HEIGHT` + `NODE_PAD_BOTTOM`) -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      class="flow-node-header"
+      class:draggable={canEdit && Boolean(onpointerdragstart)}
+      style:height={`calc(${NODE_HEADER_HEIGHT}px - var(--flow-border-top, 1px))`}
+      onpointerdown={(event) => {
+        if ((event.target as HTMLElement).closest('button')) return
+        if (canEdit && onpointerdragstart) onpointerdragstart(id, event)
+      }}
+    >
+      <span class="flow-node-icon">
+        <FlowIcon name={icon} size={15} />
+      </span>
+      <span class="flow-node-title-wrap">
+        <span class="flow-node-kind-row">
+          <span class="flow-node-kind">{kindLabel}</span>
+          {#if outputTypeLabel}
+            <span
+              class="flow-type-badge"
+              title={category === 'trigger'
+                ? `Schedule: ${outputTypeLabel}`
+                : `Output type: ${outputTypeLabel}`}
+            >
+              {outputTypeLabel}
+            </span>
+          {/if}
+          {#if errorCount > 0}
+            <span class="flow-status-badge error">
+              <Icon name="alert-circle" size={10} />
+              <span>{errorCount === 1 ? '1 issue' : `${errorCount} issues`}</span>
+            </span>
+          {:else if collisionText}
+            <span class="flow-status-badge warning" title={collisionText}>
+              <Icon name="alert-triangle" size={10} />
+              <span>Conflict</span>
+            </span>
+          {:else if warningText}
+            <span class="flow-status-badge warning" title={warningText}>
+              <Icon name="alert-triangle" size={10} />
+              <span>{warningText}</span>
+            </span>
+          {/if}
         </span>
-      {:else if collisionText}
-        <span class="flow-status-badge warning" title={collisionText}>
-          <Icon name="alert-triangle" size={11} />
-          <span>Target conflict</span>
+        <span class="flow-node-title" title={summary || title}>
+          {summary || title}
         </span>
-      {:else if warningText}
-        <span class="flow-status-badge warning" title={warningText}>
-          <Icon name="alert-triangle" size={11} />
-          <span>{warningText}</span>
+      </span>
+      {#if canEdit && deletable && ondelete}
+        <span class="flow-node-actions">
+          <button
+            type="button"
+            class="flow-node-action-btn danger"
+            aria-label={`Remove ${title}`}
+            title={`Remove ${title}`}
+            onclick={(event) => {
+              event.stopPropagation()
+              ondelete(id)
+            }}
+          >
+            <Icon name="trash" size={13} />
+          </button>
         </span>
       {/if}
     </div>
-  </div>
 
-  {#if hasOutPort}
-    <span
-      class="flow-port flow-port-out"
-      class:flow-port-data={dataPortOut}
-      aria-hidden="true"
-    ></span>
+    <div
+      class="flow-node-ports"
+      style:padding-bottom={`${NODE_PAD_BOTTOM}px`}
+    >
+      {#each Array.from({ length: rowCount }, (_, i) => i) as idx (idx)}
+        {@const leftPort = inPorts[idx]}
+        {@const rightPort = outPorts[idx]}
+        <div class="flow-port-row" style:height={`${PORT_ROW_HEIGHT}px`}>
+          {#if leftPort}
+            <span class="flow-port-label flow-port-label-in" data-port-kind={leftPort.kind}>
+              <span>{leftPort.label}</span>
+              {#if leftPort.kind === 'data' && leftPort.valueType && leftPort.valueType.type !== 'any'}
+                <span class="flow-port-type">{typeLabel(leftPort.valueType)}</span>
+              {/if}
+            </span>
+          {:else}
+            <span></span>
+          {/if}
+          {#if rightPort}
+            <span class="flow-port-label flow-port-label-out" data-port-kind={rightPort.kind}>
+              {#if rightPort.kind === 'data' && rightPort.valueType && rightPort.valueType.type !== 'any'}
+                <span class="flow-port-type">{typeLabel(rightPort.valueType)}</span>
+              {/if}
+              <span>{rightPort.label}</span>
+            </span>
+          {/if}
+        </div>
+      {/each}
+    </div>
   {/if}
 </div>

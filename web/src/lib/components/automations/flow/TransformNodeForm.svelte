@@ -1,9 +1,8 @@
 <!--
   @component
-  Data Transform & Stage 3 Column Op Node Inspector form (DR-0076, FR-AUTO-227,
-  FR-AUTO-230): Filter Rows/Entries, Column Aggregate (sum/avg/min/max/median/
-  percentile/count/unique/join/first/last/sort/reverse/take/all/any), Math,
-  Date/Time, and Expression escape hatch.
+  Data Transform & Stage 3 Column Op Node Inspector form (DR-0076 v2, FR-AUTO-227,
+  FR-AUTO-230, FR-AUTO-236): Filter Rows/Entries, Column Aggregate, Math (including
+  `clamp`), Date/Time, Text (`trim`/`lower`/`upper`/`length`), and Expression escape hatch.
 -->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
@@ -19,18 +18,24 @@
     createEmptyConditionGroup,
     type DataPill,
     type DateOp,
+    dateOpSpec,
+    dateOpsForType,
     type FlowGraph,
     type FlowNode,
     fieldTypeOnListOrRecord,
     type MathOp,
+    mathOpSpec,
+    mathOpsForType,
     resolveValueRefType,
+    type StringOp,
+    stringOpsForType,
     type TransformConfig,
     type TransformNode,
     transformDefaultLabel,
     type ValueRef,
     valueRefLabel,
   } from '@/lib/models/flowGraph'
-  import ConditionNodeForm from './ConditionNodeForm.svelte'
+  import ConditionGroupForm from './ConditionGroupForm.svelte'
   import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
 
   interface Props {
@@ -90,6 +95,12 @@
         op: 'add_days',
         base: { kind: 'ref', ref: { kind: 'clock', which: 'today' } },
         amount: { kind: 'literal', valueType: 'integer', value: 1 },
+      })
+    } else if (kind === 'string_op') {
+      setConfig({
+        kind: 'string_op',
+        op: 'trim',
+        input: { kind: 'empty' },
       })
     } else {
       setConfig({ kind: 'expr', xml: '' })
@@ -155,24 +166,9 @@
     return JSON.stringify(ref)
   }
 
-  const MATH_OPS: ReadonlyArray<{ id: MathOp; label: string; binary: boolean }> = [
-    { id: 'add', label: 'Add (+)', binary: true },
-    { id: 'sub', label: 'Subtract (−)', binary: true },
-    { id: 'mul', label: 'Multiply (×)', binary: true },
-    { id: 'div', label: 'Divide (÷)', binary: true },
-    { id: 'round', label: 'Round', binary: false },
-    { id: 'floor', label: 'Floor', binary: false },
-    { id: 'ceil', label: 'Ceiling', binary: false },
-    { id: 'abs', label: 'Absolute value', binary: false },
-  ]
-
-  const DATE_OPS: ReadonlyArray<{ id: DateOp; label: string; needsAmount: boolean; needsFormat: boolean }> = [
-    { id: 'add_days', label: 'Add days', needsAmount: true, needsFormat: false },
-    { id: 'sub_days', label: 'Subtract days', needsAmount: true, needsFormat: false },
-    { id: 'add_hours', label: 'Add hours', needsAmount: true, needsFormat: false },
-    { id: 'since_now', label: 'Time since now', needsAmount: false, needsFormat: false },
-    { id: 'format', label: 'Format date', needsAmount: false, needsFormat: true },
-  ]
+  const MATH_OPS = mathOpsForType({ type: 'float' })
+  const STRING_OPS = stringOpsForType({ type: 'string' })
+  const DATE_OPS = dateOpsForType({ type: 'time' })
 </script>
 
 <div class="flow-inspector-section">
@@ -233,6 +229,15 @@
     <button
       type="button"
       class="flow-mode-tab"
+      aria-pressed={node.config.kind === 'string_op' ? 'true' : 'false'}
+      {disabled}
+      onclick={() => switchKind('string_op')}
+    >
+      Text
+    </button>
+    <button
+      type="button"
+      class="flow-mode-tab"
       aria-pressed={node.config.kind === 'expr' ? 'true' : 'false'}
       {disabled}
       onclick={() => switchKind('expr')}
@@ -272,7 +277,7 @@
       />
     </div>
 
-    <ConditionNodeForm
+    <ConditionGroupForm
       group={cfg.predicate}
       {graph}
       {values}
@@ -411,14 +416,27 @@
     {/if}
   {:else if node.config.kind === 'math'}
     {@const cfg = node.config}
-    {@const opMeta = MATH_OPS.find((m) => m.id === cfg.op) ?? MATH_OPS[0]}
+    {@const opMeta = mathOpSpec(cfg.op)}
     <div class="flow-field">
       <label for={`${uid}-tx-math-op`}>Math operation</label>
       <select
         id={`${uid}-tx-math-op`}
         {disabled}
         value={cfg.op}
-        onchange={(e) => setConfig({ ...cfg, op: e.currentTarget.value as MathOp })}
+        onchange={(e) => {
+          const op = e.currentTarget.value as MathOp
+          const spec = mathOpSpec(op)
+          setConfig({
+            ...cfg,
+            op,
+            ...(spec.arity === 'ternary'
+              ? {
+                  min: cfg.min ?? { kind: 'literal', valueType: 'integer', value: 0 },
+                  max: cfg.max ?? { kind: 'literal', valueType: 'integer', value: 100 },
+                }
+              : {}),
+          })
+        }}
       >
         {#each MATH_OPS as op (op.id)}
           <option value={op.id}>{op.label}</option>
@@ -427,7 +445,7 @@
     </div>
     <SlotValueField
       value={cfg.left}
-      label={opMeta.binary ? 'Left number' : 'Number'}
+      label={opMeta.arity === 'binary' ? 'Left number' : 'Number'}
       expectedType={{ type: 'float' }}
       {values}
       {graph}
@@ -436,7 +454,7 @@
       onchange={(left) => setConfig({ ...cfg, left })}
       {onactivate}
     />
-    {#if opMeta.binary}
+    {#if opMeta.arity === 'binary'}
       <SlotValueField
         value={cfg.right ?? { kind: 'empty' }}
         label="Right number"
@@ -448,10 +466,59 @@
         onchange={(right) => setConfig({ ...cfg, right })}
         {onactivate}
       />
+    {:else if opMeta.arity === 'ternary'}
+      <SlotValueField
+        value={cfg.min ?? { kind: 'literal', valueType: 'integer', value: 0 }}
+        label="Minimum"
+        expectedType={{ type: 'float' }}
+        {values}
+        {graph}
+        {exprContext}
+        {disabled}
+        onchange={(min) => setConfig({ ...cfg, min })}
+        {onactivate}
+      />
+      <SlotValueField
+        value={cfg.max ?? { kind: 'literal', valueType: 'integer', value: 100 }}
+        label="Maximum"
+        expectedType={{ type: 'float' }}
+        {values}
+        {graph}
+        {exprContext}
+        {disabled}
+        onchange={(max) => setConfig({ ...cfg, max })}
+        {onactivate}
+      />
     {/if}
+  {:else if node.config.kind === 'string_op'}
+    {@const cfg = node.config}
+    <div class="flow-field">
+      <label for={`${uid}-tx-str-op`}>Text operation</label>
+      <select
+        id={`${uid}-tx-str-op`}
+        {disabled}
+        value={cfg.op}
+        onchange={(e) => setConfig({ ...cfg, op: e.currentTarget.value as StringOp })}
+      >
+        {#each STRING_OPS as op (op.id)}
+          <option value={op.id}>{op.label} — {op.about}</option>
+        {/each}
+      </select>
+    </div>
+    <SlotValueField
+      value={cfg.input}
+      label="Input text"
+      expectedType={{ type: 'string' }}
+      {values}
+      {graph}
+      {exprContext}
+      {disabled}
+      onchange={(input) => setConfig({ ...cfg, input })}
+      {onactivate}
+    />
   {:else if node.config.kind === 'date_calc'}
     {@const cfg = node.config}
-    {@const opMeta = DATE_OPS.find((d) => d.id === cfg.op) ?? DATE_OPS[0]}
+    {@const opMeta = dateOpSpec(cfg.op)}
     <div class="flow-field">
       <label for={`${uid}-tx-date-op`}>Date operation</label>
       <select
@@ -476,7 +543,7 @@
       onchange={(base) => setConfig({ ...cfg, base })}
       {onactivate}
     />
-    {#if opMeta.needsAmount}
+    {#if opMeta.takesAmount}
       <SlotValueField
         value={cfg.amount ?? { kind: 'literal', valueType: 'integer', value: 1 }}
         label="Amount"
@@ -489,7 +556,7 @@
         {onactivate}
       />
     {/if}
-    {#if opMeta.needsFormat}
+    {#if cfg.op === 'format'}
       <div class="flow-field">
         <label for={`${uid}-tx-date-fmt`}>Format layout</label>
         <input

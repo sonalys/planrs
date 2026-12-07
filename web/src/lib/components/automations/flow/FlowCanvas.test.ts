@@ -2,9 +2,12 @@ import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import type { PluginCatalog } from '@/lib/api/plugins'
 import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
+import { scheduleFromTrigger } from '@/lib/models/automations'
 import {
-  addLane,
+  addConditionToLane,
   addNodeToLane,
+  addTriggerBranch,
+  addValueSourceNode,
   createEmptyFlowGraph,
   updateNode,
 } from '@/lib/models/flowGraph'
@@ -17,6 +20,8 @@ import FlowCanvas from './FlowCanvas.svelte'
 
 const DOC = '11111111-1111-4111-8111-111111111111'
 const STATUS_PROP = '22222222-2222-4222-8222-222222222222'
+const TITLE_PROP = '22222222-2222-4222-8222-222222222223'
+const CONF_PROP = '22222222-2222-4222-8222-222222222224'
 const TABLE_BLOCK = '33333333-3333-4333-8333-333333333333'
 const AMOUNT_COL = '44444444-4444-4444-8444-444444444444'
 
@@ -29,6 +34,22 @@ const VALUES: ExpressionValues = {
       path: ['Properties'],
       type: 'string',
       key: 'prop:status',
+    },
+    {
+      node: 'value',
+      attrs: { doc: DOC, property: TITLE_PROP },
+      name: 'Title',
+      path: ['Properties'],
+      type: 'string',
+      key: 'prop:title',
+    },
+    {
+      node: 'value',
+      attrs: { doc: DOC, property: CONF_PROP },
+      name: 'Confidence',
+      path: ['Properties'],
+      type: 'integer',
+      key: 'prop:conf',
     },
     {
       node: 'value',
@@ -57,6 +78,22 @@ const VALUES: ExpressionValues = {
       path: ['Properties'],
       name: 'Status',
       handle: { kind: 'property', name: 'Status', type: 'string' },
+    },
+    {
+      key: 'prop:title',
+      label: 'Title',
+      description: 'Title',
+      path: ['Properties'],
+      name: 'Title',
+      handle: { kind: 'property', name: 'Title', type: 'string' },
+    },
+    {
+      key: 'prop:conf',
+      label: 'Confidence',
+      description: 'Confidence',
+      path: ['Properties'],
+      name: 'Confidence',
+      handle: { kind: 'property', name: 'Confidence', type: 'integer' },
     },
     {
       key: 'list:expenses',
@@ -119,10 +156,35 @@ function buildSampleGraph() {
         : node,
     VALUES,
   )
-  const cond = addNodeToLane(graph, 0, 'condition', { values: VALUES })
-  if (cond) graph = cond.graph
-  const agg = addNodeToLane(graph, 0, 'column_aggregate', { values: VALUES })
-  if (agg) graph = agg.graph
+  const c1 = addConditionToLane(graph, 0, {
+    row: {
+      kind: 'compare',
+      id: 'c1',
+      left: {
+        kind: 'ref',
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: STATUS_PROP } },
+      },
+      operator: 'eq',
+      right: { kind: 'literal', valueType: 'string', value: 'Ready' },
+    },
+    values: VALUES,
+  })
+  if (c1) graph = c1.graph
+  const c2 = addConditionToLane(graph, 0, {
+    row: {
+      kind: 'compare',
+      id: 'c2',
+      left: {
+        kind: 'ref',
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: CONF_PROP } },
+      },
+      operator: 'gte',
+      right: { kind: 'literal', valueType: 'integer', value: 50 },
+    },
+    values: VALUES,
+  })
+  if (c2) graph = c2.graph
+
   const loop = addNodeToLane(graph, 0, 'for_each', { values: VALUES })
   if (loop) {
     graph = updateNode(
@@ -150,19 +212,35 @@ function buildSampleGraph() {
     })
     if (inner) graph = inner.graph
   }
-  const lane2 = addLane(graph, VALUES)
-  if (lane2) graph = lane2.graph
+  const branch2 = addTriggerBranch(graph, VALUES)
+  if (branch2) graph = branch2.graph
   return graph
 }
 
-describe('FlowCanvas', () => {
-  // FR-AUTO-229, FR-AUTO-230, FR-AUTO-169
-  it('renders nodes, wires, read-only removed loop indicator, and prevents invalid steps in palette', async () => {
-    const graph = buildSampleGraph()
-    const layout = computeFlowLayout(graph)
-    const onaddstep = vi.fn()
+function defaultHandlers() {
+  return {
+    onselect: vi.fn(),
+    onaddstep: vi.fn(),
+    onaddtrigger: vi.fn(),
+    oninsertstep: vi.fn(),
+    onconnectports: vi.fn(),
+    ondisconnectedge: vi.fn(),
+    onremovenode: vi.fn(),
+    onmovenode: vi.fn(),
+    ontidy: vi.fn(),
+  }
+}
 
-    render(FlowCanvas, {
+describe('FlowCanvas', () => {
+  // FR-AUTO-229, FR-AUTO-230, FR-AUTO-169: Value Source cards, atomic Conditions,
+  // AND/OR Logic Gate, read-only removed loop badge, ZERO "Rule 1" UI chrome,
+  // and palette invalid-step prevention.
+  it('renders Value, Condition, Logic Gate, and Loop nodes with zero Rule 1/2 chrome and prevents invalid steps in palette', async () => {
+    const graph = buildSampleGraph()
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const handlers = defaultHandlers()
+
+    const { container } = render(FlowCanvas, {
       graph,
       layout,
       values: VALUES,
@@ -171,24 +249,31 @@ describe('FlowCanvas', () => {
       collisionNodeIds: new Set<string>(),
       selectedNodeId: graph.lanes[0].triggerNodeId,
       canEdit: true,
-      onselect: vi.fn(),
-      onaddstep,
-      onremovenode: vi.fn(),
-      onaddlane: vi.fn(),
-      onmovelane: vi.fn(),
-      onremovelane: vi.fn(),
-      onmovenode: vi.fn(),
-      ontidy: vi.fn(),
+      ...handlers,
     })
 
-    // Renders rule lanes and read-only badge on removed() For-Each container
-    expect(screen.getByRole('row', { name: 'Rule 1' })).toBeInTheDocument()
-    expect(screen.getByRole('row', { name: 'Rule 2' })).toBeInTheDocument()
+    // Zero "Rule 1" / "Rule 2" / "Add rule" / "Move rule" strings anywhere in the rendered canvas
+    expect(container.querySelector('.flow-lane-band')).toBeNull()
+    expect(container.textContent).not.toMatch(
+      /Rule 1|Rule 2|Add rule|Move rule/i,
+    )
+
+    // Renders far-left Value Source cards, atomic Conditions, AND Logic Gate, and read-only removed() loop
+    expect(
+      container.querySelectorAll('[data-category="value_source"]').length,
+    ).toBeGreaterThanOrEqual(2)
+    expect(
+      container.querySelectorAll('[data-category="condition"]').length,
+    ).toBe(2)
+    expect(
+      container.querySelectorAll('[data-category="logic_gate"]').length,
+    ).toBe(1)
+    expect(screen.getByText('Match All')).toBeInTheDocument()
     expect(screen.getByText('Read-only items')).toBeInTheDocument()
 
-    // Rule 1 has a value-change trigger -> Plugin Call must be disabled in palette (FR-AUTO-133)
+    // Branch 1 has a value-change trigger -> Plugin Call must be disabled in palette (FR-AUTO-133)
     await fireEvent.click(
-      screen.getByRole('button', { name: 'Add step to Rule 1' }),
+      screen.getByRole('button', { name: 'Add step to branch 1' }),
     )
     const dialog = screen.getByRole('dialog', { name: 'Add step' })
     const pluginBtn = within(dialog).getByRole('button', {
@@ -196,19 +281,17 @@ describe('FlowCanvas', () => {
     })
     expect(pluginBtn).toHaveAttribute('aria-disabled', 'true')
     await fireEvent.click(pluginBtn)
-    expect(onaddstep).not.toHaveBeenCalled()
+    expect(handlers.onaddstep).not.toHaveBeenCalled()
 
     // Search filters to Set Value and allows adding
     await fireEvent.input(
       within(dialog).getByRole('searchbox', { name: 'Search steps' }),
-      {
-        target: { value: 'Set Value' },
-      },
+      { target: { value: 'Set Value' } },
     )
     await fireEvent.click(
       within(dialog).getByRole('button', { name: /Set Value/ }),
     )
-    expect(onaddstep).toHaveBeenCalledWith({ laneIndex: 0 }, 'set')
+    expect(handlers.onaddstep).toHaveBeenCalledWith({ laneIndex: 0 }, 'set')
 
     // Inside For-Each container -> nested For Each must be disabled by construction
     await fireEvent.click(
@@ -220,14 +303,12 @@ describe('FlowCanvas', () => {
     ).toHaveAttribute('aria-disabled', 'true')
   })
 
-  // FR-AUTO-234, FR-AUTO-194, FR-AUTO-231
-  it('supports roving-tabindex spatial arrow navigation, rule reorder buttons, zoom, tidy, and node dragging', async () => {
+  // FR-AUTO-229, FR-AUTO-234, FR-AUTO-231: Floating bottom Block Add Bar,
+  // roving-tabindex spatial navigation, zoom, tidy, and node dragging.
+  it('supports roving-tabindex spatial navigation, floating Block Add Bar, zoom, tidy, and node dragging', async () => {
     const graph = buildSampleGraph()
-    const layout = computeFlowLayout(graph)
-    const onselect = vi.fn()
-    const onmovelane = vi.fn()
-    const onmovenode = vi.fn()
-    const ontidy = vi.fn()
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const handlers = defaultHandlers()
 
     const { container } = render(FlowCanvas, {
       graph,
@@ -238,41 +319,59 @@ describe('FlowCanvas', () => {
       collisionNodeIds: new Set<string>(),
       selectedNodeId: graph.lanes[0].triggerNodeId,
       canEdit: true,
-      onselect,
-      onaddstep: vi.fn(),
-      onremovenode: vi.fn(),
-      onaddlane: vi.fn(),
-      onmovelane,
-      onremovelane: vi.fn(),
-      onmovenode,
-      ontidy,
+      ...handlers,
     })
 
-    // Single tab stop on the active trigger node, ArrowRight moves focus to Condition card
+    // Single tab stop on active trigger node, ArrowDown/ArrowRight moves spatially
     const triggerCell = container.querySelector<HTMLElement>(
       `[data-node-id="${graph.lanes[0].triggerNodeId}"]`,
     )
-    const condCell = container.querySelector<HTMLElement>(
-      `[data-node-id="${graph.lanes[0].conditionNodeIds[0]}"]`,
-    )
     expect(triggerCell).toHaveAttribute('tabindex', '0')
-    expect(condCell).toHaveAttribute('tabindex', '-1')
-    if (!triggerCell || !condCell)
-      throw new Error('expected trigger and condition cells')
+    if (!triggerCell) throw new Error('expected trigger cell')
 
     triggerCell.focus()
     await fireEvent.keyDown(triggerCell, { key: 'ArrowRight' })
-    expect(condCell).toHaveAttribute('tabindex', '0')
-    await fireEvent.keyDown(condCell, { key: 'Enter' })
-    expect(onselect).toHaveBeenCalledWith(graph.lanes[0].conditionNodeIds[0])
-
-    // Explicit Move Rule Down button (FR-AUTO-194)
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Move Rule 1 down' }),
+    const movedCell = container.querySelector<HTMLElement>(
+      '[role="gridcell"][tabindex="0"]',
     )
-    expect(onmovelane).toHaveBeenCalledWith(0, 1)
+    expect(movedCell).not.toBeNull()
+    expect(movedCell).not.toBe(triggerCell)
+    if (movedCell) {
+      await fireEvent.keyDown(movedCell, { key: 'Enter' })
+      expect(handlers.onselect).toHaveBeenCalledWith(movedCell.dataset.nodeId)
+    }
 
-    // Floating toolbar: Zoom in + Tidy
+    // Floating Block Add Bar buttons
+    const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
+    await fireEvent.click(
+      within(blockBar).getByRole('button', { name: 'Add Trigger' }),
+    )
+    expect(handlers.onaddtrigger).toHaveBeenCalledOnce()
+    await fireEvent.click(
+      within(blockBar).getByRole('button', { name: 'Add Value' }),
+    )
+    expect(handlers.onaddstep).toHaveBeenCalledWith(
+      { laneIndex: 0 },
+      'value_source',
+    )
+    await fireEvent.click(
+      within(blockBar).getByRole('button', { name: 'Add Condition' }),
+    )
+    expect(handlers.onaddstep).toHaveBeenCalledWith(
+      { laneIndex: 0 },
+      'condition',
+    )
+    await fireEvent.click(
+      within(blockBar).getByRole('button', {
+        name: 'Add Logic Gate (AND / OR)',
+      }),
+    )
+    expect(handlers.onaddstep).toHaveBeenCalledWith(
+      { laneIndex: 0 },
+      'logic_gate',
+    )
+
+    // Floating Canvas Controls toolbar: Zoom in + Tidy
     const toolbar = screen.getByRole('toolbar', { name: 'Canvas controls' })
     await fireEvent.click(
       within(toolbar).getByRole('button', { name: 'Zoom in' }),
@@ -281,7 +380,7 @@ describe('FlowCanvas', () => {
     await fireEvent.click(
       within(toolbar).getByRole('button', { name: 'Tidy flow layout' }),
     )
-    expect(ontidy).toHaveBeenCalledOnce()
+    expect(handlers.ontidy).toHaveBeenCalledOnce()
 
     // Dragging a node card header updates persisted manual coordinates (FR-AUTO-231)
     const header = triggerCell.querySelector<HTMLElement>('.flow-node-header')
@@ -303,10 +402,10 @@ describe('FlowCanvas', () => {
       clientX: 160,
       clientY: 140,
     })
-    expect(onmovenode).toHaveBeenCalled()
+    expect(handlers.onmovenode).toHaveBeenCalled()
 
     // Inner For-Each body cards cannot be dragged out of their container
-    onmovenode.mockClear()
+    handlers.onmovenode.mockClear()
     const loopNode = graph.nodes[graph.lanes[0].actionNodeIds[0]]
     const innerId = loopNode?.kind === 'for_each' ? loopNode.bodyNodeIds[0] : ''
     const innerCell = container.querySelector<HTMLElement>(
@@ -333,14 +432,137 @@ describe('FlowCanvas', () => {
       clientX: 180,
       clientY: 180,
     })
-    expect(onmovenode).not.toHaveBeenCalled()
+    expect(handlers.onmovenode).not.toHaveBeenCalled()
+  })
+
+  // FR-AUTO-236, FR-AUTO-234: Interactive port wiring (click/keyboard + incompatible rejection)
+  // and bidirectional type-constrained '+' wire insertion & disconnect.
+  it('supports port connection with compatibility highlighting, rejects incompatible ports cleanly, and splices steps on wires', async () => {
+    let graph = createEmptyFlowGraph('wire-test', 'rules')
+    const setRes = addNodeToLane(graph, 0, 'set', { values: VALUES })
+    if (!setRes) throw new Error('expected set')
+    graph = updateNode(
+      setRes.graph,
+      setRes.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { doc: DOC, property: TITLE_PROP },
+              value: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: STATUS_PROP },
+                },
+              },
+            }
+          : n,
+      VALUES,
+    )
+    // Add an extra integer Value Source (#Confidence) to test incompatible drop on #Title (string)
+    const confVal = addValueSourceNode(
+      graph,
+      0,
+      { kind: 'page_value', attrs: { doc: DOC, property: CONF_PROP } },
+      { values: VALUES },
+    )
+    if (!confVal) throw new Error('expected confidence value')
+    graph = confVal.graph
+    // Add an empty Condition node so #Confidence -> Condition.left IS compatible
+    const condRes = addConditionToLane(graph, 0, { values: VALUES })
+    if (!condRes) throw new Error('expected condition')
+    graph = condRes.graph
+
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const handlers = defaultHandlers()
+    const { container } = render(FlowCanvas, {
+      graph,
+      layout,
+      values: VALUES,
+      catalog: CATALOG,
+      problemsByNode: {},
+      collisionNodeIds: new Set<string>(),
+      selectedNodeId: null,
+      canEdit: true,
+      ...handlers,
+    })
+
+    // 1. Clicking '+' on [#Status : string] -> [Set #Title : string] wire shows ONLY string->string transforms (NO is_empty!)
+    const dataEdge = graph.edges.find(
+      (e) => e.kind === 'data' && e.toNodeId === setRes.nodeId,
+    )
+    if (!dataEdge) throw new Error('expected data edge to Set')
+    const spliceBtn = container.querySelector<HTMLButtonElement>(
+      `.flow-edge-insert-btn[data-edge-id="${CSS.escape(dataEdge.id)}"]`,
+    )
+    if (!spliceBtn) throw new Error('expected + splice button on data edge')
+    await fireEvent.click(spliceBtn)
+    const spliceDialog = screen.getByRole('dialog', {
+      name: 'Insert step on wire',
+    })
+    expect(
+      within(spliceDialog).getByRole('button', { name: /Trim/i }),
+    ).toBeInTheDocument()
+    expect(
+      within(spliceDialog).queryByRole('button', { name: /is empty/i }),
+    ).toBeNull()
+    expect(
+      within(spliceDialog).queryByRole('button', { name: /Length/i }),
+    ).toBeNull()
+    await fireEvent.click(
+      within(spliceDialog).getByRole('button', { name: /Trim/i }),
+    )
+    expect(handlers.oninsertstep).toHaveBeenCalledWith(
+      dataEdge.id,
+      expect.objectContaining({ id: 'str:trim', kind: 'string_op' }),
+    )
+
+    // 2. Clicking disconnect on the data edge calls ondisconnectedge
+    const disconnectBtn = container.querySelector<HTMLButtonElement>(
+      `[data-disconnect-edge-id="${CSS.escape(dataEdge.id)}"]`,
+    )
+    if (!disconnectBtn) throw new Error('expected disconnect button')
+    await fireEvent.click(disconnectBtn)
+    expect(handlers.ondisconnectedge).toHaveBeenCalledWith(dataEdge.id)
+
+    // 3. Click-to-connect from #Confidence (integer) highlights compatible Condition.left and rejects incompatible Set #Title.value
+    const confOutPort = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(confVal.nodeId)}"][data-port-side="out"]`,
+    )
+    const setValuePort = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(setRes.nodeId)}"][data-port-id="value"]`,
+    )
+    const condLeftPort = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(condRes.nodeId)}"][data-port-id="left"]`,
+    )
+    if (!confOutPort || !setValuePort || !condLeftPort) {
+      throw new Error('expected magnetic port buttons')
+    }
+    await fireEvent.click(confOutPort)
+    expect(condLeftPort).toHaveClass('port-compatible')
+    expect(setValuePort).toHaveClass('port-incompatible')
+
+    // Clicking incompatible port shows rejection reason without mutating
+    await fireEvent.click(setValuePort)
+    expect(handlers.onconnectports).not.toHaveBeenCalled()
+    expect(screen.getByText(/Incompatible types/i)).toBeInTheDocument()
+
+    // Clicking compatible Condition.left calls onconnectports
+    await fireEvent.click(condLeftPort)
+    expect(handlers.onconnectports).toHaveBeenCalledWith(
+      confVal.nodeId,
+      'out',
+      condRes.nodeId,
+      'left',
+    )
   })
 
   // FR-AUTO-235: remote pointers, multi-collaborator selections alongside error badges,
   // Follow banner + Stop following + automatic unfollow on manual pan/zoom/Fit/Tidy.
   it('renders remote pointers & multi-collaborator selections without hiding errors, publishes pointer/view, and cancels follow on manual motion', async () => {
     const graph = buildSampleGraph()
-    const layout = computeFlowLayout(graph)
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
     const triggerId = graph.lanes[0].triggerNodeId
     const loopId = graph.lanes[0].actionNodeIds[0]
     const onpointer = vi.fn()
@@ -391,25 +613,16 @@ describe('FlowCanvas', () => {
         y: 180,
         zoom: 1.25,
       },
-      onselect: vi.fn(),
-      onaddstep: vi.fn(),
-      onremovenode: vi.fn(),
-      onaddlane: vi.fn(),
-      onmovelane: vi.fn(),
-      onremovelane: vi.fn(),
-      onmovenode: vi.fn(),
-      ontidy: vi.fn(),
+      ...defaultHandlers(),
       onpointer,
       onview,
       onstopfollow,
     })
 
-    // Remote pointer is rendered inside the world transform and hidden from AT
     const pointerEl = container.querySelector('[data-flow-pointer="Alice"]')
     expect(pointerEl).toBeInTheDocument()
     expect(pointerEl).toHaveAttribute('aria-hidden', 'true')
 
-    // Multiple remote collaborators on the trigger card + error badge still visible
     const triggerCard = container.querySelector<HTMLElement>(
       `[data-node-id="${triggerId}"]`,
     )
@@ -425,7 +638,6 @@ describe('FlowCanvas', () => {
     ).toBeInTheDocument()
     expect(within(triggerCard).getByText('1 issue')).toBeInTheDocument()
 
-    // For-Each container also highlights remote selection
     const loopEl = container.querySelector<HTMLElement>(
       `[data-node-id="${loopId}"]`,
     )
@@ -434,17 +646,15 @@ describe('FlowCanvas', () => {
       loopEl?.querySelector('[data-flow-remote-selection="Alice"]'),
     ).toBeInTheDocument()
 
-    // Following banner & colored shell border + explicit Stop following button
     expect(container.querySelector('.flow-canvas-shell')).toHaveClass(
       'following',
     )
-    expect(screen.getByRole('status')).toHaveTextContent('Following Alice')
+    expect(screen.getByText('Following Alice')).toBeInTheDocument()
     await fireEvent.click(
       screen.getByRole('button', { name: 'Stop following Alice' }),
     )
     expect(onstopfollow).toHaveBeenCalledTimes(1)
 
-    // Manual Zoom, Wheel, Fit, and Tidy also trigger onstopfollow
     const surface = screen.getByRole('grid', { name: 'Automation flow canvas' })
     await fireEvent.wheel(surface, { deltaX: 20, deltaY: 10 })
     expect(onstopfollow).toHaveBeenCalledTimes(2)
@@ -481,14 +691,7 @@ describe('FlowCanvas', () => {
         y: 6000,
         zoom: 1,
       },
-      onselect: vi.fn(),
-      onaddstep: vi.fn(),
-      onremovenode: vi.fn(),
-      onaddlane: vi.fn(),
-      onmovelane: vi.fn(),
-      onremovelane: vi.fn(),
-      onmovenode: vi.fn(),
-      ontidy: vi.fn(),
+      ...defaultHandlers(),
       onstopfollow,
     })
     const farTrigger = farFollowed.container.querySelector<HTMLElement>(
@@ -500,7 +703,6 @@ describe('FlowCanvas', () => {
     expect(onstopfollow).toHaveBeenCalledTimes(6)
     farFollowed.unmount()
 
-    // Local pointer move publishes coordinates, pointer leave clears them
     await fireEvent.pointerMove(surface, { clientX: 150, clientY: 90 })
     expect(onpointer).toHaveBeenCalledWith(
       expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }),
@@ -508,7 +710,6 @@ describe('FlowCanvas', () => {
     await fireEvent.pointerLeave(surface)
     expect(onpointer).toHaveBeenLastCalledWith(null)
 
-    // Local view was published and clears on unmount
     expect(onview).toHaveBeenCalledWith(
       expect.objectContaining({
         x: expect.any(Number),
@@ -521,22 +722,35 @@ describe('FlowCanvas', () => {
     expect(onview).toHaveBeenLastCalledWith(null)
   })
 
-  // FR-AUTO-231: port rings and SVG edge endpoints share exact layout portY
-  // anchors across regular cards, For-Each loop headers, and data wires.
-  it('anchors regular card ports, For-Each header ports, and SVG markers to shared flowLayout portY', () => {
+  // FR-AUTO-231: multi-port dots and SVG edge endpoints share exact layout port.offsetY
+  // anchors across Value Source, Condition, Logic Gate, For-Each, and Action cards.
+  it('anchors multi-port dots and SVG markers to shared flowLayout port.offsetY', () => {
     const graph = buildSampleGraph()
-    const layout = computeFlowLayout(graph)
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
 
-    // Every laid-out edge must anchor to exact (x + width, y + portY) -> (x, y + portY)
     for (const laid of layout.edges) {
       const fromRect = layout.nodes[laid.edge.fromNodeId]
       const toRect = layout.nodes[laid.edge.toNodeId]
       expect(fromRect).toBeDefined()
       expect(toRect).toBeDefined()
+      const fromPort = fromRect.ports.find(
+        (p) => p.side === 'out' && p.id === laid.fromPortId,
+      )
+      const toPort = toRect.ports.find(
+        (p) => p.side === 'in' && p.id === laid.toPortId,
+      )
+      expect(fromPort).toBeDefined()
+      expect(toPort).toBeDefined()
       expect(laid.from.x).toBeCloseTo(fromRect.x + fromRect.width, 1)
-      expect(laid.from.y).toBeCloseTo(fromRect.y + fromRect.portY, 1)
+      expect(laid.from.y).toBeCloseTo(
+        fromRect.y + (fromPort?.offsetY ?? fromRect.portY),
+        1,
+      )
       expect(laid.to.x).toBeCloseTo(toRect.x, 1)
-      expect(laid.to.y).toBeCloseTo(toRect.y + toRect.portY, 1)
+      expect(laid.to.y).toBeCloseTo(
+        toRect.y + (toPort?.offsetY ?? toRect.portY),
+        1,
+      )
     }
 
     const { container } = render(FlowCanvas, {
@@ -548,14 +762,7 @@ describe('FlowCanvas', () => {
       collisionNodeIds: new Set<string>(),
       selectedNodeId: graph.lanes[0].triggerNodeId,
       canEdit: true,
-      onselect: vi.fn(),
-      onaddstep: vi.fn(),
-      onremovenode: vi.fn(),
-      onaddlane: vi.fn(),
-      onmovelane: vi.fn(),
-      onremovelane: vi.fn(),
-      onmovenode: vi.fn(),
-      ontidy: vi.fn(),
+      ...defaultHandlers(),
     })
 
     const triggerEl = container.querySelector<HTMLElement>(
@@ -571,18 +778,130 @@ describe('FlowCanvas', () => {
       `${LOOP_PORT_Y}px`,
     )
 
-    // Execution arrow markers use userSpaceOnUse so tip lands cleanly on the port ring edge
-    const execMarkers = [
-      ...container.querySelectorAll<SVGMarkerElement>(
-        'marker[id$="-arrow"], marker[id$="-arrow-active"]',
-      ),
-    ]
-    expect(execMarkers.length).toBe(2)
-    for (const marker of execMarkers) {
+    // All 6 SVG arrow markers (exec, bool, data × default/active) use userSpaceOnUse
+    const markers = [...container.querySelectorAll<SVGMarkerElement>('marker')]
+    expect(markers.length).toBe(6)
+    for (const marker of markers) {
       expect(marker.getAttribute('markerUnits')).toBe('userSpaceOnUse')
       expect(marker.getAttribute('orient')).toBe('auto')
       expect(marker.getAttribute('refX')).toBe('15')
       expect(marker.getAttribute('refY')).toBe('5')
     }
+  })
+
+  // FR-AUTO-236: wiring a data output directly into a Logic Gate opens a bidirectional
+  // type-checked Condition bridge palette (numeric excludes is_empty, string includes it),
+  // and reloaded preset schedules keep their cron expression visible on the Trigger card.
+  it('offers bidirectional data->bool bridge insertion and displays cron expression on preset schedules', async () => {
+    let graph = createEmptyFlowGraph('bridge-cron')
+    const trigId = graph.lanes[0].triggerNodeId
+    graph = updateNode(
+      graph,
+      trigId,
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'schedule',
+                  schedule: scheduleFromTrigger({
+                    kind: 'schedule',
+                    cron: '0 9 * * 1-5',
+                    time_zone: 'Europe/Berlin',
+                  }),
+                },
+              ],
+            }
+          : n,
+      VALUES,
+      CATALOG,
+    )
+    const confRes = addValueSourceNode(
+      graph,
+      0,
+      { kind: 'page_value', attrs: { doc: DOC, property: CONF_PROP } },
+      { values: VALUES, catalog: CATALOG },
+    )
+    if (!confRes) throw new Error('expected #Confidence value source')
+    graph = confRes.graph
+    const statusRes = addValueSourceNode(
+      graph,
+      0,
+      { kind: 'page_value', attrs: { doc: DOC, property: STATUS_PROP } },
+      { values: VALUES, catalog: CATALOG },
+    )
+    if (!statusRes) throw new Error('expected #Status value source')
+    graph = statusRes.graph
+    const gateRes = addNodeToLane(graph, 0, 'logic_gate', {
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!gateRes) throw new Error('expected AND logic gate')
+    graph = gateRes.graph
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const oninsertbridge = vi.fn()
+    const handlers = defaultHandlers()
+
+    const { container } = render(FlowCanvas, {
+      graph,
+      layout,
+      values: VALUES,
+      catalog: CATALOG,
+      problemsByNode: {},
+      collisionNodeIds: new Set<string>(),
+      selectedNodeId: trigId,
+      canEdit: true,
+      ...handlers,
+      oninsertbridge,
+    })
+
+    // Reloaded weekday schedule displays both human description and cron badge
+    const trigText =
+      container.querySelector(`[data-node-id="${trigId}"]`)?.textContent ?? ''
+    expect(trigText).toContain('weekdays at 09:00')
+    expect(trigText).toContain('0 9 * * 1-5')
+
+    // Numeric #Confidence -> AND in:add highlights compatible, excludes is_empty, bridges on >=
+    const confOut = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(confRes.nodeId)}"][data-port-side="out"]`,
+    )
+    const gateInAdd = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(gateRes.nodeId)}"][data-port-id="in:add"]`,
+    )
+    if (!confOut || !gateInAdd) throw new Error('expected bridge ports')
+    await fireEvent.click(confOut)
+    expect(gateInAdd).toHaveClass('port-compatible')
+    await fireEvent.click(gateInAdd)
+
+    const numDialog = screen.getByRole('dialog', {
+      name: 'Insert step on wire',
+    })
+    expect(
+      within(numDialog).queryByRole('button', { name: /is empty/i }),
+    ).toBeNull()
+    const gteBtn = within(numDialog).getByRole('button', {
+      name: /Condition: is at least/i,
+    })
+    await fireEvent.click(gteBtn)
+    expect(oninsertbridge).toHaveBeenCalledWith(
+      confRes.nodeId,
+      gateRes.nodeId,
+      'gte',
+    )
+
+    // Text #Status -> AND in:add includes is empty
+    const statusOut = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(statusRes.nodeId)}"][data-port-side="out"]`,
+    )
+    if (!statusOut) throw new Error('expected #Status out port')
+    await fireEvent.click(statusOut)
+    await fireEvent.click(gateInAdd)
+    const textDialog = screen.getByRole('dialog', {
+      name: 'Insert step on wire',
+    })
+    expect(
+      within(textDialog).getByRole('button', { name: /Condition: is empty/i }),
+    ).toBeInTheDocument()
   })
 })

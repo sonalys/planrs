@@ -44,6 +44,7 @@ import {
   addNodeToLane,
   addTriggerBranch,
   addTriggerToBranch,
+  availableDataPills,
   combineWithGate,
   createEmptyFlowGraph,
   type FlowGraph,
@@ -161,9 +162,40 @@ function pageExpressionValues(): ExpressionValues {
     mkProp('prop:total', 'Total', 'float', PROP_TOTAL),
     mkProp('prop:due', 'Due', 'date', PROP_DUE),
   ]
+  const tasksVariable: PageVariable = {
+    key: 'list:tasks',
+    label: 'Tasks',
+    description: 'Checklist · entries',
+    path: [],
+    name: 'Tasks',
+    place: { block: CHECKLIST_TASKS },
+    handle: {
+      kind: 'list',
+      block: CHECKLIST_TASKS,
+      in_page: true,
+      fields: {
+        checked: { name: 'checked', type: 'boolean' },
+        label: { name: 'label', type: 'string' },
+      },
+      source: {
+        kind: 'checklist',
+        label: 'Tasks',
+        block: CHECKLIST_TASKS,
+        fields: { checked: 'checked', label: 'label' },
+      },
+    },
+  }
+  const tasksValue: ExpressionValues['values'][number] = {
+    node: 'value',
+    attrs: { doc: DOC, block: CHECKLIST_TASKS },
+    name: 'Tasks',
+    path: [],
+    type: 'list',
+    key: 'list:tasks',
+  }
   return {
-    variables: entries.map((e) => e.variable),
-    values: entries.map((e) => e.value),
+    variables: [...entries.map((e) => e.variable), tasksVariable],
+    values: [...entries.map((e) => e.value), tasksValue],
     columns: [],
   }
 }
@@ -707,6 +739,39 @@ describe('flowCompile + flowDecompile v2 round-trips with real Rust WASM (FR-AUT
     ])
     expect(reachingTriggers(restoredShared, 'r0:act:0')).toHaveLength(2)
     expect(compileFlowToRules(restoredShared)).toEqual(compiledShared)
+
+    // 1b. Same-value multi-event header (`#Tasks.added, #Tasks.removed` + `added(#Tasks)`)
+    //     stays on ONE exclusive TriggerNode across compile/decompile, preserving Rust Header::scope!
+    const sameValueDraft: RulesDraft = {
+      id: 'same-val-multi',
+      name: 'Checklist delta',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value block="${CHECKLIST_TASKS}" doc="${DOC}"/>.added, <value block="${CHECKLIST_TASKS}" doc="${DOC}"/>.removed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_PROGRESS },
+              value: `<expression v="1"><value block="${CHECKLIST_TASKS}" doc="${DOC}" of="added"/>.count()</expression>`,
+            },
+          ],
+        },
+      ],
+    }
+    assertAllDraftXmlCanonical(sameValueDraft)
+    expect(analyzeWithPageHandles(sameValueDraft).problems).toEqual([])
+    const sameValGraph = decompileRulesToFlow(sameValueDraft, values)
+    expect(sameValGraph.lanes[0].triggerNodeIds).toEqual(['r0:trigger'])
+    expect(sameValGraph.lanes[0].scope).not.toBeNull()
+    expect(graphProblems(sameValGraph)).toEqual([])
+    expect(
+      availableDataPills(sameValGraph, 'r0:act:0', values)
+        .filter((p) => p.group === 'trigger')
+        .map((p) => p.label),
+    ).toContain('added(#Tasks)')
+    expect(compileFlowToRules(sameValGraph)).toEqual(sameValueDraft)
 
     // 2. Two independent unshared branches in ONE automation, EACH using its own `old(...)` trigger output!
     let split = createEmptyFlowGraph('two-branches', 'rules')
@@ -2069,7 +2134,7 @@ describe('flowCompile + flowDecompile v2 round-trips with real Rust WASM (FR-AUT
   it('calm new-flow onboarding hides incomplete notices before Save while surfacing real semantic WASM & shared-trigger errors immediately', () => {
     const values = pageExpressionValues()
 
-    // 1. Brand-new empty flow -> Rust WASM reports missing name & action, both suppressed before Save!
+    // 1. Brand-new empty flow -> Rust WASM reports missing name & action + client flags empty Trigger, all suppressed before Save!
     const fresh = createEmptyFlowGraph('new-calm', 'rules')
     const freshWasm = analyzeWithPageHandles(compileFlowToRules(fresh))
     const combinedFresh = [...freshWasm.problems, ...graphProblems(fresh)]
@@ -2078,9 +2143,46 @@ describe('flowCompile + flowDecompile v2 round-trips with real Rust WASM (FR-AUT
       visibleFlowProblems(combinedFresh, { isNew: true, saveAttempted: false }),
     ).toEqual([])
     expect(
-      visibleFlowProblems(combinedFresh, { isNew: true, saveAttempted: true })
-        .length,
-    ).toBeGreaterThan(0)
+      visibleFlowProblems(combinedFresh, {
+        isNew: true,
+        saveAttempted: true,
+      }).some((p) => p.nodeId === 'r0:trigger'),
+    ).toBe(true)
+
+    // 1b. Brand-new flow with Name + valid Set Value STILL blocks Save if Trigger was never picked (does NOT silently save as Formula!)
+    let forgotTrigger = createEmptyFlowGraph('forgot-trigger', 'rules')
+    forgotTrigger.name = 'Forgot trigger'
+    const ftSet = must(addNodeToLane(forgotTrigger, 0, 'set', { values }))
+    forgotTrigger = updateNode(
+      ftSet.graph,
+      ftSet.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { doc: DOC, property: PROP_STATUS },
+              value: { kind: 'literal', valueType: 'string', value: 'Hi' },
+            }
+          : n,
+      values,
+    )
+    const ftProblems = [
+      ...analyzeWithPageHandles(compileFlowToRules(forgotTrigger)).problems,
+      ...graphProblems(forgotTrigger),
+    ]
+    expect(
+      visibleFlowProblems(ftProblems, { isNew: true, saveAttempted: false }),
+    ).toEqual([])
+    expect(
+      visibleFlowProblems(ftProblems, { isNew: true, saveAttempted: true }),
+    ).toEqual([
+      expect.objectContaining({
+        part: 'header',
+        rule: 0,
+        nodeId: 'r0:trigger',
+        incomplete: true,
+      }),
+    ])
 
     // 2. Adding an unconfigured Condition on a new flow stays calm until Save is attempted
     const withEmptyCond = must(addConditionToLane(fresh, 0, { values }))

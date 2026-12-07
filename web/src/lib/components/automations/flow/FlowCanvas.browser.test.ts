@@ -4,9 +4,13 @@ import { page, userEvent } from 'vitest/browser'
 import type { PluginCatalog } from '@/lib/api/plugins'
 import { analyzeAutomation, initWasm } from '@/lib/api/wasm'
 import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
-import type { AutomationReport, DslType } from '@/lib/models/automations'
 import {
-  addLane,
+  type AutomationReport,
+  type DslType,
+  scheduleFromTrigger,
+} from '@/lib/models/automations'
+import {
+  addConditionToLane,
   addNodeToLane,
   createEmptyFlowGraph,
   updateNode,
@@ -14,6 +18,7 @@ import {
 import { computeFlowLayout } from '@/lib/models/flowLayout'
 import {
   automationFromRulesDraft,
+  newRulesDraft,
   type RulesDraft,
   untargeted,
   withTargetsOnly,
@@ -24,6 +29,7 @@ import FlowCanvas from './FlowCanvas.svelte'
 const DOC = '11111111-1111-4111-8111-111111111111'
 const STATUS_PROP = '22222222-2222-4222-8222-222222222222'
 const SUMMARY_PROP = '33333333-3333-4333-8333-333333333333'
+const CONF_PROP = '33333333-3333-4333-8333-333333333334'
 const TABLE_EXPENSES = '44444444-4444-4444-8444-444444444444'
 const COL_AMOUNT = '55555555-5555-4555-8555-555555555555'
 
@@ -44,6 +50,14 @@ const VALUES: ExpressionValues = {
       path: ['Properties'],
       type: 'string',
       key: 'prop:summary',
+    },
+    {
+      node: 'value',
+      attrs: { doc: DOC, property: CONF_PROP },
+      name: 'Confidence',
+      path: ['Properties'],
+      type: 'integer',
+      key: 'prop:conf',
     },
     {
       node: 'value',
@@ -92,6 +106,19 @@ const VALUES: ExpressionValues = {
       },
     },
     {
+      key: 'prop:conf',
+      label: 'Confidence',
+      description: 'Confidence',
+      path: ['Properties'],
+      name: 'Confidence',
+      handle: {
+        kind: 'property',
+        name: 'Confidence',
+        type: 'integer',
+        source: { kind: 'property', label: 'Confidence' },
+      },
+    },
+    {
       key: 'list:expenses',
       label: 'Expenses',
       description: 'Expenses',
@@ -129,11 +156,17 @@ const HANDLES = {
     name: 'Executive Launch Summary',
     type: 'string',
   },
+  [vProp(CONF_PROP)]: {
+    kind: 'property',
+    name: 'Confidence',
+    type: 'integer',
+  },
 }
 
 const LABELS = {
   [vProp(STATUS_PROP)]: 'Release Status',
   [vProp(SUMMARY_PROP)]: 'Executive Launch Summary',
+  [vProp(CONF_PROP)]: 'Confidence',
 }
 
 function analyzeDraft(draft: RulesDraft): AutomationReport {
@@ -163,14 +196,15 @@ function contextFor(): {
     env: {
       [vProp(STATUS_PROP)]: { type: 'string' },
       [vProp(SUMMARY_PROP)]: { type: 'string' },
+      [vProp(CONF_PROP)]: { type: 'integer' },
     },
     labels: LABELS,
   }
 }
 
-/** Realistic 3-node lane (Trigger -> Condition -> Set Value) with multi-line summaries & badges. */
-function buildThreeNodeGraph() {
-  let graph = createEmptyFlowGraph('geom-1', 'rules')
+/** Realistic Postman-style v2 graph: Cron Trigger + 2 Value Sources -> 2 atomic Conditions -> AND Gate -> Set Value. */
+function buildPostmanMultiPortGraph() {
+  let graph = createEmptyFlowGraph('geom-v2', 'rules')
   graph = updateNode(
     graph,
     graph.lanes[0].triggerNodeId,
@@ -180,71 +214,50 @@ function buildThreeNodeGraph() {
             ...node,
             events: [
               {
-                kind: 'value_change',
-                attrs: { doc: DOC, property: STATUS_PROP },
-                event: 'changed',
-              },
-              {
-                kind: 'value_change',
-                attrs: { doc: DOC, property: SUMMARY_PROP },
-                event: 'changed',
+                kind: 'schedule',
+                schedule: scheduleFromTrigger({
+                  kind: 'schedule',
+                  cron: '0 9 * * 1-5',
+                  time_zone: 'UTC',
+                }),
               },
             ],
           }
         : node,
     VALUES,
   )
-  const cond = addNodeToLane(graph, 0, 'condition', { values: VALUES })
-  if (!cond) throw new Error('expected condition')
-  graph = updateNode(
-    cond.graph,
-    cond.nodeId,
-    (node) =>
-      node.kind === 'condition'
-        ? {
-            ...node,
-            group: {
-              combinator: 'and',
-              rows: [
-                {
-                  kind: 'compare',
-                  id: 'r1',
-                  left: {
-                    kind: 'ref',
-                    ref: {
-                      kind: 'page_value',
-                      attrs: { doc: DOC, property: STATUS_PROP },
-                    },
-                  },
-                  operator: 'eq',
-                  right: {
-                    kind: 'literal',
-                    valueType: 'string',
-                    value: 'Ready for Launch Approval',
-                  },
-                },
-                {
-                  kind: 'compare',
-                  id: 'r2',
-                  left: {
-                    kind: 'ref',
-                    ref: {
-                      kind: 'page_value',
-                      attrs: { doc: DOC, property: SUMMARY_PROP },
-                    },
-                  },
-                  operator: 'is_set',
-                  right: { kind: 'empty' },
-                },
-              ],
-            },
-          }
-        : node,
-    VALUES,
-  )
-  const setAct = addNodeToLane(graph, 0, 'set', { values: VALUES })
+  const c1 = addConditionToLane(graph, 0, {
+    row: {
+      kind: 'compare',
+      id: 'r1',
+      left: {
+        kind: 'ref',
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: STATUS_PROP } },
+      },
+      operator: 'eq',
+      right: { kind: 'literal', valueType: 'string', value: 'Ready' },
+    },
+    values: VALUES,
+  })
+  if (!c1) throw new Error('expected condition 1')
+  const c2 = addConditionToLane(c1.graph, 0, {
+    row: {
+      kind: 'compare',
+      id: 'r2',
+      left: {
+        kind: 'ref',
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: CONF_PROP } },
+      },
+      operator: 'gte',
+      right: { kind: 'literal', valueType: 'integer', value: 50 },
+    },
+    values: VALUES,
+  })
+  if (!c2) throw new Error('expected condition 2')
+
+  const setAct = addNodeToLane(c2.graph, 0, 'set', { values: VALUES })
   if (!setAct) throw new Error('expected set action')
-  graph = updateNode(
+  return updateNode(
     setAct.graph,
     setAct.nodeId,
     (node) =>
@@ -253,15 +266,16 @@ function buildThreeNodeGraph() {
             ...node,
             target: { doc: DOC, property: SUMMARY_PROP },
             value: {
-              kind: 'literal',
-              valueType: 'string',
-              value: 'Approved and scheduled for customer release rollout',
+              kind: 'ref',
+              ref: {
+                kind: 'page_value',
+                attrs: { doc: DOC, property: STATUS_PROP },
+              },
             },
           }
         : node,
     VALUES,
   )
-  return graph
 }
 
 /** Parses start `(x0, y0)` and end `(x1, y1)` points from an SVG cubic bezier `d` path. */
@@ -306,6 +320,20 @@ function createHost(width: number, height: number): HTMLElement {
   return host
 }
 
+function defaultCanvasHandlers() {
+  return {
+    onselect: vi.fn(),
+    onaddstep: vi.fn(),
+    onaddtrigger: vi.fn(),
+    oninsertstep: vi.fn(),
+    onconnectports: vi.fn(),
+    ondisconnectedge: vi.fn(),
+    onremovenode: vi.fn(),
+    onmovenode: vi.fn(),
+    ontidy: vi.fn(),
+  }
+}
+
 beforeAll(async () => {
   await initWasm()
 })
@@ -313,21 +341,21 @@ beforeAll(async () => {
 afterEach(async () => {
   for (const h of hosts) h.remove()
   hosts = []
+  window.getSelection()?.removeAllRanges()
   await page.viewport(414, 896)
 })
 
-describe('FlowCanvas real Chromium geometry (DR-0076)', () => {
-  // FR-AUTO-231: Rule 1 chip is single-line, and every edge aligns with rendered .flow-port centers.
-  it('renders Rule 1 single-line and aligns every SVG edge and + insert button with .flow-port centers on multi-line cards', async () => {
-    await page.viewport(1280, 800)
+describe('FlowCanvas v2 real Chromium geometry & UX (DR-0076)', () => {
+  // FR-AUTO-229, FR-AUTO-231: Zero "Rule 1" labels, and every multi-port SVG wire
+  // (exec, bool, data across Value, Condition, AND Gate, Action) locks within <= 1.5px.
+  it('renders zero Rule 1 labels and aligns every multi-port SVG wire & + splice button within <= 1.5px', async () => {
+    await page.viewport(1400, 860)
 
-    const graph = buildThreeNodeGraph()
-    const layout = computeFlowLayout(graph)
+    const graph = buildPostmanMultiPortGraph()
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
     const triggerId = graph.lanes[0].triggerNodeId
-    const condId = graph.lanes[0].conditionNodeIds[0]
-    const setId = graph.lanes[0].actionNodeIds[0]
 
-    const host = createHost(1280, 760)
+    const host = createHost(1400, 820)
     const { container } = render(FlowCanvas, {
       target: host,
       props: {
@@ -335,56 +363,39 @@ describe('FlowCanvas real Chromium geometry (DR-0076)', () => {
         layout,
         values: VALUES,
         catalog: CATALOG,
-        problemsByNode: {
-          [condId]: [
-            { part: 'condition', rule: 0, index: 0, message: 'Sample badge' },
-          ],
-        },
-        collisionNodeIds: new Set([setId]),
+        problemsByNode: {},
+        collisionNodeIds: new Set<string>(),
         selectedNodeId: triggerId,
         canEdit: true,
-        onselect: vi.fn(),
-        onaddstep: vi.fn(),
-        onremovenode: vi.fn(),
-        onaddlane: vi.fn(),
-        onmovelane: vi.fn(),
-        onremovelane: vi.fn(),
-        onmovenode: vi.fn(),
-        ontidy: vi.fn(),
+        ...defaultCanvasHandlers(),
       },
     })
 
     await nextFrame()
 
-    // 1. Rule 1 chip renders on one single horizontal line above the Trigger card
-    const laneBand = container.querySelector<HTMLElement>('.flow-lane-band')
-    const triggerCard = container.querySelector<HTMLElement>(
-      `[data-node-id="${triggerId}"]`,
-    )
-    if (!laneBand || !triggerCard) {
-      throw new Error('expected lane band and trigger card')
-    }
-    const bandRect = laneBand.getBoundingClientRect()
-    const triggerRect = triggerCard.getBoundingClientRect()
-    expect(bandRect.height).toBeLessThan(32)
-    expect(bandRect.width).toBeGreaterThan(44)
-    expect(bandRect.bottom).toBeLessThanOrEqual(triggerRect.top)
+    // 1. ZERO "Rule 1" / "Rule 2" / "Add rule" labels anywhere on the canvas
+    expect(container.querySelector('.flow-lane-band')).toBeNull()
+    expect(container.textContent).not.toMatch(/Rule 1|Rule 2|Add rule/i)
 
-    // Verify cards actually grew taller than NODE_HEIGHT due to multi-line content + badges
-    const condCard = container.querySelector<HTMLElement>(
-      `[data-node-id="${condId}"]`,
-    )
-    if (!condCard) throw new Error('expected condition card')
-    expect(condCard.getBoundingClientRect().height).toBeGreaterThan(100)
+    // Value Sources, atomic Conditions, AND Logic Gate, and Set Value all rendered
+    expect(
+      container.querySelectorAll('[data-category="value_source"]').length,
+    ).toBe(2)
+    expect(
+      container.querySelectorAll('[data-category="condition"]').length,
+    ).toBe(2)
+    expect(
+      container.querySelectorAll('[data-category="logic_gate"]').length,
+    ).toBe(1)
 
-    // 2. Every edge's SVG start/end X & Y matches rendered .flow-port center within <= 1.5px
+    // 2. Every edge's SVG start/end X & Y matches its exact rendered named .flow-port center within <= 1.5px
     const svg = container.querySelector<SVGSVGElement>('.flow-edges-svg')
     if (!svg) throw new Error('expected .flow-edges-svg')
     const edgePaths = [
       ...container.querySelectorAll<SVGPathElement>('.flow-edge-path'),
     ]
     expect(edgePaths.length).toBe(layout.edges.length)
-    expect(edgePaths.length).toBe(2)
+    expect(edgePaths.length).toBeGreaterThanOrEqual(6)
 
     for (let i = 0; i < layout.edges.length; i += 1) {
       const laid = layout.edges[i]
@@ -395,14 +406,14 @@ describe('FlowCanvas real Chromium geometry (DR-0076)', () => {
       const screenEnd = svgPointToClient(svg, end)
 
       const fromPort = container.querySelector<HTMLElement>(
-        `[data-node-id="${laid.edge.fromNodeId}"] .flow-port-out`,
+        `[data-port-node-id="${CSS.escape(laid.edge.fromNodeId)}"][data-port-side="out"][data-port-id="${CSS.escape(laid.fromPortId)}"]`,
       )
       const toPort = container.querySelector<HTMLElement>(
-        `[data-node-id="${laid.edge.toNodeId}"] .flow-port-in`,
+        `[data-port-node-id="${CSS.escape(laid.edge.toNodeId)}"][data-port-side="in"][data-port-id="${CSS.escape(laid.toPortId)}"]`,
       )
       if (!fromPort || !toPort) {
         throw new Error(
-          `expected ports for edge ${laid.edge.fromNodeId} -> ${laid.edge.toNodeId}`,
+          `expected named ports for edge ${laid.edge.fromNodeId}:${laid.fromPortId} -> ${laid.edge.toNodeId}:${laid.toPortId}`,
         )
       }
       const fromRect = fromPort.getBoundingClientRect()
@@ -418,41 +429,59 @@ describe('FlowCanvas real Chromium geometry (DR-0076)', () => {
       expect(Math.abs(screenEnd.x - toCenterX)).toBeLessThanOrEqual(1.5)
     }
 
-    // 3. Inline '+' insert buttons remain centered on their horizontal execution wires
+    // 3. Inline '+' wire splice buttons remain centered on their edge midpoints within <= 1.5px
     const insertButtons = [
       ...container.querySelectorAll<HTMLButtonElement>('.flow-edge-insert-btn'),
     ]
-    expect(insertButtons.length).toBe(2)
-    for (let i = 0; i < insertButtons.length; i += 1) {
-      const midScreen = svgPointToClient(svg, layout.edges[i].mid)
-      const btnRect = insertButtons[i].getBoundingClientRect()
-      const btnCenterX = btnRect.left + btnRect.width / 2
-      const btnCenterY = btnRect.top + btnRect.height / 2
-      expect(Math.abs(btnCenterX - midScreen.x)).toBeLessThanOrEqual(1.5)
-      expect(Math.abs(btnCenterY - midScreen.y)).toBeLessThanOrEqual(1.5)
+    expect(insertButtons.length).toBeGreaterThanOrEqual(4)
+    for (const btn of insertButtons) {
+      const edgeId = btn.dataset.edgeId
+      const laid = layout.edges.find((e) => e.edge.id === edgeId)
+      if (!laid) throw new Error(`missing laid edge for ${edgeId}`)
+      const midScreen = svgPointToClient(svg, laid.mid)
+      const btnRect = btn.getBoundingClientRect()
+      expect(
+        Math.abs(btnRect.left + btnRect.width / 2 - midScreen.x),
+      ).toBeLessThanOrEqual(1.5)
+      expect(
+        Math.abs(btnRect.top + btnRect.height / 2 - midScreen.y),
+      ).toBeLessThanOrEqual(1.5)
     }
   })
 
-  // FR-AUTO-231: For-Each header ports, inner loop cards, Transform data wires, and multi-rule bands.
-  it('aligns For-Each header ports, Transform data wires, and multi-rule chips within 1.5px', async () => {
+  // FR-AUTO-231: For-Each container multi-port alignment (exec, gate, list) & loop body cards.
+  it('aligns For-Each multi-port wires (exec, gate, list) and inner loop cards within 1.5px', async () => {
     await page.viewport(1400, 900)
 
-    let graph = buildThreeNodeGraph()
-    const agg = addNodeToLane(graph, 0, 'column_aggregate', { values: VALUES })
-    if (!agg) throw new Error('expected transform')
-    graph = agg.graph
+    let graph = buildPostmanMultiPortGraph()
     const loop = addNodeToLane(graph, 0, 'for_each', { values: VALUES })
     if (!loop) throw new Error('expected loop')
-    const inner = addNodeToLane(loop.graph, 0, 'set', {
+    graph = updateNode(
+      loop.graph,
+      loop.nodeId,
+      (n) =>
+        n.kind === 'for_each'
+          ? {
+              ...n,
+              list: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, block: TABLE_EXPENSES },
+                },
+              },
+            }
+          : n,
+      VALUES,
+    )
+    const inner = addNodeToLane(graph, 0, 'set', {
       parentLoopId: loop.nodeId,
       values: VALUES,
     })
     if (!inner) throw new Error('expected inner step')
-    const lane2 = addLane(inner.graph, VALUES)
-    if (!lane2) throw new Error('expected second lane')
-    graph = lane2.graph
+    graph = inner.graph
 
-    const layout = computeFlowLayout(graph)
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
     const host = createHost(1400, 860)
     const { container } = render(FlowCanvas, {
       target: host,
@@ -465,37 +494,12 @@ describe('FlowCanvas real Chromium geometry (DR-0076)', () => {
         collisionNodeIds: new Set<string>(),
         selectedNodeId: graph.lanes[0].triggerNodeId,
         canEdit: true,
-        onselect: vi.fn(),
-        onaddstep: vi.fn(),
-        onremovenode: vi.fn(),
-        onaddlane: vi.fn(),
-        onmovelane: vi.fn(),
-        onremovelane: vi.fn(),
-        onmovenode: vi.fn(),
-        ontidy: vi.fn(),
+        ...defaultCanvasHandlers(),
       },
     })
 
     await nextFrame()
 
-    // Multi-rule lane bands keep their "Rule N" labels strictly single-line and clear of each Trigger card
-    const bands = [
-      ...container.querySelectorAll<HTMLElement>('.flow-lane-band'),
-    ]
-    expect(bands.length).toBe(2)
-    bands.forEach((band, idx) => {
-      const label = band.querySelector<HTMLElement>('span')
-      const trig = container.querySelector<HTMLElement>(
-        `[data-node-id="${graph.lanes[idx].triggerNodeId}"]`,
-      )
-      if (!label || !trig) throw new Error('expected lane label and trigger')
-      expect(label.getBoundingClientRect().height).toBeLessThan(24)
-      expect(band.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-        trig.getBoundingClientRect().top - 4,
-      )
-    })
-
-    // Every execution & data edge (including For-Each header & Transform) hits its exact port centers
     const svg = container.querySelector<SVGSVGElement>('.flow-edges-svg')
     if (!svg) throw new Error('expected .flow-edges-svg')
     const edgePaths = [
@@ -512,14 +516,14 @@ describe('FlowCanvas real Chromium geometry (DR-0076)', () => {
       const screenEnd = svgPointToClient(svg, end)
 
       const fromPort = container.querySelector<HTMLElement>(
-        `[data-node-id="${laid.edge.fromNodeId}"] > .flow-port-out`,
+        `[data-port-node-id="${CSS.escape(laid.edge.fromNodeId)}"][data-port-side="out"][data-port-id="${CSS.escape(laid.fromPortId)}"]`,
       )
       const toPort = container.querySelector<HTMLElement>(
-        `[data-node-id="${laid.edge.toNodeId}"] > .flow-port-in`,
+        `[data-port-node-id="${CSS.escape(laid.edge.toNodeId)}"][data-port-side="in"][data-port-id="${CSS.escape(laid.toPortId)}"]`,
       )
       if (!fromPort || !toPort) {
         throw new Error(
-          `expected direct ports for ${laid.edge.fromNodeId} -> ${laid.edge.toNodeId}`,
+          `expected direct ports for ${laid.edge.fromNodeId}:${laid.fromPortId} -> ${laid.edge.toNodeId}:${laid.toPortId}`,
         )
       }
       const fromRect = fromPort.getBoundingClientRect()
@@ -533,14 +537,14 @@ describe('FlowCanvas real Chromium geometry (DR-0076)', () => {
     }
   })
 
-  // FR-AUTO-230, FR-AUTO-233, FR-AUTO-234: Desktop docked inspector column split,
-  // unobstructed rightmost node / + Add step, and preserving empty Condition nodes on close.
-  it('docks the desktop inspector beside .flow-canvas-surface without overlap and preserves empty Condition nodes on close', async () => {
+  // User request: zero accidental text selection during canvas pan & node card drag,
+  // while inspector inputs and Rhai drawer remain selectable!
+  it('prevents accidental text selection while panning canvas and dragging cards while keeping inspector & Rhai selectable', async () => {
     await page.viewport(1280, 800)
 
     const draft: RulesDraft = {
-      id: 'desktop-geom',
-      name: 'Desktop flow',
+      id: 'no-select-flow',
+      name: 'Drag test',
       enabled: true,
       rules: [
         {
@@ -550,7 +554,7 @@ describe('FlowCanvas real Chromium geometry (DR-0076)', () => {
             {
               kind: 'set',
               target: { doc: DOC, property: SUMMARY_PROP },
-              value: '<expression v="1"><template>Done</template></expression>',
+              value: '<expression v="1">"Done"</expression>',
             },
           ],
         },
@@ -574,53 +578,151 @@ describe('FlowCanvas real Chromium geometry (DR-0076)', () => {
 
     await nextFrame()
 
+    const shell = container.querySelector<HTMLElement>('.flow-canvas-shell')
+    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
+    const card = container.querySelector<HTMLElement>('.flow-node-card')
+    const header = card?.querySelector<HTMLElement>('.flow-node-header')
+    const blockBar = container.querySelector<HTMLElement>('.flow-block-bar')
+    const inspector = container.querySelector<HTMLElement>('.flow-inspector')
+    if (!shell || !surface || !card || !header || !blockBar || !inspector) {
+      throw new Error('expected canvas chrome and inspector elements')
+    }
+
+    // CSS user-select enforcement on canvas elements vs selectable inspector
+    expect(getComputedStyle(shell).userSelect).toBe('none')
+    expect(getComputedStyle(surface).userSelect).toBe('none')
+    expect(getComputedStyle(card).userSelect).toBe('none')
+    expect(getComputedStyle(blockBar).userSelect).toBe('none')
+    expect(getComputedStyle(inspector).userSelect).toBe('text')
+
+    // Drag across canvas surface to pan -> zero text selected
+    const sRect = surface.getBoundingClientRect()
+    surface.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerId: 10,
+        clientX: sRect.left + 20,
+        clientY: sRect.bottom - 90,
+      }),
+    )
+    surface.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        pointerId: 10,
+        clientX: sRect.left + 140,
+        clientY: sRect.bottom - 140,
+      }),
+    )
+    surface.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        pointerId: 10,
+        clientX: sRect.left + 140,
+        clientY: sRect.bottom - 140,
+      }),
+    )
+    await nextFrame()
+    expect(window.getSelection()?.toString() ?? '').toBe('')
+
+    // Drag across card header -> zero text selected
+    const hRect = header.getBoundingClientRect()
+    header.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerId: 11,
+        clientX: hRect.left + 20,
+        clientY: hRect.top + 12,
+      }),
+    )
+    surface.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        pointerId: 11,
+        clientX: hRect.left + 90,
+        clientY: hRect.top + 50,
+      }),
+    )
+    surface.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        pointerId: 11,
+        clientX: hRect.left + 90,
+        clientY: hRect.top + 50,
+      }),
+    )
+    await nextFrame()
+    expect(window.getSelection()?.toString() ?? '').toBe('')
+
+    // Open Rhai drawer and confirm generated code block remains selectable
+    await userEvent.click(
+      screen.getByRole('button', { name: /Rhai & Diagnostics/ }),
+    )
+    await nextFrame()
+    const rhaiPre = container.querySelector<HTMLElement>('.flow-rhai-code')
+    if (!rhaiPre) throw new Error('expected .flow-rhai-code')
+    expect(getComputedStyle(rhaiPre).userSelect).toBe('text')
+  })
+
+  // FR-AUTO-234 + User request: Calm new-automation onboarding (Trigger inspector open immediately,
+  // 0 error badges until Save) + non-overlapping desktop inspector + preserving empty nodes.
+  it('opens brand-new automation calmly with Trigger inspector open, 0 error badges, non-overlapping desktop inspector, and preserves empty nodes', async () => {
+    await page.viewport(1280, 800)
+
+    const emptyDraft = newRulesDraft('brand-new')
+    const host = createHost(1280, 800)
+    const { container } = render(AutomationFlowEditor, {
+      target: host,
+      props: {
+        draft: emptyDraft,
+        page: DOC,
+        pageTitle: 'Launch plan',
+        creating: true,
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    await nextFrame()
+
+    // 1. Trigger inspector opens immediately beside canvas with zero overlap
     const canvasSurface = container.querySelector<HTMLElement>(
       '.flow-canvas-surface',
     )
     const inspector = container.querySelector<HTMLElement>('.flow-inspector')
-    const actNode = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    const addStepBtn = screen.getByRole('button', {
-      name: 'Add step to Rule 1',
-    })
-    if (!canvasSurface || !inspector || !actNode) {
-      throw new Error('expected canvas surface, docked inspector, and set node')
+    if (!canvasSurface || !inspector) {
+      throw new Error('expected canvas surface and docked Trigger inspector')
     }
+    expect(
+      screen.getByRole('complementary', { name: /Inspector: Trigger/ }),
+    ).toBeInTheDocument()
+    expect(canvasSurface.getBoundingClientRect().right).toBeLessThanOrEqual(
+      inspector.getBoundingClientRect().left + 1,
+    )
 
-    const canvasRect = canvasSurface.getBoundingClientRect()
-    const inspectorRect = inspector.getBoundingClientRect()
-    const actRect = actNode.getBoundingClientRect()
-    const addStepRect = addStepBtn.getBoundingClientRect()
+    // 2. ZERO red error badges or .has-error cards on mount; calm neutral onboarding status
+    expect(container.querySelectorAll('.has-error').length).toBe(0)
+    expect(container.querySelectorAll('.flow-status-badge.error').length).toBe(
+      0,
+    )
+    expect(
+      container.querySelector('.flow-status-badge.neutral'),
+    ).toHaveTextContent('Pick a trigger to start')
 
-    // Desktop (>= 1024px) docked inspector occupies its own layout column with zero overlap
-    expect(canvasRect.right).toBeLessThanOrEqual(inspectorRect.left + 1)
-    // Rightmost node and trailing '+ Add step' stay cleanly inside the unobstructed canvas
-    expect(actRect.right).toBeLessThanOrEqual(canvasRect.right + 1)
-    expect(addStepRect.right).toBeLessThanOrEqual(canvasRect.right + 1)
-
-    // Add an empty Condition node via '+ Add step' -> palette fits in viewport and node stays visible
-    await userEvent.click(addStepBtn)
-    const palette = screen.getByRole('dialog', { name: 'Add step' })
-    const paletteRect = palette.getBoundingClientRect()
-    expect(paletteRect.top).toBeGreaterThanOrEqual(0)
-    expect(paletteRect.bottom).toBeLessThanOrEqual(window.innerHeight + 1)
-
+    // 3. Adding an empty Condition via bottom Block Add Bar stays on canvas across inspector close
+    const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
     await userEvent.click(
-      within(palette).getByRole('button', { name: /Condition/ }),
+      within(blockBar).getByRole('button', { name: 'Add Condition' }),
     )
     await nextFrame()
+    expect(
+      container.querySelector('[data-node-id="r0:cond:0"]'),
+    ).toBeInTheDocument()
 
-    const condNode = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:cond:0"]',
-    )
-    if (!condNode) throw new Error('expected empty Condition node on canvas')
-    const updatedCanvasRect = canvasSurface.getBoundingClientRect()
-    expect(condNode.getBoundingClientRect().right).toBeLessThanOrEqual(
-      updatedCanvasRect.right + 1,
-    )
-
-    // Closing the inspector must keep the empty Condition node on the canvas
     await userEvent.click(
       screen.getByRole('button', { name: 'Close inspector' }),
     )
@@ -630,26 +732,14 @@ describe('FlowCanvas real Chromium geometry (DR-0076)', () => {
       container.querySelector('[data-node-id="r0:cond:0"]'),
     ).toBeInTheDocument()
 
-    // Re-opening inspector by clicking the rightmost Set Value node keeps it unobstructed
-    const setCard = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
+    // 4. Clicking Save without completing trigger/name reveals validation summary & error badges
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
     )
-    if (!setCard) throw new Error('expected r0:act:0')
-    await userEvent.click(setCard)
     await nextFrame()
-    const reopenedInspector =
-      container.querySelector<HTMLElement>('.flow-inspector')
-    if (!reopenedInspector) throw new Error('expected reopened inspector')
-    const shrunkCanvasRect = canvasSurface.getBoundingClientRect()
-    expect(shrunkCanvasRect.right).toBeLessThanOrEqual(
-      reopenedInspector.getBoundingClientRect().left + 1,
-    )
-    expect(setCard.getBoundingClientRect().right).toBeLessThanOrEqual(
-      shrunkCanvasRect.right + 1,
-    )
-    // Empty Condition node still persists after re-selecting another node
+    expect(screen.getByRole('alert')).toBeInTheDocument()
     expect(
-      container.querySelector('[data-node-id="r0:cond:0"]'),
-    ).toBeInTheDocument()
+      container.querySelectorAll('.has-error').length,
+    ).toBeGreaterThanOrEqual(1)
   })
 })

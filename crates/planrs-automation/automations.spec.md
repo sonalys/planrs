@@ -2452,11 +2452,16 @@ by their installation's alias.
   bindings, Formula mode, lossless multi-statement Rhai fallback, incomplete
   transform guards, and persisted `ui` + Tidy);
   `web/src/lib/components/automations/flow/FlowCanvas.test.ts` (palette
-  context filtering, `removed()` read-only loop badge, roving-tabindex
-  spatial arrow navigation, Move Rule Up/Down, Zoom/Tidy toolbar, node drag
-  `ui` persistence, and `FR-AUTO-235` remote pointers, selection rings,
-  local pointer/view publishing, and unfollow on manual pan/zoom/arrow
-  navigation);
+  context filtering, zero `Rule 1`/`Rule 2`/`+ Add rule` chrome, `removed()`
+  read-only loop badge, roving-tabindex spatial arrow navigation, interactive
+  port wiring & rejection notices, bidirectional `+` wire splicing, Zoom/Tidy
+  toolbar, node drag `ui` persistence, and `FR-AUTO-235` remote pointers,
+  selection rings, local pointer/view publishing, and unfollow on manual
+  pan/zoom/arrow navigation);
+  `web/src/lib/components/automations/flow/FlowCanvas.browser.test.ts` (real
+  Chromium verification of `<= 1.5px` multi-port wire alignment across Value
+  Source, Condition, Logic Gate, and Loop blocks, zero `Rule 1` chrome, zero
+  accidental text selection during pointer drag, and calm new-flow onboarding);
   `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
   (WASM-checked save, Data Pill click-to-insert into `TemplatePillInput`,
   If/Else value, collapsible Rhai & Diagnostics drawer, Tidy clearing `ui`,
@@ -2464,7 +2469,7 @@ by their installation's alias.
   read-only mode, Stage 3 Column Aggregate + scheduled Plugin Call, and
   `FR-AUTO-235` presence strip, Follow/Stop following, and cleanup);
   `web/src/lib/components/automations/flow/AutomationFlowEditor.usability.test.ts`
-  (30 end-to-end real-DOM + real-WASM adversarial usability scenarios
+  (43 end-to-end real-DOM + real-WASM adversarial usability scenarios
   covering type-mismatch guardrails, accessible `.incompatible` Data Pills,
   bound ref compatibility & target-switch literal reconciliation,
   `FR-AUTO-162`–`168` out-of-scope change functions, `FR-AUTO-169`
@@ -2479,10 +2484,15 @@ by their installation's alias.
   `edited()` with `old()` + `If / Else` + `Append`, live Formula auto-watch
   updates & conversion, pointer drag keeping Inspector open + `ui` clamping
   + Tidy, keyboard-only navigation + narrow viewport dialog + `FR-AUTO-033`
-  read-only immutability, upstream Transform deletion, and `FR-AUTO-235`
-  adversarial awareness scenarios `3a`–`3e`: malformed/hostile payloads,
+  read-only immutability, upstream Transform deletion, `FR-AUTO-235`
+  adversarial awareness scenarios `3a`–`3e` (malformed/hostile payloads,
   multi-collaborator node selection with error badges, switch/close/departure
-  cleanup, Follow/unfollow on manual gestures, and read-only awareness);
+  cleanup, Follow/unfollow on manual gestures, and read-only awareness),
+  `FR-AUTO-236` bidirectional type-constrained wire insertion `4a`–`4f`,
+  live Cron + Value Source / atomic Condition / nested `AND`/`OR`/`NOT`
+  round-trips `5a`–`5b`, multi-trigger shared-vs-exclusive branch gating &
+  zero Rule chrome `6a`–`6d`, and `FR-AUTO-234` calm new-automation
+  onboarding `7a`–`7b`);
   `web/src/lib/components/automations/AutomationsPage.test.ts`
   (`.automations-page.flow-open` mounting `AutomationFlowEditor`);
   `web/src/lib/collab/awareness.test.ts` and

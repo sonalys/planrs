@@ -39,7 +39,7 @@
     targetExpectedType,
     type ValueRef,
   } from '@/lib/models/flowGraph'
-  import ConditionNodeForm from './ConditionNodeForm.svelte'
+  import ConditionGroupForm from './ConditionGroupForm.svelte'
   import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
 
   type ActionFlowNode = SetNode | AppendNode | ForEachNode | CallNode
@@ -285,9 +285,9 @@
       {@const cond = node.value}
       <p class="muted small" style="margin: 0;">
         Write one value when the condition holds and another otherwise — avoids writing the same
-        target from two rules (FR-AUTO-198).
+        target from two branches (FR-AUTO-198).
       </p>
-      <ConditionNodeForm
+      <ConditionGroupForm
         group={cond.condition}
         {graph}
         {values}
@@ -402,7 +402,7 @@
 
     {#if node.value.kind === 'conditional'}
       {@const cond = node.value}
-      <ConditionNodeForm
+      <ConditionGroupForm
         group={cond.condition}
         {graph}
         {values}
@@ -459,7 +459,7 @@
     <SlotValueField
       value={node.list}
       label="List, table, or filtered rows"
-      expectedType={{ type: 'list' }}
+      expectedType={{ type: 'list', item: { type: 'record', fields: {} } }}
       {values}
       {graph}
       {exprContext}

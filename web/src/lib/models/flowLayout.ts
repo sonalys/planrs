@@ -28,7 +28,7 @@ export const NODE_HEIGHT = 96
 export const VALUE_NODE_WIDTH = 216
 export const VALUE_NODE_HEIGHT = 68
 export const GATE_NODE_WIDTH = 176
-export const GATE_NODE_HEIGHT = 76
+const GATE_NODE_HEIGHT = 76
 export const NODE_HEADER_HEIGHT = 56
 export const GATE_HEADER_HEIGHT = 34
 export const PORT_ROW_HEIGHT = 28
@@ -37,10 +37,10 @@ export const NODE_PORT_Y = NODE_HEADER_HEIGHT + PORT_ROW_HEIGHT / 2
 
 export const LOOP_HEADER_HEIGHT = 56
 export const LOOP_PORT_Y = LOOP_HEADER_HEIGHT / 2
-export const LOOP_PAD_X = 24
-export const LOOP_PAD_TOP = 16
-export const LOOP_PAD_BOTTOM = 24
-export const LOOP_BODY_GAP = 56
+const LOOP_PAD_X = 24
+const LOOP_PAD_TOP = 16
+const LOOP_PAD_BOTTOM = 24
+const LOOP_BODY_GAP = 56
 
 const COL_GAP = 88
 const ROW_GAP = 32
@@ -51,7 +51,7 @@ const LANE_GAP = 88
 const CANVAS_ORIGIN_X = 48
 const CANVAS_ORIGIN_Y = 48
 
-export interface NodeRect extends Rect {
+interface NodeRect extends Rect {
   id: string
   /** Primary port center offset from `y` (`NODE_PORT_Y`, `LOOP_PORT_Y`, or centered port). */
   portY: number
@@ -61,7 +61,7 @@ export interface NodeRect extends Rect {
   ports: NodePort[]
 }
 
-export interface LaidOutEdge {
+interface LaidOutEdge {
   edge: FlowEdge
   fromPortId: string
   toPortId: string
@@ -496,7 +496,7 @@ export function computeNodePorts(
         side: 'in',
         kind: 'data',
         label: 'List',
-        valueType: { type: 'list' },
+        valueType: { type: 'list', item: { type: 'record', fields: {} } },
         offsetY: r(
           LOOP_HEADER_HEIGHT + nextRow * PORT_ROW_HEIGHT + PORT_ROW_HEIGHT / 2,
         ),

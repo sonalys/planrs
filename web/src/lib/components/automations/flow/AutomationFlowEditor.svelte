@@ -1,13 +1,19 @@
 <!--
   @component
-  Visual Automation Flow Canvas Editor (DR-0076, FR-AUTO-229–FR-AUTO-234).
-  Directly replaces `AutomationRulesEditor` for shape-2 automations:
-  - Top bar: Back, Name, Enabled, Mode badge (+ Convert to Triggered Flow for
-    formulas), Runs offline / Runs on server pill, Tidy, Fullscreen, Cancel, Save
-  - Full-bleed left-to-right pan/zoom FlowCanvas + right slide-over FlowInspector
+  Postman Flows-style Visual Automation Flow Canvas Editor v2 (DR-0076,
+  FR-AUTO-229–FR-AUTO-236):
+  - Top bar: Back, Name, Enabled, Flow / Formula pill (+ Convert to Triggered
+    Flow for formulas), Runs offline / Runs on server pill, Tidy, Fullscreen,
+    Cancel, Save
+  - Full-bleed left-to-right pan/zoom FlowCanvas + docked desktop / slide-over
+    mobile FlowInspector with Available Data pills
+  - Calm new-automation onboarding: Trigger inspector open on mount, incomplete
+    onboarding notices suppressed via `visibleFlowProblems` until Save is
+    attempted while live semantic errors surface immediately
   - Collapsible bottom Rhai & Diagnostics drawer
   - Live WASM validation via `analyze`, `FR-AUTO-032` error summary on failed
-    save, `FR-AUTO-033` read-only view, and `FR-AUTO-035` unsaved draft persistence
+    save, `FR-AUTO-033` read-only view, `FR-AUTO-035` unsaved draft persistence,
+    and `FR-AUTO-235` real-time Flow Awareness
 -->
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
@@ -43,24 +49,37 @@
   import {
     type AddableNodeKind,
     actionNodeId,
-    addLane,
+    addConditionToLane,
     addNodeToLane,
+    addTriggerBranch,
+    addTriggerToBranch,
+    addValueSourceNode,
+    type ConditionOperator,
+    canConnectPorts,
+    connectPorts,
     convertFormulaToRules,
+    disconnectEdge,
     type FlowGraph,
     type FlowNode,
+    type FlowProblem,
     type ForEachNode,
     graphProblems,
+    type InsertableStep,
+    insertBridgeConditionBetween,
+    insertStepOnEdge,
+    type LogicGateOp,
+    laneConditionEntries,
     loopBodyNodeId,
     mapProblemsToNodes,
     moveActionNode,
-    moveLane,
     type NodePosition,
-    removeLane,
     removeNode,
+    setLogicGateOp,
     setNodePosition,
     tidyFlowLayout,
     updateNode,
     type ValueRef,
+    visibleFlowProblems,
   } from '@/lib/models/flowGraph'
   import { computeFlowLayout } from '@/lib/models/flowLayout'
   import { automationFromRulesDraft, type RulesDraft } from '@/lib/models/rulesDraft'
@@ -115,6 +134,19 @@
 
   const baseValues = $derived(pageExpressionValues(null))
   const catalog = $derived(pluginCatalogState.catalog)
+
+  // Calm new-automation onboarding: brand-new empty drafts or explicit `creating` suppress
+  // incomplete notices until Save is attempted while live semantic errors still appear at once.
+  const isNew = untrack(() => {
+    if (creating) return true
+    if (draft.name.trim() !== '') return false
+    return (
+      draft.rules.length === 1 &&
+      draft.rules[0].on.trim() === '' &&
+      draft.rules[0].if.length === 0 &&
+      draft.rules[0].actions.length === 0
+    )
+  })
 
   // Hydrate graph once on mount for this automation draft (`{#key rules.id}`).
   let graph = $state<FlowGraph>(
@@ -214,11 +246,26 @@
     }
   })
 
-  const layout = $derived(computeFlowLayout(displayGraph))
-  const liveProblems = $derived([...report.problems, ...graphProblems(displayGraph)])
-  const mappedProblems = $derived(mapProblemsToNodes(displayGraph, liveProblems))
+  const layout = $derived(computeFlowLayout(displayGraph, baseValues, catalog))
+  const liveProblems = $derived<FlowProblem[]>([
+    ...report.problems,
+    ...graphProblems(displayGraph),
+  ])
+  const displayedProblems = $derived(
+    visibleFlowProblems(liveProblems, { isNew, saveAttempted: triedSave }),
+  )
+  const mappedProblems = $derived(mapProblemsToNodes(displayGraph, displayedProblems))
 
-  // FR-AUTO-198: live detection of cross-lane Set nodes targeting the same page value.
+  const hasAnyTriggerEvent = $derived(
+    displayGraph.lanes.some((lane) =>
+      lane.triggerNodeIds.some((tid) => {
+        const n = displayGraph.nodes[tid]
+        return n?.kind === 'trigger' ? n.events.length > 0 : n?.kind === 'formula_source'
+      }),
+    ),
+  )
+
+  // FR-AUTO-198: live detection of cross-branch Set nodes targeting the same page value.
   const collisionNodeIds = $derived.by(() => {
     const byTarget = new Map<string, Array<{ nodeId: string; laneIndex: number }>>()
     for (const node of Object.values(graph.nodes)) {
@@ -294,9 +341,11 @@
     const lane = graph.lanes[selectedNode.laneIndex]
     if (!lane) return { on: '', page, now }
     if (lane.isFormula) return { formula: true, page, now }
-    const trig = graph.nodes[lane.triggerNodeId]
-    const on = trig?.kind === 'trigger' ? compileHeaderToXml(trig.events) : ''
-    return { on, page, now }
+    const allEvents = lane.triggerNodeIds.flatMap((tid) => {
+      const trig = graph.nodes[tid]
+      return trig?.kind === 'trigger' ? trig.events : []
+    })
+    return { on: compileHeaderToXml(allEvents), page, now }
   })
 
   // FR-AUTO-235: clear local awareness & reset follow when leaving or switching automations.
@@ -358,6 +407,48 @@
     graph = updateNode(graph, nodeId, updater, baseValues, catalog)
   }
 
+  function valueRefKey(ref: ValueRef): string {
+    if (ref.kind === 'clock') return `clock:${ref.which}`
+    if (ref.kind === 'page_value') {
+      const attrs = Object.entries(ref.attrs)
+        .filter(([, v]) => v !== '')
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, v]) => `${k}=${v}`)
+        .join('&')
+      return `val:${attrs}:${ref.of ?? ''}:${ref.column ?? ''}:${ref.field ?? ''}:${(ref.path ?? []).join('.')}`
+    }
+    return JSON.stringify(ref)
+  }
+
+  function defaultValueSourceRef(laneIndex: number): ValueRef {
+    const lane = graph.lanes[laneIndex]
+    const used = new Set<string>()
+    if (lane) {
+      for (const vid of lane.valueSourceNodeIds) {
+        const vn = graph.nodes[vid]
+        if (vn?.kind === 'value_source' && !vn.parentLoopId) {
+          used.add(valueRefKey(vn.ref))
+        }
+      }
+    }
+    const pageValues = baseValues.values.filter((v) => v.node === 'value')
+    for (const pv of pageValues) {
+      const candidate: ValueRef = { kind: 'page_value', attrs: { ...pv.attrs } }
+      if (!used.has(valueRefKey(candidate))) return candidate
+    }
+    const clocks: ValueRef[] = [
+      { kind: 'clock', which: 'today' },
+      { kind: 'clock', which: 'now' },
+    ]
+    for (const clk of clocks) {
+      if (!used.has(valueRefKey(clk))) return clk
+    }
+    if (pageValues[0]) {
+      return { kind: 'page_value', attrs: { ...pageValues[0].attrs } }
+    }
+    return { kind: 'clock', which: 'today' }
+  }
+
   function handleAddStep(
     target: { laneIndex: number; parentLoopId?: string; afterNodeId?: string },
     kind: AddableNodeKind,
@@ -368,65 +459,186 @@
       afterNodeId: target.afterNodeId,
       values: baseValues,
       catalog,
+      ...(kind === 'value_source' ? { ref: defaultValueSourceRef(target.laneIndex) } : {}),
     })
     if (!res) return
     graph = res.graph
     selectedNodeId = res.nodeId
-    announceStatus('Step added')
+    announceStatus('Block added')
+  }
+
+  function handleAddTriggerBranch(): void {
+    if (!canEdit) return
+    const res = addTriggerBranch(graph, baseValues)
+    if (!res) return
+    graph = res.graph
+    selectedNodeId = res.triggerNodeId
+    announceStatus('Trigger branch added')
+  }
+
+  function handleAddSharedTrigger(laneIndex: number): void {
+    if (!canEdit) return
+    const res = addTriggerToBranch(graph, laneIndex, { values: baseValues, catalog })
+    if (!res) return
+    graph = res.graph
+    selectedNodeId = res.triggerNodeId
+    announceStatus('Converging trigger added')
+  }
+
+  function handleInsertStep(edgeId: string, step: InsertableStep): void {
+    if (!canEdit) return
+    const res = insertStepOnEdge(graph, edgeId, step, baseValues, catalog)
+    if (!res) return
+    graph = res.graph
+    selectedNodeId = res.nodeId
+    announceStatus(`Inserted ${step.label}`)
+  }
+
+  function handleInsertBridge(
+    fromNodeId: string,
+    toNodeId: string,
+    operator: ConditionOperator,
+  ): void {
+    if (!canEdit) return
+    const res = insertBridgeConditionBetween(graph, fromNodeId, toNodeId, operator, {
+      values: baseValues,
+      catalog,
+    })
+    if (!res) return
+    graph = res.graph
+    selectedNodeId = res.nodeId
+    announceStatus('Condition bridge inserted')
+  }
+
+  function handleConnectPorts(
+    fromNodeId: string,
+    fromPortId: string,
+    toNodeId: string,
+    toPortId: string,
+  ): void {
+    if (!canEdit) return
+    const next = connectPorts(
+      graph,
+      fromNodeId,
+      fromPortId,
+      toNodeId,
+      toPortId,
+      baseValues,
+      catalog,
+    )
+    if (next === graph) return
+    graph = next
+    if (selectedNodeId && !graph.nodes[selectedNodeId]) {
+      selectedNodeId = graph.nodes[toNodeId] ? toNodeId : (graph.lanes[0]?.triggerNodeId ?? null)
+    }
+  }
+
+  function handleDisconnectEdge(edgeId: string): void {
+    if (!canEdit) return
+    const next = disconnectEdge(graph, edgeId, baseValues, catalog)
+    if (next === graph) return
+    graph = next
+    if (selectedNodeId && !graph.nodes[selectedNodeId]) {
+      selectedNodeId = graph.lanes[0]?.triggerNodeId ?? null
+    }
+    announceStatus('Wire disconnected')
+  }
+
+  function handleRebindValueSource(nodeId: string, ref: ValueRef): void {
+    if (!canEdit) return
+    const existing = graph.nodes[nodeId]
+    if (existing?.kind !== 'value_source') return
+    const outgoing = graph.edges.filter(
+      (e) => e.kind === 'data' && e.fromNodeId === nodeId,
+    )
+    const created = addValueSourceNode(graph, existing.laneIndex, ref, {
+      parentLoopId: existing.parentLoopId,
+      values: baseValues,
+      catalog,
+    })
+    if (!created) return
+    let next = created.graph
+    const newId = created.nodeId
+    let allRewired = true
+    for (const edge of outgoing) {
+      const check = canConnectPorts(
+        next,
+        newId,
+        'out',
+        edge.toNodeId,
+        edge.toPortId,
+        baseValues,
+        catalog,
+      )
+      if (check.ok) {
+        next = connectPorts(
+          next,
+          newId,
+          'out',
+          edge.toNodeId,
+          edge.toPortId,
+          baseValues,
+          catalog,
+        )
+      } else {
+        allRewired = false
+      }
+    }
+    if (newId !== nodeId && allRewired && next.nodes[nodeId]) {
+      next = removeNode(next, nodeId, baseValues, catalog)
+    }
+    graph = next
+    selectedNodeId = next.nodes[newId] ? newId : (selectedNodeId ?? null)
+  }
+
+  function handleSetGateOp(nodeId: string, op: LogicGateOp): void {
+    if (!canEdit) return
+    graph = setLogicGateOp(graph, nodeId, op, baseValues, catalog)
+    announceStatus(`Logic gate switched to ${op.toUpperCase()}`)
+  }
+
+  function handleAddConditionToBranch(laneIndex: number, gateNodeId?: string): void {
+    if (!canEdit) return
+    if (gateNodeId && graph.nodes[gateNodeId]?.kind === 'logic_gate') {
+      const created = addConditionToLane(graph, laneIndex, {
+        autoGate: false,
+        values: baseValues,
+        catalog,
+      })
+      if (!created) return
+      const gateNode = created.graph.nodes[gateNodeId]
+      const targetPort =
+        gateNode?.kind === 'logic_gate' && gateNode.op === 'not' ? 'in:0' : 'in:add'
+      graph = connectPorts(
+        created.graph,
+        created.nodeId,
+        'out',
+        gateNodeId,
+        targetPort,
+        baseValues,
+        catalog,
+      )
+      selectedNodeId = created.nodeId
+      announceStatus('Condition added and connected')
+      return
+    }
+    const created = addConditionToLane(graph, laneIndex, {
+      values: baseValues,
+      catalog,
+    })
+    if (!created) return
+    graph = created.graph
+    selectedNodeId = created.nodeId
+    announceStatus('Condition added')
   }
 
   function handleRemoveNode(nodeId: string): void {
     if (!canEdit) return
-    graph = removeNode(graph, nodeId, baseValues)
+    graph = removeNode(graph, nodeId, baseValues, catalog)
     if (selectedNodeId === nodeId || (selectedNodeId && !graph.nodes[selectedNodeId])) {
       selectedNodeId = null
     }
-    announceStatus('Step removed')
-  }
-
-  function handleAddLane(): void {
-    if (!canEdit) return
-    const res = addLane(graph, baseValues)
-    if (!res) return
-    graph = res.graph
-    selectedNodeId = res.triggerNodeId
-    announceStatus(`Rule ${graph.lanes.length} added`)
-  }
-
-  function handleMoveLane(fromIndex: number, toIndex: number): void {
-    if (!canEdit) return
-    const order = graph.lanes.map((_, i) => i)
-    const [movedLane] = order.splice(fromIndex, 1)
-    if (movedLane === undefined) return
-    order.splice(toIndex, 0, movedLane)
-
-    const prevSelected = selectedNodeId
-    graph = moveLane(graph, fromIndex, toIndex, baseValues)
-
-    if (prevSelected) {
-      const match = /^r(\d+):(.*)$/.exec(prevSelected)
-      if (match) {
-        const oldLaneIdx = Number(match[1])
-        const newLaneIdx = order.indexOf(oldLaneIdx)
-        const remapped = newLaneIdx >= 0 ? `r${newLaneIdx}:${match[2]}` : null
-        selectedNodeId =
-          remapped && graph.nodes[remapped]
-            ? remapped
-            : (graph.lanes[toIndex]?.triggerNodeId ?? null)
-      } else if (!graph.nodes[prevSelected]) {
-        selectedNodeId = graph.lanes[toIndex]?.triggerNodeId ?? null
-      }
-    }
-    announceStatus(`Moved rule to position ${toIndex + 1}`)
-  }
-
-  function handleRemoveLane(laneIndex: number): void {
-    if (!canEdit || graph.lanes.length <= 1) return
-    graph = removeLane(graph, laneIndex, baseValues)
-    if (selectedNodeId && !graph.nodes[selectedNodeId]) {
-      selectedNodeId = graph.lanes[0]?.triggerNodeId ?? null
-    }
-    announceStatus('Rule removed')
+    announceStatus('Block removed')
   }
 
   function handleMoveAction(nodeId: string, direction: -1 | 1): void {
@@ -525,7 +737,12 @@
     const lane = problem.rule !== undefined ? graph.lanes[problem.rule] : undefined
     if (!lane) return
     if (problem.part === 'condition') {
-      selectedNodeId = lane.conditionNodeIds[problem.index] ?? lane.triggerNodeId
+      const entries = laneConditionEntries(graph, lane)
+      selectedNodeId =
+        entries[problem.index] ??
+        lane.conditionNodeIds[problem.index] ??
+        lane.logicGateNodeIds[0] ??
+        lane.triggerNodeId
     } else if (problem.part === 'action') {
       selectedNodeId = lane.actionNodeIds[problem.index] ?? lane.triggerNodeId
     } else {
@@ -609,7 +826,7 @@
 
       <span class="flow-pill" class:flow-pill-formula={graph.mode === 'formula'}>
         <FlowIcon name={graph.mode === 'formula' ? 'formula' : 'trigger'} size={12} />
-        <span>{graph.mode === 'formula' ? 'Formula' : 'Rules'}</span>
+        <span>{graph.mode === 'formula' ? 'Formula' : 'Flow'}</span>
       </span>
 
       {#if canEdit && graph.mode === 'formula'}
@@ -738,7 +955,7 @@
     </div>
   {/if}
 
-  <!-- Main Workspace: Full-bleed Canvas + Slide-Over Inspector -->
+  <!-- Main Workspace: Full-bleed Canvas + Docked / Slide-Over Inspector -->
   <div class="flow-workspace">
     <FlowCanvas
       bind:this={canvasRef}
@@ -755,10 +972,12 @@
       {followed}
       onselect={(id) => (selectedNodeId = id)}
       onaddstep={handleAddStep}
+      onaddtrigger={handleAddTriggerBranch}
+      oninsertstep={handleInsertStep}
+      oninsertbridge={handleInsertBridge}
+      onconnectports={handleConnectPorts}
+      ondisconnectedge={handleDisconnectEdge}
       onremovenode={handleRemoveNode}
-      onaddlane={handleAddLane}
-      onmovelane={handleMoveLane}
-      onremovelane={handleRemoveLane}
       onmovenode={handleMoveNodePosition}
       ontidy={handleTidy}
       onpointer={handleCanvasPointer}
@@ -781,13 +1000,20 @@
       onupdate={handleUpdateNode}
       onremove={handleRemoveNode}
       onmoveaction={handleMoveAction}
+      onrebindvalue={handleRebindValueSource}
+      onsetgateop={handleSetGateOp}
+      onconnectports={handleConnectPorts}
+      ondisconnectedge={handleDisconnectEdge}
+      onaddconditiontobranch={handleAddConditionToBranch}
+      onaddsharedtrigger={handleAddSharedTrigger}
+      onselectnode={(id) => (selectedNodeId = id)}
       onconvertformula={graph.mode === 'formula' ? handleConvertFormula : undefined}
       onclose={() => (selectedNodeId = null)}
     />
   </div>
 
   <!-- Collapsible Rhai & Diagnostics Drawer (FR-AUTO-008, FR-AUTO-230) -->
-  <div class="flow-diagnostics-drawer">
+  <div class="flow-diagnostics-drawer flow-drawer">
     <button
       type="button"
       class="flow-diagnostics-toggle"
@@ -798,14 +1024,18 @@
       <span class="flow-field-row">
         <FlowIcon name="code" size={14} />
         <span>Rhai &amp; Diagnostics</span>
-        {#if liveProblems.length > 0}
+        {#if displayedProblems.length > 0}
           <span class="flow-status-badge error">
             <Icon name="alert-circle" size={11} />
             <span>
-              {liveProblems.length === 1
+              {displayedProblems.length === 1
                 ? '1 issue'
-                : `${liveProblems.length} issues`}
+                : `${displayedProblems.length} issues`}
             </span>
+          </span>
+        {:else if liveProblems.length > 0}
+          <span class="flow-status-badge neutral">
+            <span>{hasAnyTriggerEvent ? 'Draft in progress' : 'Pick a trigger to start'}</span>
           </span>
         {:else}
           <span class="flow-status-badge valid">
@@ -825,13 +1055,17 @@
         </div>
         <div>
           <div class="flow-inspector-label" style="margin-bottom: 6px;">
-            Diagnostics ({liveProblems.length})
+            Diagnostics ({displayedProblems.length})
           </div>
-          {#if liveProblems.length === 0}
-            <p class="muted small" style="margin: 0;">No validation problems.</p>
+          {#if displayedProblems.length === 0}
+            <p class="muted small" style="margin: 0;">
+              {liveProblems.length > 0
+                ? 'Pick a trigger and add an action to finish setting up this automation.'
+                : 'No validation problems.'}
+            </p>
           {:else}
             <ul class="flow-validation-list">
-              {#each liveProblems as problem, idx (idx)}
+              {#each displayedProblems as problem, idx (idx)}
                 <li>
                   <button
                     type="button"

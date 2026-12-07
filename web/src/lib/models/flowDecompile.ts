@@ -1586,9 +1586,21 @@ function decompileCallAction(
   }
 }
 
+/** Canonical identity key of a `value_change` trigger event's target value (ignoring `of`). */
+function triggerEventValueKey(ev: TriggerEvent): string | null {
+  if (ev.kind !== 'value_change') return null
+  const entries = Object.entries(ev.attrs)
+    .filter(([k, v]) => k !== 'of' && v !== '')
+    .sort(([a], [b]) => a.localeCompare(b))
+  if (entries.length === 0) return null
+  return entries.map(([k, v]) => `${k}=${v}`).join('&')
+}
+
 /**
  * Decompiles a shape-2 `RulesDraft` into an interactive visual Flow Data-Graph v2:
- * - Splits multi-event `rule.on` headers into converging `TriggerNode` blocks.
+ * - Keeps multi-event `value_change` headers watching the SAME value on ONE exclusive
+ *   `TriggerNode` (preserving Rust `Header::scope`), while splitting distinct values or
+ *   schedules/expressions into converging `TriggerNode` blocks.
  * - Reconstructs atomic `ConditionNode`s and `AND`/`OR`/`NOT` `LogicGateNode` trees.
  * - Extracts chained `TransformNode`s (`filter_rows`, `column_aggregate`, `math`/`clamp`, `date_calc`, `string_op`).
  * - Auto-materializes deduplicated left-side `ValueSourceNode` blocks and typed wires via `finalizeGraph`.
@@ -1639,7 +1651,24 @@ export function decompileRulesToFlow(
         }
         triggerNodeIds.push(tId)
       } else {
-        events.forEach((ev, trigIdx) => {
+        const groups: TriggerEvent[][] = []
+        const byValueKey = new Map<string, TriggerEvent[]>()
+        for (const ev of events) {
+          const key = triggerEventValueKey(ev)
+          if (key) {
+            const existing = byValueKey.get(key)
+            if (existing) {
+              existing.push(ev)
+              continue
+            }
+            const group = [ev]
+            byValueKey.set(key, group)
+            groups.push(group)
+          } else {
+            groups.push([ev])
+          }
+        }
+        groups.forEach((groupEvents, trigIdx) => {
           const tId = triggerNodeId(laneIndex, trigIdx)
           nodes[tId] = {
             id: tId,
@@ -1647,7 +1676,7 @@ export function decompileRulesToFlow(
             category: 'trigger',
             orderIndex: trigIdx,
             kind: 'trigger',
-            events: [ev],
+            events: groupEvents,
           }
           triggerNodeIds.push(tId)
         })

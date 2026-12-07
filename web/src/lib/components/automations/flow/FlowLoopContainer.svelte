@@ -1,15 +1,18 @@
 <!--
   @component
-  For-Each loop container frame on the Visual Automation Flow Canvas (DR-0076).
-  Renders a teal dashed sub-lane frame around inner action nodes; nested For-Each
-  is prevented by construction in the inner "+ Add action" palette.
+  For-Each loop container frame on the Visual Automation Flow Canvas v2 (DR-0076).
+  Renders a teal dashed sub-lane frame around inner action & loop-local value nodes
+  with explicit magnetic ports (`exec` at `LOOP_PORT_Y`, optional `gate` "When",
+  and `list` "List") positioned at exact `port.offsetY`.
 -->
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
-  import { LOOP_PORT_Y } from '@/lib/models/flowLayout'
+  import { typeLabel } from '@/lib/models/automations'
+  import type { NodePort } from '@/lib/models/flowGraph'
+  import { LOOP_HEADER_HEIGHT, LOOP_PORT_Y } from '@/lib/models/flowLayout'
   import FlowIcon from './FlowIcon.svelte'
-  import type { FlowRemoteSelector } from './FlowNodeCard.svelte'
+  import type { FlowPortVisualState, FlowRemoteSelector } from './FlowNodeCard.svelte'
 
   interface Props {
     id: string
@@ -22,6 +25,8 @@
     width: number
     height: number
     portY?: number
+    ports: readonly NodePort[]
+    portStates?: Readonly<Record<string, FlowPortVisualState>>
     selected: boolean
     focused: boolean
     canEdit: boolean
@@ -33,6 +38,8 @@
     ondelete?: (id: string) => void
     onaddinner?: (id: string, anchor: HTMLElement) => void
     onpointerdragstart?: (id: string, event: PointerEvent) => void
+    onportpointerdown?: (nodeId: string, port: NodePort, event: PointerEvent) => void
+    onportclick?: (nodeId: string, port: NodePort, event: MouseEvent) => void
     onhover?: (id: string | null) => void
     onkeydown?: (id: string, event: KeyboardEvent) => void
   }
@@ -48,6 +55,8 @@
     width,
     height,
     portY = LOOP_PORT_Y,
+    ports,
+    portStates = {},
     selected,
     focused,
     canEdit,
@@ -59,13 +68,25 @@
     ondelete,
     onaddinner,
     onpointerdragstart,
+    onportpointerdown,
+    onportclick,
     onhover,
     onkeydown,
   }: Props = $props()
 
+  const extraLeftPorts = $derived(
+    ports.filter((p) => p.side === 'in' && p.id !== 'exec'),
+  )
+
   const accessibleName = $derived(
     `For each loop: ${title}. ${summary}${readOnlyItems ? '. Loop items are read-only' : ''}${errorCount > 0 ? `. ${errorCount} issues` : ''}${remoteSelectors.length > 0 ? `. Selected by ${remoteSelectors.map((s) => s.name).join(', ')}` : ''}`,
   )
+
+  function portAriaLabel(port: NodePort): string {
+    const dir = port.side === 'in' ? 'Input port' : 'Output port'
+    const typeText = port.valueType ? ` (${typeLabel(port.valueType)})` : ''
+    return `${title} ${dir}: ${port.label}${typeText}`
+  }
 
   function handleKeyDown(event: KeyboardEvent): void {
     if (event.target !== event.currentTarget) return
@@ -141,12 +162,56 @@
     </div>
   {/if}
 
-  <span class="flow-port flow-port-in" style:--node-accent="var(--flow-cat-loop)" aria-hidden="true"></span>
+  {#each ports as port (`${port.side}:${port.id}`)}
+    {@const state = portStates[`${port.side}:${port.id}`]}
+    <button
+      type="button"
+      class="flow-port"
+      class:flow-port-in={port.side === 'in'}
+      class:flow-port-out={port.side === 'out'}
+      class:flow-port-exec={port.kind === 'exec'}
+      class:flow-port-bool={port.kind === 'bool'}
+      class:flow-port-data={port.kind === 'data'}
+      class:port-compatible={state === 'compatible'}
+      class:port-incompatible={state === 'incompatible'}
+      class:port-active={state === 'active'}
+      data-port-node-id={id}
+      data-port-id={port.id}
+      data-port-side={port.side}
+      data-port-kind={port.kind}
+      data-port-type={port.valueType?.type ?? ''}
+      style:--flow-port-y={`${port.offsetY}px`}
+      aria-label={portAriaLabel(port)}
+      title={port.label}
+      tabindex={canEdit ? 0 : -1}
+      disabled={!canEdit}
+      onpointerdown={(event) => {
+        event.stopPropagation()
+        if (canEdit && onportpointerdown) onportpointerdown(id, port, event)
+      }}
+      onclick={(event) => {
+        event.stopPropagation()
+        if (canEdit && onportclick) onportclick(id, port, event)
+      }}
+    ></button>
+  {/each}
+
+  <!-- Subtle left-edge labels for loop `When` / `List` input ports -->
+  {#each extraLeftPorts as port (port.id)}
+    <span
+      class="flow-loop-port-tag"
+      style:top={`calc(${port.offsetY}px - var(--flow-border-top, 2px))`}
+      aria-hidden="true"
+    >
+      {port.label}
+    </span>
+  {/each}
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     class="flow-loop-header"
     class:draggable={canEdit && Boolean(onpointerdragstart)}
+    style:height={`calc(${LOOP_HEADER_HEIGHT}px - var(--flow-border-top, 2px))`}
     onpointerdown={(event) => {
       if ((event.target as HTMLElement).closest('button')) return
       if (canEdit && onpointerdragstart) onpointerdragstart(id, event)
@@ -157,7 +222,7 @@
         <FlowIcon name="loop" size={12} />
         <span>For Each</span>
       </span>
-      <span class="flow-node-title">{summary || title}</span>
+      <span class="flow-node-title" title={summary || title}>{summary || title}</span>
       <span class="flow-type-badge">as {itemName || 'item'}</span>
       {#if readOnlyItems}
         <span class="flow-status-badge warning" title="Removed items cannot be modified">
@@ -209,6 +274,4 @@
       No inner actions yet — add a Set Value or Add to List step.
     </div>
   {/if}
-
-  <span class="flow-port flow-port-out" style:--node-accent="var(--flow-cat-loop)" aria-hidden="true"></span>
 </div>

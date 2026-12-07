@@ -324,7 +324,7 @@ export type TransformConfig =
 // Postman Flows-style named ports, canvas nodes, branches (lanes), and edges
 // ---------------------------------------------------------------------------
 
-export type PortSide = 'in' | 'out'
+type PortSide = 'in' | 'out'
 export type PortKind = 'exec' | 'bool' | 'data'
 
 /** One explicit named magnetic port on a canvas block (Postman Flows geometry). */
@@ -338,7 +338,7 @@ export interface NodePort {
   offsetY: number
 }
 
-export type FlowNodeCategory =
+type FlowNodeCategory =
   | 'trigger'
   | 'formula'
   | 'value_source'
@@ -380,7 +380,7 @@ export type TriggerNode = FlowNodeBase & {
   events: TriggerEvent[]
 }
 
-export type FormulaSourceNode = FlowNodeBase & {
+type FormulaSourceNode = FlowNodeBase & {
   kind: 'formula_source'
   watches: string[]
 }
@@ -480,7 +480,7 @@ export interface FlowEdge {
   }
 }
 
-export interface LaneScope {
+interface LaneScope {
   attrs: Readonly<Record<string, string>>
   label: string
   parts: ValueParts
@@ -540,7 +540,7 @@ export interface DataPill {
   sourceNodeId?: string
 }
 
-export type InsertableStepKind =
+type InsertableStepKind =
   | 'condition'
   | 'logic_gate'
   | 'filter_rows'
@@ -1218,7 +1218,7 @@ export function stringOpsForType(type: DslType): readonly StringOpSpec[] {
   return []
 }
 
-export function stringOpSpec(op: StringOp): StringOpSpec {
+function stringOpSpec(op: StringOp): StringOpSpec {
   return STRING_OP_SPECS[op]
 }
 
@@ -1257,7 +1257,7 @@ export function changeOfsForParts(parts: ValueParts): readonly ChangeOf[] {
 }
 
 /** Returns true when `ref` uses a trigger-specific change function (`old`, `added`, `removed`, `edited`, or `old(item.*)`). */
-export function isTriggerSpecificRef(ref: ValueRef): boolean {
+function isTriggerSpecificRef(ref: ValueRef): boolean {
   if (ref.kind === 'page_value') return ref.of !== undefined
   if (ref.kind === 'item_field') return ref.old === true
   return false
@@ -1629,7 +1629,7 @@ function fnv1aHex12(input: string): string {
 }
 
 /** Canonical deduplication key for any `ValueRef` (independent of attr key ordering). */
-export function valueRefCanonicalKey(ref: ValueRef): string {
+function valueRefCanonicalKey(ref: ValueRef): string {
   switch (ref.kind) {
     case 'clock':
       return `clock:${ref.which}`
@@ -1768,7 +1768,7 @@ export function createEmptyFlowGraph(
 // ---------------------------------------------------------------------------
 
 /** Returns all top-level (unconsumed) boolean root node IDs (`condition` / `logic_gate`) in a branch. */
-export function laneBooleanRoots(graph: FlowGraph, lane: FlowLane): string[] {
+function laneBooleanRoots(graph: FlowGraph, lane: FlowLane): string[] {
   const consumed = new Set<string>()
   for (const gid of lane.logicGateNodeIds) {
     const gate = graph.nodes[gid]
@@ -1895,7 +1895,10 @@ function walkGroupRefs(
 }
 
 /** Collects every upstream data `ValueRef` referenced by `node`, tagged with the exact input `portId`. */
-function collectNodePortRefs(node: FlowNode): PortDataRef[] {
+function collectNodePortRefs(
+  node: FlowNode,
+  includeFilterItemFields = false,
+): PortDataRef[] {
   const out: PortDataRef[] = []
   switch (node.kind) {
     case 'condition':
@@ -1908,8 +1911,9 @@ function collectNodePortRefs(node: FlowNode): PortDataRef[] {
       const cfg = node.config
       if (cfg.kind === 'filter_rows') {
         if (cfg.source) out.push({ portId: 'source', ref: cfg.source })
-        // Skip internal lambda `item_field` refs inside a filter predicate; keep external page/clock/tx refs.
-        walkGroupRefs(cfg.predicate, 'predicate', out, true)
+        // Skip internal lambda `item_field` refs when materializing external wires;
+        // include them when checking for trigger-specific `old(row.*)` usage.
+        walkGroupRefs(cfg.predicate, 'predicate', out, !includeFilterItemFields)
       } else if (cfg.kind === 'column_aggregate') {
         if (cfg.source) out.push({ portId: 'source', ref: cfg.source })
       } else if (cfg.kind === 'math') {
@@ -2351,9 +2355,6 @@ export function finalizeGraph(
   return { ...graph, lanes, nodes: nextNodes, edges }
 }
 
-/** Alias kept explicit for callers syncing value source blocks directly. */
-export const syncValueSources = finalizeGraph
-
 // ---------------------------------------------------------------------------
 // Construction guards & branch / node mutation helpers
 // ---------------------------------------------------------------------------
@@ -2569,7 +2570,7 @@ export function addTriggerToBranch(
  * removes only that trigger (restoring exclusive scope if 1 remains); on a
  * single-trigger branch, removes that branch if another branch exists.
  */
-export function removeTriggerNode(
+function removeTriggerNode(
   graph: FlowGraph,
   targetTriggerId: string,
   values?: ExpressionValues,
@@ -3855,7 +3856,7 @@ function sourceValueRefOfNode(
 }
 
 /** Expected `DslType` on a specific data input port of `toNode` (`null` = any). */
-export function targetPortExpectedType(
+function targetPortExpectedType(
   graph: FlowGraph,
   toNode: FlowNode,
   toPortId: string,
@@ -3940,7 +3941,10 @@ export function targetPortExpectedType(
       return null
     }
     case 'for_each':
-      return toPortId === 'list' ? { type: 'list' } : null
+      // Rust `rules.rs` / `scope.rs` accepts only row-bearing lists (tables & checklists, plus row-preserving transforms).
+      return toPortId === 'list'
+        ? { type: 'list', item: { type: 'record', fields: {} } }
+        : null
     case 'set':
     case 'append':
       if (toPortId !== 'value') return null
@@ -4548,6 +4552,20 @@ export function connectNodes(
   )
 }
 
+function mapConditionGroupSlots(
+  group: ConditionGroup,
+  fn: (slot: SlotValue) => SlotValue,
+): ConditionGroup {
+  return {
+    ...group,
+    rows: group.rows.map((row) =>
+      row.kind === 'compare'
+        ? { ...row, left: fn(row.left), right: fn(row.right) }
+        : row,
+    ),
+  }
+}
+
 /**
  * Cleanly detaches a wire without deleting either node:
  * - Detaching a `data` wire clears the consumer's port slot and pins a `value_source` so it stays on the canvas.
@@ -4671,6 +4689,14 @@ export function disconnectEdge(
         ),
       }
     }
+    if (slot.kind === 'conditional') {
+      return {
+        ...slot,
+        condition: mapConditionGroupSlots(slot.condition, clearSlot),
+        whenTrue: clearSlot(slot.whenTrue),
+        whenFalse: clearSlot(slot.whenFalse),
+      }
+    }
     return slot
   }
 
@@ -4690,8 +4716,19 @@ export function disconnectEdge(
           return n
         case 'transform': {
           const cfg = n.config
-          if (cfg.kind === 'filter_rows' && edge.toPortId === 'source') {
-            return { ...n, config: { ...cfg, source: null } }
+          if (cfg.kind === 'filter_rows') {
+            if (edge.toPortId === 'source') {
+              return { ...n, config: { ...cfg, source: null } }
+            }
+            if (edge.toPortId === 'predicate') {
+              return {
+                ...n,
+                config: {
+                  ...cfg,
+                  predicate: mapConditionGroupSlots(cfg.predicate, clearSlot),
+                },
+              }
+            }
           }
           if (cfg.kind === 'column_aggregate' && edge.toPortId === 'source') {
             return { ...n, config: { ...cfg, source: null } }
@@ -5132,13 +5169,28 @@ export function insertableStepsBetween(
   if (!sourceRef) return []
 
   const sourceType = resolveValueRefType(sourceRef, graph, values, catalog)
-  const targetExpected = targetPortExpectedType(
+  let targetExpected = targetPortExpectedType(
     graph,
     toNode,
     edge.toPortId,
     values,
     catalog,
   )
+  // When a data edge feeds ONLY the `condition` of a `conditional` (If/Else) slot
+  // on Set/Append, do not constrain the splice output to the action target's type.
+  if (
+    (toNode.kind === 'set' || toNode.kind === 'append') &&
+    edge.toPortId === 'value' &&
+    toNode.value.kind === 'conditional'
+  ) {
+    const srcKey = valueRefCanonicalKey(sourceRef)
+    const branchRefs: PortDataRef[] = []
+    walkSlotRefs(toNode.value.whenTrue, 'value', branchRefs)
+    walkSlotRefs(toNode.value.whenFalse, 'value', branchRefs)
+    if (!branchRefs.some((r) => valueRefCanonicalKey(r.ref) === srcKey)) {
+      targetExpected = null
+    }
+  }
   return insertableStepsForTypes(sourceType, targetExpected, {
     laneIsFormula: lane.isFormula,
     inLoop: Boolean(toNode.parentLoopId),
@@ -5386,6 +5438,14 @@ export function insertStepOnEdge(
         ),
       }
     }
+    if (slot.kind === 'conditional') {
+      return {
+        ...slot,
+        condition: mapConditionGroupSlots(slot.condition, replaceSlotRef),
+        whenTrue: replaceSlotRef(slot.whenTrue),
+        whenFalse: replaceSlotRef(slot.whenFalse),
+      }
+    }
     return slot
   }
 
@@ -5411,8 +5471,18 @@ export function insertStepOnEdge(
       break
     case 'transform': {
       const cfg = toNode.config
-      if (cfg.kind === 'filter_rows' && edge.toPortId === 'source') {
-        nodes[toNode.id] = { ...toNode, config: { ...cfg, source: newRef } }
+      if (cfg.kind === 'filter_rows') {
+        if (edge.toPortId === 'source') {
+          nodes[toNode.id] = { ...toNode, config: { ...cfg, source: newRef } }
+        } else if (edge.toPortId === 'predicate') {
+          nodes[toNode.id] = {
+            ...toNode,
+            config: {
+              ...cfg,
+              predicate: mapConditionGroupSlots(cfg.predicate, replaceSlotRef),
+            },
+          }
+        }
       } else if (
         cfg.kind === 'column_aggregate' &&
         edge.toPortId === 'source'
@@ -5551,7 +5621,7 @@ export function insertBridgeConditionBetween(
   }
   const created = addConditionToLane(graph, fromNode.laneIndex, {
     row,
-    autoGate: false,
+    autoGate: toNode.kind !== 'logic_gate',
     values: options?.values,
     catalog: options?.catalog,
   })
@@ -6079,12 +6149,21 @@ export function graphProblems(graph: FlowGraph): FlowProblem[] {
         : [lane.triggerNodeId]
     const isSharedBranch = triggerIds.length > 1
 
-    // 0. Shared-branch trigger event limit & FR-AUTO-133 check
+    // 0. Trigger completeness, shared-branch trigger event limit & FR-AUTO-133 check
     let totalEvents = 0
     let hasValueTrigger = false
     for (const tid of triggerIds) {
       const tn = graph.nodes[tid]
       if (tn?.kind !== 'trigger') continue
+      if (!lane.isFormula && tn.events.length === 0) {
+        problems.push({
+          part: 'header',
+          rule: lane.index,
+          nodeId: tid,
+          incomplete: true,
+          message: 'Pick a trigger event or schedule',
+        })
+      }
       totalEvents += tn.events.length
       if (tn.events.some((e) => e.kind === 'value_change')) {
         hasValueTrigger = true
@@ -6364,8 +6443,8 @@ export function graphProblems(graph: FlowGraph): FlowProblem[] {
       for (const nid of activeNodes) {
         const n = graph.nodes[nid]
         if (!n) continue
-        const usesTriggerSpecific = collectNodePortRefs(n).some(({ ref }) =>
-          isTriggerSpecificRef(ref),
+        const usesTriggerSpecific = collectNodePortRefs(n, true).some(
+          ({ ref }) => isTriggerSpecificRef(ref),
         )
         if (usesTriggerSpecific) {
           problems.push({
@@ -6392,10 +6471,10 @@ export function graphProblems(graph: FlowGraph): FlowProblem[] {
 }
 
 const ONBOARDING_INCOMPLETE_RE =
-  /^(needs a name|needs an action|needs a trigger|needs a value|needs a list|needs an event|pick a |write an? |connect |enter )/i
+  /^(needs a name|needs an action|needs a trigger|needs a value|needs a list|needs an event|pick a |pick what |write an? |connect |enter )/i
 
 /** Returns true when `problem` is an "incomplete / not configured yet" onboarding notice rather than a live semantic error. */
-export function isIncompleteProblem(problem: FlowProblem): boolean {
+function isIncompleteProblem(problem: FlowProblem): boolean {
   if (problem.incomplete === true) return true
   if (problem.incomplete === false || problem.live === true) return false
   if (problem.positions !== undefined) return false

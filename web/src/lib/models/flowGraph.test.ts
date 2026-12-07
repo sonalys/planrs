@@ -51,6 +51,7 @@ import {
   updateNode,
   valuePartsOf,
   valueSourceNodeId,
+  visibleFlowProblems,
 } from './flowGraph'
 import {
   computeFlowLayout,
@@ -580,8 +581,18 @@ describe('flowGraph v2 ValueSource blocks, atomic Conditions, Logic Gates & port
     const vStatus = must(addValueSourceNode(g, 0, statusRef, { values }))
     g = vStatus.graph
     expect(vStatus.nodeId).toBe(valueSourceNodeId(0, statusRef))
-    // Unused pinned ValueSource never blocks Save!
-    expect(graphProblems(g)).toEqual([])
+    // Unused pinned ValueSource never blocks Save (only the unconfigured Trigger is flagged as incomplete)!
+    expect(graphProblems(g).filter((p) => p.nodeId === vStatus.nodeId)).toEqual(
+      [],
+    )
+    expect(
+      graphProblems(g).some(
+        (p) =>
+          p.nodeId === 'r0:trigger' &&
+          p.incomplete === true &&
+          p.message.includes('Pick a trigger'),
+      ),
+    ).toBe(true)
 
     const c1 = must(addConditionToLane(g, 0, { values }))
     g = c1.graph
@@ -920,7 +931,8 @@ describe('flowGraph bidirectional type-constrained wire insertion (FR-AUTO-236)'
     expect(expFloatIds).not.toContain('cond:is_empty')
 
     // Scenario 5: [#Expenses : []row] -> [For-Each : []row]
-    // Filter Rows ([]row -> []row) IS offered; sum/join/is_empty/count are EXCLUDED!
+    // Filter Rows ([]row -> []row) & row-preserving ops ARE offered;
+    // sum/join/is_empty/count AND scalar column projections (#Amount.unique, #Category.sort, etc.) are EXCLUDED!
     let g5 = createEmptyFlowGraph('bi-5', 'rules')
     const loop5 = must(addNodeToLane(g5, 0, 'for_each', { values }))
     g5 = updateNode(
@@ -947,10 +959,27 @@ describe('flowGraph bidirectional type-constrained wire insertion (FR-AUTO-236)'
     const expLoopSteps = insertableStepsBetween(g5, expToLoopEdge.id, values)
     const expLoopIds = expLoopSteps.map((s) => s.id)
     expect(expLoopIds).toContain('tx:filter_rows')
+    expect(expLoopIds).toContain('agg:reverse')
+    expect(expLoopIds).toContain('agg:take')
     expect(expLoopIds).not.toContain(`agg:sum:${COL_AMOUNT}`)
     expect(expLoopIds).not.toContain(`agg:join:${COL_CATEGORY}`)
+    expect(expLoopIds).not.toContain(`agg:unique:${COL_AMOUNT}`)
+    expect(expLoopIds).not.toContain(`agg:sort:${COL_AMOUNT}`)
+    expect(expLoopIds).not.toContain(`agg:unique:${COL_CATEGORY}`)
+    expect(expLoopIds).not.toContain(`agg:sort:${COL_CATEGORY}`)
     expect(expLoopIds).not.toContain('agg:count')
     expect(expLoopIds).not.toContain('cond:is_empty')
+    // No scalar column projection may leak into For-Each's []record list port
+    expect(expLoopSteps.filter((s) => s.preset?.column !== undefined)).toEqual(
+      [],
+    )
+    const loopListPort = computeFlowLayout(g5, values).nodes[
+      loop5.nodeId
+    ]?.ports.find((p) => p.id === 'list')
+    expect(loopListPort?.valueType).toEqual({
+      type: 'list',
+      item: { type: 'record', fields: {} },
+    })
 
     // Scenario 6: [Compare : boolean] -> [Set Value : gate]
     // Logic Gate (AND/OR/NOT) offered; non-boolean transforms/conditions EXCLUDED!
@@ -1025,6 +1054,270 @@ describe('flowGraph bidirectional type-constrained wire insertion (FR-AUTO-236)'
           e.fromNodeId === bridged.nodeId &&
           e.toNodeId === gateRes.nodeId,
       ),
+    ).toBe(true)
+  })
+
+  it('disconnectEdge and insertStepOnEdge work cleanly on conditional (If/Else) slots and filter_rows.predicate wires', () => {
+    const values = sampleValues()
+    const statusRef = {
+      kind: 'page_value' as const,
+      attrs: { doc: DOC, property: PROP_STATUS },
+    }
+    const confRef = {
+      kind: 'page_value' as const,
+      attrs: { doc: DOC, property: PROP_CONFIDENCE },
+    }
+    const expensesRef = {
+      kind: 'page_value' as const,
+      attrs: { doc: DOC, block: TABLE_EXPENSES },
+    }
+
+    // 1. Conditional (If/Else) slot on Set #Title: `if (#Confidence > 50) then #Status else "Low"`
+    let g = createEmptyFlowGraph('cond-slot-wire', 'rules')
+    const setRes = must(addNodeToLane(g, 0, 'set', { values }))
+    g = updateNode(
+      setRes.graph,
+      setRes.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { doc: DOC, property: PROP_TITLE },
+              value: {
+                kind: 'conditional',
+                condition: {
+                  combinator: 'and',
+                  rows: [
+                    {
+                      kind: 'compare',
+                      id: 'r0',
+                      left: { kind: 'ref', ref: confRef },
+                      operator: 'gt',
+                      right: {
+                        kind: 'literal',
+                        valueType: 'integer',
+                        value: 50,
+                      },
+                    },
+                  ],
+                },
+                whenTrue: { kind: 'ref', ref: statusRef },
+                whenFalse: {
+                  kind: 'literal',
+                  valueType: 'string',
+                  value: 'Low',
+                },
+              },
+            }
+          : n,
+      values,
+    )
+
+    const statusValId = valueSourceNodeId(0, statusRef)
+    const confValId = valueSourceNodeId(0, confRef)
+    const statusToSetEdge = must(
+      g.edges.find(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === statusValId &&
+          e.toNodeId === setRes.nodeId &&
+          e.toPortId === 'value',
+      ),
+    )
+    const confToSetEdge = must(
+      g.edges.find(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === confValId &&
+          e.toNodeId === setRes.nodeId &&
+          e.toPortId === 'value',
+      ),
+    )
+
+    // Splice `trim` onto `#Status -> Set.value` rewires `whenTrue` to consume the new transform (no orphan!)
+    const statusSteps = insertableStepsBetween(g, statusToSetEdge.id, values)
+    const trimStep = must(statusSteps.find((s) => s.id === 'str:trim'))
+    const splicedStatus = must(
+      insertStepOnEdge(g, statusToSetEdge.id, trimStep, values),
+    )
+    const setAfterTrim = splicedStatus.graph.nodes[setRes.nodeId]
+    expect(
+      setAfterTrim?.kind === 'set' &&
+        setAfterTrim.value.kind === 'conditional' &&
+        setAfterTrim.value.whenTrue.kind === 'ref' &&
+        setAfterTrim.value.whenTrue.ref.kind === 'transform_output' &&
+        setAfterTrim.value.whenTrue.ref.nodeId === splicedStatus.nodeId,
+    ).toBe(true)
+    expect(
+      splicedStatus.graph.edges.some(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === splicedStatus.nodeId &&
+          e.toNodeId === setRes.nodeId &&
+          e.toPortId === 'value',
+      ),
+    ).toBe(true)
+
+    // Splice `abs` onto `#Confidence -> Set.value` rewires `condition.rows[0].left` (not constrained by outer string target!)
+    const confSteps = insertableStepsBetween(
+      splicedStatus.graph,
+      confToSetEdge.id,
+      values,
+    )
+    const absStep = must(confSteps.find((s) => s.id === 'math:abs'))
+    const splicedConf = must(
+      insertStepOnEdge(splicedStatus.graph, confToSetEdge.id, absStep, values),
+    )
+    const setAfterAbs = splicedConf.graph.nodes[setRes.nodeId]
+    expect(
+      setAfterAbs?.kind === 'set' &&
+        setAfterAbs.value.kind === 'conditional' &&
+        setAfterAbs.value.condition.rows[0]?.kind === 'compare' &&
+        setAfterAbs.value.condition.rows[0].left.kind === 'ref' &&
+        setAfterAbs.value.condition.rows[0].left.ref.kind ===
+          'transform_output' &&
+        setAfterAbs.value.condition.rows[0].left.ref.nodeId ===
+          splicedConf.nodeId,
+    ).toBe(true)
+
+    // Disconnecting both wires clears the conditional slots & removes the edges cleanly
+    const trimToSetEdge = must(
+      splicedConf.graph.edges.find(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === splicedStatus.nodeId &&
+          e.toNodeId === setRes.nodeId,
+      ),
+    )
+    const afterDisc1 = disconnectEdge(
+      splicedConf.graph,
+      trimToSetEdge.id,
+      values,
+    )
+    expect(afterDisc1.edges.some((e) => e.id === trimToSetEdge.id)).toBe(false)
+    const setAfterDisc1 = afterDisc1.nodes[setRes.nodeId]
+    expect(
+      setAfterDisc1?.kind === 'set' &&
+        setAfterDisc1.value.kind === 'conditional' &&
+        setAfterDisc1.value.whenTrue.kind === 'empty',
+    ).toBe(true)
+
+    const absToSetEdge = must(
+      afterDisc1.edges.find(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === splicedConf.nodeId &&
+          e.toNodeId === setRes.nodeId,
+      ),
+    )
+    const afterDisc2 = disconnectEdge(afterDisc1, absToSetEdge.id, values)
+    expect(afterDisc2.edges.some((e) => e.id === absToSetEdge.id)).toBe(false)
+    const setAfterDisc2 = afterDisc2.nodes[setRes.nodeId]
+    expect(
+      setAfterDisc2?.kind === 'set' &&
+        setAfterDisc2.value.kind === 'conditional' &&
+        setAfterDisc2.value.condition.rows[0]?.kind === 'compare' &&
+        setAfterDisc2.value.condition.rows[0].left.kind === 'empty',
+    ).toBe(true)
+
+    // 2. `filter_rows.predicate` external data wire (`row.#Category == #Status`)
+    let gf = createEmptyFlowGraph('filter-pred-wire', 'rules')
+    const filterRes = must(addNodeToLane(gf, 0, 'filter_rows', { values }))
+    gf = updateNode(
+      filterRes.graph,
+      filterRes.nodeId,
+      (n) =>
+        n.kind === 'transform' && n.config.kind === 'filter_rows'
+          ? {
+              ...n,
+              config: {
+                ...n.config,
+                source: expensesRef,
+                predicate: {
+                  combinator: 'and',
+                  rows: [
+                    {
+                      kind: 'compare',
+                      id: 'r0',
+                      left: {
+                        kind: 'ref',
+                        ref: {
+                          kind: 'item_field',
+                          item: 'row',
+                          column: COL_CATEGORY,
+                        },
+                      },
+                      operator: 'eq',
+                      right: { kind: 'ref', ref: statusRef },
+                    },
+                  ],
+                },
+              },
+            }
+          : n,
+      values,
+    )
+    const predEdge = must(
+      gf.edges.find(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === statusValId &&
+          e.toNodeId === filterRes.nodeId &&
+          e.toPortId === 'predicate',
+      ),
+    )
+
+    // Splice `lower` onto `filter_rows.predicate` rewires predicate right slot cleanly
+    const predSteps = insertableStepsBetween(gf, predEdge.id, values)
+    const lowerStep = must(predSteps.find((s) => s.id === 'str:lower'))
+    const splicedPred = must(
+      insertStepOnEdge(gf, predEdge.id, lowerStep, values),
+    )
+    const filterAfterSplice = splicedPred.graph.nodes[filterRes.nodeId]
+    expect(
+      filterAfterSplice?.kind === 'transform' &&
+        filterAfterSplice.config.kind === 'filter_rows' &&
+        filterAfterSplice.config.predicate.rows[0]?.kind === 'compare' &&
+        filterAfterSplice.config.predicate.rows[0].right.kind === 'ref' &&
+        filterAfterSplice.config.predicate.rows[0].right.ref.kind ===
+          'transform_output' &&
+        filterAfterSplice.config.predicate.rows[0].right.ref.nodeId ===
+          splicedPred.nodeId,
+    ).toBe(true)
+    expect(
+      splicedPred.graph.edges.some(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === splicedPred.nodeId &&
+          e.toNodeId === filterRes.nodeId &&
+          e.toPortId === 'predicate',
+      ),
+    ).toBe(true)
+
+    // Disconnecting the predicate wire clears `predicate.rows[0].right` and removes the edge
+    const lowerToPredEdge = must(
+      splicedPred.graph.edges.find(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === splicedPred.nodeId &&
+          e.toNodeId === filterRes.nodeId &&
+          e.toPortId === 'predicate',
+      ),
+    )
+    const filterAfterDisc = disconnectEdge(
+      splicedPred.graph,
+      lowerToPredEdge.id,
+      values,
+    )
+    expect(filterAfterDisc.edges.some((e) => e.id === lowerToPredEdge.id)).toBe(
+      false,
+    )
+    const filterNodeAfterDisc = filterAfterDisc.nodes[filterRes.nodeId]
+    expect(
+      filterNodeAfterDisc?.kind === 'transform' &&
+        filterNodeAfterDisc.config.kind === 'filter_rows' &&
+        filterNodeAfterDisc.config.predicate.rows[0]?.kind === 'compare' &&
+        filterNodeAfterDisc.config.predicate.rows[0].right.kind === 'empty',
     ).toBe(true)
   })
 })
@@ -1181,6 +1474,54 @@ describe('flowGraph multi-trigger shared-vs-exclusive branches & loop safety (FR
       expect(connCheck.reason).toContain('single trigger')
     }
 
+    // Filter Rows predicate referencing `old(row.*)` on a shared branch is ALSO flagged live!
+    const sharedFilter = must(addNodeToLane(g, 1, 'filter_rows', { values }))
+    g = updateNode(
+      sharedFilter.graph,
+      sharedFilter.nodeId,
+      (n) =>
+        n.kind === 'transform' && n.config.kind === 'filter_rows'
+          ? {
+              ...n,
+              config: {
+                ...n.config,
+                source: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, block: TABLE_EXPENSES },
+                },
+                predicate: {
+                  combinator: 'and',
+                  rows: [
+                    {
+                      kind: 'compare',
+                      id: 'r0',
+                      left: {
+                        kind: 'ref',
+                        ref: {
+                          kind: 'item_field',
+                          item: 'row',
+                          column: COL_AMOUNT,
+                          old: true,
+                        },
+                      },
+                      operator: 'gt',
+                      right: { kind: 'literal', valueType: 'float', value: 10 },
+                    },
+                  ],
+                },
+              },
+            }
+          : n,
+      values,
+    )
+    expect(
+      graphProblems(g).some(
+        (p) =>
+          p.nodeId === sharedFilter.nodeId &&
+          p.message.includes('Trigger-specific outputs'),
+      ),
+    ).toBe(true)
+
     // Disconnecting the 2nd shared trigger splits it into its own branch and restores exclusive scope!
     const sharedTrigEdge = must(
       g.edges.find(
@@ -1191,6 +1532,9 @@ describe('flowGraph multi-trigger shared-vs-exclusive branches & loop safety (FR
     expect(reachingTriggers(g, setB2.nodeId)).toHaveLength(1)
     expect(isSharedTriggerBranch(g, setB2.nodeId)).toBe(false)
     expect(graphProblems(g).some((p) => p.nodeId === setB2.nodeId)).toBe(false)
+    expect(graphProblems(g).some((p) => p.nodeId === sharedFilter.nodeId)).toBe(
+      false,
+    )
   })
 
   it('marks removed() For-Each loops read-only, omits old(item.*), and surfaces preceding Plugin Call fields', () => {
@@ -1498,10 +1842,60 @@ describe('flowGraph mutations, layered Postman-port layout, and graphProblems (F
 
   it('graphProblems catches incomplete atomic conditions, empty/invalid logic gates, filter predicates, and transforms', () => {
     const values = sampleValues()
-    const g = createEmptyFlowGraph('incomplete-checks', 'rules')
+    // 1. Empty Trigger node -> flagged as incomplete; suppressed before Save, blocks Save!
+    let g = createEmptyFlowGraph('incomplete-checks', 'rules')
     g.name = 'Guarded flow'
+    expect(
+      graphProblems(g).some(
+        (p) =>
+          p.nodeId === 'r0:trigger' &&
+          p.part === 'header' &&
+          p.incomplete === true &&
+          /trigger/i.test(p.message),
+      ),
+    ).toBe(true)
+    expect(
+      visibleFlowProblems(
+        [
+          ...graphProblems(g),
+          {
+            part: 'action',
+            rule: 0,
+            index: 0,
+            message: 'pick what it writes to',
+          },
+        ],
+        { isNew: true, saveAttempted: false },
+      ),
+    ).toEqual([])
+    expect(
+      visibleFlowProblems(graphProblems(g), {
+        isNew: true,
+        saveAttempted: true,
+      }).some((p) => p.nodeId === 'r0:trigger'),
+    ).toBe(true)
 
-    // 1. Empty atomic Condition node -> flagged on r0:cond:0
+    // Configure trigger so downstream checks can assert clean 0-problem state
+    g = updateNode(
+      g,
+      'r0:trigger',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      values,
+    )
+
+    // 2. Empty atomic Condition node -> flagged on r0:cond:0
     const cond = must(addConditionToLane(g, 0, { values }))
     let probs = graphProblems(cond.graph)
     expect(
