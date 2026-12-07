@@ -1,9 +1,14 @@
-// DR-0076 (FR-AUTO-230, FR-AUTO-231, FR-AUTO-232):
-// End-to-end compile -> WASM canonical XML & analysis -> decompile -> re-compile
-// round-trip tests covering triggers, schedules, conditions, Filter Rows,
-// Stage 3 `#Table.#Col.changed` & `#Table.#Col.<agg>()` pipelines, For-Each,
-// Set Value / Template / If-Else / Clear, Append, Plugin Call, arbitrary Rhai
-// lossless fallback, and persisted `ui` coordinates + Tidy.
+// DR-0076 (FR-AUTO-229, FR-AUTO-230, FR-AUTO-231, FR-AUTO-232, FR-AUTO-236):
+// End-to-end Flow Data-Graph v2 compile -> real Rust WASM canonical XML &
+// `analyzeAutomation` -> decompile -> re-compile round-trip tests covering:
+// - Value Source blocks, atomic Conditions, AND/OR/NOT & nested boolean trees
+// - Live Cron example with preserved manual `ui.nodes` coordinates across reload
+// - Multi-trigger converging shared branches & independent exclusive branches
+// - Bidirectional spliced transforms (`string_op`, `math`/`clamp`, `date_calc`,
+//   `column_aggregate`, `logic_gate`)
+// - Stage 3 `#Table.#Col.changed` & `#Table.#Col.<agg>()` pipelines, Filter Rows,
+//   For-Each, Templates, If/Else Value, Clear `()`, Plugin Call, Formula mode,
+//   and lossless arbitrary Rhai fallback.
 import { beforeAll, describe, expect, it } from 'vitest'
 import { writePageProperty } from '@/lib/api/pagePropertyWrites'
 import {
@@ -35,13 +40,24 @@ import {
 import { decompileHeader, decompileRulesToFlow } from './flowDecompile'
 import {
   type AggregateOp,
+  addConditionToLane,
   addNodeToLane,
+  addTriggerBranch,
+  addTriggerToBranch,
+  combineWithGate,
   createEmptyFlowGraph,
   type FlowGraph,
+  graphProblems,
+  insertableStepsBetween,
+  insertStepOnEdge,
+  nodeSummary,
+  reachingTriggers,
   setNodePosition,
   type TriggerEvent,
   tidyFlowLayout,
   updateNode,
+  valueSourceNodeId,
+  visibleFlowProblems,
 } from './flowGraph'
 import { newRowId, newSectionId } from './ids'
 import {
@@ -58,6 +74,7 @@ const PROP_TAGS = '0190a000-0000-7000-8000-000000000013'
 const PROP_DUE = '0190a000-0000-7000-8000-000000000014'
 const PROP_OWNER = '0190a000-0000-7000-8000-000000000015'
 const PROP_META = '0190a000-0000-7000-8000-000000000016'
+const PROP_CONFIDENCE = '0190a000-0000-7000-8000-000000000017'
 const TABLE_EXPENSES = '0190a000-0000-7000-8000-00000000b001'
 const COL_AMOUNT = '0190a000-0000-7000-8000-00000000c001'
 const COL_CATEGORY = '0190a000-0000-7000-8000-00000000c002'
@@ -108,6 +125,49 @@ function assertAllDraftXmlCanonical(draft: RulesDraft): void {
   }
 }
 
+function pageExpressionValues(): ExpressionValues {
+  const mkProp = (
+    key: string,
+    name: string,
+    type: 'string' | 'integer' | 'float' | 'date',
+    propId: string,
+  ): { variable: PageVariable; value: ExpressionValues['values'][number] } => ({
+    variable: {
+      key,
+      label: name,
+      description: `Page property · ${type}`,
+      path: ['Properties'],
+      name,
+      handle: {
+        kind: 'property',
+        name,
+        type,
+        source: { kind: 'property', label: name },
+      },
+    },
+    value: {
+      node: 'value',
+      attrs: { doc: DOC, property: propId },
+      name,
+      path: ['Properties'],
+      type,
+      key,
+    },
+  })
+  const entries = [
+    mkProp('prop:status', 'Status', 'string', PROP_STATUS),
+    mkProp('prop:progress', 'Progress', 'integer', PROP_PROGRESS),
+    mkProp('prop:confidence', 'Confidence', 'integer', PROP_CONFIDENCE),
+    mkProp('prop:total', 'Total', 'float', PROP_TOTAL),
+    mkProp('prop:due', 'Due', 'date', PROP_DUE),
+  ]
+  return {
+    variables: entries.map((e) => e.variable),
+    values: entries.map((e) => e.value),
+    columns: [],
+  }
+}
+
 function analyzeWithPageHandles(draft: RulesDraft): AutomationReport {
   const auto = automationFromRulesDraft(draft)
   const handles = {
@@ -115,6 +175,11 @@ function analyzeWithPageHandles(draft: RulesDraft): AutomationReport {
     [vProp(PROP_PROGRESS)]: {
       kind: 'property',
       name: 'Progress',
+      type: 'integer',
+    },
+    [vProp(PROP_CONFIDENCE)]: {
+      kind: 'property',
+      name: 'Confidence',
       type: 'integer',
     },
     [vProp(PROP_TOTAL)]: { kind: 'property', name: 'Total', type: 'float' },
@@ -152,8 +217,592 @@ beforeAll(async () => {
   await initWasm()
 })
 
-describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, FR-AUTO-232)', () => {
-  it('round-trips value trigger, AND/OR conditions, typed literals, and passes Rust WASM analysis with ui coords', () => {
+describe('flowCompile + flowDecompile v2 round-trips with real Rust WASM (FR-AUTO-229–FR-AUTO-236)', () => {
+  it('round-trips the live Cron example into ValueSource blocks + atomic Conditions + Match All (AND) gate + Set Value with preserved ui coords', () => {
+    const values = pageExpressionValues()
+    const statusRef = {
+      kind: 'page_value' as const,
+      attrs: { doc: DOC, property: PROP_STATUS },
+    }
+    const confRef = {
+      kind: 'page_value' as const,
+      attrs: { doc: DOC, property: PROP_CONFIDENCE },
+    }
+
+    // Stored shape-2 rule matching:
+    // on schedule("0 9 * * 1-5", "Europe/Berlin") { if #Status == "Ready" && #Confidence >= 50 { #Status = "Reviewed"; } }
+    const cronDraft: RulesDraft = {
+      id: 'cron-v2',
+      name: 'Weekday review',
+      enabled: true,
+      rules: [
+        {
+          on: '<expression v="1">schedule(&quot;0 9 * * 1-5&quot;, &quot;Europe/Berlin&quot;)</expression>',
+          if: [
+            `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/> == &quot;Ready&quot; &amp;&amp; <value doc="${DOC}" property="${PROP_CONFIDENCE}"/> &gt;= 50</expression>`,
+          ],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_STATUS },
+              value: '<expression v="1">&quot;Reviewed&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    assertAllDraftXmlCanonical(cronDraft)
+    const graph = decompileRulesToFlow(cronDraft, values)
+
+    // Verify exact Flow Data-Graph v2 topology:
+    // Col 0: Trigger + Value(#Status) + Value(#Confidence)
+    // Col 1: Condition(is "Ready") + Condition(>= 50)
+    // Col 2: Logic Gate(Match All / AND)
+    // Col 3: Set Value(#Status = "Reviewed")
+    expect(graph.lanes[0].triggerNodeIds).toEqual(['r0:trigger'])
+    expect(graph.lanes[0].valueSourceNodeIds).toEqual(
+      expect.arrayContaining([
+        valueSourceNodeId(0, statusRef),
+        valueSourceNodeId(0, confRef),
+      ]),
+    )
+    expect(graph.lanes[0].conditionNodeIds).toEqual(['r0:cond:0', 'r0:cond:1'])
+    expect(graph.lanes[0].logicGateNodeIds).toEqual(['r0:gate:0'])
+    expect(graph.lanes[0].actionNodeIds).toEqual(['r0:act:0'])
+
+    expect(nodeSummary(graph.nodes['r0:cond:0'], values, graph)).toBe(
+      'is "Ready"',
+    )
+    expect(nodeSummary(graph.nodes['r0:cond:1'], values, graph)).toBe('≥ 50')
+    expect(nodeSummary(graph.nodes['r0:gate:0'], values, graph)).toBe(
+      'Match All (AND)',
+    )
+
+    // Persist dragged coordinates for ValueSource, Condition, and LogicGate -> survive full CRDT round-trip!
+    const valStatusId = valueSourceNodeId(0, statusRef)
+    let positioned = setNodePosition(graph, valStatusId, { x: 48, y: 220 })
+    positioned = setNodePosition(positioned, 'r0:gate:0', { x: 760, y: 250 })
+
+    const compiled = compileFlowToRules(positioned)
+    assertAllDraftXmlCanonical(compiled)
+    // Top-level AND compiles to two clean `rule.if` entries and passes real WASM!
+    expect(compiled.rules[0].if).toHaveLength(2)
+    const report = analyzeWithPageHandles(compiled)
+    expect(report.unread).toBeUndefined()
+    expect(report.problems).toEqual([])
+
+    const stored = automationFromRulesDraft(compiled)
+    const restoredDraft = rulesDraftFromAutomation('cron-v2', stored)
+    const rehydrated = decompileRulesToFlow(restoredDraft, values)
+    expect(rehydrated.ui.nodes[valStatusId]).toEqual({ x: 48, y: 220 })
+    expect(rehydrated.ui.nodes['r0:gate:0']).toEqual({ x: 760, y: 250 })
+    expect(compileFlowToRules(rehydrated)).toEqual(compiled)
+  })
+
+  it('round-trips nested boolean trees ((A && B) || C, !(A || B), !(A), !(A && B)) with 0 WASM problems', () => {
+    const values = pageExpressionValues()
+    const statusAttr = { doc: DOC, property: PROP_STATUS }
+    const progAttr = { doc: DOC, property: PROP_PROGRESS }
+
+    const buildBase = (id: string) => {
+      let g = createEmptyFlowGraph(id, 'rules')
+      g.name = id
+      g = updateNode(
+        g,
+        'r0:trigger',
+        (n) =>
+          n.kind === 'trigger'
+            ? {
+                ...n,
+                events: [
+                  { kind: 'value_change', attrs: statusAttr, event: 'changed' },
+                ],
+              }
+            : n,
+        values,
+      )
+      const act = must(addNodeToLane(g, 0, 'set', { values }))
+      return updateNode(
+        act.graph,
+        act.nodeId,
+        (n) =>
+          n.kind === 'set'
+            ? {
+                ...n,
+                target: { doc: DOC, property: PROP_TOTAL },
+                value: { kind: 'literal', valueType: 'float', value: 1 },
+              }
+            : n,
+        values,
+      )
+    }
+
+    // 1. (A && B) || C
+    let g1 = buildBase('bool-or-and')
+    const cA = must(
+      addConditionToLane(g1, 0, {
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: { kind: 'ref', ref: { kind: 'page_value', attrs: statusAttr } },
+          operator: 'eq',
+          right: { kind: 'literal', valueType: 'string', value: 'Ready' },
+        },
+        values,
+      }),
+    )
+    const cB = must(
+      addConditionToLane(cA.graph, 0, {
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: { kind: 'ref', ref: { kind: 'page_value', attrs: progAttr } },
+          operator: 'gte',
+          right: { kind: 'literal', valueType: 'integer', value: 50 },
+        },
+        values,
+      }),
+    )
+    // Auto-created AND gate is `cB.gateNodeId` (`r0:gate:0`). Add C uncombined, then wrap [AND, C] in OR!
+    const cC = must(
+      addConditionToLane(cB.graph, 0, {
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: { kind: 'ref', ref: { kind: 'page_value', attrs: statusAttr } },
+          operator: 'eq',
+          right: { kind: 'literal', valueType: 'string', value: 'Override' },
+        },
+        autoGate: false,
+        values,
+      }),
+    )
+    const orGate = must(
+      combineWithGate(cC.graph, 0, 'or', {
+        inputIds: [must(cB.gateNodeId), cC.nodeId],
+        values,
+      }),
+    )
+    g1 = orGate.graph
+
+    const comp1 = compileFlowToRules(g1)
+    assertAllDraftXmlCanonical(comp1)
+    expect(comp1.rules[0].if).toHaveLength(1)
+    expect(comp1.rules[0].if[0]).toContain('&amp;&amp;')
+    expect(comp1.rules[0].if[0]).toContain(' || ')
+    expect(analyzeWithPageHandles(comp1).problems).toEqual([])
+    const back1 = decompileRulesToFlow(comp1, values)
+    expect(back1.lanes[0].conditionNodeIds).toHaveLength(3)
+    expect(back1.lanes[0].logicGateNodeIds).toHaveLength(2)
+    expect(compileFlowToRules(back1)).toEqual(comp1)
+
+    // 2. !(A || B)
+    let g2 = buildBase('bool-not-or')
+    const n1 = must(
+      addConditionToLane(g2, 0, {
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: { kind: 'ref', ref: { kind: 'page_value', attrs: statusAttr } },
+          operator: 'eq',
+          right: { kind: 'literal', valueType: 'string', value: 'Done' },
+        },
+        values,
+      }),
+    )
+    const n2 = must(
+      addConditionToLane(n1.graph, 0, {
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: { kind: 'ref', ref: { kind: 'page_value', attrs: statusAttr } },
+          operator: 'eq',
+          right: { kind: 'literal', valueType: 'string', value: 'Archived' },
+        },
+        combinator: 'or',
+        values,
+      }),
+    )
+    const notGate = must(
+      combineWithGate(n2.graph, 0, 'not', {
+        inputIds: [must(n2.gateNodeId)],
+        values,
+      }),
+    )
+    g2 = notGate.graph
+    const comp2 = compileFlowToRules(g2)
+    assertAllDraftXmlCanonical(comp2)
+    expect(comp2.rules[0].if[0]).toContain('!(')
+    expect(comp2.rules[0].if[0]).toContain(' || ')
+    expect(analyzeWithPageHandles(comp2).problems).toEqual([])
+    const back2 = decompileRulesToFlow(comp2, values)
+    expect(back2.lanes[0].conditionNodeIds).toHaveLength(2)
+    expect(back2.lanes[0].logicGateNodeIds).toHaveLength(2)
+    expect(compileFlowToRules(back2)).toEqual(comp2)
+
+    // 3. !(A)
+    let g3 = buildBase('bool-not-single')
+    const s1 = must(
+      addConditionToLane(g3, 0, {
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: { kind: 'ref', ref: { kind: 'page_value', attrs: statusAttr } },
+          operator: 'eq',
+          right: { kind: 'literal', valueType: 'string', value: 'Blocked' },
+        },
+        values,
+      }),
+    )
+    g3 = must(
+      combineWithGate(s1.graph, 0, 'not', { inputIds: [s1.nodeId], values }),
+    ).graph
+    const comp3 = compileFlowToRules(g3)
+    assertAllDraftXmlCanonical(comp3)
+    expect(analyzeWithPageHandles(comp3).problems).toEqual([])
+    expect(compileFlowToRules(decompileRulesToFlow(comp3, values))).toEqual(
+      comp3,
+    )
+  })
+
+  it('splices bidirectional string_op, math/clamp, date_calc, and logic_gate steps onto wires and passes real Rust WASM with 0 problems', () => {
+    const values = pageExpressionValues()
+
+    // 1. Splice `trim`, `lower`, `upper` on string -> string wire, and `length` on string -> integer wire
+    for (const opId of ['str:trim', 'str:lower', 'str:upper'] as const) {
+      let g = createEmptyFlowGraph(`splice-${opId}`, 'rules')
+      g.name = `Splice ${opId}`
+      g = updateNode(
+        g,
+        'r0:trigger',
+        (n) =>
+          n.kind === 'trigger'
+            ? {
+                ...n,
+                events: [
+                  {
+                    kind: 'value_change',
+                    attrs: { doc: DOC, property: PROP_STATUS },
+                    event: 'changed',
+                  },
+                ],
+              }
+            : n,
+        values,
+      )
+      const act = must(addNodeToLane(g, 0, 'set', { values }))
+      g = updateNode(
+        act.graph,
+        act.nodeId,
+        (n) =>
+          n.kind === 'set'
+            ? {
+                ...n,
+                target: { doc: DOC, property: PROP_STATUS },
+                value: {
+                  kind: 'ref',
+                  ref: {
+                    kind: 'page_value',
+                    attrs: { doc: DOC, property: PROP_STATUS },
+                  },
+                },
+              }
+            : n,
+        values,
+      )
+      const edge = must(
+        g.edges.find((e) => e.kind === 'data' && e.toNodeId === act.nodeId),
+      )
+      const steps = insertableStepsBetween(g, edge.id, values)
+      expect(steps.some((s) => s.id === 'cond:is_empty')).toBe(false)
+      const step = must(steps.find((s) => s.id === opId))
+      const spliced = must(insertStepOnEdge(g, edge.id, step, values))
+      const compiled = compileFlowToRules(spliced.graph)
+      assertAllDraftXmlCanonical(compiled)
+      expect(analyzeWithPageHandles(compiled).problems).toEqual([])
+      expect(
+        compileFlowToRules(decompileRulesToFlow(compiled, values)),
+      ).toEqual(compiled)
+    }
+
+    // 2. Splice `length` on `#Status : string` -> `Set #Progress : integer`
+    let gLen = createEmptyFlowGraph('splice-len', 'rules')
+    gLen.name = 'String length'
+    gLen = updateNode(
+      gLen,
+      'r0:trigger',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      values,
+    )
+    const setLen = must(addNodeToLane(gLen, 0, 'set', { values }))
+    gLen = updateNode(
+      setLen.graph,
+      setLen.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { doc: DOC, property: PROP_PROGRESS },
+              value: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                },
+              },
+            }
+          : n,
+      values,
+    )
+    const lenEdge = must(
+      gLen.edges.find((e) => e.kind === 'data' && e.toNodeId === setLen.nodeId),
+    )
+    const lenSteps = insertableStepsBetween(gLen, lenEdge.id, values)
+    expect(lenSteps.map((s) => s.id)).toEqual(['str:length'])
+    const splicedLen = must(
+      insertStepOnEdge(gLen, lenEdge.id, lenSteps[0], values),
+    )
+    const compiledLen = compileFlowToRules(splicedLen.graph)
+    assertAllDraftXmlCanonical(compiledLen)
+    expect(analyzeWithPageHandles(compiledLen).problems).toEqual([])
+    expect(
+      compileFlowToRules(decompileRulesToFlow(compiledLen, values)),
+    ).toEqual(compiledLen)
+
+    // 3. Splice `math:clamp` and `math:add` on `#Confidence : integer` -> `Set #Progress : integer`
+    for (const opId of [
+      'math:add',
+      'math:round',
+      'math:abs',
+      'math:clamp',
+    ] as const) {
+      let gm = createEmptyFlowGraph(`splice-${opId}`, 'rules')
+      gm.name = `Splice ${opId}`
+      gm = updateNode(
+        gm,
+        'r0:trigger',
+        (n) =>
+          n.kind === 'trigger'
+            ? {
+                ...n,
+                events: [
+                  {
+                    kind: 'value_change',
+                    attrs: { doc: DOC, property: PROP_CONFIDENCE },
+                    event: 'changed',
+                  },
+                ],
+              }
+            : n,
+        values,
+      )
+      const setM = must(addNodeToLane(gm, 0, 'set', { values }))
+      gm = updateNode(
+        setM.graph,
+        setM.nodeId,
+        (n) =>
+          n.kind === 'set'
+            ? {
+                ...n,
+                target: { doc: DOC, property: PROP_PROGRESS },
+                value: {
+                  kind: 'ref',
+                  ref: {
+                    kind: 'page_value',
+                    attrs: { doc: DOC, property: PROP_CONFIDENCE },
+                  },
+                },
+              }
+            : n,
+        values,
+      )
+      const mEdge = must(
+        gm.edges.find((e) => e.kind === 'data' && e.toNodeId === setM.nodeId),
+      )
+      const mSteps = insertableStepsBetween(gm, mEdge.id, values)
+      const step = must(mSteps.find((s) => s.id === opId))
+      const spliced = must(insertStepOnEdge(gm, mEdge.id, step, values))
+      const compiled = compileFlowToRules(spliced.graph)
+      assertAllDraftXmlCanonical(compiled)
+      expect(analyzeWithPageHandles(compiled).problems).toEqual([])
+      expect(
+        compileFlowToRules(decompileRulesToFlow(compiled, values)),
+      ).toEqual(compiled)
+    }
+  })
+
+  it('round-trips shared multi-trigger branches AND independent exclusive branches with real Rust WASM (FR-AUTO-236)', () => {
+    const values = pageExpressionValues()
+
+    // 1. Shared branch: 2 triggers (#Status changed + #Progress changed) converging onto one Action
+    let shared = createEmptyFlowGraph('shared-branch', 'rules')
+    shared.name = 'Shared trigger branch'
+    shared = updateNode(
+      shared,
+      'r0:trigger',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      values,
+    )
+    shared = must(
+      addTriggerToBranch(shared, 0, {
+        event: {
+          kind: 'value_change',
+          attrs: { doc: DOC, property: PROP_PROGRESS },
+          event: 'changed',
+        },
+        values,
+      }),
+    ).graph
+    const act = must(addNodeToLane(shared, 0, 'set', { values }))
+    shared = updateNode(
+      act.graph,
+      act.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { doc: DOC, property: PROP_TOTAL },
+              value: { kind: 'literal', valueType: 'float', value: 42 },
+            }
+          : n,
+      values,
+    )
+
+    const compiledShared = compileFlowToRules(shared)
+    assertAllDraftXmlCanonical(compiledShared)
+    expect(compiledShared.rules).toHaveLength(1)
+    expect(analyzeWithPageHandles(compiledShared).problems).toEqual([])
+
+    // Decompiles back into 2 separate converging Trigger blocks!
+    const restoredShared = decompileRulesToFlow(compiledShared, values)
+    expect(restoredShared.lanes).toHaveLength(1)
+    expect(restoredShared.lanes[0].triggerNodeIds).toEqual([
+      'r0:trigger',
+      'r0:trigger:1',
+    ])
+    expect(reachingTriggers(restoredShared, 'r0:act:0')).toHaveLength(2)
+    expect(compileFlowToRules(restoredShared)).toEqual(compiledShared)
+
+    // 2. Two independent unshared branches in ONE automation, EACH using its own `old(...)` trigger output!
+    let split = createEmptyFlowGraph('two-branches', 'rules')
+    split.name = 'Independent trigger branches'
+    split = updateNode(
+      split,
+      'r0:trigger',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      values,
+    )
+    const b0Act = must(addNodeToLane(split, 0, 'append', { values }))
+    split = updateNode(
+      b0Act.graph,
+      b0Act.nodeId,
+      (n) =>
+        n.kind === 'append'
+          ? {
+              ...n,
+              target: { doc: DOC, property: PROP_TAGS },
+              value: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                  of: 'old',
+                },
+              },
+            }
+          : n,
+      values,
+    )
+    const branch2 = must(addTriggerBranch(split, values))
+    split = updateNode(
+      branch2.graph,
+      branch2.triggerNodeId,
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_PROGRESS },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      values,
+    )
+    const b1Act = must(addNodeToLane(split, 1, 'set', { values }))
+    split = updateNode(
+      b1Act.graph,
+      b1Act.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { doc: DOC, property: PROP_TOTAL },
+              value: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: PROP_PROGRESS },
+                  of: 'old',
+                },
+              },
+            }
+          : n,
+      values,
+    )
+
+    const compiledSplit = compileFlowToRules(split)
+    assertAllDraftXmlCanonical(compiledSplit)
+    expect(compiledSplit.rules).toHaveLength(2)
+    expect(analyzeWithPageHandles(compiledSplit).problems).toEqual([])
+    const restoredSplit = decompileRulesToFlow(compiledSplit, values)
+    expect(restoredSplit.lanes).toHaveLength(2)
+    expect(reachingTriggers(restoredSplit, 'r0:act:0')).toHaveLength(1)
+    expect(reachingTriggers(restoredSplit, 'r1:act:0')).toHaveLength(1)
+    expect(compileFlowToRules(restoredSplit)).toEqual(compiledSplit)
+  })
+
+  it('round-trips value trigger, atomic conditions + AND gate, typed literals, and passes Rust WASM analysis with ui coords', () => {
     let g = createEmptyFlowGraph('auto-1', 'rules')
     g.name = 'Close when done'
     g = updateNode(g, 'r0:trigger', (n) =>
@@ -170,49 +819,42 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
           }
         : n,
     )
-    const c1 = must(addNodeToLane(g, 0, 'condition'))
-    g = updateNode(c1.graph, c1.nodeId, (n) =>
-      n.kind === 'condition'
-        ? {
-            ...n,
-            group: {
-              combinator: 'and',
-              rows: [
-                {
-                  kind: 'compare',
-                  id: 'row-0',
-                  left: {
-                    kind: 'ref',
-                    ref: {
-                      kind: 'page_value',
-                      attrs: { doc: DOC, property: PROP_STATUS },
-                    },
-                  },
-                  operator: 'eq',
-                  right: {
-                    kind: 'literal',
-                    valueType: 'string',
-                    value: 'Done',
-                  },
-                },
-                {
-                  kind: 'compare',
-                  id: 'row-1',
-                  left: {
-                    kind: 'ref',
-                    ref: {
-                      kind: 'page_value',
-                      attrs: { doc: DOC, property: PROP_PROGRESS },
-                    },
-                  },
-                  operator: 'lt',
-                  right: { kind: 'literal', valueType: 'integer', value: 100 },
-                },
-              ],
+    const c1 = must(
+      addConditionToLane(g, 0, {
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: {
+            kind: 'ref',
+            ref: {
+              kind: 'page_value',
+              attrs: { doc: DOC, property: PROP_STATUS },
             },
-          }
-        : n,
+          },
+          operator: 'eq',
+          right: { kind: 'literal', valueType: 'string', value: 'Done' },
+        },
+      }),
     )
+    const c2 = must(
+      addConditionToLane(c1.graph, 0, {
+        row: {
+          kind: 'compare',
+          id: 'row-0',
+          left: {
+            kind: 'ref',
+            ref: {
+              kind: 'page_value',
+              attrs: { doc: DOC, property: PROP_PROGRESS },
+            },
+          },
+          operator: 'lt',
+          right: { kind: 'literal', valueType: 'integer', value: 100 },
+        },
+      }),
+    )
+    g = c2.graph
+
     const a1 = must(addNodeToLane(g, 0, 'set'))
     g = updateNode(a1.graph, a1.nodeId, (n) =>
       n.kind === 'set'
@@ -259,19 +901,16 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
     const compiled = compileFlowToRules(g)
     assertAllDraftXmlCanonical(compiled)
 
-    // Real Rust WASM analyzes the compiled shape-2 automation (WITH ui) cleanly!
     const reportWithUi = analyzeWithPageHandles(compiled)
     expect(reportWithUi.unread).toBeUndefined()
     expect(reportWithUi.problems).toEqual([])
     expect(reportWithUi.analysis?.runs_offline).toBe(true)
 
-    // Identical analysis after Tidy removes `ui` (`FR-AUTO-043`, `FR-AUTO-231`)!
     const tidied = compileFlowToRules(tidyFlowLayout(g))
     expect(tidied.ui).toBeUndefined()
     const reportNoUi = analyzeWithPageHandles(tidied)
     expect(reportNoUi.analysis).toEqual(reportWithUi.analysis)
 
-    // Stored automation round-trip preserves `ui` and recompiles identically!
     const stored = automationFromRulesDraft(compiled)
     const restoredDraft = rulesDraftFromAutomation('auto-1', stored)
     expect(restoredDraft.ui).toEqual({
@@ -460,9 +1099,9 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
       const compiled = compileFlowToRules(g)
       assertAllDraftXmlCanonical(compiled)
 
-      // Decompiling extracts BOTH chained transforms (Filter Rows -> Column Aggregate) with data-flow edge!
       const restored = decompileRulesToFlow(compiled)
       expect(restored.lanes[0].transformNodeIds).toHaveLength(2)
+      expect(restored.lanes[0].valueSourceNodeIds).toHaveLength(1)
       expect(
         restored.edges.some(
           (e) => e.kind === 'data' && e.toNodeId === 'r0:act:0',
@@ -493,7 +1132,6 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
         : n,
     )
 
-    // 1. Plugin Call action (`as: "msg"`)
     const call = must(addNodeToLane(g, 0, 'call'))
     g = updateNode(call.graph, call.nodeId, (n) =>
       n.kind === 'call'
@@ -516,7 +1154,6 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
         : n,
     )
 
-    // 2. Visual Template referencing page value + call result field (`FR-AUTO-216`)
     const tplSet = must(addNodeToLane(g, 0, 'set'))
     g = updateNode(tplSet.graph, tplSet.nodeId, (n) =>
       n.kind === 'set'
@@ -546,7 +1183,6 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
         : n,
     )
 
-    // 3. If / Else conditional value (avoids FR-AUTO-198)
     const condSet = must(addNodeToLane(g, 0, 'set'))
     g = updateNode(condSet.graph, condSet.nodeId, (n) =>
       n.kind === 'set'
@@ -584,7 +1220,6 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
         : n,
     )
 
-    // 4. Clear value `()`
     const clearSet = must(addNodeToLane(g, 0, 'set'))
     g = updateNode(clearSet.graph, clearSet.nodeId, (n) =>
       n.kind === 'set'
@@ -596,7 +1231,6 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
         : n,
     )
 
-    // 5. For-Each over checklist setting `item.checked = true`
     const loop = must(addNodeToLane(g, 0, 'for_each'))
     g = updateNode(loop.graph, loop.nodeId, (n) =>
       n.kind === 'for_each'
@@ -637,7 +1271,6 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
       value: expect.stringContaining('<template>Posted '),
     })
 
-    // Round-trip through stored JSON (`automationFromRulesDraft` -> `rulesDraftFromAutomation`) + decompile!
     const stored = automationFromRulesDraft(compiled)
     const backDraft = rulesDraftFromAutomation('rich-1', stored)
     const rehydrated = decompileRulesToFlow(backDraft)
@@ -649,9 +1282,9 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
     expect(compileFlowToRules(rehydrated)).toEqual(compiled)
   })
 
-  it('preserves arbitrary hand-written Rhai losslessly via Expression fallback, and handles Formula mode', () => {
+  it('preserves arbitrary multi-statement hand-written Rhai losslessly via Expression fallback, and handles Formula mode', () => {
     const customXml = `<expression v="1">let x = <value doc="${DOC}" property="${PROP_PROGRESS}"/> * 2; x + 1</expression>`
-    const customCondXml = `<expression v="1">(<value doc="${DOC}" property="${PROP_PROGRESS}"/> % 2) == 0 &amp;&amp; (<value doc="${DOC}" property="${PROP_STATUS}"/> == &quot;A&quot; || <value doc="${DOC}" property="${PROP_STATUS}"/> == &quot;B&quot;)</expression>`
+    const customCondXml = `<expression v="1">let rem = <value doc="${DOC}" property="${PROP_PROGRESS}"/> % 2; rem == 0</expression>`
     const draft: RulesDraft = {
       id: 'custom-1',
       name: 'Handwritten Rhai',
@@ -678,9 +1311,18 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
     if (actNode?.kind === 'set') {
       expect(actNode.value).toEqual({ kind: 'expr', xml: customXml })
     }
+    const condNode = graph.nodes['r0:cond:0']
+    expect(condNode?.kind).toBe('condition')
+    if (condNode?.kind === 'condition') {
+      expect(condNode.row).toEqual({
+        kind: 'expr',
+        id: 'row-0',
+        xml: customCondXml,
+      })
+    }
     expect(compileFlowToRules(graph)).toEqual(draft)
 
-    // Formula mode round-trip (`on: ''`, assignments only)
+    // Formula mode round-trip (`on: ''`, assignments only, ValueSource materialized!)
     const formulaDraft: RulesDraft = {
       id: 'formula-1',
       name: 'Auto total',
@@ -704,9 +1346,9 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
     ])
     expect(formulaGraph.mode).toBe('formula')
     expect(formulaGraph.nodes['r0:trigger']?.kind).toBe('formula_source')
+    expect(formulaGraph.lanes[0].valueSourceNodeIds).toHaveLength(1)
     expect(compileFlowToRules(formulaGraph)).toEqual(formulaDraft)
 
-    // Empty template produces canonical `<expression v="1"><template/></expression>`
     const emptyTplXml = compileSlotToXml(
       { kind: 'template', segments: [] },
       formulaGraph,
@@ -803,12 +1445,11 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
     assertAllDraftXmlCanonical(compiled)
     const restored = decompileRulesToFlow(compiled)
     expect(restored.lanes[0].transformNodeIds).toHaveLength(2)
+    expect(restored.lanes[0].valueSourceNodeIds).toHaveLength(2)
     expect(compileFlowToRules(restored)).toEqual(compiled)
   })
 
   it('compiles checklist field aggregations via .map(), binary math, templates in code, rawXml Plugin Calls, and list_contains cleanly in WASM', () => {
-    // 1. Checklist field aggregation (`#Tasks.map(|entry| entry.label).join(", ")` & `checked` count)
-    // passes real Rust WASM `analyzeAutomation` with 0 problems and round-trips to `column_aggregate`.
     let g = createEmptyFlowGraph('chk-agg', 'rules')
     g.name = 'Checklist summary'
     g = updateNode(g, 'r0:trigger', (n) =>
@@ -921,8 +1562,6 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
     ).toBe(true)
     expect(compileFlowToRules(restored)).toEqual(compiled)
 
-    // 2. Templates inside code context (If/Else with backtick, `${x}`, `\r`, leading `\n`, `\` before pill,
-    // AND an `expr` slot holding a `<template>` doc) compile cleanly and pass real Rust WASM analysis!
     let tplGraph = createEmptyFlowGraph('tpl-code', 'rules')
     tplGraph.name = 'Escaped template in If/Else'
     tplGraph = updateNode(tplGraph, 'r0:trigger', (n) =>
@@ -993,10 +1632,8 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
     )
     const tplCompiled = compileFlowToRules(tplGraph)
     assertAllDraftXmlCanonical(tplCompiled)
-    const tplReport = analyzeWithPageHandles(tplCompiled)
-    expect(tplReport.problems).toEqual([])
+    expect(analyzeWithPageHandles(tplCompiled).problems).toEqual([])
 
-    // 3. Plugin Call with `rawXml` set alongside `pluginAlias`/`functionName` preserves `rawXml`!
     let callGraph = createEmptyFlowGraph('call-raw', 'rules')
     callGraph.name = 'Custom call expr'
     const callNode = must(addNodeToLane(callGraph, 0, 'call'))
@@ -1020,7 +1657,6 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
       as: 'res',
     })
 
-    // 4. `#Tags.contains("urgent")` decompiles to `list_contains` (not `contains`) when `values` knows Tags is a list!
     const tagsVar: PageVariable = {
       key: 'prop:tags',
       label: 'Tags',
@@ -1073,10 +1709,9 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
     const condNode = decompiledList.nodes['r0:cond:0']
     expect(condNode?.kind).toBe('condition')
     if (condNode?.kind === 'condition') {
-      const row = condNode.group.rows[0]
-      expect(row?.kind).toBe('compare')
-      if (row?.kind === 'compare') {
-        expect(row.operator).toBe('list_contains')
+      expect(condNode.row.kind).toBe('compare')
+      if (condNode.row.kind === 'compare') {
+        expect(condNode.row.operator).toBe('list_contains')
       }
     }
     expect(
@@ -1358,11 +1993,12 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
         : n,
     )
 
-    // 1. Canonical XML compilation + lossless Flow Canvas decompile round-trip.
+    // 1. Canonical XML compilation + lossless Flow Canvas v2 decompile round-trip.
     const compiled = compileFlowToRules(g)
     assertAllDraftXmlCanonical(compiled)
     const rehydrated = decompileRulesToFlow(compiled)
     expect(rehydrated.lanes[0].transformNodeIds).toHaveLength(1)
+    expect(rehydrated.lanes[0].valueSourceNodeIds).toHaveLength(1)
     expect(compileFlowToRules(rehydrated)).toEqual(compiled)
 
     // 2. Native Rust CRDT handle resolution + display labels + WASM analysis (zero sidecar).
@@ -1428,5 +2064,87 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
     )
     expect(parseAutomationRuns(page.takeAutomationRuns())).toEqual([])
     expect(parseSnapshot(page).properties.Total).toEqual(integer(100))
+  })
+
+  it('calm new-flow onboarding hides incomplete notices before Save while surfacing real semantic WASM & shared-trigger errors immediately', () => {
+    const values = pageExpressionValues()
+
+    // 1. Brand-new empty flow -> Rust WASM reports missing name & action, both suppressed before Save!
+    const fresh = createEmptyFlowGraph('new-calm', 'rules')
+    const freshWasm = analyzeWithPageHandles(compileFlowToRules(fresh))
+    const combinedFresh = [...freshWasm.problems, ...graphProblems(fresh)]
+    expect(combinedFresh.length).toBeGreaterThan(0)
+    expect(
+      visibleFlowProblems(combinedFresh, { isNew: true, saveAttempted: false }),
+    ).toEqual([])
+    expect(
+      visibleFlowProblems(combinedFresh, { isNew: true, saveAttempted: true })
+        .length,
+    ).toBeGreaterThan(0)
+
+    // 2. Adding an unconfigured Condition on a new flow stays calm until Save is attempted
+    const withEmptyCond = must(addConditionToLane(fresh, 0, { values }))
+    const condCombined = [
+      ...analyzeWithPageHandles(compileFlowToRules(withEmptyCond.graph))
+        .problems,
+      ...graphProblems(withEmptyCond.graph),
+    ]
+    expect(
+      visibleFlowProblems(condCombined, { isNew: true, saveAttempted: false }),
+    ).toEqual([])
+    expect(
+      visibleFlowProblems(condCombined, {
+        isNew: true,
+        saveAttempted: true,
+      }).some((p) => p.nodeId === withEmptyCond.nodeId),
+    ).toBe(true)
+
+    // 3. Real semantic error (type mismatch: assigning string literal to integer #Progress) surfaces IMMEDIATELY!
+    let mismatched = updateNode(
+      fresh,
+      'r0:trigger',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      values,
+    )
+    const badAct = must(addNodeToLane(mismatched, 0, 'set', { values }))
+    mismatched = updateNode(
+      badAct.graph,
+      badAct.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { doc: DOC, property: PROP_PROGRESS },
+              value: {
+                kind: 'literal',
+                valueType: 'string',
+                value: 'not-a-num',
+              },
+            }
+          : n,
+      values,
+    )
+    const mismatchCombined = [
+      ...analyzeWithPageHandles(compileFlowToRules(mismatched)).problems,
+      ...graphProblems(mismatched),
+    ]
+    expect(
+      visibleFlowProblems(mismatchCombined, {
+        isNew: true,
+        saveAttempted: false,
+      }).length,
+    ).toBeGreaterThan(0)
   })
 })

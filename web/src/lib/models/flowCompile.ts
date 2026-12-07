@@ -1,25 +1,29 @@
 /**
- * Compiles a visual `FlowGraph` into canonical shape-2 `RulesDraft`
+ * Compiles a visual `FlowGraph` (v2 data-flow graph with Value Source blocks,
+ * atomic Conditions, nested AND/OR/NOT Logic Gates, Transforms, and
+ * exclusive/shared Trigger branches) into canonical shape-2 `RulesDraft`
  * (`<expression v="1">` XML documents + structured targets + optional `ui`
- * coordinates; DR-0074, DR-0076, FR-AUTO-231, FR-AUTO-232).
+ * coordinates; DR-0074, DR-0076, FR-AUTO-231, FR-AUTO-232, FR-AUTO-236).
  *
  * Emits canonical DR-0074 XML directly (lexicographically sorted attributes,
  * standard XML escaping) so compilation is synchronous, deterministic, and
  * identical to `planrs_richtext::expression::write`.
  */
 import { type ScheduleBlock, scheduleTrigger } from './automations'
-import type {
-  CallNode,
-  ConditionGroup,
-  ConditionRow,
-  FlowGraph,
-  FlowNode,
-  ForEachNode,
-  SlotValue,
-  TemplateSegment,
-  TransformConfig,
-  TriggerEvent,
-  ValueRef,
+import {
+  type CallNode,
+  type ConditionGroup,
+  type ConditionRow,
+  type FlowGraph,
+  type FlowNode,
+  type ForEachNode,
+  laneConditionEntries,
+  type SlotValue,
+  type TemplateSegment,
+  type TransformConfig,
+  type TriggerEvent,
+  type TriggerNode,
+  type ValueRef,
 } from './flowGraph'
 import {
   type RuleActionDraft,
@@ -357,14 +361,14 @@ function compileTriggerEvent(event: TriggerEvent): string {
   return out
 }
 
-/** Compiles a Trigger node's events into a canonical rule header XML document. */
+/** Compiles Trigger event(s) into a canonical rule header XML document. */
 export function compileHeaderToXml(events: readonly TriggerEvent[]): string {
   const parts = events.map(compileTriggerEvent).filter((part) => part !== '')
   return wrapCodeXml(parts.join(', '))
 }
 
 // ---------------------------------------------------------------------------
-// ValueRef, Transform, Condition, Template, and SlotValue compilation
+// ValueRef, Transform, Condition, Logic Gate, Template, and SlotValue compilation
 // ---------------------------------------------------------------------------
 
 interface CompileCtx {
@@ -456,8 +460,6 @@ function compileTransformInner(
       let base = src
       if (config.column) base += `.${columnTag(config.column)}`
       else if (config.field) {
-        // Checklist fields (`checked`, `label`) live on entry records: map each entry's
-        // field into a scalar list before aggregating so it passes current & Stage 3 WASM.
         base += `.map(|entry| entry.${escapeXmlText(config.field)})`
       }
       if (config.op === 'percentile') {
@@ -491,6 +493,12 @@ function compileTransformInner(
       ) {
         return `${left}.${config.op}()`
       }
+      if (config.op === 'clamp') {
+        const min = config.min ? compileSlotInner(config.min, ctx) : ''
+        const max = config.max ? compileSlotInner(config.max, ctx) : ''
+        if (!min || !max) return ''
+        return `clamp(${left}, ${min}, ${max})`
+      }
       const right = config.right ? compileSlotInner(config.right, ctx) : ''
       if (!right) return ''
       const op =
@@ -515,6 +523,11 @@ function compileTransformInner(
       if (config.op === 'add_days') return `(${base} + ${amt} * time.day)`
       if (config.op === 'sub_days') return `(${base} - ${amt} * time.day)`
       return `(${base} + ${amt} * time.hour)`
+    }
+    case 'string_op': {
+      const input = compileSlotInner(config.input, ctx)
+      if (!input) return ''
+      return `${input}.${config.op}()`
     }
   }
 }
@@ -565,20 +578,7 @@ function compileConditionRowInner(row: ConditionRow, ctx: CompileCtx): string {
   }
 }
 
-function compileConditionGroupInner(
-  group: ConditionGroup,
-  ctx: CompileCtx,
-): string {
-  const parts = group.rows
-    .map((row) => compileConditionRowInner(row, ctx))
-    .filter((p) => p !== '')
-  if (parts.length === 0) return ''
-  if (parts.length === 1) return parts[0]
-  const joiner = group.combinator === 'or' ? ' || ' : ' &amp;&amp; '
-  return parts.join(joiner)
-}
-
-/** Compiles a `ConditionGroup` strictly: returns `''` if empty or if ANY row is incomplete. */
+/** Compiles a `ConditionGroup` strictly (used by `filter_rows` and `If / Else` slots). */
 function compileConditionGroupStrict(
   group: ConditionGroup,
   ctx: CompileCtx,
@@ -593,6 +593,62 @@ function compileConditionGroupStrict(
   if (parts.length === 1) return parts[0]
   const joiner = group.combinator === 'or' ? ' || ' : ' &amp;&amp; '
   return parts.join(joiner)
+}
+
+/**
+ * Compiles an atomic `ConditionNode` or nested `LogicGateNode` (`AND`/`OR`/`NOT`)
+ * boolean tree into clean, minimal-parentheses Rhai XML inner content.
+ */
+function compileBoolNodeInner(
+  nodeId: string,
+  ctx: CompileCtx,
+  parentOp: 'and' | 'or' | 'not' | null,
+  visited: Set<string>,
+): string {
+  if (visited.has(nodeId)) return ''
+  const node = ctx.graph.nodes[nodeId]
+  if (!node) return ''
+
+  if (node.kind === 'condition') {
+    const compiled = compileConditionRowInner(node.row, ctx)
+    if (!compiled) return ''
+    if (
+      node.row.kind === 'expr' &&
+      parentOp !== null &&
+      parentOp !== 'not' &&
+      (compiled.includes('&amp;&amp;') || compiled.includes('||'))
+    ) {
+      return `(${compiled})`
+    }
+    return compiled
+  }
+
+  if (node.kind === 'logic_gate') {
+    const nextVisited = new Set(visited)
+    nextVisited.add(nodeId)
+    if (node.op === 'not') {
+      const childId = node.inputs[0]
+      if (!childId) return ''
+      const inner = compileBoolNodeInner(childId, ctx, 'not', nextVisited)
+      if (!inner) return ''
+      return `!(${inner})`
+    }
+    const parts = node.inputs
+      .map((childId) =>
+        compileBoolNodeInner(childId, ctx, node.op, nextVisited),
+      )
+      .filter((p) => p !== '')
+    if (parts.length === 0) return ''
+    if (parts.length === 1) return parts[0]
+    if (node.op === 'and') {
+      const joined = parts.join(' &amp;&amp; ')
+      return parentOp === 'or' ? `(${joined})` : joined
+    }
+    const joined = parts.join(' || ')
+    return parentOp === 'and' ? `(${joined})` : joined
+  }
+
+  return ''
 }
 
 function compileTemplateSegment(seg: TemplateSegment, ctx: CompileCtx): string {
@@ -641,8 +697,6 @@ function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
     case 'ref':
       return compileValueRefInner(slot.ref, ctx)
     case 'template': {
-      // Inside a code context (e.g. If/Else, Call arg, Condition), compile template
-      // as a Rhai backtick string with full `document.rs:template_text` escaping.
       const merged: TemplateSegment[] = []
       for (const seg of slot.segments) {
         const prev = merged[merged.length - 1]
@@ -753,27 +807,35 @@ function compileActionNode(
  */
 export function compileFlowToRules(graph: FlowGraph): RulesDraft {
   const rules: RuleDraft[] = graph.lanes.map((lane) => {
-    const triggerNode = graph.nodes[lane.triggerNodeId]
-    const on =
-      lane.isFormula || triggerNode?.kind !== 'trigger'
-        ? ''
-        : compileHeaderToXml(triggerNode.events)
+    let on = ''
+    if (!lane.isFormula) {
+      const triggerIds =
+        lane.triggerNodeIds.length > 0
+          ? lane.triggerNodeIds
+          : [lane.triggerNodeId]
+      const allEvents: TriggerEvent[] = []
+      for (const tid of triggerIds) {
+        const tn = graph.nodes[tid]
+        if (tn?.kind === 'trigger') {
+          allEvents.push(...(tn as TriggerNode).events)
+        }
+      }
+      on = compileHeaderToXml(allEvents)
+    }
 
     const ctx: CompileCtx = {
       graph,
       laneIndex: lane.index,
       visited: new Set(),
     }
-    const conditions = lane.conditionNodeIds
-      .map((cid) => graph.nodes[cid])
-      .filter((n): n is FlowNode => Boolean(n) && n.kind === 'condition')
-      .map((n) => {
-        if (n.kind !== 'condition') return ''
-        if (n.group.rows.length === 1 && n.group.rows[0].kind === 'expr') {
-          return n.group.rows[0].xml
-        }
-        return wrapCodeXml(compileConditionGroupInner(n.group, ctx))
-      })
+    const conditionEntries = laneConditionEntries(graph, lane)
+    const conditions = conditionEntries.map((entryId) => {
+      const node = graph.nodes[entryId]
+      if (node?.kind === 'condition' && node.row.kind === 'expr') {
+        return node.row.xml
+      }
+      return wrapCodeXml(compileBoolNodeInner(entryId, ctx, null, new Set()))
+    })
 
     const actions = lane.actionNodeIds
       .map((aid) => graph.nodes[aid])

@@ -1,12 +1,12 @@
 /**
- * Decompiles a stored shape-2 `RulesDraft` into an interactive visual
- * `FlowGraph` (DR-0076, FR-AUTO-231, FR-AUTO-232).
+ * Decompiles a stored shape-2 `RulesDraft` into an interactive Flow Data-Graph
+ * v2 `FlowGraph` with left-side `ValueSourceNode` blocks, atomic single-predicate
+ * `ConditionNode` blocks, explicit `AND`/`OR`/`NOT` `LogicGateNode` trees,
+ * converging multi-trigger shared branches, chained Transform blocks, For-Each
+ * loops, Actions, and Plugin Calls (DR-0076, FR-AUTO-229–FR-AUTO-236).
  *
- * Recognizes structured triggers (value/column changes & schedules), conditions,
- * Stage 3 `.filter()` / `.#Col.<agg>()` pipelines, templates, If/Else values,
- * Clear `()`, literals, For-Each loops, and Plugin Calls — and falls back
- * losslessly to raw `expr` mode (`ExpressionDocumentField`) for arbitrary
- * hand-written Rhai.
+ * Preserves arbitrary hand-written Rhai losslessly in `expr` mode and retains
+ * persisted manual `ui.nodes` coordinates across reload.
  */
 import type { PluginCatalog } from '@/lib/api/plugins'
 import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
@@ -22,15 +22,20 @@ import {
   type ConditionRow,
   computeTransformOutputType,
   conditionNodeId,
+  createEmptyConditionRow,
   type FlowGraph,
   type FlowLane,
   type FlowNode,
   type ForEachNode,
   finalizeGraph,
   findVariableByAttrs,
+  type LogicGateNode,
+  type LogicGateOp,
+  logicGateNodeId,
   loopBodyNodeId,
   type MathOp,
   type SlotValue,
+  type StringOp,
   type TemplateSegment,
   type TransformConfig,
   type TransformNode,
@@ -256,40 +261,41 @@ function unmaskToPieces(
   return out
 }
 
+function isSingleBalancedParens(text: string): boolean {
+  const s = text.trim()
+  if (s.length <= 2 || !s.startsWith('(') || !s.endsWith(')')) return false
+  let depth = 0
+  let inStr: string | null = null
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i]
+    if (inStr) {
+      if (ch === '\\') i += 1
+      else if (ch === inStr) inStr = null
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      inStr = ch
+      continue
+    }
+    if (ch === '(') depth += 1
+    else if (ch === ')') {
+      depth -= 1
+      if (depth === 0 && i < s.length - 1) return false
+    }
+  }
+  return depth === 0
+}
+
 /** Strips redundant balanced outer parentheses `( ... )`, preserving unit `()`. */
 function stripOuterParens(text: string): string {
   let s = text.trim()
-  while (s.length > 2 && s.startsWith('(') && s.endsWith(')')) {
-    let depth = 0
-    let inStr: string | null = null
-    let wrapsAll = true
-    for (let i = 0; i < s.length; i += 1) {
-      const ch = s[i]
-      if (inStr) {
-        if (ch === '\\') i += 1
-        else if (ch === inStr) inStr = null
-        continue
-      }
-      if (ch === '"' || ch === "'" || ch === '`') {
-        inStr = ch
-        continue
-      }
-      if (ch === '(') depth += 1
-      else if (ch === ')') {
-        depth -= 1
-        if (depth === 0 && i < s.length - 1) {
-          wrapsAll = false
-          break
-        }
-      }
-    }
-    if (!wrapsAll || depth !== 0) break
+  while (isSingleBalancedParens(s)) {
     s = s.slice(1, -1).trim()
   }
   return s
 }
 
-/** Splits `text` on a top-level delimiter (outside quotes, parens, brackets, braces, pipes). */
+/** Splits `text` on a top-level delimiter (outside quotes, parens, brackets, braces). */
 function splitTopLevel(text: string, delimiter: string): string[] {
   const parts: string[] = []
   let start = 0
@@ -488,11 +494,13 @@ export function decompileHeader(xml: string): TriggerEvent[] {
 }
 
 // ---------------------------------------------------------------------------
-// Expression / Pipeline / Condition / Slot decompilation
+// Expression / Pipeline / Boolean Tree / Slot decompilation
 // ---------------------------------------------------------------------------
 
 interface DecompileLaneCtx {
   laneIndex: number
+  conditions: ConditionNode[]
+  logicGates: LogicGateNode[]
   transforms: TransformNode[]
   transformByKey: Map<string, string>
   callAliases: Set<string>
@@ -520,6 +528,8 @@ const AGG_METHODS = new Set<AggregateOp>([
   'any',
 ])
 
+const STRING_METHODS = new Set<StringOp>(['trim', 'lower', 'upper', 'length'])
+
 function registerTransform(
   config: TransformConfig,
   key: string,
@@ -543,7 +553,7 @@ function registerTransform(
   return { kind: 'transform_output', nodeId: id }
 }
 
-/** Tries to parse a direct `ValueRef` (including Stage 3 `#Table.#Col` or chained `.filter()`/`.<agg>()`). */
+/** Tries to parse a direct `ValueRef` (including Stage 3 `#Table.#Col`, `.filter()`, `.<agg>()`, `string_op`, `math`/`clamp`, `date_calc`). */
 function tryParseValueRef(
   rawText: string,
   nodes: readonly XmlPiece[],
@@ -603,6 +613,25 @@ function tryParseValueRef(
     }
   }
 
+  // Math clamp function call: `clamp(left, min, max)`
+  const clampMatch = /^clamp\(([\s\S]+)\)$/.exec(s)
+  if (clampMatch) {
+    const args = splitTopLevel(clampMatch[1], ',')
+    if (args.length === 3 && args.every((a) => a !== '')) {
+      return registerTransform(
+        {
+          kind: 'math',
+          op: 'clamp',
+          left: parseSlotMasked(args[0], nodes, ctx),
+          min: parseSlotMasked(args[1], nodes, ctx),
+          max: parseSlotMasked(args[2], nodes, ctx),
+        },
+        `math:${s}`,
+        ctx,
+      )
+    }
+  }
+
   // Date calc: `time.since(<base>)`
   const sinceMatch = /^time\.since\(([\s\S]+)\)$/.exec(s)
   if (sinceMatch) {
@@ -621,6 +650,18 @@ function tryParseValueRef(
   const methodSplit = splitTrailingMethodCall(s)
   if (methodSplit) {
     const { receiver, method, argsText } = methodSplit
+    // Unary text transforms: `.trim()`, `.lower()`, `.upper()`, `.length()`
+    if (STRING_METHODS.has(method as StringOp) && argsText.trim() === '') {
+      return registerTransform(
+        {
+          kind: 'string_op',
+          op: method as StringOp,
+          input: parseSlotMasked(receiver, nodes, ctx),
+        },
+        `str:${s}`,
+        ctx,
+      )
+    }
     // Unary math: `.round()`, `.floor()`, `.ceil()`, `.abs()`
     if (
       (method === 'round' ||
@@ -638,6 +679,23 @@ function tryParseValueRef(
         `math:${s}`,
         ctx,
       )
+    }
+    // Method-form clamp: `<receiver>.clamp(min, max)`
+    if (method === 'clamp') {
+      const args = splitTopLevel(argsText, ',')
+      if (args.length === 2 && args[0] !== '' && args[1] !== '') {
+        return registerTransform(
+          {
+            kind: 'math',
+            op: 'clamp',
+            left: parseSlotMasked(receiver, nodes, ctx),
+            min: parseSlotMasked(args[0], nodes, ctx),
+            max: parseSlotMasked(args[1], nodes, ctx),
+          },
+          `math:${s}`,
+          ctx,
+        )
+      }
     }
     // Date format: `<base>.format("...")`
     if (method === 'format') {
@@ -711,7 +769,6 @@ function tryParseValueRef(
           }
         }
       } else {
-        // Parse optional trailing `.map(|entry| entry.<field|col>)` or `.column`/`.field` on receiver!
         let listReceiver = receiver
         let column: string | undefined
         let field: string | undefined
@@ -923,7 +980,6 @@ function splitTrailingMethodCall(
   text: string,
 ): { receiver: string; method: string; argsText: string } | null {
   if (!text.endsWith(')')) return null
-  // Find matching '(' for the trailing ')'
   let depth = 0
   let inStr: string | null = null
   let openParen = -1
@@ -1022,7 +1078,6 @@ function parseConditionalValue(
   ctx: DecompileLaneCtx,
 ): SlotValue | null {
   if (!s.startsWith('if ')) return null
-  // Locate top-level `{ ... } else { ... }`
   let paren = 0
   let inStr: string | null = null
   let firstOpen = -1
@@ -1136,6 +1191,15 @@ function parseConditionRowMasked(
   const s = stripOuterParens(rawText)
   const id = `row-${index}`
 
+  // Multi-statement expressions always remain lossless `expr` rows
+  if (splitTopLevel(s, ';').length > 1) {
+    return {
+      kind: 'expr',
+      id,
+      xml: serializePiecesToXml(unmaskToPieces(rawText.trim(), nodes)),
+    }
+  }
+
   // Method predicates: `.is_empty()`, `.is_set()`, `.contains(x)`, `.starts_with(x)`, `.ends_with(x)`
   const method = splitTrailingMethodCall(s)
   if (method) {
@@ -1178,7 +1242,6 @@ function parseConditionRowMasked(
   for (const [sym, op] of ops) {
     const parts = splitTopLevel(s, sym)
     if (parts.length === 2 && parts[0] !== '' && parts[1] !== '') {
-      // Guard against splitting `>=` / `<=` / `==` / `!=` when checking `>` or `<`
       if (
         (sym === '>' || sym === '<') &&
         (parts[1].startsWith('=') || parts[0].endsWith('='))
@@ -1221,15 +1284,27 @@ function parseConditionRowMasked(
   }
 }
 
+/** Used for `filter_rows` predicates and `If / Else` conditional value slots. */
 function parseConditionGroupMasked(
   rawText: string,
   nodes: readonly XmlPiece[],
   ctx: DecompileLaneCtx,
 ): ConditionGroup {
   const s = stripOuterParens(rawText)
+  if (splitTopLevel(s, ';').length > 1) {
+    return {
+      combinator: 'and',
+      rows: [
+        {
+          kind: 'expr',
+          id: 'row-0',
+          xml: serializePiecesToXml(unmaskToPieces(rawText.trim(), nodes)),
+        },
+      ],
+    }
+  }
   const orParts = splitTopLevel(s, '||')
   if (orParts.length > 1) {
-    // Only treat as pure OR group if none of the parts has top-level `&&`
     const mixed = orParts.some((p) => splitTopLevel(p, '&&').length > 1)
     if (!mixed) {
       return {
@@ -1255,19 +1330,173 @@ function parseConditionGroupMasked(
   }
 }
 
-function decompileConditionXml(
-  xml: string,
+function hasTopLevelBinaryOp(text: string): boolean {
+  const ops = [
+    '||',
+    '&&',
+    '==',
+    '!=',
+    '>=',
+    '<=',
+    '>',
+    '<',
+    ';',
+    '+',
+    '-',
+    '*',
+    '/',
+    '%',
+  ]
+  return ops.some((op) => splitTopLevel(text, op).length > 1)
+}
+
+function addConditionNode(row: ConditionRow, ctx: DecompileLaneCtx): string {
+  const idx = ctx.conditions.length
+  const id = conditionNodeId(ctx.laneIndex, idx)
+  ctx.conditions.push({
+    id,
+    laneIndex: ctx.laneIndex,
+    category: 'condition',
+    orderIndex: idx,
+    kind: 'condition',
+    row,
+  })
+  return id
+}
+
+function addLogicGateNode(
+  op: LogicGateOp,
+  inputs: string[],
   ctx: DecompileLaneCtx,
-): ConditionGroup {
-  const parsed = parseExpressionXml(xml)
-  if (parsed.kind === 'empty') {
-    return { combinator: 'and', rows: [] }
+): string {
+  const idx = ctx.logicGates.length
+  const id = logicGateNodeId(ctx.laneIndex, idx)
+  ctx.logicGates.push({
+    id,
+    laneIndex: ctx.laneIndex,
+    category: 'logic_gate',
+    orderIndex: idx,
+    kind: 'logic_gate',
+    op,
+    inputs,
+  })
+  return id
+}
+
+/**
+ * Recursively parses a boolean condition expression into atomic `ConditionNode`s
+ * and explicit `AND`/`OR`/`NOT` `LogicGateNode`s (respecting Rhai precedence:
+ * `||` < `&&` < unary `!` < comparison/predicate).
+ */
+function parseBoolTreeMasked(
+  rawText: string,
+  nodes: readonly XmlPiece[],
+  ctx: DecompileLaneCtx,
+): string {
+  const s = stripOuterParens(rawText)
+
+  // Multi-statement Rhai blocks stay lossless as a single Expression ConditionNode
+  if (splitTopLevel(s, ';').length > 1) {
+    return addConditionNode(
+      {
+        kind: 'expr',
+        id: 'row-0',
+        xml: serializePiecesToXml(unmaskToPieces(rawText.trim(), nodes)),
+      },
+      ctx,
+    )
   }
-  if (parsed.kind !== 'code') {
-    return { combinator: 'and', rows: [{ kind: 'expr', id: 'row-0', xml }] }
+
+  // 1. Lowest precedence: top-level `||` -> `OR` gate
+  const orParts = splitTopLevel(s, '||')
+  if (orParts.length > 1 && orParts.every((p) => p !== '')) {
+    const childIds = orParts.map((part) =>
+      parseBoolTreeMasked(part, nodes, ctx),
+    )
+    return addLogicGateNode('or', childIds, ctx)
   }
-  const masked = maskPieces(parsed.pieces)
-  return parseConditionGroupMasked(masked.text, masked.nodes, ctx)
+
+  // 2. Next precedence: top-level `&&` -> `AND` gate
+  const andParts = splitTopLevel(s, '&&')
+  if (andParts.length > 1 && andParts.every((p) => p !== '')) {
+    const childIds = andParts.map((part) =>
+      parseBoolTreeMasked(part, nodes, ctx),
+    )
+    return addLogicGateNode('and', childIds, ctx)
+  }
+
+  // 3. Prefix unary `!` -> `NOT` gate (only when `!` applies to the entire expression)
+  if (s.startsWith('!') && !s.startsWith('!=')) {
+    const rest = s.slice(1).trim()
+    if (
+      rest !== '' &&
+      (isSingleBalancedParens(rest) || !hasTopLevelBinaryOp(rest))
+    ) {
+      const childId = parseBoolTreeMasked(rest, nodes, ctx)
+      return addLogicGateNode('not', [childId], ctx)
+    }
+  }
+
+  // 4. Atomic predicate -> single `ConditionNode`
+  const row = parseConditionRowMasked(s, 0, nodes, ctx)
+  return addConditionNode(row, ctx)
+}
+
+function decompileRuleConditions(
+  condXmls: readonly string[],
+  ctx: DecompileLaneCtx,
+): void {
+  if (condXmls.length === 0) return
+
+  const entryRootIds: string[] = []
+  for (const xml of condXmls) {
+    const parsed = parseExpressionXml(xml)
+    if (parsed.kind === 'empty') {
+      entryRootIds.push(addConditionNode(createEmptyConditionRow(0), ctx))
+    } else if (parsed.kind !== 'code') {
+      entryRootIds.push(
+        addConditionNode({ kind: 'expr', id: 'row-0', xml }, ctx),
+      )
+    } else {
+      const masked = maskPieces(parsed.pieces)
+      entryRootIds.push(parseBoolTreeMasked(masked.text, masked.nodes, ctx))
+    }
+  }
+
+  // Multiple `rule.if` entries are implicitly ANDed -> materialize ONE explicit top-level `Match All (AND)` gate
+  if (entryRootIds.length > 1) {
+    const flattenedInputs: string[] = []
+    const droppedGateIds = new Set<string>()
+    for (const rootId of entryRootIds) {
+      const gate = ctx.logicGates.find((g) => g.id === rootId)
+      if (gate?.op === 'and') {
+        flattenedInputs.push(...gate.inputs)
+        droppedGateIds.add(gate.id)
+      } else {
+        flattenedInputs.push(rootId)
+      }
+    }
+    if (droppedGateIds.size > 0) {
+      ctx.logicGates = ctx.logicGates.filter((g) => !droppedGateIds.has(g.id))
+      // Compact remaining gate IDs and update any nested references
+      const gateRemap = new Map<string, string>()
+      ctx.logicGates.forEach((g, idx) => {
+        const nextId = logicGateNodeId(ctx.laneIndex, idx)
+        gateRemap.set(g.id, nextId)
+        g.id = nextId
+        g.orderIndex = idx
+      })
+      for (const g of ctx.logicGates) {
+        g.inputs = g.inputs.map((id) => gateRemap.get(id) ?? id)
+      }
+      const remappedInputs = flattenedInputs.map(
+        (id) => gateRemap.get(id) ?? id,
+      )
+      addLogicGateNode('and', remappedInputs, ctx)
+    } else {
+      addLogicGateNode('and', flattenedInputs, ctx)
+    }
+  }
 }
 
 function decompileSlotXml(xml: string, ctx: DecompileLaneCtx): SlotValue {
@@ -1358,8 +1587,12 @@ function decompileCallAction(
 }
 
 /**
- * Decompiles a shape-2 `RulesDraft` into an interactive visual `FlowGraph`,
- * restoring persisted `ui` node coordinates and hydrating transforms/conditions/actions.
+ * Decompiles a shape-2 `RulesDraft` into an interactive visual Flow Data-Graph v2:
+ * - Splits multi-event `rule.on` headers into converging `TriggerNode` blocks.
+ * - Reconstructs atomic `ConditionNode`s and `AND`/`OR`/`NOT` `LogicGateNode` trees.
+ * - Extracts chained `TransformNode`s (`filter_rows`, `column_aggregate`, `math`/`clamp`, `date_calc`, `string_op`).
+ * - Auto-materializes deduplicated left-side `ValueSourceNode` blocks and typed wires via `finalizeGraph`.
+ * - Restores persisted manual `ui.nodes` coordinates across reload.
  */
 export function decompileRulesToFlow(
   draft: RulesDraft,
@@ -1378,9 +1611,11 @@ export function decompileRulesToFlow(
   const lanes: FlowLane[] = []
 
   draft.rules.forEach((rule, laneIndex) => {
-    const tId = triggerNodeId(laneIndex)
     const laneFormula = isFormula && laneIndex === 0
+    const triggerNodeIds: string[] = []
+
     if (laneFormula) {
+      const tId = triggerNodeId(laneIndex)
       nodes[tId] = {
         id: tId,
         laneIndex,
@@ -1389,19 +1624,40 @@ export function decompileRulesToFlow(
         kind: 'formula_source',
         watches: [...watches],
       }
+      triggerNodeIds.push(tId)
     } else {
-      nodes[tId] = {
-        id: tId,
-        laneIndex,
-        category: 'trigger',
-        orderIndex: 0,
-        kind: 'trigger',
-        events: decompileHeader(rule.on),
+      const events = decompileHeader(rule.on)
+      if (events.length <= 1) {
+        const tId = triggerNodeId(laneIndex, 0)
+        nodes[tId] = {
+          id: tId,
+          laneIndex,
+          category: 'trigger',
+          orderIndex: 0,
+          kind: 'trigger',
+          events,
+        }
+        triggerNodeIds.push(tId)
+      } else {
+        events.forEach((ev, trigIdx) => {
+          const tId = triggerNodeId(laneIndex, trigIdx)
+          nodes[tId] = {
+            id: tId,
+            laneIndex,
+            category: 'trigger',
+            orderIndex: trigIdx,
+            kind: 'trigger',
+            events: [ev],
+          }
+          triggerNodeIds.push(tId)
+        })
       }
     }
 
     const ctx: DecompileLaneCtx = {
       laneIndex,
+      conditions: [],
+      logicGates: [],
       transforms: [],
       transformByKey: new Map(),
       callAliases: new Set(),
@@ -1409,18 +1665,15 @@ export function decompileRulesToFlow(
       values,
     }
 
-    const conditionNodeIds: string[] = rule.if.map((condXml, condIndex) => {
-      const cId = conditionNodeId(laneIndex, condIndex)
-      const cNode: ConditionNode = {
-        id: cId,
-        laneIndex,
-        category: 'condition',
-        orderIndex: condIndex,
-        kind: 'condition',
-        group: decompileConditionXml(condXml, ctx),
-      }
-      nodes[cId] = cNode
-      return cId
+    decompileRuleConditions(rule.if, ctx)
+
+    const conditionNodeIds = ctx.conditions.map((c) => {
+      nodes[c.id] = c
+      return c.id
+    })
+    const logicGateNodeIds = ctx.logicGates.map((g) => {
+      nodes[g.id] = g
+      return g.id
     })
 
     const actionNodeIds: string[] = rule.actions.map((action, actIndex) => {
@@ -1504,8 +1757,11 @@ export function decompileRulesToFlow(
     lanes.push({
       index: laneIndex,
       isFormula: laneFormula,
-      triggerNodeId: tId,
+      triggerNodeId: triggerNodeIds[0] ?? triggerNodeId(laneIndex, 0),
+      triggerNodeIds,
+      valueSourceNodeIds: [],
       conditionNodeIds,
+      logicGateNodeIds,
       transformNodeIds,
       actionNodeIds,
       scope: null,
@@ -1525,7 +1781,7 @@ export function decompileRulesToFlow(
     ui: sanitizeFlowUi(draft.ui) ?? { nodes: {} },
   }
 
-  // Hydrate exact output types for all extracted transforms.
+  // Hydrate exact output types for all extracted transforms before edge materialization.
   if (values) {
     for (const node of Object.values(baseGraph.nodes)) {
       if (node.kind === 'transform') {
@@ -1539,5 +1795,5 @@ export function decompileRulesToFlow(
     }
   }
 
-  return finalizeGraph(baseGraph, values)
+  return finalizeGraph(baseGraph, values, catalog)
 }
