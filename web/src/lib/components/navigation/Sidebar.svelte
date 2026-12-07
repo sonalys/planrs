@@ -729,7 +729,7 @@
           onclick={() => void toggleTrash()}
         >
           <span class="trash-toggle-label">
-            <Icon name="trash" />
+            <Icon name="trash" size={14} />
             <span class="sidebar-section-label">Trash</span>
           </span>
           {#if trashLoading}
@@ -899,6 +899,7 @@
         class="sidebar-action with-icon"
         onclick={leavePublicMode}
       >
+        <Icon name="log-in" size={14} />
         <span>Sign in</span>
       </button>
       {/if}

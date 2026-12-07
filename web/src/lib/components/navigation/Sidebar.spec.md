@@ -183,6 +183,9 @@ for the folder dialog actions.
   offer a two-state appearance toggle that switches to the opposite of the
   currently rendered color scheme and removes the stored override when
   returning to the system color scheme.
+- **FR-SIDEBAR-086** The sidebar trash toggle, user row avatar, and footer
+  menu actions shall share a uniform leading icon slot so the avatar center,
+  menu icon centers, and row labels align vertically.
 
 ### Sync indicator
 
@@ -300,6 +303,10 @@ the server has not stored yet.
   schemes and reverts to system; `trash.svelte.test.ts` asserts `loadTrash`
   skips server queries and clears state for guests, filters out child documents
   with a `parent` property, and computes per-page restore permission.
+- `FR-SIDEBAR-086` — `Sidebar.browser.test.ts` renders the sidebar with the
+  app's styles and measures that the trash icon, user avatar, and footer action
+  icons share the same horizontal center and that their labels align on the
+  same left edge for both signed-in and guest views.
 - Other sidebar selection and drag requirements are exercised through the
   sidebar orchestration in `web/src/lib/app/` and the folder tree tests; browser-only
   pointer behavior remains covered by the existing browser test suite.

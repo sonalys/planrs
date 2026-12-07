@@ -381,6 +381,19 @@ const iconDefinitions = {
       { type: 'path', d: 'M14 8H6' },
     ],
   },
+  'log-in': {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M10 14h2.5A1.5 1.5 0 0 0 14 12.5v-9A1.5 1.5 0 0 0 12.5 2H10' },
+      { type: 'path', d: 'M6.5 11.5L10 8 6.5 4.5' },
+      { type: 'path', d: 'M10 8H2' },
+    ],
+  },
   check: {
     viewBox: '0 0 16 16',
     width: 16,
