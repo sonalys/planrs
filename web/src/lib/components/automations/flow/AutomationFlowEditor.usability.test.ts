@@ -45,9 +45,12 @@ import {
 import { compileFlowToRules } from '@/lib/models/flowCompile'
 import { decompileRulesToFlow } from '@/lib/models/flowDecompile'
 import {
+  addConditionToLane,
   addLane,
   addNodeToLane,
+  addTriggerBranch,
   availableDataPills,
+  combineWithGate,
   createEmptyFlowGraph,
   MAX_EVENTS,
   MAX_RULES,
@@ -76,9 +79,14 @@ const TABLE_EXPENSES = '0190a000-0000-7000-8000-00000000b002'
 const COL_AMOUNT = '0190a000-0000-7000-8000-00000000c001'
 const COL_CATEGORY = '0190a000-0000-7000-8000-00000000c002'
 const COL_APPROVED = '0190a000-0000-7000-8000-00000000c003'
+const ROW_EXPENSE_1 = '0190a000-0000-7000-8000-00000000d001'
+const ROW_EXPENSE_2 = '0190a000-0000-7000-8000-00000000d002'
+const HEADING_EXPENSES = '0190a000-0000-7000-8000-00000000d010'
 
 let PROP_STATUS = ''
+let PROP_TITLE = ''
 let PROP_SUMMARY = ''
+let PROP_CONFIDENCE = ''
 let PROP_PROGRESS = ''
 let PROP_TOTAL = ''
 let PROP_DONE = ''
@@ -111,6 +119,19 @@ const PAGE_VARIABLES: PageVariable[] = [
     },
   },
   {
+    key: 'prop:title',
+    label: 'Title',
+    description: 'Page property · text',
+    path: ['Properties'],
+    name: 'Title',
+    handle: {
+      kind: 'property',
+      name: 'Title',
+      type: 'string',
+      source: { kind: 'property', label: 'Title' },
+    },
+  },
+  {
     key: 'prop:summary',
     label: 'Summary',
     description: 'Page property · text',
@@ -121,6 +142,19 @@ const PAGE_VARIABLES: PageVariable[] = [
       name: 'Summary',
       type: 'string',
       source: { kind: 'property', label: 'Summary' },
+    },
+  },
+  {
+    key: 'prop:confidence',
+    label: 'Confidence',
+    description: 'Page property · integer',
+    path: ['Properties'],
+    name: 'Confidence',
+    handle: {
+      kind: 'property',
+      name: 'Confidence',
+      type: 'integer',
+      source: { kind: 'property', label: 'Confidence' },
     },
   },
   {
@@ -222,6 +256,7 @@ const PAGE_VARIABLES: PageVariable[] = [
     handle: {
       kind: 'list',
       block: TABLE_EXPENSES,
+      in_page: true,
       fields: {
         [vCol(COL_AMOUNT)]: { name: 'Amount', type: 'float' },
         [vCol(COL_CATEGORY)]: { name: 'Category', type: 'string' },
@@ -365,7 +400,10 @@ function roundTripThroughCrdt(draft: RulesDraft): RulesDraft {
     crdt.setAutomation(draft.id, JSON.stringify(stored))
     const all = JSON.parse(crdt.automations()) as Record<string, Automation>
     const loaded = all[draft.id]
-    expect(loaded, 'automation should persist in WasmCrdtDocument').toBeDefined()
+    expect(
+      loaded,
+      'automation should persist in WasmCrdtDocument',
+    ).toBeDefined()
     return rulesDraftFromAutomation(draft.id, loaded)
   } finally {
     crdt.free()
@@ -396,12 +434,62 @@ beforeAll(async () => {
   const seed = new WasmCrdtDocument()
   declarePage(seed, DOC)
   const now = 1_700_000_000_000
-  PROP_STATUS = createProperty(seed, DOC, 'Status', { type: 'string', value: 'Open' }, now).id
-  PROP_SUMMARY = createProperty(seed, DOC, 'Summary', { type: 'string', value: '' }, now).id
-  PROP_PROGRESS = createProperty(seed, DOC, 'Progress', { type: 'integer', value: 0 }, now).id
-  PROP_TOTAL = createProperty(seed, DOC, 'Total', { type: 'float', value: 0 }, now).id
-  PROP_DONE = createProperty(seed, DOC, 'Done', { type: 'boolean', value: false }, now).id
-  PROP_DUE = createProperty(seed, DOC, 'Due', { type: 'date', value: '2026-12-31' }, now).id
+  PROP_STATUS = createProperty(
+    seed,
+    DOC,
+    'Status',
+    { type: 'string', value: 'Open' },
+    now,
+  ).id
+  PROP_TITLE = createProperty(
+    seed,
+    DOC,
+    'Title',
+    { type: 'string', value: '' },
+    now,
+  ).id
+  PROP_SUMMARY = createProperty(
+    seed,
+    DOC,
+    'Summary',
+    { type: 'string', value: '' },
+    now,
+  ).id
+  PROP_CONFIDENCE = createProperty(
+    seed,
+    DOC,
+    'Confidence',
+    { type: 'integer', value: 75 },
+    now,
+  ).id
+  PROP_PROGRESS = createProperty(
+    seed,
+    DOC,
+    'Progress',
+    { type: 'integer', value: 0 },
+    now,
+  ).id
+  PROP_TOTAL = createProperty(
+    seed,
+    DOC,
+    'Total',
+    { type: 'float', value: 0 },
+    now,
+  ).id
+  PROP_DONE = createProperty(
+    seed,
+    DOC,
+    'Done',
+    { type: 'boolean', value: false },
+    now,
+  ).id
+  PROP_DUE = createProperty(
+    seed,
+    DOC,
+    'Due',
+    { type: 'date', value: '2026-12-31' },
+    now,
+  ).id
   PROP_TAGS = createProperty(
     seed,
     DOC,
@@ -410,7 +498,16 @@ beforeAll(async () => {
     now,
   ).id
   seed.setPageBlocks(
-    JSON.stringify([{ id: CHECKLIST_TASKS, type: 'checklist' }]),
+    JSON.stringify([
+      { id: CHECKLIST_TASKS, type: 'checklist' },
+      {
+        id: HEADING_EXPENSES,
+        type: 'heading',
+        level: 2,
+        value: '<p>Expenses</p>',
+      },
+      { id: TABLE_EXPENSES, type: 'table' },
+    ]),
   )
   seed.addBlocks(
     JSON.stringify([
@@ -424,6 +521,53 @@ beforeAll(async () => {
         },
         parent: CHECKLIST_TASKS,
       },
+      {
+        block: {
+          id: COL_AMOUNT,
+          type: 'column',
+          name: 'Amount',
+          columnType: 'float',
+        },
+        parent: TABLE_EXPENSES,
+      },
+      {
+        block: {
+          id: COL_CATEGORY,
+          type: 'column',
+          name: 'Category',
+          columnType: 'string',
+        },
+        parent: TABLE_EXPENSES,
+      },
+      {
+        block: {
+          id: COL_APPROVED,
+          type: 'column',
+          name: 'Approved',
+          columnType: 'boolean',
+        },
+        parent: TABLE_EXPENSES,
+      },
+      {
+        block: {
+          id: ROW_EXPENSE_1,
+          type: 'row',
+          [COL_AMOUNT]: { type: 'float', value: 42.5 },
+          [COL_CATEGORY]: { type: 'string', value: 'Travel' },
+          [COL_APPROVED]: { type: 'boolean', value: true },
+        },
+        parent: TABLE_EXPENSES,
+      },
+      {
+        block: {
+          id: ROW_EXPENSE_2,
+          type: 'row',
+          [COL_AMOUNT]: { type: 'float', value: 17.5 },
+          [COL_CATEGORY]: { type: 'string', value: 'Meals' },
+          [COL_APPROVED]: { type: 'boolean', value: false },
+        },
+        parent: TABLE_EXPENSES,
+      },
     ]),
   )
   crdtSeedUpdate = seed.encodeState()
@@ -431,7 +575,9 @@ beforeAll(async () => {
 
   PROP_META_BY_NAME = {
     Status: { id: PROP_STATUS, name: 'Status' },
+    Title: { id: PROP_TITLE, name: 'Title' },
     Summary: { id: PROP_SUMMARY, name: 'Summary' },
+    Confidence: { id: PROP_CONFIDENCE, name: 'Confidence' },
     Progress: { id: PROP_PROGRESS, name: 'Progress' },
     Total: { id: PROP_TOTAL, name: 'Total' },
     Done: { id: PROP_DONE, name: 'Done' },
@@ -441,7 +587,17 @@ beforeAll(async () => {
 
   HANDLES = {
     [vProp(PROP_STATUS)]: { kind: 'property', name: 'Status', type: 'string' },
-    [vProp(PROP_SUMMARY)]: { kind: 'property', name: 'Summary', type: 'string' },
+    [vProp(PROP_TITLE)]: { kind: 'property', name: 'Title', type: 'string' },
+    [vProp(PROP_SUMMARY)]: {
+      kind: 'property',
+      name: 'Summary',
+      type: 'string',
+    },
+    [vProp(PROP_CONFIDENCE)]: {
+      kind: 'property',
+      name: 'Confidence',
+      type: 'integer',
+    },
     [vProp(PROP_PROGRESS)]: {
       kind: 'property',
       name: 'Progress',
@@ -474,6 +630,7 @@ beforeAll(async () => {
     [vBlock(TABLE_EXPENSES)]: {
       kind: 'list',
       block: TABLE_EXPENSES,
+      in_page: true,
       fields: {
         [vCol(COL_AMOUNT)]: { name: 'Amount', type: 'float' },
         [vCol(COL_CATEGORY)]: { name: 'Category', type: 'string' },
@@ -484,7 +641,9 @@ beforeAll(async () => {
 
   LABELS = {
     [vProp(PROP_STATUS)]: 'Status',
+    [vProp(PROP_TITLE)]: 'Title',
     [vProp(PROP_SUMMARY)]: 'Summary',
+    [vProp(PROP_CONFIDENCE)]: 'Confidence',
     [vProp(PROP_PROGRESS)]: 'Progress',
     [vProp(PROP_TOTAL)]: 'Total',
     [vProp(PROP_DONE)]: 'Done',
@@ -690,9 +849,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Add step to Rule 1' }),
-    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
@@ -941,7 +1098,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     if (!trigNode) throw new Error('expected r0:trigger')
     await fireEvent.click(trigNode)
     const trigInspector = screen.getByRole('complementary', {
-      name: /Inspector: Rule 1 Trigger/,
+      name: /Inspector: Trigger/,
     })
     await fireEvent.click(
       within(trigInspector).getByRole('button', { name: /Watch a value/ }),
@@ -973,7 +1130,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     // 4. Removing the 2nd trigger event recovers cleanly to 0 problems & Save succeeds!
     await fireEvent.click(trigNode)
     const trigInspector2 = screen.getByRole('complementary', {
-      name: /Inspector: Rule 1 Trigger/,
+      name: /Inspector: Trigger/,
     })
     await fireEvent.click(
       within(trigInspector2).getByRole('button', { name: 'Remove trigger 2' }),
@@ -1272,8 +1429,12 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const set0 = container.querySelector<HTMLElement>('[data-node-id="r0:act:0"]')
-    const set1 = container.querySelector<HTMLElement>('[data-node-id="r1:act:0"]')
+    const set0 = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:act:0"]',
+    )
+    const set1 = container.querySelector<HTMLElement>(
+      '[data-node-id="r1:act:0"]',
+    )
     expect(set0).toHaveClass('collision')
     expect(set1).toHaveClass('collision')
     expect(set0?.getAttribute('aria-label')).toMatch(/FR-AUTO-198|same target/i)
@@ -1358,9 +1519,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    expect(
-      container.querySelector('[data-node-id="r0:trigger"]'),
-    ).toHaveClass('has-error')
+    expect(container.querySelector('[data-node-id="r0:trigger"]')).toHaveClass(
+      'has-error',
+    )
 
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
@@ -1400,9 +1561,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Add step to Rule 1' }),
-    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
     const pal = screen.getByRole('dialog', { name: 'Add step' })
     const callOpt = within(pal).getByRole('button', { name: /Plugin Call/ })
     expect(callOpt).toHaveAttribute('aria-disabled', 'true')
@@ -1460,7 +1619,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     if (!trigNode) throw new Error('expected r0:trigger')
     await fireEvent.click(trigNode)
     const trigInspector = screen.getByRole('complementary', {
-      name: /Inspector: Rule 1 Trigger/,
+      name: /Inspector: Trigger/,
     })
     expect(trigInspector.textContent ?? '').toMatch(/FR-AUTO-133/)
     expect(
@@ -1595,9 +1754,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Add step to Rule 1' }),
-    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
@@ -1615,7 +1772,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     const condInspector = screen.getByRole('complementary', {
       name: /Inspector: Condition/,
     })
-    const leftInput = within(condInspector).getByLabelText('Left value')
+    const leftInput = within(condInspector).getByLabelText('Input value')
     await fireEvent.focus(leftInput)
     await fireEvent.click(
       within(condInspector).getByRole('button', {
@@ -1662,9 +1819,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Add step to Rule 1' }),
-    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
@@ -1678,8 +1833,8 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     expect(screen.getByRole('alert')).toBeInTheDocument()
   })
 
-  it('1j-iii. Incomplete row inside a multi-row Condition or incomplete Filter Rows predicate must NOT be silently dropped on Save', async () => {
-    // 1. Multi-row Condition: row 0 valid (#Status == "Open"), row 1 incomplete (#Progress > [empty])
+  it('1j-iii. Incomplete second atomic Condition or incomplete Filter Rows predicate must NOT be silently dropped on Save', async () => {
+    // 1. Existing valid Condition (#Status == "Open"), then add a 2nd atomic Condition via Block Add Bar and leave it empty!
     const baseCond: RulesDraft = {
       id: 'partial-cond',
       name: 'Partial condition guard',
@@ -1715,30 +1870,26 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const condNode = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:cond:0"]',
+    // Add a 2nd atomic Condition (which auto-creates an AND Logic Gate) and leave it incomplete!
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
+    const cond2Node = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:cond:1"]',
     )
-    if (!condNode) throw new Error('expected r0:cond:0')
-    await fireEvent.click(condNode)
-    const condInspector = screen.getByRole('complementary', {
-      name: /Inspector: Condition/,
-    })
-    // Add a 2nd condition row and leave its right operand empty!
-    await fireEvent.click(
-      within(condInspector).getByRole('button', { name: /Add condition/ }),
-    )
+    if (!cond2Node) throw new Error('expected r0:cond:1')
+    expect(container.querySelector('[data-node-id="r0:gate:0"]')).not.toBeNull()
+
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
     expect(
       onsave,
-      'Save must NOT succeed while Condition 2 row is empty/incomplete and silently drop it!',
+      'Save must NOT succeed while Condition 2 is empty/incomplete and silently drop it!',
     ).not.toHaveBeenCalled()
     // Clicking the Save error summary item jumps selection straight to the offending Condition node
     const alert = screen.getByRole('alert')
     const jumpBtn = within(alert).getAllByRole('button')[0]
     await fireEvent.click(jumpBtn)
-    expect(condNode).toHaveAttribute('aria-selected', 'true')
+    expect(cond2Node).toHaveAttribute('aria-selected', 'true')
   })
 
   it('1k. Hostile & arbitrary Rhai expressions: syntax errors, XML-forbidden chars, >2048 chars, and lossless arbitrary Rhai round-trip', async () => {
@@ -1782,9 +1933,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         },
       })
 
-      expect(
-        container.querySelector('[data-node-id="r0:act:0"]'),
-      ).toHaveClass('has-error')
+      expect(container.querySelector('[data-node-id="r0:act:0"]')).toHaveClass(
+        'has-error',
+      )
       await fireEvent.click(
         screen.getByRole('button', { name: /Rhai & Diagnostics/ }),
       )
@@ -1984,7 +2135,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     })
 
     const trigInspector = screen.getByRole('complementary', {
-      name: /Inspector: Rule 1 Trigger/,
+      name: /Inspector: Trigger/,
     })
     expect(trigInspector).toHaveTextContent(
       `Trigger Events (${MAX_EVENTS}/${MAX_EVENTS})`,
@@ -1999,17 +2150,19 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       within(trigInspector).getByRole('button', { name: 'Expression' }),
     ).toBeDisabled()
 
-    const addRuleBtn = screen.queryByRole('button', { name: /Add rule/i })
+    const addTriggerBtn = screen.queryByRole('button', { name: 'Add Trigger' })
     expect(
-      addRuleBtn,
-      'At MAX_RULES = 16, Add rule button should remain visible and disabled with clear limit affordance instead of disappearing silently',
+      addTriggerBtn,
+      'At MAX_RULES = 16, + Trigger button should remain visible and aria-disabled with clear limit affordance',
     ).not.toBeNull()
-    if (addRuleBtn) {
+    if (addTriggerBtn) {
       expect(
-        addRuleBtn.hasAttribute('disabled') ||
-          addRuleBtn.getAttribute('aria-disabled') === 'true',
+        addTriggerBtn.hasAttribute('disabled') ||
+          addTriggerBtn.getAttribute('aria-disabled') === 'true',
       ).toBe(true)
     }
+    // Zero legacy "Add rule" chrome!
+    expect(screen.queryByRole('button', { name: /Add rule/i })).toBeNull()
   })
 })
 
@@ -2042,103 +2195,97 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       vals,
     )
 
-    const c1 = addNodeToLane(g, 0, 'condition', { values: vals })
+    const c1 = addConditionToLane(g, 0, {
+      autoGate: false,
+      row: {
+        kind: 'compare',
+        id: 'row-0',
+        left: {
+          kind: 'ref',
+          ref: {
+            kind: 'page_value',
+            attrs: { doc: DOC, property: PROP_PROGRESS },
+          },
+        },
+        operator: 'gte',
+        right: { kind: 'literal', valueType: 'integer', value: 0 },
+      },
+      values: vals,
+    })
     if (!c1) throw new Error('c1')
-    g = updateNode(
-      c1.graph,
-      c1.nodeId,
-      (n) =>
-        n.kind === 'condition'
-          ? {
-              ...n,
-              group: {
-                combinator: 'and',
-                rows: [
-                  {
-                    kind: 'compare',
-                    id: 'row-0',
-                    left: {
-                      kind: 'ref',
-                      ref: {
-                        kind: 'page_value',
-                        attrs: { doc: DOC, property: PROP_PROGRESS },
-                      },
-                    },
-                    operator: 'gte',
-                    right: { kind: 'literal', valueType: 'integer', value: 0 },
-                  },
-                  {
-                    kind: 'compare',
-                    id: 'row-1',
-                    left: {
-                      kind: 'ref',
-                      ref: {
-                        kind: 'page_value',
-                        attrs: { doc: DOC, property: PROP_DONE },
-                      },
-                    },
-                    operator: 'is_false',
-                    right: { kind: 'empty' },
-                  },
-                ],
-              },
-            }
-          : n,
-      vals,
-    )
-
-    const c2 = addNodeToLane(g, 0, 'condition', { values: vals })
+    const c2 = addConditionToLane(c1.graph, 0, {
+      autoGate: false,
+      row: {
+        kind: 'compare',
+        id: 'row-0',
+        left: {
+          kind: 'ref',
+          ref: {
+            kind: 'page_value',
+            attrs: { doc: DOC, property: PROP_DONE },
+          },
+        },
+        operator: 'is_false',
+        right: { kind: 'empty' },
+      },
+      values: vals,
+    })
     if (!c2) throw new Error('c2')
-    g = updateNode(
-      c2.graph,
-      c2.nodeId,
-      (n) =>
-        n.kind === 'condition'
-          ? {
-              ...n,
-              group: {
-                combinator: 'or',
-                rows: [
-                  {
-                    kind: 'compare',
-                    id: 'row-0',
-                    left: {
-                      kind: 'ref',
-                      ref: {
-                        kind: 'page_value',
-                        attrs: { doc: DOC, property: PROP_STATUS },
-                      },
-                    },
-                    operator: 'eq',
-                    right: {
-                      kind: 'literal',
-                      valueType: 'string',
-                      value: 'Active',
-                    },
-                  },
-                  {
-                    kind: 'compare',
-                    id: 'row-1',
-                    left: {
-                      kind: 'ref',
-                      ref: {
-                        kind: 'page_value',
-                        attrs: { doc: DOC, property: PROP_STATUS },
-                      },
-                    },
-                    operator: 'eq',
-                    right: {
-                      kind: 'literal',
-                      valueType: 'string',
-                      value: 'Review',
-                    },
-                  },
-                ],
-              },
-            }
-          : n,
-      vals,
-    )
+    const c3 = addConditionToLane(c2.graph, 0, {
+      autoGate: false,
+      row: {
+        kind: 'compare',
+        id: 'row-0',
+        left: {
+          kind: 'ref',
+          ref: {
+            kind: 'page_value',
+            attrs: { doc: DOC, property: PROP_STATUS },
+          },
+        },
+        operator: 'eq',
+        right: {
+          kind: 'literal',
+          valueType: 'string',
+          value: 'Active',
+        },
+      },
+      values: vals,
+    })
+    if (!c3) throw new Error('c3')
+    const c4 = addConditionToLane(c3.graph, 0, {
+      autoGate: false,
+      row: {
+        kind: 'compare',
+        id: 'row-0',
+        left: {
+          kind: 'ref',
+          ref: {
+            kind: 'page_value',
+            attrs: { doc: DOC, property: PROP_STATUS },
+          },
+        },
+        operator: 'eq',
+        right: {
+          kind: 'literal',
+          valueType: 'string',
+          value: 'Review',
+        },
+      },
+      values: vals,
+    })
+    if (!c4) throw new Error('c4')
+    const orGate = combineWithGate(c4.graph, 0, 'or', {
+      inputIds: [c3.nodeId, c4.nodeId],
+      values: vals,
+    })
+    if (!orGate) throw new Error('orGate')
+    const andGate = combineWithGate(orGate.graph, 0, 'and', {
+      inputIds: [c1.nodeId, c2.nodeId, orGate.nodeId],
+      values: vals,
+    })
+    if (!andGate) throw new Error('andGate')
+    g = andGate.graph
 
     const txFilter = addNodeToLane(g, 0, 'filter_rows', { values: vals })
     if (!txFilter) throw new Error('txFilter')
@@ -2275,7 +2422,8 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
 
     const fromCrdt = roundTripThroughCrdt(compiled)
     const restored = decompileRulesToFlow(fromCrdt, vals)
-    expect(restored.lanes[0].conditionNodeIds).toHaveLength(2)
+    expect(restored.lanes[0].conditionNodeIds).toHaveLength(4)
+    expect(restored.lanes[0].logicGateNodeIds).toHaveLength(2)
     expect(restored.lanes[0].transformNodeIds).toHaveLength(3)
     expect(restored.lanes[0].actionNodeIds).toHaveLength(1)
     expect(
@@ -2485,9 +2633,7 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
     expect(sourceCard).toHaveTextContent('Status')
 
     // Add a 2nd Set action reading #Progress -> auto-watched card MUST update live!
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Add step to Rule 1' }),
-    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
@@ -2518,13 +2664,9 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
     await fireEvent.click(
       screen.getAllByRole('button', { name: 'Convert to Triggered Flow' })[0],
     )
-    expect(screen.getByText('Rules')).toBeInTheDocument()
-    expect(
-      container.querySelector('[data-node-id="r0:act:0"]'),
-    ).not.toBeNull()
-    expect(
-      container.querySelector('[data-node-id="r0:act:1"]'),
-    ).not.toBeNull()
+    expect(screen.getByText('Flow')).toBeInTheDocument()
+    expect(container.querySelector('[data-node-id="r0:act:0"]')).not.toBeNull()
+    expect(container.querySelector('[data-node-id="r0:act:1"]')).not.toBeNull()
   })
 
   it('2d. Node drag + extreme/negative ui coordinates + WasmCrdtDocument save/reload + Tidy reset', async () => {
@@ -2590,7 +2732,7 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
     await fireEvent.click(surface)
     // Dragging a selected node should NOT accidentally close its inspector!
     expect(
-      screen.queryByRole('complementary', { name: /Inspector: Rule 1 Trigger/ }),
+      screen.queryByRole('complementary', { name: /Inspector: Trigger/ }),
       'Dragging a node should not close its inspector when the trailing click event fires on the canvas',
     ).not.toBeNull()
 
@@ -2710,13 +2852,11 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       })
 
       const dialogInspector = screen.getByRole('dialog', {
-        name: /Inspector: Rule 1 Trigger/,
+        name: /Inspector: Trigger/,
       })
       expect(dialogInspector).toHaveAttribute('aria-modal', 'true')
       await fireEvent.keyDown(document, { key: 'Escape' })
-      expect(
-        screen.queryByRole('dialog', { name: /Inspector:/ }),
-      ).toBeNull()
+      expect(screen.queryByRole('dialog', { name: /Inspector:/ })).toBeNull()
 
       const trig = container.querySelector<HTMLElement>(
         '[data-node-id="r0:trigger"]',
@@ -2738,13 +2878,11 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       })
       await fireEvent.click(pillBtn)
       expect(act0).toHaveTextContent('#Status')
-
-      await fireEvent.click(
-        screen.getByRole('button', { name: 'Move Rule 1 down' }),
-      )
-      const latest = onchange.mock.calls.at(-1)?.[0]
-      expect(latest?.rules[0].on).toContain(PROP_PROGRESS)
-      expect(latest?.rules[1].on).toContain(PROP_STATUS)
+      expect(
+        onchange.mock.calls.at(-1)?.[0]?.rules[0].actions[0],
+      ).toMatchObject({
+        kind: 'set',
+      })
       unmount()
 
       const onChangeRo = vi.fn()
@@ -2763,12 +2901,21 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
         },
       })
 
-      expect(screen.queryByRole('button', { name: 'Save automation' })).toBeNull()
+      expect(
+        screen.queryByRole('button', { name: 'Save automation' }),
+      ).toBeNull()
       expect(screen.queryByRole('button', { name: /Add step/ })).toBeNull()
       expect(screen.queryByRole('button', { name: /Add rule/ })).toBeNull()
       expect(screen.queryByRole('button', { name: /Move Rule/ })).toBeNull()
       expect(screen.queryByRole('button', { name: /Remove Rule/ })).toBeNull()
       expect(screen.queryByRole('button', { name: /Tidy/ })).toBeNull()
+      expect(screen.queryByRole('toolbar', { name: 'Add blocks' })).toBeNull()
+      expect(
+        roContainer.querySelectorAll('.flow-edge-insert-btn'),
+      ).toHaveLength(0)
+      expect(
+        roContainer.querySelectorAll('.flow-edge-disconnect-btn'),
+      ).toHaveLength(0)
 
       const roAct = roContainer.querySelector<HTMLElement>(
         '[data-node-id="r0:act:0"]',
@@ -2786,7 +2933,9 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       expect(roPill).toBeDisabled()
       await fireEvent.keyDown(roAct, { key: 'Delete' })
       await fireEvent.keyDown(roAct, { key: '+' })
-      expect(roContainer.querySelector('[data-node-id="r0:act:0"]')).not.toBeNull()
+      expect(
+        roContainer.querySelector('[data-node-id="r0:act:0"]'),
+      ).not.toBeNull()
       expect(onChangeRo).not.toHaveBeenCalled()
       expect(onSaveRo).not.toHaveBeenCalled()
     } finally {
@@ -2920,7 +3069,9 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
 
     const afterDelFilter = removeNode(g, f.nodeId, vals)
     expect(afterDelFilter.lanes[0].transformNodeIds).toHaveLength(1)
-    const reportAfterDelFilter = analyzeDraft(compileFlowToRules(afterDelFilter))
+    const reportAfterDelFilter = analyzeDraft(
+      compileFlowToRules(afterDelFilter),
+    )
     expect(reportAfterDelFilter.problems.length).toBeGreaterThan(0)
 
     const compiled = compileFlowToRules(g)
@@ -2940,13 +3091,11 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
 
     const tx1 = container.querySelector<HTMLElement>('[data-node-id="r0:tx:1"]')
     if (!tx1) throw new Error('expected r0:tx:1')
-    await fireEvent.click(
-      within(tx1).getByRole('button', { name: /Remove/ }),
-    )
+    await fireEvent.click(within(tx1).getByRole('button', { name: /Remove/ }))
 
-    expect(
-      container.querySelector('[data-node-id="r0:act:0"]'),
-    ).toHaveClass('has-error')
+    expect(container.querySelector('[data-node-id="r0:act:0"]')).toHaveClass(
+      'has-error',
+    )
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
@@ -2969,7 +3118,10 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
         {
           user: { name: 'Self', color: '#111111' },
           [FLOW_POINTER_FIELD]: { automation: autoId, x: 50, y: 60 },
-          [FLOW_SELECTION_FIELD]: { automation: autoId, nodeIds: ['r0:trigger'] },
+          [FLOW_SELECTION_FIELD]: {
+            automation: autoId,
+            nodeIds: ['r0:trigger'],
+          },
           [FLOW_VIEW_FIELD]: { automation: autoId, x: 100, y: 100, zoom: 1 },
         },
       ],
@@ -3093,8 +3245,9 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
     expect(pointers).toHaveLength(1)
     expect(pointers[0]).toHaveAttribute('data-flow-pointer', 'Ada')
     expect(
-      container.querySelector('[data-node-id="r0:act:0"] .flow-remote-selector-chip')
-        ?.textContent,
+      container.querySelector(
+        '[data-node-id="r0:act:0"] .flow-remote-selector-chip',
+      )?.textContent,
     ).toContain('Ada')
   })
 
@@ -3504,5 +3657,1542 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
     // Zero mutations in read-only mode
     expect(onchange).not.toHaveBeenCalled()
     expect(onsave).not.toHaveBeenCalled()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 4. ADVERSARIAL V2: BIDIRECTIONAL TYPE-CONSTRAINED WIRE INSERTION (FR-AUTO-236)
+// ---------------------------------------------------------------------------
+
+describe('Adversarial usability v2: bidirectional type-constrained wire insertion (FR-AUTO-236)', () => {
+  it('4a. [#Confidence : number] -> [AND : boolean]: excludes is_empty/is not empty, offers numeric comparisons (=, >=, etc.), and splices cleanly with 0 WASM errors', async () => {
+    const vals = buildPageExpressionValues(null)
+    let g = createEmptyFlowGraph('wire-num-bool', 'rules')
+    g.name = 'Confidence check'
+    g = updateNode(
+      g,
+      'r0:trigger',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_CONFIDENCE },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      vals,
+    )
+    const setRes = addNodeToLane(g, 0, 'set', { values: vals })
+    if (!setRes) throw new Error('expected setRes')
+    g = updateNode(
+      setRes.graph,
+      setRes.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { doc: DOC, property: PROP_STATUS },
+              value: {
+                kind: 'literal',
+                valueType: 'string',
+                value: 'Reviewed',
+              },
+            }
+          : n,
+      vals,
+    )
+    const onsave = vi.fn((_d: RulesDraft) => true)
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: compileFlowToRules(g),
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Add a far-left Value block and rebind to #Confidence (integer)
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
+    const valInspector = screen.getByRole('complementary', {
+      name: /Inspector:/,
+    })
+    await fireEvent.click(
+      within(valInspector).getByRole('button', {
+        name: /Insert #Confidence from Page Values/,
+      }),
+    )
+    // Add an AND Logic Gate
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
+    )
+
+    const confCard = [
+      ...container.querySelectorAll<HTMLElement>(
+        '[data-category="value_source"]',
+      ),
+    ].find((el) => el.textContent?.includes('#Confidence'))
+    const gateCard = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:gate:0"]',
+    )
+    if (!confCard || !gateCard)
+      throw new Error('expected #Confidence and AND gate')
+
+    const confOut = confCard.querySelector<HTMLButtonElement>(
+      '[data-port-side="out"]',
+    )
+    const gateIn = gateCard.querySelector<HTMLButtonElement>(
+      '[data-port-id="in:add"]',
+    )
+    if (!confOut || !gateIn)
+      throw new Error('expected #Confidence out and AND in:add ports')
+
+    // Click #Confidence out -> AND in:add must open bidirectional type-constrained condition palette!
+    await fireEvent.click(confOut)
+    await fireEvent.click(gateIn)
+
+    const spliceDialog = screen.getByRole('dialog', {
+      name: 'Insert step on wire',
+    })
+    // FR-AUTO-236: `is empty` / `is not empty` MUST NOT appear for numeric #Confidence!
+    expect(
+      within(spliceDialog).queryByRole('button', { name: /is empty/i }),
+    ).toBeNull()
+    expect(
+      within(spliceDialog).queryByRole('button', { name: /is not empty/i }),
+    ).toBeNull()
+    expect(
+      within(spliceDialog).queryByRole('button', { name: /contains/i }),
+    ).toBeNull()
+    // Numeric comparisons MUST appear (and is_empty / is_set MUST NOT)!
+    expect(
+      spliceDialog.querySelector('[data-step-id="cond:is_empty"]'),
+    ).toBeNull()
+    expect(
+      spliceDialog.querySelector('[data-step-id="cond:is_set"]'),
+    ).toBeNull()
+    expect(
+      spliceDialog.querySelector('[data-step-id="cond:eq"]'),
+    ).not.toBeNull()
+    expect(
+      spliceDialog.querySelector('[data-step-id="cond:gt"]'),
+    ).not.toBeNull()
+    const gteBtn = spliceDialog.querySelector<HTMLButtonElement>(
+      '[data-step-id="cond:gte"]',
+    )
+    if (!gteBtn) throw new Error('expected cond:gte button')
+    expect(gteBtn).toBeInTheDocument()
+
+    // Select >= -> splices atomic Condition between #Confidence and AND!
+    await fireEvent.click(gteBtn)
+    const condInspector = screen.getByRole('complementary', {
+      name: /Inspector: Condition/,
+    })
+    const compareInput = within(condInspector).getByLabelText('Compare to')
+    expect(compareInput).toHaveAttribute('type', 'number')
+    await fireEvent.input(compareInput, { target: { value: '50' } })
+
+    expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsave).toHaveBeenCalledOnce()
+  })
+
+  it('4b. [#Status : string] -> [Set #Title : string]: excludes is_empty & all boolean comparisons, offers trim/lower/upper, and splices cleanly with 0 WASM errors', async () => {
+    for (const [labelRe, expectedRhai] of [
+      [/Trim spaces/i, '.trim()'],
+      [/Lowercase/i, '.lower()'],
+      [/Uppercase/i, '.upper()'],
+    ] as const) {
+      const initial: RulesDraft = {
+        id: `wire-str-str-${expectedRhai}`,
+        name: 'Normalize title',
+        enabled: true,
+        rules: [
+          {
+            on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+            if: [],
+            actions: [
+              {
+                kind: 'set',
+                target: { doc: DOC, property: PROP_TITLE },
+                value: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/></expression>`,
+              },
+            ],
+          },
+        ],
+      }
+
+      const onsave = vi.fn((_d: RulesDraft) => true)
+      const { container, unmount } = render(AutomationFlowEditor, {
+        props: {
+          draft: initial,
+          page: DOC,
+          pageTitle: 'QA',
+          canEdit: true,
+          analyze: analyzeDraft,
+          context: contextFor,
+          onsave,
+          oncancel: vi.fn(),
+        },
+      })
+
+      const dataPlusBtn = container.querySelector<HTMLButtonElement>(
+        '.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="r0:act:0"]',
+      )
+      if (!dataPlusBtn) {
+        throw new Error('expected + button on [#Status -> Set #Title] wire')
+      }
+      await fireEvent.click(dataPlusBtn)
+
+      const spliceDialog = screen.getByRole('dialog', {
+        name: 'Insert step on wire',
+      })
+      // Right block expects string, NOT boolean or integer!
+      expect(
+        within(spliceDialog).queryByRole('button', { name: /is empty/i }),
+      ).toBeNull()
+      expect(
+        within(spliceDialog).queryByRole('button', { name: /is not empty/i }),
+      ).toBeNull()
+      expect(
+        within(spliceDialog).queryByRole('button', { name: /Condition:/i }),
+      ).toBeNull()
+      expect(
+        within(spliceDialog).queryByRole('button', {
+          name: /Character length/i,
+        }),
+      ).toBeNull()
+      expect(
+        within(spliceDialog).getByRole('button', { name: /Trim spaces/i }),
+      ).toBeInTheDocument()
+      expect(
+        within(spliceDialog).getByRole('button', { name: /Lowercase/i }),
+      ).toBeInTheDocument()
+      expect(
+        within(spliceDialog).getByRole('button', { name: /Uppercase/i }),
+      ).toBeInTheDocument()
+
+      await fireEvent.click(
+        within(spliceDialog).getByRole('button', { name: labelRe }),
+      )
+      expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
+      await fireEvent.click(
+        screen.getByRole('button', { name: 'Save automation' }),
+      )
+      expect(onsave).toHaveBeenCalledOnce()
+      const saved = onsave.mock.calls[0][0]
+      expect(saved.rules[0].actions[0]).toMatchObject({
+        kind: 'set',
+        value: expect.stringContaining(expectedRhai),
+      })
+      const reloaded = roundTripThroughCrdt(saved)
+      expect(reloaded.rules[0].actions[0]).toEqual(saved.rules[0].actions[0])
+      unmount()
+    }
+  })
+
+  it('4c. [#Status : string] -> [AND : boolean]: offers is_empty, is, contains, and splices cleanly with 0 WASM errors', async () => {
+    const initial: RulesDraft = {
+      id: 'wire-str-bool',
+      name: 'Empty status check',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_SUMMARY },
+              value:
+                '<expression v="1">&quot;Missing status&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const onsave = vi.fn((_d: RulesDraft) => true)
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Add far-left Value block (#Status) and AND Logic Gate
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
+    )
+
+    const statusCard = [
+      ...container.querySelectorAll<HTMLElement>(
+        '[data-category="value_source"]',
+      ),
+    ].find((el) => el.textContent?.includes('#Status'))
+    const gateCard = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:gate:0"]',
+    )
+    if (!statusCard || !gateCard)
+      throw new Error('expected #Status and AND gate')
+
+    const statusOut = statusCard.querySelector<HTMLButtonElement>(
+      '[data-port-side="out"]',
+    )
+    const gateIn = gateCard.querySelector<HTMLButtonElement>(
+      '[data-port-id="in:add"]',
+    )
+    if (!statusOut || !gateIn) throw new Error('expected ports')
+
+    await fireEvent.click(statusOut)
+    await fireEvent.click(gateIn)
+
+    const spliceDialog = screen.getByRole('dialog', {
+      name: 'Insert step on wire',
+    })
+    expect(
+      spliceDialog.querySelector('[data-step-id="cond:is_empty"]'),
+    ).not.toBeNull()
+    expect(
+      spliceDialog.querySelector('[data-step-id="cond:is_set"]'),
+    ).not.toBeNull()
+    expect(
+      spliceDialog.querySelector('[data-step-id="cond:eq"]'),
+    ).not.toBeNull()
+    expect(
+      spliceDialog.querySelector('[data-step-id="cond:contains"]'),
+    ).not.toBeNull()
+
+    // Splicing unary `is empty` produces a complete valid condition immediately!
+    const isEmptyBtn = spliceDialog.querySelector<HTMLButtonElement>(
+      '[data-step-id="cond:is_empty"]',
+    )
+    if (!isEmptyBtn) throw new Error('expected cond:is_empty button')
+    await fireEvent.click(isEmptyBtn)
+    expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsave).toHaveBeenCalledOnce()
+    const saved = onsave.mock.calls[0][0]
+    expect(saved.rules[0].if[0]).toContain('.is_empty()')
+  })
+
+  it('4d. [#Expenses : []row] -> [Set #Total : float] (real Stage 3 CRDT table): offers numeric Column Aggregates (sum/avg/min/max/count), excludes is_empty/join/Filter Rows, and splices cleanly', async () => {
+    // Verify TABLE_EXPENSES is a real Stage 3 CRDT block table resolved natively by WasmCrdtDocument!
+    const crdtProbe = newSeededCrdt()
+    try {
+      const probeDraft: RulesDraft = {
+        id: 'probe-table',
+        name: 'Probe',
+        enabled: true,
+        rules: [
+          {
+            on: `<expression v="1"><value doc="${DOC}" block="${TABLE_EXPENSES}"/>.<column id="${COL_AMOUNT}"/>.changed</expression>`,
+            if: [],
+            actions: [
+              {
+                kind: 'set',
+                target: { doc: DOC, property: PROP_TOTAL },
+                value: `<expression v="1"><value doc="${DOC}" block="${TABLE_EXPENSES}"/>.<column id="${COL_AMOUNT}"/>.sum()</expression>`,
+              },
+            ],
+          },
+        ],
+      }
+      const handles = JSON.parse(
+        crdtProbe.automationHandles(
+          JSON.stringify(automationFromRulesDraft(probeDraft)),
+          DOC,
+          DOC,
+        ),
+      ) as Record<string, AutomationHandle>
+      expect(handles[vBlock(TABLE_EXPENSES)]).toMatchObject({
+        kind: 'list',
+        block: TABLE_EXPENSES,
+        in_page: true,
+        source: { kind: 'table' },
+      })
+    } finally {
+      crdtProbe.free()
+    }
+
+    // Rendered wire [#Expenses : []row] -> [Set #Total : float]
+    const initial: RulesDraft = {
+      id: 'wire-expenses-total',
+      name: 'Total expenses',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" block="${TABLE_EXPENSES}"/>.<column id="${COL_AMOUNT}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_TOTAL },
+              value: `<expression v="1"><value doc="${DOC}" block="${TABLE_EXPENSES}"/></expression>`,
+            },
+          ],
+        },
+      ],
+    }
+
+    const onsave = vi.fn((_d: RulesDraft) => true)
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        oncancel: vi.fn(),
+      },
+    })
+
+    const dataPlusBtn = container.querySelector<HTMLButtonElement>(
+      '.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="r0:act:0"]',
+    )
+    if (!dataPlusBtn) {
+      throw new Error('expected + button on [#Expenses -> Set #Total] wire')
+    }
+    await fireEvent.click(dataPlusBtn)
+
+    const spliceDialog = screen.getByRole('dialog', {
+      name: 'Insert step on wire',
+    })
+    // Numeric Column Aggregates MUST appear!
+    expect(
+      within(spliceDialog).getByRole('button', { name: /Sum of #Amount/i }),
+    ).toBeInTheDocument()
+    expect(
+      within(spliceDialog).getByRole('button', { name: /Average of #Amount/i }),
+    ).toBeInTheDocument()
+    expect(
+      within(spliceDialog).getByRole('button', { name: /Minimum of #Amount/i }),
+    ).toBeInTheDocument()
+    expect(
+      within(spliceDialog).getByRole('button', { name: /Maximum of #Amount/i }),
+    ).toBeInTheDocument()
+    expect(
+      within(spliceDialog).getByRole('button', { name: /Count/i }),
+    ).toBeInTheDocument()
+    // Incompatible steps MUST NOT appear!
+    expect(
+      within(spliceDialog).queryByRole('button', { name: /is empty/i }),
+    ).toBeNull()
+    expect(
+      within(spliceDialog).queryByRole('button', { name: /Join/i }),
+    ).toBeNull()
+    expect(
+      within(spliceDialog).queryByRole('button', { name: /Filter Rows/i }),
+    ).toBeNull()
+
+    // Splice Sum of #Amount -> resolves type mismatch to 0 WASM errors and saves cleanly!
+    await fireEvent.click(
+      within(spliceDialog).getByRole('button', { name: /Sum of #Amount/i }),
+    )
+    expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsave).toHaveBeenCalledOnce()
+    const saved = onsave.mock.calls[0][0]
+    expect(saved.rules[0].actions[0]).toMatchObject({
+      kind: 'set',
+      value: expect.stringContaining(`.sum()`),
+    })
+    expect(roundTripThroughCrdt(saved).rules[0].actions[0]).toEqual(
+      saved.rules[0].actions[0],
+    )
+  })
+
+  it('4e. [#Expenses : []row] -> [For-Each : []row]: offers Filter Rows, excludes is_empty, sum, join, AND invalid scalar column lists', async () => {
+    const initial: RulesDraft = {
+      id: 'wire-expenses-foreach',
+      name: 'Approve expenses',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" block="${TABLE_EXPENSES}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'for_each',
+              list: `<expression v="1"><value doc="${DOC}" block="${TABLE_EXPENSES}"/></expression>`,
+              item: 'row',
+              actions: [
+                {
+                  kind: 'set',
+                  target: { item: { column: COL_APPROVED } },
+                  value: '<expression v="1">true</expression>',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    const dataPlusBtn = container.querySelector<HTMLButtonElement>(
+      '.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="r0:act:0"][data-to-port="list"]',
+    )
+    if (!dataPlusBtn) {
+      throw new Error('expected + button on [#Expenses -> For-Each] wire')
+    }
+    await fireEvent.click(dataPlusBtn)
+
+    const spliceDialog = screen.getByRole('dialog', {
+      name: 'Insert step on wire',
+    })
+    expect(
+      within(spliceDialog).getByRole('button', { name: /Filter Rows/i }),
+    ).toBeInTheDocument()
+    expect(
+      within(spliceDialog).queryByRole('button', { name: /is empty/i }),
+    ).toBeNull()
+    expect(
+      within(spliceDialog).queryByRole('button', { name: /Sum/i }),
+    ).toBeNull()
+    expect(
+      within(spliceDialog).queryByRole('button', { name: /Join/i }),
+    ).toBeNull()
+    // Scalar column projections (#Expenses.#Amount.unique() / #Expenses.#Category.sort()) are REJECTED by Rust For-Each!
+    expect(
+      within(spliceDialog).queryAllByRole('button', { name: /of #Amount/i }),
+      'For-Each only iterates over table/checklist rows ([]record), never scalar column projections!',
+    ).toHaveLength(0)
+    expect(
+      within(spliceDialog).queryAllByRole('button', { name: /of #Category/i }),
+      'For-Each only iterates over table/checklist rows ([]record), never scalar column projections!',
+    ).toHaveLength(0)
+  })
+
+  it('4f. [Compare : boolean] -> [Set Value : gate]: offers AND / OR / NOT Logic Gates only, excludes non-boolean transforms, and splices cleanly', async () => {
+    const initial: RulesDraft = {
+      id: 'wire-bool-gate',
+      name: 'Guarded action',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [
+            `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/> == &quot;Closed&quot;</expression>`,
+          ],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_SUMMARY },
+              value: '<expression v="1">&quot;Still open&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const onsave = vi.fn((_d: RulesDraft) => true)
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        oncancel: vi.fn(),
+      },
+    })
+
+    const boolPlusBtn = container.querySelector<HTMLButtonElement>(
+      '.flow-edge-insert-btn[data-edge-kind="bool"][data-to-node="r0:act:0"][data-to-port="gate"]',
+    )
+    if (!boolPlusBtn) {
+      throw new Error('expected + button on [Compare -> Set Value:gate] wire')
+    }
+    await fireEvent.click(boolPlusBtn)
+
+    const spliceDialog = screen.getByRole('dialog', {
+      name: 'Insert step on wire',
+    })
+    expect(
+      within(spliceDialog).getByRole('button', { name: /Match All \(AND\)/i }),
+    ).toBeInTheDocument()
+    expect(
+      within(spliceDialog).getByRole('button', { name: /Match Any \(OR\)/i }),
+    ).toBeInTheDocument()
+    const notBtn = within(spliceDialog).getByRole('button', {
+      name: /NOT \(Invert\)/i,
+    })
+    expect(notBtn).toBeInTheDocument()
+    // Non-boolean transforms MUST NOT appear!
+    expect(
+      within(spliceDialog).queryByRole('button', {
+        name: /Trim|Math|Filter|Sum|Date/i,
+      }),
+    ).toBeNull()
+
+    // Splice NOT gate onto boolean wire -> 0 WASM errors and saves cleanly!
+    await fireEvent.click(notBtn)
+    expect(container.querySelector('[data-node-id="r0:gate:0"]')).not.toBeNull()
+    expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsave).toHaveBeenCalledOnce()
+    expect(onsave.mock.calls[0][0].rules[0].if[0]).toContain('!(')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 5. ADVERSARIAL V2: LEFT VALUE BLOCKS + ATOMIC CONDITIONS + AND/OR/NOT GATES
+// ---------------------------------------------------------------------------
+
+describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean gate trees', () => {
+  it('5a. Builds the Cron + 2-condition flow visually (Cron 0 9 * * 1-5 + #Status & #Confidence -> is "Ready" & >= 50 -> AND -> Set #Status = "Reviewed"), passes WASM, and round-trips all blocks & wires through WasmCrdtDocument', async () => {
+    const blank: RulesDraft = {
+      id: 'cron-two-cond',
+      name: '',
+      enabled: true,
+      rules: [{ on: '', if: [], actions: [] }],
+    }
+
+    const onsave = vi.fn((_d: RulesDraft) => true)
+    const { container, unmount } = render(AutomationFlowEditor, {
+      props: {
+        draft: blank,
+        page: DOC,
+        pageTitle: 'QA',
+        creating: true,
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        oncancel: vi.fn(),
+      },
+    })
+
+    // 1. Name the automation
+    await fireEvent.input(screen.getByLabelText('Name'), {
+      target: { value: 'Weekday review' },
+    })
+
+    // 2. Configure Cron 0 9 * * 1-5 in the already-open Trigger inspector
+    const trigInspector = screen.getByRole('complementary', {
+      name: /Inspector: Trigger/,
+    })
+    await fireEvent.click(
+      within(trigInspector).getByRole('button', { name: /Add schedule/ }),
+    )
+    const repeatsSelect =
+      within(trigInspector).getByLabelText(/When 1: repeats/i)
+    await fireEvent.change(repeatsSelect, { target: { value: 'cron' } })
+    const cronInput = within(trigInspector).getByLabelText(/When 1: pattern/i)
+    await fireEvent.input(cronInput, { target: { value: '0 9 * * 1-5' } })
+    expect(
+      container.querySelector('[data-node-id="r0:trigger"]')?.textContent ?? '',
+    ).toContain('0 9 * * 1-5')
+
+    // 3. Add 2 far-left Value blocks (#Status and #Confidence) from the Block Add Bar!
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
+    const val1Inspector = screen.getByRole('complementary', {
+      name: /Inspector:/,
+    })
+    await fireEvent.click(
+      within(val1Inspector).getByRole('button', {
+        name: /Insert #Status from Page Values/,
+      }),
+    )
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
+    expect(
+      container.querySelectorAll('[data-category="value_source"]').length,
+      'Clicking + Value a second time must create a 2nd distinct Value block instead of silently deduplicating onto #Status!',
+    ).toBe(2)
+    const val2Inspector = screen.getByRole('complementary', {
+      name: /Inspector:/,
+    })
+    await fireEvent.click(
+      within(val2Inspector).getByRole('button', {
+        name: /Insert #Confidence from Page Values/,
+      }),
+    )
+
+    // 4. Add Condition 1 (#Status is "Ready") and Condition 2 (#Confidence >= 50 -> auto AND gate)
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
+    const c1Inspector = screen.getByRole('complementary', {
+      name: /Inspector: Condition/,
+    })
+    await fireEvent.click(
+      within(c1Inspector).getByRole('button', {
+        name: /Insert #Status from Page Values/,
+      }),
+    )
+    await fireEvent.input(within(c1Inspector).getByLabelText('Compare to'), {
+      target: { value: 'Ready' },
+    })
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
+    const c2Inspector = screen.getByRole('complementary', {
+      name: /Inspector: Condition/,
+    })
+    await fireEvent.click(
+      within(c2Inspector).getByRole('button', {
+        name: /Insert #Confidence from Page Values/,
+      }),
+    )
+    await fireEvent.change(within(c2Inspector).getByLabelText('Operator'), {
+      target: { value: 'gte' },
+    })
+    await fireEvent.input(within(c2Inspector).getByLabelText('Compare to'), {
+      target: { value: '50' },
+    })
+
+    // 5. Add Set Value (#Status = "Reviewed")
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Set Value/ },
+      ),
+    )
+    const setInspector = screen.getByRole('complementary', {
+      name: /Inspector: Set Value/,
+    })
+    await fireEvent.click(
+      within(setInspector).getByRole('button', { name: /Set target:/ }),
+    )
+    await pickValueInTreeDialog(screen.getByRole('dialog'), 'Status')
+    await fireEvent.input(within(setInspector).getByLabelText('New value'), {
+      target: { value: 'Reviewed' },
+    })
+
+    // Verify 0 WASM errors and Save!
+    expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsave).toHaveBeenCalledOnce()
+    const saved = onsave.mock.calls[0][0]
+    expect(analyzeDraft(saved).problems).toEqual([])
+    unmount()
+
+    // Reload from WasmCrdtDocument into a fresh AutomationFlowEditor and assert ALL blocks & wires survive!
+    const reloaded = roundTripThroughCrdt(saved)
+    const { container: reloadedContainer } = render(AutomationFlowEditor, {
+      props: {
+        draft: reloaded,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    expect(
+      reloadedContainer.querySelectorAll('[data-category="trigger"]'),
+    ).toHaveLength(1)
+    expect(
+      reloadedContainer.querySelectorAll('[data-category="value_source"]'),
+    ).toHaveLength(2)
+    expect(
+      reloadedContainer.querySelectorAll('[data-category="condition"]'),
+    ).toHaveLength(2)
+    expect(
+      reloadedContainer.querySelectorAll('[data-category="logic_gate"]'),
+    ).toHaveLength(1)
+    expect(
+      reloadedContainer.querySelectorAll('[data-category="action"]'),
+    ).toHaveLength(1)
+    expect(
+      reloadedContainer.querySelector('[data-node-id="r0:trigger"]')
+        ?.textContent ?? '',
+    ).toContain('0 9 * * 1-5')
+    expect(
+      reloadedContainer.querySelector('[data-node-id="r0:gate:0"]')
+        ?.textContent ?? '',
+    ).toContain('AND')
+    // Wires: 1 exec (Trigger -> Set), 3 bool (C1 -> AND, C2 -> AND, AND -> Set:gate), 2 data (#Status -> C1, #Confidence -> C2)
+    expect(
+      reloadedContainer.querySelectorAll('path.flow-edge-exec'),
+    ).toHaveLength(1)
+    expect(
+      reloadedContainer.querySelectorAll('path.flow-edge-bool'),
+    ).toHaveLength(3)
+    expect(
+      reloadedContainer.querySelectorAll('path.flow-edge-data'),
+    ).toHaveLength(2)
+    expect(
+      reloadedContainer.querySelectorAll('.flow-node.has-error'),
+    ).toHaveLength(0)
+  })
+
+  it('5b. Builds nested (A AND B) OR C and NOT(A) boolean trees visually with 0 WASM errors and lossless WasmCrdtDocument reload', async () => {
+    // Part 1: (A AND B) OR C
+    const baseAnd: RulesDraft = {
+      id: 'nested-bool-tree',
+      name: 'Nested logic',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [
+            `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/> == &quot;Ready&quot;</expression>`,
+            `<expression v="1"><value doc="${DOC}" property="${PROP_CONFIDENCE}"/> &gt;= 50</expression>`,
+          ],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_SUMMARY },
+              value: '<expression v="1">&quot;Escalated&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const onsaveNested = vi.fn((_d: RulesDraft) => true)
+    const { container, unmount } = render(AutomationFlowEditor, {
+      props: {
+        draft: baseAnd,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: onsaveNested,
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Wrap existing AND gate (r0:gate:0) in a new outer gate (r0:gate:1) and switch it to OR
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
+    )
+    const outerGateInspector = screen.getByRole('complementary', {
+      name: /Inspector: Match All \(AND\)/,
+    })
+    await fireEvent.click(
+      within(outerGateInspector).getByRole('button', {
+        name: 'Match Any (OR)',
+      }),
+    )
+    // Add Condition C (#Done is true) wired directly into the OR gate
+    await fireEvent.click(
+      within(
+        screen.getByRole('complementary', {
+          name: /Inspector: Match Any \(OR\)/,
+        }),
+      ).getByRole('button', { name: /Add new condition/ }),
+    )
+    const c3Inspector = screen.getByRole('complementary', {
+      name: /Inspector: Condition/,
+    })
+    await fireEvent.click(
+      within(c3Inspector).getByRole('button', {
+        name: /Insert #Done from Page Values/,
+      }),
+    )
+
+    expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsaveNested).toHaveBeenCalledOnce()
+    const savedNested = onsaveNested.mock.calls[0][0]
+    expect(analyzeDraft(savedNested).problems).toEqual([])
+    const reloadedNested = roundTripThroughCrdt(savedNested)
+    const restoredNested = decompileRulesToFlow(
+      reloadedNested,
+      buildPageExpressionValues(null),
+    )
+    expect(restoredNested.lanes[0].conditionNodeIds).toHaveLength(3)
+    expect(restoredNested.lanes[0].logicGateNodeIds).toHaveLength(2)
+    expect(compileFlowToRules(restoredNested)).toEqual(savedNested)
+    unmount()
+
+    // Part 2: NOT(A)
+    const baseSingle: RulesDraft = {
+      id: 'not-gate-tree',
+      name: 'Inverted guard',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [
+            `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/> == &quot;Closed&quot;</expression>`,
+          ],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_SUMMARY },
+              value: '<expression v="1">&quot;Active&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const onsaveNot = vi.fn((_d: RulesDraft) => true)
+    const { container: notContainer } = render(AutomationFlowEditor, {
+      props: {
+        draft: baseSingle,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: onsaveNot,
+        oncancel: vi.fn(),
+      },
+    })
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
+    )
+    await fireEvent.click(
+      within(
+        screen.getByRole('complementary', {
+          name: /Inspector: Match All \(AND\)/,
+        }),
+      ).getByRole('button', { name: /^NOT$/ }),
+    )
+    expect(notContainer.querySelectorAll('.flow-node.has-error')).toHaveLength(
+      0,
+    )
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsaveNot).toHaveBeenCalledOnce()
+    const savedNot = onsaveNot.mock.calls[0][0]
+    expect(analyzeDraft(savedNot).problems).toEqual([])
+    const restoredNot = decompileRulesToFlow(
+      roundTripThroughCrdt(savedNot),
+      buildPageExpressionValues(null),
+    )
+    expect(restoredNot.lanes[0].conditionNodeIds).toHaveLength(1)
+    expect(restoredNot.lanes[0].logicGateNodeIds).toHaveLength(1)
+    expect(restoredNot.nodes['r0:gate:0']).toMatchObject({
+      kind: 'logic_gate',
+      op: 'not',
+    })
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 6. ADVERSARIAL V2: MULTIPLE TRIGGERS, SHARED-BRANCH GATING & ZERO RULE CHROME
+// ---------------------------------------------------------------------------
+
+describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-AUTO-236) & Zero Rule Chrome', () => {
+  it('6a. Zero "Rule 1", "Rule 2", "+ Add rule", or "Move rule" strings anywhere in rendered DOM', () => {
+    const twoBranches: RulesDraft = {
+      id: 'zero-rule-chrome',
+      name: 'Clean trigger canvas',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_SUMMARY },
+              value: '<expression v="1">&quot;A&quot;</expression>',
+            },
+          ],
+        },
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_CONFIDENCE}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_TITLE },
+              value: '<expression v="1">&quot;B&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: twoBranches,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    const allText = container.textContent ?? ''
+    const allAria = [...container.querySelectorAll('[aria-label]')]
+      .map((el) => el.getAttribute('aria-label') ?? '')
+      .join(' | ')
+    for (const forbidden of [
+      /Rule 1/i,
+      /Rule 2/i,
+      /\+ Add rule/i,
+      /Move rule/i,
+    ]) {
+      expect(allText).not.toMatch(forbidden)
+      expect(allAria).not.toMatch(forbidden)
+    }
+  })
+
+  it('6b & 6c. Exclusive trigger branches AND two independent trigger branches in one automation retain full trigger-specific outputs (old/added) and pass WASM', async () => {
+    const vals = buildPageExpressionValues(null)
+    let g = createEmptyFlowGraph('two-exclusive-branches', 'rules')
+    g.name = 'Dual exclusive triggers'
+    // Branch 0: #Status changed -> Set #Summary = old(#Status)
+    g = updateNode(
+      g,
+      'r0:trigger',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                  event: 'changed',
+                },
+              ],
+            }
+          : n,
+      vals,
+    )
+    const set0 = addNodeToLane(g, 0, 'set', { values: vals })
+    if (!set0) throw new Error('set0')
+    g = updateNode(
+      set0.graph,
+      set0.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { doc: DOC, property: PROP_SUMMARY },
+              value: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                  of: 'old',
+                },
+              },
+            }
+          : n,
+      vals,
+    )
+
+    // Branch 1: #Tasks added -> For-Each entry in added(#Tasks) -> Set entry.checked = true
+    const branch1 = addTriggerBranch(g, vals)
+    if (!branch1) throw new Error('branch1')
+    g = updateNode(
+      branch1.graph,
+      branch1.triggerNodeId,
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change',
+                  attrs: { doc: DOC, block: CHECKLIST_TASKS },
+                  event: 'added',
+                },
+              ],
+            }
+          : n,
+      vals,
+    )
+    const loop1 = addNodeToLane(g, 1, 'for_each', { values: vals })
+    if (!loop1) throw new Error('loop1')
+    g = updateNode(
+      loop1.graph,
+      loop1.nodeId,
+      (n) =>
+        n.kind === 'for_each'
+          ? {
+              ...n,
+              item: 'entry',
+              list: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, block: CHECKLIST_TASKS },
+                  of: 'added',
+                },
+              },
+            }
+          : n,
+      vals,
+    )
+    const body1 = addNodeToLane(g, 1, 'set', {
+      parentLoopId: loop1.nodeId,
+      values: vals,
+    })
+    if (!body1) throw new Error('body1')
+    g = updateNode(
+      body1.graph,
+      body1.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? {
+              ...n,
+              target: { item: { field: 'checked' } },
+              value: { kind: 'literal', valueType: 'boolean', value: true },
+            }
+          : n,
+      vals,
+    )
+
+    const onsave = vi.fn((_d: RulesDraft) => true)
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: compileFlowToRules(g),
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Branch 0 Set sees old(#Status) in Trigger Outputs
+    const act0 = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:act:0"]',
+    )
+    if (!act0) throw new Error('expected r0:act:0')
+    await fireEvent.click(act0)
+    expect(
+      within(
+        screen.getByRole('complementary', { name: /Inspector: Set Value/ }),
+      ).getByRole('button', {
+        name: /Insert old\(#Status\) from Trigger Outputs/,
+      }),
+    ).toBeInTheDocument()
+
+    // Branch 1 For-Each sees added(#Checklist: Tasks) in Trigger Outputs
+    const act1 = container.querySelector<HTMLElement>(
+      '[data-node-id="r1:act:0"]',
+    )
+    if (!act1) throw new Error('expected r1:act:0')
+    await fireEvent.click(act1)
+    expect(
+      within(
+        screen.getByRole('complementary', { name: /Inspector: For Each Loop/ }),
+      ).getByRole('button', {
+        name: /Insert added\(#Checklist: Tasks\) from Trigger Outputs/,
+      }),
+    ).toBeInTheDocument()
+
+    expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsave).toHaveBeenCalledOnce()
+    expect(analyzeDraft(onsave.mock.calls[0][0]).problems).toEqual([])
+  })
+
+  it('6d. Shared branch (2 converging triggers): hides old/added/removed/edited in Data Pills, refuses port wiring, flags live error when connecting 2nd trigger without losing work, and recovers on split', async () => {
+    const exclusiveDraft: RulesDraft = {
+      id: 'shared-branch-gate',
+      name: 'Shared trigger gating',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_SUMMARY },
+              value: `<expression v="1"><value doc="${DOC}" of="old" property="${PROP_STATUS}"/></expression>`,
+            },
+          ],
+        },
+      ],
+    }
+
+    const onsave = vi.fn((_d: RulesDraft) => true)
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: exclusiveDraft,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        oncancel: vi.fn(),
+      },
+    })
+
+    const setCard = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:act:0"]',
+    )
+    if (!setCard) throw new Error('expected r0:act:0')
+    expect(setCard).not.toHaveClass('has-error')
+
+    // 1. Add a 2nd standalone Trigger via + Trigger in bottom bar, configure it to watch #Confidence,
+    //    and wire its Run port onto Branch 0's Set Value Run port -> creates a shared converging branch!
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Trigger' }))
+    const trig2Inspector = screen.getByRole('complementary', {
+      name: /Inspector: Trigger/,
+    })
+    await fireEvent.click(
+      within(trig2Inspector).getByRole('button', { name: /Watch a value/ }),
+    )
+    await pickValueInTreeDialog(screen.getByRole('dialog'), 'Confidence')
+
+    const trig2OutPort = container.querySelector<HTMLButtonElement>(
+      '[data-port-node-id="r1:trigger"][data-port-id="exec"]',
+    )
+    const setExecInPort = container.querySelector<HTMLButtonElement>(
+      '[data-port-node-id="r0:act:0"][data-port-id="exec"]',
+    )
+    if (!trig2OutPort || !setExecInPort) {
+      throw new Error('expected trigger exec out & set exec in ports')
+    }
+    await fireEvent.click(trig2OutPort)
+    await fireEvent.click(setExecInPort)
+
+    // 2. Live node error flags Set Value IMMEDIATELY without crashing or erasing old(#Status)!
+    const setCardAfter = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:act:0"]',
+    )
+    if (!setCardAfter) throw new Error('expected r0:act:0 after merge')
+    expect(setCardAfter).toHaveClass('has-error')
+    expect(setCardAfter.textContent ?? '').toContain('old(#Status)')
+
+    // Save MUST be blocked!
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsave).not.toHaveBeenCalled()
+
+    // 3. Data Pills MUST hide old/added/removed/edited AND show shared-branch note!
+    await fireEvent.click(setCardAfter)
+    const setInspector = screen.getByRole('complementary', {
+      name: /Inspector: Set Value/,
+    })
+    expect(setInspector.textContent ?? '').toMatch(/Shared trigger branch/i)
+    expect(
+      within(setInspector).queryByRole('button', {
+        name: /Insert old\(#Status\)/,
+      }),
+    ).toBeNull()
+    expect(
+      within(setInspector).queryByRole('button', { name: /Insert added\(/ }),
+    ).toBeNull()
+    expect(
+      within(setInspector).queryByRole('button', { name: /Insert removed\(/ }),
+    ).toBeNull()
+    expect(
+      within(setInspector).queryByRole('button', { name: /Insert edited\(/ }),
+    ).toBeNull()
+
+    // 4. Disconnect the old(#Status) -> Set wire (pins old(#Status) card), then try to reconnect via ports -> REFUSED!
+    const oldValCard = [
+      ...container.querySelectorAll<HTMLElement>(
+        '[data-category="value_source"]',
+      ),
+    ].find((el) => el.textContent?.includes('old(#Status)'))
+    if (!oldValCard) throw new Error('expected old(#Status) value source card')
+    const oldValId = oldValCard.getAttribute('data-node-id') ?? ''
+    const disconnectBtn = container.querySelector<HTMLButtonElement>(
+      `[data-disconnect-edge-id*="data:${oldValId}:out->r0:act:0:value"]`,
+    )
+    if (!disconnectBtn)
+      throw new Error('expected disconnect button on old(#Status) wire')
+    await fireEvent.click(disconnectBtn)
+
+    const oldOutPort = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(oldValId)}"][data-port-side="out"]`,
+    )
+    const setValInPort = container.querySelector<HTMLButtonElement>(
+      '[data-port-node-id="r0:act:0"][data-port-id="value"]',
+    )
+    if (!oldOutPort || !setValInPort)
+      throw new Error('expected ports after disconnect')
+    await fireEvent.click(oldOutPort)
+    expect(setValInPort).toHaveClass('port-incompatible')
+    await fireEvent.click(setValInPort)
+    const wireNotice = container.querySelector('.flow-wire-notice')
+    expect(wireNotice?.textContent ?? '').toMatch(/single trigger/i)
+    expect(
+      container.querySelector(
+        `[data-edge-id*="data:${oldValId}:out->r0:act:0:value"]`,
+      ),
+    ).toBeNull()
+
+    // 4b. Attempting to bridge old(#Status) -> AND gate on a shared branch MUST ALSO be refused (never bypasses FR-AUTO-236!)
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
+    )
+    const sharedGateIn = container.querySelector<HTMLButtonElement>(
+      '[data-port-node-id="r0:gate:0"][data-port-id="in:add"]',
+    )
+    const oldOutForGate = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(oldValId)}"][data-port-side="out"]`,
+    )
+    if (!sharedGateIn || !oldOutForGate) {
+      throw new Error('expected shared gate in:add and old(#Status) out ports')
+    }
+    await fireEvent.click(oldOutForGate)
+    expect(sharedGateIn).toHaveClass('port-incompatible')
+    await fireEvent.click(sharedGateIn)
+    expect(
+      screen.queryByRole('dialog', { name: 'Insert step on wire' }),
+      'Shared-branch trigger-specific output must NOT open bridge condition palette!',
+    ).toBeNull()
+    expect(
+      container.querySelector('.flow-wire-notice')?.textContent ?? '',
+    ).toMatch(/single trigger/i)
+    // Remove the temporary empty gate before testing recovery
+    const gateCard = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:gate:0"]',
+    )
+    if (gateCard) {
+      await fireEvent.click(
+        within(gateCard).getByRole('button', { name: /Remove/ }),
+      )
+    }
+
+    // 5. Removing the 2nd converging trigger restores exclusive branch scope so old(#Status) wires & saves cleanly!
+    const trig2Card = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:trigger:1"]',
+    )
+    if (!trig2Card) throw new Error('expected converging trigger r0:trigger:1')
+    await fireEvent.click(
+      within(trig2Card).getByRole('button', { name: /Remove/ }),
+    )
+    const oldOutAfter = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${CSS.escape(oldValId)}"][data-port-side="out"]`,
+    )
+    const setValAfter = container.querySelector<HTMLButtonElement>(
+      '[data-port-node-id="r0:act:0"][data-port-id="value"]',
+    )
+    if (!oldOutAfter || !setValAfter)
+      throw new Error('expected ports after removing 2nd trigger')
+    await fireEvent.click(oldOutAfter)
+    expect(setValAfter).toHaveClass('port-compatible')
+    await fireEvent.click(setValAfter)
+    expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsave).toHaveBeenCalledOnce()
+
+    // 6. Same-value multi-event single Trigger round-trip (#Tasks.added, #Tasks.removed + added(#Tasks))
+    //    must NOT falsely split into a shared branch and break valid WASM scope on reload!
+    const sameValueMultiEvent: RulesDraft = {
+      id: 'same-val-multi',
+      name: 'Checklist delta',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" block="${CHECKLIST_TASKS}"/>.added, <value doc="${DOC}" block="${CHECKLIST_TASKS}"/>.removed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_PROGRESS },
+              value: `<expression v="1"><value doc="${DOC}" block="${CHECKLIST_TASKS}" of="added"/>.count()</expression>`,
+            },
+          ],
+        },
+      ],
+    }
+    expect(analyzeDraft(sameValueMultiEvent).problems).toEqual([])
+    const reloadedSameVal = decompileRulesToFlow(
+      roundTripThroughCrdt(sameValueMultiEvent),
+      buildPageExpressionValues(null),
+    )
+    expect(
+      reloadedSameVal.lanes[0].triggerNodeIds,
+      'Two events watching the SAME value belong on one exclusive Trigger so added(#Tasks) stays valid across reload!',
+    ).toHaveLength(1)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 7. ADVERSARIAL V2: CALM NEW-AUTOMATION ONBOARDING (FR-AUTO-234)
+// ---------------------------------------------------------------------------
+
+describe('Adversarial usability v2: Calm New-Automation Onboarding (FR-AUTO-234)', () => {
+  it('7a. Brand-new automation opens Trigger inspector with ZERO .has-error badges, stays calm while adding unconfigured steps, and blocks Save clearly without a trigger', async () => {
+    const blank: RulesDraft = {
+      id: 'calm-new-1',
+      name: '',
+      enabled: true,
+      rules: [{ on: '', if: [], actions: [] }],
+    }
+
+    const onsaveBlank = vi.fn((_d: RulesDraft) => true)
+    const { container, unmount } = render(AutomationFlowEditor, {
+      props: {
+        draft: blank,
+        page: DOC,
+        pageTitle: 'QA',
+        creating: true,
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: onsaveBlank,
+        oncancel: vi.fn(),
+      },
+    })
+
+    // 1. Trigger inspector is ALREADY open on mount!
+    expect(
+      screen.getByRole('complementary', { name: /Inspector: Trigger/ }),
+    ).toBeInTheDocument()
+    // 2. ZERO red error badges or .has-error classes on mount!
+    expect(container.querySelectorAll('.has-error')).toHaveLength(0)
+    expect(container.querySelectorAll('.flow-status-badge.error')).toHaveLength(
+      0,
+    )
+    expect(screen.queryByRole('alert')).toBeNull()
+
+    // 3. Adding an unconfigured Set Value before Save stays calm (0 .has-error badges)!
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Set Value/ },
+      ),
+    )
+    expect(
+      container.querySelectorAll('.has-error'),
+      'Adding an unconfigured Set Value on a brand-new flow before clicking Save must stay calm (0 .has-error badges)!',
+    ).toHaveLength(0)
+
+    // 4. Configure a valid Name AND a valid Set Value (#Summary = "Hi"), STILL WITHOUT picking a trigger!
+    await fireEvent.input(screen.getByLabelText('Name'), {
+      target: { value: 'Forgot trigger' },
+    })
+    const setInspector = screen.getByRole('complementary', {
+      name: /Inspector: Set Value/,
+    })
+    await fireEvent.click(
+      within(setInspector).getByRole('button', { name: /Set target:/ }),
+    )
+    await pickValueInTreeDialog(screen.getByRole('dialog'), 'Summary')
+    await fireEvent.input(within(setInspector).getByLabelText('New value'), {
+      target: { value: 'Hi' },
+    })
+
+    // 5. Click Save without picking a trigger -> completeness error MUST surface clearly and block Save!
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(
+      onsaveBlank,
+      'Clicking Save on a brand-new Triggered Flow without picking a trigger MUST NOT silently save!',
+    ).not.toHaveBeenCalled()
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent ?? '').toMatch(/trigger|event|schedule/i)
+    expect(container.querySelector('[data-node-id="r0:trigger"]')).toHaveClass(
+      'has-error',
+    )
+    unmount()
+  })
+
+  it('7b. Brand-new automation still surfaces real semantic errors (type mismatch) immediately before Save', async () => {
+    const blank: RulesDraft = {
+      id: 'calm-new-semantic',
+      name: '',
+      enabled: true,
+      rules: [{ on: '', if: [], actions: [] }],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: blank,
+        page: DOC,
+        pageTitle: 'QA',
+        creating: true,
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Pick a trigger (#Status changed), add Set #Progress (integer), and bind incompatible string #Status!
+    const trigInspector = screen.getByRole('complementary', {
+      name: /Inspector: Trigger/,
+    })
+    await fireEvent.click(
+      within(trigInspector).getByRole('button', { name: /Watch a value/ }),
+    )
+    await pickValueInTreeDialog(screen.getByRole('dialog'), 'Status')
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Set Value/ },
+      ),
+    )
+    const setInspector = screen.getByRole('complementary', {
+      name: /Inspector: Set Value/,
+    })
+    await fireEvent.click(
+      within(setInspector).getByRole('button', { name: /Set target:/ }),
+    )
+    await pickValueInTreeDialog(screen.getByRole('dialog'), 'Progress')
+    await fireEvent.click(
+      within(setInspector).getByRole('button', {
+        name: /Insert #Status from Trigger Outputs/,
+      }),
+    )
+
+    // Real semantic type mismatch MUST surface immediately without waiting for Save!
+    expect(container.querySelector('[data-node-id="r0:act:0"]')).toHaveClass(
+      'has-error',
+    )
   })
 })

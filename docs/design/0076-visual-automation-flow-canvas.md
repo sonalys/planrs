@@ -26,35 +26,84 @@ still compiling cleanly to planrs's existing shape-2 `rules` model
 
 1. **Replace the preview rules cards editor directly with the Visual Flow
    Canvas (`AutomationFlowEditor.svelte`).** No separate "Rules Cards" view
-   toggle is kept; dead `AutomationRulesEditor.svelte` and
-   `RuleActions.svelte` code is deleted once replaced. Power users retain a
+   toggle or "Rule 1 / Rule 2" lane chrome is exposed; the user works in
+   **Flow** or **Formula** mode on a single unified Postman Flows-inspired
+   canvas of Triggers, Values, Conditions, Logic Gates, Transforms, Loops,
+   Actions, and Plugin Calls (dead `AutomationRulesEditor.svelte` and
+   `RuleActions.svelte` code is deleted once replaced). Power users retain a
    per-field **Expression** toggle backed by `ExpressionDocumentField.svelte`
    (ProseMirror + `#`/`@` chips + live Rust WASM diagnostics) and a
    collapsible read-only **Rhai & Diagnostics** drawer (`FR-AUTO-008`).
-2. **Left-to-right (n8n-style) pan/zoom canvas + right slide-over inspector
-   (integration.app-style data mapping).**
+2. **Postman Flows-inspired left-to-right data-flow graph with explicit named
+   ports and right slide-over inspector.**
    - The canvas reuses viewport math (`Viewport`, `toCanvasPoint`, `zoomAt`,
      `stepZoom`, `revealViewport`) from `web/src/lib/models/canvas.ts` and
      scheme-aware ink tokens (`--ink-*-stroke`, `--ink-*-fill`, `light-dark()`)
      from `web/src/styles/canvas.css` and `tokens.css`.
-   - Six node categories render as color-, icon-, and shape-coded cards:
-     **Trigger / Formula Source**, **Condition**, **Data Transform / Column
-     Op** (Filter Rows, Column Aggregate, Math, Date), **For-Each Loop**
-     (expanded container holding inner body actions), **Write Action** (Set
-     Value, Add to List), and **Plugin Call** (DR-0073).
-   - Two SVG cubic bezier wire types connect nodes: solid arrowed
-     **execution wires** (with inline `+` insertion buttons) and tinted
-     dashed **data-flow wires** linking Transform and Plugin Call outputs to
-     consuming nodes.
+   - Eight node categories render as color-, icon-, and shape-coded blocks with
+     explicit named left input ports and right output ports (`NodePort`):
+     - **Trigger / Formula Source** (Col 0 top; right `Run` execution port),
+     - **Value Source** (`value_source`, Col 0 far left — compact pill-card for
+       `#Status`, `#Confidence`, `old(#Status)`, `today`, `now`, or loop-local
+       `item.#Col`; deduplicated per branch / `parentLoopId`; 0 left ports,
+       1 typed right data port),
+     - **Atomic Condition** (`condition`, Col 1 — one single predicate per
+       block, e.g., `is "Ready"`, `≥ 50`, `is empty`; left `Input` data port
+       plus optional 2nd `Compare to` data port; right `Match` boolean port),
+     - **Logic Gate** (`logic_gate`, Col 2 — explicit `Match All (AND)`,
+       `Match Any (OR)`, and `NOT` combinators; stacked left boolean ports
+       `in:0`, `in:1`, …, plus `+ Add input` drop target; right `Out` boolean
+       port chaining into parent gates for nested trees like `(A && B) || C`
+       or gating the branch's first Action via its `When` port),
+     - **Data Transform / Column Op** (`transform` — Filter Rows, Column
+       Aggregate, Math including `clamp`, Date, and Text `trim`/`lower`/`upper`/`length`),
+     - **For-Each Loop** (`for_each` — expanded container holding loop-local
+       `value_source` blocks on the left and body actions on the right),
+     - **Write Action** (`set` / `append` — left `Run` exec port, optional
+       `When` boolean gate port on the branch's first action, `Value` data
+       port, right `Next` exec port), and
+     - **Plugin Call** (`call`, DR-0073 — left `Run`, optional `When`, per-arg
+       data ports, right `Next` exec port and optional named `Result` data port).
+   - Three SVG cubic bezier wire types connect explicit named ports with zero
+     vertical drift (shared pixel constants `NODE_HEADER_HEIGHT`,
+     `GATE_HEADER_HEIGHT`, `PORT_ROW_HEIGHT`, `NODE_PAD_BOTTOM`,
+     `VALUE_NODE_WIDTH`/`HEIGHT`, `GATE_NODE_WIDTH`/`HEIGHT`): solid arrowed
+     **execution wires**, distinct **boolean wires** (`bool`), and tinted
+     dashed **data-flow wires** (`data`), each supporting inline `+` splicing
+     and interactive drag-to-connect (`canConnectPorts`, `connectPorts`,
+     `disconnectEdge`).
    - Selecting any node opens a right-hand **Node Inspector** pairing an
      **Available Data** typed pill drawer (click-to-insert AND drag-and-drop,
      with type-compatibility highlighting and `ValueTreePicker`) beside the
-     node's structured builder form.
-3. **Prevent syntax errors by construction.**
+     node's structured builder form. Creating a brand-new automation opens
+     calmly with the Trigger block selected in the Inspector and incomplete
+     onboarding notices suppressed (`visibleFlowProblems`) until Save is
+     attempted, while live semantic errors surface immediately.
+3. **Prevent syntax errors by construction, bidirectional type-constrained
+   insertion, and shared-vs-exclusive trigger branch gating (`FR-AUTO-230`,
+   `FR-AUTO-236`).**
    - Trigger builders filter event kinds by value `Parts` (`changed` only for
      scalars; `changed`/`added`/`removed` for lists/dicts; checklist fields;
      Stage 3 table column triggers `#Table.#Col.changed`) and embed
      `ScheduleField.svelte` for schedules.
+   - **Multiple Trigger blocks on one unified canvas**: an automation can have
+     multiple Trigger blocks (`+ Trigger`, up to `MAX_RULES = 16` independent
+     branches and `MAX_EVENTS = 8` converging triggers on a shared branch).
+     An **exclusive branch** (`reachingTriggers(graph, nodeId).length === 1`)
+     has full access to that trigger's specific outputs (`old`, `added`,
+     `removed`, `edited`, `old(item.*)`). A **shared branch** where 2+ Trigger
+     blocks converge onto the same downstream branch compiles into one
+     multi-event shape-2 rule (`event1, event2`) and strictly gates off
+     trigger-specific outputs across `availableDataPills`, `canConnectPorts`,
+     and `graphProblems`.
+   - **Bidirectional type-constrained insertion (`insertableStepsBetween`,
+     `insertableStepsForTypes`, `insertStepOnEdge`)**: clicking `+` on any
+     `data`, `bool`, or `exec` wire offers ONLY blocks/operations whose left
+     input accepts the upstream `DslType` per `catalog.rs` (for example,
+     `is_empty` / `is_set` only on `string`, `list`, `dict`, never on
+     `integer`, `float`, `boolean`, `time`, `user`, `reference`) AND whose
+     output type satisfies `isTypeCompatible(outputType, targetExpected)` (for
+     example, never offering boolean comparisons on a `string -> string` wire).
    - Condition and Filter Rows builders restrict operators strictly by left
      operand `DslType` (`catalog.rs` aligned) and adapt right-hand inputs to
      the expected type.
@@ -62,30 +111,36 @@ still compiling cleanly to planrs's existing shape-2 `rules` model
      `DslType` (numeric `sum`/`avg`/`min`/`max`/`median`/`percentile`/`count`,
      date `min`/`max`/`count`, text `join`/`unique`/`sort`/`take`, boolean
      `all`/`any`/`count`).
-   - Lexical scope (`FR-AUTO-162`–`169`) is enforced in the Data Pill drawer:
-     `old`/`added`/`removed`/`edited` outputs appear only when all trigger
-     events watch that single value, and `removed(…)` loop bodies lock
-     `item.*` write targets read-only.
+   - Lexical scope (`FR-AUTO-162`–`169`) is enforced in the Data Pill drawer
+     and port connection validator: `old`/`added`/`removed`/`edited` outputs
+     appear only on exclusive single-trigger branches watching that value, and
+     `removed(…)` loop bodies lock `item.*` write targets read-only.
    - Structural core limits (`MAX_RULES = 16`, `MAX_EVENTS = 8`, no nested
      `ForEach`, Formula assignments-only mode, `FR-AUTO-133` schedule-only
      plugin calls) are enforced by disabling invalid palette choices with
      clear explanations.
    - `Set Value` nodes include a visual **If / Else Value** builder
      (`if … { … } else { … }`) so writers assign conditional values in one
-     rule instead of colliding with `FR-AUTO-198` (duplicate target writes
-     across rules), plus a visual **Template Pill Input** emitting canonical
+     branch instead of colliding with `FR-AUTO-198` (duplicate target writes
+     across branches), plus a visual **Template Pill Input** emitting canonical
      `<template>` XML (`FR-AUTO-216`).
-4. **Compile/decompile 1:1 to shape-2 `rules` with inline transforms and
-   lossless Rhai fallback (`FR-AUTO-232`).**
+4. **Compile/decompile 1:1 to shape-2 `rules` with inline transforms, boolean
+   trees, value sources, and lossless Rhai fallback (`FR-AUTO-232`).**
    - `flowCompile.ts` compiles the `FlowGraph` IR synchronously into
      canonical `<expression v="1">` XML matching
-     `planrs_richtext::expression::write`, inlining Transform node chains
-     (e.g., `#Expenses.filter(|row| …).#Amount.sum()`) and serializing
-     `StoredAction::Call` (`rulesDraft.ts`).
-   - `flowDecompile.ts` parses stored shape-2 `rules` back into visual
-     Trigger, Condition, chained Transform, For-Each, Write, and Plugin Call
-     nodes; any arbitrary hand-written Rhai that does not match a structured
-     pattern hydrates losslessly into `expr` mode (`ExpressionDocumentField`).
+     `planrs_richtext::expression::write`, combining converging triggers on a
+     shared branch into a multi-event header, compiling atomic Conditions and
+     nested `AND`/`OR`/`NOT` Logic Gate trees (top-level `AND` as multiple
+     `rule.if` entries; nested `AND`/`OR`/`NOT` with minimal safe Rhai
+     parentheses), inlining Transform chains (`filter_rows`,
+     `column_aggregate`, `math`/`clamp`, `date_calc`, `string_op`), and
+     serializing `StoredAction::Call` (`rulesDraft.ts`).
+   - `flowDecompile.ts` parses stored shape-2 `rules` back into converging
+     Trigger blocks (for multi-event headers), deduplicated far-left Value
+     Source blocks, atomic Condition blocks, `AND`/`OR`/`NOT` Logic Gate trees,
+     chained Transforms, For-Each containers, Write Actions, and Plugin Calls;
+     any unrecognized hand-written Rhai (such as multi-statement blocks)
+     hydrates losslessly into `expr` mode (`ExpressionDocumentField`).
 5. **Sync optional, bounded manual node coordinates in CRDT `ui`
    (`FR-AUTO-043`, `FR-AUTO-231`).**
    - `StoredRules` (`crates/planrs-automation/src/model.rs`) accepts an
@@ -96,11 +151,14 @@ still compiling cleanly to planrs's existing shape-2 `rules` model
      (rejecting out-of-bounds payloads as `NotUnderstood::Damaged` and
      unknown subfields as `NotUnderstood::Newer`).
    - Check, analysis, listing, and run ignore `ui` completely (`FR-AUTO-043`),
-     and page duplication (`rewrite_ids`) preserves `ui` because node IDs are
-     structural (`r0:trigger`, `r0:cond:0`, `r0:tx:0`, `r0:act:0`,
-     `r0:act:0:body:0`).
-   - Deterministic left-to-right auto-layout (`flowLayout.ts`) places any
-     node absent from `ui.nodes`; a one-click **Tidy** button clears
+     and page duplication (`rewrite_ids`) preserves `ui` for structural node
+     IDs (`r0:trigger`, `r0:trigger:1`, `r0:val:<stableKey>`, `r0:cond:0`,
+     `r0:gate:0`, `r0:tx:0`, `r0:act:0`, `r0:act:0:body:0`).
+   - Deterministic topological left-to-right layered DAG auto-layout
+     (`flowLayout.ts`) places Col 0 Triggers + barycenter-aligned Value Source
+     blocks, Col 1 atomic Conditions & Transforms, Col 2+ Logic Gates &
+     chained Transforms, and trailing Action spines, falling back seamlessly
+     for any node absent from `ui.nodes`; a one-click **Tidy** button clears
      `ui.nodes` and snaps the canvas back to auto-layout.
    - Wire version bumped from `3` to `4` in `src/controller/websocket.protocol`
      (regenerated via `make wire` and `UPDATE_WIRE_VECTORS=1`, with
@@ -109,10 +167,12 @@ still compiling cleanly to planrs's existing shape-2 `rules` model
      opening documents containing `StoredRules.ui`.
 6. **Full keyboard & assistive-technology accessibility (`FR-AUTO-234`).**
    - Every canvas action has a keyboard equivalent (no drag-only controls):
-     roving `tabindex` in topological DOM order, keyboard Move Rule / Action
-     Up & Down (`FR-AUTO-194`), click-to-insert Data Pills, live WASM
-     validation badges per node, `FR-AUTO-033` read-only inspection, and
-     `FR-AUTO-035` unsaved draft persistence.
+     roving `tabindex` in topological DOM order, keyboard action reordering,
+     click-to-insert Data Pills, keyboard-accessible port wiring & wire `+`
+     splicing, calm new-flow onboarding (Trigger inspector open with
+     incomplete notices deferred until Save), live semantic validation badges
+     per node, `FR-AUTO-033` read-only inspection, and `FR-AUTO-035` unsaved
+     draft persistence.
 7. **Real-time collaborative flow canvas awareness (`FR-AUTO-235`).**
    - Mirrors Canvas awareness (`FR-CANVAS-060`–`FR-CANVAS-066`) over the
      page's ephemeral Yjs awareness channel using `flowPointer`,
@@ -178,14 +238,25 @@ still compiling cleanly to planrs's existing shape-2 `rules` model
   `StoredRules.ui` with unchanged editor schema fingerprint.
 - `web/src/lib/models/rulesDraft.ts` — `FlowUi`, `NodePosition`,
   `sanitizeFlowUi`, `RuleActionDraft` `call` support.
-- `web/src/lib/models/flowGraph.ts` — flow graph IR, type-filtered operator
-  & aggregation catalogs, pure mutations, scope-aware `availableDataPills`,
-  `graphProblems` completeness checks, problem mapping.
-- `web/src/lib/models/flowLayout.ts` — deterministic left-to-right DAG
-  layout, loop container sizing, SVG cubic bezier paths.
+- `web/src/lib/models/flowGraph.ts` — Flow Data-Graph v2 IR (`ValueSourceNode`,
+  atomic `ConditionNode`, `LogicGateNode`, `NodePort`, multi-trigger
+  branches), `catalog.rs`-aligned operator/math/date/string/aggregation
+  catalogs, interactive port wiring (`canConnectPorts`, `connectPorts`,
+  `connectNodes`, `disconnectEdge`), bidirectional type-constrained wire
+  insertion (`insertableStepsForTypes`, `insertableStepsBetween`,
+  `insertStepOnEdge`, `insertBridgeConditionBetween`), shared-vs-exclusive
+  branch trigger analysis (`reachingTriggers`, `isSharedTriggerBranch`),
+  scope-aware `availableDataPills`, `graphProblems` + calm onboarding
+  `visibleFlowProblems`, and problem mapping.
+- `web/src/lib/models/flowLayout.ts` — deterministic topological left-to-right
+  layered DAG layout, Postman Flows-style named port geometry
+  (`computeNodePorts`, shared row-height constants), loop container sizing,
+  and exact port-anchored SVG cubic bezier paths.
 - `web/src/lib/models/flowCompile.ts` & `web/src/lib/models/flowDecompile.ts`
-  — canonical `<expression v="1">` compiler & structural decompiler with
-  lossless Rhai fallback.
+  — canonical `<expression v="1">` compiler & structural decompiler for
+  converging multi-trigger headers, far-left Value Source blocks, atomic
+  Conditions, nested `AND`/`OR`/`NOT` Logic Gate trees, `string_op`/`clamp`
+  and Stage 3 transforms, and lossless Rhai fallback.
 - `web/src/lib/models/flowGraph.test.ts` &
   `web/src/lib/models/flowRoundTrip.test.ts` — pure model, layout, scope,
   and real Rust WASM round-trip tests.

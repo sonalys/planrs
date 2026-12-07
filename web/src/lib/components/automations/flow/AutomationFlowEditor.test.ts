@@ -359,7 +359,7 @@ describe('AutomationFlowEditor', () => {
     await fireEvent.click(
       screen.getAllByRole('button', { name: 'Convert to Triggered Flow' })[0],
     )
-    expect(screen.getByText('Rules')).toBeInTheDocument()
+    expect(screen.getByText('Flow')).toBeInTheDocument()
   })
 
   // FR-AUTO-033, FR-AUTO-234
@@ -461,9 +461,7 @@ describe('AutomationFlowEditor', () => {
     })
 
     // Add a Column Aggregate transform via + Add step palette
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Add step to Rule 1' }),
-    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
     const palette = screen.getByRole('dialog', { name: 'Add step' })
     await fireEvent.click(
       within(palette).getByRole('button', { name: /Column Aggregate/ }),
@@ -490,10 +488,8 @@ describe('AutomationFlowEditor', () => {
     })
     expect(within(txInspector).getByLabelText('Operation')).toHaveValue('sum')
 
-    // Add a Plugin Call step (allowed on scheduled rule!) and fill parameter + `as`
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Add step to Rule 1' }),
-    )
+    // Add a Plugin Call step (allowed on scheduled branch!) and fill parameter + `as`
+    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
     const palette2 = screen.getByRole('dialog', { name: 'Add step' })
     await fireEvent.click(
       within(palette2).getByRole('button', { name: /Plugin Call/ }),
@@ -654,17 +650,12 @@ describe('AutomationFlowEditor', () => {
       expect(movedAct.value).toContain('&quot;First&quot;')
     }
 
-    // Move Rule 1 down -> inspector selection follows the moved rule to r1:act:1
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Move Rule 1 down' }),
-    )
-    expect(
-      container.querySelector('[data-node-id="r1:act:1"]'),
-    ).toHaveAttribute('aria-selected', 'true')
+    // Zero "Rule 1" / "Rule 2" / "Move rule" chrome rendered
+    expect(container.textContent).not.toMatch(/Rule 1|Rule 2|Move rule/i)
 
     // Date transform format defaults to Go layout `2006-01-02`
     await fireEvent.click(
-      screen.getByRole('button', { name: 'Add step to Rule 1' }),
+      screen.getByRole('button', { name: 'Add step to branch 1' }),
     )
     const pal = screen.getByRole('dialog', { name: 'Add step' })
     await fireEvent.click(
@@ -1055,9 +1046,7 @@ describe('AutomationFlowEditor', () => {
     })
 
     // Add an empty Condition node -> selected in Inspector
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Add step to Rule 1' }),
-    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
@@ -1081,9 +1070,7 @@ describe('AutomationFlowEditor', () => {
     ).toBeInTheDocument()
 
     // Add an empty Column Aggregate Transform node, then close inspector -> both stay
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Add step to Rule 1' }),
-    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
@@ -1135,5 +1122,255 @@ describe('AutomationFlowEditor', () => {
     expect(
       container.querySelector('[data-node-id="r0:tx:0"]'),
     ).toBeInTheDocument()
+  })
+
+  // FR-AUTO-234 (DR-0076 v2): Calm new-automation onboarding — Trigger inspector
+  // opens on mount with zero red error badges until Save is attempted.
+  it('opens brand-new automation calmly with Trigger inspector open and zero error badges until Save', async () => {
+    const empty = newRulesDraft('brand-new-calm')
+    const onsave = vi.fn(() => true)
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: empty,
+        page: DOC,
+        pageTitle: 'Launch plan',
+        creating: true,
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Trigger inspector is open immediately on mount
+    expect(
+      screen.getByRole('complementary', { name: /Inspector: Trigger/ }),
+    ).toBeInTheDocument()
+
+    // Zero red error badges or .has-error cards; calm neutral status instead
+    expect(container.querySelectorAll('.has-error').length).toBe(0)
+    expect(container.querySelectorAll('.flow-status-badge.error').length).toBe(
+      0,
+    )
+    expect(
+      container.querySelector('.flow-status-badge.neutral'),
+    ).toHaveTextContent('Pick a trigger to start')
+
+    // Attempting Save reveals full validation summary & illuminates incomplete node errors
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsave).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(
+      container.querySelectorAll('.has-error').length,
+    ).toBeGreaterThanOrEqual(1)
+  })
+
+  // FR-AUTO-229, FR-AUTO-230, FR-AUTO-232, FR-AUTO-236: Value Source rebind,
+  // atomic Conditions + AND/OR/NOT Logic Gate switcher, bidirectional string_op
+  // wire splice, math clamp controls, and shared-trigger branch gating.
+  it('supports Value Source rebinding, atomic Conditions + Logic Gate switching, string_op wire splice, clamp transform, and shared-trigger gating', async () => {
+    const initial: RulesDraft = {
+      id: 'flow-v2-full',
+      name: 'Postman v2 flow',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/></expression>`,
+            },
+          ],
+        },
+      ],
+    }
+
+    const onsave = vi.fn((_draft: RulesDraft) => true)
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'Launch plan',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        oncancel: vi.fn(),
+      },
+    })
+
+    // 1. Exclusive single-trigger branch shows old(#Status) in Set Value's DataPillDrawer
+    const setNode = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:act:0"]',
+    )
+    if (!setNode) throw new Error('expected r0:act:0')
+    await fireEvent.click(setNode)
+    const setInspector = screen.getByRole('complementary', {
+      name: /Inspector: Set Value/,
+    })
+    expect(
+      within(setInspector).getByRole('button', {
+        name: /Insert old\(#Status\) from Trigger Outputs/,
+      }),
+    ).toBeInTheDocument()
+
+    // 2. Far-left Value Source card for #Status is materialized automatically; clicking opens Value Inspector
+    const valueCard = container.querySelector<HTMLElement>(
+      '[data-category="value_source"]',
+    )
+    if (!valueCard) throw new Error('expected Value Source card')
+    await fireEvent.click(valueCard)
+    expect(
+      screen.getByRole('complementary', { name: /Inspector: #Status/ }),
+    ).toBeInTheDocument()
+
+    // 3. Bidirectional '+' wire splice on [#Status] -> [Set #Summary] offers Trim/Lowercase/Uppercase and excludes is_empty
+    const dataSpliceBtn = container.querySelector<HTMLButtonElement>(
+      '.flow-edge-insert-btn[data-edge-kind="data"]',
+    )
+    if (!dataSpliceBtn) throw new Error('expected data wire + splice button')
+    await fireEvent.click(dataSpliceBtn)
+    const spliceDialog = screen.getByRole('dialog', {
+      name: 'Insert step on wire',
+    })
+    expect(
+      within(spliceDialog).queryByRole('button', { name: /is empty/i }),
+    ).toBeNull()
+    await fireEvent.click(
+      within(spliceDialog).getByRole('button', { name: /Trim/i }),
+    )
+    const txInspector = screen.getByRole('complementary', {
+      name: /Inspector:/,
+    })
+    expect(within(txInspector).getByLabelText('Text operation')).toHaveValue(
+      'trim',
+    )
+
+    // 4. Add two atomic Conditions via bottom Block Add Bar -> auto-creates Match All (AND) gate -> switch to OR
+    const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
+    await fireEvent.click(
+      within(blockBar).getByRole('button', { name: 'Add Condition' }),
+    )
+    // Atomic ConditionNodeForm has NO Match All / Match Any combinator buttons!
+    const condInspector = screen.getByRole('complementary', {
+      name: /Inspector: Condition/,
+    })
+    expect(
+      within(condInspector).queryByRole('button', { name: 'Match All (AND)' }),
+    ).toBeNull()
+    await fireEvent.click(
+      within(condInspector).getByRole('button', {
+        name: /Insert #Status from Trigger Outputs/,
+      }),
+    )
+    await fireEvent.input(
+      within(condInspector).getByRole('textbox', { name: 'Compare to' }),
+      { target: { value: 'Ready' } },
+    )
+
+    await fireEvent.click(
+      within(blockBar).getByRole('button', { name: 'Add Condition' }),
+    )
+    const cond2Inspector = screen.getByRole('complementary', {
+      name: /Inspector: Condition/,
+    })
+    await fireEvent.click(
+      within(cond2Inspector).getByRole('button', {
+        name: /Insert #Summary from Page Values/,
+      }),
+    )
+    await fireEvent.change(within(cond2Inspector).getByLabelText('Operator'), {
+      target: { value: 'is_set' },
+    })
+
+    const gateCard = container.querySelector<HTMLElement>(
+      '[data-category="logic_gate"]',
+    )
+    if (!gateCard) throw new Error('expected auto-created AND Logic Gate card')
+    await fireEvent.click(gateCard)
+    const gateInspector = screen.getByRole('complementary', {
+      name: /Inspector: Match All \(AND\)/,
+    })
+    await fireEvent.click(
+      within(gateInspector).getByRole('button', { name: 'Match Any (OR)' }),
+    )
+    expect(
+      screen.getByRole('complementary', {
+        name: /Inspector: Match Any \(OR\)/,
+      }),
+    ).toBeInTheDocument()
+
+    // 5. Save compiles cleanly with real WASM (0 errors!)
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsave).toHaveBeenCalledOnce()
+    const saved = onsave.mock.calls[0][0] as RulesDraft
+    expect(saved.rules[0].if[0]).toContain('||')
+    expect(saved.rules[0].actions[0].kind).toBe('set')
+    if (saved.rules[0].actions[0].kind === 'set') {
+      expect(saved.rules[0].actions[0].value).toContain('.trim()')
+    }
+
+    // 6. Add a converging trigger on the same branch -> shared-trigger info note shown & old(#Status) hidden!
+    const triggerCard = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:trigger"]',
+    )
+    if (!triggerCard) throw new Error('expected r0:trigger')
+    await fireEvent.click(triggerCard)
+    await fireEvent.click(
+      screen.getByRole('button', { name: /Add converging trigger/i }),
+    )
+    expect(screen.getByText(/Shared trigger branch:/i)).toBeInTheDocument()
+    await fireEvent.click(setNode)
+    const sharedSetInspector = screen.getByRole('complementary', {
+      name: /Inspector: Set Value/,
+    })
+    expect(
+      within(sharedSetInspector).queryByRole('button', {
+        name: /Insert old\(#Status\)/,
+      }),
+    ).toBeNull()
+
+    // 7. Add Math transform and pick clamp -> Minimum & Maximum controls appear
+    await fireEvent.click(
+      within(blockBar).getByRole('button', { name: 'Add Transform' }),
+    )
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /^Math/ },
+      ),
+    )
+    const mathInspector = screen.getByRole('complementary', {
+      name: /Inspector: Data Transform/,
+    })
+    await fireEvent.change(
+      within(mathInspector).getByLabelText('Math operation'),
+      { target: { value: 'clamp' } },
+    )
+    expect(within(mathInspector).getByLabelText('Minimum')).toBeInTheDocument()
+    expect(within(mathInspector).getByLabelText('Maximum')).toBeInTheDocument()
+
+    // 8. Clicking + Value twice from Block Add Bar creates two distinct Value blocks
+    const valueCountBefore = container.querySelectorAll(
+      '[data-category="value_source"]',
+    ).length
+    await fireEvent.click(
+      within(blockBar).getByRole('button', { name: 'Add Value' }),
+    )
+    await fireEvent.click(
+      within(blockBar).getByRole('button', { name: 'Add Value' }),
+    )
+    expect(
+      container.querySelectorAll('[data-category="value_source"]').length,
+    ).toBe(valueCountBefore + 2)
   })
 })

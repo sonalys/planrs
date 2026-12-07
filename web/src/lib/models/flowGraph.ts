@@ -1,7 +1,8 @@
 /**
- * Visual Automation Flow Canvas IR, type-safe operator/aggregation catalogs,
- * pure graph mutations, data-pill scope resolution, and diagnostic mapping
- * (DR-0076, FR-AUTO-229–FR-AUTO-234).
+ * Visual Automation Flow Canvas v2 IR, Postman Flows-style named ports,
+ * catalog-backed bidirectional type-constrained insertion, shared-vs-exclusive
+ * multi-trigger branch gating, pure graph mutations, data-pill scope
+ * resolution, and diagnostic mapping (DR-0076, FR-AUTO-229–FR-AUTO-236).
  *
  * Pure TypeScript with zero DOM/Svelte dependencies so both the Svelte 5 canvas
  * and headless Vitest round-trip suites share one source of truth.
@@ -37,7 +38,7 @@ export { MAX_EVENTS, MAX_RULES, type NodePosition, type RuleTarget }
 // Value references, typed slots, and templates
 // ---------------------------------------------------------------------------
 
-/** Change wrapper allowed only when the enclosing rule is scoped to that value (FR-AUTO-162). */
+/** Change wrapper allowed only when the branch has an exclusive single trigger watching that value (FR-AUTO-162). */
 export type ChangeOf = 'old' | 'added' | 'removed' | 'edited'
 
 /** What parts a value has for trigger events and change functions (`scope.rs:Parts`). */
@@ -49,7 +50,7 @@ export type ValueRef =
       kind: 'page_value'
       /** Attributes of `<value .../>` (`doc`, `property` | `block`, `field?`, `row?`, `column?`). */
       attrs: Readonly<Record<string, string>>
-      /** Optional change wrapper (`old`, `added`, `removed`, `edited`), valid only in rule scope. */
+      /** Optional change wrapper (`old`, `added`, `removed`, `edited`), valid only on an exclusive single-trigger branch. */
       of?: ChangeOf
       /** Optional dictionary key path (`#Meta.owner.email`). */
       path?: readonly string[]
@@ -71,14 +72,14 @@ export type ValueRef =
     }
   | {
       kind: 'call_result'
-      /** `as` binding name of an earlier Plugin Call node in the same lane. */
+      /** `as` binding name of an earlier Plugin Call node in the same branch. */
       alias: string
       /** Optional record field on the command's return type. */
       field?: string
     }
   | {
       kind: 'transform_output'
-      /** Upstream TransformNode ID in the same lane (compiled inline into `<expression v="1">`). */
+      /** Upstream TransformNode ID in the same branch (compiled inline into `<expression v="1">`). */
       nodeId: string
     }
   | {
@@ -121,10 +122,10 @@ export type SlotValue =
   | { kind: 'expr'; xml: string }
 
 // ---------------------------------------------------------------------------
-// Triggers, conditions, and transforms
+// Triggers, conditions, logic gates, and transforms
 // ---------------------------------------------------------------------------
 
-/** One structured event on a Trigger node (compiles to a rule header, FR-AUTO-152–156, FR-AUTO-226). */
+/** One structured event on a Trigger block (compiles to a shape-2 header, FR-AUTO-152–156, FR-AUTO-226). */
 export type TriggerEvent =
   | {
       kind: 'value_change'
@@ -188,10 +189,14 @@ export type ConditionRow =
       xml: string
     }
 
+/** Used internally by `filter_rows` predicates and `If / Else` conditional value slots. */
 export interface ConditionGroup {
   combinator: 'and' | 'or'
   rows: ConditionRow[]
 }
+
+/** Explicit boolean combinator operator on a `LogicGateNode`. */
+export type LogicGateOp = 'and' | 'or' | 'not'
 
 /** Column & list aggregation/transform operations aligned with `catalog.rs` and FR-AUTO-227. */
 export type AggregateOp =
@@ -234,6 +239,16 @@ export type MathOp =
   | 'floor'
   | 'ceil'
   | 'abs'
+  | 'clamp'
+
+export interface MathOpSpec {
+  id: MathOp
+  label: string
+  symbol: string
+  about: string
+  arity: 'unary' | 'binary' | 'ternary'
+  resultType: (inputType: DslType) => DslType
+}
 
 export type DateOp =
   | 'add_days'
@@ -241,6 +256,24 @@ export type DateOp =
   | 'add_hours'
   | 'since_now'
   | 'format'
+
+export interface DateOpSpec {
+  id: DateOp
+  label: string
+  about: string
+  takesAmount: boolean
+  resultType: DslType
+}
+
+/** Text transformation operations aligned with `catalog.rs` (`trim`, `lower`, `upper`, `length`). */
+export type StringOp = 'trim' | 'lower' | 'upper' | 'length'
+
+export interface StringOpSpec {
+  id: StringOp
+  label: string
+  about: string
+  resultType: DslType
+}
 
 export type TransformConfig =
   | {
@@ -265,6 +298,10 @@ export type TransformConfig =
       op: MathOp
       left: SlotValue
       right?: SlotValue
+      /** Lower bound for `clamp(left, min, max)`. */
+      min?: SlotValue
+      /** Upper bound for `clamp(left, min, max)`. */
+      max?: SlotValue
     }
   | {
       kind: 'date_calc'
@@ -274,29 +311,53 @@ export type TransformConfig =
       format?: string
     }
   | {
+      kind: 'string_op'
+      op: StringOp
+      input: SlotValue
+    }
+  | {
       kind: 'expr'
       xml: string
     }
 
 // ---------------------------------------------------------------------------
-// Canvas nodes, lanes, edges, and graph
+// Postman Flows-style named ports, canvas nodes, branches (lanes), and edges
 // ---------------------------------------------------------------------------
+
+type PortSide = 'in' | 'out'
+export type PortKind = 'exec' | 'bool' | 'data'
+
+/** One explicit named magnetic port on a canvas block (Postman Flows geometry). */
+export interface NodePort {
+  id: string
+  side: PortSide
+  kind: PortKind
+  label: string
+  valueType?: DslType | null
+  /** Exact vertical center offset (px) from the top of the node card. */
+  offsetY: number
+}
 
 type FlowNodeCategory =
   | 'trigger'
   | 'formula'
+  | 'value_source'
   | 'condition'
+  | 'logic_gate'
   | 'transform'
   | 'for_each'
   | 'action'
   | 'plugin'
 
 export type AddableNodeKind =
+  | 'value_source'
   | 'condition'
+  | 'logic_gate'
   | 'filter_rows'
   | 'column_aggregate'
   | 'math'
   | 'date_calc'
+  | 'string_op'
   | 'for_each'
   | 'set'
   | 'append'
@@ -306,9 +367,9 @@ interface FlowNodeBase {
   id: string
   laneIndex: number
   category: FlowNodeCategory
-  /** Enclosing For-Each node ID when this action runs inside a loop body. */
+  /** Enclosing For-Each node ID when this node lives inside a loop container. */
   parentLoopId?: string
-  /** Order index inside its section (condition, transform, action, or loop body). */
+  /** Order index inside its section (trigger, value_source, condition, logic_gate, transform, action, or loop body). */
   orderIndex: number
   /** Optional custom label (used for Transform nodes). */
   label?: string
@@ -324,9 +385,32 @@ type FormulaSourceNode = FlowNodeBase & {
   watches: string[]
 }
 
+/**
+ * Far-left data input block (`#Status`, `#Confidence`, `old(#Status)`, `today`,
+ * `item.#Amount`, etc.) feeding typed data wires rightward into consumers.
+ */
+export type ValueSourceNode = FlowNodeBase & {
+  kind: 'value_source'
+  ref: ValueRef
+  /**
+   * True when explicitly created or kept after disconnecting a wire so
+   * `finalizeGraph` preserves it even while unwired.
+   */
+  pinned?: boolean
+}
+
+/** Atomic single-predicate condition block with left data port(s) and right `boolean` output port. */
 export type ConditionNode = FlowNodeBase & {
   kind: 'condition'
-  group: ConditionGroup
+  row: ConditionRow
+}
+
+/** Explicit boolean combinator (`Match All / AND`, `Match Any / OR`, `NOT`) wiring condition/gate outputs. */
+export type LogicGateNode = FlowNodeBase & {
+  kind: 'logic_gate'
+  op: LogicGateOp
+  /** Ordered IDs of upstream `condition` or nested `logic_gate` nodes in the same branch. */
+  inputs: string[]
 }
 
 export type TransformNode = FlowNodeBase & {
@@ -367,7 +451,9 @@ export type CallNode = FlowNodeBase & {
 export type FlowNode =
   | TriggerNode
   | FormulaSourceNode
+  | ValueSourceNode
   | ConditionNode
+  | LogicGateNode
   | TransformNode
   | ForEachNode
   | SetNode
@@ -376,11 +462,16 @@ export type FlowNode =
 
 export interface FlowEdge {
   id: string
-  kind: 'exec' | 'data'
+  kind: 'exec' | 'bool' | 'data'
   fromNodeId: string
+  fromPortId: string
   toNodeId: string
+  toPortId: string
   label?: string
   dataType?: string
+  valueType?: DslType
+  /** Whether the user can interactively detach this wire via `disconnectEdge`. */
+  disconnectable?: boolean
   /** Insertion anchor when clicking the inline `+` button on an execution wire. */
   insertAt?: {
     laneIndex: number
@@ -396,14 +487,29 @@ interface LaneScope {
   type: DslType
 }
 
+/**
+ * One execution branch in the unified Flow canvas (maps 1:1 to a shape-2 rule
+ * under the hood without exposing "Rule 1 / Rule 2" terminology to the user).
+ */
 export interface FlowLane {
   index: number
   isFormula: boolean
+  /** Primary trigger node ID (always `triggerNodeIds[0]`). */
   triggerNodeId: string
+  /**
+   * One or more Trigger (or FormulaSource) blocks converging onto this branch.
+   * When `triggerNodeIds.length === 1`, this is an exclusive single-trigger
+   * branch with full access to trigger-specific outputs (`old`/`added`/`removed`/`edited`);
+   * when `triggerNodeIds.length > 1`, it is a shared branch and trigger-specific
+   * methods are gated off (`FR-AUTO-236`).
+   */
+  triggerNodeIds: string[]
+  valueSourceNodeIds: string[]
   conditionNodeIds: string[]
+  logicGateNodeIds: string[]
   transformNodeIds: string[]
   actionNodeIds: string[]
-  /** Single watched value if every event in the lane watches it (`Header::scope`). */
+  /** Single watched value ONLY when `triggerNodeIds.length === 1` and every event watches it (`Header::scope`). */
   scope: LaneScope | null
   hasSchedule: boolean
   hasPluginCall: boolean
@@ -434,8 +540,60 @@ export interface DataPill {
   sourceNodeId?: string
 }
 
+type InsertableStepKind =
+  | 'condition'
+  | 'logic_gate'
+  | 'filter_rows'
+  | 'column_aggregate'
+  | 'math'
+  | 'date_calc'
+  | 'string_op'
+  | 'set'
+  | 'append'
+  | 'for_each'
+  | 'call'
+
+/** One type-checked step that can be spliced cleanly onto a wire (`FR-AUTO-236`). */
+export interface InsertableStep {
+  id: string
+  category: FlowNodeCategory
+  kind: InsertableStepKind
+  label: string
+  detail: string
+  inputType: DslType | null
+  outputType: DslType | null
+  preset?: {
+    operator?: ConditionOperator
+    gateOp?: LogicGateOp
+    aggregateOp?: AggregateOp
+    column?: string
+    field?: string
+    mathOp?: MathOp
+    dateOp?: DateOp
+    stringOp?: StringOp
+  }
+}
+
+export type PortConnectionCheck = { ok: true } | { ok: false; reason: string }
+
+/**
+ * Client or WASM problem enriched with `incomplete` so the canvas can keep
+ * brand-new automations calm until Save is attempted (`FR-AUTO-234`, DR-0076)
+ * while still surfacing real semantic errors immediately.
+ */
+export type FlowProblem = AutomationProblem & {
+  /**
+   * True for "still configuring / incomplete" onboarding issues (empty
+   * condition, empty logic gate, missing operand/source, missing name/action).
+   * False for real semantic errors (shared-trigger scope violations,
+   * `FR-AUTO-133` conflicts, type mismatches, cycles, invalid Rhai).
+   */
+  incomplete?: boolean
+}
+
 // ---------------------------------------------------------------------------
-// Type-filtered operator & aggregation catalogs (aligned with catalog.rs)
+// Type-filtered operator, math, date, string & aggregation catalogs
+// (strictly aligned with `crates/planrs-automation/src/dsl/service/catalog.rs`)
 // ---------------------------------------------------------------------------
 
 const ALL_OPERATORS: Record<ConditionOperator, OperatorSpec> = {
@@ -572,11 +730,15 @@ const DATE_OPERATORS: readonly OperatorSpec[] = [
     takesRight: true,
     rightKind: 'same',
   },
-  ALL_OPERATORS.is_empty,
-  ALL_OPERATORS.is_set,
 ]
 
-/** Returns only operators valid for `type`, making type-mismatched conditions impossible. */
+/**
+ * Returns only operators valid for `type`, making type-mismatched conditions
+ * impossible (`FR-AUTO-230`, `FR-AUTO-236`). `is_empty` / `is_set` are offered
+ * only on emptyable container/text types (`string`, `url`, `color`, `list`,
+ * `dict`, `any`), never on `integer`, `float`, `duration`, `boolean`, `time`,
+ * `user`, `reference`, `coordinates`, or `record`.
+ */
 export function operatorsForType(type: DslType): readonly OperatorSpec[] {
   switch (type.type) {
     case 'boolean':
@@ -591,8 +753,6 @@ export function operatorsForType(type: DslType): readonly OperatorSpec[] {
         ALL_OPERATORS.gte,
         ALL_OPERATORS.lt,
         ALL_OPERATORS.lte,
-        ALL_OPERATORS.is_empty,
-        ALL_OPERATORS.is_set,
       ]
     case 'time':
       return DATE_OPERATORS
@@ -614,17 +774,20 @@ export function operatorsForType(type: DslType): readonly OperatorSpec[] {
         ALL_OPERATORS.is_set,
         ...(type.item?.type === 'record' ? [] : [ALL_OPERATORS.list_contains]),
       ]
-    case 'user':
-    case 'reference':
-    case 'coordinates':
     case 'dict':
-    case 'record':
       return [
         ALL_OPERATORS.eq,
         ALL_OPERATORS.neq,
         ALL_OPERATORS.is_empty,
         ALL_OPERATORS.is_set,
       ]
+    case 'user':
+    case 'reference':
+    case 'coordinates':
+    case 'record':
+      return [ALL_OPERATORS.eq, ALL_OPERATORS.neq]
+    case 'nothing':
+      return []
     default:
       return [
         ALL_OPERATORS.eq,
@@ -847,6 +1010,218 @@ export function aggregateOpSpec(op: AggregateOp): AggregateOpSpec {
   return AGGREGATE_SPECS[op]
 }
 
+const MATH_OP_SPECS: Record<MathOp, MathOpSpec> = {
+  add: {
+    id: 'add',
+    label: 'Add (+)',
+    symbol: '+',
+    about: 'Add two numbers',
+    arity: 'binary',
+    resultType: (t) =>
+      t.type === 'integer' ? { type: 'integer' } : { type: 'float' },
+  },
+  sub: {
+    id: 'sub',
+    label: 'Subtract (−)',
+    symbol: '-',
+    about: 'Subtract one number from another',
+    arity: 'binary',
+    resultType: (t) =>
+      t.type === 'integer' ? { type: 'integer' } : { type: 'float' },
+  },
+  mul: {
+    id: 'mul',
+    label: 'Multiply (×)',
+    symbol: '*',
+    about: 'Multiply two numbers',
+    arity: 'binary',
+    resultType: (t) =>
+      t.type === 'integer' ? { type: 'integer' } : { type: 'float' },
+  },
+  div: {
+    id: 'div',
+    label: 'Divide (÷)',
+    symbol: '/',
+    about: 'Divide two numbers',
+    arity: 'binary',
+    resultType: (t) =>
+      t.type === 'integer' ? { type: 'integer' } : { type: 'float' },
+  },
+  round: {
+    id: 'round',
+    label: 'Round',
+    symbol: 'round',
+    about: 'Round to the nearest whole number',
+    arity: 'unary',
+    resultType: () => ({ type: 'integer' }),
+  },
+  floor: {
+    id: 'floor',
+    label: 'Round down (Floor)',
+    symbol: 'floor',
+    about: 'Largest whole number at most the value',
+    arity: 'unary',
+    resultType: () => ({ type: 'integer' }),
+  },
+  ceil: {
+    id: 'ceil',
+    label: 'Round up (Ceil)',
+    symbol: 'ceil',
+    about: 'Smallest whole number at least the value',
+    arity: 'unary',
+    resultType: () => ({ type: 'integer' }),
+  },
+  abs: {
+    id: 'abs',
+    label: 'Absolute value',
+    symbol: 'abs',
+    about: 'Number without its sign',
+    arity: 'unary',
+    resultType: (t) =>
+      t.type === 'integer'
+        ? { type: 'integer' }
+        : t.type === 'duration'
+          ? { type: 'duration' }
+          : { type: 'float' },
+  },
+  clamp: {
+    id: 'clamp',
+    label: 'Clamp (min–max)',
+    symbol: 'clamp',
+    about: 'Keep the number between two bounds',
+    arity: 'ternary',
+    resultType: (t) =>
+      t.type === 'integer' ? { type: 'integer' } : { type: 'float' },
+  },
+}
+
+export function mathOpsForType(type: DslType): readonly MathOpSpec[] {
+  if (type.type === 'integer' || type.type === 'float' || type.type === 'any') {
+    return [
+      MATH_OP_SPECS.add,
+      MATH_OP_SPECS.sub,
+      MATH_OP_SPECS.mul,
+      MATH_OP_SPECS.div,
+      MATH_OP_SPECS.round,
+      MATH_OP_SPECS.floor,
+      MATH_OP_SPECS.ceil,
+      MATH_OP_SPECS.abs,
+      MATH_OP_SPECS.clamp,
+    ]
+  }
+  if (type.type === 'duration') {
+    return [MATH_OP_SPECS.abs]
+  }
+  return []
+}
+
+export function mathOpSpec(op: MathOp): MathOpSpec {
+  return MATH_OP_SPECS[op]
+}
+
+const DATE_OP_SPECS: Record<DateOp, DateOpSpec> = {
+  add_days: {
+    id: 'add_days',
+    label: 'Add days',
+    about: 'Move a date forward by whole days',
+    takesAmount: true,
+    resultType: { type: 'time' },
+  },
+  sub_days: {
+    id: 'sub_days',
+    label: 'Subtract days',
+    about: 'Move a date back by whole days',
+    takesAmount: true,
+    resultType: { type: 'time' },
+  },
+  add_hours: {
+    id: 'add_hours',
+    label: 'Add hours',
+    about: 'Move a date/time forward by hours',
+    takesAmount: true,
+    resultType: { type: 'time' },
+  },
+  since_now: {
+    id: 'since_now',
+    label: 'Time since',
+    about: 'Duration elapsed since this date/time',
+    takesAmount: false,
+    resultType: { type: 'duration' },
+  },
+  format: {
+    id: 'format',
+    label: 'Format date as text',
+    about: 'Format the date using a layout string',
+    takesAmount: false,
+    resultType: { type: 'string' },
+  },
+}
+
+export function dateOpsForType(type: DslType): readonly DateOpSpec[] {
+  if (type.type === 'time' || type.type === 'any') {
+    return [
+      DATE_OP_SPECS.add_days,
+      DATE_OP_SPECS.sub_days,
+      DATE_OP_SPECS.add_hours,
+      DATE_OP_SPECS.since_now,
+      DATE_OP_SPECS.format,
+    ]
+  }
+  return []
+}
+
+export function dateOpSpec(op: DateOp): DateOpSpec {
+  return DATE_OP_SPECS[op]
+}
+
+const STRING_OP_SPECS: Record<StringOp, StringOpSpec> = {
+  trim: {
+    id: 'trim',
+    label: 'Trim spaces',
+    about: 'Remove leading and trailing spaces',
+    resultType: { type: 'string' },
+  },
+  lower: {
+    id: 'lower',
+    label: 'Lowercase',
+    about: 'Convert text to lowercase',
+    resultType: { type: 'string' },
+  },
+  upper: {
+    id: 'upper',
+    label: 'Uppercase',
+    about: 'Convert text to uppercase',
+    resultType: { type: 'string' },
+  },
+  length: {
+    id: 'length',
+    label: 'Character length',
+    about: 'Count the number of characters in the text',
+    resultType: { type: 'integer' },
+  },
+}
+
+export function stringOpsForType(type: DslType): readonly StringOpSpec[] {
+  if (
+    type.type === 'string' ||
+    type.type === 'url' ||
+    type.type === 'color' ||
+    type.type === 'any'
+  ) {
+    return [
+      STRING_OP_SPECS.trim,
+      STRING_OP_SPECS.lower,
+      STRING_OP_SPECS.upper,
+      STRING_OP_SPECS.length,
+    ]
+  }
+  return []
+}
+
+function stringOpSpec(op: StringOp): StringOpSpec {
+  return STRING_OP_SPECS[op]
+}
+
 // ---------------------------------------------------------------------------
 // Parts, type resolution, and type compatibility
 // ---------------------------------------------------------------------------
@@ -879,6 +1254,13 @@ export function changeOfsForParts(parts: ValueParts): readonly ChangeOf[] {
     case 'entries':
       return ['old', 'added', 'removed', 'edited']
   }
+}
+
+/** Returns true when `ref` uses a trigger-specific change function (`old`, `added`, `removed`, `edited`, or `old(item.*)`). */
+function isTriggerSpecificRef(ref: ValueRef): boolean {
+  if (ref.kind === 'page_value') return ref.of !== undefined
+  if (ref.kind === 'item_field') return ref.old === true
+  return false
 }
 
 /** Checks whether a source `DslType` can plug into a slot expecting `expected` (`null` = any). */
@@ -1030,8 +1412,9 @@ export function resolveValueRefType(
         base = base.type === 'list' ? { type: 'list', item: inner } : inner
       }
       if (ref.of === 'added' || ref.of === 'removed') {
-        if (base.type === 'dict')
+        if (base.type === 'dict') {
           return { type: 'list', item: { type: 'string' } }
+        }
       }
       return base
     }
@@ -1145,19 +1528,42 @@ export function computeTransformOutputType(
       ) {
         return { type: 'integer' }
       }
-      if (config.op === 'div') return { type: 'float' }
       const l = resolveSlotValueType(config.left, graph, values, catalog)
+      if (config.op === 'abs') {
+        if (l.type === 'integer') return { type: 'integer' }
+        if (l.type === 'duration') return { type: 'duration' }
+        return { type: 'float' }
+      }
+      if (config.op === 'clamp') {
+        const minT = config.min
+          ? resolveSlotValueType(config.min, graph, values, catalog)
+          : { type: 'integer' as const }
+        const maxT = config.max
+          ? resolveSlotValueType(config.max, graph, values, catalog)
+          : { type: 'integer' as const }
+        if (
+          l.type === 'integer' &&
+          minT.type === 'integer' &&
+          maxT.type === 'integer'
+        ) {
+          return { type: 'integer' }
+        }
+        return { type: 'float' }
+      }
       const r = config.right
         ? resolveSlotValueType(config.right, graph, values, catalog)
         : l
-      if (l.type === 'integer' && r.type === 'integer')
+      if (l.type === 'integer' && r.type === 'integer') {
         return { type: 'integer' }
+      }
       return { type: 'float' }
     }
     case 'date_calc':
       if (config.op === 'since_now') return { type: 'duration' }
       if (config.op === 'format') return { type: 'string' }
       return { type: 'time' }
+    case 'string_op':
+      return stringOpSpec(config.op).resultType
     case 'expr':
       return { type: 'any' }
   }
@@ -1203,17 +1609,88 @@ export function targetExpectedType(
 }
 
 // ---------------------------------------------------------------------------
-// Structural node IDs & graph construction/mutation helpers
+// Deterministic structural node IDs & canonical ValueRef keying
 // ---------------------------------------------------------------------------
 
-export const triggerNodeId = (laneIndex: number): string =>
-  `r${laneIndex}:trigger`
+/** Dual 32-bit FNV-1a hash serialized to 12 lowercase hex chars for compact, stable node IDs (<= 128 bytes). */
+function fnv1aHex12(input: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x050c5d1f
+  for (let i = 0; i < input.length; i += 1) {
+    const c = input.charCodeAt(i)
+    h1 ^= c
+    h1 = Math.imul(h1, 0x01000193)
+    h2 ^= c ^ (i & 0xff)
+    h2 = Math.imul(h2, 0x01000193)
+  }
+  const p1 = (h1 >>> 0).toString(16).padStart(8, '0')
+  const p2 = (h2 >>> 0).toString(16).padStart(8, '0').slice(0, 4)
+  return `${p1}${p2}`
+}
+
+/** Canonical deduplication key for any `ValueRef` (independent of attr key ordering). */
+function valueRefCanonicalKey(ref: ValueRef): string {
+  switch (ref.kind) {
+    case 'clock':
+      return `clock:${ref.which}`
+    case 'page_value': {
+      const attrs = Object.entries(ref.attrs)
+        .filter(([k, v]) => k !== 'of' && v !== '')
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, v]) => `${k}=${v}`)
+        .join('&')
+      const parts = [`pv:${attrs}`]
+      if (ref.of) parts.push(`of=${ref.of}`)
+      if (ref.path && ref.path.length > 0)
+        parts.push(`path=${ref.path.join('.')}`)
+      if (ref.column) parts.push(`col=${ref.column}`)
+      if (ref.field) parts.push(`field=${ref.field}`)
+      return parts.join('|')
+    }
+    case 'item_field':
+      return `item:${ref.column ? `col=${ref.column}` : `field=${ref.field ?? ''}`}${ref.old ? '|old' : ''}`
+    case 'call_result':
+      return `call:${ref.alias}${ref.field ? `.${ref.field}` : ''}`
+    case 'transform_output':
+      return `tx:${ref.nodeId}`
+  }
+}
+
+export const triggerNodeId = (laneIndex: number, triggerIndex = 0): string =>
+  triggerIndex === 0
+    ? `r${laneIndex}:trigger`
+    : `r${laneIndex}:trigger:${triggerIndex}`
+
+export const valueSourceNodeId = (
+  laneIndex: number,
+  ref: ValueRef,
+  parentLoopId?: string,
+): string => {
+  const prefix = parentLoopId ? `${parentLoopId}:val` : `r${laneIndex}:val`
+  if (ref.kind === 'clock') return `${prefix}:${ref.which}`
+  if (ref.kind === 'item_field') {
+    const suffix = ref.column
+      ? `item_c_${fnv1aHex12(ref.column)}`
+      : `item_${(ref.field ?? 'f').replace(/[^A-Za-z0-9_]/g, '_')}`
+    return `${prefix}:${suffix}${ref.old ? '_old' : ''}`
+  }
+  const key = valueRefCanonicalKey(ref)
+  const tag = ref.kind === 'page_value' && ref.of ? ref.of : 'v'
+  return `${prefix}:${tag}_${fnv1aHex12(key)}`
+}
+
 export const conditionNodeId = (laneIndex: number, index: number): string =>
   `r${laneIndex}:cond:${index}`
+
+export const logicGateNodeId = (laneIndex: number, index: number): string =>
+  `r${laneIndex}:gate:${index}`
+
 export const transformNodeId = (laneIndex: number, index: number): string =>
   `r${laneIndex}:tx:${index}`
+
 export const actionNodeId = (laneIndex: number, index: number): string =>
   `r${laneIndex}:act:${index}`
+
 export const loopBodyNodeId = (
   laneIndex: number,
   loopIndex: number,
@@ -1234,7 +1711,7 @@ export function createEmptyConditionGroup(): ConditionGroup {
   return { combinator: 'and', rows: [createEmptyConditionRow(0)] }
 }
 
-/** Creates a fresh empty automation flow graph in `rules` or `formula` mode (FR-AUTO-192). */
+/** Creates a fresh empty automation flow graph in `rules` (Flow) or `formula` mode (FR-AUTO-192). */
 export function createEmptyFlowGraph(
   id: string,
   mode: 'rules' | 'formula' = 'rules',
@@ -1268,7 +1745,10 @@ export function createEmptyFlowGraph(
         index: 0,
         isFormula: mode === 'formula',
         triggerNodeId: tId,
+        triggerNodeIds: [tId],
+        valueSourceNodeIds: [],
         conditionNodeIds: [],
+        logicGateNodeIds: [],
         transformNodeIds: [],
         actionNodeIds: [],
         scope: null,
@@ -1283,145 +1763,233 @@ export function createEmptyFlowGraph(
   return finalizeGraph(graph)
 }
 
-/** Collects all `transform_output` node IDs directly referenced inside `node`. */
-function referencedTransformIds(node: FlowNode): string[] {
-  const ids = new Set<string>()
-  const walkRef = (ref: ValueRef | null | undefined): void => {
-    if (ref?.kind === 'transform_output') ids.add(ref.nodeId)
-  }
-  const walkSlot = (slot: SlotValue | undefined): void => {
-    if (!slot) return
-    if (slot.kind === 'ref') walkRef(slot.ref)
-    else if (slot.kind === 'template') {
-      for (const seg of slot.segments) {
-        if (seg.kind === 'ref') walkRef(seg.ref)
-      }
-    } else if (slot.kind === 'conditional') {
-      walkGroup(slot.condition)
-      walkSlot(slot.whenTrue)
-      walkSlot(slot.whenFalse)
+// ---------------------------------------------------------------------------
+// Boolean guard roots & compiled condition ordering
+// ---------------------------------------------------------------------------
+
+/** Returns all top-level (unconsumed) boolean root node IDs (`condition` / `logic_gate`) in a branch. */
+function laneBooleanRoots(graph: FlowGraph, lane: FlowLane): string[] {
+  const consumed = new Set<string>()
+  for (const gid of lane.logicGateNodeIds) {
+    const gate = graph.nodes[gid]
+    if (gate?.kind !== 'logic_gate') continue
+    for (const inId of gate.inputs) {
+      if (inId !== gid && graph.nodes[inId]) consumed.add(inId)
     }
   }
-  const walkGroup = (group: ConditionGroup): void => {
-    for (const row of group.rows) {
-      if (row.kind === 'compare') {
-        walkSlot(row.left)
-        walkSlot(row.right)
+  const roots: string[] = []
+  for (const cid of lane.conditionNodeIds) {
+    if (graph.nodes[cid] && !consumed.has(cid)) roots.push(cid)
+  }
+  for (const gid of lane.logicGateNodeIds) {
+    if (graph.nodes[gid] && !consumed.has(gid)) roots.push(gid)
+  }
+  return roots
+}
+
+/**
+ * Returns the ordered guard node IDs that correspond 1:1 with compiled
+ * `rule.if[0], rule.if[1], ...` entries so `flowCompile` and
+ * `mapProblemsToNodes` stay strictly aligned.
+ */
+export function laneConditionEntries(
+  graph: FlowGraph,
+  lane: FlowLane,
+): string[] {
+  const out: string[] = []
+  const visited = new Set<string>()
+  const emitTopLevel = (id: string): void => {
+    if (visited.has(id)) return
+    visited.add(id)
+    const node = graph.nodes[id]
+    if (!node) return
+    if (node.kind === 'logic_gate' && node.op === 'and') {
+      for (const childId of node.inputs) {
+        emitTopLevel(childId)
+      }
+      return
+    }
+    out.push(id)
+  }
+  for (const rootId of laneBooleanRoots(graph, lane)) {
+    emitTopLevel(rootId)
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// Reaching triggers (shared-vs-exclusive branch analysis, FR-AUTO-236)
+// ---------------------------------------------------------------------------
+
+/** Returns all `TriggerNode` blocks reaching `nodeId`'s execution branch. */
+export function reachingTriggers(
+  graph: FlowGraph,
+  nodeId: string,
+): TriggerNode[] {
+  const node = graph.nodes[nodeId]
+  if (!node) return []
+  const lane = graph.lanes[node.laneIndex]
+  if (!lane || lane.isFormula) return []
+  const triggerIds =
+    lane.triggerNodeIds.length > 0 ? lane.triggerNodeIds : [lane.triggerNodeId]
+  return triggerIds
+    .map((tid) => graph.nodes[tid])
+    .filter((n): n is TriggerNode => n?.kind === 'trigger')
+}
+
+/** True when `nodeId` sits on a shared branch reached by 2+ converging Trigger blocks. */
+export function isSharedTriggerBranch(
+  graph: FlowGraph,
+  nodeId: string,
+): boolean {
+  return reachingTriggers(graph, nodeId).length > 1
+}
+
+// ---------------------------------------------------------------------------
+// Port-tagged data reference collection & ValueSource auto-materialization
+// ---------------------------------------------------------------------------
+
+interface PortDataRef {
+  portId: string
+  ref: ValueRef
+}
+
+function walkSlotRefs(
+  slot: SlotValue | undefined,
+  portId: string,
+  out: PortDataRef[],
+  skipItemField = false,
+): void {
+  if (!slot) return
+  if (slot.kind === 'ref') {
+    if (!skipItemField || slot.ref.kind !== 'item_field') {
+      out.push({ portId, ref: slot.ref })
+    }
+  } else if (slot.kind === 'template') {
+    for (const seg of slot.segments) {
+      if (seg.kind === 'ref') {
+        if (!skipItemField || seg.ref.kind !== 'item_field') {
+          out.push({ portId, ref: seg.ref })
+        }
       }
     }
+  } else if (slot.kind === 'conditional') {
+    walkGroupRefs(slot.condition, portId, out, skipItemField)
+    walkSlotRefs(slot.whenTrue, portId, out, skipItemField)
+    walkSlotRefs(slot.whenFalse, portId, out, skipItemField)
   }
+}
+
+function walkGroupRefs(
+  group: ConditionGroup,
+  portId: string,
+  out: PortDataRef[],
+  skipItemField = false,
+): void {
+  for (const row of group.rows) {
+    if (row.kind === 'compare') {
+      walkSlotRefs(row.left, portId, out, skipItemField)
+      walkSlotRefs(row.right, portId, out, skipItemField)
+    }
+  }
+}
+
+/** Collects every upstream data `ValueRef` referenced by `node`, tagged with the exact input `portId`. */
+function collectNodePortRefs(
+  node: FlowNode,
+  includeFilterItemFields = false,
+): PortDataRef[] {
+  const out: PortDataRef[] = []
   switch (node.kind) {
     case 'condition':
-      walkGroup(node.group)
-      break
-    case 'transform':
-      if (node.config.kind === 'filter_rows') {
-        walkRef(node.config.source)
-        walkGroup(node.config.predicate)
-      } else if (node.config.kind === 'column_aggregate') {
-        walkRef(node.config.source)
-      } else if (node.config.kind === 'math') {
-        walkSlot(node.config.left)
-        walkSlot(node.config.right)
-      } else if (node.config.kind === 'date_calc') {
-        walkSlot(node.config.base)
-        walkSlot(node.config.amount)
+      if (node.row.kind === 'compare') {
+        walkSlotRefs(node.row.left, 'left', out)
+        walkSlotRefs(node.row.right, 'right', out)
       }
       break
+    case 'transform': {
+      const cfg = node.config
+      if (cfg.kind === 'filter_rows') {
+        if (cfg.source) out.push({ portId: 'source', ref: cfg.source })
+        // Skip internal lambda `item_field` refs when materializing external wires;
+        // include them when checking for trigger-specific `old(row.*)` usage.
+        walkGroupRefs(cfg.predicate, 'predicate', out, !includeFilterItemFields)
+      } else if (cfg.kind === 'column_aggregate') {
+        if (cfg.source) out.push({ portId: 'source', ref: cfg.source })
+      } else if (cfg.kind === 'math') {
+        walkSlotRefs(cfg.left, 'left', out)
+        walkSlotRefs(cfg.right, 'right', out)
+        walkSlotRefs(cfg.min, 'min', out)
+        walkSlotRefs(cfg.max, 'max', out)
+      } else if (cfg.kind === 'date_calc') {
+        walkSlotRefs(cfg.base, 'base', out)
+        walkSlotRefs(cfg.amount, 'amount', out)
+      } else if (cfg.kind === 'string_op') {
+        walkSlotRefs(cfg.input, 'input', out)
+      }
+      break
+    }
     case 'for_each':
-      walkSlot(node.list)
+      walkSlotRefs(node.list, 'list', out)
       break
     case 'set':
     case 'append':
-      walkSlot(node.value)
+      walkSlotRefs(node.value, 'value', out)
       break
     case 'call':
-      for (const arg of node.args) walkSlot(arg)
+      node.args.forEach((arg, idx) => {
+        walkSlotRefs(arg, `arg:${idx}`, out)
+      })
       break
     default:
       break
+  }
+  return out
+}
+
+function isValueSourceBackedRef(ref: ValueRef): boolean {
+  return (
+    ref.kind === 'page_value' ||
+    ref.kind === 'clock' ||
+    ref.kind === 'item_field'
+  )
+}
+
+function referencedTransformIds(node: FlowNode): string[] {
+  const ids = new Set<string>()
+  for (const { ref } of collectNodePortRefs(node)) {
+    if (ref.kind === 'transform_output') ids.add(ref.nodeId)
   }
   return [...ids]
 }
 
-/** Collects all `call_result` aliases directly referenced inside `node`. */
-function referencedCallAliases(node: FlowNode): string[] {
-  const aliases = new Set<string>()
-  const walkRef = (ref: ValueRef | null | undefined): void => {
-    if (ref?.kind === 'call_result' && ref.alias.trim() !== '') {
-      aliases.add(ref.alias.trim())
-    }
-  }
-  const walkSlot = (slot: SlotValue | undefined): void => {
-    if (!slot) return
-    if (slot.kind === 'ref') walkRef(slot.ref)
-    else if (slot.kind === 'template') {
-      for (const seg of slot.segments) {
-        if (seg.kind === 'ref') walkRef(seg.ref)
-      }
-    } else if (slot.kind === 'conditional') {
-      walkGroup(slot.condition)
-      walkSlot(slot.whenTrue)
-      walkSlot(slot.whenFalse)
-    }
-  }
-  const walkGroup = (group: ConditionGroup): void => {
-    for (const row of group.rows) {
-      if (row.kind === 'compare') {
-        walkSlot(row.left)
-        walkSlot(row.right)
-      }
-    }
-  }
-  switch (node.kind) {
-    case 'condition':
-      walkGroup(node.group)
-      break
-    case 'transform':
-      if (node.config.kind === 'filter_rows') {
-        walkRef(node.config.source)
-        walkGroup(node.config.predicate)
-      } else if (node.config.kind === 'column_aggregate') {
-        walkRef(node.config.source)
-      } else if (node.config.kind === 'math') {
-        walkSlot(node.config.left)
-        walkSlot(node.config.right)
-      } else if (node.config.kind === 'date_calc') {
-        walkSlot(node.config.base)
-        walkSlot(node.config.amount)
-      }
-      break
-    case 'for_each':
-      walkSlot(node.list)
-      break
-    case 'set':
-    case 'append':
-      walkSlot(node.value)
-      break
-    case 'call':
-      for (const arg of node.args) walkSlot(arg)
-      break
-    default:
-      break
-  }
-  return [...aliases]
-}
-
-/** Computes a lane's lexical scope (if all events in the trigger watch the same single value). */
+/** Computes a branch's lexical scope (non-null ONLY when exactly 1 Trigger watches 1 value). */
 function computeLaneScope(
-  triggerNode: FlowNode | undefined,
+  lane: FlowLane,
+  nodes: Readonly<Record<string, FlowNode>>,
   values?: ExpressionValues,
 ): { scope: LaneScope | null; hasSchedule: boolean } {
-  if (triggerNode?.kind !== 'trigger') {
+  const triggerIds =
+    lane.triggerNodeIds.length > 0 ? lane.triggerNodeIds : [lane.triggerNodeId]
+  const triggers = triggerIds
+    .map((tid) => nodes[tid])
+    .filter((n): n is TriggerNode => n?.kind === 'trigger')
+
+  if (triggers.length === 0) {
     return { scope: null, hasSchedule: false }
   }
-  const hasSchedule = triggerNode.events.some((e) => e.kind === 'schedule')
-  if (hasSchedule || triggerNode.events.length === 0) {
+  const hasSchedule = triggers.some((t) =>
+    t.events.some((e) => e.kind === 'schedule'),
+  )
+  // Shared branch (2+ triggers) NEVER exposes trigger-specific change scope (`FR-AUTO-236`).
+  if (triggers.length > 1 || hasSchedule) {
     return { scope: null, hasSchedule }
   }
-  const first = triggerNode.events[0]
+  const events = triggers[0].events
+  if (events.length === 0) return { scope: null, hasSchedule: false }
+  const first = events[0]
   if (first.kind !== 'value_change') return { scope: null, hasSchedule }
-  const allSame = triggerNode.events.every(
+  const allSame = events.every(
     (e) => e.kind === 'value_change' && sameValueAttrs(e.attrs, first.attrs),
   )
   if (!allSame) return { scope: null, hasSchedule }
@@ -1443,58 +2011,203 @@ function computeLaneScope(
   }
 }
 
-/** Rebuilds all execution (`exec`) and data-flow (`data`) edges and lane metadata. */
+/**
+ * Materializes left-side `value_source` blocks for every referenced value,
+ * deduplicates per branch (and per `parentLoopId`), prunes stale unpinned
+ * sources, and rebuilds all `exec`, `bool`, and `data` edges with exact port IDs.
+ */
 export function finalizeGraph(
   graph: FlowGraph,
   values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
 ): FlowGraph {
+  const nextNodes: Record<string, FlowNode> = { ...graph.nodes }
   const edges: FlowEdge[] = []
-  const lanes: FlowLane[] = graph.lanes.map((lane) => {
-    const triggerNode = graph.nodes[lane.triggerNodeId]
-    const { scope, hasSchedule } = computeLaneScope(triggerNode, values)
-    const laneNodes = [
-      ...lane.actionNodeIds,
-      ...lane.actionNodeIds.flatMap((aid) => {
-        const node = graph.nodes[aid]
-        return node?.kind === 'for_each' ? node.bodyNodeIds : []
-      }),
-    ]
-    const hasPluginCall = laneNodes.some(
-      (nid) => graph.nodes[nid]?.kind === 'call',
-    )
 
-    // Execution pipeline: Trigger -> Conditions (chained) -> Actions (chained)
-    const chain = [
-      lane.triggerNodeId,
-      ...lane.conditionNodeIds,
-      ...lane.actionNodeIds,
-    ].filter((nid) => Boolean(graph.nodes[nid]))
-    for (let i = 0; i < chain.length - 1; i += 1) {
-      const fromNodeId = chain[i]
-      const toNodeId = chain[i + 1]
-      const fromNode = graph.nodes[fromNodeId]
-      edges.push({
-        id: `exec:${fromNodeId}->${toNodeId}`,
-        kind: 'exec',
-        fromNodeId,
-        toNodeId,
-        label: fromNode?.kind === 'condition' ? 'Pass' : undefined,
-        insertAt: { laneIndex: lane.index, afterNodeId: fromNodeId },
-      })
+  const lanes: FlowLane[] = graph.lanes.map((rawLane) => {
+    const triggerNodeIds =
+      rawLane.triggerNodeIds && rawLane.triggerNodeIds.length > 0
+        ? rawLane.triggerNodeIds.filter((tid) => Boolean(nextNodes[tid]))
+        : [rawLane.triggerNodeId].filter((tid) => Boolean(nextNodes[tid]))
+    const primaryTriggerId = triggerNodeIds[0] ?? rawLane.triggerNodeId
+
+    const lane: FlowLane = {
+      ...rawLane,
+      triggerNodeId: primaryTriggerId,
+      triggerNodeIds,
+      valueSourceNodeIds: [...(rawLane.valueSourceNodeIds ?? [])],
+      logicGateNodeIds: [...(rawLane.logicGateNodeIds ?? [])],
     }
 
-    // For-Each internal body chain
-    for (const aid of lane.actionNodeIds) {
-      const node = graph.nodes[aid]
-      if (node?.kind !== 'for_each') continue
-      for (let i = 0; i < node.bodyNodeIds.length - 1; i += 1) {
-        const fromNodeId = node.bodyNodeIds[i]
-        const toNodeId = node.bodyNodeIds[i + 1]
+    const { scope, hasSchedule } = computeLaneScope(lane, nextNodes, values)
+
+    const loopBodyIds = lane.actionNodeIds.flatMap((aid) => {
+      const node = nextNodes[aid]
+      return node?.kind === 'for_each' ? node.bodyNodeIds : []
+    })
+    const actionAndBodyIds = [...lane.actionNodeIds, ...loopBodyIds]
+    const hasPluginCall = actionAndBodyIds.some(
+      (nid) => nextNodes[nid]?.kind === 'call',
+    )
+
+    // 1. Sync & materialize `value_source` blocks (deduplicated per lane + per parentLoopId)
+    const existingByScopeKey = new Map<string, string>()
+    const existingValIds = lane.valueSourceNodeIds.filter((vid) => {
+      const vn = nextNodes[vid]
+      return vn?.kind === 'value_source'
+    })
+    for (const vid of existingValIds) {
+      const vn = nextNodes[vid] as ValueSourceNode
+      const scopeKey = `${vn.parentLoopId ?? ''}::${valueRefCanonicalKey(vn.ref)}`
+      existingByScopeKey.set(scopeKey, vid)
+    }
+
+    const usedValueSourceIds = new Set<string>()
+    const nextValueSourceIds: string[] = [...existingValIds]
+
+    const ensureValueSource = (
+      ref: ValueRef,
+      consumerLoopId?: string,
+    ): string => {
+      const canonical = valueRefCanonicalKey(ref)
+      if (ref.kind === 'item_field' && consumerLoopId) {
+        const loopScopeKey = `${consumerLoopId}::${canonical}`
+        const hit = existingByScopeKey.get(loopScopeKey)
+        if (hit) {
+          usedValueSourceIds.add(hit)
+          return hit
+        }
+        const id = valueSourceNodeId(lane.index, ref, consumerLoopId)
+        const created: ValueSourceNode = {
+          id,
+          laneIndex: lane.index,
+          category: 'value_source',
+          parentLoopId: consumerLoopId,
+          orderIndex: nextValueSourceIds.length,
+          kind: 'value_source',
+          ref,
+        }
+        nextNodes[id] = created
+        existingByScopeKey.set(loopScopeKey, id)
+        nextValueSourceIds.push(id)
+        usedValueSourceIds.add(id)
+        return id
+      }
+      // For page_value / clock: prefer an explicitly pinned loop-local source if present, else lane-level.
+      if (consumerLoopId) {
+        const localHit = existingByScopeKey.get(
+          `${consumerLoopId}::${canonical}`,
+        )
+        if (localHit) {
+          usedValueSourceIds.add(localHit)
+          return localHit
+        }
+      }
+      const laneScopeKey = `::${canonical}`
+      const hit = existingByScopeKey.get(laneScopeKey)
+      if (hit) {
+        usedValueSourceIds.add(hit)
+        return hit
+      }
+      const id = valueSourceNodeId(lane.index, ref)
+      const created: ValueSourceNode = {
+        id,
+        laneIndex: lane.index,
+        category: 'value_source',
+        orderIndex: nextValueSourceIds.length,
+        kind: 'value_source',
+        ref,
+      }
+      nextNodes[id] = created
+      existingByScopeKey.set(laneScopeKey, id)
+      nextValueSourceIds.push(id)
+      usedValueSourceIds.add(id)
+      return id
+    }
+
+    const allConsumers = [
+      ...lane.conditionNodeIds,
+      ...lane.transformNodeIds,
+      ...lane.actionNodeIds,
+      ...loopBodyIds,
+    ]
+
+    // First pass: materialize all required `value_source` blocks
+    for (const targetId of allConsumers) {
+      const consumer = nextNodes[targetId]
+      if (!consumer) continue
+      for (const { ref } of collectNodePortRefs(consumer)) {
+        if (isValueSourceBackedRef(ref)) {
+          ensureValueSource(ref, consumer.parentLoopId)
+        }
+      }
+    }
+
+    // Prune stale unpinned auto-materialized value sources
+    const keptValueSourceIds: string[] = []
+    for (const vid of nextValueSourceIds) {
+      const vn = nextNodes[vid]
+      if (vn?.kind !== 'value_source') continue
+      if (usedValueSourceIds.has(vid) || vn.pinned) {
+        nextNodes[vid] = { ...vn, orderIndex: keptValueSourceIds.length }
+        keptValueSourceIds.push(vid)
+      } else {
+        delete nextNodes[vid]
+      }
+    }
+    lane.valueSourceNodeIds = keptValueSourceIds
+
+    // 2. Execution edges: Trigger(s) -> Action 0 -> Action 1 -> ...
+    const isShared = triggerNodeIds.length > 1
+    if (lane.actionNodeIds.length > 0) {
+      const firstActionId = lane.actionNodeIds[0]
+      if (nextNodes[firstActionId]) {
+        for (const tid of triggerNodeIds) {
+          edges.push({
+            id: `exec:${tid}->${firstActionId}`,
+            kind: 'exec',
+            fromNodeId: tid,
+            fromPortId: 'exec',
+            toNodeId: firstActionId,
+            toPortId: 'exec',
+            disconnectable: isShared,
+            insertAt: { laneIndex: lane.index, afterNodeId: tid },
+          })
+        }
+      }
+      for (let i = 0; i < lane.actionNodeIds.length - 1; i += 1) {
+        const fromNodeId = lane.actionNodeIds[i]
+        const toNodeId = lane.actionNodeIds[i + 1]
+        if (!nextNodes[fromNodeId] || !nextNodes[toNodeId]) continue
         edges.push({
           id: `exec:${fromNodeId}->${toNodeId}`,
           kind: 'exec',
           fromNodeId,
+          fromPortId: 'exec',
           toNodeId,
+          toPortId: 'exec',
+          disconnectable: false,
+          insertAt: { laneIndex: lane.index, afterNodeId: fromNodeId },
+        })
+      }
+    }
+
+    // For-Each internal body execution chain
+    for (const aid of lane.actionNodeIds) {
+      const node = nextNodes[aid]
+      if (node?.kind !== 'for_each') continue
+      for (let i = 0; i < node.bodyNodeIds.length - 1; i += 1) {
+        const fromNodeId = node.bodyNodeIds[i]
+        const toNodeId = node.bodyNodeIds[i + 1]
+        if (!nextNodes[fromNodeId] || !nextNodes[toNodeId]) continue
+        edges.push({
+          id: `exec:${fromNodeId}->${toNodeId}`,
+          kind: 'exec',
+          fromNodeId,
+          fromPortId: 'exec',
+          toNodeId,
+          toPortId: 'exec',
+          disconnectable: false,
           insertAt: {
             laneIndex: lane.index,
             parentLoopId: aid,
@@ -1504,68 +2217,147 @@ export function finalizeGraph(
       }
     }
 
-    // Data-flow wires: Trigger/Source -> Transform, Transform -> consumer, Call -> consumer
+    // 3. Boolean guard edges: Condition / LogicGate -> LogicGate (`in:k`) & roots -> Action 0 (`gate`)
+    const tempGraphForRoots: FlowGraph = {
+      ...graph,
+      nodes: nextNodes,
+    }
+    for (const gid of lane.logicGateNodeIds) {
+      const gate = nextNodes[gid]
+      if (gate?.kind !== 'logic_gate') continue
+      gate.inputs.forEach((inId, idx) => {
+        if (inId === gid || !nextNodes[inId]) return
+        edges.push({
+          id: `bool:${inId}->${gid}:in:${idx}`,
+          kind: 'bool',
+          fromNodeId: inId,
+          fromPortId: 'out',
+          toNodeId: gid,
+          toPortId: `in:${idx}`,
+          dataType: 'boolean',
+          valueType: { type: 'boolean' },
+          disconnectable: true,
+        })
+      })
+    }
+
+    const roots = laneBooleanRoots(tempGraphForRoots, lane)
+    if (lane.actionNodeIds.length > 0 && nextNodes[lane.actionNodeIds[0]]) {
+      const firstActionId = lane.actionNodeIds[0]
+      for (const rootId of roots) {
+        edges.push({
+          id: `bool:${rootId}->${firstActionId}:gate`,
+          kind: 'bool',
+          fromNodeId: rootId,
+          fromPortId: 'out',
+          toNodeId: firstActionId,
+          toPortId: 'gate',
+          label: 'Pass',
+          dataType: 'boolean',
+          valueType: { type: 'boolean' },
+          disconnectable: false,
+        })
+      }
+    }
+
+    // 4. Typed data edges: ValueSource / Transform / Call -> Consumer exact input port
     const callByAlias = new Map<string, string>()
-    for (const nid of laneNodes) {
-      const n = graph.nodes[nid]
+    for (const nid of actionAndBodyIds) {
+      const n = nextNodes[nid]
       if (n?.kind === 'call' && n.as.trim() !== '') {
         callByAlias.set(n.as.trim(), nid)
       }
     }
 
-    const allConsumers = [
-      ...lane.transformNodeIds,
-      ...lane.conditionNodeIds,
-      ...lane.actionNodeIds,
-      ...lane.actionNodeIds.flatMap((aid) => {
-        const node = graph.nodes[aid]
-        return node?.kind === 'for_each' ? node.bodyNodeIds : []
-      }),
-    ]
+    const seenDataEdges = new Set<string>()
     for (const targetId of allConsumers) {
-      const consumer = graph.nodes[targetId]
+      const consumer = nextNodes[targetId]
       if (!consumer) continue
-      const txRefs = referencedTransformIds(consumer)
-      for (const txId of txRefs) {
-        const tx = graph.nodes[txId]
-        if (tx?.kind !== 'transform' || txId === targetId) continue
-        edges.push({
-          id: `data:${txId}->${targetId}`,
-          kind: 'data',
-          fromNodeId: txId,
-          toNodeId: targetId,
-          label: tx.label || transformDefaultLabel(tx, values),
-          dataType: typeLabel(tx.outputType),
-        })
-      }
-      // If a transform reads the lane's trigger/scoped value directly (no upstream transform), connect from trigger
-      if (consumer.kind === 'transform' && txRefs.length === 0) {
-        edges.push({
-          id: `data:${lane.triggerNodeId}->${targetId}`,
-          kind: 'data',
-          fromNodeId: lane.triggerNodeId,
-          toNodeId: targetId,
-        })
-      }
-      for (const alias of referencedCallAliases(consumer)) {
-        const callId = callByAlias.get(alias)
-        if (callId && callId !== targetId) {
-          edges.push({
-            id: `data:${callId}->${targetId}`,
-            kind: 'data',
-            fromNodeId: callId,
-            toNodeId: targetId,
-            label: alias,
-          })
+      for (const { portId, ref } of collectNodePortRefs(consumer)) {
+        let fromNodeId: string | undefined
+        let fromPortId = 'out'
+        let label: string | undefined
+        let valueType: DslType | undefined
+
+        if (ref.kind === 'transform_output') {
+          const tx = nextNodes[ref.nodeId]
+          if (tx?.kind === 'transform' && ref.nodeId !== targetId) {
+            fromNodeId = ref.nodeId
+            fromPortId = 'out'
+            label =
+              tx.label?.trim() ||
+              transformDefaultLabel(tx, values, tempGraphForRoots)
+            valueType = values
+              ? computeTransformOutputType(
+                  tx.config,
+                  tempGraphForRoots,
+                  values,
+                  catalog,
+                )
+              : tx.outputType
+          }
+        } else if (ref.kind === 'call_result') {
+          const alias = ref.alias.trim()
+          const callId = callByAlias.get(alias)
+          if (callId && callId !== targetId) {
+            fromNodeId = callId
+            fromPortId = 'result'
+            label = ref.field ? `${alias}.${ref.field}` : alias
+            if (values) {
+              valueType = resolveValueRefType(
+                ref,
+                tempGraphForRoots,
+                values,
+                catalog,
+              )
+            }
+          }
+        } else if (isValueSourceBackedRef(ref)) {
+          const canonical = valueRefCanonicalKey(ref)
+          fromNodeId =
+            (consumer.parentLoopId
+              ? existingByScopeKey.get(`${consumer.parentLoopId}::${canonical}`)
+              : undefined) ?? existingByScopeKey.get(`::${canonical}`)
+          fromPortId = 'out'
+          label = valueRefLabel(ref, values, tempGraphForRoots)
+          if (values) {
+            valueType = resolveValueRefType(
+              ref,
+              tempGraphForRoots,
+              values,
+              catalog,
+            )
+          }
         }
+
+        if (!fromNodeId || fromNodeId === targetId) continue
+        const edgeId = `data:${fromNodeId}:${fromPortId}->${targetId}:${portId}`
+        if (seenDataEdges.has(edgeId)) continue
+        seenDataEdges.add(edgeId)
+        edges.push({
+          id: edgeId,
+          kind: 'data',
+          fromNodeId,
+          fromPortId,
+          toNodeId: targetId,
+          toPortId: portId,
+          label,
+          dataType: valueType ? typeLabel(valueType) : undefined,
+          valueType,
+          disconnectable: true,
+        })
       }
     }
 
     return { ...lane, scope, hasSchedule, hasPluginCall }
   })
 
-  return { ...graph, lanes, edges }
+  return { ...graph, lanes, nodes: nextNodes, edges }
 }
+
+// ---------------------------------------------------------------------------
+// Construction guards & branch / node mutation helpers
+// ---------------------------------------------------------------------------
 
 /** Checks whether adding `kind` at the target position obeys every core rule by construction. */
 export function canAddNodeKind(
@@ -1576,10 +2368,11 @@ export function canAddNodeKind(
   catalog?: PluginCatalog | null,
 ): { allowed: true } | { allowed: false; reason: string } {
   const lane = graph.lanes[laneIndex]
-  if (!lane) return { allowed: false, reason: 'No rule lane selected' }
+  if (!lane) return { allowed: false, reason: 'No flow branch selected' }
   if (lane.isFormula) {
     if (
       kind === 'condition' ||
+      kind === 'logic_gate' ||
       kind === 'for_each' ||
       kind === 'append' ||
       kind === 'call'
@@ -1587,7 +2380,7 @@ export function canAddNodeKind(
       return {
         allowed: false,
         reason:
-          'Formulas hold value assignments and transforms only; convert to a triggered flow for conditions, loops, or plugin calls',
+          'Formulas hold value assignments and transforms only; convert to a triggered flow for conditions, logic gates, loops, or plugin calls',
       }
     }
   }
@@ -1606,22 +2399,32 @@ export function canAddNodeKind(
     }
     if (
       kind === 'condition' ||
+      kind === 'logic_gate' ||
       kind === 'filter_rows' ||
       kind === 'column_aggregate' ||
       kind === 'math' ||
-      kind === 'date_calc'
+      kind === 'date_calc' ||
+      kind === 'string_op'
     ) {
       return {
         allowed: false,
-        reason: 'Add conditions and transforms on the lane before the loop',
+        reason:
+          'Add conditions, gates, and transforms on the flow before the loop',
       }
     }
   }
   if (kind === 'call') {
-    const triggerNode = graph.nodes[lane.triggerNodeId]
-    const hasValueTrigger =
-      triggerNode?.kind === 'trigger' &&
-      triggerNode.events.some((e) => e.kind === 'value_change')
+    const triggerIds =
+      lane.triggerNodeIds.length > 0
+        ? lane.triggerNodeIds
+        : [lane.triggerNodeId]
+    const hasValueTrigger = triggerIds.some((tid) => {
+      const triggerNode = graph.nodes[tid]
+      return (
+        triggerNode?.kind === 'trigger' &&
+        triggerNode.events.some((e) => e.kind === 'value_change')
+      )
+    })
     if (hasValueTrigger) {
       return {
         allowed: false,
@@ -1661,7 +2464,7 @@ export function isLoopReadOnly(graph: FlowGraph, loopNodeId: string): boolean {
   return false
 }
 
-/** Adds a new rule lane to a rules-mode graph (capped at `MAX_RULES = 16`). */
+/** Adds a new independent Trigger branch to a Flow graph (capped at `MAX_RULES = 16`). */
 export function addLane(
   graph: FlowGraph,
   values?: ExpressionValues,
@@ -1685,7 +2488,10 @@ export function addLane(
         index,
         isFormula: false,
         triggerNodeId: tId,
+        triggerNodeIds: [tId],
+        valueSourceNodeIds: [],
         conditionNodeIds: [],
+        logicGateNodeIds: [],
         transformNodeIds: [],
         actionNodeIds: [],
         scope: null,
@@ -1698,7 +2504,105 @@ export function addLane(
   return { graph: finalizeGraph(next, values), triggerNodeId: tId }
 }
 
-/** Converts a Formula graph into a Rules graph with an empty Trigger node (`FR-AUTO-196`). */
+/** Trigger-centric alias for adding a new independent Trigger branch (`+ Trigger` in bottom bar). */
+export function addTriggerBranch(
+  graph: FlowGraph,
+  values?: ExpressionValues,
+): { graph: FlowGraph; triggerNodeId: string; laneIndex: number } | null {
+  const res = addLane(graph, values)
+  if (!res) return null
+  return { ...res, laneIndex: res.graph.lanes.length - 1 }
+}
+
+/**
+ * Adds a converging Trigger block onto an existing branch, turning it into a
+ * shared-trigger branch (capped at `MAX_EVENTS = 8` total events, `FR-AUTO-236`).
+ */
+export function addTriggerToBranch(
+  graph: FlowGraph,
+  laneIndex: number,
+  options?: {
+    event?: TriggerEvent
+    values?: ExpressionValues
+    catalog?: PluginCatalog | null
+  },
+): { graph: FlowGraph; triggerNodeId: string } | null {
+  if (graph.mode === 'formula') return null
+  const lane = graph.lanes[laneIndex]
+  if (!lane || lane.isFormula) return null
+  const existingTriggers = lane.triggerNodeIds
+    .map((tid) => graph.nodes[tid])
+    .filter((n): n is TriggerNode => n?.kind === 'trigger')
+  const totalEvents = existingTriggers.reduce(
+    (sum, t) => sum + Math.max(1, t.events.length),
+    0,
+  )
+  if (totalEvents >= MAX_EVENTS) return null
+
+  const newIdx = lane.triggerNodeIds.length
+  const tId = triggerNodeId(laneIndex, newIdx)
+  const triggerNode: TriggerNode = {
+    id: tId,
+    laneIndex,
+    category: 'trigger',
+    orderIndex: newIdx,
+    kind: 'trigger',
+    events: options?.event ? [options.event] : [],
+  }
+  const lanes = graph.lanes.map((l, idx) =>
+    idx === laneIndex
+      ? { ...l, triggerNodeIds: [...l.triggerNodeIds, tId] }
+      : l,
+  )
+  const nodes = { ...graph.nodes, [tId]: triggerNode }
+  return {
+    graph: finalizeGraph(
+      { ...graph, lanes, nodes },
+      options?.values,
+      options?.catalog,
+    ),
+    triggerNodeId: tId,
+  }
+}
+
+/**
+ * Removes a Trigger block: on a shared branch (`triggerNodeIds.length > 1`),
+ * removes only that trigger (restoring exclusive scope if 1 remains); on a
+ * single-trigger branch, removes that branch if another branch exists.
+ */
+function removeTriggerNode(
+  graph: FlowGraph,
+  targetTriggerId: string,
+  values?: ExpressionValues,
+): FlowGraph {
+  const node = graph.nodes[targetTriggerId]
+  if (node?.kind !== 'trigger') return graph
+  const lane = graph.lanes[node.laneIndex]
+  if (!lane) return graph
+  if (lane.triggerNodeIds.length > 1) {
+    const remainingIds = lane.triggerNodeIds.filter(
+      (id) => id !== targetTriggerId,
+    )
+    const nodes = { ...graph.nodes }
+    delete nodes[targetTriggerId]
+    const lanes = graph.lanes.map((l, idx) =>
+      idx === lane.index
+        ? {
+            ...l,
+            triggerNodeId: remainingIds[0] ?? l.triggerNodeId,
+            triggerNodeIds: remainingIds,
+          }
+        : l,
+    )
+    return reindexGraph({ ...graph, lanes, nodes }, lanes, values)
+  }
+  if (graph.lanes.length > 1) {
+    return removeLane(graph, lane.index, values)
+  }
+  return graph
+}
+
+/** Converts a Formula graph into a Flow graph with an empty Trigger node (`FR-AUTO-196`). */
 export function convertFormulaToRules(
   graph: FlowGraph,
   values?: ExpressionValues,
@@ -1719,29 +2623,42 @@ export function convertFormulaToRules(
     {
       ...graph,
       mode: 'rules',
-      lanes: [{ ...lane, isFormula: false }],
+      lanes: [{ ...lane, isFormula: false, triggerNodeIds: [tId] }],
       nodes: { ...graph.nodes, [tId]: triggerNode },
     },
     values,
   )
 }
 
-/** Re-indexes all lanes and node IDs cleanly after lane removal or reorder, remapping `ui.nodes` & `transform_output` refs. */
+/** Re-indexes all lanes and node IDs cleanly after structural mutations, remapping `ui.nodes`, `logic_gate.inputs`, and `transform_output` refs. */
 function reindexGraph(
   graph: FlowGraph,
   laneOrder: readonly FlowLane[],
   values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
 ): FlowGraph {
   const idMap = new Map<string, string>()
   const nextNodes: Record<string, FlowNode> = {}
   const nextLanes: FlowLane[] = []
 
   laneOrder.forEach((lane, newLaneIndex) => {
-    const newTriggerId = triggerNodeId(newLaneIndex)
-    idMap.set(lane.triggerNodeId, newTriggerId)
+    const oldTriggerIds =
+      lane.triggerNodeIds.length > 0
+        ? lane.triggerNodeIds
+        : [lane.triggerNodeId]
+    const newTriggerIds = oldTriggerIds.map((oldId, j) => {
+      const nextId = triggerNodeId(newLaneIndex, j)
+      idMap.set(oldId, nextId)
+      return nextId
+    })
 
     const newCondIds = lane.conditionNodeIds.map((oldId, i) => {
       const nextId = conditionNodeId(newLaneIndex, i)
+      idMap.set(oldId, nextId)
+      return nextId
+    })
+    const newGateIds = (lane.logicGateNodeIds ?? []).map((oldId, i) => {
+      const nextId = logicGateNodeId(newLaneIndex, i)
       idMap.set(oldId, nextId)
       return nextId
     })
@@ -1762,11 +2679,27 @@ function reindexGraph(
       return nextId
     })
 
+    const newValIds = (lane.valueSourceNodeIds ?? [])
+      .map((oldId) => {
+        const vn = graph.nodes[oldId]
+        if (vn?.kind !== 'value_source') return null
+        const newParentLoopId = vn.parentLoopId
+          ? (idMap.get(vn.parentLoopId) ?? vn.parentLoopId)
+          : undefined
+        const nextId = valueSourceNodeId(newLaneIndex, vn.ref, newParentLoopId)
+        idMap.set(oldId, nextId)
+        return nextId
+      })
+      .filter((id): id is string => id !== null)
+
     nextLanes.push({
       ...lane,
       index: newLaneIndex,
-      triggerNodeId: newTriggerId,
+      triggerNodeId: newTriggerIds[0] ?? triggerNodeId(newLaneIndex),
+      triggerNodeIds: newTriggerIds,
+      valueSourceNodeIds: newValIds,
       conditionNodeIds: newCondIds,
+      logicGateNodeIds: newGateIds,
       transformNodeIds: newTxIds,
       actionNodeIds: newActIds,
     })
@@ -1801,13 +2734,14 @@ function reindexGraph(
     return slot
   }
 
+  const remapRow = (row: ConditionRow): ConditionRow =>
+    row.kind === 'compare'
+      ? { ...row, left: remapSlot(row.left), right: remapSlot(row.right) }
+      : row
+
   const remapGroup = (group: ConditionGroup): ConditionGroup => ({
     ...group,
-    rows: group.rows.map((row) =>
-      row.kind === 'compare'
-        ? { ...row, left: remapSlot(row.left), right: remapSlot(row.right) }
-        : row,
-    ),
+    rows: group.rows.map(remapRow),
   })
 
   const remapNode = (
@@ -1825,8 +2759,22 @@ function reindexGraph(
       ...(parentLoopId ? { parentLoopId } : { parentLoopId: undefined }),
     }
     switch (oldNode.kind) {
+      case 'value_source':
+        return {
+          ...base,
+          kind: 'value_source',
+          ref: remapRef(oldNode.ref),
+          ...(oldNode.pinned ? { pinned: true } : {}),
+        }
       case 'condition':
-        return { ...base, kind: 'condition', group: remapGroup(oldNode.group) }
+        return { ...base, kind: 'condition', row: remapRow(oldNode.row) }
+      case 'logic_gate':
+        return {
+          ...base,
+          kind: 'logic_gate',
+          op: oldNode.op,
+          inputs: oldNode.inputs.map((id) => idMap.get(id) ?? id),
+        }
       case 'transform': {
         const cfg = oldNode.config
         let nextCfg: TransformConfig = cfg
@@ -1846,12 +2794,19 @@ function reindexGraph(
             ...cfg,
             left: remapSlot(cfg.left),
             right: cfg.right ? remapSlot(cfg.right) : undefined,
+            min: cfg.min ? remapSlot(cfg.min) : undefined,
+            max: cfg.max ? remapSlot(cfg.max) : undefined,
           }
         } else if (cfg.kind === 'date_calc') {
           nextCfg = {
             ...cfg,
             base: remapSlot(cfg.base),
             amount: cfg.amount ? remapSlot(cfg.amount) : undefined,
+          }
+        } else if (cfg.kind === 'string_op') {
+          nextCfg = {
+            ...cfg,
+            input: remapSlot(cfg.input),
           }
         }
         return {
@@ -1899,12 +2854,35 @@ function reindexGraph(
   }
 
   laneOrder.forEach((lane, newLaneIndex) => {
-    const tOld = graph.nodes[lane.triggerNodeId]
-    const triggerNewId = idMap.get(lane.triggerNodeId)
-    if (tOld && triggerNewId) {
-      nextNodes[triggerNewId] = remapNode(tOld, triggerNewId, newLaneIndex, 0)
-    }
+    const oldTriggerIds =
+      lane.triggerNodeIds.length > 0
+        ? lane.triggerNodeIds
+        : [lane.triggerNodeId]
+    oldTriggerIds.forEach((oldId, j) => {
+      const tOld = graph.nodes[oldId]
+      const triggerNewId = idMap.get(oldId)
+      if (tOld && triggerNewId) {
+        nextNodes[triggerNewId] = remapNode(tOld, triggerNewId, newLaneIndex, j)
+      }
+    })
+    ;(lane.valueSourceNodeIds ?? []).forEach((oldId, i) => {
+      const vn = graph.nodes[oldId]
+      const newId = idMap.get(oldId)
+      if (vn?.kind === 'value_source' && newId) {
+        const mappedLoop = vn.parentLoopId
+          ? (idMap.get(vn.parentLoopId) ?? vn.parentLoopId)
+          : undefined
+        nextNodes[newId] = remapNode(vn, newId, newLaneIndex, i, mappedLoop)
+      }
+    })
     lane.conditionNodeIds.forEach((oldId, i) => {
+      const n = graph.nodes[oldId]
+      const newId = idMap.get(oldId)
+      if (n && newId) {
+        nextNodes[newId] = remapNode(n, newId, newLaneIndex, i)
+      }
+    })
+    ;(lane.logicGateNodeIds ?? []).forEach((oldId, i) => {
       const n = graph.nodes[oldId]
       const newId = idMap.get(oldId)
       if (n && newId) {
@@ -1954,10 +2932,11 @@ function reindexGraph(
       ui: { nodes: remappedUi },
     },
     values,
+    catalog,
   )
 }
 
-/** Removes a rule lane by index and re-indexes remaining lanes & `ui.nodes`. */
+/** Removes a branch by index and re-indexes remaining branches & `ui.nodes`. */
 export function removeLane(
   graph: FlowGraph,
   laneIndex: number,
@@ -1967,7 +2946,7 @@ export function removeLane(
   return reindexGraph(graph, remaining, values)
 }
 
-/** Moves a rule lane up or down (`FR-AUTO-194`), preserving dragged positions with it. */
+/** Moves a branch up or down, preserving dragged positions with it. */
 export function moveLane(
   graph: FlowGraph,
   fromIndex: number,
@@ -1989,7 +2968,284 @@ export function moveLane(
   return reindexGraph(graph, ordered, values)
 }
 
-/** Adds a new typed node to a lane (or inside a For-Each loop body). */
+/** Explicitly adds (or pins an existing) `ValueSourceNode` on the left of a branch or For-Each container. */
+export function addValueSourceNode(
+  graph: FlowGraph,
+  laneIndex: number,
+  ref: ValueRef,
+  parentLoopIdOrOptions?:
+    | string
+    | {
+        parentLoopId?: string
+        values?: ExpressionValues
+        catalog?: PluginCatalog | null
+      },
+): { graph: FlowGraph; nodeId: string } | null {
+  const lane = graph.lanes[laneIndex]
+  if (!lane) return null
+  const opts =
+    typeof parentLoopIdOrOptions === 'string'
+      ? { parentLoopId: parentLoopIdOrOptions }
+      : (parentLoopIdOrOptions ?? {})
+  const parentLoopId = opts.parentLoopId
+  if (parentLoopId && graph.nodes[parentLoopId]?.kind !== 'for_each') {
+    return null
+  }
+  const canonical = valueRefCanonicalKey(ref)
+  const existingId = lane.valueSourceNodeIds.find((vid) => {
+    const vn = graph.nodes[vid]
+    return (
+      vn?.kind === 'value_source' &&
+      (vn.parentLoopId ?? undefined) === parentLoopId &&
+      valueRefCanonicalKey(vn.ref) === canonical
+    )
+  })
+  if (existingId) {
+    const existing = graph.nodes[existingId] as ValueSourceNode
+    const nodes = {
+      ...graph.nodes,
+      [existingId]: { ...existing, pinned: true },
+    }
+    return {
+      graph: finalizeGraph({ ...graph, nodes }, opts.values, opts.catalog),
+      nodeId: existingId,
+    }
+  }
+
+  const id = valueSourceNodeId(laneIndex, ref, parentLoopId)
+  const created: ValueSourceNode = {
+    id,
+    laneIndex,
+    category: 'value_source',
+    ...(parentLoopId ? { parentLoopId } : {}),
+    orderIndex: lane.valueSourceNodeIds.length,
+    kind: 'value_source',
+    ref,
+    pinned: true,
+  }
+  const nodes = { ...graph.nodes, [id]: created }
+  const lanes = graph.lanes.map((l, idx) =>
+    idx === laneIndex
+      ? { ...l, valueSourceNodeIds: [...l.valueSourceNodeIds, id] }
+      : l,
+  )
+  return {
+    graph: finalizeGraph({ ...graph, lanes, nodes }, opts.values, opts.catalog),
+    nodeId: id,
+  }
+}
+
+/**
+ * Adds a new atomic `ConditionNode` to a branch. When the branch already has a
+ * condition/gate, automatically connects it into a `Match All (AND)` (or chosen
+ * combinator) `LogicGateNode` unless `autoGate: false`.
+ */
+export function addConditionToLane(
+  graph: FlowGraph,
+  laneIndex: number,
+  options?: {
+    row?: ConditionRow
+    combinator?: 'and' | 'or'
+    autoGate?: boolean
+    values?: ExpressionValues
+    catalog?: PluginCatalog | null
+  },
+): { graph: FlowGraph; nodeId: string; gateNodeId?: string } | null {
+  const check = canAddNodeKind(
+    graph,
+    laneIndex,
+    'condition',
+    undefined,
+    options?.catalog,
+  )
+  if (!check.allowed) return null
+  const lane = graph.lanes[laneIndex]
+  if (!lane) return null
+
+  const nodes: Record<string, FlowNode> = { ...graph.nodes }
+  const lanes = graph.lanes.map((l) => ({
+    ...l,
+    triggerNodeIds: [...l.triggerNodeIds],
+    valueSourceNodeIds: [...l.valueSourceNodeIds],
+    conditionNodeIds: [...l.conditionNodeIds],
+    logicGateNodeIds: [...l.logicGateNodeIds],
+    transformNodeIds: [...l.transformNodeIds],
+    actionNodeIds: [...l.actionNodeIds],
+  }))
+  const targetLane = lanes[laneIndex]
+  const existingRoots = laneBooleanRoots(graph, lane)
+
+  const tempCondId = `__new_cond_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  const createdCond: ConditionNode = {
+    id: tempCondId,
+    laneIndex,
+    category: 'condition',
+    orderIndex: targetLane.conditionNodeIds.length,
+    kind: 'condition',
+    row: options?.row ?? createEmptyConditionRow(0),
+  }
+  nodes[tempCondId] = createdCond
+  targetLane.conditionNodeIds.push(tempCondId)
+
+  let trackedGateTempId: string | undefined
+  const shouldAutoGate = options?.autoGate !== false
+  if (shouldAutoGate && existingRoots.length > 0) {
+    const combinator = options?.combinator ?? 'and'
+    if (existingRoots.length === 1) {
+      const onlyRoot = nodes[existingRoots[0]]
+      if (
+        onlyRoot?.kind === 'logic_gate' &&
+        (onlyRoot.op === 'and' || onlyRoot.op === 'or') &&
+        (!options?.combinator || onlyRoot.op === options.combinator)
+      ) {
+        nodes[onlyRoot.id] = {
+          ...onlyRoot,
+          inputs: [...onlyRoot.inputs, tempCondId],
+        }
+        trackedGateTempId = onlyRoot.id
+      } else {
+        const tempGateId = `__new_gate_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+        nodes[tempGateId] = {
+          id: tempGateId,
+          laneIndex,
+          category: 'logic_gate',
+          orderIndex: targetLane.logicGateNodeIds.length,
+          kind: 'logic_gate',
+          op: combinator,
+          inputs: [existingRoots[0], tempCondId],
+        }
+        targetLane.logicGateNodeIds.push(tempGateId)
+        trackedGateTempId = tempGateId
+      }
+    } else {
+      const tempGateId = `__new_gate_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+      nodes[tempGateId] = {
+        id: tempGateId,
+        laneIndex,
+        category: 'logic_gate',
+        orderIndex: targetLane.logicGateNodeIds.length,
+        kind: 'logic_gate',
+        op: combinator,
+        inputs: [...existingRoots, tempCondId],
+      }
+      targetLane.logicGateNodeIds.push(tempGateId)
+      trackedGateTempId = tempGateId
+    }
+  }
+
+  const reindexed = reindexGraph(
+    { ...graph, lanes, nodes },
+    lanes,
+    options?.values,
+    options?.catalog,
+  )
+  const finalLane = reindexed.lanes[laneIndex]
+  const condPos = targetLane.conditionNodeIds.indexOf(tempCondId)
+  const finalCondId = finalLane.conditionNodeIds[condPos] ?? tempCondId
+  let finalGateId: string | undefined
+  if (trackedGateTempId) {
+    const gatePos = targetLane.logicGateNodeIds.indexOf(trackedGateTempId)
+    finalGateId = finalLane.logicGateNodeIds[gatePos]
+  }
+  return { graph: reindexed, nodeId: finalCondId, gateNodeId: finalGateId }
+}
+
+/**
+ * Combines top-level boolean guard roots (or explicit `inputIds`) under a new
+ * `LogicGateNode` (`AND`, `OR`, or `NOT`).
+ */
+export function combineWithGate(
+  graph: FlowGraph,
+  laneIndex: number,
+  op: LogicGateOp,
+  options?: {
+    inputIds?: readonly string[]
+    values?: ExpressionValues
+    catalog?: PluginCatalog | null
+  },
+): { graph: FlowGraph; nodeId: string } | null {
+  const check = canAddNodeKind(
+    graph,
+    laneIndex,
+    'logic_gate',
+    undefined,
+    options?.catalog,
+  )
+  if (!check.allowed) return null
+  const lane = graph.lanes[laneIndex]
+  if (!lane) return null
+
+  const defaultInputs = laneBooleanRoots(graph, lane)
+  const chosenInputs = (options?.inputIds ?? defaultInputs).filter((id) => {
+    const n = graph.nodes[id]
+    return (
+      n &&
+      n.laneIndex === laneIndex &&
+      (n.kind === 'condition' || n.kind === 'logic_gate')
+    )
+  })
+  const inputs = op === 'not' ? chosenInputs.slice(0, 1) : chosenInputs
+
+  const nodes: Record<string, FlowNode> = { ...graph.nodes }
+  const lanes = graph.lanes.map((l) => ({
+    ...l,
+    triggerNodeIds: [...l.triggerNodeIds],
+    valueSourceNodeIds: [...l.valueSourceNodeIds],
+    conditionNodeIds: [...l.conditionNodeIds],
+    logicGateNodeIds: [...l.logicGateNodeIds],
+    transformNodeIds: [...l.transformNodeIds],
+    actionNodeIds: [...l.actionNodeIds],
+  }))
+  const targetLane = lanes[laneIndex]
+  const tempGateId = `__new_gate_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  nodes[tempGateId] = {
+    id: tempGateId,
+    laneIndex,
+    category: 'logic_gate',
+    orderIndex: targetLane.logicGateNodeIds.length,
+    kind: 'logic_gate',
+    op,
+    inputs,
+  }
+  targetLane.logicGateNodeIds.push(tempGateId)
+
+  const reindexed = reindexGraph(
+    { ...graph, lanes, nodes },
+    lanes,
+    options?.values,
+    options?.catalog,
+  )
+  const finalLane = reindexed.lanes[laneIndex]
+  const pos = targetLane.logicGateNodeIds.indexOf(tempGateId)
+  return {
+    graph: reindexed,
+    nodeId: finalLane.logicGateNodeIds[pos] ?? tempGateId,
+  }
+}
+
+/** 1-click toggle between `Match All (AND)`, `Match Any (OR)`, and `NOT` on a `LogicGateNode`. */
+export function setLogicGateOp(
+  graph: FlowGraph,
+  nodeId: string,
+  op: LogicGateOp,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): FlowGraph {
+  return updateNode(
+    graph,
+    nodeId,
+    (node) => {
+      if (node.kind !== 'logic_gate') return node
+      const nextInputs =
+        op === 'not' && node.inputs.length > 1 ? [node.inputs[0]] : node.inputs
+      return { ...node, op, inputs: nextInputs }
+    },
+    values,
+    catalog,
+  )
+}
+
+/** Adds a new typed node to a branch (or inside a For-Each loop container). */
 export function addNodeToLane(
   graph: FlowGraph,
   laneIndex: number,
@@ -1999,8 +3255,37 @@ export function addNodeToLane(
     afterNodeId?: string
     values?: ExpressionValues
     catalog?: PluginCatalog | null
+    /** Initial `ValueRef` when `kind === 'value_source'`. */
+    ref?: ValueRef
+    /** Initial operator when `kind === 'logic_gate'`. */
+    gateOp?: LogicGateOp
+    /** Whether adding a 2nd condition automatically introduces an `AND` gate (default `true`). */
+    autoGate?: boolean
   },
 ): { graph: FlowGraph; nodeId: string } | null {
+  if (kind === 'value_source') {
+    const ref: ValueRef = options?.ref ?? { kind: 'clock', which: 'today' }
+    return addValueSourceNode(graph, laneIndex, ref, {
+      parentLoopId: options?.parentLoopId,
+      values: options?.values,
+      catalog: options?.catalog,
+    })
+  }
+  if (kind === 'condition') {
+    const res = addConditionToLane(graph, laneIndex, {
+      autoGate: options?.autoGate,
+      values: options?.values,
+      catalog: options?.catalog,
+    })
+    return res ? { graph: res.graph, nodeId: res.nodeId } : null
+  }
+  if (kind === 'logic_gate') {
+    return combineWithGate(graph, laneIndex, options?.gateOp ?? 'and', {
+      values: options?.values,
+      catalog: options?.catalog,
+    })
+  }
+
   const check = canAddNodeKind(
     graph,
     laneIndex,
@@ -2015,7 +3300,10 @@ export function addNodeToLane(
   const nodes = { ...graph.nodes }
   const lanes = graph.lanes.map((l) => ({
     ...l,
+    triggerNodeIds: [...l.triggerNodeIds],
+    valueSourceNodeIds: [...l.valueSourceNodeIds],
     conditionNodeIds: [...l.conditionNodeIds],
+    logicGateNodeIds: [...l.logicGateNodeIds],
     transformNodeIds: [...l.transformNodeIds],
     actionNodeIds: [...l.actionNodeIds],
   }))
@@ -2023,25 +3311,12 @@ export function addNodeToLane(
   const tempId = `__new_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
 
   let created: FlowNode
-  if (kind === 'condition') {
-    created = {
-      id: tempId,
-      laneIndex,
-      category: 'condition',
-      orderIndex: targetLane.conditionNodeIds.length,
-      kind: 'condition',
-      group: createEmptyConditionGroup(),
-    }
-    const idx = options?.afterNodeId
-      ? targetLane.conditionNodeIds.indexOf(options.afterNodeId)
-      : -1
-    if (idx >= 0) targetLane.conditionNodeIds.splice(idx + 1, 0, tempId)
-    else targetLane.conditionNodeIds.push(tempId)
-  } else if (
+  if (
     kind === 'filter_rows' ||
     kind === 'column_aggregate' ||
     kind === 'math' ||
-    kind === 'date_calc'
+    kind === 'date_calc' ||
+    kind === 'string_op'
   ) {
     const config: TransformConfig =
       kind === 'filter_rows'
@@ -2064,12 +3339,21 @@ export function addNodeToLane(
                 left: { kind: 'empty' },
                 right: { kind: 'empty' },
               }
-            : {
-                kind: 'date_calc',
-                op: 'add_days',
-                base: { kind: 'ref', ref: { kind: 'clock', which: 'today' } },
-                amount: { kind: 'literal', valueType: 'integer', value: 1 },
-              }
+            : kind === 'date_calc'
+              ? {
+                  kind: 'date_calc',
+                  op: 'add_days',
+                  base: {
+                    kind: 'ref',
+                    ref: { kind: 'clock', which: 'today' },
+                  },
+                  amount: { kind: 'literal', valueType: 'integer', value: 1 },
+                }
+              : {
+                  kind: 'string_op',
+                  op: 'trim',
+                  input: { kind: 'empty' },
+                }
     created = {
       id: tempId,
       laneIndex,
@@ -2077,7 +3361,12 @@ export function addNodeToLane(
       orderIndex: targetLane.transformNodeIds.length,
       kind: 'transform',
       config,
-      outputType: { type: 'any' },
+      outputType:
+        kind === 'string_op'
+          ? { type: 'string' }
+          : kind === 'date_calc'
+            ? { type: 'time' }
+            : { type: 'any' },
     }
     targetLane.transformNodeIds.push(tempId)
   } else {
@@ -2133,28 +3422,34 @@ export function addNodeToLane(
       else bodyIds.push(tempId)
       nodes[parentLoopId] = { ...loop, bodyNodeIds: bodyIds }
     } else {
+      const isTriggerAfter =
+        options?.afterNodeId !== undefined &&
+        targetLane.triggerNodeIds.includes(options.afterNodeId)
       const idx = options?.afterNodeId
         ? targetLane.actionNodeIds.indexOf(options.afterNodeId)
         : -1
-      if (idx >= 0) targetLane.actionNodeIds.splice(idx + 1, 0, tempId)
+      if (isTriggerAfter) targetLane.actionNodeIds.unshift(tempId)
+      else if (idx >= 0) targetLane.actionNodeIds.splice(idx + 1, 0, tempId)
       else targetLane.actionNodeIds.push(tempId)
     }
   }
 
   nodes[tempId] = created
   const draftGraph: FlowGraph = { ...graph, lanes, nodes }
-  // Capture final structural ID of `tempId` by inspecting where it lands after reindex.
-  const reindexed = reindexGraph(draftGraph, lanes, options?.values)
+  const reindexed = reindexGraph(
+    draftGraph,
+    lanes,
+    options?.values,
+    options?.catalog,
+  )
   const finalLane = reindexed.lanes[laneIndex]
   let finalId = tempId
-  if (kind === 'condition') {
-    const pos = targetLane.conditionNodeIds.indexOf(tempId)
-    finalId = finalLane.conditionNodeIds[pos] ?? finalId
-  } else if (
+  if (
     kind === 'filter_rows' ||
     kind === 'column_aggregate' ||
     kind === 'math' ||
-    kind === 'date_calc'
+    kind === 'date_calc' ||
+    kind === 'string_op'
   ) {
     const pos = targetLane.transformNodeIds.indexOf(tempId)
     finalId = finalLane.transformNodeIds[pos] ?? finalId
@@ -2198,7 +3493,6 @@ export function updateNode(
     }
     nextNodes[nodeId] = updated
   }
-  // Recompute downstream transforms in the same lane if any transform changed.
   if (values) {
     const lane = graph.lanes[existing.laneIndex]
     if (lane) {
@@ -2218,24 +3512,59 @@ export function updateNode(
       }
     }
   }
-  return finalizeGraph({ ...graph, nodes: nextNodes }, values)
+  return finalizeGraph({ ...graph, nodes: nextNodes }, values, catalog)
 }
 
-/** Removes a non-trigger node (and clears dangling references to a removed transform). */
+/**
+ * Removes a node cleanly:
+ * - Removing a `trigger` removes it from a shared branch or removes its branch (`removeTriggerNode`).
+ * - Removing a `value_source` scrubs all slots reading that ref in its branch/loop so it doesn't re-materialize.
+ * - Removing a `condition` / `logic_gate` detaches it from downstream `logic_gate.inputs`.
+ * - Removing a `transform` scrubs dangling `transform_output` refs.
+ * - Removing a `for_each` removes its body actions and loop-local value sources.
+ */
 export function removeNode(
   graph: FlowGraph,
   nodeId: string,
   values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
 ): FlowGraph {
   const node = graph.nodes[nodeId]
-  if (!node || node.kind === 'trigger' || node.kind === 'formula_source') {
+  if (!node || node.kind === 'formula_source') {
     return graph
   }
-  const scrubSlot = (slot: SlotValue): SlotValue => {
+  if (node.kind === 'trigger') {
+    return removeTriggerNode(graph, nodeId, values)
+  }
+
+  const removedValKey =
+    node.kind === 'value_source' ? valueRefCanonicalKey(node.ref) : null
+  const removedValLoopId =
+    node.kind === 'value_source' ? node.parentLoopId : undefined
+  const removedLane = node.laneIndex
+
+  const matchesRemovedRef = (
+    ref: ValueRef | null | undefined,
+    ownerLane: number,
+    ownerLoopId?: string,
+  ): boolean => {
+    if (!ref) return false
+    if (ref.kind === 'transform_output' && ref.nodeId === nodeId) return true
+    if (removedValKey !== null && ownerLane === removedLane) {
+      if (removedValLoopId && ownerLoopId !== removedValLoopId) return false
+      return valueRefCanonicalKey(ref) === removedValKey
+    }
+    return false
+  }
+
+  const scrubSlot = (
+    slot: SlotValue,
+    ownerLane: number,
+    ownerLoopId?: string,
+  ): SlotValue => {
     if (
       slot.kind === 'ref' &&
-      slot.ref.kind === 'transform_output' &&
-      slot.ref.nodeId === nodeId
+      matchesRemovedRef(slot.ref, ownerLane, ownerLoopId)
     ) {
       return { kind: 'empty' }
     }
@@ -2246,8 +3575,7 @@ export function removeNode(
           (seg) =>
             !(
               seg.kind === 'ref' &&
-              seg.ref.kind === 'transform_output' &&
-              seg.ref.nodeId === nodeId
+              matchesRemovedRef(seg.ref, ownerLane, ownerLoopId)
             ),
         ),
       }
@@ -2255,78 +3583,134 @@ export function removeNode(
     if (slot.kind === 'conditional') {
       return {
         kind: 'conditional',
-        condition: scrubGroup(slot.condition),
-        whenTrue: scrubSlot(slot.whenTrue),
-        whenFalse: scrubSlot(slot.whenFalse),
+        condition: scrubGroup(slot.condition, ownerLane, ownerLoopId),
+        whenTrue: scrubSlot(slot.whenTrue, ownerLane, ownerLoopId),
+        whenFalse: scrubSlot(slot.whenFalse, ownerLane, ownerLoopId),
       }
     }
     return slot
   }
-  const scrubGroup = (group: ConditionGroup): ConditionGroup => ({
+  const scrubRow = (
+    row: ConditionRow,
+    ownerLane: number,
+    ownerLoopId?: string,
+  ): ConditionRow =>
+    row.kind === 'compare'
+      ? {
+          ...row,
+          left: scrubSlot(row.left, ownerLane, ownerLoopId),
+          right: scrubSlot(row.right, ownerLane, ownerLoopId),
+        }
+      : row
+  const scrubGroup = (
+    group: ConditionGroup,
+    ownerLane: number,
+    ownerLoopId?: string,
+  ): ConditionGroup => ({
     ...group,
-    rows: group.rows.map((row) =>
-      row.kind === 'compare'
-        ? { ...row, left: scrubSlot(row.left), right: scrubSlot(row.right) }
-        : row,
-    ),
+    rows: group.rows.map((row) => scrubRow(row, ownerLane, ownerLoopId)),
   })
 
   const nodes: Record<string, FlowNode> = {}
   const removedIds = new Set<string>([nodeId])
   if (node.kind === 'for_each') {
     for (const bid of node.bodyNodeIds) removedIds.add(bid)
+    for (const [id, entry] of Object.entries(graph.nodes)) {
+      if (entry.kind === 'value_source' && entry.parentLoopId === nodeId) {
+        removedIds.add(id)
+      }
+    }
   }
 
   for (const [id, entry] of Object.entries(graph.nodes)) {
     if (removedIds.has(id)) continue
     if (entry.kind === 'condition') {
-      nodes[id] = { ...entry, group: scrubGroup(entry.group) }
+      nodes[id] = {
+        ...entry,
+        row: scrubRow(entry.row, entry.laneIndex, entry.parentLoopId),
+      }
+    } else if (entry.kind === 'logic_gate') {
+      nodes[id] = {
+        ...entry,
+        inputs: entry.inputs.filter((inId) => !removedIds.has(inId)),
+      }
     } else if (entry.kind === 'transform') {
       const cfg = entry.config
       let nextCfg = cfg
       if (cfg.kind === 'filter_rows') {
         nextCfg = {
           ...cfg,
-          source:
-            cfg.source?.kind === 'transform_output' &&
-            cfg.source.nodeId === nodeId
-              ? null
-              : cfg.source,
-          predicate: scrubGroup(cfg.predicate),
+          source: matchesRemovedRef(
+            cfg.source,
+            entry.laneIndex,
+            entry.parentLoopId,
+          )
+            ? null
+            : cfg.source,
+          predicate: scrubGroup(
+            cfg.predicate,
+            entry.laneIndex,
+            entry.parentLoopId,
+          ),
         }
       } else if (cfg.kind === 'column_aggregate') {
         nextCfg = {
           ...cfg,
-          source:
-            cfg.source?.kind === 'transform_output' &&
-            cfg.source.nodeId === nodeId
-              ? null
-              : cfg.source,
+          source: matchesRemovedRef(
+            cfg.source,
+            entry.laneIndex,
+            entry.parentLoopId,
+          )
+            ? null
+            : cfg.source,
         }
       } else if (cfg.kind === 'math') {
         nextCfg = {
           ...cfg,
-          left: scrubSlot(cfg.left),
-          right: cfg.right ? scrubSlot(cfg.right) : undefined,
+          left: scrubSlot(cfg.left, entry.laneIndex, entry.parentLoopId),
+          right: cfg.right
+            ? scrubSlot(cfg.right, entry.laneIndex, entry.parentLoopId)
+            : undefined,
+          min: cfg.min
+            ? scrubSlot(cfg.min, entry.laneIndex, entry.parentLoopId)
+            : undefined,
+          max: cfg.max
+            ? scrubSlot(cfg.max, entry.laneIndex, entry.parentLoopId)
+            : undefined,
         }
       } else if (cfg.kind === 'date_calc') {
         nextCfg = {
           ...cfg,
-          base: scrubSlot(cfg.base),
-          amount: cfg.amount ? scrubSlot(cfg.amount) : undefined,
+          base: scrubSlot(cfg.base, entry.laneIndex, entry.parentLoopId),
+          amount: cfg.amount
+            ? scrubSlot(cfg.amount, entry.laneIndex, entry.parentLoopId)
+            : undefined,
+        }
+      } else if (cfg.kind === 'string_op') {
+        nextCfg = {
+          ...cfg,
+          input: scrubSlot(cfg.input, entry.laneIndex, entry.parentLoopId),
         }
       }
       nodes[id] = { ...entry, config: nextCfg }
     } else if (entry.kind === 'for_each') {
       nodes[id] = {
         ...entry,
-        list: scrubSlot(entry.list),
+        list: scrubSlot(entry.list, entry.laneIndex, entry.parentLoopId),
         bodyNodeIds: entry.bodyNodeIds.filter((bid) => !removedIds.has(bid)),
       }
     } else if (entry.kind === 'set' || entry.kind === 'append') {
-      nodes[id] = { ...entry, value: scrubSlot(entry.value) }
+      nodes[id] = {
+        ...entry,
+        value: scrubSlot(entry.value, entry.laneIndex, entry.parentLoopId),
+      }
     } else if (entry.kind === 'call') {
-      nodes[id] = { ...entry, args: entry.args.map(scrubSlot) }
+      nodes[id] = {
+        ...entry,
+        args: entry.args.map((arg) =>
+          scrubSlot(arg, entry.laneIndex, entry.parentLoopId),
+        ),
+      }
     } else {
       nodes[id] = entry
     }
@@ -2334,15 +3718,19 @@ export function removeNode(
 
   const lanes = graph.lanes.map((lane) => ({
     ...lane,
+    valueSourceNodeIds: lane.valueSourceNodeIds.filter(
+      (id) => !removedIds.has(id),
+    ),
     conditionNodeIds: lane.conditionNodeIds.filter((id) => !removedIds.has(id)),
+    logicGateNodeIds: lane.logicGateNodeIds.filter((id) => !removedIds.has(id)),
     transformNodeIds: lane.transformNodeIds.filter((id) => !removedIds.has(id)),
     actionNodeIds: lane.actionNodeIds.filter((id) => !removedIds.has(id)),
   }))
 
-  return reindexGraph({ ...graph, lanes, nodes }, lanes, values)
+  return reindexGraph({ ...graph, lanes, nodes }, lanes, values, catalog)
 }
 
-/** Moves an action up/down within its lane or loop body. */
+/** Moves an action up/down within its branch or loop body. */
 export function moveActionNode(
   graph: FlowGraph,
   nodeId: string,
@@ -2407,7 +3795,1855 @@ export function tidyFlowLayout(graph: FlowGraph): FlowGraph {
 }
 
 // ---------------------------------------------------------------------------
-// Available Data Pills (strictly respecting DR-0071 lexical scope & loops)
+// Interactive Port Wiring API (`canConnectPorts`, `connectPorts`,
+// `connectNodes`, `disconnectEdge`)
+// ---------------------------------------------------------------------------
+
+function isNodeUpstreamOf(
+  graph: FlowGraph,
+  candidateAncestorId: string,
+  nodeId: string,
+): boolean {
+  const seen = new Set<string>()
+  const stack = [nodeId]
+  while (stack.length > 0) {
+    const cur = stack.pop()
+    if (!cur || seen.has(cur)) continue
+    seen.add(cur)
+    if (cur === candidateAncestorId) return true
+    const n = graph.nodes[cur]
+    if (!n) continue
+    if (n.kind === 'logic_gate') {
+      for (const inp of n.inputs) stack.push(inp)
+    } else {
+      for (const txId of referencedTransformIds(n)) stack.push(txId)
+    }
+  }
+  return false
+}
+
+function sourceValueRefOfNode(
+  node: FlowNode,
+  fromPortId: string,
+): { ref: ValueRef } | { error: string } {
+  if (node.kind === 'value_source') {
+    if (fromPortId !== 'out')
+      return { error: 'Invalid output port on value block' }
+    return { ref: node.ref }
+  }
+  if (node.kind === 'transform') {
+    if (fromPortId !== 'out') {
+      return { error: 'Invalid output port on transform block' }
+    }
+    return { ref: { kind: 'transform_output', nodeId: node.id } }
+  }
+  if (node.kind === 'call') {
+    if (fromPortId !== 'result') {
+      return {
+        error: 'Connect from the Result port to use a plugin call output',
+      }
+    }
+    const alias = node.as.trim()
+    if (!alias) {
+      return {
+        error:
+          'Set a result name on this Plugin Call before connecting its output',
+      }
+    }
+    return { ref: { kind: 'call_result', alias } }
+  }
+  return { error: 'Source block does not output data' }
+}
+
+/** Expected `DslType` on a specific data input port of `toNode` (`null` = any). */
+function targetPortExpectedType(
+  graph: FlowGraph,
+  toNode: FlowNode,
+  toPortId: string,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): DslType | null {
+  switch (toNode.kind) {
+    case 'condition': {
+      if (toNode.row.kind !== 'compare') return null
+      if (toPortId === 'left') {
+        if (
+          toNode.row.operator === 'is_true' ||
+          toNode.row.operator === 'is_false'
+        ) {
+          return { type: 'boolean' }
+        }
+        if (toNode.row.right.kind !== 'empty' && values) {
+          const rightType = resolveSlotValueType(
+            toNode.row.right,
+            graph,
+            values,
+            catalog,
+          )
+          if (rightType.type !== 'any') {
+            if (toNode.row.operator === 'list_contains') {
+              return { type: 'list', item: rightType }
+            }
+            if (
+              toNode.row.operator === 'contains' ||
+              toNode.row.operator === 'starts_with' ||
+              toNode.row.operator === 'ends_with'
+            ) {
+              return { type: 'string' }
+            }
+            return rightType
+          }
+        }
+        return null
+      }
+      if (toPortId === 'right') {
+        const leftType = values
+          ? resolveSlotValueType(toNode.row.left, graph, values, catalog)
+          : ({ type: 'any' } as DslType)
+        const spec = operatorSpec(toNode.row.operator, leftType)
+        if (spec.rightKind === 'text') return { type: 'string' }
+        if (spec.rightKind === 'item') {
+          return leftType.type === 'list'
+            ? (leftType.item ?? { type: 'any' })
+            : { type: 'any' }
+        }
+        return leftType.type === 'any' ? null : leftType
+      }
+      return null
+    }
+    case 'transform': {
+      const cfg = toNode.config
+      if (cfg.kind === 'filter_rows' && toPortId === 'source') {
+        return { type: 'list', item: { type: 'record', fields: {} } }
+      }
+      if (cfg.kind === 'column_aggregate' && toPortId === 'source') {
+        if (cfg.column || cfg.field) {
+          return { type: 'list', item: { type: 'record', fields: {} } }
+        }
+        return { type: 'list' }
+      }
+      if (
+        cfg.kind === 'math' &&
+        (toPortId === 'left' ||
+          toPortId === 'right' ||
+          toPortId === 'min' ||
+          toPortId === 'max')
+      ) {
+        return { type: 'float' }
+      }
+      if (cfg.kind === 'date_calc') {
+        if (toPortId === 'base') return { type: 'time' }
+        if (toPortId === 'amount') return { type: 'integer' }
+      }
+      if (cfg.kind === 'string_op' && toPortId === 'input') {
+        return { type: 'string' }
+      }
+      return null
+    }
+    case 'for_each':
+      // Rust `rules.rs` / `scope.rs` accepts only row-bearing lists (tables & checklists, plus row-preserving transforms).
+      return toPortId === 'list'
+        ? { type: 'list', item: { type: 'record', fields: {} } }
+        : null
+    case 'set':
+    case 'append':
+      if (toPortId !== 'value') return null
+      if (toNode.value.kind === 'template') return null
+      return values
+        ? targetExpectedType(toNode.target, toNode.kind, values)
+        : null
+    case 'call': {
+      const match = /^arg:(\d+)$/.exec(toPortId)
+      if (!match || !catalog) return null
+      const idx = Number.parseInt(match[1], 10)
+      const plugin = catalog.plugins.find((p) => p.alias === toNode.pluginAlias)
+      const fn = plugin?.functions.find((f) => f.name === toNode.functionName)
+      return fn?.params[idx]?.type ?? null
+    }
+    default:
+      return null
+  }
+}
+
+/**
+ * Validates whether dragging a wire from `(fromNodeId, fromPortId)` to
+ * `(toNodeId, toPortId)` is legal: checks direction, kind/type compatibility,
+ * acyclicity, loop scoping, and shared-trigger method gating (`FR-AUTO-236`).
+ */
+export function canConnectPorts(
+  graph: FlowGraph,
+  fromNodeId: string,
+  fromPortId: string,
+  toNodeId: string,
+  toPortId: string,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): PortConnectionCheck {
+  if (fromNodeId === toNodeId) {
+    return { ok: false, reason: 'Cannot connect a block to itself' }
+  }
+  const fromNode = graph.nodes[fromNodeId]
+  const toNode = graph.nodes[toNodeId]
+  if (!fromNode || !toNode) {
+    return { ok: false, reason: 'Block not found' }
+  }
+
+  // Case A: Merging an independent Trigger block onto another branch's first Action (`exec -> exec`)
+  if (
+    fromNode.kind === 'trigger' &&
+    fromPortId === 'exec' &&
+    toPortId === 'exec'
+  ) {
+    if (toNode.parentLoopId) {
+      return {
+        ok: false,
+        reason: 'Connect triggers to the top-level flow, not inside a loop',
+      }
+    }
+    const targetLane = graph.lanes[toNode.laneIndex]
+    const sourceLane = graph.lanes[fromNode.laneIndex]
+    if (!targetLane || !sourceLane || targetLane.isFormula) {
+      return { ok: false, reason: 'Triggers can only connect to a Flow branch' }
+    }
+    if (targetLane.actionNodeIds[0] !== toNodeId) {
+      return {
+        ok: false,
+        reason: 'Triggers connect to the first action of a branch',
+      }
+    }
+    if (fromNode.laneIndex === toNode.laneIndex) {
+      return {
+        ok: false,
+        reason: 'Trigger is already connected to this branch',
+      }
+    }
+    if (
+      sourceLane.conditionNodeIds.length > 0 ||
+      sourceLane.logicGateNodeIds.length > 0 ||
+      sourceLane.actionNodeIds.length > 0
+    ) {
+      return {
+        ok: false,
+        reason:
+          'Only a standalone Trigger block can be merged into another branch',
+      }
+    }
+    const existingCount = targetLane.triggerNodeIds.reduce((sum, tid) => {
+      const t = graph.nodes[tid]
+      return sum + (t?.kind === 'trigger' ? Math.max(1, t.events.length) : 0)
+    }, 0)
+    const addCount = Math.max(1, fromNode.events.length)
+    if (existingCount + addCount > MAX_EVENTS) {
+      return {
+        ok: false,
+        reason: `A shared branch supports at most ${MAX_EVENTS} trigger events`,
+      }
+    }
+    return { ok: true }
+  }
+
+  if (fromNode.laneIndex !== toNode.laneIndex) {
+    return { ok: false, reason: 'Cannot wire blocks across different branches' }
+  }
+
+  // Case B: Boolean wire (`condition` | `logic_gate` `out` -> `logic_gate` `in:*` or `Action 0` `gate`)
+  if (fromNode.kind === 'condition' || fromNode.kind === 'logic_gate') {
+    if (fromPortId !== 'out') {
+      return { ok: false, reason: 'Connect from the boolean output port' }
+    }
+    if (toNode.kind === 'logic_gate') {
+      if (toPortId !== 'in:add' && !/^in:\d+$/.test(toPortId)) {
+        return {
+          ok: false,
+          reason: 'Connect to a boolean input port on the gate',
+        }
+      }
+      if (
+        toNode.op === 'not' &&
+        toPortId === 'in:add' &&
+        toNode.inputs.length >= 1
+      ) {
+        return { ok: false, reason: 'NOT gate accepts only one input' }
+      }
+      if (toNode.inputs.includes(fromNodeId)) {
+        return { ok: false, reason: 'Already connected to this logic gate' }
+      }
+      if (isNodeUpstreamOf(graph, toNodeId, fromNodeId)) {
+        return { ok: false, reason: 'Connection would create a cycle' }
+      }
+      return { ok: true }
+    }
+    const lane = graph.lanes[toNode.laneIndex]
+    if (
+      lane &&
+      !lane.isFormula &&
+      lane.actionNodeIds[0] === toNodeId &&
+      (toPortId === 'gate' || toPortId === 'exec')
+    ) {
+      return { ok: true }
+    }
+    return {
+      ok: false,
+      reason:
+        'Boolean outputs connect to a Logic Gate (AND / OR / NOT) or the branch gate',
+    }
+  }
+
+  // Case C: Data wire (`value_source` | `transform` | `call` -> data input port)
+  if (
+    fromNode.kind === 'value_source' ||
+    fromNode.kind === 'transform' ||
+    fromNode.kind === 'call'
+  ) {
+    const src = sourceValueRefOfNode(fromNode, fromPortId)
+    if ('error' in src) return { ok: false, reason: src.error }
+
+    // Loop scoping: a loop-local value source can only wire inside the same loop
+    if (
+      fromNode.parentLoopId &&
+      toNode.parentLoopId !== fromNode.parentLoopId
+    ) {
+      return {
+        ok: false,
+        reason: 'Loop item values can only connect inside their For-Each loop',
+      }
+    }
+
+    // Shared-trigger branch gating (`FR-AUTO-236`): refuse trigger-specific outputs on shared branches!
+    if (
+      isSharedTriggerBranch(graph, toNodeId) &&
+      isTriggerSpecificRef(src.ref)
+    ) {
+      return {
+        ok: false,
+        reason:
+          'Trigger-specific outputs (old/added/removed/edited) can only be used on a branch with a single trigger',
+      }
+    }
+
+    // Plugin Call ordering: a call result can only feed actions that run AFTER the call
+    if (fromNode.kind === 'call') {
+      const lane = graph.lanes[fromNode.laneIndex]
+      if (!lane) return { ok: false, reason: 'Branch not found' }
+      const preceding = precedingCallNodes(graph, lane, toNodeId)
+      if (!preceding.some((c) => c.id === fromNode.id)) {
+        return {
+          ok: false,
+          reason:
+            'Plugin Call results can only connect to steps that run after the call',
+        }
+      }
+    }
+
+    // Cycle check for transforms
+    if (
+      fromNode.kind === 'transform' &&
+      isNodeUpstreamOf(graph, toNodeId, fromNodeId)
+    ) {
+      return { ok: false, reason: 'Connection would create a cycle' }
+    }
+
+    // Validate target accepts data on `toPortId`
+    if (toNode.kind === 'logic_gate') {
+      return {
+        ok: false,
+        reason:
+          'Logic Gates accept boolean outputs from Conditions or other Logic Gates',
+      }
+    }
+    if (
+      toNode.kind === 'trigger' ||
+      toNode.kind === 'formula_source' ||
+      toNode.kind === 'value_source'
+    ) {
+      return { ok: false, reason: 'Target block has no data input ports' }
+    }
+    if (toNode.kind === 'condition') {
+      if (toPortId !== 'left' && toPortId !== 'right') {
+        return { ok: false, reason: 'Invalid input port on Condition block' }
+      }
+      if (toNode.row.kind !== 'compare') {
+        return {
+          ok: false,
+          reason: 'Switch Condition from Expression mode to connect data ports',
+        }
+      }
+      if (toPortId === 'right') {
+        const leftType = values
+          ? resolveSlotValueType(toNode.row.left, graph, values, catalog)
+          : ({ type: 'any' } as DslType)
+        if (!operatorSpec(toNode.row.operator, leftType).takesRight) {
+          return {
+            ok: false,
+            reason: `Operator "${operatorSpec(toNode.row.operator, leftType).label}" does not take a second input`,
+          }
+        }
+      }
+    } else if (toNode.kind === 'transform') {
+      const cfg = toNode.config
+      const validPort =
+        (cfg.kind === 'filter_rows' && toPortId === 'source') ||
+        (cfg.kind === 'column_aggregate' && toPortId === 'source') ||
+        (cfg.kind === 'math' &&
+          (toPortId === 'left' ||
+            (toPortId === 'right' && mathOpSpec(cfg.op).arity === 'binary') ||
+            ((toPortId === 'min' || toPortId === 'max') &&
+              cfg.op === 'clamp'))) ||
+        (cfg.kind === 'date_calc' &&
+          (toPortId === 'base' ||
+            (toPortId === 'amount' && dateOpSpec(cfg.op).takesAmount))) ||
+        (cfg.kind === 'string_op' && toPortId === 'input')
+      if (!validPort) {
+        return {
+          ok: false,
+          reason: `Port "${toPortId}" is not available on this transform`,
+        }
+      }
+    } else if (toNode.kind === 'for_each') {
+      if (toPortId !== 'list') {
+        return {
+          ok: false,
+          reason: 'Connect data to the List port on For-Each',
+        }
+      }
+    } else if (toNode.kind === 'set' || toNode.kind === 'append') {
+      if (toPortId !== 'value') {
+        return { ok: false, reason: 'Connect data to the Value port' }
+      }
+    } else if (toNode.kind === 'call') {
+      const m = /^arg:(\d+)$/.exec(toPortId)
+      if (!m) {
+        return {
+          ok: false,
+          reason: 'Connect data to an argument port on Plugin Call',
+        }
+      }
+    }
+
+    // Type check when `values` is available
+    if (values) {
+      const sourceType = resolveValueRefType(src.ref, graph, values, catalog)
+      if (sourceType.type === 'nothing') {
+        return { ok: false, reason: 'Cannot connect an empty (nothing) value' }
+      }
+      if (toNode.kind === 'condition' && toPortId === 'left') {
+        if (operatorsForType(sourceType).length === 0) {
+          return {
+            ok: false,
+            reason: `Values of type ${typeLabel(sourceType)} cannot be compared`,
+          }
+        }
+      } else {
+        const expected = targetPortExpectedType(
+          graph,
+          toNode,
+          toPortId,
+          values,
+          catalog,
+        )
+        if (expected && !isTypeCompatible(sourceType, expected)) {
+          return {
+            ok: false,
+            reason: `Incompatible types: ${typeLabel(sourceType)} cannot connect to ${typeLabel(expected)}`,
+          }
+        }
+      }
+    }
+
+    return { ok: true }
+  }
+
+  return {
+    ok: false,
+    reason: 'Execution order is controlled by the action sequence',
+  }
+}
+
+/**
+ * Connects `(fromNodeId, fromPortId)` -> `(toNodeId, toPortId)` when valid,
+ * returning the updated `FlowGraph` (or the unchanged graph if rejected).
+ */
+export function connectPorts(
+  graph: FlowGraph,
+  fromNodeId: string,
+  fromPortId: string,
+  toNodeId: string,
+  toPortId: string,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): FlowGraph {
+  const check = canConnectPorts(
+    graph,
+    fromNodeId,
+    fromPortId,
+    toNodeId,
+    toPortId,
+    values,
+    catalog,
+  )
+  if (!check.ok) return graph
+
+  const fromNode = graph.nodes[fromNodeId]
+  const toNode = graph.nodes[toNodeId]
+  if (!fromNode || !toNode) return graph
+
+  // Case A: Merge standalone Trigger into target branch's shared triggers
+  if (
+    fromNode.kind === 'trigger' &&
+    fromPortId === 'exec' &&
+    toPortId === 'exec'
+  ) {
+    const sourceLaneIdx = fromNode.laneIndex
+    const targetLaneIdx = toNode.laneIndex
+    const mergedTrigger: TriggerNode = {
+      ...fromNode,
+      laneIndex: targetLaneIdx,
+    }
+    const nextNodes = { ...graph.nodes, [fromNodeId]: mergedTrigger }
+    const nextLanes = graph.lanes
+      .map((l, idx) =>
+        idx === targetLaneIdx
+          ? { ...l, triggerNodeIds: [...l.triggerNodeIds, fromNodeId] }
+          : l,
+      )
+      .filter((_, idx) => idx !== sourceLaneIdx)
+    return reindexGraph(
+      { ...graph, lanes: nextLanes, nodes: nextNodes },
+      nextLanes,
+      values,
+      catalog,
+    )
+  }
+
+  // Case B: Boolean connection
+  if (fromNode.kind === 'condition' || fromNode.kind === 'logic_gate') {
+    if (toNode.kind === 'logic_gate') {
+      return updateNode(
+        graph,
+        toNodeId,
+        (n) => {
+          if (n.kind !== 'logic_gate') return n
+          if (n.op === 'not') {
+            return { ...n, inputs: [fromNodeId] }
+          }
+          if (toPortId === 'in:add') {
+            return { ...n, inputs: [...n.inputs, fromNodeId] }
+          }
+          const m = /^in:(\d+)$/.exec(toPortId)
+          const idx = m ? Number.parseInt(m[1], 10) : n.inputs.length
+          const inputs = [...n.inputs]
+          if (idx < inputs.length) inputs[idx] = fromNodeId
+          else inputs.push(fromNodeId)
+          return { ...n, inputs }
+        },
+        values,
+        catalog,
+      )
+    }
+    // Connecting a boolean guard directly to Action 0 detaches it from any parent gate so it becomes a root guard
+    const nextNodes = { ...graph.nodes }
+    const lane = graph.lanes[toNode.laneIndex]
+    if (lane) {
+      for (const gid of lane.logicGateNodeIds) {
+        const gNode = nextNodes[gid]
+        if (gNode?.kind === 'logic_gate' && gNode.inputs.includes(fromNodeId)) {
+          nextNodes[gid] = {
+            ...gNode,
+            inputs: gNode.inputs.filter((id) => id !== fromNodeId),
+          }
+        }
+      }
+    }
+    return finalizeGraph({ ...graph, nodes: nextNodes }, values, catalog)
+  }
+
+  // Case C: Data connection
+  const src = sourceValueRefOfNode(fromNode, fromPortId)
+  if ('error' in src) return graph
+  const ref = src.ref
+  const slot: SlotValue = { kind: 'ref', ref }
+
+  return updateNode(
+    graph,
+    toNodeId,
+    (n) => {
+      switch (n.kind) {
+        case 'condition': {
+          if (n.row.kind !== 'compare') return n
+          if (toPortId === 'left') {
+            let nextOp = n.row.operator
+            let nextRight = n.row.right
+            if (values) {
+              const newType = resolveValueRefType(ref, graph, values, catalog)
+              const validOps = operatorsForType(newType)
+              if (
+                validOps.length > 0 &&
+                !validOps.some((o) => o.id === nextOp)
+              ) {
+                nextOp = validOps[0].id
+                if (!validOps[0].takesRight) nextRight = { kind: 'empty' }
+              }
+            }
+            return {
+              ...n,
+              row: {
+                ...n.row,
+                left: slot,
+                operator: nextOp,
+                right: nextRight,
+              },
+            }
+          }
+          if (toPortId === 'right') {
+            return { ...n, row: { ...n.row, right: slot } }
+          }
+          return n
+        }
+        case 'transform': {
+          const cfg = n.config
+          if (cfg.kind === 'filter_rows' && toPortId === 'source') {
+            return { ...n, config: { ...cfg, source: ref } }
+          }
+          if (cfg.kind === 'column_aggregate' && toPortId === 'source') {
+            return {
+              ...n,
+              config: {
+                ...cfg,
+                source: ref,
+                column: undefined,
+                field: undefined,
+              },
+            }
+          }
+          if (cfg.kind === 'math') {
+            if (toPortId === 'left') {
+              return { ...n, config: { ...cfg, left: slot } }
+            }
+            if (toPortId === 'right') {
+              return { ...n, config: { ...cfg, right: slot } }
+            }
+            if (toPortId === 'min') {
+              return { ...n, config: { ...cfg, min: slot } }
+            }
+            if (toPortId === 'max') {
+              return { ...n, config: { ...cfg, max: slot } }
+            }
+          }
+          if (cfg.kind === 'date_calc') {
+            if (toPortId === 'base') {
+              return { ...n, config: { ...cfg, base: slot } }
+            }
+            if (toPortId === 'amount') {
+              return { ...n, config: { ...cfg, amount: slot } }
+            }
+          }
+          if (cfg.kind === 'string_op' && toPortId === 'input') {
+            return { ...n, config: { ...cfg, input: slot } }
+          }
+          return n
+        }
+        case 'for_each':
+          return toPortId === 'list' ? { ...n, list: slot } : n
+        case 'set':
+        case 'append':
+          return toPortId === 'value' ? { ...n, value: slot } : n
+        case 'call': {
+          const m = /^arg:(\d+)$/.exec(toPortId)
+          if (!m) return n
+          const idx = Number.parseInt(m[1], 10)
+          const args = [...n.args]
+          while (args.length <= idx) args.push({ kind: 'empty' })
+          args[idx] = slot
+          return { ...n, args }
+        }
+        default:
+          return n
+      }
+    },
+    values,
+    catalog,
+  )
+}
+
+/**
+ * Convenience wiring helper that infers default source/target ports when
+ * `targetPort` is omitted and delegates to `connectPorts`.
+ */
+export function connectNodes(
+  graph: FlowGraph,
+  fromNodeId: string,
+  toNodeId: string,
+  targetPort?: string,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): FlowGraph {
+  const fromNode = graph.nodes[fromNodeId]
+  const toNode = graph.nodes[toNodeId]
+  if (!fromNode || !toNode) return graph
+
+  const fromPortId =
+    fromNode.kind === 'trigger' || fromNode.kind === 'formula_source'
+      ? 'exec'
+      : fromNode.kind === 'call'
+        ? 'result'
+        : 'out'
+
+  let toPortId = targetPort
+  if (!toPortId) {
+    if (fromNode.kind === 'trigger') {
+      toPortId = 'exec'
+    } else if (
+      fromNode.kind === 'condition' ||
+      fromNode.kind === 'logic_gate'
+    ) {
+      toPortId =
+        toNode.kind === 'logic_gate'
+          ? toNode.op === 'not'
+            ? 'in:0'
+            : 'in:add'
+          : 'gate'
+    } else if (toNode.kind === 'condition') {
+      toPortId =
+        toNode.row.kind === 'compare' &&
+        toNode.row.left.kind !== 'empty' &&
+        toNode.row.right.kind === 'empty' &&
+        operatorSpec(toNode.row.operator).takesRight
+          ? 'right'
+          : 'left'
+    } else if (toNode.kind === 'transform') {
+      const cfg = toNode.config
+      if (cfg.kind === 'filter_rows' || cfg.kind === 'column_aggregate') {
+        toPortId = 'source'
+      } else if (cfg.kind === 'math') {
+        toPortId =
+          cfg.left.kind !== 'empty' &&
+          mathOpSpec(cfg.op).arity === 'binary' &&
+          (!cfg.right || cfg.right.kind === 'empty')
+            ? 'right'
+            : 'left'
+      } else if (cfg.kind === 'date_calc') {
+        toPortId =
+          cfg.base.kind !== 'empty' &&
+          dateOpSpec(cfg.op).takesAmount &&
+          (!cfg.amount || cfg.amount.kind === 'empty')
+            ? 'amount'
+            : 'base'
+      } else if (cfg.kind === 'string_op') {
+        toPortId = 'input'
+      }
+    } else if (toNode.kind === 'for_each') {
+      toPortId = 'list'
+    } else if (toNode.kind === 'set' || toNode.kind === 'append') {
+      toPortId = 'value'
+    } else if (toNode.kind === 'call') {
+      const emptyIdx = toNode.args.findIndex((a) => a.kind === 'empty')
+      toPortId = `arg:${Math.max(emptyIdx, 0)}`
+    }
+  }
+  if (!toPortId) return graph
+  return connectPorts(
+    graph,
+    fromNodeId,
+    fromPortId,
+    toNodeId,
+    toPortId,
+    values,
+    catalog,
+  )
+}
+
+function mapConditionGroupSlots(
+  group: ConditionGroup,
+  fn: (slot: SlotValue) => SlotValue,
+): ConditionGroup {
+  return {
+    ...group,
+    rows: group.rows.map((row) =>
+      row.kind === 'compare'
+        ? { ...row, left: fn(row.left), right: fn(row.right) }
+        : row,
+    ),
+  }
+}
+
+/**
+ * Cleanly detaches a wire without deleting either node:
+ * - Detaching a `data` wire clears the consumer's port slot and pins a `value_source` so it stays on the canvas.
+ * - Detaching a `bool` wire into a `logic_gate` removes that input from `gate.inputs`.
+ * - Detaching an `exec` wire from a shared branch's trigger splits that trigger into its own independent branch.
+ */
+export function disconnectEdge(
+  graph: FlowGraph,
+  edgeId: string,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): FlowGraph {
+  const edge = graph.edges.find((e) => e.id === edgeId)
+  if (!edge?.disconnectable) return graph
+
+  // Shared-trigger exec disconnect -> split trigger into its own standalone branch
+  if (edge.kind === 'exec') {
+    const trig = graph.nodes[edge.fromNodeId]
+    if (trig?.kind !== 'trigger') return graph
+    const lane = graph.lanes[trig.laneIndex]
+    if (
+      !lane ||
+      lane.triggerNodeIds.length <= 1 ||
+      graph.lanes.length >= MAX_RULES
+    ) {
+      return graph
+    }
+    const remainingIds = lane.triggerNodeIds.filter((id) => id !== trig.id)
+    const newLaneIdx = graph.lanes.length
+    const splitTrigger: TriggerNode = {
+      ...trig,
+      laneIndex: newLaneIdx,
+      orderIndex: 0,
+    }
+    const nextNodes = { ...graph.nodes, [trig.id]: splitTrigger }
+    const nextLanes: FlowLane[] = [
+      ...graph.lanes.map((l, idx) =>
+        idx === lane.index
+          ? {
+              ...l,
+              triggerNodeId: remainingIds[0] ?? l.triggerNodeId,
+              triggerNodeIds: remainingIds,
+            }
+          : l,
+      ),
+      {
+        index: newLaneIdx,
+        isFormula: false,
+        triggerNodeId: trig.id,
+        triggerNodeIds: [trig.id],
+        valueSourceNodeIds: [],
+        conditionNodeIds: [],
+        logicGateNodeIds: [],
+        transformNodeIds: [],
+        actionNodeIds: [],
+        scope: null,
+        hasSchedule: false,
+        hasPluginCall: false,
+      },
+    ]
+    return reindexGraph(
+      { ...graph, lanes: nextLanes, nodes: nextNodes },
+      nextLanes,
+      values,
+      catalog,
+    )
+  }
+
+  // Boolean wire into a logic_gate
+  if (edge.kind === 'bool') {
+    const target = graph.nodes[edge.toNodeId]
+    if (target?.kind !== 'logic_gate') return graph
+    return updateNode(
+      graph,
+      edge.toNodeId,
+      (n) =>
+        n.kind === 'logic_gate'
+          ? { ...n, inputs: n.inputs.filter((id) => id !== edge.fromNodeId) }
+          : n,
+      values,
+      catalog,
+    )
+  }
+
+  // Data wire -> pin `value_source` so it stays on canvas, then clear consumer port slot
+  let nextGraph = graph
+  const fromNode = graph.nodes[edge.fromNodeId]
+  if (fromNode?.kind === 'value_source' && !fromNode.pinned) {
+    nextGraph = {
+      ...graph,
+      nodes: {
+        ...graph.nodes,
+        [fromNode.id]: { ...fromNode, pinned: true },
+      },
+    }
+  }
+
+  const matchesFrom = (ref: ValueRef): boolean => {
+    if (!fromNode) return false
+    if (fromNode.kind === 'value_source') {
+      return valueRefCanonicalKey(ref) === valueRefCanonicalKey(fromNode.ref)
+    }
+    if (fromNode.kind === 'transform') {
+      return ref.kind === 'transform_output' && ref.nodeId === fromNode.id
+    }
+    if (fromNode.kind === 'call') {
+      return (
+        ref.kind === 'call_result' && ref.alias.trim() === fromNode.as.trim()
+      )
+    }
+    return false
+  }
+
+  const clearSlot = (slot: SlotValue): SlotValue => {
+    if (slot.kind === 'ref' && matchesFrom(slot.ref)) return { kind: 'empty' }
+    if (slot.kind === 'template') {
+      return {
+        kind: 'template',
+        segments: slot.segments.filter(
+          (seg) => !(seg.kind === 'ref' && matchesFrom(seg.ref)),
+        ),
+      }
+    }
+    if (slot.kind === 'conditional') {
+      return {
+        ...slot,
+        condition: mapConditionGroupSlots(slot.condition, clearSlot),
+        whenTrue: clearSlot(slot.whenTrue),
+        whenFalse: clearSlot(slot.whenFalse),
+      }
+    }
+    return slot
+  }
+
+  return updateNode(
+    nextGraph,
+    edge.toNodeId,
+    (n) => {
+      switch (n.kind) {
+        case 'condition':
+          if (n.row.kind !== 'compare') return n
+          if (edge.toPortId === 'left') {
+            return { ...n, row: { ...n.row, left: clearSlot(n.row.left) } }
+          }
+          if (edge.toPortId === 'right') {
+            return { ...n, row: { ...n.row, right: clearSlot(n.row.right) } }
+          }
+          return n
+        case 'transform': {
+          const cfg = n.config
+          if (cfg.kind === 'filter_rows') {
+            if (edge.toPortId === 'source') {
+              return { ...n, config: { ...cfg, source: null } }
+            }
+            if (edge.toPortId === 'predicate') {
+              return {
+                ...n,
+                config: {
+                  ...cfg,
+                  predicate: mapConditionGroupSlots(cfg.predicate, clearSlot),
+                },
+              }
+            }
+          }
+          if (cfg.kind === 'column_aggregate' && edge.toPortId === 'source') {
+            return { ...n, config: { ...cfg, source: null } }
+          }
+          if (cfg.kind === 'math') {
+            if (edge.toPortId === 'left') {
+              return { ...n, config: { ...cfg, left: clearSlot(cfg.left) } }
+            }
+            if (edge.toPortId === 'right' && cfg.right) {
+              return { ...n, config: { ...cfg, right: clearSlot(cfg.right) } }
+            }
+            if (edge.toPortId === 'min' && cfg.min) {
+              return { ...n, config: { ...cfg, min: clearSlot(cfg.min) } }
+            }
+            if (edge.toPortId === 'max' && cfg.max) {
+              return { ...n, config: { ...cfg, max: clearSlot(cfg.max) } }
+            }
+          }
+          if (cfg.kind === 'date_calc') {
+            if (edge.toPortId === 'base') {
+              return { ...n, config: { ...cfg, base: clearSlot(cfg.base) } }
+            }
+            if (edge.toPortId === 'amount' && cfg.amount) {
+              return {
+                ...n,
+                config: { ...cfg, amount: clearSlot(cfg.amount) },
+              }
+            }
+          }
+          if (cfg.kind === 'string_op' && edge.toPortId === 'input') {
+            return { ...n, config: { ...cfg, input: clearSlot(cfg.input) } }
+          }
+          return n
+        }
+        case 'for_each':
+          return edge.toPortId === 'list'
+            ? { ...n, list: clearSlot(n.list) }
+            : n
+        case 'set':
+        case 'append':
+          return edge.toPortId === 'value'
+            ? { ...n, value: clearSlot(n.value) }
+            : n
+        case 'call': {
+          const m = /^arg:(\d+)$/.exec(edge.toPortId)
+          if (!m) return n
+          const idx = Number.parseInt(m[1], 10)
+          return {
+            ...n,
+            args: n.args.map((a, i) => (i === idx ? clearSlot(a) : a)),
+          }
+        }
+        default:
+          return n
+      }
+    },
+    values,
+    catalog,
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Bidirectional Type-Constrained Insertion (`FR-AUTO-236`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Pure catalog-backed bidirectional filter: returns ONLY functions, operators,
+ * transforms, or gates whose input accepts `sourceType` (per `catalog.rs`) AND
+ * whose resulting output satisfies `isTypeCompatible(outputType, targetExpected)`.
+ */
+export function insertableStepsForTypes(
+  sourceType: DslType,
+  targetExpected: DslType | null,
+  options?: {
+    laneIsFormula?: boolean
+    inLoop?: boolean
+    /** `'data'` restricts to value-producing transforms; `'bool'` allows conditions/logic gates. */
+    targetPortKind?: 'data' | 'bool'
+    sourcePortKind?: 'data' | 'bool'
+    values?: ExpressionValues
+    sourceRef?: ValueRef | null
+    graph?: FlowGraph
+    targetNode?: FlowNode
+    targetPortId?: string
+  },
+): InsertableStep[] {
+  const steps: InsertableStep[] = []
+  const targetPortKind =
+    options?.targetPortKind ??
+    (targetExpected?.type === 'boolean' ? 'bool' : 'data')
+
+  const fitsRight = (outType: DslType): boolean => {
+    if (!isTypeCompatible(outType, targetExpected)) return false
+    // Extra precision when splicing into a Condition's `left` port: keep operator valid!
+    if (
+      options?.targetNode?.kind === 'condition' &&
+      options.targetPortId === 'left' &&
+      options.targetNode.row.kind === 'compare'
+    ) {
+      const op = options.targetNode.row.operator
+      if (!operatorsForType(outType).some((spec) => spec.id === op)) {
+        return false
+      }
+    }
+    return true
+  }
+
+  // 1. Boolean -> Boolean: Logic Gates (AND / OR / NOT) ONLY
+  if (options?.sourcePortKind === 'bool' && targetPortKind === 'bool') {
+    if (options.laneIsFormula || options.inLoop) return []
+    const gateDefs: Array<{ op: LogicGateOp; label: string; detail: string }> =
+      [
+        {
+          op: 'and',
+          label: 'Match All (AND)',
+          detail: 'Pass only when all connected conditions match',
+        },
+        {
+          op: 'or',
+          label: 'Match Any (OR)',
+          detail: 'Pass when at least one connected condition matches',
+        },
+        {
+          op: 'not',
+          label: 'NOT (Invert)',
+          detail: 'Invert the boolean condition result',
+        },
+      ]
+    for (const def of gateDefs) {
+      steps.push({
+        id: `gate:${def.op}`,
+        category: 'logic_gate',
+        kind: 'logic_gate',
+        label: def.label,
+        detail: def.detail,
+        inputType: { type: 'boolean' },
+        outputType: { type: 'boolean' },
+        preset: { gateOp: def.op },
+      })
+    }
+    return steps
+  }
+
+  // 2. Data -> Boolean (`bool` port): atomic Condition operators valid for `sourceType`
+  if (
+    targetPortKind === 'bool' &&
+    !options?.laneIsFormula &&
+    !options?.inLoop &&
+    fitsRight({ type: 'boolean' })
+  ) {
+    for (const opSpec of operatorsForType(sourceType)) {
+      steps.push({
+        id: `cond:${opSpec.id}`,
+        category: 'condition',
+        kind: 'condition',
+        label: `Condition: ${opSpec.label}`,
+        detail: `Compare ${typeLabel(sourceType)} (${opSpec.symbol}) → boolean`,
+        inputType: sourceType,
+        outputType: { type: 'boolean' },
+        preset: { operator: opSpec.id },
+      })
+    }
+    return steps
+  }
+
+  // 3. Data -> Data transforms (disallowed inside For-Each loop bodies)
+  if (options?.inLoop) return []
+
+  // 3a. String operations (`trim`, `lower`, `upper`, `length`)
+  if (
+    sourceType.type === 'string' ||
+    sourceType.type === 'url' ||
+    sourceType.type === 'color'
+  ) {
+    for (const spec of stringOpsForType(sourceType)) {
+      if (fitsRight(spec.resultType)) {
+        steps.push({
+          id: `str:${spec.id}`,
+          category: 'transform',
+          kind: 'string_op',
+          label: spec.label,
+          detail: spec.about,
+          inputType: sourceType,
+          outputType: spec.resultType,
+          preset: { stringOp: spec.id },
+        })
+      }
+    }
+  }
+
+  // 3b. Math operations (`add`, `sub`, `mul`, `div`, `round`, `floor`, `ceil`, `abs`, `clamp`)
+  if (
+    sourceType.type === 'integer' ||
+    sourceType.type === 'float' ||
+    sourceType.type === 'duration'
+  ) {
+    for (const spec of mathOpsForType(sourceType)) {
+      const outType = spec.resultType(sourceType)
+      if (fitsRight(outType)) {
+        steps.push({
+          id: `math:${spec.id}`,
+          category: 'transform',
+          kind: 'math',
+          label: `Math: ${spec.label}`,
+          detail: spec.about,
+          inputType: sourceType,
+          outputType: outType,
+          preset: { mathOp: spec.id },
+        })
+      }
+    }
+  }
+
+  // 3c. Date operations (`add_days`, `sub_days`, `add_hours`, `since_now`, `format`)
+  if (sourceType.type === 'time') {
+    for (const spec of dateOpsForType(sourceType)) {
+      if (fitsRight(spec.resultType)) {
+        steps.push({
+          id: `date:${spec.id}`,
+          category: 'transform',
+          kind: 'date_calc',
+          label: `Date: ${spec.label}`,
+          detail: spec.about,
+          inputType: sourceType,
+          outputType: spec.resultType,
+          preset: { dateOp: spec.id },
+        })
+      }
+    }
+  }
+
+  // 3d. List / Table / Checklist operations (`filter_rows` + `column_aggregate`)
+  if (sourceType.type === 'list') {
+    const itemType = sourceType.item ?? ({ type: 'any' } as DslType)
+    if (itemType.type === 'record') {
+      // Filter Rows: []record -> []record
+      if (fitsRight(sourceType)) {
+        steps.push({
+          id: 'tx:filter_rows',
+          category: 'transform',
+          kind: 'filter_rows',
+          label: 'Filter Rows',
+          detail: 'Keep only rows/entries matching a predicate',
+          inputType: sourceType,
+          outputType: sourceType,
+        })
+      }
+      // Row-level list ops (`count`, `reverse`, `take`, `first`, `last`)
+      for (const opSpec of aggregateOpsForType(itemType)) {
+        const outType = opSpec.resultType(itemType)
+        if (fitsRight(outType)) {
+          steps.push({
+            id: `agg:${opSpec.id}`,
+            category: 'transform',
+            kind: 'column_aggregate',
+            label: `${opSpec.label} (rows)`,
+            detail: opSpec.about,
+            inputType: sourceType,
+            outputType: outType,
+            preset: { aggregateOp: opSpec.id },
+          })
+        }
+      }
+      // Per-column / per-field aggregations when table/checklist schema is known
+      const listBlock =
+        options?.sourceRef && options.graph
+          ? listBlockFromRef(options.sourceRef, options.graph)
+          : options?.sourceRef?.kind === 'page_value'
+            ? (options.sourceRef.attrs.block ?? null)
+            : null
+      const listVar =
+        listBlock && options?.values
+          ? options.values.variables.find(
+              (v) => v.handle.kind === 'list' && v.handle.block === listBlock,
+            )
+          : undefined
+      if (listVar?.handle.kind === 'list' && options?.values) {
+        const { fields, source } = listVar.handle
+        for (const fieldKey of Object.keys(fields)) {
+          const colId = source?.columns?.[fieldKey]
+          const fieldName = source?.fields?.[fieldKey] ?? fieldKey
+          const colType = fieldTypeOnListOrRecord(
+            sourceType,
+            options.values,
+            colId,
+            colId ? undefined : fieldKey,
+          )
+          for (const opSpec of aggregateOpsForType(colType)) {
+            if (opSpec.id === 'count') continue // already covered by row-level Count
+            const outType = opSpec.resultType(colType)
+            if (fitsRight(outType)) {
+              const displayField = colId ? `#${fieldName}` : fieldName
+              steps.push({
+                id: `agg:${opSpec.id}:${colId ?? fieldKey}`,
+                category: 'transform',
+                kind: 'column_aggregate',
+                label: `${opSpec.label} of ${displayField}`,
+                detail: `${opSpec.about} (${displayField})`,
+                inputType: sourceType,
+                outputType: outType,
+                preset: {
+                  aggregateOp: opSpec.id,
+                  ...(colId ? { column: colId } : { field: fieldKey }),
+                },
+              })
+            }
+          }
+        }
+      }
+    } else {
+      // Scalar list (e.g. `[]float`, `[]string`, `[]time`, `#Table.#Amount`)
+      for (const opSpec of aggregateOpsForType(itemType)) {
+        const outType = opSpec.resultType(itemType)
+        if (fitsRight(outType)) {
+          steps.push({
+            id: `agg:${opSpec.id}`,
+            category: 'transform',
+            kind: 'column_aggregate',
+            label: opSpec.label,
+            detail: opSpec.about,
+            inputType: sourceType,
+            outputType: outType,
+            preset: { aggregateOp: opSpec.id },
+          })
+        }
+      }
+    }
+  }
+
+  return steps
+}
+
+/**
+ * Returns every valid step that can be spliced onto `edgeId` (respecting left
+ * output type, right expected type, loop scope, formula mode, and `catalog.rs`
+ * method availability; `FR-AUTO-236`).
+ */
+export function insertableStepsBetween(
+  graph: FlowGraph,
+  edgeId: string,
+  values: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): InsertableStep[] {
+  const edge = graph.edges.find((e) => e.id === edgeId)
+  if (!edge) return []
+  const fromNode = graph.nodes[edge.fromNodeId]
+  const toNode = graph.nodes[edge.toNodeId]
+  if (!fromNode || !toNode) return []
+  const lane = graph.lanes[toNode.laneIndex]
+  if (!lane) return []
+
+  // Execution edge: valid actions per construction rules
+  if (edge.kind === 'exec') {
+    const parentLoopId = edge.insertAt?.parentLoopId
+    const candidates: Array<{
+      kind: 'set' | 'append' | 'for_each' | 'call'
+      category: FlowNodeCategory
+      label: string
+      detail: string
+    }> = [
+      {
+        kind: 'set',
+        category: 'action',
+        label: 'Set Value',
+        detail: 'Assign a property, cell, or item field',
+      },
+      {
+        kind: 'append',
+        category: 'action',
+        label: 'Add to List',
+        detail: 'Append an item to a list property or checklist',
+      },
+      {
+        kind: 'for_each',
+        category: 'for_each',
+        label: 'For-Each Loop',
+        detail: 'Repeat actions for every row or entry',
+      },
+      {
+        kind: 'call',
+        category: 'plugin',
+        label: 'Plugin Call',
+        detail: 'Run a scheduled plugin command',
+      },
+    ]
+    return candidates
+      .filter(
+        (c) =>
+          canAddNodeKind(graph, lane.index, c.kind, parentLoopId, catalog)
+            .allowed,
+      )
+      .map((c) => ({
+        id: `action:${c.kind}`,
+        category: c.category,
+        kind: c.kind,
+        label: c.label,
+        detail: c.detail,
+        inputType: null,
+        outputType: null,
+      }))
+  }
+
+  // Boolean edge: Logic Gates (`AND`, `OR`, `NOT`) ONLY
+  if (edge.kind === 'bool') {
+    return insertableStepsForTypes(
+      { type: 'boolean' },
+      { type: 'boolean' },
+      {
+        laneIsFormula: lane.isFormula,
+        inLoop: Boolean(toNode.parentLoopId),
+        sourcePortKind: 'bool',
+        targetPortKind: 'bool',
+      },
+    )
+  }
+
+  // Data edge: bidirectional type-constrained Transform catalog
+  const portRefs = collectNodePortRefs(toNode).filter(
+    (entry) => entry.portId === edge.toPortId,
+  )
+  let sourceRef: ValueRef | null = null
+  if (fromNode.kind === 'value_source') {
+    sourceRef = fromNode.ref
+  } else if (fromNode.kind === 'transform') {
+    sourceRef = { kind: 'transform_output', nodeId: fromNode.id }
+  } else if (fromNode.kind === 'call') {
+    const matchedCallRef = portRefs.find(
+      (p) =>
+        p.ref.kind === 'call_result' &&
+        p.ref.alias.trim() === fromNode.as.trim(),
+    )
+    sourceRef =
+      matchedCallRef?.ref ??
+      (fromNode.as.trim()
+        ? { kind: 'call_result', alias: fromNode.as.trim() }
+        : null)
+  }
+  if (!sourceRef) return []
+
+  const sourceType = resolveValueRefType(sourceRef, graph, values, catalog)
+  let targetExpected = targetPortExpectedType(
+    graph,
+    toNode,
+    edge.toPortId,
+    values,
+    catalog,
+  )
+  // When a data edge feeds ONLY the `condition` of a `conditional` (If/Else) slot
+  // on Set/Append, do not constrain the splice output to the action target's type.
+  if (
+    (toNode.kind === 'set' || toNode.kind === 'append') &&
+    edge.toPortId === 'value' &&
+    toNode.value.kind === 'conditional'
+  ) {
+    const srcKey = valueRefCanonicalKey(sourceRef)
+    const branchRefs: PortDataRef[] = []
+    walkSlotRefs(toNode.value.whenTrue, 'value', branchRefs)
+    walkSlotRefs(toNode.value.whenFalse, 'value', branchRefs)
+    if (!branchRefs.some((r) => valueRefCanonicalKey(r.ref) === srcKey)) {
+      targetExpected = null
+    }
+  }
+  return insertableStepsForTypes(sourceType, targetExpected, {
+    laneIsFormula: lane.isFormula,
+    inLoop: Boolean(toNode.parentLoopId),
+    sourcePortKind: 'data',
+    targetPortKind: 'data',
+    values,
+    sourceRef,
+    graph,
+    targetNode: toNode,
+    targetPortId: edge.toPortId,
+  })
+}
+
+function buildTransformConfigForStep(
+  step: InsertableStep,
+  sourceRef: ValueRef,
+): TransformConfig | null {
+  const inputSlot: SlotValue = { kind: 'ref', ref: sourceRef }
+  switch (step.kind) {
+    case 'filter_rows':
+      return {
+        kind: 'filter_rows',
+        source: sourceRef,
+        itemName: 'row',
+        predicate: createEmptyConditionGroup(),
+      }
+    case 'column_aggregate': {
+      const op = step.preset?.aggregateOp ?? 'count'
+      const spec = aggregateOpSpec(op)
+      return {
+        kind: 'column_aggregate',
+        source: sourceRef,
+        ...(step.preset?.column ? { column: step.preset.column } : {}),
+        ...(step.preset?.field ? { field: step.preset.field } : {}),
+        op,
+        ...(spec.param ? { param: spec.param.defaultValue } : {}),
+      }
+    }
+    case 'math': {
+      const op = step.preset?.mathOp ?? 'add'
+      const spec = mathOpSpec(op)
+      if (spec.arity === 'unary') {
+        return { kind: 'math', op, left: inputSlot }
+      }
+      if (spec.arity === 'ternary') {
+        return {
+          kind: 'math',
+          op: 'clamp',
+          left: inputSlot,
+          min: { kind: 'literal', valueType: 'integer', value: 0 },
+          max: { kind: 'literal', valueType: 'integer', value: 100 },
+        }
+      }
+      return {
+        kind: 'math',
+        op,
+        left: inputSlot,
+        right: { kind: 'literal', valueType: 'integer', value: 1 },
+      }
+    }
+    case 'date_calc': {
+      const op = step.preset?.dateOp ?? 'add_days'
+      if (op === 'since_now') {
+        return { kind: 'date_calc', op, base: inputSlot }
+      }
+      if (op === 'format') {
+        return { kind: 'date_calc', op, base: inputSlot, format: '2006-01-02' }
+      }
+      return {
+        kind: 'date_calc',
+        op,
+        base: inputSlot,
+        amount: { kind: 'literal', valueType: 'integer', value: 1 },
+      }
+    }
+    case 'string_op':
+      return {
+        kind: 'string_op',
+        op: step.preset?.stringOp ?? 'trim',
+        input: inputSlot,
+      }
+    default:
+      return null
+  }
+}
+
+/**
+ * Splices `step` cleanly onto `edgeId`, rewiring `source -> newBlock -> target`
+ * with zero broken edges (`FR-AUTO-236`).
+ */
+export function insertStepOnEdge(
+  graph: FlowGraph,
+  edgeId: string,
+  step: InsertableStep,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): { graph: FlowGraph; nodeId: string } | null {
+  const edge = graph.edges.find((e) => e.id === edgeId)
+  if (!edge) return null
+  const fromNode = graph.nodes[edge.fromNodeId]
+  const toNode = graph.nodes[edge.toNodeId]
+  if (!fromNode || !toNode) return null
+  const lane = graph.lanes[toNode.laneIndex]
+  if (!lane) return null
+
+  // 1. Execution edge splice
+  if (edge.kind === 'exec') {
+    if (
+      step.kind !== 'set' &&
+      step.kind !== 'append' &&
+      step.kind !== 'for_each' &&
+      step.kind !== 'call'
+    ) {
+      return null
+    }
+    return addNodeToLane(graph, lane.index, step.kind, {
+      parentLoopId: edge.insertAt?.parentLoopId,
+      afterNodeId: edge.insertAt?.afterNodeId,
+      values,
+      catalog,
+    })
+  }
+
+  // 2. Boolean edge splice -> insert LogicGate between `fromNode` and `toNode`
+  if (edge.kind === 'bool') {
+    if (step.kind !== 'logic_gate') return null
+    const op = step.preset?.gateOp ?? 'and'
+    const nodes: Record<string, FlowNode> = { ...graph.nodes }
+    const lanes = graph.lanes.map((l) => ({
+      ...l,
+      triggerNodeIds: [...l.triggerNodeIds],
+      valueSourceNodeIds: [...l.valueSourceNodeIds],
+      conditionNodeIds: [...l.conditionNodeIds],
+      logicGateNodeIds: [...l.logicGateNodeIds],
+      transformNodeIds: [...l.transformNodeIds],
+      actionNodeIds: [...l.actionNodeIds],
+    }))
+    const targetLane = lanes[lane.index]
+    const tempGateId = `__splice_gate_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    nodes[tempGateId] = {
+      id: tempGateId,
+      laneIndex: lane.index,
+      category: 'logic_gate',
+      orderIndex: targetLane.logicGateNodeIds.length,
+      kind: 'logic_gate',
+      op,
+      inputs: [edge.fromNodeId],
+    }
+    targetLane.logicGateNodeIds.push(tempGateId)
+
+    if (toNode.kind === 'logic_gate') {
+      const m = /^in:(\d+)$/.exec(edge.toPortId)
+      const slotIdx = m ? Number.parseInt(m[1], 10) : -1
+      const nextInputs = toNode.inputs.map((inp, idx) =>
+        slotIdx >= 0
+          ? idx === slotIdx
+            ? tempGateId
+            : inp
+          : inp === edge.fromNodeId
+            ? tempGateId
+            : inp,
+      )
+      nodes[toNode.id] = { ...toNode, inputs: nextInputs }
+    }
+
+    const reindexed = reindexGraph(
+      { ...graph, lanes, nodes },
+      lanes,
+      values,
+      catalog,
+    )
+    const finalLane = reindexed.lanes[lane.index]
+    const pos = targetLane.logicGateNodeIds.indexOf(tempGateId)
+    return {
+      graph: reindexed,
+      nodeId: finalLane.logicGateNodeIds[pos] ?? tempGateId,
+    }
+  }
+
+  // 3. Data edge splice -> insert Transform between `fromNode` and `toNode`
+  let sourceRef: ValueRef | null = null
+  if (fromNode.kind === 'value_source') {
+    sourceRef = fromNode.ref
+  } else if (fromNode.kind === 'transform') {
+    sourceRef = { kind: 'transform_output', nodeId: fromNode.id }
+  } else if (fromNode.kind === 'call') {
+    const matched = collectNodePortRefs(toNode).find(
+      (entry) =>
+        entry.portId === edge.toPortId &&
+        entry.ref.kind === 'call_result' &&
+        entry.ref.alias.trim() === fromNode.as.trim(),
+    )
+    sourceRef =
+      matched?.ref ??
+      (fromNode.as.trim()
+        ? { kind: 'call_result', alias: fromNode.as.trim() }
+        : null)
+  }
+  if (!sourceRef) return null
+
+  const config = buildTransformConfigForStep(step, sourceRef)
+  if (!config) return null
+
+  const nodes: Record<string, FlowNode> = { ...graph.nodes }
+  const lanes = graph.lanes.map((l) => ({
+    ...l,
+    triggerNodeIds: [...l.triggerNodeIds],
+    valueSourceNodeIds: [...l.valueSourceNodeIds],
+    conditionNodeIds: [...l.conditionNodeIds],
+    logicGateNodeIds: [...l.logicGateNodeIds],
+    transformNodeIds: [...l.transformNodeIds],
+    actionNodeIds: [...l.actionNodeIds],
+  }))
+  const targetLane = lanes[lane.index]
+  const tempTxId = `__splice_tx_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  const outType = values
+    ? computeTransformOutputType(config, graph, values, catalog)
+    : (step.outputType ?? { type: 'any' })
+
+  nodes[tempTxId] = {
+    id: tempTxId,
+    laneIndex: lane.index,
+    category: 'transform',
+    orderIndex: targetLane.transformNodeIds.length,
+    kind: 'transform',
+    config,
+    outputType: outType,
+  }
+  targetLane.transformNodeIds.push(tempTxId)
+
+  const newRef: ValueRef = { kind: 'transform_output', nodeId: tempTxId }
+  const newSlot: SlotValue = { kind: 'ref', ref: newRef }
+  const oldKey = valueRefCanonicalKey(sourceRef)
+  const replaceSlotRef = (slot: SlotValue): SlotValue => {
+    if (slot.kind === 'ref' && valueRefCanonicalKey(slot.ref) === oldKey) {
+      return newSlot
+    }
+    if (slot.kind === 'template') {
+      return {
+        kind: 'template',
+        segments: slot.segments.map((seg) =>
+          seg.kind === 'ref' && valueRefCanonicalKey(seg.ref) === oldKey
+            ? { kind: 'ref', ref: newRef }
+            : seg,
+        ),
+      }
+    }
+    if (slot.kind === 'conditional') {
+      return {
+        ...slot,
+        condition: mapConditionGroupSlots(slot.condition, replaceSlotRef),
+        whenTrue: replaceSlotRef(slot.whenTrue),
+        whenFalse: replaceSlotRef(slot.whenFalse),
+      }
+    }
+    return slot
+  }
+
+  // Rewire `toNode`'s exact `edge.toPortId` to consume `tempTxId`
+  switch (toNode.kind) {
+    case 'condition':
+      if (toNode.row.kind === 'compare') {
+        nodes[toNode.id] = {
+          ...toNode,
+          row: {
+            ...toNode.row,
+            left:
+              edge.toPortId === 'left'
+                ? replaceSlotRef(toNode.row.left)
+                : toNode.row.left,
+            right:
+              edge.toPortId === 'right'
+                ? replaceSlotRef(toNode.row.right)
+                : toNode.row.right,
+          },
+        }
+      }
+      break
+    case 'transform': {
+      const cfg = toNode.config
+      if (cfg.kind === 'filter_rows') {
+        if (edge.toPortId === 'source') {
+          nodes[toNode.id] = { ...toNode, config: { ...cfg, source: newRef } }
+        } else if (edge.toPortId === 'predicate') {
+          nodes[toNode.id] = {
+            ...toNode,
+            config: {
+              ...cfg,
+              predicate: mapConditionGroupSlots(cfg.predicate, replaceSlotRef),
+            },
+          }
+        }
+      } else if (
+        cfg.kind === 'column_aggregate' &&
+        edge.toPortId === 'source'
+      ) {
+        nodes[toNode.id] = { ...toNode, config: { ...cfg, source: newRef } }
+      } else if (cfg.kind === 'math') {
+        nodes[toNode.id] = {
+          ...toNode,
+          config: {
+            ...cfg,
+            left:
+              edge.toPortId === 'left' ? replaceSlotRef(cfg.left) : cfg.left,
+            right:
+              edge.toPortId === 'right' && cfg.right
+                ? replaceSlotRef(cfg.right)
+                : cfg.right,
+            min:
+              edge.toPortId === 'min' && cfg.min
+                ? replaceSlotRef(cfg.min)
+                : cfg.min,
+            max:
+              edge.toPortId === 'max' && cfg.max
+                ? replaceSlotRef(cfg.max)
+                : cfg.max,
+          },
+        }
+      } else if (cfg.kind === 'date_calc') {
+        nodes[toNode.id] = {
+          ...toNode,
+          config: {
+            ...cfg,
+            base:
+              edge.toPortId === 'base' ? replaceSlotRef(cfg.base) : cfg.base,
+            amount:
+              edge.toPortId === 'amount' && cfg.amount
+                ? replaceSlotRef(cfg.amount)
+                : cfg.amount,
+          },
+        }
+      } else if (cfg.kind === 'string_op' && edge.toPortId === 'input') {
+        nodes[toNode.id] = {
+          ...toNode,
+          config: { ...cfg, input: replaceSlotRef(cfg.input) },
+        }
+      }
+      break
+    }
+    case 'for_each':
+      if (edge.toPortId === 'list') {
+        nodes[toNode.id] = { ...toNode, list: replaceSlotRef(toNode.list) }
+      }
+      break
+    case 'set':
+    case 'append':
+      if (edge.toPortId === 'value') {
+        nodes[toNode.id] = { ...toNode, value: replaceSlotRef(toNode.value) }
+      }
+      break
+    case 'call': {
+      const m = /^arg:(\d+)$/.exec(edge.toPortId)
+      if (m) {
+        const idx = Number.parseInt(m[1], 10)
+        nodes[toNode.id] = {
+          ...toNode,
+          args: toNode.args.map((a, i) => (i === idx ? replaceSlotRef(a) : a)),
+        }
+      }
+      break
+    }
+    default:
+      break
+  }
+
+  const reindexed = reindexGraph(
+    { ...graph, lanes, nodes },
+    lanes,
+    values,
+    catalog,
+  )
+  const finalLane = reindexed.lanes[lane.index]
+  const pos = targetLane.transformNodeIds.indexOf(tempTxId)
+  const finalTxId = finalLane.transformNodeIds[pos] ?? tempTxId
+  // Hydrate downstream transform output types after splicing
+  const hydrated = values
+    ? updateNode(reindexed, finalTxId, (n) => n, values, catalog)
+    : reindexed
+  return { graph: hydrated, nodeId: finalTxId }
+}
+
+/**
+ * Bridges a data-producing block (`value_source` / `transform`) directly into a
+ * boolean target (`logic_gate` or `Action 0`) by inserting a typed atomic
+ * `ConditionNode` (e.g. `#Confidence >= 0` between `#Confidence` and `AND`).
+ */
+export function insertBridgeConditionBetween(
+  graph: FlowGraph,
+  fromNodeId: string,
+  toNodeId: string,
+  operator: ConditionOperator,
+  options?: {
+    right?: SlotValue
+    values?: ExpressionValues
+    catalog?: PluginCatalog | null
+  },
+): { graph: FlowGraph; nodeId: string } | null {
+  const fromNode = graph.nodes[fromNodeId]
+  const toNode = graph.nodes[toNodeId]
+  if (!fromNode || !toNode || fromNode.laneIndex !== toNode.laneIndex) {
+    return null
+  }
+  const src = sourceValueRefOfNode(
+    fromNode,
+    fromNode.kind === 'call' ? 'result' : 'out',
+  )
+  if ('error' in src) return null
+  if (isSharedTriggerBranch(graph, toNodeId) && isTriggerSpecificRef(src.ref)) {
+    return null
+  }
+  if (options?.values) {
+    const srcType = resolveValueRefType(
+      src.ref,
+      graph,
+      options.values,
+      options.catalog,
+    )
+    if (!operatorsForType(srcType).some((spec) => spec.id === operator)) {
+      return null
+    }
+  }
+  const row: ConditionRow = {
+    kind: 'compare',
+    id: 'row-0',
+    left: { kind: 'ref', ref: src.ref },
+    operator,
+    right: options?.right ?? { kind: 'empty' },
+  }
+  const created = addConditionToLane(graph, fromNode.laneIndex, {
+    row,
+    autoGate: toNode.kind !== 'logic_gate',
+    values: options?.values,
+    catalog: options?.catalog,
+  })
+  if (!created) return null
+  if (toNode.kind === 'logic_gate') {
+    const wired = connectPorts(
+      created.graph,
+      created.nodeId,
+      'out',
+      toNodeId,
+      toNode.op === 'not' ? 'in:0' : 'in:add',
+      options?.values,
+      options?.catalog,
+    )
+    return { graph: wired, nodeId: created.nodeId }
+  }
+  return { graph: created.graph, nodeId: created.nodeId }
+}
+
+// ---------------------------------------------------------------------------
+// Available Data Pills (strictly respecting DR-0071 lexical scope, loops,
+// and FR-AUTO-236 shared-vs-exclusive trigger branch gating)
 // ---------------------------------------------------------------------------
 
 /** Returns all data pills reachable by `nodeId` in exact execution & scope order. */
@@ -2423,11 +5659,11 @@ export function availableDataPills(
   if (!lane) return []
   const pills: DataPill[] = []
 
-  // 1. Trigger outputs (scoped change outputs ONLY when lane.scope holds, FR-AUTO-162!)
-  if (lane.scope) {
+  // 1. Trigger outputs (scoped change outputs ONLY when on an exclusive single-trigger branch, FR-AUTO-162, FR-AUTO-236!)
+  if (lane.scope && !isSharedTriggerBranch(graph, nodeId)) {
     const { attrs, label, parts, type } = lane.scope
     pills.push({
-      id: `trigger:current`,
+      id: 'trigger:current',
       label: `#${label}`,
       group: 'trigger',
       detail: 'Triggered value (current)',
@@ -2560,7 +5796,7 @@ export function availableDataPills(
     })
   }
 
-  // 4. Upstream Plugin Call outputs (earlier Call nodes in the same lane with `as`)
+  // 4. Upstream Plugin Call outputs (earlier Call nodes in the same branch with `as`)
   const precedingCalls = precedingCallNodes(graph, lane, nodeId)
   for (const call of precedingCalls) {
     const alias = call.as.trim()
@@ -2633,7 +5869,6 @@ export function availableDataPills(
       ref: { kind: 'page_value', attrs: entry.attrs },
       variableKey: entry.key,
     })
-    // Offer direct Stage 3 column projections `#Table.#Col` for every table column.
     if (entry.type === 'table' && entry.attrs.block) {
       const cols = values.columns.filter((c) => c.table === entry.attrs.block)
       for (const col of cols) {
@@ -2690,7 +5925,7 @@ function canReadOldFromRef(
   graph: FlowGraph,
   visited: Set<string> = new Set(),
 ): boolean {
-  if (!lane.scope || !ref) return false
+  if (!lane.scope || lane.triggerNodeIds.length > 1 || !ref) return false
   const originRef = (
     cur: ValueRef | null | undefined,
   ): { attrs: Readonly<Record<string, string>>; of?: ChangeOf } | null => {
@@ -2822,6 +6057,28 @@ function isSlotComplete(
   }
 }
 
+function conditionRowMessages(
+  row: ConditionRow,
+  graph: FlowGraph,
+  label: string,
+  visited: Set<string> = new Set(),
+): string[] {
+  if (row.kind === 'expr') {
+    return isXmlEmpty(row.xml) ? [`${label}: write an expression`] : []
+  }
+  const leftOk = isSlotComplete(row.left, graph, visited)
+  const takesRight = operatorSpec(row.operator).takesRight
+  const rightOk = !takesRight || isSlotComplete(row.right, graph, visited)
+  if (!leftOk && !rightOk) {
+    return [
+      `${label}: connect an input value and enter or connect a comparison value`,
+    ]
+  }
+  if (!leftOk) return [`${label}: connect or pick an input value`]
+  if (!rightOk) return [`${label}: enter or connect a comparison value`]
+  return []
+}
+
 function conditionGroupMessages(
   group: ConditionGroup,
   graph: FlowGraph,
@@ -2832,25 +6089,10 @@ function conditionGroupMessages(
     return [`${prefix}: add at least one condition row or remove this step`]
   }
   const issues: string[] = []
-  for (let i = 0; i < group.rows.length; i++) {
+  for (let i = 0; i < group.rows.length; i += 1) {
     const row = group.rows[i]
     const label = `${prefix} ${i + 1}`
-    if (row.kind === 'expr') {
-      if (isXmlEmpty(row.xml)) {
-        issues.push(`${label}: write an expression`)
-      }
-      continue
-    }
-    const leftOk = isSlotComplete(row.left, graph, visited)
-    const takesRight = operatorSpec(row.operator).takesRight
-    const rightOk = !takesRight || isSlotComplete(row.right, graph, visited)
-    if (!leftOk && !rightOk) {
-      issues.push(`${label}: pick a left value and comparison value`)
-    } else if (!leftOk) {
-      issues.push(`${label}: pick a left value`)
-    } else if (!rightOk) {
-      issues.push(`${label}: enter or pick a comparison value`)
-    }
+    issues.push(...conditionRowMessages(row, graph, label, visited))
   }
   return issues
 }
@@ -2861,7 +6103,7 @@ function collectConditionalSlotProblems(
   ruleIndex: number,
   actionIndex: number,
   nodeId: string,
-  out: AutomationProblem[],
+  out: FlowProblem[],
 ): void {
   if (slot.kind !== 'conditional') return
   const issues = conditionGroupMessages(
@@ -2879,6 +6121,7 @@ function collectConditionalSlotProblems(
       index: actionIndex,
       rule: ruleIndex,
       nodeId,
+      incomplete: true,
       message:
         issues[0] ??
         'If / Else value: complete the condition and both branches',
@@ -2887,22 +6130,67 @@ function collectConditionalSlotProblems(
 }
 
 /**
- * Client-side completeness checks on the visual `FlowGraph` (DR-0076, FR-AUTO-230, FR-AUTO-231):
- * flags empty/incomplete Condition nodes or rows, incomplete Transform nodes (`filter_rows`
- * predicates, missing sources, missing binary `math`/`date_calc` operands), and incomplete
- * `If / Else` slots so they are never silently dropped on Save.
+ * Client-side completeness and branch-invariant checks on the visual `FlowGraph`
+ * (DR-0076, FR-AUTO-230, FR-AUTO-231, FR-AUTO-236):
+ * - Flags incomplete atomic `ConditionNode`s (missing left input or comparison value).
+ * - Flags empty `LogicGateNode`s (0 inputs) and `NOT` gates with != 1 input.
+ * - Flags incomplete `TransformNode`s (`filter_rows`, `column_aggregate`, `math`, `date_calc`, `string_op`, `expr`).
+ * - Flags incomplete `If / Else` slots.
+ * - Flags trigger-specific outputs (`old`/`added`/`removed`/`edited`, `old(item.*)`) used on a shared-trigger branch (`triggerNodeIds.length > 1`), plus `FR-AUTO-133` Plugin Call + value-change trigger conflicts and `MAX_EVENTS` overflow.
+ * - Unused/disconnected `value_source` blocks never block Save!
  */
-export function graphProblems(graph: FlowGraph): AutomationProblem[] {
-  const problems: AutomationProblem[] = []
+export function graphProblems(graph: FlowGraph): FlowProblem[] {
+  const problems: FlowProblem[] = []
 
   for (const lane of graph.lanes) {
-    // 1. Condition nodes & individual rows
-    for (let condIdx = 0; condIdx < lane.conditionNodeIds.length; condIdx++) {
+    const triggerIds =
+      lane.triggerNodeIds.length > 0
+        ? lane.triggerNodeIds
+        : [lane.triggerNodeId]
+    const isSharedBranch = triggerIds.length > 1
+
+    // 0. Trigger completeness, shared-branch trigger event limit & FR-AUTO-133 check
+    let totalEvents = 0
+    let hasValueTrigger = false
+    for (const tid of triggerIds) {
+      const tn = graph.nodes[tid]
+      if (tn?.kind !== 'trigger') continue
+      if (!lane.isFormula && tn.events.length === 0) {
+        problems.push({
+          part: 'header',
+          rule: lane.index,
+          nodeId: tid,
+          incomplete: true,
+          message: 'Pick a trigger event or schedule',
+        })
+      }
+      totalEvents += tn.events.length
+      if (tn.events.some((e) => e.kind === 'value_change')) {
+        hasValueTrigger = true
+      }
+      if (totalEvents > MAX_EVENTS) {
+        problems.push({
+          part: 'header',
+          rule: lane.index,
+          nodeId: tid,
+          live: true,
+          incomplete: false,
+          message: `A branch accepts at most ${MAX_EVENTS} trigger events`,
+        })
+      }
+    }
+
+    // 1. Atomic Condition nodes
+    for (
+      let condIdx = 0;
+      condIdx < lane.conditionNodeIds.length;
+      condIdx += 1
+    ) {
       const cid = lane.conditionNodeIds[condIdx]
       const node = graph.nodes[cid]
       if (node?.kind !== 'condition') continue
-      for (const message of conditionGroupMessages(
-        node.group,
+      for (const message of conditionRowMessages(
+        node.row,
         graph,
         'Condition',
       )) {
@@ -2911,12 +6199,46 @@ export function graphProblems(graph: FlowGraph): AutomationProblem[] {
           index: condIdx,
           rule: lane.index,
           nodeId: node.id,
+          incomplete: true,
           message,
         })
       }
     }
 
-    // 2. Transform nodes
+    // 2. Logic Gate nodes (`AND` / `OR` / `NOT`)
+    for (const gid of lane.logicGateNodeIds) {
+      const gate = graph.nodes[gid]
+      if (gate?.kind !== 'logic_gate') continue
+      const validInputs = gate.inputs.filter((inId) => {
+        const inp = graph.nodes[inId]
+        return inp?.kind === 'condition' || inp?.kind === 'logic_gate'
+      })
+      if (gate.op === 'not') {
+        if (validInputs.length !== 1) {
+          problems.push({
+            part: 'condition',
+            index: 0,
+            rule: lane.index,
+            nodeId: gate.id,
+            incomplete: validInputs.length === 0,
+            live: validInputs.length > 1,
+            message: 'NOT gate requires exactly 1 connected condition input',
+          })
+        }
+      } else if (validInputs.length === 0) {
+        const label = gate.op === 'and' ? 'Match All (AND)' : 'Match Any (OR)'
+        problems.push({
+          part: 'condition',
+          index: 0,
+          rule: lane.index,
+          nodeId: gate.id,
+          incomplete: true,
+          message: `${label} gate: connect at least one condition or remove this gate`,
+        })
+      }
+    }
+
+    // 3. Transform nodes
     for (const tid of lane.transformNodeIds) {
       const node = graph.nodes[tid]
       if (node?.kind !== 'transform') continue
@@ -2928,7 +6250,9 @@ export function graphProblems(graph: FlowGraph): AutomationProblem[] {
               part: 'definition',
               rule: lane.index,
               nodeId: node.id,
-              message: 'Filter Rows: pick a table, checklist, or list',
+              incomplete: true,
+              message:
+                'Filter Rows: connect or pick a table, checklist, or list',
             })
           }
           for (const message of conditionGroupMessages(
@@ -2940,6 +6264,7 @@ export function graphProblems(graph: FlowGraph): AutomationProblem[] {
               part: 'definition',
               rule: lane.index,
               nodeId: node.id,
+              incomplete: true,
               message,
             })
           }
@@ -2951,7 +6276,8 @@ export function graphProblems(graph: FlowGraph): AutomationProblem[] {
               part: 'definition',
               rule: lane.index,
               nodeId: node.id,
-              message: 'Aggregate: pick a table, checklist, or list',
+              incomplete: true,
+              message: 'Aggregate: connect or pick a table, checklist, or list',
             })
           }
           break
@@ -2962,20 +6288,36 @@ export function graphProblems(graph: FlowGraph): AutomationProblem[] {
               part: 'definition',
               rule: lane.index,
               nodeId: node.id,
-              message: 'Math: pick or enter the left value',
+              incomplete: true,
+              message: 'Math: connect or enter the left value',
             })
           }
-          const isBinary =
-            cfg.op === 'add' ||
-            cfg.op === 'sub' ||
-            cfg.op === 'mul' ||
-            cfg.op === 'div'
-          if (isBinary && (!cfg.right || !isSlotComplete(cfg.right, graph))) {
+          const arity = mathOpSpec(cfg.op).arity
+          if (
+            arity === 'binary' &&
+            (!cfg.right || !isSlotComplete(cfg.right, graph))
+          ) {
             problems.push({
               part: 'definition',
               rule: lane.index,
               nodeId: node.id,
-              message: 'Math: pick or enter the right value',
+              incomplete: true,
+              message: 'Math: connect or enter the right value',
+            })
+          }
+          if (
+            arity === 'ternary' &&
+            (!cfg.min ||
+              !isSlotComplete(cfg.min, graph) ||
+              !cfg.max ||
+              !isSlotComplete(cfg.max, graph))
+          ) {
+            problems.push({
+              part: 'definition',
+              rule: lane.index,
+              nodeId: node.id,
+              incomplete: true,
+              message: 'Math (clamp): enter both minimum and maximum bounds',
             })
           }
           break
@@ -2986,22 +6328,32 @@ export function graphProblems(graph: FlowGraph): AutomationProblem[] {
               part: 'definition',
               rule: lane.index,
               nodeId: node.id,
-              message: 'Date calculation: pick a date value',
+              incomplete: true,
+              message: 'Date calculation: connect or pick a date value',
             })
           }
-          const takesAmount =
-            cfg.op === 'add_days' ||
-            cfg.op === 'sub_days' ||
-            cfg.op === 'add_hours'
           if (
-            takesAmount &&
+            dateOpSpec(cfg.op).takesAmount &&
             (!cfg.amount || !isSlotComplete(cfg.amount, graph))
           ) {
             problems.push({
               part: 'definition',
               rule: lane.index,
               nodeId: node.id,
+              incomplete: true,
               message: 'Date calculation: enter an amount',
+            })
+          }
+          break
+        }
+        case 'string_op': {
+          if (!isSlotComplete(cfg.input, graph)) {
+            problems.push({
+              part: 'definition',
+              rule: lane.index,
+              nodeId: node.id,
+              incomplete: true,
+              message: 'Text transform: connect or enter a text value',
             })
           }
           break
@@ -3012,6 +6364,7 @@ export function graphProblems(graph: FlowGraph): AutomationProblem[] {
               part: 'definition',
               rule: lane.index,
               nodeId: node.id,
+              incomplete: true,
               message: 'Transform: write an expression',
             })
           }
@@ -3020,8 +6373,8 @@ export function graphProblems(graph: FlowGraph): AutomationProblem[] {
       }
     }
 
-    // 3. Incomplete If / Else value slots inside actions
-    for (let actIdx = 0; actIdx < lane.actionNodeIds.length; actIdx++) {
+    // 4. Actions (incomplete If / Else slots & FR-AUTO-133)
+    for (let actIdx = 0; actIdx < lane.actionNodeIds.length; actIdx += 1) {
       const aid = lane.actionNodeIds[actIdx]
       const node = graph.nodes[aid]
       if (!node) continue
@@ -3035,6 +6388,18 @@ export function graphProblems(graph: FlowGraph): AutomationProblem[] {
           problems,
         )
       } else if (node.kind === 'call') {
+        if (hasValueTrigger) {
+          problems.push({
+            part: 'action',
+            index: actIdx,
+            rule: lane.index,
+            nodeId: node.id,
+            live: true,
+            incomplete: false,
+            message:
+              'Plugin calls can only run on scheduled triggers (FR-AUTO-133)',
+          })
+        }
         for (const arg of node.args) {
           collectConditionalSlotProblems(
             arg,
@@ -3061,9 +6426,75 @@ export function graphProblems(graph: FlowGraph): AutomationProblem[] {
         }
       }
     }
+
+    // 5. Shared-trigger branch gating (`FR-AUTO-236`): flag any node consuming
+    //    trigger-specific outputs (`old`/`added`/`removed`/`edited`/`old(item.*)`)
+    if (isSharedBranch) {
+      const loopBodies = lane.actionNodeIds.flatMap((aid) => {
+        const n = graph.nodes[aid]
+        return n?.kind === 'for_each' ? n.bodyNodeIds : []
+      })
+      const activeNodes = [
+        ...lane.conditionNodeIds,
+        ...lane.transformNodeIds,
+        ...lane.actionNodeIds,
+        ...loopBodies,
+      ]
+      for (const nid of activeNodes) {
+        const n = graph.nodes[nid]
+        if (!n) continue
+        const usesTriggerSpecific = collectNodePortRefs(n, true).some(
+          ({ ref }) => isTriggerSpecificRef(ref),
+        )
+        if (usesTriggerSpecific) {
+          problems.push({
+            part:
+              n.kind === 'condition'
+                ? 'condition'
+                : n.kind === 'transform'
+                  ? 'definition'
+                  : 'action',
+            index: n.orderIndex,
+            rule: lane.index,
+            nodeId: n.id,
+            live: true,
+            incomplete: false,
+            message:
+              'Trigger-specific outputs (old/added/removed/edited) can only be used on a branch with a single trigger',
+          })
+        }
+      }
+    }
   }
 
   return problems
+}
+
+const ONBOARDING_INCOMPLETE_RE =
+  /^(needs a name|needs an action|needs a trigger|needs a value|needs a list|needs an event|pick a |pick what |write an? |connect |enter )/i
+
+/** Returns true when `problem` is an "incomplete / not configured yet" onboarding notice rather than a live semantic error. */
+function isIncompleteProblem(problem: FlowProblem): boolean {
+  if (problem.incomplete === true) return true
+  if (problem.incomplete === false || problem.live === true) return false
+  if (problem.positions !== undefined) return false
+  return ONBOARDING_INCOMPLETE_RE.test(problem.message.trim())
+}
+
+/**
+ * Filters combined WASM + client `FlowProblem`s for calm new-flow onboarding
+ * (DR-0076): on a brand-new flow before Save is attempted, suppresses
+ * incomplete/unconfigured notices while still surfacing real semantic errors
+ * (type mismatches, invalid Rhai, shared-trigger scope violations, `FR-AUTO-133`,
+ * self-loops). Once `saveAttempted` is true (or on an existing flow), every
+ * problem is returned.
+ */
+export function visibleFlowProblems(
+  problems: readonly FlowProblem[],
+  options: { isNew: boolean; saveAttempted: boolean },
+): FlowProblem[] {
+  if (!options.isNew || options.saveAttempted) return [...problems]
+  return problems.filter((p) => !isIncompleteProblem(p))
 }
 
 /** Maps Rust `AutomationProblem[]` (by `nodeId`, or `rule`, `part`, `index`) to canvas `nodeId`s. */
@@ -3098,9 +6529,12 @@ export function mapProblemsToNodes(
       continue
     }
     if (problem.part === 'condition') {
+      const entries = laneConditionEntries(graph, lane)
       const targetId =
+        entries[problem.index] ??
         lane.conditionNodeIds[problem.index] ??
         lane.conditionNodeIds[0] ??
+        lane.logicGateNodeIds[0] ??
         lane.triggerNodeId
       push(targetId, problem)
       continue
@@ -3153,7 +6587,7 @@ export function valueRefLabel(
     case 'transform_output': {
       const tx = graph?.nodes[ref.nodeId]
       return tx?.kind === 'transform'
-        ? tx.label?.trim() || transformDefaultLabel(tx, values)
+        ? tx.label?.trim() || transformDefaultLabel(tx, values, graph)
         : 'Transform'
     }
   }
@@ -3201,6 +6635,7 @@ export function transformDefaultLabel(
   }
   if (cfg.kind === 'math') return `Math (${cfg.op})`
   if (cfg.kind === 'date_calc') return `Date (${cfg.op.replaceAll('_', ' ')})`
+  if (cfg.kind === 'string_op') return stringOpSpec(cfg.op).label
   return 'Expression'
 }
 
@@ -3240,6 +6675,21 @@ function slotShortSummary(
   }
 }
 
+function compactConditionOp(op: ConditionOperator, leftType?: DslType): string {
+  switch (op) {
+    case 'gt':
+      return leftType?.type === 'time' ? 'is after' : '>'
+    case 'gte':
+      return leftType?.type === 'time' ? 'is on or after' : '≥'
+    case 'lt':
+      return leftType?.type === 'time' ? 'is before' : '<'
+    case 'lte':
+      return leftType?.type === 'time' ? 'is on or before' : '≤'
+    default:
+      return operatorSpec(op, leftType).label
+  }
+}
+
 /** Concise 1-line preview shown directly on a canvas node card. */
 export function nodeSummary(
   node: FlowNode,
@@ -3272,17 +6722,41 @@ export function nodeSummary(
       return node.watches.length > 0
         ? `Watches ${node.watches.join(', ')}`
         : 'Updates automatically when inputs change'
+    case 'value_source':
+      return valueRefLabel(node.ref, values, graph)
     case 'condition': {
-      if (node.group.rows.length === 0) return 'Add a condition…'
-      const first = node.group.rows[0]
-      const head =
-        first.kind === 'expr'
-          ? 'Custom expression'
-          : `${slotShortSummary(first.left, values, graph)} ${operatorSpec(first.operator).label}${operatorSpec(first.operator).takesRight ? ` ${slotShortSummary(first.right, values, graph)}` : ''}`
-      return node.group.rows.length > 1
-        ? `${head} (${node.group.combinator.toUpperCase()} +${node.group.rows.length - 1})`
-        : head
+      const row = node.row
+      if (row.kind === 'expr') {
+        return isXmlEmpty(row.xml)
+          ? 'Write condition expression…'
+          : 'Custom expression'
+      }
+      if (row.left.kind === 'empty') return 'Pick input & condition…'
+      const leftType =
+        graph && values
+          ? resolveSlotValueType(row.left, graph, values)
+          : undefined
+      const opText = compactConditionOp(row.operator, leftType)
+      const takesRight = operatorSpec(row.operator, leftType).takesRight
+      const predicate = takesRight
+        ? `${opText} ${slotShortSummary(row.right, values, graph)}`
+        : opText
+      const leftWired = Boolean(
+        graph?.edges.some(
+          (e) =>
+            e.kind === 'data' &&
+            e.toNodeId === node.id &&
+            e.toPortId === 'left',
+        ),
+      )
+      return leftWired
+        ? predicate
+        : `${slotShortSummary(row.left, values, graph)} ${predicate}`
     }
+    case 'logic_gate':
+      if (node.op === 'and') return 'Match All (AND)'
+      if (node.op === 'or') return 'Match Any (OR)'
+      return 'NOT'
     case 'transform':
       return node.label?.trim() || transformDefaultLabel(node, values, graph)
     case 'for_each':
@@ -3304,8 +6778,9 @@ export function nodeSummary(
       return `Add ${slotShortSummary(node.value, values, graph)} to ${targetDisplayName(node.target, values, itemName)}`
     }
     case 'call':
-      if (!node.pluginAlias || !node.functionName)
+      if (!node.pluginAlias || !node.functionName) {
         return 'Pick a plugin command…'
+      }
       return `${node.pluginAlias}.${node.functionName}(…)${node.as ? ` → ${node.as}` : ''}`
   }
 }

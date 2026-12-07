@@ -8,8 +8,11 @@
     | 'trigger'
     | 'schedule'
     | 'formula'
+    | 'value'
     | 'condition'
+    | 'gate'
     | 'transform'
+    | 'text'
     | 'loop'
     | 'set'
     | 'append'
@@ -23,6 +26,7 @@
     | 'arrow-down'
     | 'code'
     | 'pill'
+    | 'info'
 
   interface Props {
     name: FlowIconName
@@ -53,8 +57,15 @@
   {:else if name === 'formula'}
     <path d="M11.5 3.25C10.5 2.5 9.1 2.75 8.6 4.2L6.9 11.8c-.4 1.4-1.6 1.8-2.6 1.2" />
     <path d="M5.25 7.25h5.25" />
+  {:else if name === 'value'}
+    <rect x="2.25" y="4" width="9.5" height="8" rx="4" />
+    <circle cx="12.75" cy="8" r="1.5" fill="currentColor" stroke="none" />
   {:else if name === 'condition'}
     <path d="M2.25 3h11.5l-4.5 5.25v4.25l-2.5 1.25V8.25L2.25 3z" />
+  {:else if name === 'gate'}
+    <path d="M2.5 5h3.25M2.5 11h3.25M5.75 3.5h2.5a4.5 4.5 0 0 1 0 9h-2.5zM12.75 8h1" />
+  {:else if name === 'text'}
+    <path d="M3 4h10M8 4v8.5M5.75 12.5h4.5" />
   {:else if name === 'transform'}
     <path d="M8 2.25 9.2 5.6 12.5 6.8 9.2 8 8 11.25 6.8 8 3.5 6.8 6.8 5.6 8 2.25z" />
     <path d="M12.5 10.5l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6.6-1.4z" />
@@ -95,5 +106,8 @@
   {:else if name === 'pill'}
     <rect x="2" y="4.5" width="12" height="7" rx="3.5" />
     <circle cx="5.5" cy="8" r="1.2" fill="currentColor" stroke="none" />
+  {:else if name === 'info'}
+    <circle cx="8" cy="8" r="6" />
+    <path d="M8 7.25v3.5M8 5h.01" />
   {/if}
 </svg>
