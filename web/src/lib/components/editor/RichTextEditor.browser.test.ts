@@ -793,4 +793,52 @@ describe('RichTextEditor inline atoms, toolbar state, links, and slash commands'
     )
     expect(editor.querySelectorAll('p').length).toBeGreaterThan(paragraphsBefore)
   })
+
+  // FR-EDITOR-067
+  it('omits the floating toolbar while read-only and attaches BubbleMenu cleanly when becoming writable', async () => {
+    const result = render(RichTextEditor, {
+      value: '<p>Upgrade read only text</p>',
+      readOnly: true,
+      onchange: () => {},
+    })
+    await waitFor(() => {
+      const content = result.container.querySelector<HTMLElement>(
+        '[role="textbox"][aria-label="Rich text"]',
+      )
+      expect(content?.textContent).toContain('Upgrade read only text')
+      expect(content).toHaveAttribute('contenteditable', 'false')
+    })
+    expect(document.querySelectorAll('.rich-text-toolbar')).toHaveLength(0)
+
+    await result.rerender({
+      value: '<p>Upgrade read only text</p>',
+      readOnly: false,
+      onchange: () => {},
+    })
+    const liveEditor = await waitFor(() => {
+      const content = result.container.querySelector<HTMLElement>(
+        '[role="textbox"][aria-label="Rich text"]',
+      )
+      if (content?.getAttribute('contenteditable') !== 'true') {
+        throw new Error('editor not yet writable')
+      }
+      return content
+    })
+    const textNode = liveEditor.querySelector('p')?.firstChild
+    if (!textNode) throw new Error('text node missing')
+    liveEditor.focus()
+    selectText(textNode, 0, 7)
+
+    const bold = await waitFor(() => {
+      const button = document.body.querySelector<HTMLButtonElement>(
+        ':scope > .rich-text-toolbar button[aria-label="Bold"]',
+      )
+      if (!button) throw new Error('bold button missing')
+      return button
+    })
+    await userEvent.click(bold)
+    await waitFor(() =>
+      expect(liveEditor.querySelector('strong')?.textContent).toBe('Upgrade'),
+    )
+  })
 })

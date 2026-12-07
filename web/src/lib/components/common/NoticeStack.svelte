@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
   import {
+    announceStatus,
+    clearStatus,
     dismissNotice,
     holdNotices,
     NOTICE_DURATION_MS,
@@ -8,42 +10,60 @@
     releaseNotices,
     type NoticeTone,
   } from '@/lib/app/notices.svelte'
+  import { UPDATE_NOTICE_MESSAGE } from '@/lib/app/appUpdate.svelte'
   import Icon from './Icon.svelte'
   import type { IconName } from './icons'
 
   /*
    * The notices in the bottom right corner (FR-NOTICE in NoticeStack.spec.md).
-   * The startup error comes in through `bootError`; every other notice comes
-   * from `noticesState`.
+   * The startup error comes in through `bootError`, a newly deployed build
+   * comes in through `updateAvailable`, and every other notice comes from
+   * `noticesState`.
    */
 
   interface Props {
     bootError: string
+    updateAvailable?: boolean
+    onUpdate?: () => void
+    onDismissUpdate?: () => void
   }
 
-  let { bootError = $bindable() }: Props = $props()
+  let {
+    bootError = $bindable(),
+    updateAvailable = false,
+    onUpdate,
+    onDismissUpdate,
+  }: Props = $props()
+
+  type ItemTone = NoticeTone | 'info'
 
   interface Item {
     key: string
     message: string
-    tone: NoticeTone
+    tone: ItemTone
     count: number
     leaving: boolean
     /** Leaves by itself, so it shows a countdown ring (FR-NOTICE-013). */
     timed: boolean
+    action?: {
+      label: string
+      onclick: () => void
+    }
     dismiss: () => void
   }
 
   // FR-NOTICE-005: a different shape per tone, and the tone in words.
-  const TONE_ICON: Record<NoticeTone, IconName> = {
+  const TONE_ICON: Record<ItemTone, IconName> = {
     success: 'check',
     warning: 'alert-triangle',
     error: 'alert-circle',
+    info: 'refresh',
   }
-  const TONE_LABEL: Record<NoticeTone, string> = {
+  const TONE_LABEL: Record<ItemTone, string> = {
     success: 'Success',
     warning: 'Warning',
     error: 'Error',
+    info: 'Update',
   }
 
   const items = $derived<Item[]>([
@@ -61,6 +81,23 @@
           },
         ]
       : []),
+    ...(updateAvailable
+      ? [
+          {
+            key: 'app-update',
+            message: UPDATE_NOTICE_MESSAGE,
+            tone: 'info' as const,
+            count: 1,
+            leaving: false,
+            // FR-NOTICE-020: the update notice stays until applied or dismissed.
+            timed: false,
+            action: onUpdate
+              ? { label: 'Update', onclick: onUpdate }
+              : undefined,
+            dismiss: () => onDismissUpdate?.(),
+          },
+        ]
+      : []),
     ...noticesState.notices.map((notice) => ({
       key: `notice-${notice.id}`,
       message: notice.message,
@@ -71,6 +108,20 @@
       dismiss: () => dismissNotice(notice.id),
     })),
   ])
+
+  let updateAnnounced = false
+  let updateAnnouncementId = 0
+
+  $effect(() => {
+    if (updateAvailable && !updateAnnounced) {
+      updateAnnounced = true
+      updateAnnouncementId = announceStatus(UPDATE_NOTICE_MESSAGE)
+    } else if (!updateAvailable && updateAnnounced) {
+      updateAnnounced = false
+      clearStatus(updateAnnouncementId)
+      updateAnnouncementId = 0
+    }
+  })
 
   let stack = $state<HTMLElement>()
   let pointerInside = false
@@ -254,6 +305,15 @@
             <span class="notice-tone">, reported {item.count} times</span>
           {/if}
         </p>
+        {#if item.action}
+          <button
+            type="button"
+            class="notice-action"
+            onclick={item.action.onclick}
+          >
+            {item.action.label}
+          </button>
+        {/if}
         <button
           type="button"
           class="icon-button borderless notice-dismiss"

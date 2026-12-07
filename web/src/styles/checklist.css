@@ -334,3 +334,23 @@
 .canvas-checklist-embed .checklist-add-item {
   display: none;
 }
+
+/* FR-CHECK-098: defer off-screen layout and paint only for far-below-the-fold
+   checklist entries (41st entry onward; entries 1–40 stay uncontained).
+   Paired with contain-intrinsic-block-size derived from the row's 26px
+   min-height, and suspended while hovering (keeps the gutter grip unclipped),
+   focused, dragging, or selecting across entries. */
+.checklist:not([contenteditable="true"]):not(.is-dragging)
+  .checklist-list
+  > .check-row.check-row-deferred:not(.dragging):not(:hover):not(:focus-within) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 28px;
+}
+
+@supports not (content-visibility: auto) {
+  .checklist:not([contenteditable="true"]):not(.is-dragging)
+    .checklist-list
+    > .check-row.check-row-deferred:not(.dragging):not(:hover):not(:focus-within) {
+    contain: layout style;
+  }
+}

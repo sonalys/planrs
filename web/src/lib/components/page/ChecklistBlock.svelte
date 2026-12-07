@@ -275,6 +275,10 @@
     return slot
   }
 
+  // FR-CHECK-098: defer off-screen layout/paint only for rows strictly below
+  // the initial fold (41st entry onward; entries 1–40 stay uncontained).
+  const DEFERRED_ROW_START_INDEX = 40
+
   function configureRow(
     li: HTMLLIElement,
     item: ChecklistItemState,
@@ -282,6 +286,7 @@
   ): void {
     const writable = itemEditable(item)
     li.className = 'check-row'
+    li.classList.toggle('check-row-deferred', index >= DEFERRED_ROW_START_INDEX)
     li.setAttribute('role', 'listitem')
     li.tabIndex = -1
     li.dataset.checklistKey = item.key
@@ -388,9 +393,11 @@
   function placeholderRow(
     item: ChecklistItemState,
     reason: 'failed' | 'foreign',
+    index: number,
   ): HTMLLIElement {
     const li = document.createElement('li')
     li.className = 'check-row check-row-placeholder'
+    li.classList.toggle('check-row-deferred', index >= DEFERRED_ROW_START_INDEX)
     li.setAttribute('role', 'listitem')
     li.tabIndex = -1
     li.dataset.checklistKey = item.key
@@ -437,14 +444,14 @@
     item: ChecklistItemState,
     index: number,
   ): HTMLLIElement {
-    if (item.foreign) return placeholderRow(item, 'foreign')
+    if (item.foreign) return placeholderRow(item, 'foreign', index)
     try {
       configureRow(li, item, index)
       return li
     } catch (error) {
       reportBlockError(String(item.targetId), 'entry', error)
       disposeRow(item.key)
-      return placeholderRow(item, 'failed')
+      return placeholderRow(item, 'failed', index)
     }
   }
 
@@ -468,6 +475,10 @@
           placeholder.item.foreign?.type === item.foreign.type &&
           placeholder.item.indent === item.indent)
       if (same && placeholder.writable === itemEditable(item)) {
+        li.classList.toggle(
+          'check-row-deferred',
+          index >= DEFERRED_ROW_START_INDEX,
+        )
         placeholderRows.set(li, { item, writable: placeholder.writable })
         return li
       }
@@ -475,14 +486,14 @@
       return null
     }
     try {
-      updateRowElement(li, item)
+      updateRowElement(li, item, index)
       const state = rowStates.get(item.key)
       if (state) updateRowState(state, item, index)
       return li
     } catch (error) {
       reportBlockError(String(item.targetId), rowBlockType(item), error)
       disposeRow(item.key)
-      return placeholderRow(item, 'failed')
+      return placeholderRow(item, 'failed', index)
     }
   }
 
@@ -492,14 +503,20 @@
     writable: boolean
     reorderable: boolean
     dragging: boolean
+    deferred: boolean
     labelName: string
     checkbox: HTMLInputElement | null
   }
   const shownRows = new WeakMap<HTMLLIElement, ShownRow>()
 
-  function updateRowElement(li: HTMLLIElement, item: ChecklistItemState): void {
+  function updateRowElement(
+    li: HTMLLIElement,
+    item: ChecklistItemState,
+    index: number,
+  ): void {
     const writable = itemEditable(item)
     const dragging = dragKey === item.key
+    const deferred = index >= DEFERRED_ROW_START_INDEX
     const shown = shownRows.get(li)
     // FR-CHECK-062: every row is updated whenever any row changes; one
     // that shows the same item as before is left alone, but for a box a
@@ -509,6 +526,7 @@
       shown.writable === writable &&
       shown.reorderable === latest.reorderable &&
       shown.dragging === dragging &&
+      shown.deferred === deferred &&
       shown.labelName === labelName
     ) {
       if (shown.checkbox && shown.checkbox.checked !== item.done) {
@@ -524,6 +542,7 @@
       writable,
       reorderable: latest.reorderable,
       dragging,
+      deferred,
       labelName,
       checkbox,
     })
@@ -534,6 +553,7 @@
     li.dataset.checked = String(item.done)
     li.classList.toggle('done', item.done)
     li.classList.toggle('dragging', dragging)
+    li.classList.toggle('check-row-deferred', deferred)
     li.title = item.error ?? ''
     if (checkbox) {
       checkbox.checked = item.done
@@ -1436,6 +1456,7 @@
 {#if supported}
   <div
     class="checklist"
+    class:is-dragging={dropActive || dragKey !== null}
     bind:this={checklistElement}
     contenteditable={selectionBridge ? 'true' : undefined}
     onpointerdowncapture={activateSelectionBridge}

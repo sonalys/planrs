@@ -90,9 +90,13 @@
   } from '@/lib/app/imageBlocks.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
-  import LinkedTableView from '@/lib/components/table/LinkedTableView.svelte'
-  import LocalTableView from '@/lib/components/table/LocalTableView.svelte'
-  import TableBlock from '@/lib/components/table/TableBlock.svelte'
+  import type LinkedTableView from '@/lib/components/table/LinkedTableView.svelte'
+  import type LocalTableView from '@/lib/components/table/LocalTableView.svelte'
+  import type TableBlock from '@/lib/components/table/TableBlock.svelte'
+  import {
+    lazyLinkedTableView,
+    lazyLocalTableView,
+  } from '@/lib/components/table/lazyTables.svelte'
   import ViewTextContent from '@/lib/components/view/ViewTextContent.svelte'
   import {
     carriesFiles,
@@ -3546,16 +3550,21 @@
             <!-- FR-SECTION-081: say why there is nothing to show. -->
             <p class="view-block-message" role="status">{viewTarget.message}</p>
           {:else if viewTarget?.block.type === 'table'}
-            <LinkedTableView
-              config={viewTableConfigs[section.id] ??
-                viewTarget.block.table ??
-                null}
-              status={viewTableStatuses[section.id] ?? 'ready'}
-              error={viewTableErrors[section.id] ?? ''}
-              tableId={section.id}
-              headerSnippet={viewTableHeaderSnippet}
-              cellSnippet={viewTableCellSnippet}
-            />
+            {@const LinkedTableView = lazyLinkedTableView.get()}
+            {#if LinkedTableView}
+              <LinkedTableView
+                config={viewTableConfigs[section.id] ??
+                  viewTarget.block.table ??
+                  null}
+                status={viewTableStatuses[section.id] ?? 'ready'}
+                error={viewTableErrors[section.id] ?? ''}
+                tableId={section.id}
+                headerSnippet={viewTableHeaderSnippet}
+                cellSnippet={viewTableCellSnippet}
+              />
+            {:else}
+              <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+            {/if}
           {:else if viewTarget?.block.type === 'canvas'}
             {@render viewCanvasBlock?.(section, viewTarget.block)}
           {:else if viewTarget}
@@ -3790,6 +3799,7 @@
       <svelte:boundary
         onerror={(error) => reportBlockError(section.id, section.type, error)}
       >
+        {@const LocalTableView = lazyLocalTableView.get()}
         <div
           class="page-block-content"
           data-focus-key={section.id}
@@ -3797,34 +3807,38 @@
           onpointerdowncapture={() => activateTableSection(section.id)}
           onfocusincapture={() => activateTableSection(section.id)}
         >
-          <LocalTableView
-            sectionId={section.id}
-            config={section.table ?? { columns: [], rows: [], cells: {} }}
-            pageCanWrite={pageCanWrite}
-            dragEnabled={pageCanWrite && tableCellEdit === null}
-            columnDrag={tableColumnDrag}
-            columnDrop={tableColumnDrop}
-            rowDrag={tableRowDragSection === section.id ? tableRowDrag : null}
-            rowDrop={tableRowDragSection === section.id ? tableRowDrop : null}
-            onColumnDragStart={(event, columnId) =>
-              beginTableColumnDrag(event, columnId as ColumnId)}
-            onColumnDragEnd={endTableColumnDrag}
-            onColumnDragOver={(event, columnId) =>
-              dragOverTableColumn(event, columnId)}
-            onColumnDrop={(event, columnId) =>
-              dropTableColumn(event, columnId)}
-            onRowDragStart={(event, rowRef) =>
-              beginTableRowDrag(event, rowRef)}
-            onRowDragEnd={endTableRowDrag}
-            onRowDragOver={(event, rowRef) =>
-              dragOverTableRow(event, rowRef)}
-            onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
-            onAddRow={addTableRow ? () => addTableRow(section.id) : undefined}
-            headerSnippet={tableHeaderSnippet}
-            cellSnippet={tableCellSnippet}
-            actionsSnippet={tableActionsSnippet}
-            toolsHeaderSnippet={tableToolsHeaderSnippet}
-          />
+          {#if LocalTableView}
+            <LocalTableView
+              sectionId={section.id}
+              config={section.table ?? { columns: [], rows: [], cells: {} }}
+              pageCanWrite={pageCanWrite}
+              dragEnabled={pageCanWrite && tableCellEdit === null}
+              columnDrag={tableColumnDrag}
+              columnDrop={tableColumnDrop}
+              rowDrag={tableRowDragSection === section.id ? tableRowDrag : null}
+              rowDrop={tableRowDragSection === section.id ? tableRowDrop : null}
+              onColumnDragStart={(event, columnId) =>
+                beginTableColumnDrag(event, columnId as ColumnId)}
+              onColumnDragEnd={endTableColumnDrag}
+              onColumnDragOver={(event, columnId) =>
+                dragOverTableColumn(event, columnId)}
+              onColumnDrop={(event, columnId) =>
+                dropTableColumn(event, columnId)}
+              onRowDragStart={(event, rowRef) =>
+                beginTableRowDrag(event, rowRef)}
+              onRowDragEnd={endTableRowDrag}
+              onRowDragOver={(event, rowRef) =>
+                dragOverTableRow(event, rowRef)}
+              onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
+              onAddRow={addTableRow ? () => addTableRow(section.id) : undefined}
+              headerSnippet={tableHeaderSnippet}
+              cellSnippet={tableCellSnippet}
+              actionsSnippet={tableActionsSnippet}
+              toolsHeaderSnippet={tableToolsHeaderSnippet}
+            />
+          {:else}
+            <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+          {/if}
         </div>
         {#snippet failed()}
           {@render blockPlaceholder(section, 'failed')}

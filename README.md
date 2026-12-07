@@ -316,8 +316,9 @@ Rebuild the WASM package after changing Rust code:
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo build --target wasm32-unknown-unknown --lib --release
-wasm-bindgen --target web target/wasm32-unknown-unknown/release/planrs.wasm --out-dir web/src/wasm
+cargo build --target wasm32-unknown-unknown --lib --profile wasm-release
+wasm-bindgen --target web --remove-name-section --remove-producers-section \
+  target/wasm32-unknown-unknown/wasm-release/planrs.wasm --out-dir web/src/wasm
 ```
 
 From `web/`, `bun run build:wasm` performs both steps through

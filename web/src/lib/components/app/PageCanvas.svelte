@@ -1,7 +1,9 @@
 <script lang="ts">
-  import CanvasBlock from '@/lib/components/canvas/CanvasBlock.svelte'
-  import CanvasLinkPanel from '@/lib/components/canvas/CanvasLinkPanel.svelte'
-  import CanvasEmbed from '@/lib/components/canvas/embeds/CanvasEmbed.svelte'
+  import {
+    lazyCanvasBlock,
+    lazyCanvasEmbed,
+    lazyCanvasLinkPanel,
+  } from '@/lib/components/canvas/lazyCanvas.svelte'
   import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
   import {
     insertCanvasBlock,
@@ -67,33 +69,42 @@
       ? canvasState.linkEditor
       : null,
   )
+  const CanvasBlock = $derived(lazyCanvasBlock.get())
+  const canvasHeight = $derived(section.canvas?.height ?? CANVAS_DEFAULT_HEIGHT)
 </script>
 
 {#snippet linkForm()}
   {#if editor}
-    <CanvasLinkPanel
-      {editor}
-      pageOptions={canvasState.linkDocOptions}
-      fieldOptions={canvasState.linkFieldOptions}
-      linked={canvasLinkEditorLinked()}
-      onclose={closeCanvasLinkEditor}
-      onChooseDoc={chooseCanvasLinkDocument}
-      onChooseProperty={chooseCanvasLinkProperty}
-      onUnlink={() => {
-        if (editor.objectId)
-          void unlinkCanvasProperty(section.id, editor.objectId, editor.property)
-      }}
-      onLink={() => void saveCanvasLink()}
-    />
+    {@const CanvasLinkPanel = lazyCanvasLinkPanel.get()}
+    {#if CanvasLinkPanel}
+      <CanvasLinkPanel
+        {editor}
+        pageOptions={canvasState.linkDocOptions}
+        fieldOptions={canvasState.linkFieldOptions}
+        linked={canvasLinkEditorLinked()}
+        onclose={closeCanvasLinkEditor}
+        onChooseDoc={chooseCanvasLinkDocument}
+        onChooseProperty={chooseCanvasLinkProperty}
+        onUnlink={() => {
+          if (editor.objectId)
+            void unlinkCanvasProperty(section.id, editor.objectId, editor.property)
+        }}
+        onLink={() => void saveCanvasLink()}
+      />
+    {/if}
   {/if}
 {/snippet}
 
-{#snippet blockContent(ctx: CanvasEmbedContext)}<CanvasEmbed {ctx} />{/snippet}
+{#snippet blockContent(ctx: CanvasEmbedContext)}
+  {@const CanvasEmbed = lazyCanvasEmbed.get()}
+  {#if CanvasEmbed}<CanvasEmbed {ctx} />{/if}
+{/snippet}
 
+{#if CanvasBlock}
 <CanvasBlock
   sectionId={section.id}
   objects={canvasObjects(section)}
-  height={section.canvas?.height ?? CANVAS_DEFAULT_HEIGHT}
+  height={canvasHeight}
   canWrite={accessState.pageCanWrite}
   loading={canvasLoading(section)}
   pointers={pageDocumentState.remotePointers[section.id] ?? []}
@@ -150,3 +161,10 @@
   onpastefiles={(files, at) => void pasteCanvasImages(section.id, files, at)}
   onpastelink={(href, at) => void pasteCanvasLink(section.id, href, at)}
 />
+{:else}
+  <div
+    class="rich-text-loading skeleton"
+    style:height={`${canvasHeight}px`}
+    aria-hidden="true"
+  ></div>
+{/if}

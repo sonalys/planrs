@@ -188,3 +188,20 @@ opt-level = "s"
 # the same update panics instead, and the panic is contained (DR-0056).
 [profile.release.package.yrs]
 overflow-checks = true
+
+# Size-optimized profile for the browser WebAssembly core. `strip = "debuginfo"`
+# removes DWARF debug sections while preserving the `target_features` custom
+# section that `wasm-bindgen` inspects.
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
+
+[profile.wasm-release.package.rhai]
+opt-level = "z"
+
+[profile.wasm-release.package.yrs]
+overflow-checks = true

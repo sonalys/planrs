@@ -171,6 +171,16 @@ section and ends inside a later one.
   **Inline code**, **Heading 1**–**3**, **Bullet list**, **Numbered list**,
   **Quote**, and **Code block**) shall expose its active state via
   `aria-pressed`.
+- **FR-EDITOR-067** While a rich text editor is read-only, the system shall
+  omit its floating formatting toolbar and edit-only pickers and popups from
+  the DOM while preserving rich-text rendering, collaborative sync, text
+  selection, and reference, mention, and link navigation; when that editor
+  becomes writable, the system shall mount its formatting toolbar and editing
+  controls cleanly.
+- **FR-EDITOR-068** For a writable compact or inline-only rich text editor,
+  the system shall defer mounting its floating formatting toolbar until the
+  editor receives focus or owns an active selection gesture or cross-editor
+  selection, and shall unmount that toolbar once focus and selection leave it.
 
 ### Inline references, mentions, links, and slash commands
 
@@ -423,6 +433,18 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   CSS generated content (`editor.css` removes `font-size: 0` and `::after`).
 - `FR-EDITOR-066` — `RichTextEditor.browser.test.ts` asserts all 12 stateful
   formatting toggle buttons expose `aria-pressed="true"` / `"false"`.
+- `FR-EDITOR-067` — `RichTextEditor.test.ts` mounts a read-only editor and
+  asserts zero `.rich-text-toolbar` elements while preserving rendering and
+  reference/link navigation, then transitions `readOnly` from `true` to
+  `false` and asserts `.rich-text-toolbar` mounts cleanly and formatting
+  commands work; `ChecklistBlock.test.ts` asserts a 30-item read-only checklist
+  mounts zero `.rich-text-toolbar` elements.
+- `FR-EDITOR-068` — `ChecklistBlock.test.ts` asserts a 30-item writable
+  checklist mounts zero `.rich-text-toolbar` elements at rest, mounts one when
+  an entry is focused, and unmounts it once focus leaves;
+  `ChecklistBlock.toolbar.browser.test.ts`, `RichTextEditor.browser.test.ts`,
+  and `PageSections.selection.browser.test.ts` verify single-entry and
+  cross-editor selection toolbars mount and position cleanly without flicker.
 - `FR-EDITOR-016` — the live app opens a page, exposes one `[data-flow-editor]`,
   and its `page-body` Y.Map/fragment carries the typed content across reload.
 - `FR-EDITOR-017` — the live app types into a collaborative page, reloads, and

@@ -138,8 +138,8 @@ function setup(doc: Y.Doc, label: string) {
 }
 
 async function labelEditor(text: string): Promise<HTMLElement> {
-  const editor = await screen.findByRole('textbox', { name: 'Checklist item' })
-  await waitFor(() => expect(editor).toHaveTextContent(text), { timeout: 2000 })
+  const editor = await screen.findByRole('textbox', { name: 'Checklist item' }, { timeout: 3000 })
+  await waitFor(() => expect(editor).toHaveTextContent(text), { timeout: 3000 })
   return editor
 }
 

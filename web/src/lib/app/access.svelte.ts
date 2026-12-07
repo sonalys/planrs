@@ -127,16 +127,131 @@ function accessDocumentMetas(
   return [...metas.values()]
 }
 
+function currentRole(): string {
+  return authState.session?.role ?? (authState.publicMode ? 'public' : 'member')
+}
+
+interface CachedAccessControl {
+  role: string
+  relations: AccessRelation[]
+  metas: DocumentMetaJson[]
+  control: WasmAccessControl
+}
+
+let cachedAccessControl: CachedAccessControl | null = null
+
+function sameAccessRelations(
+  left: readonly AccessRelation[],
+  right: readonly AccessRelation[],
+): boolean {
+  if (left.length !== right.length) return false
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]
+    const b = right[index]
+    if (
+      !a ||
+      !b ||
+      a.subject_id !== b.subject_id ||
+      a.object_type !== b.object_type ||
+      a.object_id !== b.object_id ||
+      a.relation !== b.relation
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function sameDocumentMetas(
+  left: readonly DocumentMetaJson[],
+  right: readonly DocumentMetaJson[],
+): boolean {
+  if (left.length !== right.length) return false
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]
+    const b = right[index]
+    if (
+      !a ||
+      !b ||
+      a.id !== b.id ||
+      a.content_type !== b.content_type ||
+      a.folder !== b.folder ||
+      a.parent !== b.parent
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Access for reference targets and checklist items is resolved repeatedly
+ * (sidebar badges, pickers, every checklist row). Building a fresh WASM
+ * model serializes the whole document list, so cache the per-target result
+ * until authorization inputs change.
+ */
+const referenceAccessCache = new Map<
+  string,
+  WasmAccessControl | null | undefined
+>()
+
+function freeAccessControlIfUnused(control: WasmAccessControl | null): void {
+  if (!control || typeof control.free !== 'function') return
+  if (control === accessState.accessControl) return
+  if (control === cachedAccessControl?.control) return
+  for (const cached of referenceAccessCache.values()) {
+    if (cached === control) return
+  }
+  try {
+    control.free()
+  } catch {
+    // Already freed or replaced with a test stub without WASM backing.
+  }
+}
+
+function getOrCreateSharedAccessControl(
+  role: string,
+  relations: AccessRelation[],
+  metas: DocumentMetaJson[],
+): WasmAccessControl | null {
+  if (
+    cachedAccessControl &&
+    cachedAccessControl.role === role &&
+    sameAccessRelations(cachedAccessControl.relations, relations) &&
+    sameDocumentMetas(cachedAccessControl.metas, metas)
+  ) {
+    return cachedAccessControl.control
+  }
+  const next = createDocumentAccessControl(role, relations, metas)
+  if (!next) return null
+  const previous = cachedAccessControl?.control ?? null
+  cachedAccessControl = {
+    role,
+    relations: relations.map((entry) => ({ ...entry })),
+    metas: metas.map((meta) => ({ ...meta })),
+    control: next,
+  }
+  if (previous && previous !== next) {
+    freeAccessControlIfUnused(previous)
+  }
+  return next
+}
+
 export function createAccessControl(
   source: DocumentSummary[] = documentsState.documents,
   relations: AccessRelation[] = accessState.accessRelations,
   extra: DocumentMetaJson[] = [],
 ): WasmAccessControl | null {
-  return createDocumentAccessControl(
-    authState.session?.role ?? (authState.publicMode ? 'public' : 'member'),
-    relations,
-    accessDocumentMetas(source, extra),
-  )
+  const role = currentRole()
+  const metas = accessDocumentMetas(source, extra)
+  if (
+    source === documentsState.documents &&
+    relations === accessState.accessRelations &&
+    extra.length === 0
+  ) {
+    return getOrCreateSharedAccessControl(role, relations, metas)
+  }
+  return createDocumentAccessControl(role, relations, metas)
 }
 
 // The sidebar asks about a folder for every row it draws. Building the model
@@ -148,17 +263,23 @@ export function createAccessControl(
 // no folder, so no folder decision depends on them, and tracking them rebuilt
 // this model every time a checklist's rows changed: once per entry while a
 // page of hundreds of entries opened.
-const folderAccessControl = $derived.by(() =>
-  createDocumentAccessControl(
-    authState.session?.role ?? (authState.publicMode ? 'public' : 'member'),
+const folderAccessControl = $derived.by(() => {
+  void accessState.accessControl
+  return getOrCreateSharedAccessControl(
+    currentRole(),
     accessState.accessRelations,
     accessDocumentMetas(undefined, []),
-  ),
-)
+  )
+})
 
 export function rebuildAccessControl(): void {
   invalidateReferenceAccess()
-  accessState.accessControl = createAccessControl()
+  const previous = accessState.accessControl
+  const next = createAccessControl()
+  accessState.accessControl = next
+  if (previous && previous !== next) {
+    freeAccessControlIfUnused(previous)
+  }
   syncReferenceTargets()
 }
 
@@ -339,19 +460,15 @@ export function requireLocalWrite(
   return false
 }
 
-/**
- * Access for reference targets and checklist items is resolved repeatedly
- * (sidebar badges, pickers, every checklist row). Building a fresh WASM
- * model serializes the whole document list, so cache the per-target result
- * until authorization inputs change.
- */
-const referenceAccessCache = new Map<
-  string,
-  WasmAccessControl | null | undefined
->()
-
 function invalidateReferenceAccess(): void {
+  const stale = new Set<WasmAccessControl>()
+  for (const cached of referenceAccessCache.values()) {
+    if (cached) stale.add(cached)
+  }
   referenceAccessCache.clear()
+  for (const control of stale) {
+    freeAccessControlIfUnused(control)
+  }
   // Render paths memoize decisions through this cache; the generation makes
   // them re-evaluate after the authorization inputs change. Bump it untracked:
   // this function runs inside the effect that watches the authorization
@@ -393,9 +510,11 @@ function computeReferenceAccessControl(
         }),
       ]
     : []
+  let checkedCurrent: WasmAccessControl | null = null
   if (!parentId) {
     const current = accessState.accessControl ?? createAccessControl()
     if (!current) return undefined
+    checkedCurrent = current
     try {
       if (current.hasDocument(id)) return current
     } catch {
@@ -404,11 +523,14 @@ function computeReferenceAccessControl(
   }
   const fresh = createAccessControl(undefined, undefined, extra)
   if (!fresh) return undefined
+  if (fresh === checkedCurrent) return null
   try {
     if (fresh.hasDocument(id)) return fresh
   } catch {
+    freeAccessControlIfUnused(fresh)
     return undefined
   }
+  freeAccessControlIfUnused(fresh)
   return null
 }
 
@@ -615,12 +737,17 @@ export function canDuplicateSelection(): boolean {
 export function filterReadableDocuments(
   source: DocumentSummary[],
 ): DocumentSummary[] {
-  return filterReadableSourceDocuments(source, {
-    role: authState.session?.role,
-    relations: accessState.accessRelations,
-    isGuest: authState.isGuest,
-    control: createAccessControl(source),
-  })
+  const control = createAccessControl(source)
+  try {
+    return filterReadableSourceDocuments(source, {
+      role: authState.session?.role,
+      relations: accessState.accessRelations,
+      isGuest: authState.isGuest,
+      control,
+    })
+  } finally {
+    freeAccessControlIfUnused(control)
+  }
 }
 
 export function resetReferenceAccessOnChange() {

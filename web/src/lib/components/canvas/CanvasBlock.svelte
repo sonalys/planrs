@@ -522,6 +522,20 @@
   let nudgeTimer: ReturnType<typeof setTimeout> | null = null
   let pointerSentAt = 0
   let pointerTimer: ReturnType<typeof setTimeout> | null = null
+  // NFR-CANVAS-003: cached drawing surface bounds, refreshed on gesture start
+  // and ResizeObserver and invalidated on scroll, resize, and full-screen
+  // transitions so continuous pointermove events never force layout reflows.
+  let surfaceRect: DOMRect | null = null
+  // NFR-CANVAS-002: latest coalesced pointermove sample and active rAF handle.
+  interface PointerMoveSample {
+    clientX: number
+    clientY: number
+    pointerId: number
+    pointerType: string
+    shiftKey: boolean
+  }
+  let pendingMove: PointerMoveSample | null = null
+  let moveFrameId: number | null = null
   // FR-CANVAS-064: the size of the view, and when this viewer's view was
   // last published.
   let viewSize = $state({ width: 0, height: 0 })
@@ -639,29 +653,53 @@
     viewport = viewports.get(sectionId) ?? { x: 0, y: 0, zoom: 1 }
   })
 
+  $effect(() => {
+    void expanded
+    invalidateSurfaceRect()
+  })
+
   // FR-CANVAS-074: when the view changes size (full screen in and out, and
   // every frame of its animation, or the page getting wider) the point at
   // its centre stays there. Dragging the bottom edge keeps the top instead.
+  // NFR-CANVAS-003: invalidate cached surface bounds on scroll or window resize
+  // and refresh on ResizeObserver so pointermove avoids forced reflows.
   $effect(() => {
     const node = surface
+    invalidateSurfaceRect()
     if (!node) return
     let size = { width: node.clientWidth, height: node.clientHeight }
     viewSize = size
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => {
-      if (destroyed) return
-      const next = { width: node.clientWidth, height: node.clientHeight }
-      if (next.width === size.width && next.height === size.height) return
-      const from = size
-      size = next
-      viewSize = next
-      // A surface that was hidden has no centre to keep.
-      if (from.width === 0 || from.height === 0) return
-      if (gesture?.kind === 'height') return
-      setViewport(recenter(viewport, from, next))
+    const onScrollOrResize = () => {
+      invalidateSurfaceRect()
+    }
+    window.addEventListener('scroll', onScrollOrResize, {
+      capture: true,
+      passive: true,
     })
-    observer.observe(node)
-    return () => observer.disconnect()
+    window.addEventListener('resize', onScrollOrResize, { passive: true })
+    let observer: ResizeObserver | null = null
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        if (destroyed) return
+        surfaceRect = node.getBoundingClientRect()
+        const next = { width: node.clientWidth, height: node.clientHeight }
+        if (next.width === size.width && next.height === size.height) return
+        const from = size
+        size = next
+        viewSize = next
+        // A surface that was hidden has no centre to keep.
+        if (from.width === 0 || from.height === 0) return
+        if (gesture?.kind === 'height') return
+        setViewport(recenter(viewport, from, next))
+      })
+      observer.observe(node)
+    }
+    return () => {
+      window.removeEventListener('scroll', onScrollOrResize, true)
+      window.removeEventListener('resize', onScrollOrResize)
+      observer?.disconnect()
+      invalidateSurfaceRect()
+    }
   })
 
   // FR-CANVAS-216: on a narrow viewport, scale an overflowing diagram on
@@ -773,29 +811,106 @@
         .map((object) => [object.id as string, object]),
     ),
   )
-  // FR-CANVAS-090, FR-CANVAS-098: the route each arrow draws between its
-  // two objects. A route is worked out again only when what it depends on
-  // changes, so a drag reroutes just the arrows of what is dragged.
-  const routeCache = new Map<string, { key: string; route: ArrowRoute | null }>()
+  // FR-CANVAS-090, FR-CANVAS-098, NFR-CANVAS-004: the route each arrow draws
+  // between its two objects. A route is worked out again only when what it
+  // depends on changes, using structural comparison instead of JSON
+  // serialization so a drag reroutes only affected arrows with zero hit-path
+  // allocation.
+  interface CachedEndDeps {
+    shape: CanvasShape
+    x: number
+    y: number
+    width: number
+    height: number
+  }
+  interface ArrowRouteDeps {
+    start: CachedEndDeps | null
+    end: CachedEndDeps | null
+    startAnchor: CanvasAnchor | null
+    endAnchor: CanvasAnchor | null
+    points: readonly Point[]
+  }
+  function sameEndDeps(
+    prev: CachedEndDeps | null,
+    next: CanvasObject | undefined,
+  ): boolean {
+    if (!prev) return !next
+    if (!next) return false
+    return (
+      prev.shape === next.shape &&
+      prev.x === next.x &&
+      prev.y === next.y &&
+      prev.width === next.width &&
+      prev.height === next.height
+    )
+  }
+  function sameRoutePoints(
+    prev: readonly Point[],
+    next: readonly Point[],
+  ): boolean {
+    if (prev === next) return true
+    if (prev.length !== next.length) return false
+    for (let index = 0; index < prev.length; index += 1) {
+      if (
+        prev[index]?.x !== next[index]?.x ||
+        prev[index]?.y !== next[index]?.y
+      ) {
+        return false
+      }
+    }
+    return true
+  }
+  function sameArrowRouteDeps(
+    prev: ArrowRouteDeps,
+    start: CanvasObject | undefined,
+    end: CanvasObject | undefined,
+    object: CanvasObject,
+  ): boolean {
+    return (
+      prev.startAnchor === object.start_anchor &&
+      prev.endAnchor === object.end_anchor &&
+      sameEndDeps(prev.start, start) &&
+      sameEndDeps(prev.end, end) &&
+      sameRoutePoints(prev.points, object.points)
+    )
+  }
+  function snapshotEndDeps(
+    end: CanvasObject | undefined,
+  ): CachedEndDeps | null {
+    return end
+      ? {
+          shape: end.shape,
+          x: end.x,
+          y: end.y,
+          width: end.width,
+          height: end.height,
+        }
+      : null
+  }
+  const routeCache = new Map<
+    string,
+    { deps: ArrowRouteDeps; route: ArrowRoute | null }
+  >()
   const routes = $derived.by(() => {
     const lines = new Map<string, ArrowRoute>()
     const seen = new Set<string>()
     for (const object of shown) {
       if (object.shape !== 'arrow') continue
       seen.add(object.id)
-      const ends = [object.start, object.end].map((id) => {
-        const end = id ? outlines.get(id) : undefined
-        return end ? [end.shape, end.x, end.y, end.width, end.height] : null
-      })
-      const key = JSON.stringify([
-        ends,
-        object.start_anchor,
-        object.end_anchor,
-        object.points,
-      ])
+      const start = object.start ? outlines.get(object.start) : undefined
+      const end = object.end ? outlines.get(object.end) : undefined
       let cached = routeCache.get(object.id)
-      if (cached?.key !== key) {
-        cached = { key, route: arrowRoute(object, outlines) }
+      if (!cached || !sameArrowRouteDeps(cached.deps, start, end, object)) {
+        cached = {
+          deps: {
+            start: snapshotEndDeps(start),
+            end: snapshotEndDeps(end),
+            startAnchor: object.start_anchor,
+            endAnchor: object.end_anchor,
+            points: object.points.map((point) => ({ x: point.x, y: point.y })),
+          },
+          route: arrowRoute(object, outlines),
+        }
         routeCache.set(object.id, cached)
       }
       if (cached.route) lines.set(object.id, cached.route)
@@ -1061,6 +1176,9 @@
 
   onDestroy(() => {
     destroyed = true
+    cancelPendingMoveFrame()
+    pendingMove = null
+    invalidateSurfaceRect()
     if (holdTimer) clearTimeout(holdTimer)
     if (feedbackTimer) clearTimeout(feedbackTimer)
     flushNudge()
@@ -1084,8 +1202,22 @@
     return object.locked.includes(property)
   }
 
+  function invalidateSurfaceRect(): void {
+    surfaceRect = null
+  }
+
+  function refreshSurfaceRect(): DOMRect | null {
+    surfaceRect = surface ? surface.getBoundingClientRect() : null
+    return surfaceRect
+  }
+
+  function readSurfaceRect(): DOMRect | null {
+    if (surfaceRect) return surfaceRect
+    return refreshSurfaceRect()
+  }
+
   function screenPoint(event: { clientX: number; clientY: number }): Point {
-    const rect = surface?.getBoundingClientRect()
+    const rect = readSurfaceRect()
     return {
       x: event.clientX - (rect?.left ?? 0),
       y: event.clientY - (rect?.top ?? 0),
@@ -1308,6 +1440,8 @@
 
   function chooseTool(next: Tool): void {
     if (next !== 'hand' && next !== 'select' && !canWrite) return
+    cancelPendingMoveFrame()
+    pendingMove = null
     createGeneration += 1
     if (editing) commitEditing()
     menu = null
@@ -1469,6 +1603,8 @@
 
   function handlePointerDown(event: PointerEvent): void {
     if (destroyed) return
+    flushPointerMove()
+    refreshSurfaceRect()
     if (event.button === 1) middleButtonAt = performance.now()
     const target = event.target as HTMLElement | null
     if (target?.closest('.canvas-text-editor')) return
@@ -1678,9 +1814,8 @@
     capture()
   }
 
-  function reportPointer(event: PointerEvent): void {
+  function reportPointerPoint(point: Point): void {
     if (!onpointer) return
-    const point = canvasPoint(event)
     const send = () => {
       pointerTimer = null
       pointerSentAt = Date.now()
@@ -1694,6 +1829,8 @@
   }
 
   function leavePointer(): void {
+    cancelPendingMoveFrame()
+    pendingMove = null
     if (pointerTimer) clearTimeout(pointerTimer)
     pointerTimer = null
     hover = null
@@ -1755,18 +1892,68 @@
     )
   }
 
+  function cancelPendingMoveFrame(): void {
+    if (moveFrameId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(moveFrameId)
+    }
+    moveFrameId = null
+  }
+
+  function flushPointerMove(): void {
+    cancelPendingMoveFrame()
+    const sample = pendingMove
+    if (!sample) return
+    pendingMove = null
+    applyPointerMove(sample)
+  }
+
+  // NFR-CANVAS-002: coalesce high-frequency pointermove bursts to at most one
+  // animation frame pass per display refresh while preserving multi-finger
+  // touch positions and flushing synchronously on pointerup/pointercancel.
   function handlePointerMove(event: PointerEvent): void {
+    if (destroyed) return
     if (event.pointerType === 'touch' && touches.has(event.pointerId)) {
       touches.set(event.pointerId, screenPoint(event))
+    }
+    pendingMove = {
+      clientX: event.clientX,
+      clientY: event.clientY,
+      pointerId: event.pointerId,
+      pointerType: event.pointerType,
+      shiftKey: event.shiftKey,
+    }
+    if (moveFrameId !== null) return
+    if (typeof requestAnimationFrame !== 'function') {
+      flushPointerMove()
+      return
+    }
+    moveFrameId = requestAnimationFrame(() => {
+      moveFrameId = null
+      if (destroyed) {
+        pendingMove = null
+        return
+      }
+      flushPointerMove()
+    })
+  }
+
+  function applyPointerMove(sample: PointerMoveSample): void {
+    if (destroyed) return
+    const screen = screenPoint(sample)
+    if (sample.pointerType === 'touch' && touches.has(sample.pointerId)) {
+      touches.set(sample.pointerId, screen)
       if (gesture?.kind === 'pinch') {
         pinchTo(gesture)
         return
       }
     }
-    reportPointer(event)
+    const point = toCanvasPoint(viewport, screen)
+    reportPointerPoint(point)
     if (holdTimer && holdStart) {
-      const at = screenPoint(event)
-      if (Math.hypot(at.x - holdStart.x, at.y - holdStart.y) > DRAG_THRESHOLD) {
+      if (
+        Math.hypot(screen.x - holdStart.x, screen.y - holdStart.y) >
+        DRAG_THRESHOLD
+      ) {
         clearTimeout(holdTimer)
         holdTimer = null
       }
@@ -1774,13 +1961,10 @@
     const active = gesture
     if (!active && tool === 'arrow' && canWrite) {
       // FR-CANVAS-099: show the points the arrow tool would start from.
-      const at = canvasPoint(event)
-      hover = { at, target: attachAt(at, null) }
+      hover = { at: point, target: attachAt(point, null) }
       return
     }
     if (!active || active.kind === 'height' || active.kind === 'pinch') return
-    const screen = screenPoint(event)
-    const point = toCanvasPoint(viewport, screen)
     if (active.kind === 'arrow' || active.kind === 'end') {
       // FR-CANVAS-091, FR-CANVAS-102: only a drag makes or moves an arrow.
       if (
@@ -1891,7 +2075,7 @@
           blocks.map((origin) => origin.scale),
         )
       : {
-          box: resizeRect(active.bounds, active.handle, dx, dy, event.shiftKey),
+          box: resizeRect(active.bounds, active.handle, dx, dy, sample.shiftKey),
           factor: 1,
         }
     const next = { ...drafts }
@@ -1924,6 +2108,7 @@
   }
 
   function handlePointerUp(event: PointerEvent): void {
+    flushPointerMove()
     if (event.button === 1) middleButtonAt = performance.now()
     touches.delete(event.pointerId)
     // A third finger lifting leaves the two that scroll and zoom.
@@ -2000,6 +2185,7 @@
   }
 
   function handlePointerCancel(event: PointerEvent): void {
+    flushPointerMove()
     touches.delete(event.pointerId)
     if (gesture?.kind === 'pinch' && !gesture.ids.includes(event.pointerId)) {
       return
@@ -2013,6 +2199,8 @@
   }
 
   function handleDoubleClick(event: MouseEvent): void {
+    flushPointerMove()
+    refreshSurfaceRect()
     if (!canWrite || tool !== 'select') return
     const target = event.target as HTMLElement | null
     if (target?.closest('.canvas-text-editor')) return
@@ -2246,6 +2434,8 @@
   }
 
   function handleContextMenu(event: MouseEvent): void {
+    flushPointerMove()
+    refreshSurfaceRect()
     // FR-CANVAS-176: the content of a block object keeps the browser's menu.
     if (blockContentAt(event)) return
     if (!canWrite) return
@@ -2579,6 +2769,8 @@
       event.stopPropagation()
       flushNudge()
       if (gesture) {
+        cancelPendingMoveFrame()
+        pendingMove = null
         gesture = null
         drafts = {}
         heightDraft = null
@@ -2609,6 +2801,8 @@
     flushNudge()
     if (menu) menu = null
     else if (gesture) {
+      cancelPendingMoveFrame()
+      pendingMove = null
       gesture = null
       drafts = {}
       heightDraft = null
@@ -2658,6 +2852,8 @@
       flushNudge()
       if (menu) menu = null
       else if (gesture) {
+        cancelPendingMoveFrame()
+        pendingMove = null
         gesture = null
         drafts = {}
         heightDraft = null
@@ -2992,6 +3188,8 @@
 
   function handleDrop(event: DragEvent): void {
     if (!takesDrop(event)) return
+    flushPointerMove()
+    refreshSurfaceRect()
     event.preventDefault()
     event.stopPropagation()
     const files = transferImageFiles(event.dataTransfer)
@@ -3097,7 +3295,15 @@
       expanded = true
       await tick()
       if (destroyed) return
-      if (moves) root?.animate([inPlace, filling], timing)
+      invalidateSurfaceRect()
+      if (moves) {
+        const animation = root?.animate([inPlace, filling], timing)
+        void animation?.finished
+          .catch(() => undefined)
+          .finally(() => {
+            if (!destroyed) invalidateSurfaceRect()
+          })
+      }
     } else {
       if (moves && root) {
         animating = true
@@ -3110,6 +3316,9 @@
       }
       if (destroyed) return
       expanded = false
+      await tick()
+      if (destroyed) return
+      invalidateSurfaceRect()
     }
     surface?.focus({ preventScroll: true })
   }

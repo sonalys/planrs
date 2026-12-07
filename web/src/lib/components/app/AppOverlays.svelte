@@ -1,5 +1,5 @@
 <script lang="ts">
-  import ShareDialog from '@/lib/components/auth/ShareDialog.svelte'
+  import { lazyShareDialog } from './lazyRoutes.svelte'
   import AppContextMenu from '@/lib/components/common/AppContextMenu.svelte'
   import ConfirmDialog from '@/lib/components/common/ConfirmDialog.svelte'
   import EmojiPickerHost from '@/lib/components/common/EmojiPickerHost.svelte'
@@ -139,28 +139,31 @@
 {/if}
 
 {#if shareState.shareTarget}
-  <ShareDialog
-    shareTarget={shareState.shareTarget}
-    users={membersState.managedUsers}
-    relations={shareState.shareDraft.value}
-    roles={shareState.shareRoles}
-    ownerId={shareState.shareOwnerId}
-    inherited={shareState.shareInherited}
-    currentUserId={authState.session?.user_id}
-    saving={shareState.shareSaving}
-    dirty={shareState.shareDirty}
-    loading={membersState.usersLoading}
-    error={shareState.shareError}
-    membersError={membersState.usersError}
-    notice={shareState.shareNotice}
-    onPublicChange={(relation) => setShareDraft('*', relation)}
-    onRoleChange={(role, relation) =>
-      setShareDraft(roleSubject(role), relation)}
-    onUserChange={(id, relation) => setShareDraft(id, relation)}
-    onOwnerChange={requestOwnerTransfer}
-    onOpenUser={openUserProfile}
-    onReloadUsers={() => void loadShareUsers()}
-    onClose={closeShare}
-    onSave={() => void saveShareChanges()}
-  />
+  {@const ShareDialog = lazyShareDialog.get()}
+  {#if ShareDialog}
+    <ShareDialog
+      shareTarget={shareState.shareTarget}
+      users={membersState.managedUsers}
+      relations={shareState.shareDraft.value}
+      roles={shareState.shareRoles}
+      ownerId={shareState.shareOwnerId}
+      inherited={shareState.shareInherited}
+      currentUserId={authState.session?.user_id}
+      saving={shareState.shareSaving}
+      dirty={shareState.shareDirty}
+      loading={membersState.usersLoading}
+      error={shareState.shareError}
+      membersError={membersState.usersError}
+      notice={shareState.shareNotice}
+      onPublicChange={(relation) => setShareDraft('*', relation)}
+      onRoleChange={(role, relation) =>
+        setShareDraft(roleSubject(role), relation)}
+      onUserChange={(id, relation) => setShareDraft(id, relation)}
+      onOwnerChange={requestOwnerTransfer}
+      onOpenUser={openUserProfile}
+      onReloadUsers={() => void loadShareUsers()}
+      onClose={closeShare}
+      onSave={() => void saveShareChanges()}
+    />
+  {/if}
 {/if}

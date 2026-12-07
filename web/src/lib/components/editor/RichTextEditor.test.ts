@@ -941,4 +941,80 @@ describe('RichTextEditor', () => {
     expect(label?.textContent).toBe('[Redacted]')
     expect(atom.getAttribute('title')).toBeTruthy()
   })
+
+  // FR-EDITOR-067
+  it('omits the floating toolbar while read-only and mounts it when becoming writable', async () => {
+    const onchange = vi.fn()
+    const rendered = render(RichTextEditor, {
+      value: '<p>Hello world</p>',
+      readOnly: true,
+      onchange,
+    })
+    const editor = await screen.findByRole('textbox', { name: 'Rich text' })
+    expect(editor).toHaveAttribute('contenteditable', 'false')
+    expect(document.querySelectorAll('.rich-text-toolbar')).toHaveLength(0)
+
+    await rendered.rerender({
+      value: '<p>Hello world</p>',
+      readOnly: false,
+      onchange,
+    })
+    await waitFor(() => {
+      const live = rendered.container.querySelector<HTMLElement>(
+        '[role="textbox"][aria-label="Rich text"]',
+      )
+      expect(live).toHaveAttribute('contenteditable', 'true')
+      expect(document.querySelectorAll('.rich-text-toolbar')).toHaveLength(1)
+    })
+
+    const liveEditor = rendered.container.querySelector<HTMLElement>(
+      '[role="textbox"][aria-label="Rich text"]',
+    )
+    if (!liveEditor) throw new Error('writable editor missing')
+    await userEvent.click(liveEditor)
+    await userEvent.keyboard('!')
+    await waitFor(() => expect(liveEditor).toHaveTextContent('!'))
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(liveEditor.textContent).not.toContain('!'))
+
+    await rendered.rerender({
+      value: '<p>Hello world</p>',
+      readOnly: true,
+      onchange,
+    })
+    await waitFor(() => {
+      expect(document.querySelectorAll('.rich-text-toolbar')).toHaveLength(0)
+    })
+  })
+
+  // FR-EDITOR-068
+  it('defers mounting the toolbar on compact inline-only editors until focused', async () => {
+    render(RichTextEditor, {
+      value: '<p>Checklist entry</p>',
+      compact: true,
+      inlineOnly: true,
+      singleLine: true,
+      onchange: vi.fn(),
+    })
+    const editor = await screen.findByRole('textbox', { name: 'Rich text' })
+    expect(document.querySelectorAll('.rich-text-toolbar')).toHaveLength(0)
+
+    await userEvent.click(editor)
+    await waitFor(() => {
+      expect(document.querySelectorAll('.rich-text-toolbar')).toHaveLength(1)
+    })
+
+    const outside = document.createElement('button')
+    outside.type = 'button'
+    document.body.appendChild(outside)
+    try {
+      outside.focus()
+      await waitFor(() => {
+        expect(document.querySelectorAll('.rich-text-toolbar')).toHaveLength(0)
+      })
+    } finally {
+      outside.remove()
+    }
+  })
 })

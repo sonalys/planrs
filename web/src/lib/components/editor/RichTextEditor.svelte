@@ -8,7 +8,7 @@
     type JSONContent,
     Node,
   } from '@tiptap/core'
-  import BubbleMenu from '@tiptap/extension-bubble-menu'
+  import { BubbleMenuPlugin } from '@tiptap/extension-bubble-menu'
   import Collaboration from '@tiptap/extension-collaboration'
   import Placeholder from '@tiptap/extension-placeholder'
   import { generateJSON } from '@tiptap/html'
@@ -47,7 +47,7 @@
   } from '@tiptap/y-tiptap'
   import { redoDepth, undoDepth } from '@tiptap/pm/history'
   import { pageUndoTimeline } from '@/lib/editor/undoTimeline'
-  import { onMount } from 'svelte'
+  import { flushSync, untrack } from 'svelte'
   import type { Awareness } from 'y-protocols/awareness'
   import * as Y from 'yjs'
   import {
@@ -83,7 +83,6 @@
     suppressInternalDrag,
   } from '@/lib/drag/internalDrag'
   import {
-    inertHtml,
     isPlainEnter,
     isRichTextEmpty,
     normalizeRichText,
@@ -1576,13 +1575,16 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   let toolbarElement = $state<HTMLDivElement | null>(null)
   let editor: Editor | null = null
   let bubbleMenuVisible = false
+  let bubblePluginAttached = false
+  let pendingBubbleShow: { flip: boolean } | null = null
+  let revisionBumpQueued = false
   // Floating UI flips the toolbar below the selection when there is no room
   // above. A selection that grows upward out of an opaque widget must keep the
   // toolbar above its top edge, so flipping is disabled for that range only.
   let bubbleFlipAllowed = true
   const bubbleMenuController: RichTextBubbleMenuController = {
     hide: () => {
-      if (!editor || !bubbleMenuVisible) return
+      if (!editor || !bubbleMenuVisible || !bubblePluginAttached) return
       editor.view.dispatch(editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'hide'))
     },
   }
@@ -1603,7 +1605,21 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
    * represent. The editor then writes nothing and accepts no edit, for good.
    */
   let schemaBlocked = $state(false)
+  const isLocked = (): boolean => readOnly || schemaBlocked
   const locked = $derived(readOnly || schemaBlocked)
+  // FR-EDITOR-067: mount read-only editors without editing-only extensions;
+  // upgrade once in place if `readOnly` dynamically transitions to false.
+  let writableSession = $state(untrack(() => !readOnly))
+  // FR-EDITOR-068: compact / inline-only editors (such as checklist rows)
+  // defer mounting `.rich-text-toolbar` and `BubbleMenuPlugin` until focused
+  // or hosting an active selection gesture.
+  let toolbarRequested = $state(false)
+  const mountToolbar = $derived(
+    ready &&
+      !locked &&
+      writableSession &&
+      (!(compact || inlineOnly) || toolbarRequested),
+  )
   const schemaNoteId = `${alignUid}-schema-note`
   /**
    * Whether the text holds something this build does not know (a newer
@@ -1828,18 +1844,108 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
 
   function canUndo(): boolean {
     revision
-    return editor?.can().undo() ?? false
+    const can = editor?.can() as { undo?: () => boolean } | undefined
+    return typeof can?.undo === 'function' ? can.undo() : false
   }
 
   function canRedo(): boolean {
     revision
-    return editor?.can().redo() ?? false
+    const can = editor?.can() as { redo?: () => boolean } | undefined
+    return typeof can?.redo === 'function' ? can.redo() : false
+  }
+
+  function scheduleRevisionBump(): void {
+    if (
+      !editor ||
+      editor.isDestroyed ||
+      !bubblePluginAttached ||
+      (!bubbleMenuVisible && !linkOpen && !colorOpen && !alignOpen)
+    ) {
+      return
+    }
+    if (revisionBumpQueued) return
+    revisionBumpQueued = true
+    queueMicrotask(() => {
+      revisionBumpQueued = false
+      if (!editor || editor.isDestroyed || !bubblePluginAttached) return
+      revision += 1
+    })
+  }
+
+  function activateToolbarSync(): void {
+    if (!ready || readOnly || schemaBlocked || !writableSession) return
+    if (!(compact || inlineOnly) || toolbarRequested) return
+    try {
+      flushSync(() => {
+        toolbarRequested = true
+      })
+    } catch {
+      toolbarRequested = true
+    }
+  }
+
+  function scheduleToolbarRelease(): void {
+    if (
+      !editor ||
+      editor.isDestroyed ||
+      !(compact || inlineOnly) ||
+      !toolbarRequested
+    ) {
+      return
+    }
+    queueMicrotask(() => {
+      if (
+        !editor ||
+        editor.isDestroyed ||
+        !(compact || inlineOnly) ||
+        !toolbarRequested ||
+        bubbleMenuVisible ||
+        bubblePointerDown ||
+        bubbleShiftDown ||
+        linkOpen ||
+        colorOpen ||
+        alignOpen ||
+        editor.isFocused ||
+        (toolbarElement?.contains(document.activeElement) ?? false) ||
+        crossEditorSelectionRange() !== null
+      ) {
+        return
+      }
+      toolbarRequested = false
+    })
+  }
+
+  function setBubbleFlip(allowed: boolean): void {
+    if (!editor || !bubblePluginAttached || bubbleFlipAllowed === allowed) return
+    bubbleFlipAllowed = allowed
+    editor.view.dispatch(
+      editor.state.tr.setMeta(BUBBLE_MENU_KEY, {
+        type: 'updateOptions',
+        options: { options: { flip: allowed ? {} : false } },
+      }),
+    )
+  }
+
+  function requestBubbleShow(flipAllowed: boolean): void {
+    if (!editor || isLocked()) return
+    activateToolbarSync()
+    if (!bubblePluginAttached) {
+      pendingBubbleShow = { flip: flipAllowed }
+      return
+    }
+    setBubbleFlip(flipAllowed)
+    editor.view.dispatch(
+      editor.state.tr.setMeta(
+        BUBBLE_MENU_KEY,
+        bubbleMenuVisible ? 'updatePosition' : 'show',
+      ),
+    )
   }
 
   function run(action: (current: Editor) => void): void {
     if (!editor) return
     action(editor)
-    revision += 1
+    if (bubblePluginAttached) revision += 1
   }
 
   /**
@@ -2322,7 +2428,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   }
 
   function openLinkEditor(): void {
-    if (!editor) return
+    if (!editor || isLocked()) return
+    activateToolbarSync()
     const current = editor
     const { state } = current
     const linkType = state.schema.marks.link
@@ -2376,7 +2483,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     }
     current.view.dispatch(transaction.scrollIntoView())
     current.commands.focus()
-    revision += 1
+    if (bubblePluginAttached) revision += 1
     linkOpen = false
   }
 
@@ -2385,27 +2492,59 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     linkOpen = false
   }
 
-  function extractReferences(html: string): ReferenceSelection[] {
-    if (!html.includes('data-doc-ref')) return []
-    const container = inertHtml(html)
+  function docHasNodeType(doc: ProseMirrorNode, nodeTypeName: string): boolean {
+    const targetType = doc.type.schema.nodes[nodeTypeName]
+    if (!targetType) return false
+    let found = false
+    doc.descendants((node) => {
+      if (node.type === targetType) {
+        found = true
+        return false
+      }
+      return !found
+    })
+    return found
+  }
+
+  function extractReferencesFromNode(
+    root: ProseMirrorNode,
+  ): ReferenceSelection[] {
+    const refType = root.type.schema.nodes[REF_NODE]
+    if (!refType) return []
     const references: ReferenceSelection[] = []
     const seen = new Set<string>()
-    for (const element of container.querySelectorAll('[data-doc-ref]')) {
-      const id = element.getAttribute('data-doc-ref') ?? ''
-      if (!isDocumentId(id)) continue
-      const section = element.getAttribute('data-doc-section') || null
-      const property = element.getAttribute('data-doc-property') || null
-      const key = `${id}|${section ?? ''}|${property ?? ''}`
-      if (seen.has(key)) continue
+    root.descendants((node) => {
+      if (node.type !== refType) return true
+      const rawId =
+        typeof node.attrs[REF_DOC_ATTR] === 'string'
+          ? node.attrs[REF_DOC_ATTR]
+          : ''
+      if (!isDocumentId(rawId)) return false
+      const section =
+        typeof node.attrs[REF_SECTION_ATTR] === 'string' &&
+        node.attrs[REF_SECTION_ATTR] !== ''
+          ? node.attrs[REF_SECTION_ATTR]
+          : null
+      const property =
+        typeof node.attrs[REF_PROPERTY_ATTR] === 'string' &&
+        node.attrs[REF_PROPERTY_ATTR] !== ''
+          ? node.attrs[REF_PROPERTY_ATTR]
+          : null
+      const key = `${rawId}|${section ?? ''}|${property ?? ''}`
+      if (seen.has(key)) return false
       seen.add(key)
-      references.push({ id, section, property })
+      references.push({ id: rawId, section, property })
+      return false
+    })
+    if (references.length > 1) {
+      references.sort(
+        (left, right) =>
+          left.id.localeCompare(right.id) ||
+          (left.section ?? '').localeCompare(right.section ?? '') ||
+          (left.property ?? '').localeCompare(right.property ?? ''),
+      )
     }
-    return references.sort(
-      (left, right) =>
-        left.id.localeCompare(right.id) ||
-        (left.section ?? '').localeCompare(right.section ?? '') ||
-        (left.property ?? '').localeCompare(right.property ?? ''),
-    )
+    return references
   }
 
   function currentFlowSections(): SerializedFlowSection[] {
@@ -3341,7 +3480,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       editor.state.tr.removeMark(range.from, range.to, linkType),
     )
     editor.commands.focus()
-    revision += 1
+    if (bubblePluginAttached) revision += 1
   }
 
   /** Keep the link popup inside the left viewport edge if its link is narrow. */
@@ -3441,7 +3580,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     commandUndo = null
     linkOpen = false
     editor?.commands.focus()
-    revision += 1
+    if (bubblePluginAttached) revision += 1
     onlinkblockadded(placed.id, placed.replaced)
   }
 
@@ -4126,23 +4265,33 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     if (!editor || !onreferenceschange) return
     if (flowMode) {
       const next = new Map<string, string>()
-      for (const section of currentFlowSections()) {
-        const references =
-          section.type === 'text' ? extractReferences(section.value) : []
-        const key = JSON.stringify(references)
-        next.set(section.id, key)
-        if (lastSectionReferenceKeys.get(section.id) !== key) {
-          onreferenceschange(references, section.id)
+      editor.state.doc.forEach((section) => {
+        if (
+          section.type.name !== WIDGET_NODE &&
+          section.type.name !== SECTION_NODE
+        ) {
+          return
         }
-      }
+        const id = String(section.attrs.id ?? '')
+        if (id === '') return
+        const references =
+          section.type.name === SECTION_NODE && section.attrs.kind !== 'heading'
+            ? extractReferencesFromNode(section)
+            : []
+        const key = references.length === 0 ? '[]' : JSON.stringify(references)
+        next.set(id, key)
+        if (lastSectionReferenceKeys.get(id) !== key) {
+          onreferenceschange(references, id)
+        }
+      })
       for (const id of lastSectionReferenceKeys.keys()) {
         if (!next.has(id)) onreferenceschange([], id)
       }
       lastSectionReferenceKeys = next
       return
     }
-    const references = extractReferences(editor.getHTML())
-    const key = JSON.stringify(references)
+    const references = extractReferencesFromNode(editor.state.doc)
+    const key = references.length === 0 ? '[]' : JSON.stringify(references)
     if (key === lastReferenceIds) return
     lastReferenceIds = key
     onreferenceschange(references)
@@ -4206,7 +4355,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   }
 
   function syncReferenceLabels(): void {
-    if (!ready || !editor) return
+    if (!ready || !editor || Object.keys(referenceValues).length === 0) return
     const { state } = editor
     const nodeType = state.schema.nodes[REF_NODE]
     if (!nodeType) return
@@ -4264,21 +4413,19 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   }
 
   function decorateReferenceLabels(): void {
-    if (!ready || !editor) return
+    if (!ready || !editor || !docHasNodeType(editor.state.doc, REF_NODE)) return
     for (const element of editor.view.dom.querySelectorAll<HTMLElement>(
       'span[data-doc-ref]',
     )) {
       const id = element.getAttribute('data-doc-ref') ?? ''
       const section = element.getAttribute('data-doc-section') || ''
       const property = element.getAttribute('data-doc-property') || ''
-      const redacted =
-        referenceValues[`${id}|${section}|${property}`] === REDACTED_REFERENCE
-      const circular =
-        referenceValues[`${id}|${section}|${property}`] === CIRCULAR_REFERENCE
+      const resolved = referenceValues[`${id}|${section}|${property}`]
+      const redacted = resolved === REDACTED_REFERENCE
+      const circular = resolved === CIRCULAR_REFERENCE
       // FR-ACCESS-012: not available offline is not a redaction; its label
       // stays the element's own text.
-      const offline =
-        referenceValues[`${id}|${section}|${property}`] === OFFLINE_REFERENCE
+      const offline = resolved === OFFLINE_REFERENCE
       element.classList.toggle('reference-redacted', redacted)
       element.classList.toggle('reference-circular', circular)
       element.classList.toggle('reference-offline', offline)
@@ -4291,30 +4438,37 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           offline ? 'offline' : redacted ? 'redacted' : 'normal',
         )
       }
-      if (redacted) {
-        element.setAttribute('title', REDACTED_REASON)
-      } else if (offline) {
-        element.setAttribute('title', OFFLINE_REASON)
-      } else if (circular) {
-        element.setAttribute(
-          'title',
-          'This reference points back to itself.',
-        )
-      } else {
+      const nextTitle = redacted
+        ? REDACTED_REASON
+        : offline
+          ? OFFLINE_REASON
+          : circular
+            ? 'This reference points back to itself.'
+            : null
+      if (nextTitle !== null) {
+        if (element.getAttribute('title') !== nextTitle) {
+          element.setAttribute('title', nextTitle)
+        }
+      } else if (element.hasAttribute('title')) {
         element.removeAttribute('title')
       }
     }
   }
 
   function decorateUserMentionLabels(): void {
-    if (!ready || !editor) return
+    if (!ready || !editor || !docHasNodeType(editor.state.doc, MENTION_NODE)) {
+      return
+    }
     for (const element of editor.view.dom.querySelectorAll<HTMLElement>(
       'span[data-user-id]',
     )) {
       const id = element.getAttribute('data-user-id') ?? ''
       if (id === '') continue
       const username = users.find((user) => user.id === id)?.username
-      if (username) element.textContent = `@${username}`
+      if (username) {
+        const nextText = `@${username}`
+        if (element.textContent !== nextText) element.textContent = nextText
+      }
     }
   }
 
@@ -5235,11 +5389,306 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     )
   }
 
-  onMount(() => {
-    if (!editorElement || !toolbarElement) return
+  const editReference = (event: Event) => {
+    if (!editor || isLocked()) return
+    if (
+      !(event.target instanceof Element) ||
+      !ownsDOMPosition(event.target, editor.view.dom)
+    ) {
+      return
+    }
+    const detail = (
+      event as CustomEvent<{
+        position: number
+        clientX: number
+        clientY: number
+      }>
+    ).detail
+    if (!detail || typeof detail.position !== 'number') return
+    const nodeType = editor.state.schema.nodes[REF_NODE]
+    let start = detail.position
+    let node = editor.state.doc.nodeAt(start)
+    for (const offset of [-1, 1, -2, 2, -3, 3]) {
+      if (node?.type === nodeType) break
+      start = detail.position + offset
+      node = editor.state.doc.nodeAt(start)
+    }
+    if (node?.type !== nodeType) return
+    referenceEditing = true
+    editor.chain().focus().setNodeSelection(start).run()
+    openReferenceEditor(
+      event.target as HTMLElement,
+      {
+        from: start,
+        to: start + node.nodeSize,
+      },
+      detail.clientX,
+      detail.clientY,
+    )
+  }
+
+  // ProseMirror reads what the composition left in a microtask after its
+  // end; an edit it left pending is reported after that.
+  const endComposition = () => {
+    queueMicrotask(() => {
+      if (editPending && editor) reportEdit(editor)
+    })
+  }
+
+  const handleBubblePointerDown = (event: PointerEvent): void => {
+    if (event.button > 0 || !editor) return
+    const target = event.target as HTMLElement | null
+    if (!target || typeof target.nodeType !== 'number') return
+    if (!ownsDOMPosition(target, editor.view.dom)) {
+      // Pressing anywhere outside this editor hides its toolbar, unless the
+      // press is on the toolbar itself (formatting controls, link panel, or
+      // color menu). Without this, a checklist label editor that never had
+      // focus keeps its toolbar after the user clicks elsewhere.
+      if (!toolbarElement?.contains(target)) bubbleMenuController.hide()
+      return
+    }
+    bubblePointerDown = true
+    // A press reports the modifier too, which covers a Shift key event the
+    // page never saw (pressed or released while another window had focus).
+    bubbleShiftDown = event.shiftKey
+    if (!editor.state.selection.empty) bubbleMenuController.hide()
+  }
+
+  const handleLazyBubblePointerDown = (event: PointerEvent): void => {
+    if (event.button > 0 || !editor || isLocked() || bubblePluginAttached) return
+    const target = event.target as HTMLElement | null
+    if (!target || typeof target.nodeType !== 'number') return
+    if (!ownsDOMPosition(target, editor.view.dom)) return
+    bubblePointerDown = true
+    bubbleShiftDown = event.shiftKey
+    activateToolbarSync()
+  }
+
+  const handleBubblePointerUp = (): void => {
+    if (!bubblePointerDown) return
+    bubblePointerDown = false
+    if (crossEditorSelectionRange()) {
+      // The page bridge finalizes its pointer range after native mouseup.
+      requestAnimationFrame(() => {
+        if (!editor || !crossEditorSelectionRect()) return
+        if (!shouldShowBubbleMenu(editor.state, editor.isEditable)) return
+        requestBubbleShow(false)
+      })
+      return
+    }
+    if (!editor || !shouldShowBubbleMenu(editor.state, editor.isEditable)) {
+      scheduleToolbarRelease()
+      return
+    }
+    requestBubbleShow(true)
+  }
+
+  const handleBubblePointerCancel = (): void => {
+    bubblePointerDown = false
+    scheduleToolbarRelease()
+  }
+
+  const handleBubbleWindowBlur = (): void => {
+    bubblePointerDown = false
+    bubbleShiftDown = false
+    scheduleToolbarRelease()
+  }
+
+  const handleBubbleKeyDown = (event: KeyboardEvent): void => {
+    if (event.key !== 'Shift') {
+      // Any key without the modifier proves Shift is up, even when its
+      // keyup was missed.
+      if (bubbleShiftDown && !event.shiftKey) bubbleShiftDown = false
+      return
+    }
+    if (bubbleShiftDown) return
+    // Typing a capital letter in the toolbar's own link field must not hide
+    // the toolbar that holds the field.
+    const target = event.target
+    if (target instanceof globalThis.Node && toolbarElement?.contains(target)) {
+      return
+    }
+    bubbleShiftDown = true
+    bubbleMenuController.hide()
+  }
+
+  const handleBubbleKeyUp = (event: KeyboardEvent): void => {
+    if (!bubbleShiftDown || event.shiftKey) return
+    bubbleShiftDown = false
+    if (!editor || bubblePointerDown) return
+    if (crossEditorSelectionRange()) {
+      showBubbleForAnchor()
+      return
+    }
+    // Every editor on the page hears this key. Require focus so only the
+    // editor that owns the selection shows its toolbar.
+    if (
+      bubbleMenuVisible ||
+      !shouldShowBubbleMenu(
+        editor.state,
+        editor.isEditable,
+        editor.view,
+        toolbarElement ?? undefined,
+      )
+    ) {
+      return
+    }
+    requestBubbleShow(true)
+  }
+
+  const repositionCrossEditorBubbleMenu = (): void => {
+    // A visible toolbar follows the same selection while it grows into a
+    // neighboring editor. ProseMirror gets no transaction for that part, so
+    // ask the bubble menu to recompute against the DOM range.
+    if (!editor || !bubblePluginAttached || !bubbleMenuVisible) return
+    if (!crossEditorSelectionRange()) {
+      setBubbleFlip(true)
+      return
+    }
+    setBubbleFlip(false)
+    if (!shouldShowBubbleMenu(editor.state, editor.isEditable)) return
+    editor.view.dispatch(
+      editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'updatePosition'),
+    )
+  }
+
+  const showBubbleForAnchor = (): void => {
+    if (!editor || isLocked() || !crossEditorSelectionRect()) return
+    if (!shouldShowBubbleMenu(editor.state, editor.isEditable)) return
+    requestBubbleShow(false)
+  }
+
+  function attachBubbleMenu(element: HTMLDivElement): () => void {
+    const current = editor
+    if (!current || current.isDestroyed) return () => {}
     const unregisterBubbleMenu = registerRichTextBubbleMenu(
       bubbleMenuController,
     )
+    const initialFlip = !crossEditorSelectionRange()
+    bubbleFlipAllowed = initialFlip
+    current.registerPlugin(
+      BubbleMenuPlugin({
+        editor: current,
+        element,
+        pluginKey: BUBBLE_MENU_KEY,
+        getReferencedVirtualElement: () => {
+          const rect = crossEditorSelectionRect()
+          return rect
+            ? {
+                getBoundingClientRect: () => rect,
+                getClientRects: () => [rect],
+              }
+            : null
+        },
+        // Selection changes must reposition right away. The default 250ms
+        // debounce leaves a re-shown menu at its previous coordinates.
+        updateDelay: 0,
+        appendTo: () => document.body,
+        shouldShow: ({ editor: active, state, view, element: menuElement }) =>
+          shouldShowBubbleMenu(
+            state,
+            active.isEditable,
+            view,
+            menuElement as HTMLElement | undefined,
+          ),
+        options: {
+          placement: 'top',
+          offset: 8,
+          strategy: 'fixed',
+          flip: initialFlip ? {} : false,
+          // The extension reveals the toolbar before floating-ui computes
+          // coordinates, so a menu hidden during a drag re-appears at its
+          // stale spot (or the CSS default 0,0). Keep it invisible until
+          // the position has been measured for the current selection.
+          onShow: () => {
+            bubbleMenuVisible = true
+            scheduleRevisionBump()
+            if (bubblePluginAttached) {
+              setBubbleFlip(!crossEditorSelectionRange())
+            }
+            // Each editor owns a toolbar on document.body. Showing this one
+            // must remove any toolbar another editor left on screen.
+            showExclusiveRichTextBubbleMenu(bubbleMenuController)
+            if (!element) return
+            element.style.visibility = 'hidden'
+            const reposition = (): void => {
+              if (!editor || !bubblePluginAttached || !element.isConnected) {
+                return
+              }
+              editor.view.dispatch(
+                editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'updatePosition'),
+              )
+            }
+            queueMicrotask(reposition)
+            // Firefox can measure the hidden toolbar before it has a real
+            // height, which leaves it overlapping the selection. Measure
+            // again once the browser has laid it out.
+            requestAnimationFrame(reposition)
+          },
+          onHide: () => {
+            bubbleMenuVisible = false
+            if (bubblePluginAttached) scheduleToolbarRelease()
+          },
+        },
+      }),
+    )
+    bubblePluginAttached = true
+    if (pendingBubbleShow) {
+      const pending = pendingBubbleShow
+      pendingBubbleShow = null
+      setBubbleFlip(pending.flip)
+      current.view.dispatch(
+        current.state.tr.setMeta(
+          BUBBLE_MENU_KEY,
+          bubbleMenuVisible ? 'updatePosition' : 'show',
+        ),
+      )
+    }
+    document.addEventListener('pointerdown', handleBubblePointerDown, true)
+    document.addEventListener('pointerup', handleBubblePointerUp, true)
+    document.addEventListener('pointercancel', handleBubblePointerCancel, true)
+    document.addEventListener('keydown', handleBubbleKeyDown, true)
+    document.addEventListener('keyup', handleBubbleKeyUp, true)
+    document.addEventListener('selectionchange', repositionCrossEditorBubbleMenu)
+    // The page bridge blocks ProseMirror's selection reader for a range that
+    // ends inside an opaque section. The floating toolbar still follows the
+    // whole DOM selection through this forwarded event.
+    document.addEventListener(
+      'planrs-bridge-selectionchange',
+      repositionCrossEditorBubbleMenu,
+    )
+    window.addEventListener('blur', handleBubbleWindowBlur)
+    return () => {
+      bubblePluginAttached = false
+      bubbleMenuVisible = false
+      pendingBubbleShow = null
+      unregisterBubbleMenu()
+      document.removeEventListener('pointerdown', handleBubblePointerDown, true)
+      document.removeEventListener('pointerup', handleBubblePointerUp, true)
+      document.removeEventListener(
+        'pointercancel',
+        handleBubblePointerCancel,
+        true,
+      )
+      document.removeEventListener('keydown', handleBubbleKeyDown, true)
+      document.removeEventListener('keyup', handleBubbleKeyUp, true)
+      document.removeEventListener(
+        'selectionchange',
+        repositionCrossEditorBubbleMenu,
+      )
+      document.removeEventListener(
+        'planrs-bridge-selectionchange',
+        repositionCrossEditorBubbleMenu,
+      )
+      window.removeEventListener('blur', handleBubbleWindowBlur)
+      if (editor && !editor.isDestroyed) {
+        editor.unregisterPlugin(BUBBLE_MENU_KEY)
+      }
+      element.remove()
+    }
+  }
+
+  function mountEditor(host: HTMLDivElement, writable: boolean): () => void {
     // FR-EDITOR-048: check the shared text against this build's schema
     // before binding to it, and on every change after. The observer is
     // registered before the binding's, so the editor is blocked before the
@@ -5293,100 +5742,63 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       }
     }
     if (boundUnit) collaboration?.doc.on('beforeObserverCalls', watchBoundUnit)
+    // FR-EDITOR-067: omit editing-only extensions (`Dropcursor`, `ListKeymap`,
+    // `UndoRedo`, `Placeholder`, `OpaqueInlineMarks`, `ImageDropPreview`, link
+    // autolink/paste plugins, input/paste rules) when mounted read-only while
+    // keeping the full rendering schema and collaboration sync intact.
+    const schemaExtensions = editorSchemaExtensions({
+      flow: flowMode,
+      sectionWidgets: !!sectionContext,
+      undoRedo: !collaboration && writable,
+      nodes: {
+        documentReference: DocumentReference,
+        userMention: UserMention,
+        flowSection: FlowSectionNode.configure({ context: sectionContext }),
+        sectionWidget: SectionWidgetNode.configure({
+          context: sectionContext,
+        }),
+      },
+    }).map((ext) => {
+      if (writable) return ext
+      if (ext.name === 'starterKit') {
+        return ext.configure({ dropcursor: false, listKeymap: false })
+      }
+      if (ext.name === 'link') {
+        return ext.configure({ autolink: false, linkOnPaste: false })
+      }
+      return ext
+    })
     editor = new Editor({
-      element: editorElement,
-      editable: !locked,
+      element: host,
+      editable: !isLocked(),
+      enableInputRules: writable,
+      enablePasteRules: writable,
       extensions: [
-        SchemaBlockGuard,
+        ...(collaboration ? [SchemaBlockGuard] : []),
         ...(collaboration?.fragment ? [BoundUnitGuard] : []),
         // FR-WS-016: the schema comes from one list, which
         // `schemaFingerprint.ts` describes.
-        ...editorSchemaExtensions({
-          flow: flowMode,
-          sectionWidgets: !!sectionContext,
-          undoRedo: !collaboration,
-          nodes: {
-            documentReference: DocumentReference,
-            userMention: UserMention,
-            flowSection: FlowSectionNode.configure({ context: sectionContext }),
-            sectionWidget: SectionWidgetNode.configure({
-              context: sectionContext,
-            }),
-          },
-        }),
+        ...schemaExtensions,
         HardBreakFill,
-        OpaqueInlineMarks,
+        ...(writable ? [OpaqueInlineMarks] : []),
         // FR-IMAGE-050: the page shows where dragged image files would go.
-        ...(flowMode
+        ...(writable && flowMode
           ? [
               ImageDropPreviewExtension.configure({
                 emptyBlock: emptyTextSection,
               }),
             ]
           : []),
-        Placeholder.configure({
-          placeholder: ({ node }) =>
-            flowMode && node.type.name === HEADING_NODE
-              ? 'Heading'
-              : placeholder,
-        }),
-        BubbleMenu.configure({
-          element: toolbarElement,
-          pluginKey: BUBBLE_MENU_KEY,
-          getReferencedVirtualElement: () => {
-            const rect = crossEditorSelectionRect()
-            return rect
-              ? {
-                  getBoundingClientRect: () => rect,
-                  getClientRects: () => [rect],
-                }
-              : null
-          },
-          // Selection changes must reposition right away. The default 250ms
-          // debounce leaves a re-shown menu at its previous coordinates.
-          updateDelay: 0,
-          appendTo: () => document.body,
-          shouldShow: ({ editor: current, state, view, element }) =>
-            shouldShowBubbleMenu(
-              state,
-              current.isEditable,
-              view,
-              element as HTMLElement | undefined,
-            ),
-          options: {
-            placement: 'top',
-            offset: 8,
-            strategy: 'fixed',
-            // The extension reveals the toolbar before floating-ui computes
-            // coordinates, so a menu hidden during a drag re-appears at its
-            // stale spot (or the CSS default 0,0). Keep it invisible until
-            // the position has been measured for the current selection.
-            onShow: () => {
-              bubbleMenuVisible = true
-              setBubbleFlip(!crossEditorSelectionRange())
-              // Each editor owns a toolbar on document.body. Showing this one
-              // must remove any toolbar another editor left on screen.
-              showExclusiveRichTextBubbleMenu(bubbleMenuController)
-              const element = toolbarElement
-              if (!element) return
-              element.style.visibility = 'hidden'
-              const reposition = (): void => {
-                if (!editor || !element.isConnected) return
-                editor.view.dispatch(
-                  editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'updatePosition'),
-                )
-              }
-              queueMicrotask(reposition)
-              // Firefox can measure the hidden toolbar before it has a real
-              // height, which leaves it overlapping the selection. Measure
-              // again once the browser has laid it out.
-              requestAnimationFrame(reposition)
-            },
-            onHide: () => {
-              bubbleMenuVisible = false
-            },
-          },
-        }),
+        ...(writable
+          ? [
+              Placeholder.configure({
+                placeholder: ({ node }) =>
+                  flowMode && node.type.name === HEADING_NODE
+                    ? 'Heading'
+                    : placeholder,
+              }),
+            ]
+          : []),
         ...(collaboration
           ? [
               Collaboration.configure({
@@ -6164,8 +6576,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           if (current.view.composing) editPending = true
           else reportEdit(current)
         }
-        // Suggestion triggers must not fire while an IME composition is active.
-        if (!current.view.composing) {
+        // Suggestion triggers must not fire while read-only or composing.
+        if (!isLocked() && !current.view.composing) {
           detectReferenceTrigger(current)
           detectMentionTrigger(current)
           detectSlashTrigger(current)
@@ -6174,6 +6586,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         decorateReferenceLabels()
       },
       onSelectionUpdate: ({ editor: current }) => {
+        if (isLocked() || syncing) return
         if (current.state.selection.empty) {
           colorOpen = false
           alignOpen = false
@@ -6230,13 +6643,14 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             else referenceQuery = text.slice(1)
           }
         }
-        trackFlowSectionFocus(current)
+        if (flowMode) trackFlowSectionFocus(current)
       },
       onFocus: ({ editor: current }) => {
         editedSinceFocus = false
         lastSelectionSection = flowMode
           ? sectionIdAt(current.state.doc, current.state.selection.from)
           : null
+        if (!isLocked()) activateToolbarSync()
         onfocus?.()
       },
       onBlur: ({ editor: current }) => {
@@ -6271,20 +6685,32 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         // reference picker. Close only once focus has actually left the
         // whole editor root; checklist labels and compact editors need this
         // because their DOM blur path does not always emit focusout.
-        queueMicrotask(() => {
-          const active = document.activeElement
-          if (active instanceof Node && rootElement?.contains(active)) return
-          closeReferencePicker()
-          closeMentionPicker()
-          closeSlashPicker()
-        })
+        if (!isLocked()) {
+          queueMicrotask(() => {
+            const active = document.activeElement
+            if (active instanceof Node && rootElement?.contains(active)) return
+            if (referenceOpen) closeReferencePicker()
+            if (mentionOpen) closeMentionPicker()
+            if (slashOpen) closeSlashPicker()
+          })
+          scheduleToolbarRelease()
+        }
       },
-      onTransaction: ({ editor: current }) => {
-        trackHistory(current)
+      onTransaction: ({ editor: current, transaction }) => {
+        if (
+          writable &&
+          !isLocked() &&
+          (transaction.docChanged ||
+            transaction.getMeta('history$') !== undefined ||
+            transaction.getMeta(yUndoPluginKey) !== undefined)
+        ) {
+          trackHistory(current)
+        }
         // A blur can dispatch a transaction while Svelte is rendering. Defer
         // the revision bump so toolbar reactivity never mutates state inside a
-        // derived or template update.
-        if (!syncing) queueMicrotask(() => { revision += 1 })
+        // derived or template update, and skip it completely while the toolbar
+        // is hidden or unmounted.
+        if (!syncing) scheduleRevisionBump()
       },
     })
     let atomPointerDown: { x: number; y: number; atom: Element | null } | null =
@@ -6405,36 +6831,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         'noopener,noreferrer',
       )
     }
-    const editReference = (event: Event) => {
-      if (!editor) return
-      if (!(event.target instanceof Element) || !ownsDOMPosition(event.target, editor.view.dom)) return
-      const detail = (event as CustomEvent<{
-        position: number
-        clientX: number
-        clientY: number
-      }>).detail
-      if (!detail || typeof detail.position !== 'number') return
-      const nodeType = editor.state.schema.nodes[REF_NODE]
-      let start = detail.position
-      let node = editor.state.doc.nodeAt(start)
-      for (const offset of [-1, 1, -2, 2, -3, 3]) {
-        if (node?.type === nodeType) break
-        start = detail.position + offset
-        node = editor.state.doc.nodeAt(start)
-      }
-      if (node?.type !== nodeType) return
-      referenceEditing = true
-      editor.chain().focus().setNodeSelection(start).run()
-      openReferenceEditor(
-        event.target as HTMLElement,
-        {
-          from: start,
-          to: start + node.nodeSize,
-        },
-        detail.clientX,
-        detail.clientY,
-      )
-    }
     // The page puts the caret in this editor (`PLACE_CARET_EVENT`). A point
     // in an editor nested in this one's content, or in an opaque block of
     // it, is not one of this editor's.
@@ -6489,178 +6885,11 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       event.preventDefault()
       focusSection(detail.id, detail.atEnd ?? false, detail.columnX ?? null)
     }
-    const handleBubblePointerDown = (event: PointerEvent): void => {
-      if (event.button > 0 || !editor) return
-      const target = event.target as HTMLElement | null
-      if (!target || typeof target.nodeType !== 'number') return
-      if (!ownsDOMPosition(target, editor.view.dom)) {
-        // Pressing anywhere outside this editor hides its toolbar, unless the
-        // press is on the toolbar itself (formatting controls, link panel, or
-        // color menu). Without this, a checklist label editor that never had
-        // focus keeps its toolbar after the user clicks elsewhere.
-        if (!toolbarElement?.contains(target)) bubbleMenuController.hide()
-        return
-      }
-      bubblePointerDown = true
-      // A press reports the modifier too, which covers a Shift key event the
-      // page never saw (pressed or released while another window had focus).
-      bubbleShiftDown = event.shiftKey
-      if (!editor.state.selection.empty) bubbleMenuController.hide()
-    }
-    const handleBubblePointerUp = (): void => {
-      if (!bubblePointerDown) return
-      bubblePointerDown = false
-      if (crossEditorSelectionRange()) {
-        // The page bridge finalizes its pointer range after native mouseup.
-        requestAnimationFrame(() => {
-          if (!editor || !crossEditorSelectionRect()) return
-          if (!shouldShowBubbleMenu(editor.state, editor.isEditable)) return
-          setBubbleFlip(false)
-          editor.view.dispatch(editor.state.tr.setMeta(
-            BUBBLE_MENU_KEY,
-            bubbleMenuVisible ? 'updatePosition' : 'show',
-          ))
-        })
-        return
-      }
-      if (
-        !editor ||
-        !shouldShowBubbleMenu(editor.state, editor.isEditable)
-      ) {
-        return
-      }
-      editor.view.dispatch(editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'show'))
-    }
-    const handleBubblePointerCancel = (): void => {
-      bubblePointerDown = false
-    }
-    const handleBubbleWindowBlur = (): void => {
-      bubblePointerDown = false
-      bubbleShiftDown = false
-    }
-    const handleBubbleKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Shift') {
-        // Any key without the modifier proves Shift is up, even when its
-        // keyup was missed.
-        if (bubbleShiftDown && !event.shiftKey) bubbleShiftDown = false
-        return
-      }
-      if (bubbleShiftDown) return
-      // Typing a capital letter in the toolbar's own link field must not hide
-      // the toolbar that holds the field.
-      const target = event.target
-      if (target instanceof globalThis.Node && toolbarElement?.contains(target)) {
-        return
-      }
-      bubbleShiftDown = true
-      bubbleMenuController.hide()
-    }
-    const handleBubbleKeyUp = (event: KeyboardEvent): void => {
-      if (!bubbleShiftDown || event.shiftKey) return
-      bubbleShiftDown = false
-      if (!editor || bubblePointerDown) return
-      if (crossEditorSelectionRange()) {
-        showBubbleForAnchor()
-        return
-      }
-      // Every editor on the page hears this key. Require focus so only the
-      // editor that owns the selection shows its toolbar.
-      if (
-        bubbleMenuVisible ||
-        !shouldShowBubbleMenu(
-          editor.state,
-          editor.isEditable,
-          editor.view,
-          toolbarElement ?? undefined,
-        )
-      ) {
-        return
-      }
-      editor.view.dispatch(editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'show'))
-    }
-    function setBubbleFlip(allowed: boolean): void {
-      if (!editor || bubbleFlipAllowed === allowed) return
-      bubbleFlipAllowed = allowed
-      editor.view.dispatch(
-        editor.state.tr.setMeta(BUBBLE_MENU_KEY, {
-          type: 'updateOptions',
-          options: { options: { flip: allowed ? {} : false } },
-        }),
-      )
-    }
-    const repositionCrossEditorBubbleMenu = (): void => {
-      // A visible toolbar follows the same selection while it grows into a
-      // neighboring editor. ProseMirror gets no transaction for that part, so
-      // ask the bubble menu to recompute against the DOM range.
-      if (!editor) return
-      if (!crossEditorSelectionRect()) {
-        if (bubbleMenuVisible) setBubbleFlip(true)
-        return
-      }
-      setBubbleFlip(false)
-      if (!bubbleMenuVisible) return
-      if (!shouldShowBubbleMenu(editor.state, editor.isEditable)) return
-      editor.view.dispatch(editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'updatePosition'))
-    }
-    const showBubbleForAnchor = (): void => {
-      if (!editor || !crossEditorSelectionRect()) return
-      if (!shouldShowBubbleMenu(editor.state, editor.isEditable)) return
-      setBubbleFlip(false)
-      editor.view.dispatch(editor.state.tr.setMeta(
-        BUBBLE_MENU_KEY,
-        bubbleMenuVisible ? 'updatePosition' : 'show',
-      ))
-    }
-    document.addEventListener('pointerdown', handleBubblePointerDown, true)
-    document.addEventListener('planrs-show-bubble-menu', showBubbleForAnchor)
-    document.addEventListener('pointerup', handleBubblePointerUp, true)
-    document.addEventListener('pointercancel', handleBubblePointerCancel, true)
-    document.addEventListener('keydown', handleBubbleKeyDown, true)
-    document.addEventListener('keyup', handleBubbleKeyUp, true)
     document.addEventListener('selectionchange', syncNativeSelectionToView)
-    document.addEventListener(
-      'selectionchange',
-      repositionCrossEditorBubbleMenu,
-    )
-    // The page bridge blocks ProseMirror's selection reader for a range that
-    // ends inside an opaque section. The floating toolbar still follows the
-    // whole DOM selection through this forwarded event.
-    document.addEventListener(
-      'planrs-bridge-selectionchange',
-      repositionCrossEditorBubbleMenu,
-    )
-    window.addEventListener('blur', handleBubbleWindowBlur)
-    editorElement.addEventListener('pointerdown', recordAtomPointerDown)
-    editorElement.addEventListener('click', openLink)
-    // FR-LINK-046: the layout popup beside a link the mouse is over; typing,
-    // pasting, scrolling, and Escape put it away.
-    editorElement.addEventListener('pointermove', trackEditorPointer)
-    editorElement.addEventListener('pointerdown', trackEditorPointer)
-    editorElement.addEventListener('pointerover', enterLink)
-    editorElement.addEventListener('pointerout', leaveLink)
-    editorElement.addEventListener('pointerdown', hideLinkPopup)
-    // FR-LINK-051: a finger held on a link opens its action sheet.
-    const stopLinkHold = watchLongPress(editorElement, {
-      accept: heldLink,
-      onLongPress: (anchor) => {
-        const href = linkHref(anchor.getAttribute('href'))
-        if (href) linkSheet = { anchor, href }
-      },
-    })
-    editorElement.addEventListener('keydown', suppressLinkPopupAfterEdit)
-    editorElement.addEventListener('paste', suppressLinkPopupAfterEdit)
-    window.addEventListener('scroll', hideLinkPopup, true)
-    editorElement.addEventListener('planrs-edit-reference', editReference)
-    editorElement.addEventListener('planrs-select-all', selectAllContent)
-    editorElement.addEventListener(PLACE_CARET_EVENT, placeCaret)
-    // ProseMirror reads what the composition left in a microtask after its
-    // end; an edit it left pending is reported after that.
-    const endComposition = () => {
-      queueMicrotask(() => {
-        if (editPending && editor) reportEdit(editor)
-      })
-    }
-    editorElement.addEventListener('compositionend', endComposition)
+    host.addEventListener('pointerdown', recordAtomPointerDown)
+    host.addEventListener('click', openLink)
+    host.addEventListener('planrs-select-all', selectAllContent)
+    host.addEventListener(PLACE_CARET_EVENT, placeCaret)
     // DR-0026: this editor's history also holds the page's block list, so an
     // action that changes text and blocks is one step to undo and to redo.
     if (flowMode && collaboration) {
@@ -6680,10 +6909,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       copy: ({ cut, data }) => copySelectionToClipboard(clipboardView, data, cut),
       paste: (request) => pasteFromClipboard(clipboardView, request),
     })
-    editorElement.addEventListener(
-      'planrs-focus-section',
-      focusSectionListener,
-    )
+    host.addEventListener('planrs-focus-section', focusSectionListener)
     ready = true
     if (editor) onselectionhandle?.(selectionHandle(editor.view))
     reportReferences()
@@ -6702,57 +6928,30 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       ready = false
       colorOpen = false
       alignOpen = false
+      linkOpen = false
       bubblePointerDown = false
       bubbleShiftDown = false
+      bubblePluginAttached = false
+      bubbleMenuVisible = false
+      pendingBubbleShow = null
       commandUndo = null
-      unregisterBubbleMenu()
-      document.removeEventListener('pointerdown', handleBubblePointerDown, true)
-      document.removeEventListener('planrs-show-bubble-menu', showBubbleForAnchor)
-      document.removeEventListener('pointerup', handleBubblePointerUp, true)
-      document.removeEventListener(
-        'pointercancel',
-        handleBubblePointerCancel,
-        true,
-      )
-      document.removeEventListener('keydown', handleBubbleKeyDown, true)
-      document.removeEventListener('keyup', handleBubbleKeyUp, true)
+      appliedDoc = null
+      lastReferenceIds = ''
+      lastSectionReferenceKeys = new Map()
       document.removeEventListener('selectionchange', syncNativeSelectionToView)
-      document.removeEventListener(
-        'selectionchange',
-        repositionCrossEditorBubbleMenu,
-      )
-      document.removeEventListener(
-        'planrs-bridge-selectionchange',
-        repositionCrossEditorBubbleMenu,
-      )
-      window.removeEventListener('blur', handleBubbleWindowBlur)
-      editorElement?.removeEventListener('pointerdown', recordAtomPointerDown)
-      editorElement?.removeEventListener('click', openLink)
-      editorElement?.removeEventListener('pointermove', trackEditorPointer)
-      editorElement?.removeEventListener('pointerdown', trackEditorPointer)
-      editorElement?.removeEventListener('pointerover', enterLink)
-      editorElement?.removeEventListener('pointerout', leaveLink)
-      editorElement?.removeEventListener('pointerdown', hideLinkPopup)
-      stopLinkHold()
-      editorElement?.removeEventListener('keydown', suppressLinkPopupAfterEdit)
-      editorElement?.removeEventListener('paste', suppressLinkPopupAfterEdit)
-      window.removeEventListener('scroll', hideLinkPopup, true)
+      host.removeEventListener('pointerdown', recordAtomPointerDown)
+      host.removeEventListener('click', openLink)
       hideLinkPopup()
       linkPopupSuppressedAt = null
       lastEditorPointer = null
-      editorElement?.removeEventListener('planrs-edit-reference', editReference)
-      editorElement?.removeEventListener('planrs-select-all', selectAllContent)
-      editorElement?.removeEventListener(PLACE_CARET_EVENT, placeCaret)
-      editorElement?.removeEventListener('compositionend', endComposition)
+      host.removeEventListener('planrs-select-all', selectAllContent)
+      host.removeEventListener(PLACE_CARET_EVENT, placeCaret)
       editPending = false
       releaseClipboard()
-      editorElement?.removeEventListener(
-        'planrs-focus-section',
-        focusSectionListener,
-      )
+      host.removeEventListener('planrs-focus-section', focusSectionListener)
       sharedText?.unobserveDeep(checkSharedText)
       if (boundUnit) collaboration?.doc.off('beforeObserverCalls', watchBoundUnit)
-      if (flowMode && editor && !schemaBlocked) {
+      if (writable && flowMode && editor && !schemaBlocked) {
         onFlowBlur?.(serializeFlowSections(editor.state.doc))
       }
       onselectionhandle?.(null)
@@ -6760,150 +6959,263 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       editor?.destroy()
       editor = null
     }
-  })
+  }
 
   $effect(() => {
-    if (!ready || !editor) return
-    // FR-EDITOR-048: text the schema cannot represent stays uneditable
-    // whatever `readOnly` says.
-    editor.setEditable(!locked)
-    if (flowMode) {
-      // Heading level controls live outside the NodeView content DOM, so an
-      // editable change does not re-render them. Hide them with the editor.
-      for (const menu of editor.view.dom.querySelectorAll<HTMLElement>(
-        '.heading-level-menu',
-      )) {
-        menu.hidden =
-          locked || menu.closest('.flow-heading') === null
-      }
+    if (!readOnly && !writableSession) {
+      writableSession = true
     }
-    // A read-only ProseMirror view is contenteditable=false and therefore not
-    // focusable by default. Focus is what lets the awareness cursor plugin
-    // publish the local selection, so keep read-only editors in the tab order.
-    if (locked) editor.view.dom.setAttribute('tabindex', '0')
-    else editor.view.dom.removeAttribute('tabindex')
   })
 
   $effect(() => {
-    if (flowMode) {
-      const next = flowSections ?? []
-      if (!ready || !editor) return
-      const yBound = editorIsYBound()
-      if (yBound) pendingFlowValue = null
-      const current = currentFlowSections()
-      if (flowRevision !== lastFlowRevision) {
-        lastFlowRevision = flowRevision
-        // An undo made the app's section list authoritative: allow the next
-        // structural update to drop virtual section nodes the command left.
-        allowFlowPrune = true
-        setTimeout(() => {
-          allowFlowPrune = false
-        }, 1000)
-      }
-      if (sameFlowSections(next, current)) {
-        pendingFlowValue = null
-        return
-      }
-      if ((collaboration || yBound) && current.length === 0) {
-        // Wait for the Yjs fragment before applying an App-driven structure.
-        // Writing the seed here races the initial fragment sync and duplicates
-        // or deletes nodes, and the deletion is then persisted.
-        return
-      }
-      if (sectionContext && !sameFlowStructure(next, current)) {
-        pendingFlowValue = null
-        updatePageStructure(next)
-        return
-      }
-      if (collaboration || yBound) {
-        // Values arrive through the Yjs fragment. Only App-driven structural
-        // additions/reorders are written back into the fragment. Never delete
-        // a section node that the map has not seen yet: it may be a remote
-        // insertion whose page_blocks update is still in flight.
-        const incomingIds = new Set(next.map((section) => section.id))
-        const extra = current.filter(
-          (section) => !incomingIds.has(section.id),
+    const host = editorElement
+    const writable = writableSession
+    if (!host) return
+    return untrack(() => mountEditor(host, writable))
+  })
+
+  $effect(() => {
+    const shouldAttach = ready && mountToolbar && toolbarElement !== null
+    const element = toolbarElement
+    if (!shouldAttach || !element) return
+    return untrack(() => attachBubbleMenu(element))
+  })
+
+  $effect(() => {
+    if (!ready || !editorElement || locked) return
+    const host = editorElement
+    return untrack(() => {
+      host.addEventListener('pointerdown', handleLazyBubblePointerDown, true)
+      document.addEventListener('planrs-show-bubble-menu', showBubbleForAnchor)
+      // FR-LINK-046: the layout popup beside a link the mouse is over; typing,
+      // pasting, scrolling, and Escape put it away.
+      host.addEventListener('pointermove', trackEditorPointer)
+      host.addEventListener('pointerdown', trackEditorPointer)
+      host.addEventListener('pointerover', enterLink)
+      host.addEventListener('pointerout', leaveLink)
+      host.addEventListener('pointerdown', hideLinkPopup)
+      // FR-LINK-051: a finger held on a link opens its action sheet.
+      const stopLinkHold = watchLongPress(host, {
+        accept: heldLink,
+        onLongPress: (anchor) => {
+          const href = linkHref(anchor.getAttribute('href'))
+          if (href) linkSheet = { anchor, href }
+        },
+      })
+      host.addEventListener('keydown', suppressLinkPopupAfterEdit)
+      host.addEventListener('paste', suppressLinkPopupAfterEdit)
+      host.addEventListener('planrs-edit-reference', editReference)
+      host.addEventListener('compositionend', endComposition)
+      return () => {
+        host.removeEventListener(
+          'pointerdown',
+          handleLazyBubblePointerDown,
+          true,
         )
-        if (extra.length > 0) {
-          // A remote insertion may reach the fragment before its page_blocks
-          // entry. Keep unknown non-empty nodes until the app says the list is
-          // authoritative, but always drop unknown empty nodes: an undo can
-          // leave them behind as blank space, and the next sync recreates any
-          // legitimate remote section that is still in the page list.
-          const pruneIds = new Set(
-            extra
-              .filter(
-                (section) =>
-                  allowFlowPrune ||
-                  (section.type !== 'widget' &&
-                    flowSectionValueEmpty(section)),
-              )
-              .map((section) => section.id),
+        document.removeEventListener(
+          'planrs-show-bubble-menu',
+          showBubbleForAnchor,
+        )
+        host.removeEventListener('pointermove', trackEditorPointer)
+        host.removeEventListener('pointerdown', trackEditorPointer)
+        host.removeEventListener('pointerover', enterLink)
+        host.removeEventListener('pointerout', leaveLink)
+        host.removeEventListener('pointerdown', hideLinkPopup)
+        stopLinkHold()
+        host.removeEventListener('keydown', suppressLinkPopupAfterEdit)
+        host.removeEventListener('paste', suppressLinkPopupAfterEdit)
+        host.removeEventListener('planrs-edit-reference', editReference)
+        host.removeEventListener('compositionend', endComposition)
+      }
+    })
+  })
+
+  $effect(() => {
+    if (!linkPopup) return
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') hideLinkPopup()
+    }
+    document.addEventListener('keydown', handleEscape)
+    window.addEventListener('scroll', hideLinkPopup, true)
+    return () => {
+      document.removeEventListener('keydown', handleEscape)
+      window.removeEventListener('scroll', hideLinkPopup, true)
+    }
+  })
+
+  $effect(() => {
+    if (!locked) return
+    untrack(() => {
+      toolbarRequested = false
+      colorOpen = false
+      alignOpen = false
+      linkOpen = false
+      hideLinkPopup()
+      linkSheet = null
+      if (referenceOpen) closeReferencePicker()
+      if (mentionOpen) closeMentionPicker()
+      if (slashOpen) closeSlashPicker()
+    })
+  })
+
+  $effect(() => {
+    const isReady = ready
+    const isLocked = locked
+    const isFlow = flowMode
+    if (!isReady || !editor) return
+    untrack(() => {
+      if (!editor) return
+      // FR-EDITOR-048: text the schema cannot represent stays uneditable
+      // whatever `readOnly` says.
+      editor.setEditable(!isLocked)
+      if (isFlow) {
+        // Heading level controls live outside the NodeView content DOM, so an
+        // editable change does not re-render them. Hide them with the editor.
+        for (const menu of editor.view.dom.querySelectorAll<HTMLElement>(
+          '.heading-level-menu',
+        )) {
+          menu.hidden =
+            isLocked || menu.closest('.flow-heading') === null
+        }
+      }
+      // A read-only ProseMirror view is contenteditable=false and therefore not
+      // focusable by default. Focus is what lets the awareness cursor plugin
+      // publish the local selection, so keep read-only editors in the tab order.
+      if (isLocked) editor.view.dom.setAttribute('tabindex', '0')
+      else editor.view.dom.removeAttribute('tabindex')
+    })
+  })
+
+  $effect(() => {
+    const isFlow = flowMode
+    const isReady = ready
+    const collab = collaboration
+    if (isFlow) {
+      const next = flowSections ?? []
+      const currentRevision = flowRevision
+      if (!isReady || !editor) return
+      untrack(() => {
+        if (!editor) return
+        const yBound = editorIsYBound()
+        if (yBound) pendingFlowValue = null
+        const current = currentFlowSections()
+        if (currentRevision !== lastFlowRevision) {
+          lastFlowRevision = currentRevision
+          // An undo made the app's section list authoritative: allow the next
+          // structural update to drop virtual section nodes the command left.
+          allowFlowPrune = true
+          setTimeout(() => {
+            allowFlowPrune = false
+          }, 1000)
+        }
+        if (sameFlowSections(next, current)) {
+          pendingFlowValue = null
+          return
+        }
+        if ((collab || yBound) && current.length === 0) {
+          // Wait for the Yjs fragment before applying an App-driven structure.
+          // Writing the seed here races the initial fragment sync and duplicates
+          // or deletes nodes, and the deletion is then persisted.
+          return
+        }
+        if (sectionContext && !sameFlowStructure(next, current)) {
+          pendingFlowValue = null
+          updatePageStructure(next)
+          return
+        }
+        if (collab || yBound) {
+          // Values arrive through the Yjs fragment. Only App-driven structural
+          // additions/reorders are written back into the fragment. Never delete
+          // a section node that the map has not seen yet: it may be a remote
+          // insertion whose page_blocks update is still in flight.
+          const incomingIds = new Set(next.map((section) => section.id))
+          const extra = current.filter(
+            (section) => !incomingIds.has(section.id),
           )
-          if (pruneIds.size === 0) return
-          allowFlowPrune = false
-          if (pruneFlowSections(pruneIds)) {
-            lastFlowSignature = JSON.stringify(
-              serializeFlowSections(editor.state.doc),
+          if (extra.length > 0) {
+            // A remote insertion may reach the fragment before its page_blocks
+            // entry. Keep unknown non-empty nodes until the app says the list is
+            // authoritative, but always drop unknown empty nodes: an undo can
+            // leave them behind as blank space, and the next sync recreates any
+            // legitimate remote section that is still in the page list.
+            const pruneIds = new Set(
+              extra
+                .filter(
+                  (section) =>
+                    allowFlowPrune ||
+                    (section.type !== 'widget' &&
+                      flowSectionValueEmpty(section)),
+                )
+                .map((section) => section.id),
             )
-            reportReferences()
-            return
+            if (pruneIds.size === 0) return
+            allowFlowPrune = false
+            if (pruneFlowSections(pruneIds)) {
+              lastFlowSignature = JSON.stringify(
+                serializeFlowSections(editor.state.doc),
+              )
+              reportReferences()
+              return
+            }
           }
+          if (!sameFlowStructure(next, current)) {
+            // Never rebuild a live fragment from page_blocks values. Preserve
+            // every existing section's content and apply structure only.
+            if (yBound) updatePageStructure(next)
+            else setFlowContent(next)
+          }
+          return
         }
-        if (!sameFlowStructure(next, current)) {
-          // Never rebuild a live fragment from page_blocks values. Preserve
-          // every existing section's content and apply structure only.
-          if (yBound) updatePageStructure(next)
-          else setFlowContent(next)
+        // Hold external value updates while focused for the same keyboard-resize
+        // reason as the single-section path.
+        if (editor.isFocused) {
+          pendingFlowValue = next
+          return
         }
-        return
-      }
-      // Hold external value updates while focused for the same keyboard-resize
-      // reason as the single-section path.
-      if (editor.isFocused) {
-        pendingFlowValue = next
-        return
-      }
-      pendingFlowValue = null
-      setFlowContent(next)
+        pendingFlowValue = null
+        setFlowContent(next)
+      })
       return
     }
-    if (collaboration || editorIsYBound()) return
-    if (doc) {
-      // FR-SECTION-079: a view follows its source block's text.
-      const nextDoc = doc
-      if (!ready || !editor || nextDoc === appliedDoc) return
-      appliedDoc = nextDoc
+    const nextDocProp = doc
+    const nextValueProp = value
+    if (!isReady || !editor || collab) return
+    untrack(() => {
+      if (!editor || editorIsYBound()) return
+      if (nextDocProp) {
+        // FR-SECTION-079: a view follows its source block's text.
+        if (nextDocProp === appliedDoc) return
+        appliedDoc = nextDocProp
+        syncing = true
+        editor.chain().setMeta('addToHistory', false)
+          .setContent(nextDocProp, { emitUpdate: false }).run()
+        syncing = false
+        reportReferences()
+        return
+      }
+      // Showing `value` again: a later `doc` must be applied even if it is the
+      // one shown before.
+      appliedDoc = null
+      const next = normalizeRichText(nextValueProp)
+      if (next === editor.getHTML()) {
+        pendingExternalValue = null
+        return
+      }
+      // Android fires a viewport resize while the keyboard opens. Rewriting the
+      // document during that resize makes the browser collapse the caret to the
+      // start, so hold external value updates until the editor loses focus.
+      // Collaboration carries live remote edits for the editors that need them.
+      if (editor.isFocused) {
+        pendingExternalValue = next
+        return
+      }
+      pendingExternalValue = null
       syncing = true
       editor.chain().setMeta('addToHistory', false)
-        .setContent(nextDoc, { emitUpdate: false }).run()
+        .setContent(next, { emitUpdate: false }).run()
       syncing = false
       reportReferences()
-      return
-    }
-    // Showing `value` again: a later `doc` must be applied even if it is the
-    // one shown before.
-    appliedDoc = null
-    const next = normalizeRichText(value)
-    if (!ready || !editor) return
-    if (next === editor.getHTML()) {
-      pendingExternalValue = null
-      return
-    }
-    // Android fires a viewport resize while the keyboard opens. Rewriting the
-    // document during that resize makes the browser collapse the caret to the
-    // start, so hold external value updates until the editor loses focus.
-    // Collaboration carries live remote edits for the editors that need them.
-    if (editor.isFocused) {
-      pendingExternalValue = next
-      return
-    }
-    pendingExternalValue = null
-    syncing = true
-    editor.chain().setMeta('addToHistory', false)
-      .setContent(next, { emitUpdate: false }).run()
-    syncing = false
-    reportReferences()
+    })
   })
 
   $effect(() => {
@@ -6963,41 +7275,40 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   })
 
   function handleRootFocusOut(event: FocusEvent): void {
+    if (isLocked()) return
     const next = event.relatedTarget
     if (next instanceof Element && rootElement?.contains(next)) return
     if (next instanceof Element && toolbarElement?.contains(next)) return
     // The floating toolbar lives on document.body, which defeats the bubble
     // menu extension's own blur handling. Hide it explicitly when focus leaves
     // the editor, otherwise the previous checklist entry keeps its toolbar.
-    if (editor) {
+    if (editor && bubblePluginAttached && bubbleMenuVisible) {
       editor.view.dispatch(
         editor.state.tr.setMeta(BUBBLE_MENU_KEY, 'hide'),
       )
     }
-    colorOpen = false
-    alignOpen = false
-    linkOpen = false
+    if (colorOpen) colorOpen = false
+    if (alignOpen) alignOpen = false
+    if (linkOpen) linkOpen = false
     if (referenceOpen) closeReferencePicker()
     if (mentionOpen) closeMentionPicker()
     if (slashOpen) closeSlashPicker()
+    scheduleToolbarRelease()
   }
 
   $effect(() => {
     referenceValues
     users
-    syncReferenceLabels()
-    decorateReferenceLabels()
-    decorateUserMentionLabels()
+    if (!ready || !editor) return
+    untrack(() => {
+      syncReferenceLabels()
+      decorateReferenceLabels()
+      decorateUserMentionLabels()
+    })
   })
 </script>
 
-<svelte:document
-  onkeydown={(event) => {
-    if (event.key === 'Escape' && linkPopup) hideLinkPopup()
-  }}
-/>
-
-{#if linkPopup}
+{#if !locked && linkPopup}
   <!-- FR-LINK-046, FR-LINK-047, FR-EDITOR-063: URL preview, copying, editing,
        and unlinking the link, plus layout choices when it can become a card.
        It keeps the editor's focus and selection, and stays while the pointer
@@ -7048,7 +7359,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   </div>
 {/if}
 
-{#if linkSheet}
+{#if !locked && linkSheet}
   {@const sheet = linkSheet}
   <LinkActionSheet
     title={linkHost(sheet.href)}
@@ -7068,6 +7379,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   bind:this={rootElement}
   onfocusout={handleRootFocusOut}
 >
+  {#if mountToolbar}
   <div
     class="rich-text-toolbar"
     role="toolbar"
@@ -7450,6 +7762,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       ↷
     </button>
   </div>
+  {/if}
   <div class="rich-text-editor" bind:this={editorElement}></div>
   {#if schemaBlocked}
     <!-- FR-EDITOR-048: the notice closes after a few seconds; this stays. -->
@@ -7459,7 +7772,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         : 'Read only: this text cannot be edited as it is now. Reload to continue.'}
     </p>
   {/if}
-  {#if referenceOpen && referenceAnchor}
+  {#if !locked && referenceOpen && referenceAnchor}
     <ReferencePicker
       editing={referenceEditing}
       stage={referenceStage}
@@ -7487,7 +7800,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         void insertReference(referenceDoc!, row.section, row.property)}
     />
   {/if}
-  {#if mentionOpen}
+  {#if !locked && mentionOpen}
     <div
       class="mention-picker"
       bind:this={mentionPickerElement}
@@ -7581,7 +7894,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       {/if}
     </div>
   {/if}
-  {#if slashOpen}
+  {#if !locked && slashOpen}
     <div
       class="slash-picker"
       bind:this={slashPickerElement}

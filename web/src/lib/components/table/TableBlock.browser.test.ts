@@ -574,4 +574,137 @@ describe('TableBlock layout', () => {
 
     host.remove()
   })
+
+  // FR-TABLE-099
+  it('defers rendering only for rows past row 30 while keeping focus, editing, keyboard reachability, and fallback intact', async () => {
+    const host = document.createElement('div')
+    host.style.boxSizing = 'border-box'
+    host.style.width = '360px'
+    host.style.paddingRight = '40px'
+    document.body.append(host)
+    const noop = () => {}
+    const rows = Array.from({ length: 40 }, () => ({ $ref: newDocumentId() }))
+    const config: TableSectionConfig = {
+      columns: [
+        { id: newColumnId(), name: 'Name', type: 'string' },
+        { id: newColumnId(), name: 'Status', type: 'string' },
+      ],
+      rows,
+      cells: {},
+    }
+
+    render(
+      TableBlockHarness,
+      {
+        config,
+        pageCanWrite: true,
+        dragEnabled: true,
+        withTools: true,
+        columnDrag: null,
+        columnDrop: null,
+        rowDrag: null,
+        rowDrop: null,
+        onColumnDragStart: noop,
+        onColumnDragEnd: noop,
+        onColumnDragOver: noop,
+        onColumnDrop: noop,
+        onRowDragStart: noop,
+        onRowDragEnd: noop,
+        onRowDragOver: noop,
+        onRowDrop: noop,
+        onAddRow: noop,
+      },
+      { baseElement: host },
+    )
+
+    const bodyRows = [...host.querySelectorAll<HTMLTableRowElement>('tbody > tr')]
+    expect(bodyRows).toHaveLength(40)
+
+    // First 30 rows stay completely untouched above the initial fold.
+    for (let index = 0; index < 30; index += 1) {
+      expect(
+        getComputedStyle(bodyRows[index] as HTMLTableRowElement)
+          .contentVisibility,
+      ).toBe('visible')
+    }
+
+    // Rows past row 30 use content-visibility: auto paired with intrinsic block size.
+    const row31 = bodyRows[30] as HTMLTableRowElement
+    const row35 = bodyRows[34] as HTMLTableRowElement
+    expect(getComputedStyle(row31).contentVisibility).toBe('auto')
+    expect(getComputedStyle(row31).containIntrinsicBlockSize).toBe('auto 34px')
+    expect(getComputedStyle(row35).contentVisibility).toBe('auto')
+
+    // Sequential keyboard reachability across the row-30/31 boundary and into row 35.
+    const attachCell = (row: HTMLTableRowElement) => {
+      const td = row.querySelector<HTMLElement>('td:not(.table-tools-cell)')
+      if (!td) throw new Error('missing table cell td')
+      const cell = document.createElement('div')
+      cell.className = 'table-cell'
+      cell.tabIndex = 0
+      cell.textContent = td.textContent
+      td.replaceChildren(cell)
+      return cell
+    }
+    const cell30 = attachCell(bodyRows[29] as HTMLTableRowElement)
+    const cell31 = attachCell(row31)
+    const cell35 = attachCell(row35)
+
+    cell30.focus()
+    expect(document.activeElement).toBe(cell30)
+    cell31.focus()
+    expect(document.activeElement).toBe(cell31)
+    expect(getComputedStyle(row31).contentVisibility).toBe('visible')
+
+    // Editing a cell in a far-below-the-fold row keeps it rendered immediately.
+    cell31.blur()
+    expect(getComputedStyle(row31).contentVisibility).toBe('auto')
+    cell35.classList.add('is-editing')
+    expect(getComputedStyle(row35).contentVisibility).toBe('visible')
+    cell35.classList.remove('is-editing')
+    expect(getComputedStyle(row35).contentVisibility).toBe('auto')
+
+    // Verify a row-35 outside drag handle remains unclipped in Chromium when
+    // scrolled into view on a desktop-style gutter (the browser test runner
+    // emulates coarse touch, so give the wrapper explicit gutter room).
+    const wrapEl = host.querySelector<HTMLElement>('.data-table-wrap')
+    if (!wrapEl) throw new Error('missing table wrap')
+    wrapEl.style.width = 'calc(100% + 27px)'
+    wrapEl.style.paddingRight = '27px'
+    const tools35 = row35.querySelector<HTMLElement>('td.table-tools-cell')
+    if (!tools35) throw new Error('missing row 35 tools cell')
+    const grip35 = document.createElement('button')
+    grip35.className = 'table-row-drag table-row-drag-outside'
+    grip35.style.display = 'grid'
+    grip35.style.opacity = '1'
+    tools35.append(grip35)
+    row35.scrollIntoView({ block: 'center' })
+    const gripRect = grip35.getBoundingClientRect()
+    expect(gripRect.width).toBeGreaterThan(0)
+    expect(
+      document.elementFromPoint(
+        gripRect.left + gripRect.width / 2,
+        gripRect.top + gripRect.height / 2,
+      ),
+    ).toBe(grip35)
+
+    // Verify the @supports not (content-visibility: auto) fallback rule exists.
+    const fallbackRule = [...document.styleSheets]
+      .flatMap((sheet) => [...sheet.cssRules])
+      .filter(
+        (rule): rule is CSSSupportsRule =>
+          rule instanceof CSSSupportsRule &&
+          rule.conditionText.includes('not') &&
+          rule.conditionText.includes('content-visibility: auto'),
+      )
+      .flatMap((rule) => [...rule.cssRules])
+      .find(
+        (rule): rule is CSSStyleRule =>
+          rule instanceof CSSStyleRule &&
+          /nth-child\(n\s*\+\s*31\)/.test(rule.selectorText),
+      )
+    expect(fallbackRule?.style.contain).toBe('layout style')
+
+    host.remove()
+  })
 })

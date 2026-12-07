@@ -153,6 +153,10 @@
   color: var(--bad);
 }
 
+.notice-item[data-tone="info"] .notice-icon {
+  color: var(--accent);
+}
+
 .notice-message {
   flex: 1;
   min-width: 0;
@@ -182,6 +186,24 @@
   font-variant-numeric: tabular-nums;
   line-height: 18px;
   vertical-align: 1px;
+}
+
+.notice-action {
+  flex: none;
+  align-self: center;
+  padding: 3px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.notice-action:hover {
+  filter: brightness(1.08);
 }
 
 .notice-dismiss.icon-button {

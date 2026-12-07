@@ -812,6 +812,19 @@ style panel for the selection, and zoom controls in a corner.
 - **NFR-CANVAS-001** A drag, resize, or run of arrow keys shall write each
   changed document once, when the gesture ends, and shall never write a value
   that did not change.
+- **NFR-CANVAS-002** During continuous pointer movement over or across the
+  canvas, the canvas shall coalesce pointer-move updates to at most one
+  animation frame per display refresh and shall flush any pending pointer-move
+  position synchronously on pointer release or cancellation so fast gestures
+  never lose their final coordinates.
+- **NFR-CANVAS-003** During continuous pointer movement over or across the
+  canvas, the canvas shall reuse cached drawing-surface bounds (refreshing at
+  gesture start and invalidating on scroll, resize, or full-screen transitions)
+  instead of re-measuring layout bounds on every move, and shall contain
+  drawing-surface layout and paint without clipping canvas controls.
+- **NFR-CANVAS-004** When canvas state updates during a drag or edit, arrow
+  routes whose endpoint geometry, anchors, and waypoints have not changed shall
+  reuse their cached route without serializing arrow dependencies.
 
 ## Out of scope
 
@@ -1040,6 +1053,19 @@ style panel for the selection, and zoom controls in a corner.
   covers the window.
 - `NFR-CANVAS-001` — `CanvasBlock.test.ts` asserts one change request per drag
   and per run of arrow keys.
+- `NFR-CANVAS-002` — `CanvasBlock.test.ts` coalesces rapid `pointermove` bursts
+  within one animation frame to a single frame update using the latest
+  coordinates and flushes pending coordinates synchronously on `pointerup`
+  before `requestAnimationFrame` fires; `CanvasBlock.browser.test.ts` verifies
+  fast drags commit exact final coordinates in Chromium.
+- `NFR-CANVAS-003` — `CanvasBlock.test.ts` asserts `surface.getBoundingClientRect()`
+  is cached across continuous `pointermove` events, refreshed on `pointerdown`,
+  and invalidated on capturing `scroll`; `CanvasBlock.browser.test.ts` verifies
+  `.canvas-surface` applies `contain: layout style paint` without clipping
+  floating toolbar, menu, or property panel controls.
+- `NFR-CANVAS-004` — `CanvasBlock.test.ts` verifies dragging an unrelated shape
+  reuses cached arrow routes without `JSON.stringify` allocations while still
+  rerouting arrows attached to a moved shape.
 - `FR-CANVAS-173` — `CanvasBlock.test.ts` ("block objects") offers the Insert
   button with key 8 and the seven kinds to a writer only, asks for a kind at
   the middle of the view, opens the menu with 8, and ignores an 8 typed in a
