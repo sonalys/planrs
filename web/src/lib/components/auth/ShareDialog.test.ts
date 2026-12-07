@@ -285,6 +285,12 @@ describe('ShareDialog', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
     expect(onSave).toHaveBeenCalled()
+    expect(
+      screen.getByRole('button', { name: 'Save changes' }),
+    ).not.toHaveClass('secondary')
+    expect(
+      screen.getByText('Unsaved changes are discarded when you close this dialog.'),
+    ).toBeInTheDocument()
 
     await fireEvent.click(
       screen.getByRole('button', { name: 'Close share dialog' }),

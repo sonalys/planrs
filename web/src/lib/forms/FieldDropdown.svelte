@@ -160,7 +160,6 @@
     font: inherit;
     opacity: 0;
     cursor: pointer;
-    color-scheme: dark;
   }
 
   .field-dropdown-native option {

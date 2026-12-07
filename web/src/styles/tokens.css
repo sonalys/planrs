@@ -1,0 +1,196 @@
+:root {
+  /* 60-30-10 surface hierarchy: --page is the 60% reading canvas; --sidebar,
+     --surface, --bg, and --code form the 30% structural chrome; --accent is
+     the 10% interactive focal colour. */
+  --bg: #f5f5f2;
+  --sidebar: #f7f7f5;
+  --page: #ffffff;
+  --surface: #fafaf8;
+  --text: #37352f;
+  --muted: #676662;
+  --border: #e5e5e1;
+  --border-strong: #c8c8c3;
+  --accent: #1a6fc7;
+  --on-accent: #fff;
+  --accent-soft: rgba(26, 111, 199, 0.1);
+  --hover: rgba(55, 53, 47, 0.06);
+  --code: #efefec;
+  --good: #0f7b4f;
+  --good-bg: #e5f5ec;
+  --warn: #8c580a;
+  --warn-bg: #fdf1d8;
+  --bad: #b42318;
+  --on-bad: #fff;
+  --bad-bg: #fde8e7;
+  --shadow: 0 10px 30px rgba(15, 15, 15, 0.12);
+  --skeleton: rgba(55, 53, 47, 0.1);
+  --skeleton-shine: rgba(255, 255, 255, 0.7);
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-pill: 999px;
+  /* Semantic typography scale (rem, respecting root browser font-size). */
+  --text-2xs: 0.625rem;
+  --text-xs: 0.6875rem;
+  --text-sm: 0.75rem;
+  --text-md: 0.8125rem;
+  --text-base: 0.875rem;
+  --text-body: 0.9375rem;
+  --text-lg: 1rem;
+  --text-xl: 1.125rem;
+  --text-2xl: 1.625rem;
+  --text-3xl: 1.75rem;
+  /* Semantic stacking layers. */
+  --z-sticky: 4;
+  --z-topbar: 5;
+  --z-resizer: 20;
+  --z-toolbar: 25;
+  --z-menu: 30;
+  --z-toc: 32;
+  --z-drawer-backdrop: 35;
+  --z-drawer: 40;
+  --z-menu-mobile: 46;
+  --z-popover: 50;
+  --z-fullscreen: 60;
+  --z-overlay: 70;
+  --z-drag-preview: 1000;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --sans:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  --toc-edge: 0px;
+  --section-gap: 0.3lh;
+  --color-scheme: light;
+  color-scheme: light dark;
+  accent-color: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #171717;
+    --sidebar: #1d1d1d;
+    --page: #252525;
+    --surface: #2b2b29;
+    --text: #e9e9e7;
+    --muted: #a1a19e;
+    --border: #363633;
+    --border-strong: #52524e;
+    --accent: #6ea8ff;
+    --on-accent: #0b1f3a;
+    --accent-soft: rgba(110, 168, 255, 0.14);
+    --hover: rgba(255, 255, 255, 0.06);
+    --code: #2f2f2d;
+    --good: #7cd8a7;
+    --good-bg: #123226;
+    --warn: #f0c374;
+    --warn-bg: #35290f;
+    --bad: #ff9b91;
+    --on-bad: #3a0d08;
+    --bad-bg: #3a1511;
+    --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    --skeleton: rgba(255, 255, 255, 0.08);
+    --skeleton-shine: rgba(255, 255, 255, 0.14);
+    --color-scheme: dark;
+  }
+}
+
+/* Reflect explicit <meta name="color-scheme"> overrides in CSS (FR-ASSISTIVE-016).
+   Author CSS overrides the meta presentational hint, so map it back explicitly. */
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+  --color-scheme: dark;
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+  --color-scheme: light;
+  --shadow: 0 10px 30px rgba(15, 15, 15, 0.12);
+}
+
+@supports (color: light-dark(white, black)) {
+  :root {
+    --bg: light-dark(#f5f5f2, #171717);
+    --sidebar: light-dark(#f7f7f5, #1d1d1d);
+    --page: light-dark(#ffffff, #252525);
+    --surface: light-dark(#fafaf8, #2b2b29);
+    --text: light-dark(#37352f, #e9e9e7);
+    --muted: light-dark(#676662, #a1a19e);
+    --border: light-dark(#e5e5e1, #363633);
+    --border-strong: light-dark(#c8c8c3, #52524e);
+    --accent: light-dark(#1a6fc7, #6ea8ff);
+    --on-accent: light-dark(#fff, #0b1f3a);
+    --accent-soft: light-dark(
+      rgba(26, 111, 199, 0.1),
+      rgba(110, 168, 255, 0.14)
+    );
+    --hover: light-dark(rgba(55, 53, 47, 0.06), rgba(255, 255, 255, 0.06));
+    --code: light-dark(#efefec, #2f2f2d);
+    --good: light-dark(#0f7b4f, #7cd8a7);
+    --good-bg: light-dark(#e5f5ec, #123226);
+    --warn: light-dark(#8c580a, #f0c374);
+    --warn-bg: light-dark(#fdf1d8, #35290f);
+    --bad: light-dark(#b42318, #ff9b91);
+    --on-bad: light-dark(#fff, #3a0d08);
+    --bad-bg: light-dark(#fde8e7, #3a1511);
+    --skeleton: light-dark(rgba(55, 53, 47, 0.1), rgba(255, 255, 255, 0.08));
+    --skeleton-shine: light-dark(
+      rgba(255, 255, 255, 0.7),
+      rgba(255, 255, 255, 0.14)
+    );
+  }
+}
+
+/* Fallback for browsers with :has() but without light-dark(). */
+@supports not (color: light-dark(white, black)) {
+  :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+    --bg: #171717;
+    --sidebar: #1d1d1d;
+    --page: #252525;
+    --surface: #2b2b29;
+    --text: #e9e9e7;
+    --muted: #a1a19e;
+    --border: #363633;
+    --border-strong: #52524e;
+    --accent: #6ea8ff;
+    --on-accent: #0b1f3a;
+    --accent-soft: rgba(110, 168, 255, 0.14);
+    --hover: rgba(255, 255, 255, 0.06);
+    --code: #2f2f2d;
+    --good: #7cd8a7;
+    --good-bg: #123226;
+    --warn: #f0c374;
+    --warn-bg: #35290f;
+    --bad: #ff9b91;
+    --on-bad: #3a0d08;
+    --bad-bg: #3a1511;
+    --skeleton: rgba(255, 255, 255, 0.08);
+    --skeleton-shine: rgba(255, 255, 255, 0.14);
+  }
+
+  :root:has(> head > meta[name="color-scheme"][content="light"]) {
+    --bg: #f5f5f2;
+    --sidebar: #f7f7f5;
+    --page: #ffffff;
+    --surface: #fafaf8;
+    --text: #37352f;
+    --muted: #676662;
+    --border: #e5e5e1;
+    --border-strong: #c8c8c3;
+    --accent: #1a6fc7;
+    --on-accent: #fff;
+    --accent-soft: rgba(26, 111, 199, 0.1);
+    --hover: rgba(55, 53, 47, 0.06);
+    --code: #efefec;
+    --good: #0f7b4f;
+    --good-bg: #e5f5ec;
+    --warn: #8c580a;
+    --warn-bg: #fdf1d8;
+    --bad: #b42318;
+    --on-bad: #fff;
+    --bad-bg: #fde8e7;
+    --skeleton: rgba(55, 53, 47, 0.1);
+    --skeleton-shine: rgba(255, 255, 255, 0.7);
+  }
+}

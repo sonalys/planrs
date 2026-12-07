@@ -1,0 +1,158 @@
+@media (max-width: 860px) {
+  /* The sidebar is a drawer here, so the page column is the only column;
+     the top bar still lies over the scroller's top (FR-NAV-005). */
+  .app-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: var(--z-drawer);
+    width: min(86vw, 340px);
+    max-height: none;
+    padding: 12px 10px;
+    border-right: 1px solid var(--border);
+    border-bottom: 0;
+    box-shadow: var(--shadow);
+    transform: translateX(-105%);
+    visibility: hidden;
+    transition:
+      transform 180ms ease,
+      visibility 180ms ease;
+  }
+
+  .sidebar.mobile-open {
+    transform: translateX(0);
+    visibility: visible;
+  }
+
+  .workspace-brand {
+    padding-right: 38px;
+  }
+
+  .sidebar-resizer {
+    display: none;
+  }
+
+  .icon-button.mobile-sidebar-toggle,
+  .sidebar-mobile-close {
+    display: grid;
+  }
+
+  .page-list-menu {
+    display: grid;
+  }
+
+  /* The menu is opened from inside the mobile sidebar, so it must stack above
+     the sidebar and its backdrop while staying below drawers and pickers. */
+  .context-menu-backdrop {
+    z-index: calc(var(--z-menu-mobile) - 1);
+  }
+
+  .context-menu {
+    z-index: var(--z-menu-mobile);
+  }
+
+  .sidebar-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: var(--z-drawer-backdrop);
+    padding: 0;
+    border: 0;
+    background: rgba(15, 15, 15, 0.35);
+  }
+
+  /* The page holds still under an open drawer: the sidebar, or the contents
+     (FR-SECTION-105). */
+  .app-shell.sidebar-open .main,
+  .main:has(.page-toc.open) {
+    overflow: hidden;
+  }
+
+  /* Keep the scrollbar's room while a drawer holds the page, so the page
+     does not shift sideways where scrollbars take room. */
+  .main {
+    scrollbar-gutter: stable;
+  }
+
+  .page {
+    padding: 36px 42px 100px 34px;
+  }
+
+  .page-shell.toc-visible,
+  .page-shell.toc-open {
+    padding-right: 0;
+  }
+
+  .page-title-input {
+    font-size: 2rem;
+  }
+
+  .legacy-section {
+    grid-template-columns: 110px minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .linked-page-row {
+    flex-wrap: wrap;
+  }
+
+  .link-change {
+    padding: 6px 10px;
+  }
+
+  .topbar {
+    gap: 8px;
+    padding: 0 12px;
+  }
+
+  .folder-view {
+    width: calc(100% - 32px);
+    padding: 26px 0 80px;
+  }
+
+  .folder-card-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .page {
+    padding: 24px 38px 90px 18px;
+  }
+
+  .page-title-input {
+    font-size: var(--text-3xl);
+  }
+}
+
+/* FR-ASSISTIVE-015: coarse pointers get larger tap targets on top-bar and
+   drawer chrome without growing the 44px top bar (FR-NAV-005). */
+@media (pointer: coarse) {
+  .topbar {
+    gap: 4px;
+    padding: 0 6px;
+  }
+
+  .topbar-actions {
+    gap: 2px;
+  }
+
+  .topbar .icon-button {
+    width: 40px;
+    height: 44px;
+  }
+
+  .topbar .icon-button.mobile-sidebar-toggle {
+    width: 44px;
+    height: 44px;
+  }
+
+  .sidebar-mobile-close {
+    top: 4px;
+    right: 4px;
+    width: 44px;
+    height: 44px;
+  }
+}

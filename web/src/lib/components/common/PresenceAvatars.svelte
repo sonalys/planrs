@@ -83,7 +83,19 @@
     }
     update()
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(update)
+    let frame = 0
+    const schedule = () => {
+      if (frame !== 0) return
+      if (typeof requestAnimationFrame === 'function') {
+        frame = requestAnimationFrame(() => {
+          frame = 0
+          update()
+        })
+      } else {
+        update()
+      }
+    }
+    const observer = new ResizeObserver(schedule)
     observer.observe(node)
     if (node.parentElement) observer.observe(node.parentElement)
     if (node.previousElementSibling instanceof HTMLElement) {
@@ -93,7 +105,12 @@
       '.breadcrumb-measure',
     )
     if (measure) observer.observe(measure)
-    return () => observer.disconnect()
+    return () => {
+      if (frame !== 0 && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frame)
+      }
+      observer.disconnect()
+    }
   })
 
   let visibleCount = $derived.by(() => {
@@ -593,7 +610,7 @@
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--good, #448361);
+    background: var(--good);
   }
 
   .presence-card-action {

@@ -1,12 +1,14 @@
+// FR-ASSISTIVE-013: every swatch keeps at least 4.5:1 contrast with white
+// initials on avatar badges in both color schemes.
 export const COLLAB_COLORS = [
-  '#e11d48',
-  '#7c3aed',
-  '#2563eb',
-  '#0d9488',
-  '#d97706',
-  '#db2777',
-  '#4f46e5',
-  '#0891b2',
+  '#be123c',
+  '#6d28d9',
+  '#1d4ed8',
+  '#0f766e',
+  '#b45309',
+  '#be185d',
+  '#4338ca',
+  '#0e7490',
 ]
 
 export function avatarColor(id: string): string {

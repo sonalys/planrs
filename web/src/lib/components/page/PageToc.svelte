@@ -453,9 +453,21 @@
     host?.addEventListener('wheel', onUserScroll, { passive: true })
     host?.addEventListener('touchstart', onUserScroll, { passive: true })
     window.addEventListener('resize', onResize)
+    let resizeFrame = 0
+    const scheduleMeasure = () => {
+      if (resizeFrame !== 0) return
+      if (typeof requestAnimationFrame === 'function') {
+        resizeFrame = requestAnimationFrame(() => {
+          resizeFrame = 0
+          measureScrollbar()
+        })
+      } else {
+        measureScrollbar()
+      }
+    }
     const resize =
       typeof ResizeObserver === 'function' && host
-        ? new ResizeObserver(() => measureScrollbar())
+        ? new ResizeObserver(scheduleMeasure)
         : null
     if (host) resize?.observe(host)
     return () => {
@@ -464,6 +476,9 @@
       host?.removeEventListener('wheel', onUserScroll)
       host?.removeEventListener('touchstart', onUserScroll)
       window.removeEventListener('resize', onResize)
+      if (resizeFrame !== 0 && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(resizeFrame)
+      }
       resize?.disconnect()
       endChoosing()
     }

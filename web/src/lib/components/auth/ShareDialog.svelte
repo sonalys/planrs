@@ -222,9 +222,11 @@
   </div>
   <div class="access-footer">
     <span class="muted small">
-      Unsaved changes are discarded when you close this dialog.
+      {dirty
+        ? 'Unsaved changes are discarded when you close this dialog.'
+        : 'No unsaved changes.'}
     </span>
-    <button class="secondary" disabled={saving} onclick={onSave}>
+    <button class:secondary={!dirty} disabled={saving} onclick={onSave}>
       {saving ? 'Saving…' : dirty ? 'Save changes' : 'Done'}
     </button>
   </div>

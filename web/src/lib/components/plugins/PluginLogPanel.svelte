@@ -162,10 +162,11 @@
     max-block-size: 20rem;
     overflow: auto;
     overscroll-behavior: contain;
-    font-family: var(--font-mono, monospace);
+    font-family: var(--mono);
     font-size: 0.8rem;
-    border: 1px solid var(--border, #c8c8c8);
-    border-radius: 6px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md, 6px);
+    background: var(--bg);
     padding: 0.5rem;
   }
 
@@ -188,7 +189,7 @@
   }
 
   .plugin-log-line[data-level='error'] .plugin-log-level {
-    color: var(--danger, #c62828);
+    color: var(--bad);
   }
 
   .plugin-log-source {

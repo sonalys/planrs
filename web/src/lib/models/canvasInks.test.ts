@@ -4,19 +4,20 @@ import { describe, expect, it } from 'vitest'
 import { CANVAS_INKS } from './canvas'
 
 /**
- * The ink colours live only in `app.css` (DR-0044). These tests read them
- * from there: every named ink must have both variants in both schemes, and
- * the variants must read on the sheets (FR-CANVAS-143, FR-CANVAS-147).
+ * The ink colours live in `src/styles/canvas.css` (DR-0044). These tests read
+ * them from there: every named ink must have both variants in both schemes,
+ * the variants must read on the sheets (FR-CANVAS-143, FR-CANVAS-147), and
+ * explicit `<meta name="color-scheme">` overrides must stay in sync with them.
  */
 
 // Tests run from `web/`, as `src/test/setup.ts` assumes.
-const css = readFileSync(resolve('src/app.css'), 'utf8')
+const css = readFileSync(resolve('src/styles/canvas.css'), 'utf8')
 
-/** The `--ink-*` declarations of the first `:root` block after `from`. */
-function inkBlock(from: number): Map<string, string> {
-  const open = css.indexOf(':root {', from)
+/** The `--ink-*` declarations of the first block matching `selector` after `from`. */
+function inkBlock(from: number, selector = ':root {'): Map<string, string> {
+  const open = css.indexOf(selector, from)
   const close = css.indexOf('}', open)
-  expect(open).toBeGreaterThan(-1)
+  expect(open, `missing ${selector}`).toBeGreaterThan(-1)
   const colours = new Map<string, string>()
   for (const [, name, value] of css
     .slice(open, close)
@@ -88,6 +89,40 @@ describe('canvas inks', () => {
           `Ink on the ${scheme} ${name} background`,
         ).toBeGreaterThanOrEqual(4.5)
       }
+    }
+  })
+
+  // FR-ASSISTIVE-016
+  it('keeps light-dark() and meta color-scheme overrides in sync with both ink palettes', () => {
+    const supportsStart = css.indexOf(
+      '@supports (color: light-dark(white, black))',
+      start,
+    )
+    expect(supportsStart).toBeGreaterThan(-1)
+    const supportsOpen = css.indexOf(':root {', supportsStart)
+    const supportsClose = css.indexOf('}', supportsOpen)
+    const supportsBody = css.slice(supportsOpen, supportsClose)
+
+    const fallbackStart = css.indexOf(
+      '@supports not (color: light-dark(white, black))',
+      start,
+    )
+    const forcedDark = inkBlock(
+      fallbackStart,
+      ':root:has(> head > meta[name="color-scheme"][content="dark"]) {',
+    )
+    const forcedLight = inkBlock(
+      fallbackStart,
+      ':root:has(> head > meta[name="color-scheme"][content="light"]) {',
+    )
+
+    for (const [name, lightHex] of light) {
+      const darkHex = dark.get(name) as string
+      expect(supportsBody, name).toContain(
+        `${name}: light-dark(${lightHex}, ${darkHex});`,
+      )
+      expect(forcedDark.get(name), `dark fallback ${name}`).toBe(darkHex)
+      expect(forcedLight.get(name), `light fallback ${name}`).toBe(lightHex)
     }
   })
 })

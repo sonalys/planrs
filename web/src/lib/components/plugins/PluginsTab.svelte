@@ -415,7 +415,7 @@
     flex-direction: column;
     gap: 0.35rem;
     padding-block-end: 0.75rem;
-    border-block-end: 1px solid var(--border, #e0e0e0);
+    border-block-end: 1px solid var(--border);
   }
 
   .plugin-index-row {
@@ -450,18 +450,18 @@
   }
 
   .plugin-switch input[type='checkbox'][switch] {
-    accent-color: var(--accent, #1769e0);
+    accent-color: var(--accent);
     margin: 0;
     cursor: pointer;
   }
 
   .plugin-switch input:focus-visible {
-    outline: 3px solid var(--focus, #d35400);
-    outline-offset: 4px;
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   .plugin-status[data-status='failed'] {
-    color: var(--danger, #c62828);
+    color: var(--bad);
   }
 
   .plugin-actions {

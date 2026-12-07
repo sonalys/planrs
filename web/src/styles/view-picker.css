@@ -1,0 +1,298 @@
+/* View source picker (FR-SECTION-078) */
+.table-cell-setup.view-source-picker {
+  width: min(440px, calc(100vw - 20px));
+  max-height: calc(100vh - 20px);
+}
+
+.view-source-field {
+  min-height: 0;
+}
+
+.view-source-field > p {
+  margin: 0;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.view-source-blocks {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(50vh, 420px);
+  margin: 0;
+  padding: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.view-source-option {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: none;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.view-source-option:hover {
+  border-color: var(--border-strong);
+}
+
+.view-source-option[aria-selected="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.view-source-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .view-source-option {
+    transition:
+      border-color 0.12s ease,
+      background-color 0.12s ease;
+  }
+}
+
+.view-source-option-skeleton {
+  cursor: default;
+}
+
+.view-source-option-skeleton .skeleton {
+  display: block;
+  height: 10px;
+}
+
+.view-source-option-skeleton .skeleton:first-child {
+  width: 30%;
+}
+
+.view-block-caption {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.3;
+}
+
+.view-block-glyph {
+  width: 12px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.view-block-kind {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.view-block-count::before {
+  content: "·";
+  margin-right: 5px;
+}
+
+/* The option's name says what its preview shows; the preview is not read. */
+.view-block-summary {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.view-block-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  line-height: 1.35;
+  pointer-events: none;
+}
+
+.view-block-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  white-space: pre-line;
+}
+
+.view-block-heading {
+  overflow: hidden;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.view-block-heading.level-1 {
+  font-size: var(--text-lg);
+}
+
+.view-block-heading.level-2 {
+  font-size: var(--text-base);
+}
+
+.view-block-heading.level-3 {
+  font-size: var(--text-md);
+}
+
+.view-block-empty,
+.view-block-more {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.view-block-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.view-block-loading .skeleton {
+  display: block;
+  height: 9px;
+}
+
+.view-block-loading .skeleton:last-child {
+  width: 60%;
+}
+
+.view-block-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.view-block-entry {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.view-block-check {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  font-size: 0.5625rem;
+  line-height: 1;
+}
+
+.view-block-entry.done .view-block-check {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.view-block-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.view-block-entry.done .view-block-label {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.view-block-grid {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: var(--text-xs);
+}
+
+.view-block-grid th,
+.view-block-grid td {
+  overflow: hidden;
+  padding: 2px 5px;
+  border: 1px solid var(--border);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.view-block-grid th {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+/* FR-AUTO-098: the part of a block the value picker's tree has in focus,
+   outlined as well as tinted, so it shows in forced colours too. */
+.view-block-body [data-marked] {
+  border-radius: 3px;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  background: var(--accent-soft);
+}
+
+.view-block-grid [data-marked] {
+  border-radius: 0;
+  outline-offset: -2px;
+}
+
+.view-canvas-mini {
+  position: relative;
+  container-type: size;
+  width: 100%;
+  height: 72px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--page);
+}
+
+.view-canvas-mini-plane {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.view-canvas-mini-shape,
+.view-canvas-mini-line {
+  position: absolute;
+  box-sizing: border-box;
+}
+
+.view-canvas-mini-shape {
+  border: 1px solid transparent;
+  border-radius: 2px;
+}
+
+.view-canvas-mini-shape[data-shape="ellipse"] {
+  border-radius: 50%;
+}
+
+.view-canvas-mini-shape[data-shape="diamond"] {
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+}
+
+.view-canvas-mini-shape[data-shape="text"] {
+  height: 2px !important;
+  margin-top: calc(var(--unit) * 8);
+  border: 0;
+  background: var(--muted);
+}
+
+.view-canvas-mini-line {
+  height: 1px;
+  transform-origin: 0 50%;
+}

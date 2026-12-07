@@ -1,0 +1,1771 @@
+.page-loading {
+  padding: 30px 0;
+  color: var(--muted);
+}
+
+.block {
+  margin: 0 0 var(--section-gap);
+}
+
+.new-block-draft {
+  position: relative;
+  margin: 8px 0;
+}
+
+.new-block-input {
+  width: 100%;
+  padding: 4px 2px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.96875rem;
+  line-height: 1.65;
+  outline: none;
+}
+
+.new-block-input::placeholder {
+  color: color-mix(in srgb, var(--muted) 55%, transparent);
+}
+
+.new-block-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 12;
+  display: flex;
+  flex-direction: column;
+  width: 240px;
+  max-height: 220px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  box-shadow: var(--shadow);
+}
+
+.new-block-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-md);
+  text-align: left;
+  cursor: pointer;
+}
+
+.new-block-menu button:hover,
+.new-block-menu button.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.new-block-menu-icon {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.new-block-empty {
+  padding: 8px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.page-block {
+  --rail-size: 24px;
+  --rail-gap: 6px;
+  position: relative;
+  display: block;
+  width: 100%;
+  min-height: 1lh;
+}
+
+/* Re-bind a view to another source. */
+.view-source-link {
+  position: absolute;
+  /* Keep the action in the page gutter, never over the view's content. The
+     left gutter is empty for a view: it has no row grips. */
+  top: 2px;
+  left: calc(-1 * (var(--rail-size) + var(--rail-gap)));
+  right: auto;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: var(--rail-size);
+  height: var(--rail-size);
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.view-block:hover .view-source-link,
+.view-source-link:focus-visible {
+  opacity: 1;
+}
+
+.view-source-link:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+/* Touch has no hover to reveal the control. */
+@media (hover: none), (pointer: coarse) {
+  .view-source-link {
+    opacity: 1;
+  }
+}
+
+.view-source-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* The caret position after a block: Backspace there removes the block. It
+   stands just past the block's content, as tall as the block. The caret
+   before a block (FR-SECTION-089) is the same on the other side, where Delete
+   removes the block. Each is an empty editing host, so with focus it shows
+   the browser's own caret (FR-SECTION-097), which blinks as the caret in text
+   does; blockCaret.ts sizes its font so that caret is the block's height. */
+.block-end-caret,
+.block-start-caret {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(100% + 3px);
+  width: 2px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 1px;
+  /* A browser that widens a tall caret (Firefox on Linux, in proportion to
+     its height) shows no more of it than the 2px the bar has always had.
+     Firefox paints the caret where an element's own overflow clip does not
+     reach, so the clip path, which cuts everything the element paints,
+     does it. */
+  overflow: clip;
+  clip-path: inset(0);
+  white-space: pre;
+  background: transparent;
+  /* The caret takes this color, as the caret in the page's text does. */
+  color: var(--text);
+  cursor: text;
+  outline: none;
+}
+
+.block-start-caret {
+  right: calc(100% + 3px);
+  left: auto;
+}
+
+/* Hovering shows where a press puts the caret. */
+.block-end-caret:hover:not(:focus),
+.block-start-caret:hover:not(:focus) {
+  background: var(--text);
+}
+
+/* FR-SECTION-050: forced colors repaint the background, so the hover bar is
+   drawn as a border in the system text color instead, as wide as before. */
+@media (forced-colors: active) {
+  .block-end-caret:hover:not(:focus),
+  .block-start-caret:hover:not(:focus) {
+    width: 0;
+    border-inline-start: 2px solid CanvasText;
+  }
+}
+
+/* Reorder mode reserves matching grip and action lanes on both sides. */
+.page.reordering {
+  padding-left: 52px;
+  padding-right: 52px;
+}
+
+.page.reordering .page-block {
+  --rail-size: 44px;
+  --rail-gap: 8px;
+}
+
+/* Arrange mode reorders whole sections, so the inner checklist and table
+   grips do not need their reserved gutters. */
+.page.reordering .checklist,
+.page.reordering .data-table-wrap {
+  width: 100%;
+  margin-right: 0;
+  padding-right: 0;
+}
+
+.page.reordering .check-drag,
+.page.reordering .table-row-drag,
+.page.reordering .table-row-drag-outside {
+  display: none;
+}
+
+.page-block-arrange-frame {
+  position: absolute;
+  top: 50%;
+  right: calc(-1 * (var(--rail-size) + var(--rail-gap)));
+  left: calc(-1 * (var(--rail-size) + var(--rail-gap)));
+  /* Grow past the section so the delete action sits inside the card, but keep
+     short sections large enough for that action. */
+  height: max(calc(100% + 16px), 48px);
+  transform: translateY(-50%);
+  z-index: 1;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent-soft) 70%, transparent);
+  pointer-events: none;
+}
+
+.page-block-rail-right {
+  position: absolute;
+  top: -4px;
+  right: calc(-1 * (var(--rail-size) + var(--rail-gap)));
+  bottom: 0;
+  z-index: 4;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  width: var(--rail-size);
+}
+
+.page-block-arrange-delete {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.page-block-arrange-delete:hover {
+  background: var(--hover);
+  color: var(--bad);
+}
+
+.page-block-arrange-delete:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .page-block-arrange-delete {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+.page-block.view-block {
+  padding-left: 12px;
+  border-radius: 2px;
+}
+
+/* Match the shape of the rich-text blockquote bar: rounded, inset from the
+   block edges, with padding between the bar and the view content. The bar is
+   a neutral grey so it marks the block as a view without reading as a link or
+   a selection, and stands out more than the blockquote bar so the two differ. */
+.page-block.view-block::before {
+  content: "";
+  position: absolute;
+  top: 0.2em;
+  bottom: 0.2em;
+  left: 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--muted);
+}
+
+.view-source-draft {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* FR-SECTION-081: why a view has nothing to show. */
+.view-block-message {
+  margin: 0;
+  padding: 4px 0;
+  color: var(--muted);
+}
+
+/* FR-SECTION-118, FR-SECTION-119, FR-CHECK-074, FR-CHECK-075: what stands in
+   for a block or a row the page cannot draw. */
+.block-placeholder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 6px;
+  color: var(--muted);
+}
+
+.block-placeholder-text {
+  flex: 1 1 12em;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.block-placeholder-remove {
+  flex: none;
+}
+
+.check-row-content > .block-placeholder {
+  flex: 1 1 auto;
+  padding-block: 2px;
+}
+
+/* FR-CHECK-075: a row that could not be drawn has no tick to offer. */
+.check-row:has(> .check-row-content > .block-placeholder) > label {
+  visibility: hidden;
+}
+
+/* FR-IMAGE-010: natural size, scaled down to the page width, aspect kept.
+   The block is only as wide as the image is shown, so its highlight, focus
+   border, and the caret after it follow the image's box. */
+.image-section.page-block {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+}
+
+.image-block {
+  position: relative;
+  margin: 0;
+  padding: 4px 0;
+}
+
+/* FR-SECTION-050, FR-SECTION-089: the carets beside an image are as tall as
+   the image. */
+.image-section > :is(.block-end-caret, .block-start-caret) {
+  top: 4px;
+  bottom: 4px;
+}
+
+.image-block img {
+  display: block;
+  max-inline-size: 100%;
+  block-size: auto;
+  border-radius: 4px;
+}
+
+/* FR-IMAGE-012: until the image is shown, the block takes its box: the
+   natural size when known (set on the element), else a default box. The
+   loading states draw the skeleton surface; the others a dashed frame. */
+.image-block-placeholder {
+  display: block;
+  box-sizing: border-box;
+  inline-size: 320px;
+  max-inline-size: 100%;
+  aspect-ratio: 4 / 3;
+  border: 1px dashed var(--border-strong);
+  border-radius: 4px;
+}
+
+.image-block-placeholder.skeleton {
+  border-color: transparent;
+}
+
+/* What the box says, laid over it; presses go through to the box, which
+   takes focus and selection (FR-IMAGE-024), except on the Retry button. */
+.image-block-status {
+  position: absolute;
+  inset: 4px 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 6px;
+  padding: 8px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-md);
+  line-height: 1.35;
+  text-align: center;
+  pointer-events: none;
+}
+
+.image-block-redacted {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* FR-IMAGE-036: how much has arrived, as the platform draws it. */
+progress.image-block-progress {
+  inline-size: min(160px, 80%);
+  accent-color: var(--accent);
+}
+
+/* FR-IMAGE-040 */
+.image-block-retry {
+  min-block-size: 24px;
+  min-inline-size: 24px;
+  pointer-events: auto;
+}
+
+/* FR-IMAGE-038: a queued image's upload, in a corner of the image. */
+.image-block-badge {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-start: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--page);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: var(--text-sm);
+  pointer-events: none;
+}
+
+/* FR-IMAGE-041: Download, over the image's top-right corner. A solid
+   surface with a border in the text color inside a halo in the surface
+   color: the two are about 12:1 apart, so one of them stands out (3:1 or
+   more) from any image behind. Hidden by opacity, not removed, so keyboard
+   focus and assistive technology still reach it; it shows on hover and
+   focus, and stays clear of presses while hidden. */
+.image-block-download {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-end: 6px;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  border: 1px solid var(--text);
+  border-radius: 6px;
+  background: var(--page);
+  box-shadow: 0 0 0 1px var(--page);
+  color: var(--text);
+  opacity: 0;
+  pointer-events: none;
+  /* Above the selection tint (FR-IMAGE-042). */
+  z-index: 1;
+}
+
+.image-block:hover .image-block-download,
+.image-block:focus-within .image-block-download {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Without hover, it shows while the block is selected or focused. */
+@media (hover: none) {
+  .image-block[data-selected] .image-block-download {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.image-block-download:hover {
+  background: var(--bg);
+  color: var(--accent);
+}
+
+.image-block-download:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow:
+    0 0 0 1px var(--page),
+    0 0 0 6px var(--page);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .image-block-download {
+    transition:
+      opacity 120ms ease-out,
+      scale 120ms ease-out;
+  }
+
+  .image-block-download:active {
+    scale: 0.94;
+  }
+}
+
+@media (forced-colors: active) {
+  .image-block-download {
+    border-color: ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+
+  .image-block-download:focus-visible {
+    outline-color: Highlight;
+  }
+}
+
+/* FR-IMAGE-024, FR-IMAGE-028: a focused image block shows a border around
+   the image, and only while it has focus: a click focuses it, so the border
+   is not limited to :focus-visible. A larger selection never shows it
+   (FR-IMAGE-042). */
+img.image-block-focus:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* One border at a time: on a placeholder, focus turns the box's own dashed
+   border into the focus border, at the same place and size (border-box),
+   instead of drawing a second one around it. */
+.image-block-placeholder:focus {
+  border: 2px solid var(--accent);
+  outline: none;
+}
+
+@media (forced-colors: active) {
+  img.image-block-focus:focus {
+    outline-color: Highlight;
+  }
+
+  .image-block-placeholder:focus {
+    border-color: Highlight;
+  }
+}
+
+/* FR-IMAGE-042: the block is not text. The browser paints neither its image
+   (Chromium tints a selected image) nor the words of its placeholder, badge,
+   and controls as selected. `user-select` keeps them out of a selection where
+   the page is not being edited; `::selection` keeps them unpainted while a
+   drag across blocks makes the page editable for a moment, where
+   `user-select` does not apply. The range itself, which copy and cut read
+   (FR-SECTION-057), is unchanged. */
+.image-block {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.image-block::selection,
+.image-block *::selection {
+  background-color: transparent;
+}
+
+/* FR-IMAGE-042: one tint over the whole box of a block a larger selection
+   covers, in every state, in the color the browser selects text with
+   (`Highlight`, the default of `::selection`), see-through so the image
+   stays visible. Forced colors keep it: it is `Highlight` there too. */
+.image-block[data-in-selection]::after {
+  content: "";
+  position: absolute;
+  inset: 4px 0;
+  border-radius: 4px;
+  background: color-mix(in srgb, Highlight 60%, transparent);
+  forced-color-adjust: none;
+  pointer-events: none;
+}
+
+/* FR-IMAGE-046: an image block sits at the left (the default), in the middle,
+   or at the right of the page column; the carets beside it follow. */
+.image-section.page-block[data-align="center"] {
+  margin-inline: auto;
+}
+
+.image-section.page-block[data-align="right"] {
+  margin-inline-start: auto;
+}
+
+/* FR-IMAGE-050–FR-IMAGE-052: the drop preview of dragged image files. One
+   box per image, where the drop adds it, spaced as image blocks are: the
+   default box of an image whose size is not known yet (FR-IMAGE-012), at
+   the left. The spacing is padding, not margin, so a pointer anywhere over
+   the room the preview makes is over the preview (FR-IMAGE-054). */
+.image-drop-preview {
+  display: flow-root;
+  white-space: normal;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Dividing a text block, the preview starts a block of its own below the
+   text before the drop point. */
+.image-drop-preview-split {
+  padding-block-start: var(--section-gap);
+}
+
+.image-drop-preview-block {
+  padding-block: 4px calc(4px + var(--section-gap));
+}
+
+.image-drop-preview-box {
+  box-sizing: border-box;
+  inline-size: 320px;
+  max-inline-size: 100%;
+  aspect-ratio: 4 / 3;
+  border: 2px dashed var(--drop-preview-color, var(--accent));
+  border-radius: 4px;
+  background: var(--drop-preview-fill, var(--accent-soft));
+}
+
+@media (forced-colors: active) {
+  .image-drop-preview-box {
+    border-color: Highlight;
+  }
+}
+
+/* FR-IMAGE-052: the empty text block the dropped images will replace. */
+.flow-section[data-image-drop-replaced] {
+  display: none;
+}
+
+/* FR-IMAGE-057: the preview replaces the text drop caret. */
+body.image-drop-previewing .prosemirror-dropcursor-block,
+body.image-drop-previewing .prosemirror-dropcursor-inline {
+  display: none;
+}
+
+/* FR-IMAGE-043: the resize handle, a knob on the image's bottom corner away
+   from its alignment. Shown like Download (FR-IMAGE-041): on hover and while
+   focus is in the block, and while a resize is under way. The figure's 4px
+   padding puts the image's corner 4px above the figure's bottom. */
+.image-block-resize {
+  position: absolute;
+  inset-block-end: calc(4px - 8px);
+  inset-inline-end: -8px;
+  z-index: 2;
+  box-sizing: border-box;
+  inline-size: 16px;
+  block-size: 16px;
+  border: 2px solid var(--page);
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow:
+    0 0 0 1px var(--accent),
+    var(--shadow);
+  cursor: nwse-resize;
+  opacity: 0;
+  pointer-events: none;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.image-block-resize[data-side="start"] {
+  inset-inline-start: -8px;
+  inset-inline-end: auto;
+  cursor: nesw-resize;
+}
+
+.image-block:hover .image-block-resize,
+.image-block:focus-within .image-block-resize,
+.image-block[data-resizing] .image-block-resize {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .image-block[data-selected] .image-block-resize {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* A finger needs a larger target; the knob stays centred on the corner. */
+@media (pointer: coarse) {
+  .image-block-resize {
+    inset-block-end: calc(4px - 12px);
+    inset-inline-end: -12px;
+    inline-size: 24px;
+    block-size: 24px;
+  }
+
+  .image-block-resize[data-side="start"] {
+    inset-inline-start: -12px;
+  }
+}
+
+@media (forced-colors: active) {
+  .image-block-resize {
+    forced-color-adjust: none;
+    border-color: Canvas;
+    background: Highlight;
+    box-shadow: 0 0 0 1px CanvasText;
+  }
+}
+
+/* The image follows the handle without easing while it is dragged. */
+.image-block[data-resizing] {
+  cursor: nwse-resize;
+}
+
+/* FR-IMAGE-045: the Layout button, over the image's top-right corner next
+   to Download, drawn and shown as Download is (FR-IMAGE-041): on hover and
+   while focus is in the block. It draws the alignment in force. The top-left
+   corner is the upload badge's (FR-IMAGE-038). */
+.image-block-layout-toggle {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-end: calc(6px + 28px + 6px);
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--text);
+  border-radius: 6px;
+  background: var(--page);
+  box-shadow: 0 0 0 1px var(--page);
+  color: var(--text);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.image-block:hover .image-block-layout-toggle,
+.image-block:focus-within .image-block-layout-toggle,
+.image-block[data-layout-open] .image-block-layout-toggle {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .image-block[data-selected] .image-block-layout-toggle {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.image-block-layout-toggle:hover,
+.image-block-layout-toggle[aria-expanded="true"] {
+  background: var(--bg);
+  color: var(--accent);
+}
+
+.image-block-layout-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow:
+    0 0 0 1px var(--page),
+    0 0 0 6px var(--page);
+}
+
+@media (forced-colors: active) {
+  .image-block-layout-toggle {
+    border-color: ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+}
+
+/* FR-IMAGE-045: the layout panel the button opens, laid out as the canvas
+   property editor (FR-CANVAS), one named row per property, under the
+   buttons. It covers nothing until it is asked for. It starts at the side
+   the image is aligned to, so beside a narrow image it grows into the blank
+   space of the column, not out of it. */
+.image-block-layout {
+  position: absolute;
+  inset-block-start: calc(10px + 28px + 6px);
+  inset-inline-start: 6px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  inline-size: max-content;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  color: var(--text);
+  font-size: var(--text-md);
+}
+
+.image-block[data-align="right"] .image-block-layout {
+  inset-inline-start: auto;
+  inset-inline-end: 6px;
+}
+
+.image-block-layout[hidden] {
+  display: none;
+}
+
+.image-block-layout-field {
+  display: grid;
+  grid-template-columns: 52px auto;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 28px;
+}
+
+.image-block-layout-name,
+.link-align-name {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.image-block-layout-choices,
+.link-align-choices {
+  display: flex;
+  gap: 4px;
+}
+
+.image-block-choice,
+.link-align-choice,
+.image-block-layout-reset {
+  display: grid;
+  place-items: center;
+  min-inline-size: 32px;
+  min-block-size: 26px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: var(--hover);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.image-block-layout-reset {
+  justify-self: start;
+  padding-inline: 10px;
+  font-size: var(--text-sm);
+}
+
+/* The pressed choice: a tint and an accent ring, so it does not rest on the
+   tint's contrast alone. */
+.image-block-choice[aria-pressed="true"],
+.link-align-choice[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+@media (hover: hover) {
+  .image-block-choice:hover,
+  .link-align-choice:hover,
+  .image-block-layout-reset:hover {
+    background: var(--accent-soft);
+  }
+}
+
+.image-block-choice:focus-visible,
+.link-align-choice:focus-visible,
+.image-block-layout-reset:focus-visible,
+.image-block-width:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.image-block-width {
+  inline-size: 140px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+@media (pointer: coarse) {
+  .image-block-choice,
+  .link-align-choice,
+  .image-block-layout-reset {
+    min-inline-size: 40px;
+    min-block-size: 36px;
+  }
+}
+
+@media (forced-colors: active) {
+  .image-block-layout {
+    border-color: CanvasText;
+  }
+
+  .image-block-choice,
+  .link-align-choice,
+  .image-block-layout-reset {
+    border-color: ButtonText;
+  }
+
+  .image-block-choice[aria-pressed="true"],
+  .link-align-choice[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+}
+
+/* Three bars of text pushed to one side or the middle, as the canvas draws
+   its text alignment choices (FR-CANVAS-083): images (FR-IMAGE-046), link
+   cards (FR-LINK-057, FR-LINK-060), and page text (FR-EDITOR-045). Drawn in
+   the button's text color, also in forced colors. */
+.align-glyph {
+  display: block;
+  inline-size: 14px;
+  block-size: 10px;
+  background:
+    linear-gradient(currentColor, currentColor) 0 0 / 100% 2px no-repeat,
+    linear-gradient(currentColor, currentColor) var(--at, 0) 4px / 60% 2px
+    no-repeat,
+    linear-gradient(currentColor, currentColor) var(--at, 0) 8px / 80% 2px
+    no-repeat;
+  forced-color-adjust: none;
+}
+
+.align-glyph[data-align="center"] {
+  --at: 50%;
+}
+
+.align-glyph[data-align="right"] {
+  --at: 100%;
+}
+
+/* FR-LINK-010, FR-LINK-016, FR-LINK-017, FR-PROP-066: a link's preview card.
+   The card is its own size container. Its text is always in the one explicit
+   column. In the stacked layout, and in the side layout while the card is
+   narrow, the image sits on top; in a wide side layout it moves to a column
+   before the text. Only a card with an image gets that column, and the image
+   reaches the card's edges. */
+/* The card's widest size, and a stacked card's with an image; a link block
+   in a page takes the same caps, so it is as wide as its card (FR-LINK-056). */
+:root {
+  --link-card-max-inline-size: 40rem;
+  --link-card-stacked-max-inline-size: 26rem;
+}
+
+.link-card {
+  --link-card-pad-block: 10px;
+  --link-card-pad-inline: 12px;
+  container-type: inline-size;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-columns: clamp(6rem, 32%, 13rem);
+  align-content: start;
+  column-gap: 12px;
+  row-gap: 2px;
+  max-inline-size: var(--link-card-max-inline-size);
+  padding: var(--link-card-pad-block) var(--link-card-pad-inline);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--text);
+  font-size: var(--text-base);
+  line-height: 1.4;
+}
+
+/* A stacked card with an image is a picture first; a narrower card keeps the
+   image's height in proportion to the text below it. Without an image it is
+   the same card as in the side layout (FR-LINK-018). */
+.link-card[data-layout="stacked"]:has(> img) {
+  max-inline-size: var(--link-card-stacked-max-inline-size);
+}
+
+.link-card > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.link-card > p,
+.link-card > .link-card-skeleton {
+  grid-column: 1;
+}
+
+/* The image on top, across the card from edge to edge (FR-LINK-017). */
+.link-card > img {
+  display: block;
+  inline-size: calc(100% + 2 * var(--link-card-pad-inline));
+  aspect-ratio: 1.91 / 1;
+  max-block-size: 16rem;
+  margin-block: calc(-1 * var(--link-card-pad-block)) 8px;
+  margin-inline: calc(-1 * var(--link-card-pad-inline));
+  object-fit: cover;
+  border-radius: 7px 7px 0 0;
+  background: var(--code);
+}
+
+@container (min-width: 20rem) {
+  /* FR-LINK-016: the image in a column of its own before the text's
+     (`span 1 / 1` makes that column), from the card's top edge to its
+     bottom edge. The text sets the card's height; size containment keeps the
+     image from stretching the text's rows apart, and it fills their height
+     instead. */
+  .link-card:not([data-layout="stacked"]) > img {
+    grid-column: span 1 / 1;
+    grid-row: 1 / span 3;
+    align-self: stretch;
+    contain: size;
+    inline-size: calc(100% + var(--link-card-pad-inline));
+    block-size: auto;
+    min-block-size: 4.5rem;
+    max-block-size: none;
+    aspect-ratio: auto;
+    margin-block: calc(-1 * var(--link-card-pad-block));
+    margin-inline: calc(-1 * var(--link-card-pad-inline)) 0;
+    border-radius: 0;
+    border-start-start-radius: 7px;
+    border-end-start-radius: 7px;
+  }
+}
+
+.link-card-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  font-weight: 600;
+}
+
+.link-card .card-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* The title link's hit area covers the whole card. */
+.link-card .card-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.link-card .card-link:focus-visible {
+  outline: none;
+}
+
+.link-card:has(.card-link:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.link-card:has(.card-link:hover) {
+  border-color: var(--border-strong);
+  background: var(--hover);
+}
+
+.link-card-description {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  color: var(--muted);
+}
+
+.link-card-site {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-md);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* FR-LINK-005: the description's place while the preview is asked for. */
+.link-card-skeleton {
+  display: block;
+  inline-size: 70%;
+  block-size: 0.9em;
+  margin-block: 0.25em;
+}
+
+/* --- Link property values (FR-PROP-066, FR-PROP-067) ---------------------
+   A card is a size container, so it has no width of its own: in a property
+   value or a table cell it takes the whole value and wraps its text there,
+   even where the value otherwise stays on one line. */
+.property-display > .link-card {
+  flex: 1 1 100%;
+  min-inline-size: 0;
+  margin-block: 4px;
+  white-space: normal;
+}
+
+/* The link's field with its Show preview toggle; the toggle moves below the
+   field when the editor is narrow. */
+.property-link-editor {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.property-link-editor > input[type="text"] {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+
+.table-cell-editor .property-link-editor {
+  padding-inline-end: 6px;
+}
+
+button.property-link-toggle {
+  flex: none;
+  min-block-size: 24px;
+  white-space: nowrap;
+}
+
+/* Pressed is drawn with the border and a tint, which keep the toggle's size. */
+button.property-link-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+/* Forced colours drop the tint, so the pressed toggle is outlined. */
+@media (forced-colors: active) {
+  button.property-link-toggle[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+}
+/* --- end link property values ------------------------------------------- */
+
+/* FR-LINK-010: a link block in a page. */
+.link-section {
+  padding: 4px 0;
+}
+
+/* FR-LINK-056: a link block in a page is as wide as its card, so its
+   highlight, the carets beside it, and the blank space beside it follow the
+   card, as an image block hugs its image (FR-IMAGE-010). The card is a size
+   container with no width of its own, so the block takes the card's widest
+   size rather than fitting its content; a narrower column still holds both
+   (FR-LINK-019). */
+.link-section-block.page-block {
+  max-inline-size: var(--link-card-max-inline-size);
+}
+
+.link-section-block.page-block:has(.link-card[data-layout="stacked"] > img) {
+  max-inline-size: var(--link-card-stacked-max-inline-size);
+}
+
+/* FR-LINK-056: the block sits at the left (the default), in the middle, or
+   at the right of the page column; the carets beside it follow. */
+.link-section-block.page-block[data-align="center"] {
+  margin-inline: auto;
+}
+
+.link-section-block.page-block[data-align="right"] {
+  margin-inline-start: auto;
+}
+
+/* FR-SECTION-050, FR-SECTION-089: the carets beside a link block are as
+   tall as its card, inside the block's padding. */
+.link-section-block > :is(.block-end-caret, .block-start-caret) {
+  top: 4px;
+  bottom: 4px;
+}
+
+/* FR-LINK-024–FR-LINK-027, FR-LINK-042: a writer's actions. They come after
+   the title link in the card, so they paint above its hit area and using one
+   never opens the link. The box itself takes no pointer; only its buttons
+   do, and only while they show.
+
+   Where the pointer can hover (FR-LINK-024, FR-LINK-025), the actions sit in
+   the card's bottom corner at the end of the line, where the short site line
+   usually leaves room, and show while the card is hovered or holds focus. */
+.link-card-actions {
+  position: absolute;
+  inset-block-end: 6px;
+  inset-inline-end: 6px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--page);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.14);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.link-card:is(:hover, :focus-within) > .link-card-actions,
+.link-card-actions:has(.link-copy-status:not(:empty)),
+.link-card-actions:has(> .link-align-panel:not([hidden])) {
+  opacity: 1;
+}
+
+.link-card:is(:hover, :focus-within) > .link-card-actions button,
+.link-card-actions:has(> .link-align-panel:not([hidden])) button {
+  pointer-events: auto;
+}
+
+/* FR-LINK-026: where nothing can hover, only More shows, after the card's
+   text at the end of the line, so it covers none of it; the other actions
+   are in the action sheet it opens (FR-LINK-052). It stays positioned, so
+   it still paints above the title link's hit area. In the side layout the
+   image reaches down beside it. */
+.link-card-more {
+  display: none;
+}
+
+@media (hover: none) {
+  .link-card-actions {
+    position: relative;
+    inset: auto;
+    grid-column: 1;
+    justify-self: end;
+    margin-block-start: 4px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    opacity: 1;
+    box-shadow: none;
+  }
+
+  .link-card-actions > :not(.link-card-more) {
+    display: none;
+  }
+
+  .link-card-actions > .link-card-more {
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: 44px;
+    min-block-size: 44px;
+    margin: -6px -8px -8px 0;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted);
+    pointer-events: auto;
+  }
+
+  .link-card-more:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  @container (min-width: 20rem) {
+    .link-card:not([data-layout="stacked"]):has(> .link-card-actions) > img {
+      grid-row: 1 / span 4;
+    }
+  }
+
+  /* FR-LINK-050, FR-LINK-051: holding a card, or a link a writer can turn
+     into one, opens the action sheet, not the browser's own link callout. */
+  .link-card,
+  [data-flow-editor] .ProseMirror[contenteditable="true"] p a {
+    -webkit-touch-callout: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .link-card-actions {
+    transition: none;
+  }
+}
+
+/* The layout choice, set off by a rule from the buttons after it: Load
+   preview and Alignment. */
+.link-card-actions > .link-layout-choice:not(:last-child) {
+  padding-inline-end: 2px;
+  border-inline-end: 1px solid var(--border);
+}
+
+/* Load preview, a text button. */
+.link-card-actions > button {
+  min-block-size: 24px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-md);
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .link-card-actions > button:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+}
+
+.link-card-actions > button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* FR-LINK-057: the Alignment button, an icon button among the actions that
+   draws the alignment in force. Only where the actions show (FR-LINK-024):
+   without hover the card offers More alone (FR-LINK-026), and its action
+   sheet the alignment (FR-LINK-060). */
+@media (hover: hover) {
+  .link-card-actions > .link-align-toggle {
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: 26px;
+    min-block-size: 26px;
+    padding: 0;
+  }
+}
+
+.link-card-actions > .link-align-toggle[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* FR-LINK-057: the panel the button expands, above the actions at their end
+   edge, drawn as an image's layout panel (FR-IMAGE-045). It takes the
+   pointer, so a press on it never reaches the card's link (FR-LINK-027). */
+.link-align-panel {
+  position: absolute;
+  inset-block-end: calc(100% + 6px);
+  inset-inline-end: -3px;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  color: var(--text);
+  font-size: var(--text-md);
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+.link-align-panel[hidden] {
+  display: none;
+}
+
+@media (forced-colors: active) {
+  .link-align-panel {
+    border-color: CanvasText;
+  }
+}
+
+/* FR-LINK-046, FR-LINK-047: the popup under a link of the page's text the
+   mouse is over, its end edge at the end of the link's last line (`left` is
+   that end): copy, a rule, then the ways the link can be shown. */
+.rich-text-link-popup {
+  position: fixed;
+  z-index: var(--z-fullscreen);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--page);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.22);
+  translate: -100% 0;
+}
+
+/* FR-LINK-047, FR-LINK-049: Copy link, on the link popup and on a link
+   block's card, with the outcome of its last copy. */
+.link-copy-button {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 26px;
+  min-block-size: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .link-copy-button:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+}
+
+.link-copy-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.link-copy-button[data-copied] {
+  color: var(--accent);
+}
+
+.link-copy-button[data-failed] {
+  color: var(--warn);
+}
+
+@media (pointer: coarse) {
+  .link-copy-button {
+    min-inline-size: 32px;
+    min-block-size: 32px;
+  }
+}
+
+/* The outcome, read out and shown beside the actions; empty and invisible
+   otherwise, kept in the page so it is announced. Under the link popup;
+   above a card's actions, which sit at the card's bottom. */
+.link-copy-status {
+  position: absolute;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-end: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--text);
+  color: var(--page);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.link-card-actions .link-copy-status {
+  inset-block: auto calc(100% + 4px);
+}
+
+.link-copy-status:not(:empty) {
+  opacity: 1;
+}
+
+/* Sets Copy link apart from the ways to change the link. */
+.link-actions-divider {
+  align-self: stretch;
+  inline-size: 1px;
+  margin-inline: 2px;
+  background: var(--border);
+}
+
+/* FR-LINK-052: a link's action sheet, along the bottom of the screen, with
+   rows a thumb can hit; the page behind neither scrolls nor responds. */
+.link-sheet:modal {
+  inset-block: auto 0;
+  inset-inline: 0;
+  box-sizing: border-box;
+  inline-size: 100%;
+  max-inline-size: 32rem;
+  max-block-size: min(80dvh, 100% - 16px);
+  margin: 0 auto;
+  padding: 6px 8px max(8px, env(safe-area-inset-bottom, 0px));
+  border: 1px solid var(--border);
+  border-block-end: 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--page);
+  color: var(--text);
+  box-shadow: 0 -8px 28px rgb(0 0 0 / 0.25);
+  overscroll-behavior: contain;
+}
+
+.link-sheet::backdrop {
+  background: rgb(0 0 0 / 0.4);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .link-sheet:modal {
+    transition: translate 200ms ease-out;
+  }
+
+  @starting-style {
+    .link-sheet:modal {
+      translate: 0 100%;
+    }
+  }
+}
+
+.link-sheet-header {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  padding: 6px 4px 8px 8px;
+  border-block-end: 1px solid var(--border);
+}
+
+.link-sheet-heading {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.link-sheet .link-sheet-title {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.link-sheet .link-sheet-href {
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-md);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.link-sheet-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  margin: -6px -4px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.link-sheet-rows {
+  display: flex;
+  flex-direction: column;
+  padding-block: 6px;
+}
+
+.link-sheet-rows + .link-sheet-rows {
+  border-block-start: 1px solid var(--border);
+}
+
+.link-sheet .link-sheet-section {
+  margin: 4px 12px 2px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.link-sheet-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-block-size: 48px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-lg);
+  text-align: start;
+}
+
+.link-sheet-row > :first-child {
+  flex: none;
+  color: var(--muted);
+}
+
+.link-sheet-row:active {
+  background: var(--hover);
+}
+
+@media (hover: hover) {
+  .link-sheet-row:hover,
+  .link-sheet-close:hover {
+    background: var(--hover);
+  }
+}
+
+.link-sheet-row:focus-visible,
+.link-sheet-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.link-sheet-row[aria-pressed="true"] {
+  font-weight: 600;
+}
+
+.link-sheet-row > .link-sheet-current {
+  margin-inline-start: auto;
+  color: var(--accent);
+}
+
+/* FR-LINK-060: an alignment row's glyph, in the place a row's icon takes. */
+.link-sheet-glyph {
+  display: grid;
+  place-items: center;
+  inline-size: 18px;
+  block-size: 18px;
+}
+
+.link-sheet-status {
+  margin-inline-start: auto;
+  color: var(--accent);
+  font-size: var(--text-base);
+}
+
+/* Shown with opacity, so the live region stays in the page and is read. */
+.link-sheet-status:empty {
+  opacity: 0;
+}
+
+/* FR-LINK-042: how a link is shown (link, image beside text, image on top),
+   one row of icon buttons on a link block's card and in the link editor of
+   a link in the text. */
+.link-layout-choice {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.link-layout-choice button {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 26px;
+  block-size: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .link-layout-choice button:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+}
+
+.link-layout-choice button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Pressed is drawn with a tint and an inner ring in the accent colour,
+   which keep the button's size; the ring stands out where the tint alone
+   would not. */
+.link-layout-choice button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--text);
+}
+
+@media (forced-colors: active) {
+  .link-layout-choice button[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+@media (pointer: coarse) {
+  .link-card-actions > button {
+    min-block-size: 32px;
+  }
+
+  .link-layout-choice button {
+    inline-size: 32px;
+    block-size: 32px;
+  }
+
+  .link-card-actions > .link-align-toggle {
+    min-inline-size: 32px;
+    min-block-size: 32px;
+  }
+}
+
+.link-section-unavailable {
+  margin: 0;
+  padding: 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 4px;
+  color: var(--muted);
+}
+
+/* FR-IMAGE-008: images are uploading. */
+.image-upload-status {
+  position: fixed;
+  inset-block-end: 16px;
+  inset-inline-end: 16px;
+  z-index: var(--z-menu);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--page);
+  box-shadow: var(--shadow);
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+/* An indeterminate <progress> drawn as a small spinner. */
+progress.image-upload-spinner:indeterminate {
+  --spinner-color: var(--accent);
+  --track-color: var(--border);
+  --thickness: 2px;
+  --spinner-duration: 1s;
+  inline-size: 14px;
+  block-size: 14px;
+  border: 0;
+  border-radius: 50%;
+  appearance: none;
+  background: conic-gradient(var(--spinner-color) 0 120deg, transparent 0)
+    var(--track-color);
+  mask-image: radial-gradient(
+    farthest-side,
+    transparent calc(100% - var(--thickness)),
+    black calc(100% - var(--thickness))
+  );
+  animation: image-upload-spin var(--spinner-duration) linear infinite;
+}
+
+progress.image-upload-spinner:indeterminate::-webkit-progress-bar,
+progress.image-upload-spinner:indeterminate::-webkit-progress-value {
+  display: none;
+  background: none;
+}
+
+progress.image-upload-spinner:indeterminate::-moz-progress-bar {
+  display: none;
+  background: none;
+}
+
+@media (forced-colors: active) {
+  progress.image-upload-spinner:indeterminate {
+    forced-color-adjust: none;
+    --spinner-color: CanvasText;
+    --track-color: Canvas;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Slower, not stopped: the upload is still running. */
+  progress.image-upload-spinner:indeterminate {
+    --spinner-duration: 6s;
+  }
+}
+
+@keyframes image-upload-spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
+.view-source-draft:hover,
+.view-source-draft:focus-visible {
+  background: var(--hover);
+  color: var(--text);
+  outline: none;
+}

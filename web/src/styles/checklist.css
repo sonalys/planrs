@@ -1,0 +1,290 @@
+.check-label-editor {
+  position: relative;
+  min-width: 0;
+}
+
+.check-label-editor .rich-text-section {
+  width: 100%;
+}
+
+/* The checklist list is a native Tiptap task list. The editor wrapper only
+   inserts the generated list, so it disappears from layout. The list itself is
+   the flex column that holds the task items and drop slots; task items stay
+   real grid rows whose label cell holds the checkbox. */
+.checklist > .checklist-editor {
+  display: contents;
+}
+
+.checklist .checklist-list {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.checklist .checklist-list > .check-slot {
+  display: block;
+  list-style: none;
+}
+
+.checklist {
+  --check-handle-gutter: 26px;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding-right: var(--check-handle-gutter);
+  outline: none;
+}
+
+.checklist:focus,
+.checklist:focus-visible,
+.checklist:focus-within,
+.checklist:active,
+.check-row:active,
+.check-row:active:focus,
+.check-row:active:focus-visible {
+  outline: none;
+}
+
+@media (max-width: 720px), (hover: none), (pointer: coarse) {
+  .checklist {
+    --check-handle-gutter: 44px;
+  }
+}
+
+.check-slot {
+  position: relative;
+  height: 0;
+  pointer-events: none;
+  transition: height 100ms ease;
+}
+
+.check-slot.available {
+  height: 12px;
+  pointer-events: auto;
+}
+
+.check-slot.active {
+  height: 1lh;
+  border-radius: 6px;
+  background: var(--sidebar);
+}
+
+.check-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  align-items: center;
+  gap: 4px;
+  min-height: 26px;
+  padding: 0;
+  border-radius: 4px;
+}
+
+/* Native Tiptap task item: the label cell owns the checkbox, the content cell
+   hosts the reference-backed label editor and row actions. */
+/* Nesting is a flat row list with an indent depth; each level shifts the grid
+   and draws a guide without restructuring the native task list. */
+.check-row[data-indent="1"] {
+  margin-left: 20px;
+}
+
+.check-row[data-indent="2"] {
+  margin-left: 40px;
+}
+
+.check-row[data-indent="3"] {
+  margin-left: 60px;
+}
+
+.check-row[data-indent]:not([data-indent="0"])::before {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: -10px;
+  width: 1px;
+  background: var(--border);
+  content: "";
+}
+
+/* FR-CHECK-059: a selection across entries makes the checklist, its list,
+   and its rows editable while it lasts (ChecklistBlock's selection bridge).
+   Inside the page's non-editable widget frame, Tiptap's
+   `.ProseMirror [contenteditable="false"] [contenteditable="true"]` rule then
+   gives them `pre-wrap`, and the template whitespace in each row would render
+   as a line box above its label. The row's own boxes never carry
+   `contenteditable`, so whitespace stays normal there in both states; each
+   label editor sets its own. */
+.check-row > * {
+  white-space: normal;
+}
+
+.check-row > label {
+  display: flex;
+  grid-column: 1;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  margin: 0;
+}
+
+.check-row > label > span {
+  display: none;
+}
+
+.check-row > .check-row-content {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 2;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.check-row-content > .check-label-editor {
+  flex: 1 1 auto;
+}
+
+.check-row-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+}
+
+.check-row:hover {
+  background: var(--hover);
+}
+
+/* Firefox focuses the row itself while the pointer is down, and draws the
+   default focus ring around it. Keyboard focus stays visible as a background
+   change instead of an accent outline. */
+.check-row:focus,
+.check-row:focus-visible {
+  outline: none;
+}
+
+.check-row:focus-visible {
+  background: var(--hover);
+}
+
+.check-drag {
+  position: absolute;
+  top: 0;
+  right: calc(-1 * var(--check-handle-gutter));
+  bottom: 0;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: var(--check-handle-gutter);
+  height: auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-left: 0;
+  border-radius: 0 5px 5px 0;
+  background: var(--sidebar);
+  color: var(--muted);
+  cursor: grab;
+  opacity: 0;
+  /* Keep the hidden grip hoverable so entering its gutter slot reveals it,
+     even though the pointer is outside the checklist row. */
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.check-row:hover .check-drag,
+.check-row.dragging .check-drag,
+.check-drag:hover,
+.check-drag:focus-visible {
+  opacity: 1;
+}
+
+.check-drag:hover {
+  background: var(--sidebar);
+  color: var(--text);
+}
+
+.check-drag:active {
+  cursor: grabbing;
+}
+
+.check-drag:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.check-row input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: default;
+}
+
+.check-row input[type="checkbox"]:enabled {
+  cursor: pointer;
+}
+
+.check-label {
+  width: 100%;
+  padding: 3px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-body);
+  outline: none;
+}
+
+.check-row[data-checked="true"] .check-label-editor {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+/* FR-CHECK-063: muted, not the redacted look; the text is the DOM's own. */
+.property-reference-offline {
+  /* FR-ACCESS-012: muted, but at least 4.5:1 on the page in both themes. */
+  color: color-mix(in oklab, var(--muted), var(--text) 20%);
+  cursor: help;
+}
+
+.row-action {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--text-lg);
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.check-row:hover .row-action,
+.check-row .row-action:focus-visible {
+  opacity: 1;
+}
+
+/* Desktop has a precise pointer, so a press in the hidden action area should
+   start a text selection instead of hitting an invisible button. The row
+   routes non-drag clicks back to the action under the pointer. */
+@media (hover: hover) and (pointer: fine) {
+  .check-row .row-action {
+    pointer-events: none;
+  }
+  .check-row:hover .row-action,
+  .check-row:focus-within .row-action,
+  .check-row .row-action:focus-visible {
+    pointer-events: auto;
+  }
+}
+
+.row-action:hover {
+  background: var(--hover);
+  color: var(--bad);
+}
