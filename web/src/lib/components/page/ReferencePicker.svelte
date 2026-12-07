@@ -67,6 +67,37 @@
   let searchElement = $state<HTMLInputElement | null>(null)
   let position = $state<{ x: number; y: number } | null>(null)
   let positioned = $derived(position !== null)
+  // FR-EDITOR-062: ignore stationary hover events triggered when the popup
+  // spawns beneath a resting cursor; only highlight on actual pointer motion.
+  let lastPointer: { x: number; y: number } | null = null
+  let pointerMoved = false
+
+  function resetPointerHover(): void {
+    lastPointer = null
+    pointerMoved = false
+  }
+
+  function trackPointerMove(event: PointerEvent): void {
+    if (event.pointerType === 'touch') return
+    if (lastPointer === null) {
+      lastPointer = { x: event.clientX, y: event.clientY }
+      return
+    }
+    if (
+      Math.abs(event.clientX - lastPointer.x) >= 2 ||
+      Math.abs(event.clientY - lastPointer.y) >= 2
+    ) {
+      pointerMoved = true
+      lastPointer = { x: event.clientX, y: event.clientY }
+    }
+  }
+
+  function handleOptionPointerMove(event: PointerEvent, index: number): void {
+    if (event.pointerType === 'touch') return
+    trackPointerMove(event)
+    if (!pointerMoved) return
+    if (index !== activeIndex) onactive?.(index)
+  }
 
   const loadingRows = [0, 1, 2]
 
@@ -114,6 +145,15 @@
   })
 
   $effect(() => {
+    void stage
+    void target
+    void documents
+    void rows
+    void loading
+    resetPointerHover()
+  })
+
+  $effect(() => {
     void activeIndex
     void stage
     void documents
@@ -137,6 +177,7 @@
   onmousedown={(event) => {
     if (!(event.target instanceof HTMLInputElement)) event.preventDefault()
   }}
+  onpointermove={trackPointerMove}
   onkeydown={(event) => onkeydown?.(event)}
 >
   <div class="reference-picker-header">
@@ -179,7 +220,7 @@
           <button
             type="button"
             class:active={index === activeIndex}
-            onmouseenter={() => onactive?.(index)}
+            onpointermove={(event) => handleOptionPointerMove(event, index)}
             onclick={() => onchooseDocument(option)}
           >
             <span class="reference-picker-name">{option.title}</span>
@@ -227,7 +268,7 @@
             class="reference-picker-row"
             class:active={index === activeIndex}
             class:current={isCurrent}
-            onmouseenter={() => onactive?.(index)}
+            onpointermove={(event) => handleOptionPointerMove(event, index)}
             onclick={() => onselectRow(row)}
             title={row.property ?? row.section ?? undefined}
           >

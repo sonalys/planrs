@@ -507,11 +507,13 @@
         data-list-item={index}
       >
         {#if itemType === 'reference'}
+          <!-- FR-PROP-108: the chip already has its own remove button. -->
           <ReferenceValuePicker
             value={item}
             {documents}
             {loadReferenceTarget}
             {readOnly}
+            clearable={false}
             ariaLabel={`List item ${index + 1}`}
             onchange={(next: ReferenceValue | null) => setItem(index, next)}
           />

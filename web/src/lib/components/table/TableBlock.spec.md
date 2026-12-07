@@ -1,6 +1,6 @@
 # Table Block Specification
 
-Status: implemented (2026-12-03)
+Status: implemented (2026-12-07)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -125,6 +125,11 @@ reader can arrange a table they cannot edit.
 - **FR-TABLE-010** While a linked table view cell is focused, the system shall
   follow a reference or URL link inside it on the next press; the press that
   first focuses the cell shall not follow it.
+- **FR-TABLE-092** While a local table cell that displays a reference or URL
+  link already holds focus, an unmodified pointer click on the link shall
+  follow the link, while clicking the cell background or pressing Enter,
+  Space, or F2 shall open the cell editor; the first click on an unfocused
+  cell shall focus the cell without following the link.
 - **FR-TABLE-058** A linked table view shall present its source's rows and
   cells read-only to every user, including a writer of the source: it shall
   offer no cell editor, no column menu, and no control that adds, removes, or
@@ -159,9 +164,14 @@ reader can arrange a table they cannot edit.
 - **FR-TABLE-019** When a writer activates a boolean cell with Enter or Space,
   the system shall toggle its value without opening an editor.
 - **FR-TABLE-028** When a cell holds no value, including an unset reference,
-  user, or text value, the system shall show the same empty placeholder. A
-  writer's cell that must be linked before it takes a value is marked instead
-  (`FR-TABLE-082`).
+  user, numeric, text, list, or dictionary value, the system shall show the
+  same empty placeholder. A writer's cell that must be linked before it takes
+  a value is marked instead (`FR-TABLE-082`).
+- **FR-TABLE-094** Empty `list`, `dict`, and unset `integer` or `float` table
+  cells shall render the same empty placeholder (`—`) as empty scalar cells,
+  and new or cleared numeric cells shall store an unset (`null`) value rather
+  than `0` so converting an untouched numeric column to text does not store
+  `"0"`.
 - **FR-TABLE-029** When a writer edits a cell that is the column's own link to
   the row page, the system shall offer the editor of the column's current type,
   starting from the stored value read as that type, so a value entered before
@@ -174,9 +184,13 @@ reader can arrange a table they cannot edit.
 ### Cell editor surface
 
 - **FR-TABLE-033** When a cell editor opens, the system shall show it as a
-  raised surface over the cell that is at least as large as the cell and at
+  raised surface over the cell that is at least as wide as the cell and at
   least wide enough to edit the cell's value type, even when the column is
   narrower, without changing the table's column widths or row heights.
+- **FR-TABLE-095** When a cell editor surface widens beyond a narrow wrapped
+  cell, the system shall cap its minimum height to a compact floor rather than
+  forcing the widened surface to inherit the narrow cell's wrapped height,
+  while still growing to fit its content (`FR-TABLE-034`).
 - **FR-TABLE-034** The cell editor surface shall grow to show all of its
   content, including every item of a list and every entry of a dictionary,
   shall stay inside the visible viewport, and shall scroll its own content
@@ -220,6 +234,9 @@ reader can arrange a table they cannot edit.
 - **FR-TABLE-023** While a page is writable, the system shall show an
   `Add row` control below the last row of a local table that adds a row and
   focuses its first cell.
+- **FR-TABLE-096** The local table `Add row` control shall display a visible
+  `+ Add row` label, and activating it while a trailing blank draft row
+  already exists shall focus and open inline editing on that row's first cell.
 - **FR-TABLE-024** When a writer moves a row or a column with the keyboard, the
   system shall keep focus on the control the key was pressed on, at its new
   position.
@@ -241,13 +258,29 @@ reader can arrange a table they cannot edit.
   shall be as wide as the table; a linked table view shall span the same
   width less the bar that marks it as a view.
 - **FR-TABLE-086** The row drag handle shall sit in a gutter outside the
-  table's right edge, in the page margin, so it takes no width from the
-  table's columns.
+  table's right edge, in the page margin and clear of the trailing block caret,
+  so it takes no width from the table's columns.
+- **FR-TABLE-097** When a local table overflows its block width horizontally,
+  the scroll container shall align flush with the `Add row` control below it,
+  expose keyboard scrolling (`tabindex="0"`, `role="region"`), and show subtle
+  left and right scroll edge indicators whenever columns extend off-screen.
+- **FR-TABLE-098** The cell link setup panel shall label its page picker
+  `Page` above `Property`, column deletion controls and confirmation shall use
+  consistent `Delete column` wording, Tab or Shift+Tab from a list cell editor
+  shall advance directly to the cell's link action (when shown) or adjacent
+  cell, and read-only or redacted table cells shall not display a clickable
+  text-editing cursor.
 
 ### Row documents
 
 - **FR-TABLE-059** When a writer removes a row, the system shall delete the
   row document the table made for it.
+- **FR-TABLE-093** When a writer removes a local table row, the system shall
+  record the removal in the page undo history so undoing from either page text
+  or a focused table cell restores the row, its cell bindings, and its
+  table-owned row document with all stored cell values intact, and redoing
+  removes them again; pressing Ctrl/Cmd+Z or Ctrl/Cmd+Shift+Z on a focused
+  table cell shall invoke page undo or redo.
 - **FR-TABLE-060** When a writer removes a row that points at a page of its
   own, or at a row document made for another table, the system shall remove
   only the row and leave that document in place.
@@ -757,8 +790,8 @@ shows it outside edit mode.
 - `FR-TABLE-071` — `tableCells.test.ts` covers the converted and emptied
   values (`tableColumnConvertedValue`) and which rows are rewritten;
   `tableColumns.svelte.test.ts` saves a text column holding `12` and `abc` as
-  integer and finds `12` and `0` stored. The running app does the same with
-  a table on a page.
+  integer and finds `12` and `null` stored (`FR-TABLE-094`). The running app
+  does the same with a table on a page.
 - `FR-TABLE-072` — `tableCells.test.ts` covers the type pairs that convert and
   those that never do (`tableColumnTypeConvertible`) and the reason shown.
 - `FR-TABLE-073` — `tableCells.test.ts` links every row document of the table
@@ -806,3 +839,36 @@ shows it outside edit mode.
   column is removed, and while a second change fails to save, and finds only
   the later change written, nothing written, nothing written, and the first
   change written.
+- `FR-TABLE-092` — `tableCells.svelte.test.ts` clicks a reference link in an
+  unfocused local table cell (focuses the cell and suppresses navigation),
+  then clicks the link again while focused (allows navigation without opening
+  the cell editor), and verifies `F2` opens inline editing.
+- `FR-TABLE-093` — `tableRows.svelte.test.ts` removes a table-owned row,
+  verifies the row document is trashed and a page history step is recorded,
+  undoes to verify `workspace.restoreDocument` restores the row document, row
+  entry, cell bindings, and cached values, and redoes to delete again;
+  `tableCells.svelte.test.ts` verifies `Ctrl+Z` / `Ctrl+Shift+Z` on a focused
+  table cell invokes page undo/redo.
+- `FR-TABLE-094` — `tableCells.test.ts` verifies empty `list` and `dict`
+  report `tableCellDisplayEmpty === true`, new `integer`/`float` row bindings
+  store `null`, and converting an untouched `integer` cell to `string` yields
+  `""` instead of `"0"`; `tableColumns.svelte.test.ts` verifies `Start empty`
+  and unconvertible `Convert values` store `null` for `integer`.
+- `FR-TABLE-095` — `cellEditorSurface.test.ts` verifies a widened surface over
+  a narrow tall wrapped cell (`80×246`) caps `minHeight` to a compact floor
+  (`40`) while keeping full cell height when the surface does not widen.
+- `FR-TABLE-096` — `TableBlock.test.ts` asserts `.table-add-row` displays
+  `+ Add row`; `tableRows.svelte.test.ts` verifies `addTableRow` opens inline
+  editing on an existing trailing blank draft row.
+- `FR-TABLE-097` — `TableBlock.browser.test.ts` mounts an overflowing wide
+  table and verifies `.data-table-wrap` receives `.is-scrollable`,
+  `role="region"`, `tabindex="0"`, aligns flush with `.table-add-row`, and
+  toggles `.can-scroll-right` / `.can-scroll-left` as the table scrolls.
+- `FR-TABLE-098` — `TableCellSetupPanel.test.ts` verifies the `Page` label
+  wraps the page picker above `Property`; `TableColumnEditorPanel.browser.test.ts`
+  and `tableColumns.svelte.test.ts` verify consistent `Delete column` /
+  `Delete column?` wording; `tableCells.svelte.test.ts` verifies `Tab` and
+  `Shift+Tab` in a `.list-editor` cell editor advance in one step;
+  `tableCells.test.ts` verifies `glueLeadingIcon` keeps leading emojis joined
+  to the first word; `TableBlock.browser.test.ts` checks zero `derived_inert`
+  warnings during cell editing, setup panel closing, and column editing.

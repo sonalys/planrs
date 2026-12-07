@@ -2,12 +2,16 @@ import { ApiError } from '@/lib/api/client'
 import { isNetworkError } from '@/lib/api/offline'
 import { errorText } from '@/lib/api/wasm'
 import { forgetPages } from '@/lib/collab/indexDocument'
+import { documentMeta } from '@/lib/models/documentAccess'
 import type { DocumentId } from '@/lib/models/ids'
+import { partSource } from '@/lib/models/properties'
 import type { DocumentSummary } from '@/lib/models/types'
-import { handleUnauthorized } from './auth.svelte'
+import { createAccessControl } from './access.svelte'
+import { authState, handleUnauthorized } from './auth.svelte'
 import { connectionState, workspace } from './connection.svelte'
 import {
   documentsState,
+  fetchAllPages,
   metadataSockets,
   PAGE_CONTENT_TYPE,
   pageTitle,
@@ -27,6 +31,16 @@ import {
   writeIndex,
 } from './workspaceIndex.svelte'
 
+function isStandaloneTrashedPage(document: DocumentSummary): boolean {
+  // FR-SIDEBAR-084: omit child and part documents (table rows, canvas parts,
+  // checklist entries) from the sidebar trash list while keeping them
+  // restorable via undo or parent-page restore.
+  return (
+    typeof document.properties.parent !== 'string' &&
+    partSource(document.properties) === null
+  )
+}
+
 class TrashState {
   trashOpen = $state(false)
   trashDocuments = $state<DocumentSummary[]>([])
@@ -35,6 +49,7 @@ class TrashState {
   trashGroups = $derived.by(() => {
     const groups = new Map<string, DocumentSummary[]>()
     for (const document of this.trashDocuments) {
+      if (!isStandaloneTrashedPage(document)) continue
       const folder =
         typeof document.properties.folder === 'string'
           ? document.properties.folder
@@ -44,19 +59,55 @@ class TrashState {
       group.push(document)
       groups.set(key, group)
     }
+    const control = authState.session
+      ? createAccessControl(this.trashDocuments)
+      : null
+    const canEvaluateWrite = authState.isAdmin || control !== null
     return [...groups.entries()]
-      .map(([key, items]) => ({
-        key,
-        label: trashFolderLabel(key),
-        items: items.toSorted((left, right) =>
-          documentDisplayTitle(left).localeCompare(documentDisplayTitle(right)),
-        ),
-      }))
+      .map(([key, items]) => {
+        const restorableIds = canEvaluateWrite ? new Set<DocumentId>() : undefined
+        if (restorableIds && authState.session) {
+          for (const item of items) {
+            if (authState.isAdmin) {
+              restorableIds.add(item.id)
+            } else if (control) {
+              try {
+                if (
+                  control.canWriteDocument(
+                    JSON.stringify(documentMeta(item.id, item.properties)),
+                  )
+                ) {
+                  restorableIds.add(item.id)
+                }
+              } catch {
+                // Unresolvable metadata stays read-only.
+              }
+            }
+          }
+        }
+        return {
+          key,
+          label: trashFolderLabel(key),
+          items: items.toSorted((left, right) =>
+            documentDisplayTitle(left).localeCompare(
+              documentDisplayTitle(right),
+            ),
+          ),
+          restorableIds,
+        }
+      })
       .sort((left, right) => left.label.localeCompare(right.label))
   })
 }
 
 export const trashState = new TrashState()
+
+export function clearTrashState(): void {
+  trashState.trashOpen = false
+  trashState.trashDocuments = []
+  trashState.trashLoading = false
+  trashState.trashError = ''
+}
 
 export function documentDisplayTitle(document: DocumentSummary): string {
   const title = document.properties.title
@@ -69,19 +120,27 @@ function trashFolderLabel(key: string): string {
 }
 
 export async function loadTrash(): Promise<void> {
+  // FR-SIDEBAR-083: guests never load or see workspace trash.
+  if (!authState.session) {
+    clearTrashState()
+    return
+  }
   // DR-0022: offline, the list comes from this device: pages trashed here,
   // and trashed pages that were already cached.
   trashState.trashLoading = true
   trashState.trashError = ''
   try {
-    const page = await workspace.listDocuments(
+    const items = await fetchAllPages(
       { content_type: PAGE_CONTENT_TYPE },
-      null,
-      100,
       true,
     )
-    trashState.trashDocuments = page.items
-    if (connectionState.networkOnline) syncPageTitles(page.items)
+    if (!authState.session) {
+      clearTrashState()
+      return
+    }
+    const standalone = items.filter(isStandaloneTrashedPage)
+    trashState.trashDocuments = standalone
+    if (connectionState.networkOnline) syncPageTitles(standalone)
   } catch (error) {
     if (handleUnauthorized(error)) return
     if (isNetworkError(error)) {
@@ -95,6 +154,10 @@ export async function loadTrash(): Promise<void> {
 }
 
 export async function toggleTrash(): Promise<void> {
+  if (!authState.session) {
+    clearTrashState()
+    return
+  }
   if (trashState.trashOpen) {
     trashState.trashOpen = false
     return

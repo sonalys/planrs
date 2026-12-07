@@ -23,6 +23,7 @@
   } from '@tiptap/pm/model'
   import {
     type EditorState,
+    NodeSelection,
     Plugin,
     PluginKey,
     Selection,
@@ -223,6 +224,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   import { isBlockCaret } from '@/lib/navigation/blockCaret'
   import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
   import { iconMarkup } from '@/lib/components/common/icons'
+  import Icon from '@/lib/components/common/Icon.svelte'
   import CopyLinkButton from '@/lib/components/page/CopyLinkButton.svelte'
   import LinkActionSheet from '@/lib/components/page/LinkActionSheet.svelte'
   import { watchLongPress } from '@/lib/components/page/longPress'
@@ -247,6 +249,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         let showTooltipForTouch: (() => void) | null = null
         let removeOutsideListener: (() => void) | null = null
         let lastPointerType = ''
+        let pointerDown: { x: number; y: number } | null = null
         let hideTimer: ReturnType<typeof setTimeout> | null = null
         const referenceTitle = (current: typeof node): string => {
           const id =
@@ -331,7 +334,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           }
           const showTooltip = () => {
             if (!tooltip) return
-            if (referenceOpen) return
+            if (referenceOpen || dom.classList.contains('reference-redacted')) return
             if (hideTimer) {
               clearTimeout(hideTimer)
               hideTimer = null
@@ -412,11 +415,17 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             label,
             typeof current.attrs.label === 'string' ? current.attrs.label : '',
           )
+          const refKey = `${current.attrs[REF_DOC_ATTR] ?? ''}|${current.attrs[REF_SECTION_ATTR] ?? ''}|${current.attrs[REF_PROPERTY_ATTR] ?? ''}`
+          const resolved = referenceValues[refKey]
+          const isOffline = resolved === OFFLINE_REFERENCE
+          const isRedacted = resolved === REDACTED_REFERENCE
+          dom.classList.toggle('reference-redacted', isRedacted)
+          dom.classList.toggle('reference-offline', isOffline)
+          if (isRedacted) dom.setAttribute('title', REDACTED_REASON)
+          else if (isOffline) dom.setAttribute('title', OFFLINE_REASON)
           showReferenceLabel(
             label,
-            referenceValues[
-              `${current.attrs[REF_DOC_ATTR] ?? ''}|${current.attrs[REF_SECTION_ATTR] ?? ''}|${current.attrs[REF_PROPERTY_ATTR] ?? ''}`
-            ] === OFFLINE_REFERENCE,
+            isOffline ? 'offline' : isRedacted ? 'redacted' : 'normal',
           )
           updateTooltip?.(current)
           for (const [name, value] of [
@@ -434,12 +443,26 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         render(node)
         dom.addEventListener('pointerdown', (event) => {
           lastPointerType = event.pointerType
+          pointerDown = { x: event.clientX, y: event.clientY }
         })
         dom.addEventListener('click', (event) => {
-          // References are selectable text. A click that finishes a drag across
-          // one must keep the selection instead of navigating away from it.
+          // FR-EDITOR-060: References are selectable text. A drag across text
+          // must keep the selection instead of navigating, while a single click
+          // on an atom (whose ProseMirror NodeSelection is non-collapsed)
+          // navigates cleanly.
+          const hadPointerDown = pointerDown !== null
+          const dragged =
+            pointerDown !== null &&
+            Math.hypot(
+              event.clientX - pointerDown.x,
+              event.clientY - pointerDown.y,
+            ) > 5
+          pointerDown = null
           const selection = window.getSelection()
-          if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
+          if (
+            dragged ||
+            !selectionCoversOnlyAtom(selection, dom, hadPointerDown && !dragged)
+          ) {
             event.preventDefault()
             event.stopPropagation()
             return
@@ -449,7 +472,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           const coarsePointer =
             typeof window.matchMedia === 'function' &&
             window.matchMedia('(hover: none), (pointer: coarse)').matches
-          const touch = lastPointerType === 'touch' || coarsePointer
+          const touch =
+            lastPointerType !== '' ? lastPointerType === 'touch' : coarsePointer
           lastPointerType = ''
           if (touch && showTooltipForTouch) {
             showTooltipForTouch()
@@ -1565,8 +1589,11 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   let ready = $state(false)
   let revision = $state(0)
   let colorOpen = $state(false)
+  let colorBelow = $state(false)
   /** FR-EDITOR-045: the text alignment menu of the toolbar is open. */
   let alignOpen = $state(false)
+  let alignBelow = $state(false)
+  let linkBelow = $state(false)
   let alignToggle = $state<HTMLButtonElement | null>(null)
   /** Per editor: a page has several toolbars, each with its own menu. */
   const alignUid = $props.id()
@@ -1874,9 +1901,39 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     return editor ? selectionTextAlign(editor.state) : 'left'
   }
 
-  /** FR-EDITOR-045: align what the selection touches; the menu stays open. */
+  /** FR-EDITOR-045: open toolbar sub-popovers above unless near top edge. */
+  function shouldOpenToolbarPopoverBelow(minSpaceAbove: number): boolean {
+    const rect = toolbarElement?.getBoundingClientRect()
+    return rect !== undefined && rect.top < minSpaceAbove
+  }
+
+  /** FR-EDITOR-045: align what the selection touches and close the menu. */
   function applyTextAlign(value: TextAlignChoice): void {
     run((current) => current.chain().focus().setTextAlign(value).run())
+    alignOpen = false
+  }
+
+  function alignChoiceLabel(choice: (typeof TEXT_ALIGN_CHOICES)[number]): string {
+    return choice.value === 'center' ? 'Align center' : choice.label
+  }
+
+  function isValidLinkInput(value: string): boolean {
+    const trimmed = value.trim()
+    if (trimmed === '' || /\s/.test(trimmed)) return false
+    if (trimmed.startsWith('#') || trimmed.startsWith('/')) return true
+    if (/^(javascript|data|vbscript):/i.test(trimmed)) return false
+    const normalized = normalizeLinkHref(trimmed)
+    if (normalized === '' || !safeLinkHref(normalized)) return false
+    if (
+      !/^(https?:\/\/|mailto:|tel:|sms:|ftp:\/\/|ftps:\/\/)/i.test(trimmed) &&
+      !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmed) &&
+      !/^\+?[\d\s().-]{6,}$/.test(trimmed)
+    ) {
+      // Bare hostnames must look like a domain or localhost.
+      const host = trimmed.split(/[/?#]/, 1)[0] ?? ''
+      if (host !== 'localhost' && !host.includes('.')) return false
+    }
+    return true
   }
 
   function normalizeLinkHref(value: string): string {
@@ -2281,13 +2338,14 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     }
     linkLabel = state.doc.textBetween(from, to, ' ')
     linkUrl = typeof href === 'string' ? href : ''
+    linkBelow = shouldOpenToolbarPopoverBelow(190)
     linkOpen = true
     colorOpen = false
     alignOpen = false
   }
 
   function applyLink(): void {
-    if (!editor) return
+    if (!editor || !isValidLinkInput(linkUrl)) return
     const href = normalizeLinkHref(linkUrl)
     const linkType = editor.state.schema.marks.link
     if (href === '' || !linkType) return
@@ -3121,15 +3179,63 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   }
 
   /**
-   * FR-LINK-046: the popup beside the link of the page's text the mouse is
-   * over, with where it goes on screen. `linkPopupAnchor` is the link's
-   * element, read again when a choice is made.
+   * FR-LINK-046, FR-EDITOR-063: the popup beside the link of the page's text
+   * the mouse is over, with where it goes on screen. `linkPopupAnchor` is the
+   * link's element, read again when a choice is made.
    */
-  let linkPopup = $state<{ left: number; top: number; href: string } | null>(
-    null,
-  )
+  let linkPopup = $state<{
+    left: number
+    top: number
+    href: string
+    canPreview: boolean
+  } | null>(null)
   let linkPopupAnchor: HTMLAnchorElement | null = null
   let linkPopupTimer: ReturnType<typeof setTimeout> | null = null
+  let linkPopupSuppressedAt: { x: number; y: number } | null = null
+  let lastEditorPointer: { x: number; y: number } | null = null
+
+  function trackEditorPointer(event: PointerEvent): void {
+    lastEditorPointer = { x: event.clientX, y: event.clientY }
+    if (
+      linkPopupSuppressedAt &&
+      Math.hypot(
+        event.clientX - linkPopupSuppressedAt.x,
+        event.clientY - linkPopupSuppressedAt.y,
+      ) >= 2
+    ) {
+      linkPopupSuppressedAt = null
+    }
+  }
+
+  function suppressLinkPopupAfterEdit(): void {
+    hideLinkPopup()
+    if (lastEditorPointer) {
+      linkPopupSuppressedAt = { ...lastEditorPointer }
+    }
+  }
+
+  /**
+   * FR-EDITOR-063: find the ProseMirror mark range for any safe editable link
+   * so Edit link and Remove link work on every inline link.
+   */
+  function linkRangeAt(
+    anchor: HTMLAnchorElement,
+  ): { from: number; to: number; href: string } | null {
+    if (!editor || readOnly || !editor.view.editable) return null
+    const { state } = editor
+    const linkType = state.schema.marks.link
+    if (!linkType || !anchor.isConnected) return null
+    let position: number
+    try {
+      position = editor.view.posAtDOM(anchor, 0)
+    } catch {
+      return null
+    }
+    const range = getMarkRange(state.doc.resolve(position), linkType)
+    const rawHref = anchor.getAttribute('href')?.trim() ?? ''
+    if (!range || rawHref === '' || !safeLinkHref(rawHref)) return null
+    return { from: range.from, to: range.to, href: rawHref }
+  }
 
   /**
    * FR-LINK-046: the link of the page's text whose element is `anchor`, when
@@ -3171,7 +3277,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     linkPopupTimer = setTimeout(hideLinkPopup, 250)
   }
 
-  /** FR-LINK-046: a mouse over a link of the page's text shows the popup. */
+  /** FR-LINK-046, FR-EDITOR-063: a mouse over an editable link shows the popup. */
   function enterLink(event: PointerEvent): void {
     if (event.pointerType !== 'mouse' || !(event.target instanceof Element)) return
     // Like the formatting toolbar, nothing shows while a selection is being
@@ -3179,9 +3285,20 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     if (event.buttons !== 0 || event.shiftKey || bubblePointerDown || bubbleShiftDown) {
       return
     }
+    if (linkPopupSuppressedAt) {
+      const moved =
+        (event.clientX === 0 && event.clientY === 0) ||
+        Math.hypot(
+          event.clientX - linkPopupSuppressedAt.x,
+          event.clientY - linkPopupSuppressedAt.y,
+        ) >= 2
+      if (!moved) return
+      linkPopupSuppressedAt = null
+    }
     const anchor = event.target.closest('a')
     if (!(anchor instanceof HTMLAnchorElement) || !editorElement?.contains(anchor)) return
-    const link = previewableLinkAt(anchor)
+    const previewable = previewableLinkAt(anchor)
+    const link = previewable ?? linkRangeAt(anchor)
     if (!link) return
     keepLinkPopup()
     // Below the link's last line, its end edge at the link's end (the
@@ -3193,7 +3310,53 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       left: Math.max(144, Math.min(end.right, window.innerWidth - 8)),
       top: end.bottom + 8,
       href: link.href,
+      canPreview: previewable !== null,
     }
+  }
+
+  /** FR-EDITOR-063: select the hovered link and open the inline link editor. */
+  function editFromLinkPopup(): void {
+    const anchor = linkPopupAnchor
+    hideLinkPopup()
+    if (!anchor || !editor || readOnly) return
+    const range = linkRangeAt(anchor)
+    if (!range) return
+    editor
+      .chain()
+      .focus()
+      .setTextSelection({ from: range.from, to: range.to })
+      .run()
+    openLinkEditor()
+  }
+
+  /** FR-EDITOR-063: unlink the hovered link in place while keeping its text. */
+  function unlinkFromLinkPopup(): void {
+    const anchor = linkPopupAnchor
+    hideLinkPopup()
+    if (!anchor || !editor || readOnly) return
+    const range = linkRangeAt(anchor)
+    const linkType = editor.state.schema.marks.link
+    if (!range || !linkType) return
+    editor.view.dispatch(
+      editor.state.tr.removeMark(range.from, range.to, linkType),
+    )
+    editor.commands.focus()
+    revision += 1
+  }
+
+  /** Keep the link popup inside the left viewport edge if its link is narrow. */
+  function clampLinkPopup(node: HTMLElement): { update: () => void } {
+    const clamp = () => {
+      const rect = node.getBoundingClientRect()
+      if (rect.left < 8 && linkPopup) {
+        const nextLeft = Math.min(window.innerWidth - 8, linkPopup.left + (8 - rect.left))
+        if (nextLeft !== linkPopup.left) {
+          node.style.left = `${nextLeft}px`
+        }
+      }
+    }
+    queueMicrotask(clamp)
+    return { update: () => queueMicrotask(clamp) }
   }
 
   function leaveLink(event: PointerEvent): void {
@@ -3989,16 +4152,57 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   const storedReferenceLabels = new WeakMap<HTMLElement, string>()
 
   /**
-   * FR-ACCESS-012: show a reference's stored label, or the not-available-
-   * offline placeholder in its place. The placeholder is only drawn here,
-   * marked so a copy leaves it out (`offlinePlaceholder.ts`).
+   * FR-ACCESS-012, FR-EDITOR-065: show a reference's stored label, the
+   * not-available-offline placeholder, or [Redacted] as real DOM text (never
+   * hidden with font-size: 0 + CSS ::after generated content).
    */
-  function showReferenceLabel(label: HTMLElement, offline: boolean): void {
-    const text = offline
-      ? OFFLINE_REFERENCE
-      : (storedReferenceLabels.get(label) ?? label.textContent ?? '')
+  function showReferenceLabel(
+    label: HTMLElement,
+    mode: 'normal' | 'offline' | 'redacted',
+  ): void {
+    const text =
+      mode === 'offline'
+        ? OFFLINE_REFERENCE
+        : mode === 'redacted'
+          ? REDACTED_REFERENCE
+          : (storedReferenceLabels.get(label) ?? label.textContent ?? '')
     if (label.textContent !== text) label.textContent = text
-    label.toggleAttribute(OFFLINE_PLACEHOLDER_ATTRIBUTE, offline)
+    label.toggleAttribute(OFFLINE_PLACEHOLDER_ATTRIBUTE, mode === 'offline')
+  }
+
+  /**
+   * FR-EDITOR-060: ProseMirror turns a click on an inline atom node into a
+   * non-collapsed NodeSelection before the click event fires. Distinguish a
+   * single click selecting only that atom from a real drag or text selection.
+   */
+  function selectionCoversOnlyAtom(
+    selection: globalThis.Selection | null,
+    atom: Element,
+    clickedAtomDirectly: boolean,
+  ): boolean {
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+      return true
+    }
+    if (editor && editor.state.selection instanceof NodeSelection) {
+      const nodeDom = editor.view.nodeDOM(editor.state.selection.from)
+      if (
+        nodeDom === atom ||
+        (nodeDom instanceof Element &&
+          (nodeDom.contains(atom) || atom.contains(nodeDom)))
+      ) {
+        return true
+      }
+    }
+    if (!clickedAtomDirectly || selection.rangeCount !== 1) return false
+    const range = selection.getRangeAt(0)
+    if (atom.contains(range.startContainer) && atom.contains(range.endContainer)) {
+      return true
+    }
+    return (
+      range.startContainer === range.endContainer &&
+      range.endOffset - range.startOffset === 1 &&
+      range.startContainer.childNodes[range.startOffset] === atom
+    )
   }
 
   function syncReferenceLabels(): void {
@@ -4081,7 +4285,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       const label = element.querySelector<HTMLElement>(
         '.document-reference-label',
       )
-      if (label) showReferenceLabel(label, offline)
+      if (label) {
+        showReferenceLabel(
+          label,
+          offline ? 'offline' : redacted ? 'redacted' : 'normal',
+        )
+      }
       if (redacted) {
         element.setAttribute('title', REDACTED_REASON)
       } else if (offline) {
@@ -4262,7 +4471,21 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     }
   }
 
-  function closeReferencePicker(): void {
+  let dismissedReferenceAt: number | null = null
+  let dismissedMentionAt: number | null = null
+  let dismissedSlashAt: number | null = null
+  let mentionPlacement: 'above' | 'below' | null = null
+  let slashPlacement: 'above' | 'below' | null = null
+  let mentionLastPointer: { x: number; y: number } | null = null
+  let mentionPointerMoved = false
+  let slashLastPointer: { x: number; y: number } | null = null
+  let slashPointerMoved = false
+
+  function closeReferencePicker(dismiss = false): void {
+    if (dismiss) {
+      dismissedReferenceAt =
+        referenceStart ?? (editor ? editor.state.selection.from - 1 : null)
+    }
     referenceOpen = false
     referenceStage = 'document'
     referenceQuery = ''
@@ -4284,6 +4507,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     closeMentionPicker()
     const from = current.state.selection.from
     const coords = current.view.coordsAtPos(from)
+    dismissedReferenceAt = null
     referenceStart = from - 1
     referenceEnd = null
     referenceQuery = ''
@@ -4434,6 +4658,22 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     }
     const { selection } = current.state
     if (!selection.empty || selection.from <= 0) return
+    if (dismissedReferenceAt !== null) {
+      const end = Math.min(selection.from, current.state.doc.content.size)
+      const token =
+        end > dismissedReferenceAt
+          ? current.state.doc.textBetween(dismissedReferenceAt, end, '\n', '\0')
+          : ''
+      if (
+        selection.from <= dismissedReferenceAt ||
+        !token.startsWith('#') ||
+        /\s/.test(token.slice(1))
+      ) {
+        dismissedReferenceAt = null
+      } else {
+        return
+      }
+    }
     const from = selection.from
     const previous = current.state.doc.textBetween(from - 1, from)
     if (previous !== '#') return
@@ -4447,12 +4687,19 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     return userMentionOptions(users, mentionQuery, currentUser)
   }
 
-  function closeMentionPicker(): void {
+  function closeMentionPicker(dismiss = false): void {
+    if (dismiss) {
+      dismissedMentionAt =
+        mentionStart ?? (editor ? editor.state.selection.from - 1 : null)
+    }
     mentionOpen = false
     mentionQuery = ''
     mentionStart = null
     mentionIndex = 0
     mentionAnchor = null
+    mentionPlacement = null
+    mentionLastPointer = null
+    mentionPointerMoved = false
   }
 
   function positionMentionPicker(): void {
@@ -4465,16 +4712,19 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     let x = anchor.left
     if (x + width > window.innerWidth - margin) x = anchor.right - width
     x = Math.max(margin, Math.min(x, window.innerWidth - width - margin))
-    let y = anchor.bottom + 8
-    if (y + height > window.innerHeight - margin) {
-      y = anchor.top - height - 8
+    if (mentionPlacement === null) {
+      const belowFits = anchor.bottom + 8 + height <= window.innerHeight - margin
+      const aboveFits = anchor.top - height - 8 >= margin
+      const roomBelow = window.innerHeight - margin - (anchor.bottom + 8)
+      const roomAbove = anchor.top - 8 - margin
+      mentionPlacement =
+        belowFits || (!aboveFits && roomBelow >= roomAbove) ? 'below' : 'above'
     }
-    if (y < margin) {
-      y = Math.max(
-        margin,
-        Math.min(anchor.bottom + 8, window.innerHeight - height - margin),
-      )
-    }
+    let y =
+      mentionPlacement === 'above'
+        ? anchor.top - height - 8
+        : anchor.bottom + 8
+    y = Math.max(margin, Math.min(y, window.innerHeight - height - margin))
     mentionPosition = { x, y }
   }
 
@@ -4482,9 +4732,13 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     closeReferencePicker()
     const from = current.state.selection.from
     const coords = current.view.coordsAtPos(from)
+    dismissedMentionAt = null
     mentionStart = from - 1
     mentionQuery = ''
     mentionIndex = 0
+    mentionPlacement = null
+    mentionLastPointer = null
+    mentionPointerMoved = false
     mentionAnchor = {
       left: coords.left,
       right: coords.left,
@@ -4496,6 +4750,15 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   }
 
   function detectMentionTrigger(current: Editor): void {
+    // FR-EDITOR-061: never open the mention picker while the editor lacks focus.
+    if (!current.isFocused) {
+      if (!mentionOpen) return
+      const active = document.activeElement
+      if (!(active instanceof globalThis.Node && mentionPickerElement?.contains(active))) {
+        closeMentionPicker()
+      }
+      return
+    }
     if (mentionOpen) {
       const { from, to } = current.state.selection
       if (from !== to || mentionStart === null || from <= mentionStart) {
@@ -4519,6 +4782,24 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     }
     const { selection } = current.state
     if (!selection.empty || selection.from <= 0) return
+    // FR-EDITOR-061: keep Escape dismissal active until the caret leaves the
+    // dismissed `@token` or starts a new `@` trigger.
+    if (dismissedMentionAt !== null) {
+      const end = Math.min(selection.from, current.state.doc.content.size)
+      const token =
+        end > dismissedMentionAt
+          ? current.state.doc.textBetween(dismissedMentionAt, end, '\n', '\0')
+          : ''
+      if (
+        selection.from <= dismissedMentionAt ||
+        !token.startsWith('@') ||
+        /\s/.test(token.slice(1))
+      ) {
+        dismissedMentionAt = null
+      } else {
+        return
+      }
+    }
     const from = selection.from
     if (current.state.doc.textBetween(from - 1, from) !== '@') return
     const before =
@@ -4528,15 +4809,36 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   }
 
   function currentSectionCommandOptions(): SectionCommand[] {
-    return filterSectionCommands(sectionCommands, slashQuery)
+    const hasHeading = Boolean(editor?.state.schema.nodes[HEADING_NODE])
+    const available = sectionCommands.filter((command) => {
+      if (command.type !== 'format') return true
+      if (inlineOnly) return false
+      if (
+        (command.command === 'h1' ||
+          command.command === 'h2' ||
+          command.command === 'h3') &&
+        (!flowMode || !hasHeading)
+      ) {
+        return false
+      }
+      return true
+    })
+    return filterSectionCommands(available, slashQuery)
   }
 
-  function closeSlashPicker(): void {
+  function closeSlashPicker(dismiss = false): void {
+    if (dismiss) {
+      dismissedSlashAt =
+        slashStart ?? (editor ? editor.state.selection.from - 1 : null)
+    }
     slashOpen = false
     slashQuery = ''
     slashStart = null
     slashIndex = 0
     slashAnchor = null
+    slashPlacement = null
+    slashLastPointer = null
+    slashPointerMoved = false
   }
 
   function positionSlashPicker(): void {
@@ -4544,21 +4846,26 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     const anchor = slashAnchor
     if (!picker || !anchor) return
     const margin = 10
-    const width = picker.offsetWidth || 240
+    const width = picker.offsetWidth || 280
     const height = picker.offsetHeight || 260
     let x = anchor.left
     if (x + width > window.innerWidth - margin) x = anchor.right - width
     x = Math.max(margin, Math.min(x, window.innerWidth - width - margin))
-    let y = anchor.bottom + 8
-    if (y + height > window.innerHeight - margin) {
-      y = anchor.top - height - 8
+    // FR-EDITOR-064: anchor placement on open so filtering does not flip the
+    // slash menu back and forth above and below the caret while typing.
+    if (slashPlacement === null) {
+      const belowFits = anchor.bottom + 8 + height <= window.innerHeight - margin
+      const aboveFits = anchor.top - height - 8 >= margin
+      const roomBelow = window.innerHeight - margin - (anchor.bottom + 8)
+      const roomAbove = anchor.top - 8 - margin
+      slashPlacement =
+        belowFits || (!aboveFits && roomBelow >= roomAbove) ? 'below' : 'above'
     }
-    if (y < margin) {
-      y = Math.max(
-        margin,
-        Math.min(anchor.bottom + 8, window.innerHeight - height - margin),
-      )
-    }
+    let y =
+      slashPlacement === 'above'
+        ? anchor.top - height - 8
+        : anchor.bottom + 8
+    y = Math.max(margin, Math.min(y, window.innerHeight - height - margin))
     slashPosition = { x, y }
   }
 
@@ -4567,9 +4874,13 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     closeMentionPicker()
     const from = current.state.selection.from
     const coords = current.view.coordsAtPos(from)
+    dismissedSlashAt = null
     slashStart = from - 1
     slashQuery = ''
     slashIndex = 0
+    slashPlacement = null
+    slashLastPointer = null
+    slashPointerMoved = false
     slashAnchor = {
       left: coords.left,
       right: coords.left,
@@ -4606,6 +4917,22 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     }
     const { selection } = current.state
     if (!selection.empty || selection.from <= 0) return
+    if (dismissedSlashAt !== null) {
+      const end = Math.min(selection.from, current.state.doc.content.size)
+      const token =
+        end > dismissedSlashAt
+          ? current.state.doc.textBetween(dismissedSlashAt, end, '\n', '\0')
+          : ''
+      if (
+        selection.from <= dismissedSlashAt ||
+        !token.startsWith('/') ||
+        /\s/.test(token.slice(1))
+      ) {
+        dismissedSlashAt = null
+      } else {
+        return
+      }
+    }
     const from = selection.from
     if (current.state.doc.textBetween(from - 1, from) !== '/') return
     const before =
@@ -4614,12 +4941,53 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     openSlashPicker(current)
   }
 
+  function applyFormatSlashCommand(
+    current: Editor,
+    command: SectionCommand,
+    range: { from: number; to: number },
+  ): void {
+    const chain = current.chain().focus().deleteRange(range)
+    switch (command.command) {
+      case 'h1':
+        chain.setHeading({ level: 1 }).run()
+        break
+      case 'h2':
+        chain.setHeading({ level: 2 }).run()
+        break
+      case 'h3':
+        chain.setHeading({ level: 3 }).run()
+        break
+      case 'bullet-list':
+        chain.toggleBulletList().run()
+        break
+      case 'numbered-list':
+        chain.toggleOrderedList().run()
+        break
+      case 'quote':
+        chain.toggleBlockquote().run()
+        break
+      case 'code-block':
+        chain.toggleCodeBlock().run()
+        break
+      default:
+        chain.run()
+        break
+    }
+  }
+
   function chooseSectionCommand(command: SectionCommand): void {
     if (!editor || slashStart === null) return
     const start = slashStart
     const end = editor.state.selection.from
     if (end < start) {
       closeSlashPicker()
+      return
+    }
+    if (command.type === 'format') {
+      closeSlashPicker()
+      commandUndo = null
+      applyFormatSlashCommand(editor, command, { from: start, to: end })
+      if (flowMode) emitFlowSections()
       return
     }
     const text = editor.state.doc.textBetween(start, end, '\n', '\0')
@@ -5446,7 +5814,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           if (slashOpen) {
             if (event.key === 'Escape') {
               event.preventDefault()
-              closeSlashPicker()
+              closeSlashPicker(true)
               return true
             }
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -5459,9 +5827,19 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
               return true
             }
             if (event.key === 'Enter' || event.key === 'Tab') {
-              event.preventDefault()
               const command = currentSectionCommandOptions()[slashIndex]
-              if (command) chooseSectionCommand(command)
+              if (!command) {
+                if (event.key === 'Enter') {
+                  // FR-EDITOR-064: when no commands match, close and let Enter
+                  // insert a normal newline instead of swallowing it.
+                  closeSlashPicker(true)
+                  return false
+                }
+                event.preventDefault()
+                return true
+              }
+              event.preventDefault()
+              chooseSectionCommand(command)
               return true
             }
           }
@@ -5477,7 +5855,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             }
             if (event.key === 'Escape') {
               event.preventDefault()
-              closeMentionPicker()
+              closeMentionPicker(true)
               return true
             }
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -5490,9 +5868,17 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
               return true
             }
             if (event.key === 'Enter' || event.key === 'Tab') {
-              event.preventDefault()
               const user = currentMentionOptions()[mentionIndex]
-              if (user) insertMention(user)
+              if (!user) {
+                if (event.key === 'Enter') {
+                  closeMentionPicker(true)
+                  return false
+                }
+                event.preventDefault()
+                return true
+              }
+              event.preventDefault()
+              insertMention(user)
               return true
             }
           }
@@ -5504,7 +5890,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
                 // back button. Escape closes only from the root stage.
                 backToReferenceDocuments()
               } else {
-                closeReferencePicker()
+                closeReferencePicker(true)
               }
               return true
             }
@@ -5901,12 +6287,50 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         if (!syncing) queueMicrotask(() => { revision += 1 })
       },
     })
+    let atomPointerDown: { x: number; y: number; atom: Element | null } | null =
+      null
+    const recordAtomPointerDown = (event: PointerEvent) => {
+      const target = event.target
+      atomPointerDown = {
+        x: event.clientX,
+        y: event.clientY,
+        atom:
+          target instanceof Element
+            ? target.closest('[data-user-id], [data-doc-ref]')
+            : null,
+      }
+    }
     const openLink = (event: MouseEvent) => {
       const target = event.target
+      const down = atomPointerDown
+      atomPointerDown = null
       if (!(target instanceof Element) || !editor || !ownsDOMPosition(target, editor.view.dom)) return
-      // A click that ends a text-selection drag is not a navigation request.
       const currentSelection = window.getSelection()
-      if (
+      const mention = target.closest('[data-user-id]')
+      const reference = target.closest('[data-doc-ref]')
+      const atom = mention ?? reference
+      if (atom) {
+        // FR-EDITOR-060: clicking an inline atom in editable prose creates a
+        // non-collapsed NodeSelection before `click` fires. Only treat real
+        // pointer drags or multi-node selections as non-navigation selections.
+        const clickedAtomDirectly =
+          down !== null &&
+          down.atom === atom &&
+          Math.hypot(event.clientX - down.x, event.clientY - down.y) <= 5
+        const dragged =
+          down !== null &&
+          ((down.atom !== null && down.atom !== atom) ||
+            Math.hypot(event.clientX - down.x, event.clientY - down.y) > 5)
+        if (
+          dragged ||
+          !selectionCoversOnlyAtom(currentSelection, atom, clickedAtomDirectly)
+        ) {
+          event.preventDefault()
+          event.stopPropagation()
+          return
+        }
+      } else if (
+        // A click that ends a text-selection drag is not a navigation request.
         currentSelection &&
         currentSelection.rangeCount > 0 &&
         !currentSelection.isCollapsed
@@ -5915,7 +6339,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         event.stopPropagation()
         return
       }
-      const mention = target?.closest('[data-user-id]')
       if (
         mention &&
         editorElement?.contains(mention) &&
@@ -5931,7 +6354,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           return
         }
       }
-      const reference = target?.closest('[data-doc-ref]')
       if (reference && editorElement?.contains(reference) && editor) {
         const rawDocId = reference.getAttribute('data-doc-ref') ?? ''
         const docId = isDocumentId(rawDocId) ? rawDocId : null
@@ -6159,10 +6581,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     function setBubbleFlip(allowed: boolean): void {
       if (!editor || bubbleFlipAllowed === allowed) return
       bubbleFlipAllowed = allowed
-      editor.view.dispatch(editor.state.tr.setMeta(BUBBLE_MENU_KEY, {
-        type: 'updateOptions',
-        options: { flip: allowed ? {} : false },
-      }))
+      editor.view.dispatch(
+        editor.state.tr.setMeta(BUBBLE_MENU_KEY, {
+          type: 'updateOptions',
+          options: { options: { flip: allowed ? {} : false } },
+        }),
+      )
     }
     const repositionCrossEditorBubbleMenu = (): void => {
       // A visible toolbar follows the same selection while it grows into a
@@ -6206,9 +6630,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       repositionCrossEditorBubbleMenu,
     )
     window.addEventListener('blur', handleBubbleWindowBlur)
+    editorElement.addEventListener('pointerdown', recordAtomPointerDown)
     editorElement.addEventListener('click', openLink)
     // FR-LINK-046: the layout popup beside a link the mouse is over; typing,
-    // scrolling, and Escape put it away.
+    // pasting, scrolling, and Escape put it away.
+    editorElement.addEventListener('pointermove', trackEditorPointer)
+    editorElement.addEventListener('pointerdown', trackEditorPointer)
     editorElement.addEventListener('pointerover', enterLink)
     editorElement.addEventListener('pointerout', leaveLink)
     editorElement.addEventListener('pointerdown', hideLinkPopup)
@@ -6220,7 +6647,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         if (href) linkSheet = { anchor, href }
       },
     })
-    editorElement.addEventListener('keydown', hideLinkPopup)
+    editorElement.addEventListener('keydown', suppressLinkPopupAfterEdit)
+    editorElement.addEventListener('paste', suppressLinkPopupAfterEdit)
     window.addEventListener('scroll', hideLinkPopup, true)
     editorElement.addEventListener('planrs-edit-reference', editReference)
     editorElement.addEventListener('planrs-select-all', selectAllContent)
@@ -6298,14 +6726,20 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         repositionCrossEditorBubbleMenu,
       )
       window.removeEventListener('blur', handleBubbleWindowBlur)
+      editorElement?.removeEventListener('pointerdown', recordAtomPointerDown)
       editorElement?.removeEventListener('click', openLink)
+      editorElement?.removeEventListener('pointermove', trackEditorPointer)
+      editorElement?.removeEventListener('pointerdown', trackEditorPointer)
       editorElement?.removeEventListener('pointerover', enterLink)
       editorElement?.removeEventListener('pointerout', leaveLink)
       editorElement?.removeEventListener('pointerdown', hideLinkPopup)
       stopLinkHold()
-      editorElement?.removeEventListener('keydown', hideLinkPopup)
+      editorElement?.removeEventListener('keydown', suppressLinkPopupAfterEdit)
+      editorElement?.removeEventListener('paste', suppressLinkPopupAfterEdit)
       window.removeEventListener('scroll', hideLinkPopup, true)
       hideLinkPopup()
+      linkPopupSuppressedAt = null
+      lastEditorPointer = null
       editorElement?.removeEventListener('planrs-edit-reference', editReference)
       editorElement?.removeEventListener('planrs-select-all', selectAllContent)
       editorElement?.removeEventListener(PLACE_CARET_EVENT, placeCaret)
@@ -6479,7 +6913,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       const target = event.target
       if (!(target instanceof Element)) return
       if (rootElement?.contains(target)) return
-      closeReferencePicker()
+      closeReferencePicker(true)
     }
     document.addEventListener('pointerdown', handlePointerDown, true)
     return () =>
@@ -6492,7 +6926,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       const target = event.target
       if (!(target instanceof Element)) return
       if (rootElement?.contains(target)) return
-      closeMentionPicker()
+      closeMentionPicker(true)
     }
     document.addEventListener('pointerdown', handlePointerDown, true)
     return () =>
@@ -6513,7 +6947,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       const target = event.target
       if (!(target instanceof Element)) return
       if (rootElement?.contains(target)) return
-      closeSlashPicker()
+      closeSlashPicker(true)
     }
     document.addEventListener('pointerdown', handlePointerDown, true)
     return () =>
@@ -6564,26 +6998,53 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
 />
 
 {#if linkPopup}
-  <!-- FR-LINK-046, FR-LINK-047: copying the link, then the ways it can be
-       shown, under its end. It keeps the editor's focus and selection, and
-       stays while the pointer is on it. -->
+  <!-- FR-LINK-046, FR-LINK-047, FR-EDITOR-063: URL preview, copying, editing,
+       and unlinking the link, plus layout choices when it can become a card.
+       It keeps the editor's focus and selection, and stays while the pointer
+       is on it. -->
   <div
     class="rich-text-link-popup"
     style:left={`${linkPopup.left}px`}
     style:top={`${linkPopup.top}px`}
     use:portal
+    use:clampLinkPopup
     role="presentation"
     onmousedown={(event) => event.preventDefault()}
     onpointerenter={keepLinkPopup}
     onpointerleave={leaveLinkPopup}
   >
-    <CopyLinkButton href={linkPopup.href} />
-    <span class="link-actions-divider" aria-hidden="true"></span>
-    <LinkLayoutChoice
-      current="link"
-      label="Show link as"
-      onchoose={chooseFromLinkPopup}
-    />
+    <span class="rich-text-link-url" title={linkPopup.href}>
+      {linkPopup.href}
+    </span>
+    <div class="rich-text-link-popup-actions">
+      <CopyLinkButton href={linkPopup.href} />
+      <button
+        type="button"
+        class="link-popup-action"
+        title="Edit link"
+        aria-label="Edit link"
+        onclick={editFromLinkPopup}
+      >
+        <Icon name="pencil" size={14} />
+      </button>
+      <button
+        type="button"
+        class="link-popup-action"
+        title="Remove link"
+        aria-label="Remove link"
+        onclick={unlinkFromLinkPopup}
+      >
+        <Icon name="trash" size={14} />
+      </button>
+      {#if linkPopup.canPreview}
+        <span class="link-actions-divider" aria-hidden="true"></span>
+        <LinkLayoutChoice
+          current="link"
+          label="Show link as"
+          onchoose={chooseFromLinkPopup}
+        />
+      {/if}
+    </div>
   </div>
 {/if}
 
@@ -6617,6 +7078,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     <button
       type="button"
       class:active={isActive('bold')}
+      aria-pressed={isActive('bold')}
       title="Bold"
       aria-label="Bold"
       onclick={() => run((current) => current.chain().focus().toggleBold().run())}
@@ -6626,6 +7088,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     <button
       type="button"
       class:active={isActive('italic')}
+      aria-pressed={isActive('italic')}
       title="Italic"
       aria-label="Italic"
       onclick={() => run((current) => current.chain().focus().toggleItalic().run())}
@@ -6635,6 +7098,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     <button
       type="button"
       class:active={isActive('underline')}
+      aria-pressed={isActive('underline')}
       title="Underline"
       aria-label="Underline"
       onclick={() =>
@@ -6645,6 +7109,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     <button
       type="button"
       class:active={isActive('strike')}
+      aria-pressed={isActive('strike')}
       title="Strikethrough"
       aria-label="Strikethrough"
       onclick={() =>
@@ -6655,6 +7120,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     <button
       type="button"
       class:active={isActive('code')}
+      aria-pressed={isActive('code')}
       title="Inline code"
       aria-label="Inline code"
       onclick={() => run((current) => current.chain().focus().toggleCode().run())}
@@ -6675,6 +7141,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       {#if linkOpen}
         <form
           class="rich-text-link-panel"
+          class:below={linkBelow}
           onsubmit={(event) => {
             event.preventDefault()
             applyLink()
@@ -6702,6 +7169,9 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
               use:focusInput
               placeholder="Paste link, email, or phone"
               aria-label="Link URL"
+              aria-invalid={linkUrl.trim() !== '' && !isValidLinkInput(linkUrl)
+                ? 'true'
+                : undefined}
               onkeydown={(event) => {
                 if (event.key === 'Escape') {
                   event.preventDefault()
@@ -6711,6 +7181,11 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
               }}
             />
           </label>
+          {#if linkUrl.trim() !== '' && !isValidLinkInput(linkUrl)}
+            <p class="rich-text-link-error" role="alert">
+              Enter a valid URL, email, or phone number.
+            </p>
+          {/if}
           {#if linkToPreview()}
             <!-- FR-LINK-021, FR-LINK-042: the link is shown as a link; a
                  card choice makes a block of it with its preview. -->
@@ -6726,7 +7201,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             </div>
           {/if}
           <div class="rich-text-link-actions">
-            <button type="submit" title="Apply link" aria-label="Apply link">
+            <button
+              type="submit"
+              title="Apply link"
+              aria-label="Apply link"
+              disabled={!isValidLinkInput(linkUrl)}
+            >
               Apply
             </button>
             {#if isActive('link')}
@@ -6749,6 +7229,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         <button
           type="button"
           class:active={isHeading(1)}
+          aria-pressed={isHeading(1)}
           title="Heading 1"
           aria-label="Heading 1"
           onclick={() =>
@@ -6761,6 +7242,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         <button
           type="button"
           class:active={isHeading(2)}
+          aria-pressed={isHeading(2)}
           title="Heading 2"
           aria-label="Heading 2"
           onclick={() =>
@@ -6773,6 +7255,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         <button
           type="button"
           class:active={isHeading(3)}
+          aria-pressed={isHeading(3)}
           title="Heading 3"
           aria-label="Heading 3"
           onclick={() =>
@@ -6793,8 +7276,18 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             aria-expanded={alignOpen}
             aria-controls={alignMenuId}
             onclick={() => {
-              alignOpen = !alignOpen
+              const next = !alignOpen
+              if (next) alignBelow = shouldOpenToolbarPopoverBelow(64)
+              alignOpen = next
               colorOpen = false
+              linkOpen = false
+            }}
+            onkeydown={(event) => {
+              if (event.key === 'Escape' && alignOpen) {
+                event.preventDefault()
+                event.stopPropagation()
+                alignOpen = false
+              }
             }}
           >
             <span
@@ -6807,6 +7300,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
             <div
               class="rich-text-aligns"
+              class:below={alignBelow}
               id={alignMenuId}
               role="group"
               aria-label="Text alignment"
@@ -6819,12 +7313,13 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
               }}
             >
               {#each TEXT_ALIGN_CHOICES as choice (choice.value)}
+                {@const label = alignChoiceLabel(choice)}
                 <button
                   type="button"
                   class:active={currentTextAlign() === choice.value}
                   aria-pressed={currentTextAlign() === choice.value}
-                  title={choice.label}
-                  aria-label={choice.label}
+                  title={label}
+                  aria-label={label}
                   data-align-choice={choice.value}
                   onclick={() => applyTextAlign(choice.value)}
                 >
@@ -6842,36 +7337,40 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       <button
         type="button"
         class:active={isActive('bulletList')}
-      title="Bullet list"
-      aria-label="Bullet list"
-      onclick={() =>
-        run((current) => current.chain().focus().toggleBulletList().run())}
-    >
-      •≡
-    </button>
-    <button
-      type="button"
-      class:active={isActive('orderedList')}
-      title="Numbered list"
-      aria-label="Numbered list"
-      onclick={() =>
-        run((current) => current.chain().focus().toggleOrderedList().run())}
-    >
-      1≡
-    </button>
-    <button
-      type="button"
-      class:active={isActive('blockquote')}
-      title="Quote"
-      aria-label="Quote"
-      onclick={() =>
-        run((current) => current.chain().focus().toggleBlockquote().run())}
-    >
-      ❝
-    </button>
+        aria-pressed={isActive('bulletList')}
+        title="Bullet list"
+        aria-label="Bullet list"
+        onclick={() =>
+          run((current) => current.chain().focus().toggleBulletList().run())}
+      >
+        •≡
+      </button>
+      <button
+        type="button"
+        class:active={isActive('orderedList')}
+        aria-pressed={isActive('orderedList')}
+        title="Numbered list"
+        aria-label="Numbered list"
+        onclick={() =>
+          run((current) => current.chain().focus().toggleOrderedList().run())}
+      >
+        1≡
+      </button>
+      <button
+        type="button"
+        class:active={isActive('blockquote')}
+        aria-pressed={isActive('blockquote')}
+        title="Quote"
+        aria-label="Quote"
+        onclick={() =>
+          run((current) => current.chain().focus().toggleBlockquote().run())}
+      >
+        ❝
+      </button>
       <button
         type="button"
         class:active={isActive('codeBlock')}
+        aria-pressed={isActive('codeBlock')}
         title="Code block"
         aria-label="Code block"
         onclick={() =>
@@ -6889,8 +7388,11 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         aria-label="Text color"
         aria-expanded={colorOpen}
         onclick={() => {
-          colorOpen = !colorOpen
+          const next = !colorOpen
+          if (next) colorBelow = shouldOpenToolbarPopoverBelow(136)
+          colorOpen = next
           alignOpen = false
+          linkOpen = false
         }}
       >
         <span
@@ -6901,7 +7403,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         </span>
       </button>
       {#if colorOpen}
-        <div class="rich-text-colors" role="menu" aria-label="Text color">
+        <div
+          class="rich-text-colors"
+          class:below={colorBelow}
+          role="menu"
+          aria-label="Text color"
+        >
           {#each TEXT_COLORS as color (color.value)}
             <button
               type="button"
@@ -7001,7 +7508,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         onkeydown={(event) => {
           if (event.key === 'Escape') {
             event.preventDefault()
-            closeMentionPicker()
+            closeMentionPicker(true)
+            editor?.commands.focus()
           } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault()
             const options = currentMentionOptions()
@@ -7013,6 +7521,10 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             event.preventDefault()
             const user = currentMentionOptions()[mentionIndex]
             if (user) insertMention(user)
+            else {
+              closeMentionPicker(true)
+              editor?.commands.focus()
+            }
           }
         }}
       />
@@ -7026,7 +7538,23 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
               role="option"
               aria-selected={index === mentionIndex}
               class:active={index === mentionIndex}
-              onmouseenter={() => (mentionIndex = index)}
+              onpointermove={(event) => {
+                if (event.pointerType === 'touch') return
+                if (mentionLastPointer === null) {
+                  mentionLastPointer = { x: event.clientX, y: event.clientY }
+                  return
+                }
+                if (
+                  !mentionPointerMoved &&
+                  Math.abs(event.clientX - mentionLastPointer.x) < 2 &&
+                  Math.abs(event.clientY - mentionLastPointer.y) < 2
+                ) {
+                  return
+                }
+                mentionPointerMoved = true
+                mentionLastPointer = { x: event.clientX, y: event.clientY }
+                mentionIndex = index
+              }}
               onclick={() => insertMention(user)}
             >
               <!-- FR-PROFILE-060–062: picture or initial, the shown name,
@@ -7072,11 +7600,30 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             role="option"
             aria-selected={index === slashIndex}
             class:active={index === slashIndex}
-            onmouseenter={() => (slashIndex = index)}
+            onpointermove={(event) => {
+              if (event.pointerType === 'touch') return
+              if (slashLastPointer === null) {
+                slashLastPointer = { x: event.clientX, y: event.clientY }
+                return
+              }
+              if (
+                !slashPointerMoved &&
+                Math.abs(event.clientX - slashLastPointer.x) < 2 &&
+                Math.abs(event.clientY - slashLastPointer.y) < 2
+              ) {
+                return
+              }
+              slashPointerMoved = true
+              slashLastPointer = { x: event.clientX, y: event.clientY }
+              slashIndex = index
+            }}
             onclick={() => chooseSectionCommand(command)}
           >
-            <span class="slash-picker-icon">{command.icon}</span>
-            <span class="slash-picker-label">{command.label}</span>
+            <span class="slash-picker-icon" aria-hidden="true">{command.icon}</span>
+            <span class="slash-picker-text">
+              <span class="slash-picker-label">{command.label}</span>
+              <span class="slash-picker-description">{command.description}</span>
+            </span>
           </button>
         {/each}
       {/if}

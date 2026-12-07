@@ -139,6 +139,7 @@ vi.mock('./access.svelte', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./access.svelte')>()
   return {
     ...actual,
+    canReadReference: (id: string | null | undefined) => Boolean(id),
     canWriteReference: (
       ...args: Parameters<typeof actual.canWriteReference>
     ) => !readOnly.ids.has(args[0] ?? '') && actual.canWriteReference(...args),
@@ -154,7 +155,9 @@ localStorage.setItem(
 const {
   applyCanvasChanges,
   canvasState,
+  chooseCanvasLinkDocument,
   chooseCanvasStyle,
+  closeCanvasLinkEditor,
   createCanvasBlockObject,
   duplicateCanvasObjects,
   openCanvasLinkEditor,
@@ -1350,5 +1353,126 @@ describe('block objects', () => {
     expect(restored.mock.calls.map(([back]) => back).sort()).toEqual(
       [id, row].sort(),
     )
+  })
+
+  // FR-CANVAS-211
+  it('filters link candidate properties by type compatibility with the canvas property', async () => {
+    const id = placeObject(0, 0)
+    const sectionId = canvasId()
+    const source = newDocumentId()
+    const doc = new WasmCrdtDocument()
+    doc.setProperty('title', JSON.stringify('📄 Roadmap'))
+    doc.setProperty('Points', JSON.stringify({ type: 'integer', value: 12 }))
+    doc.setProperty('Ratio', JSON.stringify({ type: 'float', value: 2.5 }))
+    doc.setProperty('Status', JSON.stringify({ type: 'string', value: 'Active' }))
+    doc.setProperty('Accent', JSON.stringify({ type: 'color', value: '#3b82f6' }))
+    doc.setProperty('Done', JSON.stringify({ type: 'boolean', value: true }))
+    doc.setProperty(
+      'Tags',
+      JSON.stringify({ type: 'list', item_type: 'string', value: ['v1'] }),
+    )
+    server.documents.set(source, doc)
+    documentsState.documents = [
+      ...documentsState.documents,
+      {
+        id: source,
+        created_at: '',
+        updated_at: '',
+        deleted_at: null,
+        properties: { title: '📄 Roadmap' },
+      },
+    ]
+    vi.spyOn(workspace, 'getDocument').mockResolvedValue({
+      id: source,
+      created_at: '',
+      updated_at: '',
+      deleted_at: null,
+      properties: { title: '📄 Roadmap' },
+    })
+
+    // Numeric canvas property `x` offers only integer/float fields.
+    openCanvasLinkEditor(sectionId, id, 'x', '[data-canvas-link="x"]')
+    chooseCanvasLinkDocument(source)
+    await vi.waitFor(() => expect(canvasState.linkEditor?.loading).toBe(false))
+    expect(
+      canvasState.linkFieldOptions.map((option) => option.value).sort(),
+    ).toEqual(['Points', 'Ratio'])
+    closeCanvasLinkEditor()
+
+    // Ink canvas property `fill` offers only string and color fields.
+    openCanvasLinkEditor(sectionId, id, 'fill', '[data-canvas-link="fill"]')
+    chooseCanvasLinkDocument(source)
+    await vi.waitFor(() => expect(canvasState.linkEditor?.loading).toBe(false))
+    expect(
+      canvasState.linkFieldOptions.map((option) => option.value).sort(),
+    ).toEqual(['Accent', 'Status', 'title'])
+    closeCanvasLinkEditor()
+
+    // `text` accepts all property types (including boolean and list).
+    openCanvasLinkEditor(sectionId, id, 'text', '[data-canvas-link="text"]')
+    chooseCanvasLinkDocument(source)
+    await vi.waitFor(() => expect(canvasState.linkEditor?.loading).toBe(false))
+    expect(
+      canvasState.linkFieldOptions.map((option) => option.value).sort(),
+    ).toEqual(['Accent', 'Done', 'Points', 'Ratio', 'Status', 'Tags', 'title'])
+    closeCanvasLinkEditor()
+
+    // A page with no numeric properties leaves the numeric list empty.
+    const textOnly = newDocumentId()
+    const textDoc = new WasmCrdtDocument()
+    textDoc.setProperty('title', JSON.stringify('📄 Notes'))
+    textDoc.setProperty('Status', JSON.stringify({ type: 'string', value: 'Draft' }))
+    server.documents.set(textOnly, textDoc)
+    documentsState.documents = [
+      ...documentsState.documents,
+      {
+        id: textOnly,
+        created_at: '',
+        updated_at: '',
+        deleted_at: null,
+        properties: { title: '📄 Notes' },
+      },
+    ]
+    vi.spyOn(workspace, 'getDocument').mockResolvedValue({
+      id: textOnly,
+      created_at: '',
+      updated_at: '',
+      deleted_at: null,
+      properties: { title: '📄 Notes' },
+    })
+    openCanvasLinkEditor(sectionId, id, 'width', '[data-canvas-link="width"]')
+    chooseCanvasLinkDocument(textOnly)
+    await vi.waitFor(() => expect(canvasState.linkEditor?.loading).toBe(false))
+    expect(canvasState.linkFieldOptions).toEqual([])
+    expect(canvasState.linkEditor?.path).toBe('')
+    closeCanvasLinkEditor()
+  })
+
+  // FR-CANVAS-218
+  it('requests selection of a newly created linked object from Tool 7', async () => {
+    connectPage()
+    placeObject(0, 0)
+    const sectionId = canvasId()
+    acceptBatch()
+    const source = newDocumentId()
+    openCanvasLinkEditor(sectionId, null, 'text', '[data-canvas-add-page]', {
+      x: 40,
+      y: 60,
+    })
+    const editor = canvasState.linkEditor
+    if (!editor) throw new Error('link editor did not open')
+    editor.docId = source
+    editor.path = 'title'
+    editor.fields = [{ path: 'title', label: 'Title', type: 'string' }]
+
+    const createdId = await saveCanvasLink()
+
+    expect(createdId).toBeTruthy()
+    expect(canvasState.linkEditor).toBeNull()
+    expect(canvasState.selectRequest).toEqual({
+      sectionId,
+      ids: [createdId],
+      key: expect.any(Number),
+    })
   })
 })

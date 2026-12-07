@@ -381,6 +381,19 @@ const iconDefinitions = {
       { type: 'path', d: 'M14 8H6' },
     ],
   },
+  'log-in': {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'M10 14h2.5A1.5 1.5 0 0 0 14 12.5v-9A1.5 1.5 0 0 0 12.5 2H10' },
+      { type: 'path', d: 'M6.5 11.5L10 8 6.5 4.5' },
+      { type: 'path', d: 'M10 8H2' },
+    ],
+  },
   check: {
     viewBox: '0 0 16 16',
     width: 16,
@@ -842,6 +855,30 @@ const iconDefinitions = {
         d: 'M8 4c-2 0-3 1-3 3v2c0 1.5-.8 2.5-2 3 1.2.5 2 1.5 2 3v2c0 2 1 3 3 3M16 4c2 0 3 1 3 3v2c0 1.5.8 2.5 2 3-1.2.5-2 1.5-2 3v2c0 2-1 3-3 3',
       },
     ],
+  },
+  sun: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'circle', cx: 12, cy: 12, r: 4 },
+      {
+        type: 'path',
+        d: 'M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41',
+      },
+    ],
+  },
+  moon: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [{ type: 'path', d: 'M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z' }],
   },
 } satisfies Record<string, IconDefinition>
 

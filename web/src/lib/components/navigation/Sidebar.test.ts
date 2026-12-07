@@ -6,6 +6,12 @@ import Sidebar from './Sidebar.svelte'
 import type { ResolvedFolder } from '@/lib/models/folders'
 import type { DocumentSummary } from '@/lib/models/types'
 import { tryDocumentId, userId } from '@/lib/models/ids'
+import {
+  STORAGE_KEY as THEME_STORAGE_KEY,
+  setThemePreference,
+  syncThemeFromStorage,
+  themeState,
+} from '@/lib/app/theme.svelte'
 
 /*
  * Requirements: the sidebar shows the "New page" action only when the selected
@@ -304,6 +310,118 @@ describe('Sidebar', () => {
     expect(screen.getByRole('button', { name: 'First' })).not.toHaveAttribute(
       'aria-current',
     )
+  })
+
+  // FR-SIDEBAR-083
+  it('hides the trash section and restore controls for guests', () => {
+    const trashedId = tryDocumentId('0190a000-0000-7000-8000-000000000023')
+    if (!trashedId) throw new Error('invalid test id')
+    const trashedDoc = {
+      id: trashedId,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+      deleted_at: '2026-12-02T00:00:00Z',
+      deleted_by: null,
+      properties: { content_type: 'page', title: 'Deleted Secret' },
+    } satisfies DocumentSummary
+    const { container } = render(
+      Sidebar,
+      props({
+        session: null,
+        publicMode: true,
+        trashOpen: true,
+        trashDocuments: [trashedDoc],
+        trashGroups: [
+          { key: 'root', label: 'Workspace', items: [trashedDoc] },
+        ],
+        documentDisplayTitle: () => 'Deleted Secret',
+      }),
+    )
+    expect(container.querySelector('.sidebar-trash')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Trash/i })).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: /Restore Deleted Secret/i }),
+    ).toBeNull()
+  })
+
+  // FR-SIDEBAR-084
+  it('shows restore buttons only for trashed pages the member can write', () => {
+    const writableId = tryDocumentId('0190a000-0000-7000-8000-000000000024')
+    const readOnlyId = tryDocumentId('0190a000-0000-7000-8000-000000000025')
+    if (!writableId || !readOnlyId) throw new Error('invalid test ids')
+    const writableDoc = {
+      id: writableId,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+      deleted_at: '2026-12-02T00:00:00Z',
+      deleted_by: null,
+      properties: { content_type: 'page', title: 'Writable Page' },
+    } satisfies DocumentSummary
+    const readOnlyDoc = {
+      id: readOnlyId,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+      deleted_at: '2026-12-02T00:00:00Z',
+      deleted_by: null,
+      properties: { content_type: 'page', title: 'Read-only Page' },
+    } satisfies DocumentSummary
+    render(
+      Sidebar,
+      props({
+        isAdmin: false,
+        trashOpen: true,
+        trashDocuments: [writableDoc, readOnlyDoc],
+        trashGroups: [
+          {
+            key: 'root',
+            label: 'Workspace',
+            items: [writableDoc, readOnlyDoc],
+            restorableIds: new Set([writableId]),
+          },
+        ],
+        documentDisplayTitle: (doc) =>
+          typeof doc.properties.title === 'string' ? doc.properties.title : '',
+      }),
+    )
+    expect(
+      screen.getByRole('button', { name: 'Restore Writable Page' }),
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Restore Read-only Page' }),
+    ).toBeNull()
+  })
+
+  // FR-SIDEBAR-085
+  it('offers a two-state appearance toggle only in the guest footer', async () => {
+    localStorage.clear()
+    document.head.innerHTML =
+      '<meta name="color-scheme" content="light dark" />'
+    setThemePreference('system')
+    syncThemeFromStorage()
+    try {
+      const { unmount } = render(
+        Sidebar,
+        props({ session: null, publicMode: true }),
+      )
+      const toggle = screen.getByRole('button', { name: 'Dark theme' })
+      await userEvent.click(toggle)
+      expect(themeState.preference).toBe('dark')
+      expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark')
+      expect(screen.getByRole('button', { name: 'Light theme' })).toBeVisible()
+
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Light theme' }),
+      )
+      expect(themeState.preference).toBe('system')
+      expect(localStorage.getItem(THEME_STORAGE_KEY)).toBeNull()
+      unmount()
+
+      render(Sidebar, props())
+      expect(screen.queryByRole('button', { name: /theme$/i })).toBeNull()
+    } finally {
+      localStorage.clear()
+      setThemePreference('system')
+    }
   })
 })
 

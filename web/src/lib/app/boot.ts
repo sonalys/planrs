@@ -53,6 +53,7 @@ import {
   persistOfflineSet,
 } from './offline.svelte'
 import {
+  closeSelectedPage,
   destroyCollaboration,
   flushCollabUpdates,
   pageDocumentState,
@@ -89,6 +90,7 @@ import {
 import { closeSettings } from './settings.svelte'
 import { dropSsoErrorFromAddress, readSsoError, ssoErrorMessage } from './sso'
 import { stopTableSubscriptions } from './tableData.svelte'
+import { clearTrashState } from './trash.svelte'
 import { workspaceIndexState } from './workspaceIndex.svelte'
 import { loadWorkspace, resetDeviceStateForSetup } from './workspaceLoad'
 import { refreshPluginCatalog } from './pluginCatalog.svelte'
@@ -130,7 +132,12 @@ async function continueSignedOut(staleCookie: boolean): Promise<void> {
   await handleSessionEnded(staleCookie)
   if (sessionState.ended) return
   if (await enterPublicMode()) return
+  if (routingState.selectedId) closeSelectedPage()
+  routingState.selectedFolderId = null
+  routingState.initialRouteDone = false
+  clearTrashState()
   showSignInScreen(null)
+  routingState.lastAppliedHash = location.hash
 }
 
 export function startApp() {
@@ -190,6 +197,7 @@ export function startApp() {
         void refreshAccessRelations(true)
       } else {
         closeSettings()
+        clearTrashState()
       }
     } catch {
       // Ignore malformed cross-tab session data.
@@ -310,7 +318,13 @@ export function startApp() {
           // on a publicly readable page.
           if (sessionState.unsentCount === 0) {
             if (staleCookie) await clearEndedSession()
-            await enterPublicMode()
+            if (!(await enterPublicMode())) {
+              if (routingState.selectedId) closeSelectedPage()
+              routingState.selectedFolderId = null
+              routingState.initialRouteDone = false
+              clearTrashState()
+              routingState.lastAppliedHash = location.hash
+            }
           }
         } finally {
           authState.booting = false

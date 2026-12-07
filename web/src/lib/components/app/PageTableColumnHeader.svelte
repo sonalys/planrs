@@ -44,11 +44,11 @@
           : undefined}
         title="Column actions"
         onkeydown={(event) =>
-          handleTableColumnHeaderKeydown(event, column.id)}
+          handleTableColumnHeaderKeydown(event, context.column.id as typeof column.id)}
         onclick={(event) =>
           toggleTableColumnMenu(
             event.currentTarget,
-            column.id,
+            context.column.id as typeof column.id,
             event.detail === 0,
           )}
       >

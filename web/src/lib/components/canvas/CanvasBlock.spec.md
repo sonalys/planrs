@@ -1,6 +1,6 @@
 # Canvas Block Specification
 
-Status: implemented (2026-12-03)
+Status: implemented (2026-12-07)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -206,8 +206,9 @@ style panel for the selection, and zoom controls in a corner.
   when the drag ends.
 - **FR-CANVAS-028** When a writer drags a resize handle, the system shall
   resize the selection from that handle while the opposite edge stays in place,
-  scaling several selected objects together, never below the minimum size, and
-  keeping the proportions while Shift is held on a corner handle.
+  scaling several selected objects together, never below the minimum readable
+  size (24 canvas units), and keeping the proportions while Shift is held on a
+  corner handle.
 - **FR-CANVAS-156** When a writer changes an object on a canvas (a move, a
   resize, a style, a text, a dot), the system shall draw the object with its
   new values from that moment until they are stored, and shall not draw it
@@ -555,7 +556,8 @@ style panel for the selection, and zoom controls in a corner.
 
 - **FR-CANVAS-070** When the viewer uses the expand control in the top right
   corner, the system shall make the canvas fill the window; the same control
-  or Escape (with nothing selected) shall return it to its place in the page.
+  or Escape (with nothing selected, from anywhere inside the expanded canvas)
+  shall return it to its place in the page.
   While expanded, the wheel alone shall zoom about the centre of the view; in
   the page, the wheel without Ctrl or Meta shall scroll the page.
 - **FR-CANVAS-071** When the canvas expands, the system shall animate it
@@ -745,6 +747,65 @@ style panel for the selection, and zoom controls in a corner.
   them, and give the canvas the focus; objects the canvas no longer lists
   shall be left out, and when none is left it shall show and focus the
   canvas as an anchor naming the block does.
+
+### Usability, responsive layout, and linking ergonomics
+
+- **FR-CANVAS-208** While the next-object style panel is shown for a drawing
+  tool (`FR-CANVAS-035`), the system shall offer a close control that hides
+  the panel without leaving the active drawing tool and replaces it with a
+  compact control to show the panel again; when the panel is taller than its
+  space, it shall scroll inside itself without cutting off its controls.
+- **FR-CANVAS-209** The style panel and property editor shall offer only the
+  style controls that apply to the active tool or selection: a text tool or
+  text-only selection shall offer stroke colour only (no background, width,
+  border, or corners), and an ellipse, diamond, or arrow without a rectangle
+  or block object shall offer no corners.
+- **FR-CANVAS-210** When a writer opens the property editor (`FR-CANVAS-100`),
+  the system shall move keyboard focus into the editor so Escape closes it
+  immediately and returns focus to the canvas, and shall place the editor
+  below the toolbar and clear of the selected objects where room allows.
+- **FR-CANVAS-211** While a canvas property's link form (`FR-CANVAS-050`)
+  lists a page's properties, the system shall offer only properties whose type
+  is compatible with that canvas property (numbers for position and size, text
+  or colour for stroke and background, and any property type for text), and
+  when the chosen page has no compatible properties it shall say so and keep
+  confirmation disabled; the form, Data tab, and linked-object badge shall
+  state that linked properties stay in sync with the page and update it when
+  writable.
+- **FR-CANVAS-212** When a writer edits a canvas object's text that is linked
+  to a page's title (`FR-CANVAS-052`), the editor shall edit the title text
+  without exposing the page's leading icon emoji, and storing the edit shall
+  keep that page's icon intact; clicking a linked object's link badge shall
+  open the linked page.
+- **FR-CANVAS-213** When a writer adds an empty link object from the Insert
+  menu (`FR-CANVAS-173`, `FR-CANVAS-180`), the system shall move keyboard
+  focus into its address field once it is drawn; at narrow frame widths down
+  to the smallest block size (`FR-CANVAS-177`), the link address form shall
+  stack its field above its actions without clipping.
+- **FR-CANVAS-214** When a writer switches tools, starts another gesture, or
+  leaves the canvas while a newly drawn object is still being created
+  (`FR-CANVAS-026`), the system shall not open its text editor or overwrite
+  the active tool or selection once creation finishes.
+- **FR-CANVAS-215** When an arrow end is re-attached to a different shape
+  (`FR-CANVAS-102`), the system shall clear its manual dots in the same change
+  so the arrow routes cleanly between its new ends; releasing an arrow end on
+  empty canvas shall show a brief non-blocking hint.
+- **FR-CANVAS-216** On narrow or coarse-pointer viewports, the canvas toolbar
+  shall stay clear of the expand control and scroll horizontally without
+  shrinking its tool buttons below 36 CSS pixels (hiding keyboard shortcut
+  badges on coarse pointers), and a canvas opened for the first time whose
+  diagram exceeds a narrow viewport width shall zoom out initially to fit its
+  diagram below the toolbar.
+- **FR-CANVAS-217** While a selection consists of one permanent group
+  (`FR-CANVAS-110`), the system shall distinguish its selection frame from an
+  ungrouped multi-selection with a Group label and member outlines; a tinted
+  block object's top bar shall use full-contrast text, a diamond's text shall
+  stay inset from its diagonal edges, an ellipse's diagonal arrow-connector
+  dots shall stay clear of its corner resize handles, and the Data tab shall
+  keep the linked property name visible when a long page title truncates.
+- **FR-CANVAS-218** When a writer adds an object from a page (`FR-CANVAS-054`,
+  `FR-CANVAS-170`), the system shall select the newly created object on the
+  canvas once it is drawn.
 
 ## Non-functional requirements
 
@@ -1160,3 +1221,28 @@ style panel for the selection, and zoom controls in a corner.
   the Style tab, sets it back to 100% in one change halving its box with x
   and y kept, offers the button disabled at 100%, and offers none for a
   shape.
+- `FR-CANVAS-208`, `FR-CANVAS-209`, `FR-CANVAS-210`, `FR-CANVAS-212`,
+  `FR-CANVAS-214`, `FR-CANVAS-215`, `FR-CANVAS-217` — `CanvasBlock.test.ts`
+  covers collapsing/reopening the Next object style panel, hiding inapplicable
+  style controls for Text/Ellipse/Diamond, moving focus into the Properties
+  editor and dismissing it with Escape from inside the panel, positioning it
+  below the toolbar and clear of the selected shape, editing a linked page
+  title without exposing its leading emoji icon while preserving it on save,
+  clicking the linked badge (`href="#/p/..."`) with descriptive `aria-label`
+  and `title`, cancelling pending Text-tool creation editing when switching
+  tools, clearing stale manual dots on arrow re-attachment to another shape
+  plus waypoint tooltips and empty-drop feedback, group selection frame cue,
+  Data tab `· Property` split truncation, and Escape exiting fullscreen from
+  toolbar/expand focus.
+- `FR-CANVAS-211`, `FR-CANVAS-218` — `canvas.test.ts`
+  (`isCompatibleCanvasPropertyType`) and `canvas.svelte.test.ts` verify
+  property type filtering in `loadLinkFields`, `CanvasLinkPanel.svelte` empty
+  state copy and sync wording, and `selectRequest` selection after Tool 7
+  adds a linked object.
+- `FR-CANVAS-189`, `FR-CANVAS-213`, `FR-CANVAS-216` — `CanvasBlock.test.ts`,
+  `CanvasLinkEmbed.test.ts`, and `CanvasBlock.browser.test.ts` verify Escape
+  inside a real embedded ProseMirror/Checklist rich-text editor returning
+  focus and selection to the canvas, focusing the URL input on newly inserted
+  empty Link objects, narrow `@container` stacking of the `Edit link` form
+  down to `126px` width without clipping, mobile `390×844` scrollable toolbar
+  touch target sizes (`>= 36px`), and initial narrow-viewport diagram fitting.

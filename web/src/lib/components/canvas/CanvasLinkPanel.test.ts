@@ -1,0 +1,127 @@
+import { fireEvent, render, screen } from '@testing-library/svelte'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { documentId } from '@/lib/models/ids'
+import CanvasLinkPanel from './CanvasLinkPanel.svelte'
+
+const PAGE = documentId('0190a000-0000-7000-8000-00000000a001')
+const OBJECT = documentId('0190a000-0000-7000-8000-00000000a002')
+
+describe('CanvasLinkPanel', () => {
+  let anchorX: HTMLButtonElement
+  let anchorFill: HTMLButtonElement
+
+  beforeEach(() => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    anchorX = document.createElement('button')
+    anchorX.setAttribute('data-canvas-link', 'x')
+    anchorX.getBoundingClientRect = () => new DOMRect(100, 100, 24, 24)
+    document.body.appendChild(anchorX)
+    anchorFill = document.createElement('button')
+    anchorFill.setAttribute('data-canvas-link', 'fill')
+    anchorFill.getBoundingClientRect = () => new DOMRect(100, 140, 24, 24)
+    document.body.appendChild(anchorFill)
+  })
+
+  afterEach(() => {
+    anchorX.remove()
+    anchorFill.remove()
+    vi.unstubAllGlobals()
+  })
+
+  // FR-CANVAS-211
+  it('explains two-way sync and shows an empty state when a page has no compatible properties', async () => {
+    const onLink = vi.fn()
+    const { rerender, unmount } = render(CanvasLinkPanel, {
+      props: {
+        editor: {
+          objectId: OBJECT,
+          property: 'x',
+          anchor: '[data-canvas-link="x"]',
+          docId: PAGE,
+          path: '',
+          loading: false,
+          error: '',
+        },
+        pageOptions: [{ id: PAGE, title: 'Roadmap' }],
+        fieldOptions: [],
+        linked: false,
+        onclose: vi.fn(),
+        onChooseDoc: vi.fn(),
+        onChooseProperty: vi.fn(),
+        onUnlink: vi.fn(),
+        onLink,
+      },
+    })
+
+    expect(screen.getByText('Link X to a page property')).toBeTruthy()
+    expect(
+      screen.getByText(
+        'Stays in sync with the page — edits update the page when writable.',
+      ),
+    ).toBeTruthy()
+    await vi.waitFor(() =>
+      expect(screen.getByRole('status').textContent?.trim()).toBe(
+        'This page has no number properties compatible with X.',
+      ),
+    )
+    const submit = screen.getByRole('button', { name: 'Link property' })
+    expect((submit as HTMLButtonElement).disabled).toBe(true)
+
+    await rerender({
+      editor: {
+        objectId: OBJECT,
+        property: 'fill',
+        anchor: '[data-canvas-link="fill"]',
+        docId: PAGE,
+        path: '',
+        loading: false,
+        error: '',
+      },
+      pageOptions: [{ id: PAGE, title: 'Roadmap' }],
+      fieldOptions: [],
+      linked: false,
+      onclose: vi.fn(),
+      onChooseDoc: vi.fn(),
+      onChooseProperty: vi.fn(),
+      onUnlink: vi.fn(),
+      onLink,
+    })
+    expect(screen.getByRole('status').textContent?.trim()).toBe(
+      'This page has no text or colour properties compatible with Background.',
+    )
+
+    // With a compatible property selected, submitting invokes onLink and
+    // unmounting while focused emits no warnings.
+    await rerender({
+      editor: {
+        objectId: OBJECT,
+        property: 'fill',
+        anchor: '[data-canvas-link="fill"]',
+        docId: PAGE,
+        path: 'Accent',
+        loading: false,
+        error: '',
+      },
+      pageOptions: [{ id: PAGE, title: 'Roadmap' }],
+      fieldOptions: [{ value: 'Accent', label: 'Accent' }],
+      linked: false,
+      onclose: vi.fn(),
+      onChooseDoc: vi.fn(),
+      onChooseProperty: vi.fn(),
+      onUnlink: vi.fn(),
+      onLink,
+    })
+    const enabled = screen.getByRole('button', { name: 'Link property' })
+    expect((enabled as HTMLButtonElement).disabled).toBe(false)
+    await fireEvent.click(enabled)
+    expect(onLink).toHaveBeenCalledTimes(1)
+    unmount()
+  })
+})

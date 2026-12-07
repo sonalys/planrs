@@ -103,7 +103,7 @@
     focused: boolean
   }): void {
     takeover = edit.focused ? { anchor: edit.anchor, head: edit.head } : null
-    onSaveLabel(item, entryLabelXml(edit.json, edit.text))
+    onSaveLabel(row.item, entryLabelXml(edit.json, edit.text))
   }
 </script>
 
@@ -168,23 +168,23 @@
       onOpenUser={row.config.openUser}
       loadReferenceTarget={row.config.loadReferenceTarget}
       referenceValues={row.referenceValues}
-      onreferenceschange={(ids) => onReferencesChange(item, ids)}
-      onpastechecklist={(entries) => onPasteEntries(item, entries)}
+      onreferenceschange={(ids) => onReferencesChange(row.item, ids)}
+      onpastechecklist={(entries) => onPasteEntries(row.item, entries)}
       onselectionhandle={(handle) =>
-        onRegisterSelectionHandle(item.key, handle)}
+        onRegisterSelectionHandle(row.item.key, handle)}
       onNavigateSection={(direction) =>
-        onFocusAdjacent(item, direction === 'previous' ? -1 : 1)}
+        onFocusAdjacent(row.item, direction === 'previous' ? -1 : 1)}
       onchange={() => {}}
-      onEnter={() => onEnterItem(item)}
+      onEnter={() => onEnterItem(row.item)}
       onBackspaceEmpty={() => {
         if (!onBackspaceEmptyItem) return false
-        onBackspaceEmptyItem(item)
+        onBackspaceEmptyItem(row.item)
         return true
       }}
       onblur={labelsOn
         ? undefined
         : (html) => {
-            onSaveLabel(item, isRichTextEmpty(html) ? '' : html)
+            onSaveLabel(row.item, isRichTextEmpty(html) ? '' : html)
           }}
     />
     {/key}
@@ -202,7 +202,7 @@
       data-row-action="remove"
       title="Remove item"
       aria-label="Remove checklist item"
-      onclick={() => onRemove(item)}
+      onclick={() => onRemove(row.item)}
     >
       <Icon name="trash" />
     </button>

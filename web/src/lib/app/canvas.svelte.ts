@@ -37,6 +37,7 @@ import {
   canvasLinkValue,
   canvasOrders,
   canvasStoredValue,
+  isCompatibleCanvasPropertyType,
   linkedStoredValue,
   ordersForMove,
   objectRefStoredValue,
@@ -156,7 +157,9 @@ class CanvasState {
     key: number
     reveal?: boolean
   } | null>(null)
-  linkDocOptions = $derived.by(() => {
+  // Plain getters track the underlying state inside each caller's reactive
+  // scope without creating class-level `$derived` nodes that can become inert.
+  get linkDocOptions(): Array<{ id: DocumentId; title: string }> {
     const editor = this.linkEditor
     if (!editor) return []
     const own = new Set(
@@ -168,14 +171,14 @@ class CanvasState {
       .filter((document) => !own.has(document.id))
       .filter((document) => canReadReference(document.id))
       .map((document) => ({ id: document.id, title: pageTitle(document.id) }))
-  })
-  linkFieldOptions = $derived.by(() =>
-    (this.linkEditor?.fields ?? []).map((field) => ({
+  }
+  get linkFieldOptions(): Array<{ value: string; label: string; type: string }> {
+    return (this.linkEditor?.fields ?? []).map((field) => ({
       value: field.path,
       label: field.label,
       type: field.type,
-    })),
-  )
+    }))
+  }
 }
 
 export const canvasState = new CanvasState()
@@ -1177,8 +1180,13 @@ async function loadLinkFields(docId: DocumentId | null): Promise<void> {
   try {
     const details = await loadReferenceTarget(docId)
     if (canvasState.linkEditor !== editor) return
+    // FR-CANVAS-211: only properties whose type is compatible with the target
+    // canvas property are offered.
     editor.fields = details.properties
       .filter((field) => !field.path.includes('.'))
+      .filter((field) =>
+        isCompatibleCanvasPropertyType(editor.property, field.type),
+      )
       .map((field) => ({
         path: field.path,
         label: field.label,
@@ -1322,6 +1330,13 @@ export async function saveCanvasLink(): Promise<DocumentId | null> {
       return null
     }
     if (canvasState.linkEditor === editor) canvasState.linkEditor = null
+    // FR-CANVAS-218: select the newly added linked object on the canvas.
+    selectKey += 1
+    canvasState.selectRequest = {
+      sectionId: editor.sectionId,
+      ids: [id],
+      key: selectKey,
+    }
     return id
   }
   const objectId = editor.objectId

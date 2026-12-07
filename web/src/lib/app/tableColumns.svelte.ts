@@ -9,11 +9,7 @@ import {
   isDocumentId,
   newColumnId,
 } from '@/lib/models/ids'
-import {
-  defaultTablePropertyValue,
-  partSource,
-  tableColumnType,
-} from '@/lib/models/properties'
+import { partSource, tableColumnType } from '@/lib/models/properties'
 import type {
   TableColumnConfig,
   TableSectionConfig,
@@ -24,6 +20,7 @@ import {
 } from '@/lib/navigation/focusNavigation'
 import { requestColumnWidthReset } from '@/lib/table/columnResize.svelte'
 import {
+  emptyTableCellValue,
   type TableColumnRewrite,
   type TableColumnTypeChangeChoice,
   tableCellKey,
@@ -436,7 +433,7 @@ export async function saveTableColumn(): Promise<void> {
         current,
         (stored) =>
           change === 'empty'
-            ? defaultTablePropertyValue(type)
+            ? emptyTableCellValue(type)
             : stored === undefined
               ? undefined
               : tableColumnConvertedValue(stored, type),
@@ -734,10 +731,10 @@ export function removeTableColumn(
     tableDataState.tableConfig.columns[position - 1]?.id ??
     null
   requestConfirm({
-    title: 'Remove column?',
+    title: 'Delete column?',
     message:
       'The column is removed from the table. Property values on the row documents are kept.',
-    confirmLabel: 'Remove column',
+    confirmLabel: 'Delete column',
     action: async () => {
       const cells = Object.fromEntries(
         Object.entries(tableDataState.tableConfig.cells).filter(

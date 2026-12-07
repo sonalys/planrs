@@ -1,6 +1,6 @@
 # Session End on the Device Specification
 
-Status: implemented (2026-12-01)
+Status: implemented (2026-12-07)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
@@ -46,7 +46,8 @@ DR-0040.
 - **Device data** — everything the app stores in the browser: the cached
   session, access lists, cached pages and their pending edits, the offline
   sign-in verifier, the unsent-change queues, caches derived from them, and
-  preferences. Only the signed-out mark (`FR-SESSION-006`) is not device data.
+  preferences. Only the signed-out mark (`FR-SESSION-006`) and the
+  non-sensitive appearance override (`FR-SESSION-009`) are not device data.
 - **Unsent changes** — queued page creations, trash changes, relation edits,
   property patches, and pending page edits not yet acknowledged by the
   server.
@@ -83,6 +84,10 @@ DR-0040.
   start route, and that screen shall not start single sign-on automatically,
   even when the browser cleared the site's storage after the app recorded the
   sign-out.
+- **FR-SESSION-009** Signing out shall preserve an explicit light or dark
+  appearance preference across the browser storage clear and reload, without
+  preserving any workspace or account data, and shall remove any temporary
+  query parameter used to carry it from the address on load.
 
 ### Ended session
 
@@ -146,11 +151,14 @@ DR-0040.
 - Signing out reloads the page after clearing, so no in-memory copy of the
   workspace survives. The signed-out mark is written after the logout
   response, since `Clear-Site-Data: "storage"` removes local storage too.
-- The reload goes to the app root with `?signed_out=1` (`FR-SESSION-008`):
-  browsers do not promise when they apply `Clear-Site-Data`, so the URL
-  carries the sign-out past it. Boot records the mark again from the
-  parameter, keeps single sign-on from starting, and drops the parameter from
-  the address without changing the route.
+- The reload goes to the app root with `?signed_out=1` (`FR-SESSION-008`), plus
+  `&color_scheme=light` or `&color_scheme=dark` when an explicit appearance
+  override was active (`FR-SESSION-009`): browsers do not promise when they
+  apply `Clear-Site-Data`, so the URL carries both the sign-out mark and the
+  non-sensitive color-scheme override past it. Boot records the mark and
+  restores the explicit appearance override from the parameters, keeps single
+  sign-on from starting, and drops both parameters from the address without
+  changing the route or any unrelated query parameters.
 - Only the explicit **Sign out** asks the server to clear site data. Signing
   out from the other-account choice (`FR-SESSION-021`) and clearing an ended
   session's cookie for a visitor (`FR-SESSION-016`) use a plain logout, so
@@ -180,10 +188,13 @@ DR-0040.
   session's connections; ended sessions get `401` outside the signed-out
   endpoints; the WebSocket closes with `4401`; only a logout that asks to
   forget the device carries `Clear-Site-Data`, without `"cookies"`).
-- `FR-SESSION-001`–`FR-SESSION-008` — `session.svelte.test.ts` (sign-out
+- `FR-SESSION-001`–`FR-SESSION-009` — `session.svelte.test.ts` (sign-out
   steps, failure, offline, unsent-change count, cleared keys, signed-out
-  mark), `Sidebar.test.ts` and `SettingsPage.test.ts` (the action), and
-  `sso.test.ts` (no automatic start after a sign-out).
+  mark, appearance override preservation across sign-out and cross-tab reload),
+  `theme.svelte.test.ts` (restoring explicit `color_scheme` from a signed-out
+  reload URL and two-state toggling), `Sidebar.test.ts` and
+  `SettingsPage.test.ts` (the action), and `sso.test.ts` (no automatic start
+  after a sign-out).
 - `FR-SESSION-010`–`FR-SESSION-017` — `session.svelte.test.ts`,
   `workspaceSocket.test.ts`, and `offline.test.ts` (refusals because the
   session ended keep every queue entry and pending edit; the public grants do

@@ -17,7 +17,6 @@ import {
 } from '@/lib/models/ids'
 import { linkImageBlob } from '@/lib/models/link'
 import {
-  defaultTablePropertyValue,
   propertyEntry,
   propertyValueAtPath,
   urlPropertyLink,
@@ -32,6 +31,7 @@ import { focusBlockEnd, focusTableCell } from '@/lib/navigation/focusNavigation'
 import { CellEditSaves } from '@/lib/table/cellEditSaves.svelte'
 import {
   adjacentTableCell,
+  emptyTableCellValue,
   tableCellCanWrite as linkedTableCellCanWrite,
   tableCellConfig as linkedTableCellConfig,
   tableCellRedacted as linkedTableCellRedacted,
@@ -77,6 +77,7 @@ import {
   storeLinkPreview,
 } from './linkPreviews.svelte'
 import { noticesState, showError, showWarning } from './notices.svelte'
+import { handlePageHistoryShortcut } from './pageHistory'
 import { pagePropertiesState } from './pageProperties.svelte'
 import { focusAdjacentPageSection } from './pageSections.svelte'
 import {
@@ -225,7 +226,7 @@ export function tableCellEditorValue(
     // column type is changed after it was filled in.
     return tableCellValueForColumn(value, column.type).value
   }
-  return value === undefined ? defaultTablePropertyValue(column.type) : value
+  return value === undefined ? emptyTableCellValue(column.type) : value
 }
 
 export function tableCellCanWrite(
@@ -322,7 +323,7 @@ async function bindTableCellToRow(
   return saved ? cell : null
 }
 
-async function startTableCellEdit(
+export async function startTableCellEdit(
   rowRef: TableRowKey,
   column: TableColumnConfig,
 ): Promise<void> {
@@ -461,22 +462,41 @@ export function handleTableCellEditorKeydown(
   }
   // An editor can hold several controls (list items, dictionary entries, a
   // date picker, the link action). Tab walks those first and moves to the
-  // next cell only from the editor's edge.
+  // next cell only from the editor's edge — except inside a `list` (`Tags`)
+  // editor, where Tab advances directly to the cell's link action (if shown)
+  // or adjacent cell instead of stopping on the add button and item-type menu.
   const editor = event.currentTarget
   if (editor instanceof HTMLElement) {
-    const stops = [
-      ...editor.querySelectorAll<HTMLElement>(
-        'input, select, textarea, button, [contenteditable="true"], [tabindex]',
-      ),
-    ].filter(
-      (element) =>
-        element.tabIndex >= 0 &&
-        !(element as HTMLInputElement).disabled &&
-        element.getClientRects().length > 0,
-    )
-    const edge = event.shiftKey ? stops[0] : stops.at(-1)
     const active = document.activeElement
-    if (edge && active !== edge && editor.contains(active)) return
+    if (active instanceof HTMLElement && active.closest('.list-editor')) {
+      if (!event.shiftKey) {
+        const linkAction = editor.querySelector<HTMLElement>(
+          '.table-cell-link-action',
+        )
+        if (
+          linkAction &&
+          !(linkAction as HTMLButtonElement).disabled &&
+          linkAction.getClientRects().length > 0
+        ) {
+          event.preventDefault()
+          linkAction.focus()
+          return
+        }
+      }
+    } else {
+      const stops = [
+        ...editor.querySelectorAll<HTMLElement>(
+          'input, select, textarea, button, [contenteditable="true"], [tabindex]',
+        ),
+      ].filter(
+        (element) =>
+          element.tabIndex >= 0 &&
+          !(element as HTMLInputElement).disabled &&
+          element.getClientRects().length > 0,
+      )
+      const edge = event.shiftKey ? stops[0] : stops.at(-1)
+      if (edge && active !== edge && editor.contains(active)) return
+    }
   }
   const sectionId =
     tableCellsState.tableCellEdit?.sectionId ?? tableDataState.tableSection?.id
@@ -518,7 +538,7 @@ function moveTableCellFocus(
     tableDataState.tableConfig.rows[tableDataState.tableConfig.rows.length - 1]
       ?.$ref === rowRef &&
     isTableRowDraftEmpty(rowRef)
-  if (trailingDraft) void removeTableRow({ $ref: rowRef })
+  if (trailingDraft) void removeTableRow({ $ref: rowRef }, { recordHistory: false })
   const next = adjacentTableCell(
     tableDataState.tableConfig,
     rowRef,
@@ -601,6 +621,7 @@ export function handleTableCellClickCapture(
   // Keyboard activation and modified clicks still follow the reference link.
   if (event.detail === 0) return
   if (event.ctrlKey || event.metaKey || event.shiftKey) return
+  if (editing) return
   if (!tableCellCanEnterEdit(rowRef, column)) return
   const pointerType = tableCellPointerType
   tableCellPointerType = null
@@ -610,9 +631,16 @@ export function handleTableCellClickCapture(
   // reference instead of starting cell selection. Tapping off the link still
   // selects and edits the cell as usual.
   if (pointerType === 'touch' || pointerType === 'pen') return
+  const cell = event.currentTarget as HTMLElement
+  const firstClick = tableCellPointerTarget === cell
+  tableCellPointerTarget = null
+  // FR-TABLE-010: first click on a link focuses the cell; clicking the link
+  // again while the cell already holds focus follows the link. Clicking the
+  // cell padding or pressing Enter / Space / F2 still enters inline edit.
+  if (!firstClick) return
   event.preventDefault()
   event.stopPropagation()
-  handleTableCellClick(event, rowRef, column, editing, true)
+  cell.focus()
 }
 
 export function handleTableCellKeydown(
@@ -650,6 +678,13 @@ export function handleTableCellKeydown(
     } else if (event.key === 'v' || event.key === 'V') {
       event.preventDefault()
       void pasteTableCellValue(rowRef, column)
+    } else if (
+      event.key === 'z' ||
+      event.key === 'Z' ||
+      event.key === 'y' ||
+      event.key === 'Y'
+    ) {
+      handlePageHistoryShortcut(event)
     }
     return
   }
@@ -681,7 +716,7 @@ export function handleTableCellKeydown(
     return
   }
   if (
-    (event.key === 'Enter' || event.key === ' ') &&
+    (event.key === 'Enter' || event.key === ' ' || event.key === 'F2') &&
     accessState.pageCanWrite
   ) {
     event.preventDefault()

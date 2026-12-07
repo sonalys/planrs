@@ -584,6 +584,32 @@ export interface TableCellColumnValue {
 }
 
 /**
+ * Empty stored value for a table cell of `type`. Numeric columns start unset
+ * (`null`) instead of `0` so untouched rows display `—` and converting a
+ * numeric column to text never bakes `"0"` into empty cells (FR-TABLE-028,
+ * FR-TABLE-071).
+ */
+export function emptyTableCellValue(type: string): unknown {
+  const normalized = tableColumnType(type)
+  if (normalized === 'integer' || normalized === 'float') {
+    return { type: normalized, value: null }
+  }
+  return defaultTablePropertyValue(normalized)
+}
+
+const LEADING_ICON_SPACE =
+  /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s+/u
+
+/**
+ * Replace the space after a leading emoji/pictographic icon with a
+ * non-breaking space so narrow table cells never orphan the icon alone on the
+ * first line.
+ */
+export function glueLeadingIcon(label: string): string {
+  return label.replace(LEADING_ICON_SPACE, '$1\u00A0')
+}
+
+/**
  * Read a stored cell value as its column's type, which can differ after the
  * column type is changed. A value that reads cleanly (the text `42` in an
  * integer column) becomes that type when the cell is next saved. One that does
@@ -596,7 +622,7 @@ export function tableCellValueForColumn(
 ): TableCellColumnValue {
   const type = tableColumnType(columnType)
   if (value === undefined) {
-    return { value: defaultTablePropertyValue(type), mismatch: false }
+    return { value: emptyTableCellValue(type), mismatch: false }
   }
   const entry = propertyEntry(value)
   if (entry.type === type) return { value, mismatch: false }
@@ -611,11 +637,11 @@ export function tableCellValueForColumn(
   }
   const text = propertyInputValue(value)
   if (text.trim() === '') {
-    return { value: defaultTablePropertyValue(type), mismatch: false }
+    return { value: emptyTableCellValue(type), mismatch: false }
   }
   // A page or a person is picked, never typed, so text cannot become one.
   if (type === 'reference' || type === 'user') {
-    return { value: defaultTablePropertyValue(type), mismatch: true }
+    return { value: emptyTableCellValue(type), mismatch: true }
   }
   try {
     return {
@@ -627,7 +653,7 @@ export function tableCellValueForColumn(
     return {
       value:
         type === 'boolean' || type === 'url'
-          ? defaultTablePropertyValue(type)
+          ? emptyTableCellValue(type)
           : { type, value: text },
       mismatch: true,
     }
@@ -663,10 +689,10 @@ export function tableColumnConvertedValue(
 ): unknown {
   const target = tableColumnType(type)
   if (!tableColumnTypeConvertible(propertyEntry(value).type, target)) {
-    return defaultTablePropertyValue(target)
+    return emptyTableCellValue(target)
   }
   const read = tableCellValueForColumn(value, target)
-  return read.mismatch ? defaultTablePropertyValue(target) : read.value
+  return read.mismatch ? emptyTableCellValue(target) : read.value
 }
 
 /** A row document a type change writes, and the property it writes there. */
@@ -853,7 +879,20 @@ export function tableCellDisplayEmpty(value: unknown): boolean {
   // FR-PROP-064: a `url` value that is not a link shows as empty.
   if (entry.type === 'url') return parseLinkValue(entry.value) === null
   const inner = entry.value
-  return inner === undefined || inner === null || inner === ''
+  if (inner === undefined || inner === null || inner === '') return true
+  // FR-TABLE-028: empty collections render the same `—` placeholder as other
+  // empty cells instead of a separate `"Empty"` label.
+  if (entry.type === 'list') {
+    return Array.isArray(inner) && inner.length === 0
+  }
+  if (entry.type === 'dict') {
+    return (
+      typeof inner === 'object' &&
+      !Array.isArray(inner) &&
+      Object.keys(inner as Record<string, unknown>).length === 0
+    )
+  }
+  return false
 }
 
 export interface TableRowBinding {
@@ -879,7 +918,7 @@ export function tableRowBinding(
     const path = tableColumnPropertyPath(column)
     if (!path) continue
     if (path !== 'title' && !(path in properties)) {
-      properties[path] = defaultTablePropertyValue(column.type)
+      properties[path] = emptyTableCellValue(column.type)
     }
     cells[tableCellKey(rowRef, column.id)] = { $ref: rowRef, path }
   }

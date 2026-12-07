@@ -96,6 +96,7 @@ function useTable(config: TableSectionConfig): void {
 
 const {
   handleTableColumnHeaderKeydown,
+  removeTableColumn,
   saveTableColumn,
   tableColumnsState,
   tableColumnTypeChangeChoicesFor,
@@ -103,6 +104,7 @@ const {
 const { saveTableConfig } = await import('./tableData.svelte')
 const { accessState } = await import('./access.svelte')
 const { clearNotices, noticesState } = await import('./notices.svelte')
+const { dialogsState } = await import('./dialogs.svelte')
 
 /** A row document made for the table, holding `value` for `Estimate`. */
 function rowDocument(value: unknown, source = SECTION): DocumentId {
@@ -197,7 +199,7 @@ describe('saving a column type change', () => {
     })
     expect(stored.documents.get(abc)?.Estimate).toEqual({
       type: 'integer',
-      value: 0,
+      value: null,
     })
     // The table shows the rewritten values without waiting for the sockets.
     expect(table.state.tableDocValues[twelve]?.Estimate).toEqual({
@@ -224,7 +226,7 @@ describe('saving a column type change', () => {
     for (const row of [filled, missing]) {
       expect(stored.documents.get(row)?.Estimate).toEqual({
         type: 'integer',
-        value: 0,
+        value: null,
       })
     }
   })
@@ -309,7 +311,7 @@ describe('saving a column type change', () => {
       [tableCellKey(ours, column.id)]: { $ref: ours, path: 'Estimate' },
     })
     expect(stored.writes).toEqual([
-      { id: ours, path: 'Estimate', value: { type: 'integer', value: 0 } },
+      { id: ours, path: 'Estimate', value: { type: 'integer', value: null } },
     ])
     expect(noticesState.editorNotice).toBe('')
   })
@@ -525,5 +527,16 @@ describe('column header keys', () => {
     press(first, 'ArrowRight', { shiftKey: true })
     press(first, 'ArrowDown', { ctrlKey: true })
     expect(document.activeElement).toBe(first)
+  })
+
+  // FR-TABLE-098
+  it('uses consistent Delete column wording in the removal confirmation dialog', () => {
+    const { columns } = headerRow()
+    dialogsState.confirmDialog = null
+    removeTableColumn(columns[1]?.id ?? null)
+    const dialog = () => dialogsState.confirmDialog
+    expect(dialog()?.title).toBe('Delete column?')
+    expect(dialog()?.confirmLabel).toBe('Delete column')
+    dialogsState.confirmDialog = null
   })
 })

@@ -63,7 +63,7 @@ describe('ColorField', () => {
       onchange: vi.fn(),
     })
 
-    const button = screen.getByRole('button', { name: 'Accent: no colour' })
+    const button = screen.getByRole('button', { name: 'Accent: no color' })
     expect(button).toBeDisabled()
     expect(button.querySelector('.color-field-swatch')).toHaveClass('none')
   })
@@ -125,7 +125,7 @@ describe('ColorField', () => {
     const ondone = vi.fn()
     render(ColorField, { value: '', ariaLabel: 'Accent', onchange, ondone })
 
-    const button = await open('Accent: no colour')
+    const button = await open('Accent: no color')
     await expect
       .poll(() => document.activeElement)
       .toBe(screen.getByRole('textbox', { name: 'Accent hex' }))
@@ -150,7 +150,7 @@ describe('ColorField', () => {
     await userEvent.keyboard('red{Enter}')
 
     const reason = screen.getByRole('alert')
-    await expect.element(reason).toHaveTextContent('Enter a colour as #rrggbb')
+    await expect.element(reason).toHaveTextContent('Enter a color as #rrggbb')
     expect(hex).toHaveAttribute('aria-invalid', 'true')
     expect(hex).toHaveAttribute('aria-describedby', reason.id)
     expect(popup().matches(':popover-open')).toBe(true)
@@ -216,7 +216,7 @@ describe('ColorField', () => {
 
     const button = await open('Accent: #e03131')
     await userEvent.click(
-      screen.getByRole('button', { name: 'Close colour picker' }),
+      screen.getByRole('button', { name: 'Close color picker' }),
     )
 
     await expect.poll(() => popup().matches(':popover-open')).toBe(false)
@@ -256,7 +256,7 @@ describe('ColorField', () => {
     })
 
     expect(
-      screen.getByRole('button', { name: 'New property value: no colour' }),
+      screen.getByRole('button', { name: 'New property value: no color' }),
     ).toHaveAttribute('aria-describedby', 'new-property-problem')
   })
 
@@ -314,5 +314,26 @@ describe('ColorField', () => {
     expect(onchange).toHaveBeenCalledExactlyOnceWith('#804040')
     // A custom colour may still be adjusted, so the popup stays open.
     expect(popup().matches(':popover-open')).toBe(true)
+  })
+
+  // FR-PROP-109, FR-ASSISTIVE-018
+  it('keeps the non-modal popover backdrop transparent and the thumb unclipped at (0%, 100%)', async () => {
+    pointer(false)
+    render(ColorField, { value: '#000000', ariaLabel: 'Accent', onchange: vi.fn() })
+
+    await open('Accent: #000000')
+    expect(screen.getByText('Color')).toBeVisible()
+
+    // Non-modal <dialog popover="auto"> must not inherit dialog:modal::backdrop dimming.
+    const backdropBg = getComputedStyle(popup(), '::backdrop').backgroundColor
+    expect(backdropBg).toBe('rgba(0, 0, 0, 0)')
+
+    // At #000000 (s=0, v=0 -> left: 0%, top: 100%), the thumb must stay inside the popup.
+    const thumb = document.querySelector<HTMLElement>('.color-picker-area-thumb')
+    if (!thumb) throw new Error('no color area thumb')
+    const popupBox = popup().getBoundingClientRect()
+    const thumbBox = thumb.getBoundingClientRect()
+    expect(thumbBox.left).toBeGreaterThanOrEqual(popupBox.left + 1)
+    expect(thumbBox.bottom).toBeLessThanOrEqual(popupBox.bottom - 1)
   })
 })

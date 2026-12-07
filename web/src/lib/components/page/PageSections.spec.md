@@ -1,6 +1,6 @@
 # Page Sections Specification
 
-Status: implemented (2026-12-04)
+Status: implemented (2026-12-07)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -276,6 +276,10 @@ that cannot be drawn costs.
   block for.
 - **FR-SECTION-024** When a writer inserts a table block with a section
   command, the system shall move focus to the table's first cell.
+- **FR-SECTION-127** When a writer inserts a checklist block with a slash
+  command, the system shall wait for the checklist widget to mount, open its
+  first draft entry, and focus that entry's label editor so typing immediately
+  enters the first item.
 - **FR-SECTION-025** The caret target after a block (FR-SECTION-010) shall not
   be a Tab stop; Tab from the page text shall move to the next visible control.
 - **FR-SECTION-026** When a writer presses ArrowLeft or Backspace with the
@@ -310,6 +314,10 @@ that cannot be drawn costs.
   only for an opaque block (a checklist, table, view, canvas, image, or link);
   the end of a text or heading block is a position in its own text, so no
   caret or hover bar shall appear beside it.
+- **FR-SECTION-130** When a writer makes an unmodified single mouse press in
+  the blank page space below a trailing opaque block, the system shall focus
+  that block's trailing caret (`block-end-caret`), and block carets shall stack
+  above neighboring block borders.
 
 #### The caret before a block
 
@@ -406,9 +414,11 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   section that holds the caret while the caret is in view, otherwise the
   entry marked for the page view (`FR-SECTION-101`). It shall collapse an
   open panel that has focus and
-  return focus, with the caret, to where it was before the panel opened. The
-  tab shall name the shortcut. Escape in the panel shall collapse it and
-  return focus the same way.
+  return focus, with the caret, to where it was before the panel opened—unless
+  the member jumped to a heading via the panel (`FR-SECTION-099`), in which
+  case closing focuses the **Contents** tab without scrolling back to the
+  previous heading. The tab shall name the shortcut. Escape in the panel shall
+  collapse it and return focus the same way.
 - **FR-SECTION-107** While focus is on a contents entry, ArrowDown and
   ArrowUp shall move focus to the next and previous entry, Home and End to
   the first and last, and Enter shall choose the entry (`FR-SECTION-099`).
@@ -483,6 +493,24 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   that checklist is removed from its page, the view shall show no entries
   and say so in its place (`FR-SECTION-081`). A checklist that names a list
   document of its own keeps showing that list's entries.
+- **FR-SECTION-128** Every live view block shall show a subtle resting source
+  indicator and, when its source page is readable, an **Open source page**
+  action on the view chrome and inside the view source picker; its gutter
+  source control shall remain subtly visible at rest and stay inside the block
+  bounds on narrow screens (`<= 560px`), and non-table views shall not carry
+  `table-block` styling.
+- **FR-SECTION-129** Read-only views shall suppress misleading editing cues:
+  read-only table view cells shall not expose `role="button"` or place
+  non-interactive cells in the Tab order, read-only table views shall hide
+  pointer column-resizer handles, and read-only checklist views shall suppress
+  interactive row hover highlights.
+- **FR-SECTION-131** The view source picker shall stack above passive editor
+  autocomplete pickers (`--z-drawer`), stay clamped below the sticky top bar
+  without clipping its dropdown, and show inline explanatory help text
+  associated with **Unlink** when unlinking is offered.
+- **FR-SECTION-132** When a writer manually activates **Load preview** on a
+  link block and no preview can be fetched, the page shall show a concise
+  inline status message on that block indicating the preview is unavailable.
 
 ### Copying, removing, and pasting whole blocks
 
@@ -1085,6 +1113,27 @@ block's text and labels as `FR-SECTION-124` says.
   `removeEmptyChecklistBlock` in `checklistEntries.svelte.ts` pass it.
 - `FR-SECTION-024` — verified in the running app: after `/table` the active
   element is the first table cell (`insertBuiltInBlockAfter` in `sectionCommands.svelte.ts`).
+- `FR-SECTION-127` — `sectionCommands.svelte.test.ts` inserts a checklist block
+  via `applyTextSectionCommand`, mounts its checklist widget asynchronously,
+  and asserts `settle()` polls until the draft label editor receives focus.
+- `FR-SECTION-128` — `PageSections.view.browser.test.ts` asserts live view
+  blocks render a resting source indicator with **Open source page**, keep
+  non-table views free of `.table-block`, and keep `.view-source-link` inside
+  block bounds at narrow mobile width; `ViewSourceEditorPanel.test.ts` asserts
+  **Open source page** links to the chosen source page.
+- `FR-SECTION-129` — `ViewTableCell.browser.test.ts` asserts read-only view
+  cells omit `role="button"` and use `tabindex="-1"` while keeping click focus
+  and arrow navigation; `blocks.css` hides `.view-block .table-column-resizer`
+  and suppresses `.view-block .check-row:hover` background highlight.
+- `FR-SECTION-130` — `PageSections.selection.browser.test.ts` clicks the blank
+  space below a trailing opaque block and asserts `.block-end-caret` receives
+  focus and stacks with `z-index: 4`.
+- `FR-SECTION-131` — `ViewSourceEditorPanel.test.ts` asserts inline help text
+  associated with **Unlink** via `aria-describedby`, and `view-picker.css` +
+  `ViewSourceEditorPanel.svelte` clamp the picker below `.topbar` at
+  `var(--z-drawer)`.
+- `FR-SECTION-132` — `PageSections.test.ts` clicks **Load preview** when the
+  request returns `false` and asserts the inline status message is shown.
 - `FR-SECTION-025` — `PageSections.test.ts` asserts `tabindex="-1"` on every
   trailing block caret.
 - `FR-SECTION-026`, `FR-SECTION-027` (canvas and image blocks) —

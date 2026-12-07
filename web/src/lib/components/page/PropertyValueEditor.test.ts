@@ -716,11 +716,11 @@ describe('PropertyValueEditor colours', () => {
     await fireEvent.keyDown(hex, { key: 'Enter' })
 
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'Enter a colour as #rrggbb',
+      'Enter a color as #rrggbb',
     )
     expect(hex).toHaveAttribute('aria-invalid', 'true')
     expect(hex).toHaveValue('red')
-    expect(oninvalid).toHaveBeenCalledWith(hex, 'Enter a colour as #rrggbb')
+    expect(oninvalid).toHaveBeenCalledWith(hex, 'Enter a color as #rrggbb')
     expect(ondone).not.toHaveBeenCalled()
     expect(onchange).not.toHaveBeenCalled()
 

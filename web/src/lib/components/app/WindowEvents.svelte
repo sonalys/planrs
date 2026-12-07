@@ -218,6 +218,7 @@
         return
       }
       if (emojiDrawer.open) {
+        event.preventDefault()
         emojiDrawer.close()
         return
       }

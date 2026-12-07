@@ -425,16 +425,16 @@ describe('color properties', () => {
     expect(parsePropertyValue('color', 'TRANSPARENT')).toBe('transparent')
   })
 
-  // FR-PROP-050
-  it('rejects text that is not a colour with its own message', () => {
+  // FR-PROP-050, FR-PROP-109
+  it('rejects text that is not a color with its own message', () => {
     for (const raw of ['red', '#12', '#12345', 'ffc9c9', '#zzzzzz']) {
       expect(() => parsePropertyValue('color', raw)).toThrow(
-        'Enter a colour as #rrggbb',
+        'Enter a color as #rrggbb',
       )
     }
     expect(newPropertyProblem('tint', 'color', 'red', [])).toEqual({
       field: 'value',
-      message: 'Enter a colour as #rrggbb',
+      message: 'Enter a color as #rrggbb',
     })
     expect(newPropertyProblem('tint', 'color', '#ffc9c9', [])).toBeNull()
   })
@@ -456,7 +456,7 @@ describe('color properties', () => {
       'transparent',
     ])
     expect(() => parseListItems('color', ['red'])).toThrow(
-      'Enter a colour as #rrggbb',
+      'Enter a color as #rrggbb',
     )
   })
 

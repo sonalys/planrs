@@ -464,13 +464,23 @@ describe('switching between a link and a block', () => {
     expect(box.top).toBeGreaterThanOrEqual(link.bottom)
     expect(box.right).toBeCloseTo(link.right, 0)
     expect(document.activeElement).toBe(focused)
-    // FR-LINK-047: Copy link first, set apart from the choices.
-    const parts = [...popup.children].map(
+    // FR-LINK-047, FR-EDITOR-063: URL preview above an actions bar with Copy
+    // link, Edit link, and Remove link set apart from the layout choices.
+    expect(popup.querySelector('.rich-text-link-url')?.textContent?.trim()).toBe(
+      HREF,
+    )
+    const actionsRow = popup.querySelector<HTMLElement>(
+      '.rich-text-link-popup-actions',
+    )
+    if (!actionsRow) throw new Error('popup actions row missing')
+    const parts = [...actionsRow.children].map(
       (part) => part.getAttribute('aria-label') ?? part.className,
     )
     expect(parts).toEqual([
       'Copy link',
       'link-copy-status',
+      'Edit link',
+      'Remove link',
       'link-actions-divider',
       'Show link as',
     ])

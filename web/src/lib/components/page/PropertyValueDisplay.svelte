@@ -470,6 +470,70 @@
   {/if}
 {/snippet}
 
+{#snippet typedValue(
+  val: { type: PropertyType; value: unknown; itemType: PropertyType },
+  interactive = true,
+  activeMarkKey?: string,
+  depth = 0,
+)}
+  {#if val.type === 'list'}
+    {@const items = listValues(val.value)}
+    {#if items.length === 0}
+      <span class="muted">Empty</span>
+    {:else}
+      <span class="property-display-list">
+        {#each items as item, index (index)}
+          <span class="property-display-chip">
+            {@render scalar(val.itemType, item, false)}
+          </span>
+        {/each}
+      </span>
+    {/if}
+  {:else if val.type === 'dict'}
+    {@const entries = dictValues(val.value)}
+    {#if entries.length === 0}
+      <span class="muted">Empty</span>
+    {:else if depth >= 12}
+      <span>{JSON.stringify(val.value)}</span>
+    {:else}
+      <!-- FR-PROP-106: render nested dicts and lists recursively instead of coercing them as scalars. -->
+      <span
+        class="property-display-dict"
+        class:property-display-dict-nested={depth > 0}
+      >
+        {#each entries as [key, item] (key)}
+          {@const marked = activeMarkKey === key ? '' : undefined}
+          <span class="property-display-key" data-marked={marked}>{key}</span>
+          <span data-marked={marked}>
+            {#if item && typeof item === 'object' && !Array.isArray(item) && 'type' in item}
+              {@const child = entryOf(item)}
+              {@render typedValue(child, false, undefined, depth + 1)}
+            {:else if Array.isArray(item)}
+              {@render typedValue(
+                { type: 'list', itemType: 'string', value: item },
+                false,
+                undefined,
+                depth + 1,
+              )}
+            {:else if item && typeof item === 'object'}
+              {@render typedValue(
+                { type: 'dict', itemType: 'string', value: item },
+                false,
+                undefined,
+                depth + 1,
+              )}
+            {:else}
+              <span>{item === undefined || item === null || item === '' ? '—' : String(item)}</span>
+            {/if}
+          </span>
+        {/each}
+      </span>
+    {/if}
+  {:else}
+    {@render scalar(val.type, val.value, interactive)}
+  {/if}
+{/snippet}
+
 {#snippet content()}
   {#if unavailableOffline}
     <span
@@ -483,41 +547,8 @@
     <span class="property-reference-redacted" title={REDACTED_REASON}>
       {REDACTED_REFERENCE}
     </span>
-  {:else if entry.type === 'list'}
-    {@const items = listValues(entry.value)}
-    {#if items.length === 0}
-      <span class="muted">Empty</span>
-    {:else}
-      <span class="property-display-list">
-        {#each items as item, index (index)}
-          <span class="property-display-chip">
-            {@render scalar(entry.itemType, item, false)}
-          </span>
-        {/each}
-      </span>
-    {/if}
-  {:else if entry.type === 'dict'}
-    {@const entries = dictValues(entry.value)}
-    {#if entries.length === 0}
-      <span class="muted">Empty</span>
-    {:else}
-      <span class="property-display-dict">
-        {#each entries as [key, item] (key)}
-          {@const marked = markKey === key ? '' : undefined}
-          <span class="property-display-key" data-marked={marked}>{key}</span>
-          <span data-marked={marked}>
-            {#if item && typeof item === 'object' && !Array.isArray(item) && 'type' in item}
-              {@const child = entryOf(item)}
-              {@render scalar(child.type, child.value, false)}
-            {:else}
-              <span>{typeof item === 'object' ? JSON.stringify(item) : String(item ?? '—')}</span>
-            {/if}
-          </span>
-        {/each}
-      </span>
-    {/if}
   {:else}
-    {@render scalar(entry.type, entry.value)}
+    {@render typedValue(entry, true, markKey, 0)}
   {/if}
 {/snippet}
 

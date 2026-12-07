@@ -220,7 +220,7 @@ export function parsePropertyValue(type: PropertyType, raw: string): unknown {
   if (type === 'color') {
     if (text === '') return ''
     const color = normalizeColor(text)
-    if (!isColorValue(color)) throw new Error('Enter a colour as #rrggbb')
+    if (!isColorValue(color)) throw new Error('Enter a color as #rrggbb')
     return color
   }
   if (type === 'url') {

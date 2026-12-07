@@ -91,7 +91,7 @@ describe('Property table', () => {
       'color',
     )
     await userEvent.click(
-      screen.getByRole('button', { name: 'New property value: no colour' }),
+      screen.getByRole('button', { name: 'New property value: no color' }),
     )
     const hex = await screen.findByRole('textbox', {
       name: 'New property value hex',
@@ -395,6 +395,98 @@ describe('Property table', () => {
     ).toBe(getComputedStyle(typeLabel).fontSize)
 
     section.remove()
+  })
+
+  // FR-PROP-105
+  it('closes only an open type Select on first Escape and closes the property row on the second', async () => {
+    await page.viewport(1024, 768)
+    const { unmount } = render(PagePropertiesHarness, {
+      initial: { Status: { type: 'string', value: 'draft' } },
+    })
+
+    screen.getByRole('button', { name: 'Edit Status' }).click()
+    const select = (await screen.findByLabelText(
+      'Type of Status',
+    )) as HTMLSelectElement
+    await userEvent.click(select)
+    expect(select.matches(':open')).toBe(true)
+
+    await userEvent.keyboard('{Escape}')
+    expect(select.matches(':open')).toBe(false)
+    // The editing row remains open after dismissing the select dropdown.
+    expect(
+      document.querySelector('[data-property-editor="Status"]'),
+    ).not.toBeNull()
+
+    await userEvent.keyboard('{Escape}')
+    await expect
+      .poll(() => document.querySelector('[data-property-editor="Status"]'))
+      .toBeNull()
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Edit Status' }),
+    )
+    unmount()
+  })
+
+  // FR-PROP-110, FR-PROP-111
+  it('wraps reference chips cleanly on 390px mobile and keeps type column clear of chevron', async () => {
+    await page.viewport(390, 844)
+    const { unmount } = render(PagePropertiesHarness, {
+      initial: {
+        'Related pages': {
+          type: 'list',
+          item_type: 'string',
+          value: ['Architecture overview document', 'Release checklist notes'],
+        },
+      },
+    })
+
+    const typeCell = document.querySelector<HTMLElement>(
+      '.new-property-row td:nth-child(2)',
+    )
+    const typeSelect = screen.getByLabelText(
+      'New property type',
+    ) as HTMLSelectElement
+    const chevron = typeCell?.querySelector<SVGElement>('.select-chevron')
+    if (!typeCell || !chevron) throw new Error('missing type cell or chevron')
+
+    expect(typeCell.getBoundingClientRect().width).toBeGreaterThanOrEqual(77)
+    expect(Number.parseFloat(getComputedStyle(typeSelect).paddingRight)).toBeGreaterThanOrEqual(
+      20,
+    )
+
+    const display = document.querySelector<HTMLElement>(
+      'tr[data-property-row="Related pages"] .property-display',
+    )
+    const chip = document.querySelector<HTMLElement>(
+      'tr[data-property-row="Related pages"] .property-display-chip',
+    )
+    const chipInner = chip?.firstElementChild as HTMLElement | null
+    if (!display || !chip || !chipInner) throw new Error('missing chips')
+    expect(getComputedStyle(display).whiteSpace).toBe('normal')
+    expect(getComputedStyle(chipInner).textOverflow).toBe('ellipsis')
+    expect(chip.getBoundingClientRect().right).toBeLessThanOrEqual(
+      display.getBoundingClientRect().right + 1,
+    )
+
+    // FR-PROP-111: trailing action cell stays static so tr:focus-visible has no inner seam.
+    const actionCell = document.querySelector<HTMLElement>(
+      'tr[data-property-row="Related pages"] td:last-child',
+    )
+    expect(actionCell).not.toBeNull()
+    expect(getComputedStyle(actionCell as Element).position).toBe('static')
+
+    // FR-PROP-110: reference picker search input keeps border-box sizing & inset focus ring.
+    await userEvent.selectOptions(typeSelect, 'reference')
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Reference target' }),
+    )
+    const search = await screen.findByLabelText('Search documents')
+    search.focus()
+    expect(getComputedStyle(search).boxSizing).toBe('border-box')
+    expect(getComputedStyle(search).outlineOffset).toBe('-2px')
+
+    unmount()
   })
 })
 

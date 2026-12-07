@@ -254,12 +254,14 @@ describe('TableBlock', () => {
     )
   })
 
-  // FR-TABLE-023
-  it('offers a named control under the rows that adds a row', async () => {
+  // FR-TABLE-023, FR-TABLE-096
+  it('offers a named control under the rows with a visible + Add row label', async () => {
     const onAddRow = vi.fn()
     setup({ onAddRow })
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Add row' }))
+    const button = screen.getByRole('button', { name: 'Add row' })
+    expect(button.textContent?.replace(/\s+/g, ' ').trim()).toBe('+ Add row')
+    await fireEvent.click(button)
     expect(onAddRow).toHaveBeenCalledTimes(1)
   })
 

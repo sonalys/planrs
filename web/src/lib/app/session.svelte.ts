@@ -23,6 +23,15 @@ import {
   dropSignedOutFromAddress,
   signedOutUrl,
 } from './sso'
+import {
+  parseExplicitTheme,
+  setThemePreference,
+  SIGN_OUT_THEME_PARAM,
+  STORAGE_KEY as THEME_STORAGE_KEY,
+  type ThemePreference,
+  themeState,
+} from './theme.svelte'
+import { clearTrashState } from './trash.svelte'
 
 /*
  * What the app does with the device data when a session ends: signing out,
@@ -106,20 +115,53 @@ export function isSignedOutMarked(): boolean {
 
 /**
  * Boot: a page loaded by a sign-out records the mark again, in case the
- * browser applied `Clear-Site-Data` after the app stored it, and drops the
- * parameter from the address without changing the route (FR-SESSION-008).
+ * browser applied `Clear-Site-Data` after the app stored it, restores any
+ * explicit appearance override carried past the clear (FR-SESSION-009), and
+ * drops those parameters from the address without changing the route
+ * (FR-SESSION-008).
  */
 export function adoptSignOutFromAddress(): void {
   if (!cameFromSignOut(location.search)) return
   signedOutThisLoad = true
   markSignedOut()
+  const params = new URLSearchParams(location.search)
+  const carriedTheme = parseExplicitTheme(params.get(SIGN_OUT_THEME_PARAM))
+  if (carriedTheme) setThemePreference(carriedTheme)
+  if (params.has(SIGN_OUT_THEME_PARAM)) {
+    params.delete('signed_out')
+    params.delete(SIGN_OUT_THEME_PARAM)
+    const rest = params.toString()
+    const search = rest === '' ? '' : `?${rest}`
+    history.replaceState(
+      null,
+      '',
+      `${location.pathname}${search}${location.hash}`,
+    )
+    return
+  }
   dropSignedOutFromAddress()
 }
 
+function restoreThemeStorage(theme: ThemePreference): void {
+  const explicit = parseExplicitTheme(theme)
+  if (!explicit) return
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, explicit)
+  } catch {
+    // URL carry-over still restores the preference on reload (FR-SESSION-009).
+  }
+}
+
 /** The sign-in screen at the app's start route, without automatic single sign-on. */
-function reloadToSignIn(): void {
+function reloadToSignIn(
+  savedTheme: ThemePreference = themeState.preference,
+): void {
   releaseUnloadGuard()
-  location.replace(signedOutUrl(location.pathname))
+  const base = signedOutUrl(location.pathname)
+  const explicit = parseExplicitTheme(savedTheme)
+  location.replace(
+    explicit ? `${base}&${SIGN_OUT_THEME_PARAM}=${explicit}` : base,
+  )
 }
 
 function markSignedOut(): void {
@@ -392,6 +434,7 @@ export function handleSessionEnded(clearCookie = true): Promise<void> {
   if (member) {
     sessionState.ended = true
     sessionState.endedUsername = member.username ?? ''
+    clearTrashState()
     showSignInScreen(member.username ?? '')
     sessionEndWork = refreshUnsentCount()
     return sessionEndWork
@@ -424,6 +467,7 @@ export function deviceDataOnHold(): boolean {
 export async function signOut(): Promise<boolean> {
   if (sessionState.signingOut) return false
   if (!connectionState.networkOnline || !navigator.onLine) return false
+  const savedTheme = themeState.preference
   sessionState.signingOut = true
   sessionState.signOutError = ''
   try {
@@ -433,15 +477,18 @@ export async function signOut(): Promise<boolean> {
     sessionState.signingOut = false
     return false
   }
-  // After the response: `Clear-Site-Data` removes local storage too. The
-  // mark goes first so other tabs still signed in see it (FR-SESSION-007).
+  // After the response: `Clear-Site-Data` removes local storage too. Restore
+  // the non-sensitive color scheme (FR-SESSION-009) and write the mark first
+  // so other tabs still signed in see both (FR-SESSION-007).
+  restoreThemeStorage(savedTheme)
   markSignedOut()
   try {
     await clearDeviceData()
   } catch {
     // The reload still drops every in-memory copy.
   }
-  reloadToSignIn()
+  restoreThemeStorage(savedTheme)
+  reloadToSignIn(savedTheme)
   return true
 }
 

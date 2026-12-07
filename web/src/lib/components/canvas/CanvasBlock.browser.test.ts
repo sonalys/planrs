@@ -1,11 +1,13 @@
 import { render, screen } from '@testing-library/svelte'
-import { createRawSnippet } from 'svelte'
-import { cdp, userEvent } from 'vitest/browser'
+import { createRawSnippet, mount, unmount } from 'svelte'
+import { cdp, page, userEvent } from 'vitest/browser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
 import type { CanvasObject } from '@/lib/models/canvas'
 import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
 import { documentId, type DocumentId } from '@/lib/models/ids'
 import CanvasBlock from './CanvasBlock.svelte'
+import CanvasLinkEmbed from './embeds/CanvasLinkEmbed.svelte'
 
 /**
  * Real input in Chromium: a press on a dot captures the pointer to the
@@ -578,5 +580,242 @@ describe('CanvasBlock with real fingers', () => {
     watch.stop()
     expect(watch.moves.length).toBeGreaterThan(0)
     expect(watch.moves.some((move) => move.kept)).toBe(false)
+  })
+})
+
+describe('CanvasBlock usability in Chromium', () => {
+  afterEach(async () => {
+    await page.viewport(1024, 768)
+  })
+
+  // FR-CANVAS-189
+  it('returns focus and selection to the canvas when Escape is pressed inside an embedded ProseMirror checklist editor', async () => {
+    await page.viewport(1024, 768)
+    const checklistId = documentId('0190a000-0000-7000-8000-00000000e011')
+    block += 1
+    const blockContent = createRawSnippet<[CanvasEmbedContext]>(() => ({
+      render: () => `<div data-test-checklist-host></div>`,
+      setup(target) {
+        const instance = mount(RichTextEditor, {
+          target,
+          props: {
+            value: '<p>Launch item</p>',
+            compact: true,
+            inlineOnly: true,
+            singleLine: true,
+            ariaLabel: 'Checklist entry',
+          },
+        })
+        return () => {
+          void unmount(instance)
+        }
+      },
+    }))
+    const { container } = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-browser-${block}`,
+        objects: [
+          shape(checklistId, {
+            shape: 'block',
+            x: 60,
+            y: 80,
+            width: 300,
+            height: 200,
+            block: { type: 'checklist' },
+          }),
+        ],
+        blockContent,
+        height: 420,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+      },
+    })
+
+    const editor = await expect
+      .poll(() =>
+        container.querySelector<HTMLElement>(
+          `[data-canvas-object="${checklistId}"] .rich-text-content`,
+        ),
+      )
+      .not.toBeNull()
+      .then(() =>
+        container.querySelector<HTMLElement>(
+          `[data-canvas-object="${checklistId}"] .rich-text-content`,
+        ),
+      )
+    if (!editor) throw new Error('no rich text editor')
+    await userEvent.click(editor)
+    expect(editor.contains(document.activeElement)).toBe(true)
+
+    await userEvent.keyboard('{Escape}')
+
+    const surface = container.querySelector<HTMLElement>('.canvas-surface')
+    expect(document.activeElement).toBe(surface)
+    const selected = [
+      ...container.querySelectorAll<HTMLElement>('.canvas-object.selected'),
+    ].map((el) => el.dataset.canvasObject)
+    expect(selected).toEqual([checklistId])
+  })
+
+  // FR-CANVAS-213
+  it('stacks the Link embed Edit link form cleanly inside narrow frames without clipping', async () => {
+    await page.viewport(1024, 768)
+    for (const width of [126, 200]) {
+      const host = document.createElement('div')
+      host.style.width = `${width}px`
+      host.style.height = '130px'
+      host.style.overflow = 'hidden'
+      document.body.appendChild(host)
+      const view = render(CanvasLinkEmbed, {
+        target: host,
+        props: {
+          ctx: {
+            sectionId: 'canvas',
+            objectId: first,
+            block: {
+              type: 'link',
+              link: {
+                href: 'https://example.com/a',
+                preview: { title: 'Example', description: 'Desc', site: 'Ex' },
+              },
+            },
+            text: '',
+            canWrite: true,
+            inView: false,
+            width,
+            height: 130,
+            zoom: 1,
+            selected: false,
+          },
+        },
+      })
+      try {
+        const editBtn = host.querySelector<HTMLButtonElement>(
+          'button[aria-label="Edit link"]',
+        )
+        if (!editBtn) throw new Error('missing Edit link button')
+        await userEvent.click(editBtn)
+        const input = host.querySelector<HTMLInputElement>('input[type="url"]')
+        const saveBtn = [...host.querySelectorAll('button')].find(
+          (b) => b.textContent?.trim() === 'Save',
+        )
+        const cancelBtn = [...host.querySelectorAll('button')].find(
+          (b) => b.textContent?.trim() === 'Cancel',
+        )
+        if (!input || !saveBtn || !cancelBtn)
+          throw new Error('missing edit form controls')
+        const hostRect = host.getBoundingClientRect()
+        const inputRect = input.getBoundingClientRect()
+        const saveRect = saveBtn.getBoundingClientRect()
+        const cancelRect = cancelBtn.getBoundingClientRect()
+        // Input spans usable width above the actions row.
+        expect(inputRect.width, `width=${width}`).toBeGreaterThanOrEqual(90)
+        expect(inputRect.right, `width=${width}`).toBeLessThanOrEqual(
+          hostRect.right + 1,
+        )
+        expect(saveRect.top, `width=${width}`).toBeGreaterThanOrEqual(
+          inputRect.bottom - 1,
+        )
+        expect(saveRect.right, `width=${width}`).toBeLessThanOrEqual(
+          hostRect.right + 1,
+        )
+        expect(cancelRect.right, `width=${width}`).toBeLessThanOrEqual(
+          hostRect.right + 1,
+        )
+        expect(cancelRect.left, `width=${width}`).toBeGreaterThanOrEqual(
+          saveRect.right - 1,
+        )
+      } finally {
+        view.unmount()
+        host.remove()
+      }
+    }
+  })
+
+  // FR-CANVAS-216
+  it('keeps mobile toolbar buttons >= 36px, clear of Expand, fits overflowing diagrams, and emits no derived_inert warnings', async () => {
+    await page.viewport(390, 844)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      block += 1
+      const { container, unmount: unmountCanvas } = render(CanvasBlock, {
+        props: {
+          sectionId: `canvas-mobile-${block}`,
+          objects: [
+            shape(first, { x: 32, y: 100, width: 140, height: 80 }),
+            shape(second, { x: 480, y: 100, width: 140, height: 80 }),
+          ],
+          height: 420,
+          canWrite: true,
+          oncreate: vi.fn(async () => null),
+          onchange: vi.fn(),
+          onremove: vi.fn(),
+          onduplicate: vi.fn(async () => []),
+          onlayer: vi.fn(),
+          onheight: vi.fn(),
+          onlink: vi.fn(),
+          onunlink: vi.fn(),
+          onpointer: vi.fn(),
+          onselection: vi.fn(),
+          onview: vi.fn(),
+          onexit: vi.fn(),
+          onvalue: vi.fn(),
+          oninsert: vi.fn(),
+        },
+      })
+      await expect
+        .poll(() => {
+          const transform =
+            container.querySelector<HTMLElement>('.canvas-world')?.style
+              .transform ?? ''
+          const [, , zoom] = (transform.match(/-?[\d.]+/g) ?? []).map(Number)
+          return zoom ?? 1
+        })
+        .toBeLessThan(1)
+
+      const toolbar = container.querySelector<HTMLElement>('.canvas-toolbar')
+      const expand = container.querySelector<HTMLElement>('.canvas-expand')
+      const tools = [...container.querySelectorAll<HTMLElement>('.canvas-tool')]
+      expect(tools.length).toBeGreaterThanOrEqual(8)
+      if (!toolbar || !expand) throw new Error('missing toolbar or expand')
+      const toolbarRect = toolbar.getBoundingClientRect()
+      const expandRect = expand.getBoundingClientRect()
+      expect(toolbarRect.right).toBeLessThanOrEqual(expandRect.left + 1)
+      for (const tool of tools) {
+        const rect = tool.getBoundingClientRect()
+        expect(rect.width, tool.getAttribute('aria-label') ?? '').toBeGreaterThanOrEqual(
+          36,
+        )
+        expect(
+          rect.height,
+          tool.getAttribute('aria-label') ?? '',
+        ).toBeGreaterThanOrEqual(36)
+      }
+
+      // Open and collapse Next object panel and unmount cleanly without derived_inert.
+      await userEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Hide style panel' }),
+      )
+      unmountCanvas()
+      const derivedInert = warn.mock.calls.filter((args) =>
+        args.join(' ').includes('derived_inert'),
+      )
+      expect(derivedInert).toEqual([])
+    } finally {
+      warn.mockRestore()
+    }
   })
 })

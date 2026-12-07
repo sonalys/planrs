@@ -1,6 +1,6 @@
 # Router Specification
 
-Status: implemented (2026-12-04)
+Status: implemented (2026-12-07)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
@@ -40,6 +40,17 @@ in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
   names when it is opened, reloaded, or reached with back and forward, and
   show the page's automations for an automation the page does not hold;
   the app opened later starts at the page, not its automations.
+- **FR-NAV-008** When the URL hash changes to a public page, public folder, or
+  invitation route while the sign-in screen is shown (and no ended-session
+  unsent changes or other-account confirmation hold the screen), the system
+  shall resolve and open that route without requiring a page reload, and shall
+  keep the sign-in screen with the unavailable-link notice if the target is not
+  publicly readable.
+- **FR-NAV-009** When a public-link visitor opens the sign-in screen from a
+  public page or folder, the system shall tear down the open page's
+  subscriptions and transient state before showing the sign-in screen, preserve
+  the route in the address, and offer a **Back** action on the sign-in screen
+  that returns to that public route.
 
 ## Focus and the URL
 
@@ -135,3 +146,9 @@ it still lists (`FR-CANVAS-193`, `FR-CANVAS-194`).
   `.page-dragging` on the shell, the point over the bar is the page's until
   `dragend`, then the bar's again. The browser's own scrolling during a real
   mouse drag was not driven by the tools.
+- `FR-NAV-008`, `FR-NAV-009` — `routing.svelte.test.ts` covers hash-only
+  navigation from the sign-in screen to a public page, private page, or
+  invitation route without reload, holding the sign-in screen when unsent
+  changes are present, route teardown on `leavePublicMode`, and returning to
+  the public route via `returnToPublicMode`; `AuthScreens.test.ts` covers the
+  **Back** action on `SignInScreen.svelte`.

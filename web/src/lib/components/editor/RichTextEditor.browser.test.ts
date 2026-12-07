@@ -1,7 +1,9 @@
 import { render, waitFor } from '@testing-library/svelte'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { beginInternalDrag, endInternalDrag } from '@/lib/drag/internalDrag'
+import { userId as toUserId } from '@/lib/models/ids'
+import { SECTION_COMMANDS } from '@/lib/models/sectionCommands'
 import RichTextEditor from './RichTextEditor.svelte'
 
 /*
@@ -417,19 +419,26 @@ describe('RichTextEditor text alignment', () => {
     await userEvent.click(toggle)
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
     expect(button('Align left')?.getAttribute('aria-pressed')).toBe('true')
-    const centre = button('Align centre')
-    if (!centre) throw new Error('Align centre missing')
-    await userEvent.click(centre)
+    const center = button('Align center')
+    if (!center) throw new Error('Align center missing')
+    await userEvent.click(center)
 
     // Both paragraphs the selection touches, and nothing else. A changed
     // paragraph is drawn anew: read the editor's paragraphs again.
     const aligned = () =>
       [...editor.querySelectorAll('p')].map((paragraph) => paragraph.style.textAlign)
     await waitFor(() => expect(aligned()).toEqual(['center', 'center', '']))
-    expect(button('Align centre')?.getAttribute('aria-pressed')).toBe('true')
+    // FR-EDITOR-045: selecting an alignment closes the alignment popover.
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(
       toggle.querySelector('.align-glyph')?.getAttribute('data-align'),
     ).toBe('center')
+    // Reopening confirms the chosen alignment is marked pressed.
+    await userEvent.click(toggle)
+    expect(button('Align center')?.getAttribute('aria-pressed')).toBe('true')
+    await userEvent.keyboard('{Escape}')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    editor.focus()
 
     await userEvent.keyboard('{Control>}z{/Control}')
     await waitFor(() => expect(aligned()).toEqual(['', '', '']))
@@ -516,5 +525,272 @@ describe('RichTextEditor toolbar while Shift is held', () => {
 
     await userEvent.keyboard('{/Shift}')
     await waitFor(() => expect(shownToolbars()).toHaveLength(1))
+  })
+})
+
+describe('RichTextEditor inline atoms, toolbar state, links, and slash commands', () => {
+  // FR-EDITOR-060
+  it('navigates on unmodified single-click of editable doc refs and user mentions, not on drag', async () => {
+    const onOpenReference = vi.fn()
+    const onOpenUser = vi.fn()
+    const mentionUser = toUserId('0190a000-0000-7000-8000-000000000088')
+    const result = render(RichTextEditor, {
+      value:
+        `<p>See <span data-doc-ref="${referenceId}" data-doc-property="title" class="document-reference">Roadmap</span>` +
+        ` and <span data-user-id="${mentionUser}" data-user-label="admin" class="user-mention">@admin</span> today</p>`,
+      onchange: () => {},
+      onOpenReference,
+      onOpenUser,
+      users: [{ id: mentionUser, username: 'admin' }],
+    })
+    const editor = result.container.querySelector<HTMLElement>(
+      '[role="textbox"][aria-label="Rich text"]',
+    )
+    if (!editor) throw new Error('editor missing')
+    const docRef = await waitFor(() => {
+      const el = editor.querySelector<HTMLElement>(`[data-doc-ref="${referenceId}"]`)
+      if (!el) throw new Error('doc ref missing')
+      return el
+    })
+    const mention = editor.querySelector<HTMLElement>(`[data-user-id="${mentionUser}"]`)
+    if (!mention) throw new Error('mention missing')
+
+    await userEvent.click(docRef)
+    expect(onOpenReference).toHaveBeenCalledWith(referenceId, null, 'title')
+
+    await userEvent.click(mention)
+    expect(onOpenUser).toHaveBeenCalledWith(mentionUser)
+
+    // Dragging across the mention must select text rather than navigate.
+    onOpenUser.mockClear()
+    const editorRect = editor.getBoundingClientRect()
+    const mentionRect = mention.getBoundingClientRect()
+    await userEvent.pointer([
+      {
+        target: editor,
+        coords: {
+          x: Math.max(2, mentionRect.left - editorRect.left - 24),
+          y: mentionRect.top - editorRect.top + mentionRect.height / 2,
+        },
+        keys: '[MouseLeft>]',
+      },
+      {
+        target: editor,
+        coords: {
+          x: mentionRect.right - editorRect.left + 20,
+          y: mentionRect.top - editorRect.top + mentionRect.height / 2,
+        },
+      },
+      {
+        target: editor,
+        coords: {
+          x: mentionRect.right - editorRect.left + 20,
+          y: mentionRect.top - editorRect.top + mentionRect.height / 2,
+        },
+        keys: '[/MouseLeft]',
+      },
+    ])
+    expect(onOpenUser).not.toHaveBeenCalled()
+  })
+
+  // FR-EDITOR-066, FR-EDITOR-045
+  it('exposes aria-pressed on all stateful toolbar toggle buttons and opens popovers above toolbar', async () => {
+    const result = render(RichTextEditor, {
+      value: '',
+      flowSections: [
+        {
+          id: '0190a000-0000-7000-8000-000000000721',
+          type: 'text',
+          value: '<p>Formatting target text</p>',
+        },
+      ],
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+    const wrapper = result.container.firstElementChild as HTMLElement | null
+    if (wrapper) wrapper.style.marginTop = '220px'
+    const editor = result.container.querySelector<HTMLElement>(
+      '[data-flow-editor]',
+    )
+    if (!editor) throw new Error('editor missing')
+    await waitFor(() => expect(editor.textContent).toContain('Formatting target'))
+    const text = editor.querySelector('p')?.firstChild
+    if (!text) throw new Error('text missing')
+    editor.focus()
+    selectText(text, 0, 10)
+
+    const toolbar = await waitFor(() => {
+      const found = document.body.querySelector<HTMLElement>(':scope > .rich-text-toolbar')
+      if (!found) throw new Error('toolbar missing')
+      return found
+    })
+
+    const toggleLabels = [
+      'Bold',
+      'Italic',
+      'Underline',
+      'Strikethrough',
+      'Inline code',
+      'Heading 1',
+      'Heading 2',
+      'Heading 3',
+      'Bullet list',
+      'Numbered list',
+      'Quote',
+      'Code block',
+    ]
+    for (const label of toggleLabels) {
+      const btn = toolbar.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)
+      expect(btn, `${label} button`).not.toBeNull()
+      expect(btn?.getAttribute('aria-pressed')).toBe('false')
+    }
+
+    const bold = toolbar.querySelector<HTMLButtonElement>('[aria-label="Bold"]')
+    if (!bold) throw new Error('bold missing')
+    await userEvent.click(bold)
+    await waitFor(() => expect(bold.getAttribute('aria-pressed')).toBe('true'))
+
+    // FR-EDITOR-045: Color and Alignment popovers open above the toolbar when space allows.
+    const alignToggle = toolbar.querySelector<HTMLButtonElement>(
+      '[aria-label="Text alignment"]',
+    )
+    if (!alignToggle) throw new Error('align toggle missing')
+    await userEvent.click(alignToggle)
+    const alignMenu = toolbar.querySelector<HTMLElement>('.rich-text-aligns')
+    if (!alignMenu) throw new Error('align menu missing')
+    expect(alignMenu.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      toolbar.getBoundingClientRect().top + 1,
+    )
+
+    const colorToggle = toolbar.querySelector<HTMLButtonElement>(
+      '[aria-label="Text color"]',
+    )
+    if (!colorToggle) throw new Error('color toggle missing')
+    await userEvent.click(colorToggle)
+    const colorMenu = toolbar.querySelector<HTMLElement>('.rich-text-colors')
+    if (!colorMenu) throw new Error('color menu missing')
+    expect(colorMenu.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      toolbar.getBoundingClientRect().top + 1,
+    )
+  })
+
+  // FR-EDITOR-063
+  it('offers URL preview, Edit link with URL validation, and Remove link in the inline link popup', async () => {
+    const result = render(RichTextEditor, {
+      value: '<p>Read <a href="https://example.com/guide">our guide</a> now</p>',
+      onchange: () => {},
+    })
+    const editor = result.container.querySelector<HTMLElement>(
+      '[role="textbox"][aria-label="Rich text"]',
+    )
+    if (!editor) throw new Error('editor missing')
+    const anchor = await waitFor(() => {
+      const el = editor.querySelector<HTMLAnchorElement>('a')
+      if (!el) throw new Error('anchor missing')
+      return el
+    })
+
+    await userEvent.hover(anchor)
+    const popup = await waitFor(() => {
+      const el = document.body.querySelector<HTMLElement>(':scope > .rich-text-link-popup')
+      if (!el) throw new Error('link popup missing')
+      return el
+    })
+    expect(popup.querySelector('.rich-text-link-url')?.textContent?.trim()).toBe(
+      'https://example.com/guide',
+    )
+
+    const editBtn = popup.querySelector<HTMLButtonElement>('[aria-label="Edit link"]')
+    if (!editBtn) throw new Error('Edit link missing')
+    await userEvent.click(editBtn)
+
+    const urlInput = await waitFor(() => {
+      const input = document.body.querySelector<HTMLInputElement>(
+        '.rich-text-link-panel input[aria-label="Link URL"]',
+      )
+      if (!input) throw new Error('Link URL input missing')
+      return input
+    })
+    const applyBtn = document.body.querySelector<HTMLButtonElement>(
+      '.rich-text-link-panel button[aria-label="Apply link"]',
+    )
+    if (!applyBtn) throw new Error('Apply link missing')
+    expect(urlInput.value).toBe('https://example.com/guide')
+    expect(applyBtn.disabled).toBe(false)
+
+    await userEvent.clear(urlInput)
+    await waitFor(() => expect(applyBtn.disabled).toBe(true))
+
+    await userEvent.type(urlInput, 'not a valid url')
+    await waitFor(() => {
+      expect(applyBtn.disabled).toBe(true)
+      expect(
+        document.body.querySelector('.rich-text-link-panel [role="alert"]')?.textContent,
+      ).toContain('valid URL')
+    })
+
+    await userEvent.keyboard('{Escape}')
+
+    // Hover again and click Remove link: strips the link mark, keeps text.
+    const liveAnchor = editor.querySelector<HTMLAnchorElement>('a')
+    if (!liveAnchor) throw new Error('anchor missing after escape')
+    await userEvent.unhover(liveAnchor)
+    await userEvent.hover(liveAnchor)
+    const removeBtn = await waitFor(() => {
+      const btn = document.body.querySelector<HTMLButtonElement>(
+        '.rich-text-link-popup [aria-label="Remove link"]',
+      )
+      if (!btn) throw new Error('Remove link missing')
+      return btn
+    })
+    await userEvent.click(removeBtn)
+
+    await waitFor(() => expect(editor.querySelector('a')).toBeNull())
+    expect(editor.textContent).toContain('our guide')
+  })
+
+  // FR-EDITOR-064
+  it('applies formatting slash commands and lets Enter insert a newline when no slash commands match', async () => {
+    const result = render(RichTextEditor, {
+      value: '',
+      flowSections: [
+        {
+          id: '0190a000-0000-7000-8000-000000000722',
+          type: 'text',
+          value: '<p></p>',
+        },
+      ],
+      onFlowSectionsChange: () => {},
+      sectionCommands: SECTION_COMMANDS,
+      onSectionCommand: () => undefined,
+      onchange: () => {},
+    })
+    const editor = result.container.querySelector<HTMLElement>(
+      '[data-flow-editor]',
+    )
+    if (!editor) throw new Error('editor missing')
+    await waitFor(() => expect(editor.querySelector('p')).not.toBeNull())
+
+    await userEvent.click(editor)
+    await userEvent.keyboard('/h2')
+    await waitFor(() =>
+      expect(document.body.querySelector('.slash-picker')).not.toBeNull(),
+    )
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(editor.querySelector('h2')).not.toBeNull())
+
+    await userEvent.keyboard('Section title{Enter}')
+    await userEvent.keyboard('/zzzznomatch')
+    await waitFor(() =>
+      expect(document.body.querySelector('.slash-picker-empty')?.textContent).toContain(
+        'No commands found',
+      ),
+    )
+    const paragraphsBefore = editor.querySelectorAll('p').length
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() =>
+      expect(document.body.querySelector('.slash-picker')).toBeNull(),
+    )
+    expect(editor.querySelectorAll('p').length).toBeGreaterThan(paragraphsBefore)
   })
 })

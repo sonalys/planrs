@@ -322,3 +322,87 @@ describe('naming a new folder in the sidebar', () => {
     expect(textWidth(field)).toBeGreaterThanOrEqual(eightCharacters(field) - 0.5)
   })
 })
+
+describe('sidebar footer icon and avatar alignment', () => {
+  function centerX(element: Element): number {
+    const rect = element.getBoundingClientRect()
+    return rect.left + rect.width / 2
+  }
+
+  // FR-SIDEBAR-086
+  it('aligns the user avatar with the trash and footer menu icons and labels', () => {
+    const { container } = show({ sidebarRows: [pageRow(PAGE, 0)] })
+    const avatar = container.querySelector('.sidebar-user .avatar')
+    const userLabel = container.querySelector('.sidebar-user-name')
+    const trashIcon = container.querySelector('.trash-toggle-label svg')
+    const trashLabel = container.querySelector(
+      '.trash-toggle-label .sidebar-section-label',
+    )
+    const actions = [...container.querySelectorAll('.sidebar-action.with-icon')]
+    expect(avatar).not.toBeNull()
+    expect(userLabel).not.toBeNull()
+    expect(trashIcon).not.toBeNull()
+    expect(trashLabel).not.toBeNull()
+    expect(actions.length).toBeGreaterThanOrEqual(2)
+
+    const expectedCenter = centerX(avatar as Element)
+    const expectedLabelLeft = (userLabel as Element).getBoundingClientRect().left
+
+    expect(
+      Math.abs(centerX(trashIcon as Element) - expectedCenter),
+    ).toBeLessThanOrEqual(0.5)
+    expect(
+      Math.abs(
+        (trashLabel as Element).getBoundingClientRect().left -
+          expectedLabelLeft,
+      ),
+    ).toBeLessThanOrEqual(0.5)
+
+    for (const action of actions) {
+      const icon = action.querySelector('svg')
+      const label = action.querySelector('span')
+      expect(icon).not.toBeNull()
+      expect(label).not.toBeNull()
+      expect(
+        Math.abs(centerX(icon as Element) - expectedCenter),
+      ).toBeLessThanOrEqual(0.5)
+      expect(
+        Math.abs(
+          (label as Element).getBoundingClientRect().left - expectedLabelLeft,
+        ),
+      ).toBeLessThanOrEqual(0.5)
+    }
+  })
+
+  // FR-SIDEBAR-086
+  it('aligns guest avatar with the theme toggle and sign-in icons and labels', () => {
+    const { container } = show({
+      session: null,
+      publicMode: true,
+      sidebarRows: [pageRow(PAGE, 0)],
+    })
+    const avatar = container.querySelector('.sidebar-user .avatar')
+    const userLabel = container.querySelector('.sidebar-user-name')
+    const actions = [...container.querySelectorAll('.sidebar-action.with-icon')]
+    expect(avatar).not.toBeNull()
+    expect(userLabel).not.toBeNull()
+    expect(actions).toHaveLength(2)
+
+    const expectedCenter = centerX(avatar as Element)
+    const expectedLabelLeft = (userLabel as Element).getBoundingClientRect().left
+    for (const action of actions) {
+      const icon = action.querySelector('svg')
+      const label = action.querySelector('span')
+      expect(icon).not.toBeNull()
+      expect(label).not.toBeNull()
+      expect(
+        Math.abs(centerX(icon as Element) - expectedCenter),
+      ).toBeLessThanOrEqual(0.5)
+      expect(
+        Math.abs(
+          (label as Element).getBoundingClientRect().left - expectedLabelLeft,
+        ),
+      ).toBeLessThanOrEqual(0.5)
+    }
+  })
+})

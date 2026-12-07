@@ -83,4 +83,18 @@ describe('cell editor surface', () => {
     expect(placed.top).toBe(128)
     expect(placed.maxHeight).toBe(384)
   })
+
+  // FR-TABLE-095
+  it('caps minHeight when widening past a tall narrow wrapped cell', () => {
+    const narrowWrapped = { left: 40, top: 100, width: 80, height: 246 }
+    const widened = cellEditorPlacement(narrowWrapped, desktop, 220, 75)
+    expect(widened.width).toBe(220)
+    expect(widened.minHeight).toBe(40)
+
+    // When the cell is already wide enough, keep its height floor.
+    const alreadyWide = { left: 40, top: 100, width: 260, height: 120 }
+    const sameWidth = cellEditorPlacement(alreadyWide, desktop, 220, 120)
+    expect(sameWidth.width).toBe(260)
+    expect(sameWidth.minHeight).toBe(120)
+  })
 })

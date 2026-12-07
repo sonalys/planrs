@@ -31,9 +31,12 @@ import {
   diamondClipPaths,
   distanceToPath,
   fitTextBox,
+  isCompatibleCanvasPropertyType,
   isPlainTextValue,
+  joinLinkedPageTitle,
   leastUsedInk,
   readCanvasStyle,
+  splitLinkedPageTitle,
   pathSegments,
   pointsStoredValue,
   linkedStoredValue,
@@ -181,7 +184,7 @@ describe('canvas object values', () => {
       type: 'string',
       value: 'Hi',
     })
-    expect(readCanvasValue('width', { type: 'float', value: 1 })).toBe(8)
+    expect(readCanvasValue('width', { type: 'float', value: 1 })).toBe(24)
   })
 
   // FR-CANVAS-144
@@ -341,8 +344,8 @@ describe('canvas geometry', () => {
       height: 40,
     })
     expect(resizeRect(rect, 'e', 30, 999)).toEqual({ ...rect, width: 130 })
-    // Never smaller than the minimum, and never flipped.
-    expect(resizeRect(rect, 'w', 500, 0)).toEqual({ ...rect, x: 102, width: 8 })
+    // Never smaller than the readable minimum (24px), and never flipped.
+    expect(resizeRect(rect, 'w', 500, 0)).toEqual({ ...rect, x: 86, width: 24 })
     // Shift on a corner keeps the proportions.
     expect(resizeRect(rect, 'se', 100, 0, true)).toEqual({
       x: 10,
@@ -1373,5 +1376,85 @@ describe('revealViewport', () => {
     )
     expect(400 * tall.zoom).toBeLessThanOrEqual(400 - 60 - 64)
     expect(tall.y).toBeGreaterThanOrEqual(60)
+  })
+})
+
+describe('property link compatibility and linked page titles', () => {
+  // FR-CANVAS-211
+  it('filters document property types by compatibility with the canvas property', () => {
+    for (const numeric of [
+      'x',
+      'y',
+      'width',
+      'height',
+      'stroke_width',
+      'scale',
+    ] as const) {
+      expect(isCompatibleCanvasPropertyType(numeric, 'integer')).toBe(true)
+      expect(isCompatibleCanvasPropertyType(numeric, 'float')).toBe(true)
+      for (const bad of [
+        'string',
+        'boolean',
+        'color',
+        'date',
+        'list',
+        'dict',
+        'reference',
+        'user',
+        'url',
+        'coordinates',
+      ]) {
+        expect(isCompatibleCanvasPropertyType(numeric, bad), `${numeric}/${bad}`).toBe(
+          false,
+        )
+      }
+    }
+    for (const ink of ['fill', 'stroke'] as const) {
+      expect(isCompatibleCanvasPropertyType(ink, 'string')).toBe(true)
+      expect(isCompatibleCanvasPropertyType(ink, 'color')).toBe(true)
+      for (const bad of ['integer', 'float', 'boolean', 'date', 'list', 'dict']) {
+        expect(isCompatibleCanvasPropertyType(ink, bad), `${ink}/${bad}`).toBe(false)
+      }
+    }
+    for (const anyType of [
+      'string',
+      'integer',
+      'float',
+      'boolean',
+      'date',
+      'url',
+      'reference',
+      'user',
+      'list',
+      'dict',
+      'coordinates',
+      'color',
+    ]) {
+      expect(isCompatibleCanvasPropertyType('text', anyType), anyType).toBe(true)
+    }
+  })
+
+  // FR-CANVAS-212
+  it('splits and rejoins a leading page emoji icon when editing a linked title', () => {
+    expect(splitLinkedPageTitle('📄 Roadmap')).toEqual({
+      prefix: '📄 ',
+      title: 'Roadmap',
+    })
+    expect(splitLinkedPageTitle('🔒 Read-only checklist')).toEqual({
+      prefix: '🔒 ',
+      title: 'Read-only checklist',
+    })
+    expect(splitLinkedPageTitle('⚙️ Settings')).toEqual({
+      prefix: '⚙️ ',
+      title: 'Settings',
+    })
+    expect(splitLinkedPageTitle('Plain title')).toEqual({
+      prefix: '',
+      title: 'Plain title',
+    })
+    expect(joinLinkedPageTitle('📄 ', 'Roadmap v2')).toBe('📄 Roadmap v2')
+    expect(joinLinkedPageTitle('📄 ', '🚀 Launch')).toBe('🚀 Launch')
+    expect(joinLinkedPageTitle('📄 ', '   ')).toBe('📄 Untitled')
+    expect(joinLinkedPageTitle('', 'Updated')).toBe('Updated')
   })
 })

@@ -989,7 +989,7 @@ async fn start_subscriptions(
     let mut readable = HashMap::with_capacity(found.len());
     for (summary, metas) in found.iter().zip(chains) {
         let deleted = summary.deleted_at.is_some();
-        let access = effective_access(control.document_access(&metas[0]), deleted);
+        let access = effective_access(principal, control.document_access(&metas[0]), deleted);
         if access.can_read() {
             readable.insert(
                 summary.id,
@@ -1413,6 +1413,7 @@ async fn revalidate_write_access(
     let mut writable: HashMap<DocumentId, bool> = due.iter().map(|id| (*id, false)).collect();
     for (summary, chain) in summaries.iter().zip(&chains) {
         let access = effective_access(
+            principal,
             control.document_access(&chain[0]),
             summary.deleted_at.is_some(),
         );
@@ -1483,7 +1484,11 @@ async fn apply_access_relations(
             .metas
             .first()
             .map_or(AccessLevel::None, |meta| {
-                effective_access(control.document_access(meta), subscription.deleted)
+                effective_access(
+                    principal,
+                    control.document_access(meta),
+                    subscription.deleted,
+                )
             });
         if access.can_read() {
             subscription.can_write = access.can_write();
@@ -1539,7 +1544,7 @@ async fn revalidate_document_access(
     };
     let deleted = summary.deleted_at.is_some();
     let (control, metas) = document_access_context(state, principal, &summary).await?;
-    let access = effective_access(control.document_access(&metas[0]), deleted);
+    let access = effective_access(principal, control.document_access(&metas[0]), deleted);
     if !access.can_read() {
         for key in keys {
             if let Some(subscription) = subscriptions.remove(&key) {

@@ -16,15 +16,77 @@
 
 /* FR-TABLE-085, FR-TABLE-086: the table spans the page column, lined up with
    the text around it, and the row grips hang in a gutter past its right edge,
-   in the page margin. The wrapper itself reaches into that margin: it has to
-   scroll sideways (FR-TABLE-026), and a scroll box clips whatever leaves it,
-   so the gutter is part of the box rather than outside it. */
+   in the page margin. When the table overflows horizontally, `.is-scrollable`
+   drops the right gutter so the scroll box aligns flush with `+ Add row`, and
+   `.data-table-shell` overlays subtle edge fades to signal off-screen columns. */
+.data-table-shell {
+  position: relative;
+  width: 100%;
+}
+
+.data-table-shell::before,
+.data-table-shell::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  width: 18px;
+  pointer-events: none;
+  z-index: 4;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.data-table-shell::before {
+  left: 1px;
+  border-radius: 4px 0 0 4px;
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--page) 92%, transparent),
+    transparent
+  );
+  box-shadow: inset 6px 0 6px -6px
+    color-mix(in srgb, var(--text) 18%, transparent);
+}
+
+.data-table-shell::after {
+  right: 1px;
+  border-radius: 0 4px 4px 0;
+  background: linear-gradient(
+    to left,
+    color-mix(in srgb, var(--page) 92%, transparent),
+    transparent
+  );
+  box-shadow: inset -6px 0 6px -6px
+    color-mix(in srgb, var(--text) 18%, transparent);
+}
+
+.data-table-shell.can-scroll-left::before,
+.data-table-shell.can-scroll-right::after {
+  opacity: 1;
+}
+
 .data-table-wrap {
-  --row-handle-gutter: 26px;
+  --row-handle-gap: 7px;
+  --row-handle-width: 20px;
+  --row-handle-gutter: calc(var(--row-handle-gap) + var(--row-handle-width));
   width: calc(100% + var(--row-handle-gutter));
   margin: 6px calc(-1 * var(--row-handle-gutter)) 6px 0;
   padding-right: var(--row-handle-gutter);
   overflow-x: auto;
+}
+
+.data-table-wrap.is-scrollable {
+  width: 100%;
+  margin-right: 0;
+  padding-right: 0;
+  scrollbar-width: thin;
+}
+
+.data-table-wrap.is-scrollable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 5px;
 }
 
 @media (hover: none), (pointer: coarse) {
@@ -77,6 +139,13 @@
 .data-table.fixed-columns .table-column-button {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* Keep page title links wrapping at word boundaries (with leading icon glued
+   via NBSP) instead of breaking short words mid-token in narrow columns. */
+.data-table .property-display-link {
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 /* A chip is one value: in a column too narrow for it, it is cut short rather
@@ -276,11 +345,19 @@
 
 /* The type line of a writer's header ends in the mark of the column's menu
    (FR-TABLE-049). It is always shown, so the menu can be found without a
-   pointer to hover with, and it fits a column at its narrowest. */
+   pointer to hover with, and it fits a column at its narrowest without a
+   second ellipsis sitting next to `⋯`. */
+@keyframes table-meta-overflow-flag {
+  from,
+  to {
+    --table-meta-truncated: 1;
+  }
+}
+
 .table-column-meta-row {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -288,8 +365,21 @@
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  text-overflow: clip;
   white-space: nowrap;
+}
+
+@supports (animation-timeline: scroll(x self)) {
+  .table-column-meta-row .table-column-meta {
+    --table-meta-truncated: 0;
+    animation: table-meta-overflow-flag linear both;
+    animation-timeline: scroll(x self);
+    mask-image: linear-gradient(
+      to right,
+      #000 calc(100% - 14px * var(--table-meta-truncated)),
+      rgb(0 0 0 / calc(1 - var(--table-meta-truncated)))
+    );
+  }
 }
 
 .table-column-more {
@@ -360,6 +450,20 @@ div.table-column-button:hover {
   padding: 5px 8px;
   border-radius: 3px;
   cursor: text;
+}
+
+.table-cell.read-only {
+  cursor: default;
+}
+
+.table-cell.is-redacted,
+.table-cell:has(.property-reference-redacted),
+.table-cell .property-reference-redacted {
+  cursor: help;
+}
+
+.table-cell.read-only.is-redacted:not(.is-editing):hover {
+  background: transparent;
 }
 
 /* A value left over from before the column's type changed. */
@@ -610,17 +714,31 @@ div.table-column-button:hover {
   top: 0;
   right: calc(-1 * var(--row-handle-gutter));
   bottom: 0;
-  z-index: 3;
-  /* Sit flush against the row's right edge and span its full height, like the
-     contents tab does against the sidebar. */
-  width: var(--row-handle-gutter);
+  z-index: 2;
+  /* Offset past the trailing block-end caret (`3px..5px`, z-index 4) so the
+     row grip never overlaps it while still sitting in the right margin. */
+  width: var(--row-handle-width);
   height: auto;
   border: 1px solid var(--border);
-  border-left: 0;
-  border-radius: 0 5px 5px 0;
+  border-radius: 5px;
   /* Keep the hidden handle hoverable so entering its gutter slot reveals it,
      even though the pointer is outside the table row. */
   pointer-events: auto;
+}
+
+/* When a wide table scrolls horizontally, tuck the row grip inside the tools
+   cell so the scroll viewport aligns flush with `+ Add row`. */
+.data-table-wrap.is-scrollable .table-row-drag-outside {
+  right: 2px;
+  width: 18px;
+  border: 0;
+  border-radius: 4px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .data-table-wrap.is-scrollable .table-tools-cell .table-row-delete {
+    left: 13px;
+  }
 }
 
 .table-row-drag-outside:hover {
@@ -666,6 +784,11 @@ div.table-column-button:hover {
   .table-row-drag,
   .table-row-drag-outside {
     display: none;
+  }
+
+  .data-table tbody .row-action {
+    opacity: 0.7;
+    pointer-events: auto;
   }
 }
 
@@ -764,7 +887,7 @@ div.table-column-button:hover {
 
 .table-cell-setup.floating {
   position: fixed;
-  z-index: var(--z-menu);
+  z-index: var(--z-drawer);
   box-shadow: var(--shadow);
 }
 
@@ -813,6 +936,7 @@ div.table-column-button:hover {
   margin-top: -4px;
   border: 1px dashed var(--border);
   border-radius: 5px;
+  font-size: var(--text-sm);
 }
 
 .table-ghost-add:hover {
@@ -838,7 +962,7 @@ div.table-column-button:hover {
 
 .table-column-editor.floating {
   position: fixed;
-  z-index: var(--z-menu);
+  z-index: var(--z-drawer);
   box-shadow: var(--shadow);
 }
 
@@ -928,7 +1052,7 @@ div.table-column-button:hover {
 
 .table-row-link.floating {
   position: fixed;
-  z-index: var(--z-menu);
+  z-index: var(--z-drawer);
   box-shadow: var(--shadow);
 }
 

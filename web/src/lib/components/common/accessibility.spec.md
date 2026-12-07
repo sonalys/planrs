@@ -11,8 +11,10 @@ feature stays in that feature's spec.
 Implemented by: `modalDialog.ts`, `ConfirmDialog.svelte`,
 `ShareDialog.svelte`, `SetupScreen.svelte`, `InvitationScreen.svelte`,
 `SettingsPage.svelte`, `theme.svelte.ts`, `authForm.ts`, `PageProperties.svelte`,
-`FieldDropdown.svelte`, `avatar.ts`, `web/index.html`, `app.css`, and the
-modular design/contrast stylesheets under `web/src/styles/`.
+`FieldDropdown.svelte`, `EmojiPicker.svelte`, `emojiDrawer.svelte.ts`,
+`WindowEvents.svelte`, `PopupForm.svelte`, `pageModel.ts`, `avatar.ts`,
+`web/index.html`, `app.css`, and the modular design/contrast stylesheets under
+`web/src/styles/`.
 
 Related specs: [ShareDialog.spec.md](../auth/ShareDialog.spec.md) (what the
 share dialog loads and saves) and
@@ -84,6 +86,24 @@ share dialog loads and saves) and
   syncs `<meta name="color-scheme">` before first paint and across tabs, and
   keeps a pinned override even when the operating system theme later changes to
   match it.
+- **FR-ASSISTIVE-017** Page and folder icon parsing and normalization shall
+  segment emoji by Unicode grapheme clusters (preserving ZWJ sequences,
+  regional-indicator flags, skin-tone modifiers, variation selectors, and
+  keycaps); the emoji picker shall offer a **Remove icon** control to reset
+  the icon to default, move focus to its search input on open, and restore
+  focus to its opener control when closed via Escape or selection.
+- **FR-ASSISTIVE-018** Modal backdrop dimming shall apply only to
+  `dialog:modal` so non-modal `<dialog popover>` overlays do not dim the page,
+  and programmatically focused `tabindex="-1"` popup containers (`PopupForm`)
+  shall suppress default non-keyboard focus outlines while showing the accent
+  focus ring on `:focus-visible`.
+- **FR-ASSISTIVE-019** Inline member links (`Created by` / `Updated by`,
+  `.inline-user-link`) shall display a visible resting link affordance and a
+  visible `:focus-visible` accent focus ring.
+- **FR-ASSISTIVE-020** On coarse-pointer touch screens, top-bar icon buttons
+  shall fit cleanly inside the 44px top bar without clipping above or below
+  the bar (`y >= 0`), and on narrow viewports (`<= 560px`) the page column
+  shall add right clearance for the TOC tab only when the TOC is visible.
 
 ### Tables
 
@@ -136,6 +156,21 @@ are verified in the running app, not in jsdom.
   persistence, `<meta name="color-scheme">` updates, retaining explicit
   overrides across OS changes, cross-tab storage sync, and the Settings > User
   Appearance control; verified in the running app across all three states.
+- `FR-ASSISTIVE-017` — `pageModel.test.ts` tests ZWJ, flag, skin-tone,
+  variation-selector, and keycap emoji parsing and normalization;
+  `emojiDrawer.test.ts` and `EmojiPicker.test.ts` verify the **Remove icon**
+  control, search input autofocus, and opener focus restoration on Escape and
+  selection.
+- `FR-ASSISTIVE-018` — `ColorField.browser.test.ts` verifies transparent
+  backdrop on non-modal `<dialog popover="auto">`, and `overlays.css` /
+  `PopupForm.test.ts` verify `dialog:modal::backdrop` and `.popup-form` focus
+  ring rules.
+- `FR-ASSISTIVE-019` — `page.css` styles `.inline-user-link` with resting
+  underline affordance and `:focus-visible` accent outline.
+- `FR-ASSISTIVE-020` — `responsive.css` removes the coarse-pointer topbar
+  bottom border so 44px icon buttons sit flush (`y = 0`) inside the 44px top
+  bar, and scopes narrow-screen right TOC gutter padding to
+  `.page-shell.toc-visible > .page`.
 
 ## Out of scope
 

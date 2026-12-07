@@ -37,6 +37,12 @@ import {
   signOutKeepingDeviceData,
   watchSignOutInOtherTabs,
 } from './session.svelte'
+import {
+  STORAGE_KEY as THEME_STORAGE_KEY,
+  setThemePreference,
+  syncThemeFromStorage,
+  themeState,
+} from './theme.svelte'
 
 vi.mock('@/lib/api/offline', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/offline')>()),
@@ -111,6 +117,10 @@ beforeEach(async () => {
   connectionState.networkOnline = true
   sessionState.signingOut = false
   sessionState.signOutError = ''
+  document.head.innerHTML =
+    '<meta name="color-scheme" content="light dark" />'
+  setThemePreference('system')
+  syncThemeFromStorage()
 })
 
 afterEach(() => {
@@ -384,6 +394,28 @@ describe('signing out', () => {
     expect(sessionState.ended).toBe(false)
     expect(replace).toHaveBeenCalledWith('/app/?signed_out=1')
   })
+
+  // FR-SESSION-009
+  it('preserves an explicit dark or light preference across sign-out and storage clear', async () => {
+    setThemePreference('dark')
+    vi.spyOn(api, 'logout').mockImplementation(async () => {
+      // Simulate browser Clear-Site-Data: "storage" clearing localStorage.
+      localStorage.clear()
+    })
+
+    expect(await signOut()).toBe(true)
+
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark')
+    expect(replace).toHaveBeenCalledWith('/app/?signed_out=1&color_scheme=dark')
+
+    sessionState.signingOut = false
+    setThemePreference('light')
+    expect(await signOut()).toBe(true)
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('light')
+    expect(replace).toHaveBeenLastCalledWith(
+      '/app/?signed_out=1&color_scheme=light',
+    )
+  })
 })
 
 describe('the ended-session notice', () => {
@@ -492,6 +524,51 @@ describe('signing out in another tab', () => {
       expect(isSignedOutMarked()).toBe(false)
     } finally {
       replaceState.mockRestore()
+    }
+  })
+
+  // FR-SESSION-009
+  it('restores explicit color_scheme from the sign-out address and drops both params', () => {
+    const replaceState = vi
+      .spyOn(history, 'replaceState')
+      .mockImplementation(() => {})
+    try {
+      localStorage.clear()
+      setThemePreference('system')
+      vi.stubGlobal('location', {
+        hash: '#/',
+        search: '?signed_out=1&color_scheme=dark&keep=1',
+        pathname: '/app/',
+        replace,
+        reload,
+      })
+
+      adoptSignOutFromAddress()
+
+      expect(themeState.preference).toBe('dark')
+      expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark')
+      expect(
+        document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
+          ?.content,
+      ).toBe('dark')
+      expect(replaceState).toHaveBeenCalledWith(null, '', '/app/?keep=1#/')
+    } finally {
+      replaceState.mockRestore()
+    }
+  })
+
+  // FR-SESSION-007, FR-SESSION-009
+  it('carries an explicit appearance override when reloading for sign-out in another tab', () => {
+    setThemePreference('dark')
+    authState.session = ada
+    const stop = watchSignOutInOtherTabs()
+    try {
+      signOutElsewhere()
+      expect(replace).toHaveBeenCalledWith(
+        '/app/?signed_out=1&color_scheme=dark',
+      )
+    } finally {
+      stop()
     }
   })
 

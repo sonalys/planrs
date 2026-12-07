@@ -94,7 +94,9 @@
   min-height: 1lh;
 }
 
-/* Re-bind a view to another source. */
+/* Re-bind a view to another source (FR-SECTION-020, FR-SECTION-128).
+   Keep a subtle resting affordance so writers can spot live view controls
+   without hovering first. */
 .view-source-link {
   position: absolute;
   /* Keep the action in the page gutter, never over the view's content. The
@@ -113,10 +115,11 @@
   background: transparent;
   color: var(--muted);
   cursor: pointer;
-  opacity: 0;
+  opacity: 0.55;
 }
 
 .view-block:hover .view-source-link,
+.view-block:focus-within .view-source-link,
 .view-source-link:focus-visible {
   opacity: 1;
 }
@@ -133,9 +136,90 @@
   }
 }
 
+/* FR-SECTION-128: keep the view source button inside the block bounds on narrow
+   screens (390px mobile) so it never clips past the left viewport edge. */
+@media (max-width: 560px) {
+  .view-source-link {
+    top: 2px;
+    right: 2px;
+    left: auto;
+    border-color: var(--border);
+    background: var(--page);
+  }
+}
+
 .view-source-link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+/* FR-SECTION-128: subtle resting live-view source indicator and "Open source
+   page" link shown above every live view's content. */
+.view-block-source {
+  display: flex;
+  align-items: center;
+  margin-bottom: 4px;
+  min-width: 0;
+  user-select: none;
+}
+
+@media (max-width: 560px) {
+  .view-block-source {
+    padding-inline-end: 30px;
+  }
+}
+
+.view-open-source,
+.view-source-static {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  padding: 1px 6px 1px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+.view-open-source {
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .view-open-source:hover {
+    background: var(--hover);
+    color: var(--accent);
+  }
+}
+
+.view-open-source:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.view-source-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.view-source-open-hint {
+  flex: none;
+  opacity: 0.7;
+}
+
+/* FR-SECTION-129: suppress editing cues inside read-only live views. */
+.view-block .table-column-resizer {
+  display: none;
+}
+
+.view-block .check-row:hover {
+  background: transparent;
 }
 
 /* The caret position after a block: Backspace there removes the block. It
@@ -150,6 +234,7 @@
   top: 0;
   bottom: 0;
   left: calc(100% + 3px);
+  z-index: 4;
   width: 2px;
   margin: 0;
   padding: 0;
@@ -1359,21 +1444,90 @@ button.property-link-toggle[aria-pressed="true"] {
   }
 }
 
-/* FR-LINK-046, FR-LINK-047: the popup under a link of the page's text the
-   mouse is over, its end edge at the end of the link's last line (`left` is
-   that end): copy, a rule, then the ways the link can be shown. */
+/* FR-LINK-046, FR-LINK-047, FR-EDITOR-063: the popup under a link of the
+   page's text the mouse is over, its end edge at the end of the link's last
+   line (`left` is that end): truncated URL preview, copy, edit, remove, and
+   layout choices when previewable. */
 .rich-text-link-popup {
   position: fixed;
   z-index: var(--z-fullscreen);
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: stretch;
   gap: 2px;
-  padding: 2px;
+  max-inline-size: min(260px, calc(100vw - 16px));
+  padding: 3px 4px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--page);
   box-shadow: 0 4px 14px rgb(0 0 0 / 0.22);
   translate: -100% 0;
+}
+
+.rich-text-link-url {
+  display: block;
+  max-inline-size: 156px;
+  min-inline-size: 0;
+  padding: 0 3px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rich-text-link-popup-actions {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.rich-text-link-popup .link-layout-choice {
+  gap: 1px;
+}
+
+.rich-text-link-popup .link-copy-button,
+.rich-text-link-popup .link-popup-action,
+.rich-text-link-popup .link-layout-choice button {
+  inline-size: 24px;
+  block-size: 24px;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+}
+
+.link-popup-action {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .link-popup-action:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+}
+
+.link-popup-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* FR-SECTION-132: calm inline status when manual Load preview fails. */
+.link-preview-feedback {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
 }
 
 /* FR-LINK-047, FR-LINK-049: Copy link, on the link popup and on a link

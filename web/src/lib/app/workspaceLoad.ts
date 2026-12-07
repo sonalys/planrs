@@ -14,6 +14,7 @@ import { errorText } from '@/lib/api/wasm'
 import { documentId, type DocumentId } from '@/lib/models/ids'
 import { collectFolderKeys } from '@/lib/models/indexTree'
 import type { AccessRelation, WhoAmI } from '@/lib/models/types'
+import { parseRoute } from '@/lib/navigation/router'
 import {
   accessState,
   failedDocumentRequests,
@@ -27,8 +28,12 @@ import {
   updateLocalAuthIdentity,
 } from './auth.svelte'
 import { connectionState } from './connection.svelte'
-import { documentsState, fetchAllPages } from './documents.svelte'
-import { membersState } from './members.svelte'
+import {
+  documentsState,
+  fetchAllPages,
+  metadataSockets,
+} from './documents.svelte'
+import { membersState, resetGuestUserDirectory } from './members.svelte'
 import {
   cleanupExcludedOfflinePages,
   offlinePolicyFor,
@@ -36,13 +41,16 @@ import {
   persistOfflineSet,
   warmOfflineCache,
 } from './offline.svelte'
-import { refreshCollaborationIdentity } from './pageDocument.svelte'
+import {
+  closeSelectedPage,
+  refreshCollaborationIdentity,
+} from './pageDocument.svelte'
 import { flushQueuedProperties } from './pageProperties.svelte'
 import { refreshPluginCatalog } from './pluginCatalog.svelte'
-import { routingState } from './routing.svelte'
+import { currentRouteHash, routingState } from './routing.svelte'
 import { confirmSignedInAccount, sessionState } from './session.svelte'
 import { settingsState } from './settings.svelte'
-import { loadTrash } from './trash.svelte'
+import { clearTrashState, loadTrash } from './trash.svelte'
 import {
   connectIndex,
   ensureIndexDocument,
@@ -60,6 +68,9 @@ export async function refreshWorkspace(): Promise<void> {
 }
 
 export async function loadPublicWorkspace(): Promise<void> {
+  // FR-SIDEBAR-083: guests never carry or request workspace trash.
+  clearTrashState()
+  routingState.publicReturnHash = null
   workspaceIndexState.indexId = null
   workspaceIndexState.indexError = ''
   workspaceIndexState.treeError = ''
@@ -92,6 +103,7 @@ export async function refreshUserDirectory(): Promise<void> {
 }
 
 export async function loadWorkspace(): Promise<void> {
+  routingState.publicReturnHash = null
   void refreshUserDirectory()
   // FR-AUTO-134: the plugins automations may call, stored for offline.
   void refreshPluginCatalog()
@@ -99,7 +111,9 @@ export async function loadWorkspace(): Promise<void> {
     const indexInfo = await ensureIndexDocument()
     workspaceIndexState.indexMissing = false
     await connectIndex(documentId(indexInfo.id))
-    void loadTrash()
+    // FR-SIDEBAR-083: only signed-in members load workspace trash.
+    if (authState.session) void loadTrash()
+    else clearTrashState()
     void cleanupDanglingWorkspaceData()
     void cleanupExcludedOfflinePages()
     void warmOfflineCache()
@@ -228,13 +242,53 @@ function refreshLocalWorkspaceState(
     void resolvePageTree(true)
 }
 
-export function leavePublicMode(): void {
+function teardownActiveWorkspace(): void {
+  closeSelectedPage()
+  if (documentsState.pageMetaRefreshTimer) {
+    clearTimeout(documentsState.pageMetaRefreshTimer)
+    documentsState.pageMetaRefreshTimer = null
+  }
+  for (const metadataSocket of metadataSockets.values()) {
+    metadataSocket.close()
+  }
+  metadataSockets.clear()
+  clearTrashState()
+}
+
+function exitPublicMode(preserveReturn: boolean): void {
+  const currentHash = preserveReturn
+    ? currentRouteHash() || location.hash
+    : ''
+  const parsedReturn = currentHash ? parseRoute(currentHash) : null
+  const returnHash =
+    preserveReturn &&
+    parsedReturn &&
+    (parsedReturn.pageId || parsedReturn.folderKey)
+      ? currentHash
+      : null
+  // FR-NAV-009: tear down open page subscriptions, timers, metadata sockets,
+  // and transient public workspace state before showing the sign-in screen.
+  teardownActiveWorkspace()
   authState.publicMode = false
   authState.loginError = ''
   accessState.accessRelations = []
   accessState.hydratedDocuments = {}
   accessState.deniedReferenceIds = {}
   failedDocumentRequests.clear()
+  documentsState.documents = []
+  documentsState.documentsComplete = false
+  documentsState.documentMetadata = {}
+  documentsState.documentDeletedAt = {}
+  workspaceIndexState.indexReady = false
+  workspaceIndexState.pageTree = []
+  workspaceIndexState.pageFolderMap = {}
+  workspaceIndexState.resolvedPageIds = []
+  routingState.selectedFolderId = null
+  routingState.profileUserId = null
+  routingState.initialRouteDone = false
+  routingState.publicReturnHash = returnHash
+  routingState.pendingRoute = parseRoute(location.hash)
+  resetGuestUserDirectory()
   authState.localAuth = readJson<LocalAuth | null>('localAuth', null)
   authState.offlineLoginAvailable = authState.localAuth !== null
   if (authState.localAuth)
@@ -242,11 +296,22 @@ export function leavePublicMode(): void {
   rebuildAccessControl()
 }
 
+export function leavePublicMode(): void {
+  exitPublicMode(true)
+}
+
+export function leavePublicModeWithoutReturn(): void {
+  exitPublicMode(false)
+}
+
 /// A fresh server must not inherit cached workspace state from a previous
 /// database on the same origin. IndexedDB is cleared by
 /// `resetWorkspaceCaches`; this mirrors that reset in reactive state.
 export function resetDeviceStateForSetup(): void {
+  teardownActiveWorkspace()
   routingState.pendingRoute = null
+  routingState.publicReturnHash = null
+  routingState.initialRouteDone = false
   authState.session = null
   authState.localAuth = null
   authState.publicMode = false
@@ -297,6 +362,7 @@ export async function finishSignIn(
   // FR-SESSION-020, FR-SESSION-021: nothing replays or loads before the
   // account is known to own the device data.
   if ((await confirmSignedInAccount(user)) === 'blocked') return
+  routingState.publicReturnHash = null
   authState.session = user
   connectionState.networkOnline = true
   authState.publicMode = false

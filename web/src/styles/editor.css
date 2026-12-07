@@ -602,9 +602,15 @@
   background: var(--hover);
 }
 
-.rich-text-toolbar button.active {
+.rich-text-toolbar button.active,
+.rich-text-toolbar button[aria-pressed="true"] {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.rich-text-toolbar button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .rich-text-toolbar button:disabled {
@@ -625,12 +631,13 @@
   position: relative;
 }
 
-/* FR-EDITOR-045: the alignment choices under their button, drawn as the
-   canvas draws its text alignment choices. The pressed one is ringed as
-   well as tinted, so it does not rest on the tint's contrast alone. */
+/* FR-EDITOR-045: the alignment choices open above the floating toolbar so they
+   do not obscure the selected text below it, flipping below only near the top
+   edge of the viewport. */
 .rich-text-aligns {
   position: absolute;
-  top: calc(100% + 8px);
+  bottom: calc(100% + 6px);
+  top: auto;
   left: 50%;
   z-index: 2;
   display: flex;
@@ -641,6 +648,11 @@
   background: var(--page);
   box-shadow: var(--shadow);
   transform: translateX(-50%);
+}
+
+.rich-text-aligns.below {
+  top: calc(100% + 6px);
+  bottom: auto;
 }
 
 .rich-text-toolbar .rich-text-aligns button {
@@ -674,7 +686,8 @@
 
 .rich-text-link-panel {
   position: absolute;
-  top: calc(100% + 8px);
+  bottom: calc(100% + 6px);
+  top: auto;
   left: 50%;
   z-index: 2;
   display: flex;
@@ -687,6 +700,18 @@
   background: var(--page);
   box-shadow: var(--shadow);
   transform: translateX(-50%);
+}
+
+.rich-text-link-panel.below {
+  top: calc(100% + 6px);
+  bottom: auto;
+}
+
+.rich-text-link-error {
+  margin: 0;
+  color: var(--bad);
+  font-size: var(--text-xs);
+  line-height: 1.3;
 }
 
 .rich-text-link-row {
@@ -738,7 +763,8 @@
 
 .rich-text-colors {
   position: absolute;
-  top: calc(100% + 8px);
+  bottom: calc(100% + 6px);
+  top: auto;
   left: 50%;
   z-index: 2;
   display: grid;
@@ -750,6 +776,11 @@
   background: var(--page);
   box-shadow: var(--shadow);
   transform: translateX(-50%);
+}
+
+.rich-text-colors.below {
+  top: calc(100% + 6px);
+  bottom: auto;
 }
 
 .rich-text-toolbar .rich-text-color-swatch {
@@ -1073,25 +1104,32 @@
   white-space: nowrap;
 }
 
+.rich-text-content .user-mention {
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .rich-text-content .user-mention:hover {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    text-decoration: underline;
+  }
+}
+
+/* FR-EDITOR-065: keep [Redacted] as real DOM text (WCAG F87) rather than
+   hiding text with font-size: 0 and rendering CSS ::after generated content. */
 .rich-text-content .document-reference.reference-redacted {
-  padding: 0;
-  background: transparent;
-  font-size: 0;
+  padding: 0 3px;
+  border-radius: var(--radius-xs);
+  background: var(--accent-soft);
+  color: var(--accent);
   text-decoration: none;
   cursor: help;
   user-select: none;
 }
 
-.rich-text-content .document-reference.reference-redacted::after {
-  content: "[Redacted]";
-  padding: 0 3px;
-  border-radius: var(--radius-xs);
+.rich-text-content .document-reference.reference-redacted:hover {
   background: var(--accent-soft);
-  color: var(--accent);
-  font-size: var(--text-body);
-}
-
-.rich-text-content .document-reference.reference-redacted:hover::after {
   text-decoration: underline dotted;
 }
 
@@ -1119,7 +1157,7 @@
 
 .reference-picker {
   position: fixed;
-  z-index: var(--z-drawer);
+  z-index: var(--z-menu);
   display: flex;
   flex-direction: column;
   width: 340px;
@@ -1130,6 +1168,19 @@
   border-radius: 8px;
   background: var(--page);
   box-shadow: var(--shadow);
+}
+
+.reference-picker:focus:not(:focus-visible),
+.mention-picker:focus:not(:focus-visible),
+.slash-picker:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.reference-picker:focus-visible,
+.mention-picker:focus-visible,
+.slash-picker:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .reference-picker button {
@@ -1371,7 +1422,7 @@
 
 .mention-picker {
   position: fixed;
-  z-index: var(--z-drawer);
+  z-index: var(--z-menu);
   display: flex;
   flex-direction: column;
   width: 260px;
@@ -1474,11 +1525,11 @@
 
 .slash-picker {
   position: fixed;
-  z-index: var(--z-drawer);
+  z-index: var(--z-menu);
   display: flex;
   flex-direction: column;
-  width: 240px;
-  max-height: 280px;
+  width: 290px;
+  max-height: 300px;
   padding: 4px;
   overflow-y: auto;
   border: 1px solid var(--border);
@@ -1528,10 +1579,32 @@
   color: var(--bg);
 }
 
+.slash-picker-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
 .slash-picker-label {
   overflow: hidden;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.slash-picker-description {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slash-picker button.active .slash-picker-description {
+  color: inherit;
+  opacity: 0.85;
 }
 
 .slash-picker-empty {

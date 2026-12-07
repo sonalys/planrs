@@ -339,4 +339,18 @@ describe('ListValueEditor', () => {
     expect(screen.queryByRole('button', { name: 'Add item' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Remove item 1' })).toBeNull()
   })
+
+  // FR-PROP-108
+  it('renders only one remove control per reference chip without a duplicate clear button', () => {
+    setup(list('reference', [{ $ref: 'doc-1' }]), {
+      documents: [{ id: 'doc-1', title: 'Roadmap' }],
+    })
+
+    expect(
+      screen.getByRole('button', { name: 'Remove item 1' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Clear reference' }),
+    ).toBeNull()
+  })
 })

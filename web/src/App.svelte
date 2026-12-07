@@ -108,6 +108,7 @@
   import {
     openDocumentReference,
     openUserProfile,
+    returnToPublicMode,
     routingState,
     syncRouteHash,
     syncTabTitle,
@@ -250,6 +251,9 @@
         passwordSignIn={authState.authMethods.password}
         ssoError={authState.ssoError}
         endedNotice={endedSignInNotice()}
+        oncancel={routingState.publicReturnHash && !sessionState.ended
+          ? () => void returnToPublicMode()
+          : null}
         onsubmit={() => void login()}
         onsso={() => void startSso()}
       />

@@ -504,23 +504,27 @@ pub(super) async fn document_access(
             .await?
             .document_access(&meta)
     };
-    // Soft-deleted pages stay readable for restore/history, but never writable.
-    if document.deleted_at.is_some() {
-        return Ok(if access.can_read() {
+    Ok(effective_access(
+        principal,
+        access,
+        document.deleted_at.is_some(),
+    ))
+}
+
+/// Soft-deleted pages stay readable for restore/history to authenticated
+/// principals, never writable, and never visible to unauthenticated public
+/// principals (`FR-TRASH-001`, `FR-TRASH-005`).
+pub(super) fn effective_access(
+    principal: &AccessPrincipal,
+    access: AccessLevel,
+    deleted: bool,
+) -> AccessLevel {
+    if deleted {
+        if !principal.role.is_public() && access.can_read() {
             AccessLevel::Read
         } else {
             AccessLevel::None
-        });
-    }
-    Ok(access)
-}
-
-/// Soft-deleted pages stay readable for restore/history, but never writable.
-pub(super) fn effective_access(access: AccessLevel, deleted: bool) -> AccessLevel {
-    if deleted && access.can_read() {
-        AccessLevel::Read
-    } else if deleted {
-        AccessLevel::None
+        }
     } else {
         access
     }
@@ -564,6 +568,9 @@ pub(super) async fn filter_readable_documents(
             .map(|document| DocumentMeta::from_properties(document.id, &document.properties)),
     );
     documents.retain(|document| {
+        if document.deleted_at.is_some() && principal.role.is_public() {
+            return false;
+        }
         control.can_read_document(&DocumentMeta::from_properties(
             document.id,
             &document.properties,

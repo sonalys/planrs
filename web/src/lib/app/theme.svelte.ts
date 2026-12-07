@@ -2,20 +2,36 @@ export type ThemePreference = 'system' | 'light' | 'dark'
 export type ResolvedTheme = 'light' | 'dark'
 
 export const STORAGE_KEY = 'color-scheme'
+export const SIGN_OUT_THEME_PARAM = 'color_scheme'
 
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)'
 
-function parseThemePreference(raw: string | null): ThemePreference {
+export function parseExplicitTheme(raw: string | null): ResolvedTheme | null {
   if (raw === 'light' || raw === 'dark') return raw
-  return 'system'
+  return null
+}
+
+function parseThemePreference(raw: string | null): ThemePreference {
+  return parseExplicitTheme(raw) ?? 'system'
 }
 
 function readStoredPreference(): ThemePreference {
   try {
-    return parseThemePreference(localStorage.getItem(STORAGE_KEY))
+    const stored = parseExplicitTheme(localStorage.getItem(STORAGE_KEY))
+    if (stored) return stored
   } catch {
-    return 'system'
+    // Fall through to any signed-out reload carry-over parameter.
   }
+  // FR-SESSION-009: a sign-out reload may carry the explicit color scheme in
+  // the URL past `Clear-Site-Data: "storage"`.
+  if (typeof location !== 'undefined') {
+    const params = new URLSearchParams(location.search)
+    if (params.has('signed_out')) {
+      const carried = parseExplicitTheme(params.get(SIGN_OUT_THEME_PARAM))
+      if (carried) return carried
+    }
+  }
+  return 'system'
 }
 
 function applyColorSchemeMeta(next: ThemePreference): void {
@@ -118,6 +134,18 @@ export function setThemePreference(next: ThemePreference): void {
     // Blocked site data must not prevent updating the live page theme.
   }
   applyColorSchemeMeta(next)
+}
+
+/**
+ * Two-state theme toggle for space-constrained surfaces without a Settings
+ * panel (FR-SIDEBAR-085): switches to the opposite of the currently rendered
+ * scheme, and removes the stored override when that matches the OS scheme so
+ * future OS changes are followed again.
+ */
+export function toggleThemePreference(): void {
+  const target: ResolvedTheme =
+    themeState.resolved === 'dark' ? 'light' : 'dark'
+  setThemePreference(target === themeState.systemTheme ? 'system' : target)
 }
 
 /**

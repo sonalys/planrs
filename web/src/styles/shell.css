@@ -697,7 +697,7 @@ button.folder-icon {
 
 .trash-toggle {
   width: 100%;
-  padding: 5px 9px;
+  padding: 5px 8px;
   border: 0;
   border-radius: 4px;
   background: transparent;
@@ -714,12 +714,13 @@ button.folder-icon {
 .trash-toggle-label {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   color: var(--muted);
 }
 
 .trash-toggle-label svg {
   flex: 0 0 auto;
+  margin-inline: calc((var(--sidebar-icon-slot, 20px) - 14px) / 2);
 }
 
 .trash-count {
@@ -856,6 +857,7 @@ button.folder-icon {
 }
 
 .sidebar-footer {
+  --sidebar-icon-slot: 20px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -866,7 +868,7 @@ button.folder-icon {
 .sidebar-user {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   width: 100%;
   padding: 4px 8px;
   border: 0;
@@ -960,9 +962,10 @@ button.folder-icon {
 
 .avatar {
   display: grid;
+  flex: 0 0 auto;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: var(--sidebar-icon-slot, 20px);
+  height: var(--sidebar-icon-slot, 20px);
   overflow: hidden;
   border-radius: 50%;
   background: var(--accent);
@@ -1079,7 +1082,7 @@ button.folder-icon {
 
 .sidebar-action {
   width: 100%;
-  padding: 5px 9px;
+  padding: 5px 8px;
   border: 0;
   border-radius: 4px;
   background: transparent;
@@ -1098,11 +1101,12 @@ button.folder-icon {
 .sidebar-action.with-icon {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
 
 .sidebar-action.with-icon svg {
   flex: 0 0 auto;
+  margin-inline: calc((var(--sidebar-icon-slot, 20px) - 14px) / 2);
 }
 
 .sidebar-action[aria-disabled="true"]:hover {
@@ -1112,7 +1116,7 @@ button.folder-icon {
 
 .sidebar-sign-out-note {
   margin: 0;
-  padding: 0 9px;
+  padding: 0 8px;
 }
 
 /* Main */

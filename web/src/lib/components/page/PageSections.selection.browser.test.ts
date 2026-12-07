@@ -3430,4 +3430,64 @@ describe('PageSections caret beside a block is the browser caret', () => {
     await waitFor(() => expect(document.activeElement).toBe(labels[0]))
     expect(caret.contains(window.getSelection()?.anchorNode ?? null)).toBe(false)
   })
+
+  // FR-SECTION-130
+  it('focuses the trailing block-end caret when clicking whitespace below a trailing opaque block', async () => {
+    const trailingTable = section('0190a000-0000-7000-8000-000000000899', {
+      type: 'table',
+      table: {
+        columns: [{ id: newColumnId(), name: 'Item', type: 'string' }],
+        rows: [],
+        cells: {},
+      },
+    })
+    const result = render(PageSectionsHarness, {
+      sections: [trailingTable],
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+      pageCanWrite: true,
+    })
+    const container = result.container
+    const sectionsEl = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>('.page-selection-bridge')
+      if (!el) throw new Error('page-selection-bridge missing')
+      return el
+    })
+    sectionsEl.style.paddingBottom = '120px'
+    const caret = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        `[data-block-end="${trailingTable.id}"]`,
+      )
+      if (!el) throw new Error('trailing block-end caret missing')
+      return el
+    })
+    expect(getComputedStyle(caret).zIndex).toBe('4')
+
+    const bridgeBox = sectionsEl.getBoundingClientRect()
+    const blockEl = container.querySelector<HTMLElement>(
+      `[data-page-section="${trailingTable.id}"]`,
+    )
+    if (!blockEl) throw new Error('trailing table section missing')
+    const blockBox = blockEl.getBoundingClientRect()
+    await userEvent.pointer([
+      {
+        target: sectionsEl,
+        coords: {
+          x: blockBox.left - bridgeBox.left + 40,
+          y: blockBox.bottom - bridgeBox.top + 40,
+        },
+        keys: '[MouseLeft>]',
+      },
+      {
+        target: sectionsEl,
+        coords: {
+          x: blockBox.left - bridgeBox.left + 40,
+          y: blockBox.bottom - bridgeBox.top + 40,
+        },
+        keys: '[/MouseLeft]',
+      },
+    ])
+
+    await waitFor(() => expect(document.activeElement).toBe(caret))
+  })
 })

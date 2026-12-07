@@ -107,8 +107,10 @@ cells, and lets a writer change the value in one gesture.
   drafted value, and shall not add anything when the name is blank.
 - **FR-PROP-012** When a writer leaves an edited property value field, the
   system shall persist the edited value.
-- **FR-PROP-013** The new-property row shall not show a separate add control;
-  a writer adds the property by leaving the row or pressing Enter.
+- **FR-PROP-013** For scalar types, the new-property row shall not show a
+  separate add control; a writer adds the property by leaving the row or
+  pressing Enter. Compound types (`list` and `dict`) offer an explicit **Add**
+  control (`FR-PROP-107`).
 
 - **FR-PROP-014** While a writer is choosing a reference for the new-property
   row, the system shall not add the property; it shall add it with the chosen
@@ -155,6 +157,39 @@ cells, and lets a writer change the value in one gesture.
   focus, including a name or value text field, a type or user select, a
   boolean checkbox, a reference value trigger, and a colour picker button,
   the system shall mark that field with a visible focus indicator.
+- **FR-PROP-105** When a writer presses Escape while a `<Select>` dropdown
+  inside an editing property row is open, the system shall dismiss only the
+  select dropdown and shall keep the property row open; pressing Escape once
+  the dropdown is closed shall close the row as in `FR-PROP-015`.
+- **FR-PROP-106** When a dictionary property holds a nested dictionary or list
+  value, the system shall display the nested dictionary entries recursively
+  and nested list items as formatted chips rather than coerced object or
+  comma-joined text.
+- **FR-PROP-107** When the new-property row's type is `list` or `dict`, the
+  system shall render an explicit **Add** button in the value cell so a writer
+  can create the property directly (focusing the name field if the name is
+  blank); for scalar types, the new-property value field shall show a
+  type-appropriate placeholder; and when an inline validation error
+  (`FR-PROP-032`) already describes a new-property draft problem on the row,
+  the system shall not also emit a duplicate error toast.
+- **FR-PROP-108** When a reference value picker is hosted inside a list item
+  chip that already provides a chip remove control, the system shall omit the
+  inner clear-reference control so each chip exposes a single remove control.
+- **FR-PROP-109** When the non-modal color picker popover (`ColorField`) opens,
+  the system shall not dim the page behind it, shall keep the color-area thumb
+  clear of edge clipping at every coordinate including `(0%, 100%)`, and shall
+  use consistent US English labels and validation text (`Color`, `no color`,
+  `Close color picker`, `Enter a color as #rrggbb`).
+- **FR-PROP-110** The property reference value picker shall list all matching
+  documents without silently truncating at 8 items, shall preserve the Stage 1
+  search query when returning from Stage 2 via Back or Escape, and shall keep
+  its search input's focus indicator unclipped inside the picker.
+- **FR-PROP-111** On narrow viewports (`<= 560px`), the page properties table
+  shall keep the type column wide enough that the type text and `<Select>`
+  chevron do not collide, and shall wrap list chips and truncate overflowing
+  single-line values with an ellipsis rather than clipping chips mid-word; on
+  all viewports, keyboard focus on a property row (`FR-PROP-074`) shall render
+  an unbroken outline across the full row including its trailing action cell.
 
 ### Arrow keys in the page properties table
 
@@ -866,6 +901,34 @@ by id (`FR-PROP-102`–`FR-PROP-104`).
   (`a_loaded_document_is_declared_as_its_copy_was` in
   `src/ports/repository.rs`); and the demo writes a page by id when pages
   are read by id (`pagesById`, `demoWorkspace.test.ts`).
+- `FR-PROP-105` — `Select.browser.test.ts` opens a `<Select>` inside a
+  keydown container, presses Escape once to dismiss only the dropdown without
+  propagating, and presses Escape again while closed so it propagates;
+  `propertyTable.browser.test.ts` verifies the same inside an editing property
+  row.
+- `FR-PROP-106` — `PropertyValueDisplay.test.ts` renders nested dictionaries
+  and nested lists inside a dictionary and asserts recursive key-value display
+  and chip rendering without `[object Object]` or comma-joined text.
+- `FR-PROP-107` — `PageBlocks.test.ts` verifies the **Add** button for `list`
+  and `dict` new-property rows, type-specific placeholders for scalar types,
+  and `pageProperties.svelte.test.ts` / `PageBlocks.test.ts` verify inline
+  draft validation suppresses duplicate error toasts.
+- `FR-PROP-108` — `ListValueEditor.test.ts` renders a reference list and
+  asserts each chip exposes only its chip remove button without a duplicate
+  clear-reference button.
+- `FR-PROP-109` — `ColorField.browser.test.ts` verifies the popover backdrop
+  is transparent, the color-area thumb at `(0%, 100%)` stays inside the popup
+  bounds, and US English labels/messages (`Color`, `no color`,
+  `Close color picker`, `Enter a color as #rrggbb`); `properties.test.ts` and
+  `PropertyValueEditor.test.ts` assert the US English validation text.
+- `FR-PROP-110` — `ReferenceValuePicker.test.ts` renders more than 8 matching
+  documents without truncation, preserves the search query on Back and Escape
+  from Stage 2, and `propertyTable.browser.test.ts` checks `.reference-picker-search`
+  box sizing and inset focus ring inside `.page-properties`.
+- `FR-PROP-111` — `propertyTable.browser.test.ts` verifies narrow-viewport
+  (`390×844`) type column width/chevron clearance, wrapped/ellipsized
+  reference chips, and static trailing action cell positioning so `tr:focus-visible`
+  renders without an inner seam.
 
 ## Open questions
 

@@ -513,4 +513,65 @@ describe('TableBlock layout', () => {
     expect(wrap && wrap.scrollWidth <= wrap.clientWidth).toBe(true)
     host.remove()
   })
+
+  // FR-TABLE-097
+  it('aligns a wide overflowing table flush with Add row and shows scroll edge indicators', async () => {
+    const host = document.createElement('div')
+    host.style.width = '480px'
+    host.style.margin = '24px'
+    document.body.append(host)
+    const noop = () => {}
+
+    render(
+      TableBlockHarness,
+      {
+        config: wideConfig(7),
+        pageCanWrite: true,
+        dragEnabled: false,
+        withTools: true,
+        columnDrag: null,
+        columnDrop: null,
+        rowDrag: null,
+        rowDrop: null,
+        onColumnDragStart: noop,
+        onColumnDragEnd: noop,
+        onColumnDragOver: noop,
+        onColumnDrop: noop,
+        onRowDragStart: noop,
+        onRowDragEnd: noop,
+        onRowDragOver: noop,
+        onRowDrop: noop,
+        onAddRow: noop,
+      },
+      { baseElement: host },
+    )
+
+    const shell = host.querySelector<HTMLElement>('.data-table-shell')
+    const wrap = host.querySelector<HTMLElement>('.data-table-wrap')
+    const addRow = host.querySelector<HTMLElement>('.table-add-row')
+    if (!shell || !wrap || !addRow) throw new Error('table elements missing')
+
+    await waitFor(() => {
+      expect(wrap.classList.contains('is-scrollable')).toBe(true)
+      expect(shell.classList.contains('can-scroll-right')).toBe(true)
+    })
+    expect(shell.classList.contains('can-scroll-left')).toBe(false)
+    expect(wrap.getAttribute('role')).toBe('region')
+    expect(wrap.getAttribute('tabindex')).toBe('0')
+
+    // Flush right-edge alignment with `+ Add row` (no 26px overhang).
+    expect(wrap.getBoundingClientRect().right).toBeCloseTo(
+      addRow.getBoundingClientRect().right,
+      0,
+    )
+
+    // Scrolling right reveals the left edge indicator too.
+    wrap.scrollLeft = 80
+    wrap.dispatchEvent(new Event('scroll'))
+    await waitFor(() => {
+      expect(shell.classList.contains('can-scroll-left')).toBe(true)
+    })
+
+    host.remove()
+  })
 })

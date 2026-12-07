@@ -29,7 +29,8 @@
     data-table-row-drag={row.$ref}
     title={`Reorder row ${tableRowLabel(row.$ref)} (Alt+↑/↓)`}
     aria-label={`Reorder row ${tableRowLabel(row.$ref)}`}
-    onkeydown={(event) => handleTableRowReorderKeydown(event, row.$ref)}
+    onkeydown={(event) =>
+      handleTableRowReorderKeydown(event, context.row.original.$ref)}
   >
     <Icon name="grip" />
   </button>
@@ -40,7 +41,7 @@
       data-touch-drag-ignore
       title="Remove row"
       aria-label="Remove table row"
-      onclick={() => void removeTableRow(row)}
+      onclick={() => void removeTableRow(context.row.original)}
     >
       <Icon name="trash" />
     </button>

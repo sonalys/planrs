@@ -75,6 +75,52 @@
     ),
   )
 
+  let shellEl = $state<HTMLDivElement | null>(null)
+  let wrapEl = $state<HTMLDivElement | null>(null)
+  let tableEl = $state<HTMLTableElement | null>(null)
+  let scrollable = $state(false)
+  let canScrollLeft = $state(false)
+  let canScrollRight = $state(false)
+
+  function updateScrollIndicators(): void {
+    const shell = shellEl
+    const wrap = wrapEl
+    const tableNode = tableEl
+    if (!shell || !wrap || !tableNode) {
+      scrollable = false
+      canScrollLeft = false
+      canScrollRight = false
+      return
+    }
+    const available = shell.clientWidth
+    const overflows = available > 0 && tableNode.offsetWidth > available + 1
+    scrollable = overflows
+    if (!overflows) {
+      canScrollLeft = false
+      canScrollRight = false
+      return
+    }
+    canScrollLeft = wrap.scrollLeft > 1
+    canScrollRight = wrap.scrollLeft + wrap.clientWidth < wrap.scrollWidth - 1
+  }
+
+  $effect(() => {
+    const shell = shellEl
+    const wrap = wrapEl
+    const tableNode = tableEl
+    // Track layout and column changes so resize/add-column updates overflow.
+    void layout
+    void columnIds.length
+    if (!shell || !wrap || !tableNode) return
+    updateScrollIndicators()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(updateScrollIndicators)
+    observer.observe(shell)
+    observer.observe(wrap)
+    observer.observe(tableNode)
+    return () => observer.disconnect()
+  })
+
   function columnDropSide(columnId: string): 'before' | 'after' | null {
     if (!columnDrop || columnDrop.columnId !== columnId || !columnDrag) {
       return null
@@ -97,25 +143,41 @@
 </script>
 
 <!-- The wrapper only listens for the column width keys of its cells and
-     headers; it is not a control itself. -->
+     headers; it becomes a keyboard-focusable scroll region only when the table
+     overflows horizontally (responsive-table, FR-TABLE-031). -->
+<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-  class="data-table-wrap"
-  class:resizing={resize.active !== null}
-  use:resize.requests
-  onkeydowncapture={(event) =>
-      resize.key(event, (columnId) => columnNames[columnId] ?? 'Column')}
+  class="data-table-shell"
+  class:is-scrollable={scrollable}
+  class:can-scroll-left={canScrollLeft}
+  class:can-scroll-right={canScrollRight}
+  bind:this={shellEl}
 >
-  <span class="table-width-status" role="status">{resize.announcement}</span>
-  <!-- The two pixels are the table's own border. -->
-  <table
-    class="data-table"
-    class:fixed-columns={layout.fixed}
-    style:width={layout.width === null ? undefined : `${layout.width + 2}px`}
-    style:min-width={layout.minWidth === null
-      ? undefined
-      : `${layout.minWidth + 2}px`}
+  <div
+    class="data-table-wrap"
+    class:is-scrollable={scrollable}
+    class:resizing={resize.active !== null}
+    bind:this={wrapEl}
+    role={scrollable ? 'region' : undefined}
+    aria-label={scrollable ? 'Scrollable table' : undefined}
+    tabindex={scrollable ? 0 : undefined}
+    use:resize.requests
+    onscroll={updateScrollIndicators}
+    onkeydowncapture={(event) =>
+        resize.key(event, (columnId) => columnNames[columnId] ?? 'Column')}
   >
+    <span class="table-width-status" role="status">{resize.announcement}</span>
+    <!-- The two pixels are the table's own border. -->
+    <table
+      class="data-table"
+      class:fixed-columns={layout.fixed}
+      bind:this={tableEl}
+      style:width={layout.width === null ? undefined : `${layout.width + 2}px`}
+      style:min-width={layout.minWidth === null
+        ? undefined
+        : `${layout.minWidth + 2}px`}
+    >
     <thead>
       {#each table.getHeaderGroups() as group (group.id)}
         <tr>
@@ -215,6 +277,7 @@
       {/each}
     </tbody>
   </table>
+  </div>
 </div>
 {#if pageCanWrite && onAddRow}
   <button
@@ -224,6 +287,7 @@
     aria-label="Add row"
     onclick={onAddRow}
   >
-    +
+    <span aria-hidden="true">+</span>
+    <span>Add row</span>
   </button>
 {/if}

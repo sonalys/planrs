@@ -887,4 +887,58 @@ describe('RichTextEditor', () => {
       open.mockRestore()
     }
   })
+
+  // FR-EDITOR-061
+  it('keeps the mention picker closed while unfocused and stays dismissed after Escape', async () => {
+    const mentionUserId = '0190a000-0000-7000-8000-000000000077' as never
+    const { editor } = await setup({
+      value: '<p>Hello </p>',
+      users: [{ id: mentionUserId, username: 'alice' }],
+    })
+
+    await userEvent.keyboard('@al')
+    await waitFor(() =>
+      expect(document.querySelector('.mention-picker')).not.toBeNull(),
+    )
+
+    // Escape dismisses the mention picker and keeps it dismissed even if
+    // selection updates at the same token.
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(document.querySelector('.mention-picker')).toBeNull(),
+    )
+    await fireEvent.focus(editor)
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(document.querySelector('.mention-picker')).toBeNull()
+
+    // Blurring and re-rendering while unfocused must not reopen the picker.
+    editor.blur()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(document.querySelector('.mention-picker')).toBeNull()
+  })
+
+  // FR-EDITOR-065
+  it('renders [Redacted] as real DOM text inside the reference label', async () => {
+    const referenceId = documentId('0190a000-0000-7000-8000-000000000097')
+    const { editor } = await setup({
+      value: `<p>See <span data-doc-ref="${referenceId}" data-doc-property="title" class="document-reference">Secret</span></p>`,
+      referenceValues: {
+        [`${referenceId}||title`]: '[Redacted]',
+      },
+      readOnly: true,
+    })
+
+    const atom = await waitFor(() => {
+      const el = editor.querySelector<HTMLElement>(
+        `[data-doc-ref="${referenceId}"]`,
+      )
+      if (!el?.classList.contains('reference-redacted')) {
+        throw new Error('redacted class missing')
+      }
+      return el
+    })
+    const label = atom.querySelector<HTMLElement>('.document-reference-label')
+    expect(label?.textContent).toBe('[Redacted]')
+    expect(atom.getAttribute('title')).toBeTruthy()
+  })
 })

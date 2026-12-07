@@ -14,6 +14,11 @@
     ssoError: string
     /** Why the sign-in screen shows after a session ended (FR-SESSION-010). */
     endedNotice?: string
+    /**
+     * FR-NAV-009: returns to the public page or folder when a guest opened
+     * sign-in from public mode; omitted when there is no public route to return to.
+     */
+    oncancel?: (() => void) | null
     onsubmit: () => void
     onsso: () => void
   }
@@ -29,6 +34,7 @@
     passwordSignIn,
     ssoError,
     endedNotice = '',
+    oncancel = null,
     onsubmit,
     onsso,
   }: Props = $props()
@@ -75,7 +81,14 @@
     >
       <label>
         Username
-        <input bind:value={loginUsername} autocomplete="username" required />
+        <input
+          bind:value={loginUsername}
+          autocomplete="username"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
+          required
+        />
       </label>
       <label>
         Password
@@ -93,6 +106,17 @@
   {/if}
   {#if loginError}
     <p class="error">{loginError}</p>
+  {/if}
+  {#if oncancel}
+    <!-- FR-NAV-009: lets guests return to the public page without being trapped. -->
+    <button
+      type="button"
+      class="secondary"
+      disabled={loggingIn}
+      onclick={oncancel}
+    >
+      Back
+    </button>
   {/if}
 </section>
 

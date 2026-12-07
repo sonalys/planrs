@@ -1,6 +1,6 @@
 # Rich text flow editing Specification
 
-Status: implemented (2026-12-02)
+Status: implemented (2026-12-07)
 
 Scope: the page's single rich-text root, Backspace deletion of an empty page
 text section inside it, deleting or typing over a selection that spans page
@@ -139,12 +139,14 @@ section and ends inside a later one.
   shortcut on a page that was just opened shall leave its content in place.
 - **FR-EDITOR-045** When a writer selects text in page text, the floating
   formatting toolbar shall offer a text alignment button that expands a menu
-  of **Align left**, **Align centre**, and **Align right**, drawn as the
+  of **Align left**, **Align center**, and **Align right**, drawn as the
   canvas text alignment choices are, with the alignment of the selection's
   first paragraph or heading shown pressed and on the button itself.
   Choosing one shall align every paragraph and heading the selection touches
-  as one undo step; **Align left** removes the alignment, as left is where
-  text starts.
+  as one undo step and close the alignment menu; **Align left** removes the
+  alignment, as left is where text starts. Both the text alignment and text
+  color popovers shall open above the floating toolbar when viewport space
+  allows so they do not obscure the selected text below it.
 - **FR-EDITOR-046** When a page holds aligned paragraphs or headings, the
   system shall keep their alignment in the page's collaborative body and
   show it to every reader, after a refresh, and in a view of that text
@@ -164,6 +166,43 @@ section and ends inside a later one.
   keys or with a click, and shall hide a toolbar that is already visible; when
   Shift is released over a selection that still has text, the system shall show
   the toolbar.
+- **FR-EDITOR-066** Every stateful formatting toggle button in the floating
+  formatting toolbar (**Bold**, **Italic**, **Underline**, **Strikethrough**,
+  **Inline code**, **Heading 1**–**3**, **Bullet list**, **Numbered list**,
+  **Quote**, and **Code block**) shall expose its active state via
+  `aria-pressed`.
+
+### Inline references, mentions, links, and slash commands
+
+- **FR-EDITOR-060** When a user makes an unmodified single click (without a
+  pointer drag across a selection) on an inline document reference or user
+  mention in an editable or read-only editor, the system shall navigate to that
+  reference or user profile; a pointer drag across text that includes a
+  reference or mention shall keep the selection and shall not navigate.
+- **FR-EDITOR-061** The `@` mention picker shall open only while the editor has
+  focus, shall stay dismissed after Escape until the writer moves out of the
+  dismissed trigger token or starts a new `@` trigger, and shall stack below
+  active block setup panels such as the view source picker.
+- **FR-EDITOR-062** The `#` reference picker shall format list, dictionary, and
+  nested reference property values as human-readable text without raw JSON or
+  document UUIDs, shall list non-empty text and heading sections of modern
+  page-body documents alongside legacy sections, shall update the active row on
+  pointer hover only after actual pointer movement, and shall show no focus
+  outline on programmatic focus.
+- **FR-EDITOR-063** The inline link hover popup shall display a truncated
+  preview of the link URL alongside **Copy link**, **Edit link**, and
+  **Remove link** actions (and layout choices when the link can become a card),
+  and the inline link editor panel shall disable **Apply** and show inline
+  validation feedback when the URL is empty or invalid.
+- **FR-EDITOR-064** The `/` slash command menu shall show a concise description
+  for each command, offer rich-text formatting commands (**Heading 1**–**3**,
+  **Bullet list**, **Numbered list**, **Quote**, and **Code block**) where the
+  editor supports them, keep its placement above or below the caret stable while
+  filtering, and close without swallowing Enter when no commands match.
+- **FR-EDITOR-065** An inline redacted document reference shall render
+  `[Redacted]` as real text in the DOM rather than hiding text with
+  `font-size: 0` and CSS generated content, while preserving redaction styling
+  and copy behavior.
 
 ### Page body collaboration
 
@@ -333,11 +372,13 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   fourteen blocks; before, it emptied the page.
 - `FR-EDITOR-045` — `RichTextEditor.browser.test.ts` selects across two of
   three paragraphs, opens the toolbar's **Text alignment** menu, finds
-  **Align left** pressed, chooses **Align centre**, and finds exactly the two
-  paragraphs centred, the choice pressed and drawn on the button, and both
-  back with one undo; `textAlign.test.ts` aligns a heading, a paragraph, and
-  a list paragraph with one command, removes it with left, reports the first
-  block's alignment, and reads a selection after the last block as left.
+  **Align left** pressed, chooses **Align center**, finds the menu closed and
+  exactly the two paragraphs centered, re-opens the menu to find **Align
+  center** pressed and drawn on the button, checks alignment/color popovers
+  open above the toolbar, and undoes both with one undo; `textAlign.test.ts`
+  aligns a heading, a paragraph, and a list paragraph with one command, removes
+  it with left, reports the first block's alignment, and reads a selection
+  after the last block as left.
 - `FR-EDITOR-046` — `textAlign.test.ts` reads and writes the `text-align`
   style of paragraphs and headings, and keeps it when a paragraph becomes a
   heading and back. Running-app check: a centred paragraph
@@ -354,6 +395,34 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   selection with the arrow keys and with a click, asserting no toolbar is shown
   until Shift is released, and presses Shift over a visible toolbar, asserting
   it hides and returns on release (`bubbleShiftDown` in `RichTextEditor.svelte`).
+- `FR-EDITOR-060` — `RichTextEditor.browser.test.ts` clicks an inline document
+  reference and a user mention inside an editable flow editor (including when
+  ProseMirror creates an atom `NodeSelection` before `click`) and asserts each
+  navigates, while dragging a text selection across them does not navigate.
+- `FR-EDITOR-061` — `RichTextEditor.test.ts` and `RichTextEditor.browser.test.ts`
+  press Escape in the `@` mention picker and assert it stays closed without
+  re-opening on unfocused or subsequent selection updates; `editor.css` sets
+  `.mention-picker` and `.reference-picker` to `var(--z-menu)` below
+  `.view-source-picker` (`var(--z-drawer)`).
+- `FR-EDITOR-062` — `references.test.ts` asserts `referenceDisplayValue`
+  formats lists, dictionaries, and references cleanly without raw JSON or
+  UUIDs; `references.svelte.test.ts` asserts `loadReferenceTarget` includes
+  modern `page-body` text/heading sections; `ReferencePicker.test.ts` asserts
+  stationary hover does not hijack the active row until pointer movement occurs.
+- `FR-EDITOR-063` — `LinkBlock.browser.test.ts` and `RichTextEditor.browser.test.ts`
+  assert the inline link hover popup displays the link URL, **Edit link** opens
+  the pre-filled link editor, **Remove link** removes the link mark while
+  keeping its text, and **Apply** is disabled with inline feedback on empty or
+  invalid URLs.
+- `FR-EDITOR-064` — `sectionCommands.test.ts` and `RichTextEditor.test.ts` /
+  `RichTextEditor.browser.test.ts` assert slash command descriptions, rich-text
+  formatting commands, stable menu placement while filtering, and Enter closing
+  an empty slash menu without swallowing the newline.
+- `FR-EDITOR-065` — `RichTextEditor.test.ts` asserts redacted inline references
+  render `[Redacted]` directly in `.document-reference-label` DOM text without
+  CSS generated content (`editor.css` removes `font-size: 0` and `::after`).
+- `FR-EDITOR-066` — `RichTextEditor.browser.test.ts` asserts all 12 stateful
+  formatting toggle buttons expose `aria-pressed="true"` / `"false"`.
 - `FR-EDITOR-016` — the live app opens a page, exposes one `[data-flow-editor]`,
   and its `page-body` Y.Map/fragment carries the typed content across reload.
 - `FR-EDITOR-017` — the live app types into a collaborative page, reloads, and

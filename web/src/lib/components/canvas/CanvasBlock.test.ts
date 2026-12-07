@@ -2143,7 +2143,17 @@ describe('CanvasBlock', () => {
       expect.objectContaining({ fill: 'red' }),
     )
     await properties(150, 130, 'Data')
-    expect(screen.getByText('Roadmap · Title')).toBeTruthy()
+    const dataValue = document.querySelector<HTMLElement>(
+      '.canvas-data-row.linked .canvas-data-value',
+    )
+    expect(dataValue?.textContent).toBe('Roadmap · Title')
+    expect(dataValue?.getAttribute('title')).toBe('Roadmap · Title')
+    expect(dataValue?.querySelector('.canvas-data-page')?.textContent).toBe(
+      'Roadmap',
+    )
+    expect(dataValue?.querySelector('.canvas-data-prop')?.textContent).toBe(
+      ' · Title',
+    )
     await fireEvent.click(
       screen.getByRole('button', { name: 'Link X to a page property' }),
     )
@@ -3315,5 +3325,471 @@ describe('block objects', () => {
       objects: [blockObject(blockId, { locked: ['shape'] })],
     })
     expect(locked.context(blockId)?.canWrite).toBe(false)
+  })
+})
+
+describe('canvas usability regressions', () => {
+  // FR-CANVAS-208
+  it('collapses and reopens the Next object style panel without leaving the active tool', async () => {
+    const { container } = setup()
+    await fireEvent.click(
+      within(container).getByRole('button', { name: 'Rectangle' }),
+    )
+    expect(
+      within(container).getByRole('group', { name: 'Style of the next object' }),
+    ).toBeTruthy()
+    await fireEvent.click(
+      within(container).getByRole('button', { name: 'Hide style panel' }),
+    )
+    expect(
+      within(container).queryByRole('group', {
+        name: 'Style of the next object',
+      }),
+    ).toBeNull()
+    expect(
+      within(container)
+        .getByRole('button', { name: 'Rectangle' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true')
+
+    await fireEvent.click(
+      within(container).getByRole('button', { name: 'Show style panel' }),
+    )
+    const panel = within(container).getByRole('group', {
+      name: 'Style of the next object',
+    })
+    panel.focus()
+    await fireEvent.keyDown(panel, { key: 'Escape' })
+    expect(
+      within(container).queryByRole('group', {
+        name: 'Style of the next object',
+      }),
+    ).toBeNull()
+    expect(
+      within(container)
+        .getByRole('button', { name: 'Rectangle' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true')
+  })
+
+  // FR-CANVAS-209
+  it('hides inapplicable style controls for Text, Ellipse, and Diamond', async () => {
+    const { container, properties } = setup({
+      objects: [
+        shape(first, { shape: 'text', x: 100, y: 100, text: 'Note' }),
+        shape(second, { shape: 'ellipse', x: 300, y: 100, text: 'Ship' }),
+        shape(made, { shape: 'diamond', x: 500, y: 100, text: 'Review?' }),
+      ],
+    })
+    // Text tool hides Background, Width, Border, and Corners.
+    await fireEvent.click(within(container).getByRole('button', { name: 'Text' }))
+    const textPanel = within(container).getByRole('group', {
+      name: 'Style of the next object',
+    })
+    expect(within(textPanel).getByText('Stroke')).toBeTruthy()
+    expect(within(textPanel).queryByText('Background')).toBeNull()
+    expect(within(textPanel).queryByText('Width')).toBeNull()
+    expect(within(textPanel).queryByText('Border')).toBeNull()
+    expect(within(textPanel).queryByText('Corners')).toBeNull()
+
+    // Ellipse tool hides Corners but keeps Background, Width, and Border.
+    await fireEvent.click(
+      within(container).getByRole('button', { name: 'Ellipse' }),
+    )
+    const ellipsePanel = within(container).getByRole('group', {
+      name: 'Style of the next object',
+    })
+    expect(within(ellipsePanel).getByText('Background')).toBeTruthy()
+    expect(within(ellipsePanel).getByText('Border')).toBeTruthy()
+    expect(within(ellipsePanel).queryByText('Corners')).toBeNull()
+
+    // Diamond selection in Properties… hides Corners.
+    await fireEvent.click(
+      within(container).getByRole('button', { name: 'Selection' }),
+    )
+    await properties(550, 130)
+    const diamondPanel = within(container).getByRole('group', {
+      name: 'Object properties',
+    })
+    expect(within(diamondPanel).queryByText('Corners')).toBeNull()
+  })
+
+  // FR-CANVAS-210
+  it('moves focus into the Properties panel, positions it clear of the toolbar and shape, and closes on immediate Escape', async () => {
+    const { container, surface, properties } = setup({
+      objects: [shape(first, { x: 80, y: 80, width: 120, height: 60 })],
+    })
+    surface.getBoundingClientRect = () => new DOMRect(0, 0, 800, 420)
+    await properties(120, 100)
+    await tick()
+    const panel = within(container).getByRole('group', {
+      name: 'Object properties',
+    })
+    expect(document.activeElement).toBe(panel)
+    expect(parseFloat(panel.style.top)).toBeGreaterThanOrEqual(60)
+    // Shape is on the left (center x=140 < 400), so panel opens on the right.
+    expect(parseFloat(panel.style.left)).toBeGreaterThan(200)
+
+    await fireEvent.keyDown(panel, { key: 'Escape' })
+    expect(
+      within(container).queryByRole('group', { name: 'Object properties' }),
+    ).toBeNull()
+    expect(document.activeElement).toBe(surface)
+  })
+
+  // FR-CANVAS-211, FR-CANVAS-212
+  it('renders linked badges as page links with sync wording and preserves page emoji icons when editing linked titles', async () => {
+    const { container, surface, onchange, properties } = setup({
+      objects: [
+        shape(first, {
+          text: '📄 Roadmap',
+          links: { text: { $ref: page, property: 'title' } },
+        }),
+        shape(second, {
+          x: 300,
+          text: '🔒 Read-only checklist',
+          links: { text: { $ref: roadmap, property: 'title' } },
+          locked: ['text'],
+        }),
+      ],
+      linkLabel: (link: { $ref: string; property: string }) =>
+        link.$ref === page ? 'Roadmap · Title' : 'Read-only checklist · Title',
+    })
+
+    const writableBadge = container.querySelector<HTMLAnchorElement>(
+      `[data-canvas-object="${first}"] a.canvas-object-linked`,
+    )
+    expect(writableBadge?.getAttribute('href')).toBe(`#/p/${page}`)
+    expect(writableBadge?.getAttribute('aria-label')).toBe(
+      'Linked to Roadmap · Title — edits update the page. Open page',
+    )
+    const readOnlyBadge = container.querySelector<HTMLAnchorElement>(
+      `[data-canvas-object="${second}"] a.canvas-object-linked`,
+    )
+    expect(readOnlyBadge?.getAttribute('href')).toBe(`#/p/${roadmap}`)
+    expect(readOnlyBadge?.getAttribute('aria-label')).toBe(
+      'Linked to Read-only checklist · Title (read-only). Open page',
+    )
+
+    // Data tab explains two-way sync.
+    await properties(150, 130, 'Data')
+    expect(
+      within(container).getByText(
+        'Link a property to another page. Edits update the page when writable.',
+      ),
+    ).toBeTruthy()
+    await fireEvent.click(
+      within(container).getByRole('button', { name: 'Close properties' }),
+    )
+
+    // Double-clicking a shape linked to `title` strips the leading emoji icon
+    // in the editor and restores it on commit.
+    await fireEvent(
+      surface,
+      new MouseEvent('dblclick', { bubbles: true, clientX: 150, clientY: 130 }),
+    )
+    const editor = container.querySelector<HTMLTextAreaElement>(
+      '.canvas-text-editor',
+    )
+    expect(editor?.value).toBe('Roadmap')
+    if (editor) {
+      await fireEvent.input(editor, { target: { value: 'Roadmap v2' } })
+      await fireEvent.keyDown(editor, { key: 'Escape' })
+    }
+    expect(onchange).toHaveBeenCalledWith([
+      { id: first, values: { text: '📄 Roadmap v2' } },
+    ])
+  })
+
+  // FR-CANVAS-213
+  it('focuses the URL input of a newly inserted empty Link block', async () => {
+    const linkBlockId = documentId('0190a000-0000-7000-8000-00000000d077')
+    const linkContent = createRawSnippet<[CanvasEmbedContext]>(() => ({
+      render: () =>
+        `<div data-canvas-embed="link"><input type="url" aria-label="Link address" /></div>`,
+    }))
+    const { rerender, container } = setup({
+      objects: [],
+      blockContent: linkContent,
+    })
+    const emptyLink = shape(linkBlockId, {
+      shape: 'block',
+      width: 340,
+      height: 150,
+      block: { type: 'link', link: null },
+    })
+    await rerender({
+      objects: [emptyLink],
+      selectRequest: { ids: [linkBlockId], key: 1 },
+    })
+    await tick()
+    await tick()
+    const input = container.querySelector<HTMLInputElement>(
+      `[data-canvas-object="${linkBlockId}"] input[type="url"]`,
+    )
+    expect(input).not.toBeNull()
+    expect(document.activeElement).toBe(input)
+  })
+
+  // FR-CANVAS-214
+  it('aborts pending async Text creation cleanly if the user switches tools before oncreate resolves', async () => {
+    let finishCreate!: (id: DocumentId | null) => void
+    const oncreate = vi.fn(
+      () =>
+        new Promise<DocumentId | null>((resolve) => {
+          finishCreate = resolve
+        }),
+    )
+    const { container, surface, pointer, onremove } = setup({ oncreate })
+    await fireEvent.click(within(container).getByRole('button', { name: 'Text' }))
+    await pointer('pointerdown', 200, 200)
+    await pointer('pointerup', 200, 200)
+    expect(oncreate).toHaveBeenCalledTimes(1)
+
+    // Switch tool before the async create finishes.
+    await fireEvent.click(
+      within(container).getByRole('button', { name: 'Rectangle' }),
+    )
+    finishCreate(made)
+    await Promise.resolve()
+    await tick()
+
+    // Active tool stays Rectangle, no text editor opens, and abandoned empty text is removed.
+    expect(
+      within(container)
+        .getByRole('button', { name: 'Rectangle' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true')
+    expect(container.querySelector('.canvas-text-editor')).toBeNull()
+    expect(onremove).toHaveBeenCalledWith([made])
+    // Surface stays responsive after the cancelled race.
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    expect(
+      within(container)
+        .getByRole('button', { name: 'Selection' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true')
+  })
+
+  // FR-CANVAS-215
+  it('clears stale arrow waypoints on re-attachment, shows dot tooltips, and reports empty drops', async () => {
+    const arrowId = documentId('0190a000-0000-7000-8000-00000000d088')
+    const third = documentId('0190a000-0000-7000-8000-00000000d089')
+    const { container, surface, drag, onchange } = setup({
+      objects: [
+        shape(first, { x: 40, y: 80, width: 100, height: 60 }),
+        shape(second, { x: 260, y: 80, width: 100, height: 60 }),
+        shape(third, { x: 260, y: 240, width: 100, height: 60 }),
+        shape(arrowId, {
+          shape: 'arrow',
+          start: first,
+          end: second,
+          start_anchor: 'e',
+          end_anchor: 'w',
+          points: [{ x: 200, y: 180 }],
+        }),
+      ],
+    })
+    // Select the arrow by clicking its line.
+    await drag([200, 180], [200, 180])
+    const waypoint = container.querySelector<HTMLElement>('[data-canvas-point="0"]')
+    const midpoint = container.querySelector<HTMLElement>('[data-canvas-midpoint]')
+    const endDot = container.querySelector<HTMLElement>('[data-canvas-end="end"]')
+    expect(waypoint?.getAttribute('title')).toBe(
+      'Drag to move · Double-click to remove',
+    )
+    expect(midpoint?.getAttribute('title')).toBe('Drag to add a waypoint')
+    expect(endDot?.getAttribute('title')).toBe('Drag to attach this end elsewhere')
+
+    // Drag the arrow's end onto empty space: gives non-blocking feedback and changes nothing.
+    const dragEnd = async (to: [number, number]) => {
+      const dot = container.querySelector<HTMLElement>('[data-canvas-end="end"]')
+      if (!dot) throw new Error('missing end dot')
+      const startX = parseFloat(dot.style.left || '260')
+      const startY = parseFloat(dot.style.top || '110')
+      await fireEvent(
+        dot,
+        new MouseEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          clientX: startX,
+          clientY: startY,
+          button: 0,
+        }),
+      )
+      await fireEvent(
+        surface,
+        new MouseEvent('pointermove', {
+          bubbles: true,
+          cancelable: true,
+          clientX: to[0],
+          clientY: to[1],
+          button: 0,
+        }),
+      )
+      await fireEvent(
+        surface,
+        new MouseEvent('pointerup', {
+          bubbles: true,
+          cancelable: true,
+          clientX: to[0],
+          clientY: to[1],
+          button: 0,
+        }),
+      )
+    }
+    await dragEnd([500, 350])
+    expect(onchange).not.toHaveBeenCalled()
+    expect(container.querySelector('.canvas-feedback')?.textContent?.trim()).toBe(
+      'Drop on a shape to attach arrow',
+    )
+
+    // Re-attach the arrow's end to a DIFFERENT shape: clears stale manual waypoints.
+    await dragEnd([300, 270])
+    expect(onchange).toHaveBeenCalledWith([
+      {
+        id: arrowId,
+        values: { end: third, end_anchor: null, points: [] },
+      },
+    ])
+  })
+
+  // FR-CANVAS-070
+  it('exits full screen on Escape from a toolbar or expand button even in read-only mode', async () => {
+    const { container } = setup({ canWrite: false })
+    const expand = within(container).getByRole('button', {
+      name: 'Expand canvas to full screen',
+    })
+    await fireEvent.click(expand)
+    const exit = within(container).getByRole('button', {
+      name: 'Exit full screen',
+    })
+    exit.focus()
+    await fireEvent.keyDown(exit, { key: 'Escape' })
+    expect(
+      within(container).getByRole('button', {
+        name: 'Expand canvas to full screen',
+      }),
+    ).toBeTruthy()
+  })
+
+  // FR-CANVAS-216
+  it('fits overflowing diagrams into narrow mobile viewports while preserving desktop 100% framing', async () => {
+    const origClientWidth = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'clientWidth',
+    )
+    const origClientHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      'clientHeight',
+    )
+    try {
+      Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+        configurable: true,
+        get: () => 360,
+      })
+      Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+        configurable: true,
+        get: () => 420,
+      })
+      const mobile = setup({
+        objects: [
+          shape(first, { x: 32, y: 100, width: 140, height: 80 }),
+          shape(second, { x: 480, y: 100, width: 140, height: 80 }),
+        ],
+      })
+      await tick()
+      const mobileTransform =
+        mobile.container.querySelector<HTMLElement>('.canvas-world')?.style
+          .transform ?? ''
+      const [, , mobileZoom] = (mobileTransform.match(/-?[\d.]+/g) ?? []).map(
+        Number,
+      )
+      expect(mobileZoom).toBeLessThan(1)
+      mobile.unmount()
+
+      Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+        configurable: true,
+        get: () => 800,
+      })
+      const desktop = setup({
+        objects: [
+          shape(first, { x: 32, y: 100, width: 140, height: 80 }),
+          shape(second, { x: 480, y: 100, width: 140, height: 80 }),
+        ],
+      })
+      await tick()
+      const desktopTransform =
+        desktop.container.querySelector<HTMLElement>('.canvas-world')?.style
+          .transform ?? ''
+      expect(desktopTransform).toMatch(/scale\(1\)$/)
+    } finally {
+      if (origClientWidth)
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidth)
+      else delete (HTMLElement.prototype as { clientWidth?: unknown }).clientWidth
+      if (origClientHeight)
+        Object.defineProperty(
+          HTMLElement.prototype,
+          'clientHeight',
+          origClientHeight,
+        )
+      else delete (HTMLElement.prototype as { clientHeight?: unknown }).clientHeight
+    }
+  })
+
+  // FR-CANVAS-217
+  it('shows permanent group badges, tinted block top bars, clear ellipse connectors, and height handle tooltip', async () => {
+    const groupedObjects = [
+      shape(first, { x: 60, y: 80, width: 100, height: 60, group: 'g1' }),
+      shape(second, {
+        x: 260,
+        y: 80,
+        width: 148,
+        height: 80,
+        shape: 'ellipse',
+        group: 'g1',
+      }),
+    ]
+    const { container, pointer, rerender } = setup({ objects: groupedObjects })
+    // Height resize handle carries a tooltip.
+    expect(
+      container
+        .querySelector('.canvas-height-handle')
+        ?.getAttribute('title'),
+    ).toBe('Drag to resize canvas height')
+
+    // Selecting a permanent group renders the Group badge and member outlines.
+    await pointer('pointerdown', 100, 100)
+    await pointer('pointerup', 100, 100)
+    expect(container.querySelector('.canvas-group-badge')?.textContent).toBe(
+      'Group',
+    )
+    expect(container.querySelectorAll('.canvas-group-member')).toHaveLength(2)
+
+    // Small ellipse diagonal connector dots stay clear of corner resize handles.
+    const ellipseOnly = shape(second, {
+      x: 200,
+      y: 100,
+      width: 148,
+      height: 80,
+      shape: 'ellipse',
+      group: null,
+    })
+    await rerender({ objects: [ellipseOnly] })
+    await pointer('pointerdown', 274, 140)
+    await pointer('pointerup', 274, 140)
+    const neDot = container.querySelector<HTMLElement>(
+      '.canvas-connector[data-canvas-anchor="ne"]',
+    )
+    const neX = parseFloat(neDot?.style.left ?? '0')
+    const neY = parseFloat(neDot?.style.top ?? '0')
+    const cornerDist = Math.hypot(neX - (200 + 148 + 4), neY - (100 - 4))
+    expect(cornerDist).toBeGreaterThanOrEqual(20)
+
+    // Tinted block objects carry the `.tinted` class for high-contrast top bars.
+    const tinted = setupBlocks({
+      objects: [blockObject(blockId, { fill: 'yellow' })],
+    })
+    expect(tinted.frame()?.classList.contains('tinted')).toBe(true)
   })
 })

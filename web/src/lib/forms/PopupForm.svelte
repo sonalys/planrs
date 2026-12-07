@@ -33,7 +33,7 @@
 
   onMount(() => {
     if (!focusPanel) return
-    requestAnimationFrame(() => panel?.focus())
+    requestAnimationFrame(() => panel?.focus({ preventScroll: true }))
   })
 
   function float(node: HTMLElement): PositionCleanup {

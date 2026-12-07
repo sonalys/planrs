@@ -330,6 +330,74 @@ describe('ChecklistBlock paste', () => {
     ])
     expect(labelText(second)).toBe('second entry text')
   })
+
+  // FR-CHECK-004, FR-CHECK-051, FR-CHECK-095
+  it('cleans up the selection bridge without stamping contenteditable=false and supports post-drag whole-label cut', async () => {
+    const { container, items, editors, onRemove } = setup({})
+    await waitFor(() => expect(editors()).toHaveLength(2))
+    const [first, second] = editors()
+    const checklist = container.querySelector<HTMLElement>('.checklist')
+    const list = container.querySelector<HTMLElement>('.checklist-list')
+    if (!first || !second || !checklist || !list) {
+      throw new Error('checklist elements missing')
+    }
+
+    const start = first.getBoundingClientRect()
+    const end = second.getBoundingClientRect()
+    // Drag across two entries to open the checklist's selection bridge.
+    first.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        button: 0,
+        buttons: 1,
+        clientX: start.left + 8,
+        clientY: start.top + start.height / 2,
+        pointerType: 'mouse',
+      }),
+    )
+    second.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        buttons: 1,
+        clientX: end.left + 32,
+        clientY: end.top + end.height / 2,
+        pointerType: 'mouse',
+      }),
+    )
+    window.dispatchEvent(
+      new PointerEvent('pointerup', {
+        bubbles: true,
+        button: 0,
+        clientX: end.left + 32,
+        clientY: end.top + end.height / 2,
+        pointerType: 'mouse',
+      }),
+    )
+
+    // While the multi-entry selection stands, focus must not drop to BODY.
+    expect(checklist.getAttribute('contenteditable')).toBe('true')
+    expect(document.activeElement).not.toBe(document.body)
+
+    // Clicking the second entry closes the bridge cleanly before placing focus
+    // and removes transient `contenteditable` attributes instead of setting "false".
+    await userEvent.click(second)
+    await waitFor(() => {
+      expect(checklist.hasAttribute('contenteditable')).toBe(false)
+      expect(list.hasAttribute('contenteditable')).toBe(false)
+    })
+    for (const row of list.querySelectorAll('li')) {
+      expect(row.hasAttribute('contenteditable')).toBe(false)
+    }
+
+    // Selecting the whole second entry label and cutting removes that entry.
+    const secondText = second.querySelector('p')?.firstChild
+    if (!secondText) throw new Error('second label text missing')
+    selectBetween(secondText, 0, secondText, secondText.textContent?.length ?? 0)
+    const { event } = clipEvent('cut')
+    second.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(true)
+    expect(onRemove).toHaveBeenCalledWith(items[1])
+  })
 })
 
 /*

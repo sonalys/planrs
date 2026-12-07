@@ -20,7 +20,11 @@ import {
   tabTitle,
 } from '@/lib/navigation/router'
 import { copyTextFallback } from '@/lib/utils/clipboard'
-import { canReadReference, createAccessControl } from './access.svelte'
+import {
+  canReadReference,
+  createAccessControl,
+  enterPublicMode,
+} from './access.svelte'
 import { authState, handleUnauthorized, loadInvitation } from './auth.svelte'
 import { automationsRoute, showAutomations } from './automations.svelte'
 import { cellSetupState } from './cellSetup.svelte'
@@ -39,11 +43,12 @@ import { pagePropertiesState, pagePropertyKey } from './pageProperties.svelte'
 import { isFocusKeyAllowed } from './pageSections.svelte'
 import { restoreFocusKey } from './presence.svelte'
 import { openSettings, settingsState } from './settings.svelte'
+import { sessionState } from './session.svelte'
 import { tableCellsState } from './tableCells.svelte'
 import { tableColumnsState } from './tableColumns.svelte'
 import { pageSectionFocusKey } from './viewSource.svelte'
 import { workspaceIndexState } from './workspaceIndex.svelte'
-import { leavePublicMode } from './workspaceLoad'
+import { leavePublicModeWithoutReturn } from './workspaceLoad'
 import { folderDocuments, workspaceTreeState } from './workspaceTree.svelte'
 
 const cachedRouteHash = readCachedRoute()
@@ -56,6 +61,11 @@ class RoutingState {
   profileUserId = $state<UserId | null>(null)
   pendingRoute =
     parsedHashRoute ?? (cachedRouteHash ? parseRoute(cachedRouteHash) : null)
+  /**
+   * FR-NAV-009: the public hash route to return to when a guest clicks Back on
+   * the sign-in screen after choosing Sign in from a public page or folder.
+   */
+  publicReturnHash = $state<string | null>(null)
   initialRouteDone = $state(false)
   lastAppliedHash = location.hash
   focusedSectionKey = $state<string | null>(
@@ -253,12 +263,12 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   if (!route.automations) showAutomations(null)
   if (authState.publicMode && !authState.session) {
     if (route.profileId) {
-      leavePublicMode()
+      leavePublicModeWithoutReturn()
       authState.loginError = LINK_UNAVAILABLE
       return false
     }
     if (route.pageId && !canReadReference(route.pageId)) {
-      leavePublicMode()
+      leavePublicModeWithoutReturn()
       authState.loginError = LINK_UNAVAILABLE
       return false
     }
@@ -269,7 +279,7 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
     ) {
       const control = createAccessControl()
       if (!control?.canReadFolder(route.folderKey)) {
-        leavePublicMode()
+        leavePublicModeWithoutReturn()
         authState.loginError = LINK_UNAVAILABLE
         return false
       }
@@ -373,12 +383,48 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   return true
 }
 
+/**
+ * FR-NAV-009: return from the sign-in screen to the public page or folder the
+ * guest left when they clicked Sign in.
+ */
+export async function returnToPublicMode(): Promise<boolean> {
+  const targetHash = routingState.publicReturnHash
+  if (!targetHash || authState.session || routeApplying) return false
+  const route = parseRoute(targetHash)
+  if (!route || (!route.pageId && !route.folderKey)) {
+    routingState.publicReturnHash = null
+    return false
+  }
+  routeApplying = true
+  try {
+    routingState.publicReturnHash = null
+    authState.loginError = ''
+    if (location.hash !== targetHash) {
+      window.history.replaceState(null, '', targetHash)
+    }
+    routingState.pendingRoute = route
+    routingState.initialRouteDone = false
+    const entered = await enterPublicMode()
+    if (!entered) {
+      if (routingState.selectedId) closeSelectedPage()
+      routingState.selectedFolderId = null
+      routingState.initialRouteDone = false
+    }
+    routingState.lastAppliedHash = location.hash
+    return entered
+  } finally {
+    routeApplying = false
+  }
+}
+
 export async function handleHashChange(): Promise<void> {
-  if (!routingState.initialRouteDone || routeApplying) return
+  if (authState.booting || authState.setupRequired || routeApplying) return
   const hash = location.hash
   if (hash === routingState.lastAppliedHash) return
-  const invite = parseRoute(hash)?.inviteCode
+  const parsed = parseRoute(hash)
+  const invite = parsed?.inviteCode
   if (invite) {
+    routingState.publicReturnHash = null
     authState.invitationCode = invite
     authState.invitationUsername = ''
     authState.invitationUsernamePinned = false
@@ -395,7 +441,41 @@ export async function handleHashChange(): Promise<void> {
     authState.invitationCode = null
     authState.invitationError = ''
   }
-  const route = parseRoute(hash)
+  // FR-NAV-008: on the sign-in screen, hash navigation to a public page or
+  // folder enters public mode without requiring a reload.
+  if (!authState.session && !authState.publicMode) {
+    // FR-SESSION-014, FR-SESSION-021: keep the sign-in / other-account screen
+    // up while unsent changes wait for the device owner.
+    if (
+      sessionState.otherAccount !== null ||
+      (sessionState.ended && sessionState.unsentCount > 0)
+    ) {
+      return
+    }
+    if (!parsed || (!parsed.pageId && !parsed.folderKey)) {
+      routingState.lastAppliedHash = hash
+      return
+    }
+    routeApplying = true
+    try {
+      routingState.publicReturnHash = null
+      routingState.pendingRoute = parsed
+      routingState.initialRouteDone = false
+      authState.loginError = ''
+      const entered = await enterPublicMode()
+      if (!entered) {
+        if (routingState.selectedId) closeSelectedPage()
+        routingState.selectedFolderId = null
+        routingState.initialRouteDone = false
+      }
+      routingState.lastAppliedHash = entered ? location.hash : hash
+    } finally {
+      routeApplying = false
+    }
+    return
+  }
+  if (!routingState.initialRouteDone) return
+  const route = parsed
   if (!route) {
     const fallback = currentRouteHash()
     window.history.replaceState(null, '', fallback)
@@ -406,6 +486,10 @@ export async function handleHashChange(): Promise<void> {
   routeApplying = true
   try {
     const applied = await applyRoute(route)
+    if (!authState.session && !authState.publicMode) {
+      routingState.lastAppliedHash = location.hash
+      return
+    }
     const nextHash = applied ? location.hash : currentRouteHash()
     if (!applied && nextHash !== location.hash) {
       window.history.replaceState(null, '', nextHash)
@@ -422,6 +506,7 @@ export function syncRouteHash() {
     layoutState.pointerGestureActive ||
     !routingState.initialRouteDone ||
     routeApplying ||
+    authState.authMode ||
     authState.invitationCode ||
     authState.setupRequired ||
     settingsState.settingsOpen

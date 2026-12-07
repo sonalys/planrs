@@ -119,6 +119,26 @@ describe('SignInScreen', () => {
     setup()
     expect(screen.queryByRole('status')).toBeNull()
   })
+
+  // FR-NAV-009
+  it('offers a Back action only when returning to a public route and never submits', async () => {
+    const first = setup()
+    expect(screen.queryByRole('button', { name: 'Back' })).toBeNull()
+    const username = screen.getByLabelText('Username')
+    expect(username).toHaveAttribute('autocorrect', 'off')
+    expect(username).toHaveAttribute('autocapitalize', 'none')
+    expect(username).toHaveAttribute('spellcheck', 'false')
+    expect(first.onsubmit).not.toHaveBeenCalled()
+
+    const oncancel = vi.fn()
+    const second = setup({ oncancel })
+    const back = screen.getByRole('button', { name: 'Back' })
+    expect(back).toHaveAttribute('type', 'button')
+    expect(back).toBeEnabled()
+    await fireEvent.click(back)
+    expect(oncancel).toHaveBeenCalledOnce()
+    expect(second.onsubmit).not.toHaveBeenCalled()
+  })
 })
 
 describe('OtherAccountScreen', () => {

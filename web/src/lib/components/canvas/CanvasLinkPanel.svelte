@@ -43,6 +43,29 @@
   const position = (node: HTMLElement) =>
     floatAnchoredPanel(node, editor.anchor)
   const label = $derived(CANVAS_PROPERTY_LABELS[editor.property])
+  // Plain array kept in sync before paint so PopupForm's teardown focusout
+  // never evaluates a prop-derived selector after this component is inert.
+  const keepFocusSelectors: string[] = []
+  $effect.pre(() => {
+    keepFocusSelectors.splice(0, keepFocusSelectors.length, editor.anchor)
+  })
+  // FR-CANVAS-211: explain why a chosen page offers no compatible properties.
+  const emptyFieldsMessage = $derived.by(() => {
+    if (
+      editor.property === 'x' ||
+      editor.property === 'y' ||
+      editor.property === 'width' ||
+      editor.property === 'height' ||
+      editor.property === 'stroke_width' ||
+      editor.property === 'scale'
+    ) {
+      return `This page has no number properties compatible with ${label}.`
+    }
+    if (editor.property === 'fill' || editor.property === 'stroke') {
+      return `This page has no text or colour properties compatible with ${label}.`
+    }
+    return `This page has no properties compatible with ${label}.`
+  })
 </script>
 
 <PopupForm
@@ -51,15 +74,18 @@
     ? `Link ${label} to a page property`
     : 'Add an object from a page'}
   {position}
-  keepFocus={[editor.anchor]}
+  keepFocus={keepFocusSelectors}
   unpublished={editor.docId !== null}
   focusPanel
   {onclose}
 >
   <p class="muted small canvas-link-title">
     {editor.objectId
-      ? `${label} is read from…`
-      : 'New object whose text is read from…'}
+      ? `Link ${label} to a page property`
+      : 'New object linked to a page property'}
+  </p>
+  <p class="muted small canvas-link-sync">
+    Stays in sync with the page — edits update the page when writable.
   </p>
   <SearchPicker
     value={editor.docId}
@@ -72,17 +98,23 @@
   {#if editor.loading}
     <p class="muted small">Loading properties…</p>
   {:else if editor.docId}
-    <label class="checklist-page-field">
-      <span>Property</span>
-      <FieldDropdown
-        value={editor.path}
-        options={fieldOptions}
-        placeholder="Choose a property…"
-        ariaLabel="Linked property"
-        allowEmpty={false}
-        onchange={onChooseProperty}
-      />
-    </label>
+    {#if fieldOptions.length === 0}
+      <p class="muted small canvas-link-empty-fields" role="status">
+        {emptyFieldsMessage}
+      </p>
+    {:else}
+      <label class="checklist-page-field">
+        <span>Property</span>
+        <FieldDropdown
+          value={editor.path}
+          options={fieldOptions}
+          placeholder="Choose a property…"
+          ariaLabel="Linked property"
+          allowEmpty={false}
+          onchange={onChooseProperty}
+        />
+      </label>
+    {/if}
   {/if}
   {#if editor.error}
     <p class="error small">{editor.error}</p>

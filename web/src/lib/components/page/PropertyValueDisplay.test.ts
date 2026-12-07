@@ -575,3 +575,42 @@ describe('PropertyValueDisplay marks', () => {
     expect(parts[0]).toHaveClass('property-display-key')
   })
 })
+
+describe('PropertyValueDisplay nested compounds', () => {
+  // FR-PROP-106
+  it('renders nested dicts recursively and nested lists as chips without [object Object]', () => {
+    const { container } = render(PropertyValueDisplay, {
+      value: {
+        type: 'dict',
+        value: {
+          meta: {
+            type: 'dict',
+            value: {
+              env: { type: 'string', value: 'prod' },
+              emptyNested: { type: 'dict', value: {} },
+            },
+          },
+          tags: {
+            type: 'list',
+            item_type: 'string',
+            value: ['alpha', 'beta'],
+          },
+        },
+      },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+
+    expect(container.textContent).not.toContain('[object Object]')
+    expect(container.textContent).not.toContain('alpha,beta')
+    expect(container.querySelector('.property-display-dict-nested')).not.toBeNull()
+    expect(screen.getByText('env')).toBeInTheDocument()
+    expect(screen.getByText('prod')).toBeInTheDocument()
+    expect(screen.getByText('Empty')).toBeInTheDocument()
+
+    const chips = Array.from(
+      container.querySelectorAll('.property-display-chip'),
+    ).map((chip) => chip.textContent?.trim())
+    expect(chips).toEqual(['alpha', 'beta'])
+  })
+})

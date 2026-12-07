@@ -1,6 +1,6 @@
 # Sidebar Specification
 
-Status: implemented (2026-12-03)
+Status: implemented (2026-12-07)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -170,6 +170,23 @@ for the folder dialog actions.
   page filter, the system shall list only standalone pages and shall omit
   checklist items and pages created only to back a table row.
 
+### Trash and guest footer
+
+- **FR-SIDEBAR-083** When no member is signed in, the sidebar shall hide the
+  trash section and its restore actions, and the app shall not request trashed
+  documents and shall clear any in-memory trash list.
+- **FR-SIDEBAR-084** The sidebar trash list shall include only standalone
+  trashed pages (omitting child documents placed under a parent page such as
+  table rows or checklist entries) and shall show a trashed page's restore
+  button only when the signed-in member has write access to that page.
+- **FR-SIDEBAR-085** While no member is signed in, the sidebar footer shall
+  offer a two-state appearance toggle that switches to the opposite of the
+  currently rendered color scheme and removes the stored override when
+  returning to the system color scheme.
+- **FR-SIDEBAR-086** The sidebar trash toggle, user row avatar, and footer
+  menu actions shall share a uniform leading icon slot so the avatar center,
+  menu icon centers, and row labels align vertically.
+
 ### Sync indicator
 
 The indicator sits beside the member's name in the sidebar footer and opens
@@ -280,6 +297,16 @@ the server has not stored yet.
   ArrowUp, ArrowDown, Home, and End over the shown rows, skipping rows of a
   collapsed folder, opens a page with Enter, and expands and collapses a
   folder with ArrowRight and ArrowLeft.
+- `FR-SIDEBAR-083`, `FR-SIDEBAR-084`, `FR-SIDEBAR-085` — `Sidebar.test.ts`
+  asserts the trash section is absent for guests, restore buttons show only for
+  writable trashed pages, and the guest footer appearance toggle switches
+  schemes and reverts to system; `trash.svelte.test.ts` asserts `loadTrash`
+  skips server queries and clears state for guests, filters out child documents
+  with a `parent` property, and computes per-page restore permission.
+- `FR-SIDEBAR-086` — `Sidebar.browser.test.ts` renders the sidebar with the
+  app's styles and measures that the trash icon, user avatar, and footer action
+  icons share the same horizontal center and that their labels align on the
+  same left edge for both signed-in and guest views.
 - Other sidebar selection and drag requirements are exercised through the
   sidebar orchestration in `web/src/lib/app/` and the folder tree tests; browser-only
   pointer behavior remains covered by the existing browser test suite.

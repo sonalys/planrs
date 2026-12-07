@@ -106,13 +106,21 @@ vi.mock('@/lib/utils/clipboard', async (importOriginal) => ({
   readClipboardContents: vi.fn(async () => server.clipboard),
 }))
 
-const { handleTableCellKeydown, storeTableCell } = await import(
-  './tableCells.svelte'
-)
+const {
+  handleTableCellClick,
+  handleTableCellClickCapture,
+  handleTableCellEditorKeydown,
+  handleTableCellKeydown,
+  handleTableCellPointerDown,
+  storeTableCell,
+  tableCellsState,
+} = await import('./tableCells.svelte')
 const { linkPreviewKey, linkPreviewPending } = await import(
   './linkPreviews.svelte'
 )
 const { accessState } = await import('./access.svelte')
+const { pushPageHistory } = await import('./pageHistory')
+const { pageUndoTimeline } = await import('@/lib/editor/undoTimeline')
 
 const HREF = 'https://example.com/'
 const PREVIEW: LinkPreview = { title: 'Example Domain' }
@@ -331,5 +339,203 @@ describe('the arrow keys on a cell', () => {
       new KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }),
     )
     expect(document.activeElement).not.toBe(header)
+  })
+
+  // FR-TABLE-093
+  it('forwards Ctrl+Z and Ctrl+Shift+Z on a focused table cell to page undo/redo', async () => {
+    pageUndoTimeline.clear()
+    const undo = vi.fn()
+    const redo = vi.fn()
+    pushPageHistory({ undo, redo })
+
+    const { cell } = firstRow(true)
+    cell.focus()
+
+    const undoEvent = new KeyboardEvent('keydown', {
+      key: 'z',
+      ctrlKey: true,
+      cancelable: true,
+    })
+    cell.dispatchEvent(undoEvent)
+    expect(undoEvent.defaultPrevented).toBe(true)
+    await vi.waitFor(() => expect(undo).toHaveBeenCalledTimes(1))
+
+    const redoEvent = new KeyboardEvent('keydown', {
+      key: 'Z',
+      ctrlKey: true,
+      shiftKey: true,
+      cancelable: true,
+    })
+    cell.dispatchEvent(redoEvent)
+    expect(redoEvent.defaultPrevented).toBe(true)
+    await vi.waitFor(() => expect(redo).toHaveBeenCalledTimes(1))
+    pageUndoTimeline.clear()
+  })
+
+  // FR-TABLE-092
+  it('focuses on first click of a local table link and follows it on the second click', () => {
+    const column: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Related',
+      type: 'reference',
+    }
+    const row = newDocumentId()
+    const targetDoc = newDocumentId()
+    const config: TableSectionConfig = {
+      columns: [column],
+      rows: [{ $ref: row }],
+      cells: {
+        [tableCellKey(row, column.id)]: { $ref: row, path: 'Related' },
+      },
+    }
+    table.state.tableConfig = config
+    table.state.tableSection = { id: SECTION, type: 'table', table: config }
+    table.state.tableDocValues = {
+      [row]: { Related: { type: 'reference', value: { $ref: targetDoc } } },
+    }
+    tableCellsState.tableCellEdit = null
+
+    const cell = document.createElement('div')
+    cell.tabIndex = 0
+    cell.dataset.tableCell = tableCellKey(row, column.id)
+    const link = document.createElement('a')
+    link.href = `#/p/${targetDoc}`
+    link.textContent = 'Target page'
+    const followed = vi.fn((event: MouseEvent) => event.preventDefault())
+    link.addEventListener('click', followed)
+    cell.append(link)
+    cell.addEventListener('pointerdown', (event) =>
+      handleTableCellPointerDown(event),
+    )
+    cell.addEventListener(
+      'click',
+      (event) => handleTableCellClickCapture(event, row, column, false),
+      true,
+    )
+    cell.addEventListener('click', (event) =>
+      handleTableCellClick(event, row, column, false),
+    )
+    cell.addEventListener('keydown', (event) =>
+      handleTableCellKeydown(event, row, column),
+    )
+    document.body.append(cell)
+
+    // 1st click on the link: focuses the cell without following the link.
+    link.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerType: 'mouse',
+      }),
+    )
+    link.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+    )
+    expect(document.activeElement).toBe(cell)
+    expect(followed).not.toHaveBeenCalled()
+    expect(tableCellsState.tableCellEdit).toBeNull()
+
+    // 2nd click on the link while focused: follows the link, does not edit.
+    link.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerType: 'mouse',
+      }),
+    )
+    link.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+    )
+    expect(followed).toHaveBeenCalledTimes(1)
+    expect(tableCellsState.tableCellEdit).toBeNull()
+
+    // Pressing F2 on the focused cell opens inline editing.
+    cell.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'F2', cancelable: true }),
+    )
+    expect(tableCellsState.tableCellEdit).toEqual({
+      sectionId: SECTION,
+      rowRef: row,
+      columnId: column.id,
+    })
+    tableCellsState.tableCellEdit = null
+  })
+
+  // FR-TABLE-098
+  it('advances out of a list cell editor in one Tab or Shift+Tab press', () => {
+    const colA: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Name',
+      type: 'string',
+    }
+    const colTags: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Tags',
+      type: 'list',
+    }
+    const colNext: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Notes',
+      type: 'string',
+    }
+    const row = newDocumentId()
+    const config: TableSectionConfig = {
+      columns: [colA, colTags, colNext],
+      rows: [{ $ref: row }],
+      cells: {},
+    }
+    table.state.tableConfig = config
+    table.state.tableSection = { id: SECTION, type: 'table', table: config }
+    tableCellsState.tableCellEdit = {
+      sectionId: SECTION,
+      rowRef: row,
+      columnId: colTags.id,
+    }
+
+    const block = document.createElement('div')
+    block.dataset.pageSection = SECTION
+    const cellA = document.createElement('div')
+    cellA.tabIndex = 0
+    cellA.dataset.tableCell = tableCellKey(row, colA.id)
+    const cellNext = document.createElement('div')
+    cellNext.tabIndex = 0
+    cellNext.dataset.tableCell = tableCellKey(row, colNext.id)
+    const editor = document.createElement('div')
+    editor.className = 'table-cell-editor'
+    const listEditor = document.createElement('div')
+    listEditor.className = 'list-editor'
+    const chipInput = document.createElement('input')
+    const addBtn = document.createElement('button')
+    const typeSelect = document.createElement('select')
+    listEditor.append(chipInput, addBtn, typeSelect)
+    editor.append(listEditor)
+    block.append(cellA, editor, cellNext)
+    document.body.append(block)
+
+    chipInput.focus()
+    const tabForward = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      cancelable: true,
+    })
+    Object.defineProperty(tabForward, 'currentTarget', { value: editor })
+    handleTableCellEditorKeydown(tabForward, row, colTags)
+    expect(tabForward.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(cellNext)
+
+    tableCellsState.tableCellEdit = {
+      sectionId: SECTION,
+      rowRef: row,
+      columnId: colTags.id,
+    }
+    chipInput.focus()
+    const tabBackward = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      cancelable: true,
+    })
+    Object.defineProperty(tabBackward, 'currentTarget', { value: editor })
+    handleTableCellEditorKeydown(tabBackward, row, colTags)
+    expect(tabBackward.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(cellA)
   })
 })
