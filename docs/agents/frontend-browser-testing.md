@@ -406,9 +406,10 @@ The browser-test harness (`web/src/test/PageSectionsHarness.svelte`) defaults
   explicitly whether it belongs to the task instead of assuming the current
   diff caused it.
 - Run the narrow browser test file after each behavior change; run the whole
-  `bun run test:browser` suite and `make check` once at the end, in the
-  worktree after rebasing onto `main`. Do not repeat them on `main` after the
-  merge. Repeated full gates dominate the session time.
+  `bun run test:browser` suite and `make check-web` (or `make check` if
+  Rust/WASM/protocol files also changed) once at the end, in the worktree after
+  rebasing onto `main`. Do not repeat them on `main` after the merge. Repeated
+  full gates dominate the session time.
 - Destructive drag, delete, and reorder probes dirty the preview database.
   Use a session-owned database for them, or reset the preview and recreate the
   admin before the final screenshots.
@@ -421,8 +422,10 @@ The browser-test harness (`web/src/test/PageSectionsHarness.svelte`) defaults
   (`page.on('console')` or `browser.console`).
 - Browser tests pass in Chromium, plus the Firefox subset for selection/focus,
   drag, or toolbar changes.
-- `make spec-check` for docs/spec edits; `make check` in the worktree after
-  rebasing onto `main`, before merging (not again on `main` afterwards).
+- `make spec-check` for docs/spec edits; `make check-web` for frontend-only
+  changes (or `make check` when Rust/WASM/protocol files also changed) in the
+  worktree after rebasing onto `main`, before merging (not again on `main`
+  afterwards).
 - Clean up: stop only the PIDs you recorded, drop your session database, remove
   temporary vitest configs and preview files, and leave `git status` clean.
 

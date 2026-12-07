@@ -37,16 +37,27 @@ move them into `docs/`; the index links to them.
    Supersede an old record; do not rewrite its history.
 5. **Keep the index current.** If a spec is added, superseded, or its code
    anchors/status change, update `docs/specs/README.md` in the same commit.
-6. **Run the narrowest gate.** Use `make spec-check` for documentation, the
-   relevant Rust/web test target for behavior, and `make check` once before
-   merging: in the worktree, after rebasing onto the current `main`. Do not
-   re-run it on `main` after the merge (see "Merging: verify once").
+6. **Run the narrowest gate.** Match the gate to what actually changed; do not
+   run the Rust backend gate when only `web/` (and docs/specs) changed, and do
+   not run the web gate for server-only Rust changes:
+   - Docs/specs only: `make spec-check`
+   - Frontend only (`web/`, plus docs/specs): `make check-web`
+   - Server-only Rust (no WASM crates and no `websocket.protocol`): `make check-rust`
+   - Installer scripts only: `make install-test` (plus `make spec-check` if docs changed)
+   - Cross-cutting changes (both Rust and `web/`, WASM crates compiled into
+     `web/src/wasm`, `src/controller/websocket.protocol`, or shared tooling):
+     `make check`
+   Run the matching gate once before merging, in the worktree, after rebasing
+   onto the current `main`. Do not re-run it on `main` after the merge (see
+   "Merging: verify once").
 7. **Static analysis before review.** Before a change goes to a reviewer, an
-   agent or a person, run `make static` and fix every finding: formatting,
-   lints, type errors, unused dependencies, and dead code. Delete code the
-   change left unused rather than silencing the tool. A reviewer only ever
-   sees code that passes `make static`; findings it would have caught are not
-   review material.
+   agent or a person, run the matching static gate (`make static-web` for
+   frontend-only, `make static-rust` for server-only Rust, or `make static`
+   when both sides or shared WASM/wire code changed) and fix every finding:
+   formatting, lints, type errors, unused dependencies, and dead code. Delete
+   code the change left unused rather than silencing the tool. A reviewer only
+   ever sees code that passes its static gate; findings it would have caught
+   are not review material.
 
 ## Token-efficient questions
 
@@ -178,7 +189,7 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
 | What uses this symbol? | `lsp.get_references` / `lsp.get_incoming_calls` | Read the call sites before editing |
 | Is this behavior specified at all? | Gap register | Nearest test; write the missing spec |
 | Can I add a permission/relation? | `FR-ACCESS` in product spec | DR-0003; `crates/planrs-auth/tests/rebac.rs` |
-| How do I verify? | Spec acceptance criteria | `make spec-check`; narrow test target |
+| How do I verify? | Spec acceptance criteria | Narrow test target; scoped merge gate (`spec-check` / `check-web` / `check-rust` / `check`) |
 | How should I build this UI, style, or browser behavior? | `modern-web-guidance` skill (`search` → `retrieve`) | Adapt the guide to Svelte 5; owning spec for behavior |
 
 ## Before you code
@@ -249,8 +260,9 @@ manual steps.
 - Use the in-app `browser` tools for interactive checks; do not launch Chromium
   per probe. Keep Playwright for the checked-in browser suite.
 - Instrument the failing transition once before patching, then re-run only the
-  affected test file. Run the full suite and `make check` once at the end, in
-  the worktree after rebasing onto `main` (see "Merging: verify once").
+  affected test file. Run the scoped merge gate (`make check-web`,
+  `make check-rust`, or `make check` — matching what changed) once at the end,
+  in the worktree after rebasing onto `main` (see "Merging: verify once").
 - To read state in the running app, set a breakpoint or a no-pause log point
   with `scripts/agent-debugger.mjs` instead of editing `console.log` into the
   source: no reload, nothing to strip, and the call stack comes with it. See
@@ -304,8 +316,10 @@ already follows every rule below; they apply to anything else you start.
 - [ ] Design record added or superseded if a cross-cutting decision changed.
 - [ ] `docs/specs/README.md` and link targets updated.
 - [ ] `make spec-check` passes.
-- [ ] `make static` passed, with every finding fixed and dead code removed,
-      before the change went to review.
+- [ ] The matching static gate (`make static-web` for web-only, `make static-rust`
+      for server-only Rust, or `make static` for cross-cutting changes) passed,
+      with every finding fixed and dead code removed, before the change went to
+      review.
 - [ ] Touched code files report no new `lsp.get_diagnostics` errors or warnings.
 - [ ] Frontend changes were built from the `modern-web-guidance` guides retrieved
       for them, and the summary names the guide IDs applied (or the topics
@@ -313,8 +327,10 @@ already follows every rule below; they apply to anything else you start.
 - [ ] Frontend changes were exercised in a running app and the browser console
       has no new errors or Svelte warnings.
 - [ ] Narrow behavior tests pass.
-- [ ] The branch is rebased onto the current `main`, and `make check` passes in
-      the worktree after that rebase. It is not re-run on `main` after the merge.
+- [ ] The branch is rebased onto the current `main`, and the matching merge gate
+      (`make spec-check`, `make check-web`, `make check-rust`, or `make check`)
+      passes in the worktree after that rebase. It is not re-run on `main`
+      after the merge.
 
 ## Merging: verify once
 
@@ -323,10 +339,21 @@ current `main`. The `--no-ff` merge of such a branch cannot conflict, and its
 tree equals the tree you verified. Re-running checks on `main` only repeats the
 gate.
 
+Pick the gate from `git diff --name-only main...HEAD` so you do not compile or
+test an untouched stack:
+
+| Touched paths | Static gate (before review) | Merge gate (once after rebase) |
+| --- | --- | --- |
+| Docs / specs only | `make spec-check` | `make spec-check` |
+| `web/` only (plus docs/specs) | `make static-web` | `make check-web` |
+| Server-only Rust (no WASM crates, no `websocket.protocol`) | `make static-rust` | `make check-rust` |
+| Both Rust and `web/`, WASM crates, `websocket.protocol`, or shared scripts/tooling | `make static` | `make check` |
+
 ```sh
 # In the worktree, after the last commit:
 git rebase main          # resolve conflicts here, never in the main checkout
-make check               # the only full gate run
+# Run the matching merge gate from the table above (only once):
+make check-web           # or make spec-check / make check-rust / make check
 
 # In the main checkout (clean, on main). If the first command fails, main
 # moved after your rebase: go back to the worktree and rebase again.
@@ -335,10 +362,10 @@ git merge-base --is-ancestor main <branch> \
   && git diff --quiet <branch> main   # main now matches the verified tree
 ```
 
-If `main` moved after the rebase, rebase again in the worktree. Re-run
-`make check` if the rebase had conflicts or the new `main` commits touch the
-same crates or `web/` modules; otherwise re-run only the narrow tests for your
-change. Never resolve conflicts or run the gate in the main checkout.
+If `main` moved after the rebase, rebase again in the worktree. Re-run the
+matching merge gate if the rebase had conflicts or the new `main` commits touch
+the same crates or `web/` modules; otherwise re-run only the narrow tests for
+your change. Never resolve conflicts or run the gate in the main checkout.
 
 After the merge, clean up in this order: stop the worktree's preview with
 `bash scripts/agent-env.sh down` (run in the worktree, without asking: the
