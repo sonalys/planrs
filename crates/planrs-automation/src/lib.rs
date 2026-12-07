@@ -5412,9 +5412,17 @@ mod worked_examples {
         let ids = BTreeMap::from([(DOC.to_owned(), COPY.to_owned())]);
         let duplicated = rewrite_ids(&with_flow, &ids);
         let dup_flow = &duplicated["flow"];
-        assert_eq!(dup_flow["nodes"][0]["data"]["events"][0]["attrs"]["doc"], COPY);
+        assert_eq!(
+            dup_flow["nodes"][0]["data"]["events"][0]["attrs"]["doc"],
+            COPY
+        );
         assert_eq!(dup_flow["nodes"][1]["data"]["ref"]["attrs"]["doc"], COPY);
-        assert!(dup_flow["nodes"][2]["data"]["exprXml"].as_str().unwrap().contains(COPY));
+        assert!(
+            dup_flow["nodes"][2]["data"]["exprXml"]
+                .as_str()
+                .unwrap()
+                .contains(COPY)
+        );
         assert_eq!(dup_flow["nodes"][3]["data"]["target"]["doc"], COPY);
 
         // Strictness: unknown version / unknown field / unknown edge kind => Newer.
