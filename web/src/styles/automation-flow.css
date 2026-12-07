@@ -1,4 +1,4 @@
-/* Visual Automation Flow Canvas (DR-0076, FR-AUTO-229+) */
+/* Visual Automation Flow Canvas (DR-0076 / DR-0077, FR-AUTO-229–FR-AUTO-237) */
 
 :root {
   --flow-canvas-bg: var(--surface);
@@ -8,33 +8,52 @@
     0 2px 8px rgba(15, 15, 15, 0.06), 0 1px 2px rgba(15, 15, 15, 0.04);
   --flow-card-shadow-hover:
     0 6px 18px rgba(15, 15, 15, 0.1), 0 2px 4px rgba(15, 15, 15, 0.06);
-  --flow-edge-exec: var(--ink-indigo-stroke);
-  --flow-edge-exec-active: var(--accent);
-  --flow-edge-bool: var(--ink-yellow-stroke);
-  --flow-edge-bool-active: var(--ink-green-stroke);
-  --flow-edge-data: var(--ink-purple-stroke);
-  --flow-edge-data-active: var(--ink-purple-stroke);
   --flow-port-bg: var(--page);
   --flow-inspector-width: 390px;
-  /* Category accent tokens backed by WCAG-verified canvas ink tokens */
-  --flow-cat-trigger: var(--ink-indigo-stroke);
-  --flow-cat-trigger-bg: var(--ink-indigo-fill);
-  --flow-cat-value_source: var(--ink-blue-stroke);
-  --flow-cat-value_source-bg: var(--ink-blue-fill);
-  --flow-cat-condition: var(--ink-yellow-stroke);
-  --flow-cat-condition-bg: var(--ink-yellow-fill);
-  --flow-cat-logic_gate: var(--ink-orange-stroke, var(--ink-yellow-stroke));
-  --flow-cat-logic_gate-bg: var(--ink-orange-fill, var(--ink-yellow-fill));
-  --flow-cat-transform: var(--ink-purple-stroke);
-  --flow-cat-transform-bg: var(--ink-purple-fill);
-  --flow-cat-loop: var(--ink-teal-stroke);
-  --flow-cat-loop-bg: var(--ink-teal-fill);
-  --flow-cat-action: var(--ink-green-stroke);
-  --flow-cat-action-bg: var(--ink-green-fill);
-  --flow-cat-plugin: var(--ink-blue-stroke);
-  --flow-cat-plugin-bg: var(--ink-blue-fill);
-  --flow-cat-formula: var(--ink-grey-stroke);
-  --flow-cat-formula-bg: var(--ink-grey-fill);
+
+  /* Refined WCAG-verified category accents harmonizing with tokens.css */
+  --flow-cat-trigger: #4658b5;
+  --flow-cat-trigger-bg: #eef0fa;
+  --flow-cat-condition: #a66314;
+  --flow-cat-condition-bg: #fbf3e4;
+  --flow-cat-logic_gate: #b34a3c;
+  --flow-cat-logic_gate-bg: #fcece9;
+  --flow-cat-transform: #7c49a8;
+  --flow-cat-transform-bg: #f4eefb;
+  --flow-cat-loop: #14756f;
+  --flow-cat-loop-bg: #e7f5f3;
+  --flow-cat-action: #1d7a4f;
+  --flow-cat-action-bg: #e8f5ee;
+  --flow-cat-plugin: #2466a8;
+  --flow-cat-plugin-bg: #eaf2fb;
+  --flow-cat-formula: #5c5a54;
+  --flow-cat-formula-bg: #f1f0ed;
+
+  /* Distinct WCAG-verified data-type accents (text vs number vs boolean vs time vs list vs object) */
+  --flow-type-text: #2568b8;
+  --flow-type-text-bg: #eaf2fb;
+  --flow-type-number: #0e7a6d;
+  --flow-type-number-bg: #e7f6f3;
+  --flow-type-boolean: #a66314;
+  --flow-type-boolean-bg: #fbf3e4;
+  --flow-type-time: #b84b39;
+  --flow-type-time-bg: #fcedea;
+  --flow-type-list: #7c49a8;
+  --flow-type-list-bg: #f4eefb;
+  --flow-type-object: #9e3f72;
+  --flow-type-object-bg: #faedf4;
+  --flow-type-default: #5c6470;
+  --flow-type-default-bg: #f1f2f5;
+
+  --flow-cat-value_source: var(--flow-type-default);
+  --flow-cat-value_source-bg: var(--flow-type-default-bg);
+
+  --flow-edge-exec: var(--flow-cat-trigger);
+  --flow-edge-exec-active: var(--accent);
+  --flow-edge-bool: var(--flow-cat-condition);
+  --flow-edge-bool-active: var(--flow-cat-action);
+  --flow-edge-data: var(--flow-type-default);
+  --flow-edge-data-active: var(--accent);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -44,6 +63,38 @@
       0 2px 10px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);
     --flow-card-shadow-hover:
       0 8px 24px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.3);
+
+    --flow-cat-trigger: #8c9ef5;
+    --flow-cat-trigger-bg: #222742;
+    --flow-cat-condition: #e0a958;
+    --flow-cat-condition-bg: #382d1d;
+    --flow-cat-logic_gate: #e5887b;
+    --flow-cat-logic_gate-bg: #3b2421;
+    --flow-cat-transform: #be93eb;
+    --flow-cat-transform-bg: #31263d;
+    --flow-cat-loop: #5ec4bc;
+    --flow-cat-loop-bg: #1c3331;
+    --flow-cat-action: #6cc796;
+    --flow-cat-action-bg: #1b3327;
+    --flow-cat-plugin: #75b0ec;
+    --flow-cat-plugin-bg: #1e2d3f;
+    --flow-cat-formula: #a8a69f;
+    --flow-cat-formula-bg: #2f2e2b;
+
+    --flow-type-text: #6eb1f7;
+    --flow-type-text-bg: #1e2d3f;
+    --flow-type-number: #56c9b8;
+    --flow-type-number-bg: #1b3431;
+    --flow-type-boolean: #e0a958;
+    --flow-type-boolean-bg: #382d1d;
+    --flow-type-time: #eb8a78;
+    --flow-type-time-bg: #3b2521;
+    --flow-type-list: #be93eb;
+    --flow-type-list-bg: #31263d;
+    --flow-type-object: #df8ab7;
+    --flow-type-object-bg: #392330;
+    --flow-type-default: #9aa3b2;
+    --flow-type-default-bg: #2e3138;
   }
 }
 
@@ -61,6 +112,38 @@
       0 8px 20px rgba(15, 15, 15, 0.11),
       0 8px 24px rgba(0, 0, 0, 0.52)
     );
+
+    --flow-cat-trigger: light-dark(#4658b5, #8c9ef5);
+    --flow-cat-trigger-bg: light-dark(#eef0fa, #222742);
+    --flow-cat-condition: light-dark(#a66314, #e0a958);
+    --flow-cat-condition-bg: light-dark(#fbf3e4, #382d1d);
+    --flow-cat-logic_gate: light-dark(#b34a3c, #e5887b);
+    --flow-cat-logic_gate-bg: light-dark(#fcece9, #3b2421);
+    --flow-cat-transform: light-dark(#7c49a8, #be93eb);
+    --flow-cat-transform-bg: light-dark(#f4eefb, #31263d);
+    --flow-cat-loop: light-dark(#14756f, #5ec4bc);
+    --flow-cat-loop-bg: light-dark(#e7f5f3, #1c3331);
+    --flow-cat-action: light-dark(#1d7a4f, #6cc796);
+    --flow-cat-action-bg: light-dark(#e8f5ee, #1b3327);
+    --flow-cat-plugin: light-dark(#2466a8, #75b0ec);
+    --flow-cat-plugin-bg: light-dark(#eaf2fb, #1e2d3f);
+    --flow-cat-formula: light-dark(#5c5a54, #a8a69f);
+    --flow-cat-formula-bg: light-dark(#f1f0ed, #2f2e2b);
+
+    --flow-type-text: light-dark(#2568b8, #6eb1f7);
+    --flow-type-text-bg: light-dark(#eaf2fb, #1e2d3f);
+    --flow-type-number: light-dark(#0e7a6d, #56c9b8);
+    --flow-type-number-bg: light-dark(#e7f6f3, #1b3431);
+    --flow-type-boolean: light-dark(#a66314, #e0a958);
+    --flow-type-boolean-bg: light-dark(#fbf3e4, #382d1d);
+    --flow-type-time: light-dark(#b84b39, #eb8a78);
+    --flow-type-time-bg: light-dark(#fcedea, #3b2521);
+    --flow-type-list: light-dark(#7c49a8, #be93eb);
+    --flow-type-list-bg: light-dark(#f4eefb, #31263d);
+    --flow-type-object: light-dark(#9e3f72, #df8ab7);
+    --flow-type-object-bg: light-dark(#faedf4, #392330);
+    --flow-type-default: light-dark(#5c6470, #9aa3b2);
+    --flow-type-default-bg: light-dark(#f1f2f5, #2e3138);
   }
 }
 
@@ -71,6 +154,38 @@
       0 2px 10px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);
     --flow-card-shadow-hover:
       0 8px 24px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.3);
+
+    --flow-cat-trigger: #8c9ef5;
+    --flow-cat-trigger-bg: #222742;
+    --flow-cat-condition: #e0a958;
+    --flow-cat-condition-bg: #382d1d;
+    --flow-cat-logic_gate: #e5887b;
+    --flow-cat-logic_gate-bg: #3b2421;
+    --flow-cat-transform: #be93eb;
+    --flow-cat-transform-bg: #31263d;
+    --flow-cat-loop: #5ec4bc;
+    --flow-cat-loop-bg: #1c3331;
+    --flow-cat-action: #6cc796;
+    --flow-cat-action-bg: #1b3327;
+    --flow-cat-plugin: #75b0ec;
+    --flow-cat-plugin-bg: #1e2d3f;
+    --flow-cat-formula: #a8a69f;
+    --flow-cat-formula-bg: #2f2e2b;
+
+    --flow-type-text: #6eb1f7;
+    --flow-type-text-bg: #1e2d3f;
+    --flow-type-number: #56c9b8;
+    --flow-type-number-bg: #1b3431;
+    --flow-type-boolean: #e0a958;
+    --flow-type-boolean-bg: #382d1d;
+    --flow-type-time: #eb8a78;
+    --flow-type-time-bg: #3b2521;
+    --flow-type-list: #be93eb;
+    --flow-type-list-bg: #31263d;
+    --flow-type-object: #df8ab7;
+    --flow-type-object-bg: #392330;
+    --flow-type-default: #9aa3b2;
+    --flow-type-default-bg: #2e3138;
   }
 
   :root:has(> head > meta[name="color-scheme"][content="light"]) {
@@ -79,6 +194,38 @@
       0 2px 8px rgba(15, 15, 15, 0.06), 0 1px 2px rgba(15, 15, 15, 0.04);
     --flow-card-shadow-hover:
       0 6px 18px rgba(15, 15, 15, 0.1), 0 2px 4px rgba(15, 15, 15, 0.06);
+
+    --flow-cat-trigger: #4658b5;
+    --flow-cat-trigger-bg: #eef0fa;
+    --flow-cat-condition: #a66314;
+    --flow-cat-condition-bg: #fbf3e4;
+    --flow-cat-logic_gate: #b34a3c;
+    --flow-cat-logic_gate-bg: #fcece9;
+    --flow-cat-transform: #7c49a8;
+    --flow-cat-transform-bg: #f4eefb;
+    --flow-cat-loop: #14756f;
+    --flow-cat-loop-bg: #e7f5f3;
+    --flow-cat-action: #1d7a4f;
+    --flow-cat-action-bg: #e8f5ee;
+    --flow-cat-plugin: #2466a8;
+    --flow-cat-plugin-bg: #eaf2fb;
+    --flow-cat-formula: #5c5a54;
+    --flow-cat-formula-bg: #f1f0ed;
+
+    --flow-type-text: #2568b8;
+    --flow-type-text-bg: #eaf2fb;
+    --flow-type-number: #0e7a6d;
+    --flow-type-number-bg: #e7f6f3;
+    --flow-type-boolean: #a66314;
+    --flow-type-boolean-bg: #fbf3e4;
+    --flow-type-time: #b84b39;
+    --flow-type-time-bg: #fcedea;
+    --flow-type-list: #7c49a8;
+    --flow-type-list-bg: #f4eefb;
+    --flow-type-object: #9e3f72;
+    --flow-type-object-bg: #faedf4;
+    --flow-type-default: #5c6470;
+    --flow-type-default-bg: #f1f2f5;
   }
 }
 
@@ -117,6 +264,11 @@
   color: var(--text);
 }
 
+.flow-editor-root button svg {
+  display: block;
+  flex: none;
+}
+
 .flow-editor-root.expanded {
   position: fixed;
   inset: 0;
@@ -138,6 +290,33 @@
   background: var(--page);
   border-bottom: 1px solid var(--border);
   z-index: var(--z-sticky);
+}
+
+.flow-topbar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-block-size: 28px;
+  block-size: 28px;
+  padding: 0 10px;
+  line-height: 1;
+  box-sizing: border-box;
+}
+
+.flow-topbar button > span {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+}
+
+.flow-topbar .settings-back {
+  padding-inline: 8px;
+}
+
+.flow-topbar .flow-topbar-icon-btn {
+  min-inline-size: 28px;
+  padding-inline: 6px;
 }
 
 .flow-topbar-left,
@@ -217,19 +396,19 @@
 }
 
 .flow-pill-server {
-  border-color: color-mix(in oklab, var(--ink-blue-stroke) 40%, var(--border));
-  background: color-mix(in oklab, var(--ink-blue-fill) 45%, var(--page));
-  color: var(--ink-blue-stroke);
+  border-color: color-mix(in oklab, var(--flow-cat-plugin) 40%, var(--border));
+  background: color-mix(in oklab, var(--flow-cat-plugin-bg) 70%, var(--page));
+  color: var(--flow-cat-plugin);
 }
 
 .flow-pill-formula {
   border-color: color-mix(
     in oklab,
-    var(--ink-purple-stroke) 40%,
+    var(--flow-cat-transform) 40%,
     var(--border)
   );
-  background: color-mix(in oklab, var(--ink-purple-fill) 40%, var(--page));
-  color: var(--ink-purple-stroke);
+  background: color-mix(in oklab, var(--flow-cat-transform-bg) 70%, var(--page));
+  color: var(--flow-cat-transform);
 }
 
 .flow-pill-readonly {
@@ -336,8 +515,12 @@
     var(--flow-grid-dot) 1.25px,
     transparent 1.25px
   );
-  background-size: var(--flow-grid-size, 24px) var(--flow-grid-size, 24px);
+  background-size: var(--flow-grid-size, 20px) var(--flow-grid-size, 20px);
   background-position: var(--flow-grid-x, 0px) var(--flow-grid-y, 0px);
+}
+
+.flow-canvas-surface.space-pan {
+  cursor: grab;
 }
 
 .flow-canvas-surface.panning,
@@ -406,28 +589,42 @@
 }
 
 .flow-edge-data {
-  stroke: var(--flow-edge-data);
+  stroke: var(--edge-data-color, var(--flow-edge-data));
   stroke-width: 1.85;
   stroke-dasharray: 6 3.5;
-  opacity: 0.72;
+  opacity: 0.82;
+}
+
+.flow-edge-data[data-value-type="string"],
+.flow-edge-data[data-value-type="url"] {
+  --edge-data-color: var(--flow-type-text);
 }
 
 .flow-edge-data[data-value-type="integer"],
 .flow-edge-data[data-value-type="float"] {
-  stroke: var(--ink-blue-stroke);
+  --edge-data-color: var(--flow-type-number);
 }
 
-.flow-edge-data[data-value-type="list"] {
-  stroke: var(--ink-teal-stroke);
+.flow-edge-data[data-value-type="boolean"] {
+  --edge-data-color: var(--flow-type-boolean);
 }
 
 .flow-edge-data[data-value-type="time"],
 .flow-edge-data[data-value-type="duration"] {
-  stroke: var(--ink-yellow-stroke);
+  --edge-data-color: var(--flow-type-time);
 }
 
-.flow-edge-data[data-value-type="boolean"] {
-  stroke: var(--ink-green-stroke);
+.flow-edge-data[data-value-type="list"] {
+  --edge-data-color: var(--flow-type-list);
+}
+
+.flow-edge-data[data-value-type="record"],
+.flow-edge-data[data-value-type="dict"],
+.flow-edge-data[data-value-type="reference"],
+.flow-edge-data[data-value-type="user"],
+.flow-edge-data[data-value-type="coordinates"],
+.flow-edge-data[data-value-type="color"] {
+  --edge-data-color: var(--flow-type-object);
 }
 
 .flow-edge-data.highlighted {
@@ -457,12 +654,12 @@
   font-family: var(--mono);
   font-size: 11px;
   font-weight: 600;
-  fill: var(--flow-edge-data);
+  fill: var(--edge-data-color, var(--flow-edge-data));
 }
 
 .flow-edge-type-bg {
   fill: var(--page);
-  stroke: var(--flow-edge-data);
+  stroke: var(--edge-data-color, var(--flow-edge-data));
   stroke-width: 1;
 }
 
@@ -606,8 +803,46 @@
 }
 
 .flow-node[data-category="value_source"] {
-  --node-accent: var(--flow-cat-value_source);
-  --node-accent-bg: var(--flow-cat-value_source-bg);
+  --node-accent: var(--flow-type-default);
+  --node-accent-bg: var(--flow-type-default-bg);
+}
+
+.flow-node[data-category="value_source"][data-value-type="string"],
+.flow-node[data-category="value_source"][data-value-type="url"] {
+  --node-accent: var(--flow-type-text);
+  --node-accent-bg: var(--flow-type-text-bg);
+}
+
+.flow-node[data-category="value_source"][data-value-type="integer"],
+.flow-node[data-category="value_source"][data-value-type="float"] {
+  --node-accent: var(--flow-type-number);
+  --node-accent-bg: var(--flow-type-number-bg);
+}
+
+.flow-node[data-category="value_source"][data-value-type="boolean"] {
+  --node-accent: var(--flow-type-boolean);
+  --node-accent-bg: var(--flow-type-boolean-bg);
+}
+
+.flow-node[data-category="value_source"][data-value-type="time"],
+.flow-node[data-category="value_source"][data-value-type="duration"] {
+  --node-accent: var(--flow-type-time);
+  --node-accent-bg: var(--flow-type-time-bg);
+}
+
+.flow-node[data-category="value_source"][data-value-type="list"] {
+  --node-accent: var(--flow-type-list);
+  --node-accent-bg: var(--flow-type-list-bg);
+}
+
+.flow-node[data-category="value_source"][data-value-type="record"],
+.flow-node[data-category="value_source"][data-value-type="dict"],
+.flow-node[data-category="value_source"][data-value-type="reference"],
+.flow-node[data-category="value_source"][data-value-type="user"],
+.flow-node[data-category="value_source"][data-value-type="coordinates"],
+.flow-node[data-category="value_source"][data-value-type="color"] {
+  --node-accent: var(--flow-type-object);
+  --node-accent-bg: var(--flow-type-object-bg);
 }
 
 .flow-node[data-category="formula"] {
@@ -993,18 +1228,36 @@
   border-color: var(--flow-edge-data);
 }
 
-.flow-port-data[data-port-type="integer"],
-.flow-port-data[data-port-type="float"] {
-  border-color: var(--ink-blue-stroke);
+.flow-port-data[data-port-type="string"],
+.flow-port-data[data-port-type="url"] {
+  border-color: var(--flow-type-text);
 }
 
-.flow-port-data[data-port-type="list"] {
-  border-color: var(--ink-teal-stroke);
+.flow-port-data[data-port-type="integer"],
+.flow-port-data[data-port-type="float"] {
+  border-color: var(--flow-type-number);
+}
+
+.flow-port-data[data-port-type="boolean"] {
+  border-color: var(--flow-type-boolean);
 }
 
 .flow-port-data[data-port-type="time"],
 .flow-port-data[data-port-type="duration"] {
-  border-color: var(--ink-yellow-stroke);
+  border-color: var(--flow-type-time);
+}
+
+.flow-port-data[data-port-type="list"] {
+  border-color: var(--flow-type-list);
+}
+
+.flow-port-data[data-port-type="record"],
+.flow-port-data[data-port-type="dict"],
+.flow-port-data[data-port-type="reference"],
+.flow-port-data[data-port-type="user"],
+.flow-port-data[data-port-type="coordinates"],
+.flow-port-data[data-port-type="color"] {
+  border-color: var(--flow-type-object);
 }
 
 .flow-port.port-compatible {
@@ -1124,7 +1377,7 @@
   pointer-events: none;
 }
 
-/* Trailing "+ Add Step" card button at end of lane or inside empty loop */
+/* Trailing "+ Add step" card button next to configured Trigger or exec-chain tails */
 .flow-add-step-btn {
   position: absolute;
   display: inline-flex;
@@ -1137,16 +1390,23 @@
   padding: 6px 12px;
   border: 1.5px dashed var(--border-strong);
   border-radius: var(--radius-lg);
-  background: color-mix(in oklab, var(--page) 85%, transparent);
+  background: color-mix(in oklab, var(--page) 88%, transparent);
   color: var(--muted);
   font: inherit;
   font-size: var(--text-sm);
   font-weight: 600;
+  line-height: 1;
   white-space: nowrap;
   cursor: pointer;
   z-index: 3;
   -webkit-user-select: none;
   user-select: none;
+}
+
+.flow-add-step-btn > span {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
 }
 
 .flow-add-step-btn:focus-visible {
@@ -1194,10 +1454,10 @@
   align-items: center;
   gap: 4px;
   padding: 4px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--canvas-line, var(--border-strong));
   border-radius: var(--radius-lg);
-  background: var(--page);
-  box-shadow: var(--shadow);
+  background: var(--canvas-island, var(--page));
+  box-shadow: var(--canvas-island-shadow, var(--shadow));
   -webkit-user-select: none;
   user-select: none;
 }
@@ -1213,10 +1473,11 @@
   width: 0;
   height: 18px;
   margin-inline: 2px;
-  border-inline-start: 1px solid var(--border);
+  border-inline-start: 1px solid var(--canvas-line, var(--border));
 }
 
 .flow-tool-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1231,7 +1492,31 @@
   font: inherit;
   font-size: var(--text-xs);
   font-weight: 600;
+  line-height: 1;
   cursor: pointer;
+}
+
+.flow-tool-btn.has-key {
+  padding-inline-end: 17px;
+}
+
+.flow-tool-btn > span:not(.flow-tool-key) {
+  display: inline-flex;
+  align-items: center;
+  line-height: 1;
+}
+
+.flow-tool-key {
+  position: absolute;
+  inset-inline-end: 4px;
+  inset-block-end: 2px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 0.5625rem;
+  font-weight: 600;
+  line-height: 1;
+  opacity: 0.85;
+  pointer-events: none;
 }
 
 .flow-tool-btn[aria-pressed="true"] {
@@ -1438,12 +1723,42 @@
   gap: 7px;
   padding: 8px 10px;
   border: 1px solid
-    color-mix(in oklab, var(--ink-blue-stroke) 35%, var(--border));
+    color-mix(in oklab, var(--flow-cat-plugin) 35%, var(--border));
   border-radius: var(--radius-md);
-  background: color-mix(in oklab, var(--ink-blue-fill) 32%, var(--page));
+  background: color-mix(in oklab, var(--flow-cat-plugin-bg) 70%, var(--page));
   color: var(--text);
   font-size: var(--text-xs);
   line-height: 1.4;
+}
+
+.flow-wired-pill-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.flow-wired-pill-row.incompatible {
+  border-color: color-mix(in oklab, var(--bad) 55%, var(--border));
+  background: color-mix(in oklab, var(--bad-bg) 55%, var(--page));
+}
+
+.flow-wired-guidance {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.flow-wired-guidance p {
+  margin: 0;
 }
 
 .flow-wire-list {
@@ -2131,7 +2446,7 @@
   }
 }
 
-/* Coarse pointers (touch): enlarge interactive target sizes */
+/* Coarse pointers (touch): enlarge interactive target sizes & hide keyboard keycaps (FR-CANVAS-216) */
 @media (pointer: coarse) {
   .flow-tool-btn,
   .flow-node-action-btn,
@@ -2139,6 +2454,14 @@
   .flow-edge-disconnect-btn {
     min-inline-size: 36px;
     min-block-size: 36px;
+  }
+
+  .flow-tool-btn.has-key {
+    padding-inline-end: 8px;
+  }
+
+  .flow-tool-key {
+    display: none;
   }
 
   .flow-data-pill,
@@ -2165,7 +2488,12 @@
   .flow-inspector,
   .flow-data-pill,
   .flow-pill,
-  .flow-edge-insert-btn {
+  .flow-add-step-btn,
+  .flow-edge-insert-btn,
+  .flow-edge-disconnect-btn,
+  .flow-wired-pill-row,
+  .flow-wired-guidance,
+  .flow-port {
     border-color: ButtonText;
     background-color: Canvas;
     color: CanvasText;
@@ -2175,7 +2503,8 @@
   .flow-node.selected,
   .flow-loop-container.selected,
   .flow-tool-btn[aria-pressed="true"],
-  .flow-mode-tab[aria-pressed="true"] {
+  .flow-mode-tab[aria-pressed="true"],
+  .flow-port.port-active {
     border-color: Highlight;
     outline: 2px solid Highlight;
   }
@@ -2190,6 +2519,10 @@
   .flow-edge-bool.highlighted,
   .flow-edge-data.highlighted {
     stroke: Highlight;
+  }
+
+  .flow-edges-svg marker path {
+    fill: CanvasText;
   }
 
   .flow-controls-separator {

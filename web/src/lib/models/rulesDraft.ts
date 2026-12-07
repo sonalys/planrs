@@ -17,14 +17,14 @@ export const MAX_RULES = 16
 export const MAX_EVENTS = 8
 
 /** Persisted visual flow canvas bounds (DR-0076, DR-0077, FR-AUTO-043). */
-export const MAX_UI_NODES = 256
+const MAX_UI_NODES = 256
 const MAX_UI_NODE_KEY_BYTES = 128
 export const MIN_UI_COORD = -100_000
 export const MAX_UI_COORD = 100_000
 export const FLOW_SCHEMA_VERSION = 1
 export const MAX_FLOW_NODES = 256
-export const MAX_FLOW_EDGES = 512
-export const MAX_FLOW_JSON_BYTES = 256 * 1024
+const MAX_FLOW_EDGES = 512
+const MAX_FLOW_JSON_BYTES = 256 * 1024
 
 /** A node's manual position on the visual flow canvas (DR-0076, DR-0077). */
 export interface NodePosition {

@@ -65,7 +65,7 @@ const TIDY_ROW_GAP = 20
 const TIDY_COMPONENT_GAP = 80
 const FREE_POS_MARGIN = 20
 
-export interface NodeRect extends Rect {
+interface NodeRect extends Rect {
   id: string
   /** Primary port center offset from `y` (`NODE_PORT_Y`, `LOOP_PORT_Y`, or centered port). */
   portY: number
@@ -73,7 +73,7 @@ export interface NodeRect extends Rect {
   ports: NodePort[]
 }
 
-export interface LaidOutEdge {
+interface LaidOutEdge {
   edge: FlowEdge
   fromPortId: string
   toPortId: string
@@ -640,7 +640,7 @@ function localLoopValueIds(graph: FlowGraph, loopId: string): string[] {
 }
 
 /** Computes exact pixel dimensions of any `FlowNode` from its ports and (for loops) inner children. */
-export function computeNodeSize(
+function computeNodeSize(
   node: FlowNode,
   ports: readonly NodePort[],
   graph: FlowGraph,

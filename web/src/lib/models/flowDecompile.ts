@@ -2073,6 +2073,3 @@ export function hydrateFlowGraph(
 
   return imported
 }
-
-/** Backwards-compatible alias for `hydrateFlowGraph`. */
-export const decompileRulesToFlow = hydrateFlowGraph

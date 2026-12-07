@@ -53,6 +53,7 @@
     title: string
     summary: string
     outputTypeLabel?: string | null
+    valueTypeName?: string | null
     x: number
     y: number
     width: number
@@ -87,6 +88,7 @@
     title,
     summary,
     outputTypeLabel = null,
+    valueTypeName = null,
     x,
     y,
     width,
@@ -144,7 +146,9 @@
     const hint =
       port.side === 'out'
         ? ' — drag or click to connect'
-        : ' — drop or click to connect here'
+        : port.kind === 'data'
+          ? ' — drop, click, or drag left to connect a value'
+          : ' — drop or click to connect here'
     return `${port.label}${typeText}${canEdit ? hint : ''}`
   }
 
@@ -181,6 +185,7 @@
   class:remote-selected={remoteSelectors.length > 0}
   data-node-id={id}
   data-category={category}
+  data-value-type={valueTypeName ?? undefined}
   role="gridcell"
   tabindex={focused ? 0 : -1}
   aria-selected={selected ? 'true' : 'false'}

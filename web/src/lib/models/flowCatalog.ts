@@ -22,7 +22,6 @@ import {
 import {
   FLOW_SCHEMA_VERSION,
   MAX_EVENTS,
-  MAX_FLOW_EDGES,
   MAX_FLOW_NODES,
   MAX_RULES,
   MAX_UI_COORD,
@@ -36,18 +35,14 @@ import {
 } from './rulesDraft'
 
 export {
-  FLOW_SCHEMA_VERSION,
   MAX_EVENTS,
-  MAX_FLOW_EDGES,
   MAX_FLOW_NODES,
   MAX_RULES,
   MAX_UI_COORD,
   MIN_UI_COORD,
   type NodePosition,
   type RuleTarget,
-  type StoredFlowEdge,
   type StoredFlowGraph,
-  type StoredFlowNode,
 }
 
 // ---------------------------------------------------------------------------
@@ -348,7 +343,7 @@ export type TransformConfig =
 // Graph-First Nodes, Ports, Explicit Edges, and FlowGraph (DR-0077, FR-AUTO-237)
 // ---------------------------------------------------------------------------
 
-export type PortSide = 'in' | 'out'
+type PortSide = 'in' | 'out'
 export type PortKind = 'exec' | 'bool' | 'data'
 
 /** One explicit named magnetic port on a canvas block (Postman Flows geometry). */
@@ -406,7 +401,7 @@ export type TriggerNode = FlowNodeBase & {
   events: TriggerEvent[]
 }
 
-export type FormulaSourceNode = FlowNodeBase & {
+type FormulaSourceNode = FlowNodeBase & {
   kind: 'formula_source'
   watches: string[]
 }
@@ -536,7 +531,7 @@ export interface DataPill {
   sourceNodeId?: string
 }
 
-export type InsertableStepKind =
+type InsertableStepKind =
   | 'condition'
   | 'logic_gate'
   | 'filter_rows'
@@ -1218,7 +1213,7 @@ export function stringOpsForType(type: DslType): readonly StringOpSpec[] {
   return []
 }
 
-export function stringOpSpec(op: StringOp): StringOpSpec {
+function stringOpSpec(op: StringOp): StringOpSpec {
   return STRING_OP_SPECS[op]
 }
 
@@ -1443,7 +1438,7 @@ export function createEmptyConditionGroup(): ConditionGroup {
 // ---------------------------------------------------------------------------
 
 /** Extracts numeric suffix from `n12` -> `12` (or `Infinity` for non-standard IDs). */
-export function nodeNumericId(id: string): number {
+function nodeNumericId(id: string): number {
   const m = /^n(\d+)$/.exec(id)
   return m ? Number.parseInt(m[1], 10) : Number.POSITIVE_INFINITY
 }
@@ -1739,7 +1734,7 @@ export function resolveSlotValueType(
 }
 
 /** Computes the output `DslType` of a `TransformConfig` (plus optional `nodeId` for wired edge lookup). */
-export function computeTransformOutputType(
+function computeTransformOutputType(
   config: TransformConfig,
   graph: FlowGraph,
   values: ExpressionValues,

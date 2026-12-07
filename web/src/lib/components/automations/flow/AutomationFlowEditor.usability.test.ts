@@ -43,19 +43,21 @@ import {
   type PageVariable,
 } from '@/lib/models/automations'
 import { compileFlowToRules } from '@/lib/models/flowCompile'
-import { decompileRulesToFlow } from '@/lib/models/flowDecompile'
+import { hydrateFlowGraph } from '@/lib/models/flowDecompile'
 import {
-  addConditionToLane,
-  addLane,
-  addNodeToLane,
-  addTriggerBranch,
+  addNode,
   availableDataPills,
-  combineWithGate,
+  connectPorts,
   createEmptyFlowGraph,
+  type FlowGraph,
+  type FlowNode,
+  graphProblems,
   MAX_EVENTS,
+  MAX_FLOW_NODES,
   MAX_RULES,
   removeNode,
   setNodePosition,
+  spawnValueForPort,
   updateNode,
 } from '@/lib/models/flowGraph'
 import {
@@ -668,6 +670,48 @@ afterEach(() => {
   pageDocumentState.collabAwareness = null
 })
 
+function nodesOfKind<K extends FlowNode['kind']>(
+  graph: FlowGraph,
+  kind: K,
+): Extract<FlowNode, { kind: K }>[] {
+  return Object.values(graph.nodes).filter(
+    (n): n is Extract<FlowNode, { kind: K }> => n.kind === kind,
+  )
+}
+
+function firstTriggerId(graph: FlowGraph): string {
+  const trig = nodesOfKind(graph, 'trigger')[0]
+  if (!trig) throw new Error('expected trigger node in graph')
+  return trig.id
+}
+
+function firstNodeEl(container: HTMLElement, selector: string): HTMLElement {
+  const el = container.querySelector<HTMLElement>(selector)
+  if (!el) throw new Error(`expected element matching ${selector}`)
+  return el
+}
+
+function nodeIdOf(el: HTMLElement): string {
+  const id = el.dataset.nodeId
+  if (!id) throw new Error('expected data-node-id on flow card')
+  return id
+}
+
+async function clickPort(
+  container: HTMLElement,
+  nodeId: string,
+  side: 'in' | 'out',
+  portId: string,
+): Promise<void> {
+  const btn = container.querySelector<HTMLButtonElement>(
+    `[data-port-node-id="${CSS.escape(nodeId)}"][data-port-side="${side}"][data-port-id="${CSS.escape(portId)}"]`,
+  )
+  if (!btn) {
+    throw new Error(`expected port ${nodeId}:${side}:${portId}`)
+  }
+  await fireEvent.click(btn)
+}
+
 // ---------------------------------------------------------------------------
 // 1. ADVERSARIAL INVALID AUTOMATIONS
 // ---------------------------------------------------------------------------
@@ -714,15 +758,14 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    // 1. Condition comparing integer #Progress: string-only operators absent & right input numeric
-    const condCell = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:cond:0"]',
-    )
-    if (!condCell) throw new Error('expected r0:cond:0')
+    // 1. Condition comparing integer #Progress: string-only operators absent, right input numeric,
+    //    NO Available Data drawer, and Connect a value popover marks incompatible #Status accessibly!
+    const condCell = firstNodeEl(container, '[data-category="condition"]')
     await fireEvent.click(condCell)
     const condInspector = screen.getByRole('complementary', {
       name: /Inspector: Condition/,
     })
+    expect(within(condInspector).queryByText('Available Data')).toBeNull()
     const opSelect = within(condInspector).getByLabelText(
       'Operator',
     ) as HTMLSelectElement
@@ -735,11 +778,17 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     const rightInput = within(condInspector).getByLabelText('Compare to')
     expect(rightInput).toHaveAttribute('type', 'number')
 
-    // Focus Compare to (expects integer) -> #Status pill (text) must be marked incompatible visually AND accessibly!
-    await fireEvent.focus(rightInput)
-    const statusPillInCond = within(condInspector).getByRole('button', {
-      name: /Insert #Status from Trigger Outputs/,
-    })
+    // Open Connect a value for Compare to (expects integer) -> #Status pill (text) must be marked incompatible!
+    await fireEvent.click(
+      within(condInspector).getByRole('button', {
+        name: /Connect a value to Compare to/,
+      }),
+    )
+    const picker = screen.getByRole('dialog', { name: 'Connect a value' })
+    const statusPillInCond = within(picker).getAllByRole('button', {
+      name: /#Status text Incompatible:/,
+    })[0]
+    expect(statusPillInCond).toHaveAttribute('aria-disabled', 'true')
     expect(statusPillInCond).toHaveClass('incompatible')
     expect(
       `${statusPillInCond.getAttribute('aria-label') ?? ''} ${statusPillInCond.getAttribute('title') ?? ''}`,
@@ -786,10 +835,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     })
 
     // 1. Wire incompatible string #Status pill into integer Set #Progress
-    const setCell = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    if (!setCell) throw new Error('expected r0:act:0')
+    const setCell = firstNodeEl(container, '[data-category="action"]')
     await fireEvent.click(setCell)
     const setInspector = screen.getByRole('complementary', {
       name: /Inspector: Set Value/,
@@ -915,10 +961,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const setCell = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    if (!setCell) throw new Error('expected r0:act:0')
+    const setCell = firstNodeEl(container, '[data-category="action"]')
     await fireEvent.click(setCell)
     const setInspector = screen.getByRole('complementary', {
       name: /Inspector: Set Value/,
@@ -968,10 +1011,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const appendCell = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    if (!appendCell) throw new Error('expected r0:act:0')
+    const appendCell = firstNodeEl(container, '[data-category="action"]')
     await fireEvent.click(appendCell)
     const appendInspector = screen.getByRole('complementary', {
       name: /Inspector: Add to List/,
@@ -1025,13 +1065,13 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     })
 
     const txNode = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:tx:0"]',
+      '[data-category="transform"]',
     )
     expect(txNode).not.toBeNull()
     expect(txNode?.textContent ?? '').toMatch(/text|string/i)
 
     const setNode = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
+      '[data-category="action"]',
     )
     expect(setNode).toHaveClass('has-error')
 
@@ -1076,10 +1116,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const setNode = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    if (!setNode) throw new Error('expected r0:act:0')
+    const setNode = firstNodeEl(container, '[data-category="action"]')
     expect(setNode).not.toHaveClass('has-error')
     await fireEvent.click(setNode)
     const setInspector = screen.getByRole('complementary', {
@@ -1092,10 +1129,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     ).toBeInTheDocument()
 
     // Go to Trigger node and add a SECOND watched value (#Progress) -> invalidates scope!
-    const trigNode = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:trigger"]',
-    )
-    if (!trigNode) throw new Error('expected r0:trigger')
+    const trigNode = firstNodeEl(container, '[data-category="trigger"]')
     await fireEvent.click(trigNode)
     const trigInspector = screen.getByRole('complementary', {
       name: /Inspector: Trigger/,
@@ -1119,7 +1153,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         name: /Insert old\(#Status\)/,
       }),
     ).toBeNull()
-    expect(setInspectorAfter.textContent ?? '').toMatch(/issue on this step/i)
+    expect(setInspectorAfter.textContent ?? '').toMatch(/issues? on this step/i)
 
     // 3. Save must be blocked by WASM
     await fireEvent.click(
@@ -1220,13 +1254,8 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const loopNode = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    const innerSet = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0:body:0"]',
-    )
-    if (!loopNode || !innerSet) throw new Error('expected loop & inner set')
+    const loopNode = firstNodeEl(container, '[data-category="loop"]')
+    const innerSet = firstNodeEl(container, '[data-category="action"]')
     expect(loopNode).not.toHaveClass('has-error')
 
     await fireEvent.click(loopNode)
@@ -1305,10 +1334,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const loopNode = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    if (!loopNode) throw new Error('expected loopNode')
+    const loopNode = firstNodeEl(container, '[data-category="loop"]')
     await fireEvent.click(
       within(loopNode).getByRole('button', { name: /Add step inside/ }),
     )
@@ -1360,10 +1386,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const loopNode = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    if (!loopNode) throw new Error('expected loopNode')
+    const loopNode = firstNodeEl(container, '[data-category="loop"]')
     // Loop hint must not falsely invite adding a Plugin Call inside a For-Each loop
     expect(loopNode.textContent ?? '').not.toMatch(/Plugin Call/i)
 
@@ -1429,12 +1452,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    const set0 = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    const set1 = container.querySelector<HTMLElement>(
-      '[data-node-id="r1:act:0"]',
-    )
+    const [set0, set1] = [
+      ...container.querySelectorAll<HTMLElement>('[data-category="action"]'),
+    ]
     expect(set0).toHaveClass('collision')
     expect(set1).toHaveClass('collision')
     expect(set0?.getAttribute('aria-label')).toMatch(/FR-AUTO-198|same target/i)
@@ -1519,7 +1539,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    expect(container.querySelector('[data-node-id="r0:trigger"]')).toHaveClass(
+    expect(container.querySelector('[data-category="trigger"]')).toHaveClass(
       'has-error',
     )
 
@@ -1613,10 +1633,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     ).toHaveBeenCalledOnce()
 
     // On Trigger inspector, Watch a value is disabled with FR-AUTO-133 explanation!
-    const trigNode = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:trigger"]',
-    )
-    if (!trigNode) throw new Error('expected r0:trigger')
+    const trigNode = firstNodeEl(container, '[data-category="trigger"]')
     await fireEvent.click(trigNode)
     const trigInspector = screen.getByRole('complementary', {
       name: /Inspector: Trigger/,
@@ -1715,7 +1732,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     })
     await fireEvent.click(pickTargetErr)
     expect(
-      container.querySelector('[data-node-id="r0:act:0"]'),
+      container.querySelector('[data-category="action"]'),
     ).toHaveAttribute('aria-selected', 'true')
     unmount()
 
@@ -1741,7 +1758,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     }
 
     const onsaveB = vi.fn(() => true)
-    render(AutomationFlowEditor, {
+    const { container: cB } = render(AutomationFlowEditor, {
       props: {
         draft: validBase,
         page: DOC,
@@ -1754,13 +1771,12 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
-    await fireEvent.click(
-      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
-        'button',
-        { name: /^Condition\b/ },
-      ),
-    )
+    // Add a Condition and wire it into Set Value's gate -> active incomplete Condition MUST block Save!
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
+    const condB = firstNodeEl(cB, '[data-category="condition"]')
+    const setB = firstNodeEl(cB, '[data-category="action"]')
+    await clickPort(cB, nodeIdOf(condB), 'out', 'out')
+    await clickPort(cB, nodeIdOf(setB), 'in', 'gate')
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
@@ -1769,14 +1785,17 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       'Save must NOT succeed and silently drop an empty Condition node!',
     ).not.toHaveBeenCalled()
 
+    await fireEvent.click(condB)
     const condInspector = screen.getByRole('complementary', {
       name: /Inspector: Condition/,
     })
-    const leftInput = within(condInspector).getByLabelText('Input value')
-    await fireEvent.focus(leftInput)
     await fireEvent.click(
-      within(condInspector).getByRole('button', {
-        name: /Insert #Status from Trigger Outputs/,
+      within(condInspector).getByRole('button', { name: 'Connect a value…' }),
+    )
+    const picker = screen.getByRole('dialog', { name: 'Connect a value' })
+    await fireEvent.click(
+      within(picker).getByRole('button', {
+        name: /#Status text Triggered value/,
       }),
     )
     await fireEvent.click(
@@ -1870,13 +1889,28 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    // Add a 2nd atomic Condition (which auto-creates an AND Logic Gate) and leave it incomplete!
-    await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
-    const cond2Node = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:cond:1"]',
+    // Splice an AND Logic Gate onto the existing bool wire, then add a 2nd atomic Condition wired into it and leave it empty!
+    const boolPlus = container.querySelector<HTMLButtonElement>(
+      '.flow-edge-insert-btn[data-edge-kind="bool"]',
     )
-    if (!cond2Node) throw new Error('expected r0:cond:1')
-    expect(container.querySelector('[data-node-id="r0:gate:0"]')).not.toBeNull()
+    if (!boolPlus) throw new Error('expected + button on Condition -> Set:gate wire')
+    await fireEvent.click(boolPlus)
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Insert step on wire' })).getByRole(
+        'button',
+        { name: /Match All \(AND\)/ },
+      ),
+    )
+    const gateCard = firstNodeEl(container, '[data-category="logic_gate"]')
+    expect(gateCard).not.toBeNull()
+    const cond1Id = nodeIdOf(firstNodeEl(container, '[data-category="condition"]'))
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
+    const cond2Node = [
+      ...container.querySelectorAll<HTMLElement>('[data-category="condition"]'),
+    ].find((el) => el.dataset.nodeId !== cond1Id)
+    if (!cond2Node) throw new Error('expected 2nd Condition card')
+    await clickPort(container, nodeIdOf(cond2Node), 'out', 'out')
+    await clickPort(container, nodeIdOf(gateCard), 'in', 'in:1')
 
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
@@ -1933,7 +1967,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         },
       })
 
-      expect(container.querySelector('[data-node-id="r0:act:0"]')).toHaveClass(
+      expect(container.querySelector('[data-category="action"]')).toHaveClass(
         'has-error',
       )
       await fireEvent.click(
@@ -1955,7 +1989,8 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
 
     let nulGraph = createEmptyFlowGraph('nul-lit', 'rules')
     nulGraph.name = 'Clean literals'
-    nulGraph = updateNode(nulGraph, 'r0:trigger', (n) =>
+    const nulTrigId = firstTriggerId(nulGraph)
+    nulGraph = updateNode(nulGraph, nulTrigId, (n) =>
       n.kind === 'trigger'
         ? {
             ...n,
@@ -1969,7 +2004,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
           }
         : n,
     )
-    const setRes = addNodeToLane(nulGraph, 0, 'set')
+    const setRes = addNode(nulGraph, 'set', { afterNodeId: nulTrigId })
     if (!setRes) throw new Error('expected setRes')
     nulGraph = updateNode(setRes.graph, setRes.nodeId, (n) =>
       n.kind === 'set'
@@ -2028,10 +2063,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         },
       },
     )
-    const hugeSet = hugeContainer.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    if (!hugeSet) throw new Error('expected r0:act:0')
+    const hugeSet = firstNodeEl(hugeContainer, '[data-category="action"]')
     await fireEvent.click(hugeSet)
     await fireEvent.click(
       screen.getByRole('button', { name: /Rhai & Diagnostics/ }),
@@ -2076,15 +2108,9 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
         },
       },
     )
-    const arbSet = arbContainer.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    if (!arbSet) throw new Error('expected arbSet')
+    const arbSet = firstNodeEl(arbContainer, '[data-category="action"]')
     await fireEvent.click(arbSet)
-    const arbTrig = arbContainer.querySelector<HTMLElement>(
-      '[data-node-id="r0:trigger"]',
-    )
-    if (!arbTrig) throw new Error('expected arbTrig')
+    const arbTrig = firstNodeEl(arbContainer, '[data-category="trigger"]')
     await fireEvent.click(arbTrig)
     await fireEvent.click(arbSet)
     await fireEvent.click(
@@ -2101,7 +2127,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     unmountArb()
   })
 
-  it('1l. Limits (MAX_RULES = 16, MAX_EVENTS = 8): disables + cleanly with clear affordance and no crash', async () => {
+  it('1l. Limits (MAX_RULES = 16, MAX_EVENTS = 8, MAX_FLOW_NODES = 120): enforces limits cleanly with clear affordance and no crash', async () => {
     let g = createEmptyFlowGraph('limits-test', 'rules')
     g.name = 'Maxed out'
     const eightEvents = Array.from({ length: MAX_EVENTS }, () => ({
@@ -2109,16 +2135,33 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       attrs: { doc: DOC, property: PROP_STATUS },
       event: 'changed' as const,
     }))
-    g = updateNode(g, 'r0:trigger', (n) =>
+    const trig0Id = firstTriggerId(g)
+    g = updateNode(g, trig0Id, (n) =>
       n.kind === 'trigger' ? { ...n, events: eightEvents } : n,
     )
-    for (let i = 1; i < MAX_RULES; i += 1) {
-      const added = addLane(g)
-      if (!added) throw new Error(`failed adding lane ${i}`)
-      g = added.graph
+    // Build 17 independent trigger -> set rules to verify MAX_RULES = 16 guardrail
+    const firstAct = addNode(g, 'set', { afterNodeId: trig0Id })
+    if (!firstAct) throw new Error('expected firstAct')
+    g = firstAct.graph
+    for (let i = 1; i < MAX_RULES + 1; i += 1) {
+      const t = addNode(g, 'trigger')
+      if (!t) throw new Error(`failed adding trigger ${i}`)
+      const a = addNode(t.graph, 'set', { afterNodeId: t.nodeId })
+      if (!a) throw new Error(`failed adding action ${i}`)
+      g = a.graph
     }
-    expect(g.lanes).toHaveLength(MAX_RULES)
-    expect(addLane(g)).toBeNull()
+    expect(
+      graphProblems(g).some((p) => p.message.includes(`${MAX_RULES} rules`)),
+    ).toBe(true)
+
+    // Fill remaining capacity up to MAX_FLOW_NODES so + Trigger / + Value are aria-disabled cleanly
+    while (Object.keys(g.nodes).length < MAX_FLOW_NODES) {
+      const extra = addNode(g, 'value_source')
+      if (!extra) break
+      g = extra.graph
+    }
+    expect(Object.keys(g.nodes)).toHaveLength(MAX_FLOW_NODES)
+    expect(addNode(g, 'trigger')).toBeNull()
 
     const draft = compileFlowToRules(g)
     render(AutomationFlowEditor, {
@@ -2153,13 +2196,10 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     const addTriggerBtn = screen.queryByRole('button', { name: 'Add Trigger' })
     expect(
       addTriggerBtn,
-      'At MAX_RULES = 16, + Trigger button should remain visible and aria-disabled with clear limit affordance',
+      'At MAX_FLOW_NODES = 120, + Trigger button should remain visible and aria-disabled with clear limit affordance',
     ).not.toBeNull()
     if (addTriggerBtn) {
-      expect(
-        addTriggerBtn.hasAttribute('disabled') ||
-          addTriggerBtn.getAttribute('aria-disabled') === 'true',
-      ).toBe(true)
+      expect(addTriggerBtn).toHaveAttribute('aria-disabled', 'true')
     }
     // Zero legacy "Add rule" chrome!
     expect(screen.queryByRole('button', { name: /Add rule/i })).toBeNull()
@@ -2175,9 +2215,10 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
     const vals = buildPageExpressionValues(null)
     let g = createEmptyFlowGraph('pipeline-1', 'rules')
     g.name = 'Checklist progress report'
+    const trigId = firstTriggerId(g)
     g = updateNode(
       g,
-      'r0:trigger',
+      trigId,
       (n) =>
         n.kind === 'trigger'
           ? {
@@ -2195,54 +2236,53 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       vals,
     )
 
-    const c1 = addConditionToLane(g, 0, {
-      autoGate: false,
+    const c1 = addNode(g, 'condition', {
       row: {
         kind: 'compare',
         id: 'row-0',
-        left: {
-          kind: 'ref',
-          ref: {
-            kind: 'page_value',
-            attrs: { doc: DOC, property: PROP_PROGRESS },
-          },
-        },
+        left: { kind: 'empty' },
         operator: 'gte',
         right: { kind: 'literal', valueType: 'integer', value: 0 },
       },
       values: vals,
     })
     if (!c1) throw new Error('c1')
-    const c2 = addConditionToLane(c1.graph, 0, {
-      autoGate: false,
+    const v1 = spawnValueForPort(
+      c1.graph,
+      c1.nodeId,
+      'left',
+      { kind: 'page_value', attrs: { doc: DOC, property: PROP_PROGRESS } },
+      undefined,
+      vals,
+    )
+    if (!v1) throw new Error('v1')
+
+    const c2 = addNode(v1.graph, 'condition', {
       row: {
         kind: 'compare',
         id: 'row-0',
-        left: {
-          kind: 'ref',
-          ref: {
-            kind: 'page_value',
-            attrs: { doc: DOC, property: PROP_DONE },
-          },
-        },
+        left: { kind: 'empty' },
         operator: 'is_false',
         right: { kind: 'empty' },
       },
       values: vals,
     })
     if (!c2) throw new Error('c2')
-    const c3 = addConditionToLane(c2.graph, 0, {
-      autoGate: false,
+    const v2 = spawnValueForPort(
+      c2.graph,
+      c2.nodeId,
+      'left',
+      { kind: 'page_value', attrs: { doc: DOC, property: PROP_DONE } },
+      undefined,
+      vals,
+    )
+    if (!v2) throw new Error('v2')
+
+    const c3 = addNode(v2.graph, 'condition', {
       row: {
         kind: 'compare',
         id: 'row-0',
-        left: {
-          kind: 'ref',
-          ref: {
-            kind: 'page_value',
-            attrs: { doc: DOC, property: PROP_STATUS },
-          },
-        },
+        left: { kind: 'empty' },
         operator: 'eq',
         right: {
           kind: 'literal',
@@ -2253,18 +2293,21 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       values: vals,
     })
     if (!c3) throw new Error('c3')
-    const c4 = addConditionToLane(c3.graph, 0, {
-      autoGate: false,
+    const v3 = spawnValueForPort(
+      c3.graph,
+      c3.nodeId,
+      'left',
+      { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+      undefined,
+      vals,
+    )
+    if (!v3) throw new Error('v3')
+
+    const c4 = addNode(v3.graph, 'condition', {
       row: {
         kind: 'compare',
         id: 'row-0',
-        left: {
-          kind: 'ref',
-          ref: {
-            kind: 'page_value',
-            attrs: { doc: DOC, property: PROP_STATUS },
-          },
-        },
+        left: { kind: 'empty' },
         operator: 'eq',
         right: {
           kind: 'literal',
@@ -2275,19 +2318,20 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       values: vals,
     })
     if (!c4) throw new Error('c4')
-    const orGate = combineWithGate(c4.graph, 0, 'or', {
-      inputIds: [c3.nodeId, c4.nodeId],
-      values: vals,
-    })
-    if (!orGate) throw new Error('orGate')
-    const andGate = combineWithGate(orGate.graph, 0, 'and', {
-      inputIds: [c1.nodeId, c2.nodeId, orGate.nodeId],
-      values: vals,
-    })
-    if (!andGate) throw new Error('andGate')
-    g = andGate.graph
+    g = connectPorts(c4.graph, v3.nodeId, 'out', c4.nodeId, 'left', vals)
 
-    const txFilter = addNodeToLane(g, 0, 'filter_rows', { values: vals })
+    const orGate = addNode(g, 'logic_gate', { gateOp: 'or', values: vals })
+    if (!orGate) throw new Error('orGate')
+    g = connectPorts(orGate.graph, c3.nodeId, 'out', orGate.nodeId, 'in:0', vals)
+    g = connectPorts(g, c4.nodeId, 'out', orGate.nodeId, 'in:1', vals)
+
+    const andGate = addNode(g, 'logic_gate', { gateOp: 'and', values: vals })
+    if (!andGate) throw new Error('andGate')
+    g = connectPorts(andGate.graph, c1.nodeId, 'out', andGate.nodeId, 'in:0', vals)
+    g = connectPorts(g, c2.nodeId, 'out', andGate.nodeId, 'in:1', vals)
+    g = connectPorts(g, orGate.nodeId, 'out', andGate.nodeId, 'in:add', vals)
+
+    const txFilter = addNode(g, 'filter_rows', { values: vals })
     if (!txFilter) throw new Error('txFilter')
     g = updateNode(
       txFilter.graph,
@@ -2328,7 +2372,7 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       vals,
     )
 
-    const txCount = addNodeToLane(g, 0, 'column_aggregate', { values: vals })
+    const txCount = addNode(g, 'column_aggregate', { values: vals })
     if (!txCount) throw new Error('txCount')
     g = updateNode(
       txCount.graph,
@@ -2346,8 +2390,9 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
           : n,
       vals,
     )
+    g = connectPorts(g, txFilter.nodeId, 'out', txCount.nodeId, 'source', vals)
 
-    const txJoin = addNodeToLane(g, 0, 'column_aggregate', { values: vals })
+    const txJoin = addNode(g, 'column_aggregate', { values: vals })
     if (!txJoin) throw new Error('txJoin')
     g = updateNode(
       txJoin.graph,
@@ -2367,11 +2412,13 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
           : n,
       vals,
     )
+    g = connectPorts(g, txFilter.nodeId, 'out', txJoin.nodeId, 'source', vals)
 
-    const setAct = addNodeToLane(g, 0, 'set', { values: vals })
+    const setAct = addNode(g, 'set', { afterNodeId: trigId, values: vals })
     if (!setAct) throw new Error('setAct')
+    g = connectPorts(setAct.graph, andGate.nodeId, 'out', setAct.nodeId, 'gate', vals)
     g = updateNode(
-      setAct.graph,
+      g,
       setAct.nodeId,
       (n) =>
         n.kind === 'set'
@@ -2421,15 +2468,15 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
     }
 
     const fromCrdt = roundTripThroughCrdt(compiled)
-    const restored = decompileRulesToFlow(fromCrdt, vals)
-    expect(restored.lanes[0].conditionNodeIds).toHaveLength(4)
-    expect(restored.lanes[0].logicGateNodeIds).toHaveLength(2)
-    expect(restored.lanes[0].transformNodeIds).toHaveLength(3)
-    expect(restored.lanes[0].actionNodeIds).toHaveLength(1)
+    const restored = hydrateFlowGraph(fromCrdt, vals)
+    expect(nodesOfKind(restored, 'condition')).toHaveLength(4)
+    expect(nodesOfKind(restored, 'logic_gate')).toHaveLength(2)
+    expect(nodesOfKind(restored, 'transform')).toHaveLength(3)
+    expect(nodesOfKind(restored, 'set')).toHaveLength(1)
     expect(
       restored.edges.filter((e) => e.kind === 'data').length,
     ).toBeGreaterThanOrEqual(4)
-    expect(compileFlowToRules(restored)).toEqual(compiled)
+    expect(compileFlowToRules(restored).rules).toEqual(compiled.rules)
 
     const onsave = vi.fn(() => true)
     const { container } = render(AutomationFlowEditor, {
@@ -2455,9 +2502,10 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
     const vals = buildPageExpressionValues(CHECKLIST_TASKS)
     let g = createEmptyFlowGraph('foreach-old', 'rules')
     g.name = 'Log checked transitions'
+    const trigId = firstTriggerId(g)
     g = updateNode(
       g,
-      'r0:trigger',
+      trigId,
       (n) =>
         n.kind === 'trigger'
           ? {
@@ -2474,7 +2522,10 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
           : n,
       vals,
     )
-    const loopRes = addNodeToLane(g, 0, 'for_each', { values: vals })
+    const loopRes = addNode(g, 'for_each', {
+      afterNodeId: trigId,
+      values: vals,
+    })
     if (!loopRes) throw new Error('loopRes')
     g = updateNode(
       loopRes.graph,
@@ -2496,7 +2547,7 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
           : n,
       vals,
     )
-    const appendRes = addNodeToLane(g, 0, 'append', {
+    const appendRes = addNode(g, 'append', {
       parentLoopId: loopRes.nodeId,
       values: vals,
     })
@@ -2562,8 +2613,8 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
     expect(report.problems).toEqual([])
 
     const fromCrdt = roundTripThroughCrdt(compiled)
-    const restored = decompileRulesToFlow(fromCrdt, vals)
-    expect(compileFlowToRules(restored)).toEqual(compiled)
+    const restored = hydrateFlowGraph(fromCrdt, vals)
+    expect(compileFlowToRules(restored).rules).toEqual(compiled.rules)
 
     const { container } = render(AutomationFlowEditor, {
       props: {
@@ -2577,10 +2628,7 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
         oncancel: vi.fn(),
       },
     })
-    const innerAppend = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0:body:0"]',
-    )
-    if (!innerAppend) throw new Error('expected r0:act:0:body:0')
+    const innerAppend = firstNodeEl(container, '[data-category="action"]')
     await fireEvent.click(innerAppend)
     const inspector = screen.getByRole('complementary', {
       name: /Inspector: Add to List/,
@@ -2626,10 +2674,7 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       },
     })
 
-    const sourceCard = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:trigger"]',
-    )
-    if (!sourceCard) throw new Error('expected formula source card')
+    const sourceCard = firstNodeEl(container, '[data-category="formula"]')
     expect(sourceCard).toHaveTextContent('Status')
 
     // Add a 2nd Set action reading #Progress -> auto-watched card MUST update live!
@@ -2665,8 +2710,9 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       screen.getAllByRole('button', { name: 'Convert to Triggered Flow' })[0],
     )
     expect(screen.getByText('Flow')).toBeInTheDocument()
-    expect(container.querySelector('[data-node-id="r0:act:0"]')).not.toBeNull()
-    expect(container.querySelector('[data-node-id="r0:act:1"]')).not.toBeNull()
+    expect(
+      container.querySelectorAll('[data-category="action"]'),
+    ).toHaveLength(2)
   })
 
   it('2d. Node drag + extreme/negative ui coordinates + WasmCrdtDocument save/reload + Tidy reset', async () => {
@@ -2703,12 +2749,13 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       },
     })
 
-    const trigNode = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:trigger"]',
-    )
-    const trigHeader = trigNode?.querySelector<HTMLElement>('.flow-node-header')
+    const trigNode = firstNodeEl(container, '[data-category="trigger"]')
+    const actNode = firstNodeEl(container, '[data-category="action"]')
+    const trigId = nodeIdOf(trigNode)
+    const actId = nodeIdOf(actNode)
+    const trigHeader = trigNode.querySelector<HTMLElement>('.flow-node-header')
     const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
-    if (!trigNode || !trigHeader || !surface) {
+    if (!trigHeader || !surface) {
       throw new Error('expected trigger node & canvas surface')
     }
 
@@ -2741,25 +2788,30 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
     )
     expect(onsave).toHaveBeenCalledOnce()
     const saved = onsave.mock.calls[0][0]
-    expect(saved.ui?.nodes['r0:trigger']).toBeDefined()
-    expect(saved.ui?.nodes['r0:trigger'].x).toBeLessThan(0)
+    const savedTrigPos = saved.flow?.nodes.find((n) => n.id === trigId)?.pos
+    expect(savedTrigPos).toBeDefined()
+    expect(savedTrigPos?.x).toBeLessThan(0)
     unmount()
 
-    let extremeGraph = decompileRulesToFlow(saved)
-    extremeGraph = setNodePosition(extremeGraph, 'r0:act:0', {
+    let extremeGraph = hydrateFlowGraph(saved)
+    extremeGraph = setNodePosition(extremeGraph, actId, {
       x: 999_999,
       y: -999_999,
     })
     const extremeCompiled = compileFlowToRules(extremeGraph)
-    expect(extremeCompiled.ui?.nodes['r0:act:0']).toEqual({
+    expect(
+      extremeCompiled.flow?.nodes.find((n) => n.id === actId)?.pos,
+    ).toEqual({
       x: 100_000,
       y: -100_000,
     })
     const restoredFromCrdt = roundTripThroughCrdt(extremeCompiled)
-    expect(restoredFromCrdt.ui?.nodes['r0:trigger']).toEqual(
-      saved.ui?.nodes['r0:trigger'],
-    )
-    expect(restoredFromCrdt.ui?.nodes['r0:act:0']).toEqual({
+    expect(
+      restoredFromCrdt.flow?.nodes.find((n) => n.id === trigId)?.pos,
+    ).toEqual(savedTrigPos)
+    expect(
+      restoredFromCrdt.flow?.nodes.find((n) => n.id === actId)?.pos,
+    ).toEqual({
       x: 100_000,
       y: -100_000,
     })
@@ -2777,19 +2829,20 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
         oncancel: vi.fn(),
       },
     })
-    const restoredAct = c2.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    expect(restoredAct?.style.left).toBe('100000px')
-    expect(restoredAct?.style.top).toBe('-100000px')
+    const restoredAct = firstNodeEl(c2, `[data-node-id="${actId}"]`)
+    expect(restoredAct.style.left).toBe('100000px')
+    expect(restoredAct.style.top).toBe('-100000px')
 
     await fireEvent.click(screen.getByRole('button', { name: 'Tidy layout' }))
-    expect(restoredAct?.style.left).not.toBe('100000px')
+    expect(restoredAct.style.left).not.toBe('100000px')
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
     expect(onsaveAfterTidy).toHaveBeenCalledOnce()
-    expect(onsaveAfterTidy.mock.calls[0][0].ui).toBeUndefined()
+    expect(
+      onsaveAfterTidy.mock.calls[0][0].flow?.nodes.find((n) => n.id === actId)
+        ?.pos.x,
+    ).toBeLessThan(10_000)
   })
 
   it('2e. Keyboard-only workflow + Narrow viewport (<1024px) dialog inspector + Read-only (FR-AUTO-033) immutability', async () => {
@@ -2858,13 +2911,8 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       await fireEvent.keyDown(document, { key: 'Escape' })
       expect(screen.queryByRole('dialog', { name: /Inspector:/ })).toBeNull()
 
-      const trig = container.querySelector<HTMLElement>(
-        '[data-node-id="r0:trigger"]',
-      )
-      const act0 = container.querySelector<HTMLElement>(
-        '[data-node-id="r0:act:0"]',
-      )
-      if (!trig || !act0) throw new Error('expected trig and act0')
+      const trig = firstNodeEl(container, '[data-category="trigger"]')
+      const act0 = firstNodeEl(container, '[data-category="action"]')
       trig.focus()
       await fireEvent.keyDown(trig, { key: 'ArrowRight' })
       expect(act0).toHaveAttribute('tabindex', '0')
@@ -2917,10 +2965,8 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
         roContainer.querySelectorAll('.flow-edge-disconnect-btn'),
       ).toHaveLength(0)
 
-      const roAct = roContainer.querySelector<HTMLElement>(
-        '[data-node-id="r0:act:0"]',
-      )
-      if (!roAct) throw new Error('expected roAct')
+      const roAct = firstNodeEl(roContainer, '[data-category="action"]')
+      const roActId = nodeIdOf(roAct)
       await fireEvent.click(roAct)
       const roInspector = screen.getByRole('dialog', {
         name: /Inspector: Set Value/,
@@ -2934,7 +2980,7 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       await fireEvent.keyDown(roAct, { key: 'Delete' })
       await fireEvent.keyDown(roAct, { key: '+' })
       expect(
-        roContainer.querySelector('[data-node-id="r0:act:0"]'),
+        roContainer.querySelector(`[data-node-id="${roActId}"]`),
       ).not.toBeNull()
       expect(onChangeRo).not.toHaveBeenCalled()
       expect(onSaveRo).not.toHaveBeenCalled()
@@ -2947,9 +2993,10 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
     const vals = buildPageExpressionValues(null)
     let g = createEmptyFlowGraph('del-tx', 'rules')
     g.name = 'Delete upstream transform'
+    const trigId = firstTriggerId(g)
     g = updateNode(
       g,
-      'r0:trigger',
+      trigId,
       (n) =>
         n.kind === 'trigger'
           ? {
@@ -2966,7 +3013,7 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       vals,
     )
 
-    const f = addNodeToLane(g, 0, 'filter_rows', { values: vals })
+    const f = addNode(g, 'filter_rows', { values: vals })
     if (!f) throw new Error('f')
     g = updateNode(
       f.graph,
@@ -3006,7 +3053,7 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
           : n,
       vals,
     )
-    const cnt = addNodeToLane(g, 0, 'column_aggregate', { values: vals })
+    const cnt = addNode(g, 'column_aggregate', { values: vals })
     if (!cnt) throw new Error('cnt')
     g = updateNode(
       cnt.graph,
@@ -3024,7 +3071,9 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
           : n,
       vals,
     )
-    const s1 = addNodeToLane(g, 0, 'set', { values: vals })
+    g = connectPorts(g, f.nodeId, 'out', cnt.nodeId, 'source', vals)
+
+    const s1 = addNode(g, 'set', { afterNodeId: trigId, values: vals })
     if (!s1) throw new Error('s1')
     g = updateNode(
       s1.graph,
@@ -3034,15 +3083,13 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
           ? {
               ...n,
               target: { doc: DOC, property: PROP_PROGRESS },
-              value: {
-                kind: 'ref',
-                ref: { kind: 'transform_output', nodeId: cnt.nodeId },
-              },
             }
           : n,
       vals,
     )
-    const s2 = addNodeToLane(g, 0, 'set', { values: vals })
+    g = connectPorts(g, cnt.nodeId, 'out', s1.nodeId, 'value', vals)
+
+    const s2 = addNode(g, 'set', { afterNodeId: s1.nodeId, values: vals })
     if (!s2) throw new Error('s2')
     g = updateNode(
       s2.graph,
@@ -3067,8 +3114,8 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       vals,
     )
 
-    const afterDelFilter = removeNode(g, f.nodeId, vals)
-    expect(afterDelFilter.lanes[0].transformNodeIds).toHaveLength(1)
+    const afterDelFilter = removeNode(g, f.nodeId)
+    expect(nodesOfKind(afterDelFilter, 'transform')).toHaveLength(1)
     const reportAfterDelFilter = analyzeDraft(
       compileFlowToRules(afterDelFilter),
     )
@@ -3089,11 +3136,10 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       },
     })
 
-    const tx1 = container.querySelector<HTMLElement>('[data-node-id="r0:tx:1"]')
-    if (!tx1) throw new Error('expected r0:tx:1')
+    const tx1 = firstNodeEl(container, `[data-node-id="${cnt.nodeId}"]`)
     await fireEvent.click(within(tx1).getByRole('button', { name: /Remove/ }))
 
-    expect(container.querySelector('[data-node-id="r0:act:0"]')).toHaveClass(
+    expect(container.querySelector(`[data-node-id="${s1.nodeId}"]`)).toHaveClass(
       'has-error',
     )
     await fireEvent.click(
@@ -3110,7 +3156,34 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
 describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
   it('3a. Malformed/NaN/NUL/out-of-bounds/self remote awareness payloads are ignored safely without crashing the flow canvas', () => {
     const autoId = 'aware-hostile'
-    const validNodes = Array.from({ length: 80 }, (_, i) => `r0:act:${i}`)
+    const draft: RulesDraft = {
+      id: autoId,
+      name: 'Hostile awareness test',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_SUMMARY },
+              value: '<expression v="1">&quot;Safe&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+    const decompiled = hydrateFlowGraph(
+      draft,
+      buildPageExpressionValues(null),
+    )
+    const trigId = firstTriggerId(decompiled)
+    const setId = nodesOfKind(decompiled, 'set')[0]?.id ?? 'n2'
+    const validNodes = [
+      setId,
+      ...Array.from({ length: 79 }, (_, i) => `n${100 + i}`),
+    ]
     const states = new Map<number, Record<string, unknown>>([
       // Self client must be skipped completely
       [
@@ -3120,7 +3193,7 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
           [FLOW_POINTER_FIELD]: { automation: autoId, x: 50, y: 60 },
           [FLOW_SELECTION_FIELD]: {
             automation: autoId,
-            nodeIds: ['r0:trigger'],
+            nodeIds: [trigId],
           },
           [FLOW_VIEW_FIELD]: { automation: autoId, x: 100, y: 100, zoom: 1 },
         },
@@ -3151,7 +3224,7 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
           },
           [FLOW_SELECTION_FIELD]: {
             automation: autoId,
-            nodeIds: ['r0:trigger\u0000', '\u0007bad', '', 42, null],
+            nodeIds: [`${trigId}\u0000`, '\u0007bad', '', 42, null],
           },
           [FLOW_VIEW_FIELD]: {
             automation: autoId,
@@ -3181,7 +3254,7 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
           [FLOW_POINTER_FIELD]: { automation: autoId, x: 120, y: 80 },
           [FLOW_SELECTION_FIELD]: {
             automation: autoId,
-            nodeIds: ['r0:trigger\u0000', ...validNodes],
+            nodeIds: [`${trigId}\u0000`, ...validNodes],
           },
           [FLOW_VIEW_FIELD]: {
             automation: autoId,
@@ -3202,30 +3275,11 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
     const cleanIds = collected.flowSelections[autoId]?.[0]?.nodeIds ?? []
     expect(cleanIds.length).toBeGreaterThan(0)
     expect(cleanIds.length).toBeLessThanOrEqual(MAX_FLOW_SELECTION)
-    expect(cleanIds).not.toContain('r0:trigger\u0000')
+    expect(cleanIds).not.toContain(`${trigId}\u0000`)
 
     presenceState.flowPointers = collected.flowPointers
     presenceState.flowSelections = collected.flowSelections
     presenceState.flowViews = collected.flowViews
-
-    const draft: RulesDraft = {
-      id: autoId,
-      name: 'Hostile awareness test',
-      enabled: true,
-      rules: [
-        {
-          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
-          if: [],
-          actions: [
-            {
-              kind: 'set',
-              target: { doc: DOC, property: PROP_SUMMARY },
-              value: '<expression v="1">&quot;Safe&quot;</expression>',
-            },
-          ],
-        },
-      ],
-    }
 
     const { container } = render(AutomationFlowEditor, {
       props: {
@@ -3246,36 +3300,14 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
     expect(pointers[0]).toHaveAttribute('data-flow-pointer', 'Ada')
     expect(
       container.querySelector(
-        '[data-node-id="r0:act:0"] .flow-remote-selector-chip',
+        `[data-node-id="${setId}"] .flow-remote-selector-chip`,
       )?.textContent,
     ).toContain('Ada')
   })
 
   it('3b. Multiple collaborators selecting the same errored node and For-Each loop coexist cleanly alongside validation error badges', () => {
     const autoId = 'aware-multi-error'
-    const adaSel: AwarenessFlowSelection = {
-      clientId: 10,
-      name: 'Ada',
-      color: '#2563eb',
-      nodeIds: ['r0:act:0', 'r0:act:1'],
-    }
-    const bobSel: AwarenessFlowSelection = {
-      clientId: 11,
-      name: 'Bob',
-      color: '#16a34a',
-      nodeIds: ['r0:act:0'],
-    }
-    const adaPtr: AwarenessFlowPointer = {
-      clientId: 10,
-      name: 'Ada',
-      color: '#2563eb',
-      x: 320,
-      y: 140,
-    }
-    presenceState.flowSelections = { [autoId]: [adaSel, bobSel] }
-    presenceState.flowPointers = { [autoId]: [adaPtr] }
-
-    // r0:act:0 has a live WASM type error (string assigned to integer #Progress) + r0:act:1 is a For-Each loop!
+    // First action has a live WASM type error (string assigned to integer #Progress) + second action is a For-Each loop!
     const draft: RulesDraft = {
       id: autoId,
       name: 'Multi selector + error',
@@ -3300,6 +3332,33 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
         },
       ],
     }
+    const decompiled = hydrateFlowGraph(
+      draft,
+      buildPageExpressionValues(null),
+    )
+    const setId = nodesOfKind(decompiled, 'set')[0]?.id ?? ''
+    const loopId = nodesOfKind(decompiled, 'for_each')[0]?.id ?? ''
+    const adaSel: AwarenessFlowSelection = {
+      clientId: 10,
+      name: 'Ada',
+      color: '#2563eb',
+      nodeIds: [setId, loopId],
+    }
+    const bobSel: AwarenessFlowSelection = {
+      clientId: 11,
+      name: 'Bob',
+      color: '#16a34a',
+      nodeIds: [setId],
+    }
+    const adaPtr: AwarenessFlowPointer = {
+      clientId: 10,
+      name: 'Ada',
+      color: '#2563eb',
+      x: 320,
+      y: 140,
+    }
+    presenceState.flowSelections = { [autoId]: [adaSel, bobSel] }
+    presenceState.flowPointers = { [autoId]: [adaPtr] }
 
     const { container } = render(AutomationFlowEditor, {
       props: {
@@ -3314,10 +3373,7 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
       },
     })
 
-    const erroredSet = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    if (!erroredSet) throw new Error('expected r0:act:0')
+    const erroredSet = firstNodeEl(container, `[data-node-id="${setId}"]`)
     expect(erroredSet).toHaveClass('has-error')
     expect(
       erroredSet.querySelector('.flow-status-badge.error')?.textContent ?? '',
@@ -3334,10 +3390,7 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
     expect(label).toMatch(/Ada/)
     expect(label).toMatch(/Bob/)
 
-    const loopNode = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:1"]',
-    )
-    if (!loopNode) throw new Error('expected r0:act:1')
+    const loopNode = firstNodeEl(container, `[data-node-id="${loopId}"]`)
     expect(loopNode.querySelectorAll('.flow-remote-ring')).toHaveLength(1)
     expect(
       loopNode.querySelector('.flow-remote-selector-chip')?.textContent ?? '',
@@ -3400,9 +3453,10 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
     })
 
     // Local flowSelection published for flow-a
+    const trigAId = nodeIdOf(firstNodeEl(container, '[data-category="trigger"]'))
     expect(localState[FLOW_SELECTION_FIELD]).toEqual({
       automation: 'flow-a',
-      nodeIds: ['r0:trigger'],
+      nodeIds: [trigAId],
     })
 
     // Start following Ada on flow-a
@@ -3422,9 +3476,10 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
     // Switch automation to flow-b -> clears flow-a awareness, publishes flow-b selection, stops Following!
     await rerender({ draft: makeDraft('flow-b') })
     expect(screen.queryByText('Following Ada')).toBeNull()
+    const trigBId = nodeIdOf(firstNodeEl(container, '[data-category="trigger"]'))
     expect(localState[FLOW_SELECTION_FIELD]).toEqual({
       automation: 'flow-b',
-      nodeIds: ['r0:trigger'],
+      nodeIds: [trigBId],
     })
 
     // Follow Ada on flow-b, then Ada leaves -> Following stops automatically!
@@ -3558,42 +3613,20 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
     )
     expect(screen.queryByText('Following Ada')).toBeNull()
 
-    // 5. Top-bar Tidy button MUST also cancel Follow (matching toolbar Tidy)!
+    // 5. Strictly ONE Tidy layout button (Canvas Controls island) cancels Follow cleanly!
+    expect(screen.getAllByRole('button', { name: 'Tidy layout' })).toHaveLength(
+      1,
+    )
     await startFollow()
     await fireEvent.click(screen.getByRole('button', { name: 'Tidy layout' }))
     expect(
       screen.queryByText('Following Ada'),
-      'Clicking the top-bar Tidy button while Following must cancel Follow just like the canvas toolbar Tidy button!',
+      'Clicking the canvas toolbar Tidy button while Following must cancel Follow!',
     ).toBeNull()
   })
 
   it('3e. Read-only viewer (canEdit: false) sees remote cursors/selections/teammates and can Follow/unfollow without mutating the draft', async () => {
     const autoId = 'aware-readonly'
-    presenceState.flowPointers = {
-      [autoId]: [
-        { clientId: 40, name: 'Ada', color: '#2563eb', x: 180, y: 90 },
-        { clientId: 41, name: 'Bob', color: '#16a34a', x: 260, y: 120 },
-      ],
-    }
-    presenceState.flowSelections = {
-      [autoId]: [
-        { clientId: 40, name: 'Ada', color: '#2563eb', nodeIds: ['r0:act:0'] },
-      ],
-    }
-    // Only Ada has published a flowView; Bob has pointer only
-    presenceState.flowViews = {
-      [autoId]: [
-        {
-          clientId: 40,
-          name: 'Ada',
-          color: '#2563eb',
-          x: 420,
-          y: 210,
-          zoom: 1.1,
-        },
-      ],
-    }
-
     const draft: RulesDraft = {
       id: autoId,
       name: 'Read-only aware flow',
@@ -3609,6 +3642,35 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
               value: '<expression v="1">&quot;Locked&quot;</expression>',
             },
           ],
+        },
+      ],
+    }
+    const roSetId =
+      nodesOfKind(
+        hydrateFlowGraph(draft, buildPageExpressionValues(null)),
+        'set',
+      )[0]?.id ?? ''
+    presenceState.flowPointers = {
+      [autoId]: [
+        { clientId: 40, name: 'Ada', color: '#2563eb', x: 180, y: 90 },
+        { clientId: 41, name: 'Bob', color: '#16a34a', x: 260, y: 120 },
+      ],
+    }
+    presenceState.flowSelections = {
+      [autoId]: [
+        { clientId: 40, name: 'Ada', color: '#2563eb', nodeIds: [roSetId] },
+      ],
+    }
+    // Only Ada has published a flowView; Bob has pointer only
+    presenceState.flowViews = {
+      [autoId]: [
+        {
+          clientId: 40,
+          name: 'Ada',
+          color: '#2563eb',
+          x: 420,
+          y: 210,
+          zoom: 1.1,
         },
       ],
     }
@@ -3633,7 +3695,7 @@ describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
     expect(container.querySelectorAll('.flow-remote-pointer')).toHaveLength(2)
     expect(
       container.querySelector(
-        '[data-node-id="r0:act:0"] .flow-remote-selector-chip',
+        `[data-node-id="${roSetId}"] .flow-remote-selector-chip`,
       )?.textContent,
     ).toContain('Ada')
 
@@ -3669,9 +3731,10 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
     const vals = buildPageExpressionValues(null)
     let g = createEmptyFlowGraph('wire-num-bool', 'rules')
     g.name = 'Confidence check'
+    const trigId = firstTriggerId(g)
     g = updateNode(
       g,
-      'r0:trigger',
+      trigId,
       (n) =>
         n.kind === 'trigger'
           ? {
@@ -3687,7 +3750,7 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
           : n,
       vals,
     )
-    const setRes = addNodeToLane(g, 0, 'set', { values: vals })
+    const setRes = addNode(g, 'set', { afterNodeId: trigId, values: vals })
     if (!setRes) throw new Error('expected setRes')
     g = updateNode(
       setRes.graph,
@@ -3730,7 +3793,7 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
         name: /Insert #Confidence from Page Values/,
       }),
     )
-    // Add an AND Logic Gate
+    // Add an AND Logic Gate and wire it into Set Value's gate
     await fireEvent.click(
       screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
     )
@@ -3740,11 +3803,11 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
         '[data-category="value_source"]',
       ),
     ].find((el) => el.textContent?.includes('#Confidence'))
-    const gateCard = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:gate:0"]',
-    )
-    if (!confCard || !gateCard)
-      throw new Error('expected #Confidence and AND gate')
+    const gateCard = firstNodeEl(container, '[data-category="logic_gate"]')
+    const setCard = firstNodeEl(container, '[data-category="action"]')
+    if (!confCard) throw new Error('expected #Confidence card')
+    await clickPort(container, nodeIdOf(gateCard), 'out', 'out')
+    await clickPort(container, nodeIdOf(setCard), 'in', 'gate')
 
     const confOut = confCard.querySelector<HTMLButtonElement>(
       '[data-port-side="out"]',
@@ -3846,8 +3909,9 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
         },
       })
 
+      const setActId = nodeIdOf(firstNodeEl(container, '[data-category="action"]'))
       const dataPlusBtn = container.querySelector<HTMLButtonElement>(
-        '.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="r0:act:0"]',
+        `.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="${setActId}"]`,
       )
       if (!dataPlusBtn) {
         throw new Error('expected + button on [#Status -> Set #Title] wire')
@@ -3947,11 +4011,11 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
         '[data-category="value_source"]',
       ),
     ].find((el) => el.textContent?.includes('#Status'))
-    const gateCard = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:gate:0"]',
-    )
-    if (!statusCard || !gateCard)
-      throw new Error('expected #Status and AND gate')
+    const gateCard = firstNodeEl(container, '[data-category="logic_gate"]')
+    const setCard = firstNodeEl(container, '[data-category="action"]')
+    if (!statusCard) throw new Error('expected #Status card')
+    await clickPort(container, nodeIdOf(gateCard), 'out', 'out')
+    await clickPort(container, nodeIdOf(setCard), 'in', 'gate')
 
     const statusOut = statusCard.querySelector<HTMLButtonElement>(
       '[data-port-side="out"]',
@@ -4068,8 +4132,9 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
       },
     })
 
+    const setActId = nodeIdOf(firstNodeEl(container, '[data-category="action"]'))
     const dataPlusBtn = container.querySelector<HTMLButtonElement>(
-      '.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="r0:act:0"]',
+      `.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="${setActId}"]`,
     )
     if (!dataPlusBtn) {
       throw new Error('expected + button on [#Expenses -> Set #Total] wire')
@@ -4165,8 +4230,9 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
       },
     })
 
+    const loopId = nodeIdOf(firstNodeEl(container, '[data-category="loop"]'))
     const dataPlusBtn = container.querySelector<HTMLButtonElement>(
-      '.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="r0:act:0"][data-to-port="list"]',
+      `.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="${loopId}"][data-to-port="list"]`,
     )
     if (!dataPlusBtn) {
       throw new Error('expected + button on [#Expenses -> For-Each] wire')
@@ -4235,8 +4301,9 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
       },
     })
 
+    const setActId = nodeIdOf(firstNodeEl(container, '[data-category="action"]'))
     const boolPlusBtn = container.querySelector<HTMLButtonElement>(
-      '.flow-edge-insert-btn[data-edge-kind="bool"][data-to-node="r0:act:0"][data-to-port="gate"]',
+      `.flow-edge-insert-btn[data-edge-kind="bool"][data-to-node="${setActId}"][data-to-port="gate"]`,
     )
     if (!boolPlusBtn) {
       throw new Error('expected + button on [Compare -> Set Value:gate] wire')
@@ -4265,7 +4332,7 @@ describe('Adversarial usability v2: bidirectional type-constrained wire insertio
 
     // Splice NOT gate onto boolean wire -> 0 WASM errors and saves cleanly!
     await fireEvent.click(notBtn)
-    expect(container.querySelector('[data-node-id="r0:gate:0"]')).not.toBeNull()
+    expect(container.querySelector('[data-category="logic_gate"]')).not.toBeNull()
     expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
@@ -4320,9 +4387,8 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
     await fireEvent.change(repeatsSelect, { target: { value: 'cron' } })
     const cronInput = within(trigInspector).getByLabelText(/When 1: pattern/i)
     await fireEvent.input(cronInput, { target: { value: '0 9 * * 1-5' } })
-    expect(
-      container.querySelector('[data-node-id="r0:trigger"]')?.textContent ?? '',
-    ).toContain('0 9 * * 1-5')
+    const trigCard = firstNodeEl(container, '[data-category="trigger"]')
+    expect(trigCard.textContent ?? '').toContain('0 9 * * 1-5')
 
     // 3. Add 2 far-left Value blocks (#Status and #Confidence) from the Block Add Bar!
     await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
@@ -4348,30 +4414,46 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
         name: /Insert #Confidence from Page Values/,
       }),
     )
+    const valCards = [
+      ...container.querySelectorAll<HTMLElement>(
+        '[data-category="value_source"]',
+      ),
+    ]
+    const statusValCard = valCards.find((el) =>
+      el.textContent?.includes('#Status'),
+    )
+    const confValCard = valCards.find((el) =>
+      el.textContent?.includes('#Confidence'),
+    )
+    if (!statusValCard || !confValCard)
+      throw new Error('expected #Status and #Confidence value cards')
 
-    // 4. Add Condition 1 (#Status is "Ready") and Condition 2 (#Confidence >= 50 -> auto AND gate)
+    // 4. Add Condition 1 (#Status is "Ready"), Condition 2 (#Confidence >= 50), and explicit AND Logic Gate
     await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
+    const cond1Card = firstNodeEl(container, '[data-category="condition"]')
+    const cond1Id = nodeIdOf(cond1Card)
+    await clickPort(container, nodeIdOf(statusValCard), 'out', 'out')
+    await clickPort(container, cond1Id, 'in', 'left')
+    await fireEvent.click(cond1Card)
     const c1Inspector = screen.getByRole('complementary', {
       name: /Inspector: Condition/,
     })
-    await fireEvent.click(
-      within(c1Inspector).getByRole('button', {
-        name: /Insert #Status from Page Values/,
-      }),
-    )
     await fireEvent.input(within(c1Inspector).getByLabelText('Compare to'), {
       target: { value: 'Ready' },
     })
 
     await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
+    const cond2Card = [
+      ...container.querySelectorAll<HTMLElement>('[data-category="condition"]'),
+    ].find((el) => el.dataset.nodeId !== cond1Id)
+    if (!cond2Card) throw new Error('expected condition 2 card')
+    const cond2Id = nodeIdOf(cond2Card)
+    await clickPort(container, nodeIdOf(confValCard), 'out', 'out')
+    await clickPort(container, cond2Id, 'in', 'left')
+    await fireEvent.click(cond2Card)
     const c2Inspector = screen.getByRole('complementary', {
       name: /Inspector: Condition/,
     })
-    await fireEvent.click(
-      within(c2Inspector).getByRole('button', {
-        name: /Insert #Confidence from Page Values/,
-      }),
-    )
     await fireEvent.change(within(c2Inspector).getByLabelText('Operator'), {
       target: { value: 'gte' },
     })
@@ -4379,14 +4461,25 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
       target: { value: '50' },
     })
 
-    // 5. Add Set Value (#Status = "Reviewed")
-    await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
+    )
+    const gateCard = firstNodeEl(container, '[data-category="logic_gate"]')
+    const gateId = nodeIdOf(gateCard)
+    await clickPort(container, cond1Id, 'out', 'out')
+    await clickPort(container, gateId, 'in', 'in:0')
+    await clickPort(container, cond2Id, 'out', 'out')
+    await clickPort(container, gateId, 'in', 'in:1')
+
+    // 5. Add Set Value (#Status = "Reviewed") via trailing + Add step next to configured Cron Trigger, and wire AND -> Set:gate
+    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
         { name: /Set Value/ },
       ),
     )
+    const setCard = firstNodeEl(container, '[data-category="action"]')
     const setInspector = screen.getByRole('complementary', {
       name: /Inspector: Set Value/,
     })
@@ -4397,6 +4490,8 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
     await fireEvent.input(within(setInspector).getByLabelText('New value'), {
       target: { value: 'Reviewed' },
     })
+    await clickPort(container, gateId, 'out', 'out')
+    await clickPort(container, nodeIdOf(setCard), 'in', 'gate')
 
     // Verify 0 WASM errors and Save!
     expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
@@ -4439,11 +4534,11 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
       reloadedContainer.querySelectorAll('[data-category="action"]'),
     ).toHaveLength(1)
     expect(
-      reloadedContainer.querySelector('[data-node-id="r0:trigger"]')
+      reloadedContainer.querySelector('[data-category="trigger"]')
         ?.textContent ?? '',
     ).toContain('0 9 * * 1-5')
     expect(
-      reloadedContainer.querySelector('[data-node-id="r0:gate:0"]')
+      reloadedContainer.querySelector('[data-category="logic_gate"]')
         ?.textContent ?? '',
     ).toContain('AND')
     // Wires: 1 exec (Trigger -> Set), 3 bool (C1 -> AND, C2 -> AND, AND -> Set:gate), 2 data (#Status -> C1, #Confidence -> C2)
@@ -4499,19 +4594,20 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
       },
     })
 
-    // Wrap existing AND gate (r0:gate:0) in a new outer gate (r0:gate:1) and switch it to OR
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
+    // Splice an outer OR gate onto the existing [AND -> Set:gate] wire!
+    const setActId = nodeIdOf(firstNodeEl(container, '[data-category="action"]'))
+    const boolPlus = container.querySelector<HTMLButtonElement>(
+      `.flow-edge-insert-btn[data-edge-kind="bool"][data-to-node="${setActId}"][data-to-port="gate"]`,
     )
-    const outerGateInspector = screen.getByRole('complementary', {
-      name: /Inspector: Match All \(AND\)/,
-    })
+    if (!boolPlus) throw new Error('expected + on [AND -> Set:gate] wire')
+    await fireEvent.click(boolPlus)
     await fireEvent.click(
-      within(outerGateInspector).getByRole('button', {
-        name: 'Match Any (OR)',
-      }),
+      within(screen.getByRole('dialog', { name: 'Insert step on wire' })).getByRole(
+        'button',
+        { name: /Match Any \(OR\)/ },
+      ),
     )
-    // Add Condition C (#Done is true) wired directly into the OR gate
+    // Add Condition C (#Done is true) wired directly into the OR gate via `Add new condition`
     await fireEvent.click(
       within(
         screen.getByRole('complementary', {
@@ -4523,9 +4619,13 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
       name: /Inspector: Condition/,
     })
     await fireEvent.click(
-      within(c3Inspector).getByRole('button', {
-        name: /Insert #Done from Page Values/,
-      }),
+      within(c3Inspector).getByRole('button', { name: 'Connect a value…' }),
+    )
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
+        'button',
+        { name: /#Done\b/ },
+      ),
     )
 
     expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
@@ -4536,16 +4636,16 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
     const savedNested = onsaveNested.mock.calls[0][0]
     expect(analyzeDraft(savedNested).problems).toEqual([])
     const reloadedNested = roundTripThroughCrdt(savedNested)
-    const restoredNested = decompileRulesToFlow(
+    const restoredNested = hydrateFlowGraph(
       reloadedNested,
       buildPageExpressionValues(null),
     )
-    expect(restoredNested.lanes[0].conditionNodeIds).toHaveLength(3)
-    expect(restoredNested.lanes[0].logicGateNodeIds).toHaveLength(2)
-    expect(compileFlowToRules(restoredNested)).toEqual(savedNested)
+    expect(nodesOfKind(restoredNested, 'condition')).toHaveLength(3)
+    expect(nodesOfKind(restoredNested, 'logic_gate')).toHaveLength(2)
+    expect(compileFlowToRules(restoredNested).rules).toEqual(savedNested.rules)
     unmount()
 
-    // Part 2: NOT(A)
+    // Part 2: NOT(A) via splicing NOT gate onto [Cond -> Set:gate] bool wire
     const baseSingle: RulesDraft = {
       id: 'not-gate-tree',
       name: 'Inverted guard',
@@ -4580,15 +4680,19 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
         oncancel: vi.fn(),
       },
     })
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
+    const notSetId = nodeIdOf(
+      firstNodeEl(notContainer, '[data-category="action"]'),
     )
+    const notPlus = notContainer.querySelector<HTMLButtonElement>(
+      `.flow-edge-insert-btn[data-edge-kind="bool"][data-to-node="${notSetId}"][data-to-port="gate"]`,
+    )
+    if (!notPlus) throw new Error('expected + on [Cond -> Set:gate] wire')
+    await fireEvent.click(notPlus)
     await fireEvent.click(
-      within(
-        screen.getByRole('complementary', {
-          name: /Inspector: Match All \(AND\)/,
-        }),
-      ).getByRole('button', { name: /^NOT$/ }),
+      within(screen.getByRole('dialog', { name: 'Insert step on wire' })).getByRole(
+        'button',
+        { name: /NOT \(Invert\)/ },
+      ),
     )
     expect(notContainer.querySelectorAll('.flow-node.has-error')).toHaveLength(
       0,
@@ -4599,13 +4703,14 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
     expect(onsaveNot).toHaveBeenCalledOnce()
     const savedNot = onsaveNot.mock.calls[0][0]
     expect(analyzeDraft(savedNot).problems).toEqual([])
-    const restoredNot = decompileRulesToFlow(
+    const restoredNot = hydrateFlowGraph(
       roundTripThroughCrdt(savedNot),
       buildPageExpressionValues(null),
     )
-    expect(restoredNot.lanes[0].conditionNodeIds).toHaveLength(1)
-    expect(restoredNot.lanes[0].logicGateNodeIds).toHaveLength(1)
-    expect(restoredNot.nodes['r0:gate:0']).toMatchObject({
+    expect(nodesOfKind(restoredNot, 'condition')).toHaveLength(1)
+    const notGates = nodesOfKind(restoredNot, 'logic_gate')
+    expect(notGates).toHaveLength(1)
+    expect(notGates[0]).toMatchObject({
       kind: 'logic_gate',
       op: 'not',
     })
@@ -4681,9 +4786,10 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
     let g = createEmptyFlowGraph('two-exclusive-branches', 'rules')
     g.name = 'Dual exclusive triggers'
     // Branch 0: #Status changed -> Set #Summary = old(#Status)
+    const trig0Id = firstTriggerId(g)
     g = updateNode(
       g,
-      'r0:trigger',
+      trig0Id,
       (n) =>
         n.kind === 'trigger'
           ? {
@@ -4699,7 +4805,7 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
           : n,
       vals,
     )
-    const set0 = addNodeToLane(g, 0, 'set', { values: vals })
+    const set0 = addNode(g, 'set', { afterNodeId: trig0Id, values: vals })
     if (!set0) throw new Error('set0')
     g = updateNode(
       set0.graph,
@@ -4723,11 +4829,11 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
     )
 
     // Branch 1: #Tasks added -> For-Each entry in added(#Tasks) -> Set entry.checked = true
-    const branch1 = addTriggerBranch(g, vals)
-    if (!branch1) throw new Error('branch1')
+    const trig1 = addNode(g, 'trigger', { values: vals })
+    if (!trig1) throw new Error('trig1')
     g = updateNode(
-      branch1.graph,
-      branch1.triggerNodeId,
+      trig1.graph,
+      trig1.nodeId,
       (n) =>
         n.kind === 'trigger'
           ? {
@@ -4743,7 +4849,10 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
           : n,
       vals,
     )
-    const loop1 = addNodeToLane(g, 1, 'for_each', { values: vals })
+    const loop1 = addNode(g, 'for_each', {
+      afterNodeId: trig1.nodeId,
+      values: vals,
+    })
     if (!loop1) throw new Error('loop1')
     g = updateNode(
       loop1.graph,
@@ -4765,7 +4874,7 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
           : n,
       vals,
     )
-    const body1 = addNodeToLane(g, 1, 'set', {
+    const body1 = addNode(g, 'set', {
       parentLoopId: loop1.nodeId,
       values: vals,
     })
@@ -4799,10 +4908,7 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
     })
 
     // Branch 0 Set sees old(#Status) in Trigger Outputs
-    const act0 = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    if (!act0) throw new Error('expected r0:act:0')
+    const act0 = firstNodeEl(container, `[data-node-id="${set0.nodeId}"]`)
     await fireEvent.click(act0)
     expect(
       within(
@@ -4813,10 +4919,7 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
     ).toBeInTheDocument()
 
     // Branch 1 For-Each sees added(#Checklist: Tasks) in Trigger Outputs
-    const act1 = container.querySelector<HTMLElement>(
-      '[data-node-id="r1:act:0"]',
-    )
-    if (!act1) throw new Error('expected r1:act:0')
+    const act1 = firstNodeEl(container, `[data-node-id="${loop1.nodeId}"]`)
     await fireEvent.click(act1)
     expect(
       within(
@@ -4868,15 +4971,19 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
       },
     })
 
-    const setCard = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    if (!setCard) throw new Error('expected r0:act:0')
+    const setCard = firstNodeEl(container, '[data-category="action"]')
+    const setId = nodeIdOf(setCard)
+    const trig1Id = nodeIdOf(firstNodeEl(container, '[data-category="trigger"]'))
     expect(setCard).not.toHaveClass('has-error')
 
     // 1. Add a 2nd standalone Trigger via + Trigger in bottom bar, configure it to watch #Confidence,
     //    and wire its Run port onto Branch 0's Set Value Run port -> creates a shared converging branch!
     await fireEvent.click(screen.getByRole('button', { name: 'Add Trigger' }))
+    const trig2Card = [
+      ...container.querySelectorAll<HTMLElement>('[data-category="trigger"]'),
+    ].find((el) => el.dataset.nodeId !== trig1Id)
+    if (!trig2Card) throw new Error('expected 2nd trigger card')
+    const trig2Id = nodeIdOf(trig2Card)
     const trig2Inspector = screen.getByRole('complementary', {
       name: /Inspector: Trigger/,
     })
@@ -4885,23 +4992,11 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
     )
     await pickValueInTreeDialog(screen.getByRole('dialog'), 'Confidence')
 
-    const trig2OutPort = container.querySelector<HTMLButtonElement>(
-      '[data-port-node-id="r1:trigger"][data-port-id="exec"]',
-    )
-    const setExecInPort = container.querySelector<HTMLButtonElement>(
-      '[data-port-node-id="r0:act:0"][data-port-id="exec"]',
-    )
-    if (!trig2OutPort || !setExecInPort) {
-      throw new Error('expected trigger exec out & set exec in ports')
-    }
-    await fireEvent.click(trig2OutPort)
-    await fireEvent.click(setExecInPort)
+    await clickPort(container, trig2Id, 'out', 'exec')
+    await clickPort(container, setId, 'in', 'exec')
 
     // 2. Live node error flags Set Value IMMEDIATELY without crashing or erasing old(#Status)!
-    const setCardAfter = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    if (!setCardAfter) throw new Error('expected r0:act:0 after merge')
+    const setCardAfter = firstNodeEl(container, `[data-node-id="${setId}"]`)
     expect(setCardAfter).toHaveClass('has-error')
     expect(setCardAfter.textContent ?? '').toContain('old(#Status)')
 
@@ -4932,16 +5027,16 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
       within(setInspector).queryByRole('button', { name: /Insert edited\(/ }),
     ).toBeNull()
 
-    // 4. Disconnect the old(#Status) -> Set wire (pins old(#Status) card), then try to reconnect via ports -> REFUSED!
+    // 4. Disconnect the old(#Status) -> Set wire (preserves old(#Status) card), then try to reconnect via ports -> REFUSED!
     const oldValCard = [
       ...container.querySelectorAll<HTMLElement>(
         '[data-category="value_source"]',
       ),
     ].find((el) => el.textContent?.includes('old(#Status)'))
     if (!oldValCard) throw new Error('expected old(#Status) value source card')
-    const oldValId = oldValCard.getAttribute('data-node-id') ?? ''
+    const oldValId = nodeIdOf(oldValCard)
     const disconnectBtn = container.querySelector<HTMLButtonElement>(
-      `[data-disconnect-edge-id*="data:${oldValId}:out->r0:act:0:value"]`,
+      `[data-disconnect-edge-id*="data:${oldValId}:out->${setId}:value"]`,
     )
     if (!disconnectBtn)
       throw new Error('expected disconnect button on old(#Status) wire')
@@ -4951,7 +5046,7 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
       `[data-port-node-id="${CSS.escape(oldValId)}"][data-port-side="out"]`,
     )
     const setValInPort = container.querySelector<HTMLButtonElement>(
-      '[data-port-node-id="r0:act:0"][data-port-id="value"]',
+      `[data-port-node-id="${CSS.escape(setId)}"][data-port-id="value"]`,
     )
     if (!oldOutPort || !setValInPort)
       throw new Error('expected ports after disconnect')
@@ -4962,16 +5057,21 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
     expect(wireNotice?.textContent ?? '').toMatch(/single trigger/i)
     expect(
       container.querySelector(
-        `[data-edge-id*="data:${oldValId}:out->r0:act:0:value"]`,
+        `[data-edge-id*="data:${oldValId}:out->${setId}:value"]`,
       ),
     ).toBeNull()
 
-    // 4b. Attempting to bridge old(#Status) -> AND gate on a shared branch MUST ALSO be refused (never bypasses FR-AUTO-236!)
+    // 4b. Attempting to bridge old(#Status) -> AND gate wired to shared branch MUST ALSO be refused (never bypasses FR-AUTO-236!)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
     )
+    const gateCard = firstNodeEl(container, '[data-category="logic_gate"]')
+    const gateId = nodeIdOf(gateCard)
+    await clickPort(container, gateId, 'out', 'out')
+    await clickPort(container, setId, 'in', 'gate')
+
     const sharedGateIn = container.querySelector<HTMLButtonElement>(
-      '[data-port-node-id="r0:gate:0"][data-port-id="in:add"]',
+      `[data-port-node-id="${CSS.escape(gateId)}"][data-port-id="in:add"]`,
     )
     const oldOutForGate = container.querySelector<HTMLButtonElement>(
       `[data-port-node-id="${CSS.escape(oldValId)}"][data-port-side="out"]`,
@@ -4990,28 +5090,20 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
       container.querySelector('.flow-wire-notice')?.textContent ?? '',
     ).toMatch(/single trigger/i)
     // Remove the temporary empty gate before testing recovery
-    const gateCard = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:gate:0"]',
+    await fireEvent.click(
+      within(gateCard).getByRole('button', { name: /Remove/ }),
     )
-    if (gateCard) {
-      await fireEvent.click(
-        within(gateCard).getByRole('button', { name: /Remove/ }),
-      )
-    }
 
     // 5. Removing the 2nd converging trigger restores exclusive branch scope so old(#Status) wires & saves cleanly!
-    const trig2Card = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:trigger:1"]',
-    )
-    if (!trig2Card) throw new Error('expected converging trigger r0:trigger:1')
+    const trig2ToRemove = firstNodeEl(container, `[data-node-id="${trig2Id}"]`)
     await fireEvent.click(
-      within(trig2Card).getByRole('button', { name: /Remove/ }),
+      within(trig2ToRemove).getByRole('button', { name: /Remove/ }),
     )
     const oldOutAfter = container.querySelector<HTMLButtonElement>(
       `[data-port-node-id="${CSS.escape(oldValId)}"][data-port-side="out"]`,
     )
     const setValAfter = container.querySelector<HTMLButtonElement>(
-      '[data-port-node-id="r0:act:0"][data-port-id="value"]',
+      `[data-port-node-id="${CSS.escape(setId)}"][data-port-id="value"]`,
     )
     if (!oldOutAfter || !setValAfter)
       throw new Error('expected ports after removing 2nd trigger')
@@ -5045,12 +5137,12 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
       ],
     }
     expect(analyzeDraft(sameValueMultiEvent).problems).toEqual([])
-    const reloadedSameVal = decompileRulesToFlow(
+    const reloadedSameVal = hydrateFlowGraph(
       roundTripThroughCrdt(sameValueMultiEvent),
       buildPageExpressionValues(null),
     )
     expect(
-      reloadedSameVal.lanes[0].triggerNodeIds,
+      nodesOfKind(reloadedSameVal, 'trigger'),
       'Two events watching the SAME value belong on one exclusive Trigger so added(#Tasks) stays valid across reload!',
     ).toHaveLength(1)
   })
@@ -5088,12 +5180,13 @@ describe('Adversarial usability v2: Calm New-Automation Onboarding (FR-AUTO-234)
     expect(
       screen.getByRole('complementary', { name: /Inspector: Trigger/ }),
     ).toBeInTheDocument()
-    // 2. ZERO red error badges or .has-error classes on mount!
+    // 2. ZERO red error badges or .has-error classes on mount; empty trigger hides `+ Add step`!
     expect(container.querySelectorAll('.has-error')).toHaveLength(0)
     expect(container.querySelectorAll('.flow-status-badge.error')).toHaveLength(
       0,
     )
     expect(screen.queryByRole('alert')).toBeNull()
+    expect(container.querySelectorAll('.flow-add-step-btn')).toHaveLength(0)
 
     // 3. Adding an unconfigured Set Value before Save stays calm (0 .has-error badges)!
     await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
@@ -5108,10 +5201,15 @@ describe('Adversarial usability v2: Calm New-Automation Onboarding (FR-AUTO-234)
       'Adding an unconfigured Set Value on a brand-new flow before clicking Save must stay calm (0 .has-error badges)!',
     ).toHaveLength(0)
 
-    // 4. Configure a valid Name AND a valid Set Value (#Summary = "Hi"), STILL WITHOUT picking a trigger!
+    // 4. Configure a valid Name AND a valid Set Value (#Summary = "Hi"), wire Trigger -> Set, STILL WITHOUT picking a trigger event!
+    const trigEl = firstNodeEl(container, '[data-category="trigger"]')
+    const setEl = firstNodeEl(container, '[data-category="action"]')
+    await clickPort(container, nodeIdOf(trigEl), 'out', 'exec')
+    await clickPort(container, nodeIdOf(setEl), 'in', 'exec')
     await fireEvent.input(screen.getByLabelText('Name'), {
       target: { value: 'Forgot trigger' },
     })
+    await fireEvent.click(setEl)
     const setInspector = screen.getByRole('complementary', {
       name: /Inspector: Set Value/,
     })
@@ -5133,7 +5231,7 @@ describe('Adversarial usability v2: Calm New-Automation Onboarding (FR-AUTO-234)
     ).not.toHaveBeenCalled()
     const alert = screen.getByRole('alert')
     expect(alert.textContent ?? '').toMatch(/trigger|event|schedule/i)
-    expect(container.querySelector('[data-node-id="r0:trigger"]')).toHaveClass(
+    expect(container.querySelector('[data-category="trigger"]')).toHaveClass(
       'has-error',
     )
     unmount()
@@ -5161,7 +5259,7 @@ describe('Adversarial usability v2: Calm New-Automation Onboarding (FR-AUTO-234)
       },
     })
 
-    // Pick a trigger (#Status changed), add Set #Progress (integer), and bind incompatible string #Status!
+    // Pick a trigger (#Status changed), add Set #Progress (integer) via trailing + Add step, and bind incompatible string #Status!
     const trigInspector = screen.getByRole('complementary', {
       name: /Inspector: Trigger/,
     })
@@ -5170,7 +5268,8 @@ describe('Adversarial usability v2: Calm New-Automation Onboarding (FR-AUTO-234)
     )
     await pickValueInTreeDialog(screen.getByRole('dialog'), 'Status')
 
-    await fireEvent.click(screen.getByRole('button', { name: 'Add Action' }))
+    // Once trigger has an event, trailing `+ Add step` appears and wires Trigger -> Set!
+    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
         'button',
@@ -5191,8 +5290,671 @@ describe('Adversarial usability v2: Calm New-Automation Onboarding (FR-AUTO-234)
     )
 
     // Real semantic type mismatch MUST surface immediately without waiting for Save!
-    expect(container.querySelector('[data-node-id="r0:act:0"]')).toHaveClass(
+    expect(container.querySelector('[data-category="action"]')).toHaveClass(
       'has-error',
     )
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 8. DR-0077 GRAPH-FIRST UX, PULL-TO-SPAWN, 20PX SNAP, SHORTCUTS & PLUGINS
+// ---------------------------------------------------------------------------
+
+describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, shortcuts, plugins & zero redundancy', () => {
+  it('8a. Non-moving canvas: adding cards, configuring triggers, connecting/disconnecting wires, and rebinding Value blocks cause 0px shift on existing cards and preserve immutable IDs & wires', async () => {
+    const initial: RulesDraft = {
+      id: 'dr0077-non-moving',
+      name: 'Stable canvas',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [
+            `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/> == &quot;Open&quot;</expression>`,
+          ],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_SUMMARY },
+              value: '<expression v="1">&quot;Ready&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    const trig = firstNodeEl(container, '[data-category="trigger"]')
+    const val = firstNodeEl(container, '[data-category="value_source"]')
+    const cond = firstNodeEl(container, '[data-category="condition"]')
+    const set = firstNodeEl(container, '[data-category="action"]')
+
+    const snapshot = () => ({
+      trigId: nodeIdOf(trig),
+      trigPos: [trig.style.left, trig.style.top],
+      valId: nodeIdOf(val),
+      valPos: [val.style.left, val.style.top],
+      condId: nodeIdOf(cond),
+      condPos: [cond.style.left, cond.style.top],
+      setId: nodeIdOf(set),
+      setPos: [set.style.left, set.style.top],
+    })
+    const before = snapshot()
+
+    // 1. Adding a Logic Gate and a second Trigger causes 0px shift on all existing cards
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
+    )
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Trigger' }))
+    expect(snapshot()).toEqual(before)
+
+    // 2. Rebinding ValueSource from #Status to #Title keeps immutable ID, exact pos, and its wire to Condition!
+    await fireEvent.click(val)
+    const valInspector = screen.getByRole('complementary', {
+      name: /Inspector:/,
+    })
+    await fireEvent.click(
+      within(valInspector).getByRole('button', {
+        name: /Insert #Title from Page Values/,
+      }),
+    )
+    expect(snapshot()).toEqual(before)
+    expect(
+      container.querySelector(
+        `[data-edge-id*="data:${before.valId}:out->${before.condId}:left"]`,
+      ),
+    ).not.toBeNull()
+    expect(val.textContent ?? '').toContain('#Title')
+  })
+
+  it('8b. Splicing + on a wire preserves ALL unrelated triggers, gates, edges, and coordinates, and compiles cleanly through real WASM', async () => {
+    const initial: RulesDraft = {
+      id: 'dr0077-splice-preserve',
+      name: 'Splice without cascade',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_TITLE },
+              value: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/></expression>`,
+            },
+          ],
+        },
+      ],
+    }
+
+    const onsave = vi.fn((_d: RulesDraft) => true)
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Add unrelated Trigger 2 and Match All gate on the canvas
+    const trig1 = firstNodeEl(container, '[data-category="trigger"]')
+    const setCard = firstNodeEl(container, '[data-category="action"]')
+    const valCard = firstNodeEl(container, '[data-category="value_source"]')
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Trigger' }))
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
+    )
+    const trig2 = [
+      ...container.querySelectorAll<HTMLElement>('[data-category="trigger"]'),
+    ].find((el) => el.dataset.nodeId !== nodeIdOf(trig1))
+    const gate = firstNodeEl(container, '[data-category="logic_gate"]')
+    if (!trig2) throw new Error('expected unrelated trigger 2')
+
+    const posBefore = {
+      trig1: [trig1.style.left, trig1.style.top],
+      trig2: [trig2.style.left, trig2.style.top],
+      gate: [gate.style.left, gate.style.top],
+      val: [valCard.style.left, valCard.style.top],
+      set: [setCard.style.left, setCard.style.top],
+    }
+    const execEdgeBefore = container.querySelector(
+      `[data-edge-id*="exec:${nodeIdOf(trig1)}:exec->${nodeIdOf(setCard)}:exec"]`,
+    )
+    expect(execEdgeBefore).not.toBeNull()
+
+    // Splice Trim spaces onto [#Status -> Set:value]
+    const dataPlus = container.querySelector<HTMLButtonElement>(
+      `.flow-edge-insert-btn[data-edge-kind="data"][data-to-node="${nodeIdOf(setCard)}"]`,
+    )
+    if (!dataPlus) throw new Error('expected + on data wire')
+    await fireEvent.click(dataPlus)
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Insert step on wire' })).getByRole(
+        'button',
+        { name: /Trim spaces/i },
+      ),
+    )
+
+    // Unrelated cards kept exact coordinates and Trigger 1 -> Set exec wire survived untouched!
+    expect([trig1.style.left, trig1.style.top]).toEqual(posBefore.trig1)
+    expect([trig2.style.left, trig2.style.top]).toEqual(posBefore.trig2)
+    expect([gate.style.left, gate.style.top]).toEqual(posBefore.gate)
+    expect([valCard.style.left, valCard.style.top]).toEqual(posBefore.val)
+    expect([setCard.style.left, setCard.style.top]).toEqual(posBefore.set)
+    expect(
+      container.querySelector(
+        `[data-edge-id*="exec:${nodeIdOf(trig1)}:exec->${nodeIdOf(setCard)}:exec"]`,
+      ),
+    ).not.toBeNull()
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsave).toHaveBeenCalledOnce()
+    expect(analyzeDraft(onsave.mock.calls[0][0]).problems).toEqual([])
+  })
+
+  it('8c. Empty unconfigured Trigger hides + Add step; configuring an event reveals it immediately', async () => {
+    const blank: RulesDraft = {
+      id: 'dr0077-empty-trigger-add-step',
+      name: 'Empty trigger hide',
+      enabled: true,
+      rules: [{ on: '', if: [], actions: [] }],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: blank,
+        page: DOC,
+        pageTitle: 'QA',
+        creating: true,
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    expect(container.querySelectorAll('.flow-add-step-btn')).toHaveLength(0)
+
+    const trigInspector = screen.getByRole('complementary', {
+      name: /Inspector: Trigger/,
+    })
+    await fireEvent.click(
+      within(trigInspector).getByRole('button', { name: /Watch a value/ }),
+    )
+    await pickValueInTreeDialog(screen.getByRole('dialog'), 'Status')
+
+    expect(container.querySelectorAll('.flow-add-step-btn')).toHaveLength(1)
+  })
+
+  it('8d. Condition inspector omits Available Data; pulling out from Condition Input opens Connect a value, spawns ValueSource + wire, and enforces FR-AUTO-236 shared-branch gating', async () => {
+    const initial: RulesDraft = {
+      id: 'dr0077-pull-spawn',
+      name: 'Pull to spawn',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_SUMMARY },
+              value: '<expression v="1">&quot;Done&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
+    const condCard = firstNodeEl(container, '[data-category="condition"]')
+    const condId = nodeIdOf(condCard)
+    const setCard = firstNodeEl(container, '[data-category="action"]')
+    const condInspector = screen.getByRole('complementary', {
+      name: /Inspector: Condition/,
+    })
+    // Condition inspector MUST omit Available Data
+    expect(within(condInspector).queryByText('Available Data')).toBeNull()
+
+    // Wire Condition -> Set:gate so Trigger Outputs scope applies
+    await clickPort(container, condId, 'out', 'out')
+    await clickPort(container, nodeIdOf(setCard), 'in', 'gate')
+
+    // Pull out from Condition Input (`left`) onto empty canvas space -> opens searchable Connect a value dialog!
+    const surface = firstNodeEl(container, '.flow-canvas-surface')
+    const leftPort = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${condId}"][data-port-side="in"][data-port-id="left"]`,
+    )
+    if (!leftPort) throw new Error('expected Condition left input port')
+    await fireEvent.pointerDown(leftPort, {
+      button: 0,
+      pointerId: 31,
+      clientX: 320,
+      clientY: 220,
+    })
+    await fireEvent.pointerMove(surface, {
+      pointerId: 31,
+      clientX: 160,
+      clientY: 220,
+    })
+    await fireEvent.pointerUp(surface, {
+      pointerId: 31,
+      clientX: 160,
+      clientY: 220,
+    })
+
+    const dialog = screen.getByRole('dialog', { name: 'Connect a value' })
+    expect(
+      within(dialog).getByRole('button', { name: /old\(#Status\)/ }),
+    ).toBeInTheDocument()
+    const search = within(dialog).getByRole('searchbox', {
+      name: 'Search values to connect',
+    })
+    await fireEvent.input(search, { target: { value: 'Status' } })
+    await fireEvent.click(
+      within(dialog).getByRole('button', {
+        name: /#Status text Triggered value/,
+      }),
+    )
+
+    // ValueSource card spawned and wired to Condition:left!
+    expect(
+      container.querySelectorAll('[data-category="value_source"]'),
+    ).toHaveLength(1)
+    expect(
+      container.querySelector(
+        `[data-edge-id*="->${condId}:left"]`,
+      ),
+    ).not.toBeNull()
+
+    // Add converging 2nd Trigger -> shared trigger branch hides old(#Status) inside Connect a value!
+    const trig1 = firstNodeEl(container, '[data-category="trigger"]')
+    await fireEvent.click(trig1)
+    await fireEvent.click(
+      screen.getByRole('button', { name: /Add converging trigger/i }),
+    )
+    await fireEvent.click(condCard)
+    const condInspectorShared = screen.getByRole('complementary', {
+      name: /Inspector: Condition/,
+    })
+    await fireEvent.click(
+      within(condInspectorShared).getByRole('button', {
+        name: /Connect a value to Compare to/,
+      }),
+    )
+    const sharedPicker = screen.getByRole('dialog', {
+      name: 'Connect a value',
+    })
+    expect(
+      within(sharedPicker).queryByRole('button', { name: /old\(#Status\)/ }),
+    ).toBeNull()
+  })
+
+  it('8e. 20px magnetic grid snap on drag + Alt key bypasses snap', async () => {
+    const initial: RulesDraft = {
+      id: 'dr0077-snap',
+      name: 'Grid snap',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_SUMMARY },
+              value: '<expression v="1">&quot;Ok&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    const trig = firstNodeEl(container, '[data-category="trigger"]')
+    const header = firstNodeEl(trig, '.flow-node-header')
+    const surface = firstNodeEl(container, '.flow-canvas-surface')
+
+    // 1. Default drag snaps to 20px grid
+    await fireEvent.pointerDown(header, {
+      button: 0,
+      pointerId: 40,
+      clientX: 100,
+      clientY: 100,
+    })
+    await fireEvent.pointerMove(surface, {
+      pointerId: 40,
+      clientX: 133,
+      clientY: 127,
+    })
+    await fireEvent.pointerUp(surface, {
+      pointerId: 40,
+      clientX: 133,
+      clientY: 127,
+    })
+    const snappedX = Number.parseFloat(trig.style.left)
+    const snappedY = Number.parseFloat(trig.style.top)
+    expect(Math.abs(snappedX % 20)).toBe(0)
+    expect(Math.abs(snappedY % 20)).toBe(0)
+
+    // 2. Drag holding Alt bypasses 20px snap!
+    await fireEvent.pointerDown(header, {
+      button: 0,
+      pointerId: 41,
+      clientX: 100,
+      clientY: 100,
+      altKey: true,
+    })
+    await fireEvent.pointerMove(surface, {
+      pointerId: 41,
+      clientX: 113,
+      clientY: 109,
+      altKey: true,
+    })
+    await fireEvent.pointerUp(surface, {
+      pointerId: 41,
+      clientX: 113,
+      clientY: 109,
+      altKey: true,
+    })
+    const freeX = Number.parseFloat(trig.style.left)
+    const freeY = Number.parseFloat(trig.style.top)
+    expect(freeX % 20).not.toBe(0)
+    expect(freeY % 20).not.toBe(0)
+  })
+
+  it('8f. Canvas single-key shortcuts (1-8, T, +, -, 0, Delete) work on canvas and are strictly ignored inside inputs', async () => {
+    const initial: RulesDraft = {
+      id: 'dr0077-shortcuts',
+      name: 'Shortcuts',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [],
+        },
+      ],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Typing `1`/`2`/`3` inside Name input MUST NOT add blocks!
+    const nameInput = screen.getByLabelText('Name')
+    nameInput.focus()
+    await fireEvent.keyDown(nameInput, { key: '1' })
+    await fireEvent.keyDown(nameInput, { key: '2' })
+    await fireEvent.keyDown(nameInput, { key: '3' })
+    expect(container.querySelectorAll('[data-category="trigger"]')).toHaveLength(1)
+    expect(
+      container.querySelectorAll('[data-category="value_source"]'),
+    ).toHaveLength(0)
+    expect(
+      container.querySelectorAll('[data-category="condition"]'),
+    ).toHaveLength(0)
+
+    // On canvas: `2` adds Value, `3` adds Condition, `Delete` removes selected Condition, `-`/`0` zoom & reset!
+    nameInput.blur()
+    const surface = firstNodeEl(container, '.flow-canvas-surface')
+    surface.focus()
+    await fireEvent.keyDown(document, { key: '2' })
+    expect(
+      container.querySelectorAll('[data-category="value_source"]'),
+    ).toHaveLength(1)
+    await fireEvent.keyDown(document, { key: '3' })
+    expect(
+      container.querySelectorAll('[data-category="condition"]'),
+    ).toHaveLength(1)
+    await fireEvent.keyDown(document, { key: 'Delete' })
+    expect(
+      container.querySelectorAll('[data-category="condition"]'),
+    ).toHaveLength(0)
+    await fireEvent.keyDown(document, { key: '-' })
+    expect(
+      container.querySelector('.flow-zoom-readout')?.textContent?.trim(),
+    ).not.toBe('100%')
+    await fireEvent.keyDown(document, { key: '0' })
+    expect(
+      container.querySelector('.flow-zoom-readout')?.textContent?.trim(),
+    ).toBe('100%')
+  })
+
+  it('8g. First-class Plugins: + Plugin (8) adds Plugin Query (record field extraction + wired arg) and Plugin Call on a scheduled flow, compiles cleanly through real WASM, and round-trips through WasmCrdtDocument', async () => {
+    const queryAndCmdCatalog: PluginCatalog = {
+      plugins: [
+        ...TEST_PLUGIN_CATALOG.plugins,
+        {
+          alias: 'weather',
+          name: 'Weather',
+          functions: [
+            {
+              name: 'current',
+              wit_name: 'current',
+              kind: 'query',
+              about: 'Fetch current city weather',
+              params: [{ name: 'city', type: { type: 'string' } }],
+              returns: {
+                type: 'record',
+                fields: {
+                  summary: { type: 'string' },
+                  temp: { type: 'float' },
+                },
+              },
+              fields: {
+                summary: 'Short forecast text',
+                temp: 'Temperature in Celsius',
+              },
+            },
+          ],
+        },
+      ],
+    }
+    pluginCatalogState.catalog = queryAndCmdCatalog
+    setPluginCatalog(JSON.stringify(queryAndCmdCatalog))
+
+    const scheduled: RulesDraft = {
+      id: 'dr0077-plugins',
+      name: 'Morning weather dispatch',
+      enabled: true,
+      rules: [
+        {
+          on: '<expression v="1">every(time.day)</expression>',
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_SUMMARY },
+              value: '<expression v="1">&quot;Pending&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const onsave = vi.fn((_d: RulesDraft) => true)
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: scheduled,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        oncancel: vi.fn(),
+      },
+    })
+
+    // 1. Add Plugin Query via `+ Plugin` bottom bar button!
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Plugin' }))
+    const pluginDialog = screen.getByRole('dialog', { name: 'Add step' })
+    expect(
+      within(pluginDialog).getByRole('button', { name: /Plugin Query/ }),
+    ).toBeInTheDocument()
+    expect(
+      within(pluginDialog).getByRole('button', { name: /Plugin Call/ }),
+    ).toBeInTheDocument()
+    await fireEvent.click(
+      within(pluginDialog).getByRole('button', { name: /Plugin Query/ }),
+    )
+
+    const pqCard = firstNodeEl(container, '[data-category="plugin"]')
+    const pqId = nodeIdOf(pqCard)
+    const pqInspector = screen.getByRole('complementary', {
+      name: /Inspector: weather\.current/,
+    })
+    expect(pqInspector.textContent ?? '').toContain(
+      'Fetch current city weather',
+    )
+    // Wire `#Title` as city arg via Data Pill, and extract `summary` field!
+    await fireEvent.click(
+      within(pqInspector).getByRole('button', {
+        name: /Insert #Title from Page Values/,
+      }),
+    )
+    await fireEvent.change(
+      within(pqInspector).getByLabelText('Field (optional)'),
+      { target: { value: 'summary' } },
+    )
+    expect(pqInspector.textContent ?? '').toContain('Short forecast text')
+
+    // Wire Plugin Query output -> Set #Summary:value
+    const setCard = firstNodeEl(container, '[data-category="action"]')
+    const setId = nodeIdOf(setCard)
+    await clickPort(container, pqId, 'out', 'out')
+    await clickPort(container, setId, 'in', 'value')
+
+    // 2. Also add a Plugin Call after Set Value via trailing `+ Add step` -> Plugin Call
+    await fireEvent.click(screen.getByRole('button', { name: 'Add step' }))
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Plugin Call/ },
+      ),
+    )
+    const callInspector = screen.getByRole('complementary', {
+      name: /Inspector: Plugin Call/,
+    })
+    await fireEvent.input(
+      within(callInspector).getByRole('textbox', { name: /channel/ }),
+      { target: { value: '#ops' } },
+    )
+    await fireEvent.input(
+      within(callInspector).getByRole('textbox', { name: /message/ }),
+      { target: { value: 'Forecast updated' } },
+    )
+
+    // 3. Compiles cleanly through real Rust WASM (0 errors) and round-trips through WasmCrdtDocument!
+    expect(container.querySelectorAll('.flow-node.has-error')).toHaveLength(0)
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsave).toHaveBeenCalledOnce()
+    const saved = onsave.mock.calls[0][0]
+    expect(analyzeDraft(saved).problems).toEqual([])
+    expect(saved.rules[0].actions[0]).toMatchObject({
+      kind: 'set',
+      value: expect.stringContaining('weather.current('),
+    })
+    expect(saved.rules[0].actions[0]).toMatchObject({
+      value: expect.stringContaining('.summary'),
+    })
+    expect(saved.rules[0].actions[1]).toMatchObject({
+      kind: 'call',
+      value: expect.stringContaining('slack.post('),
+    })
+    const reloaded = roundTripThroughCrdt(saved)
+    expect(reloaded.rules[0].actions).toEqual(saved.rules[0].actions)
+  })
+
+  it('8h. Zero redundant Tidy layout button: strictly 1 Tidy layout button exists in the entire Flow Editor DOM', () => {
+    const initial: RulesDraft = {
+      id: 'dr0077-single-tidy',
+      name: 'Single Tidy check',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [],
+        },
+      ],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    expect(
+      container.querySelectorAll('button[aria-label="Tidy layout"]'),
+    ).toHaveLength(1)
+    expect(
+      container.querySelectorAll('.flow-topbar button[aria-label="Tidy layout"]'),
+    ).toHaveLength(0)
   })
 })

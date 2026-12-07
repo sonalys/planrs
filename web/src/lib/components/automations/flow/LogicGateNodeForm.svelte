@@ -12,6 +12,7 @@
   import {
     canConnectPorts,
     type FlowGraph,
+    incomingBoolEdges,
     type LogicGateNode,
     type LogicGateOp,
     nodeSummary,
@@ -24,7 +25,7 @@
     catalog: PluginCatalog | null
     disabled?: boolean
     onsetop: (op: LogicGateOp) => void
-    onconnectinput: (fromNodeId: string) => void
+    onconnectinput: (fromNodeId: string, toPortId: string) => void
     ondisconnect: (edgeId: string) => void
     onaddcondition?: () => void
     onselectnode?: (nodeId: string) => void
@@ -46,21 +47,30 @@
   const uid = $props.id()
   let addChoice = $state('')
 
-  const incomingEdges = $derived(
-    graph.edges.filter((e) => e.kind === 'bool' && e.toNodeId === node.id),
-  )
+  const incomingEdges = $derived(incomingBoolEdges(graph, node.id))
 
-  const targetPortForAdd = $derived(node.op === 'not' ? 'in:0' : 'in:add')
+  const targetPortForAdd = $derived.by(() => {
+    if (node.op === 'not') return 'in:0'
+    const occupied = new Set(incomingEdges.map((e) => e.toPortId))
+    for (let i = 0; i < Math.max(2, node.inputCount); i += 1) {
+      if (!occupied.has(`in:${i}`)) return `in:${i}`
+    }
+    return 'in:add'
+  })
 
   const availableInputs = $derived.by(() => {
-    const lane = graph.lanes[node.laneIndex]
-    if (!lane) return []
-    const candidates = [...lane.conditionNodeIds, ...lane.logicGateNodeIds]
+    const candidates = Object.values(graph.nodes).filter(
+      (n) =>
+        !n.parentLoopId &&
+        n.id !== node.id &&
+        (n.kind === 'condition' || n.kind === 'logic_gate'),
+    )
     return candidates
-      .filter((candId) => {
+      .filter((cand) => {
+        if (incomingEdges.some((e) => e.fromNodeId === cand.id)) return false
         const check = canConnectPorts(
           graph,
-          candId,
+          cand.id,
           'out',
           node.id,
           targetPortForAdd,
@@ -69,18 +79,15 @@
         )
         return check.ok
       })
-      .map((candId) => {
-        const n = graph.nodes[candId]
-        return {
-          id: candId,
-          label: n ? nodeSummary(n, values, graph) : candId,
-        }
-      })
+      .map((cand) => ({
+        id: cand.id,
+        label: nodeSummary(cand, values, graph),
+      }))
   })
 
   function handleConnectChoice(): void {
     if (!addChoice) return
-    onconnectinput(addChoice)
+    onconnectinput(addChoice, targetPortForAdd)
     addChoice = ''
   }
 </script>
@@ -133,31 +140,30 @@
 
   <div class="flow-inspector-section">
     <span class="flow-inspector-label">
-      Connected Inputs ({node.inputs.length}{#if node.op === 'not'}/1{/if})
+      Connected Inputs ({incomingEdges.length}{#if node.op === 'not'}/1{/if})
     </span>
-    {#if node.inputs.length === 0}
+    {#if incomingEdges.length === 0}
       <p class="muted small" style="margin: 0;">
         No boolean inputs connected yet. Drag from a Condition output dot or connect one below.
       </p>
     {:else}
       <ul class="flow-wire-list" aria-label="Connected logic gate inputs">
-        {#each node.inputs as inputId, idx (inputId)}
-          {@const source = graph.nodes[inputId]}
-          {@const edge = incomingEdges.find((e) => e.fromNodeId === inputId)}
+        {#each incomingEdges as edge, idx (edge.id)}
+          {@const source = graph.nodes[edge.fromNodeId]}
           <li class="flow-wire-item">
             <button
               type="button"
               class="flow-wire-target-btn"
-              onclick={() => onselectnode?.(inputId)}
+              onclick={() => onselectnode?.(edge.fromNodeId)}
             >
               <span class="flow-type-badge">In {idx + 1}</span>
-              <span>{source ? nodeSummary(source, values, graph) : inputId}</span>
+              <span>{source ? nodeSummary(source, values, graph) : edge.fromNodeId}</span>
             </button>
-            {#if !disabled && edge?.disconnectable}
+            {#if !disabled}
               <button
                 type="button"
                 class="flow-node-action-btn danger"
-                aria-label={`Disconnect input ${idx + 1}: ${source ? nodeSummary(source, values, graph) : inputId}`}
+                aria-label={`Disconnect input ${idx + 1}: ${source ? nodeSummary(source, values, graph) : edge.fromNodeId}`}
                 title="Disconnect input"
                 onclick={() => ondisconnect(edge.id)}
               >
@@ -169,7 +175,7 @@
       </ul>
     {/if}
 
-    {#if !disabled && (node.op !== 'not' || node.inputs.length === 0)}
+    {#if !disabled && (node.op !== 'not' || incomingEdges.length === 0)}
       {#if availableInputs.length > 0}
         <div class="flow-field">
           <label for={`${uid}-gate-connect`}>Connect condition or gate</label>

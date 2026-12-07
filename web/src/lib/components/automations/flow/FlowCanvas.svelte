@@ -1,15 +1,18 @@
 <!--
   @component
-  Postman Flows-style interactive pan/zoom Visual Automation Flow Canvas v2
-  (DR-0076, FR-AUTO-229–FR-AUTO-236):
-  - Unified trigger-centric canvas (ZERO "Rule 1 / Rule 2 / + Add rule" chrome)
-  - Far-left Value Source blocks, atomic Conditions, explicit AND/OR/NOT Logic
-    Gates, Transforms, For-Each containers, and Actions with exact named ports
-  - Interactive drag-to-connect & click/keyboard-to-connect with live rubber-band
-    Bezier wire, compatible port highlighting (`canConnectPorts`), and rejection reasons
-  - Bidirectional type-constrained `+` splicing on every eligible wire (`insertableStepsBetween`)
-  - Floating bottom Zoom/Fit/Tidy controls + Block Add Bar (`+ Trigger`, `+ Value`,
-    `+ Condition`, `+ AND / OR`, `+ Transform`, `+ Action`, `+ Loop`)
+  Graph-First interactive pan/zoom Visual Automation Flow Canvas (DR-0077,
+  FR-AUTO-229–FR-AUTO-237):
+  - Explicit non-moving node coordinates on a 20px dot grid (`FLOW_GRID_SIZE`,
+    `Alt` bypasses snap) and explicit port-to-port edges (zero `lanes[]`, zero
+    "Rule 1 / Rule 2 / + Add rule" chrome)
+  - Hides trailing `+ Add step` on empty unconfigured Trigger cards
+  - Distinct WCAG-verified category & data-type accents across Value cards,
+    magnetic ports, wires, and per-type SVG arrowheads
+  - Bidirectional drag-to-connect (`out -> in` AND pull-out `in -> out` or empty
+    space to open the searchable, viewport-clamped `Connect a value` popover)
+    plus click/keyboard port wiring and type-checked `+` wire splicing
+  - Canvas island bottom controls (`-`/`+`/`F`/`T` single Tidy) + Block Add Bar
+    with single-key shortcuts (`1`–`8`, including `+ Plugin`) and corner keycaps
   - Zero accidental text selection during canvas pan, node drag, or wire drag
   - FR-AUTO-235 real-time Flow Awareness (pointers, multi-user selection rings, Follow)
 -->
@@ -27,6 +30,7 @@
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import {
     type AutomationProblem,
+    type DslType,
     scheduleDescription,
     scheduleTrigger,
     typeLabel,
@@ -44,32 +48,44 @@
   } from '@/lib/models/canvas'
   import {
     type AddableNodeKind,
+    availableDataPills,
     type ConditionOperator,
+    canAddNodeKind,
     canConnectPorts,
+    compareNodeIds,
+    type DataPill,
     type FlowGraph,
-    type FlowLane,
     type FlowNode,
     type InsertableStep,
+    incomingBoolEdges,
+    incomingDataEdge,
     insertableStepsBetween,
     insertableStepsForTypes,
     isLoopReadOnly,
     isSharedTriggerBranch,
-    MAX_RULES,
+    isTriggerSpecificRef,
+    isTypeCompatible,
+    MAX_FLOW_NODES,
     type NodePort,
     type NodePosition,
     nodeSummary,
     type PortConnectionCheck,
     type PortKind,
+    resolvePortExpectedType,
     resolveValueRefType,
     type ValueRef,
     valueRefLabel,
   } from '@/lib/models/flowGraph'
   import {
     cubicBezierPath,
+    FLOW_GRID_SIZE,
     type FlowLayout,
     NODE_HEIGHT,
     NODE_PORT_Y,
     NODE_WIDTH,
+    snapToFlowGrid,
+    VALUE_NODE_HEIGHT,
+    VALUE_NODE_WIDTH,
   } from '@/lib/models/flowLayout'
   import FlowEdgeSvg, {
     type FlowDraftWire,
@@ -85,10 +101,30 @@
   import FlowNodePalette, { buildPaletteOptions } from './FlowNodePalette.svelte'
 
   interface PaletteTarget {
-    laneIndex: number
     parentLoopId?: string
     afterNodeId?: string
     filterKinds?: readonly AddableNodeKind[]
+  }
+
+  interface AnchorBox {
+    left: number
+    top: number
+    bottom: number
+    right: number
+  }
+
+  interface ValuePickerState {
+    nodeId: string
+    portId: string
+    dropPos: NodePosition
+    anchorRect: AnchorBox
+  }
+
+  interface TrailingAnchor {
+    nodeId: string
+    label: string
+    x: number
+    y: number
   }
 
   interface Props {
@@ -105,12 +141,23 @@
     remoteSelections?: readonly AwarenessFlowSelection[]
     followed?: AwarenessFlowView | null
     onselect: (nodeId: string | null) => void
-    onaddstep: (target: { laneIndex: number; parentLoopId?: string; afterNodeId?: string }, kind: AddableNodeKind) => void
+    onaddstep: (
+      target: { parentLoopId?: string; afterNodeId?: string; pos?: NodePosition },
+      kind: AddableNodeKind,
+    ) => void
     onaddtrigger: () => void
+    onspawnvalueforport?: (
+      targetNodeId: string,
+      targetPortId: string,
+      ref: ValueRef,
+      dropPos?: NodePosition,
+    ) => boolean | undefined
     oninsertstep: (edgeId: string, step: InsertableStep) => void
     oninsertbridge?: (
       fromNodeId: string,
+      fromPortId: string,
       toNodeId: string,
+      toPortId: string,
       operator: ConditionOperator,
     ) => void
     onconnectports: (
@@ -143,6 +190,7 @@
     onselect,
     onaddstep,
     onaddtrigger,
+    onspawnvalueforport,
     oninsertstep,
     oninsertbridge,
     onconnectports,
@@ -158,10 +206,14 @@
   let surface = $state<HTMLDivElement | null>(null)
   let toolbarEl = $state<HTMLDivElement | null>(null)
   let blockBarEl = $state<HTMLDivElement | null>(null)
+  let transformBtnEl = $state<HTMLButtonElement | null>(null)
+  let actionBtnEl = $state<HTMLButtonElement | null>(null)
+  let pluginBtnEl = $state<HTMLButtonElement | null>(null)
   let surfaceSize = $state({ width: 960, height: 560 })
   let viewport = $state<Viewport>({ x: 32, y: 40, zoom: 1 })
   let hasInitialFit = false
 
+  let spaceHeld = $state(false)
   let panning = $state(false)
   let panStart: {
     pointerId: number
@@ -183,15 +235,17 @@
     moved: boolean
   } | null>(null)
 
-  // Interactive drag-to-connect state
+  // Bidirectional drag-to-connect state (`out -> in` AND pull-out `in -> out` or empty canvas)
   let wireDrag = $state<{
-    fromNodeId: string
-    fromPortId: string
+    direction: 'out' | 'in'
+    anchorNodeId: string
+    anchorPortId: string
     portKind: PortKind
+    portValueTypeName?: string
     pointerId: number
     startClientX: number
     startClientY: number
-    fromCanvas: Point
+    anchorCanvas: Point
     currentCanvas: Point
     moved: boolean
     hoverTarget: {
@@ -216,6 +270,13 @@
   let focusedNodeId = $state<string | null>(null)
   let lastSelectedId = untrack(() => selectedNodeId)
   let lastNodeCount = untrack(() => Object.keys(graph.nodes).length)
+
+  // Searchable Connect-a-Value popover state (pull-out from data input port or click on Condition Input)
+  let valuePicker = $state<ValuePickerState | null>(null)
+  let valuePickerQuery = $state('')
+  let valuePickerPanel = $state<HTMLDivElement | null>(null)
+  let valuePickerInput = $state<HTMLInputElement | null>(null)
+  let valuePickerTriggerEl: HTMLElement | null = null
 
   function clearTextSelection(): void {
     if (typeof window === 'undefined') return
@@ -250,10 +311,47 @@
     }, 4500)
   }
 
-  const activeLaneIndex = $derived.by(() => {
-    const sel = selectedNodeId ? graph.nodes[selectedNodeId] : undefined
-    if (sel && graph.lanes[sel.laneIndex]) return sel.laneIndex
-    return 0
+  const topLevelNodes = $derived.by(() =>
+    Object.values(graph.nodes)
+      .filter((n) => !n.parentLoopId || !graph.nodes[n.parentLoopId])
+      .sort((a, b) => compareNodeIds(a.id, b.id)),
+  )
+
+  function loopLocalValueNodes(loopId: string): FlowNode[] {
+    return Object.values(graph.nodes)
+      .filter((n) => n.kind === 'value_source' && n.parentLoopId === loopId)
+      .sort((a, b) => compareNodeIds(a.id, b.id))
+  }
+
+  // DR-0077: render trailing `+ Add step` next to configured Triggers (events.length > 0, no
+  // outgoing exec), Formula Sources (no outgoing exec), and tail Actions of exec chains.
+  // NEVER render `+ Add step` next to an empty unconfigured Trigger!
+  const trailingAddAnchors = $derived.by((): TrailingAnchor[] => {
+    if (!canEdit) return []
+    const outExecFrom = new Set(
+      graph.edges.filter((e) => e.kind === 'exec').map((e) => e.fromNodeId),
+    )
+    const anchors: TrailingAnchor[] = []
+    for (const node of topLevelNodes) {
+      if (outExecFrom.has(node.id)) continue
+      const eligible =
+        (node.kind === 'trigger' && node.events.length > 0) ||
+        node.kind === 'formula_source' ||
+        node.kind === 'set' ||
+        node.kind === 'append' ||
+        node.kind === 'for_each' ||
+        node.kind === 'call'
+      if (!eligible) continue
+      const rect = layout.nodes[node.id]
+      if (!rect) continue
+      anchors.push({
+        nodeId: node.id,
+        label: nodeTitle(node),
+        x: rect.x + rect.width + 36,
+        y: rect.y + rect.portY - 18,
+      })
+    }
+    return anchors
   })
 
   const remoteSelectorsByNode = $derived.by(() => {
@@ -280,24 +378,18 @@
   let paletteSpliceEdgeId = $state<string | null>(null)
   let paletteBridge = $state<{
     fromNodeId: string
+    fromPortId: string
     toNodeId: string
+    toPortId: string
     steps: readonly InsertableStep[]
   } | null>(null)
-  let paletteAnchor = $state<{ left: number; top: number; bottom: number; right: number } | null>(
-    null,
-  )
+  let paletteAnchor = $state<AnchorBox | null>(null)
   let paletteTriggerEl: HTMLElement | null = null
-
-  function isTriggerSpecificValueRef(ref: ValueRef): boolean {
-    if (ref.kind === 'page_value') return Boolean(ref.of)
-    if (ref.kind === 'item_field') return Boolean(ref.old)
-    return false
-  }
 
   /**
    * Returns type-checked Condition operators when wiring a data-producing block
    * (`value_source` / `transform`) into a boolean input (`logic_gate` `in:*` or
-   * `Action 0` `gate`), respecting `FR-AUTO-236` shared-trigger branch gating.
+   * top-level action `gate`), respecting `FR-AUTO-236` shared-trigger gating.
    */
   function bridgeStepsBetween(
     fromNodeId: string,
@@ -306,11 +398,10 @@
     toPortId: string,
   ): InsertableStep[] | null {
     if (!oninsertbridge || fromNodeId === toNodeId) return null
+    if (graph.mode === 'formula') return null
     const fromNode = graph.nodes[fromNodeId]
     const toNode = graph.nodes[toNodeId]
-    if (!fromNode || !toNode || fromNode.laneIndex !== toNode.laneIndex) return null
-    const lane = graph.lanes[toNode.laneIndex]
-    if (!lane || lane.isFormula) return null
+    if (!fromNode || !toNode) return null
     if (fromNode.parentLoopId || toNode.parentLoopId) return null
 
     let srcRef: ValueRef | null = null
@@ -322,49 +413,87 @@
       return null
     }
 
-    // Never bridge trigger-specific outputs on a shared-trigger branch (FR-AUTO-236).
-    if (isSharedTriggerBranch(graph, toNodeId) && isTriggerSpecificValueRef(srcRef)) {
+    // Never bridge trigger-specific outputs onto a shared-trigger branch (FR-AUTO-236).
+    if (isSharedTriggerBranch(graph, toNodeId) && isTriggerSpecificRef(srcRef)) {
       return null
     }
 
+    const isActionNode =
+      toNode.kind === 'set' ||
+      toNode.kind === 'append' ||
+      toNode.kind === 'for_each' ||
+      toNode.kind === 'call'
     const isValidBoolTarget =
       (toNode.kind === 'logic_gate' &&
         (toPortId === 'in:add' || /^in:\d+$/.test(toPortId)) &&
-        !(toNode.op === 'not' && toPortId === 'in:add' && toNode.inputs.length >= 1)) ||
-      (lane.actionNodeIds[0] === toNodeId && toPortId === 'gate')
+        !(
+          toNode.op === 'not' &&
+          toPortId === 'in:add' &&
+          incomingBoolEdges(graph, toNode.id).length >= 1
+        )) ||
+      (isActionNode && toPortId === 'gate')
     if (!isValidBoolTarget) return null
 
     const sourceType = resolveValueRefType(srcRef, graph, values, catalog)
     const steps = insertableStepsForTypes(sourceType, { type: 'boolean' }, {
       targetPortKind: 'bool',
-      laneIsFormula: lane.isFormula,
-      inLoop: Boolean(toNode.parentLoopId),
+      laneIsFormula: false,
+      inLoop: false,
       values,
       sourceRef: srcRef,
       graph,
       targetNode: toNode,
       targetPortId: toPortId,
+      catalog,
     })
     return steps.length > 0 ? steps : null
+  }
+
+  function sharedBridgeBlockReason(
+    fromNodeId: string,
+    fromPortId: string,
+    toNodeId: string,
+    toPortId: string,
+  ): string | null {
+    const fromNode = graph.nodes[fromNodeId]
+    const toNode = graph.nodes[toNodeId]
+    if (!fromNode || !toNode) return null
+    const srcRef: ValueRef | null =
+      fromNode.kind === 'value_source' && fromPortId === 'out'
+        ? fromNode.ref
+        : fromNode.kind === 'transform' && fromPortId === 'out'
+          ? { kind: 'transform_output', nodeId: fromNode.id }
+          : null
+    if (!srcRef || !isTriggerSpecificRef(srcRef)) return null
+    const isBoolTarget =
+      toNode.kind === 'logic_gate' ||
+      ((toNode.kind === 'set' ||
+        toNode.kind === 'append' ||
+        toNode.kind === 'for_each' ||
+        toNode.kind === 'call') &&
+        toPortId === 'gate')
+    if (isBoolTarget && isSharedTriggerBranch(graph, toNodeId)) {
+      return 'Trigger-specific outputs (old/added/removed/edited) require a single trigger'
+    }
+    return null
   }
 
   const activeFocusId = $derived.by(() => {
     if (focusedNodeId && graph.nodes[focusedNodeId]) return focusedNodeId
     if (selectedNodeId && graph.nodes[selectedNodeId]) return selectedNodeId
-    return graph.lanes[0]?.triggerNodeId ?? null
+    return topLevelNodes[0]?.id ?? null
   })
 
   const highlightedNodeId = $derived(hoveredNodeId ?? selectedNodeId ?? activeFocusId)
 
   const paletteOptions = $derived(
     paletteTarget
-      ? buildPaletteOptions(
-          graph,
-          paletteTarget.laneIndex,
-          paletteTarget.parentLoopId,
+      ? buildPaletteOptions(graph, {
+          parentLoopId: paletteTarget.parentLoopId,
+          afterNodeId: paletteTarget.afterNodeId,
           catalog,
-          paletteTarget.filterKinds,
-        )
+          filterKinds: paletteTarget.filterKinds,
+        })
       : [],
   )
 
@@ -376,18 +505,142 @@
         : null,
   )
 
-  // Compute port highlight states across all nodes while dragging or keyboard-connecting a wire
-  const activeConnectSource = $derived(
-    wireDrag
-      ? { fromNodeId: wireDrag.fromNodeId, fromPortId: wireDrag.fromPortId }
-      : pendingConnect
-        ? { fromNodeId: pendingConnect.fromNodeId, fromPortId: pendingConnect.fromPortId }
-        : null,
+  // Connect-a-Value popover data & viewport-clamped position
+  const valuePickerExpectedType = $derived.by((): DslType | null => {
+    if (!valuePicker) return null
+    const targetNode = graph.nodes[valuePicker.nodeId]
+    if (!targetNode) return null
+    return resolvePortExpectedType(targetNode, valuePicker.portId, graph, values, catalog)
+  })
+
+  const valuePickerPortLabel = $derived.by(() => {
+    if (!valuePicker) return 'port'
+    const rect = layout.nodes[valuePicker.nodeId]
+    return rect?.ports.find((p) => p.side === 'in' && p.id === valuePicker?.portId)?.label ?? valuePicker.portId
+  })
+
+  const valuePickerPills = $derived.by(() => {
+    if (!valuePicker) return []
+    const all = availableDataPills(graph, valuePicker.nodeId, values, catalog)
+    const q = valuePickerQuery.trim().toLowerCase()
+    const filtered = q
+      ? all.filter(
+          (pill) =>
+            pill.label.toLowerCase().includes(q) ||
+            pill.detail.toLowerCase().includes(q) ||
+            pill.typeLabel.toLowerCase().includes(q),
+        )
+      : all
+    const expected = valuePickerExpectedType
+    return filtered.map((pill) => {
+      const compatible = isTypeCompatible(pill.type, expected)
+      const disabledReason =
+        !compatible && expected
+          ? `Incompatible: ${pill.typeLabel} cannot connect to ${valuePickerPortLabel} (expects ${typeLabel(expected)})`
+          : null
+      return { pill, disabledReason }
+    })
+  })
+
+  const VALUE_PICKER_GROUPS: ReadonlyArray<{ id: DataPill['group']; title: string }> = [
+    { id: 'trigger', title: 'Trigger Outputs' },
+    { id: 'upstream', title: 'Upstream Transforms & Plugins' },
+    { id: 'loop', title: 'Loop Item Fields' },
+    { id: 'time', title: 'Time' },
+    { id: 'page', title: 'Page Values' },
+  ]
+
+  const valuePickerGrouped = $derived(
+    VALUE_PICKER_GROUPS.map((g) => ({
+      ...g,
+      items: valuePickerPills.filter((entry) => entry.pill.group === g.id),
+    })).filter((section) => section.items.length > 0),
   )
 
+  const valuePickerPosition = $derived.by(() => {
+    if (!valuePicker || typeof window === 'undefined') {
+      return { left: 24, top: 80 }
+    }
+    const anchor = valuePicker.anchorRect
+    const width = Math.min(340, Math.max(240, window.innerWidth - 24))
+    const maxHeight = Math.min(420, Math.max(200, window.innerHeight - 32))
+    const left = Math.max(12, Math.min(anchor.left, window.innerWidth - width - 12))
+    const fitsBelow = anchor.bottom + maxHeight + 12 <= window.innerHeight
+    const fitsAbove = anchor.top - maxHeight - 12 >= 0
+    const rawTop = fitsBelow
+      ? anchor.bottom + 6
+      : fitsAbove
+        ? anchor.top - maxHeight - 6
+        : window.innerHeight - maxHeight - 12
+    const top = Math.max(12, Math.min(rawTop, window.innerHeight - maxHeight - 12))
+    return { left, top }
+  })
+
+  $effect(() => {
+    if (!valuePicker) {
+      valuePickerQuery = ''
+      return
+    }
+    void tick().then(() => valuePickerInput?.focus({ preventScroll: true }))
+  })
+
+  $effect(() => {
+    if (!valuePicker) return
+    const handleDocPointerDown = (event: PointerEvent) => {
+      if (valuePickerPanel && !valuePickerPanel.contains(event.target as Node)) {
+        closeValuePicker(false)
+      }
+    }
+    const handleDocKeydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        closeValuePicker(true)
+      }
+    }
+    document.addEventListener('pointerdown', handleDocPointerDown, true)
+    document.addEventListener('keydown', handleDocKeydown, true)
+    return () => {
+      document.removeEventListener('pointerdown', handleDocPointerDown, true)
+      document.removeEventListener('keydown', handleDocKeydown, true)
+    }
+  })
+
+  // Compute port highlight states across all nodes while dragging or keyboard-connecting a wire
   const portStatesByNode = $derived.by(() => {
     const byNode: Record<string, Record<string, FlowPortVisualState>> = {}
-    const src = activeConnectSource
+
+    if (wireDrag?.direction === 'in') {
+      byNode[wireDrag.anchorNodeId] = { [`in:${wireDrag.anchorPortId}`]: 'active' }
+      for (const [nodeId, rect] of Object.entries(layout.nodes)) {
+        for (const port of rect.ports) {
+          if (port.side !== 'out') continue
+          const check = canConnectPorts(
+            graph,
+            nodeId,
+            port.id,
+            wireDrag.anchorNodeId,
+            wireDrag.anchorPortId,
+            values,
+            catalog,
+          )
+          let map = byNode[nodeId]
+          if (!map) {
+            map = {}
+            byNode[nodeId] = map
+          }
+          map[`out:${port.id}`] = check.ok ? 'compatible' : 'incompatible'
+        }
+      }
+      return byNode
+    }
+
+    const src =
+      wireDrag?.direction === 'out'
+        ? { fromNodeId: wireDrag.anchorNodeId, fromPortId: wireDrag.anchorPortId }
+        : pendingConnect
+          ? { fromNodeId: pendingConnect.fromNodeId, fromPortId: pendingConnect.fromPortId }
+          : null
     if (!src) return byNode
 
     byNode[src.fromNodeId] = { [`out:${src.fromPortId}`]: 'active' }
@@ -423,7 +676,10 @@
       wireDrag.hoverTarget?.check.ok
         ? wireDrag.hoverTarget.snapCanvas
         : wireDrag.currentCanvas
-    const { d } = cubicBezierPath(wireDrag.fromCanvas, targetPoint)
+    const { d } =
+      wireDrag.direction === 'out'
+        ? cubicBezierPath(wireDrag.anchorCanvas, targetPoint)
+        : cubicBezierPath(targetPoint, wireDrag.anchorCanvas)
     const incompatible = Boolean(wireDrag.hoverTarget && !wireDrag.hoverTarget.check.ok)
     const feedback =
       wireDrag.hoverTarget && !wireDrag.hoverTarget.check.ok
@@ -436,6 +692,7 @@
     return {
       d,
       kind: wireDrag.portKind,
+      valueTypeName: wireDrag.portValueTypeName,
       incompatible,
       feedback,
     }
@@ -463,6 +720,9 @@
         : []
       const fromName = edgeEndLabel(fromNode)
       const toName = edgeEndLabel(toNode)
+      const isInnerLoopExec =
+        laid.edge.kind === 'exec' &&
+        Boolean(fromNode?.parentLoopId && fromNode.parentLoopId === toNode?.parentLoopId)
       return {
         id: laid.edge.id,
         kind: laid.edge.kind,
@@ -473,11 +733,11 @@
         path: laid.d,
         midX: laid.mid.x,
         midY: laid.mid.y,
-        label: laid.edge.dataType ?? laid.edge.label,
-        valueTypeName: laid.edge.valueType?.type,
+        label: laid.dataType ?? laid.label,
+        valueTypeName: laid.valueType?.type,
         insertable: steps.length > 0,
         insertAriaLabel: `Insert step between ${fromName} and ${toName}`,
-        disconnectable: Boolean(laid.edge.disconnectable),
+        disconnectable: !isInnerLoopExec,
         disconnectAriaLabel: `Disconnect ${fromName} from ${toName}`,
       }
     }),
@@ -527,6 +787,24 @@
     }
   }
 
+  function isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false
+    if (target.isContentEditable) return true
+    return Boolean(
+      target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="dialog"]'),
+    )
+  }
+
+  function anchorForButtonOrSurface(btn: HTMLElement | null): HTMLElement {
+    return btn ?? surface ?? document.body
+  }
+
+  function resetZoom(): void {
+    const center = { x: surfaceSize.width / 2, y: surfaceSize.height / 2 }
+    moveView(zoomAt(viewport, center, 1))
+    announceStatus('Zoom 100%')
+  }
+
   onMount(() => {
     if (!surface) return
     const updateSize = () => {
@@ -553,19 +831,173 @@
     }
 
     const onWindowKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && (pendingConnect || wireDrag)) {
+      if (event.key === 'Escape') {
+        if (paletteOpen) {
+          event.preventDefault()
+          closePalette(true)
+          return
+        }
+        if (valuePicker) {
+          event.preventDefault()
+          closeValuePicker(true)
+          return
+        }
+        if (pendingConnect || wireDrag) {
+          event.preventDefault()
+          pendingConnect = null
+          wireDrag = null
+          announceStatus('Connection cancelled')
+          return
+        }
+        if (selectedNodeId && !isEditableTarget(event.target)) {
+          event.preventDefault()
+          onselect(null)
+          return
+        }
+        return
+      }
+
+      if (event.ctrlKey || event.metaKey || event.altKey) return
+      if (paletteOpen || valuePicker) return
+      if (isEditableTarget(event.target)) return
+
+      // Space+drag pan (skip preventing default on interactive buttons/gridcells so keyboard activation works)
+      if (event.key === ' ' || event.code === 'Space') {
+        spaceHeld = true
+        if (
+          event.target instanceof HTMLElement &&
+          !event.target.closest('button, a, [role="gridcell"]')
+        ) {
+          event.preventDefault()
+        }
+        return
+      }
+
+      const key = event.key.toLowerCase()
+      if (key === 'f') {
         event.preventDefault()
-        pendingConnect = null
-        wireDrag = null
-        announceStatus('Connection cancelled')
+        handleFitClick()
+        return
+      }
+      if (key === 't' && canEdit) {
+        event.preventDefault()
+        handleTidy()
+        return
+      }
+      if (event.key === '+' || event.key === '=') {
+        // Note: on a focused gridcell, '+' opens inline add palette via handleNodeKeyDown
+        if (
+          event.key === '+' &&
+          event.target instanceof HTMLElement &&
+          event.target.matches('[role="gridcell"]')
+        ) {
+          return
+        }
+        event.preventDefault()
+        zoomStep(1)
+        return
+      }
+      if (event.key === '-') {
+        event.preventDefault()
+        zoomStep(-1)
+        return
+      }
+      if (event.key === '0') {
+        event.preventDefault()
+        resetZoom()
+        return
+      }
+
+      if (!canEdit) return
+
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        if (selectedNodeId) {
+          const targetNode = graph.nodes[selectedNodeId]
+          if (targetNode && isDeletable(targetNode)) {
+            event.preventDefault()
+            handleRemoveNode(selectedNodeId)
+          }
+        }
+        return
+      }
+
+      if (event.key === '1') {
+        if (!isFormula && !atNodeLimit) {
+          event.preventDefault()
+          onaddtrigger()
+        }
+      } else if (event.key === '2') {
+        if (!atNodeLimit) {
+          event.preventDefault()
+          onaddstep({}, 'value_source')
+        }
+      } else if (event.key === '3') {
+        if (!isFormula && !atNodeLimit) {
+          event.preventDefault()
+          onaddstep({}, 'condition')
+        }
+      } else if (event.key === '4') {
+        if (!isFormula && !atNodeLimit) {
+          event.preventDefault()
+          onaddstep({}, 'logic_gate')
+        }
+      } else if (event.key === '5') {
+        if (!atNodeLimit) {
+          event.preventDefault()
+          openPalette(
+            {
+              filterKinds: [
+                'filter_rows',
+                'column_aggregate',
+                'math',
+                'date_calc',
+                'string_op',
+              ],
+            },
+            anchorForButtonOrSurface(transformBtnEl),
+          )
+        }
+      } else if (event.key === '6') {
+        if (!atNodeLimit) {
+          event.preventDefault()
+          openPalette(
+            { filterKinds: ['set', 'append', 'call'] },
+            anchorForButtonOrSurface(actionBtnEl),
+          )
+        }
+      } else if (event.key === '7') {
+        if (!isFormula && !atNodeLimit) {
+          event.preventDefault()
+          onaddstep({}, 'for_each')
+        }
+      } else if (event.key === '8') {
+        if (!pluginBtnDisabled) {
+          event.preventDefault()
+          openPalette(
+            { filterKinds: ['plugin_query', 'call'] },
+            anchorForButtonOrSurface(pluginBtnEl),
+          )
+        }
       }
     }
+
+    const onWindowKeyUp = (event: KeyboardEvent) => {
+      if (event.key === ' ' || event.code === 'Space') spaceHeld = false
+    }
+    const onWindowBlur = () => {
+      spaceHeld = false
+    }
+
     document.addEventListener('keydown', onWindowKeyDown)
+    document.addEventListener('keyup', onWindowKeyUp)
+    window.addEventListener('blur', onWindowBlur)
 
     return () => {
       observer?.disconnect()
       for (const cleanup of cleanups) cleanup()
       document.removeEventListener('keydown', onWindowKeyDown)
+      document.removeEventListener('keyup', onWindowKeyUp)
+      window.removeEventListener('blur', onWindowBlur)
     }
   })
 
@@ -589,8 +1021,7 @@
     })
   })
 
-  // Clear any stale click-to-connect state whenever graph topology changes (e.g. removing
-  // a converging trigger or disconnecting/adding blocks) so subsequent port clicks start fresh.
+  // Clear any stale click-to-connect state whenever graph topology changes.
   const graphTopologyKey = $derived(
     `${Object.keys(graph.nodes).join(',')}|${graph.edges.map((e) => e.id).join(',')}`,
   )
@@ -648,18 +1079,15 @@
     viewport = next
   }
 
-  /** Bounding box covering all nodes plus trailing `+ Add step` controls and bottom bar clearance. */
+  /** Bounding box covering all nodes plus ONLY rendered trailing `+ Add step` controls. */
   function canvasContentBounds(): Rect {
     const base = layout.bounds
     const minX = base.x
     const minY = base.y - 16
     let maxX = base.x + base.width
     const maxY = base.y + base.height + 72
-    if (canEdit) {
-      for (const lane of graph.lanes) {
-        const trailing = trailingAddPos(lane)
-        maxX = Math.max(maxX, trailing.x + 120)
-      }
+    for (const anchor of trailingAddAnchors) {
+      maxX = Math.max(maxX, anchor.x + 120)
     }
     return {
       x: minX,
@@ -671,6 +1099,106 @@
 
   export function fitToView(): void {
     viewport = revealViewport({ x: 0, y: 0, zoom: 1 }, canvasContentBounds(), surfaceSize, 32, 24)
+  }
+
+  /** Opens the searchable `Connect a value` popover anchored to a port or inspector button. */
+  export function openValuePickerForPort(
+    nodeId: string,
+    portId: string,
+    anchorEl?: HTMLElement | null,
+    explicitDropPos?: NodePosition,
+  ): void {
+    if (!canEdit) return
+    const rect = layout.nodes[nodeId]
+    if (!rect) return
+    const port = rect.ports.find((p) => p.side === 'in' && p.id === portId && p.kind === 'data')
+    if (!port) return
+    closePalette(false)
+    const fallbackEl =
+      anchorEl ??
+      surface?.querySelector<HTMLElement>(
+        `[data-port-node-id="${CSS.escape(nodeId)}"][data-port-side="in"][data-port-id="${CSS.escape(portId)}"]`,
+      ) ??
+      surface
+    valuePickerTriggerEl = fallbackEl ?? null
+    const box = fallbackEl?.getBoundingClientRect() ?? {
+      left: 120,
+      top: 120,
+      bottom: 140,
+      right: 140,
+    }
+    const dropPos =
+      explicitDropPos ??
+      snapToFlowGrid({
+        x: rect.x - VALUE_NODE_WIDTH - 80,
+        y: rect.y + port.offsetY - VALUE_NODE_HEIGHT / 2,
+      })
+    valuePicker = {
+      nodeId,
+      portId,
+      dropPos,
+      anchorRect: { left: box.left, top: box.top, bottom: box.bottom, right: box.right },
+    }
+  }
+
+  function closeValuePicker(restoreFocus = true): void {
+    valuePicker = null
+    if (restoreFocus && valuePickerTriggerEl) {
+      const el = valuePickerTriggerEl
+      valuePickerTriggerEl = null
+      void tick().then(() => el.focus())
+    }
+  }
+
+  function chooseValuePickerPill(entry: { pill: DataPill; disabledReason: string | null }): void {
+    if (entry.disabledReason || !valuePicker) return
+    const { nodeId, portId, dropPos } = valuePicker
+    const { pill } = entry
+    closeValuePicker(false)
+    if (pill.ref.kind === 'transform_output') {
+      onconnectports(pill.ref.nodeId, 'out', nodeId, portId)
+      announceStatus(`Connected ${pill.label}`)
+      return
+    }
+    if (pill.ref.kind === 'call_result' && !pill.ref.field && pill.sourceNodeId) {
+      onconnectports(pill.sourceNodeId, 'result', nodeId, portId)
+      announceStatus(`Connected ${pill.label}`)
+      return
+    }
+    if (onspawnvalueforport) {
+      onspawnvalueforport(nodeId, portId, pill.ref, dropPos)
+    }
+  }
+
+  function handleValuePickerSearchKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Enter') {
+      const firstEnabled = valuePickerPills.find((entry) => !entry.disabledReason)
+      if (firstEnabled) {
+        event.preventDefault()
+        chooseValuePickerPill(firstEnabled)
+      }
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault()
+      valuePickerPanel?.querySelector<HTMLButtonElement>('.flow-palette-item')?.focus()
+    }
+  }
+
+  function handleValuePickerListKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    const buttons = [
+      ...(valuePickerPanel?.querySelectorAll<HTMLButtonElement>('.flow-palette-item') ?? []),
+    ]
+    if (buttons.length === 0) return
+    const current = buttons.indexOf(document.activeElement as HTMLButtonElement)
+    if (current === -1) return
+    event.preventDefault()
+    if (event.key === 'ArrowDown') {
+      buttons[(current + 1) % buttons.length]?.focus()
+    } else if (current === 0) {
+      valuePickerInput?.focus()
+    } else {
+      buttons[current - 1]?.focus()
+    }
   }
 
   function handleFitClick(): void {
@@ -716,12 +1244,14 @@
     if (event.button !== 0) return
     const target = event.target as HTMLElement
     if (
+      !spaceHeld &&
       target.closest(
         '.flow-node, .flow-loop-container, .flow-port, button, .flow-canvas-bottom-bar',
       )
     ) {
       return
     }
+    if (spaceHeld && target.closest('.flow-canvas-bottom-bar')) return
     clearTextSelection()
     panning = true
     panStart = {
@@ -736,6 +1266,7 @@
   }
 
   function handleNodeDragStart(nodeId: string, event: PointerEvent): void {
+    if (spaceHeld) return
     suppressCanvasClick = false
     if (!canEdit || event.button !== 0) return
     const rect = layout.nodes[nodeId]
@@ -752,43 +1283,44 @@
     }
   }
 
-  function findInputPortAt(
+  function findPortAt(
+    side: 'in' | 'out',
     clientX: number,
     clientY: number,
     canvasPoint: Point,
     eventTarget?: EventTarget | null,
   ): { nodeId: string; portId: string; snapCanvas: Point } | null {
-    // 1. Direct DOM hit via event target or elementFromPoint
+    const selector = side === 'in' ? '.flow-port-in' : '.flow-port-out'
     const directEl =
-      eventTarget instanceof HTMLElement
-        ? eventTarget.closest<HTMLElement>('.flow-port-in')
-        : null
+      eventTarget instanceof HTMLElement ? eventTarget.closest<HTMLElement>(selector) : null
     const domHit =
       directEl ??
       (typeof document !== 'undefined' && typeof document.elementFromPoint === 'function'
-        ? document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>('.flow-port-in')
+        ? document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>(selector)
         : null)
     if (domHit?.dataset.portNodeId && domHit.dataset.portId) {
       const nodeId = domHit.dataset.portNodeId
       const portId = domHit.dataset.portId
       const rect = layout.nodes[nodeId]
-      const port = rect?.ports.find((p) => p.side === 'in' && p.id === portId)
+      const port = rect?.ports.find((p) => p.side === side && p.id === portId)
       if (rect && port) {
         return {
           nodeId,
           portId,
-          snapCanvas: { x: rect.x, y: rect.y + port.offsetY },
+          snapCanvas: {
+            x: side === 'in' ? rect.x : rect.x + rect.width,
+            y: rect.y + port.offsetY,
+          },
         }
       }
     }
 
-    // 2. Magnetic radius hit in canvas coordinates (26px)
     let best: { nodeId: string; portId: string; snapCanvas: Point; dist: number } | null = null
     const radius = 26 / Math.max(0.5, viewport.zoom)
     for (const [nodeId, rect] of Object.entries(layout.nodes)) {
       for (const port of rect.ports) {
-        if (port.side !== 'in') continue
-        const px = rect.x
+        if (port.side !== side) continue
+        const px = side === 'in' ? rect.x : rect.x + rect.width
         const py = rect.y + port.offsetY
         const dist = Math.hypot(canvasPoint.x - px, canvasPoint.y - py)
         if (dist <= radius && (!best || dist < best.dist)) {
@@ -800,24 +1332,47 @@
   }
 
   function handlePortPointerDown(nodeId: string, port: NodePort, event: PointerEvent): void {
-    if (!canEdit || event.button !== 0) return
-    if (port.side !== 'out') return
+    if (spaceHeld || !canEdit || event.button !== 0) return
     const rect = layout.nodes[nodeId]
     if (!rect) return
-    const fromCanvas: Point = { x: rect.x + rect.width, y: rect.y + port.offsetY }
-    wireDrag = {
-      fromNodeId: nodeId,
-      fromPortId: port.id,
-      portKind: port.kind,
-      pointerId: event.pointerId,
-      startClientX: event.clientX,
-      startClientY: event.clientY,
-      fromCanvas,
-      currentCanvas: fromCanvas,
-      moved: false,
-      hoverTarget: null,
+    if (port.side === 'out') {
+      const anchorCanvas: Point = { x: rect.x + rect.width, y: rect.y + port.offsetY }
+      wireDrag = {
+        direction: 'out',
+        anchorNodeId: nodeId,
+        anchorPortId: port.id,
+        portKind: port.kind,
+        portValueTypeName: port.valueType?.type,
+        pointerId: event.pointerId,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        anchorCanvas,
+        currentCanvas: anchorCanvas,
+        moved: false,
+        hoverTarget: null,
+      }
+      capturePointer(event.pointerId)
+      return
     }
-    capturePointer(event.pointerId)
+    // DR-0077: allow dragging OUT from any `data` input port to reverse-connect or pull-to-spawn a Value block!
+    if (port.side === 'in' && port.kind === 'data') {
+      const anchorCanvas: Point = { x: rect.x, y: rect.y + port.offsetY }
+      wireDrag = {
+        direction: 'in',
+        anchorNodeId: nodeId,
+        anchorPortId: port.id,
+        portKind: 'data',
+        portValueTypeName: port.valueType?.type,
+        pointerId: event.pointerId,
+        startClientX: event.clientX,
+        startClientY: event.clientY,
+        anchorCanvas,
+        currentCanvas: anchorCanvas,
+        moved: false,
+        hoverTarget: null,
+      }
+      capturePointer(event.pointerId)
+    }
   }
 
   function handlePortClick(nodeId: string, port: NodePort, event: MouseEvent): void {
@@ -868,20 +1423,42 @@
       )
       if (bridgeSteps) {
         const fromNodeId = pendingConnect.fromNodeId
+        const fromPortId = pendingConnect.fromPortId
         pendingConnect = null
         wireNotice = null
         openBridgePalette(
           fromNodeId,
+          fromPortId,
           nodeId,
+          port.id,
           bridgeSteps,
           event.currentTarget as HTMLElement,
         )
         return
       }
-      showWireNotice(check.reason)
-    } else {
-      onselect(nodeId)
+      showWireNotice(
+        sharedBridgeBlockReason(
+          pendingConnect.fromNodeId,
+          pendingConnect.fromPortId,
+          nodeId,
+          port.id,
+        ) ?? check.reason,
+      )
+      return
     }
+
+    // DR-0077: clicking/Enter on an unconnected Condition data input port opens Connect-a-Value popover
+    const node = graph.nodes[nodeId]
+    if (
+      node?.kind === 'condition' &&
+      port.kind === 'data' &&
+      !incomingDataEdge(graph, nodeId, port.id)
+    ) {
+      onselect(nodeId)
+      openValuePickerForPort(nodeId, port.id, event.currentTarget as HTMLElement)
+      return
+    }
+    onselect(nodeId)
   }
 
   function reportPointer(event: PointerEvent): void {
@@ -915,36 +1492,51 @@
         x: event.clientX - box.left,
         y: event.clientY - box.top,
       })
-      const hit = findInputPortAt(event.clientX, event.clientY, currentCanvas, event.target)
-      const hoverTarget = hit
-        ? (() => {
-            const directCheck = canConnectPorts(
-              graph,
-              wireDrag.fromNodeId,
-              wireDrag.fromPortId,
-              hit.nodeId,
-              hit.portId,
-              values,
-              catalog,
-            )
-            const canBridge =
-              !directCheck.ok &&
-              bridgeStepsBetween(
-                wireDrag.fromNodeId,
-                wireDrag.fromPortId,
+      if (wireDrag.direction === 'out') {
+        const hit = findPortAt('in', event.clientX, event.clientY, currentCanvas, event.target)
+        const hoverTarget = hit
+          ? (() => {
+              const directCheck = canConnectPorts(
+                graph,
+                wireDrag.anchorNodeId,
+                wireDrag.anchorPortId,
                 hit.nodeId,
                 hit.portId,
-              ) !== null
-            return {
+                values,
+                catalog,
+              )
+              const canBridge =
+                !directCheck.ok &&
+                bridgeStepsBetween(
+                  wireDrag.anchorNodeId,
+                  wireDrag.anchorPortId,
+                  hit.nodeId,
+                  hit.portId,
+                ) !== null
+              return {
+                ...hit,
+                check: canBridge ? ({ ok: true } as const) : directCheck,
+              }
+            })()
+          : null
+        wireDrag = { ...wireDrag, currentCanvas, hoverTarget }
+      } else {
+        const hit = findPortAt('out', event.clientX, event.clientY, currentCanvas, event.target)
+        const hoverTarget = hit
+          ? {
               ...hit,
-              check: canBridge ? ({ ok: true } as const) : directCheck,
+              check: canConnectPorts(
+                graph,
+                hit.nodeId,
+                hit.portId,
+                wireDrag.anchorNodeId,
+                wireDrag.anchorPortId,
+                values,
+                catalog,
+              ),
             }
-          })()
-        : null
-      wireDrag = {
-        ...wireDrag,
-        currentCanvas,
-        hoverTarget,
+          : null
+        wireDrag = { ...wireDrag, currentCanvas, hoverTarget }
       }
       return
     }
@@ -957,9 +1549,12 @@
         clearTextSelection()
         capturePointer(event.pointerId)
       }
-      const nextX = draggingNode.originX + dx / viewport.zoom
-      const nextY = draggingNode.originY + dy / viewport.zoom
-      onmovenode(draggingNode.nodeId, { x: nextX, y: nextY })
+      const rawPos: NodePosition = {
+        x: draggingNode.originX + dx / viewport.zoom,
+        y: draggingNode.originY + dy / viewport.zoom,
+      }
+      // DR-0077: magnetically snap to 20px Canvas grid (`Alt` bypasses snap)
+      onmovenode(draggingNode.nodeId, event.altKey ? rawPos : snapToFlowGrid(rawPos))
       return
     }
     if (panning && panStart && panStart.pointerId === event.pointerId) {
@@ -989,39 +1584,101 @@
           x: event.clientX - box.left,
           y: event.clientY - box.top,
         })
-        const hit =
-          findInputPortAt(event.clientX, event.clientY, dropCanvas, event.target) ??
-          drag.hoverTarget
-        if (hit) {
-          const check = canConnectPorts(
-            graph,
-            drag.fromNodeId,
-            drag.fromPortId,
-            hit.nodeId,
-            hit.portId,
-            values,
-            catalog,
-          )
-          if (check.ok) {
-            onconnectports(drag.fromNodeId, drag.fromPortId, hit.nodeId, hit.portId)
-            wireNotice = null
-            announceStatus('Connected blocks')
-          } else {
-            const bridgeSteps = bridgeStepsBetween(
-              drag.fromNodeId,
-              drag.fromPortId,
+        if (drag.direction === 'out') {
+          const hit =
+            findPortAt('in', event.clientX, event.clientY, dropCanvas, event.target) ??
+            drag.hoverTarget
+          if (hit) {
+            const check = canConnectPorts(
+              graph,
+              drag.anchorNodeId,
+              drag.anchorPortId,
               hit.nodeId,
               hit.portId,
+              values,
+              catalog,
             )
-            if (bridgeSteps) {
+            if (check.ok) {
+              onconnectports(drag.anchorNodeId, drag.anchorPortId, hit.nodeId, hit.portId)
               wireNotice = null
-              const anchorEl =
-                surface.querySelector<HTMLElement>(
-                  `[data-port-node-id="${CSS.escape(hit.nodeId)}"][data-port-side="in"][data-port-id="${CSS.escape(hit.portId)}"]`,
-                ) ?? surface
-              openBridgePalette(drag.fromNodeId, hit.nodeId, bridgeSteps, anchorEl)
+              announceStatus('Connected blocks')
+            } else {
+              const bridgeSteps = bridgeStepsBetween(
+                drag.anchorNodeId,
+                drag.anchorPortId,
+                hit.nodeId,
+                hit.portId,
+              )
+              if (bridgeSteps) {
+                wireNotice = null
+                const anchorEl =
+                  surface.querySelector<HTMLElement>(
+                    `[data-port-node-id="${CSS.escape(hit.nodeId)}"][data-port-side="in"][data-port-id="${CSS.escape(hit.portId)}"]`,
+                  ) ?? surface
+                openBridgePalette(
+                  drag.anchorNodeId,
+                  drag.anchorPortId,
+                  hit.nodeId,
+                  hit.portId,
+                  bridgeSteps,
+                  anchorEl,
+                )
+              } else {
+                showWireNotice(
+                  sharedBridgeBlockReason(
+                    drag.anchorNodeId,
+                    drag.anchorPortId,
+                    hit.nodeId,
+                    hit.portId,
+                  ) ?? check.reason,
+                )
+              }
+            }
+          }
+        } else {
+          // Reverse drag from a `data` input port
+          const hit =
+            findPortAt('out', event.clientX, event.clientY, dropCanvas, event.target) ??
+            drag.hoverTarget
+          if (hit) {
+            const check = canConnectPorts(
+              graph,
+              hit.nodeId,
+              hit.portId,
+              drag.anchorNodeId,
+              drag.anchorPortId,
+              values,
+              catalog,
+            )
+            if (check.ok) {
+              onconnectports(hit.nodeId, hit.portId, drag.anchorNodeId, drag.anchorPortId)
+              wireNotice = null
+              announceStatus('Connected blocks')
             } else {
               showWireNotice(check.reason)
+            }
+          } else if (
+            Math.hypot(event.clientX - drag.startClientX, event.clientY - drag.startClientY) >= 12
+          ) {
+            // Pull-to-spawn: dropped on empty canvas space -> open searchable `Connect a value` popover
+            closePalette(false)
+            valuePickerTriggerEl =
+              surface.querySelector<HTMLElement>(
+                `[data-port-node-id="${CSS.escape(drag.anchorNodeId)}"][data-port-side="in"][data-port-id="${CSS.escape(drag.anchorPortId)}"]`,
+              ) ?? surface
+            valuePicker = {
+              nodeId: drag.anchorNodeId,
+              portId: drag.anchorPortId,
+              dropPos: snapToFlowGrid({
+                x: dropCanvas.x - VALUE_NODE_WIDTH,
+                y: dropCanvas.y - VALUE_NODE_HEIGHT / 2,
+              }),
+              anchorRect: {
+                left: event.clientX,
+                top: event.clientY,
+                bottom: event.clientY,
+                right: event.clientX,
+              },
             }
           }
         }
@@ -1047,6 +1704,7 @@
 
   function openPalette(target: PaletteTarget, anchorEl: HTMLElement): void {
     if (!canEdit) return
+    closeValuePicker(false)
     paletteTriggerEl = anchorEl
     paletteSpliceEdgeId = null
     paletteBridge = null
@@ -1058,6 +1716,7 @@
 
   function openEdgeSplicePalette(edgeId: string, anchorEl: HTMLElement): void {
     if (!canEdit) return
+    closeValuePicker(false)
     paletteTriggerEl = anchorEl
     paletteTarget = null
     paletteBridge = null
@@ -1069,15 +1728,18 @@
 
   function openBridgePalette(
     fromNodeId: string,
+    fromPortId: string,
     toNodeId: string,
+    toPortId: string,
     steps: readonly InsertableStep[],
     anchorEl: HTMLElement,
   ): void {
     if (!canEdit) return
+    closeValuePicker(false)
     paletteTriggerEl = anchorEl
     paletteTarget = null
     paletteSpliceEdgeId = null
-    paletteBridge = { fromNodeId, toNodeId, steps }
+    paletteBridge = { fromNodeId, fromPortId, toNodeId, toPortId, steps }
     const rect = anchorEl.getBoundingClientRect()
     paletteAnchor = { left: rect.left, top: rect.top, bottom: rect.bottom, right: rect.right }
     paletteOpen = true
@@ -1101,7 +1763,6 @@
     if (!target) return
     onaddstep(
       {
-        laneIndex: target.laneIndex,
         parentLoopId: target.parentLoopId,
         afterNodeId: target.afterNodeId,
       },
@@ -1116,7 +1777,13 @@
     if (bridge) {
       const operator = step.preset?.operator
       if (operator && oninsertbridge) {
-        oninsertbridge(bridge.fromNodeId, bridge.toNodeId, operator)
+        oninsertbridge(
+          bridge.fromNodeId,
+          bridge.fromPortId,
+          bridge.toNodeId,
+          bridge.toPortId,
+          operator,
+        )
       }
       return
     }
@@ -1241,8 +1908,10 @@
   function isDeletable(node: FlowNode): boolean {
     if (node.kind === 'formula_source') return false
     if (node.kind === 'trigger') {
-      const lane = graph.lanes[node.laneIndex]
-      return graph.lanes.length > 1 || (lane?.triggerNodeIds.length ?? 0) > 1
+      const rootCount = Object.values(graph.nodes).filter(
+        (n) => n.kind === 'trigger' || n.kind === 'formula_source',
+      ).length
+      return rootCount > 1
     }
     return true
   }
@@ -1267,7 +1936,6 @@
         event.preventDefault()
         openPalette(
           {
-            laneIndex: node.laneIndex,
             parentLoopId: node.kind === 'for_each' ? node.id : node.parentLoopId,
             afterNodeId: node.kind === 'for_each' ? undefined : node.id,
           },
@@ -1280,9 +1948,9 @@
       const node = graph.nodes[nodeId]
       if (node && isDeletable(node)) {
         event.preventDefault()
-        const lane = graph.lanes[node.laneIndex]
+        const fallbackFocus = topLevelNodes.find((n) => n.id !== nodeId)?.id ?? null
         handleRemoveNode(nodeId)
-        if (lane && lane.triggerNodeId !== nodeId) focusNodeById(lane.triggerNodeId)
+        if (fallbackFocus) focusNodeById(fallbackFocus)
       }
     }
   }
@@ -1300,7 +1968,7 @@
       case 'logic_gate':
         return 'logic_gate'
       case 'transform':
-        return 'transform'
+        return node.config.kind === 'plugin_query' ? 'plugin' : 'transform'
       case 'for_each':
         return 'loop'
       case 'set':
@@ -1330,11 +1998,13 @@
       case 'logic_gate':
         return 'gate'
       case 'transform':
-        return node.config.kind === 'date_calc'
-          ? 'schedule'
-          : node.config.kind === 'string_op'
-            ? 'text'
-            : 'transform'
+        return node.config.kind === 'plugin_query'
+          ? 'plugin'
+          : node.config.kind === 'date_calc'
+            ? 'schedule'
+            : node.config.kind === 'string_op'
+              ? 'text'
+              : 'transform'
       case 'for_each':
         return 'loop'
       case 'set':
@@ -1359,17 +2029,19 @@
       case 'logic_gate':
         return node.op.toUpperCase()
       case 'transform':
-        return node.config.kind === 'filter_rows'
-          ? 'Filter'
-          : node.config.kind === 'column_aggregate'
-            ? 'Aggregate'
-            : node.config.kind === 'math'
-              ? 'Math'
-              : node.config.kind === 'date_calc'
-                ? 'Date'
-                : node.config.kind === 'string_op'
-                  ? 'Text'
-                  : 'Expression'
+        return node.config.kind === 'plugin_query'
+          ? 'Plugin Query'
+          : node.config.kind === 'filter_rows'
+            ? 'Filter'
+            : node.config.kind === 'column_aggregate'
+              ? 'Aggregate'
+              : node.config.kind === 'math'
+                ? 'Math'
+                : node.config.kind === 'date_calc'
+                  ? 'Date'
+                  : node.config.kind === 'string_op'
+                    ? 'Text'
+                    : 'Expression'
       case 'for_each':
         return 'For Each'
       case 'set':
@@ -1411,6 +2083,14 @@
             ? 'Match Any'
             : 'Invert'
       case 'transform':
+        if (node.config.kind === 'plugin_query') {
+          return (
+            node.label?.trim() ||
+            (node.config.pluginAlias && node.config.functionName
+              ? `${node.config.pluginAlias}.${node.config.functionName}`
+              : 'Plugin Query')
+          )
+        }
         return node.label?.trim() || nodeKindLabel(node)
       case 'for_each':
         return `Each ${node.item || 'item'}`
@@ -1446,76 +2126,71 @@
       return typeLabel(resolveValueRefType(node.ref, graph, values, catalog))
     }
     if (node.kind === 'transform') {
-      return typeLabel(node.outputType)
+      return typeLabel(node.outputType ?? { type: 'any' })
     }
     return null
   }
 
-  function trailingAddPos(lane: FlowLane): { x: number; y: number } {
-    const triggerIds =
-      lane.triggerNodeIds.length > 0 ? lane.triggerNodeIds : [lane.triggerNodeId]
-    const spineIds =
-      lane.actionNodeIds.length > 0
-        ? [...triggerIds, ...lane.actionNodeIds]
-        : [
-            ...triggerIds,
-            ...lane.conditionNodeIds,
-            ...(lane.logicGateNodeIds ?? []),
-            ...lane.transformNodeIds,
-          ]
-    let maxRight = 48
-    const primaryTrigRect = layout.nodes[triggerIds[0]]
-    let portY = primaryTrigRect ? primaryTrigRect.y + primaryTrigRect.portY : 48 + NODE_PORT_Y
-    for (const id of spineIds) {
-      const rect = layout.nodes[id]
-      if (!rect) continue
-      if (rect.x + rect.width >= maxRight) {
-        maxRight = rect.x + rect.width
-        if (lane.actionNodeIds.includes(id) || triggerIds.includes(id)) {
-          portY = rect.y + rect.portY
-        }
-      }
+  function dataTypeAccentVars(typeName?: string): { fg: string; bg: string } {
+    switch (typeName) {
+      case 'string':
+      case 'url':
+        return { fg: 'var(--flow-type-text)', bg: 'var(--flow-type-text-bg)' }
+      case 'integer':
+      case 'float':
+        return { fg: 'var(--flow-type-number)', bg: 'var(--flow-type-number-bg)' }
+      case 'boolean':
+        return { fg: 'var(--flow-type-boolean)', bg: 'var(--flow-type-boolean-bg)' }
+      case 'time':
+      case 'duration':
+        return { fg: 'var(--flow-type-time)', bg: 'var(--flow-type-time-bg)' }
+      case 'list':
+        return { fg: 'var(--flow-type-list)', bg: 'var(--flow-type-list-bg)' }
+      case 'record':
+      case 'dict':
+      case 'reference':
+      case 'user':
+      case 'coordinates':
+      case 'color':
+        return { fg: 'var(--flow-type-object)', bg: 'var(--flow-type-object-bg)' }
+      default:
+        return { fg: 'var(--flow-type-default)', bg: 'var(--flow-type-default-bg)' }
     }
-    return { x: maxRight + 36, y: portY - 18 }
   }
 
-  function laneMainNodes(lane: FlowLane): FlowNode[] {
-    const triggerIds =
-      lane.triggerNodeIds.length > 0 ? lane.triggerNodeIds : [lane.triggerNodeId]
-    const laneValIds = (lane.valueSourceNodeIds ?? []).filter(
-      (vid) => !graph.nodes[vid]?.parentLoopId,
-    )
-    const ids = [
-      ...triggerIds,
-      ...laneValIds,
-      ...lane.conditionNodeIds,
-      ...(lane.logicGateNodeIds ?? []),
-      ...lane.transformNodeIds,
-      ...lane.actionNodeIds,
-    ]
-    return ids
-      .map((id) => graph.nodes[id])
-      .filter((node): node is FlowNode => Boolean(node))
-  }
-
-  function loopLocalValueNodes(lane: FlowLane, loopId: string): FlowNode[] {
-    return (lane.valueSourceNodeIds ?? [])
-      .map((vid) => graph.nodes[vid])
-      .filter((n): n is FlowNode => Boolean(n && n.parentLoopId === loopId))
+  function cardValueTypeName(node: FlowNode): string | null {
+    if (node.kind === 'value_source') {
+      return resolveValueRefType(node.ref, graph, values, catalog).type
+    }
+    return null
   }
 
   const isFormula = $derived(graph.mode === 'formula')
-  const atTriggerBranchLimit = $derived(graph.lanes.length >= MAX_RULES)
+  const atNodeLimit = $derived(Object.keys(graph.nodes).length >= MAX_FLOW_NODES)
+  const pluginBtnReason = $derived.by((): string | null => {
+    if (isFormula) return 'Plugins require a scheduled flow (convert Formula to Flow first)'
+    if (atNodeLimit) return `Maximum of ${MAX_FLOW_NODES} blocks reached`
+    const queryCheck = canAddNodeKind(graph, 'plugin_query', { catalog })
+    const callCheck = canAddNodeKind(graph, 'call', { catalog })
+    if (!queryCheck.allowed && !callCheck.allowed) {
+      const hasAnyPlugin = (catalog?.plugins ?? []).some((p) => p.functions.length > 0)
+      if (!hasAnyPlugin) return 'No plugins are installed yet'
+      return callCheck.reason
+    }
+    return null
+  })
+  const pluginBtnDisabled = $derived(pluginBtnReason !== null)
 </script>
 
 <div
   class="flow-canvas-shell"
   class:following={followed !== null}
-  class:connecting={activeConnectSource !== null}
+  class:connecting={Boolean(wireDrag || pendingConnect)}
   style:--flow-follow={followed?.color}
 >
   <div
     class="flow-canvas-surface"
+    class:space-pan={spaceHeld}
     class:panning
     class:dragging-node={Boolean(draggingNode?.moved)}
     class:dragging-wire={Boolean(wireDrag?.moved)}
@@ -1523,7 +2198,7 @@
     tabindex="-1"
     aria-label="Automation flow canvas"
     bind:this={surface}
-    style:--flow-grid-size={`${Math.max(10, 24 * viewport.zoom)}px`}
+    style:--flow-grid-size={`${Math.max(10, FLOW_GRID_SIZE * viewport.zoom)}px`}
     style:--flow-grid-x={`${viewport.x}px`}
     style:--flow-grid-y={`${viewport.y}px`}
     onwheel={handleWheel}
@@ -1564,192 +2239,184 @@
         ondisconnect={handleEdgeDisconnect}
       />
 
-      {#each graph.lanes as lane (lane.index)}
-        {@const trailing = trailingAddPos(lane)}
-        <div
-          role="row"
-          aria-label={lane.isFormula
-            ? 'Formula flow'
-            : graph.lanes.length > 1
-              ? `Trigger flow ${lane.index + 1}`
-              : 'Trigger flow'}
-        >
-          {#each laneMainNodes(lane) as node (node.id)}
-            {@const rect = layout.nodes[node.id] ?? {
-              id: node.id,
-              x: 48,
-              y: 48,
-              width: NODE_WIDTH,
-              height: NODE_HEIGHT,
-              portY: NODE_PORT_Y,
-              manual: false,
-              ports: [],
-            }}
-            {@const problems = problemsByNode[node.id] ?? []}
-            {#if node.kind === 'for_each'}
-              <FlowLoopContainer
-                id={node.id}
-                title={nodeTitle(node)}
-                summary={nodeSummary(node, values, graph)}
-                itemName={node.item}
-                readOnlyItems={isLoopReadOnly(graph, node.id)}
-                x={rect.x}
-                y={rect.y}
-                width={rect.width}
-                height={rect.height}
-                portY={rect.portY}
-                ports={rect.ports}
-                portStates={portStatesByNode[node.id] ?? {}}
-                selected={selectedNodeId === node.id}
-                focused={activeFocusId === node.id}
-                {canEdit}
-                errorCount={problems.length}
-                innerCount={node.bodyNodeIds.length}
-                remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
-                {onselect}
-                onfocus={(id) => (focusedNodeId = id)}
-                ondelete={handleRemoveNode}
-                onaddinner={(loopId, anchor) =>
-                  openPalette({ laneIndex: lane.index, parentLoopId: loopId }, anchor)}
-                onpointerdragstart={handleNodeDragStart}
-                onportpointerdown={handlePortPointerDown}
-                onportclick={handlePortClick}
-                onhover={(id) => (hoveredNodeId = id)}
-                onkeydown={handleNodeKeyDown}
-              />
-              {#each loopLocalValueNodes(lane, node.id) as valNode (valNode.id)}
-                {@const valRect = layout.nodes[valNode.id]}
-                {#if valRect}
-                  {@const valProblems = problemsByNode[valNode.id] ?? []}
-                  <FlowNodeCard
-                    id={valNode.id}
-                    category="value_source"
-                    variant="value"
-                    icon="value"
-                    kindLabel="Value"
-                    title={nodeTitle(valNode)}
-                    summary={cardSummary(valNode)}
-                    outputTypeLabel={cardOutputTypeLabel(valNode)}
-                    x={valRect.x}
-                    y={valRect.y}
-                    width={valRect.width}
-                    height={valRect.height}
-                    portY={valRect.portY}
-                    ports={valRect.ports}
-                    portStates={portStatesByNode[valNode.id] ?? {}}
-                    selected={selectedNodeId === valNode.id}
-                    focused={activeFocusId === valNode.id}
-                    {canEdit}
-                    deletable={true}
-                    errorCount={valProblems.length}
-                    remoteSelectors={remoteSelectorsByNode.get(valNode.id) ?? []}
-                    {onselect}
-                    onfocus={(id) => (focusedNodeId = id)}
-                    ondelete={handleRemoveNode}
-                    onportpointerdown={handlePortPointerDown}
-                    onportclick={handlePortClick}
-                    onhover={(id) => (hoveredNodeId = id)}
-                    onkeydown={handleNodeKeyDown}
-                  />
-                {/if}
-              {/each}
-              {#each node.bodyNodeIds as bodyId (bodyId)}
-                {@const child = graph.nodes[bodyId]}
-                {@const childRect = layout.nodes[bodyId]}
-                {#if child && childRect}
-                  {@const childProblems = problemsByNode[bodyId] ?? []}
-                  <FlowNodeCard
-                    id={child.id}
-                    category={cardCategory(child)}
-                    variant={cardVariant(child)}
-                    icon={cardIcon(child)}
-                    kindLabel={nodeKindLabel(child)}
-                    title={nodeTitle(child)}
-                    summary={cardSummary(child)}
-                    x={childRect.x}
-                    y={childRect.y}
-                    width={childRect.width}
-                    height={childRect.height}
-                    portY={childRect.portY}
-                    ports={childRect.ports}
-                    portStates={portStatesByNode[child.id] ?? {}}
-                    selected={selectedNodeId === child.id}
-                    focused={activeFocusId === child.id}
-                    {canEdit}
-                    errorCount={childProblems.length}
-                    collisionText={collisionNodeIds.has(child.id)
-                      ? 'Multiple branches write this same target (FR-AUTO-198)'
-                      : null}
-                    remoteSelectors={remoteSelectorsByNode.get(child.id) ?? []}
-                    {onselect}
-                    onfocus={(id) => (focusedNodeId = id)}
-                    ondelete={handleRemoveNode}
-                    onportpointerdown={handlePortPointerDown}
-                    onportclick={handlePortClick}
-                    onhover={(id) => (hoveredNodeId = id)}
-                    onkeydown={handleNodeKeyDown}
-                  />
-                {/if}
-              {/each}
-            {:else}
-              <FlowNodeCard
-                id={node.id}
-                category={cardCategory(node)}
-                variant={cardVariant(node)}
-                icon={cardIcon(node)}
-                kindLabel={nodeKindLabel(node)}
-                title={nodeTitle(node)}
-                summary={cardSummary(node)}
-                outputTypeLabel={cardOutputTypeLabel(node)}
-                x={rect.x}
-                y={rect.y}
-                width={rect.width}
-                height={rect.height}
-                portY={rect.portY}
-                ports={rect.ports}
-                portStates={portStatesByNode[node.id] ?? {}}
-                selected={selectedNodeId === node.id}
-                focused={activeFocusId === node.id}
-                {canEdit}
-                deletable={isDeletable(node)}
-                errorCount={problems.length}
-                collisionText={collisionNodeIds.has(node.id)
-                  ? 'Multiple branches write this same target (FR-AUTO-198)'
-                  : null}
-                remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
-                {onselect}
-                onfocus={(id) => (focusedNodeId = id)}
-                ondelete={handleRemoveNode}
-                onpointerdragstart={handleNodeDragStart}
-                onportpointerdown={handlePortPointerDown}
-                onportclick={handlePortClick}
-                onhover={(id) => (hoveredNodeId = id)}
-                onkeydown={handleNodeKeyDown}
-              />
-            {/if}
-          {/each}
-
-          {#if canEdit}
-            <button
-              type="button"
-              class="flow-add-step-btn"
-              style:left={`${trailing.x}px`}
-              style:top={`${trailing.y}px`}
-              aria-label={graph.lanes.length > 1
-                ? `Add step to branch ${lane.index + 1}`
-                : 'Add step'}
-              onpointerdown={(event) => event.stopPropagation()}
-              onclick={(event) => {
-                event.stopPropagation()
-                openPalette({ laneIndex: lane.index }, event.currentTarget)
-              }}
-            >
-              <Icon name="plus" size={13} />
-              <span>Add step</span>
-            </button>
+      <div role="row" aria-label={isFormula ? 'Formula flow' : 'Automation flow blocks'}>
+        {#each topLevelNodes as node (node.id)}
+          {@const rect = layout.nodes[node.id] ?? {
+            id: node.id,
+            x: node.pos.x,
+            y: node.pos.y,
+            width: NODE_WIDTH,
+            height: NODE_HEIGHT,
+            portY: NODE_PORT_Y,
+            ports: [],
+          }}
+          {@const problems = problemsByNode[node.id] ?? []}
+          {#if node.kind === 'for_each'}
+            <FlowLoopContainer
+              id={node.id}
+              title={nodeTitle(node)}
+              summary={nodeSummary(node, values, graph)}
+              itemName={node.item}
+              readOnlyItems={isLoopReadOnly(graph, node.id)}
+              x={rect.x}
+              y={rect.y}
+              width={rect.width}
+              height={rect.height}
+              portY={rect.portY}
+              ports={rect.ports}
+              portStates={portStatesByNode[node.id] ?? {}}
+              selected={selectedNodeId === node.id}
+              focused={activeFocusId === node.id}
+              {canEdit}
+              errorCount={problems.length}
+              innerCount={node.bodyNodeIds.length}
+              remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
+              {onselect}
+              onfocus={(id) => (focusedNodeId = id)}
+              ondelete={handleRemoveNode}
+              onaddinner={(loopId, anchor) =>
+                openPalette({ parentLoopId: loopId }, anchor)}
+              onpointerdragstart={handleNodeDragStart}
+              onportpointerdown={handlePortPointerDown}
+              onportclick={handlePortClick}
+              onhover={(id) => (hoveredNodeId = id)}
+              onkeydown={handleNodeKeyDown}
+            />
+            {#each loopLocalValueNodes(node.id) as valNode (valNode.id)}
+              {@const valRect = layout.nodes[valNode.id]}
+              {#if valRect}
+                {@const valProblems = problemsByNode[valNode.id] ?? []}
+                <FlowNodeCard
+                  id={valNode.id}
+                  category="value_source"
+                  variant="value"
+                  icon="value"
+                  kindLabel="Value"
+                  title={nodeTitle(valNode)}
+                  summary={cardSummary(valNode)}
+                  outputTypeLabel={cardOutputTypeLabel(valNode)}
+                  valueTypeName={cardValueTypeName(valNode)}
+                  x={valRect.x}
+                  y={valRect.y}
+                  width={valRect.width}
+                  height={valRect.height}
+                  portY={valRect.portY}
+                  ports={valRect.ports}
+                  portStates={portStatesByNode[valNode.id] ?? {}}
+                  selected={selectedNodeId === valNode.id}
+                  focused={activeFocusId === valNode.id}
+                  {canEdit}
+                  deletable={true}
+                  errorCount={valProblems.length}
+                  remoteSelectors={remoteSelectorsByNode.get(valNode.id) ?? []}
+                  {onselect}
+                  onfocus={(id) => (focusedNodeId = id)}
+                  ondelete={handleRemoveNode}
+                  onportpointerdown={handlePortPointerDown}
+                  onportclick={handlePortClick}
+                  onhover={(id) => (hoveredNodeId = id)}
+                  onkeydown={handleNodeKeyDown}
+                />
+              {/if}
+            {/each}
+            {#each node.bodyNodeIds as bodyId (bodyId)}
+              {@const child = graph.nodes[bodyId]}
+              {@const childRect = layout.nodes[bodyId]}
+              {#if child && childRect}
+                {@const childProblems = problemsByNode[bodyId] ?? []}
+                <FlowNodeCard
+                  id={child.id}
+                  category={cardCategory(child)}
+                  variant={cardVariant(child)}
+                  icon={cardIcon(child)}
+                  kindLabel={nodeKindLabel(child)}
+                  title={nodeTitle(child)}
+                  summary={cardSummary(child)}
+                  x={childRect.x}
+                  y={childRect.y}
+                  width={childRect.width}
+                  height={childRect.height}
+                  portY={childRect.portY}
+                  ports={childRect.ports}
+                  portStates={portStatesByNode[child.id] ?? {}}
+                  selected={selectedNodeId === child.id}
+                  focused={activeFocusId === child.id}
+                  {canEdit}
+                  errorCount={childProblems.length}
+                  collisionText={collisionNodeIds.has(child.id)
+                    ? 'Multiple branches write this same target (FR-AUTO-198)'
+                    : null}
+                  remoteSelectors={remoteSelectorsByNode.get(child.id) ?? []}
+                  {onselect}
+                  onfocus={(id) => (focusedNodeId = id)}
+                  ondelete={handleRemoveNode}
+                  onportpointerdown={handlePortPointerDown}
+                  onportclick={handlePortClick}
+                  onhover={(id) => (hoveredNodeId = id)}
+                  onkeydown={handleNodeKeyDown}
+                />
+              {/if}
+            {/each}
+          {:else}
+            <FlowNodeCard
+              id={node.id}
+              category={cardCategory(node)}
+              variant={cardVariant(node)}
+              icon={cardIcon(node)}
+              kindLabel={nodeKindLabel(node)}
+              title={nodeTitle(node)}
+              summary={cardSummary(node)}
+              outputTypeLabel={cardOutputTypeLabel(node)}
+              valueTypeName={cardValueTypeName(node)}
+              x={rect.x}
+              y={rect.y}
+              width={rect.width}
+              height={rect.height}
+              portY={rect.portY}
+              ports={rect.ports}
+              portStates={portStatesByNode[node.id] ?? {}}
+              selected={selectedNodeId === node.id}
+              focused={activeFocusId === node.id}
+              {canEdit}
+              deletable={isDeletable(node)}
+              errorCount={problems.length}
+              collisionText={collisionNodeIds.has(node.id)
+                ? 'Multiple branches write this same target (FR-AUTO-198)'
+                : null}
+              remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
+              {onselect}
+              onfocus={(id) => (focusedNodeId = id)}
+              ondelete={handleRemoveNode}
+              onpointerdragstart={handleNodeDragStart}
+              onportpointerdown={handlePortPointerDown}
+              onportclick={handlePortClick}
+              onhover={(id) => (hoveredNodeId = id)}
+              onkeydown={handleNodeKeyDown}
+            />
           {/if}
-        </div>
-      {/each}
+        {/each}
+
+        {#each trailingAddAnchors as anchor (anchor.nodeId)}
+          <button
+            type="button"
+            class="flow-add-step-btn"
+            data-after-node-id={anchor.nodeId}
+            style:left={`${anchor.x}px`}
+            style:top={`${anchor.y}px`}
+            aria-label={trailingAddAnchors.length > 1
+              ? `Add step after ${anchor.label}`
+              : 'Add step'}
+            onpointerdown={(event) => event.stopPropagation()}
+            onclick={(event) => {
+              event.stopPropagation()
+              openPalette({ afterNodeId: anchor.nodeId }, event.currentTarget)
+            }}
+          >
+            <Icon name="plus" size={13} />
+            <span>Add step</span>
+          </button>
+        {/each}
+      </div>
 
       {#each remotePointers as pointer (pointer.clientId)}
         <div
@@ -1818,7 +2485,7 @@
     </div>
   {/if}
 
-  <!-- Floating Bottom Bar: Zoom / Fit / Tidy + Postman-style Block Add Bar -->
+  <!-- Floating Bottom Bar: Canvas Controls Island (Zoom / Fit / single Tidy) + Block Add Bar (1–8) -->
   <div class="flow-canvas-bottom-bar">
     <div
       class="flow-controls-island flow-toolbar"
@@ -1830,32 +2497,35 @@
       <div class="flow-controls-group" role="group" aria-label="Zoom">
         <button
           type="button"
-          class="flow-tool-btn"
+          class="flow-tool-btn has-key"
           aria-label="Zoom out"
-          title="Zoom out"
+          title="Zoom out (-)"
           onclick={() => zoomStep(-1)}
         >
           <FlowIcon name="zoom-out" size={15} />
+          <span class="flow-tool-key" aria-hidden="true">-</span>
         </button>
         <span class="flow-zoom-readout" aria-live="off">{Math.round(viewport.zoom * 100)}%</span>
         <button
           type="button"
-          class="flow-tool-btn"
+          class="flow-tool-btn has-key"
           aria-label="Zoom in"
-          title="Zoom in"
+          title="Zoom in (+)"
           onclick={() => zoomStep(1)}
         >
           <FlowIcon name="zoom-in" size={15} />
+          <span class="flow-tool-key" aria-hidden="true">+</span>
         </button>
         <button
           type="button"
-          class="flow-tool-btn"
+          class="flow-tool-btn has-key"
           aria-label="Fit flow to view"
-          title="Fit to view"
+          title="Fit to view (F)"
           onclick={handleFitClick}
         >
           <FlowIcon name="fit" size={15} />
           <span>Fit</span>
+          <span class="flow-tool-key" aria-hidden="true">F</span>
         </button>
       </div>
       {#if canEdit}
@@ -1863,13 +2533,14 @@
         <div class="flow-controls-group" role="group" aria-label="Layout">
           <button
             type="button"
-            class="flow-tool-btn"
-            aria-label="Tidy flow layout"
-            title="Tidy layout (reset manual positions)"
+            class="flow-tool-btn has-key"
+            aria-label="Tidy layout"
+            title="Tidy layout (T)"
             onclick={handleTidy}
           >
             <FlowIcon name="tidy" size={15} />
             <span>Tidy</span>
+            <span class="flow-tool-key" aria-hidden="true">T</span>
           </button>
         </div>
       {/if}
@@ -1886,76 +2557,93 @@
         <div class="flow-controls-group" role="group" aria-label="Triggers and inputs">
           <button
             type="button"
-            class="flow-tool-btn"
+            class="flow-tool-btn has-key"
             aria-label="Add Trigger"
             title={isFormula
               ? 'Convert Formula to Flow to add triggers'
-              : atTriggerBranchLimit
-                ? `Maximum of ${MAX_RULES} trigger branches reached`
-                : 'Add a new Trigger branch'}
-            aria-disabled={isFormula || atTriggerBranchLimit ? 'true' : undefined}
+              : atNodeLimit
+                ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
+                : 'Add a Trigger block (1)'}
+            aria-disabled={isFormula || atNodeLimit ? 'true' : undefined}
             onclick={() => {
-              if (!isFormula && !atTriggerBranchLimit) onaddtrigger()
+              if (!isFormula && !atNodeLimit) onaddtrigger()
             }}
           >
             <Icon name="plus" size={12} />
             <span>Trigger</span>
+            <span class="flow-tool-key" aria-hidden="true">1</span>
           </button>
           <button
             type="button"
-            class="flow-tool-btn"
+            class="flow-tool-btn has-key"
             aria-label="Add Value"
-            title="Add a far-left typed Value block"
-            onclick={() => onaddstep({ laneIndex: activeLaneIndex }, 'value_source')}
+            title={atNodeLimit
+              ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
+              : 'Add a typed Value block (2)'}
+            aria-disabled={atNodeLimit ? 'true' : undefined}
+            onclick={() => {
+              if (!atNodeLimit) onaddstep({}, 'value_source')
+            }}
           >
             <Icon name="plus" size={12} />
             <span>Value</span>
+            <span class="flow-tool-key" aria-hidden="true">2</span>
           </button>
         </div>
         <span class="flow-controls-separator" role="separator" aria-orientation="vertical"></span>
         <div class="flow-controls-group" role="group" aria-label="Logic">
           <button
             type="button"
-            class="flow-tool-btn"
+            class="flow-tool-btn has-key"
             aria-label="Add Condition"
             title={isFormula
               ? 'Conditions are not available in Formula mode'
-              : 'Add an atomic Condition block'}
-            aria-disabled={isFormula ? 'true' : undefined}
+              : atNodeLimit
+                ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
+                : 'Add an atomic Condition block (3)'}
+            aria-disabled={isFormula || atNodeLimit ? 'true' : undefined}
             onclick={() => {
-              if (!isFormula) onaddstep({ laneIndex: activeLaneIndex }, 'condition')
+              if (!isFormula && !atNodeLimit) onaddstep({}, 'condition')
             }}
           >
             <Icon name="plus" size={12} />
             <span>Condition</span>
+            <span class="flow-tool-key" aria-hidden="true">3</span>
           </button>
           <button
             type="button"
-            class="flow-tool-btn"
+            class="flow-tool-btn has-key"
             aria-label="Add Logic Gate (AND / OR)"
             title={isFormula
               ? 'Logic Gates are not available in Formula mode'
-              : 'Add an AND / OR / NOT Logic Gate'}
-            aria-disabled={isFormula ? 'true' : undefined}
+              : atNodeLimit
+                ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
+                : 'Add an AND / OR / NOT Logic Gate (4)'}
+            aria-disabled={isFormula || atNodeLimit ? 'true' : undefined}
             onclick={() => {
-              if (!isFormula) onaddstep({ laneIndex: activeLaneIndex }, 'logic_gate')
+              if (!isFormula && !atNodeLimit) onaddstep({}, 'logic_gate')
             }}
           >
             <Icon name="plus" size={12} />
             <span>AND / OR</span>
+            <span class="flow-tool-key" aria-hidden="true">4</span>
           </button>
         </div>
         <span class="flow-controls-separator" role="separator" aria-orientation="vertical"></span>
-        <div class="flow-controls-group" role="group" aria-label="Transforms and actions">
+        <div class="flow-controls-group" role="group" aria-label="Transforms, actions, and plugins">
           <button
             type="button"
-            class="flow-tool-btn"
+            class="flow-tool-btn has-key"
+            bind:this={transformBtnEl}
             aria-label="Add Transform"
-            title="Add a Data Transform block"
-            onclick={(event) =>
+            title={atNodeLimit
+              ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
+              : 'Add a Data Transform block (5)'}
+            aria-disabled={atNodeLimit ? 'true' : undefined}
+            onclick={(event) => {
+              if (atNodeLimit) return
               openPalette(
                 {
-                  laneIndex: activeLaneIndex,
                   filterKinds: [
                     'filter_rows',
                     'column_aggregate',
@@ -1965,42 +2653,70 @@
                   ],
                 },
                 event.currentTarget,
-              )}
+              )
+            }}
           >
             <Icon name="plus" size={12} />
             <span>Transform</span>
+            <span class="flow-tool-key" aria-hidden="true">5</span>
           </button>
           <button
             type="button"
-            class="flow-tool-btn"
+            class="flow-tool-btn has-key"
+            bind:this={actionBtnEl}
             aria-label="Add Action"
-            title="Add an Action block"
-            onclick={(event) =>
+            title={atNodeLimit
+              ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
+              : 'Add an Action block (6)'}
+            aria-disabled={atNodeLimit ? 'true' : undefined}
+            onclick={(event) => {
+              if (atNodeLimit) return
               openPalette(
-                {
-                  laneIndex: activeLaneIndex,
-                  filterKinds: ['set', 'append', 'call'],
-                },
+                { filterKinds: ['set', 'append', 'call'] },
                 event.currentTarget,
-              )}
+              )
+            }}
           >
             <Icon name="plus" size={12} />
             <span>Action</span>
+            <span class="flow-tool-key" aria-hidden="true">6</span>
           </button>
           <button
             type="button"
-            class="flow-tool-btn"
+            class="flow-tool-btn has-key"
             aria-label="Add Loop"
             title={isFormula
               ? 'For-Each loops are not available in Formula mode'
-              : 'Add a For-Each Loop container'}
-            aria-disabled={isFormula ? 'true' : undefined}
+              : atNodeLimit
+                ? `Maximum of ${MAX_FLOW_NODES} blocks reached`
+                : 'Add a For-Each Loop container (7)'}
+            aria-disabled={isFormula || atNodeLimit ? 'true' : undefined}
             onclick={() => {
-              if (!isFormula) onaddstep({ laneIndex: activeLaneIndex }, 'for_each')
+              if (!isFormula && !atNodeLimit) onaddstep({}, 'for_each')
             }}
           >
             <Icon name="plus" size={12} />
             <span>Loop</span>
+            <span class="flow-tool-key" aria-hidden="true">7</span>
+          </button>
+          <button
+            type="button"
+            class="flow-tool-btn has-key"
+            bind:this={pluginBtnEl}
+            aria-label="Add Plugin"
+            title={pluginBtnReason ?? 'Add a Plugin Query or Plugin Call (8)'}
+            aria-disabled={pluginBtnDisabled ? 'true' : undefined}
+            onclick={(event) => {
+              if (pluginBtnDisabled) return
+              openPalette(
+                { filterKinds: ['plugin_query', 'call'] },
+                event.currentTarget,
+              )
+            }}
+          >
+            <Icon name="plus" size={12} />
+            <span>Plugin</span>
+            <span class="flow-tool-key" aria-hidden="true">8</span>
           </button>
         </div>
       </div>
@@ -2016,4 +2732,83 @@
     onselectstep={handlePaletteSpliceSelect}
     onclose={() => closePalette(true)}
   />
+
+  <!-- Searchable Connect-a-Value popover (pull-to-spawn on data input port or Condition Input) -->
+  {#if valuePicker}
+    <div
+      class="flow-palette-popover"
+      role="dialog"
+      tabindex="-1"
+      aria-label="Connect a value"
+      style:left={`${valuePickerPosition.left}px`}
+      style:top={`${valuePickerPosition.top}px`}
+      bind:this={valuePickerPanel}
+      onpointerdown={(event) => event.stopPropagation()}
+    >
+      <div class="flow-palette-search">
+        <Icon name="search" size={14} />
+        <input
+          type="search"
+          bind:this={valuePickerInput}
+          bind:value={valuePickerQuery}
+          placeholder="Search values to connect…"
+          aria-label="Search values to connect"
+          autocomplete="off"
+          onkeydown={handleValuePickerSearchKeydown}
+        />
+        <button
+          type="button"
+          class="flow-node-action-btn"
+          aria-label="Close value picker"
+          onclick={() => closeValuePicker(true)}
+        >
+          <Icon name="close" size={13} />
+        </button>
+      </div>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="flow-palette-list" onkeydown={handleValuePickerListKeydown}>
+        {#if valuePickerGrouped.length === 0}
+          <p class="muted small" style="margin: 8px 10px;">No matching values available.</p>
+        {:else}
+          {#each valuePickerGrouped as section (section.id)}
+            <div>
+              <div class="flow-palette-group-label">{section.title}</div>
+              <ul class="flow-palette-items">
+                {#each section.items as entry (entry.pill.id)}
+                  {@const pillColors = dataTypeAccentVars(entry.pill.type.type)}
+                  <li>
+                    <button
+                      type="button"
+                      class="flow-palette-item"
+                      class:incompatible={Boolean(entry.disabledReason)}
+                      aria-disabled={entry.disabledReason ? 'true' : undefined}
+                      title={entry.disabledReason ?? `${entry.pill.detail} (${entry.pill.typeLabel})`}
+                      onclick={() => chooseValuePickerPill(entry)}
+                    >
+                      <span
+                        class="flow-node-icon"
+                        style:--node-accent={pillColors.fg}
+                        style:--node-accent-bg={pillColors.bg}
+                      >
+                        <FlowIcon name="value" size={14} />
+                      </span>
+                      <span class="flow-palette-item-body">
+                        <span class="flow-palette-item-head">
+                          <span class="flow-palette-item-title">{entry.pill.label}</span>
+                          <span class="flow-type-badge">{entry.pill.typeLabel}</span>
+                        </span>
+                        <span class="flow-palette-item-desc">
+                          {entry.disabledReason ?? entry.pill.detail}
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    </div>
+  {/if}
 </div>

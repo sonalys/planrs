@@ -44,11 +44,7 @@ import {
   compileHeaderToXml,
   compileSlotToXml,
 } from './flowCompile'
-import {
-  decompileHeader,
-  decompileRulesToFlow,
-  hydrateFlowGraph,
-} from './flowDecompile'
+import { decompileHeader, hydrateFlowGraph } from './flowDecompile'
 import {
   type AggregateOp,
   addNode,
@@ -1019,7 +1015,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
     }
     assertAllDraftXmlCanonical(sameValueDraft)
     expect(analyzeWithPageHandles(sameValueDraft).problems).toEqual([])
-    const sameValGraph = decompileRulesToFlow(sameValueDraft, values)
+    const sameValGraph = hydrateFlowGraph(sameValueDraft, values)
     const svAct = must(
       Object.values(sameValGraph.nodes).find((n) => n.kind === 'set'),
     )

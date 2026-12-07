@@ -34,7 +34,6 @@
     labels: ExpressionLabels
     rule: ExpressionRule
     item: string
-    laneIndex: number
   }
 
   interface Props {
@@ -132,7 +131,9 @@
     if (disabled || mode === activeMode) return
     if (mode === 'expr') {
       const seeded =
-        value.kind === 'empty' ? '' : compileSlotToXml(value, graph, exprContext.laneIndex)
+        value.kind === 'empty'
+          ? ''
+          : compileSlotToXml(value, graph, pluginCatalogState.catalog)
       onchange({ kind: 'expr', xml: seeded })
     } else if (mode === 'template') {
       const seed =

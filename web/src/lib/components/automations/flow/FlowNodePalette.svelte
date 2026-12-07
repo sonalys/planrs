@@ -20,7 +20,7 @@
 
   export interface FlowPaletteOption {
     kind: AddableNodeKind
-    group: 'Inputs & Logic' | 'Transforms' | 'Actions & Plugins'
+    group: 'Inputs & Logic' | 'Transforms' | 'Actions' | 'Plugins'
     category:
       | 'value_source'
       | 'condition'
@@ -102,7 +102,7 @@
     },
     {
       kind: 'set',
-      group: 'Actions & Plugins',
+      group: 'Actions',
       category: 'action',
       icon: 'set',
       title: 'Set Value',
@@ -110,7 +110,7 @@
     },
     {
       kind: 'append',
-      group: 'Actions & Plugins',
+      group: 'Actions',
       category: 'action',
       icon: 'append',
       title: 'Add to List',
@@ -118,35 +118,49 @@
     },
     {
       kind: 'for_each',
-      group: 'Actions & Plugins',
+      group: 'Actions',
       category: 'loop',
       icon: 'loop',
       title: 'For Each Loop',
       description: 'Run actions for every row or entry in a table, checklist, or filter.',
     },
     {
+      kind: 'plugin_query',
+      group: 'Plugins',
+      category: 'plugin',
+      icon: 'plugin',
+      title: 'Plugin Query',
+      description: 'Read typed data from an installed plugin query (scheduled flows).',
+    },
+    {
       kind: 'call',
-      group: 'Actions & Plugins',
+      group: 'Plugins',
       category: 'plugin',
       icon: 'plugin',
       title: 'Plugin Call',
-      description: 'Call an installed plugin command and capture its typed result.',
+      description: 'Run an installed plugin command and capture its typed result (scheduled flows).',
     },
   ]
 
   /** Builds context-filtered palette options backed directly by `canAddNodeKind`. */
   export function buildPaletteOptions(
     graph: FlowGraph,
-    laneIndex: number,
-    parentLoopId: string | undefined,
-    catalog: PluginCatalog | null,
-    filterKinds?: readonly AddableNodeKind[],
+    opts: {
+      parentLoopId?: string
+      afterNodeId?: string
+      catalog: PluginCatalog | null
+      filterKinds?: readonly AddableNodeKind[]
+    },
   ): FlowPaletteOption[] {
-    const specs = filterKinds
-      ? CATALOG_SPECS.filter((spec) => filterKinds.includes(spec.kind))
+    const specs = opts.filterKinds
+      ? CATALOG_SPECS.filter((spec) => opts.filterKinds?.includes(spec.kind))
       : CATALOG_SPECS
     return specs.map((spec) => {
-      const result = canAddNodeKind(graph, laneIndex, spec.kind, parentLoopId, catalog)
+      const result = canAddNodeKind(graph, spec.kind, {
+        parentLoopId: opts.parentLoopId,
+        afterNodeId: opts.afterNodeId,
+        catalog: opts.catalog,
+      })
       return {
         ...spec,
         disabledReason: result.allowed ? null : result.reason,
@@ -174,6 +188,7 @@
         return 'set'
       case 'append':
         return 'append'
+      case 'plugin_query':
       case 'call':
         return 'plugin'
     }
@@ -244,7 +259,8 @@
     const order: Array<FlowPaletteOption['group']> = [
       'Inputs & Logic',
       'Transforms',
-      'Actions & Plugins',
+      'Actions',
+      'Plugins',
     ]
     return order
       .map((group) => ({

@@ -1,10 +1,12 @@
 <!--
   @component
-  Atomic single-predicate Condition Node Inspector form (DR-0076 v2, FR-AUTO-229,
-  FR-AUTO-230, FR-AUTO-236): edits one `ConditionRow` (input slot + strictly
-  type-filtered operator from `operatorsForType(leftType)` + typed right-hand
-  comparison slot), with a per-block Expression escape hatch. Combining multiple
-  conditions uses explicit `AND` / `OR` / `NOT` Logic Gate blocks on the canvas.
+  Atomic single-predicate Condition Node Inspector form (DR-0077, FR-AUTO-229,
+  FR-AUTO-230, FR-AUTO-236): shows the wired `Input` value pill + Disconnect
+  when connected (or calm guidance + keyboard-accessible `Connect a value…`
+  button when unconnected — no redundant Available Data drawer), strictly
+  type-filtered Operator from `operatorsForType(leftType)`, and `Compare to`
+  (wired pill + Disconnect if `right` port is wired, else literal `SlotValueField`),
+  with a per-block Expression escape hatch.
 -->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
@@ -12,56 +14,81 @@
   import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
   import ExpressionDocumentField from '@/lib/components/automations/ExpressionDocumentField.svelte'
   import { type ExpressionValues, valueNames } from '@/lib/components/automations/expressionValues'
-  import type { DslType } from '@/lib/models/automations'
+  import Icon from '@/lib/components/common/Icon.svelte'
+  import { type DslType, typeLabel } from '@/lib/models/automations'
   import { compileSlotToXml } from '@/lib/models/flowCompile'
   import {
+    type ConditionNode,
     type ConditionOperator,
     type ConditionRow,
     createEmptyConditionRow,
+    edgeSourceValueRef,
+    effectivePortSlot,
     type FlowGraph,
+    incomingDataEdge,
+    isTypeCompatible,
     operatorSpec,
     operatorsForType,
     resolveSlotValueType,
+    resolveValueRefType,
     type ValueRef,
+    valueRefLabel,
   } from '@/lib/models/flowGraph'
   import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
 
   interface Props {
-    row: ConditionRow
+    node: ConditionNode
     graph: FlowGraph
     values: ExpressionValues
     catalog: PluginCatalog | null
     exprContext: FlowExpressionContext
     disabled?: boolean
     onchange: (next: ConditionRow) => void
+    ondisconnect?: (edgeId: string) => void
+    onselectnode?: (nodeId: string) => void
+    onrequestvalue?: (portId: 'left' | 'right', anchor?: HTMLElement) => void
     onactivate?: (insert: (ref: ValueRef) => void, expected: DslType | null, label: string) => void
   }
 
   let {
-    row,
+    node,
     graph,
     values,
     catalog,
     exprContext,
     disabled = false,
     onchange,
+    ondisconnect,
+    onselectnode,
+    onrequestvalue,
     onactivate,
   }: Props = $props()
 
   const uid = $props.id()
   const names = $derived(valueNames(values))
+  const row = $derived(node.row)
+
+  const leftEdge = $derived(incomingDataEdge(graph, node.id, 'left'))
+  const rightEdge = $derived(incomingDataEdge(graph, node.id, 'right'))
+  const leftWiredRef = $derived(leftEdge ? edgeSourceValueRef(graph, leftEdge) : null)
+  const rightWiredRef = $derived(rightEdge ? edgeSourceValueRef(graph, rightEdge) : null)
 
   function seedConditionRowXml(compareRow: Extract<ConditionRow, { kind: 'compare' }>): string {
-    if (compareRow.left.kind === 'empty') return ''
+    const leftSlot = effectivePortSlot(graph, node.id, 'left', compareRow.left)
+    const rightSlot = effectivePortSlot(graph, node.id, 'right', compareRow.right)
+    if (leftSlot.kind === 'empty') return ''
     return compileSlotToXml(
       {
         kind: 'conditional',
-        condition: { combinator: 'and', rows: [compareRow] },
+        condition: {
+          combinator: 'and',
+          rows: [{ ...compareRow, left: leftSlot, right: rightSlot }],
+        },
         whenTrue: { kind: 'literal', valueType: 'boolean', value: true },
         whenFalse: { kind: 'literal', valueType: 'boolean', value: false },
       },
       graph,
-      exprContext.laneIndex,
+      catalog,
     ).replace(
       /^<expression v="1">if (.+) \{ true \} else \{ false \}<\/expression>$/,
       '<expression v="1">$1</expression>',
@@ -126,35 +153,90 @@
       onchange={(xml) => onchange({ ...row, xml })}
     />
   {:else}
-    {@const leftType = resolveSlotValueType(row.left, graph, values, catalog)}
+    {@const leftSlot = effectivePortSlot(graph, node.id, 'left', row.left)}
+    {@const leftType = resolveSlotValueType(leftSlot, graph, values, catalog)}
     {@const ops = operatorsForType(leftType)}
     {@const effectiveOp = ops.some((o) => o.id === row.operator) ? row.operator : (ops[0]?.id ?? 'eq')}
     {@const spec = operatorSpec(effectiveOp, leftType)}
-    <SlotValueField
-      value={row.left}
-      label="Input value"
-      expectedType={null}
-      {values}
-      {graph}
-      {exprContext}
-      {disabled}
-      placeholder="Click a Data Pill or wire from a Value block…"
-      onchange={(left) => {
-        const nextLeftType = resolveSlotValueType(left, graph, values, catalog)
-        const nextOps = operatorsForType(nextLeftType)
-        const nextOp = nextOps.some((o) => o.id === row.operator)
-          ? row.operator
-          : (nextOps[0]?.id ?? 'eq')
-        const nextSpec = operatorSpec(nextOp, nextLeftType)
-        onchange({
-          ...row,
-          left,
-          operator: nextOp,
-          right: nextSpec.takesRight ? row.right : { kind: 'empty' },
-        })
-      }}
-      {onactivate}
-    />
+    {@const rightExpected = rightExpectedType(leftType, effectiveOp)}
+
+    <div class="flow-field">
+      <div class="flow-inspector-section-head">
+        <span class="flow-field-label">Input</span>
+        {#if leftType.type !== 'any'}
+          <span class="flow-type-badge">{typeLabel(leftType)}</span>
+        {/if}
+      </div>
+
+      {#if leftEdge && leftWiredRef}
+        {@const leftLabel = valueRefLabel(leftWiredRef, values, graph)}
+        <div class="flow-wired-pill-row">
+          <button
+            type="button"
+            class="flow-wire-target-btn"
+            onclick={() => onselectnode?.(leftEdge.fromNodeId)}
+          >
+            <span>{leftLabel}</span>
+            {#if leftType.type !== 'any'}
+              <span class="flow-type-badge">{typeLabel(leftType)}</span>
+            {/if}
+          </button>
+          {#if !disabled && ondisconnect}
+            <button
+              type="button"
+              class="flow-node-action-btn danger"
+              aria-label={`Disconnect ${leftLabel} from Input`}
+              title="Disconnect"
+              onclick={() => ondisconnect(leftEdge.id)}
+            >
+              <Icon name="close" size={13} />
+            </button>
+          {/if}
+        </div>
+      {:else if row.left.kind !== 'empty'}
+        <SlotValueField
+          value={row.left}
+          label="Input value"
+          expectedType={null}
+          {values}
+          {graph}
+          {exprContext}
+          {disabled}
+          onchange={(left) => {
+            const nextLeftType = resolveSlotValueType(left, graph, values, catalog)
+            const nextOps = operatorsForType(nextLeftType)
+            const nextOp = nextOps.some((o) => o.id === row.operator)
+              ? row.operator
+              : (nextOps[0]?.id ?? 'eq')
+            const nextSpec = operatorSpec(nextOp, nextLeftType)
+            onchange({
+              ...row,
+              left,
+              operator: nextOp,
+              right: nextSpec.takesRight ? row.right : { kind: 'empty' },
+            })
+          }}
+          {onactivate}
+        />
+      {:else}
+        <div class="flow-wired-guidance">
+          <p class="muted small">
+            Plug a Value block into Input on the canvas, or drag left from Input to pick one.
+          </p>
+          {#if !disabled && onrequestvalue}
+            <div>
+              <button
+                type="button"
+                class="secondary small"
+                onclick={(event) => onrequestvalue('left', event.currentTarget)}
+              >
+                <Icon name="plus" size={12} /> Connect a value…
+              </button>
+            </div>
+          {/if}
+        </div>
+      {/if}
+    </div>
 
     <div class="flow-field">
       <label for={`${uid}-cond-op`}>Operator</label>
@@ -165,6 +247,9 @@
         onchange={(e) => {
           const nextOp = e.currentTarget.value as ConditionOperator
           const nextSpec = operatorSpec(nextOp, leftType)
+          if (!nextSpec.takesRight && rightEdge && ondisconnect) {
+            ondisconnect(rightEdge.id)
+          }
           onchange({
             ...row,
             operator: nextOp,
@@ -178,18 +263,62 @@
       </select>
     </div>
 
-    {#if spec.takesRight}
-      <SlotValueField
-        value={row.right}
-        label="Compare to"
-        expectedType={rightExpectedType(leftType, effectiveOp)}
-        {values}
-        {graph}
-        {exprContext}
-        {disabled}
-        onchange={(right) => onchange({ ...row, right })}
-        {onactivate}
-      />
+    {#if spec.takesRight || rightEdge}
+      {#if rightEdge && rightWiredRef}
+        {@const rightType = resolveValueRefType(rightWiredRef, graph, values, catalog)}
+        {@const rightLabel = valueRefLabel(rightWiredRef, values, graph)}
+        {@const rightCompat = isTypeCompatible(rightType, rightExpected)}
+        <div class="flow-field">
+          <span class="flow-field-label">Compare to</span>
+          <div class="flow-wired-pill-row" class:incompatible={!rightCompat}>
+            <button
+              type="button"
+              class="flow-wire-target-btn"
+              onclick={() => onselectnode?.(rightEdge.fromNodeId)}
+            >
+              <span>{rightLabel}</span>
+              {#if rightType.type !== 'any'}
+                <span class="flow-type-badge">{typeLabel(rightType)}</span>
+              {/if}
+            </button>
+            {#if !disabled && ondisconnect}
+              <button
+                type="button"
+                class="flow-node-action-btn danger"
+                aria-label={`Disconnect ${rightLabel} from Compare to`}
+                title="Disconnect"
+                onclick={() => ondisconnect(rightEdge.id)}
+              >
+                <Icon name="close" size={13} />
+              </button>
+            {/if}
+          </div>
+        </div>
+      {:else}
+        <SlotValueField
+          value={row.right}
+          label="Compare to"
+          expectedType={rightExpected}
+          {values}
+          {graph}
+          {exprContext}
+          {disabled}
+          onchange={(right) => onchange({ ...row, right })}
+          {onactivate}
+        />
+        {#if !disabled && onrequestvalue}
+          <div>
+            <button
+              type="button"
+              class="secondary small"
+              aria-label="Connect a value to Compare to"
+              onclick={(event) => onrequestvalue('right', event.currentTarget)}
+            >
+              <Icon name="plus" size={12} /> Connect a value…
+            </button>
+          </div>
+        {/if}
+      {/if}
     {/if}
 
     <p class="muted small" style="margin: 0;">

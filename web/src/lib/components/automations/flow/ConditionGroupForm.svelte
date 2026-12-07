@@ -63,7 +63,7 @@
         whenFalse: { kind: 'literal', valueType: 'boolean', value: false },
       },
       graph,
-      exprContext.laneIndex,
+      catalog,
     ).replace(
       /^<expression v="1">if (.+) \{ true \} else \{ false \}<\/expression>$/,
       '<expression v="1">$1</expression>',

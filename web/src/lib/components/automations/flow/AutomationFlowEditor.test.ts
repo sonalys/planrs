@@ -235,9 +235,9 @@ describe('AutomationFlowEditor', () => {
 
     // Select the Set Value node -> opens Inspector + Data Pill drawer (FR-AUTO-233)
     const actionCell = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
+      '[data-category="action"]',
     )
-    if (!actionCell) throw new Error('expected r0:act:0 cell')
+    if (!actionCell) throw new Error('expected Set Value cell')
     await fireEvent.click(actionCell)
     const inspector = screen.getByRole('complementary', {
       name: /Inspector: Set Value/,
@@ -274,10 +274,12 @@ describe('AutomationFlowEditor', () => {
     expect(drawerToggle).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('Generated Rhai')).toBeInTheDocument()
 
-    // Tidy clears persisted manual `ui` coordinates (FR-AUTO-231)
-    await fireEvent.click(screen.getByRole('button', { name: 'Tidy layout' }))
+    // Zero redundant Tidy buttons: strictly ONE Tidy button (in bottom Canvas Controls island)
+    const tidyButtons = screen.getAllByRole('button', { name: 'Tidy layout' })
+    expect(tidyButtons).toHaveLength(1)
+    await fireEvent.click(tidyButtons[0])
 
-    // Save compiles cleanly and passes the WASM-checked shape-2 RulesDraft
+    // Save compiles cleanly and passes the WASM-checked shape-2 RulesDraft with persisted `flow`
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
@@ -285,6 +287,7 @@ describe('AutomationFlowEditor', () => {
     const saved = onsave.mock.calls[0][0] as RulesDraft
     expect(saved.name).toBe('Sync summary')
     expect(saved.ui).toBeUndefined()
+    expect(saved.flow?.v).toBe(1)
     expect(saved.rules[0].actions[0].kind).toBe('set')
     if (saved.rules[0].actions[0].kind === 'set') {
       expect(saved.rules[0].actions[0].value).toContain('<template>')
@@ -616,11 +619,13 @@ describe('AutomationFlowEditor', () => {
       },
     })
 
-    // Select first Set action (#Summary = "First") and move it later -> inspector follows to r0:act:1
-    const firstAction = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
-    )
-    if (!firstAction) throw new Error('expected r0:act:0')
+    // Select first Set action (#Summary = "First") and move it later -> immutable ID stays selected!
+    const actions = [
+      ...container.querySelectorAll<HTMLElement>('[data-category="action"]'),
+    ]
+    const firstAction = actions.find((el) => el.textContent?.includes('First'))
+    if (!firstAction) throw new Error('expected first Set Value cell')
+    const firstId = firstAction.dataset.nodeId
     await fireEvent.click(firstAction)
     const inspector = screen.getByRole('complementary', {
       name: /Inspector: Set Value/,
@@ -636,7 +641,7 @@ describe('AutomationFlowEditor', () => {
       within(inspector).getByRole('textbox', { name: 'New value' }),
     ).toHaveValue('First')
     expect(
-      container.querySelector('[data-node-id="r0:act:1"]'),
+      container.querySelector(`[data-node-id="${firstId}"]`),
     ).toHaveAttribute('aria-selected', 'true')
 
     // Toggling SlotValueField to Expression preserves the compiled literal `"First"`
@@ -654,9 +659,8 @@ describe('AutomationFlowEditor', () => {
     expect(container.textContent).not.toMatch(/Rule 1|Rule 2|Move rule/i)
 
     // Date transform format defaults to Go layout `2006-01-02`
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Add step to branch 1' }),
-    )
+    const addBtns = screen.getAllByRole('button', { name: /Add step/ })
+    await fireEvent.click(addBtns[0])
     const pal = screen.getByRole('dialog', { name: 'Add step' })
     await fireEvent.click(
       within(pal).getByRole('button', { name: /Date \/ Time/ }),
@@ -730,7 +734,7 @@ describe('AutomationFlowEditor', () => {
             clientId: 201,
             name: 'Alice',
             color: '#1971c2',
-            nodeIds: ['r0:act:0'],
+            nodeIds: ['n2'],
           },
         ],
       }
@@ -765,7 +769,7 @@ describe('AutomationFlowEditor', () => {
       // Local selection & view are published immediately even in read-only mode (without mutating draft)
       expect(localState[FLOW_SELECTION_FIELD]).toEqual({
         automation: 'flow-aware',
-        nodeIds: ['r0:trigger'],
+        nodeIds: ['n1'],
       })
       expect(localState[FLOW_VIEW_FIELD]).toMatchObject({
         automation: 'flow-aware',
@@ -777,7 +781,7 @@ describe('AutomationFlowEditor', () => {
         container.querySelector('[data-flow-pointer="Alice"]'),
       ).toBeInTheDocument()
       const actNode = container.querySelector<HTMLElement>(
-        '[data-node-id="r0:act:0"]',
+        '[data-node-id="n2"]',
       )
       expect(actNode).toHaveClass('remote-selected')
       expect(
@@ -785,11 +789,11 @@ describe('AutomationFlowEditor', () => {
       ).toBeInTheDocument()
 
       // Clicking a node updates local flowSelection
-      if (!actNode) throw new Error('expected r0:act:0')
+      if (!actNode) throw new Error('expected n2 action node')
       await fireEvent.click(actNode)
       expect(localState[FLOW_SELECTION_FIELD]).toEqual({
         automation: 'flow-aware',
-        nodeIds: ['r0:act:0'],
+        nodeIds: ['n2'],
       })
 
       // Pointer move publishes flowPointer, pointer leave clears it
@@ -954,10 +958,10 @@ describe('AutomationFlowEditor', () => {
     })
     mockedValues.mockClear()
     const projInner = first.container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0:body:0"]',
+      '[data-category="action"]',
     )
     if (!projInner)
-      throw new Error('expected r0:act:0:body:0 inside projection loop')
+      throw new Error('expected inner action inside projection loop')
     await fireEvent.click(projInner)
     expect(mockedValues).not.toHaveBeenCalledWith(TABLE_EXPENSES)
     first.unmount()
@@ -999,10 +1003,10 @@ describe('AutomationFlowEditor', () => {
     })
     mockedValues.mockClear()
     const tableInner = second.container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0:body:0"]',
+      '[data-category="action"]',
     )
     if (!tableInner)
-      throw new Error('expected r0:act:0:body:0 inside table loop')
+      throw new Error('expected inner action inside table loop')
     await fireEvent.click(tableInner)
     expect(mockedValues).toHaveBeenCalledWith(TABLE_EXPENSES)
     second.unmount()
@@ -1053,9 +1057,9 @@ describe('AutomationFlowEditor', () => {
         { name: /Condition/ },
       ),
     )
-    expect(
-      container.querySelector('[data-node-id="r0:cond:0"]'),
-    ).toBeInTheDocument()
+    const condCard = container.querySelector<HTMLElement>('[data-category="condition"]')
+    expect(condCard).toBeInTheDocument()
+    const condId = condCard?.dataset.nodeId
     expect(
       screen.getByRole('complementary', { name: /Inspector: Condition/ }),
     ).toBeInTheDocument()
@@ -1066,7 +1070,7 @@ describe('AutomationFlowEditor', () => {
     )
     expect(screen.queryByRole('complementary')).toBeNull()
     expect(
-      container.querySelector('[data-node-id="r0:cond:0"]'),
+      container.querySelector(`[data-node-id="${condId}"]`),
     ).toBeInTheDocument()
 
     // Add an empty Column Aggregate Transform node, then close inspector -> both stay
@@ -1077,25 +1081,25 @@ describe('AutomationFlowEditor', () => {
         { name: /Column Aggregate/ },
       ),
     )
-    expect(
-      container.querySelector('[data-node-id="r0:tx:0"]'),
-    ).toBeInTheDocument()
+    const txCard = container.querySelector<HTMLElement>('[data-category="transform"]')
+    expect(txCard).toBeInTheDocument()
+    const txId = txCard?.dataset.nodeId
     await fireEvent.click(
       screen.getByRole('button', { name: 'Close inspector' }),
     )
     expect(
-      container.querySelector('[data-node-id="r0:cond:0"]'),
+      container.querySelector(`[data-node-id="${condId}"]`),
     ).toBeInTheDocument()
     expect(
-      container.querySelector('[data-node-id="r0:tx:0"]'),
+      container.querySelector(`[data-node-id="${txId}"]`),
     ).toBeInTheDocument()
 
     // Selecting another node, echoing a draft prop with `if: []`, and tidying must keep both
     const triggerCell = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:trigger"]',
+      '[data-category="trigger"]',
     )
     const actionCell = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
+      '[data-category="action"]',
     )
     if (!triggerCell || !actionCell) throw new Error('expected trigger and set')
     await fireEvent.click(triggerCell)
@@ -1117,10 +1121,10 @@ describe('AutomationFlowEditor', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Tidy layout' }))
 
     expect(
-      container.querySelector('[data-node-id="r0:cond:0"]'),
+      container.querySelector(`[data-node-id="${condId}"]`),
     ).toBeInTheDocument()
     expect(
-      container.querySelector('[data-node-id="r0:tx:0"]'),
+      container.querySelector(`[data-node-id="${txId}"]`),
     ).toBeInTheDocument()
   })
 
@@ -1208,9 +1212,10 @@ describe('AutomationFlowEditor', () => {
 
     // 1. Exclusive single-trigger branch shows old(#Status) in Set Value's DataPillDrawer
     const setNode = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:act:0"]',
+      '[data-category="action"]',
     )
-    if (!setNode) throw new Error('expected r0:act:0')
+    if (!setNode) throw new Error('expected Set Value card')
+    const setId = setNode.dataset.nodeId ?? ''
     await fireEvent.click(setNode)
     const setInspector = screen.getByRole('complementary', {
       name: /Inspector: Set Value/,
@@ -1221,15 +1226,35 @@ describe('AutomationFlowEditor', () => {
       }),
     ).toBeInTheDocument()
 
-    // 2. Far-left Value Source card for #Status is materialized automatically; clicking opens Value Inspector
+    // 2. Far-left Value Source card for #Status is materialized; rebinding preserves ID, pos, and wires!
     const valueCard = container.querySelector<HTMLElement>(
       '[data-category="value_source"]',
     )
     if (!valueCard) throw new Error('expected Value Source card')
+    const valId = valueCard.dataset.nodeId ?? ''
+    const valLeftBefore = valueCard.style.left
+    const valTopBefore = valueCard.style.top
     await fireEvent.click(valueCard)
-    expect(
-      screen.getByRole('complementary', { name: /Inspector: #Status/ }),
-    ).toBeInTheDocument()
+    const valInspector = screen.getByRole('complementary', {
+      name: /Inspector: #Status/,
+    })
+    await fireEvent.click(
+      within(valInspector).getByRole('button', {
+        name: /Insert #Summary from Page Values/,
+      }),
+    )
+    const reboundCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${valId}"]`,
+    )
+    expect(reboundCard).not.toBeNull()
+    expect(reboundCard?.style.left).toBe(valLeftBefore)
+    expect(reboundCard?.style.top).toBe(valTopBefore)
+    // Rebind back to #Status for the rest of the test
+    await fireEvent.click(
+      within(screen.getByRole('complementary')).getByRole('button', {
+        name: /Insert #Status from Trigger Outputs/,
+      }),
+    )
 
     // 3. Bidirectional '+' wire splice on [#Status] -> [Set #Summary] offers Trim/Lowercase/Uppercase and excludes is_empty
     const dataSpliceBtn = container.querySelector<HTMLButtonElement>(
@@ -1253,21 +1278,31 @@ describe('AutomationFlowEditor', () => {
       'trim',
     )
 
-    // 4. Add two atomic Conditions via bottom Block Add Bar -> auto-creates Match All (AND) gate -> switch to OR
+    // 4. Add two atomic Conditions via bottom Block Add Bar (NO Available Data drawer on Condition inspector!)
+    //    Connect via keyboard `Connect a value…`, add explicit Logic Gate, wire & switch to OR!
     const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
     await fireEvent.click(
       within(blockBar).getByRole('button', { name: 'Add Condition' }),
     )
-    // Atomic ConditionNodeForm has NO Match All / Match Any combinator buttons!
+    const cond1Card = container.querySelector<HTMLElement>(
+      '[data-category="condition"]',
+    )
+    if (!cond1Card?.dataset.nodeId) throw new Error('expected condition 1')
+    const cond1Id = cond1Card.dataset.nodeId
     const condInspector = screen.getByRole('complementary', {
       name: /Inspector: Condition/,
     })
     expect(
       within(condInspector).queryByRole('button', { name: 'Match All (AND)' }),
     ).toBeNull()
+    expect(within(condInspector).queryByText('Available Data')).toBeNull()
     await fireEvent.click(
-      within(condInspector).getByRole('button', {
-        name: /Insert #Status from Trigger Outputs/,
+      within(condInspector).getByRole('button', { name: 'Connect a value…' }),
+    )
+    const picker1 = screen.getByRole('dialog', { name: 'Connect a value' })
+    await fireEvent.click(
+      within(picker1).getByRole('button', {
+        name: /#Status text Triggered value/,
       }),
     )
     await fireEvent.input(
@@ -1278,22 +1313,49 @@ describe('AutomationFlowEditor', () => {
     await fireEvent.click(
       within(blockBar).getByRole('button', { name: 'Add Condition' }),
     )
+    const condCards = [
+      ...container.querySelectorAll<HTMLElement>('[data-category="condition"]'),
+    ]
+    const cond2Id =
+      condCards.find((c) => c.dataset.nodeId !== cond1Id)?.dataset.nodeId ?? ''
     const cond2Inspector = screen.getByRole('complementary', {
       name: /Inspector: Condition/,
     })
     await fireEvent.click(
-      within(cond2Inspector).getByRole('button', {
-        name: /Insert #Summary from Page Values/,
-      }),
+      within(cond2Inspector).getByRole('button', { name: 'Connect a value…' }),
+    )
+    const picker2 = screen.getByRole('dialog', { name: 'Connect a value' })
+    await fireEvent.click(
+      within(picker2).getByRole('button', { name: /#Summary/ }),
     )
     await fireEvent.change(within(cond2Inspector).getByLabelText('Operator'), {
       target: { value: 'is_set' },
     })
 
+    // Graph-First: explicitly add AND/OR Logic Gate, wire cond1 + cond2 -> gate -> Set.gate, switch to OR
+    await fireEvent.click(
+      within(blockBar).getByRole('button', { name: 'Add Logic Gate (AND / OR)' }),
+    )
     const gateCard = container.querySelector<HTMLElement>(
       '[data-category="logic_gate"]',
     )
-    if (!gateCard) throw new Error('expected auto-created AND Logic Gate card')
+    if (!gateCard?.dataset.nodeId) throw new Error('expected Logic Gate card')
+    const gateId = gateCard.dataset.nodeId
+
+    const clickPort = async (nid: string, side: 'in' | 'out', pid: string) => {
+      const btn = container.querySelector<HTMLButtonElement>(
+        `[data-port-node-id="${nid}"][data-port-side="${side}"][data-port-id="${pid}"]`,
+      )
+      if (!btn) throw new Error(`missing port ${nid}:${side}:${pid}`)
+      await fireEvent.click(btn)
+    }
+    await clickPort(cond1Id, 'out', 'out')
+    await clickPort(gateId, 'in', 'in:0')
+    await clickPort(cond2Id, 'out', 'out')
+    await clickPort(gateId, 'in', 'in:1')
+    await clickPort(gateId, 'out', 'out')
+    await clickPort(setId, 'in', 'gate')
+
     await fireEvent.click(gateCard)
     const gateInspector = screen.getByRole('complementary', {
       name: /Inspector: Match All \(AND\)/,
@@ -1321,9 +1383,9 @@ describe('AutomationFlowEditor', () => {
 
     // 6. Add a converging trigger on the same branch -> shared-trigger info note shown & old(#Status) hidden!
     const triggerCard = container.querySelector<HTMLElement>(
-      '[data-node-id="r0:trigger"]',
+      '[data-category="trigger"]',
     )
-    if (!triggerCard) throw new Error('expected r0:trigger')
+    if (!triggerCard) throw new Error('expected trigger card')
     await fireEvent.click(triggerCard)
     await fireEvent.click(
       screen.getByRole('button', { name: /Add converging trigger/i }),
@@ -1372,5 +1434,122 @@ describe('AutomationFlowEditor', () => {
     expect(
       container.querySelectorAll('[data-category="value_source"]').length,
     ).toBe(valueCountBefore + 2)
+  })
+
+  // DR-0073, DR-0077: First-class Plugin Query (with record field selector + fn.about) + Plugin Call
+  it('builds a first-class Plugin Query with record field extraction and wires it into a scheduled flow', async () => {
+    pluginCatalogState.catalog = {
+      plugins: [
+        {
+          alias: 'weather',
+          name: 'Weather',
+          functions: [
+            {
+              name: 'current',
+              wit_name: 'current',
+              kind: 'query',
+              about: 'Look up current weather for a city',
+              params: [{ name: 'city', type: { type: 'string' }, about: 'City name' }],
+              returns: {
+                type: 'record',
+                fields: {
+                  summary: { type: 'string' },
+                  temp: { type: 'float' },
+                },
+              },
+              fields: {
+                summary: 'Short sky description',
+                temp: 'Temperature in Celsius',
+              },
+            },
+          ],
+        },
+      ],
+    }
+
+    try {
+      const scheduled: RulesDraft = {
+        id: 'flow-plugin-query',
+        name: 'Daily weather',
+        enabled: true,
+        rules: [
+          {
+            on: '<expression v="1">every(time.day)</expression>',
+            if: [],
+            actions: [
+              {
+                kind: 'set',
+                target: { doc: DOC, property: SUMMARY_PROP },
+                value: '',
+              },
+            ],
+          },
+        ],
+      }
+
+      const onchange = vi.fn((_edited: RulesDraft) => {})
+      const { container } = render(AutomationFlowEditor, {
+        props: {
+          draft: scheduled,
+          page: DOC,
+          pageTitle: 'Daily Brief',
+          canEdit: true,
+          analyze: analyzeDraft,
+          context: contextFor,
+          onsave: vi.fn(() => true),
+          onchange,
+          oncancel: vi.fn(),
+        },
+      })
+
+      // Open `+ Plugin` (8) on bottom Block Add Bar -> pick Plugin Query
+      const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
+      await fireEvent.click(within(blockBar).getByRole('button', { name: 'Add Plugin' }))
+      const pal = screen.getByRole('dialog', { name: 'Add step' })
+      await fireEvent.click(within(pal).getByRole('button', { name: /Plugin Query/ }))
+
+      const pqInspector = screen.getByRole('complementary', {
+        name: /Inspector: weather\.current/,
+      })
+      expect(within(pqInspector).getByText('Look up current weather for a city')).toBeInTheDocument()
+      await fireEvent.input(
+        within(pqInspector).getByRole('textbox', { name: /city/ }),
+        {
+          target: { value: 'Lisbon' },
+        },
+      )
+      await fireEvent.change(within(pqInspector).getByLabelText('Field (optional)'), {
+        target: { value: 'summary' },
+      })
+      expect(within(pqInspector).getByText('Short sky description')).toBeInTheDocument()
+      expect(within(pqInspector).getByText('returns text')).toBeInTheDocument()
+
+      // Wire Plugin Query output -> Set #Summary.value
+      const pqCard = container.querySelector<HTMLElement>('[data-category="plugin"]')
+      const setCard = container.querySelector<HTMLElement>('[data-category="action"]')
+      if (!pqCard?.dataset.nodeId || !setCard?.dataset.nodeId) {
+        throw new Error('expected plugin query and set cards')
+      }
+      const pqOut = container.querySelector<HTMLButtonElement>(
+        `[data-port-node-id="${pqCard.dataset.nodeId}"][data-port-side="out"][data-port-id="out"]`,
+      )
+      const setVal = container.querySelector<HTMLButtonElement>(
+        `[data-port-node-id="${setCard.dataset.nodeId}"][data-port-side="in"][data-port-id="value"]`,
+      )
+      if (!pqOut || !setVal) throw new Error('expected pq out and set value ports')
+      await fireEvent.click(pqOut)
+      await fireEvent.click(setVal)
+
+      // Compiled action contains weather.current("Lisbon").summary!
+      const latest = onchange.mock.calls.at(-1)?.[0]
+      expect(latest?.rules[0].actions[0]?.kind).toBe('set')
+      if (latest?.rules[0].actions[0]?.kind === 'set') {
+        expect(latest.rules[0].actions[0].value).toContain(
+          'weather.current(&quot;Lisbon&quot;).summary',
+        )
+      }
+    } finally {
+      pluginCatalogState.catalog = null
+    }
   })
 })

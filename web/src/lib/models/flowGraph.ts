@@ -1409,18 +1409,19 @@ export function connectPorts(
       catalog,
     )
     if (srcType && srcType.type !== 'any') {
+      const condRow = toNode.row
       const allowedOps = operatorsForType(srcType)
       if (
         allowedOps.length > 0 &&
-        !allowedOps.some((spec) => spec.id === toNode.row.operator)
+        !allowedOps.some((spec) => spec.id === condRow.operator)
       ) {
         const fallbackOp = allowedOps[0]
         nextNodes[toNodeId] = {
           ...toNode,
           row: {
-            ...toNode.row,
+            ...condRow,
             operator: fallbackOp.id,
-            right: fallbackOp.takesRight ? toNode.row.right : { kind: 'empty' },
+            right: fallbackOp.takesRight ? condRow.right : { kind: 'empty' },
           },
         }
       }
@@ -2233,7 +2234,7 @@ export function insertableStepsForTypes(
             category: 'plugin',
             kind: 'plugin_query',
             label: `${plugin.name}: ${fn.name}`,
-            detail: fn.about,
+            detail: fn.about ?? `${plugin.alias}.${fn.name}`,
             inputType: fn.params[0].type,
             outputType: fn.returns,
             preset: { pluginAlias: plugin.alias, functionName: fn.name },
@@ -2249,7 +2250,10 @@ export function insertableStepsForTypes(
                 category: 'plugin',
                 kind: 'plugin_query',
                 label: `${plugin.name}: ${fn.name}.${fieldName}`,
-                detail: fn.about,
+                detail:
+                  fn.fields?.[fieldName] ??
+                  fn.about ??
+                  `${plugin.alias}.${fn.name}.${fieldName}`,
                 inputType: fn.params[0].type,
                 outputType: fieldType,
                 preset: {

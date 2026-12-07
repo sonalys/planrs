@@ -1257,15 +1257,10 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
               {
                 kind: 'schedule',
                 schedule: {
+                  kind: 'schedule',
                   mode: 'interval',
-                  every: 1,
+                  every: '1',
                   unit: 'hours',
-                  time: '09:00',
-                  dayOfWeek: 1,
-                  dayOfMonth: 1,
-                  onceAt: '',
-                  cron: '',
-                  timeZone: 'UTC',
                 },
               },
             ],
