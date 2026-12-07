@@ -34,7 +34,7 @@ async function setup(
   }
   const onSave = vi.fn()
   const onchange = vi.fn()
-  render(TableColumnEditorPanel, {
+  const rendered = render(TableColumnEditorPanel, {
     editor,
     unpublished: false,
     choices,
@@ -45,7 +45,7 @@ async function setup(
   })
   // The panel is shown once it has been placed next to its anchor.
   const name = await screen.findByRole('textbox', { name: 'Column name' })
-  return { editor, name, onSave, onchange }
+  return { editor, name, onSave, onchange, unmount: rendered.unmount }
 }
 
 afterEach(() => {
@@ -156,5 +156,24 @@ describe('TableColumnEditorPanel', () => {
 
     expect(screen.queryByRole('group', { name: 'Existing values' })).toBeNull()
     expect(screen.queryByRole('radio')).toBeNull()
+  })
+
+  // FR-TABLE-098
+  it('labels the delete button Delete column and unmounts without derived_inert warnings', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { name, unmount } = await setup({ mode: 'edit' })
+      expect(
+        screen.getByRole('button', { name: 'Delete column' }),
+      ).toBeInTheDocument()
+      name.focus()
+      unmount()
+      const inertWarnings = warnSpy.mock.calls.filter((args) =>
+        args.some((arg) => String(arg).includes('derived_inert')),
+      )
+      expect(inertWarnings).toEqual([])
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })

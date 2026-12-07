@@ -365,6 +365,15 @@ describe('the properties of a page read by id', () => {
     await add('Status', 'Closed')
     expect(errors()).toEqual(['That property already exists.'])
 
+    // FR-PROP-107: when inline validation already shows the problem on the row,
+    // no duplicate error toast is added.
+    noticesState.notices = []
+    pageDocumentState.newPropertyName = 'Status'
+    pagePropertiesState.newPropertyType = 'string'
+    pagePropertiesState.newPropertyValue = 'Closed'
+    await addPageProperty({ suppressValidationNotice: true })
+    expect(errors()).toEqual([])
+
     expect(rows()).toEqual(before)
     expect(sent).toEqual([])
   })

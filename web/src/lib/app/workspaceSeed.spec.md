@@ -1,6 +1,6 @@
 # Demo workspace seed Specification
 
-Status: implemented (2026-12-05)
+Status: implemented (2026-12-07)
 
 Scope: how the client recognises an empty workspace, who may fill it with the
 demo content, what they and everyone else see, and which documents and access
@@ -97,6 +97,9 @@ access relations it installs.
   straight-cornered box, two arrows that each join two of its shapes (one of
   them bent through a dot), and every `fill` and `stroke` stored as the name of
   a canvas ink (`FR-CANVAS-144`).
+- **FR-SEED-023** Every shape and arrow dot on the gallery's seeded canvas
+  (`FR-SEED-008`) shall be placed below the canvas toolbar's top band and
+  above its bottom zoom controls so no seeded object is obscured at 100% zoom.
 
 ### Checklists and views
 
@@ -204,12 +207,14 @@ each entry's label in the page's labels root instead of a field.
   that the project hub views the launch checklist's checklist block, the
   gallery the read-only page's checklist, table, and introduction, and the
   feature tour the gallery's canvas block.
-- `FR-SEED-008` — `demoWorkspace.test.ts` asserts the gallery's single canvas
-  block, its seven object documents with their `parent` and `source`, the shape
-  kinds the five shapes cover, the one `text` reference to a page `title`, the
-  dashed, straight-cornered box, the two arrows whose `start` and `end`
-  reference shapes of the same canvas (exactly one with a non-empty, even-length
-  `points` list), and an ink name in every `fill` and `stroke`.
+- `FR-SEED-008`, `FR-SEED-023` — `demoWorkspace.test.ts` asserts the gallery's
+  single canvas block, its seven object documents with their `parent` and
+  `source`, the shape kinds the five shapes cover, the one `text` reference to
+  a page `title`, the dashed, straight-cornered box, the two arrows whose
+  `start` and `end` reference shapes of the same canvas (exactly one with a
+  non-empty, even-length `points` list), an ink name in every `fill` and
+  `stroke`, and that every shape and arrow waypoint sits below the top toolbar
+  band and above the bottom zoom controls inside the 420px canvas.
 - `FR-SEED-009`–`FR-SEED-011`, `FR-SEED-013` —
   `web/src/lib/components/page/EmptyWorkspace.test.ts` renders the empty state
   for an administrator and for a member, and the busy and failed states.

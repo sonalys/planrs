@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ComponentProps } from 'svelte'
+  import { untrack, type ComponentProps } from 'svelte'
   import FieldDropdown from '@/lib/forms/FieldDropdown.svelte'
   import PopupForm from '@/lib/forms/PopupForm.svelte'
   import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
@@ -51,13 +51,17 @@
     onLink,
   }: Props = $props()
 
-  const position = (node: HTMLElement) =>
-    floatAnchoredPanel(node, editor.anchor)
-  const cellSelector = $derived(
-    `[data-table-cell="${CSS.escape(
-      tableCellKey(editor.rowRef, editor.columnId),
-    )}"]`,
+  // Capture anchor and cell selector once for the panel's lifetime so focusout
+  // handlers running during unmount never read an inert `$derived`.
+  const anchorSelector = untrack(() => editor.anchor)
+  const cellSelector = untrack(
+    () =>
+      `[data-table-cell="${CSS.escape(
+        tableCellKey(editor.rowRef, editor.columnId),
+      )}"]`,
   )
+  const position = (node: HTMLElement) =>
+    floatAnchoredPanel(node, anchorSelector)
 </script>
 
 <PopupForm
@@ -69,13 +73,16 @@
   focusPanel
   {onclose}
 >
-  <SearchPicker
-    value={editor.docId}
-    options={pageOptions}
-    placeholder="Search pages…"
-    ariaLabel="Search pages"
-    onchange={(id) => onChooseDoc(id as DocumentId)}
-  />
+  <label class="checklist-page-field">
+    <span>Page</span>
+    <SearchPicker
+      value={editor.docId}
+      options={pageOptions}
+      placeholder="Search pages…"
+      ariaLabel="Search pages"
+      onchange={(id) => onChooseDoc(id as DocumentId)}
+    />
+  </label>
   {#if editor.loading}
     <p class="muted small">Loading properties…</p>
   {:else}

@@ -220,7 +220,7 @@ describe('PageProperties', () => {
       screen.getByRole('button', { name: 'New property value: nope' }),
     ).toHaveAttribute('aria-describedby', 'new-property-problem')
     expect(document.getElementById('new-property-problem')).toHaveTextContent(
-      'Enter a colour as #rrggbb',
+      'Enter a color as #rrggbb',
     )
   })
 
@@ -328,8 +328,8 @@ describe('PageProperties keyboard and errors', () => {
     )
   })
 
-  // FR-PROP-032
-  it('shows a draft problem on the field at fault', async () => {
+  // FR-PROP-032, FR-PROP-107
+  it('shows a draft problem on the field at fault and suppresses duplicate toast', async () => {
     const user = userEvent.setup()
     const addPageProperty = vi.fn().mockResolvedValue(undefined)
     render(PageProperties, propertyProps({ addPageProperty }))
@@ -339,12 +339,67 @@ describe('PageProperties keyboard and errors', () => {
 
     expect(name).toHaveAttribute('aria-invalid', 'true')
     expect(name).toHaveAccessibleDescription('That property already exists.')
-    // The page still validates and reports the draft itself.
-    expect(addPageProperty).toHaveBeenCalledOnce()
+    // The page still validates the draft itself, with duplicate toast suppressed.
+    expect(addPageProperty).toHaveBeenCalledExactlyOnceWith({
+      suppressValidationNotice: true,
+    })
 
     await user.type(name, '2')
     expect(name).not.toHaveAttribute('aria-invalid')
     expect(screen.queryByText('That property already exists.')).toBeNull()
+  })
+
+  // FR-PROP-107
+  it('shows an explicit Add button for new list and dict properties and type-specific placeholders', async () => {
+    const user = userEvent.setup()
+    const addPageProperty = vi.fn().mockResolvedValue(undefined)
+    const { rerender } = render(
+      PageProperties,
+      propertyProps({
+        newPropertyType: 'url',
+        addPageProperty,
+      }),
+    )
+
+    expect(screen.getByLabelText('New property value')).toHaveAttribute(
+      'placeholder',
+      'https://…',
+    )
+
+    await rerender(
+      propertyProps({
+        newPropertyType: 'coordinates',
+        addPageProperty,
+      }),
+    )
+    expect(screen.getByLabelText('New property value')).toHaveAttribute(
+      'placeholder',
+      'lat, lng',
+    )
+
+    await rerender(
+      propertyProps({
+        newPropertyType: 'list',
+        newPropertyName: '',
+        addPageProperty,
+      }),
+    )
+    const addButton = screen.getByRole('button', { name: 'Add' })
+    expect(addButton).toBeVisible()
+    // Clicking Add with an empty name focuses the name field instead of doing nothing.
+    await user.click(addButton)
+    expect(screen.getByLabelText('New property name')).toHaveFocus()
+    expect(addPageProperty).not.toHaveBeenCalled()
+
+    await rerender(
+      propertyProps({
+        newPropertyType: 'dict',
+        newPropertyName: 'Meta',
+        addPageProperty,
+      }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    expect(addPageProperty).toHaveBeenCalledOnce()
   })
 
   // FR-PROP-032

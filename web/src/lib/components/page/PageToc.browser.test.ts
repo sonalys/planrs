@@ -116,8 +116,8 @@ describe('PageToc on the page editor', () => {
     expect(pageHeadingForFocusKey(`toc:${textBlock.id}:2`)).toBeNull()
   })
 
-  // FR-SECTION-106, FR-SECTION-107
-  it('opens on the caret section with Ctrl+], picks with the arrows, and goes back', async () => {
+  // FR-SECTION-106
+  it('opens on the caret section with Ctrl+] and returns focus and caret when closed without jumping', async () => {
     const page = await renderPage()
     const onopen = vi.fn()
     render(PageToc, { pageId: '0190a000-0000-7000-8000-000000000430', onopen })
@@ -140,6 +140,35 @@ describe('PageToc on the page editor', () => {
     const risks = await screen.findByRole('button', { name: 'Risks' })
     await waitFor(() => expect(document.activeElement).toBe(risks))
 
+    await userEvent.keyboard('{Control>}]{/Control}')
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('navigation', { name: 'Page headings' }),
+      ).not.toBeInTheDocument(),
+    )
+    const editor = page.querySelector('[data-flow-editor]')
+    expect(document.activeElement).toBe(editor)
+    expect(risksBody.contains(document.getSelection()?.focusNode ?? null)).toBe(
+      true,
+    )
+  })
+
+  // FR-SECTION-106, FR-SECTION-107
+  it('does not teleport focus back to the previous heading when closing after jumping via Enter', async () => {
+    const page = await renderPage()
+    const onopen = vi.fn()
+    render(PageToc, { pageId: '0190a000-0000-7000-8000-000000000431', onopen })
+    const tab = await screen.findByRole('button', { name: 'Open contents' })
+    const risksBody = [
+      ...page.querySelectorAll<HTMLElement>('[data-flow-editor] p'),
+    ].find((paragraph) => paragraph.textContent === 'Risks body')
+    if (!risksBody) throw new Error('risks body missing')
+    await userEvent.click(risksBody)
+
+    await userEvent.keyboard('{Control>}]{/Control}')
+    const risks = await screen.findByRole('button', { name: 'Risks' })
+    await waitFor(() => expect(document.activeElement).toBe(risks))
+
     await userEvent.keyboard('{ArrowUp}')
     expect(document.activeElement).toBe(
       screen.getByRole('button', { name: 'Goals' }),
@@ -153,10 +182,9 @@ describe('PageToc on the page editor', () => {
         screen.queryByRole('navigation', { name: 'Page headings' }),
       ).not.toBeInTheDocument(),
     )
-    const editor = page.querySelector('[data-flow-editor]')
-    expect(document.activeElement).toBe(editor)
-    expect(risksBody.contains(document.getSelection()?.focusNode ?? null)).toBe(
-      true,
+    expect(document.activeElement).toBe(tab)
+    expect(document.activeElement).not.toBe(
+      page.querySelector('[data-flow-editor]'),
     )
   })
 

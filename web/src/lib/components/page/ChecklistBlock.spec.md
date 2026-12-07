@@ -1,6 +1,6 @@
 # Checklist Block Specification
 
-Status: implemented (2026-12-05)
+Status: implemented (2026-12-07)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -566,6 +566,30 @@ A checklist stored in a list document before is reset, not converted
   entry, with its own tick and label where it holds them and empty where it
   does not, and shall leave the page it pointed at unchanged.
 
+### Subtree reorder, selection bridge, and mobile affordances
+
+- **FR-CHECK-094** When a writer reorders a checklist entry with
+  `Alt+ArrowUp` or `Alt+ArrowDown`, the system shall move the entry together
+  with its indented descendants across the neighboring sibling subtree without
+  flattening child indentation, and during pointer drag reorder shall not
+  highlight drop slots inside the dragged entry's own subtree; rapid
+  consecutive `Tab` or `Shift+Tab` presses shall apply every valid indent step
+  without dropping steps.
+- **FR-CHECK-095** Closing a checklist's cross-entry selection bridge shall
+  remove transient `contenteditable` attributes from the list and rows instead
+  of stamping `contenteditable="false"`, shall keep focus inside the checklist
+  while a multi-entry selection remains active instead of blurring to
+  `document.body`, and shall close the bridge automatically when a new pointer
+  press starts or the selection collapses into a single label so subsequent
+  `Shift+Arrow` steps and whole-label `Ctrl+X` cuts work reliably.
+- **FR-CHECK-096** While a standalone reorderable checklist block is writable,
+  has at least one entry, and has no open draft row, the system shall show a
+  `+ Add item` control below the list that opens a new top-level draft entry
+  at the end.
+- **FR-CHECK-097** On coarse-pointer or non-hover devices, each writable
+  checklist row's remove control shall remain visibly discoverable and sized
+  as a touch target (`>= 36px`).
+
 ## Out of scope
 
 - The layout of the row controls.
@@ -1070,3 +1094,22 @@ A checklist stored in a list document before is reset, not converted
   by its place") ticks one in the page on the device, the page it pointed
   at unwritten, and `automationValues.svelte.test.ts` offers its fields as
   its block's.
+- `FR-CHECK-094` — `checklistReorder.svelte.test.ts` moves nested subtrees
+  down and up with `moveChecklistSubtreeByOffset` and `Alt+ArrowDown` /
+  `Alt+ArrowUp` without flattening children, verifies `checklistDropAt`
+  rejects slots inside the dragged parent's own subtree, and verifies rapid
+  consecutive `indentChecklistItem` calls before state refreshes outdent all
+  3 steps cleanly; `ChecklistBlock.test.ts` verifies rapid consecutive
+  `Shift+Tab` presses call `onIndent` for every valid step.
+- `FR-CHECK-095` — `ChecklistBlock.clipboard.browser.test.ts` drags across
+  two entries, verifies closing the bridge removes `contenteditable` from the
+  list and rows (never leaving `contenteditable="false"`), keeps focus off
+  `document.body` while the multi-entry selection stands, and verifies clicking
+  an entry followed by `Ctrl+A` + `Ctrl+X` removes the entry cleanly.
+- `FR-CHECK-096` — `ChecklistBlock.test.ts` renders a writable populated
+  checklist without a draft and verifies `+ Add item` is shown and invokes
+  `onEnterItem` for a top-level entry after the last item, and is hidden while
+  a draft is open, when read-only, or in a non-reorderable view.
+- `FR-CHECK-097` — `web/src/styles/checklist.css` keeps `.check-row .row-action`
+  visible (`opacity: 0.7`, `36px × 36px`, `pointer-events: auto`) under
+  `@media (hover: none), (pointer: coarse)`.

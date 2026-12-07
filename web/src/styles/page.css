@@ -231,6 +231,8 @@
   }
 }
 
+/* FR-ASSISTIVE-019: give inline member links a resting underline affordance
+   and a clear keyboard focus ring. */
 .inline-user-link {
   padding: 0;
   border: 0;
@@ -239,7 +241,8 @@
   color: inherit;
   font: inherit;
   text-decoration: underline;
-  text-decoration-color: transparent;
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 2px;
   cursor: pointer;
 }
 
@@ -247,5 +250,9 @@
 .inline-user-link:focus-visible {
   color: var(--text);
   text-decoration-color: currentColor;
-  outline: none;
+}
+
+.inline-user-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }

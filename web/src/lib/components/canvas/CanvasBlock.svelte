@@ -74,6 +74,7 @@
     diamondCorners,
     fitTextBox,
     followViewport,
+    joinLinkedPageTitle,
     leastUsedInk,
     nearestAnchor,
     pathBounds,
@@ -89,6 +90,7 @@
     roundCanvas,
     scaleBlockRect,
     scaleRectInto,
+    splitLinkedPageTitle,
     stepZoom,
     toCanvasPoint,
     viewOf,
@@ -483,10 +485,31 @@
   /** What was selected before the first finger touched, to go back to. */
   let touchSelection: DocumentId[] = []
   let ghosts = $state<Array<{ key: number } & Partial<CanvasValues>>>([])
-  let editing = $state<{ id: DocumentId; value: string } | null>(null)
+  let editing = $state<{
+    id: DocumentId
+    value: string
+    titlePrefix?: string
+  } | null>(null)
   let expanded = $state(false)
   // FR-CANVAS-131: the object whose typed value is being edited.
   let editingValue = $state<DocumentId | null>(null)
+  // FR-CANVAS-208: writers can collapse the "Next object" style panel while
+  // keeping their active drawing tool.
+  let nextPanelCollapsed = $state(false)
+  let panelEl = $state<HTMLDivElement | null>(null)
+  let menuEl = $state<HTMLDivElement | null>(null)
+  // FR-CANVAS-215: brief non-blocking feedback when dropping an arrow on empty space.
+  let feedback = $state<string | null>(null)
+  let feedbackTimer: ReturnType<typeof setTimeout> | null = null
+  // FR-CANVAS-214: monotonic counter to cancel stale async text-tool auto-edit.
+  let createGeneration = 0
+  let destroyed = false
+  // FR-CANVAS-189: ProseMirror's captureKeyDown always calls preventDefault()
+  // on Escape even when no editor popup was open. Track those plain Escapes
+  // during capture so handleContentKeydown can still return focus to canvas.
+  const prosemirrorPlainEscapes = new WeakSet<KeyboardEvent>()
+  const RICH_TEXT_POPUP_SELECTOR =
+    '.slash-picker, .mention-picker, .reference-picker, .rich-text-link-popup, .rich-text-link-panel, .rich-text-aligns, .rich-text-colors'
   let spaceHeld = $state(false)
   let heightDraft = $state<number | null>(null)
   // FR-CANVAS-099: where the arrow tool hovers, to show the points there.
@@ -543,11 +566,24 @@
       takenSelections.set(sectionId, request.key)
       tool = 'select'
       menu = null
-      selection = withGroups(
-        objects,
-        request.ids.filter((id) => drawn.has(id)),
-      )
-      if (request.reveal) revealSelection()
+      const picked = request.ids.filter((id) => drawn.has(id))
+      selection = withGroups(objects, picked)
+      if (request.reveal) {
+        revealSelection()
+        return
+      }
+      // FR-CANVAS-213: when a writer inserts a new empty Link block object,
+      // focus its URL input immediately so typing enters the address instead
+      // of triggering canvas tool shortcuts.
+      if (canWrite && !inView && picked.length === 1) {
+        const created = objects.find((object) => object.id === picked[0])
+        if (created?.block?.type === 'link' && created.block.link === null) {
+          const targetId = created.id
+          void tick().then(() => {
+            if (!destroyed) focusLinkAddressInput(targetId)
+          })
+        }
+      }
     })
   })
 
@@ -613,6 +649,7 @@
     viewSize = size
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => {
+      if (destroyed) return
       const next = { width: node.clientWidth, height: node.clientHeight }
       if (next.width === size.width && next.height === size.height) return
       const from = size
@@ -625,6 +662,34 @@
     })
     observer.observe(node)
     return () => observer.disconnect()
+  })
+
+  // FR-CANVAS-216: on a narrow viewport, scale an overflowing diagram on
+  // first display so shapes are not clipped off-right; desktop 100% framing
+  // stays untouched and any saved/user viewport in `viewports` wins.
+  $effect(() => {
+    if (destroyed || loading || selectRequest?.reveal) return
+    if (viewSize.width <= 0 || viewSize.width > 640 || viewSize.height <= 0) {
+      return
+    }
+    if (viewports.has(sectionId)) return
+    const shapes = objects.filter((object) => object.shape !== 'arrow')
+    const bounds = boundsOf(shapes)
+    if (!bounds) return
+    if (
+      bounds.x >= 0 &&
+      bounds.x + bounds.width <= viewSize.width &&
+      bounds.width <= viewSize.width - 32
+    ) {
+      return
+    }
+    untrack(() => {
+      const toolbar = root?.querySelector<HTMLElement>('.canvas-toolbar')
+      const covered = toolbar ? toolbar.offsetTop + toolbar.offsetHeight + 8 : 56
+      setViewport(
+        revealViewport({ x: 0, y: 0, zoom: 1 }, bounds, viewSize, 16, covered),
+      )
+    })
   })
 
   function setViewport(next: Viewport): void {
@@ -780,6 +845,12 @@
       ),
   )
   const canUngroup = $derived(selected.some((object) => object.group !== null))
+  // FR-CANVAS-217: distinguish a permanent group from a temporary multi-selection.
+  const selectedGroup = $derived(
+    selected.length > 1 &&
+      selected[0]?.group != null &&
+      selected.every((object) => object.group === selected[0]?.group),
+  )
   const panelTitle = $derived(
     !menuOpen
       ? 'Next object'
@@ -793,6 +864,20 @@
   )
   const onlyArrows = $derived(
     menuOpen ? selectedShapes.length === 0 : tool === 'arrow',
+  )
+  // FR-CANVAS-209: text has only stroke colour in Style; only rectangles and
+  // block objects have corners.
+  const onlyText = $derived(
+    menuOpen
+      ? selected.length > 0 && selected.every((object) => object.shape === 'text')
+      : tool === 'text',
+  )
+  const hasCorners = $derived(
+    menuOpen
+      ? selected.some(
+          (object) => object.shape === 'rectangle' || object.shape === 'block',
+        )
+      : tool === 'rectangle',
   )
   // FR-CANVAS-195: block objects have no text of their own to align.
   const onlyBlocks = $derived(
@@ -848,6 +933,7 @@
           .path,
         ...style,
         stroke_style: arrowLineStyle(style.stroke_style),
+        detached: !target,
       }
     }
     const arrow = shown.find((object) => object.id === active.id)
@@ -856,17 +942,22 @@
     // Over the shape at its other end, a release changes nothing: the arrow
     // is shown as it is.
     if (!target && canvasObjectAt([fixed], active.current)) {
-      return { ...arrow, path: paths.get(arrow.id) ?? [] }
+      return { ...arrow, path: paths.get(arrow.id) ?? [], detached: false }
     }
     const other: ArrowEnd = {
       object: fixed,
       anchor: active.end === 'start' ? arrow.end_anchor : arrow.start_anchor,
     }
+    // FR-CANVAS-215: re-attaching an end to another shape clears stale manual
+    // dots, so preview the clean route between the new ends.
+    const previousEnd = active.end === 'start' ? arrow.start : arrow.end
+    const previewPoints =
+      target && target.id !== previousEnd ? [] : arrow.points
     const route =
       active.end === 'start'
-        ? routeArrow(moving, arrow.points, other)
-        : routeArrow(other, arrow.points, moving)
-    return { ...arrow, path: route.path }
+        ? routeArrow(moving, previewPoints, other)
+        : routeArrow(other, previewPoints, moving)
+    return { ...arrow, path: route.path, detached: !target }
   })
   // FR-CANVAS-099: the shape whose connection points are shown, and the one
   // a dragged end would catch on.
@@ -969,7 +1060,9 @@
   })
 
   onDestroy(() => {
+    destroyed = true
     if (holdTimer) clearTimeout(holdTimer)
+    if (feedbackTimer) clearTimeout(feedbackTimer)
     flushNudge()
     if (pointerTimer) clearTimeout(pointerTimer)
     onpointer?.(null)
@@ -977,6 +1070,15 @@
     if (viewTimer) clearTimeout(viewTimer)
     if (viewSent !== '') onview?.(null)
   })
+
+  function showFeedback(message: string): void {
+    feedback = message
+    if (feedbackTimer) clearTimeout(feedbackTimer)
+    feedbackTimer = setTimeout(() => {
+      feedbackTimer = null
+      if (!destroyed) feedback = null
+    }, 2200)
+  }
 
   function isLocked(object: CanvasObject, property: CanvasProperty): boolean {
     return object.locked.includes(property)
@@ -1130,6 +1232,56 @@
     return true
   }
 
+  /** FR-CANVAS-213: focus a newly inserted Link object's URL input. */
+  function focusLinkAddressInput(id: DocumentId): boolean {
+    const content = surface?.querySelector<HTMLElement>(
+      `[data-canvas-block-content="${CSS.escape(id)}"]`,
+    )
+    const input = content?.querySelector<HTMLInputElement>(
+      'input[type="url"]:not([disabled])',
+    )
+    if (input) {
+      input.focus({ preventScroll: true })
+      return true
+    }
+    return focusBlockContent(id)
+  }
+
+  /**
+   * FR-CANVAS-096, FR-CANVAS-217: place each connector dot outside its
+   * connection point, pushing diagonal anchors of small ellipses past the
+   * selection frame corner so they never collide with corner resize handles.
+   */
+  function connectorStyle(
+    object: CanvasObject,
+    anchor: CanvasAnchor,
+    bounds: Rect,
+  ): { left: string; top: string } {
+    const at = anchorPoint(object, anchor)
+    const facing = anchorFacing(anchor)
+    let x = at.x - bounds.x
+    let y = at.y - bounds.y
+    if (object.shape === 'ellipse' && facing.x !== 0 && facing.y !== 0) {
+      const reach = 20 / viewport.zoom
+      const handleX =
+        facing.x > 0 ? bounds.width + 4 / viewport.zoom : -4 / viewport.zoom
+      const handleY =
+        facing.y > 0 ? bounds.height + 4 / viewport.zoom : -4 / viewport.zoom
+      const naiveX = x + facing.x * reach
+      const naiveY = y + facing.y * reach
+      const distScreen =
+        Math.hypot(naiveX - handleX, naiveY - handleY) * viewport.zoom
+      if (distScreen < 26) {
+        x = facing.x > 0 ? bounds.width : 0
+        y = facing.y > 0 ? bounds.height : 0
+      }
+    }
+    return {
+      left: `calc(${x}px + ${facing.x} * var(--reach) - var(--handle) / 2)`,
+      top: `calc(${y}px + ${facing.y} * var(--reach) - var(--handle) / 2)`,
+    }
+  }
+
   /**
    * FR-CANVAS-099: what an arrow end at a point would be attached to: the
    * connection point within reach, or else the shape under the point.
@@ -1156,6 +1308,10 @@
 
   function chooseTool(next: Tool): void {
     if (next !== 'hand' && next !== 'select' && !canWrite) return
+    createGeneration += 1
+    if (editing) commitEditing()
+    menu = null
+    editingValue = null
     tool = next
     hover = null
     if (next !== 'select') selection = []
@@ -1194,21 +1350,52 @@
     }
   }
 
-  // FR-CANVAS-030: a new object is shown at once and listed when its
-  // document exists.
+  // FR-CANVAS-030, FR-CANVAS-214: a new object is shown at once and listed
+  // when its document exists; if the writer switched tools, started another
+  // gesture, or left the canvas while creation was in flight, do not clobber
+  // tool/selection or activate the text editor.
   async function create(
     values: CanvasObjectInit,
     edit = false,
   ): Promise<void> {
+    const gen = (createGeneration += 1)
     const ghost = { key: (ghostKey += 1), ...values }
     if (values.shape !== 'arrow') ghosts = [...ghosts, ghost]
     tool = 'select'
     const id = await oncreate(values)
+    if (destroyed) return
     ghosts = ghosts.filter((entry) => entry.key !== ghost.key)
     if (!id) return
+    const focusLeftCanvas =
+      typeof document !== 'undefined' &&
+      document.activeElement !== null &&
+      document.activeElement !== document.body &&
+      !root?.contains(document.activeElement)
+    const cancelled = () =>
+      destroyed ||
+      gen !== createGeneration ||
+      tool !== 'select' ||
+      gesture !== null ||
+      menu !== null ||
+      editing !== null ||
+      editingValue !== null ||
+      (edit && focusLeftCanvas)
+    if (cancelled()) {
+      if (edit && values.shape === 'text' && (values.text ?? '').trim() === '') {
+        onremove([id])
+      }
+      return
+    }
     selection = [id]
     if (edit) {
       await tick()
+      if (cancelled()) {
+        if (values.shape === 'text' && (values.text ?? '').trim() === '') {
+          selection = selection.filter((entry) => entry !== id)
+          onremove([id])
+        }
+        return
+      }
       editing = { id, value: values.text ?? '' }
     }
   }
@@ -1281,6 +1468,7 @@
   }
 
   function handlePointerDown(event: PointerEvent): void {
+    if (destroyed) return
     if (event.button === 1) middleButtonAt = performance.now()
     const target = event.target as HTMLElement | null
     if (target?.closest('.canvas-text-editor')) return
@@ -1296,6 +1484,7 @@
       else if (gesture?.kind !== 'pinch') startPinch()
       return
     }
+    createGeneration += 1
     flushNudge()
     if (editing) commitEditing()
     menu = null
@@ -1754,7 +1943,11 @@
     if (active.kind === 'arrow') {
       if (!active.moved) return
       const to = attachAt(canvasPoint(event), active.from)
-      if (!to) return
+      if (!to) {
+        // FR-CANVAS-215: brief feedback when an arrow is released on empty space.
+        showFeedback('Drop on another shape to connect')
+        return
+      }
       void create({
         shape: 'arrow',
         start: active.from,
@@ -1770,16 +1963,24 @@
       return
     }
     if (active.kind === 'end') {
-      // FR-CANVAS-102: released away from any shape, or not dragged at all,
-      // the arrow stays.
+      // FR-CANVAS-102, FR-CANVAS-215: released away from any shape, or not
+      // dragged at all, the arrow stays. Re-attaching to a different shape
+      // clears stale manual waypoints in the same change.
       if (!active.moved) return
       const to = attachAt(canvasPoint(event), active.fixed)
       const arrow = shown.find((object) => object.id === active.id)
-      if (!to || !arrow) return
-      const values =
+      if (!arrow) return
+      if (!to) {
+        showFeedback('Drop on a shape to attach arrow')
+        return
+      }
+      const changedShape =
+        active.end === 'start' ? arrow.start !== to.id : arrow.end !== to.id
+      const values: CanvasChange['values'] =
         active.end === 'start'
           ? { start: to.id, start_anchor: to.anchor }
           : { end: to.id, end_anchor: to.anchor }
+      if (changedShape && arrow.points.length > 0) values.points = []
       const same =
         active.end === 'start'
           ? arrow.start === to.id && arrow.start_anchor === to.anchor
@@ -1865,6 +2066,9 @@
           }
         : {}),
     }
+    void tick().then(() => {
+      if (!destroyed && actionsOpen) menuEl?.focus({ preventScroll: true })
+    })
   }
 
   /** Screen pixels from a dot's centre that still count as on it. */
@@ -1939,16 +2143,66 @@
     )
   }
 
-  // FR-CANVAS-100: the property editor takes the place of the menu.
+  /** Top coordinate below the floating canvas toolbar (FR-CANVAS-210). */
+  function toolbarClearTop(): number {
+    const bar = root?.querySelector<HTMLElement>('.canvas-toolbar')
+    const clear = bar ? bar.offsetTop + bar.offsetHeight + 8 : 60
+    return Math.max(60, clear)
+  }
+
+  // FR-CANVAS-100, FR-CANVAS-210: the property editor opens below the
+  // toolbar, to the side opposite the selection where room allows, and moves
+  // focus inside itself so Escape dismisses it immediately.
   function openProperties(): void {
     if (!menu) return
     const bounds = surface?.getBoundingClientRect()
+    const width = bounds?.width ?? 0
+    const panelWidth = Math.min(248, Math.max(180, width - 16))
+    const minTop = toolbarClearTop()
+    let x = Math.max(8, Math.min(menu.x, Math.max(8, width - panelWidth - 8)))
+    let y = Math.max(minTop, menu.y)
+    if (width > 0 && selectionBounds) {
+      const selLeft = selectionBounds.x * viewport.zoom + viewport.x
+      const selRight =
+        (selectionBounds.x + selectionBounds.width) * viewport.zoom + viewport.x
+      const selTop = selectionBounds.y * viewport.zoom + viewport.y
+      const gap = 16
+      const rightX = selRight + gap
+      const leftX = selLeft - gap - panelWidth
+      const fitsRight = rightX + panelWidth <= width - 8
+      const fitsLeft = leftX >= 8
+      const centerOnLeft = (selLeft + selRight) / 2 < width / 2
+      if (fitsRight && (centerOnLeft || !fitsLeft)) {
+        x = rightX
+      } else if (fitsLeft) {
+        x = leftX
+      } else {
+        const rightRoom = width - 8 - selRight
+        const leftRoom = selLeft - 8
+        x = rightRoom >= leftRoom ? Math.max(8, width - panelWidth - 8) : 8
+      }
+      y = Math.max(minTop, Math.min(Math.max(minTop, selTop), menu.y))
+    }
     panelTab = 'style'
     menu = {
       view: 'properties',
-      x: Math.max(8, Math.min(menu.x, (bounds?.width ?? 0) - 268)),
-      y: menu.y,
+      x: Math.round(x),
+      y: Math.round(y),
     }
+    void tick().then(() => {
+      if (!destroyed && menuOpen) panelEl?.focus({ preventScroll: true })
+    })
+  }
+
+  function closePanel(event?: MouseEvent): void {
+    event?.stopPropagation()
+    if (menuOpen) {
+      menu = null
+    } else {
+      // FR-CANVAS-208: hide "Next object" without leaving the drawing tool.
+      nextPanelCollapsed = true
+    }
+    surface?.focus({ preventScroll: true })
   }
 
   function act(action: () => void): void {
@@ -1977,8 +2231,15 @@
     const fit = () => {
       if (!node.classList.contains('floating') || !surface) return
       const room = surface.getBoundingClientRect().height
+      const minTop = node.classList.contains('canvas-panel')
+        ? toolbarClearTop()
+        : 8
       const over = node.offsetTop + node.offsetHeight + 8 - room
-      if (over > 0) node.style.top = `${Math.max(8, node.offsetTop - over)}px`
+      if (over > 0) {
+        node.style.top = `${Math.max(minTop, node.offsetTop - over)}px`
+      } else if (node.offsetTop < minTop) {
+        node.style.top = `${minTop}px`
+      }
     }
     fit()
     return { update: fit }
@@ -2029,6 +2290,12 @@
       menu = null
       return
     }
+    if (object.links.text?.property === 'title') {
+      // FR-CANVAS-212: edit the page's title text without exposing its icon.
+      const { prefix, title } = splitLinkedPageTitle(object.text)
+      editing = { id: object.id, value: title, titlePrefix: prefix }
+      return
+    }
     editing = { id: object.id, value: object.text }
   }
 
@@ -2067,6 +2334,7 @@
     const current = editing
     if (!current) return
     editing = null
+    if (destroyed) return
     const object = objects.find((entry) => entry.id === current.id)
     if (!object) return
     // Only a commit from the keyboard keeps the focus in the canvas: a blur
@@ -2090,14 +2358,17 @@
       onremove([object.id])
       return
     }
+    const nextText = current.titlePrefix
+      ? joinLinkedPageTitle(current.titlePrefix, current.value)
+      : current.value
     const values: Partial<CanvasValues> = {}
-    if (current.value !== object.text) values.text = current.value
+    if (nextText !== object.text) values.text = nextText
     if (object.shape === 'text') {
       // FR-CANVAS-162: the box fits its text and keeps the point the text
       // is aligned to, so the text stays where it was typed. A size that
       // cannot be written stays as it is, and so does a size whose change
       // would need a position that cannot be written.
-      const measured = measureText(current.value)
+      const measured = measureText(nextText)
       const keepWidth =
         isLocked(object, 'width') ||
         (isLocked(object, 'x') && object.text_align !== 'left')
@@ -2181,7 +2452,7 @@
   async function duplicateSelected(): Promise<void> {
     if (selected.length === 0) return
     const ids = await onduplicate(selected.map((object) => object.id))
-    if (ids.length > 0) selection = ids
+    if (!destroyed && ids.length > 0) selection = ids
   }
 
   /** A block object, drawn as a frame around its content (FR-CANVAS-175). */
@@ -2243,12 +2514,28 @@
   }
 
   /**
+   * FR-CANVAS-189: detect Escape pressed inside a ProseMirror rich-text editor
+   * inside block content when no editor popup is open, before ProseMirror's
+   * captureKeyDown unconditionally calls preventDefault() on keyCode 27.
+   */
+  function handleKeydownCapture(event: KeyboardEvent): void {
+    if (destroyed || event.key !== 'Escape') return
+    const target = event.target instanceof Element ? event.target : null
+    if (!target) return
+    const content = focusedBlockContent(target)
+    if (!content || !target.closest('.rich-text-content')) return
+    if (document.querySelector(RICH_TEXT_POPUP_SELECTOR)) return
+    prosemirrorPlainEscapes.add(event)
+  }
+
+  /**
    * FR-CANVAS-189: keys in a block object's content are the content's. An
    * Escape it leaves alone hands the focus back to the canvas, with that
    * object selected.
    */
   function handleContentKeydown(event: KeyboardEvent, content: HTMLElement): void {
-    if (event.key !== 'Escape' || event.defaultPrevented) return
+    if (event.key !== 'Escape') return
+    if (event.defaultPrevented && !prosemirrorPlainEscapes.has(event)) return
     event.preventDefault()
     event.stopPropagation()
     const id = content.dataset.canvasBlockContent as DocumentId | undefined
@@ -2258,7 +2545,80 @@
     surface?.focus({ preventScroll: true })
   }
 
+  /**
+   * FR-CANVAS-070, FR-CANVAS-208, FR-CANVAS-210: Escape from inside a panel,
+   * menu, or toolbar/expand button inside the canvas root closes overlays or
+   * exits full screen even when focus is not directly on `.canvas-surface`.
+   */
+  function handleRootKeydown(event: KeyboardEvent): void {
+    if (destroyed || event.key !== 'Escape' || event.defaultPrevented) return
+    if (event.target === surface) return
+    if (editing || editingValue || focusedBlockContent(event.target)) return
+    if (menu) {
+      event.preventDefault()
+      event.stopPropagation()
+      menu = null
+      surface?.focus({ preventScroll: true })
+      return
+    }
+    const target = event.target instanceof Element ? event.target : null
+    if (
+      target?.closest('.canvas-panel') &&
+      canWrite &&
+      (shapeTool || tool === 'arrow') &&
+      !nextPanelCollapsed
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      nextPanelCollapsed = true
+      surface?.focus({ preventScroll: true })
+      return
+    }
+    if (expanded) {
+      event.preventDefault()
+      event.stopPropagation()
+      flushNudge()
+      if (gesture) {
+        gesture = null
+        drafts = {}
+        heightDraft = null
+      } else if (tool !== 'select') {
+        tool = 'select'
+      } else if (selection.length > 0) {
+        selection = []
+      } else {
+        void toggleExpanded()
+      }
+    }
+  }
+
+  /** FR-CANVAS-070: while expanded, Escape still exits if focus is on body. */
+  function handleWindowKeydown(event: KeyboardEvent): void {
+    if (
+      destroyed ||
+      !expanded ||
+      event.key !== 'Escape' ||
+      event.defaultPrevented
+    ) {
+      return
+    }
+    if (root?.contains(event.target as Node | null)) return
+    if (document.querySelector('dialog:modal, [popover]:popover-open')) return
+    event.preventDefault()
+    event.stopPropagation()
+    flushNudge()
+    if (menu) menu = null
+    else if (gesture) {
+      gesture = null
+      drafts = {}
+      heightDraft = null
+    } else if (tool !== 'select') tool = 'select'
+    else if (selection.length > 0) selection = []
+    else void toggleExpanded()
+  }
+
   function handleKeydown(event: KeyboardEvent): void {
+    if (destroyed) return
     const content = focusedBlockContent(event.target)
     if (content) {
       handleContentKeydown(event, content)
@@ -2294,6 +2654,7 @@
       return
     }
     if (event.key === 'Escape') {
+      createGeneration += 1
       flushNudge()
       if (menu) menu = null
       else if (gesture) {
@@ -2735,6 +3096,7 @@
     if (!expanded) {
       expanded = true
       await tick()
+      if (destroyed) return
       if (moves) root?.animate([inPlace, filling], timing)
     } else {
       if (moves && root) {
@@ -2746,6 +3108,7 @@
         }
         animating = false
       }
+      if (destroyed) return
       expanded = false
     }
     surface?.focus({ preventScroll: true })
@@ -2804,6 +3167,32 @@
       // background the canvas uses least.
       { ...style, fill: leastUsedInk(objects) },
     )
+  }
+
+  /**
+   * FR-CANVAS-211, FR-CANVAS-212: accessible name and tooltip for a linked
+   * object's badge naming the linked page, property, and sync direction.
+   */
+  function linkedBadgeLabel(object: CanvasObject): string {
+    const link = object.links.text
+    if (!link) return ''
+    const target = linkLabel(link)
+    const writable = canWrite && !inView && !isLocked(object, 'text')
+    return writable
+      ? `Linked to ${target} — edits update the page. Open page`
+      : `Linked to ${target} (read-only). Open page`
+  }
+
+  /**
+   * FR-CANVAS-217: split a `Page · Property` label at its last separator so
+   * the page name truncates with an ellipsis while `· Property` stays visible.
+   */
+  function splitLinkLabel(
+    label: string,
+  ): { page: string; property: string } | null {
+    const index = label.lastIndexOf(' · ')
+    if (index <= 0) return null
+    return { page: label.slice(0, index), property: label.slice(index + 3) }
   }
 
   function valueText(object: CanvasObject, property: CanvasProperty): string {
@@ -2979,11 +3368,14 @@
   </div>
 {/snippet}
 
+<svelte:window onkeydown={handleWindowKeydown} />
+
 <div
   bind:this={slot}
   class="canvas-slot"
   style:--canvas-height={`${shownHeight}px`}
 >
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     bind:this={root}
     class="canvas-root"
@@ -2993,6 +3385,7 @@
     data-canvas={sectionId}
     style:--canvas-inverse={1 / viewport.zoom}
     style:--canvas-follow={followed?.color}
+    onkeydown={handleRootKeydown}
   >
     <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
     <div
@@ -3019,6 +3412,7 @@
       onauxclickcapture={handleAuxClick}
       ondblclick={handleDoubleClick}
       oncontextmenu={handleContextMenu}
+      onkeydowncapture={handleKeydownCapture}
       onkeydown={handleKeydown}
       onkeyup={handleKeyup}
       onblur={() => (spaceHeld = false)}
@@ -3070,6 +3464,7 @@
               class="canvas-object canvas-block-object"
               class:selected={selection.includes(object.id)}
               class:sharp={object.corner === 'sharp'}
+              class:tinted={object.fill !== 'transparent'}
               class:inked={object.stroke !== 'ink' &&
                 object.stroke_style !== 'none'}
               data-canvas-object={object.id}
@@ -3126,12 +3521,22 @@
                     <span class="canvas-block-title">{title}</span>
                   {/if}
                   {#if object.links.text}
-                    <span
+                    {@const badge = linkedBadgeLabel(object)}
+                    <a
                       class="canvas-block-linked"
-                      title="Read from another page"
+                      href={`#/p/${encodeURIComponent(object.links.text.$ref)}`}
+                      aria-label={badge}
+                      title={badge}
+                      onpointerdown={(event) => {
+                        if (event.button === 0) event.stopPropagation()
+                      }}
+                      onclick={(event) => {
+                        event.stopPropagation()
+                        if (expanded) expanded = false
+                      }}
                     >
                       <Icon name="link" size={10} />
-                    </span>
+                    </a>
                   {/if}
                 </div>
                 <div
@@ -3191,12 +3596,22 @@
                 <div class="canvas-object-text">{object.text}</div>
               {/if}
               {#if object.links.text}
-                <span
+                {@const badge = linkedBadgeLabel(object)}
+                <a
                   class="canvas-object-linked"
-                  title="Text is read from another page"
+                  href={`#/p/${encodeURIComponent(object.links.text.$ref)}`}
+                  aria-label={badge}
+                  title={badge}
+                  onpointerdown={(event) => {
+                    if (event.button === 0) event.stopPropagation()
+                  }}
+                  onclick={(event) => {
+                    event.stopPropagation()
+                    if (expanded) expanded = false
+                  }}
                 >
                   <Icon name="link" size={10} />
-                </span>
+                </a>
               {/if}
             </div>
           {/if}
@@ -3235,7 +3650,10 @@
         {/if}
 
         {#if arrowPreview}
-          <div class="canvas-object canvas-arrow pending">
+          <div
+            class="canvas-object canvas-arrow pending"
+            class:detached={arrowPreview.detached}
+          >
             {@render strokes(
               pathSegments(arrowPreview.path),
               canvasPaint(arrowPreview.stroke, 'stroke'),
@@ -3288,11 +3706,28 @@
         {#if selectionBounds && !editing}
           <div
             class="canvas-selection"
+            class:grouped={selectedGroup}
+            data-canvas-group={selectedGroup ? '' : undefined}
             style:left={`${selectionBounds.x}px`}
             style:top={`${selectionBounds.y}px`}
             style:width={`${selectionBounds.width}px`}
             style:height={`${selectionBounds.height}px`}
           >
+            {#if selectedGroup}
+              <!-- FR-CANVAS-217: visual cue distinguishing a permanent group
+                   (Ctrl+G) from a temporary multi-selection. -->
+              <span class="canvas-group-badge" aria-hidden="true">Group</span>
+              {#each selectedShapes as member (member.id)}
+                <span
+                  class="canvas-group-member"
+                  aria-hidden="true"
+                  style:left={`${member.x - selectionBounds.x}px`}
+                  style:top={`${member.y - selectionBounds.y}px`}
+                  style:width={`${member.width}px`}
+                  style:height={`${member.height}px`}
+                ></span>
+              {/each}
+            {/if}
             {#if canWrite}
               {#each CANVAS_HANDLES as handle (handle)}
                 <span
@@ -3302,17 +3737,17 @@
                 ></span>
               {/each}
               {#if single && single.shape !== 'arrow'}
-                <!-- FR-CANVAS-096: a dot beyond each connection point. -->
+                <!-- FR-CANVAS-096, FR-CANVAS-217: a dot beyond each connection
+                     point, offset clear of corner resize handles on ellipses. -->
                 {#each CANVAS_ANCHORS as anchor (anchor)}
-                  {@const at = anchorPoint(single, anchor)}
-                  {@const facing = anchorFacing(anchor)}
+                  {@const pos = connectorStyle(single, anchor, selectionBounds)}
                   <span
                     class="canvas-handle canvas-connector"
                     data-canvas-connector={anchor}
                     title="Drag to another object to draw an arrow"
                     aria-hidden="true"
-                    style:left={`calc(${at.x - selectionBounds.x}px + ${facing.x} * var(--reach) - var(--handle) / 2)`}
-                    style:top={`calc(${at.y - selectionBounds.y}px + ${facing.y} * var(--reach) - var(--handle) / 2)`}
+                    style:left={pos.left}
+                    style:top={pos.top}
                   ></span>
                 {/each}
               {/if}
@@ -3330,6 +3765,7 @@
               <span
                 class="canvas-dot ghost"
                 data-canvas-midpoint={route?.legs[index] ?? index}
+                title="Drag to add a waypoint"
                 aria-hidden="true"
                 style:left={`${(from.x + to.x) / 2}px`}
                 style:top={`${(from.y + to.y) / 2}px`}
@@ -3353,6 +3789,7 @@
             <span
               class="canvas-dot"
               data-canvas-point={index}
+              title="Drag to move · Double-click to remove"
               aria-hidden="true"
               style:left={`${point.x}px`}
               style:top={`${point.y}px`}
@@ -3528,11 +3965,19 @@
       <Icon name={expanded ? 'collapse' : 'expand'} />
     </button>
 
+    {#if feedback}
+      <div class="canvas-feedback" role="status" aria-live="polite">
+        {feedback}
+      </div>
+    {/if}
+
     {#if actionsOpen && menu}
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
       <div
+        bind:this={menuEl}
         class="canvas-menu floating"
         role="menu"
+        tabindex="-1"
         aria-label="Object actions"
         style:left={`${menu.x}px`}
         style:top={`${menu.y}px`}
@@ -3639,7 +4084,23 @@
       </div>
     {/if}
 
-    {#if canWrite && (menuOpen || shapeTool || tool === 'arrow')}
+    {#if canWrite && !menuOpen && (shapeTool || tool === 'arrow') && nextPanelCollapsed}
+      <!-- FR-CANVAS-208: compact toggle to reopen the hidden Next object panel. -->
+      <button
+        type="button"
+        class="canvas-panel-reopen"
+        aria-label="Show style panel"
+        title="Show style panel"
+        onclick={() => {
+          nextPanelCollapsed = false
+        }}
+      >
+        <Icon name="palette" size={14} />
+        <span>Style</span>
+      </button>
+    {/if}
+
+    {#if canWrite && (menuOpen || ((shapeTool || tool === 'arrow') && !nextPanelCollapsed))}
       {@const tabs = [
         { id: 'style', label: 'Style', show: true },
         // FR-CANVAS-195: block objects alone have no text to align.
@@ -3657,9 +4118,11 @@
         : 'style'}
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
       <div
+        bind:this={panelEl}
         class="canvas-panel"
         class:floating={menuOpen}
         role="group"
+        tabindex="-1"
         aria-label={menuOpen ? 'Object properties' : 'Style of the next object'}
         style:left={menuOpen && menu ? `${menu.x}px` : undefined}
         style:top={menuOpen && menu ? `${menu.y}px` : undefined}
@@ -3668,16 +4131,15 @@
       >
         <div class="canvas-panel-head">
           <strong>{panelTitle}</strong>
-          {#if menuOpen}
-            <button
-              type="button"
-              class="canvas-panel-close"
-              aria-label="Close properties"
-              onclick={() => (menu = null)}
-            >
-              <Icon name="close" size={12} />
-            </button>
-          {/if}
+          <button
+            type="button"
+            class="canvas-panel-close"
+            aria-label={menuOpen ? 'Close properties' : 'Hide style panel'}
+            title={menuOpen ? 'Close properties (Esc)' : 'Hide style panel'}
+            onclick={closePanel}
+          >
+            <Icon name="close" size={12} />
+          </button>
         </div>
         {#if tabs.length > 1}
           <div class="canvas-tabs" role="tablist" aria-label="Properties">
@@ -3700,44 +4162,46 @@
             <span class="canvas-field-name">Stroke</span>
             {@render inks('stroke')}
           </div>
-          {#if !onlyArrows}
+          {#if !onlyArrows && !onlyText}
             <div class="canvas-field wide">
               <span class="canvas-field-name">Background</span>
               {@render inks('fill')}
             </div>
           {/if}
-          <div class="canvas-field">
-            <span class="canvas-field-name">Width</span>
-            <div class="canvas-swatches">
-              {#each CANVAS_STROKE_WIDTHS as width (width)}
-                <button
-                  type="button"
-                  class="canvas-width"
-                  class:active={panelStyle.stroke_width === width}
-                  aria-pressed={panelStyle.stroke_width === width}
-                  aria-label={`Stroke width ${width}`}
-                  title={`Stroke width ${width}`}
-                  onclick={() => applyStyle({ stroke_width: width })}
-                >
-                  <span style:height={`${width}px`}></span>
-                </button>
-              {/each}
+          {#if !onlyText}
+            <div class="canvas-field">
+              <span class="canvas-field-name">Width</span>
+              <div class="canvas-swatches">
+                {#each CANVAS_STROKE_WIDTHS as width (width)}
+                  <button
+                    type="button"
+                    class="canvas-width"
+                    class:active={panelStyle.stroke_width === width}
+                    aria-pressed={panelStyle.stroke_width === width}
+                    aria-label={`Stroke width ${width}`}
+                    title={`Stroke width ${width}`}
+                    onclick={() => applyStyle({ stroke_width: width })}
+                  >
+                    <span style:height={`${width}px`}></span>
+                  </button>
+                {/each}
+              </div>
             </div>
-          </div>
-          <div class="canvas-field">
-            <span class="canvas-field-name">Border</span>
-            <!-- FR-CANVAS-159: arrows alone are offered no None. -->
-            {@render choices(
-              'stroke_style',
-              onlyArrows
-                ? STROKE_STYLES.filter((choice) => choice.value !== 'none')
-                : STROKE_STYLES,
-              onlyArrows
-                ? arrowLineStyle(panelStyle.stroke_style)
-                : panelStyle.stroke_style,
-            )}
-          </div>
-          {#if !onlyArrows}
+            <div class="canvas-field">
+              <span class="canvas-field-name">Border</span>
+              <!-- FR-CANVAS-159: arrows alone are offered no None. -->
+              {@render choices(
+                'stroke_style',
+                onlyArrows
+                  ? STROKE_STYLES.filter((choice) => choice.value !== 'none')
+                  : STROKE_STYLES,
+                onlyArrows
+                  ? arrowLineStyle(panelStyle.stroke_style)
+                  : panelStyle.stroke_style,
+              )}
+            </div>
+          {/if}
+          {#if hasCorners}
             <div class="canvas-field">
               <span class="canvas-field-name">Corners</span>
               {@render choices('corner', CORNERS, panelStyle.corner)}
@@ -3788,19 +4252,30 @@
           </div>
         {:else if single}
           <p class="canvas-panel-note">
-            Read a value from a property of another page.
+            Link a property to another page. Edits update the page when writable.
           </p>
           {#each DATA_PROPERTIES as property (property)}
             {@const link = single.links[property]}
+            {@const formattedLink = link ? linkLabel(link) : null}
+            {@const splitLink = formattedLink
+              ? splitLinkLabel(formattedLink)
+              : null}
             <div class="canvas-data-row" class:linked={Boolean(link)}>
               <span class="canvas-data-name">
                 {CANVAS_PROPERTY_LABELS[property]}
               </span>
               <span
                 class="canvas-data-value"
-                title={link ? linkLabel(link) : undefined}
+                class:split={Boolean(splitLink)}
+                title={formattedLink ?? undefined}
               >
-                {link ? linkLabel(link) : valueText(single, property)}
+                {#if splitLink}
+                  <span class="canvas-data-page">{splitLink.page}</span><span
+                    class="canvas-data-prop">{` · ${splitLink.property}`}</span
+                  >
+                {:else}
+                  {formattedLink ?? valueText(single, property)}
+                {/if}
               </span>
               <button
                 type="button"
@@ -3809,7 +4284,7 @@
                 aria-label={`Link ${CANVAS_PROPERTY_LABELS[property]} to a page property`}
                 title={link
                   ? 'Change the linked property'
-                  : 'Read this from a page property'}
+                  : 'Link to a page property'}
                 data-canvas-link={property}
                 onclick={() =>
                   onlink(single.id, property, linkAnchor(property), {
@@ -3872,6 +4347,7 @@
         role="separator"
         aria-orientation="horizontal"
         aria-label="Resize canvas height"
+        title="Drag to resize canvas height"
         onpointerdown={startHeightDrag}
         onpointermove={moveHeightDrag}
         onpointerup={endHeightDrag}

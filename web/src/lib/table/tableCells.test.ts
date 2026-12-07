@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   adjacentTableCell,
+  emptyTableCellValue,
+  glueLeadingIcon,
   parseTableCellClipboard,
   parseTableCellFocusKey,
   serializeTableCellClipboard,
@@ -342,7 +344,7 @@ describe('table cell access', () => {
 
     expect(binding.properties).toEqual({
       Status: { type: 'reference', value: null },
-      Summary: { type: 'integer', value: 0 },
+      Summary: { type: 'integer', value: null },
       Done: { type: 'boolean', value: false },
     })
     expect(binding.cells[tableCellKey(row, name.id)]).toEqual({
@@ -1008,10 +1010,14 @@ describe('tableCellValueForColumn', () => {
     ).toEqual({ value: { type: 'boolean', value: false }, mismatch: true })
   })
 
-  // FR-TABLE-029
+  // FR-TABLE-029, FR-TABLE-094
   it('treats a missing or empty value as an empty value of the column type', () => {
     expect(tableCellValueForColumn(undefined, 'integer')).toEqual({
-      value: { type: 'integer', value: 0 },
+      value: { type: 'integer', value: null },
+      mismatch: false,
+    })
+    expect(tableCellValueForColumn(undefined, 'float')).toEqual({
+      value: { type: 'float', value: null },
       mismatch: false,
     })
     expect(
@@ -1163,11 +1169,17 @@ describe('tableColumnConvertedValue', () => {
     ).toEqual({ type: 'boolean', value: true })
   })
 
-  // FR-TABLE-071
+  // FR-TABLE-071, FR-TABLE-094
   it('stores the empty value of the new type where the value does not read as it', () => {
     expect(
       tableColumnConvertedValue({ type: 'string', value: 'abc' }, 'integer'),
-    ).toEqual({ type: 'integer', value: 0 })
+    ).toEqual({ type: 'integer', value: null })
+    expect(
+      tableColumnConvertedValue({ type: 'integer', value: null }, 'string'),
+    ).toEqual({ type: 'string', value: '' })
+    expect(
+      tableColumnConvertedValue({ type: 'integer', value: 0 }, 'string'),
+    ).toEqual({ type: 'string', value: '0' })
     expect(
       tableColumnConvertedValue({ type: 'string', value: 'soon' }, 'date'),
     ).toEqual({ type: 'date', value: '' })
@@ -1605,5 +1617,41 @@ describe('link values in cells', () => {
     expect(
       tableColumnConvertedValue({ type: 'integer', value: 3 }, 'url'),
     ).toEqual({ type: 'url', value: null })
+  })
+
+  // FR-TABLE-028, FR-TABLE-094
+  it('treats empty list, dict, and unset numeric cells as empty placeholders', () => {
+    expect(
+      tableCellDisplayEmpty({ type: 'list', item_type: 'string', value: [] }),
+    ).toBe(true)
+    expect(
+      tableCellDisplayEmpty({
+        type: 'list',
+        item_type: 'string',
+        value: ['tag'],
+      }),
+    ).toBe(false)
+    expect(
+      tableCellDisplayEmpty({ type: 'dict', item_type: 'string', value: {} }),
+    ).toBe(true)
+    expect(
+      tableCellDisplayEmpty({
+        type: 'dict',
+        item_type: 'string',
+        value: { key: 'val' },
+      }),
+    ).toBe(false)
+    expect(tableCellDisplayEmpty(emptyTableCellValue('integer'))).toBe(true)
+    expect(tableCellDisplayEmpty(emptyTableCellValue('float'))).toBe(true)
+    expect(tableCellDisplayEmpty({ type: 'integer', value: 0 })).toBe(false)
+  })
+
+  // FR-TABLE-098
+  it('glues a leading emoji icon to the first word with a non-breaking space', () => {
+    expect(glueLeadingIcon('🔒 Read-only table entry')).toBe(
+      '🔒\u00A0Read-only table entry',
+    )
+    expect(glueLeadingIcon('📄 UT-Table-Check')).toBe('📄\u00A0UT-Table-Check')
+    expect(glueLeadingIcon('Plain page title')).toBe('Plain page title')
   })
 })

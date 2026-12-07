@@ -99,7 +99,11 @@
   }
 </script>
 
-<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<!-- FR-SECTION-129: read-only table view cells live inside native <td> cells
+     and must not expose role="button" or flood the Tab order with static cells.
+     tabindex="-1" keeps pointer focus (FR-TABLE-009) and arrow-key navigation
+     (FR-TABLE-027) working while inner links remain natively tabbable. -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   bind:this={cell}
   class="table-cell"
@@ -112,8 +116,7 @@
   data-selection-private="true"
   style:--cell-focus-color={remoteFocusColor ?? undefined}
   style:--remote-selection-color={remoteSelectionColor ?? undefined}
-  role="button"
-  tabindex={0}
+  tabindex="-1"
   onpointerdown={handlePointerDown}
   onclickcapture={handleClickCapture}
   onkeydown={handleKeydown}

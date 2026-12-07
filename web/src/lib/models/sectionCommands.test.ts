@@ -75,4 +75,41 @@ describe('section commands', () => {
   it('returns no commands when nothing matches', () => {
     expect(filterSectionCommands(SECTION_COMMANDS, 'nope')).toEqual([])
   })
+
+  // FR-EDITOR-064
+  it('provides concise descriptions and includes text formatting commands', () => {
+    for (const command of SECTION_COMMANDS) {
+      expect(command.description.trim().length).toBeGreaterThan(0)
+    }
+    const view = SECTION_COMMANDS.find((command) => command.command === 'view')
+    expect(view?.description.toLowerCase()).toContain('live block')
+    expect(view?.description.toLowerCase()).toContain('checklist')
+    expect(view?.description.toLowerCase()).toContain('table')
+
+    expect(
+      filterSectionCommands(SECTION_COMMANDS, 'h2').map(
+        (command) => command.command,
+      ),
+    ).toContain('h2')
+    expect(
+      filterSectionCommands(SECTION_COMMANDS, 'bullet').map(
+        (command) => command.command,
+      ),
+    ).toContain('bullet-list')
+    expect(
+      filterSectionCommands(SECTION_COMMANDS, 'numbered').map(
+        (command) => command.command,
+      ),
+    ).toContain('numbered-list')
+    expect(
+      filterSectionCommands(SECTION_COMMANDS, 'quote').map(
+        (command) => command.command,
+      ),
+    ).toContain('quote')
+    expect(
+      filterSectionCommands(SECTION_COMMANDS, 'code').map(
+        (command) => command.command,
+      ),
+    ).toContain('code-block')
+  })
 })

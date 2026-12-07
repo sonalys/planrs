@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/svelte'
+import { fireEvent, render, screen } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import ReferencePicker from './ReferencePicker.svelte'
@@ -99,5 +99,45 @@ describe('ReferencePicker', () => {
 
     const active = screen.getByText('Third').closest('button')
     expect(scrolled.at(-1)).toBe(active)
+  })
+
+  // FR-EDITOR-062
+  it('ignores stationary pointer hover until the pointer actually moves', async () => {
+    const onactive = vi.fn()
+    const rows = ['First', 'Second', 'Third'].map((name) => ({
+      type: 'property' as const,
+      name,
+      value: `${name} value`,
+      depth: 0,
+      missing: false,
+      section: null,
+      property: name.toLowerCase(),
+    }))
+    render(ReferencePicker, {
+      props: {
+        stage: 'section',
+        target: { id: 'doc-1', title: 'Target page' },
+        documents: [],
+        rows,
+        activeIndex: 0,
+        anchor,
+        onchooseDocument: vi.fn(),
+        onback: vi.fn(),
+        onselectRow: vi.fn(),
+        onactive,
+      },
+    })
+    const third = screen.getByText('Third').closest('button')
+    if (!third) throw new Error('Third row missing')
+
+    // Initial stationary pointer event under the newly opened popup is ignored.
+    await fireEvent.pointerMove(third, { clientX: 50, clientY: 90 })
+    expect(onactive).not.toHaveBeenCalled()
+    await fireEvent.pointerMove(third, { clientX: 51, clientY: 90 })
+    expect(onactive).not.toHaveBeenCalled()
+
+    // Genuine pointer movement activates hover selection.
+    await fireEvent.pointerMove(third, { clientX: 60, clientY: 95 })
+    expect(onactive).toHaveBeenCalledWith(2)
   })
 })

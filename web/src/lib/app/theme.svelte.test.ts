@@ -8,6 +8,7 @@ import {
   syncThemeFromStorage,
   type ThemePreference,
   themeState,
+  toggleThemePreference,
 } from './theme.svelte'
 
 /*
@@ -276,6 +277,45 @@ describe('theme preference store (FR-ASSISTIVE-016)', () => {
     document.head.innerHTML =
       '<meta name="color-scheme" content="light dark" />'
     expect(() => runInline()).not.toThrow()
+    expect(getColorSchemeMeta()?.content).toBe('light dark')
+  })
+
+  // FR-SESSION-009
+  it('adopts color_scheme from a signed-out reload address when storage is empty', () => {
+    window.history.replaceState(null, '', '/?signed_out=1&color_scheme=dark#/')
+    try {
+      syncThemeFromStorage()
+      expect(themeState.preference).toBe('dark')
+      expect(getColorSchemeMeta()?.content).toBe('dark')
+
+      // Without signed_out, color_scheme in the URL is ignored.
+      window.history.replaceState(null, '', '/?color_scheme=dark#/')
+      syncThemeFromStorage()
+      expect(themeState.preference).toBe('system')
+      expect(getColorSchemeMeta()?.content).toBe('light dark')
+    } finally {
+      window.history.replaceState(null, '', '/')
+    }
+  })
+
+  // FR-SIDEBAR-085
+  it('toggles between rendered schemes and removes storage when reverting to system', () => {
+    // OS starts light, preference is system.
+    toggleThemePreference()
+    expect(themeState.preference).toBe('dark')
+    expect(localStorage.getItem(STORAGE_KEY)).toBe('dark')
+    expect(getColorSchemeMeta()?.content).toBe('dark')
+
+    // OS changes to dark and back to light: pinned dark override stays.
+    media.dispatchChange(true)
+    expect(themeState.preference).toBe('dark')
+    media.dispatchChange(false)
+    expect(themeState.preference).toBe('dark')
+
+    // Toggling back toward light matches OS light -> removes key (system).
+    toggleThemePreference()
+    expect(themeState.preference).toBe('system')
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
     expect(getColorSchemeMeta()?.content).toBe('light dark')
   })
 })

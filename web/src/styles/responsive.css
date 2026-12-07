@@ -78,7 +78,11 @@
   }
 
   .page {
-    padding: 36px 42px 100px 34px;
+    padding: 36px 28px 100px 28px;
+  }
+
+  .page-shell.toc-visible > .page {
+    padding-right: 36px;
   }
 
   .page-shell.toc-visible,
@@ -118,8 +122,14 @@
     grid-template-columns: 1fr;
   }
 
+  /* FR-ASSISTIVE-020: keep balanced margins on narrow screens and reserve extra
+     right clearance for the floating TOC tab only when a TOC is visible. */
   .page {
-    padding: 24px 38px 90px 18px;
+    padding: 24px 16px 90px 16px;
+  }
+
+  .page-shell.toc-visible > .page {
+    padding-right: 32px;
   }
 
   .page-title-input {
@@ -127,12 +137,14 @@
   }
 }
 
-/* FR-ASSISTIVE-015: coarse pointers get larger tap targets on top-bar and
-   drawer chrome without growing the 44px top bar (FR-NAV-005). */
+/* FR-ASSISTIVE-015, FR-ASSISTIVE-020: coarse pointers get larger tap targets on
+   top-bar and drawer chrome without growing or clipping inside the 44px top bar
+   (FR-NAV-005). */
 @media (pointer: coarse) {
   .topbar {
     gap: 4px;
     padding: 0 6px;
+    border-bottom: 0;
   }
 
   .topbar-actions {

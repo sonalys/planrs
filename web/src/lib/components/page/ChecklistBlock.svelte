@@ -175,6 +175,9 @@
   const rowStates = new Map<string, ChecklistRowState>()
   const rowInstances = new Map<string, unknown>()
   const rowElements = new Map<string, HTMLLIElement>()
+  // Optimistic indents for rapid Tab / Shift+Tab presses arriving before
+  // `items` refreshes from the store; cleared whenever `items` updates.
+  const pendingIndents = new Map<string, number>()
   let slots: Array<{ element: HTMLLIElement; index: number }> = []
   let renderedKeys = ''
   let draftElement = $state.raw<HTMLLIElement | null>(null)
@@ -749,6 +752,7 @@
 
   $effect(() => {
     refreshLatest()
+    pendingIndents.clear()
     if (!listRoot) return
     const signature = renderSignature()
     if (signature !== renderedKeys) {
@@ -1093,21 +1097,55 @@
     // not restructure it.
     if (!target.closest('.check-row .rich-text-editor')) return
     const key = row.getAttribute('data-checklist-key')
-    const item = key ? itemForKey(key) : null
+    const itemIndex = key ? items.findIndex((entry) => entry.key === key) : -1
+    const item = itemIndex >= 0 ? items[itemIndex] : null
     if (!item || !itemEditable(item)) return
+    const indentOf = (entry: ChecklistItemState): number =>
+      pendingIndents.get(entry.key) ?? entry.indent
+    const currentIndent = indentOf(item)
     const direction: -1 | 1 = event.shiftKey ? -1 : 1
+    // Compute subtree end using effective indents so rapid Tab / Shift+Tab
+    // updates the row and its descendants consistently before `items` flushes.
+    let subtreeEnd = itemIndex + 1
+    let deepest = currentIndent
+    for (let at = itemIndex + 1; at < items.length; at += 1) {
+      const next = items[at]
+      if (!next) break
+      if (next.foreign) continue
+      const nextIndent = indentOf(next)
+      if (nextIndent <= currentIndent) break
+      deepest = Math.max(deepest, nextIndent)
+      subtreeEnd = at + 1
+    }
     if (direction < 0) {
-      if (item.indent <= 0) return
+      if (currentIndent <= 0) return
     } else {
-      const previous = items[item.index - 1]
+      let previous: ChecklistItemState | undefined
+      for (let at = itemIndex - 1; at >= 0; at -= 1) {
+        const candidate = items[at]
+        if (candidate && !candidate.foreign) {
+          previous = candidate
+          break
+        }
+      }
       const max = Math.min(
-        (previous?.indent ?? -1) + 1,
+        (previous ? indentOf(previous) : -1) + 1,
         MAX_CHECKLIST_INDENT,
       )
-      if (item.index === 0 || item.indent >= max) return
+      if (!previous || currentIndent >= max || deepest >= MAX_CHECKLIST_INDENT) {
+        return
+      }
     }
     event.preventDefault()
     event.stopPropagation()
+    for (let at = itemIndex; at < subtreeEnd; at += 1) {
+      const entry = items[at]
+      if (!entry || entry.foreign) continue
+      pendingIndents.set(
+        entry.key,
+        Math.max(0, Math.min(MAX_CHECKLIST_INDENT, indentOf(entry) + direction)),
+      )
+    }
     onIndent(item, direction)
   }
 
@@ -1137,10 +1175,41 @@
   function setListEditable(editable: boolean): void {
     const list = checklistElement?.querySelector<HTMLElement>('.checklist-list')
     if (!list) return
-    list.setAttribute('contenteditable', editable ? 'true' : 'false')
-    for (const item of list.querySelectorAll<HTMLElement>('li')) {
-      item.setAttribute('contenteditable', editable ? 'true' : 'false')
+    // Remove `contenteditable` when closing the bridge instead of stamping
+    // `contenteditable="false"`, which would block PageSections' cross-entry
+    // keyboard/pointer selection bridge on subsequent Shift+Arrow steps.
+    if (editable) {
+      list.setAttribute('contenteditable', 'true')
+      for (const item of list.querySelectorAll<HTMLElement>('li')) {
+        item.setAttribute('contenteditable', 'true')
+      }
+      return
     }
+    list.removeAttribute('contenteditable')
+    for (const item of list.querySelectorAll<HTMLElement>('li')) {
+      item.removeAttribute('contenteditable')
+    }
+  }
+
+  function selectionSpansMultipleEntries(selection: Selection): boolean {
+    if (!checklistElement || selection.rangeCount === 0 || selection.isCollapsed) {
+      return false
+    }
+    const range = selection.getRangeAt(0)
+    if (
+      !checklistElement.contains(range.startContainer) ||
+      !checklistElement.contains(range.endContainer)
+    ) {
+      return false
+    }
+    const editorOf = (node: Node): Element | null =>
+      (node instanceof Element ? node : node.parentElement)?.closest(
+        '.rich-text-content',
+      ) ?? null
+    const startEditor = editorOf(range.startContainer)
+    const endEditor = editorOf(range.endContainer)
+    if (startEditor && startEditor === endEditor) return false
+    return selectedLabelParts(range).length > 1
   }
 
   function openSelectionBridge(): void {
@@ -1156,16 +1225,29 @@
     // selection alone; a tap still arrives as the browser's mousedown.
     if ('pointerType' in event && event.pointerType === 'touch') return
     const pressed = eventElement(event)
+    // Close any open cross-entry bridge before a new press places a caret so
+    // the click lands inside the target label editor instead of the outer
+    // editable checklist container (FR-CHECK-004, FR-CHECK-051).
+    if (selectionBridgeActive) {
+      deactivateSelectionBridge(true)
+    }
     // FR-CHECK-061: a press on a row's grip starts a reorder, not a
     // selection. The grip sits inside the page editor, so it would otherwise
     // anchor a selection there that the drag then extends over every label
     // it passes.
-    if (pressed?.closest('[data-checklist-handle]')) {
+    if (
+      pressed?.closest(
+        '[data-checklist-handle], .check-row-actions, .checklist-add-item',
+      )
+    ) {
       bridgeAnchor = null
       return
     }
     const sourceEditor = pressed?.closest('.rich-text-content')
-    if (!sourceEditor) return
+    if (!sourceEditor) {
+      bridgeAnchor = null
+      return
+    }
     const start = caretRangeAtPoint(event.clientX, event.clientY)
     bridgeAnchor = start
       ? {
@@ -1210,17 +1292,17 @@
   }
 
   function deactivateSelectionBridge(force: boolean | Event = false): void {
+    bridgeAnchor = null
     if (!selectionBridgeActive) return
     const forced = force === true
     const selection = window.getSelection()
-    if (!forced && selection && !selection.isCollapsed) {
-      if (document.activeElement === checklistElement) {
-        checklistElement?.blur()
-      }
+    if (!forced && selection && selectionSpansMultipleEntries(selection)) {
+      // Keep the bridge open for copy/cut across entries, and keep focus on
+      // the checklist instead of blurring to `document.body` so keyboard
+      // shortcuts and Shift+Arrow continue working cleanly.
       return
     }
     selectionBridgeActive = false
-    bridgeAnchor = null
     checklistElement?.removeAttribute('contenteditable')
     setListEditable(false)
     if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) {
@@ -1239,6 +1321,26 @@
     if (document.activeElement !== editorElement) {
       editorElement.focus({ preventScroll: true })
     }
+  }
+
+  $effect(() => {
+    if (!selectionBridgeActive) return
+    const handleSelectionChange = (): void => {
+      if (bridgeAnchor) return
+      const selection = window.getSelection()
+      if (!selection || !selectionSpansMultipleEntries(selection)) {
+        deactivateSelectionBridge(true)
+      }
+    }
+    document.addEventListener('selectionchange', handleSelectionChange)
+    return () =>
+      document.removeEventListener('selectionchange', handleSelectionChange)
+  })
+
+  function handleAddItem(): void {
+    const last = [...items].reverse().find((entry) => !entry.foreign)
+    if (!last) return
+    onEnterItem({ ...last, indent: 0 })
   }
 
   /**
@@ -1342,6 +1444,18 @@
     onbeforeinput={preventUnlabelledInput}
   >
     <div class="checklist-editor" bind:this={listRoot}></div>
+    {#if canWriteSource() && reorderable && !draft && items.length > 0}
+      <button
+        type="button"
+        class="checklist-add-item"
+        contenteditable="false"
+        data-touch-drag-ignore
+        onclick={handleAddItem}
+      >
+        <span aria-hidden="true">+</span>
+        <span>Add item</span>
+      </button>
+    {/if}
   </div>
 {:else}
   <p class="muted small">

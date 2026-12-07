@@ -17,6 +17,7 @@
     floatCellEditor,
   } from '@/lib/table/cellEditorSurface'
   import {
+    glueLeadingIcon,
     tableCellConfig as linkedTableCellConfig,
     tableCellDisplayEmpty,
     tableCellIsColumnBinding,
@@ -77,9 +78,25 @@
     context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>
   } = $props()
 
-  const row = $derived(context.row.original)
-  const column = $derived(
-    config.columns.find((entry) => entry.id === context.column.id),
+  const currentRow = () => context.row.original
+  const currentColumn = () =>
+    config.columns.find((entry) => entry.id === context.column.id)
+
+  const row = $derived(currentRow())
+  const column = $derived(currentColumn())
+  const displayDocuments = $derived(
+    pagePropertiesState.propertyDocumentOptions.map((entry) => ({
+      ...entry,
+      title: glueLeadingIcon(entry.title),
+    })),
+  )
+  const displayReferenceValues = $derived(
+    Object.fromEntries(
+      Object.entries(referencesState.referenceValues).map(([key, text]) => [
+        key,
+        glueLeadingIcon(text),
+      ]),
+    ),
   )
 </script>
 
@@ -127,11 +144,21 @@
     cellShownValue === undefined && cellBoundWritable && column.type === 'boolean'
       ? defaultTablePropertyValue(column.type)
       : cellShownValue}
+  {@const cellDisplayEntry = propertyEntry(cellDisplayValue)}
+  {@const cellShowsLink =
+    !cellRedacted &&
+    !cellNeedsLink &&
+    !tableCellDisplayEmpty(cellDisplayValue) &&
+    (cellDisplayEntry.type === 'reference' ||
+      cellDisplayEntry.type === 'url' ||
+      cellReference !== null)}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
     class="table-cell"
     class:is-editing={editing}
+    class:read-only={!accessState.pageCanWrite}
+    class:is-redacted={cellRedacted}
     class:remote-cell-focus={cellFocusUsers.length > 0}
     class:remote-selection-tint={cellReferenceColor !== null}
     class:has-link-action={hasLinkAction}
@@ -141,7 +168,9 @@
       ? `This value is not a valid ${tableColumnType(column.type)}. Edit the cell to replace it.`
       : cellNeedsLink
         ? 'Link this cell before it takes a value.'
-        : undefined}
+        : accessState.pageCanWrite && cellShowsLink
+          ? 'Click link again to open, or press Enter to edit'
+          : undefined}
     data-table-cell={cellSelectionKey}
     data-table-row-ref={row.$ref}
     data-table-column-id={column.id}
@@ -152,13 +181,39 @@
     role={accessState.pageCanWrite && !editing ? 'button' : undefined}
     tabindex={editing ? -1 : 0}
     onpointerdown={handleTableCellPointerDown}
-    onclickcapture={(event) =>
-      handleTableCellClickCapture(event, row.$ref, column, editing)}
-    onclick={(event) =>
-      handleTableCellClick(event, row.$ref, column, editing)}
+    onclickcapture={(event) => {
+      const targetColumn = currentColumn()
+      if (!targetColumn) return
+      const targetRow = currentRow()
+      const isEditing =
+        accessState.pageCanWrite &&
+        tableCellsState.tableCellEdit?.sectionId === sectionId &&
+        tableCellsState.tableCellEdit.rowRef === targetRow.$ref &&
+        tableCellsState.tableCellEdit.columnId === targetColumn.id
+      handleTableCellClickCapture(event, targetRow.$ref, targetColumn, isEditing)
+    }}
+    onclick={(event) => {
+      const targetColumn = currentColumn()
+      if (!targetColumn) return
+      const targetRow = currentRow()
+      const isEditing =
+        accessState.pageCanWrite &&
+        tableCellsState.tableCellEdit?.sectionId === sectionId &&
+        tableCellsState.tableCellEdit.rowRef === targetRow.$ref &&
+        tableCellsState.tableCellEdit.columnId === targetColumn.id
+      handleTableCellClick(event, targetRow.$ref, targetColumn, isEditing)
+    }}
     onkeydown={(event) => {
-      if (editing) return
-      handleTableCellKeydown(event, row.$ref, column)
+      const targetColumn = currentColumn()
+      if (!targetColumn) return
+      const targetRow = currentRow()
+      const isEditing =
+        accessState.pageCanWrite &&
+        tableCellsState.tableCellEdit?.sectionId === sectionId &&
+        tableCellsState.tableCellEdit.rowRef === targetRow.$ref &&
+        tableCellsState.tableCellEdit.columnId === targetColumn.id
+      if (isEditing) return
+      handleTableCellKeydown(event, targetRow.$ref, targetColumn)
     }}
   >
     {#if cellSelections.length > 0}
@@ -180,9 +235,9 @@
     {:else}
       <PropertyValueDisplay
         value={cellDisplayValue}
-        documents={pagePropertiesState.propertyDocumentOptions}
+        documents={displayDocuments}
         users={pagePropertiesState.propertyUserOptions}
-        referenceValues={referencesState.referenceValues}
+        referenceValues={displayReferenceValues}
         redacted={cellRedacted}
         unavailableOffline={cellOffline}
         referenceTarget={cellReference?.$ref ?? null}
@@ -192,11 +247,14 @@
         linkLoading={cellBinding !== null &&
           linkPreviewPending(linkPreviewKey(cellBinding.$ref, cellBinding.path))}
         onToggleBoolean={tableCellCanWrite(row.$ref, column)
-          ? (next) =>
-              void saveTableCell(row.$ref, column, {
+          ? (next) => {
+              const targetColumn = currentColumn()
+              if (!targetColumn) return
+              void saveTableCell(currentRow().$ref, targetColumn, {
                 type: 'boolean',
                 value: next,
               })
+            }
           : undefined}
         onOpenDocument={(id, section, property) =>
           void openDocumentReference(id, section, property)}
@@ -220,6 +278,8 @@
         )}
         use:focusTableCellEditorOnMount
         onfocusout={(event) => {
+          if (!event.currentTarget.isConnected) return
+          if (!tableCellsState.tableCellEdit) return
           if (
             event.currentTarget.contains(event.relatedTarget as Node | null)
           ) {
@@ -230,8 +290,11 @@
           if (tableCellDraftInvalid()) return
           finishTableCellEdit()
         }}
-        onkeydown={(event) =>
-          handleTableCellEditorKeydown(event, row.$ref, column)}
+        onkeydown={(event) => {
+          const targetColumn = currentColumn()
+          if (!targetColumn) return
+          handleTableCellEditorKeydown(event, currentRow().$ref, targetColumn)
+        }}
       >
         <PropertyValueEditor
           value={pendingEdit
@@ -258,12 +321,19 @@
           }}
           loadReferenceTarget={(id) =>
             loadReferenceTarget(id as DocumentId)}
-          onNavigate={(direction) =>
-            focusAdjacentTableCell(row.$ref, column, direction)}
+          onNavigate={(direction) => {
+            const targetColumn = currentColumn()
+            if (!targetColumn) return
+            focusAdjacentTableCell(currentRow().$ref, targetColumn, direction)
+          }}
           onchange={(next) => {
-            const target = tableCellSaveTarget(row.$ref, column)
+            const targetColumn = currentColumn()
+            if (!targetColumn) return
+            const targetRow = currentRow()
+            const target = tableCellSaveTarget(targetRow.$ref, targetColumn)
             if (!target) return
-            void tableCellSaves.save(cellSelectionKey, next, (value) =>
+            const key = tableCellKey(targetRow.$ref, targetColumn.id)
+            void tableCellSaves.save(key, next, (value) =>
               storeTableCell(target, value),
             )
           }}
@@ -272,12 +342,14 @@
           <button
             type="button"
             class="table-cell-link-action"
-            title="Change linked property"
+            title="Change linked page or property"
             aria-label="Change linked property"
             onpointerdown={(event) => event.preventDefault()}
             onclick={(event) => {
               event.stopPropagation()
-              openTableCellSetup(row.$ref, column)
+              const targetColumn = currentColumn()
+              if (!targetColumn) return
+              openTableCellSetup(currentRow().$ref, targetColumn)
             }}
           >
             <Icon name="clip" />

@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
-import { cdp, userEvent } from 'vitest/browser'
+import { cdp, page, userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import type { ViewTarget } from '@/lib/app/viewSource.svelte'
@@ -261,28 +261,77 @@ describe('PageSections checklist view', () => {
 
   // FR-SECTION-020
   it('keeps the source control in the gutter as a chain icon', async () => {
-    const { container } = render(PageSectionsHarness, {
-      resolveView,
-      sections: [view],
-      newSectionAfterKey: null,
-      pageCanWrite: true,
-    })
+    await page.viewport(1024, 768)
+    try {
+      const { container } = render(PageSectionsHarness, {
+        resolveView,
+        sections: [view],
+        newSectionAfterKey: null,
+        pageCanWrite: true,
+      })
 
-    const button = await waitFor(() => {
-      const element = container.querySelector<HTMLElement>(
-        '[aria-label="Change view source"]',
+      const button = await waitFor(() => {
+        const element = container.querySelector<HTMLElement>(
+          '[aria-label="Change view source"]',
+        )
+        if (!element) throw new Error('source control missing')
+        return element
+      })
+      const block = button.closest<HTMLElement>('.checklist-block')
+      if (!block) throw new Error('checklist block missing')
+
+      expect(button.querySelector('svg')).not.toBeNull()
+      expect(button.textContent?.trim()).toBe('')
+      expect(button.getBoundingClientRect().right).toBeLessThanOrEqual(
+        block.getBoundingClientRect().left,
       )
-      if (!element) throw new Error('source control missing')
-      return element
-    })
-    const block = button.closest<HTMLElement>('.checklist-block')
-    if (!block) throw new Error('checklist block missing')
+    } finally {
+      await page.viewport(414, 896)
+    }
+  })
 
-    expect(button.querySelector('svg')).not.toBeNull()
-    expect(button.textContent?.trim()).toBe('')
-    expect(button.getBoundingClientRect().right).toBeLessThanOrEqual(
-      block.getBoundingClientRect().left,
-    )
+  // FR-SECTION-128, FR-SECTION-129
+  it('keeps view source controls inside narrow mobile viewports and exposes resting source navigation without interactive read-only chrome', async () => {
+    await page.viewport(390, 844)
+    try {
+      const { container } = render(PageSectionsHarness, {
+        resolveView,
+        sections: [view],
+        newSectionAfterKey: null,
+        pageCanWrite: true,
+        checklistItems: items,
+        checklistSupported: true,
+      })
+
+      const button = await waitFor(() => {
+        const element = container.querySelector<HTMLElement>(
+          '[aria-label="Change view source"]',
+        )
+        if (!element) throw new Error('source control missing')
+        return element
+      })
+      const block = button.closest<HTMLElement>('.view-block')
+      if (!block) throw new Error('view block missing')
+
+      // Narrow mobile keeps the source control inside block bounds, never clipped off the left edge.
+      const btnRect = button.getBoundingClientRect()
+      const blockRect = block.getBoundingClientRect()
+      expect(btnRect.left).toBeGreaterThanOrEqual(Math.max(0, blockRect.left))
+      expect(btnRect.right).toBeLessThanOrEqual(blockRect.right + 1)
+
+      // Resting source indicator & Open source page control are visible without hover.
+      const openSource = block.querySelector<HTMLButtonElement>('.view-open-source')
+      expect(openSource).not.toBeNull()
+      expect(Number.parseFloat(getComputedStyle(button).opacity)).toBeGreaterThan(0)
+
+      // FR-SECTION-129: read-only checklist views suppress row hover tint and hide table resizers.
+      const resizer = document.createElement('span')
+      resizer.className = 'table-column-resizer'
+      block.appendChild(resizer)
+      expect(getComputedStyle(resizer).display).toBe('none')
+    } finally {
+      await page.viewport(414, 896)
+    }
   })
 
   // FR-SECTION-054

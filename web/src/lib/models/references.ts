@@ -1,5 +1,11 @@
-import { isDocumentId, type DocumentId } from './ids'
-import { propertyEntry } from './properties'
+import {
+  isDocumentId,
+  isUserId,
+  type DocumentId,
+  type UserId,
+} from './ids'
+import { linkText, parseLinkValue } from './link'
+import { propertyEntry, propertyLabel } from './properties'
 import { inertHtml, richTextToPlainText } from '@/lib/editor/richText'
 import type { ReferenceAnnotation } from './types'
 
@@ -40,10 +46,108 @@ export function referenceSection(reference: PageReference): string {
   return reference.section ?? 'title'
 }
 
-export function referenceDisplayValue(value: unknown): string {
+export interface ReferenceDisplayOptions {
+  resolveDocumentTitle?: (id: DocumentId) => string
+  resolveUserName?: (id: UserId) => string
+}
+
+function formatReferenceObject(
+  record: Record<string, unknown>,
+  options?: ReferenceDisplayOptions,
+): string {
+  if (typeof record.$ref === 'string') {
+    const title = isDocumentId(record.$ref)
+      ? (options?.resolveDocumentTitle?.(record.$ref)?.trim() || 'Page')
+      : 'Page'
+    const property =
+      typeof record.property === 'string' &&
+      record.property.trim() !== '' &&
+      record.property !== 'title'
+        ? propertyLabel(record.property.trim())
+        : null
+    if (property) return `${title} · ${property}`
+    return title
+  }
+  if (typeof record.$user === 'string') {
+    const username = isUserId(record.$user)
+      ? options?.resolveUserName?.(record.$user)?.trim()
+      : ''
+    return username ? `@${username}` : '@user'
+  }
+  if (
+    typeof record.lat === 'number' &&
+    typeof record.lng === 'number' &&
+    Number.isFinite(record.lat) &&
+    Number.isFinite(record.lng)
+  ) {
+    return `${record.lat}, ${record.lng}`
+  }
+  const link = parseLinkValue(record)
+  if (link) return linkText(link)
+  return ''
+}
+
+/**
+ * FR-EDITOR-062: format a referenced property or section value as concise
+ * human-readable text, never raw JSON or bare document UUIDs.
+ */
+export function referenceDisplayValue(
+  value: unknown,
+  options?: ReferenceDisplayOptions,
+  depth = 0,
+): string {
   if (value === undefined || value === null) return ''
   if (typeof value === 'string') return richTextToPlainText(value)
-  if (typeof value === 'object') return JSON.stringify(value)
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+  if (depth > 6) return ''
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => referenceDisplayValue(item, options, depth + 1).trim())
+      .filter((item) => item !== '')
+      .join(', ')
+  }
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    const special = formatReferenceObject(record, options)
+    if (special !== '') return special
+    if (typeof record.type === 'string' && 'value' in record) {
+      const entry = propertyEntry(record)
+      if (entry.type === 'list') {
+        const items = Array.isArray(entry.value) ? entry.value : []
+        return items
+          .map((item) => {
+            if (entry.itemType === 'url') {
+              const link = parseLinkValue(item)
+              if (link) return linkText(link)
+            }
+            return referenceDisplayValue(item, options, depth + 1).trim()
+          })
+          .filter((item) => item !== '')
+          .join(', ')
+      }
+      if (entry.type === 'dict') {
+        return referenceDisplayValue(entry.value, options, depth + 1)
+      }
+      if (entry.type === 'url') {
+        const link = parseLinkValue(entry.value)
+        if (link) return linkText(link)
+      }
+      return referenceDisplayValue(entry.value, options, depth + 1)
+    }
+    const parts: string[] = []
+    for (const [key, entryValue] of Object.entries(record)) {
+      const formatted = referenceDisplayValue(
+        entryValue,
+        options,
+        depth + 1,
+      ).trim()
+      if (formatted === '') continue
+      parts.push(`${key}: ${formatted}`)
+    }
+    return parts.join(', ')
+  }
   return String(value)
 }
 

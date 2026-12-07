@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte'
+  import { onDestroy, tick, untrack } from 'svelte'
   import {
     canvasLinkAddress,
     canvasLinkAwaitingPreview,
@@ -71,6 +71,10 @@
   let input = $state<HTMLInputElement | null>(null)
   let editButton = $state<HTMLButtonElement | null>(null)
   let saving = false
+  let destroyed = false
+  onDestroy(() => {
+    destroyed = true
+  })
 
   /** FR-CANVAS-192: a writer is changing the address of the object's link. */
   let editing = $state(false)
@@ -88,6 +92,7 @@
     error = ''
     editing = true
     await tick()
+    if (destroyed) return
     input?.focus()
     input?.select()
   }
@@ -98,6 +103,7 @@
     address = ''
     error = ''
     await tick()
+    if (destroyed) return
     editButton?.focus()
   }
 
@@ -118,13 +124,14 @@
     let stored = false
     try {
       const problem = await setCanvasLinkAddress(ctx.objectId, address)
+      if (destroyed) return
       error = problem ?? ''
       stored = !problem
       if (problem) input?.focus()
     } finally {
       saving = false
     }
-    if (stored && editing) await stopEditing()
+    if (!destroyed && stored && editing) await stopEditing()
   }
 
   /** The error goes as soon as the field holds a link. */
@@ -206,17 +213,19 @@
         onkeydown={fieldKey}
         onpaste={ownEvent}
       />
-      {#if changing}
-        <button type="submit" onkeydown={cancelKey}>Save</button>
-        <button
-          type="button"
-          class="secondary"
-          onkeydown={cancelKey}
-          onclick={stopEditing}>Cancel</button
-        >
-      {:else}
-        <button type="submit">Add</button>
-      {/if}
+      <div class="canvas-link-form-actions">
+        {#if changing}
+          <button type="submit" onkeydown={cancelKey}>Save</button>
+          <button
+            type="button"
+            class="secondary"
+            onkeydown={cancelKey}
+            onclick={stopEditing}>Cancel</button
+          >
+        {:else}
+          <button type="submit">Add</button>
+        {/if}
+      </div>
     </div>
     <!-- One polite live region that is always there: its text changes, so
          a new error is read out; the field lists it only while it shows. -->
@@ -385,18 +394,81 @@
 
   .canvas-link-field {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     gap: 6px;
     min-inline-size: 0;
   }
 
   .canvas-link-field input {
-    flex: 1 1 auto;
+    flex: 1 1 120px;
+    min-inline-size: 0;
+  }
+
+  .canvas-link-form-actions {
+    display: flex;
+    flex: none;
+    gap: 6px;
     min-inline-size: 0;
   }
 
   .canvas-link-field :is(input, button) {
     box-sizing: border-box;
     min-block-size: 28px;
+  }
+
+  /* FR-CANVAS-213: stack the address field above its buttons at narrow frame
+     widths down to the smallest block object size without clipping. */
+  @container (max-width: 240px) {
+    .canvas-link-form {
+      align-content: start;
+      gap: 4px;
+      padding: 6px;
+      overflow-y: auto;
+    }
+
+    .canvas-link-field {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 4px;
+    }
+
+    .canvas-link-field input {
+      flex: none;
+      inline-size: 100%;
+      padding-inline: 6px;
+      font-size: 0.75rem;
+    }
+
+    .canvas-link-form-actions {
+      inline-size: 100%;
+      gap: 4px;
+    }
+
+    .canvas-link-form-actions button {
+      flex: 1 1 0;
+      min-inline-size: 0;
+      padding-inline: 4px;
+      font-size: 0.75rem;
+    }
+  }
+
+  @container (max-height: 96px) {
+    .canvas-link-form {
+      gap: 2px;
+      padding: 4px 6px;
+      font-size: 0.75rem;
+    }
+
+    .canvas-link-label {
+      font-size: 0.75rem;
+      line-height: 1.1;
+    }
+
+    .canvas-link-field :is(input, button) {
+      min-block-size: 22px;
+      padding-block: 2px;
+    }
   }
 
   .canvas-link-field input[aria-invalid='true'] {

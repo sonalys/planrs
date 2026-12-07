@@ -341,6 +341,9 @@
   function goTo(index: number): void {
     const heading = headings[index]
     if (!heading) return
+    // Once the member jumps to a heading, closing the contents panel must not
+    // teleport focus/caret back to where it was before the panel opened.
+    returnFocus = null
     place = heading.element
     choosing = true
     if (choosingTimer !== null) clearTimeout(choosingTimer)

@@ -457,6 +457,46 @@ describe('PageToc', () => {
     ).not.toBeInTheDocument()
   })
 
+  // FR-SECTION-106, FR-SECTION-107: jumping to another heading clears the
+  // pre-open return target so Escape or Ctrl+] does not yank focus back.
+  it('does not teleport focus back to the previous heading when closing after jumping via Enter', async () => {
+    mockViewport(false)
+    buildPage([
+      { id: 'section-first', html: '<h2>First</h2><p>First body</p>' },
+      { id: 'section-second', html: '<h2>Second</h2><p>Second body</p>' },
+      { id: 'section-third', html: '<h2>Third</h2><p>Third body</p>' },
+    ])
+    const onopen = vi.fn()
+    render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000319',
+      onopen,
+    })
+    const tab = await screen.findByRole('button', { name: 'Open contents' })
+    const body = document.querySelector(
+      '[data-page-section="section-third"] p',
+    )?.firstChild
+    if (!(body instanceof Text)) throw new Error('third body missing')
+    pageEditor().focus()
+    document.getSelection()?.collapse(body, 2)
+    document.dispatchEvent(new Event('selectionchange'))
+
+    await userEvent.keyboard('{Control>}]{/Control}')
+    const third = await screen.findByRole('button', { name: 'Third' })
+    await waitFor(() => expect(document.activeElement).toBe(third))
+
+    await userEvent.keyboard('{ArrowUp}{Enter}')
+    expect(onopen).toHaveBeenLastCalledWith('toc:section-second:0')
+
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('navigation', { name: 'Page headings' }),
+      ).not.toBeInTheDocument(),
+    )
+    expect(document.activeElement).toBe(tab)
+    expect(document.activeElement).not.toBe(pageEditor())
+  })
+
   // FR-SECTION-107
   it('moves between entries with the arrow keys, Home, and End', async () => {
     mockViewport(false)

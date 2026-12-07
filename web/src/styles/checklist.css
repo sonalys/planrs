@@ -288,3 +288,49 @@
   background: var(--hover);
   color: var(--bad);
 }
+
+.checklist[contenteditable="true"]:focus {
+  outline: none;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .check-row .row-action {
+    opacity: 0.7;
+    min-inline-size: 36px;
+    min-block-size: 36px;
+    width: 36px;
+    height: 36px;
+    pointer-events: auto;
+  }
+
+  .check-row .row-action:active,
+  .check-row .row-action:focus-visible {
+    opacity: 1;
+  }
+}
+
+.checklist-add-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.checklist-add-item:hover,
+.checklist-add-item:focus-visible {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.canvas-checklist-embed .checklist-add-item {
+  display: none;
+}

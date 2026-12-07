@@ -548,6 +548,33 @@ describe('planDemoWorkspace', () => {
       { $ref: page('🔒 Read-only checklist').operation.id, property: 'title' },
     ])
   })
+
+  // FR-SEED-023
+  it('frames every seeded canvas shape and arrow bend clear of the floating toolbar and bottom zoom', () => {
+    const { documents, page } = plan()
+    const gallery = page('🧪 All features')
+    const canvas = blocks(gallery).find((block) => block.type === 'canvas') as {
+      canvas: { objects: Array<{ $ref: DocumentId }>; height: number }
+    }
+    const byId = new Map(documents.map((entry) => [entry.operation.id, entry]))
+    for (const { $ref } of canvas.canvas.objects) {
+      const properties = (byId.get($ref)?.snapshot.properties ??
+        {}) as StoredProperties
+      if (properties.shape?.value === 'arrow') {
+        const points = (properties.points?.value as number[] | undefined) ?? []
+        for (let index = 1; index < points.length; index += 2) {
+          const y = points[index] as number
+          expect(y).toBeGreaterThanOrEqual(72)
+          expect(y).toBeLessThanOrEqual(360)
+        }
+        continue
+      }
+      const y = Number(properties.y?.value)
+      const height = Number(properties.height?.value)
+      expect(y).toBeGreaterThanOrEqual(72)
+      expect(y + height).toBeLessThanOrEqual(360)
+    }
+  })
 })
 
 describe('isWorkspaceEmpty', () => {

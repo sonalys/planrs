@@ -32,7 +32,14 @@ import { saveTableConfig, tableDataState } from './tableData.svelte'
 
 class CellSetupState {
   tableCellSetup = $state<TableCellSetupState | null>(null)
-  tableCellAttributeOptions = $derived.by(() => {
+  // Plain getters track underlying state inside each caller's reactive scope
+  // without creating module-level `$derived` nodes that can become inert.
+  get tableCellAttributeOptions(): Array<{
+    value: string
+    label: string
+    type: string
+    note: string
+  }> {
     const setup = this.tableCellSetup
     if (!setup) return []
     return setup.fields
@@ -47,8 +54,8 @@ class CellSetupState {
         type: field.type,
         note: field.path.includes('.') ? field.path : '',
       }))
-  })
-  tableCellDocOptions = $derived.by(() => {
+  }
+  get tableCellDocOptions(): Array<{ id: DocumentId; title: string }> {
     const setup = this.tableCellSetup
     if (!setup) return []
     const options = documentsState.sortedDocuments
@@ -64,7 +71,7 @@ class CellSetupState {
       })
     }
     return options
-  })
+  }
 }
 
 export const cellSetupState = new CellSetupState()

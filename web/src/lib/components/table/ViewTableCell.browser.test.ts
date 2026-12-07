@@ -138,4 +138,13 @@ describe('linked table view cell', () => {
     await userEvent.keyboard('{Shift>}{ArrowDown}{/Shift}')
     expect(onNavigate).toHaveBeenCalledTimes(2)
   })
+
+  // FR-SECTION-129
+  it('omits button semantics and stays out of Tab order on read-only view cells', async () => {
+    const container = setup()
+    const { cell } = await cellAndEditor(container)
+
+    expect(cell.getAttribute('role')).toBeNull()
+    expect(cell.getAttribute('tabindex')).toBe('-1')
+  })
 })

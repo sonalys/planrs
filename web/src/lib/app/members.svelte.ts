@@ -4,6 +4,7 @@ import { graphqlMe, graphqlShareUsers } from '@/lib/api/graphql'
 import { cacheJson, isNetworkError, readJsonArray } from '@/lib/api/offline'
 import { errorText } from '@/lib/api/wasm'
 import type {
+  ActivityPerson,
   CreatedInvitation,
   InvitationSummary,
   RoleSummary,
@@ -75,6 +76,40 @@ export interface RoleAction {
 }
 
 export const membersState = new MembersState()
+
+/**
+ * FR-AUTH-019: merge user identities already disclosed by a readable document's
+ * activity (author, last editor, deleted-by) into the in-memory directory
+ * without overwriting richer member records or persisting to local storage.
+ */
+export function mergeKnownActivityPeople(
+  people: ReadonlyArray<ActivityPerson | null | undefined>,
+): void {
+  let next: UserDirectoryEntry[] | null = null
+  for (const person of people) {
+    if (!person || person.id === '*') continue
+    const username = person.username?.trim() ?? ''
+    if (username === '') continue
+    const list: UserDirectoryEntry[] = next ?? membersState.userDirectory
+    const index = list.findIndex((entry) => entry.id === person.id)
+    if (index === -1) {
+      next = [...list, { id: person.id, username }]
+    } else if (list[index].username.trim() === '') {
+      next = list.map((entry, current) =>
+        current === index ? { ...entry, username } : entry,
+      )
+    }
+  }
+  if (next) membersState.userDirectory = next
+}
+
+/**
+ * FR-AUTH-019: drop guest-resolved activity identities when leaving public mode
+ * while restoring any cached workspace directory held for offline sign-in.
+ */
+export function resetGuestUserDirectory(): void {
+  membersState.userDirectory = readJsonArray<UserDirectoryEntry>('users')
+}
 
 const SIGNED_OUT_REASON = 'You are signed out. Sign in and try again.'
 

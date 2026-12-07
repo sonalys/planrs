@@ -599,11 +599,13 @@ export function planDemoWorkspace(
   // gallery as its parent and the block as its source. They are planned
   // after the gallery page, which the batch must create first.
   const galleryStart = planner.operations.length
+  // FR-SEED-023: placed below the top canvas toolbar (y = 10..56) and above
+  // the bottom zoom controls (y = 376..406) on the 420px canvas.
   const shapeSpecs: CanvasObjectSpec[] = [
     {
       shape: 'rectangle',
       x: 32,
-      y: 60,
+      y: 100,
       width: 148,
       height: 80,
       text: stringValue('Plan'),
@@ -613,7 +615,7 @@ export function planDemoWorkspace(
     {
       shape: 'diamond',
       x: 240,
-      y: 40,
+      y: 80,
       width: 172,
       height: 120,
       text: stringValue('Review?'),
@@ -622,7 +624,7 @@ export function planDemoWorkspace(
     {
       shape: 'ellipse',
       x: 472,
-      y: 60,
+      y: 100,
       width: 148,
       height: 80,
       text: stringValue('Ship'),
@@ -631,7 +633,7 @@ export function planDemoWorkspace(
     {
       shape: 'text',
       x: 32,
-      y: 230,
+      y: 270,
       width: 256,
       height: 40,
       text: stringValue('Every shape is a document'),
@@ -640,7 +642,7 @@ export function planDemoWorkspace(
     {
       shape: 'rectangle',
       x: 360,
-      y: 210,
+      y: 250,
       width: 260,
       height: 80,
       text: {
@@ -656,11 +658,11 @@ export function planDemoWorkspace(
   )
   // Arrows join the first three shapes and are listed after them, so they
   // stack on top. The second bends through a dot midway between the
-  // "Review?" and "Ship" centres (326,100 and 546,100), 50 above.
+  // "Review?" and "Ship" centres (326,140 and 546,140), 50 above.
   const [plan, review, ship] = shapes
   const arrows = [
     planner.canvasArrow(gallery, canvasId, plan, review, [], 'solid'),
-    planner.canvasArrow(gallery, canvasId, review, ship, [[436, 50]], 'dotted'),
+    planner.canvasArrow(gallery, canvasId, review, ship, [[436, 90]], 'dotted'),
   ]
   const canvasParts = planner.operations.splice(galleryStart)
 

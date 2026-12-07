@@ -11,20 +11,38 @@ export const PAGE_SECTION_LABELS: Record<PageSectionEntry['type'], string> = {
   link: 'Link',
 }
 
-function normalizeIcon(value: unknown): string {
-  if (typeof value !== 'string' || value.trim() === '') return '📄'
-  return Array.from(value.trim()).slice(0, 2).join('')
+const graphemeSegmenter =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null
+
+/** Return the first Unicode grapheme cluster so ZWJ, flag, skin-tone, and keycap emoji stay intact (FR-ASSISTIVE-017). */
+function firstGrapheme(value: string): string {
+  if (value === '') return ''
+  if (graphemeSegmenter) {
+    for (const { segment } of graphemeSegmenter.segment(value)) {
+      return segment
+    }
+  }
+  return Array.from(value)[0] ?? ''
 }
 
-const PAGE_NAME_EMOJI =
-  /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*/u
+const EMOJI_GRAPHEME =
+  /^(?:\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]{2}|[#*0-9]\uFE0F?\u20E3)/u
+
+function normalizeIcon(value: unknown): string {
+  if (typeof value !== 'string' || value.trim() === '') return '📄'
+  return firstGrapheme(value.trim()) || '📄'
+}
 
 export function splitPageName(name: string): { icon: string; title: string } {
-  const match = name.match(PAGE_NAME_EMOJI)
-  if (!match) return { icon: '📄', title: name.trim() }
+  const lead = firstGrapheme(name)
+  if (!lead || !EMOJI_GRAPHEME.test(lead)) {
+    return { icon: '📄', title: name.trim() }
+  }
   return {
-    icon: match[1] ?? '📄',
-    title: name.slice(match[0].length),
+    icon: lead,
+    title: name.slice(lead.length).replace(/^\s+/, ''),
   }
 }
 
@@ -35,5 +53,5 @@ export function pageNameWithIcon(name: string, icon: string): string {
 
 export function normalizeFolderIcon(value: unknown): string {
   if (typeof value !== 'string' || value.trim() === '') return '📁'
-  return Array.from(value.trim()).slice(0, 2).join('')
+  return firstGrapheme(value.trim()) || '📁'
 }

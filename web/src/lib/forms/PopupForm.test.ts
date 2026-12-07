@@ -91,4 +91,23 @@ describe('PopupForm', () => {
 
     expect(onclose).not.toHaveBeenCalled()
   })
+
+  // FR-ASSISTIVE-018
+  it('focuses the panel with preventScroll when focusPanel is enabled', async () => {
+    const position = vi.fn(() => ({ destroy: vi.fn() }))
+    const children = createRawSnippet(() => ({
+      render: () => '<input aria-label="Field" />',
+    }))
+    render(PopupForm, {
+      ariaLabel: 'Focused popup',
+      position,
+      onclose: vi.fn(),
+      focusPanel: true,
+      children,
+    })
+    const panel = screen.getByRole('group', { name: 'Focused popup' })
+    const spy = vi.spyOn(panel, 'focus')
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    expect(spy).toHaveBeenCalledWith({ preventScroll: true })
+  })
 })

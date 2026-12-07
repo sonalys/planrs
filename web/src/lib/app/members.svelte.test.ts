@@ -15,14 +15,17 @@ vi.mock('@/lib/api/client', async (importOriginal) => {
 })
 
 import { ApiError, api } from '@/lib/api/client'
-import { userId } from '@/lib/models/ids'
+import { documentId, userId } from '@/lib/models/ids'
 import type { RoleSummary } from '@/lib/models/types'
-import { connectionState } from './connection.svelte'
+import { connectionState, workspace } from './connection.svelte'
 import { dialogsState } from './dialogs.svelte'
+import { loadPageActivity, userLabel, userUsername } from './documents.svelte'
 import {
   createRole,
   deleteRole,
   membersState,
+  mergeKnownActivityPeople,
+  resetGuestUserDirectory,
   roleMemberCounts,
   setRoleLevel,
 } from './members.svelte'
@@ -201,5 +204,52 @@ describe('deleteRole', () => {
     deleteRole(member)
     expect(dialogsState.confirmDialog).toBeNull()
     expect(membersState.rolesError).toBe('Built-in roles cannot be deleted.')
+  })
+})
+
+describe('guest activity user resolution (FR-AUTH-019)', () => {
+  const adminId = userId('0190a000-0000-7000-8000-000000000601')
+  const editorId = userId('0190a000-0000-7000-8000-000000000602')
+  const pageId = documentId('0190a000-0000-7000-8000-000000000609')
+
+  beforeEach(() => {
+    localStorage.clear()
+    membersState.userDirectory = []
+  })
+
+  // FR-AUTH-019
+  it('merges author and editor identities from readable document activity without caching', async () => {
+    vi.spyOn(workspace, 'documentActivity').mockResolvedValue({
+      author: { id: adminId, username: 'admin' },
+      author_at: '2026-12-01T00:00:00Z',
+      last_editor: { id: editorId, username: 'carol' },
+      last_editor_at: '2026-12-02T00:00:00Z',
+      deleted_by: null,
+      deleted_at: null,
+    })
+
+    await loadPageActivity(pageId)
+
+    expect(userUsername(adminId)).toBe('admin')
+    expect(userLabel(adminId)).toBe('admin')
+    expect(userUsername(editorId)).toBe('carol')
+    // Must never persist guest-resolved identities to localStorage.
+    expect(localStorage.getItem('planrs:offline:users')).toBeNull()
+
+    // Richer directory entries already present are never overwritten.
+    membersState.userDirectory = [
+      {
+        id: adminId,
+        username: 'admin',
+        first_name: 'Ada',
+        last_name: 'Lovelace',
+      },
+    ]
+    mergeKnownActivityPeople([{ id: adminId, username: 'admin' }])
+    expect(membersState.userDirectory[0]?.first_name).toBe('Ada')
+
+    // Leaving public mode drops guest-resolved identities.
+    resetGuestUserDirectory()
+    expect(membersState.userDirectory).toEqual([])
   })
 })

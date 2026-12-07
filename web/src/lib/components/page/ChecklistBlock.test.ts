@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/svelte'
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
@@ -1088,5 +1088,68 @@ describe('ChecklistBlock', () => {
     expect(
       screen.getAllByRole('button', { name: 'Remove checklist item' }),
     ).toHaveLength(2)
+  })
+
+  // FR-CHECK-094
+  it('fires onIndent for every valid rapid Shift+Tab press before items refresh', async () => {
+    const parent = item({ label: 'Parent', index: 0, indent: 0 })
+    const child = item({ label: 'Child', index: 1, indent: 1 })
+    const grand = item({ label: 'Grand', index: 2, indent: 2 })
+    const deep = item({ label: 'Deep', index: 3, indent: 3 })
+    const { onIndent } = setup({ items: [parent, child, grand, deep] })
+
+    const labels = await screen.findAllByRole('textbox', {
+      name: 'Checklist item',
+    })
+    const deepLabel = labels[3]
+    if (!deepLabel) throw new Error('deep label missing')
+
+    // Three rapid Shift+Tab presses while props have not refreshed yet.
+    await fireEvent.keyDown(deepLabel, { key: 'Tab', shiftKey: true })
+    await fireEvent.keyDown(deepLabel, { key: 'Tab', shiftKey: true })
+    await fireEvent.keyDown(deepLabel, { key: 'Tab', shiftKey: true })
+    // A 4th press at effective indent 0 does not fire another outdent.
+    await fireEvent.keyDown(deepLabel, { key: 'Tab', shiftKey: true })
+
+    expect(onIndent).toHaveBeenCalledTimes(3)
+    expect(onIndent).toHaveBeenNthCalledWith(1, deep, -1)
+    expect(onIndent).toHaveBeenNthCalledWith(2, deep, -1)
+    expect(onIndent).toHaveBeenNthCalledWith(3, deep, -1)
+  })
+
+  // FR-CHECK-096
+  it('shows + Add item on a writable populated checklist when no draft is open', async () => {
+    const first = item({ label: 'First', index: 0, indent: 0 })
+    const nested = item({ label: 'Nested', index: 1, indent: 2 })
+    const { onEnterItem } = setup({ items: [first, nested] })
+
+    const addButton = screen.getByRole('button', { name: 'Add item' })
+    await fireEvent.click(addButton)
+    expect(onEnterItem).toHaveBeenCalledWith({ ...nested, indent: 0 })
+  })
+
+  // FR-CHECK-096
+  it('hides + Add item when read-only, non-reorderable, or a draft is open', () => {
+    const only = item({ label: 'Only' })
+    setup({ items: [only], canWriteSource: false })
+    expect(screen.queryByRole('button', { name: 'Add item' })).toBeNull()
+    cleanup()
+
+    setup({ items: [only], reorderable: false })
+    expect(screen.queryByRole('button', { name: 'Add item' })).toBeNull()
+    cleanup()
+
+    setup({
+      items: [only],
+      draft: {
+        key: 'draft:1',
+        label: '',
+        creating: false,
+        indent: 0,
+        afterTargetId: only.targetId,
+        sectionId: 'section-one',
+      },
+    })
+    expect(screen.queryByRole('button', { name: 'Add item' })).toBeNull()
   })
 })

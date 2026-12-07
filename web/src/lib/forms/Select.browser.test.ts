@@ -34,6 +34,35 @@ describe('native select chevrons', () => {
     await expectRotated(chevron, 0)
   })
 
+  // FR-PROP-105
+  it('stops Escape propagation while open and lets it propagate once closed', async () => {
+    const parentEscape = vi.fn()
+    const { container } = render(Select, {
+      value: 'text',
+      options: [
+        { value: 'text', label: 'Text' },
+        { value: 'number', label: 'Number' },
+      ],
+      ariaLabel: 'Row type',
+      onchange: vi.fn(),
+    })
+    container.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') parentEscape()
+    })
+
+    const select = screen.getByLabelText('Row type') as HTMLSelectElement
+    await userEvent.click(select)
+    expect(select.matches(':open')).toBe(true)
+
+    await userEvent.keyboard('{Escape}')
+    expect(select.matches(':open')).toBe(false)
+    expect(parentEscape).not.toHaveBeenCalled()
+
+    // Pressing Escape again while closed reaches the enclosing row/panel.
+    await userEvent.keyboard('{Escape}')
+    expect(parentEscape).toHaveBeenCalledOnce()
+  })
+
   it('applies progressive base-select styling and inline alignment cleanly', async () => {
     const onchange = vi.fn()
     render(Select, {

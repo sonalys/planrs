@@ -6,6 +6,7 @@
   import PopupForm from '@/lib/forms/PopupForm.svelte'
   import type { DocumentId } from '@/lib/models/ids'
   import type { PageSectionEntry } from '@/lib/models/types'
+  import { routeHash } from '@/lib/navigation/router'
   import type { ViewSourceEditorState } from '@/lib/table/tableEditors'
   import { floatAnchoredPanel } from '@/lib/utils/actions'
 
@@ -48,8 +49,44 @@
     onSave,
   }: Props = $props()
 
-  const position = (node: HTMLElement) =>
-    floatAnchoredPanel(node, editor.anchor)
+  const uid = $props.id()
+  const unlinkHintId = `${uid}-unlink-hint`
+
+  // FR-SECTION-131: keep the floating view source picker clamped below the
+  // sticky topbar so its top header and upward search dropdown never clip.
+  const position = (node: HTMLElement) => {
+    const inner = floatAnchoredPanel(node, editor.anchor)
+    let clamping = false
+    const clampBelowTopbar = () => {
+      if (clamping) return
+      const currentTop = Number.parseFloat(node.style.top)
+      if (!Number.isFinite(currentTop)) return
+      const topbar = document.querySelector<HTMLElement>('.topbar')
+      const topbarBottom = Math.ceil(topbar?.getBoundingClientRect().bottom ?? 0)
+      const minTop = Math.max(10, topbarBottom + 8)
+      if (currentTop < minTop) {
+        clamping = true
+        node.style.top = `${minTop}px`
+        clamping = false
+      }
+    }
+    const observer =
+      typeof MutationObserver === 'function'
+        ? new MutationObserver(clampBelowTopbar)
+        : null
+    observer?.observe(node, { attributes: true, attributeFilter: ['style'] })
+    clampBelowTopbar()
+    return {
+      update(next?: string) {
+        if (typeof next === 'string') inner.update?.(next)
+        clampBelowTopbar()
+      },
+      destroy() {
+        observer?.disconnect()
+        inner.destroy?.()
+      },
+    }
+  }
 
   let listbox = $state<HTMLElement | null>(null)
   /** The option that takes Tab focus, moved by the arrow keys. */
@@ -58,6 +95,9 @@
   const pageTitle = $derived(
     pageOptions.find((option) => option.id === editor.docId)?.title ||
       'the page',
+  )
+  const sourceHref = $derived(
+    editor.docId ? routeHash(null, editor.docId, editor.block ?? null) : null,
   )
   const canSave = $derived(!editor.loading && !!editor.docId && !!editor.block)
   const focusId = $derived.by(() => {
@@ -155,8 +195,29 @@
   {unpublished}
   {onclose}
 >
-  <label class="checklist-page-field">
-    <span>Source page</span>
+  <div class="checklist-page-field">
+    <div class="view-source-field-header">
+      <span>Source page</span>
+      {#if sourceHref}
+        <a
+          class="view-source-open"
+          href={sourceHref}
+          onclick={(event) => {
+            if (
+              event.button === 0 &&
+              !event.metaKey &&
+              !event.ctrlKey &&
+              !event.shiftKey &&
+              !event.altKey
+            ) {
+              onclose()
+            }
+          }}
+        >
+          Open source page ↗
+        </a>
+      {/if}
+    </div>
     <SearchPicker
       value={editor.docId}
       options={pageOptions}
@@ -165,7 +226,7 @@
       autoOpen={!editor.docId}
       onchange={(id) => onChoosePage(id === '' ? null : (id as DocumentId))}
     />
-  </label>
+  </div>
   {#if editor.docId}
     <div class="checklist-page-field view-source-field">
       <span>Block</span>
@@ -216,12 +277,19 @@
   {#if editor.error}
     <p class="error small">{editor.error}</p>
   {/if}
+  {#if showUnlink}
+    <p class="view-source-unlink-hint" id={unlinkHintId}>
+      {unlinkTitle ||
+        'Unlinking copies the viewed items into this page so you can edit them independently.'}
+    </p>
+  {/if}
   <div class="checklist-page-actions">
     {#if showUnlink}
       <button
         type="button"
         class="secondary small"
         title={unlinkTitle || undefined}
+        aria-describedby={unlinkHintId}
         onclick={onClear}
       >
         Unlink

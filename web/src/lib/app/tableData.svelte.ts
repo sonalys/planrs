@@ -30,11 +30,16 @@ class TableDataState {
    * DR-0037: the tables the open page's views show, by view block id, with
    * where their pages are in being read. A view object on a canvas is keyed
    * by its document id (DR-0057).
+   * Plain getters track underlying state inside each caller's reactive scope
+   * without creating module-level `$derived` nodes that can become inert.
    */
-  viewTables = $derived.by(() => {
+  get viewTables(): {
+    configs: Record<string, TableSectionConfig>
+    statuses: Record<string, 'idle' | 'loading' | 'ready' | 'error'>
+    errors: Record<string, string>
+  } {
     const configs: Record<string, TableSectionConfig> = {}
-    const statuses: Record<string, 'idle' | 'loading' | 'ready' | 'error'> =
-      {}
+    const statuses: Record<string, 'idle' | 'loading' | 'ready' | 'error'> = {}
     const errors: Record<string, string> = {}
     for (const section of pageSectionsState.pageAndCanvasSections) {
       if (section.type !== 'view' || section.draft || !section.view) continue
@@ -51,32 +56,40 @@ class TableDataState {
       }
     }
     return { configs, statuses, errors }
-  })
-  viewTableConfigs = $derived(this.viewTables.configs)
-  viewTableStatuses = $derived(this.viewTables.statuses)
-  viewTableErrors = $derived(this.viewTables.errors)
+  }
+  get viewTableConfigs(): Record<string, TableSectionConfig> {
+    return this.viewTables.configs
+  }
+  get viewTableStatuses(): Record<string, 'idle' | 'loading' | 'ready' | 'error'> {
+    return this.viewTables.statuses
+  }
+  get viewTableErrors(): Record<string, string> {
+    return this.viewTables.errors
+  }
   activeTableSectionId = $state<string | null>(null)
   // DR-0057: a table object on a canvas is a table like a page's.
-  tableSection = $derived(
-    pageSectionsState.pageAndCanvasSections.find(
-      (section) =>
-        section.id === this.activeTableSectionId && section.type === 'table',
-    ) ??
+  get tableSection() {
+    return (
+      pageSectionsState.pageAndCanvasSections.find(
+        (section) =>
+          section.id === this.activeTableSectionId && section.type === 'table',
+      ) ??
       pageSectionsState.pageAndCanvasSections.find(
         (section) => section.type === 'table',
       ) ??
-      null,
-  )
-  tableConfig = $derived<TableSectionConfig>(
-    this.tableSection?.table ?? { columns: [], rows: [], cells: {} },
-  )
-  tableConfigs = $derived(
-    pageSectionsState.pageAndCanvasSections.flatMap((section) =>
+      null
+    )
+  }
+  get tableConfig(): TableSectionConfig {
+    return this.tableSection?.table ?? { columns: [], rows: [], cells: {} }
+  }
+  get tableConfigs(): TableSectionConfig[] {
+    return pageSectionsState.pageAndCanvasSections.flatMap((section) =>
       section.type === 'table'
         ? [section.table ?? { columns: [], rows: [], cells: {} }]
         : [],
-    ),
-  )
+    )
+  }
 }
 
 export const tableDataState = new TableDataState()

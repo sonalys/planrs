@@ -34,10 +34,16 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(value, max))
 }
 
+/** Compact minimum height when a floating editor widens past a narrow wrapped cell. */
+const WIDENED_EDITOR_MIN_HEIGHT = 40
+
 /**
- * Where an open cell editor sits: over its cell, at least as large as the
- * cell and as wide as `minWidth`, and inside the viewport. `contentHeight` is
- * the height the editor's content asks for at the returned width.
+ * Where an open cell editor sits: over its cell, at least as wide as `minWidth`
+ * and inside the viewport. When a narrow column wraps tall text into a high
+ * cell, widening the editor lets the text take far fewer lines, so `minHeight`
+ * caps to a compact single-line floor instead of locking in the narrow cell's
+ * wrapped height. `contentHeight` is the height the editor's content asks for
+ * at the returned width.
  */
 export function cellEditorPlacement(
   cell: SurfaceBox,
@@ -54,7 +60,10 @@ export function cellEditorPlacement(
     Math.max(minLeft, viewport.left + viewport.width - MARGIN - width),
   )
   const maxHeight = Math.max(0, viewport.height - MARGIN * 2)
-  const minHeight = Math.min(cell.height, maxHeight)
+  const minHeight =
+    width > cell.width
+      ? Math.min(cell.height, WIDENED_EDITOR_MIN_HEIGHT, maxHeight)
+      : Math.min(cell.height, maxHeight)
   const height = clamp(contentHeight, minHeight, maxHeight)
   const minTop = viewport.top + MARGIN
   const top = clamp(

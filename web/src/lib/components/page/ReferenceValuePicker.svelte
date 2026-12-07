@@ -14,6 +14,8 @@
     documents: ReferenceDocumentOption[]
     loadReferenceTarget?: (id: string) => Promise<ReferenceTargetDetails>
     readOnly?: boolean
+    /** Show an inline button to clear the chosen reference (FR-PROP-108). */
+    clearable?: boolean
     ariaLabel?: string
     onchange: (value: ReferenceValue | null) => void
   }
@@ -23,6 +25,7 @@
     documents,
     loadReferenceTarget,
     readOnly = false,
+    clearable = true,
     ariaLabel = 'Reference',
     onchange,
   }: Props = $props()
@@ -88,14 +91,12 @@
     return title
   }
 
+  // FR-PROP-110: list all matching documents without a silent 8-item cap.
   function documentOptions(): ReferenceDocumentOption[] {
     const text = query.trim().toLowerCase()
-    return documents
-      .filter(
-        (option) =>
-          text === '' || option.title.toLowerCase().includes(text),
-      )
-      .slice(0, 8)
+    return documents.filter(
+      (option) => text === '' || option.title.toLowerCase().includes(text),
+    )
   }
 
   function rows() {
@@ -157,16 +158,20 @@
     loadToken += 1
   }
 
+  // FR-PROP-110: keep the Stage 1 search query when stepping back from Stage 2.
   function backToDocuments(): void {
+    const previousId = target?.id ?? null
     stage = 'document'
-    query = ''
-    activeIndex = 0
+    const options = documentOptions()
+    const index = previousId
+      ? options.findIndex((option) => option.id === previousId)
+      : -1
+    activeIndex = Math.max(index, 0)
   }
 
   async function chooseDocument(option: ReferenceDocumentOption): Promise<void> {
     const token = ++loadToken
     stage = 'section'
-    query = ''
     target = option
     rowIndex = 0
     loadError = ''
@@ -273,7 +278,7 @@
     </span>
     <span class="reference-value-chevron" aria-hidden="true">▾</span>
   </button>
-  {#if !readOnly && reference}
+  {#if !readOnly && clearable && reference}
     <button
       type="button"
       class="reference-value-clear"
@@ -304,7 +309,10 @@
       {fallbackProperty}
       {anchor}
       autofocus
-      onquery={(value) => (query = value)}
+      onquery={(value) => {
+        query = value
+        activeIndex = 0
+      }}
       onactive={(index) => {
         if (stage === 'document') activeIndex = index
         else rowIndex = index

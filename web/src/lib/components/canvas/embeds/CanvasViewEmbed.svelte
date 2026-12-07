@@ -1,6 +1,5 @@
 <script lang="ts">
   import type { CellContext, HeaderContext } from '@tanstack/svelte-table'
-  import { onDestroy } from 'svelte'
   import PageTableColumnHeader from '@/lib/components/app/PageTableColumnHeader.svelte'
   import PageViewTableCell from '@/lib/components/app/PageViewTableCell.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
@@ -71,7 +70,12 @@
     return retainViewSource(page)
   })
 
-  onDestroy(() => closeCanvasViewPicker(ctx.objectId))
+  // Capture the object id inside an effect cleanup instead of reading the
+  // `ctx` prop derived during destruction.
+  $effect(() => {
+    const id = ctx.objectId
+    return () => closeCanvasViewPicker(id)
+  })
 
   function choose(): void {
     if (!writable) return

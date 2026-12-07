@@ -204,4 +204,20 @@ describe('ViewSourceEditorPanel', () => {
       screen.getByText('That page has no blocks to view.'),
     ).toBeInTheDocument()
   })
+
+  // FR-SECTION-128, FR-SECTION-131
+  it('offers an Open source page link and explains what Unlink does', () => {
+    setup({ block: 'intro' }, { showUnlink: true })
+
+    const openLink = screen.getByRole('link', { name: /Open source page/i })
+    expect(openLink.getAttribute('href')).toContain(PAGE)
+    expect(openLink.getAttribute('href')).toContain('intro')
+
+    const unlink = screen.getByRole('button', { name: 'Unlink' })
+    const describedBy = unlink.getAttribute('aria-describedby')
+    expect(describedBy).toBeTruthy()
+    const hint = describedBy ? document.getElementById(describedBy) : null
+    expect(hint?.textContent).toContain('copies the viewed items')
+    expect(hint?.textContent).toContain('edit them independently')
+  })
 })

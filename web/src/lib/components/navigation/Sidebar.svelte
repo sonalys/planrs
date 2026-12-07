@@ -18,6 +18,7 @@
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import type { SettingsTab } from '@/lib/navigation/router'
   import type { DocumentSummary, WhoAmI } from '@/lib/models/types'
+  import { themeState, toggleThemePreference } from '@/lib/app/theme.svelte'
 
   const TRASH_RETENTION_DAYS = 30
 
@@ -25,6 +26,7 @@
     key: string
     label: string
     items: DocumentSummary[]
+    restorableIds?: ReadonlySet<DocumentId>
   }
 
   type DragState =
@@ -716,81 +718,87 @@
       {/if}
     </nav>
 
-    <div class="sidebar-trash" class:expanded={trashOpen}>
-      <button
-        type="button"
-        class="sidebar-section-header trash-toggle"
-        aria-expanded={trashOpen}
-        aria-controls="sidebar-trash-panel"
-        onclick={() => void toggleTrash()}
-      >
-        <span class="trash-toggle-label">
-          <Icon name="trash" />
-          <span class="sidebar-section-label">Trash</span>
-        </span>
-        {#if trashLoading}
-          <span class="trash-count">…</span>
-        {:else if trashDocuments.length > 0}
-          <span class="trash-count">{trashDocuments.length}</span>
-        {/if}
-        <Icon name="chevron-down" class="trash-chevron" />
-      </button>
-      <div
-        class="trash-panel-collapse"
-        class:expanded={trashOpen}
-        inert={!trashOpen}
-      >
-        <div class="sidebar-trash-panel" id="sidebar-trash-panel">
-          {#if trashLoading && trashDocuments.length === 0}
-            <p class="sidebar-placeholder">Loading trash…</p>
-          {:else if trashError}
-            <p class="sidebar-placeholder error-text">{trashError}</p>
-          {:else if trashGroups.length === 0}
-            <p class="sidebar-placeholder">The trash is empty.</p>
-          {:else}
-            {#each trashGroups as group (group.key)}
-              <div class="trash-group">
-                <div class="trash-group-label">
-                  <span>{group.label}</span>
-                  <span>{group.items.length}</span>
-                </div>
-                {#each group.items as page (page.id)}
-                  <div class="trash-row">
-                    <button
-                      type="button"
-                      class="trash-row-open"
-                      title="Open trashed page"
-                      onclick={() => void openTrashedPage(page)}
-                    >
-                      <span class="trash-row-title">
-                        {documentDisplayTitle(page)}
-                      </span>
-                      <span class="trash-row-meta">
-                        {page.deleted_at
-                          ? `Deleted ${formatTime(page.deleted_at)}`
-                          : 'Deleted'}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      class="tree-action trash-restore"
-                      title="Restore page"
-                      aria-label={`Restore ${documentDisplayTitle(page)}`}
-                      onclick={() => void restoreTrashedPage(page.id)}
-                    >
-                      ↺
-                    </button>
-                  </div>
-                {/each}
-              </div>
-            {/each}
+    <!-- FR-SIDEBAR-083: guests never see workspace trash or restore controls. -->
+    {#if session}
+      <div class="sidebar-trash" class:expanded={trashOpen}>
+        <button
+          type="button"
+          class="sidebar-section-header trash-toggle"
+          aria-expanded={trashOpen}
+          aria-controls="sidebar-trash-panel"
+          onclick={() => void toggleTrash()}
+        >
+          <span class="trash-toggle-label">
+            <Icon name="trash" />
+            <span class="sidebar-section-label">Trash</span>
+          </span>
+          {#if trashLoading}
+            <span class="trash-count">…</span>
+          {:else if trashDocuments.length > 0}
+            <span class="trash-count">{trashDocuments.length}</span>
           {/if}
-          <p class="sidebar-placeholder small">
-            Pages are permanently removed after {TRASH_RETENTION_DAYS} days.
-          </p>
+          <Icon name="chevron-down" class="trash-chevron" />
+        </button>
+        <div
+          class="trash-panel-collapse"
+          class:expanded={trashOpen}
+          inert={!trashOpen}
+        >
+          <div class="sidebar-trash-panel" id="sidebar-trash-panel">
+            {#if trashLoading && trashDocuments.length === 0}
+              <p class="sidebar-placeholder">Loading trash…</p>
+            {:else if trashError}
+              <p class="sidebar-placeholder error-text">{trashError}</p>
+            {:else if trashGroups.length === 0}
+              <p class="sidebar-placeholder">The trash is empty.</p>
+            {:else}
+              {#each trashGroups as group (group.key)}
+                <div class="trash-group">
+                  <div class="trash-group-label">
+                    <span>{group.label}</span>
+                    <span>{group.items.length}</span>
+                  </div>
+                  {#each group.items as page (page.id)}
+                    <div class="trash-row">
+                      <button
+                        type="button"
+                        class="trash-row-open"
+                        title="Open trashed page"
+                        onclick={() => void openTrashedPage(page)}
+                      >
+                        <span class="trash-row-title">
+                          {documentDisplayTitle(page)}
+                        </span>
+                        <span class="trash-row-meta">
+                          {page.deleted_at
+                            ? `Deleted ${formatTime(page.deleted_at)}`
+                            : 'Deleted'}
+                        </span>
+                      </button>
+                      <!-- FR-SIDEBAR-084: restore shows only with write access. -->
+                      {#if isAdmin || (group.restorableIds ? group.restorableIds.has(page.id) : canWriteReference(page.id))}
+                        <button
+                          type="button"
+                          class="tree-action trash-restore"
+                          title="Restore page"
+                          aria-label={`Restore ${documentDisplayTitle(page)}`}
+                          onclick={() => void restoreTrashedPage(page.id)}
+                        >
+                          ↺
+                        </button>
+                      {/if}
+                    </div>
+                  {/each}
+                </div>
+              {/each}
+            {/if}
+            <p class="sidebar-placeholder small">
+              Pages are permanently removed after {TRASH_RETENTION_DAYS} days.
+            </p>
+          </div>
         </div>
       </div>
-    </div>
+    {/if}
 
     <div class="sidebar-footer">
       <div class="sidebar-user-row">
@@ -877,7 +885,20 @@
         <p class="error small" role="alert">{signOutError}</p>
       {/if}
       {:else}
-      <button class="sidebar-action with-icon" onclick={leavePublicMode}>
+      <!-- FR-SIDEBAR-085: two-state appearance toggle for guests without Settings. -->
+      <button
+        type="button"
+        class="sidebar-action with-icon"
+        onclick={toggleThemePreference}
+      >
+        <Icon name={themeState.resolved === 'dark' ? 'sun' : 'moon'} size={14} />
+        <span>{themeState.resolved === 'dark' ? 'Light theme' : 'Dark theme'}</span>
+      </button>
+      <button
+        type="button"
+        class="sidebar-action with-icon"
+        onclick={leavePublicMode}
+      >
         <span>Sign in</span>
       </button>
       {/if}

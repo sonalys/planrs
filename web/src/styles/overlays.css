@@ -69,6 +69,8 @@
 .emoji-picker-popover {
   position: fixed;
   z-index: calc(var(--z-overlay) + 1);
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -76,13 +78,22 @@
   box-shadow: var(--shadow);
 }
 
+.emoji-picker-popover:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.emoji-picker-popover:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .emoji-picker-popover emoji-picker {
   width: 336px;
-  height: 420px;
+  height: 380px;
   --background: var(--page);
   --border-color: var(--border);
-  --border-radius: 10px;
-  --border-size: 1px;
+  --border-radius: 0;
+  --border-size: 0;
   --button-active-background: var(--accent-soft);
   --button-hover-background: var(--hover);
   --category-emoji-size: 1.1rem;
@@ -97,6 +108,36 @@
   --num-columns: 8;
   --outline-color: var(--accent);
   --skintone-border-radius: 8px;
+}
+
+.emoji-picker-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 6px 8px;
+  border-top: 1px solid var(--border);
+  background: var(--page);
+}
+
+.emoji-picker-remove {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.emoji-picker-remove:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.emoji-picker-remove:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 @media screen and (max-width: 380px) {
@@ -114,11 +155,24 @@ dialog:modal {
   overscroll-behavior: contain;
 }
 
-dialog::backdrop {
+/* FR-ASSISTIVE-018, FR-PROP-109: modal-only backdrop so non-modal <dialog popover>
+   overlays such as ColorField do not dim the page behind them. */
+dialog:modal::backdrop {
   /* A backdrop only honors overscroll-behavior as a scroll container. */
   overflow: hidden;
   overscroll-behavior: contain;
   background: rgba(15, 15, 15, 0.4);
+}
+
+/* FR-ASSISTIVE-018: programmatic focus on tabindex="-1" popup forms drops the
+   harsh default outline; keyboard focus keeps a crisp inset accent ring. */
+.popup-form:focus {
+  outline: none;
+}
+
+.popup-form:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .access-dialog {

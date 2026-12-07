@@ -1,9 +1,20 @@
+import type { JSONContent } from '@tiptap/core'
+import * as Y from 'yjs'
 import { loadedCopy } from '@/lib/api/pageDeclaration'
 import { readPageState } from '@/lib/api/documentSockets'
 import { DocumentSocket, type SubscriptionMode } from '@/lib/api/socket'
 import { errorText, parseSnapshot, type WasmCrdtDocument } from '@/lib/api/wasm'
+import { shownPageBlocks } from '@/lib/collab/pageBlocks'
+import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import { inertHtml, richTextToPlainText } from '@/lib/editor/richText'
-import { type DocumentId, isDocumentId, tryDocumentId } from '@/lib/models/ids'
+import { sectionContent } from '@/lib/editor/sectionContent'
+import { normalizePageBlock } from '@/lib/models/blockFields'
+import {
+  type DocumentId,
+  isDocumentId,
+  tryDocumentId,
+  type UserId,
+} from '@/lib/models/ids'
 import {
   INTERNAL_PROPERTY_KEYS,
   nestedPropertyPaths,
@@ -20,6 +31,7 @@ import {
   REDACTED_REFERENCE,
   OFFLINE_REASON,
   OFFLINE_REFERENCE,
+  type ReferenceDisplayOptions,
   referenceDisplayValue,
   referenceKey,
   referenceSection,
@@ -33,6 +45,7 @@ import {
 } from '@/lib/models/referenceState'
 import {
   isReferenceAnnotation,
+  type PageSectionEntry,
   type ReferenceAnnotation,
 } from '@/lib/models/types'
 import {
@@ -43,7 +56,12 @@ import {
   referenceReadState,
 } from './access.svelte'
 import { connectionState, workspace } from './connection.svelte'
-import { documentsState, documentSummary, pageTitle } from './documents.svelte'
+import {
+  documentsState,
+  documentSummary,
+  pageTitle,
+  userUsername,
+} from './documents.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 import { pagePropertiesState, propertyPathLabel } from './pageProperties.svelte'
 
@@ -78,6 +96,85 @@ let pagePropertyReferences = $derived(
   nestedPropertyReferences(pagePropertiesState.pageProperties),
 )
 
+const displayOptions: ReferenceDisplayOptions = {
+  resolveDocumentTitle: (id: DocumentId) =>
+    canReadReference(id) ? pageTitle(id) : hiddenReferenceLabel(id),
+  resolveUserName: (id: UserId) => userUsername(id),
+}
+
+function jsonContentPlainText(node: JSONContent | undefined): string {
+  if (!node) return ''
+  if (typeof node.text === 'string') return node.text
+  if (typeof node.attrs?.label === 'string' && node.attrs.label.trim() !== '') {
+    return node.attrs.label
+  }
+  if (!Array.isArray(node.content)) return ''
+  return node.content
+    .map((child) => jsonContentPlainText(child))
+    .filter((text) => text !== '')
+    .join(node.type === 'doc' ? ' ' : '')
+}
+
+/**
+ * FR-EDITOR-062: read non-empty text and heading blocks from a modern Yjs
+ * page document so Stage 2 reference pickers list live page sections as well
+ * as legacy flat string sections.
+ */
+function modernPageSections(
+  state: Uint8Array,
+  fallbackBlocks: readonly PageSectionEntry[] = [],
+): Array<{ key: string; label: string; value: string }> {
+  const yDoc = new Y.Doc()
+  try {
+    Y.applyUpdate(yDoc, state)
+    const shown = shownPageBlocks(yDoc).flatMap((entry) => {
+      const block = normalizePageBlock(entry)
+      return block ? [block] : []
+    })
+    const blocks = shown.length > 0 ? shown : fallbackBlocks
+    if (blocks.length === 0) return []
+    const body = yDoc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
+    const result: Array<{ key: string; label: string; value: string }> = []
+    for (const block of blocks) {
+      if (block.type !== 'text' && block.type !== 'heading') continue
+      const content = sectionContent(body, block.id, blocks)
+      if (!content) continue
+      const text =
+        content.kind === 'heading'
+          ? content.text.replace(/\s+/g, ' ').trim()
+          : (typeof content.doc === 'string'
+              ? richTextToPlainText(content.doc)
+              : jsonContentPlainText(content.doc)
+            )
+              .replace(/\s+/g, ' ')
+              .trim()
+      if (text === '') continue
+      result.push({
+        key: block.id,
+        label: content.kind === 'heading' ? 'Heading' : 'Text',
+        value: text,
+      })
+    }
+    return result
+  } catch {
+    return []
+  } finally {
+    yDoc.destroy()
+  }
+}
+
+function formatPropertyOptionValue(
+  properties: Record<string, unknown>,
+  path: string,
+): string {
+  const raw = propertyValueAtPath(properties, path)
+  const entry = propertyEntry(raw)
+  if (entry.type === 'list' || entry.type === 'dict') {
+    return referenceDisplayValue(raw, displayOptions)
+  }
+  return propertyPathLabel(properties, path)
+}
+
 export async function resolveReferenceValue(
   id: DocumentId,
   section: string,
@@ -93,19 +190,22 @@ export async function resolveReferenceValue(
   try {
     await referenceSocket.waitForInitial(15_000)
     const message = await referenceSocket.requestSection(section)
-    if (!message.present || message.value === undefined) return ''
-    if (typeof message.value === 'string') {
-      return richTextToPlainText(message.value)
+    if (message.present && message.value !== undefined) {
+      return referenceDisplayValue(message.value, displayOptions)
     }
-    if (message.value === null) return ''
-    return typeof message.value === 'object'
-      ? JSON.stringify(message.value)
-      : String(message.value)
   } catch {
-    return ''
+    // Fall through to modern page-body lookup below.
   } finally {
     referenceSocket.close()
   }
+  try {
+    const state = await readPageState(id)
+    const match = modernPageSections(state).find((item) => item.key === section)
+    if (match) return match.value
+  } catch {
+    // Ignore when page state cannot be read.
+  }
+  return ''
 }
 
 export async function resolveReferencePropertyValue(
@@ -126,7 +226,7 @@ export async function resolveReferencePropertyValue(
       return ''
     }
   }
-  return propertyPathLabel(
+  return formatPropertyOptionValue(
     summary.properties as Record<string, unknown>,
     property,
   )
@@ -165,7 +265,7 @@ function referencePropertyOptions(properties: Record<string, unknown>): Array<{
             : (segments[segments.length - 1] ?? path),
         ),
         depth,
-        value: propertyPathLabel(properties, path),
+        value: formatPropertyOptionValue(properties, path),
         type:
           typeof raw === 'boolean'
             ? 'boolean'
@@ -232,7 +332,7 @@ export async function loadReferenceTarget(id: DocumentId): Promise<{
         type: typeof shape === 'string' ? shape : typeof raw,
       }
     })
-    sections = sectionKeys
+    const legacySections = sectionKeys
       .filter((key) => {
         const shape = shapeSections[key]
         if (shape !== undefined) return shape === 'string'
@@ -248,6 +348,15 @@ export async function loadReferenceTarget(id: DocumentId): Promise<{
             : ''
         return { key, label, value }
       })
+    // FR-EDITOR-062: include modern Yjs page-body text & heading sections so
+    // Stage 2 lists real sections on modern pages, while preserving legacy
+    // flat string sections.
+    const pageBodySections = modernPageSections(state, snapshot.blocks ?? [])
+    const seenSectionKeys = new Set(pageBodySections.map((entry) => entry.key))
+    sections = [
+      ...pageBodySections,
+      ...legacySections.filter((entry) => !seenSectionKeys.has(entry.key)),
+    ]
   } catch {
     sections = []
     sectionFields = []
@@ -317,7 +426,7 @@ function ensureReferenceSubscription(
         if (reference.property) {
           value =
             value && typeof value === 'object' && !Array.isArray(value)
-              ? propertyPathLabel(
+              ? formatPropertyOptionValue(
                   value as Record<string, unknown>,
                   reference.property,
                 )
@@ -344,7 +453,7 @@ function resolveReferenceLabel(key: string, path: Set<string>): string | null {
   const raw = referenceRawValues.get(key)
   if (raw === undefined) return ''
   if (path.has(key)) return CIRCULAR_REFERENCE
-  if (path.size > 8) return referenceDisplayValue(raw)
+  if (path.size > 8) return referenceDisplayValue(raw, displayOptions)
   if (typeof raw === 'string' && raw.includes('data-doc-ref')) {
     // A referenced value is untrusted: read it in an inert document, never in
     // an element of the page, whose media load and handlers run even while
@@ -371,7 +480,7 @@ function resolveReferenceLabel(key: string, path: Set<string>): string | null {
     }
     return (container.textContent ?? '').replace(/\s+/g, ' ').trim()
   }
-  return referenceDisplayValue(raw)
+  return referenceDisplayValue(raw, displayOptions)
 }
 
 function refreshReferenceGraph(): void {
@@ -717,7 +826,7 @@ function startReferenceResolver(state: ReferenceState): void {
         patchReference(key, {
           present:
             propertyValueAtPath(properties, state.property) !== undefined,
-          value: propertyPathLabel(properties, state.property),
+          value: formatPropertyOptionValue(properties, state.property),
           eventId: event.id,
           status: 'live',
           error: undefined,

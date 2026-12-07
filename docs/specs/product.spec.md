@@ -150,6 +150,11 @@ members or public links.
   clear the site's storage (`Clear-Site-Data: "storage"`); no other logout
   shall, and none shall tell the browser to clear cookies, which would reach
   other sites under the same domain.
+- **FR-AUTH-019** While an unauthenticated public-link visitor reads a public
+  document, the client shall resolve user properties and mentions for members
+  already named by that readable document's activity without requesting or
+  exposing the workspace user directory, and shall clear guest-resolved
+  identities when leaving public mode.
 
 ## Membership and roles
 
@@ -247,8 +252,8 @@ members or public links.
 ## Trash and retention
 
 - **FR-TRASH-001** Deleting a document shall be soft; trashed documents shall be
-  excluded from ordinary listings but remain readable by principals that already
-  had read access, and read-only for all of them.
+  excluded from ordinary listings but remain readable by authenticated
+  principals that already had read access, and read-only for all of them.
 - **FR-TRASH-002** Restoring a document shall require write access and shall
   make it writable and listed again.
 - **FR-TRASH-003** The system shall permanently purge trashed documents,
@@ -257,6 +262,10 @@ members or public links.
 - **FR-TRASH-004** A purge shall remove only documents that are themselves in
   the trash: a descendant that was restored, or moved under a trashed document
   while live, shall survive the purge of its ancestor.
+- **FR-TRASH-005** Unauthenticated public-link principals shall never list or
+  read trashed documents: trashed-document listings shall return empty to the
+  public principal, and a trashed document shall appear missing to the public
+  principal across document reads, activity queries, and subscriptions.
 
 ## Access control
 
@@ -1020,7 +1029,7 @@ evidence is concentrated in these suites:
 | Storage, retention, sessions (`FR-TRASH-004`, `FR-AUTH-012`–`013`, `FR-API-006`–`007`, `NFR-RELIABILITY-004`–`005`) | [`tests/postgres_repository.rs`](../../tests/postgres_repository.rs), which runs only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database |
 | Live-subscription state (`NFR-RELIABILITY-003`) | [`src/controller/hub.rs`](../../src/controller/hub.rs) tests |
 | Hot-document cache and write-back (`NFR-RELIABILITY-001`, `005`–`014`, `FR-API-005`) | the unit tests of [`src/adapters/document_cache.rs`](../../src/adapters/document_cache.rs), against a fake store (reads and writes served from memory, least recently used eviction skipping documents in use and documents with unstored updates until a flush stores them, idle documents stored and let go while recently used and busy ones stay, a write-back merging the log events its copy lacks, a write-back over another process's snapshot dropping its copy, the flush task outliving a panicking tick, write-back after a failed write, a refused update leaving nothing in memory, a stale copy reloaded, purged documents dropped); the write-back cases of [`tests/postgres_repository.rs`](../../tests/postgres_repository.rs) (an acknowledged update survives a restart without a flush, a write-back stores an update committed while it waited, two servers appending at once lose no update, an update behind another server's write-back marks the snapshot behind, a trashed document refuses updates, a timed-out write-back is retried, eviction and the idle release store the snapshot, the listing projection and activity are stored with the update, a purged document is not written back), which run only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database; the settings parsers in [`src/main.rs`](../../src/main.rs) |
-| Documents, trash, properties | [`src/controller/tests.rs`](../../src/controller/tests.rs) and [`src/adapters/memory.rs`](../../src/adapters/memory.rs) tests |
+| Documents, trash, properties | [`src/controller/tests.rs`](../../src/controller/tests.rs) (including `public_principals_never_list_or_read_trashed_documents` for `FR-TRASH-005`) and [`src/adapters/memory.rs`](../../src/adapters/memory.rs) tests; guest activity user resolution (`FR-AUTH-019`) in [`members.svelte.test.ts`](../../web/src/lib/app/members.svelte.test.ts) |
 | Page-creation affordances | [`FolderView.test.ts`](../../web/src/lib/components/page/FolderView.test.ts), [`Sidebar.test.ts`](../../web/src/lib/components/navigation/Sidebar.test.ts) |
 | Checklist editing and clipboard | [`ChecklistBlock.test.ts`](../../web/src/lib/components/page/ChecklistBlock.test.ts), [`ChecklistBlock.clipboard.browser.test.ts`](../../web/src/lib/components/page/ChecklistBlock.clipboard.browser.test.ts) |
 | Access model | [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs), [`crates/authz/tests/semantics.rs`](../../crates/authz/tests/semantics.rs) |

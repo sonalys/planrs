@@ -57,4 +57,29 @@ describe('createEmojiDrawer', () => {
     expect(drawer.open?.x).toBe(8)
     expect(drawer.open?.y).toBe(8)
   })
+
+  // FR-ASSISTIVE-017
+  it('restores focus to the opener on close and take', () => {
+    const drawer = createEmojiDrawer()
+    const opener = document.createElement('button')
+    const other = document.createElement('button')
+    document.body.append(opener, other)
+
+    drawer.openFor(opener, { kind: 'page', pageId: 'page-1' as DocumentId })
+    other.focus()
+    expect(document.activeElement).toBe(other)
+
+    drawer.close()
+    expect(document.activeElement).toBe(opener)
+
+    // openAt captures the currently focused element as its opener.
+    opener.focus()
+    drawer.openAt(40, 50, { kind: 'page', pageId: 'page-1' as DocumentId })
+    other.focus()
+    drawer.take()
+    expect(document.activeElement).toBe(opener)
+
+    opener.remove()
+    other.remove()
+  })
 })

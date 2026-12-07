@@ -9,9 +9,15 @@ import {
   type SectionCommandId,
 } from '@/lib/models/sectionCommands'
 import type { PageSectionEntry } from '@/lib/models/types'
-import { focusTableCell } from '@/lib/navigation/focusNavigation'
+import {
+  focusChecklistDraftLabel,
+  focusTableCell,
+} from '@/lib/navigation/focusNavigation'
 import { requirePageWrite } from './access.svelte'
-import { beginChecklistDraft } from './checklistEntries.svelte'
+import {
+  beginChecklistDraft,
+  checklistEntriesState,
+} from './checklistEntries.svelte'
 import { checklistPasteState, newChecklistBlock } from './checklistPaste'
 import { documentsState, touchSelectedDocument } from './documents.svelte'
 import { pasteImageFiles } from './imageUpload.svelte'
@@ -49,7 +55,10 @@ export function availableNewSectionCommands() {
   const draft = sectionCommandsState.newSectionDraft.value.trim()
   if (!draft.startsWith('/')) return []
   const query = draft.slice(1).trim().toLowerCase()
-  return filterSectionCommands(SECTION_COMMANDS, query)
+  return filterSectionCommands(
+    SECTION_COMMANDS.filter((command) => command.type !== 'format'),
+    query,
+  )
 }
 
 async function insertBuiltInBlockAfter(
@@ -57,7 +66,7 @@ async function insertBuiltInBlockAfter(
   afterKey: PageSectionKey,
 ): Promise<void> {
   const command = SECTION_COMMANDS.find((entry) => entry.command === commandId)
-  if (!command) return
+  if (!command || command.type === 'format') return
   if (command.type === 'text') {
     await addSectionAfter(afterKey)
     return
@@ -150,10 +159,36 @@ function builtInBlock(type: 'checklist' | 'table' | 'view' | 'canvas'): {
     // FR-CHECK-054: every new checklist block gets an empty list of its own.
     block: newChecklistBlock(sectionId),
     settle: async () => {
-      // FR-CHECK-026: an empty checklist has no row to type in, so open
-      // its first entry instead of leaving the caret in the text above it.
+      // FR-CHECK-026, FR-SECTION-127: an empty checklist has no row to type
+      // in, so wait until the checklist widget mounts (matching table and
+      // canvas), open its first draft entry, and focus its label editor so
+      // typing immediately enters the first item.
+      let attempts = 180
+      let opened = false
+      const settleChecklist = () => {
+        const host = document.querySelector<HTMLElement>(
+          `[data-page-section="${CSS.escape(sectionId)}"] .checklist`,
+        )
+        if (host) {
+          if (!opened) {
+            opened = true
+            if (
+              checklistEntriesState.checklistDraft &&
+              checklistEntriesState.checklistDraft.sectionId !== sectionId
+            ) {
+              checklistEntriesState.checklistDraft = null
+            }
+            beginChecklistDraft(null, sectionId)
+          }
+          const draft = checklistEntriesState.checklistDraft
+          if (!draft || draft.sectionId !== sectionId) return
+          if (focusChecklistDraftLabel(sectionId, draft.key)) return
+        }
+        attempts -= 1
+        if (attempts > 0) requestAnimationFrame(settleChecklist)
+      }
       await tick()
-      beginChecklistDraft(null, sectionId)
+      settleChecklist()
     },
   }
 }
@@ -198,7 +233,7 @@ export function applyTextSectionCommand(
   if (!requirePageWrite()) return
   checklistPasteState.pendingChecklistPasteUndo = null
   const command = SECTION_COMMANDS.find((entry) => entry.command === commandId)
-  if (!command || command.type === 'text') return
+  if (!command || command.type === 'text' || command.type === 'format') return
   if (command.type === 'image') {
     // FR-IMAGE-001: the picker opens within the command's key press or
     // click; the images go where the command was typed once they uploaded.

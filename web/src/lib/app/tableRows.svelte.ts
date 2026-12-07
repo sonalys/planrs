@@ -39,11 +39,13 @@ import {
   PAGE_CONTENT_TYPE,
 } from './documents.svelte'
 import { noticesState, showError } from './notices.svelte'
+import { pageHistoryState, pushPageHistory } from './pageHistory'
 import { focusAdjacentPageSection } from './pageSections.svelte'
 import { routingState } from './routing.svelte'
 import {
   activateTableSection,
   isLocalTableRow,
+  startTableCellEdit,
   tableCellsState,
 } from './tableCells.svelte'
 import { saveTableConfig, tableDataState } from './tableData.svelte'
@@ -58,9 +60,13 @@ class TableRowsState {
   // Documents made for a table row keep normal value rendering. A reference
   // column's field pulled from a page of its own renders as a reference to
   // that page (FR-TABLE-064); other columns never link (FR-TABLE-063).
-  tableRowPageIds = $derived(
-    tableOwnedPageIds(documentsState.documents, tableDataState.tableDocValues),
-  )
+  // Plain getter avoids a module-level `$derived` node that can become inert.
+  get tableRowPageIds(): Set<string> {
+    return tableOwnedPageIds(
+      documentsState.documents,
+      tableDataState.tableDocValues,
+    )
+  }
 }
 
 export const tableRowsState = new TableRowsState()
@@ -229,7 +235,7 @@ async function addTableRowAndFocus(column: TableColumnConfig): Promise<void> {
   focusTableCell(rowRef, column.id, tableDataState.tableSection?.id)
 }
 
-/** The "Add row" control: continue in the trailing blank row, or add one. */
+/** The "Add row" control: edit the trailing blank row, or add one. */
 export function addTableRow(sectionId: string): void {
   if (!requirePageWrite()) return
   activateTableSection(sectionId)
@@ -239,6 +245,7 @@ export function addTableRow(sectionId: string): void {
     tableDataState.tableConfig.rows[tableDataState.tableConfig.rows.length - 1]
   if (last && isTableRowDraftEmpty(last.$ref)) {
     focusTableCell(last.$ref, column.id, sectionId)
+    void startTableCellEdit(last.$ref, column)
     return
   }
   void addTableRowAndFocus(column)
@@ -289,26 +296,46 @@ export function moveViewTableCellFocus(
   else if (direction === 'down') focusAdjacentPageSection(sectionId, 1)
 }
 
-export async function removeTableRow(row: TableRowConfig): Promise<void> {
+export async function removeTableRow(
+  row: TableRowConfig,
+  options: { recordHistory?: boolean } = {},
+): Promise<void> {
   if (!requirePageWrite()) return
+  const sectionId = tableDataState.tableSection?.id ?? null
+  const pageId = routingState.selectedId
+  const beforeRows = tableDataState.tableConfig.rows
+  const rowIndex = beforeRows.findIndex((entry) => entry.$ref === row.$ref)
+  if (rowIndex < 0) return
+  const removedCells = Object.fromEntries(
+    Object.entries(tableDataState.tableConfig.cells).filter(([key]) =>
+      key.startsWith(`${row.$ref}|`),
+    ),
+  )
   // FR-TABLE-059, FR-TABLE-060: only a document made for this table goes
   // with its row. Read before the save, which drops the row's values.
-  const pageId = routingState.selectedId
   const madeHere =
     isDocumentId(row.$ref) &&
-    tableDataState.tableSection !== null &&
-    tableRowSource(row.$ref) === tableDataState.tableSection.id
+    sectionId !== null &&
+    tableRowSource(row.$ref) === sectionId
+  const savedDocSummary = isDocumentId(row.$ref)
+    ? documentSummary(row.$ref)
+    : null
+  const savedDocValues = isDocumentId(row.$ref)
+    ? tableDataState.tableDocValues[row.$ref]
+    : undefined
+  const savedPageTitle = isDocumentId(row.$ref)
+    ? documentsState.pageTitles[row.$ref]
+    : undefined
   const cells = Object.fromEntries(
     Object.entries(tableDataState.tableConfig.cells).filter(
       ([key]) => !key.startsWith(`${row.$ref}|`),
     ),
   )
-  const remaining = tableDataState.tableConfig.rows.filter(
-    (entry) => entry.$ref !== row.$ref,
-  )
+  const remaining = beforeRows.filter((entry) => entry.$ref !== row.$ref)
   // Keep one blank draft so an emptied table can still be continued with
   // the arrow-key row flow.
-  const rows = remaining.length > 0 ? remaining : [{ $ref: newLocalRowId() }]
+  const placeholderRowRef = remaining.length === 0 ? newLocalRowId() : null
+  const rows = placeholderRowRef ? [{ $ref: placeholderRowRef }] : remaining
   const saved = await saveTableConfig({
     ...tableDataState.tableConfig,
     rows,
@@ -319,21 +346,140 @@ export async function removeTableRow(row: TableRowConfig): Promise<void> {
   if (cellSetupState.tableCellSetup?.rowRef === row.$ref)
     cellSetupState.tableCellSetup = null
   // A row that is still listed keeps its document.
-  if (!saved || !madeHere) return
-  try {
-    if (!isDocumentId(row.$ref)) return
-    if ((await documentParent(row.$ref)) !== pageId) return
-    await workspace.deleteDocument(row.$ref)
-    documentsState.documents = documentsState.documents.filter(
-      (document) => document.id !== row.$ref,
-    )
-    const titles = { ...documentsState.pageTitles }
-    delete titles[row.$ref]
-    documentsState.pageTitles = titles
-  } catch (error) {
-    if (!(error instanceof ApiError && error.status === 404)) {
-      noticesState.editorError = errorText(error)
+  if (!saved) return
+
+  const trashRowDoc = async (): Promise<boolean> => {
+    if (!madeHere || !isDocumentId(row.$ref)) return false
+    try {
+      if ((await documentParent(row.$ref)) !== pageId) return false
+      await workspace.deleteDocument(row.$ref)
+      documentsState.documents = documentsState.documents.filter(
+        (document) => document.id !== row.$ref,
+      )
+      const titles = { ...documentsState.pageTitles }
+      delete titles[row.$ref]
+      documentsState.pageTitles = titles
+      return true
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 404)) {
+        noticesState.editorError = errorText(error)
+      }
+      return false
     }
+  }
+
+  const trashedRowDoc = await trashRowDoc()
+
+  if (
+    options.recordHistory !== false &&
+    !pageHistoryState.replayingPageHistory &&
+    sectionId !== null
+  ) {
+    const restoreRow = async (): Promise<void> => {
+      if (trashedRowDoc && isDocumentId(row.$ref)) {
+        try {
+          await workspace.restoreDocument(row.$ref)
+        } catch (error) {
+          if (!(error instanceof ApiError && error.status === 404)) {
+            noticesState.editorError = errorText(error)
+            return
+          }
+        }
+        // Clear any denied/redacted markers set while the row doc was trashed
+        // and restore its cached summary, title, and values so every cell
+        // reappears intact right away.
+        if (accessState.deniedReferenceIds[row.$ref]) {
+          const denied = { ...accessState.deniedReferenceIds }
+          delete denied[row.$ref]
+          accessState.deniedReferenceIds = denied
+        }
+        if (tableDataState.tableDocRedacted[row.$ref]) {
+          const redacted = { ...tableDataState.tableDocRedacted }
+          delete redacted[row.$ref]
+          tableDataState.tableDocRedacted = redacted
+        }
+        if (
+          savedDocSummary &&
+          !documentsState.documents.some((document) => document.id === row.$ref)
+        ) {
+          documentsState.documents = [
+            ...documentsState.documents,
+            savedDocSummary,
+          ]
+        }
+        if (savedPageTitle !== undefined) {
+          documentsState.pageTitles = {
+            ...documentsState.pageTitles,
+            [row.$ref]: savedPageTitle,
+          }
+        }
+        if (savedDocValues !== undefined) {
+          tableDataState.tableDocValues = {
+            ...tableDataState.tableDocValues,
+            [row.$ref]: savedDocValues,
+          }
+        }
+      }
+      activateTableSection(sectionId)
+      const liveConfig = tableDataState.tableConfig
+      if (liveConfig.rows.some((entry) => entry.$ref === row.$ref)) return
+      const baseRows =
+        placeholderRowRef &&
+        liveConfig.rows.length === 1 &&
+        liveConfig.rows[0]?.$ref === placeholderRowRef &&
+        isTableRowDraftEmpty(placeholderRowRef)
+          ? []
+          : [...liveConfig.rows]
+      const at = Math.max(0, Math.min(rowIndex, baseRows.length))
+      baseRows.splice(at, 0, row)
+      const restored = await saveTableConfig({
+        ...liveConfig,
+        rows: baseRows,
+        cells: { ...liveConfig.cells, ...removedCells },
+      })
+      if (!restored) return
+      await tick()
+      const firstColumn = liveConfig.columns[0]
+      if (firstColumn) {
+        focusTableCell(row.$ref, firstColumn.id, sectionId)
+      }
+    }
+
+    const deleteRowAgain = async (): Promise<void> => {
+      activateTableSection(sectionId)
+      const liveConfig = tableDataState.tableConfig
+      const nextCells = Object.fromEntries(
+        Object.entries(liveConfig.cells).filter(
+          ([key]) => !key.startsWith(`${row.$ref}|`),
+        ),
+      )
+      const nextRemaining = liveConfig.rows.filter(
+        (entry) => entry.$ref !== row.$ref,
+      )
+      const nextRows =
+        nextRemaining.length > 0
+          ? nextRemaining
+          : [{ $ref: placeholderRowRef ?? newLocalRowId() }]
+      const removedAgain = await saveTableConfig({
+        ...liveConfig,
+        rows: nextRows,
+        cells: nextCells,
+      })
+      if (tableCellsState.tableCellEdit?.rowRef === row.$ref) {
+        tableCellsState.tableCellEdit = null
+      }
+      if (cellSetupState.tableCellSetup?.rowRef === row.$ref) {
+        cellSetupState.tableCellSetup = null
+      }
+      if (removedAgain && trashedRowDoc) {
+        await trashRowDoc()
+      }
+    }
+
+    pushPageHistory({
+      undo: restoreRow,
+      redo: deleteRowAgain,
+    })
   }
 }
 

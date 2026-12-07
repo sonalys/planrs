@@ -274,7 +274,7 @@ export function readCanvasStyle(raw: unknown): CanvasStyle {
   return style as CanvasStyle
 }
 
-const CANVAS_MIN_SIZE = 8
+const CANVAS_MIN_SIZE = 24
 export const CANVAS_DEFAULT_HEIGHT = 420
 export const CANVAS_MIN_HEIGHT = 160
 export const CANVAS_MAX_HEIGHT = 1600
@@ -314,6 +314,55 @@ const NUMERIC = new Set<CanvasProperty>([
   'stroke_width',
   'scale',
 ])
+
+/**
+ * FR-CANVAS-211: whether a document property of `fieldType` can be linked to
+ * canvas `property` without breaking how the canvas reads or writes it.
+ */
+export function isCompatibleCanvasPropertyType(
+  property: CanvasProperty,
+  fieldType: string,
+): boolean {
+  if (property === 'text') return true
+  if (NUMERIC.has(property)) {
+    return fieldType === 'integer' || fieldType === 'float'
+  }
+  if (property === 'fill' || property === 'stroke') {
+    return fieldType === 'string' || fieldType === 'color'
+  }
+  return fieldType === 'string'
+}
+
+const LINKED_TITLE_EMOJI =
+  /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*\s+)/u
+
+/**
+ * FR-CANVAS-212: separates a leading page icon emoji (such as `📄 `) from a
+ * page's editable title text so editing a linked title on a canvas does not
+ * expose or strip the page's icon.
+ */
+export function splitLinkedPageTitle(raw: string): {
+  prefix: string
+  title: string
+} {
+  const match = raw.match(LINKED_TITLE_EMOJI)
+  if (!match) return { prefix: '', title: raw }
+  const prefix = match[1] ?? ''
+  return { prefix, title: raw.slice(prefix.length) }
+}
+
+/**
+ * FR-CANVAS-212: restores a page's icon prefix when committing an edited
+ * linked title, unless the writer explicitly typed a leading emoji icon.
+ */
+export function joinLinkedPageTitle(
+  prefix: string,
+  nextTitle: string,
+): string {
+  if (!prefix) return nextTitle
+  if (LINKED_TITLE_EMOJI.test(nextTitle)) return nextTitle
+  return `${prefix}${nextTitle.trim() === '' ? 'Untitled' : nextTitle}`
+}
 
 /** The reference a canvas property holds, if it is read from elsewhere. */
 export function canvasLink(raw: unknown): CanvasLink | null {

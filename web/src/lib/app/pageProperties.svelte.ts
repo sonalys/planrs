@@ -867,26 +867,35 @@ export async function changePropertyType(
   }
 }
 
-export async function addPageProperty(): Promise<void> {
+export async function addPageProperty(options?: {
+  suppressValidationNotice?: boolean
+}): Promise<void> {
+  const suppressValidationNotice = options?.suppressValidationNotice === true
   if (pageDocumentState.readsById) {
-    await addPropertyById()
+    await addPropertyById(suppressValidationNotice)
     return
   }
   const name = pageDocumentState.newPropertyName.trim()
   if (name === '') return
   if (isReservedPropertyName(name)) {
-    showError('That property name is reserved.')
+    if (!suppressValidationNotice) showError('That property name is reserved.')
     return
   }
   if (name in pagePropertiesState.pageProperties) {
-    showError('That property already exists.')
+    if (!suppressValidationNotice) showError('That property already exists.')
     return
   }
+  let value: unknown
   try {
-    const value =
+    value =
       name === 'title'
         ? pagePropertiesState.newPropertyValue
         : newPropertyDraftValue()
+  } catch (error) {
+    if (!suppressValidationNotice) showError(errorText(error))
+    return
+  }
+  try {
     const saved = await savePageProperties({ [name]: value })
     if (!saved) return
     clearNewProperty()
@@ -929,11 +938,13 @@ function clearNewProperty(): void {
  * (FR-COLLAB-066, FR-COLLAB-072); a name the page shows is refused
  * (FR-PROP-100).
  */
-async function addPropertyById(): Promise<void> {
+async function addPropertyById(
+  suppressValidationNotice = false,
+): Promise<void> {
   const name = trimPropertyName(pageDocumentState.newPropertyName)
   if (name === '') return
   if (isReservedPropertyName(name)) {
-    showError('That property name is reserved.')
+    if (!suppressValidationNotice) showError('That property name is reserved.')
     return
   }
   if (
@@ -941,13 +952,18 @@ async function addPropertyById(): Promise<void> {
       (property) => property.name === name,
     )
   ) {
-    showError('That property already exists.')
+    if (!suppressValidationNotice) showError('That property already exists.')
     return
   }
   const pageId = routingState.selectedId
   const made = { id: '', value: undefined as unknown }
   try {
     made.value = newPropertyDraftValue()
+  } catch (error) {
+    if (!suppressValidationNotice) showError(propertyWriteError(error))
+    return
+  }
+  try {
     const written = writeOpenPageById((crdt, page) => {
       const created = createProperty(crdt, page, name, made.value, Date.now())
       made.id = created.id

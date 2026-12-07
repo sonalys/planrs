@@ -28,7 +28,7 @@ import {
 } from './access.svelte'
 import { handleUnauthorized } from './auth.svelte'
 import { connectionState, workspace } from './connection.svelte'
-import { membersState } from './members.svelte'
+import { membersState, mergeKnownActivityPeople } from './members.svelte'
 import { noticesState } from './notices.svelte'
 import {
   applyOfflineAccessContext,
@@ -386,6 +386,13 @@ export function schedulePageMetaRefresh(): void {
 export async function loadPageActivity(id: DocumentId): Promise<void> {
   try {
     const activity = await workspace.documentActivity(id)
+    // FR-AUTH-019: resolve authors/editors already disclosed by this readable
+    // document without requesting the private user directory.
+    mergeKnownActivityPeople([
+      activity.author,
+      activity.last_editor,
+      activity.deleted_by,
+    ])
     if (routingState.selectedId === id) documentsState.pageActivity = activity
   } catch (error) {
     if (routingState.selectedId === id) documentsState.pageActivity = null

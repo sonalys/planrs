@@ -55,7 +55,7 @@
   let current = $derived(normalizeColor(value))
   let shown = $derived(isColorValue(current) ? current : '')
   let label = $derived(
-    `${ariaLabel}: ${current === '' ? 'no colour' : current}`,
+    `${ariaLabel}: ${current === '' ? 'no color' : current}`,
   )
 
   /** Where CSS cannot tether the popup to its button, script does. */
@@ -213,7 +213,7 @@
     popovertarget={popupId}
     aria-label={label}
     aria-describedby={describedBy}
-    title={current === '' ? 'No colour' : current}
+    title={current === '' ? 'No color' : current}
     {disabled}
   >
     <span
@@ -230,7 +230,7 @@
     id={popupId}
     class="color-field-popup"
     popover="auto"
-    aria-label={`${ariaLabel} colour`}
+    aria-label={`${ariaLabel} color`}
     onbeforetoggle={handleBeforeToggle}
     ontoggle={handleToggle}
     onkeydown={handleKeydown}
@@ -242,11 +242,11 @@
   >
     {#if open}
       <div class="color-field-head">
-        <span>Colour</span>
+        <span>Color</span>
         <button
           type="button"
           class="color-field-close"
-          aria-label="Close colour picker"
+          aria-label="Close color picker"
           onclick={close}
         >
           <Icon name="close" size={12} />

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Attachment } from 'svelte/attachments'
   import Icon from '@/lib/components/common/Icon.svelte'
 
   export interface SelectOption {
@@ -27,6 +28,29 @@
     variant = 'default',
     onchange,
   }: Props = $props()
+
+  function isSelectOpen(select: HTMLSelectElement): boolean {
+    try {
+      return select.matches(':open')
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * FR-PROP-105: while the native select picker is open, Escape dismisses only
+   * the picker without bubbling to an enclosing property row or panel. When the
+   * picker is closed, Escape propagates normally.
+   */
+  const keepOpenEscape: Attachment<HTMLSelectElement> = (node) => {
+    const onKeydown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (!isSelectOpen(node)) return
+      event.stopPropagation()
+    }
+    node.addEventListener('keydown', onKeydown)
+    return () => node.removeEventListener('keydown', onKeydown)
+  }
 </script>
 
 <div class="select-control" class:disabled class:inline={variant === 'inline'}>
@@ -35,6 +59,7 @@
     {value}
     {disabled}
     aria-label={ariaLabel}
+    {@attach keepOpenEscape}
     onchange={(event) => onchange(event.currentTarget.value)}
   >
     {#each options as option (option.value)}

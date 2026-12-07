@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import PopupForm from '@/lib/forms/PopupForm.svelte'
   import Select from '@/lib/forms/Select.svelte'
   import { floatAnchoredPanel, focusOnMount } from '@/lib/utils/actions'
@@ -63,15 +64,18 @@
     return 'Values stay on the row pages. Link each cell by hand.'
   }
 
+  // Capture the anchor once so teardown focusout handlers in PopupForm never
+  // read an inert derived/state chain while the panel unmounts.
+  const anchorSelector = untrack(() => editor.anchor)
   const position = (node: HTMLElement) =>
-    floatAnchoredPanel(node, editor.anchor)
+    floatAnchoredPanel(node, anchorSelector)
 </script>
 
 <PopupForm
   class="table-column-editor"
   ariaLabel={editor.mode === 'edit' ? 'Edit table column' : 'New table column'}
   {position}
-  keepFocus={[editor.anchor]}
+  keepFocus={[anchorSelector]}
   {unpublished}
   {onclose}
 >
@@ -136,7 +140,7 @@
     <div class="checklist-page-actions">
       {#if editor.mode === 'edit'}
         <button type="button" class="secondary small" onclick={onRemove}>
-          Delete
+          Delete column
         </button>
       {/if}
       <button type="button" class="secondary small" onclick={onclose}>

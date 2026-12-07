@@ -378,5 +378,88 @@ describe('PageSections command menu binding', () => {
     await waitFor(() =>
       expect(screen.getByText('Loading linked table…')).toBeInTheDocument(),
     )
+    expect(
+      document.querySelector(`[data-page-section="${id}"]`)?.classList.contains(
+        'table-block',
+      ),
+    ).toBe(true)
+  })
+
+  // FR-SECTION-128
+  it('does not apply table-block class to non-table live views', async () => {
+    const id = trySectionId(
+      '0190a000-0000-7000-8000-000000000620',
+    ) as PageSectionEntry['id']
+    const block = trySectionId(
+      '0190a000-0000-7000-8000-000000000621',
+    ) as PageSectionEntry['id']
+    renderHarness(0, {
+      sections: [
+        {
+          id,
+          type: 'view',
+          view: {
+            $ref: documentId('0190a000-0000-7000-8000-000000000622'),
+            block,
+          },
+        },
+      ],
+      newSectionAfterKey: null,
+      resolveView: () => ({
+        status: 'ready',
+        block: { id: block, type: 'text', value: '<p>Notes</p>' },
+        content: { kind: 'text', doc: '<p>Notes</p>' },
+      }),
+    })
+
+    const section = await waitFor(() => {
+      const el = document.querySelector(`[data-page-section="${id}"]`)
+      if (!el) throw new Error('view section missing')
+      return el
+    })
+    expect(section.classList.contains('view-block')).toBe(true)
+    expect(section.classList.contains('table-block')).toBe(false)
+    expect(
+      screen.getByRole('button', { name: /Open source page/i }),
+    ).toBeInTheDocument()
+  })
+
+  // FR-SECTION-132
+  it('shows inline status feedback when manual Load preview fails', async () => {
+    const linkSectionId = trySectionId(
+      '0190a000-0000-7000-8000-000000000623',
+    ) as PageSectionEntry['id']
+    const onRequestLinkBlockPreview = vi.fn(async () => false)
+    renderHarness(0, {
+      singlePageRoot: false,
+      sections: [
+        {
+          id: linkSectionId,
+          type: 'link',
+          link: {
+            href: 'https://example.invalid/offline',
+            layout: 'side',
+          },
+        },
+      ],
+      newSectionAfterKey: null,
+      pageCanWrite: true,
+      onRequestLinkBlockPreview,
+    })
+
+    const loadButton = await waitFor(() =>
+      screen.getByRole('button', { name: /Load preview/i }),
+    )
+    await fireEvent.click(loadButton)
+
+    await waitFor(() =>
+      expect(
+        screen.getByText('Preview unavailable for this link.'),
+      ).toBeInTheDocument(),
+    )
+    expect(onRequestLinkBlockPreview).toHaveBeenCalledWith(
+      linkSectionId,
+      expect.anything(),
+    )
   })
 })

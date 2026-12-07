@@ -70,9 +70,12 @@ describe('dictionary shown in a narrow cell', () => {
     const value = screen.getByText('production')
     const lineHeight = Number.parseFloat(getComputedStyle(value).lineHeight)
     expect(value.getClientRects()).toHaveLength(1)
-    expect(screen.getByText('red,green,blue').getClientRects()).toHaveLength(1)
-    // Two entries of a key and a value each: four lines at the very most.
-    expect(cell.getBoundingClientRect().height).toBeLessThan(lineHeight * 4 + 16)
+    // FR-PROP-106: nested lists inside dicts render as chips, each on one line.
+    for (const tag of ['red', 'green', 'blue']) {
+      expect(screen.getByText(tag).getClientRects()).toHaveLength(1)
+    }
+    // Two entries of a key and a value each: compact height without per-letter wrap.
+    expect(cell.getBoundingClientRect().height).toBeLessThan(lineHeight * 5 + 16)
     expect(value.getBoundingClientRect().right).toBeLessThanOrEqual(
       cell.getBoundingClientRect().right,
     )
@@ -96,7 +99,11 @@ describe('cell editor surface in a narrow table', () => {
     const box = surface().getBoundingClientRect()
     expect(box.width).toBeGreaterThanOrEqual(320)
     expect(box.width).toBeGreaterThan(idle.width * 2)
-    expect(box.height).toBeGreaterThanOrEqual(idle.height)
+    // FR-TABLE-095: a widened surface over a narrow wrapped cell uses a compact
+    // minimum height instead of inheriting the tall narrow cell height, while
+    // still growing to hold every item without clipping.
+    expect(box.height).toBeGreaterThanOrEqual(40)
+    expect(box.height).toBeLessThanOrEqual(idle.height)
     expectInsideViewport(box)
 
     // Every item is laid out inside the surface and is what a press there

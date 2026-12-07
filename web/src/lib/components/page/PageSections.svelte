@@ -1511,6 +1511,28 @@
    */
   let pressedBesideBlock = false
 
+  // FR-SECTION-132: track manual Load preview attempts that returned no preview.
+  let linkPreviewFailed = $state<Record<string, boolean>>({})
+
+  async function handleLoadLinkPreview(sectionId: SectionId): Promise<void> {
+    if (!requestLinkBlockPreview) return
+    if (linkPreviewFailed[sectionId]) {
+      const next = { ...linkPreviewFailed }
+      delete next[sectionId]
+      linkPreviewFailed = next
+    }
+    const stored = await requestLinkBlockPreview(sectionId, linkBlockEditor)
+    if (stored === false) {
+      linkPreviewFailed = { ...linkPreviewFailed, [sectionId]: true }
+    }
+  }
+
+  function viewSourceTitle(section: PageSectionEntry): string {
+    const id = section.view?.$ref
+    if (!id) return ''
+    return linkOptions?.find((entry) => entry.id === id)?.title ?? 'Source page'
+  }
+
   /**
    * FR-SECTION-070: a press beside the content places the caret on the line
    * at the pointer's height, as a drag there ends on it (FR-SECTION-061).
@@ -1549,10 +1571,41 @@
     if (!pageCanWrite) return
     if (placeCaretBesideBlock(event, target, pageEditor)) return
     let stops: HTMLElement[]
-    if (target.contains(bridge)) {
-      // Above the first block and below the last is not beside any line.
+    if (target.contains(bridge) || target === pageEditor) {
       const box = bridge.getBoundingClientRect()
-      if (event.clientY < box.top || event.clientY > box.bottom) return
+      if (event.clientY < box.top) return
+      const last = pageSections.at(-1)
+      const lastElement = last
+        ? pageEditor.querySelector<HTMLElement>(
+            `[data-page-section="${CSS.escape(last.id)}"]`,
+          )
+        : null
+      const contentBottom = lastElement
+        ? Math.min(box.bottom, lastElement.getBoundingClientRect().bottom)
+        : box.bottom
+      if (event.clientY > contentBottom) {
+        // FR-SECTION-130: clicking whitespace below a trailing opaque block
+        // focuses its trailing caret instead of leaving focus on document.body.
+        if (repeated) return
+        if (!last || !isOpaqueSection(last)) return
+        const caret = pageEditor.querySelector<HTMLElement>(
+          `[data-block-end="${CSS.escape(last.id)}"]`,
+        )
+        if (!caret) return
+        event.preventDefault()
+        pressedBesideBlock = true
+        deactivatePageSelectionBridge(true)
+        caret.focus({ preventScroll: true })
+        showBlockCaret(caret)
+        bridgeStart = {
+          node: pageEditor,
+          offset: pageEditor.childNodes.length,
+          editor: pageEditor,
+        }
+        pressedBesideContent = { x: event.clientX, y: event.clientY, moved: false }
+        return
+      }
+      if (!target.contains(bridge)) return
       stops = selectionStops(pageEditor)
     } else {
       // The bare box of a checklist row: the caret goes to that row's entry.
@@ -2047,7 +2100,7 @@
         const contents = document.createElement('div')
         contents.append(selection.getRangeAt(0).cloneContents())
         for (const control of contents.querySelectorAll(
-          'button:not([data-user-id]), input, .rich-text-toolbar, .heading-level-menu, .page-section-draft-host, .page-section-dropzone-host, [aria-hidden="true"], .document-reference-tooltip, [data-block-end], [data-block-start]',
+          'button:not([data-user-id]), input, .rich-text-toolbar, .heading-level-menu, .page-section-draft-host, .page-section-dropzone-host, .view-block-source, [aria-hidden="true"], .document-reference-tooltip, [data-block-end], [data-block-start]',
         )) control.remove()
         for (const element of contents.querySelectorAll(
           '[data-section-id], [data-section-widget], [data-page-section], [data-focus-key], [contenteditable]',
@@ -3286,6 +3339,39 @@
   {/if}
 {/snippet}
 
+{#snippet viewSourceBanner(
+  section: PageSectionEntry,
+  viewTarget: ViewTarget | null,
+)}
+  <!-- FR-SECTION-128: subtle resting live-view indicator with a direct
+       "Open source page" link whenever the view's source is readable. -->
+  {#if section.type === 'view' && !section.draft && section.view?.$ref}
+    {@const sourceId = section.view.$ref}
+    {@const sourceBlock = section.view.block ?? null}
+    {@const sourceTitle = viewSourceTitle(section)}
+    <div class="view-block-source">
+      {#if viewTarget?.status !== 'error'}
+        <button
+          type="button"
+          class="view-open-source"
+          title={`Open source page: ${sourceTitle}`}
+          aria-label={`Open source page: ${sourceTitle}`}
+          onclick={() => openDocumentReference(sourceId, sourceBlock, null)}
+        >
+          <Icon name="clip" size={11} />
+          <span class="view-source-label">{sourceTitle}</span>
+          <span class="view-source-open-hint" aria-hidden="true">↗</span>
+        </button>
+      {:else}
+        <span class="view-source-static">
+          <Icon name="clip" size={11} />
+          <span class="view-source-label">Live view</span>
+        </span>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
 {#snippet blockPlaceholder(
   section: PageSectionEntry,
   reason: 'failed' | 'unknown',
@@ -3344,6 +3430,9 @@
           data-focus-key={section.id}
           inert={pageReorderMode}
         >
+          {#if readOnlyView}
+            {@render viewSourceBanner(section, viewTarget)}
+          {/if}
           <ChecklistBlock
             items={checklistItemsFor(section.id)}
             draft={checklistDraft?.sectionId === section.id
@@ -3424,7 +3513,9 @@
     </section>
   {:else if section.type === 'view'}
     <section
-      class="block table-block page-block view-block"
+      class="block page-block view-block"
+      class:table-block={viewTarget?.status === 'ready' &&
+        viewTarget.block.type === 'table'}
       class:dragging={pageSectionDragKeys.includes(section.id)}
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
@@ -3448,6 +3539,7 @@
           data-focus-key={section.id}
           inert={pageReorderMode}
         >
+          {@render viewSourceBanner(section, viewTarget)}
           {#if viewTarget?.status === 'loading'}
             <div class="rich-text-loading skeleton" aria-hidden="true"></div>
           {:else if viewTarget?.status === 'error'}
@@ -3655,7 +3747,7 @@
               ? () => showLinkBlockAsLink(section.id, linkBlockEditor)
               : undefined}
             onLoadPreview={requestLinkBlockPreview
-              ? () => requestLinkBlockPreview(section.id, linkBlockEditor)
+              ? () => void handleLoadLinkPreview(section.id)
               : undefined}
             onLayoutChange={setLinkBlockLayout
               ? (layout) => setLinkBlockLayout(section.id, layout, linkBlockEditor)
@@ -3664,6 +3756,11 @@
               ? (align) => setLinkBlockAlign(section.id, align, linkBlockEditor)
               : undefined}
           />
+          {#if linkPreviewFailed[section.id] && !section.link?.preview && !linkPreviewPending?.(section.id)}
+            <p class="link-preview-feedback" role="status">
+              Preview unavailable for this link.
+            </p>
+          {/if}
         </div>
         {#snippet failed()}
           {@render blockPlaceholder(section, 'failed')}

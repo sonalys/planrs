@@ -4112,6 +4112,241 @@ async fn trashed_documents_are_read_only_but_visitable() {
     );
 }
 
+// FR-TRASH-001, FR-TRASH-002, FR-TRASH-005: unauthenticated public-link
+// principals never list or read trashed documents, even when they live in a
+// publicly shared folder or carry a direct public grant. Authenticated members
+// with read access keep read-only visibility and still cannot restore without
+// write access.
+#[tokio::test]
+async fn public_principals_never_list_or_read_trashed_documents() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let admin = admin_principal(UserId::new());
+    let viewer = AccessPrincipal {
+        subject_id: SubjectId::user(UserId::new()),
+        role: Role::Member,
+        role_name: Role::Member.as_str().to_string(),
+    };
+    let anonymous = AccessPrincipal::from_extension(None);
+
+    let live_public = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": PUBLIC_FOLDER,
+            "title": "Live Public"
+        }))
+        .await
+        .unwrap();
+    let trashed_in_public_folder = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": PUBLIC_FOLDER,
+            "title": "Deleted Secret"
+        }))
+        .await
+        .unwrap();
+    let trashed_direct_public = state
+        .dependencies
+        .document_repository
+        .create_document(&json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Deleted Direct"
+        }))
+        .await
+        .unwrap();
+
+    // Share the public folder and the direct page with `*`, and grant an
+    // authenticated viewer read access to the public folder.
+    for (subject, object_type, object_id) in [
+        (SubjectId::public(), "folder", PUBLIC_FOLDER.to_string()),
+        (
+            SubjectId::public(),
+            "document",
+            trashed_direct_public.id.to_string(),
+        ),
+        (
+            viewer.subject_id.clone(),
+            "folder",
+            PUBLIC_FOLDER.to_string(),
+        ),
+    ] {
+        state
+            .dependencies
+            .access_repository
+            .set_relation(&subject, object_type, &object_id, "viewer")
+            .await
+            .unwrap();
+    }
+
+    // Soft-delete both pages.
+    for id in [trashed_in_public_folder.id, trashed_direct_public.id] {
+        state
+            .dependencies
+            .document_repository
+            .delete_document(id, UserId::new())
+            .await
+            .unwrap();
+    }
+
+    let trashed_folder_summary = state
+        .dependencies
+        .document_repository
+        .get_document_summary(trashed_in_public_folder.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let trashed_direct_summary = state
+        .dependencies
+        .document_repository
+        .get_document_summary(trashed_direct_public.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Public principal gets empty trash listing, only live pages in ordinary
+    // listing, and None/AccessLevel::None for every trashed document.
+    let anon_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &anonymous,
+    };
+    let anon_trash = anon_backend
+        .documents(DocumentsQuery {
+            filter: DocumentFilter::default(),
+            before: None,
+            limit: Some(50),
+            trashed: true,
+        })
+        .await
+        .unwrap();
+    assert!(anon_trash.items.is_empty());
+    assert!(anon_trash.next_cursor.is_none());
+
+    let anon_live = anon_backend
+        .documents(DocumentsQuery {
+            filter: DocumentFilter::default(),
+            before: None,
+            limit: Some(50),
+            trashed: false,
+        })
+        .await
+        .unwrap();
+    let live_ids: Vec<DocumentId> = anon_live.items.iter().map(|doc| doc.id).collect();
+    assert_eq!(live_ids, vec![live_public.id]);
+
+    assert!(
+        anon_backend
+            .document(trashed_in_public_folder.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        anon_backend
+            .document(trashed_direct_public.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        document_access(&state, &anonymous, &trashed_folder_summary)
+            .await
+            .unwrap(),
+        AccessLevel::None
+    );
+    assert_eq!(
+        document_access(&state, &anonymous, &trashed_direct_summary)
+            .await
+            .unwrap(),
+        AccessLevel::None
+    );
+
+    // GraphQL queries as anonymous see empty trash, null document, and Not
+    // found on activity.
+    let response = execute_graphql(
+        State(state.clone()),
+        None,
+        Json(GraphqlRequest {
+            query: format!(
+                "{{ documents(trashed: true) {{ items {{ id }} }} document(id: \"{}\") {{ id }} }}",
+                trashed_in_public_folder.id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(
+        body["data"]["documents"]["items"].as_array().map(Vec::len),
+        Some(0)
+    );
+    assert!(body["data"]["document"].is_null());
+
+    let activity_response = execute_graphql(
+        State(state.clone()),
+        None,
+        Json(GraphqlRequest {
+            query: format!(
+                "{{ documentActivity(id: \"{}\") {{ deletedAt }} }}",
+                trashed_in_public_folder.id
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    assert_eq!(activity_response.status(), StatusCode::OK);
+    let activity_body: Value = serde_json::from_slice(
+        &to_bytes(activity_response.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        activity_body["errors"]
+            .as_array()
+            .is_some_and(|errors| !errors.is_empty())
+    );
+
+    // Authenticated admin and read-only viewer still see trashed documents per
+    // FR-TRASH-001; viewer still cannot restore (FR-TRASH-002).
+    let admin_backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &admin,
+    };
+    let admin_trash = admin_backend
+        .documents(DocumentsQuery {
+            filter: DocumentFilter::default(),
+            before: None,
+            limit: Some(50),
+            trashed: true,
+        })
+        .await
+        .unwrap();
+    let admin_trash_ids: std::collections::HashSet<DocumentId> =
+        admin_trash.items.iter().map(|doc| doc.id).collect();
+    assert!(admin_trash_ids.contains(&trashed_in_public_folder.id));
+    assert!(admin_trash_ids.contains(&trashed_direct_public.id));
+
+    assert_eq!(
+        document_access(&state, &viewer, &trashed_folder_summary)
+            .await
+            .unwrap(),
+        AccessLevel::Read
+    );
+    assert!(matches!(
+        restore_document_service(&state, &viewer, trashed_in_public_folder.id).await,
+        Err(ServiceError::Forbidden)
+    ));
+}
+
 // Requirement: asking for a document the caller cannot read returns the
 // same `404` as a missing document, so API responses do not reveal whether
 // an unreadable page exists.

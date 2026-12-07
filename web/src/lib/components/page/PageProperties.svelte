@@ -35,6 +35,15 @@
     '',
   )
 
+  // FR-PROP-107: type-appropriate placeholders for the new-property value field.
+  const NEW_PROPERTY_PLACEHOLDERS: Partial<Record<PropertyType, string>> = {
+    string: 'Value',
+    url: 'https://…',
+    integer: '0',
+    float: '0.0',
+    coordinates: 'lat, lng',
+  }
+
   interface Props {
     properties: PanelProperty[]
     pageCanWrite: boolean
@@ -69,7 +78,9 @@
     savePropertyValue: (key: string, value: unknown) => Promise<boolean>
     confirmRemovePageProperty: (key: string) => void
     startPropertyEdit: (key: string, focusName?: boolean) => Promise<void>
-    addPageProperty: () => Promise<void>
+    addPageProperty: (options?: {
+      suppressValidationNotice?: boolean
+    }) => Promise<void>
     /** Whether the `url` property of row `key` waits for its preview (FR-PROP-068). */
     linkPreviewPending?: (key: string) => boolean
     /**
@@ -132,7 +143,11 @@
       newPropertyValue,
       properties.map((property) => property.name),
     )
-    await addPageProperty()
+    // FR-PROP-107: when the inline error already reports the validation
+    // problem on the row, avoid emitting a duplicate error toast.
+    await addPageProperty(
+      draftProblem ? { suppressValidationNotice: true } : undefined,
+    )
     // A cleared draft means the property was added; the next name goes here.
     if (viaKeyboard && newPropertyName === '') newNameInput?.focus()
   }
@@ -580,8 +595,23 @@
                   />
                 </label>
               {:else if newPropertyType === 'list' || newPropertyType === 'dict'}
-                <span class="muted small">
-                  Add, then fill it in.
+                <!-- FR-PROP-107: compound types have no inline draft editor, so
+                     expose an explicit Add button beside the hint. -->
+                <span class="new-property-compound">
+                  <button
+                    type="button"
+                    class="secondary small new-property-add"
+                    onclick={() => {
+                      if (newPropertyName.trim() === '') {
+                        newNameInput?.focus()
+                        return
+                      }
+                      void addDraftProperty(true)
+                    }}
+                  >
+                    Add
+                  </button>
+                  <span class="muted small">then fill it in.</span>
                 </span>
               {:else if newPropertyType === 'color'}
                 <!-- Enter that saves a typed colour adds the property, as
@@ -604,7 +634,8 @@
                     ? 'date'
                     : 'text'}
                   bind:value={newPropertyValue}
-                  placeholder="value"
+                  placeholder={NEW_PROPERTY_PLACEHOLDERS[newPropertyType] ??
+                    'Value'}
                   aria-label="New property value"
                   aria-invalid={draftProblem?.field === 'value'
                     ? 'true'
