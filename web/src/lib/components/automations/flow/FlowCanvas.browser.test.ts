@@ -10,9 +10,11 @@ import {
   scheduleFromTrigger,
 } from '@/lib/models/automations'
 import {
-  addConditionToLane,
-  addNodeToLane,
+  addNode,
+  connectPorts,
   createEmptyFlowGraph,
+  spawnValueForPort,
+  tidyFlowLayout,
   updateNode,
 } from '@/lib/models/flowGraph'
 import { computeFlowLayout } from '@/lib/models/flowLayout'
@@ -202,12 +204,18 @@ function contextFor(): {
   }
 }
 
-/** Realistic Postman-style v2 graph: Cron Trigger + 2 Value Sources -> 2 atomic Conditions -> AND Gate -> Set Value. */
+/** Realistic Graph-First v3 graph (DR-0077): Cron Trigger + text/number Value Sources -> 2 atomic Conditions -> AND Gate -> Set Value. */
 function buildPostmanMultiPortGraph() {
-  let graph = createEmptyFlowGraph('geom-v2', 'rules')
+  let graph = createEmptyFlowGraph('geom-v3', 'rules')
+  const triggerNode = Object.values(graph.nodes).find(
+    (n) => n.kind === 'trigger',
+  )
+  if (!triggerNode) throw new Error('expected initial trigger')
+  const triggerId = triggerNode.id
+
   graph = updateNode(
     graph,
-    graph.lanes[0].triggerNodeId,
+    triggerId,
     (node) =>
       node.kind === 'trigger'
         ? {
@@ -225,39 +233,102 @@ function buildPostmanMultiPortGraph() {
           }
         : node,
     VALUES,
+    CATALOG,
   )
-  const c1 = addConditionToLane(graph, 0, {
-    row: {
-      kind: 'compare',
-      id: 'r1',
-      left: {
-        kind: 'ref',
-        ref: { kind: 'page_value', attrs: { doc: DOC, property: STATUS_PROP } },
-      },
-      operator: 'eq',
-      right: { kind: 'literal', valueType: 'string', value: 'Ready' },
-    },
-    values: VALUES,
-  })
-  if (!c1) throw new Error('expected condition 1')
-  const c2 = addConditionToLane(c1.graph, 0, {
-    row: {
-      kind: 'compare',
-      id: 'r2',
-      left: {
-        kind: 'ref',
-        ref: { kind: 'page_value', attrs: { doc: DOC, property: CONF_PROP } },
-      },
-      operator: 'gte',
-      right: { kind: 'literal', valueType: 'integer', value: 50 },
-    },
-    values: VALUES,
-  })
-  if (!c2) throw new Error('expected condition 2')
 
-  const setAct = addNodeToLane(c2.graph, 0, 'set', { values: VALUES })
+  const c1 = addNode(graph, 'condition', { values: VALUES, catalog: CATALOG })
+  if (!c1) throw new Error('expected condition 1')
+  graph = updateNode(
+    c1.graph,
+    c1.nodeId,
+    (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              ...n.row,
+              operator: 'eq',
+              right: { kind: 'literal', valueType: 'string', value: 'Ready' },
+            },
+          }
+        : n,
+    VALUES,
+    CATALOG,
+  )
+  const vText = spawnValueForPort(
+    graph,
+    c1.nodeId,
+    'left',
+    { kind: 'page_value', attrs: { doc: DOC, property: STATUS_PROP } },
+    undefined,
+    VALUES,
+    CATALOG,
+  )
+  if (!vText) throw new Error('expected text value source')
+  graph = vText.graph
+
+  const c2 = addNode(graph, 'condition', { values: VALUES, catalog: CATALOG })
+  if (!c2) throw new Error('expected condition 2')
+  graph = updateNode(
+    c2.graph,
+    c2.nodeId,
+    (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              ...n.row,
+              operator: 'gte',
+              right: { kind: 'literal', valueType: 'integer', value: 50 },
+            },
+          }
+        : n,
+    VALUES,
+    CATALOG,
+  )
+  const vNum = spawnValueForPort(
+    graph,
+    c2.nodeId,
+    'left',
+    { kind: 'page_value', attrs: { doc: DOC, property: CONF_PROP } },
+    undefined,
+    VALUES,
+    CATALOG,
+  )
+  if (!vNum) throw new Error('expected number value source')
+  graph = vNum.graph
+
+  const gate = addNode(graph, 'logic_gate', {
+    values: VALUES,
+    catalog: CATALOG,
+  })
+  if (!gate) throw new Error('expected logic gate')
+  graph = connectPorts(
+    gate.graph,
+    c1.nodeId,
+    'out',
+    gate.nodeId,
+    'in:0',
+    VALUES,
+    CATALOG,
+  )
+  graph = connectPorts(
+    graph,
+    c2.nodeId,
+    'out',
+    gate.nodeId,
+    'in:1',
+    VALUES,
+    CATALOG,
+  )
+
+  const setAct = addNode(graph, 'set', {
+    afterNodeId: triggerId,
+    values: VALUES,
+    catalog: CATALOG,
+  })
   if (!setAct) throw new Error('expected set action')
-  return updateNode(
+  graph = updateNode(
     setAct.graph,
     setAct.nodeId,
     (node) =>
@@ -265,17 +336,37 @@ function buildPostmanMultiPortGraph() {
         ? {
             ...node,
             target: { doc: DOC, property: SUMMARY_PROP },
-            value: {
-              kind: 'ref',
-              ref: {
-                kind: 'page_value',
-                attrs: { doc: DOC, property: STATUS_PROP },
-              },
-            },
           }
         : node,
     VALUES,
+    CATALOG,
   )
+  graph = connectPorts(
+    graph,
+    gate.nodeId,
+    'out',
+    setAct.nodeId,
+    'gate',
+    VALUES,
+    CATALOG,
+  )
+  graph = connectPorts(
+    graph,
+    vText.nodeId,
+    'out',
+    setAct.nodeId,
+    'value',
+    VALUES,
+    CATALOG,
+  )
+  graph = tidyFlowLayout(graph, VALUES, CATALOG)
+  return {
+    graph,
+    triggerId,
+    setId: setAct.nodeId,
+    textValueId: vText.nodeId,
+    numberValueId: vNum.nodeId,
+  }
 }
 
 /** Parses start `(x0, y0)` and end `(x1, y1)` points from an SVG cubic bezier `d` path. */
@@ -325,6 +416,7 @@ function defaultCanvasHandlers() {
     onselect: vi.fn(),
     onaddstep: vi.fn(),
     onaddtrigger: vi.fn(),
+    onspawnvalueforport: vi.fn(),
     oninsertstep: vi.fn(),
     onconnectports: vi.fn(),
     ondisconnectedge: vi.fn(),
@@ -345,15 +437,15 @@ afterEach(async () => {
   await page.viewport(414, 896)
 })
 
-describe('FlowCanvas v2 real Chromium geometry & UX (DR-0076)', () => {
-  // FR-AUTO-229, FR-AUTO-231: Zero "Rule 1" labels, and every multi-port SVG wire
-  // (exec, bool, data across Value, Condition, AND Gate, Action) locks within <= 1.5px.
-  it('renders zero Rule 1 labels and aligns every multi-port SVG wire & + splice button within <= 1.5px', async () => {
+describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', () => {
+  // FR-AUTO-229, FR-AUTO-231: Zero "Rule 1" labels, distinct data-type colors (text vs number),
+  // every multi-port SVG wire locked within <= 1.5px, and optical icon/text vertical alignment.
+  it('renders distinct text vs number data colors and aligns every multi-port SVG wire, + splice button, and toolbar icon within <= 1.5px', async () => {
     await page.viewport(1400, 860)
 
-    const graph = buildPostmanMultiPortGraph()
+    const { graph, triggerId, textValueId, numberValueId } =
+      buildPostmanMultiPortGraph()
     const layout = computeFlowLayout(graph, VALUES, CATALOG)
-    const triggerId = graph.lanes[0].triggerNodeId
 
     const host = createHost(1400, 820)
     const { container } = render(FlowCanvas, {
@@ -387,6 +479,80 @@ describe('FlowCanvas v2 real Chromium geometry & UX (DR-0076)', () => {
     expect(
       container.querySelectorAll('[data-category="logic_gate"]').length,
     ).toBe(1)
+
+    // 1b. Distinct computed RGB colors for `text` vs `number` Value cards and data wires
+    const textCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${textValueId}"]`,
+    )
+    const numCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${numberValueId}"]`,
+    )
+    if (!textCard || !numCard)
+      throw new Error('expected text & number Value cards')
+    expect(textCard.dataset.valueType).toBe('string')
+    expect(numCard.dataset.valueType).toBe('integer')
+    expect(getComputedStyle(textCard).borderInlineStartColor).not.toBe(
+      getComputedStyle(numCard).borderInlineStartColor,
+    )
+
+    const textEdge = container.querySelector<SVGPathElement>(
+      '.flow-edge-data[data-value-type="string"]',
+    )
+    const numEdge = container.querySelector<SVGPathElement>(
+      '.flow-edge-data[data-value-type="integer"]',
+    )
+    if (!textEdge || !numEdge)
+      throw new Error('expected string & integer data wires')
+    expect(getComputedStyle(textEdge).stroke).not.toBe(
+      getComputedStyle(numEdge).stroke,
+    )
+    expect(textEdge.getAttribute('marker-end')).toMatch(
+      /^url\(#.+-arrow-data-text\)$/,
+    )
+    expect(numEdge.getAttribute('marker-end')).toMatch(
+      /^url\(#.+-arrow-data-number\)$/,
+    )
+
+    // 1c. Strictly 1 Tidy layout button in Canvas Controls (zero duplicates)
+    expect(
+      container.querySelectorAll('button[aria-label="Tidy layout"]').length,
+    ).toBe(1)
+
+    // 1d. Real pixel vertical center alignment (<= 1.5px) for `+ Add step` & bottom bar `+ Trigger`
+    const addStepBtn =
+      container.querySelector<HTMLButtonElement>('.flow-add-step-btn')
+    if (!addStepBtn) throw new Error('expected trailing + Add step button')
+    const addStepSvg = addStepBtn.querySelector('svg')
+    const addStepText = addStepBtn.querySelector('span')
+    if (!addStepSvg || !addStepText)
+      throw new Error('expected icon + label in + Add step')
+    const addSvgRect = addStepSvg.getBoundingClientRect()
+    const addTextRect = addStepText.getBoundingClientRect()
+    expect(
+      Math.abs(
+        addSvgRect.top +
+          addSvgRect.height / 2 -
+          (addTextRect.top + addTextRect.height / 2),
+      ),
+    ).toBeLessThanOrEqual(1.5)
+
+    const triggerBarBtn = container.querySelector<HTMLButtonElement>(
+      '.flow-block-bar button[aria-label="Add Trigger"]',
+    )
+    if (!triggerBarBtn) throw new Error('expected + Trigger bar button')
+    const barSvg = triggerBarBtn.querySelector('svg')
+    const barLabel = triggerBarBtn.querySelector('span:not(.flow-tool-key)')
+    if (!barSvg || !barLabel)
+      throw new Error('expected icon + label in + Trigger button')
+    const barSvgRect = barSvg.getBoundingClientRect()
+    const barLabelRect = barLabel.getBoundingClientRect()
+    expect(
+      Math.abs(
+        barSvgRect.top +
+          barSvgRect.height / 2 -
+          (barLabelRect.top + barLabelRect.height / 2),
+      ),
+    ).toBeLessThanOrEqual(1.5)
 
     // 2. Every edge's SVG start/end X & Y matches its exact rendered named .flow-port center within <= 1.5px
     const svg = container.querySelector<SVGSVGElement>('.flow-edges-svg')
@@ -453,33 +619,31 @@ describe('FlowCanvas v2 real Chromium geometry & UX (DR-0076)', () => {
   it('aligns For-Each multi-port wires (exec, gate, list) and inner loop cards within 1.5px', async () => {
     await page.viewport(1400, 900)
 
-    let graph = buildPostmanMultiPortGraph()
-    const loop = addNodeToLane(graph, 0, 'for_each', { values: VALUES })
+    const built = buildPostmanMultiPortGraph()
+    let graph = built.graph
+    const loop = addNode(graph, 'for_each', {
+      afterNodeId: built.setId,
+      values: VALUES,
+      catalog: CATALOG,
+    })
     if (!loop) throw new Error('expected loop')
-    graph = updateNode(
+    const tableVal = spawnValueForPort(
       loop.graph,
       loop.nodeId,
-      (n) =>
-        n.kind === 'for_each'
-          ? {
-              ...n,
-              list: {
-                kind: 'ref',
-                ref: {
-                  kind: 'page_value',
-                  attrs: { doc: DOC, block: TABLE_EXPENSES },
-                },
-              },
-            }
-          : n,
+      'list',
+      { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
+      undefined,
       VALUES,
+      CATALOG,
     )
-    const inner = addNodeToLane(graph, 0, 'set', {
+    if (!tableVal) throw new Error('expected table value source')
+    const inner = addNode(tableVal.graph, 'set', {
       parentLoopId: loop.nodeId,
       values: VALUES,
+      catalog: CATALOG,
     })
     if (!inner) throw new Error('expected inner step')
-    graph = inner.graph
+    graph = tidyFlowLayout(inner.graph, VALUES, CATALOG)
 
     const layout = computeFlowLayout(graph, VALUES, CATALOG)
     const host = createHost(1400, 860)
@@ -492,7 +656,7 @@ describe('FlowCanvas v2 real Chromium geometry & UX (DR-0076)', () => {
         catalog: CATALOG,
         problemsByNode: {},
         collisionNodeIds: new Set<string>(),
-        selectedNodeId: graph.lanes[0].triggerNodeId,
+        selectedNodeId: built.triggerId,
         canEdit: true,
         ...defaultCanvasHandlers(),
       },
@@ -713,15 +877,97 @@ describe('FlowCanvas v2 real Chromium geometry & UX (DR-0076)', () => {
       container.querySelector('.flow-status-badge.neutral'),
     ).toHaveTextContent('Pick a trigger to start')
 
-    // 3. Adding an empty Condition via bottom Block Add Bar stays on canvas across inspector close
+    // 2b. DR-0077: Empty unconfigured Trigger hides `+ Add step`, strictly 1 Tidy button in DOM,
+    // and topbar buttons (`Back`, `Fullscreen`, `Cancel`, `Save automation`) align on the same vertical center!
+    expect(container.querySelectorAll('.flow-add-step-btn').length).toBe(0)
+    expect(
+      container.querySelectorAll('button[aria-label="Tidy layout"]').length,
+    ).toBe(1)
+    const topbarButtons = [
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '.flow-topbar-left > button, .flow-topbar-right > button',
+      ),
+    ]
+    expect(topbarButtons.length).toBe(4)
+    const refRect = topbarButtons[0].getBoundingClientRect()
+    const refCenterY = refRect.top + refRect.height / 2
+    for (const btn of topbarButtons) {
+      const r = btn.getBoundingClientRect()
+      expect(Math.abs(r.height - refRect.height)).toBeLessThanOrEqual(1.5)
+      expect(Math.abs(r.top + r.height / 2 - refCenterY)).toBeLessThanOrEqual(
+        1.5,
+      )
+    }
+
+    // 2c. DR-0077 regression check (P1-1): Inspector `.secondary.small` icon+text buttons
+    // keep SVG and text horizontally side-by-side AND vertically centered (never stacked vertically!)
+    const inspectorIconBtns = [
+      ...inspector.querySelectorAll<HTMLButtonElement>(
+        'button.secondary.small',
+      ),
+    ].filter((btn) => Boolean(btn.querySelector('svg')))
+    expect(inspectorIconBtns.length).toBeGreaterThanOrEqual(2)
+    for (const btn of inspectorIconBtns) {
+      const svg = btn.querySelector<SVGElement>('svg')
+      if (!svg) continue
+      const br = btn.getBoundingClientRect()
+      const sr = svg.getBoundingClientRect()
+      expect(br.height).toBeLessThanOrEqual(34)
+      expect(
+        Math.abs(sr.top + sr.height / 2 - (br.top + br.height / 2)),
+      ).toBeLessThanOrEqual(1.5)
+    }
+
+    // 3. Adding an empty Condition via bottom Block Add Bar keeps immutable ID across inspector close
     const blockBar = screen.getByRole('toolbar', { name: 'Add blocks' })
     await userEvent.click(
       within(blockBar).getByRole('button', { name: 'Add Condition' }),
     )
     await nextFrame()
-    expect(
-      container.querySelector('[data-node-id="r0:cond:0"]'),
-    ).toBeInTheDocument()
+    const condCard = container.querySelector<HTMLElement>(
+      '[data-category="condition"]',
+    )
+    if (!condCard?.dataset.nodeId) throw new Error('expected Condition card')
+    const condId = condCard.dataset.nodeId
+
+    // 3b. Real Chromium mouse click on unconnected Condition Input port opens Connect-a-Value
+    // (proving handlePortPointerDown defers pointer capture until >= 4px drag) AND stays inside canvas!
+    const condInputPort = condCard.querySelector<HTMLButtonElement>(
+      '.flow-port-in[data-port-id="left"]',
+    )
+    if (!condInputPort) throw new Error('expected Condition Input port')
+    await userEvent.click(condInputPort)
+    await nextFrame()
+    const valuePickerDialog = screen.getByRole('dialog', {
+      name: 'Connect a value',
+    })
+    expect(valuePickerDialog).toBeInTheDocument()
+    expect(valuePickerDialog.getBoundingClientRect().right).toBeLessThanOrEqual(
+      canvasSurface.getBoundingClientRect().right + 2,
+    )
+    await userEvent.keyboard('{Escape}')
+    await nextFrame()
+
+    // 3c. Fit to view frames every node strictly ABOVE the floating bottom bar and INSIDE the canvas surface
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Fit flow to view' }),
+    )
+    await nextFrame()
+    const bottomBar = container.querySelector<HTMLElement>(
+      '.flow-canvas-bottom-bar',
+    )
+    const surfaceRect = canvasSurface.getBoundingClientRect()
+    const bottomBarRect = bottomBar?.getBoundingClientRect()
+    for (const card of container.querySelectorAll<HTMLElement>(
+      '.flow-node[data-node-id]',
+    )) {
+      const cr = card.getBoundingClientRect()
+      expect(cr.left).toBeGreaterThanOrEqual(surfaceRect.left - 2)
+      expect(cr.right).toBeLessThanOrEqual(surfaceRect.right + 2)
+      if (bottomBarRect && bottomBarRect.height > 0) {
+        expect(cr.bottom).toBeLessThanOrEqual(bottomBarRect.top + 2)
+      }
+    }
 
     await userEvent.click(
       screen.getByRole('button', { name: 'Close inspector' }),
@@ -729,7 +975,7 @@ describe('FlowCanvas v2 real Chromium geometry & UX (DR-0076)', () => {
     await nextFrame()
     expect(container.querySelector('.flow-inspector')).toBeNull()
     expect(
-      container.querySelector('[data-node-id="r0:cond:0"]'),
+      container.querySelector(`[data-node-id="${condId}"]`),
     ).toBeInTheDocument()
 
     // 4. Clicking Save without completing trigger/name reveals validation summary & error badges

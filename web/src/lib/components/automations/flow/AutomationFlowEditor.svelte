@@ -1,15 +1,14 @@
 <!--
   @component
-  Postman Flows-style Visual Automation Flow Canvas Editor v2 (DR-0076,
-  FR-AUTO-229–FR-AUTO-236):
+  Graph-First Visual Automation Flow Canvas Editor (DR-0077, FR-AUTO-229–FR-AUTO-237):
   - Top bar: Back, Name, Enabled, Flow / Formula pill (+ Convert to Triggered
-    Flow for formulas), Runs offline / Runs on server pill, Tidy, Fullscreen,
-    Cancel, Save
-  - Full-bleed left-to-right pan/zoom FlowCanvas + docked desktop / slide-over
-    mobile FlowInspector with Available Data pills
-  - Calm new-automation onboarding: Trigger inspector open on mount, incomplete
-    onboarding notices suppressed via `visibleFlowProblems` until Save is
-    attempted while live semantic errors surface immediately
+    Flow for formulas), Runs offline / Runs on server pill, Collaborators,
+    Fullscreen, Cancel, Save (single Tidy button lives in bottom Canvas Controls
+    island beside Fit — zero redundant chrome!)
+  - Full-bleed non-moving Graph-First pan/zoom FlowCanvas (20px grid snap,
+    Canvas shortcuts & keycaps, pull-to-spawn Value picker, first-class Plugin
+    Queries & Calls) + docked desktop / slide-over mobile FlowInspector
+  - Calm new-automation onboarding (`visibleFlowProblems`)
   - Collapsible bottom Rhai & Diagnostics drawer
   - Live WASM validation via `analyze`, `FR-AUTO-032` error summary on failed
     save, `FR-AUTO-033` read-only view, `FR-AUTO-035` unsaved draft persistence,
@@ -44,44 +43,48 @@
     type SchedulePreview,
     type ScheduleTrigger,
   } from '@/lib/models/automations'
-  import { compileFlowToRules, compileHeaderToXml } from '@/lib/models/flowCompile'
-  import { decompileRulesToFlow } from '@/lib/models/flowDecompile'
+  import { compileFlowWithMap, compileHeaderToXml } from '@/lib/models/flowCompile'
+  import { hydrateFlowGraph } from '@/lib/models/flowDecompile'
   import {
     type AddableNodeKind,
-    actionNodeId,
-    addConditionToLane,
-    addNodeToLane,
-    addTriggerBranch,
-    addTriggerToBranch,
-    addValueSourceNode,
+    addNode,
     type ConditionOperator,
-    canConnectPorts,
+    compareNodeIds,
     connectPorts,
     convertFormulaToRules,
     disconnectEdge,
+    effectivePortSlot,
+    effectiveTransformSource,
     type FlowGraph,
     type FlowNode,
     type FlowProblem,
     type ForEachNode,
     graphProblems,
     type InsertableStep,
+    incomingBoolEdges,
     insertBridgeConditionBetween,
     insertStepOnEdge,
     type LogicGateOp,
-    laneConditionEntries,
-    loopBodyNodeId,
     mapProblemsToNodes,
     moveActionNode,
     type NodePosition,
     removeNode,
     setLogicGateOp,
     setNodePosition,
+    spawnValueForPort,
     tidyFlowLayout,
+    type TriggerNode,
     updateNode,
+    upstreamTriggerIds,
     type ValueRef,
+    valueRefCanonicalKey,
     visibleFlowProblems,
   } from '@/lib/models/flowGraph'
-  import { computeFlowLayout } from '@/lib/models/flowLayout'
+  import {
+    computeFlowLayout,
+    NODE_WIDTH,
+    snapToFlowGrid,
+  } from '@/lib/models/flowLayout'
   import { automationFromRulesDraft, type RulesDraft } from '@/lib/models/rulesDraft'
   import FlowCanvas from './FlowCanvas.svelte'
   import FlowIcon from './FlowIcon.svelte'
@@ -135,12 +138,22 @@
   const baseValues = $derived(pageExpressionValues(null))
   const catalog = $derived(pluginCatalogState.catalog)
 
+  function firstRootNodeId(g: FlowGraph): string | null {
+    const roots = Object.values(g.nodes)
+      .filter((n) => n.kind === 'trigger' || n.kind === 'formula_source')
+      .sort((a, b) => compareNodeIds(a.id, b.id))
+    if (roots[0]) return roots[0].id
+    const all = Object.keys(g.nodes).sort(compareNodeIds)
+    return all[0] ?? null
+  }
+
   // Calm new-automation onboarding: brand-new empty drafts or explicit `creating` suppress
   // incomplete notices until Save is attempted while live semantic errors still appear at once.
   const isNew = untrack(() => {
     if (creating) return true
     if (draft.name.trim() !== '') return false
     return (
+      !draft.flow &&
       draft.rules.length === 1 &&
       draft.rules[0].on.trim() === '' &&
       draft.rules[0].if.length === 0 &&
@@ -156,7 +169,7 @@
       const initialWatches = initialReport.analysis?.watches
         ? locationLabels(automationFromRulesDraft(initialDraft), initialReport.analysis.watches)
         : []
-      return decompileRulesToFlow(
+      return hydrateFlowGraph(
         initialDraft,
         pageExpressionValues(null),
         initialWatches,
@@ -165,7 +178,7 @@
     }),
   )
 
-  let selectedNodeId = $state<string | null>(untrack(() => graph.lanes[0]?.triggerNodeId ?? null))
+  let selectedNodeId = $state<string | null>(untrack(() => firstRootNodeId(graph)))
   let triedSave = $state(false)
   let savedProblems = $state<AutomationProblem[]>([])
   let diagnosticsOpen = $state(false)
@@ -224,16 +237,16 @@
   let headingEl = $state<HTMLElement | null>(null)
   let canvasRef = $state<FlowCanvas | null>(null)
 
-  const compiledDraft = $derived(compileFlowToRules($state.snapshot(graph)))
+  const compiled = $derived(compileFlowWithMap($state.snapshot(graph), baseValues, catalog))
+  const compiledDraft = $derived(compiled.draft)
   const report = $derived(analyze(compiledDraft))
   const checked = $derived(context(compiledDraft))
 
   // FR-AUTO-195 / FR-AUTO-228: keep Formula auto-watched source card live as actions change.
   const displayGraph = $derived.by<FlowGraph>(() => {
     if (graph.mode !== 'formula') return graph
-    const lane = graph.lanes[0]
-    const trig = lane ? graph.nodes[lane.triggerNodeId] : undefined
-    if (trig?.kind !== 'formula_source') return graph
+    const formulaNode = Object.values(graph.nodes).find((n) => n.kind === 'formula_source')
+    if (formulaNode?.kind !== 'formula_source') return graph
     const liveWatches = report.analysis?.watches
       ? locationLabels(automationFromRulesDraft(compiledDraft), report.analysis.watches)
       : []
@@ -241,48 +254,99 @@
       ...graph,
       nodes: {
         ...graph.nodes,
-        [trig.id]: { ...trig, watches: liveWatches },
+        [formulaNode.id]: { ...formulaNode, watches: liveWatches },
       },
     }
   })
 
   const layout = $derived(computeFlowLayout(displayGraph, baseValues, catalog))
-  const liveProblems = $derived<FlowProblem[]>([
-    ...report.problems,
-    ...graphProblems(displayGraph),
-  ])
+  function mergeUniqueProblems(
+    targetGraph: FlowGraph,
+    ruleMap: typeof compiled.ruleNodeMap,
+    graphProbs: readonly FlowProblem[],
+    wasmProbs: readonly AutomationProblem[],
+  ): FlowProblem[] {
+    const combined: FlowProblem[] = []
+    const seen = new Set<string>()
+    const resolveTargetId = (p: FlowProblem): string => {
+      if (p.nodeId && targetGraph.nodes[p.nodeId]) return p.nodeId
+      const entry = p.rule !== undefined ? ruleMap[p.rule] : undefined
+      if (!entry) return ''
+      if (p.part === 'header') return entry.triggerIds[0] ?? ''
+      if (p.part === 'action') return entry.actionIds[p.index] ?? ''
+      if (p.part === 'condition') return entry.conditionIds[p.index] ?? ''
+      return entry.triggerIds[0] ?? ''
+    }
+    const pushUnique = (p: FlowProblem) => {
+      const key = `${resolveTargetId(p)}::${p.message.trim().toLowerCase()}`
+      if (seen.has(key)) return
+      seen.add(key)
+      combined.push(p)
+    }
+    for (const p of graphProbs) pushUnique(p)
+    for (const p of wasmProbs) pushUnique(p)
+    return combined
+  }
+
+  const liveProblems = $derived(
+    mergeUniqueProblems(
+      displayGraph,
+      compiled.ruleNodeMap,
+      graphProblems(displayGraph, baseValues, catalog),
+      report.problems,
+    ),
+  )
   const displayedProblems = $derived(
     visibleFlowProblems(liveProblems, { isNew, saveAttempted: triedSave }),
   )
-  const mappedProblems = $derived(mapProblemsToNodes(displayGraph, displayedProblems))
+  const mappedProblems = $derived(
+    mapProblemsToNodes(displayGraph, displayedProblems, compiled.ruleNodeMap),
+  )
 
   const hasAnyTriggerEvent = $derived(
-    displayGraph.lanes.some((lane) =>
-      lane.triggerNodeIds.some((tid) => {
-        const n = displayGraph.nodes[tid]
-        return n?.kind === 'trigger' ? n.events.length > 0 : n?.kind === 'formula_source'
-      }),
+    Object.values(displayGraph.nodes).some((n) =>
+      n.kind === 'trigger' ? n.events.length > 0 : n.kind === 'formula_source',
     ),
   )
 
-  // FR-AUTO-198: live detection of cross-branch Set nodes targeting the same page value.
+  // FR-AUTO-198: live detection of cross-rule Set nodes targeting the same page value.
   const collisionNodeIds = $derived.by(() => {
-    const byTarget = new Map<string, Array<{ nodeId: string; laneIndex: number }>>()
-    for (const node of Object.values(graph.nodes)) {
-      if (node.kind !== 'set' || !node.target || 'item' in node.target) continue
+    const byTarget = new Map<string, Array<{ nodeId: string; ruleIndex: number }>>()
+    const recordSet = (
+      nodeId: string,
+      ruleIndex: number,
+      visited: ReadonlySet<string> = new Set(),
+    ): void => {
+      if (visited.has(nodeId)) return
+      const node = graph.nodes[nodeId]
+      if (!node) return
+      if (node.kind === 'for_each') {
+        const nextVisited = new Set(visited)
+        nextVisited.add(nodeId)
+        for (const bid of node.bodyNodeIds) {
+          if (bid !== nodeId && graph.nodes[bid]?.kind !== 'for_each') {
+            recordSet(bid, ruleIndex, nextVisited)
+          }
+        }
+        return
+      }
+      if (node.kind !== 'set' || !node.target || 'item' in node.target) return
       const key = JSON.stringify(
         Object.entries(node.target)
           .filter(([k, v]) => k !== 'of' && v !== '')
           .sort(([a], [b]) => a.localeCompare(b)),
       )
       const list = byTarget.get(key) ?? []
-      list.push({ nodeId: node.id, laneIndex: node.laneIndex })
+      list.push({ nodeId: node.id, ruleIndex })
       byTarget.set(key, list)
     }
+    compiled.ruleNodeMap.forEach((entry, ruleIndex) => {
+      for (const aid of entry.actionIds) recordSet(aid, ruleIndex)
+    })
     const collided = new Set<string>()
     for (const entries of byTarget.values()) {
-      const distinctLanes = new Set(entries.map((e) => e.laneIndex))
-      if (distinctLanes.size > 1) {
+      const distinctRules = new Set(entries.map((e) => e.ruleIndex))
+      if (distinctRules.size > 1) {
         for (const e of entries) collided.add(e.nodeId)
       }
     }
@@ -293,7 +357,7 @@
     selectedNodeId ? (displayGraph.nodes[selectedNodeId] ?? null) : null,
   )
 
-  /** Traces the list block of an enclosing For-Each loop (including through Filter Rows). */
+  /** Traces the list block of an enclosing For-Each loop (including explicit data wires & Filter Rows). */
   function forEachListBlock(loopNode: ForEachNode): string | null {
     const traceRef = (ref: ValueRef | null | undefined, seen = new Set<string>()): string | null => {
       if (!ref) return null
@@ -315,14 +379,15 @@
         seen.add(ref.nodeId)
         const tx = graph.nodes[ref.nodeId]
         if (tx?.kind === 'transform' && tx.config.kind === 'filter_rows') {
-          return traceRef(tx.config.source, seen)
+          return traceRef(effectiveTransformSource(graph, tx), seen)
         }
       }
       return null
     }
-    if (loopNode.list.kind === 'ref') return traceRef(loopNode.list.ref)
-    if (loopNode.list.kind === 'expr') {
-      return forEachListBlockXml(loopNode.list.xml)
+    const listSlot = effectivePortSlot(graph, loopNode.id, 'list', loopNode.list)
+    if (listSlot.kind === 'ref') return traceRef(listSlot.ref)
+    if (listSlot.kind === 'expr') {
+      return forEachListBlockXml(listSlot.xml)
     }
     return null
   }
@@ -338,10 +403,15 @@
   const selectedHeaderRule = $derived<ExpressionRule>({ header: true, page, now })
   const selectedBodyRule = $derived.by<ExpressionRule>(() => {
     if (!selectedNode) return { on: '', page, now }
-    const lane = graph.lanes[selectedNode.laneIndex]
-    if (!lane) return { on: '', page, now }
-    if (lane.isFormula) return { formula: true, page, now }
-    const allEvents = lane.triggerNodeIds.flatMap((tid) => {
+    if (graph.mode === 'formula') return { formula: true, page, now }
+    let triggerIds = upstreamTriggerIds(graph, selectedNode.id)
+    if (triggerIds.length === 0) {
+      const allTriggers = Object.values(graph.nodes).filter(
+        (n): n is TriggerNode => n.kind === 'trigger' && !n.parentLoopId,
+      )
+      if (allTriggers.length === 1) triggerIds = [allTriggers[0].id]
+    }
+    const allEvents = triggerIds.flatMap((tid) => {
       const trig = graph.nodes[tid]
       return trig?.kind === 'trigger' ? trig.events : []
     })
@@ -376,7 +446,7 @@
     untrack(() => publishFlowSelection(id, ids))
   })
 
-  // FR-AUTO-035: persist every draft mutation (including dragged `ui` coordinates) while unsaved.
+  // FR-AUTO-035: persist every draft mutation (including Graph-First `flow` payload) while unsaved.
   $effect(() => {
     const held = compiledDraft
     if (!canEdit) return
@@ -390,13 +460,18 @@
     else headingEl?.focus()
   })
 
-  // Escape exits fullscreen when no dialog/popover handled it.
+  // Escape exits fullscreen when no dialog/popover/canvas handler consumed it.
   $effect(() => {
     if (!expanded) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) {
-        expanded = false
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (
+        (event.target instanceof HTMLElement && event.target.closest('dialog')) ||
+        document.querySelector('dialog[open]')
+      ) {
+        return
       }
+      expanded = false
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
@@ -407,41 +482,24 @@
     graph = updateNode(graph, nodeId, updater, baseValues, catalog)
   }
 
-  function valueRefKey(ref: ValueRef): string {
-    if (ref.kind === 'clock') return `clock:${ref.which}`
-    if (ref.kind === 'page_value') {
-      const attrs = Object.entries(ref.attrs)
-        .filter(([, v]) => v !== '')
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([k, v]) => `${k}=${v}`)
-        .join('&')
-      return `val:${attrs}:${ref.of ?? ''}:${ref.column ?? ''}:${ref.field ?? ''}:${(ref.path ?? []).join('.')}`
-    }
-    return JSON.stringify(ref)
-  }
-
-  function defaultValueSourceRef(laneIndex: number): ValueRef {
-    const lane = graph.lanes[laneIndex]
+  function defaultValueSourceRef(): ValueRef {
     const used = new Set<string>()
-    if (lane) {
-      for (const vid of lane.valueSourceNodeIds) {
-        const vn = graph.nodes[vid]
-        if (vn?.kind === 'value_source' && !vn.parentLoopId) {
-          used.add(valueRefKey(vn.ref))
-        }
+    for (const node of Object.values(graph.nodes)) {
+      if (node.kind === 'value_source' && !node.parentLoopId) {
+        used.add(valueRefCanonicalKey(node.ref))
       }
     }
     const pageValues = baseValues.values.filter((v) => v.node === 'value')
     for (const pv of pageValues) {
       const candidate: ValueRef = { kind: 'page_value', attrs: { ...pv.attrs } }
-      if (!used.has(valueRefKey(candidate))) return candidate
+      if (!used.has(valueRefCanonicalKey(candidate))) return candidate
     }
     const clocks: ValueRef[] = [
       { kind: 'clock', which: 'today' },
       { kind: 'clock', which: 'now' },
     ]
     for (const clk of clocks) {
-      if (!used.has(valueRefKey(clk))) return clk
+      if (!used.has(valueRefCanonicalKey(clk))) return clk
     }
     if (pageValues[0]) {
       return { kind: 'page_value', attrs: { ...pageValues[0].attrs } }
@@ -450,16 +508,17 @@
   }
 
   function handleAddStep(
-    target: { laneIndex: number; parentLoopId?: string; afterNodeId?: string },
+    target: { parentLoopId?: string; afterNodeId?: string; pos?: NodePosition },
     kind: AddableNodeKind,
   ): void {
     if (!canEdit) return
-    const res = addNodeToLane(graph, target.laneIndex, kind, {
+    const res = addNode(graph, kind, {
       parentLoopId: target.parentLoopId,
       afterNodeId: target.afterNodeId,
+      pos: target.pos,
       values: baseValues,
       catalog,
-      ...(kind === 'value_source' ? { ref: defaultValueSourceRef(target.laneIndex) } : {}),
+      ...(kind === 'value_source' ? { ref: defaultValueSourceRef() } : {}),
     })
     if (!res) return
     graph = res.graph
@@ -467,22 +526,90 @@
     announceStatus('Block added')
   }
 
-  function handleAddTriggerBranch(): void {
+  function handleAddTrigger(): void {
     if (!canEdit) return
-    const res = addTriggerBranch(graph, baseValues)
+    const res = addNode(graph, 'trigger', { values: baseValues, catalog })
     if (!res) return
     graph = res.graph
-    selectedNodeId = res.triggerNodeId
-    announceStatus('Trigger branch added')
+    selectedNodeId = res.nodeId
+    announceStatus('Trigger added')
   }
 
-  function handleAddSharedTrigger(laneIndex: number): void {
+  function handleAddSharedTrigger(existingTriggerId: string): void {
     if (!canEdit) return
-    const res = addTriggerToBranch(graph, laneIndex, { values: baseValues, catalog })
+    const existing = graph.nodes[existingTriggerId]
+    if (existing?.kind !== 'trigger') return
+    const preferred = snapToFlowGrid({ x: existing.pos.x, y: existing.pos.y + 140 })
+    const res = addNode(graph, 'trigger', {
+      pos: preferred,
+      values: baseValues,
+      catalog,
+    })
     if (!res) return
-    graph = res.graph
-    selectedNodeId = res.triggerNodeId
+    let next = res.graph
+    const outgoingExec = graph.edges.filter(
+      (e) => e.kind === 'exec' && e.fromNodeId === existingTriggerId,
+    )
+    for (const edge of outgoingExec) {
+      next = connectPorts(
+        next,
+        res.nodeId,
+        'exec',
+        edge.toNodeId,
+        edge.toPortId,
+        baseValues,
+        catalog,
+      )
+    }
+    graph = next
+    selectedNodeId = res.nodeId
     announceStatus('Converging trigger added')
+  }
+
+  function handleSplitTrigger(triggerNodeId: string): void {
+    if (!canEdit) return
+    const outgoingExec = graph.edges.filter(
+      (e) => e.kind === 'exec' && e.fromNodeId === triggerNodeId,
+    )
+    let next = graph
+    for (const edge of outgoingExec) {
+      if (upstreamTriggerIds(next, edge.toNodeId).length > 1) {
+        next = disconnectEdge(next, edge.id)
+      }
+    }
+    if (next === graph) return
+    graph = next
+    announceStatus('Trigger split into its own branch')
+  }
+
+  function handleSpawnValueForPort(
+    targetNodeId: string,
+    targetPortId: string,
+    ref: ValueRef,
+    dropPos?: NodePosition,
+  ): boolean {
+    if (!canEdit) return false
+    const res = spawnValueForPort(
+      graph,
+      targetNodeId,
+      targetPortId,
+      ref,
+      dropPos,
+      baseValues,
+      catalog,
+    )
+    if (!res) return false
+    graph = res.graph
+    announceStatus('Value block connected')
+    return true
+  }
+
+  function handleRequestValueForPort(
+    targetNodeId: string,
+    targetPortId: string,
+    anchor?: HTMLElement,
+  ): void {
+    canvasRef?.openValuePickerForPort(targetNodeId, targetPortId, anchor ?? null)
   }
 
   function handleInsertStep(edgeId: string, step: InsertableStep): void {
@@ -496,14 +623,24 @@
 
   function handleInsertBridge(
     fromNodeId: string,
+    fromPortId: string,
     toNodeId: string,
+    toPortId: string,
     operator: ConditionOperator,
   ): void {
     if (!canEdit) return
-    const res = insertBridgeConditionBetween(graph, fromNodeId, toNodeId, operator, {
-      values: baseValues,
-      catalog,
-    })
+    const res = insertBridgeConditionBetween(
+      graph,
+      fromNodeId,
+      fromPortId,
+      toNodeId,
+      toPortId,
+      operator,
+      {
+        values: baseValues,
+        catalog,
+      },
+    )
     if (!res) return
     graph = res.graph
     selectedNodeId = res.nodeId
@@ -528,9 +665,6 @@
     )
     if (next === graph) return
     graph = next
-    if (selectedNodeId && !graph.nodes[selectedNodeId]) {
-      selectedNodeId = graph.nodes[toNodeId] ? toNodeId : (graph.lanes[0]?.triggerNodeId ?? null)
-    }
   }
 
   function handleDisconnectEdge(edgeId: string): void {
@@ -538,57 +672,20 @@
     const next = disconnectEdge(graph, edgeId, baseValues, catalog)
     if (next === graph) return
     graph = next
-    if (selectedNodeId && !graph.nodes[selectedNodeId]) {
-      selectedNodeId = graph.lanes[0]?.triggerNodeId ?? null
-    }
     announceStatus('Wire disconnected')
   }
 
+  // DR-0077: rebinding a ValueSourceNode updates its ref in-place — immutable ID,
+  // exact pos, and all existing outgoing wires remain intact!
   function handleRebindValueSource(nodeId: string, ref: ValueRef): void {
     if (!canEdit) return
-    const existing = graph.nodes[nodeId]
-    if (existing?.kind !== 'value_source') return
-    const outgoing = graph.edges.filter(
-      (e) => e.kind === 'data' && e.fromNodeId === nodeId,
-    )
-    const created = addValueSourceNode(graph, existing.laneIndex, ref, {
-      parentLoopId: existing.parentLoopId,
-      values: baseValues,
+    graph = updateNode(
+      graph,
+      nodeId,
+      (n) => (n.kind === 'value_source' ? { ...n, ref } : n),
+      baseValues,
       catalog,
-    })
-    if (!created) return
-    let next = created.graph
-    const newId = created.nodeId
-    let allRewired = true
-    for (const edge of outgoing) {
-      const check = canConnectPorts(
-        next,
-        newId,
-        'out',
-        edge.toNodeId,
-        edge.toPortId,
-        baseValues,
-        catalog,
-      )
-      if (check.ok) {
-        next = connectPorts(
-          next,
-          newId,
-          'out',
-          edge.toNodeId,
-          edge.toPortId,
-          baseValues,
-          catalog,
-        )
-      } else {
-        allRewired = false
-      }
-    }
-    if (newId !== nodeId && allRewired && next.nodes[nodeId]) {
-      next = removeNode(next, nodeId, baseValues, catalog)
-    }
-    graph = next
-    selectedNodeId = next.nodes[newId] ? newId : (selectedNodeId ?? null)
+    )
   }
 
   function handleSetGateOp(nodeId: string, op: LogicGateOp): void {
@@ -597,44 +694,50 @@
     announceStatus(`Logic gate switched to ${op.toUpperCase()}`)
   }
 
-  function handleAddConditionToBranch(laneIndex: number, gateNodeId?: string): void {
+  function handleAddConditionToGate(gateNodeId: string): void {
     if (!canEdit) return
-    if (gateNodeId && graph.nodes[gateNodeId]?.kind === 'logic_gate') {
-      const created = addConditionToLane(graph, laneIndex, {
-        autoGate: false,
-        values: baseValues,
-        catalog,
-      })
-      if (!created) return
-      const gateNode = created.graph.nodes[gateNodeId]
-      const targetPort =
-        gateNode?.kind === 'logic_gate' && gateNode.op === 'not' ? 'in:0' : 'in:add'
-      graph = connectPorts(
-        created.graph,
-        created.nodeId,
-        'out',
-        gateNodeId,
-        targetPort,
-        baseValues,
-        catalog,
-      )
-      selectedNodeId = created.nodeId
-      announceStatus('Condition added and connected')
-      return
-    }
-    const created = addConditionToLane(graph, laneIndex, {
+    const gate = graph.nodes[gateNodeId]
+    if (gate?.kind !== 'logic_gate') return
+    const preferred = snapToFlowGrid({
+      x: gate.pos.x - NODE_WIDTH - 80,
+      y: gate.pos.y,
+    })
+    const created = addNode(graph, 'condition', {
+      pos: preferred,
       values: baseValues,
       catalog,
     })
     if (!created) return
-    graph = created.graph
+    const occupied = new Set(incomingBoolEdges(created.graph, gateNodeId).map((e) => e.toPortId))
+    let targetPort = 'in:add'
+    if (gate.op === 'not') {
+      targetPort = 'in:0'
+    } else {
+      for (let i = 0; i < Math.max(2, gate.inputCount); i += 1) {
+        if (!occupied.has(`in:${i}`)) {
+          targetPort = `in:${i}`
+          break
+        }
+      }
+    }
+    graph = connectPorts(
+      created.graph,
+      created.nodeId,
+      'out',
+      gateNodeId,
+      targetPort,
+      baseValues,
+      catalog,
+    )
     selectedNodeId = created.nodeId
-    announceStatus('Condition added')
+    announceStatus('Condition added and connected')
   }
 
   function handleRemoveNode(nodeId: string): void {
     if (!canEdit) return
-    graph = removeNode(graph, nodeId, baseValues, catalog)
+    const next = removeNode(graph, nodeId, baseValues, catalog)
+    if (next === graph) return
+    graph = next
     if (selectedNodeId === nodeId || (selectedNodeId && !graph.nodes[selectedNodeId])) {
       selectedNodeId = null
     }
@@ -643,31 +746,9 @@
 
   function handleMoveAction(nodeId: string, direction: -1 | 1): void {
     if (!canEdit) return
-    const existing = graph.nodes[nodeId]
-    if (!existing) return
-    let nextSelectedId = selectedNodeId
-    if (selectedNodeId === nodeId) {
-      const nextOrder = existing.orderIndex + direction
-      if (existing.parentLoopId) {
-        const parent = graph.nodes[existing.parentLoopId]
-        if (
-          parent?.kind === 'for_each' &&
-          nextOrder >= 0 &&
-          nextOrder < parent.bodyNodeIds.length
-        ) {
-          nextSelectedId = loopBodyNodeId(existing.laneIndex, parent.orderIndex, nextOrder)
-        }
-      } else {
-        const lane = graph.lanes[existing.laneIndex]
-        if (lane && nextOrder >= 0 && nextOrder < lane.actionNodeIds.length) {
-          nextSelectedId = actionNodeId(existing.laneIndex, nextOrder)
-        }
-      }
-    }
-    graph = moveActionNode(graph, nodeId, direction, baseValues)
-    if (nextSelectedId && graph.nodes[nextSelectedId]) {
-      selectedNodeId = nextSelectedId
-    }
+    const next = moveActionNode(graph, nodeId, direction)
+    if (next === graph) return
+    graph = next
     announceStatus(direction < 0 ? 'Step moved earlier' : 'Step moved later')
   }
 
@@ -679,11 +760,7 @@
   function handleTidy(): void {
     if (!canEdit) return
     handleStopFollowing()
-    graph = tidyFlowLayout(graph)
-    void tick().then(() => {
-      canvasRef?.fitToView()
-      announceStatus('Flow layout tidied')
-    })
+    graph = tidyFlowLayout(graph, baseValues, catalog)
   }
 
   function handlePickCollaborator(person: PresenceUser): void {
@@ -724,8 +801,8 @@
 
   function handleConvertFormula(): void {
     if (!canEdit || graph.mode !== 'formula') return
-    graph = convertFormulaToRules(graph, baseValues)
-    selectedNodeId = graph.lanes[0]?.triggerNodeId ?? null
+    graph = convertFormulaToRules(graph)
+    selectedNodeId = firstRootNodeId(graph)
     announceStatus('Converted formula to triggered flow')
   }
 
@@ -734,19 +811,14 @@
       selectedNodeId = problem.nodeId
       return
     }
-    const lane = problem.rule !== undefined ? graph.lanes[problem.rule] : undefined
-    if (!lane) return
+    const entry = problem.rule !== undefined ? compiled.ruleNodeMap[problem.rule] : undefined
+    if (!entry) return
     if (problem.part === 'condition') {
-      const entries = laneConditionEntries(graph, lane)
-      selectedNodeId =
-        entries[problem.index] ??
-        lane.conditionNodeIds[problem.index] ??
-        lane.logicGateNodeIds[0] ??
-        lane.triggerNodeId
+      selectedNodeId = entry.conditionIds[problem.index] ?? entry.conditionIds[0] ?? entry.triggerIds[0] ?? null
     } else if (problem.part === 'action') {
-      selectedNodeId = lane.actionNodeIds[problem.index] ?? lane.triggerNodeId
+      selectedNodeId = entry.actionIds[problem.index] ?? entry.triggerIds[0] ?? null
     } else {
-      selectedNodeId = lane.triggerNodeId
+      selectedNodeId = entry.triggerIds[0] ?? null
     }
   }
 
@@ -755,8 +827,17 @@
     if (!canEdit) return
     triedSave = true
     const graphSnapshot = $state.snapshot(graph)
-    const snapshot = compileFlowToRules(graphSnapshot)
-    savedProblems = [...analyze(snapshot).problems, ...graphProblems(graphSnapshot)]
+    const { draft: snapshot, ruleNodeMap: snapshotMap } = compileFlowWithMap(
+      graphSnapshot,
+      baseValues,
+      catalog,
+    )
+    savedProblems = mergeUniqueProblems(
+      graphSnapshot,
+      snapshotMap,
+      graphProblems(graphSnapshot, baseValues, catalog),
+      analyze(snapshot).problems,
+    )
     if (snapshot.name.trim() !== '' && savedProblems.length === 0 && onsave(snapshot)) return
     await tick()
     summary?.focus()
@@ -783,7 +864,7 @@
     {/if}
   </h1>
 
-  <!-- Top bar -->
+  <!-- Top bar (uniform 28px centered buttons; single Tidy button lives in bottom Canvas Controls island) -->
   <header class="flow-topbar">
     <div class="flow-topbar-left">
       <button
@@ -835,7 +916,7 @@
           class="secondary small"
           onclick={handleConvertFormula}
         >
-          Convert to Triggered Flow
+          <span>Convert to Triggered Flow</span>
         </button>
       {/if}
 
@@ -878,22 +959,9 @@
         </div>
       {/if}
 
-      {#if canEdit}
-        <button
-          type="button"
-          class="secondary small"
-          aria-label="Tidy layout"
-          title="Reset manual node positions and auto-layout"
-          onclick={handleTidy}
-        >
-          <FlowIcon name="tidy" size={13} />
-          <span>Tidy</span>
-        </button>
-      {/if}
-
       <button
         type="button"
-        class="secondary small"
+        class="secondary small flow-topbar-icon-btn"
         aria-label={expanded ? 'Exit fullscreen' : 'Fullscreen'}
         aria-pressed={expanded ? 'true' : 'false'}
         title={expanded ? 'Exit fullscreen' : 'Fullscreen'}
@@ -903,11 +971,11 @@
       </button>
 
       <button type="button" class="secondary small" onclick={handleCancel}>
-        {canEdit ? 'Cancel' : 'Back to the list'}
+        <span>{canEdit ? 'Cancel' : 'Back to the list'}</span>
       </button>
 
       {#if canEdit}
-        <button type="submit" class="small">Save automation</button>
+        <button type="submit" class="small"><span>Save automation</span></button>
       {/if}
     </div>
   </header>
@@ -972,7 +1040,8 @@
       {followed}
       onselect={(id) => (selectedNodeId = id)}
       onaddstep={handleAddStep}
-      onaddtrigger={handleAddTriggerBranch}
+      onaddtrigger={handleAddTrigger}
+      onspawnvalueforport={handleSpawnValueForPort}
       oninsertstep={handleInsertStep}
       oninsertbridge={handleInsertBridge}
       onconnectports={handleConnectPorts}
@@ -1003,9 +1072,13 @@
       onrebindvalue={handleRebindValueSource}
       onsetgateop={handleSetGateOp}
       onconnectports={handleConnectPorts}
+      onspawnvalueforport={(targetId, portId, ref) =>
+        handleSpawnValueForPort(targetId, portId, ref)}
+      onrequestvalue={handleRequestValueForPort}
       ondisconnectedge={handleDisconnectEdge}
-      onaddconditiontobranch={handleAddConditionToBranch}
+      onaddconditiontogate={handleAddConditionToGate}
       onaddsharedtrigger={handleAddSharedTrigger}
+      onsplittrigger={handleSplitTrigger}
       onselectnode={(id) => (selectedNodeId = id)}
       onconvertformula={graph.mode === 'formula' ? handleConvertFormula : undefined}
       onclose={() => (selectedNodeId = null)}

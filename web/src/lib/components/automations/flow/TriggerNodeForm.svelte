@@ -156,7 +156,7 @@
 
   {#if hasPluginCall}
     <p class="muted small" style="margin: 0;">
-      This branch calls a plugin, so only scheduled triggers are allowed (FR-AUTO-133).
+      This branch calls a plugin, so only scheduled triggers are allowed.
     </p>
   {/if}
 

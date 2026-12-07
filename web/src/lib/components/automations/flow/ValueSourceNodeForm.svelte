@@ -72,7 +72,7 @@
   const compatibleTargets = $derived.by(() => {
     const targets: Array<{ key: string; nodeId: string; portId: string; label: string }> = []
     for (const candidate of Object.values(graph.nodes)) {
-      if (candidate.id === node.id || candidate.laneIndex !== node.laneIndex) continue
+      if (candidate.id === node.id) continue
       const ports = computeNodePorts(candidate, graph, values, catalog).filter(
         (p) => p.side === 'in' && p.kind === 'data',
       )
@@ -172,7 +172,7 @@
               <span>{target ? nodeSummary(target, values, graph) : edge.toNodeId}</span>
               <span class="flow-type-badge">{edge.toPortId}</span>
             </button>
-            {#if !disabled && edge.disconnectable && ondisconnect}
+            {#if !disabled && ondisconnect}
               <button
                 type="button"
                 class="flow-node-action-btn danger"

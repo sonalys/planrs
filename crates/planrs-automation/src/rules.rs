@@ -1825,6 +1825,33 @@ pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
             }
         }
     }
+    fn rewrite_flow_value(val: &mut Value, ids: &BTreeMap<String, String>) {
+        match val {
+            Value::String(text) => {
+                if text.starts_with("<expression ") {
+                    *text = moved_document(text, ids);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    rewrite_flow_value(item, ids);
+                }
+            }
+            Value::Object(map) => {
+                for key in ["doc", "row"] {
+                    if let Some(Value::String(id)) = map.get_mut(key)
+                        && let Some(to) = ids.get(id.as_str())
+                    {
+                        to.clone_into(id);
+                    }
+                }
+                for child in map.values_mut() {
+                    rewrite_flow_value(child, ids);
+                }
+            }
+            _ => {}
+        }
+    }
     let mut stored = stored.clone();
     if !crate::model::has_rules(&stored) || crate::parse(&stored).is_err() {
         return stored;
@@ -1848,6 +1875,9 @@ pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
                 actions(then, ids);
             }
         }
+    }
+    if let Some(flow) = stored.get_mut(crate::model::FLOW_FIELD) {
+        rewrite_flow_value(flow, ids);
     }
     stored
 }

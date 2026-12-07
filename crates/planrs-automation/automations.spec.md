@@ -1723,8 +1723,10 @@ then they stand as written.
   builder and conditional If/Else value builder, and providing a per-field
   Expression escape hatch alongside a collapsible read-only Rhai listing and
   diagnostics drawer.
-- **FR-AUTO-231** (DR-0076) When a member drags blocks on the flow canvas,
-  the system shall persist optional bounded node coordinates beside the
+- **FR-AUTO-231** (DR-0076, DR-0077) When a member drags blocks on the flow
+  canvas, the system shall magnetically snap dragged blocks to the 20px
+  canvas dot grid matching `CanvasBlock` (with `Alt` bypassing snap for
+  freeform placement), persist optional bounded node coordinates beside the
   stored shape-2 rules (finite coordinates within `[-100000, 100000]`,
   non-empty keys up to 128 UTF-8 bytes, at most 256 nodes), ignore those
   coordinates during checking, analysis, listing, and execution
@@ -1733,32 +1735,49 @@ then they stand as written.
   as written by a newer app, fall back to deterministic topological
   left-to-right layered DAG auto-layout (aligning far-left Value Source
   blocks, atomic Conditions, Logic Gates, Transforms, and Actions with exact
-  port coordinates) for unpositioned nodes, and provide a Tidy action that
-  clears manual coordinates.
-- **FR-AUTO-232** (DR-0076) When saving or opening a shape-2 automation on
-  the flow canvas, the system shall compile structured blocks (including
-  exclusive and converging multi-trigger headers, far-left Value Source
-  blocks, atomic Conditions, nested `AND`/`OR`/`NOT` Logic Gate trees,
-  Filter Rows, column aggregations, math/clamp, date and text transforms,
-  For-Each loops, Set/Template/If-Else/Clear/Append writes, and Plugin
-  Calls) to canonical `<expression v="1">` documents and decompile stored
-  shape-2 rules back into visual blocks (reconstructing converging Triggers,
-  deduplicated far-left Value Source blocks, atomic Conditions, and Logic
-  Gate trees) while preserving any unrecognized hand-written Rhai losslessly
-  in Expression mode.
-- **FR-AUTO-233** (DR-0076) When a member selects a node on the flow
+  port coordinates) for unpositioned nodes, preserve every existing block's
+  canvas coordinates when adding blocks or connecting, disconnecting, or
+  splicing wires (placing newly added blocks cleanly without overlapping
+  existing cards), and provide a Tidy action that re-applies deterministic
+  20px-grid auto-layout on demand.
+- **FR-AUTO-232** (DR-0076, DR-0077) When saving or opening a shape-2
+  automation on the flow canvas, the system shall compile the explicit visual
+  flow graph one-way into canonical `<expression v="1">` shape-2 rules
+  (covering exclusive and converging multi-trigger headers, fan-out branches,
+  spliced actions, far-left Value Source blocks, atomic Conditions, nested
+  `AND`/`OR`/`NOT` Logic Gate trees, Filter Rows, column aggregations,
+  math/clamp, date and text transforms, Plugin Query data blocks with typed
+  argument ports and record field extraction per `FR-AUTO-130`–`138`,
+  For-Each loops, Set/Template/If-Else/Clear/Append writes, Plugin Call
+  commands, and Formulas) and perform a one-time import into explicit nodes
+  and edges when opening a legacy shape-2 automation that has no persisted
+  `flow` graph, preserving any unrecognized hand-written Rhai losslessly in
+  Expression mode.
+- **FR-AUTO-233** (DR-0076, DR-0077) When a member selects a node on the flow
   canvas, the system shall open a slide-over inspector pairing the node's
   structured configuration with a searchable Available Data drawer of
-  reachable upstream and page values (each displaying its type), highlight
-  type-compatible pills for the active input, and insert a pill on click or
-  drag-and-drop as well as offering the full page value tree.
-- **FR-AUTO-234** (DR-0076) The flow canvas shall remain fully operable by
-  keyboard and assistive technology with no drag-only controls (roving
-  focus in topological order, keyboard action reordering, click-to-insert
-  data pills, keyboard-accessible port wiring and wire splicing, calm
-  new-flow onboarding opening the Trigger inspector with incomplete notices
-  deferred until Save is attempted while live semantic errors surface
-  immediately, live per-node validation badges, read-only inspection per
+  reachable upstream and page values (each displaying its type) for
+  data-binding nodes (omitting Available Data on Condition cards, whose
+  inputs are wired from Value blocks on the canvas or spawned by pulling out
+  from or clicking the Condition's input port into a searchable Connect a
+  Value popover), highlight type-compatible pills for the active input, and
+  insert a pill on click or drag-and-drop as well as offering the full page
+  value tree.
+- **FR-AUTO-234** (DR-0076, DR-0077) The flow canvas shall remain fully
+  operable by keyboard and assistive technology with no drag-only controls
+  (roving focus in topological order, Canvas-aligned single-key keyboard
+  shortcuts with corner keycap badges mirroring `FR-CANVAS-169` for adding
+  blocks `1`–`8`, Fit `F`, Tidy `T`, Zoom `+`/`-`/`0`, `Space`-pan, and
+  `Delete`/`Backspace` removal when focus is outside text inputs, keyboard
+  action reordering, click-to-insert data pills, keyboard-accessible port
+  wiring, input-port Value block spawning, and wire splicing, calm new-flow
+  onboarding opening the Trigger inspector with incomplete notices deferred
+  until Save is attempted and omitting the trailing Add step control while a
+  branch contains only an empty unconfigured Trigger card while live semantic
+  errors surface immediately, live per-node validation badges, distinct
+  WCAG-verified color-coding per data type paired with explicit type labels
+  across Value cards, ports, wires, and arrowheads, uniform vertical
+  alignment across topbar and toolbar icons/labels, read-only inspection per
   `FR-AUTO-033`, unsaved draft retention per `FR-AUTO-035`, and light, dark,
   forced-colors, and reduced-motion styling).
 - **FR-AUTO-235** (DR-0076) While a member views or edits an automation on
@@ -1775,17 +1794,33 @@ then they stand as written.
   clear local flow awareness when leaving, closing, or switching
   automations (including for read-only viewers per `FR-AUTO-033` without
   mutating the automation).
-- **FR-AUTO-236** (DR-0076) When a member inserts a function, operator,
-  transform, or logic gate on a wire between two connected blocks on the flow
-  canvas, the system shall offer only steps whose input accepts the upstream
-  block's output type and whose resulting output type is compatible with the
-  downstream port (splicing the chosen step cleanly between both blocks
-  without breaking wires); when two or more Trigger blocks converge onto a
-  shared branch, the system shall withhold and refuse trigger-specific
-  outputs (`old`, `added`, `removed`, `edited`, `old(item.*)`) across data
-  pills, port connections, and live node diagnostics while independent
-  single-trigger branches in the same automation each retain full access to
-  their own trigger's outputs.
+- **FR-AUTO-236** (DR-0076, DR-0077) When a member inserts a function,
+  operator, transform, action, or logic gate on a wire between two connected
+  blocks on the flow canvas, the system shall offer only steps whose input
+  accepts the upstream block's output type and whose resulting output type is
+  compatible with the downstream port (splicing the chosen step strictly on
+  that one wire `A -> New -> B` without moving existing cards or altering any
+  other card's edges); when two or more Trigger blocks reach a block via
+  explicit execution edges, the system shall withhold and refuse
+  trigger-specific outputs (`old`, `added`, `removed`, `edited`,
+  `old(item.*)`) across data pills, port connections, and live node
+  diagnostics while blocks reached by a single Trigger retain full access to
+  that trigger's outputs.
+- **FR-AUTO-237** (DR-0077) When a member authors an automation on the visual
+  flow canvas, the system shall maintain an explicit graph of immutable
+  stable node IDs (each carrying its own canvas coordinates and node
+  configuration) and explicit port-to-port edges (`exec`, `bool`, `data`) as
+  the authoring source of truth, persist that bounded graph in
+  `StoredRules.flow` (schema `v: 1`, at most 256 nodes, 512 edges, 256 KiB
+  serialized JSON, finite coordinates in `[-100000, 100000]`, non-empty keys
+  up to 128 UTF-8 bytes without NUL, refusing unknown fields or unknown
+  versions as `Newer` and out-of-bounds payloads as `Damaged`), compile
+  executable shape-2 `rules` one-way from the graph relations, ignore `flow`
+  during checking, analysis, listing, and execution (`FR-AUTO-043`), rewrite
+  page and row UUIDs inside `flow` when duplicating a page (`FR-AUTO-129`),
+  and preserve unconnected draft blocks and custom graph topologies
+  losslessly across save and reload without mutating unrelated cards or
+  edges during editing.
 
 ### Plugins (DR-0073, proof of concept)
 
@@ -2421,69 +2456,82 @@ by their installation's alias.
   (the field's ProseMirror JSON to the document and back, through a
   Tiptap editor, with the positions the Rust spike computes), which E3
   deletes.
-- `FR-AUTO-229`–`FR-AUTO-236` (DR-0076) — `rules_ui_layout_is_bounded_and_ignored_by_check_and_run`
+- `FR-AUTO-229`–`FR-AUTO-237` (DR-0076, DR-0077) — `rules_ui_layout_is_bounded_and_ignored_by_check_and_run`,
+  `rules_flow_graph_is_bounded_rewritten_and_ignored_by_check_and_run`,
   and `rules_call_action_checks_plugin_command_and_binds_answer`
-  in `crates/planrs-automation/src/lib.rs` (bounded `ui` validation,
-  unknown subfield refused as `Newer`, out-of-bounds/empty/overlong/excess
-  refused as `Damaged`, identical analysis/listing/run with or without
-  `ui`, preserved by `rewrite_ids`; shape-2 `RuleAction::Call` checking
+  in `crates/planrs-automation/src/lib.rs` (bounded `ui` and `flow`
+  validation, unknown version/subfield refused as `Newer`, out-of-bounds/
+  empty/overlong/excess/oversize refused as `Damaged`, identical analysis/
+  listing/run with or without `ui`/`flow`, `doc`/`row` UUIDs inside `flow`
+  rewritten by `rewrite_ids`; shape-2 `RuleAction::Call` checking
   plugin commands with call-action scope, binding `as` per rule, and
   lenient `analyze_stored`); `web/src/lib/models/flowGraph.test.ts`
-  (type-filtered operators excluding `is_empty`/`is_set` from non-emptyable
-  types, math/`clamp`/string/aggregation catalogs, deduplicated far-left
-  `ValueSourceNode` materialization, atomic `ConditionNode` and auto-gated
-  `AND`/`OR`/`NOT` `LogicGateNode` mutations, `canConnectPorts`/`connectPorts`/
-  `disconnectEdge` port wiring & cycle checks, `FR-AUTO-236` bidirectional
-  type-constrained `insertableStepsBetween`/`insertableStepsForTypes`/
-  `insertStepOnEdge` across string/integer/table/boolean wires, exclusive vs
-  shared multi-trigger branch method gating, read-only `removed` loops,
-  topological left-to-right layered DAG layout with 0px port drift, loop
-  container sizing, bezier paths, `graphProblems` completeness checks, and
-  problem mapping);
-  `web/src/lib/models/flowRoundTrip.test.ts` (real Rust WASM canonical XML
-  and `analyzeAutomation` round-trips for the live Cron example into Value
-  Source + atomic Condition + Match All `AND` gate + Set Value with
-  preserved `ui` coords, nested boolean trees `(A && B) || C` / `!(A || B)` /
-  `!(A)`, spliced bidirectional `string_op`/`math`/`clamp` transforms,
-  converging shared multi-trigger branches and independent exclusive
+  (Graph-First explicit nodes & edges with immutable IDs, 0px movement and
+  0 unrelated edge changes on add/connect/disconnect/splice, type-filtered
+  operators excluding `is_empty`/`is_set` from non-emptyable types,
+  math/`clamp`/string/aggregation/Plugin Query catalogs, `spawnValueForPort`,
+  atomic `ConditionNode` and `AND`/`OR`/`NOT` `LogicGateNode` wiring,
+  `canConnectPorts`/`connectPorts`/`disconnectEdge` cycle & port checks,
+  `FR-AUTO-236` bidirectional type-constrained `insertableStepsBetween`/
+  `insertableStepsForTypes`/`insertStepOnEdge` across exec/bool/data/plugin-
+  query wires, exclusive vs shared multi-trigger reachability gating,
+  read-only `removed` loops, 20px `FLOW_GRID_SIZE` snapping & non-overlapping
+  layout with 0px port drift, loop container sizing, bezier paths,
+  `graphProblems` completeness checks, and `ruleNodeMap` problem mapping);
+  `web/src/lib/models/flowRoundTrip.test.ts` (real Rust WASM canonical XML,
+  one-way `compileFlowToRules`, lossless `StoredRules.flow` persistence via
+  `WasmCrdtDocument` preserving unconnected draft blocks, spliced `Trigger ->
+  Action` topologies, and custom fan-out without code-to-graph reconstruction,
+  one-time legacy shape-2 import, Cron + Value Source + atomic Condition +
+  Match All `AND` gate + Set Value, nested boolean trees `(A && B) || C` /
+  `!(A || B)` / `!(A)`, spliced bidirectional `string_op`/`math`/`clamp`
+  transforms, converging shared multi-trigger and independent exclusive
   branches, calm new-flow `visibleFlowProblems` onboarding, value/column/
   dict/schedule triggers, Filter Rows + all 16 column aggregations, For-Each,
-  Templates, If/Else Value, Clear `()`, scheduled Plugin Calls with `as`
-  bindings, Formula mode, lossless multi-statement Rhai fallback, incomplete
-  transform guards, and persisted `ui` + Tidy);
+  Templates, If/Else Value, Clear `()`, scheduled Plugin Queries with typed
+  argument ports & record field extraction + Plugin Calls with `as` bindings,
+  Formula mode, lossless multi-statement Rhai fallback, and Tidy);
   `web/src/lib/components/automations/flow/FlowCanvas.test.ts` (palette
-  context filtering, zero `Rule 1`/`Rule 2`/`+ Add rule` chrome, `removed()`
-  read-only loop badge, roving-tabindex spatial arrow navigation, interactive
-  port wiring & rejection notices, bidirectional `+` wire splicing, Zoom/Tidy
-  toolbar, node drag `ui` persistence, and `FR-AUTO-235` remote pointers,
+  context filtering + Plugins group, zero `Rule 1`/`Rule 2`/`+ Add rule`
+  chrome, empty Trigger hiding `+ Add step`, `removed()` read-only loop badge,
+  roving-tabindex spatial arrow navigation, Canvas single-key shortcuts
+  `1`–`8`/`F`/`T`/`+`/`-`/`0`/`Delete` & corner `.flow-tool-key` keycaps,
+  interactive port wiring, input-port pull-to-spawn `Connect a value` popover,
+  bidirectional `+` wire splicing, 20px magnetic grid snap with `Alt` bypass,
+  single non-redundant `Tidy` control, and `FR-AUTO-235` remote pointers,
   selection rings, local pointer/view publishing, and unfollow on manual
   pan/zoom/arrow navigation);
   `web/src/lib/components/automations/flow/FlowCanvas.browser.test.ts` (real
-  Chromium verification of `<= 1.5px` multi-port wire alignment across Value
-  Source, Condition, Logic Gate, and Loop blocks, zero `Rule 1` chrome, zero
-  accidental text selection during pointer drag, and calm new-flow onboarding);
+  Chromium verification of `<= 1.5px` multi-port wire & `+` splice alignment,
+  `<= 1.5px` pixel vertical center alignment across topbar buttons, inspector
+  `.secondary.small` icon buttons, `+ Add step`, and bottom Block Add Bar icons+labels, distinct computed RGB colors
+  between `text` and `number` Value cards & wires with per-type SVG markers,
+  empty Trigger hiding `+ Add step`, strictly 1 `Tidy layout` button, zero
+  `Rule 1` chrome, zero accidental text selection during pointer drag, and
+  calm new-flow onboarding);
   `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
-  (WASM-checked save, Data Pill click-to-insert into `TemplatePillInput`,
-  If/Else value, collapsible Rhai & Diagnostics drawer, Tidy clearing `ui`,
-  failed Save validation summary, Formula to Rules conversion, `FR-AUTO-033`
-  read-only mode, Stage 3 Column Aggregate + scheduled Plugin Call, and
-  `FR-AUTO-235` presence strip, Follow/Stop following, and cleanup);
+  (WASM-checked save with persisted `flow`, Data Pill click-to-insert into
+  `TemplatePillInput`, If/Else value, collapsible Rhai & Diagnostics drawer,
+  Tidy, failed Save validation summary, Formula to Rules conversion,
+  `FR-AUTO-033` read-only mode, Stage 3 Column Aggregate + scheduled Plugin
+  Query & Plugin Call, and `FR-AUTO-235` presence strip, Follow/Stop
+  following, and cleanup);
   `web/src/lib/components/automations/flow/AutomationFlowEditor.usability.test.ts`
-  (43 end-to-end real-DOM + real-WASM adversarial usability scenarios
+  (53 end-to-end real-DOM + real-WASM adversarial usability scenarios
   covering type-mismatch guardrails, accessible `.incompatible` Data Pills,
   bound ref compatibility & target-switch literal reconciliation,
   `FR-AUTO-162`–`168` out-of-scope change functions, `FR-AUTO-169`
   read-only `removed()` loops, nested `For-Each` and in-loop Plugin Call
-  refusals, `FR-AUTO-198` cross-lane target collisions, `FR-AUTO-175`
+  refusals, `FR-AUTO-198` cross-rule target collisions, `FR-AUTO-175`
   circular self-loop conflict diagnostics via `crdt.automationConflicts`,
-  `FR-AUTO-133` Plugin Call value-trigger refusal & scheduled save,
+  `FR-AUTO-133` Plugin Call/Query value-trigger refusal & scheduled save,
   `FR-AUTO-042` schedule cross-page refusal, empty/partial Condition /
   Filter Rows / Plugin Call save guards with jump-to-node focus, hostile &
   arbitrary Rhai lossless round-trip, `MAX_EVENTS`/`MAX_RULES` limits,
   multi-step Filter + Aggregate + Template pipelines, `For-Each` over
   `edited()` with `old()` + `If / Else` + `Append`, live Formula auto-watch
-  updates & conversion, pointer drag keeping Inspector open + `ui` clamping
-  + Tidy, keyboard-only navigation + narrow viewport dialog + `FR-AUTO-033`
+  updates & conversion, 20px grid snap pointer drag keeping Inspector open +
+  Tidy, keyboard-only navigation + narrow viewport dialog + `FR-AUTO-033`
   read-only immutability, upstream Transform deletion, `FR-AUTO-235`
   adversarial awareness scenarios `3a`–`3e` (malformed/hostile payloads,
   multi-collaborator node selection with error badges, switch/close/departure
@@ -2491,8 +2539,16 @@ by their installation's alias.
   `FR-AUTO-236` bidirectional type-constrained wire insertion `4a`–`4f`,
   live Cron + Value Source / atomic Condition / nested `AND`/`OR`/`NOT`
   round-trips `5a`–`5b`, multi-trigger shared-vs-exclusive branch gating &
-  zero Rule chrome `6a`–`6d`, and `FR-AUTO-234` calm new-automation
-  onboarding `7a`–`7b`);
+  zero Rule chrome `6a`–`6d`, `FR-AUTO-234` calm new-automation onboarding
+  `7a`–`7b`, and `FR-AUTO-231`/`FR-AUTO-233`/`FR-AUTO-234`/`FR-AUTO-237`
+  DR-0077 Graph-First suite `8a`–`8j`: 0px card shift on add/connect/
+  disconnect/splice, `+` splicing on `Trigger -> Action` preserving sibling
+  triggers and `When` guards, empty Trigger hiding `+ Add step`, Condition
+  inspector omitting Available Data + pull-to-spawn Value picker, 20px grid
+  snap + `Alt` bypass, Canvas shortcuts, Plugin Query + Plugin Call scheduled
+  flow, single non-redundant `Tidy` button, roving-focus Delete & native
+  `<dialog>` shortcut isolation, and click-to-connect on any unconnected data
+  input port plus calm `+ Plugin` empty state);
   `web/src/lib/components/automations/AutomationsPage.test.ts`
   (`.automations-page.flow-open` mounting `AutomationFlowEditor`);
   `web/src/lib/collab/awareness.test.ts` and

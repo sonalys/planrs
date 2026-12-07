@@ -1,0 +1,2827 @@
+/**
+ * Graph-First Automation Flow IR types, type-filtered operator/transform
+ * catalogs (aligned 1:1 with `crates/planrs-automation/src/dsl/service/catalog.rs`),
+ * pure port/slot type resolution, graph reachability (`FR-AUTO-236`), and
+ * lossless `StoredFlowGraph` serialization (`DR-0077`, `FR-AUTO-237`).
+ *
+ * Pure TypeScript with zero DOM/Svelte dependencies and zero circular imports
+ * across the `flow*` model layer.
+ */
+import type { PluginCatalog } from '@/lib/api/plugins'
+import type {
+  ExpressionValue,
+  ExpressionValues,
+} from '@/lib/components/automations/expressionValues'
+import {
+  type AutomationProblem,
+  type DslType,
+  handleType,
+  type PageVariable,
+  type ScheduleBlock,
+} from './automations'
+import {
+  FLOW_SCHEMA_VERSION,
+  MAX_EVENTS,
+  MAX_FLOW_NODES,
+  MAX_RULES,
+  MAX_UI_COORD,
+  MIN_UI_COORD,
+  type NodePosition,
+  type RuleTarget,
+  type StoredFlowEdge,
+  type StoredFlowGraph,
+  type StoredFlowNode,
+  sanitizeFlowGraph,
+} from './rulesDraft'
+
+export {
+  MAX_EVENTS,
+  MAX_FLOW_NODES,
+  MAX_RULES,
+  MAX_UI_COORD,
+  MIN_UI_COORD,
+  type NodePosition,
+  type RuleTarget,
+  type StoredFlowGraph,
+}
+
+// ---------------------------------------------------------------------------
+// Value references, typed slots, and templates
+// ---------------------------------------------------------------------------
+
+/** Change wrapper allowed only when the branch has an exclusive single trigger watching that value (FR-AUTO-162). */
+export type ChangeOf = 'old' | 'added' | 'removed' | 'edited'
+
+/** What parts a value has for trigger events and change functions (`scope.rs:Parts`). */
+export type ValueParts = 'single' | 'items' | 'entries' | 'keys'
+
+/** A typed reference to upstream data, a page value, a loop item field, a call result, or the clock. */
+export type ValueRef =
+  | {
+      kind: 'page_value'
+      /** Attributes of `<value .../>` (`doc`, `property` | `block`, `field?`, `row?`, `column?`). */
+      attrs: Readonly<Record<string, string>>
+      /** Optional change wrapper (`old`, `added`, `removed`, `edited`), valid only on an exclusive single-trigger branch. */
+      of?: ChangeOf
+      /** Optional dictionary key path (`#Meta.owner.email`). */
+      path?: readonly string[]
+      /** Optional table column UUID for column projection (`#Table.#Col`, FR-AUTO-227). */
+      column?: string
+      /** Optional checklist field projection (`#Tasks.checked` / `#Tasks.label`). */
+      field?: string
+    }
+  | {
+      kind: 'item_field'
+      /** Enclosing For-Each item name (`item`, `row`, etc.). */
+      item: string
+      /** Checklist entry field (`checked` | `label`). */
+      field?: string
+      /** Table row column UUID. */
+      column?: string
+      /** Whether to read the pre-change value `old(item.field)` (FR-AUTO-167). */
+      old?: boolean
+    }
+  | {
+      kind: 'call_result'
+      /** `as` binding name of an earlier Plugin Call node in the same execution chain. */
+      alias: string
+      /** Optional record field on the command's return type. */
+      field?: string
+    }
+  | {
+      kind: 'transform_output'
+      /** Upstream TransformNode ID (compiled inline into `<expression v="1">`). */
+      nodeId: string
+    }
+  | {
+      kind: 'clock'
+      which: 'today' | 'now'
+    }
+
+/** One piece of a visual text template (`<template>…</template>`, FR-AUTO-216). */
+export type TemplateSegment =
+  | { kind: 'text'; text: string }
+  | { kind: 'ref'; ref: ValueRef }
+  | { kind: 'expr'; xml: string }
+
+/** Literal types supported directly by structured visual inputs. */
+export type LiteralValueType =
+  | 'string'
+  | 'integer'
+  | 'float'
+  | 'boolean'
+  | 'date'
+  | 'user'
+
+/** Any typed input slot on a condition, transform, action, or plugin call. */
+export type SlotValue =
+  | { kind: 'empty' }
+  | {
+      kind: 'literal'
+      valueType: LiteralValueType
+      value: string | number | boolean
+    }
+  | { kind: 'ref'; ref: ValueRef }
+  | { kind: 'template'; segments: TemplateSegment[] }
+  | { kind: 'clear' }
+  | {
+      kind: 'conditional'
+      condition: ConditionGroup
+      whenTrue: SlotValue
+      whenFalse: SlotValue
+    }
+  | { kind: 'expr'; xml: string }
+
+// ---------------------------------------------------------------------------
+// Triggers, conditions, logic gates, and transforms
+// ---------------------------------------------------------------------------
+
+/** One structured event on a Trigger block (compiles to a shape-2 header, FR-AUTO-152–156, FR-AUTO-226). */
+export type TriggerEvent =
+  | {
+      kind: 'value_change'
+      attrs: Readonly<Record<string, string>>
+      event: 'changed' | 'added' | 'removed'
+      /** Checklist entry field (`checked` | `label`) for `#Tasks.checked.changed`. */
+      field?: string
+      /** Table column UUID for `#Table.#Col.changed` (Stage 3 FR-AUTO-226). */
+      column?: string
+      /** Dictionary property key path (`#Meta.owner.changed`). */
+      keys?: string[]
+    }
+  | {
+      kind: 'schedule'
+      schedule: ScheduleBlock
+    }
+  | {
+      kind: 'expr'
+      xml: string
+    }
+
+/** Type-filtered comparison & predicate operators aligned with `catalog.rs`. */
+export type ConditionOperator =
+  | 'eq'
+  | 'neq'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'contains'
+  | 'starts_with'
+  | 'ends_with'
+  | 'is_empty'
+  | 'is_set'
+  | 'is_true'
+  | 'is_false'
+  | 'list_contains'
+
+export interface OperatorSpec {
+  id: ConditionOperator
+  label: string
+  /** Rhai operator or method name (`==`, `contains`, `is_empty`, …). */
+  symbol: string
+  /** Whether a right-hand operand input is required. */
+  takesRight: boolean
+  /** Expected right-hand type relative to the left operand. */
+  rightKind?: 'same' | 'item' | 'text'
+}
+
+export type ConditionRow =
+  | {
+      kind: 'compare'
+      id: string
+      left: SlotValue
+      operator: ConditionOperator
+      right: SlotValue
+    }
+  | {
+      kind: 'expr'
+      id: string
+      xml: string
+    }
+
+/** Used internally by `filter_rows` predicates and `If / Else` conditional value slots. */
+export interface ConditionGroup {
+  combinator: 'and' | 'or'
+  rows: ConditionRow[]
+}
+
+/** Explicit boolean combinator operator on a `LogicGateNode`. */
+export type LogicGateOp = 'and' | 'or' | 'not'
+
+/** Column & list aggregation/transform operations aligned with `catalog.rs` and FR-AUTO-227. */
+export type AggregateOp =
+  | 'sum'
+  | 'avg'
+  | 'min'
+  | 'max'
+  | 'median'
+  | 'percentile'
+  | 'count'
+  | 'unique'
+  | 'join'
+  | 'first'
+  | 'last'
+  | 'sort'
+  | 'reverse'
+  | 'take'
+  | 'all'
+  | 'any'
+
+export interface AggregateOpSpec {
+  id: AggregateOp
+  label: string
+  about: string
+  param?: {
+    name: string
+    kind: 'number' | 'string'
+    defaultValue: number | string
+    placeholder?: string
+  }
+  resultType: (itemType: DslType) => DslType
+}
+
+export type MathOp =
+  | 'add'
+  | 'sub'
+  | 'mul'
+  | 'div'
+  | 'round'
+  | 'floor'
+  | 'ceil'
+  | 'abs'
+  | 'clamp'
+
+export interface MathOpSpec {
+  id: MathOp
+  label: string
+  symbol: string
+  about: string
+  arity: 'unary' | 'binary' | 'ternary'
+  resultType: (inputType: DslType) => DslType
+}
+
+export type DateOp =
+  | 'add_days'
+  | 'sub_days'
+  | 'add_hours'
+  | 'since_now'
+  | 'format'
+
+export interface DateOpSpec {
+  id: DateOp
+  label: string
+  about: string
+  takesAmount: boolean
+  resultType: DslType
+}
+
+/** Text transformation operations aligned with `catalog.rs` (`trim`, `lower`, `upper`, `length`). */
+export type StringOp = 'trim' | 'lower' | 'upper' | 'length'
+
+export interface StringOpSpec {
+  id: StringOp
+  label: string
+  about: string
+  resultType: DslType
+}
+
+export type TransformConfig =
+  | {
+      kind: 'filter_rows'
+      source: ValueRef | null
+      itemName: string
+      predicate: ConditionGroup
+    }
+  | {
+      kind: 'column_aggregate'
+      source: ValueRef | null
+      /** Table column UUID for `#Table.#Col.<op>()`. */
+      column?: string
+      /** Checklist field (`checked` | `label`) for `#Tasks.<field>.<op>()`. */
+      field?: string
+      op: AggregateOp
+      /** Optional op argument (percentile 0–100, join separator, take N). */
+      param?: string | number
+    }
+  | {
+      kind: 'math'
+      op: MathOp
+      left: SlotValue
+      right?: SlotValue
+      /** Lower bound for `clamp(left, min, max)`. */
+      min?: SlotValue
+      /** Upper bound for `clamp(left, min, max)`. */
+      max?: SlotValue
+    }
+  | {
+      kind: 'date_calc'
+      op: DateOp
+      base: SlotValue
+      amount?: SlotValue
+      format?: string
+    }
+  | {
+      kind: 'string_op'
+      op: StringOp
+      input: SlotValue
+    }
+  | {
+      kind: 'plugin_query'
+      pluginAlias: string
+      functionName: string
+      args: SlotValue[]
+      /** Optional field extracted from a record-typed plugin query result (e.g. `weather.current(place).temperature`). */
+      field?: string
+    }
+  | {
+      kind: 'expr'
+      xml: string
+    }
+
+// ---------------------------------------------------------------------------
+// Graph-First Nodes, Ports, Explicit Edges, and FlowGraph (DR-0077, FR-AUTO-237)
+// ---------------------------------------------------------------------------
+
+type PortSide = 'in' | 'out'
+export type PortKind = 'exec' | 'bool' | 'data'
+
+/** One explicit named magnetic port on a canvas block (Postman Flows geometry). */
+export interface NodePort {
+  id: string
+  side: PortSide
+  kind: PortKind
+  label: string
+  valueType?: DslType | null
+  /** Exact vertical center offset (px) from the top of the node card. */
+  offsetY: number
+}
+
+export type FlowNodeCategory =
+  | 'trigger'
+  | 'formula'
+  | 'value_source'
+  | 'condition'
+  | 'logic_gate'
+  | 'transform'
+  | 'for_each'
+  | 'action'
+  | 'plugin'
+
+export type AddableNodeKind =
+  | 'trigger'
+  | 'value_source'
+  | 'condition'
+  | 'logic_gate'
+  | 'filter_rows'
+  | 'column_aggregate'
+  | 'math'
+  | 'date_calc'
+  | 'string_op'
+  | 'plugin_query'
+  | 'for_each'
+  | 'set'
+  | 'append'
+  | 'call'
+
+interface FlowNodeBase {
+  /** Immutable stable node ID (`n1`, `n2`, …). Never reindexed. */
+  id: string
+  category: FlowNodeCategory
+  /** Explicit canvas coordinate (20px grid by default). */
+  pos: NodePosition
+  /** Enclosing For-Each node ID when this node lives inside a loop container. */
+  parentLoopId?: string
+  /** Optional custom label (used for Transform nodes). */
+  label?: string
+}
+
+export type TriggerNode = FlowNodeBase & {
+  kind: 'trigger'
+  events: TriggerEvent[]
+}
+
+type FormulaSourceNode = FlowNodeBase & {
+  kind: 'formula_source'
+  watches: string[]
+}
+
+/**
+ * First-class Value block (`#Status`, `#Confidence`, `old(#Status)`, `today`,
+ * `item.#Amount`, `msg.ts`, etc.) feeding explicit `data` wires rightward.
+ * Persists on canvas until explicitly deleted.
+ */
+export type ValueSourceNode = FlowNodeBase & {
+  kind: 'value_source'
+  ref: ValueRef
+}
+
+/**
+ * Atomic single-predicate condition block with `left` (and optional `right`)
+ * data input ports and `out` boolean output port.
+ */
+export type ConditionNode = FlowNodeBase & {
+  kind: 'condition'
+  row: ConditionRow
+}
+
+/**
+ * Explicit boolean combinator (`Match All / AND`, `Match Any / OR`, `NOT`).
+ * Inputs come strictly from explicit `bool` edges into `'in:0'`, `'in:1'`, …
+ */
+export type LogicGateNode = FlowNodeBase & {
+  kind: 'logic_gate'
+  op: LogicGateOp
+  /** Number of visible boolean input slots (`>= 2` for `and`/`or`, `1` for `not`). */
+  inputCount: number
+}
+
+export type TransformNode = FlowNodeBase & {
+  kind: 'transform'
+  config: TransformConfig
+  outputType?: DslType
+}
+
+export type ForEachNode = FlowNodeBase & {
+  kind: 'for_each'
+  list: SlotValue
+  item: string
+  bodyNodeIds: string[]
+}
+
+export type SetNode = FlowNodeBase & {
+  kind: 'set'
+  target: RuleTarget | null
+  value: SlotValue
+}
+
+export type AppendNode = FlowNodeBase & {
+  kind: 'append'
+  target: RuleTarget | null
+  value: SlotValue
+}
+
+export type CallNode = FlowNodeBase & {
+  kind: 'call'
+  pluginAlias: string
+  functionName: string
+  args: SlotValue[]
+  as: string
+  /** Raw `<expression v="1">` fallback when the call does not match a catalog entry. */
+  rawXml?: string
+}
+
+export type FlowNode =
+  | TriggerNode
+  | FormulaSourceNode
+  | ValueSourceNode
+  | ConditionNode
+  | LogicGateNode
+  | TransformNode
+  | ForEachNode
+  | SetNode
+  | AppendNode
+  | CallNode
+
+/** Explicit port-to-port wire (1:1 with `StoredFlowEdge`). */
+export interface FlowEdge {
+  id: string
+  kind: 'exec' | 'bool' | 'data'
+  fromNodeId: string
+  fromPortId: string
+  toNodeId: string
+  toPortId: string
+}
+
+/**
+ * Graph-First visual automation document (`DR-0077`, `FR-AUTO-237`):
+ * explicit nodes with immutable stable IDs + coordinates and explicit
+ * port-to-port edges. Zero `lanes[]`, zero edge synthesis.
+ */
+export interface FlowGraph {
+  id: string
+  name: string
+  enabled: boolean
+  mode: 'rules' | 'formula'
+  /** Next monotonic numeric suffix for immutable node IDs (`n1`, `n2`, …). */
+  nextId: number
+  nodes: Record<string, FlowNode>
+  edges: FlowEdge[]
+}
+
+/** Single-trigger watched value scope derived purely from graph reachability (`FR-AUTO-236`). */
+export interface TriggerScope {
+  triggerNodeId: string
+  attrs: Readonly<Record<string, string>>
+  label: string
+  parts: ValueParts
+  type: DslType
+}
+
+/** One selectable/draggable data pill (Connect-a-Value popover & slot pickers). */
+export interface DataPill {
+  id: string
+  label: string
+  group: 'trigger' | 'upstream' | 'loop' | 'page' | 'time'
+  detail: string
+  type: DslType
+  typeLabel: string
+  ref: ValueRef
+  variableKey?: string
+  sourceNodeId?: string
+}
+
+type InsertableStepKind =
+  | 'condition'
+  | 'logic_gate'
+  | 'filter_rows'
+  | 'column_aggregate'
+  | 'math'
+  | 'date_calc'
+  | 'string_op'
+  | 'plugin_query'
+  | 'set'
+  | 'append'
+  | 'for_each'
+  | 'call'
+
+/** One type-checked step that can be spliced cleanly onto a wire (`FR-AUTO-236`). */
+export interface InsertableStep {
+  id: string
+  category: FlowNodeCategory
+  kind: InsertableStepKind
+  label: string
+  detail: string
+  inputType: DslType | null
+  outputType: DslType | null
+  preset?: {
+    operator?: ConditionOperator
+    gateOp?: LogicGateOp
+    aggregateOp?: AggregateOp
+    column?: string
+    field?: string
+    mathOp?: MathOp
+    dateOp?: DateOp
+    stringOp?: StringOp
+    pluginAlias?: string
+    functionName?: string
+  }
+}
+
+export type PortConnectionCheck = { ok: true } | { ok: false; reason: string }
+
+/**
+ * Client or WASM problem enriched with `incomplete` so the canvas can keep
+ * brand-new automations calm until Save is attempted (`FR-AUTO-234`, DR-0077)
+ * while still surfacing real semantic errors immediately.
+ */
+export type FlowProblem = AutomationProblem & {
+  incomplete?: boolean
+}
+
+/** Maps a compiled shape-2 rule index back to its originating canvas nodes. */
+export interface CompiledRuleNodeMap {
+  triggerIds: string[]
+  conditionIds: string[]
+  actionIds: string[]
+}
+
+// ---------------------------------------------------------------------------
+// Type-filtered operator, math, date, string & aggregation catalogs
+// (strictly aligned with `crates/planrs-automation/src/dsl/service/catalog.rs`)
+// ---------------------------------------------------------------------------
+
+const ALL_OPERATORS: Record<ConditionOperator, OperatorSpec> = {
+  eq: {
+    id: 'eq',
+    label: 'is',
+    symbol: '==',
+    takesRight: true,
+    rightKind: 'same',
+  },
+  neq: {
+    id: 'neq',
+    label: 'is not',
+    symbol: '!=',
+    takesRight: true,
+    rightKind: 'same',
+  },
+  gt: {
+    id: 'gt',
+    label: 'is greater than',
+    symbol: '>',
+    takesRight: true,
+    rightKind: 'same',
+  },
+  gte: {
+    id: 'gte',
+    label: 'is at least',
+    symbol: '>=',
+    takesRight: true,
+    rightKind: 'same',
+  },
+  lt: {
+    id: 'lt',
+    label: 'is less than',
+    symbol: '<',
+    takesRight: true,
+    rightKind: 'same',
+  },
+  lte: {
+    id: 'lte',
+    label: 'is at most',
+    symbol: '<=',
+    takesRight: true,
+    rightKind: 'same',
+  },
+  contains: {
+    id: 'contains',
+    label: 'contains',
+    symbol: 'contains',
+    takesRight: true,
+    rightKind: 'text',
+  },
+  starts_with: {
+    id: 'starts_with',
+    label: 'starts with',
+    symbol: 'starts_with',
+    takesRight: true,
+    rightKind: 'text',
+  },
+  ends_with: {
+    id: 'ends_with',
+    label: 'ends with',
+    symbol: 'ends_with',
+    takesRight: true,
+    rightKind: 'text',
+  },
+  is_empty: {
+    id: 'is_empty',
+    label: 'is empty',
+    symbol: 'is_empty',
+    takesRight: false,
+  },
+  is_set: {
+    id: 'is_set',
+    label: 'is not empty',
+    symbol: 'is_set',
+    takesRight: false,
+  },
+  is_true: {
+    id: 'is_true',
+    label: 'is true',
+    symbol: '== true',
+    takesRight: false,
+  },
+  is_false: {
+    id: 'is_false',
+    label: 'is false',
+    symbol: '== false',
+    takesRight: false,
+  },
+  list_contains: {
+    id: 'list_contains',
+    label: 'contains item',
+    symbol: 'contains',
+    takesRight: true,
+    rightKind: 'item',
+  },
+}
+
+const DATE_OPERATORS: readonly OperatorSpec[] = [
+  { id: 'eq', label: 'is', symbol: '==', takesRight: true, rightKind: 'same' },
+  {
+    id: 'neq',
+    label: 'is not',
+    symbol: '!=',
+    takesRight: true,
+    rightKind: 'same',
+  },
+  {
+    id: 'gt',
+    label: 'is after',
+    symbol: '>',
+    takesRight: true,
+    rightKind: 'same',
+  },
+  {
+    id: 'gte',
+    label: 'is on or after',
+    symbol: '>=',
+    takesRight: true,
+    rightKind: 'same',
+  },
+  {
+    id: 'lt',
+    label: 'is before',
+    symbol: '<',
+    takesRight: true,
+    rightKind: 'same',
+  },
+  {
+    id: 'lte',
+    label: 'is on or before',
+    symbol: '<=',
+    takesRight: true,
+    rightKind: 'same',
+  },
+]
+
+/**
+ * Returns only operators valid for `type`, making type-mismatched conditions
+ * impossible (`FR-AUTO-230`, `FR-AUTO-236`). `is_empty` / `is_set` are offered
+ * only on emptyable container/text types (`string`, `url`, `color`, `list`,
+ * `dict`, `any`), never on `integer`, `float`, `duration`, `boolean`, `time`,
+ * `user`, `reference`, `coordinates`, or `record`.
+ */
+export function operatorsForType(type: DslType): readonly OperatorSpec[] {
+  switch (type.type) {
+    case 'boolean':
+      return [ALL_OPERATORS.is_true, ALL_OPERATORS.is_false]
+    case 'integer':
+    case 'float':
+    case 'duration':
+      return [
+        ALL_OPERATORS.eq,
+        ALL_OPERATORS.neq,
+        ALL_OPERATORS.gt,
+        ALL_OPERATORS.gte,
+        ALL_OPERATORS.lt,
+        ALL_OPERATORS.lte,
+      ]
+    case 'time':
+      return DATE_OPERATORS
+    case 'string':
+    case 'url':
+    case 'color':
+      return [
+        ALL_OPERATORS.eq,
+        ALL_OPERATORS.neq,
+        ALL_OPERATORS.contains,
+        ALL_OPERATORS.starts_with,
+        ALL_OPERATORS.ends_with,
+        ALL_OPERATORS.is_empty,
+        ALL_OPERATORS.is_set,
+      ]
+    case 'list':
+      return [
+        ALL_OPERATORS.is_empty,
+        ALL_OPERATORS.is_set,
+        ...(type.item?.type === 'record' ? [] : [ALL_OPERATORS.list_contains]),
+      ]
+    case 'dict':
+      return [
+        ALL_OPERATORS.eq,
+        ALL_OPERATORS.neq,
+        ALL_OPERATORS.is_empty,
+        ALL_OPERATORS.is_set,
+      ]
+    case 'user':
+    case 'reference':
+    case 'coordinates':
+    case 'record':
+      return [ALL_OPERATORS.eq, ALL_OPERATORS.neq]
+    case 'nothing':
+      return []
+    default:
+      return [
+        ALL_OPERATORS.eq,
+        ALL_OPERATORS.neq,
+        ALL_OPERATORS.gt,
+        ALL_OPERATORS.gte,
+        ALL_OPERATORS.lt,
+        ALL_OPERATORS.lte,
+        ALL_OPERATORS.contains,
+        ALL_OPERATORS.is_empty,
+        ALL_OPERATORS.is_set,
+      ]
+  }
+}
+
+export function operatorSpec(
+  op: ConditionOperator,
+  leftType: DslType = { type: 'any' },
+): OperatorSpec {
+  return (
+    operatorsForType(leftType).find((spec) => spec.id === op) ??
+    ALL_OPERATORS[op]
+  )
+}
+
+const AGGREGATE_SPECS: Record<AggregateOp, AggregateOpSpec> = {
+  sum: {
+    id: 'sum',
+    label: 'Sum',
+    about: 'Add all values in the column',
+    resultType: (item) =>
+      item.type === 'integer'
+        ? { type: 'integer' }
+        : item.type === 'duration'
+          ? { type: 'duration' }
+          : { type: 'float' },
+  },
+  avg: {
+    id: 'avg',
+    label: 'Average',
+    about: 'Arithmetic mean of non-empty values',
+    resultType: (item) =>
+      item.type === 'duration' ? { type: 'duration' } : { type: 'float' },
+  },
+  min: {
+    id: 'min',
+    label: 'Minimum',
+    about: 'Smallest (or earliest) value',
+    resultType: (item) => item,
+  },
+  max: {
+    id: 'max',
+    label: 'Maximum',
+    about: 'Largest (or latest) value',
+    resultType: (item) => item,
+  },
+  median: {
+    id: 'median',
+    label: 'Median',
+    about: 'Middle value of the column',
+    resultType: (item) =>
+      item.type === 'duration' ? { type: 'duration' } : { type: 'float' },
+  },
+  percentile: {
+    id: 'percentile',
+    label: 'Percentile',
+    about: 'Value at the given percentile (0–100)',
+    param: {
+      name: 'Percentile',
+      kind: 'number',
+      defaultValue: 90,
+      placeholder: '90',
+    },
+    resultType: (item) =>
+      item.type === 'duration' ? { type: 'duration' } : { type: 'float' },
+  },
+  count: {
+    id: 'count',
+    label: 'Count',
+    about: 'Number of items',
+    resultType: () => ({ type: 'integer' }),
+  },
+  unique: {
+    id: 'unique',
+    label: 'Unique values',
+    about: 'Remove duplicate values',
+    resultType: (item) => ({ type: 'list', item }),
+  },
+  join: {
+    id: 'join',
+    label: 'Join as text',
+    about: 'Combine text values with a separator',
+    param: {
+      name: 'Separator',
+      kind: 'string',
+      defaultValue: ', ',
+      placeholder: ', ',
+    },
+    resultType: () => ({ type: 'string' }),
+  },
+  first: {
+    id: 'first',
+    label: 'First item',
+    about: 'First value in the list',
+    resultType: (item) => item,
+  },
+  last: {
+    id: 'last',
+    label: 'Last item',
+    about: 'Last value in the list',
+    resultType: (item) => item,
+  },
+  sort: {
+    id: 'sort',
+    label: 'Sorted',
+    about: 'Sort values ascending',
+    resultType: (item) => ({ type: 'list', item }),
+  },
+  reverse: {
+    id: 'reverse',
+    label: 'Reversed',
+    about: 'Reverse list order',
+    resultType: (item) => ({ type: 'list', item }),
+  },
+  take: {
+    id: 'take',
+    label: 'First N items',
+    about: 'Keep the first N values',
+    param: {
+      name: 'Count',
+      kind: 'number',
+      defaultValue: 5,
+      placeholder: '5',
+    },
+    resultType: (item) => ({ type: 'list', item }),
+  },
+  all: {
+    id: 'all',
+    label: 'All true',
+    about: 'True when every item is checked / truthy',
+    resultType: () => ({ type: 'boolean' }),
+  },
+  any: {
+    id: 'any',
+    label: 'Any true',
+    about: 'True when at least one item is checked / truthy',
+    resultType: () => ({ type: 'boolean' }),
+  },
+}
+
+/** Returns only aggregation/list operations valid for a column or list item type (FR-AUTO-227). */
+export function aggregateOpsForType(
+  itemType: DslType,
+): readonly AggregateOpSpec[] {
+  switch (itemType.type) {
+    case 'integer':
+    case 'float':
+    case 'duration':
+      return [
+        AGGREGATE_SPECS.sum,
+        AGGREGATE_SPECS.avg,
+        AGGREGATE_SPECS.min,
+        AGGREGATE_SPECS.max,
+        AGGREGATE_SPECS.median,
+        AGGREGATE_SPECS.percentile,
+        AGGREGATE_SPECS.count,
+        AGGREGATE_SPECS.unique,
+        AGGREGATE_SPECS.sort,
+        AGGREGATE_SPECS.first,
+        AGGREGATE_SPECS.last,
+      ]
+    case 'time':
+      return [
+        { ...AGGREGATE_SPECS.min, label: 'Earliest (Min)' },
+        { ...AGGREGATE_SPECS.max, label: 'Latest (Max)' },
+        AGGREGATE_SPECS.count,
+        AGGREGATE_SPECS.sort,
+        AGGREGATE_SPECS.first,
+        AGGREGATE_SPECS.last,
+      ]
+    case 'boolean':
+      return [AGGREGATE_SPECS.all, AGGREGATE_SPECS.any, AGGREGATE_SPECS.count]
+    case 'string':
+    case 'url':
+    case 'color':
+      return [
+        AGGREGATE_SPECS.join,
+        AGGREGATE_SPECS.unique,
+        AGGREGATE_SPECS.count,
+        AGGREGATE_SPECS.first,
+        AGGREGATE_SPECS.last,
+        AGGREGATE_SPECS.sort,
+        AGGREGATE_SPECS.reverse,
+        AGGREGATE_SPECS.take,
+      ]
+    case 'record':
+      return [
+        AGGREGATE_SPECS.count,
+        AGGREGATE_SPECS.first,
+        AGGREGATE_SPECS.last,
+        AGGREGATE_SPECS.reverse,
+        AGGREGATE_SPECS.take,
+      ]
+    default:
+      return [
+        AGGREGATE_SPECS.count,
+        AGGREGATE_SPECS.sum,
+        AGGREGATE_SPECS.avg,
+        AGGREGATE_SPECS.min,
+        AGGREGATE_SPECS.max,
+        AGGREGATE_SPECS.unique,
+        AGGREGATE_SPECS.join,
+        AGGREGATE_SPECS.first,
+        AGGREGATE_SPECS.last,
+      ]
+  }
+}
+
+export function aggregateOpSpec(op: AggregateOp): AggregateOpSpec {
+  return AGGREGATE_SPECS[op]
+}
+
+const MATH_OP_SPECS: Record<MathOp, MathOpSpec> = {
+  add: {
+    id: 'add',
+    label: 'Add (+)',
+    symbol: '+',
+    about: 'Add two numbers',
+    arity: 'binary',
+    resultType: (t) =>
+      t.type === 'integer' ? { type: 'integer' } : { type: 'float' },
+  },
+  sub: {
+    id: 'sub',
+    label: 'Subtract (−)',
+    symbol: '-',
+    about: 'Subtract one number from another',
+    arity: 'binary',
+    resultType: (t) =>
+      t.type === 'integer' ? { type: 'integer' } : { type: 'float' },
+  },
+  mul: {
+    id: 'mul',
+    label: 'Multiply (×)',
+    symbol: '*',
+    about: 'Multiply two numbers',
+    arity: 'binary',
+    resultType: (t) =>
+      t.type === 'integer' ? { type: 'integer' } : { type: 'float' },
+  },
+  div: {
+    id: 'div',
+    label: 'Divide (÷)',
+    symbol: '/',
+    about: 'Divide two numbers',
+    arity: 'binary',
+    resultType: (t) =>
+      t.type === 'integer' ? { type: 'integer' } : { type: 'float' },
+  },
+  round: {
+    id: 'round',
+    label: 'Round',
+    symbol: 'round',
+    about: 'Round to the nearest whole number',
+    arity: 'unary',
+    resultType: () => ({ type: 'integer' }),
+  },
+  floor: {
+    id: 'floor',
+    label: 'Round down (Floor)',
+    symbol: 'floor',
+    about: 'Largest whole number at most the value',
+    arity: 'unary',
+    resultType: () => ({ type: 'integer' }),
+  },
+  ceil: {
+    id: 'ceil',
+    label: 'Round up (Ceil)',
+    symbol: 'ceil',
+    about: 'Smallest whole number at least the value',
+    arity: 'unary',
+    resultType: () => ({ type: 'integer' }),
+  },
+  abs: {
+    id: 'abs',
+    label: 'Absolute value',
+    symbol: 'abs',
+    about: 'Number without its sign',
+    arity: 'unary',
+    resultType: (t) =>
+      t.type === 'integer'
+        ? { type: 'integer' }
+        : t.type === 'duration'
+          ? { type: 'duration' }
+          : { type: 'float' },
+  },
+  clamp: {
+    id: 'clamp',
+    label: 'Clamp (min–max)',
+    symbol: 'clamp',
+    about: 'Keep the number between two bounds',
+    arity: 'ternary',
+    resultType: (t) =>
+      t.type === 'integer' ? { type: 'integer' } : { type: 'float' },
+  },
+}
+
+export function mathOpsForType(type: DslType): readonly MathOpSpec[] {
+  if (type.type === 'integer' || type.type === 'float' || type.type === 'any') {
+    return [
+      MATH_OP_SPECS.add,
+      MATH_OP_SPECS.sub,
+      MATH_OP_SPECS.mul,
+      MATH_OP_SPECS.div,
+      MATH_OP_SPECS.round,
+      MATH_OP_SPECS.floor,
+      MATH_OP_SPECS.ceil,
+      MATH_OP_SPECS.abs,
+      MATH_OP_SPECS.clamp,
+    ]
+  }
+  if (type.type === 'duration') {
+    return [MATH_OP_SPECS.abs]
+  }
+  return []
+}
+
+export function mathOpSpec(op: MathOp): MathOpSpec {
+  return MATH_OP_SPECS[op]
+}
+
+const DATE_OP_SPECS: Record<DateOp, DateOpSpec> = {
+  add_days: {
+    id: 'add_days',
+    label: 'Add days',
+    about: 'Move a date forward by whole days',
+    takesAmount: true,
+    resultType: { type: 'time' },
+  },
+  sub_days: {
+    id: 'sub_days',
+    label: 'Subtract days',
+    about: 'Move a date back by whole days',
+    takesAmount: true,
+    resultType: { type: 'time' },
+  },
+  add_hours: {
+    id: 'add_hours',
+    label: 'Add hours',
+    about: 'Move a date/time forward by hours',
+    takesAmount: true,
+    resultType: { type: 'time' },
+  },
+  since_now: {
+    id: 'since_now',
+    label: 'Time since',
+    about: 'Duration elapsed since this date/time',
+    takesAmount: false,
+    resultType: { type: 'duration' },
+  },
+  format: {
+    id: 'format',
+    label: 'Format date as text',
+    about: 'Format the date using a layout string',
+    takesAmount: false,
+    resultType: { type: 'string' },
+  },
+}
+
+export function dateOpsForType(type: DslType): readonly DateOpSpec[] {
+  if (type.type === 'time' || type.type === 'any') {
+    return [
+      DATE_OP_SPECS.add_days,
+      DATE_OP_SPECS.sub_days,
+      DATE_OP_SPECS.add_hours,
+      DATE_OP_SPECS.since_now,
+      DATE_OP_SPECS.format,
+    ]
+  }
+  return []
+}
+
+export function dateOpSpec(op: DateOp): DateOpSpec {
+  return DATE_OP_SPECS[op]
+}
+
+const STRING_OP_SPECS: Record<StringOp, StringOpSpec> = {
+  trim: {
+    id: 'trim',
+    label: 'Trim spaces',
+    about: 'Remove leading and trailing spaces',
+    resultType: { type: 'string' },
+  },
+  lower: {
+    id: 'lower',
+    label: 'Lowercase',
+    about: 'Convert text to lowercase',
+    resultType: { type: 'string' },
+  },
+  upper: {
+    id: 'upper',
+    label: 'Uppercase',
+    about: 'Convert text to uppercase',
+    resultType: { type: 'string' },
+  },
+  length: {
+    id: 'length',
+    label: 'Character length',
+    about: 'Count the number of characters in the text',
+    resultType: { type: 'integer' },
+  },
+}
+
+export function stringOpsForType(type: DslType): readonly StringOpSpec[] {
+  if (
+    type.type === 'string' ||
+    type.type === 'url' ||
+    type.type === 'color' ||
+    type.type === 'any'
+  ) {
+    return [
+      STRING_OP_SPECS.trim,
+      STRING_OP_SPECS.lower,
+      STRING_OP_SPECS.upper,
+      STRING_OP_SPECS.length,
+    ]
+  }
+  return []
+}
+
+function stringOpSpec(op: StringOp): StringOpSpec {
+  return STRING_OP_SPECS[op]
+}
+
+// ---------------------------------------------------------------------------
+// Parts, type compatibility, and variable/target helpers
+// ---------------------------------------------------------------------------
+
+/** Mirrors `scope.rs:Parts::of` so triggers and change outputs match core rules 1:1. */
+export function valuePartsOf(type: DslType): ValueParts {
+  if (type.type === 'list') {
+    return type.item?.type === 'record' ? 'entries' : 'items'
+  }
+  if (type.type === 'dict') return 'keys'
+  if (type.type === 'any') return 'entries'
+  return 'single'
+}
+
+/** Valid trigger event kinds for a value's `Parts` (`FR-AUTO-156`). */
+export function triggerEventsForParts(
+  parts: ValueParts,
+): ReadonlyArray<'changed' | 'added' | 'removed'> {
+  return parts === 'single' ? ['changed'] : ['changed', 'added', 'removed']
+}
+
+/** Valid change functions (`old`/`added`/`removed`/`edited`) for a value's `Parts` (`FR-AUTO-166`). */
+export function changeOfsForParts(parts: ValueParts): readonly ChangeOf[] {
+  switch (parts) {
+    case 'single':
+      return ['old']
+    case 'items':
+    case 'keys':
+      return ['old', 'added', 'removed']
+    case 'entries':
+      return ['old', 'added', 'removed', 'edited']
+  }
+}
+
+/** Returns true when `ref` uses a trigger-specific change function (`old`, `added`, `removed`, `edited`, or `old(item.*)`). */
+export function isTriggerSpecificRef(ref: ValueRef): boolean {
+  if (ref.kind === 'page_value') return ref.of !== undefined
+  if (ref.kind === 'item_field') return ref.old === true
+  return false
+}
+
+/** Checks whether a source `DslType` can plug into a slot expecting `expected` (`null` = any). */
+export function isTypeCompatible(
+  source: DslType,
+  expected: DslType | null,
+): boolean {
+  if (!expected || expected.type === 'any' || source.type === 'any') return true
+  if (source.type === expected.type) {
+    if (source.type === 'list' && expected.type === 'list') {
+      return (
+        !expected.item ||
+        !source.item ||
+        isTypeCompatible(source.item, expected.item)
+      )
+    }
+    return true
+  }
+  // Whole numbers widen cleanly to float numbers in the DSL.
+  if (source.type === 'integer' && expected.type === 'float') return true
+  // Text-backed types interoperate with string slots (`Class::Text`).
+  if (
+    expected.type === 'string' &&
+    (source.type === 'url' ||
+      source.type === 'color' ||
+      source.type === 'reference' ||
+      source.type === 'user')
+  ) {
+    return true
+  }
+  return false
+}
+
+export function sameValueAttrs(
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean {
+  const keysA = Object.keys(a).filter((k) => k !== 'of' && a[k] !== '')
+  const keysB = Object.keys(b).filter((k) => k !== 'of' && b[k] !== '')
+  return (
+    keysA.length === keysB.length && keysA.every((key) => a[key] === b[key])
+  )
+}
+
+/** Finds the `PageVariable` matching `<value>` attributes (ignoring `of`). */
+export function findVariableByAttrs(
+  attrs: Readonly<Record<string, string>>,
+  values: ExpressionValues,
+): { exprValue: ExpressionValue; variable: PageVariable | undefined } | null {
+  const found = values.values.find(
+    (entry) => entry.node === 'value' && sameValueAttrs(entry.attrs, attrs),
+  )
+  if (!found) return null
+  const variable = found.key
+    ? values.variables.find((v) => v.key === found.key)
+    : undefined
+  return { exprValue: found, variable }
+}
+
+/** Resolves the `DslType` of a `PageVariable` or `ExpressionValue`. */
+export function dslTypeOfExpressionValue(
+  exprValue: ExpressionValue,
+  values: ExpressionValues,
+): DslType {
+  if (exprValue.key) {
+    const variable = values.variables.find((v) => v.key === exprValue.key)
+    if (variable) return handleType(variable.handle)
+  }
+  switch (exprValue.type) {
+    case 'string':
+    case 'url':
+    case 'reference':
+    case 'user':
+    case 'integer':
+    case 'float':
+    case 'boolean':
+    case 'dict':
+    case 'coordinates':
+    case 'color':
+      return { type: exprValue.type }
+    case 'date':
+      return { type: 'time' }
+    case 'list':
+      return { type: 'list' }
+    case 'table':
+    case 'checklist':
+      return { type: 'list', item: { type: 'record', fields: {} } }
+    case 'row':
+    case 'entry':
+      return { type: 'record', fields: {} }
+    default:
+      return { type: 'any' }
+  }
+}
+
+/** Resolves the `DslType` of a table column UUID or checklist field name on a list/record type. */
+export function fieldTypeOnListOrRecord(
+  containerType: DslType,
+  values: ExpressionValues,
+  column?: string,
+  field?: string,
+): DslType {
+  const record =
+    containerType.type === 'list' ? containerType.item : containerType
+  if (record?.type === 'record') {
+    if (field && record.fields[field]) return record.fields[field]
+    if (column) {
+      const colKey = `v_col_${column.replaceAll('-', '_')}`
+      if (record.fields[colKey]) return record.fields[colKey]
+    }
+  }
+  if (column) {
+    const col = values.columns.find((c) => c.attrs.id === column)
+    if (col) return dslTypeOfExpressionValue(col, values)
+  }
+  if (field === 'checked') return { type: 'boolean' }
+  if (field === 'label') return { type: 'string' }
+  return { type: 'any' }
+}
+
+export function isItemTarget(
+  target: RuleTarget,
+): target is { item: { field: string } } | { item: { column: string } } {
+  return (
+    'item' in target && typeof target.item === 'object' && target.item !== null
+  )
+}
+
+/** Resolves the expected `DslType` of a Set/Append action target. */
+export function targetExpectedType(
+  target: RuleTarget | null,
+  kind: 'set' | 'append',
+  values: ExpressionValues,
+): DslType | null {
+  if (!target) return null
+  let base: DslType = { type: 'any' }
+  if (isItemTarget(target)) {
+    const itemTarget = target.item
+    if ('column' in itemTarget) {
+      const col = values.columns.find((c) => c.attrs.id === itemTarget.column)
+      base = col ? dslTypeOfExpressionValue(col, values) : { type: 'any' }
+    } else if (itemTarget.field === 'checked') {
+      base = { type: 'boolean' }
+    } else if (itemTarget.field === 'label') {
+      base = { type: 'string' }
+    }
+  } else {
+    const hit = findVariableByAttrs(target, values)
+    if (hit?.variable) base = handleType(hit.variable.handle)
+    else if (hit) base = dslTypeOfExpressionValue(hit.exprValue, values)
+  }
+  if (kind === 'append') {
+    if (base.type === 'list') {
+      if (base.item?.type === 'record' && 'label' in base.item.fields) {
+        return { type: 'string' }
+      }
+      return base.item ?? { type: 'any' }
+    }
+    return { type: 'any' }
+  }
+  return base
+}
+
+export function createEmptyConditionRow(index = 0): ConditionRow {
+  return {
+    kind: 'compare',
+    id: `row-${index}`,
+    left: { kind: 'empty' },
+    operator: 'eq',
+    right: { kind: 'empty' },
+  }
+}
+
+export function createEmptyConditionGroup(): ConditionGroup {
+  return { combinator: 'and', rows: [createEmptyConditionRow(0)] }
+}
+
+// ---------------------------------------------------------------------------
+// Stable IDs, canonical keys, and explicit edge/port readers
+// ---------------------------------------------------------------------------
+
+/** Extracts numeric suffix from `n12` -> `12` (or `Infinity` for non-standard IDs). */
+function nodeNumericId(id: string): number {
+  const m = /^n(\d+)$/.exec(id)
+  return m ? Number.parseInt(m[1], 10) : Number.POSITIVE_INFINITY
+}
+
+export function compareNodeIds(a: string, b: string): number {
+  const na = nodeNumericId(a)
+  const nb = nodeNumericId(b)
+  if (na !== nb) return na - nb
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+/** Deterministic, unique edge ID matching Rust `StoredFlowEdge` bounds (`<= 128` UTF-8 bytes). */
+export function makeEdgeId(
+  kind: FlowEdge['kind'],
+  fromNodeId: string,
+  fromPortId: string,
+  toNodeId: string,
+  toPortId: string,
+  existingEdges?: readonly FlowEdge[],
+): string {
+  const base = `${kind}:${fromNodeId}:${fromPortId}->${toNodeId}:${toPortId}`
+  const taken = new Set(existingEdges?.map((e) => e.id) ?? [])
+  if (base.length <= 120 && !taken.has(base)) return base
+  let n = 1
+  while (taken.has(`e${n}`)) n += 1
+  return `e${n}`
+}
+
+/** Stable canonical key for any `ValueRef` (for deduplication during legacy import and checks). */
+export function valueRefCanonicalKey(ref: ValueRef): string {
+  switch (ref.kind) {
+    case 'clock':
+      return `clock:${ref.which}`
+    case 'page_value': {
+      const attrs = Object.entries(ref.attrs)
+        .filter(([k, v]) => k !== 'of' && v !== '')
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, v]) => `${k}=${v}`)
+        .join('&')
+      const parts = [
+        `pv:${attrs}`,
+        ref.of ? `of=${ref.of}` : '',
+        ref.column ? `col=${ref.column}` : '',
+        ref.field ? `fld=${ref.field}` : '',
+        ref.path?.length ? `path=${ref.path.join('.')}` : '',
+      ].filter(Boolean)
+      return parts.join('|')
+    }
+    case 'item_field':
+      return [
+        `item:${ref.item || 'item'}`,
+        ref.column ? `col=${ref.column}` : '',
+        ref.field ? `fld=${ref.field}` : '',
+        ref.old ? 'old=1' : '',
+      ]
+        .filter(Boolean)
+        .join('|')
+    case 'call_result':
+      return `call:${ref.alias.trim()}${ref.field ? `.${ref.field}` : ''}`
+    case 'transform_output':
+      return `tx:${ref.nodeId}`
+  }
+}
+
+export function incomingDataEdge(
+  graph: FlowGraph,
+  nodeId: string,
+  portId: string,
+): FlowEdge | undefined {
+  return graph.edges.find(
+    (e) => e.kind === 'data' && e.toNodeId === nodeId && e.toPortId === portId,
+  )
+}
+
+export function incomingBoolEdges(
+  graph: FlowGraph,
+  nodeId: string,
+): FlowEdge[] {
+  return graph.edges.filter((e) => e.kind === 'bool' && e.toNodeId === nodeId)
+}
+
+/** Ordered upstream node IDs connected into a `LogicGateNode`'s `'in:0'`, `'in:1'`, … ports. */
+export function logicGateInputIds(graph: FlowGraph, gateId: string): string[] {
+  const entries: Array<{ idx: number; nodeId: string }> = []
+  for (const edge of graph.edges) {
+    if (edge.kind !== 'bool' || edge.toNodeId !== gateId) continue
+    const m = /^in:(\d+)$/.exec(edge.toPortId)
+    if (!m) continue
+    const src = graph.nodes[edge.fromNodeId]
+    if (src?.kind !== 'condition' && src?.kind !== 'logic_gate') continue
+    entries.push({ idx: Number.parseInt(m[1], 10), nodeId: edge.fromNodeId })
+  }
+  entries.sort((a, b) => a.idx - b.idx)
+  return entries.map((e) => e.nodeId)
+}
+
+/** Direct boolean guard root IDs wired into an Action node's `'gate'` (`When`) port. */
+export function directGateNodeIds(
+  graph: FlowGraph,
+  actionNodeId: string,
+): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const edge of graph.edges) {
+    if (
+      edge.kind !== 'bool' ||
+      edge.toNodeId !== actionNodeId ||
+      edge.toPortId !== 'gate'
+    ) {
+      continue
+    }
+    const src = graph.nodes[edge.fromNodeId]
+    if (src?.kind !== 'condition' && src?.kind !== 'logic_gate') continue
+    if (!seen.has(edge.fromNodeId)) {
+      seen.add(edge.fromNodeId)
+      out.push(edge.fromNodeId)
+    }
+  }
+  return out
+}
+
+/** Resolves the `ValueRef` carried by an explicit `data` edge from its source node & port. */
+export function edgeSourceValueRef(
+  graph: FlowGraph,
+  edge: Pick<FlowEdge, 'fromNodeId' | 'fromPortId'>,
+): ValueRef | null {
+  const fromNode = graph.nodes[edge.fromNodeId]
+  if (!fromNode) return null
+  if (fromNode.kind === 'value_source') return fromNode.ref
+  if (fromNode.kind === 'transform') {
+    return { kind: 'transform_output', nodeId: fromNode.id }
+  }
+  if (
+    fromNode.kind === 'call' &&
+    edge.fromPortId === 'result' &&
+    fromNode.as.trim() !== ''
+  ) {
+    return { kind: 'call_result', alias: fromNode.as.trim() }
+  }
+  return null
+}
+
+/**
+ * Resolves the effective `SlotValue` of a single-arity data input port:
+ * explicit incoming `data` edge wins over the node's inline fallback slot.
+ */
+export function effectivePortSlot(
+  graph: FlowGraph,
+  nodeId: string,
+  portId: string,
+  fallback: SlotValue | undefined,
+): SlotValue {
+  const edge = incomingDataEdge(graph, nodeId, portId)
+  if (edge) {
+    const ref = edgeSourceValueRef(graph, edge)
+    if (ref) return { kind: 'ref', ref }
+  }
+  return fallback ?? { kind: 'empty' }
+}
+
+/** Resolves the effective `ValueRef | null` source of `filter_rows` or `column_aggregate`. */
+export function effectiveTransformSource(
+  graph: FlowGraph,
+  node: TransformNode,
+): ValueRef | null {
+  if (
+    node.config.kind !== 'filter_rows' &&
+    node.config.kind !== 'column_aggregate'
+  ) {
+    return null
+  }
+  const edge = incomingDataEdge(graph, node.id, 'source')
+  if (edge) {
+    const ref = edgeSourceValueRef(graph, edge)
+    if (ref) return ref
+  }
+  return node.config.source
+}
+
+// ---------------------------------------------------------------------------
+// Type resolution (graph-aware, follows explicit `data` edges)
+// ---------------------------------------------------------------------------
+
+/** Computes the exact `DslType` produced by any `ValueRef`. */
+export function resolveValueRefType(
+  ref: ValueRef,
+  graph: FlowGraph,
+  values: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  visited: Set<string> = new Set(),
+): DslType {
+  switch (ref.kind) {
+    case 'clock':
+      return { type: 'time' }
+    case 'page_value': {
+      const hit = findVariableByAttrs(ref.attrs, values)
+      let base: DslType = hit?.variable
+        ? handleType(hit.variable.handle)
+        : hit
+          ? dslTypeOfExpressionValue(hit.exprValue, values)
+          : { type: 'any' }
+      if (ref.path && ref.path.length > 0) {
+        return { type: 'any' }
+      }
+      if (ref.column || ref.field) {
+        const inner = fieldTypeOnListOrRecord(
+          base,
+          values,
+          ref.column,
+          ref.field,
+        )
+        base = base.type === 'list' ? { type: 'list', item: inner } : inner
+      }
+      if (ref.of === 'added' || ref.of === 'removed') {
+        if (base.type === 'dict') {
+          return { type: 'list', item: { type: 'string' } }
+        }
+      }
+      return base
+    }
+    case 'item_field': {
+      if (ref.column) {
+        const col = values.columns.find((c) => c.attrs.id === ref.column)
+        return col ? dslTypeOfExpressionValue(col, values) : { type: 'any' }
+      }
+      if (ref.field === 'checked') return { type: 'boolean' }
+      if (ref.field === 'label') return { type: 'string' }
+      return { type: 'any' }
+    }
+    case 'call_result': {
+      if (!catalog) return { type: 'any' }
+      const callNode = Object.values(graph.nodes).find(
+        (n): n is CallNode => n.kind === 'call' && n.as.trim() === ref.alias,
+      )
+      if (!callNode) return { type: 'any' }
+      const plugin = catalog.plugins.find(
+        (p) => p.alias === callNode.pluginAlias,
+      )
+      const fn = plugin?.functions.find((f) => f.name === callNode.functionName)
+      if (!fn) return { type: 'any' }
+      if (ref.field && fn.returns.type === 'record') {
+        return fn.returns.fields[ref.field] ?? { type: 'any' }
+      }
+      return fn.returns
+    }
+    case 'transform_output': {
+      if (visited.has(ref.nodeId)) return { type: 'any' }
+      const tx = graph.nodes[ref.nodeId]
+      if (tx?.kind !== 'transform') return { type: 'any' }
+      const nextVisited = new Set(visited)
+      nextVisited.add(ref.nodeId)
+      return resolveTransformOutputType(tx, graph, values, catalog, nextVisited)
+    }
+  }
+}
+
+/** Resolves the `DslType` of any `SlotValue`. */
+export function resolveSlotValueType(
+  slot: SlotValue,
+  graph: FlowGraph,
+  values: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  visited: Set<string> = new Set(),
+): DslType {
+  switch (slot.kind) {
+    case 'empty':
+      return { type: 'any' }
+    case 'clear':
+      return { type: 'nothing' }
+    case 'template':
+      return { type: 'string' }
+    case 'literal':
+      return slot.valueType === 'date'
+        ? { type: 'time' }
+        : { type: slot.valueType }
+    case 'ref':
+      return resolveValueRefType(slot.ref, graph, values, catalog, visited)
+    case 'conditional': {
+      const t = resolveSlotValueType(
+        slot.whenTrue,
+        graph,
+        values,
+        catalog,
+        visited,
+      )
+      return t.type !== 'any'
+        ? t
+        : resolveSlotValueType(slot.whenFalse, graph, values, catalog, visited)
+    }
+    case 'expr':
+      return { type: 'any' }
+  }
+}
+
+/** Computes the output `DslType` of a `TransformConfig` (plus optional `nodeId` for wired edge lookup). */
+function computeTransformOutputType(
+  config: TransformConfig,
+  graph: FlowGraph,
+  values: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  visited: Set<string> = new Set(),
+  nodeId?: string,
+): DslType {
+  const slotFor = (portId: string, fallback: SlotValue | undefined) =>
+    nodeId
+      ? effectivePortSlot(graph, nodeId, portId, fallback)
+      : (fallback ?? { kind: 'empty' as const })
+  const sourceRefFor = (fallback: ValueRef | null): ValueRef | null => {
+    if (nodeId) {
+      const edge = incomingDataEdge(graph, nodeId, 'source')
+      if (edge) {
+        const ref = edgeSourceValueRef(graph, edge)
+        if (ref) return ref
+      }
+    }
+    return fallback
+  }
+
+  switch (config.kind) {
+    case 'filter_rows': {
+      const src = sourceRefFor(config.source)
+      return src
+        ? resolveValueRefType(src, graph, values, catalog, visited)
+        : { type: 'list', item: { type: 'record', fields: {} } }
+    }
+    case 'column_aggregate': {
+      const src = sourceRefFor(config.source)
+      const sourceType = src
+        ? resolveValueRefType(src, graph, values, catalog, visited)
+        : ({ type: 'list', item: { type: 'any' } } as DslType)
+      const itemType =
+        config.column || config.field
+          ? fieldTypeOnListOrRecord(
+              sourceType,
+              values,
+              config.column,
+              config.field,
+            )
+          : sourceType.type === 'list' && sourceType.item
+            ? sourceType.item
+            : { type: 'any' as const }
+      return aggregateOpSpec(config.op).resultType(itemType)
+    }
+    case 'math': {
+      if (
+        config.op === 'round' ||
+        config.op === 'floor' ||
+        config.op === 'ceil'
+      ) {
+        return { type: 'integer' }
+      }
+      const l = resolveSlotValueType(
+        slotFor('left', config.left),
+        graph,
+        values,
+        catalog,
+        visited,
+      )
+      if (config.op === 'abs') {
+        if (l.type === 'integer') return { type: 'integer' }
+        if (l.type === 'duration') return { type: 'duration' }
+        return { type: 'float' }
+      }
+      if (config.op === 'clamp') {
+        const minSlot = slotFor('min', config.min)
+        const maxSlot = slotFor('max', config.max)
+        const minT =
+          minSlot.kind !== 'empty'
+            ? resolveSlotValueType(minSlot, graph, values, catalog, visited)
+            : ({ type: 'integer' } as const)
+        const maxT =
+          maxSlot.kind !== 'empty'
+            ? resolveSlotValueType(maxSlot, graph, values, catalog, visited)
+            : ({ type: 'integer' } as const)
+        if (
+          l.type === 'integer' &&
+          minT.type === 'integer' &&
+          maxT.type === 'integer'
+        ) {
+          return { type: 'integer' }
+        }
+        return { type: 'float' }
+      }
+      const rightSlot = slotFor('right', config.right)
+      const r =
+        rightSlot.kind !== 'empty'
+          ? resolveSlotValueType(rightSlot, graph, values, catalog, visited)
+          : l
+      if (l.type === 'integer' && r.type === 'integer') {
+        return { type: 'integer' }
+      }
+      return { type: 'float' }
+    }
+    case 'date_calc':
+      if (config.op === 'since_now') return { type: 'duration' }
+      if (config.op === 'format') return { type: 'string' }
+      return { type: 'time' }
+    case 'string_op':
+      return stringOpSpec(config.op).resultType
+    case 'plugin_query': {
+      if (!catalog || !config.pluginAlias || !config.functionName) {
+        return { type: 'any' }
+      }
+      const plugin = catalog.plugins.find((p) => p.alias === config.pluginAlias)
+      const fn = plugin?.functions.find(
+        (f) => f.name === config.functionName && f.kind === 'query',
+      )
+      if (!fn) return { type: 'any' }
+      if (config.field && fn.returns.type === 'record') {
+        return fn.returns.fields[config.field] ?? { type: 'any' }
+      }
+      return fn.returns
+    }
+    case 'expr':
+      return { type: 'any' }
+  }
+}
+
+export function resolveTransformOutputType(
+  node: TransformNode,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  visited: Set<string> = new Set(),
+): DslType {
+  if (node.config.kind === 'plugin_query') {
+    if (!catalog) return node.outputType ?? { type: 'any' }
+    return computeTransformOutputType(
+      node.config,
+      graph,
+      values ?? { variables: [], values: [], columns: [] },
+      catalog,
+      visited,
+      node.id,
+    )
+  }
+  if (!values) return node.outputType ?? { type: 'any' }
+  return computeTransformOutputType(
+    node.config,
+    graph,
+    values,
+    catalog,
+    visited,
+    node.id,
+  )
+}
+
+/** Resolves the live output `DslType` produced by an output port on `node`. */
+export function resolvePortOutputType(
+  node: FlowNode,
+  portId: string,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): DslType | null {
+  if (node.kind === 'condition' || node.kind === 'logic_gate') {
+    return portId === 'out' ? { type: 'boolean' } : null
+  }
+  if (node.kind === 'value_source' && portId === 'out') {
+    return values ? resolveValueRefType(node.ref, graph, values, catalog) : null
+  }
+  if (node.kind === 'transform' && portId === 'out') {
+    return resolveTransformOutputType(node, graph, values, catalog)
+  }
+  if (
+    node.kind === 'call' &&
+    portId === 'result' &&
+    node.as.trim() !== '' &&
+    values
+  ) {
+    return resolveValueRefType(
+      { kind: 'call_result', alias: node.as.trim() },
+      graph,
+      values,
+      catalog,
+    )
+  }
+  return null
+}
+
+/** Resolves the expected `DslType` for a data input port on `node` (`null` = any). */
+export function resolvePortExpectedType(
+  node: FlowNode,
+  portId: string,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): DslType | null {
+  switch (node.kind) {
+    case 'condition': {
+      if (portId === 'left') return null
+      if (portId === 'right' && node.row.kind === 'compare' && values) {
+        const leftSlot = effectivePortSlot(
+          graph,
+          node.id,
+          'left',
+          node.row.left,
+        )
+        if (leftSlot.kind === 'empty') return null
+        const leftType = resolveSlotValueType(leftSlot, graph, values, catalog)
+        if (leftType.type === 'any') return null
+        const spec = operatorSpec(node.row.operator, leftType)
+        if (spec.rightKind === 'text') return { type: 'string' }
+        if (spec.rightKind === 'item') {
+          return leftType.type === 'list' ? (leftType.item ?? null) : null
+        }
+        return leftType
+      }
+      return null
+    }
+    case 'transform': {
+      const cfg = node.config
+      if (cfg.kind === 'filter_rows') {
+        return portId === 'source'
+          ? { type: 'list', item: { type: 'record', fields: {} } }
+          : null
+      }
+      if (cfg.kind === 'column_aggregate') {
+        if (portId !== 'source') return null
+        return cfg.column || cfg.field
+          ? { type: 'list', item: { type: 'record', fields: {} } }
+          : { type: 'list' }
+      }
+      if (cfg.kind === 'math') return { type: 'float' }
+      if (cfg.kind === 'date_calc') {
+        return portId === 'amount' ? { type: 'integer' } : { type: 'time' }
+      }
+      if (cfg.kind === 'string_op') return { type: 'string' }
+      if (cfg.kind === 'plugin_query') {
+        const m = /^arg:(\d+)$/.exec(portId)
+        if (!m || !catalog) return null
+        const plugin = catalog.plugins.find((p) => p.alias === cfg.pluginAlias)
+        const fn = plugin?.functions.find(
+          (f) => f.name === cfg.functionName && f.kind === 'query',
+        )
+        return fn?.params[Number.parseInt(m[1], 10)]?.type ?? null
+      }
+      return null
+    }
+    case 'for_each':
+      return portId === 'list'
+        ? { type: 'list', item: { type: 'record', fields: {} } }
+        : null
+    case 'set':
+    case 'append':
+      return portId === 'value' && values
+        ? targetExpectedType(node.target, node.kind, values)
+        : null
+    case 'call': {
+      const m = /^arg:(\d+)$/.exec(portId)
+      if (!m || !catalog) return null
+      const plugin = catalog.plugins.find((p) => p.alias === node.pluginAlias)
+      const fn = plugin?.functions.find((f) => f.name === node.functionName)
+      return fn?.params[Number.parseInt(m[1], 10)]?.type ?? null
+    }
+    default:
+      return null
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pure Graph Reachability & Scope (`FR-AUTO-236`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns the sorted, deduplicated IDs of all `TriggerNode` blocks reaching
+ * `nodeId` via explicit `exec` (and for guards/data blocks, downstream
+ * guarded/consuming Actions).
+ */
+export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
+  const node = graph.nodes[nodeId]
+  if (!node || graph.mode === 'formula') return []
+
+  if (node.kind === 'trigger') return [node.id]
+
+  const triggersForAction = (startActionId: string): Set<string> => {
+    const start = graph.nodes[startActionId]
+    if (!start) return new Set()
+    const rootId = start.parentLoopId ?? start.id
+    const found = new Set<string>()
+    const visited = new Set<string>([rootId])
+    const queue = [rootId]
+    while (queue.length > 0) {
+      const cur = queue.shift()
+      if (cur === undefined) break
+      const cn = graph.nodes[cur]
+      if (cn?.kind === 'trigger') {
+        found.add(cn.id)
+        continue
+      }
+      for (const edge of graph.edges) {
+        if (edge.kind !== 'exec' || edge.toNodeId !== cur) continue
+        if (!visited.has(edge.fromNodeId)) {
+          visited.add(edge.fromNodeId)
+          queue.push(edge.fromNodeId)
+        }
+      }
+    }
+    return found
+  }
+
+  // Action or loop-body node -> reverse-BFS along `exec` edges
+  if (
+    node.kind === 'set' ||
+    node.kind === 'append' ||
+    node.kind === 'for_each' ||
+    node.kind === 'call'
+  ) {
+    return [...triggersForAction(node.id)].sort(compareNodeIds)
+  }
+
+  // Loop-local ValueSource inherits its enclosing For-Each's triggers
+  if (node.parentLoopId) {
+    return [...triggersForAction(node.parentLoopId)].sort(compareNodeIds)
+  }
+
+  // Condition / LogicGate / Transform / ValueSource -> forward-BFS along `data` & `bool` edges
+  // to all downstream Action nodes, then union their upstream triggers!
+  const found = new Set<string>()
+  const visited = new Set<string>([node.id])
+  const queue = [node.id]
+  while (queue.length > 0) {
+    const cur = queue.shift()
+    if (cur === undefined) break
+    const cn = graph.nodes[cur]
+    if (!cn) continue
+    if (
+      cn.kind === 'set' ||
+      cn.kind === 'append' ||
+      cn.kind === 'for_each' ||
+      cn.kind === 'call'
+    ) {
+      for (const tid of triggersForAction(cn.id)) found.add(tid)
+      continue
+    }
+    for (const edge of graph.edges) {
+      if (edge.kind === 'exec' || edge.fromNodeId !== cur) continue
+      if (!visited.has(edge.toNodeId)) {
+        visited.add(edge.toNodeId)
+        queue.push(edge.toNodeId)
+      }
+    }
+  }
+  return [...found].sort(compareNodeIds)
+}
+
+/** Returns all `TriggerNode` blocks reaching `nodeId`. */
+export function reachingTriggers(
+  graph: FlowGraph,
+  nodeId: string,
+): TriggerNode[] {
+  return upstreamTriggerIds(graph, nodeId)
+    .map((tid) => graph.nodes[tid])
+    .filter((n): n is TriggerNode => n?.kind === 'trigger')
+}
+
+/** True when `nodeId` is reached by 2+ converging Trigger blocks (`FR-AUTO-236`). */
+export function isSharedTriggerBranch(
+  graph: FlowGraph,
+  nodeId: string,
+): boolean {
+  return upstreamTriggerIds(graph, nodeId).length > 1
+}
+
+/**
+ * Computes the exclusive single-trigger watched value scope for `nodeId`
+ * (non-null ONLY when exactly 1 Trigger reaches `nodeId` and every event on
+ * that Trigger watches the same value with no schedule; mirrors `Header::scope`).
+ */
+export function triggerScopeOf(
+  graph: FlowGraph,
+  nodeId: string,
+  values?: ExpressionValues,
+): TriggerScope | null {
+  if (graph.mode === 'formula') return null
+  const triggerIds = upstreamTriggerIds(graph, nodeId)
+  if (triggerIds.length !== 1) return null
+  return singleTriggerScope(graph.nodes[triggerIds[0]], values)
+}
+
+/** Helper computing the lexical scope of a single `TriggerNode` directly. */
+export function singleTriggerScope(
+  node: FlowNode | undefined,
+  values?: ExpressionValues,
+): TriggerScope | null {
+  if (node?.kind !== 'trigger') return null
+  if (node.events.length === 0) return null
+  if (node.events.some((e) => e.kind !== 'value_change')) return null
+  const first = node.events[0]
+  if (first.kind !== 'value_change') return null
+  const allSame = node.events.every(
+    (e) => e.kind === 'value_change' && sameValueAttrs(e.attrs, first.attrs),
+  )
+  if (!allSame) return null
+  const hit = values ? findVariableByAttrs(first.attrs, values) : null
+  const type: DslType = hit?.variable
+    ? handleType(hit.variable.handle)
+    : hit && values
+      ? dslTypeOfExpressionValue(hit.exprValue, values)
+      : { type: 'any' }
+  return {
+    triggerNodeId: node.id,
+    attrs: first.attrs,
+    label: hit?.exprValue.name ?? 'Value',
+    parts: valuePartsOf(type),
+    type,
+  }
+}
+
+/**
+ * Returns all `CallNode`s strictly preceding `nodeId` in execution order
+ * (earlier inner actions in the same `ForEach` + reverse `exec` ancestors).
+ */
+export function precedingCallNodes(
+  graph: FlowGraph,
+  nodeId: string,
+): CallNode[] {
+  const node = graph.nodes[nodeId]
+  if (!node) return []
+  const seen = new Set<string>()
+  const out: CallNode[] = []
+
+  const addAncestorsOf = (startId: string): void => {
+    const visited = new Set<string>([startId])
+    const queue = [startId]
+    while (queue.length > 0) {
+      const cur = queue.shift()
+      if (cur === undefined) break
+      for (const edge of graph.edges) {
+        if (edge.kind !== 'exec' || edge.toNodeId !== cur) continue
+        const fromId = edge.fromNodeId
+        if (visited.has(fromId)) continue
+        visited.add(fromId)
+        const fn = graph.nodes[fromId]
+        if (fn?.kind === 'call' && !seen.has(fn.id)) {
+          seen.add(fn.id)
+          out.push(fn)
+        }
+        queue.push(fromId)
+      }
+    }
+  }
+
+  if (node.parentLoopId) {
+    const loop = graph.nodes[node.parentLoopId]
+    if (loop?.kind === 'for_each') {
+      for (const bid of loop.bodyNodeIds) {
+        if (bid === nodeId) break
+        const bn = graph.nodes[bid]
+        if (bn?.kind === 'call' && !seen.has(bn.id)) {
+          seen.add(bn.id)
+          out.push(bn)
+        }
+      }
+      addAncestorsOf(loop.id)
+    }
+  } else if (
+    node.kind === 'set' ||
+    node.kind === 'append' ||
+    node.kind === 'for_each' ||
+    node.kind === 'call'
+  ) {
+    addAncestorsOf(node.id)
+  } else if (node.kind === 'transform') {
+    // If this transform feeds downstream actions, intersect their preceding calls
+    const consumerActionIds: string[] = []
+    const visited = new Set<string>([node.id])
+    const queue = [node.id]
+    while (queue.length > 0) {
+      const cur = queue.shift()
+      if (cur === undefined) break
+      for (const edge of graph.edges) {
+        if (edge.kind !== 'data' || edge.fromNodeId !== cur) continue
+        if (visited.has(edge.toNodeId)) continue
+        visited.add(edge.toNodeId)
+        const tn = graph.nodes[edge.toNodeId]
+        if (
+          tn?.kind === 'set' ||
+          tn?.kind === 'append' ||
+          tn?.kind === 'for_each' ||
+          tn?.kind === 'call'
+        ) {
+          consumerActionIds.push(tn.id)
+        } else if (tn?.kind === 'transform') {
+          queue.push(tn.id)
+        }
+      }
+    }
+    if (consumerActionIds.length > 0) {
+      const sets = consumerActionIds.map(
+        (aid) => new Set(precedingCallNodes(graph, aid).map((c) => c.id)),
+      )
+      for (const cid of sets[0]) {
+        if (sets.every((s) => s.has(cid))) {
+          const cn = graph.nodes[cid]
+          if (cn?.kind === 'call' && !seen.has(cn.id)) {
+            seen.add(cn.id)
+            out.push(cn)
+          }
+        }
+      }
+    }
+  }
+
+  return out.sort((a, b) => compareNodeIds(a.id, b.id))
+}
+
+export function listBlockFromRef(
+  ref: ValueRef | null | undefined,
+  graph: FlowGraph,
+  visited: Set<string> = new Set(),
+): string | null {
+  if (!ref) return null
+  if (ref.kind === 'page_value') return ref.attrs.block ?? null
+  if (ref.kind === 'transform_output' && !visited.has(ref.nodeId)) {
+    visited.add(ref.nodeId)
+    const tx = graph.nodes[ref.nodeId]
+    if (tx?.kind === 'transform' && tx.config.kind === 'filter_rows') {
+      return listBlockFromRef(
+        effectiveTransformSource(graph, tx),
+        graph,
+        visited,
+      )
+    }
+  }
+  return null
+}
+
+export function loopBlockId(
+  loop: ForEachNode,
+  graph: FlowGraph,
+): string | null {
+  const listSlot = effectivePortSlot(graph, loop.id, 'list', loop.list)
+  if (listSlot.kind === 'ref') return listBlockFromRef(listSlot.ref, graph)
+  if (listSlot.kind === 'expr') {
+    return /<value\b[^>]*\bblock="([^"]+)"/.exec(listSlot.xml)?.[1] ?? null
+  }
+  return null
+}
+
+/** Whether a For-Each loop's items come from `removed(…)` and are therefore read-only (`FR-AUTO-169`). */
+export function isLoopReadOnly(graph: FlowGraph, loopNodeId: string): boolean {
+  const loop = graph.nodes[loopNodeId]
+  if (loop?.kind !== 'for_each') return false
+  const visited = new Set<string>()
+  const checkRef = (ref: ValueRef | null | undefined): boolean => {
+    if (!ref) return false
+    if (ref.kind === 'page_value') return ref.of === 'removed'
+    if (ref.kind === 'transform_output' && !visited.has(ref.nodeId)) {
+      visited.add(ref.nodeId)
+      const tx = graph.nodes[ref.nodeId]
+      if (tx?.kind === 'transform' && tx.config.kind === 'filter_rows') {
+        return checkRef(effectiveTransformSource(graph, tx))
+      }
+    }
+    return false
+  }
+  const listSlot = effectivePortSlot(graph, loop.id, 'list', loop.list)
+  if (listSlot.kind === 'ref') return checkRef(listSlot.ref)
+  if (listSlot.kind === 'expr') return /\bof="removed"/.test(listSlot.xml)
+  return false
+}
+
+export function canReadOldFromRef(
+  ref: ValueRef | null | undefined,
+  scope: TriggerScope | null,
+  graph: FlowGraph,
+  visited: Set<string> = new Set(),
+): boolean {
+  if (!scope || !ref) return false
+  const originRef = (
+    cur: ValueRef | null | undefined,
+  ): { attrs: Readonly<Record<string, string>>; of?: ChangeOf } | null => {
+    if (!cur) return null
+    if (cur.kind === 'page_value') return { attrs: cur.attrs, of: cur.of }
+    if (cur.kind === 'transform_output' && !visited.has(cur.nodeId)) {
+      visited.add(cur.nodeId)
+      const tx = graph.nodes[cur.nodeId]
+      if (tx?.kind === 'transform' && tx.config.kind === 'filter_rows') {
+        return originRef(effectiveTransformSource(graph, tx))
+      }
+    }
+    return null
+  }
+  const origin = originRef(ref)
+  if (!origin || !sameValueAttrs(origin.attrs, scope.attrs)) return false
+  return origin.of === undefined || origin.of === 'edited'
+}
+
+export function canReadOldLoopItem(
+  loop: ForEachNode,
+  scope: TriggerScope | null,
+  graph: FlowGraph,
+): boolean {
+  const listSlot = effectivePortSlot(graph, loop.id, 'list', loop.list)
+  if (listSlot.kind !== 'ref') return false
+  return canReadOldFromRef(listSlot.ref, scope, graph)
+}
+
+// ---------------------------------------------------------------------------
+// Formatting & label helpers
+// ---------------------------------------------------------------------------
+
+export function isXmlEmpty(xml: string): boolean {
+  const trimmed = xml.trim()
+  if (
+    trimmed === '' ||
+    trimmed === '<expression v="1"/>' ||
+    trimmed === '<expression v="1"></expression>'
+  ) {
+    return true
+  }
+  const m = /^<expression\b[^>]*>([\s\S]*)<\/expression>$/.exec(trimmed)
+  return m ? m[1].trim() === '' : false
+}
+
+/** Concise label for a `ValueRef` (for card previews and data wire labels). */
+export function valueRefLabel(
+  ref: ValueRef | null | undefined,
+  values?: ExpressionValues,
+  graph?: FlowGraph,
+  visited: ReadonlySet<string> = new Set(),
+): string {
+  if (!ref) return 'Pick data…'
+  switch (ref.kind) {
+    case 'clock':
+      return ref.which
+    case 'page_value': {
+      const base = values
+        ? (findVariableByAttrs(ref.attrs, values)?.exprValue.name ??
+          'Missing value')
+        : 'Value'
+      const wrapped = ref.of ? `${ref.of}(#${base})` : `#${base}`
+      if (ref.column) {
+        const col =
+          values?.columns.find((c) => c.attrs.id === ref.column)?.name ??
+          'column'
+        return `${wrapped}.#${col}`
+      }
+      if (ref.field) return `${wrapped}.${ref.field}`
+      if (ref.path?.length) return `${wrapped}.${ref.path.join('.')}`
+      return wrapped
+    }
+    case 'item_field': {
+      const colName = ref.column
+        ? `#${values?.columns.find((c) => c.attrs.id === ref.column)?.name ?? 'column'}`
+        : (ref.field ?? 'field')
+      const base = `${ref.item || 'item'}.${colName}`
+      return ref.old ? `old(${base})` : base
+    }
+    case 'call_result':
+      return ref.field ? `${ref.alias}.${ref.field}` : ref.alias
+    case 'transform_output': {
+      if (visited.has(ref.nodeId)) return 'Transform'
+      const tx = graph?.nodes[ref.nodeId]
+      if (tx?.kind !== 'transform') return 'Transform'
+      const nextVisited = new Set(visited)
+      nextVisited.add(ref.nodeId)
+      return (
+        tx.label?.trim() ||
+        transformDefaultLabel(tx, values, graph, nextVisited)
+      )
+    }
+  }
+}
+
+export function targetDisplayName(
+  target: RuleTarget | null,
+  values?: ExpressionValues,
+  item = 'item',
+): string {
+  if (!target) return 'Pick target…'
+  if (isItemTarget(target)) {
+    const itemTarget = target.item
+    if ('column' in itemTarget) {
+      const col =
+        values?.columns.find((c) => c.attrs.id === itemTarget.column)?.name ??
+        'column'
+      return `${item}.#${col}`
+    }
+    return `${item}.${itemTarget.field}`
+  }
+  if (!values) return 'Value'
+  return `#${findVariableByAttrs(target, values)?.exprValue.name ?? 'Missing value'}`
+}
+
+export function transformDefaultLabel(
+  node: TransformNode,
+  values?: ExpressionValues,
+  graph?: FlowGraph,
+  visited: ReadonlySet<string> = new Set(),
+): string {
+  const cfg = node.config
+  const nextVisited = visited.has(node.id)
+    ? visited
+    : new Set([...visited, node.id])
+  if (cfg.kind === 'filter_rows') {
+    const src = graph ? effectiveTransformSource(graph, node) : cfg.source
+    return `Filter ${valueRefLabel(src, values, graph, nextVisited)}`
+  }
+  if (cfg.kind === 'column_aggregate') {
+    const op = aggregateOpSpec(cfg.op).label
+    const src = graph ? effectiveTransformSource(graph, node) : cfg.source
+    const srcText = valueRefLabel(src, values, graph, nextVisited)
+    if (cfg.column) {
+      const col =
+        values?.columns.find((c) => c.attrs.id === cfg.column)?.name ?? 'column'
+      return `${op} of ${srcText}.#${col}`
+    }
+    if (cfg.field) return `${op} of ${srcText}.${cfg.field}`
+    return `${op} of ${srcText}`
+  }
+  if (cfg.kind === 'math') return `Math (${cfg.op})`
+  if (cfg.kind === 'date_calc') return `Date (${cfg.op.replaceAll('_', ' ')})`
+  if (cfg.kind === 'string_op') return stringOpSpec(cfg.op).label
+  if (cfg.kind === 'plugin_query') {
+    if (!cfg.pluginAlias || !cfg.functionName) return 'Plugin query'
+    return `${cfg.pluginAlias}.${cfg.functionName}(…)${cfg.field ? `.${cfg.field}` : ''}`
+  }
+  return 'Expression'
+}
+
+export function slotShortSummary(
+  slot: SlotValue,
+  values?: ExpressionValues,
+  graph?: FlowGraph,
+): string {
+  switch (slot.kind) {
+    case 'empty':
+      return '…'
+    case 'clear':
+      return 'empty (clear)'
+    case 'literal':
+      return slot.valueType === 'string'
+        ? `"${String(slot.value)}"`
+        : String(slot.value)
+    case 'ref':
+      return valueRefLabel(slot.ref, values, graph)
+    case 'template':
+      return (
+        slot.segments
+          .map((s) =>
+            s.kind === 'text'
+              ? s.text
+              : s.kind === 'ref'
+                ? valueRefLabel(s.ref, values, graph)
+                : '{expr}',
+          )
+          .join('')
+          .slice(0, 36) || '""'
+      )
+    case 'conditional':
+      return 'If / Else value'
+    case 'expr':
+      return 'Custom expression'
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Lossless `StoredFlowGraph` Serialization & Deserialization (DR-0077)
+// ---------------------------------------------------------------------------
+
+function normalizePos(pos: NodePosition): NodePosition {
+  const clamp = (n: number): number => {
+    if (!Number.isFinite(n)) return 0
+    const clamped = Math.max(MIN_UI_COORD, Math.min(MAX_UI_COORD, n))
+    const rounded = Math.round(clamped * 10) / 10
+    return Object.is(rounded, -0) ? 0 : rounded
+  }
+  return { x: clamp(pos.x), y: clamp(pos.y) }
+}
+
+function serializeNodeData(node: FlowNode): Record<string, unknown> {
+  switch (node.kind) {
+    case 'trigger':
+      return { events: node.events }
+    case 'formula_source':
+      return { watches: node.watches }
+    case 'value_source':
+      return { ref: node.ref }
+    case 'condition':
+      return { row: node.row }
+    case 'logic_gate':
+      return { op: node.op, inputCount: node.inputCount }
+    case 'transform':
+      return {
+        config: node.config,
+        ...(node.label ? { label: node.label } : {}),
+        ...(node.outputType ? { outputType: node.outputType } : {}),
+      }
+    case 'for_each':
+      return {
+        list: node.list,
+        item: node.item,
+        bodyNodeIds: node.bodyNodeIds,
+      }
+    case 'set':
+    case 'append':
+      return {
+        target: node.target,
+        value: node.value,
+      }
+    case 'call':
+      return {
+        pluginAlias: node.pluginAlias,
+        functionName: node.functionName,
+        args: node.args,
+        as: node.as,
+        ...(node.rawXml !== undefined ? { rawXml: node.rawXml } : {}),
+      }
+  }
+}
+
+/**
+ * Serializes a `FlowGraph` into the bounded `StoredFlowGraph` persistence
+ * contract (`DR-0077`, `FR-AUTO-237`), preserving exact node IDs, positions,
+ * payloads, and explicit port-to-port edges.
+ */
+export function serializeFlowGraph(
+  graph: FlowGraph,
+): StoredFlowGraph | undefined {
+  const sortedNodes = Object.values(graph.nodes).sort((a, b) =>
+    compareNodeIds(a.id, b.id),
+  )
+  const nodes: StoredFlowNode[] = sortedNodes.map((node) => ({
+    id: node.id,
+    kind: node.kind,
+    pos: normalizePos(node.pos),
+    ...(node.parentLoopId ? { parentLoopId: node.parentLoopId } : {}),
+    data: serializeNodeData(node),
+  }))
+  const edges: StoredFlowEdge[] = graph.edges.map((e) => ({
+    id: e.id,
+    kind: e.kind,
+    fromNodeId: e.fromNodeId,
+    fromPortId: e.fromPortId,
+    toNodeId: e.toNodeId,
+    toPortId: e.toPortId,
+  }))
+  return sanitizeFlowGraph({
+    v: FLOW_SCHEMA_VERSION,
+    mode: graph.mode,
+    nodes,
+    edges,
+  })
+}
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return !!val && typeof val === 'object' && !Array.isArray(val)
+}
+
+function deserializeNode(entry: StoredFlowNode): FlowNode | null {
+  const d = isPlainRecord(entry.data) ? entry.data : {}
+  const base = {
+    id: entry.id,
+    pos: normalizePos(entry.pos),
+    ...(entry.parentLoopId ? { parentLoopId: entry.parentLoopId } : {}),
+  }
+  switch (entry.kind) {
+    case 'trigger':
+      return {
+        ...base,
+        category: 'trigger',
+        kind: 'trigger',
+        events: Array.isArray(d.events) ? (d.events as TriggerEvent[]) : [],
+      }
+    case 'formula_source':
+      return {
+        ...base,
+        category: 'formula',
+        kind: 'formula_source',
+        watches: Array.isArray(d.watches)
+          ? d.watches.filter((w): w is string => typeof w === 'string')
+          : [],
+      }
+    case 'value_source':
+      return {
+        ...base,
+        category: 'value_source',
+        kind: 'value_source',
+        ref: isPlainRecord(d.ref)
+          ? (d.ref as ValueRef)
+          : { kind: 'clock', which: 'today' },
+      }
+    case 'condition':
+      return {
+        ...base,
+        category: 'condition',
+        kind: 'condition',
+        row: isPlainRecord(d.row)
+          ? (d.row as ConditionRow)
+          : createEmptyConditionRow(0),
+      }
+    case 'logic_gate': {
+      const op: LogicGateOp = d.op === 'or' || d.op === 'not' ? d.op : 'and'
+      const rawCount =
+        typeof d.inputCount === 'number' && Number.isFinite(d.inputCount)
+          ? Math.round(d.inputCount)
+          : op === 'not'
+            ? 1
+            : 2
+      return {
+        ...base,
+        category: 'logic_gate',
+        kind: 'logic_gate',
+        op,
+        inputCount: op === 'not' ? 1 : Math.max(2, rawCount),
+      }
+    }
+    case 'transform': {
+      const config = isPlainRecord(d.config)
+        ? (d.config as TransformConfig)
+        : ({ kind: 'expr', xml: '' } as TransformConfig)
+      return {
+        ...base,
+        category: config.kind === 'plugin_query' ? 'plugin' : 'transform',
+        kind: 'transform',
+        ...(typeof d.label === 'string' && d.label.trim() !== ''
+          ? { label: d.label }
+          : {}),
+        config,
+        ...(isPlainRecord(d.outputType)
+          ? { outputType: d.outputType as DslType }
+          : {}),
+      }
+    }
+    case 'for_each':
+      return {
+        ...base,
+        category: 'for_each',
+        kind: 'for_each',
+        list: isPlainRecord(d.list) ? (d.list as SlotValue) : { kind: 'empty' },
+        item: typeof d.item === 'string' && d.item !== '' ? d.item : 'item',
+        bodyNodeIds: Array.isArray(d.bodyNodeIds)
+          ? d.bodyNodeIds.filter((b): b is string => typeof b === 'string')
+          : [],
+      }
+    case 'set':
+    case 'append':
+      return {
+        ...base,
+        category: 'action',
+        kind: entry.kind,
+        target: isPlainRecord(d.target) ? (d.target as RuleTarget) : null,
+        value: isPlainRecord(d.value)
+          ? (d.value as SlotValue)
+          : { kind: 'empty' },
+      }
+    case 'call':
+      return {
+        ...base,
+        category: 'plugin',
+        kind: 'call',
+        pluginAlias: typeof d.pluginAlias === 'string' ? d.pluginAlias : '',
+        functionName: typeof d.functionName === 'string' ? d.functionName : '',
+        args: Array.isArray(d.args) ? (d.args as SlotValue[]) : [],
+        as: typeof d.as === 'string' ? d.as : '',
+        ...(typeof d.rawXml === 'string' ? { rawXml: d.rawXml } : {}),
+      }
+    default:
+      return null
+  }
+}
+
+/**
+ * Deserializes a persisted `StoredFlowGraph` directly into an interactive
+ * `FlowGraph` with ZERO code-to-graph reconstruction (`DR-0077`, `FR-AUTO-237`).
+ */
+export function deserializeFlowGraph(
+  stored: StoredFlowGraph,
+  id: string,
+  name: string,
+  enabled: boolean,
+  watches: readonly string[] = [],
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): FlowGraph {
+  const nodes: Record<string, FlowNode> = {}
+  let maxId = 0
+
+  for (const entry of stored.nodes) {
+    const parsed = deserializeNode(entry)
+    if (!parsed) continue
+    if (parsed.kind === 'formula_source' && watches.length > 0) {
+      parsed.watches = [...watches]
+    }
+    nodes[parsed.id] = parsed
+    const num = nodeNumericId(parsed.id)
+    if (Number.isFinite(num) && num > maxId) maxId = num
+  }
+
+  // Ensure every `parentLoopId` references a top-level `for_each` and `bodyNodeIds`
+  // contains only deduplicated non-loop direct children owned by that loop (prevents cycles).
+  for (const node of Object.values(nodes)) {
+    if (node.parentLoopId) {
+      const parent = nodes[node.parentLoopId]
+      if (
+        node.kind === 'for_each' ||
+        parent?.kind !== 'for_each' ||
+        parent.parentLoopId
+      ) {
+        delete node.parentLoopId
+      }
+    }
+  }
+  for (const node of Object.values(nodes)) {
+    if (node.kind === 'for_each') {
+      const seen = new Set<string>()
+      node.bodyNodeIds = node.bodyNodeIds.filter((bid) => {
+        if (bid === node.id || seen.has(bid)) return false
+        const child = nodes[bid]
+        if (
+          !child ||
+          child.kind === 'for_each' ||
+          child.parentLoopId !== node.id
+        ) {
+          return false
+        }
+        seen.add(bid)
+        return true
+      })
+    }
+  }
+
+  // Guarantee at least one root trigger/formula node if the stored graph was empty
+  const hasRoot = Object.values(nodes).some(
+    (n) => n.kind === 'trigger' || n.kind === 'formula_source',
+  )
+  if (!hasRoot) {
+    const rootId = `n${maxId + 1}`
+    maxId += 1
+    nodes[rootId] =
+      stored.mode === 'formula'
+        ? {
+            id: rootId,
+            category: 'formula',
+            kind: 'formula_source',
+            pos: { x: 40, y: 40 },
+            watches: [...watches],
+          }
+        : {
+            id: rootId,
+            category: 'trigger',
+            kind: 'trigger',
+            pos: { x: 40, y: 40 },
+            events: [],
+          }
+  }
+
+  const edges: FlowEdge[] = stored.edges
+    .filter((e) => Boolean(nodes[e.fromNodeId] && nodes[e.toNodeId]))
+    .map((e) => ({
+      id: e.id,
+      kind: e.kind,
+      fromNodeId: e.fromNodeId,
+      fromPortId: e.fromPortId,
+      toNodeId: e.toNodeId,
+      toPortId: e.toPortId,
+    }))
+
+  const graph: FlowGraph = {
+    id,
+    name,
+    enabled,
+    mode: stored.mode,
+    nextId: Math.max(2, maxId + 1),
+    nodes,
+    edges,
+  }
+
+  // Refresh derived `TransformNode.outputType` when live page schema or plugin catalog is available
+  if (values || catalog) {
+    for (const node of Object.values(graph.nodes)) {
+      if (node.kind === 'transform') {
+        node.outputType = resolveTransformOutputType(
+          node,
+          graph,
+          values,
+          catalog,
+        )
+      }
+    }
+  }
+
+  return graph
+}

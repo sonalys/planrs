@@ -59,6 +59,12 @@ pub struct Automation {
     /// checks, analyzes, or runs an automation depends on it.
     #[serde(skip)]
     pub ui: Option<FlowUi>,
+    /// Optional Graph-First visual flow document (`FR-AUTO-043`,
+    /// `FR-AUTO-237`, DR-0077): explicit nodes with stable IDs and canvas
+    /// coordinates plus explicit port-to-port edges, stored alongside the
+    /// compiled `rules` that check, analyze, schedule, and run it.
+    #[serde(skip)]
+    pub flow: Option<StoredFlowGraph>,
 }
 
 const fn enabled() -> bool {
@@ -72,11 +78,19 @@ pub const RULES_FIELD: &str = "rules";
 /// metadata ([`Automation::ui`], DR-0076).
 pub const UI_FIELD: &str = "ui";
 
-/// Bounds on stored visual flow canvas metadata (`FR-AUTO-231`, DR-0076).
+/// The key of stored shape 2 that holds the optional Graph-First visual flow
+/// document ([`Automation::flow`], DR-0077, `FR-AUTO-237`).
+pub const FLOW_FIELD: &str = "flow";
+
+/// Bounds on stored visual flow canvas metadata (`FR-AUTO-231`, `FR-AUTO-237`).
 pub const MAX_UI_NODES: usize = 256;
 pub const MAX_UI_NODE_KEY_BYTES: usize = 128;
 pub const MIN_UI_COORD: f64 = -100_000.0;
 pub const MAX_UI_COORD: f64 = 100_000.0;
+pub const FLOW_SCHEMA_VERSION: u32 = 1;
+pub const MAX_FLOW_NODES: usize = 256;
+pub const MAX_FLOW_EDGES: usize = 512;
+pub const MAX_FLOW_JSON_BYTES: usize = 256 * 1024;
 
 /// One node's manual coordinates on the visual flow canvas (`FR-AUTO-231`,
 /// DR-0076).
@@ -120,6 +134,59 @@ impl Eq for NodePosition {}
 pub struct FlowUi {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub nodes: BTreeMap<String, NodePosition>,
+}
+
+/// Structured node payload inside a persisted Graph-First flow node (`DR-0077`).
+/// `serde_json::Number` cannot represent NaN or infinity, so `Eq` holds strictly.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FlowNodeData(pub serde_json::Value);
+
+impl Eq for FlowNodeData {}
+
+/// One persisted node in a Graph-First automation flow (`DR-0077`, `FR-AUTO-237`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredFlowNode {
+    pub id: String,
+    pub kind: String,
+    pub pos: NodePosition,
+    #[serde(
+        default,
+        rename = "parentLoopId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub parent_loop_id: Option<String>,
+    #[serde(default)]
+    pub data: FlowNodeData,
+}
+
+/// One persisted explicit port-to-port wire in a Graph-First flow (`DR-0077`, `FR-AUTO-237`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredFlowEdge {
+    pub id: String,
+    pub kind: String,
+    #[serde(rename = "fromNodeId")]
+    pub from_node_id: String,
+    #[serde(rename = "fromPortId")]
+    pub from_port_id: String,
+    #[serde(rename = "toNodeId")]
+    pub to_node_id: String,
+    #[serde(rename = "toPortId")]
+    pub to_port_id: String,
+}
+
+/// Bounded persisted Graph-First visual flow document (`DR-0077`, `FR-AUTO-237`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredFlowGraph {
+    pub v: u32,
+    pub mode: String,
+    #[serde(default)]
+    pub nodes: Vec<StoredFlowNode>,
+    #[serde(default)]
+    pub edges: Vec<StoredFlowEdge>,
 }
 /// One rule of an automation stored with rules (DR-0071 decision 1):
 /// WHEN its header names a change or a firing, IF every condition holds,
@@ -185,6 +252,8 @@ struct StoredRules {
     _tables: Option<serde_json::Value>,
     #[serde(default)]
     ui: Option<FlowUi>,
+    #[serde(default)]
+    flow: Option<StoredFlowGraph>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -305,6 +374,10 @@ fn rule_actions(
         .collect()
 }
 
+fn valid_flow_key(key: &str) -> bool {
+    !key.trim().is_empty() && key.len() <= MAX_UI_NODE_KEY_BYTES && !key.contains('\0')
+}
+
 fn validate_ui(ui: FlowUi) -> Result<FlowUi, Unread> {
     if ui.nodes.len() > MAX_UI_NODES {
         return Err(Unread {
@@ -314,7 +387,7 @@ fn validate_ui(ui: FlowUi) -> Result<FlowUi, Unread> {
     }
     let mut normalized = BTreeMap::new();
     for (key, pos) in ui.nodes {
-        if key.trim().is_empty() || key.len() > MAX_UI_NODE_KEY_BYTES || key.contains('\0') {
+        if !valid_flow_key(&key) {
             return Err(Unread {
                 why: NotUnderstood::Damaged,
                 message: "ui holds an invalid node key".to_owned(),
@@ -333,6 +406,144 @@ fn validate_ui(ui: FlowUi) -> Result<FlowUi, Unread> {
         normalized.insert(key, pos.normalized());
     }
     Ok(FlowUi { nodes: normalized })
+}
+
+fn validate_flow(mut flow: StoredFlowGraph) -> Result<StoredFlowGraph, Unread> {
+    if flow.v != FLOW_SCHEMA_VERSION {
+        return Err(Unread {
+            why: NotUnderstood::Newer,
+            message: format!("flow graph version {} is from a newer app", flow.v),
+        });
+    }
+    if flow.mode != "rules" && flow.mode != "formula" {
+        return Err(Unread {
+            why: NotUnderstood::Newer,
+            message: format!("flow graph mode '{}' is not understood", flow.mode),
+        });
+    }
+    if flow.nodes.len() > MAX_FLOW_NODES {
+        return Err(Unread {
+            why: NotUnderstood::Damaged,
+            message: format!("flow holds more than {MAX_FLOW_NODES} nodes"),
+        });
+    }
+    if flow.edges.len() > MAX_FLOW_EDGES {
+        return Err(Unread {
+            why: NotUnderstood::Damaged,
+            message: format!("flow holds more than {MAX_FLOW_EDGES} edges"),
+        });
+    }
+    let encoded_len = serde_json::to_string(&flow)
+        .map_err(|_| Unread {
+            why: NotUnderstood::Damaged,
+            message: "flow graph could not be encoded".to_owned(),
+        })?
+        .len();
+    if encoded_len > MAX_FLOW_JSON_BYTES {
+        return Err(Unread {
+            why: NotUnderstood::Damaged,
+            message: format!("flow graph exceeds {MAX_FLOW_JSON_BYTES} bytes"),
+        });
+    }
+
+    let mut node_ids = std::collections::BTreeSet::new();
+    let mut top_level_loops = std::collections::BTreeSet::new();
+    for node in &mut flow.nodes {
+        if !valid_flow_key(&node.id) || !valid_flow_key(&node.kind) {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: "flow holds an invalid node id or kind".to_owned(),
+            });
+        }
+        if !node_ids.insert(node.id.clone()) {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!("flow holds duplicate node id '{}'", node.id),
+            });
+        }
+        if !node.pos.x.is_finite()
+            || !node.pos.y.is_finite()
+            || !(MIN_UI_COORD..=MAX_UI_COORD).contains(&node.pos.x)
+            || !(MIN_UI_COORD..=MAX_UI_COORD).contains(&node.pos.y)
+        {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!("flow node '{}' has out-of-range coordinates", node.id),
+            });
+        }
+        node.pos = node.pos.normalized();
+        if let Some(pid) = &node.parent_loop_id
+            && (!valid_flow_key(pid) || pid == &node.id)
+        {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!("flow node '{}' has an invalid parentLoopId", node.id),
+            });
+        }
+        if node.kind == "for_each" && node.parent_loop_id.is_none() {
+            top_level_loops.insert(node.id.clone());
+        }
+        if !node.data.0.is_object() && !node.data.0.is_null() {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!("flow node '{}' data must be an object", node.id),
+            });
+        }
+    }
+    for node in &flow.nodes {
+        if let Some(pid) = &node.parent_loop_id
+            && !top_level_loops.contains(pid)
+        {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!(
+                    "flow node '{}' references invalid parent loop '{pid}'",
+                    node.id
+                ),
+            });
+        }
+    }
+
+    let mut edge_ids = std::collections::BTreeSet::new();
+    for edge in &flow.edges {
+        if !valid_flow_key(&edge.id)
+            || !valid_flow_key(&edge.from_node_id)
+            || !valid_flow_key(&edge.from_port_id)
+            || !valid_flow_key(&edge.to_node_id)
+            || !valid_flow_key(&edge.to_port_id)
+        {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: "flow holds an invalid edge identifier".to_owned(),
+            });
+        }
+        if !matches!(edge.kind.as_str(), "exec" | "bool" | "data") {
+            return Err(Unread {
+                why: NotUnderstood::Newer,
+                message: format!("flow edge kind '{}' is from a newer app", edge.kind),
+            });
+        }
+        if !edge_ids.insert(edge.id.clone()) {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!("flow holds duplicate edge id '{}'", edge.id),
+            });
+        }
+        if edge.from_node_id == edge.to_node_id {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!("flow edge '{}' cannot self-loop", edge.id),
+            });
+        }
+        if !node_ids.contains(&edge.from_node_id) || !node_ids.contains(&edge.to_node_id) {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!("flow edge '{}' references a missing node", edge.id),
+            });
+        }
+    }
+
+    Ok(flow)
 }
 
 /// Reads an automation stored with rules (stored shape 2): every
@@ -359,6 +570,7 @@ pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread
         Unread { why, message }
     })?;
     let ui = stored.ui.map(validate_ui).transpose()?;
+    let flow = stored.flow.map(validate_flow).transpose()?;
     let rules = stored
         .rules
         .iter()
@@ -398,6 +610,7 @@ pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread
         page: String::new(),
         other_page_values: BTreeMap::new(),
         ui,
+        flow,
     })
 }
 

@@ -1,36 +1,41 @@
 /**
- * Compiles a visual `FlowGraph` (v2 data-flow graph with Value Source blocks,
- * atomic Conditions, nested AND/OR/NOT Logic Gates, Transforms, and
- * exclusive/shared Trigger branches) into canonical shape-2 `RulesDraft`
- * (`<expression v="1">` XML documents + structured targets + optional `ui`
- * coordinates; DR-0074, DR-0076, FR-AUTO-231, FR-AUTO-232, FR-AUTO-236).
+ * One-way Graph-First compiler (`Graph -> Rules -> Rhai`, `DR-0077`,
+ * `FR-AUTO-231`, `FR-AUTO-232`, `FR-AUTO-236`, `FR-AUTO-237`).
+ *
+ * Traverses explicit `exec`, `bool`, and `data` edges to emit canonical
+ * shape-2 `<expression v="1">` `rules[]` alongside the lossless persisted
+ * `flow: serializeFlowGraph(graph)` document.
  *
  * Emits canonical DR-0074 XML directly (lexicographically sorted attributes,
  * standard XML escaping) so compilation is synchronous, deterministic, and
- * identical to `planrs_richtext::expression::write`.
+ * byte-for-byte identical to `planrs_richtext::expression::write`.
  */
+import type { PluginCatalog } from '@/lib/api/plugins'
+import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
 import { type ScheduleBlock, scheduleTrigger } from './automations'
 import {
   type CallNode,
+  type CompiledRuleNodeMap,
   type ConditionGroup,
   type ConditionRow,
+  compareNodeIds,
+  directGateNodeIds,
+  effectivePortSlot,
+  effectiveTransformSource,
   type FlowGraph,
   type FlowNode,
   type ForEachNode,
-  laneConditionEntries,
+  logicGateInputIds,
   type SlotValue,
+  serializeFlowGraph,
   type TemplateSegment,
-  type TransformConfig,
+  type TransformNode,
   type TriggerEvent,
   type TriggerNode,
+  upstreamTriggerIds,
   type ValueRef,
-} from './flowGraph'
-import {
-  type RuleActionDraft,
-  type RuleDraft,
-  type RulesDraft,
-  sanitizeFlowUi,
-} from './rulesDraft'
+} from './flowCatalog'
+import type { RuleActionDraft, RuleDraft, RulesDraft } from './rulesDraft'
 
 // ---------------------------------------------------------------------------
 // Canonical `<expression v="1">` XML helpers (matching xml.rs)
@@ -141,9 +146,7 @@ function decodeXmlEntities(raw: string): string {
 /**
  * Escapes literal text inside a Rhai backtick template string, matching
  * `crates/planrs-automation/src/dsl/service/document.rs:template_text`
- * byte-for-byte: backticks doubled, `${` -> `\${`, `\r` -> `${"\r"}`,
- * leading `\n` -> `${"\n"}`, and backslashes immediately preceding any
- * interpolation -> `${"\\"}`.
+ * byte-for-byte.
  */
 function escapeRhaiTemplateText(
   text: string,
@@ -210,7 +213,6 @@ function escapeRhaiTemplateText(
   return out
 }
 
-/** Converts canonical `<template>…</template>` inner XML into a valid Rhai backtick string for code contexts. */
 function templateInnerXmlToCode(body: string): string {
   type Part = { kind: 'text'; text: string } | { kind: 'code'; inner: string }
   const rawParts: Part[] = []
@@ -263,11 +265,6 @@ function templateInnerXmlToCode(body: string): string {
   return `\`${rendered}\``
 }
 
-/**
- * Extracts the inner code content from an `<expression v="1">…</expression>` wrapper.
- * If the document holds a `<template>`, converts it into a valid Rhai backtick
- * string so embedding inside a code expression never emits invalid `<template>` XML.
- */
 function unwrapExpressionInner(xml: string): string {
   const trimmed = xml.trim()
   if (trimmed === '' || trimmed === '<expression v="1"/>') return ''
@@ -280,7 +277,6 @@ function unwrapExpressionInner(xml: string): string {
   return inner
 }
 
-/** Formats a Rhai double-quoted string literal (then XML-escaped for code text). */
 function rhaiStringText(raw: string): string {
   const escaped = raw
     .replaceAll('\\', '\\\\')
@@ -373,10 +369,10 @@ export function compileHeaderToXml(events: readonly TriggerEvent[]): string {
 
 interface CompileCtx {
   graph: FlowGraph
-  laneIndex: number
   visited: Set<string>
   /** Active lambda parameter when compiling a `filter_rows` predicate. */
   lambdaItem?: string
+  catalog?: PluginCatalog | null
 }
 
 function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
@@ -416,7 +412,7 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
       if (tx?.kind !== 'transform') return ''
       const nextVisited = new Set(ctx.visited)
       nextVisited.add(ref.nodeId)
-      return compileTransformInner(tx.config, {
+      return compileTransformNodeInner(tx, {
         ...ctx,
         visited: nextVisited,
         lambdaItem: undefined,
@@ -425,16 +421,21 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
   }
 }
 
-function compileTransformInner(
-  config: TransformConfig,
+function compileTransformNodeInner(
+  node: TransformNode,
   ctx: CompileCtx,
 ): string {
+  const config = node.config
+  const portSlot = (portId: string, fallback: SlotValue | undefined) =>
+    effectivePortSlot(ctx.graph, node.id, portId, fallback)
+
   switch (config.kind) {
     case 'expr':
       return unwrapExpressionInner(config.xml)
     case 'filter_rows': {
-      if (!config.source) return ''
-      const src = compileValueRefInner(config.source, ctx)
+      const srcRef = effectiveTransformSource(ctx.graph, node)
+      if (!srcRef) return ''
+      const src = compileValueRefInner(srcRef, ctx)
       if (!src) return ''
       const itemName = config.itemName.trim() || 'row'
       const pred = compileConditionGroupStrict(config.predicate, {
@@ -445,8 +446,9 @@ function compileTransformInner(
       return `${src}.filter(|${escapeXmlText(itemName)}| ${pred})`
     }
     case 'column_aggregate': {
-      if (!config.source) return ''
-      const src = compileValueRefInner(config.source, ctx)
+      const srcRef = effectiveTransformSource(ctx.graph, node)
+      if (!srcRef) return ''
+      const src = compileValueRefInner(srcRef, ctx)
       if (!src) return ''
       if (config.op === 'all' || config.op === 'any') {
         if (config.column) {
@@ -483,7 +485,7 @@ function compileTransformInner(
       return `${base}.${config.op}()`
     }
     case 'math': {
-      const left = compileSlotInner(config.left, ctx)
+      const left = compileSlotInner(portSlot('left', config.left), ctx)
       if (!left) return ''
       if (
         config.op === 'round' ||
@@ -494,12 +496,12 @@ function compileTransformInner(
         return `${left}.${config.op}()`
       }
       if (config.op === 'clamp') {
-        const min = config.min ? compileSlotInner(config.min, ctx) : ''
-        const max = config.max ? compileSlotInner(config.max, ctx) : ''
+        const min = compileSlotInner(portSlot('min', config.min), ctx)
+        const max = compileSlotInner(portSlot('max', config.max), ctx)
         if (!min || !max) return ''
         return `clamp(${left}, ${min}, ${max})`
       }
-      const right = config.right ? compileSlotInner(config.right, ctx) : ''
+      const right = compileSlotInner(portSlot('right', config.right), ctx)
       if (!right) return ''
       const op =
         config.op === 'add'
@@ -512,29 +514,66 @@ function compileTransformInner(
       return `(${left} ${op} ${right})`
     }
     case 'date_calc': {
-      const base = compileSlotInner(config.base, ctx)
+      const base = compileSlotInner(portSlot('base', config.base), ctx)
       if (!base) return ''
       if (config.op === 'since_now') return `time.since(${base})`
       if (config.op === 'format') {
         return `${base}.format(${rhaiStringText(config.format ?? '2006-01-02')})`
       }
-      const amt = config.amount ? compileSlotInner(config.amount, ctx) : ''
+      const amt = compileSlotInner(portSlot('amount', config.amount), ctx)
       if (!amt) return ''
       if (config.op === 'add_days') return `(${base} + ${amt} * time.day)`
       if (config.op === 'sub_days') return `(${base} - ${amt} * time.day)`
       return `(${base} + ${amt} * time.hour)`
     }
     case 'string_op': {
-      const input = compileSlotInner(config.input, ctx)
+      const input = compileSlotInner(portSlot('input', config.input), ctx)
       if (!input) return ''
       return `${input}.${config.op}()`
+    }
+    case 'plugin_query': {
+      if (!config.pluginAlias || !config.functionName) return ''
+      const plugin = ctx.catalog?.plugins.find(
+        (p) => p.alias === config.pluginAlias,
+      )
+      const fn = plugin?.functions.find(
+        (f) => f.name === config.functionName && f.kind === 'query',
+      )
+      let maxWiredArg = -1
+      for (const e of ctx.graph.edges) {
+        if (e.kind !== 'data' || e.toNodeId !== node.id) continue
+        const m = /^arg:(\d+)$/.exec(e.toPortId)
+        if (m) maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
+      }
+      const argCount = fn
+        ? fn.params.length
+        : Math.max(config.args.length, maxWiredArg + 1)
+      const renderedArgs: string[] = []
+      for (let i = 0; i < argCount; i += 1) {
+        const slot = portSlot(`arg:${i}`, config.args[i])
+        const compiled = compileSlotInner(slot, ctx)
+        if (!compiled) return ''
+        renderedArgs.push(compiled)
+      }
+      const call = `${escapeXmlText(config.pluginAlias)}.${escapeXmlText(config.functionName)}(${renderedArgs.join(', ')})`
+      return config.field ? `${call}.${escapeXmlText(config.field)}` : call
     }
   }
 }
 
-function compileConditionRowInner(row: ConditionRow, ctx: CompileCtx): string {
+function compileConditionRowInner(
+  row: ConditionRow,
+  ctx: CompileCtx,
+  nodeId?: string,
+): string {
   if (row.kind === 'expr') return unwrapExpressionInner(row.xml)
-  const left = compileSlotInner(row.left, ctx)
+  const leftSlot = nodeId
+    ? effectivePortSlot(ctx.graph, nodeId, 'left', row.left)
+    : row.left
+  const rightSlot = nodeId
+    ? effectivePortSlot(ctx.graph, nodeId, 'right', row.right)
+    : row.right
+  const left = compileSlotInner(leftSlot, ctx)
   if (!left) return ''
   switch (row.operator) {
     case 'is_empty':
@@ -547,19 +586,19 @@ function compileConditionRowInner(row: ConditionRow, ctx: CompileCtx): string {
       return `${left} == false`
     case 'contains':
     case 'list_contains': {
-      const right = compileSlotInner(row.right, ctx)
+      const right = compileSlotInner(rightSlot, ctx)
       return right ? `${left}.contains(${right})` : ''
     }
     case 'starts_with': {
-      const right = compileSlotInner(row.right, ctx)
+      const right = compileSlotInner(rightSlot, ctx)
       return right ? `${left}.starts_with(${right})` : ''
     }
     case 'ends_with': {
-      const right = compileSlotInner(row.right, ctx)
+      const right = compileSlotInner(rightSlot, ctx)
       return right ? `${left}.ends_with(${right})` : ''
     }
     default: {
-      const right = compileSlotInner(row.right, ctx)
+      const right = compileSlotInner(rightSlot, ctx)
       if (!right) return ''
       const sym =
         row.operator === 'eq'
@@ -578,7 +617,6 @@ function compileConditionRowInner(row: ConditionRow, ctx: CompileCtx): string {
   }
 }
 
-/** Compiles a `ConditionGroup` strictly (used by `filter_rows` and `If / Else` slots). */
 function compileConditionGroupStrict(
   group: ConditionGroup,
   ctx: CompileCtx,
@@ -597,7 +635,7 @@ function compileConditionGroupStrict(
 
 /**
  * Compiles an atomic `ConditionNode` or nested `LogicGateNode` (`AND`/`OR`/`NOT`)
- * boolean tree into clean, minimal-parentheses Rhai XML inner content.
+ * boolean tree (following explicit `bool` edges) into minimal-parentheses XML.
  */
 function compileBoolNodeInner(
   nodeId: string,
@@ -610,7 +648,7 @@ function compileBoolNodeInner(
   if (!node) return ''
 
   if (node.kind === 'condition') {
-    const compiled = compileConditionRowInner(node.row, ctx)
+    const compiled = compileConditionRowInner(node.row, ctx, node.id)
     if (!compiled) return ''
     if (
       node.row.kind === 'expr' &&
@@ -626,14 +664,15 @@ function compileBoolNodeInner(
   if (node.kind === 'logic_gate') {
     const nextVisited = new Set(visited)
     nextVisited.add(nodeId)
+    const inputs = logicGateInputIds(ctx.graph, node.id)
     if (node.op === 'not') {
-      const childId = node.inputs[0]
+      const childId = inputs[0]
       if (!childId) return ''
       const inner = compileBoolNodeInner(childId, ctx, 'not', nextVisited)
       if (!inner) return ''
       return `!(${inner})`
     }
-    const parts = node.inputs
+    const parts = inputs
       .map((childId) =>
         compileBoolNodeInner(childId, ctx, node.op, nextVisited),
       )
@@ -739,9 +778,9 @@ function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
 export function compileSlotToXml(
   slot: SlotValue,
   graph: FlowGraph,
-  laneIndex: number,
+  catalog?: PluginCatalog | null,
 ): string {
-  const ctx: CompileCtx = { graph, laneIndex, visited: new Set() }
+  const ctx: CompileCtx = { graph, visited: new Set(), catalog }
   if (slot.kind === 'expr') return slot.xml
   if (slot.kind === 'template') {
     const inner = slot.segments
@@ -757,26 +796,34 @@ export function compileSlotToXml(
 function compileActionNode(
   node: FlowNode,
   graph: FlowGraph,
-  laneIndex: number,
+  catalog?: PluginCatalog | null,
+  visited: ReadonlySet<string> = new Set(),
 ): RuleActionDraft | null {
+  if (visited.has(node.id)) return null
   switch (node.kind) {
     case 'set':
-    case 'append':
+    case 'append': {
+      const valueSlot = effectivePortSlot(graph, node.id, 'value', node.value)
       return {
         kind: node.kind,
         target: node.target,
-        value: compileSlotToXml(node.value, graph, laneIndex),
+        value: compileSlotToXml(valueSlot, graph, catalog),
       }
+    }
     case 'for_each': {
       const loop = node as ForEachNode
+      const nextVisited = new Set(visited)
+      nextVisited.add(loop.id)
+      const listSlot = effectivePortSlot(graph, loop.id, 'list', loop.list)
       const actions = loop.bodyNodeIds
+        .filter((bid) => bid !== loop.id && !nextVisited.has(bid))
         .map((bid) => graph.nodes[bid])
-        .filter((n): n is FlowNode => Boolean(n))
-        .map((n) => compileActionNode(n, graph, laneIndex))
+        .filter((n): n is FlowNode => Boolean(n && n.kind !== 'for_each'))
+        .map((n) => compileActionNode(n, graph, catalog, nextVisited))
         .filter((a): a is RuleActionDraft => a !== null)
       return {
         kind: 'for_each',
-        list: compileSlotToXml(loop.list, graph, laneIndex),
+        list: compileSlotToXml(listSlot, graph, catalog),
         item: loop.item || 'item',
         actions,
       }
@@ -789,8 +836,27 @@ function compileActionNode(
       if (!call.pluginAlias || !call.functionName) {
         return { kind: 'call', value: '', as: call.as }
       }
-      const ctx: CompileCtx = { graph, laneIndex, visited: new Set() }
-      const renderedArgs = call.args.map((arg) => compileSlotInner(arg, ctx))
+      const plugin = catalog?.plugins.find((p) => p.alias === call.pluginAlias)
+      const fn = plugin?.functions.find((f) => f.name === call.functionName)
+      let maxWiredArg = -1
+      for (const e of graph.edges) {
+        if (e.kind !== 'data' || e.toNodeId !== call.id) continue
+        const m = /^arg:(\d+)$/.exec(e.toPortId)
+        if (m) maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
+      }
+      const argCount = fn
+        ? fn.params.length
+        : Math.max(call.args.length, maxWiredArg + 1)
+      const ctx: CompileCtx = { graph, visited: new Set(), catalog }
+      const renderedArgs: string[] = []
+      for (let i = 0; i < argCount; i += 1) {
+        const slot = effectivePortSlot(graph, call.id, `arg:${i}`, call.args[i])
+        const compiled = compileSlotInner(slot, ctx)
+        if (!compiled) {
+          return { kind: 'call', value: '', as: call.as }
+        }
+        renderedArgs.push(compiled)
+      }
       const xml = wrapCodeXml(
         `${escapeXmlText(call.pluginAlias)}.${escapeXmlText(call.functionName)}(${renderedArgs.join(', ')})`,
       )
@@ -801,57 +867,365 @@ function compileActionNode(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Execution DAG traversal & guard-bucket compilation (DR-0077)
+// ---------------------------------------------------------------------------
+
+function isTopLevelAction(node: FlowNode | undefined): boolean {
+  if (!node || node.parentLoopId) return false
+  return (
+    node.kind === 'set' ||
+    node.kind === 'append' ||
+    node.kind === 'for_each' ||
+    node.kind === 'call'
+  )
+}
+
 /**
- * Compiles the entire visual `FlowGraph` into a canonical shape-2 `RulesDraft`
- * ready for live Rust WASM analysis (`reportForRules`) and CRDT persistence (`saveRules`).
+ * Expands top-level guard roots into ordered shape-2 `rule.if` entries by
+ * flattening top-level `AND` gates that have >= 1 wired input.
  */
-export function compileFlowToRules(graph: FlowGraph): RulesDraft {
-  const rules: RuleDraft[] = graph.lanes.map((lane) => {
-    let on = ''
-    if (!lane.isFormula) {
-      const triggerIds =
-        lane.triggerNodeIds.length > 0
-          ? lane.triggerNodeIds
-          : [lane.triggerNodeId]
-      const allEvents: TriggerEvent[] = []
-      for (const tid of triggerIds) {
-        const tn = graph.nodes[tid]
-        if (tn?.kind === 'trigger') {
-          allEvents.push(...(tn as TriggerNode).events)
-        }
+function expandGuardRootsToEntries(
+  graph: FlowGraph,
+  rootIds: readonly string[],
+): string[] {
+  const out: string[] = []
+  const visited = new Set<string>()
+  const emit = (id: string): void => {
+    if (visited.has(id)) return
+    visited.add(id)
+    const node = graph.nodes[id]
+    if (!node) return
+    if (node.kind === 'logic_gate' && node.op === 'and') {
+      const inputs = logicGateInputIds(graph, node.id)
+      if (inputs.length > 0) {
+        for (const childId of inputs) emit(childId)
+        return
       }
-      on = compileHeaderToXml(allEvents)
     }
+    out.push(id)
+  }
+  for (const rid of rootIds) emit(rid)
+  return out
+}
 
-    const ctx: CompileCtx = {
-      graph,
-      laneIndex: lane.index,
-      visited: new Set(),
-    }
-    const conditionEntries = laneConditionEntries(graph, lane)
-    const conditions = conditionEntries.map((entryId) => {
-      const node = graph.nodes[entryId]
-      if (node?.kind === 'condition' && node.row.kind === 'expr') {
-        return node.row.xml
-      }
-      return wrapCodeXml(compileBoolNodeInner(entryId, ctx, null, new Set()))
-    })
-
-    const actions = lane.actionNodeIds
-      .map((aid) => graph.nodes[aid])
-      .filter((n): n is FlowNode => Boolean(n))
-      .map((n) => compileActionNode(n, graph, lane.index))
-      .filter((a): a is RuleActionDraft => a !== null)
-
-    return { on, if: conditions, actions }
+function topoSortActions(
+  actionIds: readonly string[],
+  graph: FlowGraph,
+): string[] {
+  const set = new Set(actionIds)
+  const orderIndex = new Map<string, number>()
+  actionIds.forEach((id, idx) => {
+    orderIndex.set(id, idx)
   })
 
-  const ui = sanitizeFlowUi(graph.ui)
-  return {
-    id: graph.id,
-    name: graph.name,
-    enabled: graph.enabled,
-    rules,
-    ...(ui ? { ui } : {}),
+  const inDeg = new Map<string, number>()
+  const nextOf = new Map<string, string[]>()
+  for (const id of actionIds) {
+    inDeg.set(id, 0)
+    nextOf.set(id, [])
   }
+  for (const edge of graph.edges) {
+    if (edge.kind !== 'exec') continue
+    if (!set.has(edge.fromNodeId) || !set.has(edge.toNodeId)) continue
+    if (edge.fromNodeId === edge.toNodeId) continue
+    nextOf.get(edge.fromNodeId)?.push(edge.toNodeId)
+    inDeg.set(edge.toNodeId, (inDeg.get(edge.toNodeId) ?? 0) + 1)
+  }
+
+  const ready = actionIds.filter((id) => (inDeg.get(id) ?? 0) === 0)
+  const result: string[] = []
+  const emitted = new Set<string>()
+
+  while (ready.length > 0) {
+    ready.sort((a, b) => (orderIndex.get(a) ?? 0) - (orderIndex.get(b) ?? 0))
+    const cur = ready.shift()
+    if (cur === undefined || emitted.has(cur)) continue
+    emitted.add(cur)
+    result.push(cur)
+    for (const nxt of nextOf.get(cur) ?? []) {
+      const deg = (inDeg.get(nxt) ?? 0) - 1
+      inDeg.set(nxt, deg)
+      if (deg === 0) ready.push(nxt)
+    }
+  }
+  // Cycle fallback: append any remaining nodes in original discovery order
+  for (const id of actionIds) {
+    if (!emitted.has(id)) result.push(id)
+  }
+  return result
+}
+
+interface CompiledBucket {
+  triggerIds: string[]
+  guardRootIds: string[]
+  actionIds: string[]
+}
+
+function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
+  const triggers = Object.values(graph.nodes)
+    .filter((n): n is TriggerNode => n.kind === 'trigger' && !n.parentLoopId)
+    .sort((a, b) => compareNodeIds(a.id, b.id))
+
+  // Precompute exec adjacency for top-level nodes
+  const execOut = new Map<string, string[]>()
+  for (const edge of graph.edges) {
+    if (edge.kind !== 'exec') continue
+    if (!isTopLevelAction(graph.nodes[edge.toNodeId])) continue
+    const list = execOut.get(edge.fromNodeId)
+    if (list) {
+      if (!list.includes(edge.toNodeId)) list.push(edge.toNodeId)
+    } else {
+      execOut.set(edge.fromNodeId, [edge.toNodeId])
+    }
+  }
+
+  // Precompute upstream trigger key for every reachable top-level action so
+  // spliced actions before a merged action cleanly split from the merged rule.
+  const triggerKeyCache = new Map<string, string>()
+  const triggerKeyOf = (actionId: string): string => {
+    const cached = triggerKeyCache.get(actionId)
+    if (cached !== undefined) return cached
+    const key = upstreamTriggerIds(graph, actionId).join(',')
+    triggerKeyCache.set(actionId, key)
+    return key
+  }
+
+  const perTriggerBuckets: CompiledBucket[] = []
+
+  for (const trigger of triggers) {
+    const firstActions = execOut.get(trigger.id) ?? []
+    if (firstActions.length === 0) continue
+
+    // DFS/BFS over `(actionId, accumulatedGuardRoots)` to collect every guarded execution path
+    const bucketMap = new Map<
+      string,
+      { guardRootIds: string[]; actionIds: string[] }
+    >()
+    const bucketOrder: string[] = []
+    const visitedStates = new Set<string>()
+
+    const walk = (
+      actionId: string,
+      inheritedGuards: readonly string[],
+      pathNodes: Set<string>,
+    ): void => {
+      if (pathNodes.has(actionId)) return
+      const ownGuards = directGateNodeIds(graph, actionId)
+      const mergedGuards = [...inheritedGuards]
+      for (const g of ownGuards) {
+        if (!mergedGuards.includes(g)) mergedGuards.push(g)
+      }
+      mergedGuards.sort(compareNodeIds)
+      const guardKey = mergedGuards.join(',')
+      const stateKey = `${actionId}::${guardKey}`
+      if (visitedStates.has(stateKey)) return
+      visitedStates.add(stateKey)
+
+      const bucketKey = `${guardKey}||${triggerKeyOf(actionId)}`
+      let bucket = bucketMap.get(bucketKey)
+      if (!bucket) {
+        bucket = { guardRootIds: mergedGuards, actionIds: [] }
+        bucketMap.set(bucketKey, bucket)
+        bucketOrder.push(bucketKey)
+      }
+      if (!bucket.actionIds.includes(actionId)) {
+        bucket.actionIds.push(actionId)
+      }
+
+      const nextPath = new Set(pathNodes)
+      nextPath.add(actionId)
+      for (const nextId of execOut.get(actionId) ?? []) {
+        walk(nextId, mergedGuards, nextPath)
+      }
+    }
+
+    for (const aid of firstActions) {
+      walk(aid, [], new Set())
+    }
+
+    for (const key of bucketOrder) {
+      const b = bucketMap.get(key)
+      if (!b || b.actionIds.length === 0) continue
+      perTriggerBuckets.push({
+        triggerIds: [trigger.id],
+        guardRootIds: b.guardRootIds,
+        actionIds: topoSortActions(b.actionIds, graph),
+      })
+    }
+  }
+
+  // Merge buckets from converging triggers that share identical guards & action sequences!
+  const merged: CompiledBucket[] = []
+  const bySignature = new Map<string, CompiledBucket>()
+  for (const bucket of perTriggerBuckets) {
+    const sortedGuards = [...bucket.guardRootIds].sort(compareNodeIds)
+    const sig = `${sortedGuards.join(',')}==>${bucket.actionIds.join(',')}`
+    const existing = bySignature.get(sig)
+    if (existing) {
+      for (const tid of bucket.triggerIds) {
+        if (!existing.triggerIds.includes(tid)) existing.triggerIds.push(tid)
+      }
+      existing.triggerIds.sort(compareNodeIds)
+    } else {
+      const copy: CompiledBucket = {
+        triggerIds: [...bucket.triggerIds],
+        guardRootIds: [...bucket.guardRootIds],
+        actionIds: [...bucket.actionIds],
+      }
+      bySignature.set(sig, copy)
+      merged.push(copy)
+    }
+  }
+
+  // When NO trigger is connected to an action yet, emit empty-action trigger
+  // rules so Rust WASM validates cron/headers and reports missing actions live.
+  if (merged.length === 0) {
+    for (const trigger of triggers) {
+      merged.push({
+        triggerIds: [trigger.id],
+        guardRootIds: [],
+        actionIds: [],
+      })
+    }
+  }
+
+  return merged
+}
+
+/**
+ * Compiles a Graph-First `FlowGraph` one-way into canonical shape-2 `RulesDraft`
+ * (including persisted `flow: serializeFlowGraph(graph)`) PLUS a 1:1
+ * `ruleNodeMap` for routing Rust WASM diagnostics back to exact canvas nodes.
+ */
+export function compileFlowWithMap(
+  graph: FlowGraph,
+  _values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): {
+  draft: RulesDraft
+  ruleNodeMap: CompiledRuleNodeMap[]
+} {
+  const rules: RuleDraft[] = []
+  const ruleNodeMap: CompiledRuleNodeMap[] = []
+  const ctx: CompileCtx = { graph, visited: new Set(), catalog }
+
+  if (graph.mode === 'formula') {
+    const formulaNodes = Object.values(graph.nodes)
+      .filter((n) => n.kind === 'formula_source' && !n.parentLoopId)
+      .sort((a, b) => compareNodeIds(a.id, b.id))
+    const rootId = formulaNodes[0]?.id
+
+    const reachable: string[] = []
+    if (rootId) {
+      const visited = new Set<string>([rootId])
+      const queue = [rootId]
+      while (queue.length > 0) {
+        const cur = queue.shift()
+        if (cur === undefined) break
+        for (const edge of graph.edges) {
+          if (edge.kind !== 'exec' || edge.fromNodeId !== cur) continue
+          if (visited.has(edge.toNodeId)) continue
+          const target = graph.nodes[edge.toNodeId]
+          if (!target || target.parentLoopId) continue
+          if (target.kind === 'set') {
+            visited.add(target.id)
+            reachable.push(target.id)
+            queue.push(target.id)
+          }
+        }
+      }
+    }
+
+    const orderedIds = topoSortActions(reachable, graph)
+    const actions: RuleActionDraft[] = []
+    const actionIds: string[] = []
+    for (const aid of orderedIds) {
+      const node = graph.nodes[aid]
+      if (!node) continue
+      const compiled = compileActionNode(node, graph, catalog)
+      if (compiled) {
+        actions.push(compiled)
+        actionIds.push(aid)
+      }
+    }
+    rules.push({ on: '', if: [], actions })
+    ruleNodeMap.push({
+      triggerIds: rootId ? [rootId] : [],
+      conditionIds: [],
+      actionIds,
+    })
+  } else {
+    const buckets = compileRulesModeBuckets(graph)
+    for (const bucket of buckets) {
+      const allEvents: TriggerEvent[] = []
+      for (const tid of bucket.triggerIds) {
+        const tn = graph.nodes[tid]
+        if (tn?.kind === 'trigger') {
+          allEvents.push(...tn.events)
+        }
+      }
+      const on = compileHeaderToXml(allEvents)
+
+      const entryIds = expandGuardRootsToEntries(graph, bucket.guardRootIds)
+      const conditions: string[] = []
+      const conditionIds: string[] = []
+      for (const entryId of entryIds) {
+        const node = graph.nodes[entryId]
+        if (!node) continue
+        const xml =
+          node.kind === 'condition' && node.row.kind === 'expr'
+            ? node.row.xml
+            : wrapCodeXml(compileBoolNodeInner(entryId, ctx, null, new Set()))
+        if (xml !== '') {
+          conditions.push(xml)
+          conditionIds.push(entryId)
+        }
+      }
+
+      const actions: RuleActionDraft[] = []
+      const actionIds: string[] = []
+      for (const aid of bucket.actionIds) {
+        const node = graph.nodes[aid]
+        if (!node) continue
+        const compiled = compileActionNode(node, graph, catalog)
+        if (compiled) {
+          actions.push(compiled)
+          actionIds.push(aid)
+        }
+      }
+
+      rules.push({ on, if: conditions, actions })
+      ruleNodeMap.push({
+        triggerIds: bucket.triggerIds,
+        conditionIds,
+        actionIds,
+      })
+    }
+  }
+
+  const flow = serializeFlowGraph(graph)
+  return {
+    draft: {
+      id: graph.id,
+      name: graph.name,
+      enabled: graph.enabled,
+      rules,
+      ...(flow ? { flow } : {}),
+    },
+    ruleNodeMap,
+  }
+}
+
+/**
+ * Compiles a Graph-First `FlowGraph` one-way into a canonical shape-2
+ * `RulesDraft` ready for live Rust WASM analysis (`analyzeAutomation`) and
+ * CRDT persistence (`automationFromRulesDraft` with `flow` attached).
+ */
+export function compileFlowToRules(
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): RulesDraft {
+  return compileFlowWithMap(graph, values, catalog).draft
 }

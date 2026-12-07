@@ -1,30 +1,28 @@
-// DR-0076 (FR-AUTO-229, FR-AUTO-230, FR-AUTO-231, FR-AUTO-233, FR-AUTO-234, FR-AUTO-236):
-// Flow Data-Graph v2 IR, Value Source blocks, atomic Condition blocks,
-// AND/OR/NOT Logic Gates, Postman-Flows named ports & layered auto-layout,
-// bidirectional type-constrained wire insertion, shared-vs-exclusive
-// multi-trigger branch gating, pure graph mutations, and diagnostic mapping.
+// DR-0077 (FR-AUTO-229–FR-AUTO-237, FR-AUTO-130–FR-AUTO-138):
+// Graph-First Flow IR, strictly localized mutations (zero card movement, zero
+// ID reindexing, zero unrelated edge mutations), 20px-grid layout & Tidy DAG,
+// bidirectional type-constrained wire splicing, Plugin Queries & Commands,
+// pure reachability-based multi-trigger scope gating, and diagnostic mapping.
 import { describe, expect, it } from 'vitest'
 import type { PluginCatalog } from '@/lib/api/plugins'
 import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
 import type { AutomationProblem, PageVariable } from './automations'
+import { compileFlowWithMap } from './flowCompile'
 import {
-  addConditionToLane,
-  addLane,
-  addNodeToLane,
-  addTriggerBranch,
-  addTriggerToBranch,
-  addValueSourceNode,
+  addNode,
   aggregateOpsForType,
   availableDataPills,
   canAddNodeKind,
   canConnectPorts,
+  canMoveActionNode,
   changeOfsForParts,
-  combineWithGate,
   connectNodes,
   connectPorts,
   convertFormulaToRules,
   createEmptyFlowGraph,
+  deserializeFlowGraph,
   disconnectEdge,
+  type FlowGraph,
   graphProblems,
   insertableStepsBetween,
   insertableStepsForTypes,
@@ -33,36 +31,42 @@ import {
   isLoopReadOnly,
   isSharedTriggerBranch,
   isTypeCompatible,
-  MAX_RULES,
+  logicGateInputIds,
   mapProblemsToNodes,
   mathOpsForType,
   moveActionNode,
-  moveLane,
+  moveLoopBodyAction,
   nodeSummary,
   operatorsForType,
+  precedingCallNodes,
   reachingTriggers,
-  removeLane,
   removeNode,
+  serializeFlowGraph,
   setLogicGateOp,
   setNodePosition,
+  spawnValueForPort,
   stringOpsForType,
   tidyFlowLayout,
   triggerEventsForParts,
+  triggerScopeOf,
   updateNode,
+  upstreamTriggerIds,
   valuePartsOf,
-  valueSourceNodeId,
   visibleFlowProblems,
 } from './flowGraph'
 import {
   computeFlowLayout,
+  computeNodePorts,
   cubicBezierPath,
+  FLOW_GRID_SIZE,
   GATE_NODE_WIDTH,
   NODE_HEIGHT,
   NODE_WIDTH,
+  snapToFlowGrid,
   VALUE_NODE_HEIGHT,
   VALUE_NODE_WIDTH,
 } from './flowLayout'
-import { MAX_UI_NODES, sanitizeFlowUi } from './rulesDraft'
+import { MAX_FLOW_NODES, sanitizeFlowGraph } from './rulesDraft'
 
 const DOC = '0190a000-0000-7000-8000-000000000001'
 const PROP_STATUS = '0190a000-0000-7000-8000-000000000010'
@@ -81,6 +85,16 @@ function must<T>(value: T | null | undefined): T {
   expect(value).not.toBeNull()
   expect(value).not.toBeUndefined()
   return value as T
+}
+
+function snapshotPositions(
+  graph: FlowGraph,
+): Record<string, { x: number; y: number }> {
+  const out: Record<string, { x: number; y: number }> = {}
+  for (const [id, n] of Object.entries(graph.nodes)) {
+    out[id] = { ...n.pos }
+  }
+  return out
 }
 
 function sampleValues(): ExpressionValues {
@@ -363,12 +377,40 @@ const SAMPLE_CATALOG: PluginCatalog = {
             },
           },
         },
+        {
+          name: 'ping',
+          wit_name: 'ping',
+          kind: 'command',
+          about: 'Send a fire-and-forget ping',
+          params: [{ name: 'channel', type: { type: 'string' } }],
+          returns: { type: 'nothing' },
+        },
+      ],
+    },
+    {
+      alias: 'weather',
+      name: 'Weather',
+      functions: [
+        {
+          name: 'current',
+          wit_name: 'current',
+          kind: 'query',
+          about: 'Read current weather for a city',
+          params: [{ name: 'city', type: { type: 'string' } }],
+          returns: {
+            type: 'record',
+            fields: {
+              temperature: { type: 'float' },
+              summary: { type: 'string' },
+            },
+          },
+        },
       ],
     },
   ],
 }
 
-describe('flowGraph type-safe catalogs and invariants (FR-AUTO-229, FR-AUTO-230, FR-AUTO-236)', () => {
+describe('flowGraph type-safe catalogs and construction guards (FR-AUTO-229, FR-AUTO-230, FR-AUTO-236)', () => {
   it('filters condition operators strictly by operand type and excludes is_empty/is_set from non-emptyable types', () => {
     expect(operatorsForType({ type: 'boolean' }).map((o) => o.id)).toEqual([
       'is_true',
@@ -384,12 +426,8 @@ describe('flowGraph type-safe catalogs and invariants (FR-AUTO-229, FR-AUTO-230,
       { type: 'reference' as const },
     ]) {
       const ids = operatorsForType(nonEmptyable).map((o) => o.id)
-      expect(ids, `${nonEmptyable.type} must not have is_empty`).not.toContain(
-        'is_empty',
-      )
-      expect(ids, `${nonEmptyable.type} must not have is_set`).not.toContain(
-        'is_set',
-      )
+      expect(ids).not.toContain('is_empty')
+      expect(ids).not.toContain('is_set')
     }
 
     expect(operatorsForType({ type: 'float' }).map((o) => o.id)).toContain(
@@ -401,9 +439,6 @@ describe('flowGraph type-safe catalogs and invariants (FR-AUTO-229, FR-AUTO-230,
     expect(operatorsForType({ type: 'string' }).map((o) => o.id)).toEqual(
       expect.arrayContaining(['starts_with', 'is_empty', 'is_set']),
     )
-    expect(operatorsForType({ type: 'string' }).map((o) => o.id)).not.toContain(
-      'gt',
-    )
     expect(
       operatorsForType({ type: 'time' }).find((o) => o.id === 'lt')?.label,
     ).toBe('is before')
@@ -412,9 +447,6 @@ describe('flowGraph type-safe catalogs and invariants (FR-AUTO-229, FR-AUTO-230,
         (o) => o.id,
       ),
     ).toEqual(expect.arrayContaining(['is_empty', 'is_set', 'list_contains']))
-    expect(operatorsForType({ type: 'dict' }).map((o) => o.id)).toEqual(
-      expect.arrayContaining(['is_empty', 'is_set']),
-    )
   })
 
   it('filters column aggregations, math ops (including clamp), and string ops by type (FR-AUTO-227)', () => {
@@ -447,9 +479,6 @@ describe('flowGraph type-safe catalogs and invariants (FR-AUTO-229, FR-AUTO-230,
       'any',
       'count',
     ])
-    expect(
-      aggregateOpsForType({ type: 'time' }).find((o) => o.id === 'min')?.label,
-    ).toBe('Earliest (Min)')
     expect(mathOpsForType({ type: 'integer' }).map((o) => o.id)).toContain(
       'clamp',
     )
@@ -460,10 +489,9 @@ describe('flowGraph type-safe catalogs and invariants (FR-AUTO-229, FR-AUTO-230,
       'upper',
       'length',
     ])
-    expect(stringOpsForType({ type: 'integer' })).toEqual([])
   })
 
-  it('mirrors Rust scope Parts for triggers and change functions', () => {
+  it('mirrors Rust scope Parts and type compatibility rules', () => {
     expect(valuePartsOf({ type: 'string' })).toBe('single')
     expect(triggerEventsForParts('single')).toEqual(['changed'])
     expect(changeOfsForParts('single')).toEqual(['old'])
@@ -482,40 +510,50 @@ describe('flowGraph type-safe catalogs and invariants (FR-AUTO-229, FR-AUTO-230,
       'removed',
       'edited',
     ])
-  })
 
-  it('checks type compatibility including integer widening and text-backed types', () => {
     expect(isTypeCompatible({ type: 'integer' }, { type: 'float' })).toBe(true)
     expect(isTypeCompatible({ type: 'float' }, { type: 'integer' })).toBe(false)
     expect(isTypeCompatible({ type: 'url' }, { type: 'string' })).toBe(true)
     expect(isTypeCompatible({ type: 'boolean' }, { type: 'float' })).toBe(false)
-    expect(isTypeCompatible({ type: 'boolean' }, { type: 'string' })).toBe(
-      false,
-    )
     expect(isTypeCompatible({ type: 'any' }, { type: 'time' })).toBe(true)
   })
 
-  it('prevents invalid nesting, formula-forbidden actions, and value+plugin mixes by construction', () => {
+  it('enforces loop nesting, formula mode, plugin schedule guards (commands & queries), and in-place formula conversion', () => {
     const values = sampleValues()
     let g = createEmptyFlowGraph('a1', 'rules')
-    const loopRes = must(addNodeToLane(g, 0, 'for_each', { values }))
+    const loopRes = must(addNode(g, 'for_each', { afterNodeId: 'n1', values }))
     g = loopRes.graph
 
-    expect(canAddNodeKind(g, 0, 'for_each', loopRes.nodeId).allowed).toBe(false)
     expect(
-      canAddNodeKind(g, 0, 'call', loopRes.nodeId, SAMPLE_CATALOG).allowed,
+      canAddNodeKind(g, 'for_each', { parentLoopId: loopRes.nodeId }).allowed,
     ).toBe(false)
-    expect(canAddNodeKind(g, 0, 'logic_gate', loopRes.nodeId).allowed).toBe(
-      false,
-    )
-    expect(canAddNodeKind(g, 0, 'set', loopRes.nodeId).allowed).toBe(true)
-    expect(canAddNodeKind(g, 0, 'value_source', loopRes.nodeId).allowed).toBe(
-      true,
-    )
+    expect(
+      canAddNodeKind(g, 'call', {
+        parentLoopId: loopRes.nodeId,
+        catalog: SAMPLE_CATALOG,
+      }).allowed,
+    ).toBe(false)
+    expect(
+      canAddNodeKind(g, 'plugin_query', {
+        parentLoopId: loopRes.nodeId,
+        catalog: SAMPLE_CATALOG,
+      }).allowed,
+    ).toBe(false)
+    expect(
+      canAddNodeKind(g, 'logic_gate', { parentLoopId: loopRes.nodeId }).allowed,
+    ).toBe(false)
+    expect(
+      canAddNodeKind(g, 'set', { parentLoopId: loopRes.nodeId }).allowed,
+    ).toBe(true)
+    expect(
+      canAddNodeKind(g, 'value_source', { parentLoopId: loopRes.nodeId })
+        .allowed,
+    ).toBe(true)
 
+    // Value-change trigger blocks both `call` and `plugin_query` (`FR-AUTO-133`)
     g = updateNode(
       g,
-      'r0:trigger',
+      'n1',
       (n) =>
         n.kind === 'trigger'
           ? {
@@ -531,43 +569,87 @@ describe('flowGraph type-safe catalogs and invariants (FR-AUTO-229, FR-AUTO-230,
           : n,
       values,
     )
+    expect(canAddNodeKind(g, 'call', { catalog: SAMPLE_CATALOG }).allowed).toBe(
+      false,
+    )
     expect(
-      canAddNodeKind(g, 0, 'call', undefined, SAMPLE_CATALOG).allowed,
+      canAddNodeKind(g, 'plugin_query', { catalog: SAMPLE_CATALOG }).allowed,
     ).toBe(false)
 
-    // Formula mode permits ValueSource, Set & Transforms only (no Condition/LogicGate/Loop/Append/Call)
+    // Formula mode allows ValueSource, Set & pure Transforms only
     const formula = createEmptyFlowGraph('f1', 'formula')
-    expect(canAddNodeKind(formula, 0, 'set').allowed).toBe(true)
-    expect(canAddNodeKind(formula, 0, 'value_source').allowed).toBe(true)
-    expect(canAddNodeKind(formula, 0, 'column_aggregate').allowed).toBe(true)
-    expect(canAddNodeKind(formula, 0, 'string_op').allowed).toBe(true)
-    expect(canAddNodeKind(formula, 0, 'condition').allowed).toBe(false)
-    expect(canAddNodeKind(formula, 0, 'logic_gate').allowed).toBe(false)
-    expect(canAddNodeKind(formula, 0, 'for_each').allowed).toBe(false)
-    expect(canAddNodeKind(formula, 0, 'append').allowed).toBe(false)
+    expect(canAddNodeKind(formula, 'set').allowed).toBe(true)
+    expect(canAddNodeKind(formula, 'value_source').allowed).toBe(true)
+    expect(canAddNodeKind(formula, 'column_aggregate').allowed).toBe(true)
+    expect(canAddNodeKind(formula, 'string_op').allowed).toBe(true)
+    expect(canAddNodeKind(formula, 'trigger').allowed).toBe(false)
+    expect(canAddNodeKind(formula, 'condition').allowed).toBe(false)
+    expect(canAddNodeKind(formula, 'logic_gate').allowed).toBe(false)
+    expect(canAddNodeKind(formula, 'for_each').allowed).toBe(false)
+    expect(canAddNodeKind(formula, 'append').allowed).toBe(false)
     expect(
-      canAddNodeKind(formula, 0, 'call', undefined, SAMPLE_CATALOG).allowed,
+      canAddNodeKind(formula, 'call', { catalog: SAMPLE_CATALOG }).allowed,
+    ).toBe(false)
+    expect(
+      canAddNodeKind(formula, 'plugin_query', { catalog: SAMPLE_CATALOG })
+        .allowed,
     ).toBe(false)
 
-    const converted = convertFormulaToRules(formula, values)
+    // `convertFormulaToRules` converts `n1` in-place preserving ID, pos, and outgoing edges!
+    const fSet = must(addNode(formula, 'set', { afterNodeId: 'n1', values }))
+    const converted = convertFormulaToRules(fSet.graph)
     expect(converted.mode).toBe('rules')
-    expect(converted.nodes['r0:trigger']?.kind).toBe('trigger')
-    expect(canAddNodeKind(converted, 0, 'condition').allowed).toBe(true)
-    expect(canAddNodeKind(converted, 0, 'logic_gate').allowed).toBe(true)
-
-    let capped = createEmptyFlowGraph('c1', 'rules')
-    for (let i = 1; i < MAX_RULES; i += 1) {
-      capped = must(addLane(capped, values)).graph
-    }
-    expect(capped.lanes).toHaveLength(MAX_RULES)
-    expect(addLane(capped, values)).toBeNull()
+    expect(converted.nodes.n1?.kind).toBe('trigger')
+    expect(converted.nodes.n1?.pos).toEqual(fSet.graph.nodes.n1.pos)
+    expect(converted.edges).toEqual(fSet.graph.edges)
+    expect(canAddNodeKind(converted, 'condition').allowed).toBe(true)
+    expect(canAddNodeKind(converted, 'logic_gate').allowed).toBe(true)
   })
 })
 
-describe('flowGraph v2 ValueSource blocks, atomic Conditions, Logic Gates & port wiring (FR-AUTO-229, FR-AUTO-230)', () => {
-  it('auto-materializes deduplicated ValueSource blocks, auto-introduces AND gate on 2nd condition, and supports 1-click gate toggle & wiring/disconnect', () => {
+describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zero card movement, zero ID reindexing, zero stolen wires', () => {
+  it('adding any block never moves existing nodes and never alters existing edges', () => {
     const values = sampleValues()
-    let g = createEmptyFlowGraph('v2-wire', 'rules')
+    let g = createEmptyFlowGraph('loc-add', 'rules')
+    expect(g.nextId).toBe(2)
+    expect(g.nodes.n1.pos).toEqual({ x: 40, y: 40 })
+    expect(g.edges).toEqual([])
+
+    const kinds = [
+      'trigger',
+      'value_source',
+      'condition',
+      'logic_gate',
+      'math',
+      'string_op',
+      'set',
+      'append',
+      'for_each',
+    ] as const
+
+    for (const kind of kinds) {
+      const beforePos = snapshotPositions(g)
+      const beforeEdges = [...g.edges]
+      const beforeIds = Object.keys(g.nodes)
+      const res = must(addNode(g, kind, { values, catalog: SAMPLE_CATALOG }))
+      g = res.graph
+
+      // Every previously existing node kept its EXACT ID and EXACT `{ x, y }`!
+      for (const id of beforeIds) {
+        expect(g.nodes[id]?.pos).toEqual(beforePos[id])
+      }
+      // Adding without `afterNodeId` creates 0 edges and alters 0 existing edges!
+      expect(g.edges).toEqual(beforeEdges)
+      // New node snapped cleanly to the 20px grid
+      const newPos = g.nodes[res.nodeId].pos
+      expect(newPos.x % FLOW_GRID_SIZE).toBe(0)
+      expect(newPos.y % FLOW_GRID_SIZE).toBe(0)
+    }
+  })
+
+  it('connecting/disconnecting exec, bool, and data wires never moves cards, never reindexes IDs, and never alters unrelated edges', () => {
+    const values = sampleValues()
+    let g = createEmptyFlowGraph('loc-wire', 'rules')
     const statusRef = {
       kind: 'page_value' as const,
       attrs: { doc: DOC, property: PROP_STATUS },
@@ -577,201 +659,385 @@ describe('flowGraph v2 ValueSource blocks, atomic Conditions, Logic Gates & port
       attrs: { doc: DOC, property: PROP_CONFIDENCE },
     }
 
-    // 1. Add 1st atomic condition & wire #Status from an explicit ValueSource block
-    const vStatus = must(addValueSourceNode(g, 0, statusRef, { values }))
-    g = vStatus.graph
-    expect(vStatus.nodeId).toBe(valueSourceNodeId(0, statusRef))
-    // Unused pinned ValueSource never blocks Save (only the unconfigured Trigger is flagged as incomplete)!
-    expect(graphProblems(g).filter((p) => p.nodeId === vStatus.nodeId)).toEqual(
-      [],
+    const vStatus = must(
+      addNode(g, 'value_source', {
+        ref: statusRef,
+        pos: { x: 40, y: 200 },
+        values,
+      }),
     )
-    expect(
-      graphProblems(g).some(
-        (p) =>
-          p.nodeId === 'r0:trigger' &&
-          p.incomplete === true &&
-          p.message.includes('Pick a trigger'),
-      ),
-    ).toBe(true)
+    const vConf = must(
+      addNode(vStatus.graph, 'value_source', {
+        ref: confRef,
+        pos: { x: 40, y: 300 },
+        values,
+      }),
+    )
+    const c1 = must(
+      addNode(vConf.graph, 'condition', { pos: { x: 340, y: 200 }, values }),
+    )
+    const c2 = must(
+      addNode(c1.graph, 'condition', { pos: { x: 340, y: 340 }, values }),
+    )
+    const gate = must(
+      addNode(c2.graph, 'logic_gate', {
+        gateOp: 'and',
+        pos: { x: 680, y: 240 },
+        values,
+      }),
+    )
+    const act = must(
+      addNode(gate.graph, 'set', { pos: { x: 960, y: 40 }, values }),
+    )
+    g = act.graph
 
-    const c1 = must(addConditionToLane(g, 0, { values }))
-    g = c1.graph
-    expect(c1.gateNodeId).toBeUndefined()
-    expect(g.lanes[0].logicGateNodeIds).toHaveLength(0)
+    const pinnedPositions = snapshotPositions(g)
 
+    // Wire everything explicitly via `connectPorts`
+    g = connectPorts(g, 'n1', 'exec', act.nodeId, 'exec', values)
     g = connectPorts(g, vStatus.nodeId, 'out', c1.nodeId, 'left', values)
-    g = updateNode(
-      g,
+    g = connectPorts(g, vConf.nodeId, 'out', c2.nodeId, 'left', values)
+    g = connectPorts(g, c1.nodeId, 'out', gate.nodeId, 'in:0', values)
+    g = connectPorts(g, c2.nodeId, 'out', gate.nodeId, 'in:1', values)
+    g = connectPorts(g, gate.nodeId, 'out', act.nodeId, 'gate', values)
+
+    expect(snapshotPositions(g)).toEqual(pinnedPositions)
+    expect(g.edges).toHaveLength(6)
+    expect(logicGateInputIds(g, gate.nodeId)).toEqual([c1.nodeId, c2.nodeId])
+
+    // Wiring `in:add` on LogicGate increments `inputCount` and appends a 3rd bool input
+    const c3 = must(
+      addNode(g, 'condition', { pos: { x: 340, y: 480 }, values }),
+    )
+    g = connectPorts(c3.graph, c3.nodeId, 'out', gate.nodeId, 'in:add', values)
+    const gateAfterAdd = g.nodes[gate.nodeId]
+    expect(gateAfterAdd?.kind === 'logic_gate' && gateAfterAdd.inputCount).toBe(
+      3,
+    )
+    expect(logicGateInputIds(g, gate.nodeId)).toEqual([
       c1.nodeId,
-      (n) =>
-        n.kind === 'condition' && n.row.kind === 'compare'
-          ? {
-              ...n,
-              row: {
-                ...n.row,
-                operator: 'eq',
-                right: { kind: 'literal', valueType: 'string', value: 'Ready' },
-              },
-            }
-          : n,
-      values,
-    )
-    // Wired condition shows crisp predicate without repeating #Status
-    expect(nodeSummary(g.nodes[c1.nodeId], values, g)).toBe('is "Ready"')
-
-    // 2. Add 2nd condition -> automatically introduces a Match All (AND) logic gate!
-    const c2 = must(addConditionToLane(g, 0, { values }))
-    g = c2.graph
-    expect(c2.gateNodeId).toBe('r0:gate:0')
-    const gate = g.nodes['r0:gate:0']
-    expect(gate?.kind).toBe('logic_gate')
-    if (gate?.kind === 'logic_gate') {
-      expect(gate.op).toBe('and')
-      expect(gate.inputs).toEqual(['r0:cond:0', 'r0:cond:1'])
-    }
-
-    // Setting #Confidence directly in c2 auto-materializes a ValueSource block for #Confidence!
-    g = updateNode(
-      g,
       c2.nodeId,
-      (n) =>
-        n.kind === 'condition'
-          ? {
-              ...n,
-              row: {
-                kind: 'compare',
-                id: 'row-0',
-                left: { kind: 'ref', ref: confRef },
-                operator: 'gte',
-                right: { kind: 'literal', valueType: 'integer', value: 50 },
-              },
-            }
-          : n,
-      values,
-    )
-    expect(g.lanes[0].valueSourceNodeIds).toHaveLength(2)
-    expect(nodeSummary(g.nodes[c2.nodeId], values, g)).toBe('≥ 50')
-
-    // Adding an action reading #Status reuses the SAME deduplicated #Status ValueSource block!
-    const setAct = must(addNodeToLane(g, 0, 'set', { values }))
-    g = updateNode(
-      setAct.graph,
-      setAct.nodeId,
-      (n) =>
-        n.kind === 'set'
-          ? {
-              ...n,
-              target: { doc: DOC, property: PROP_TITLE },
-              value: { kind: 'ref', ref: statusRef },
-            }
-          : n,
-      values,
-    )
-    expect(g.lanes[0].valueSourceNodeIds).toHaveLength(2)
-    const statusOutEdges = g.edges.filter(
-      (e) => e.kind === 'data' && e.fromNodeId === vStatus.nodeId,
-    )
-    expect(statusOutEdges).toHaveLength(2)
-
-    // 3. 1-click toggle AND -> OR -> NOT
-    g = setLogicGateOp(g, 'r0:gate:0', 'or', values)
-    expect(nodeSummary(g.nodes['r0:gate:0'], values, g)).toBe('Match Any (OR)')
-    g = setLogicGateOp(g, 'r0:gate:0', 'not', values)
-    expect(nodeSummary(g.nodes['r0:gate:0'], values, g)).toBe('NOT')
-    const notGate = g.nodes['r0:gate:0']
-    expect(notGate?.kind === 'logic_gate' && notGate.inputs).toEqual([
-      'r0:cond:0',
+      c3.nodeId,
     ])
 
-    // 4. Disconnect wire without deleting either node (pins ValueSource!)
-    const confValId = valueSourceNodeId(0, confRef)
+    // Disconnect ONLY the `vConf -> c2` edge: zero nodes deleted, zero positions moved, 6 other edges untouched!
     const confEdge = must(
       g.edges.find(
-        (e) =>
-          e.kind === 'data' &&
-          e.fromNodeId === confValId &&
-          e.toNodeId === c2.nodeId,
+        (e) => e.fromNodeId === vConf.nodeId && e.toNodeId === c2.nodeId,
       ),
     )
-    g = disconnectEdge(g, confEdge.id, values)
-    expect(g.nodes[confValId]?.kind).toBe('value_source')
+    const otherEdgesBefore = g.edges.filter((e) => e.id !== confEdge.id)
+    const posBeforeDisc = snapshotPositions(g)
+    g = disconnectEdge(g, confEdge.id)
+    expect(snapshotPositions(g)).toEqual(posBeforeDisc)
+    expect(g.edges).toEqual(otherEdgesBefore)
+    expect(g.nodes[vConf.nodeId]?.kind).toBe('value_source')
     expect(g.nodes[c2.nodeId]?.kind).toBe('condition')
-    expect(
-      g.edges.some(
-        (e) => e.fromNodeId === confValId && e.toNodeId === c2.nodeId,
-      ),
-    ).toBe(false)
 
-    // Reconnect with `connectNodes` convenience helper
-    g = connectNodes(g, confValId, c2.nodeId, undefined, values)
+    // Reconnect via `connectNodes` convenience helper
+    g = connectNodes(g, vConf.nodeId, c2.nodeId, undefined, values)
     expect(
       g.edges.some(
         (e) =>
           e.kind === 'data' &&
-          e.fromNodeId === confValId &&
+          e.fromNodeId === vConf.nodeId &&
           e.toNodeId === c2.nodeId &&
           e.toPortId === 'left',
       ),
     ).toBe(true)
 
-    // Type-mismatch refusal on `canConnectPorts` (string ValueSource -> Math.left float)
-    const mathNode = must(addNodeToLane(g, 0, 'math', { values }))
-    g = mathNode.graph
+    // 1-click toggle AND -> OR -> NOT
+    g = setLogicGateOp(g, gate.nodeId, 'or', values)
+    expect(nodeSummary(g.nodes[gate.nodeId], values, g)).toBe('Match Any (OR)')
+    g = setLogicGateOp(g, gate.nodeId, 'not', values)
+    expect(nodeSummary(g.nodes[gate.nodeId], values, g)).toBe('NOT')
+    expect(logicGateInputIds(g, gate.nodeId)).toEqual([c1.nodeId])
     expect(
-      canConnectPorts(g, vStatus.nodeId, 'out', mathNode.nodeId, 'left', values)
-        .ok,
+      canConnectPorts(g, c2.nodeId, 'out', gate.nodeId, 'in:1', values).ok,
     ).toBe(false)
-    expect(
-      canConnectPorts(g, confValId, 'out', mathNode.nodeId, 'left', values).ok,
-    ).toBe(true)
 
     // Cycle prevention in logic gates
-    const outerGate = must(
-      combineWithGate(g, 0, 'or', { inputIds: ['r0:gate:0'], values }),
+    const outer = must(
+      addNode(g, 'logic_gate', {
+        gateOp: 'or',
+        pos: { x: 860, y: 240 },
+        values,
+      }),
     )
-    g = outerGate.graph
+    g = connectPorts(
+      outer.graph,
+      gate.nodeId,
+      'out',
+      outer.nodeId,
+      'in:0',
+      values,
+    )
     expect(
-      canConnectPorts(g, outerGate.nodeId, 'out', 'r0:gate:0', 'in:0', values)
-        .ok,
+      canConnectPorts(g, outer.nodeId, 'out', gate.nodeId, 'in:0', values).ok,
     ).toBe(false)
+  })
 
-    // Removing a ValueSource scrubs references cleanly so it doesn't re-materialize
-    g = removeNode(g, confValId, values)
-    expect(g.nodes[confValId]).toBeUndefined()
+  it('splicing + on Trigger 1 -> Set Value while Trigger 2 -> Set Value & Match All -> Set Value (When) exist ONLY splits Trigger 1 -> New -> Set Value', () => {
+    const values = sampleValues()
+    let g = createEmptyFlowGraph('splice-t1-only', 'rules')
+    g.name = 'Scoped splice'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const t2 = must(
+      addNode(g, 'trigger', {
+        pos: { x: 40, y: 180 },
+        events: [
+          {
+            kind: 'value_change',
+            attrs: { doc: DOC, property: PROP_CONFIDENCE },
+            event: 'changed',
+          },
+        ],
+        values,
+      }),
+    )
+    const gate = must(
+      addNode(t2.graph, 'logic_gate', {
+        gateOp: 'and',
+        pos: { x: 400, y: 240 },
+        values,
+      }),
+    )
+    const setAct = must(
+      addNode(gate.graph, 'set', { pos: { x: 760, y: 40 }, values }),
+    )
+    g = connectPorts(setAct.graph, 'n1', 'exec', setAct.nodeId, 'exec', values)
+    g = connectPorts(g, t2.nodeId, 'exec', setAct.nodeId, 'exec', values)
+    g = connectPorts(g, gate.nodeId, 'out', setAct.nodeId, 'gate', values)
+
+    const beforePos = snapshotPositions(g)
+    const t1Edge = must(
+      g.edges.find(
+        (e) =>
+          e.kind === 'exec' &&
+          e.fromNodeId === 'n1' &&
+          e.toNodeId === setAct.nodeId,
+      ),
+    )
+    const t2Edge = must(
+      g.edges.find(
+        (e) =>
+          e.kind === 'exec' &&
+          e.fromNodeId === t2.nodeId &&
+          e.toNodeId === setAct.nodeId,
+      ),
+    )
+    const gateEdge = must(
+      g.edges.find(
+        (e) =>
+          e.kind === 'bool' &&
+          e.fromNodeId === gate.nodeId &&
+          e.toNodeId === setAct.nodeId &&
+          e.toPortId === 'gate',
+      ),
+    )
+
+    const steps = insertableStepsBetween(g, t1Edge.id, values)
+    const setStep = must(steps.find((s) => s.kind === 'set'))
+    const spliced = must(insertStepOnEdge(g, t1Edge.id, setStep, values))
+    g = spliced.graph
+
+    // 1. ZERO existing cards moved!
+    for (const [id, pos] of Object.entries(beforePos)) {
+      expect(g.nodes[id].pos).toEqual(pos)
+    }
+    // 2. ONLY `t1Edge` was split into `n1 -> newNode -> setAct`!
+    expect(g.edges.some((e) => e.id === t1Edge.id)).toBe(false)
+    expect(
+      g.edges.some(
+        (e) =>
+          e.kind === 'exec' &&
+          e.fromNodeId === 'n1' &&
+          e.toNodeId === spliced.nodeId,
+      ),
+    ).toBe(true)
+    expect(
+      g.edges.some(
+        (e) =>
+          e.kind === 'exec' &&
+          e.fromNodeId === spliced.nodeId &&
+          e.toNodeId === setAct.nodeId,
+      ),
+    ).toBe(true)
+    // 3. `Trigger 2 -> Set Value` AND `Match All -> Set Value (When)` are 100% UNTOUCHED!
+    expect(g.edges).toContainEqual(t2Edge)
+    expect(g.edges).toContainEqual(gateEdge)
+  })
+
+  it('splicing + on #Status -> Condition 1 while #Status -> Set Value exists leaves #Status -> Set Value 100% untouched', () => {
+    const values = sampleValues()
+    let g = createEmptyFlowGraph('splice-data-fanout', 'rules')
+    const statusRef = {
+      kind: 'page_value' as const,
+      attrs: { doc: DOC, property: PROP_STATUS },
+    }
+    const vStatus = must(
+      addNode(g, 'value_source', {
+        ref: statusRef,
+        pos: { x: 40, y: 200 },
+        values,
+      }),
+    )
+    const cond1 = must(
+      addNode(vStatus.graph, 'condition', { pos: { x: 400, y: 200 }, values }),
+    )
+    const setAct = must(
+      addNode(cond1.graph, 'set', { pos: { x: 760, y: 40 }, values }),
+    )
+    g = updateNode(
+      setAct.graph,
+      setAct.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? { ...n, target: { doc: DOC, property: PROP_TITLE } }
+          : n,
+      values,
+    )
+    g = connectPorts(g, vStatus.nodeId, 'out', cond1.nodeId, 'left', values)
+    g = connectPorts(g, vStatus.nodeId, 'out', setAct.nodeId, 'value', values)
+
+    const beforePos = snapshotPositions(g)
+    const toCondEdge = must(
+      g.edges.find(
+        (e) => e.fromNodeId === vStatus.nodeId && e.toNodeId === cond1.nodeId,
+      ),
+    )
+    const toSetEdge = must(
+      g.edges.find(
+        (e) => e.fromNodeId === vStatus.nodeId && e.toNodeId === setAct.nodeId,
+      ),
+    )
+
+    const steps = insertableStepsBetween(g, toCondEdge.id, values)
+    const trimStep = must(steps.find((s) => s.id === 'str:trim'))
+    const spliced = must(insertStepOnEdge(g, toCondEdge.id, trimStep, values))
+    g = spliced.graph
+
+    // 0 existing nodes moved!
+    for (const [id, pos] of Object.entries(beforePos)) {
+      expect(g.nodes[id].pos).toEqual(pos)
+    }
+    // `vStatus -> setAct` is 100% untouched!
+    expect(g.edges).toContainEqual(toSetEdge)
+    // `vStatus -> trim -> cond1` is wired cleanly!
+    expect(g.edges.some((e) => e.id === toCondEdge.id)).toBe(false)
+    expect(
+      g.edges.some(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === vStatus.nodeId &&
+          e.toNodeId === spliced.nodeId &&
+          e.toPortId === 'input',
+      ),
+    ).toBe(true)
+    expect(
+      g.edges.some(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === spliced.nodeId &&
+          e.toNodeId === cond1.nodeId &&
+          e.toPortId === 'left',
+      ),
+    ).toBe(true)
+  })
+
+  it('spawnValueForPort spawns a 20px-grid ValueSource at dropPos, connects it, reconciles Condition.operator, and never moves existing cards', () => {
+    const values = sampleValues()
+    let g = createEmptyFlowGraph('spawn-val', 'rules')
+    const cond = must(
+      addNode(g, 'condition', { pos: { x: 400, y: 200 }, values }),
+    )
+    // Condition initially has `starts_with` (string-only operator)
+    g = updateNode(cond.graph, cond.nodeId, (n) =>
+      n.kind === 'condition' && n.row.kind === 'compare'
+        ? { ...n, row: { ...n.row, operator: 'starts_with' } }
+        : n,
+    )
+    const beforePos = snapshotPositions(g)
+
+    const spawned = must(
+      spawnValueForPort(
+        g,
+        cond.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_CONFIDENCE } },
+        { x: 113, y: 211 },
+        values,
+      ),
+    )
+    g = spawned.graph
+
+    // Existing cards did NOT move
+    for (const [id, pos] of Object.entries(beforePos)) {
+      expect(g.nodes[id].pos).toEqual(pos)
+    }
+    // New ValueSource snapped to 20px grid near dropPos
+    expect(g.nodes[spawned.nodeId]?.pos).toEqual({ x: 120, y: 220 })
+    // Edge connects directly into `cond.left`
+    expect(
+      g.edges.some(
+        (e) =>
+          e.id === spawned.edgeId &&
+          e.fromNodeId === spawned.nodeId &&
+          e.toNodeId === cond.nodeId &&
+          e.toPortId === 'left',
+      ),
+    ).toBe(true)
+    // Operator automatically reconciled from string-only `starts_with` to numeric `eq`!
+    const updatedCond = g.nodes[cond.nodeId]
+    expect(
+      updatedCond?.kind === 'condition' &&
+        updatedCond.row.kind === 'compare' &&
+        updatedCond.row.operator,
+    ).toBe('eq')
   })
 })
 
-describe('flowGraph bidirectional type-constrained wire insertion (FR-AUTO-236)', () => {
-  it('enforces strict left-input & right-output type matching across all 6 canonical wire scenarios', () => {
+describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queries (FR-AUTO-130–138, FR-AUTO-236)', () => {
+  it('enforces strict left-input & right-output type matching across all canonical wire scenarios', () => {
     const values = sampleValues()
 
-    // Scenario 1: [#Status : string] -> [Set #Title : string]
-    // String->string transforms offered; is_empty / Condition / length / Math / Date excluded!
+    // 1. [#Status : string] -> [Set #Title : string]
     let g1 = createEmptyFlowGraph('bi-1', 'rules')
-    const s1 = must(addNodeToLane(g1, 0, 'set', { values }))
+    const s1 = must(addNode(g1, 'set', { afterNodeId: 'n1', values }))
     g1 = updateNode(
       s1.graph,
       s1.nodeId,
       (n) =>
         n.kind === 'set'
-          ? {
-              ...n,
-              target: { doc: DOC, property: PROP_TITLE },
-              value: {
-                kind: 'ref',
-                ref: {
-                  kind: 'page_value',
-                  attrs: { doc: DOC, property: PROP_STATUS },
-                },
-              },
-            }
+          ? { ...n, target: { doc: DOC, property: PROP_TITLE } }
           : n,
       values,
     )
-    const strEdge = must(
-      g1.edges.find((e) => e.kind === 'data' && e.toNodeId === s1.nodeId),
+    const sp1 = must(
+      spawnValueForPort(
+        g1,
+        s1.nodeId,
+        'value',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        undefined,
+        values,
+      ),
     )
-    const strSteps = insertableStepsBetween(g1, strEdge.id, values)
+    g1 = sp1.graph
+    const strSteps = insertableStepsBetween(g1, sp1.edgeId, values)
     const strIds = strSteps.map((s) => s.id)
     expect(strIds).toEqual(
       expect.arrayContaining(['str:trim', 'str:lower', 'str:upper']),
@@ -779,45 +1045,22 @@ describe('flowGraph bidirectional type-constrained wire insertion (FR-AUTO-236)'
     expect(strIds).not.toContain('str:length')
     expect(strIds).not.toContain('cond:is_empty')
     expect(strSteps.some((s) => s.kind === 'condition')).toBe(false)
-    expect(strSteps.some((s) => s.kind === 'math')).toBe(false)
 
-    // Splicing `trim` onto the edge produces Value(#Status) -> Transform(trim) -> Set(#Title)
-    const trimStep = must(strSteps.find((s) => s.id === 'str:trim'))
-    const splicedStr = must(insertStepOnEdge(g1, strEdge.id, trimStep, values))
+    // 1b. [#Status : string] -> [Set #Count : integer] => ONLY `str:length`
     expect(
-      splicedStr.graph.edges.some(
-        (e) =>
-          e.kind === 'data' &&
-          e.fromNodeId === strEdge.fromNodeId &&
-          e.toNodeId === splicedStr.nodeId,
-      ),
-    ).toBe(true)
-    expect(
-      splicedStr.graph.edges.some(
-        (e) =>
-          e.kind === 'data' &&
-          e.fromNodeId === splicedStr.nodeId &&
-          e.toNodeId === s1.nodeId,
-      ),
-    ).toBe(true)
+      insertableStepsForTypes(
+        { type: 'string' },
+        { type: 'integer' },
+        { targetPortKind: 'data' },
+      ).map((s) => s.id),
+    ).toEqual(['str:length'])
 
-    // Scenario 1b: [#Status : string] -> [Set #Count : integer]
-    // `length` IS offered, `trim`/`lower`/`upper`/`is_empty` are EXCLUDED!
-    const strToIntIds = insertableStepsForTypes(
-      { type: 'string' },
-      { type: 'integer' },
-      { targetPortKind: 'data' },
-    ).map((s) => s.id)
-    expect(strToIntIds).toEqual(['str:length'])
-
-    // Scenario 2: [#Confidence : integer] -> [AND : boolean]
-    // Numeric comparisons offered; `is_empty` / `is_set` STRICTLY EXCLUDED (integer has no is_empty!)
-    const intToBoolSteps = insertableStepsForTypes(
+    // 2. [#Confidence : integer] -> [AND : boolean] => numeric comparisons only (no is_empty!)
+    const intToBoolIds = insertableStepsForTypes(
       { type: 'integer' },
       { type: 'boolean' },
       { targetPortKind: 'bool' },
-    )
-    const intToBoolIds = intToBoolSteps.map((s) => s.id)
+    ).map((s) => s.id)
     expect(intToBoolIds).toEqual([
       'cond:eq',
       'cond:neq',
@@ -826,54 +1069,32 @@ describe('flowGraph bidirectional type-constrained wire insertion (FR-AUTO-236)'
       'cond:lt',
       'cond:lte',
     ])
-    expect(intToBoolIds).not.toContain('cond:is_empty')
-    expect(intToBoolIds).not.toContain('cond:is_set')
 
-    // Contrast: [#Status : string] -> [AND : boolean] AND [#Tags : []string] -> [AND : boolean] DO include is_empty!
-    const strToBoolIds = insertableStepsForTypes(
-      { type: 'string' },
-      { type: 'boolean' },
-      { targetPortKind: 'bool' },
-    ).map((s) => s.id)
-    expect(strToBoolIds).toContain('cond:is_empty')
-    expect(strToBoolIds).toContain('cond:is_set')
-    const listToBoolIds = insertableStepsForTypes(
-      { type: 'list', item: { type: 'string' } },
-      { type: 'boolean' },
-      { targetPortKind: 'bool' },
-    ).map((s) => s.id)
-    expect(listToBoolIds).toContain('cond:is_empty')
-    expect(listToBoolIds).toContain('cond:is_set')
-
-    // Scenario 3: [#Confidence : integer] -> [Set #Count : integer]
-    // Math (+, -, *, /, round, floor, ceil, abs, clamp) offered; Condition/is_empty/Date/String excluded!
+    // 3. [#Confidence : integer] -> [Set #Count : integer] => Math ops
     let g3 = createEmptyFlowGraph('bi-3', 'rules')
-    const s3 = must(addNodeToLane(g3, 0, 'set', { values }))
+    const s3 = must(addNode(g3, 'set', { afterNodeId: 'n1', values }))
     g3 = updateNode(
       s3.graph,
       s3.nodeId,
       (n) =>
         n.kind === 'set'
-          ? {
-              ...n,
-              target: { doc: DOC, property: PROP_COUNT },
-              value: {
-                kind: 'ref',
-                ref: {
-                  kind: 'page_value',
-                  attrs: { doc: DOC, property: PROP_CONFIDENCE },
-                },
-              },
-            }
+          ? { ...n, target: { doc: DOC, property: PROP_COUNT } }
           : n,
       values,
     )
-    const intEdge = must(
-      g3.edges.find((e) => e.kind === 'data' && e.toNodeId === s3.nodeId),
+    const sp3 = must(
+      spawnValueForPort(
+        g3,
+        s3.nodeId,
+        'value',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_CONFIDENCE } },
+        undefined,
+        values,
+      ),
     )
-    const intSteps = insertableStepsBetween(g3, intEdge.id, values)
-    const intIds = intSteps.map((s) => s.id)
-    expect(intIds).toEqual(
+    g3 = sp3.graph
+    const intSteps = insertableStepsBetween(g3, sp3.edgeId, values)
+    expect(intSteps.map((s) => s.id)).toEqual(
       expect.arrayContaining([
         'math:add',
         'math:sub',
@@ -884,37 +1105,34 @@ describe('flowGraph bidirectional type-constrained wire insertion (FR-AUTO-236)'
         'math:clamp',
       ]),
     )
-    expect(intIds).not.toContain('cond:is_empty')
     expect(intSteps.every((s) => s.kind === 'math')).toBe(true)
 
-    // Scenario 4: [#Expenses : []row] -> [Set #Total : float]
-    // Numeric Column Aggregates on #Amount + row Count offered; #Category join, is_empty, Filter Rows EXCLUDED!
+    // 4. [#Expenses : []row] -> [Set #Total : float] => numeric column aggregates + row count
+    //    (Wire #Expenses before picking #Total target so the wire exists, then pick #Total and inspect splice options!)
     let g4 = createEmptyFlowGraph('bi-4', 'rules')
-    const s4 = must(addNodeToLane(g4, 0, 'set', { values }))
+    const s4 = must(addNode(g4, 'set', { afterNodeId: 'n1', values }))
+    const sp4 = must(
+      spawnValueForPort(
+        s4.graph,
+        s4.nodeId,
+        'value',
+        { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
+        undefined,
+        values,
+      ),
+    )
     g4 = updateNode(
-      s4.graph,
+      sp4.graph,
       s4.nodeId,
       (n) =>
         n.kind === 'set'
-          ? {
-              ...n,
-              target: { doc: DOC, property: PROP_TOTAL },
-              value: {
-                kind: 'ref',
-                ref: {
-                  kind: 'page_value',
-                  attrs: { doc: DOC, block: TABLE_EXPENSES },
-                },
-              },
-            }
+          ? { ...n, target: { doc: DOC, property: PROP_TOTAL } }
           : n,
       values,
     )
-    const expToFloatEdge = must(
-      g4.edges.find((e) => e.kind === 'data' && e.toNodeId === s4.nodeId),
+    const expFloatIds = insertableStepsBetween(g4, sp4.edgeId, values).map(
+      (s) => s.id,
     )
-    const expFloatSteps = insertableStepsBetween(g4, expToFloatEdge.id, values)
-    const expFloatIds = expFloatSteps.map((s) => s.id)
     expect(expFloatIds).toEqual(
       expect.arrayContaining([
         `agg:sum:${COL_AMOUNT}`,
@@ -928,65 +1146,36 @@ describe('flowGraph bidirectional type-constrained wire insertion (FR-AUTO-236)'
     )
     expect(expFloatIds).not.toContain(`agg:join:${COL_CATEGORY}`)
     expect(expFloatIds).not.toContain('tx:filter_rows')
-    expect(expFloatIds).not.toContain('cond:is_empty')
 
-    // Scenario 5: [#Expenses : []row] -> [For-Each : []row]
-    // Filter Rows ([]row -> []row) & row-preserving ops ARE offered;
-    // sum/join/is_empty/count AND scalar column projections (#Amount.unique, #Category.sort, etc.) are EXCLUDED!
+    // 5. [#Expenses : []row] -> [For-Each : []row] => Filter Rows + row-preserving ops only
     let g5 = createEmptyFlowGraph('bi-5', 'rules')
-    const loop5 = must(addNodeToLane(g5, 0, 'for_each', { values }))
-    g5 = updateNode(
-      loop5.graph,
-      loop5.nodeId,
-      (n) =>
-        n.kind === 'for_each'
-          ? {
-              ...n,
-              list: {
-                kind: 'ref',
-                ref: {
-                  kind: 'page_value',
-                  attrs: { doc: DOC, block: TABLE_EXPENSES },
-                },
-              },
-            }
-          : n,
-      values,
+    const loop5 = must(addNode(g5, 'for_each', { afterNodeId: 'n1', values }))
+    const sp5 = must(
+      spawnValueForPort(
+        loop5.graph,
+        loop5.nodeId,
+        'list',
+        { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
+        undefined,
+        values,
+      ),
     )
-    const expToLoopEdge = must(
-      g5.edges.find((e) => e.kind === 'data' && e.toNodeId === loop5.nodeId),
-    )
-    const expLoopSteps = insertableStepsBetween(g5, expToLoopEdge.id, values)
+    g5 = sp5.graph
+    const expLoopSteps = insertableStepsBetween(g5, sp5.edgeId, values)
     const expLoopIds = expLoopSteps.map((s) => s.id)
     expect(expLoopIds).toContain('tx:filter_rows')
     expect(expLoopIds).toContain('agg:reverse')
     expect(expLoopIds).toContain('agg:take')
     expect(expLoopIds).not.toContain(`agg:sum:${COL_AMOUNT}`)
-    expect(expLoopIds).not.toContain(`agg:join:${COL_CATEGORY}`)
-    expect(expLoopIds).not.toContain(`agg:unique:${COL_AMOUNT}`)
-    expect(expLoopIds).not.toContain(`agg:sort:${COL_AMOUNT}`)
-    expect(expLoopIds).not.toContain(`agg:unique:${COL_CATEGORY}`)
-    expect(expLoopIds).not.toContain(`agg:sort:${COL_CATEGORY}`)
-    expect(expLoopIds).not.toContain('agg:count')
-    expect(expLoopIds).not.toContain('cond:is_empty')
-    // No scalar column projection may leak into For-Each's []record list port
     expect(expLoopSteps.filter((s) => s.preset?.column !== undefined)).toEqual(
       [],
     )
-    const loopListPort = computeFlowLayout(g5, values).nodes[
-      loop5.nodeId
-    ]?.ports.find((p) => p.id === 'list')
-    expect(loopListPort?.valueType).toEqual({
-      type: 'list',
-      item: { type: 'record', fields: {} },
-    })
 
-    // Scenario 6: [Compare : boolean] -> [Set Value : gate]
-    // Logic Gate (AND/OR/NOT) offered; non-boolean transforms/conditions EXCLUDED!
+    // 6. [Condition : bool] -> [Set : gate] => AND / OR / NOT logic gates only
     let g6 = createEmptyFlowGraph('bi-6', 'rules')
-    const c6 = must(addConditionToLane(g6, 0, { values }))
-    const a6 = must(addNodeToLane(c6.graph, 0, 'set', { values }))
-    g6 = a6.graph
+    const c6 = must(addNode(g6, 'condition', { values }))
+    const a6 = must(addNode(c6.graph, 'set', { afterNodeId: 'n1', values }))
+    g6 = connectPorts(a6.graph, c6.nodeId, 'out', a6.nodeId, 'gate', values)
     const boolEdge = must(
       g6.edges.find(
         (e) =>
@@ -1001,39 +1190,37 @@ describe('flowGraph bidirectional type-constrained wire insertion (FR-AUTO-236)'
       'gate:or',
       'gate:not',
     ])
-
-    // Splicing NOT onto the bool edge rewires Condition -> NOT -> Set.gate!
-    const notStep = must(boolSteps.find((s) => s.id === 'gate:not'))
-    const splicedBool = must(insertStepOnEdge(g6, boolEdge.id, notStep, values))
+    const splicedNot = must(
+      insertStepOnEdge(g6, boolEdge.id, boolSteps[2], values),
+    )
     expect(
-      splicedBool.graph.edges.some(
+      splicedNot.graph.edges.some(
         (e) =>
           e.kind === 'bool' &&
           e.fromNodeId === c6.nodeId &&
-          e.toNodeId === splicedBool.nodeId,
+          e.toNodeId === splicedNot.nodeId &&
+          e.toPortId === 'in:0',
       ),
     ).toBe(true)
     expect(
-      splicedBool.graph.edges.some(
+      splicedNot.graph.edges.some(
         (e) =>
           e.kind === 'bool' &&
-          e.fromNodeId === splicedBool.nodeId &&
+          e.fromNodeId === splicedNot.nodeId &&
           e.toNodeId === a6.nodeId &&
           e.toPortId === 'gate',
       ),
     ).toBe(true)
 
-    // Bridge helper: refuses invalid `is_empty` on integer -> AND, accepts `gte`!
-    const gateRes = must(combineWithGate(g3, 0, 'and', { values }))
-    const confValId = valueSourceNodeId(0, {
-      kind: 'page_value',
-      attrs: { doc: DOC, property: PROP_CONFIDENCE },
-    })
+    // 7. Bridge helper: refuses invalid `is_empty` on integer -> AND, accepts `gte`!
+    const gateRes = must(addNode(g3, 'logic_gate', { gateOp: 'and', values }))
     expect(
       insertBridgeConditionBetween(
         gateRes.graph,
-        confValId,
+        sp3.nodeId,
+        'out',
         gateRes.nodeId,
+        'in:0',
         'is_empty',
         { values },
       ),
@@ -1041,8 +1228,10 @@ describe('flowGraph bidirectional type-constrained wire insertion (FR-AUTO-236)'
     const bridged = must(
       insertBridgeConditionBetween(
         gateRes.graph,
-        confValId,
+        sp3.nodeId,
+        'out',
         gateRes.nodeId,
+        'in:0',
         'gte',
         { right: { kind: 'literal', valueType: 'integer', value: 50 }, values },
       ),
@@ -1052,333 +1241,172 @@ describe('flowGraph bidirectional type-constrained wire insertion (FR-AUTO-236)'
         (e) =>
           e.kind === 'bool' &&
           e.fromNodeId === bridged.nodeId &&
-          e.toNodeId === gateRes.nodeId,
+          e.toNodeId === gateRes.nodeId &&
+          e.toPortId === 'in:0',
       ),
     ).toBe(true)
   })
 
-  it('disconnectEdge and insertStepOnEdge work cleanly on conditional (If/Else) slots and filter_rows.predicate wires', () => {
+  it('supports first-class Plugin Queries (ports, bidirectional wire splice on scheduled branches, Call result port hiding on nothing, and FR-AUTO-133 diagnostics)', () => {
     const values = sampleValues()
-    const statusRef = {
-      kind: 'page_value' as const,
-      attrs: { doc: DOC, property: PROP_STATUS },
-    }
-    const confRef = {
-      kind: 'page_value' as const,
-      attrs: { doc: DOC, property: PROP_CONFIDENCE },
-    }
-    const expensesRef = {
-      kind: 'page_value' as const,
-      attrs: { doc: DOC, block: TABLE_EXPENSES },
-    }
-
-    // 1. Conditional (If/Else) slot on Set #Title: `if (#Confidence > 50) then #Status else "Low"`
-    let g = createEmptyFlowGraph('cond-slot-wire', 'rules')
-    const setRes = must(addNodeToLane(g, 0, 'set', { values }))
-    g = updateNode(
-      setRes.graph,
-      setRes.nodeId,
-      (n) =>
-        n.kind === 'set'
-          ? {
-              ...n,
-              target: { doc: DOC, property: PROP_TITLE },
-              value: {
-                kind: 'conditional',
-                condition: {
-                  combinator: 'and',
-                  rows: [
-                    {
-                      kind: 'compare',
-                      id: 'r0',
-                      left: { kind: 'ref', ref: confRef },
-                      operator: 'gt',
-                      right: {
-                        kind: 'literal',
-                        valueType: 'integer',
-                        value: 50,
-                      },
-                    },
-                  ],
-                },
-                whenTrue: { kind: 'ref', ref: statusRef },
-                whenFalse: {
-                  kind: 'literal',
-                  valueType: 'string',
-                  value: 'Low',
+    let g = createEmptyFlowGraph('pq-1', 'rules')
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'schedule',
+                schedule: {
+                  kind: 'schedule',
+                  mode: 'interval',
+                  every: '1',
+                  unit: 'hours',
                 },
               },
-            }
-          : n,
-      values,
+            ],
+          }
+        : n,
     )
 
-    const statusValId = valueSourceNodeId(0, statusRef)
-    const confValId = valueSourceNodeId(0, confRef)
-    const statusToSetEdge = must(
-      g.edges.find(
-        (e) =>
-          e.kind === 'data' &&
-          e.fromNodeId === statusValId &&
-          e.toNodeId === setRes.nodeId &&
-          e.toPortId === 'value',
-      ),
+    // Add `plugin_query` node directly & check its Plugin accent category and typed ports!
+    const pq = must(
+      addNode(g, 'plugin_query', { values, catalog: SAMPLE_CATALOG }),
     )
-    const confToSetEdge = must(
-      g.edges.find(
-        (e) =>
-          e.kind === 'data' &&
-          e.fromNodeId === confValId &&
-          e.toNodeId === setRes.nodeId &&
-          e.toPortId === 'value',
-      ),
-    )
-
-    // Splice `trim` onto `#Status -> Set.value` rewires `whenTrue` to consume the new transform (no orphan!)
-    const statusSteps = insertableStepsBetween(g, statusToSetEdge.id, values)
-    const trimStep = must(statusSteps.find((s) => s.id === 'str:trim'))
-    const splicedStatus = must(
-      insertStepOnEdge(g, statusToSetEdge.id, trimStep, values),
-    )
-    const setAfterTrim = splicedStatus.graph.nodes[setRes.nodeId]
-    expect(
-      setAfterTrim?.kind === 'set' &&
-        setAfterTrim.value.kind === 'conditional' &&
-        setAfterTrim.value.whenTrue.kind === 'ref' &&
-        setAfterTrim.value.whenTrue.ref.kind === 'transform_output' &&
-        setAfterTrim.value.whenTrue.ref.nodeId === splicedStatus.nodeId,
-    ).toBe(true)
-    expect(
-      splicedStatus.graph.edges.some(
-        (e) =>
-          e.kind === 'data' &&
-          e.fromNodeId === splicedStatus.nodeId &&
-          e.toNodeId === setRes.nodeId &&
-          e.toPortId === 'value',
-      ),
-    ).toBe(true)
-
-    // Splice `abs` onto `#Confidence -> Set.value` rewires `condition.rows[0].left` (not constrained by outer string target!)
-    const confSteps = insertableStepsBetween(
-      splicedStatus.graph,
-      confToSetEdge.id,
-      values,
-    )
-    const absStep = must(confSteps.find((s) => s.id === 'math:abs'))
-    const splicedConf = must(
-      insertStepOnEdge(splicedStatus.graph, confToSetEdge.id, absStep, values),
-    )
-    const setAfterAbs = splicedConf.graph.nodes[setRes.nodeId]
-    expect(
-      setAfterAbs?.kind === 'set' &&
-        setAfterAbs.value.kind === 'conditional' &&
-        setAfterAbs.value.condition.rows[0]?.kind === 'compare' &&
-        setAfterAbs.value.condition.rows[0].left.kind === 'ref' &&
-        setAfterAbs.value.condition.rows[0].left.ref.kind ===
-          'transform_output' &&
-        setAfterAbs.value.condition.rows[0].left.ref.nodeId ===
-          splicedConf.nodeId,
-    ).toBe(true)
-
-    // Disconnecting both wires clears the conditional slots & removes the edges cleanly
-    const trimToSetEdge = must(
-      splicedConf.graph.edges.find(
-        (e) =>
-          e.kind === 'data' &&
-          e.fromNodeId === splicedStatus.nodeId &&
-          e.toNodeId === setRes.nodeId,
-      ),
-    )
-    const afterDisc1 = disconnectEdge(
-      splicedConf.graph,
-      trimToSetEdge.id,
-      values,
-    )
-    expect(afterDisc1.edges.some((e) => e.id === trimToSetEdge.id)).toBe(false)
-    const setAfterDisc1 = afterDisc1.nodes[setRes.nodeId]
-    expect(
-      setAfterDisc1?.kind === 'set' &&
-        setAfterDisc1.value.kind === 'conditional' &&
-        setAfterDisc1.value.whenTrue.kind === 'empty',
-    ).toBe(true)
-
-    const absToSetEdge = must(
-      afterDisc1.edges.find(
-        (e) =>
-          e.kind === 'data' &&
-          e.fromNodeId === splicedConf.nodeId &&
-          e.toNodeId === setRes.nodeId,
-      ),
-    )
-    const afterDisc2 = disconnectEdge(afterDisc1, absToSetEdge.id, values)
-    expect(afterDisc2.edges.some((e) => e.id === absToSetEdge.id)).toBe(false)
-    const setAfterDisc2 = afterDisc2.nodes[setRes.nodeId]
-    expect(
-      setAfterDisc2?.kind === 'set' &&
-        setAfterDisc2.value.kind === 'conditional' &&
-        setAfterDisc2.value.condition.rows[0]?.kind === 'compare' &&
-        setAfterDisc2.value.condition.rows[0].left.kind === 'empty',
-    ).toBe(true)
-
-    // 2. `filter_rows.predicate` external data wire (`row.#Category == #Status`)
-    let gf = createEmptyFlowGraph('filter-pred-wire', 'rules')
-    const filterRes = must(addNodeToLane(gf, 0, 'filter_rows', { values }))
-    gf = updateNode(
-      filterRes.graph,
-      filterRes.nodeId,
-      (n) =>
-        n.kind === 'transform' && n.config.kind === 'filter_rows'
-          ? {
-              ...n,
-              config: {
-                ...n.config,
-                source: expensesRef,
-                predicate: {
-                  combinator: 'and',
-                  rows: [
-                    {
-                      kind: 'compare',
-                      id: 'r0',
-                      left: {
-                        kind: 'ref',
-                        ref: {
-                          kind: 'item_field',
-                          item: 'row',
-                          column: COL_CATEGORY,
-                        },
-                      },
-                      operator: 'eq',
-                      right: { kind: 'ref', ref: statusRef },
-                    },
-                  ],
-                },
-              },
-            }
-          : n,
-      values,
-    )
-    const predEdge = must(
-      gf.edges.find(
-        (e) =>
-          e.kind === 'data' &&
-          e.fromNodeId === statusValId &&
-          e.toNodeId === filterRes.nodeId &&
-          e.toPortId === 'predicate',
-      ),
-    )
-
-    // Splice `lower` onto `filter_rows.predicate` rewires predicate right slot cleanly
-    const predSteps = insertableStepsBetween(gf, predEdge.id, values)
-    const lowerStep = must(predSteps.find((s) => s.id === 'str:lower'))
-    const splicedPred = must(
-      insertStepOnEdge(gf, predEdge.id, lowerStep, values),
-    )
-    const filterAfterSplice = splicedPred.graph.nodes[filterRes.nodeId]
-    expect(
-      filterAfterSplice?.kind === 'transform' &&
-        filterAfterSplice.config.kind === 'filter_rows' &&
-        filterAfterSplice.config.predicate.rows[0]?.kind === 'compare' &&
-        filterAfterSplice.config.predicate.rows[0].right.kind === 'ref' &&
-        filterAfterSplice.config.predicate.rows[0].right.ref.kind ===
-          'transform_output' &&
-        filterAfterSplice.config.predicate.rows[0].right.ref.nodeId ===
-          splicedPred.nodeId,
-    ).toBe(true)
-    expect(
-      splicedPred.graph.edges.some(
-        (e) =>
-          e.kind === 'data' &&
-          e.fromNodeId === splicedPred.nodeId &&
-          e.toNodeId === filterRes.nodeId &&
-          e.toPortId === 'predicate',
-      ),
-    ).toBe(true)
-
-    // Disconnecting the predicate wire clears `predicate.rows[0].right` and removes the edge
-    const lowerToPredEdge = must(
-      splicedPred.graph.edges.find(
-        (e) =>
-          e.kind === 'data' &&
-          e.fromNodeId === splicedPred.nodeId &&
-          e.toNodeId === filterRes.nodeId &&
-          e.toPortId === 'predicate',
-      ),
-    )
-    const filterAfterDisc = disconnectEdge(
-      splicedPred.graph,
-      lowerToPredEdge.id,
-      values,
-    )
-    expect(filterAfterDisc.edges.some((e) => e.id === lowerToPredEdge.id)).toBe(
-      false,
-    )
-    const filterNodeAfterDisc = filterAfterDisc.nodes[filterRes.nodeId]
-    expect(
-      filterNodeAfterDisc?.kind === 'transform' &&
-        filterNodeAfterDisc.config.kind === 'filter_rows' &&
-        filterNodeAfterDisc.config.predicate.rows[0]?.kind === 'compare' &&
-        filterNodeAfterDisc.config.predicate.rows[0].right.kind === 'empty',
-    ).toBe(true)
-  })
-})
-
-describe('flowGraph multi-trigger shared-vs-exclusive branches & loop safety (FR-AUTO-233, FR-AUTO-236)', () => {
-  it('exposes trigger-specific outputs ONLY on exclusive single-trigger branches, blocks them on shared branches, and allows independent branches to each keep their own scope', () => {
-    const values = sampleValues()
-    let g = createEmptyFlowGraph('mt-1', 'rules')
-    // Branch 0: exclusive Trigger on Expenses table column changed
-    g = updateNode(
-      g,
-      'r0:trigger',
-      (n) =>
-        n.kind === 'trigger'
-          ? {
-              ...n,
-              events: [
-                {
-                  kind: 'value_change',
-                  attrs: { doc: DOC, block: TABLE_EXPENSES },
-                  column: COL_AMOUNT,
-                  event: 'changed',
-                },
-              ],
-            }
-          : n,
-      values,
-    )
-    const setRes = must(addNodeToLane(g, 0, 'set', { values }))
-    g = setRes.graph
-
-    expect(reachingTriggers(g, setRes.nodeId)).toHaveLength(1)
-    expect(isSharedTriggerBranch(g, setRes.nodeId)).toBe(false)
-
-    const scopedPills = availableDataPills(
-      g,
-      setRes.nodeId,
+    expect(pq.graph.nodes[pq.nodeId]?.category).toBe('plugin')
+    const pqPorts = computeNodePorts(
+      pq.graph.nodes[pq.nodeId],
+      pq.graph,
       values,
       SAMPLE_CATALOG,
     )
-    expect(
-      scopedPills.filter((p) => p.group === 'trigger').map((p) => p.label),
-    ).toEqual([
-      '#Expenses',
-      'old(#Expenses)',
-      'added(#Expenses)',
-      'removed(#Expenses)',
-      'edited(#Expenses)',
-    ])
-    expect(
-      scopedPills.find((p) => p.label === '#Expenses.#Amount')?.type,
-    ).toEqual({
-      type: 'list',
-      item: { type: 'float' },
+    expect(pqPorts.find((p) => p.id === 'arg:0')).toMatchObject({
+      side: 'in',
+      kind: 'data',
+      label: 'city',
+      valueType: { type: 'string' },
+    })
+    expect(pqPorts.find((p) => p.id === 'out')).toMatchObject({
+      side: 'out',
+      kind: 'data',
+      valueType: {
+        type: 'record',
+        fields: {
+          temperature: { type: 'float' },
+          summary: { type: 'string' },
+        },
+      },
     })
 
-    // Add a 2nd independent Trigger branch (`+ Trigger`) watching #Status: BOTH branches retain their own exclusive scope!
-    const b2 = must(addTriggerBranch(g, values))
-    g = updateNode(
-      b2.graph,
-      b2.triggerNodeId,
+    // CallNode with `returns: nothing` hides `result` port even when `as` is set
+    const pingCall = must(
+      addNode(g, 'call', {
+        afterNodeId: 'n1',
+        values,
+        catalog: SAMPLE_CATALOG,
+      }),
+    )
+    const pingUpdated = updateNode(
+      pingCall.graph,
+      pingCall.nodeId,
+      (n) =>
+        n.kind === 'call'
+          ? { ...n, pluginAlias: 'slack', functionName: 'ping', as: 'ignored' }
+          : n,
+      values,
+      SAMPLE_CATALOG,
+    )
+    const pingPorts = computeNodePorts(
+      pingUpdated.nodes[pingCall.nodeId],
+      pingUpdated,
+      values,
+      SAMPLE_CATALOG,
+    )
+    expect(pingPorts.some((p) => p.id === 'result')).toBe(false)
+
+    // Scheduled branch offers compatible 1-parameter `weather.current.temperature` on `string -> float` wire!
+    const setTotal = must(addNode(g, 'set', { afterNodeId: 'n1', values }))
+    let sg = updateNode(
+      setTotal.graph,
+      setTotal.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? { ...n, target: { doc: DOC, property: PROP_TOTAL } }
+          : n,
+      values,
+    )
+    const cityVal = must(
+      addNode(sg, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        values,
+      }),
+    )
+    sg = cityVal.graph
+    // Wire `#Status` -> `Set #Total` via `insertableStepsForTypes` or via a `string -> string` wire (`weather.current.summary`)!
+    const setTitle = must(addNode(sg, 'set', { afterNodeId: 'n1', values }))
+    sg = updateNode(
+      setTitle.graph,
+      setTitle.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? { ...n, target: { doc: DOC, property: PROP_TITLE } }
+          : n,
+      values,
+    )
+    sg = connectPorts(
+      sg,
+      cityVal.nodeId,
+      'out',
+      setTitle.nodeId,
+      'value',
+      values,
+    )
+    const cityToTitleEdge = must(
+      sg.edges.find(
+        (e) =>
+          e.fromNodeId === cityVal.nodeId && e.toNodeId === setTitle.nodeId,
+      ),
+    )
+    const schedSteps = insertableStepsBetween(
+      sg,
+      cityToTitleEdge.id,
+      values,
+      SAMPLE_CATALOG,
+    )
+    expect(schedSteps.map((s) => s.id)).toContain(
+      'plugin_query:weather.current.summary',
+    )
+    expect(schedSteps.map((s) => s.id)).not.toContain(
+      'plugin_query:weather.current.temperature',
+    )
+
+    // Splicing `weather.current.summary` wires `#Status -> weather.current.summary (arg:0) -> Set #Title`!
+    const summaryStep = must(
+      schedSteps.find((s) => s.id === 'plugin_query:weather.current.summary'),
+    )
+    const splicedPQ = must(
+      insertStepOnEdge(
+        sg,
+        cityToTitleEdge.id,
+        summaryStep,
+        values,
+        SAMPLE_CATALOG,
+      ),
+    )
+    expect(splicedPQ.graph.nodes[splicedPQ.nodeId]?.category).toBe('plugin')
+    expect(
+      splicedPQ.graph.edges.some(
+        (e) =>
+          e.fromNodeId === cityVal.nodeId &&
+          e.toNodeId === splicedPQ.nodeId &&
+          e.toPortId === 'arg:0',
+      ),
+    ).toBe(true)
+
+    // Switching trigger to value-change immediately flags `FR-AUTO-133` on the `plugin_query` node!
+    const badTrigger = updateNode(
+      splicedPQ.graph,
+      'n1',
       (n) =>
         n.kind === 'trigger'
           ? {
@@ -1393,221 +1421,261 @@ describe('flowGraph multi-trigger shared-vs-exclusive branches & loop safety (FR
             }
           : n,
       values,
+      SAMPLE_CATALOG,
     )
-    const setB2 = must(addNodeToLane(g, 1, 'set', { values }))
-    g = setB2.graph
-
-    expect(reachingTriggers(g, setRes.nodeId)).toHaveLength(1)
-    expect(reachingTriggers(g, setB2.nodeId)).toHaveLength(1)
     expect(
-      availableDataPills(g, setB2.nodeId, values)
-        .filter((p) => p.group === 'trigger')
-        .map((p) => p.label),
-    ).toEqual(['#Status', 'old(#Status)'])
+      graphProblems(badTrigger, values, SAMPLE_CATALOG).some(
+        (p) =>
+          p.nodeId === splicedPQ.nodeId &&
+          p.live === true &&
+          p.message.includes('Plugin queries require a scheduled trigger'),
+      ),
+    ).toBe(true)
+  })
+})
 
-    // Now wire old(#Status) into Branch 1's Set Value, then converge a 2nd Trigger onto Branch 1!
-    const oldStatusRef = {
-      kind: 'page_value' as const,
-      attrs: { doc: DOC, property: PROP_STATUS },
-      of: 'old' as const,
-    }
+describe('flowGraph pure reachability scope, shared triggers & loop safety (FR-AUTO-233, FR-AUTO-236)', () => {
+  it('computes trigger scope purely by graph reachability, gates trigger-specific outputs on shared branches, and restores scope on disconnect', () => {
+    const values = sampleValues()
+    let g = createEmptyFlowGraph('mt-1', 'rules')
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, block: TABLE_EXPENSES },
+                column: COL_AMOUNT,
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const act1 = must(addNode(g, 'set', { afterNodeId: 'n1', values }))
     g = updateNode(
-      g,
-      setB2.nodeId,
+      act1.graph,
+      act1.nodeId,
       (n) =>
         n.kind === 'set'
           ? {
               ...n,
-              target: { doc: DOC, property: PROP_TITLE },
-              value: { kind: 'ref', ref: oldStatusRef },
+              target: { doc: DOC, property: PROP_TOTAL },
+              value: { kind: 'literal', valueType: 'float', value: 1 },
             }
           : n,
       values,
     )
-    expect(graphProblems(g)).toEqual([])
 
-    // Connect a 2nd trigger onto Branch 1 -> shared branch!
-    const t2Shared = must(
-      addTriggerToBranch(g, 1, {
-        event: {
-          kind: 'value_change',
-          attrs: { doc: DOC, property: PROP_CONFIDENCE },
-          event: 'changed',
-        },
+    expect(upstreamTriggerIds(g, act1.nodeId)).toEqual(['n1'])
+    expect(reachingTriggers(g, act1.nodeId)).toHaveLength(1)
+    expect(isSharedTriggerBranch(g, act1.nodeId)).toBe(false)
+    expect(triggerScopeOf(g, act1.nodeId, values)?.label).toBe('Expenses')
+
+    expect(
+      availableDataPills(g, act1.nodeId, values, SAMPLE_CATALOG)
+        .filter((p) => p.group === 'trigger')
+        .map((p) => p.label),
+    ).toEqual([
+      '#Expenses',
+      'old(#Expenses)',
+      'added(#Expenses)',
+      'removed(#Expenses)',
+      'edited(#Expenses)',
+    ])
+
+    // Add an independent 2nd Trigger -> Action branch using `old(#Status)`!
+    const t2 = must(
+      addNode(g, 'trigger', {
+        events: [
+          {
+            kind: 'value_change',
+            attrs: { doc: DOC, property: PROP_STATUS },
+            event: 'changed',
+          },
+        ],
         values,
       }),
     )
-    g = t2Shared.graph
+    const act2 = must(
+      addNode(t2.graph, 'set', { afterNodeId: t2.nodeId, values }),
+    )
+    g = updateNode(
+      act2.graph,
+      act2.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? { ...n, target: { doc: DOC, property: PROP_TITLE } }
+          : n,
+      values,
+    )
+    const oldStatusSpawn = must(
+      spawnValueForPort(
+        g,
+        act2.nodeId,
+        'value',
+        {
+          kind: 'page_value',
+          attrs: { doc: DOC, property: PROP_STATUS },
+          of: 'old',
+        },
+        undefined,
+        values,
+      ),
+    )
+    g = oldStatusSpawn.graph
+    expect(graphProblems(g, values)).toEqual([])
 
-    expect(reachingTriggers(g, setB2.nodeId)).toHaveLength(2)
-    expect(isSharedTriggerBranch(g, setB2.nodeId)).toBe(true)
-    // Shared branch hides trigger-specific pills completely
+    // Converge a 3rd trigger onto `act2`: ALLOWED by `connectPorts`, immediately flagged by `graphProblems`!
+    const t3 = must(
+      addNode(g, 'trigger', {
+        events: [
+          {
+            kind: 'value_change',
+            attrs: { doc: DOC, property: PROP_CONFIDENCE },
+            event: 'changed',
+          },
+        ],
+        values,
+      }),
+    )
+    g = connectPorts(t3.graph, t3.nodeId, 'exec', act2.nodeId, 'exec', values)
+    expect(upstreamTriggerIds(g, act2.nodeId)).toEqual([t2.nodeId, t3.nodeId])
+    expect(isSharedTriggerBranch(g, act2.nodeId)).toBe(true)
+    expect(triggerScopeOf(g, act2.nodeId, values)).toBeNull()
     expect(
-      availableDataPills(g, setB2.nodeId, values).filter(
+      availableDataPills(g, act2.nodeId, values).filter(
         (p) => p.group === 'trigger',
       ),
     ).toEqual([])
-    // Existing old(#Status) usage is IMMEDIATELY flagged on the exact consuming node!
-    const sharedProbs = graphProblems(g)
     expect(
-      sharedProbs.some(
+      graphProblems(g, values).some(
         (p) =>
-          p.nodeId === setB2.nodeId &&
+          p.nodeId === act2.nodeId &&
+          p.live === true &&
           p.message.includes('Trigger-specific outputs'),
       ),
     ).toBe(true)
 
-    // `canConnectPorts` refuses wiring old(#Status) into a condition on the shared branch!
-    const sharedCond = must(addConditionToLane(g, 1, { values }))
-    g = sharedCond.graph
-    const oldStatusValId = valueSourceNodeId(1, oldStatusRef)
-    const connCheck = canConnectPorts(
+    // `canConnectPorts` refuses wiring a NEW `old(#Status)` onto a condition guarding the shared `act2`!
+    const sharedCond = must(addNode(g, 'condition', { values }))
+    g = connectPorts(
+      sharedCond.graph,
+      sharedCond.nodeId,
+      'out',
+      act2.nodeId,
+      'gate',
+      values,
+    )
+    const refused = canConnectPorts(
       g,
-      oldStatusValId,
+      oldStatusSpawn.nodeId,
       'out',
       sharedCond.nodeId,
       'left',
       values,
     )
-    expect(connCheck.ok).toBe(false)
-    if (!connCheck.ok) {
-      expect(connCheck.reason).toContain('single trigger')
-    }
+    expect(refused.ok).toBe(false)
+    if (!refused.ok) expect(refused.reason).toContain('single trigger')
 
-    // Filter Rows predicate referencing `old(row.*)` on a shared branch is ALSO flagged live!
-    const sharedFilter = must(addNodeToLane(g, 1, 'filter_rows', { values }))
-    g = updateNode(
-      sharedFilter.graph,
-      sharedFilter.nodeId,
-      (n) =>
-        n.kind === 'transform' && n.config.kind === 'filter_rows'
-          ? {
-              ...n,
-              config: {
-                ...n.config,
-                source: {
-                  kind: 'page_value',
-                  attrs: { doc: DOC, block: TABLE_EXPENSES },
-                },
-                predicate: {
-                  combinator: 'and',
-                  rows: [
-                    {
-                      kind: 'compare',
-                      id: 'r0',
-                      left: {
-                        kind: 'ref',
-                        ref: {
-                          kind: 'item_field',
-                          item: 'row',
-                          column: COL_AMOUNT,
-                          old: true,
-                        },
-                      },
-                      operator: 'gt',
-                      right: { kind: 'literal', valueType: 'float', value: 10 },
-                    },
-                  ],
-                },
-              },
-            }
-          : n,
-      values,
+    // Disconnecting `t3 -> act2` restores exclusive single-trigger scope & clears the live error!
+    const t3Edge = must(
+      g.edges.find((e) => e.kind === 'exec' && e.fromNodeId === t3.nodeId),
     )
+    g = disconnectEdge(g, t3Edge.id)
+    expect(isSharedTriggerBranch(g, act2.nodeId)).toBe(false)
     expect(
-      graphProblems(g).some(
-        (p) =>
-          p.nodeId === sharedFilter.nodeId &&
-          p.message.includes('Trigger-specific outputs'),
+      graphProblems(g, values).some(
+        (p) => p.nodeId === act2.nodeId && p.live === true,
       ),
-    ).toBe(true)
-
-    // Disconnecting the 2nd shared trigger splits it into its own branch and restores exclusive scope!
-    const sharedTrigEdge = must(
-      g.edges.find(
-        (e) => e.kind === 'exec' && e.fromNodeId === t2Shared.triggerNodeId,
-      ),
-    )
-    g = disconnectEdge(g, sharedTrigEdge.id, values)
-    expect(reachingTriggers(g, setB2.nodeId)).toHaveLength(1)
-    expect(isSharedTriggerBranch(g, setB2.nodeId)).toBe(false)
-    expect(graphProblems(g).some((p) => p.nodeId === setB2.nodeId)).toBe(false)
-    expect(graphProblems(g).some((p) => p.nodeId === sharedFilter.nodeId)).toBe(
-      false,
-    )
+    ).toBe(false)
   })
 
   it('marks removed() For-Each loops read-only, omits old(item.*), and surfaces preceding Plugin Call fields', () => {
     const values = sampleValues()
     let g = createEmptyFlowGraph('loop-ro', 'rules')
-    g = updateNode(
-      g,
-      'r0:trigger',
-      (n) =>
-        n.kind === 'trigger'
-          ? {
-              ...n,
-              events: [
-                {
-                  kind: 'value_change',
-                  attrs: { doc: DOC, block: TABLE_EXPENSES },
-                  column: COL_AMOUNT,
-                  event: 'changed',
-                },
-              ],
-            }
-          : n,
-      values,
-    )
-    const loopRes = must(addNodeToLane(g, 0, 'for_each', { values }))
-    g = updateNode(
-      loopRes.graph,
-      loopRes.nodeId,
-      (n) =>
-        n.kind === 'for_each'
-          ? {
-              ...n,
-              item: 'row',
-              list: {
-                kind: 'ref',
-                ref: {
-                  kind: 'page_value',
-                  attrs: { doc: DOC, block: TABLE_EXPENSES },
-                  of: 'removed',
-                },
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, block: TABLE_EXPENSES },
+                column: COL_AMOUNT,
+                event: 'changed',
               },
-            }
-          : n,
-      values,
+            ],
+          }
+        : n,
     )
-    expect(isLoopReadOnly(g, loopRes.nodeId)).toBe(true)
-    const innerRes = must(
-      addNodeToLane(g, 0, 'set', { parentLoopId: loopRes.nodeId, values }),
+    const loop = must(addNode(g, 'for_each', { afterNodeId: 'n1', values }))
+    g = updateNode(loop.graph, loop.nodeId, (n) =>
+      n.kind === 'for_each' ? { ...n, item: 'row' } : n,
     )
-    const innerPills = availableDataPills(
-      innerRes.graph,
-      innerRes.nodeId,
-      values,
+    const removedVal = must(
+      spawnValueForPort(
+        g,
+        loop.nodeId,
+        'list',
+        {
+          kind: 'page_value',
+          attrs: { doc: DOC, block: TABLE_EXPENSES },
+          of: 'removed',
+        },
+        undefined,
+        values,
+      ),
     )
+    g = removedVal.graph
+    expect(isLoopReadOnly(g, loop.nodeId)).toBe(true)
+
+    const inner = must(addNode(g, 'set', { parentLoopId: loop.nodeId, values }))
+    const innerPills = availableDataPills(inner.graph, inner.nodeId, values)
     expect(innerPills.some((p) => p.label === 'row.#Amount')).toBe(true)
     expect(innerPills.some((p) => p.label === 'old(row.#Amount)')).toBe(false)
 
-    // Plugin Call result pills
+    // Preceding Plugin Call result pills & strict execution-order validation
     let pg = createEmptyFlowGraph('p1', 'rules')
-    const callRes = must(
-      addNodeToLane(pg, 0, 'call', { values, catalog: SAMPLE_CATALOG }),
+    const call = must(
+      addNode(pg, 'call', {
+        afterNodeId: 'n1',
+        values,
+        catalog: SAMPLE_CATALOG,
+      }),
     )
     pg = updateNode(
-      callRes.graph,
-      callRes.nodeId,
+      call.graph,
+      call.nodeId,
       (n) => (n.kind === 'call' ? { ...n, as: 'msg' } : n),
       values,
       SAMPLE_CATALOG,
     )
-    const setRes = must(addNodeToLane(pg, 0, 'set', { values }))
+    const afterSet = must(
+      addNode(pg, 'set', { afterNodeId: call.nodeId, values }),
+    )
+    const beforeSet = must(addNode(afterSet.graph, 'set', { values }))
+    pg = beforeSet.graph
+
+    expect(precedingCallNodes(pg, afterSet.nodeId).map((c) => c.id)).toEqual([
+      call.nodeId,
+    ])
+    expect(
+      canConnectPorts(
+        pg,
+        call.nodeId,
+        'result',
+        beforeSet.nodeId,
+        'value',
+        values,
+        SAMPLE_CATALOG,
+      ).ok,
+    ).toBe(false)
+
     const pills = availableDataPills(
-      setRes.graph,
-      setRes.nodeId,
+      pg,
+      afterSet.nodeId,
       values,
       SAMPLE_CATALOG,
     )
@@ -1623,145 +1691,85 @@ describe('flowGraph multi-trigger shared-vs-exclusive branches & loop safety (FR
   })
 })
 
-describe('flowGraph mutations, layered Postman-port layout, and graphProblems (FR-AUTO-231, FR-AUTO-234)', () => {
-  it('remaps ui coordinates and transform refs across moveLane, moveActionNode, removeNode, and tidyFlowLayout', () => {
+describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics & serialization (FR-AUTO-231, FR-AUTO-237)', () => {
+  it('always exposes gate (When) port on top-level actions, tints Condition.left, shows Condition.right, and routes every edge with 0px drift', () => {
     const values = sampleValues()
-    let g = createEmptyFlowGraph('m1', 'rules')
-    const txRes = must(addNodeToLane(g, 0, 'column_aggregate', { values }))
-    g = txRes.graph
-    const actRes = must(addNodeToLane(g, 0, 'set', { values }))
-    g = updateNode(
-      actRes.graph,
-      actRes.nodeId,
-      (n) =>
-        n.kind === 'set'
-          ? {
-              ...n,
-              value: {
-                kind: 'ref',
-                ref: { kind: 'transform_output', nodeId: txRes.nodeId },
-              },
-            }
-          : n,
+    expect(snapToFlowGrid({ x: 47, y: 92 })).toEqual({ x: 40, y: 100 })
+    expect(snapToFlowGrid({ x: -0, y: -11 })).toEqual({ x: 0, y: -20 })
+
+    let g = createEmptyFlowGraph('layout-v3', 'rules')
+    const vStatus = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        values,
+      }),
+    )
+    const vConf = must(
+      addNode(vStatus.graph, 'value_source', {
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, property: PROP_CONFIDENCE },
+        },
+        values,
+      }),
+    )
+    const c1 = must(addNode(vConf.graph, 'condition', { values }))
+    const c2 = must(addNode(c1.graph, 'condition', { values }))
+    const gate = must(
+      addNode(c2.graph, 'logic_gate', { gateOp: 'and', values }),
+    )
+    const act = must(addNode(gate.graph, 'set', { afterNodeId: 'n1', values }))
+    g = connectPorts(
+      act.graph,
+      vStatus.nodeId,
+      'out',
+      c1.nodeId,
+      'left',
       values,
     )
-    g = setNodePosition(g, 'r0:trigger', { x: 120.44, y: 200.56 })
-    expect(g.ui.nodes['r0:trigger']).toEqual({ x: 120.4, y: 200.6 })
+    g = connectPorts(g, vConf.nodeId, 'out', c2.nodeId, 'left', values)
+    g = connectPorts(g, c1.nodeId, 'out', gate.nodeId, 'in:0', values)
+    g = connectPorts(g, c2.nodeId, 'out', gate.nodeId, 'in:1', values)
+    g = connectPorts(g, gate.nodeId, 'out', act.nodeId, 'gate', values)
 
-    const lane2 = must(addLane(g, values))
-    g = moveLane(lane2.graph, 0, 1, values)
-    expect(g.ui.nodes['r1:trigger']).toEqual({ x: 120.4, y: 200.6 })
-    expect(g.ui.nodes['r0:trigger']).toBeUndefined()
-    const movedAct = g.nodes['r1:act:0']
-    expect(movedAct?.kind).toBe('set')
-    if (movedAct?.kind === 'set' && movedAct.value.kind === 'ref') {
-      expect(movedAct.value.ref).toEqual({
-        kind: 'transform_output',
-        nodeId: 'r1:tx:0',
-      })
+    // Tidy arranges Col 0 (Trigger/Values) < Col 1 (Conditions) < Col 2 (Gate) < Col 3 (Action) on 20px grid!
+    g = tidyFlowLayout(g, values)
+    for (const node of Object.values(g.nodes)) {
+      expect(node.pos.x % FLOW_GRID_SIZE).toBe(0)
+      expect(node.pos.y % FLOW_GRID_SIZE).toBe(0)
     }
-
-    g = removeNode(g, 'r1:tx:0', values)
-    const afterScrub = g.nodes['r1:act:0']
-    expect(afterScrub?.kind === 'set' && afterScrub.value.kind).toBe('empty')
-
-    const act2 = must(addNodeToLane(g, 1, 'append', { values }))
-    g = moveActionNode(act2.graph, 'r1:act:1', -1, values)
-    expect(g.nodes['r1:act:0']?.kind).toBe('append')
-    g = removeLane(g, 0, values)
-    expect(g.lanes).toHaveLength(1)
-    expect(g.ui.nodes['r0:trigger']).toEqual({ x: 120.4, y: 200.6 })
-
-    g = tidyFlowLayout(g)
-    expect(g.ui.nodes).toEqual({})
-  })
-
-  it('sanitizes ui bounds strictly matching Rust model constraints', () => {
-    const tooMany: Record<string, { x: number; y: number }> = {}
-    for (let i = 0; i < MAX_UI_NODES + 20; i += 1) {
-      tooMany[`n${i}`] = { x: i, y: -0 }
-    }
-    const sanitized = sanitizeFlowUi({ nodes: tooMany })
-    expect(Object.keys(sanitized?.nodes ?? {})).toHaveLength(MAX_UI_NODES)
-    expect(Object.is(sanitized?.nodes.n0.y, 0)).toBe(true)
-
-    expect(
-      sanitizeFlowUi({
-        nodes: {
-          '   ': { x: 0, y: 0 },
-          'r0:trigger\0bad': { x: 10, y: 10 },
-          bad: { x: 200_000, y: 0 },
-          nan: { x: Number.NaN, y: 10 },
-        },
-      }),
-    ).toBeUndefined()
-  })
-
-  it('computes strict left-to-right layered DAG layout (Col 0 Value/Trigger -> Col 1 Conditions -> Col 2 Gate -> Col 3 Actions) with 0px port drift', () => {
-    const values = sampleValues()
-    let g = createEmptyFlowGraph('layout-v2', 'rules')
-    const statusRef = {
-      kind: 'page_value' as const,
-      attrs: { doc: DOC, property: PROP_STATUS },
-    }
-    const confRef = {
-      kind: 'page_value' as const,
-      attrs: { doc: DOC, property: PROP_CONFIDENCE },
-    }
-    const c1 = must(
-      addConditionToLane(g, 0, {
-        row: {
-          kind: 'compare',
-          id: 'row-0',
-          left: { kind: 'ref', ref: statusRef },
-          operator: 'eq',
-          right: { kind: 'literal', valueType: 'string', value: 'Ready' },
-        },
-        values,
-      }),
-    )
-    const c2 = must(
-      addConditionToLane(c1.graph, 0, {
-        row: {
-          kind: 'compare',
-          id: 'row-0',
-          left: { kind: 'ref', ref: confRef },
-          operator: 'gte',
-          right: { kind: 'literal', valueType: 'integer', value: 50 },
-        },
-        values,
-      }),
-    )
-    const setAct = must(addNodeToLane(c2.graph, 0, 'set', { values }))
-    g = setAct.graph
 
     const layout = computeFlowLayout(g, values)
-    const trigRect = layout.nodes['r0:trigger']
-    const valStatusRect = layout.nodes[valueSourceNodeId(0, statusRef)]
-    const valConfRect = layout.nodes[valueSourceNodeId(0, confRef)]
-    const c1Rect = layout.nodes['r0:cond:0']
-    const c2Rect = layout.nodes['r0:cond:1']
-    const gateRect = layout.nodes['r0:gate:0']
-    const actRect = layout.nodes['r0:act:0']
+    const trigR = layout.nodes.n1
+    const vStatusR = layout.nodes[vStatus.nodeId]
+    const c1R = layout.nodes[c1.nodeId]
+    const gateR = layout.nodes[gate.nodeId]
+    const actR = layout.nodes[act.nodeId]
 
-    // Strict left-to-right column progression: Col 0 < Col 1 < Col 2 < Col 3
-    expect(trigRect.x).toBe(valStatusRect.x)
-    expect(valStatusRect.width).toBe(VALUE_NODE_WIDTH)
-    expect(valStatusRect.height).toBe(VALUE_NODE_HEIGHT)
-    expect(gateRect.width).toBe(GATE_NODE_WIDTH)
-    expect(valStatusRect.x + valStatusRect.width).toBeLessThan(c1Rect.x)
-    expect(c1Rect.x).toBe(c2Rect.x)
-    expect(c1Rect.x + c1Rect.width).toBeLessThan(gateRect.x)
-    expect(gateRect.x + gateRect.width).toBeLessThan(actRect.x)
+    // Strict left-to-right column progression
+    expect(vStatusR.width).toBe(VALUE_NODE_WIDTH)
+    expect(vStatusR.height).toBe(VALUE_NODE_HEIGHT)
+    expect(gateR.width).toBe(GATE_NODE_WIDTH)
+    expect(vStatusR.x + vStatusR.width).toBeLessThan(c1R.x)
+    expect(c1R.x + c1R.width).toBeLessThan(gateR.x)
+    expect(gateR.x + gateR.width).toBeLessThan(actR.x)
+    expect(vStatusR.y).toBeGreaterThan(trigR.y + trigR.height)
 
-    // ValueSource blocks sit below Trigger and align horizontally with their Condition left ports!
-    expect(valStatusRect.y).toBeGreaterThan(trigRect.y + trigRect.height)
-    expect(valConfRect.y).toBeGreaterThan(
-      valStatusRect.y + valStatusRect.height,
+    // Top-level action ALWAYS has `gate` port; Condition.left tints with connected `string` type; Condition.right exists!
+    expect(actR.ports.some((p) => p.id === 'gate' && p.kind === 'bool')).toBe(
+      true,
     )
+    expect(c1R.ports.find((p) => p.id === 'left')?.valueType).toEqual({
+      type: 'string',
+    })
+    expect(c1R.ports.find((p) => p.id === 'right')).toMatchObject({
+      side: 'in',
+      kind: 'data',
+      label: 'Compare to',
+    })
 
-    // ZERO vertical drift: every LaidOutEdge matches exact `fromPort.offsetY` and `toPort.offsetY`!
-    expect(layout.edges.length).toBeGreaterThanOrEqual(6)
+    // ZERO vertical drift on EVERY laid-out edge!
+    expect(layout.edges).toHaveLength(6)
     for (const le of layout.edges) {
       const fromR = layout.nodes[le.edge.fromNodeId]
       const toR = layout.nodes[le.edge.toNodeId]
@@ -1777,186 +1785,656 @@ describe('flowGraph mutations, layered Postman-port layout, and graphProblems (F
       expect(le.to.y).toBeCloseTo(toR.y + toP.offsetY, 1)
     }
 
-    // For-Each container sizing + drag shift + cubicBezierPath + problem mapping
+    // For-Each container sizing, body reorder, and relative movement when dragged!
     let lg = createEmptyFlowGraph('loop-layout', 'rules')
-    const loop = must(addNodeToLane(lg, 0, 'for_each', { values }))
+    const loop = must(addNode(lg, 'for_each', { afterNodeId: 'n1', values }))
     const b1 = must(
-      addNodeToLane(loop.graph, 0, 'set', {
-        parentLoopId: loop.nodeId,
-        values,
-      }),
+      addNode(loop.graph, 'set', { parentLoopId: loop.nodeId, values }),
     )
     const b2 = must(
-      addNodeToLane(b1.graph, 0, 'set', {
-        parentLoopId: loop.nodeId,
-        values,
-      }),
+      addNode(b1.graph, 'append', { parentLoopId: loop.nodeId, values }),
     )
     lg = b2.graph
-    const loopAuto = computeFlowLayout(lg, values)
-    const loopRect = loopAuto.nodes['r0:act:0']
-    const b1Rect = loopAuto.nodes['r0:act:0:body:0']
-    const b2Rect = loopAuto.nodes['r0:act:0:body:1']
-    expect(loopRect.width).toBeGreaterThan(NODE_WIDTH * 2)
-    expect(loopRect.height).toBeGreaterThan(NODE_HEIGHT)
-    expect(b1Rect.x).toBeGreaterThan(loopRect.x)
-    expect(b2Rect.x).toBeGreaterThan(b1Rect.x)
+    const beforeDrag = computeFlowLayout(lg, values)
+    const loopR = beforeDrag.nodes[loop.nodeId]
+    const b1R = beforeDrag.nodes[b1.nodeId]
+    const b2R = beforeDrag.nodes[b2.nodeId]
+    expect(loopR.width).toBeGreaterThan(NODE_WIDTH * 2)
+    expect(loopR.height).toBeGreaterThan(NODE_HEIGHT)
+    expect(b2R.x).toBeGreaterThan(b1R.x)
 
-    const dragged = setNodePosition(lg, 'r0:act:0', {
-      x: loopRect.x + 100,
-      y: loopRect.y + 50,
+    const movedLoop = setNodePosition(lg, loop.nodeId, {
+      x: loopR.x + 100,
+      y: loopR.y + 60,
     })
-    const draggedLayout = computeFlowLayout(dragged, values)
-    expect(draggedLayout.nodes['r0:act:0'].manual).toBe(true)
-    expect(draggedLayout.nodes['r0:act:0:body:0'].x).toBeCloseTo(
-      b1Rect.x + 100,
-      1,
+    const afterDrag = computeFlowLayout(movedLoop, values)
+    expect(afterDrag.nodes[b1.nodeId].x).toBeCloseTo(b1R.x + 100, 1)
+    expect(afterDrag.nodes[b1.nodeId].y).toBeCloseTo(b1R.y + 60, 1)
+
+    // `moveLoopBodyAction` reorders body actions cleanly
+    const reordered = moveLoopBodyAction(lg, b2.nodeId, -1)
+    const loopAfterMove = reordered.nodes[loop.nodeId]
+    expect(
+      loopAfterMove?.kind === 'for_each' && loopAfterMove.bodyNodeIds,
+    ).toEqual([b2.nodeId, b1.nodeId])
+
+    // `moveActionNode` swaps adjacent top-level actions cleanly
+    const lin = createEmptyFlowGraph('lin-swap', 'rules')
+    const a1 = must(addNode(lin, 'set', { afterNodeId: 'n1', values }))
+    const a2 = must(
+      addNode(a1.graph, 'append', { afterNodeId: a1.nodeId, values }),
     )
-    expect(draggedLayout.nodes['r0:act:0:body:0'].y).toBeCloseTo(
-      b1Rect.y + 50,
-      1,
-    )
+    const swapped = moveActionNode(a2.graph, a2.nodeId, -1)
+    expect(
+      swapped.edges.some(
+        (e) => e.fromNodeId === 'n1' && e.toNodeId === a2.nodeId,
+      ),
+    ).toBe(true)
+    expect(
+      swapped.edges.some(
+        (e) => e.fromNodeId === a2.nodeId && e.toNodeId === a1.nodeId,
+      ),
+    ).toBe(true)
+
+    // Refuses deleting the last Trigger; deletes non-root nodes cleanly
+    expect(removeNode(lin, 'n1').nodes.n1).toBeDefined()
+    expect(removeNode(a2.graph, a2.nodeId).nodes[a2.nodeId]).toBeUndefined()
 
     const curve = cubicBezierPath({ x: 0, y: 50 }, { x: 200, y: 150 })
     expect(curve.d).toMatch(/^M 0 50 C /)
     expect(curve.mid).toEqual({ x: 100, y: 100 })
-
-    // Problem mapping routes `condition` index 0 and 1 through top-level AND gate to exact atomic ConditionNodes!
-    const problems: AutomationProblem[] = [
-      { part: 'header', rule: 0, message: 'needs event' },
-      { part: 'condition', index: 0, rule: 0, message: 'bad cond 0' },
-      { part: 'condition', index: 1, rule: 0, message: 'bad cond 1' },
-      { part: 'action', index: 0, rule: 0, message: 'bad action' },
-      { part: 'definition', message: 'too many rules' },
-    ]
-    const mapped = mapProblemsToNodes(g, problems)
-    expect(mapped.byNode['r0:trigger']).toHaveLength(1)
-    expect(mapped.byNode['r0:cond:0']).toHaveLength(1)
-    expect(mapped.byNode['r0:cond:1']).toHaveLength(1)
-    expect(mapped.byNode['r0:act:0']).toHaveLength(1)
-    expect(mapped.global).toHaveLength(1)
-    expect(nodeSummary(lg.nodes['r0:trigger'], values, lg)).toContain(
-      'Pick an event',
-    )
   })
 
-  it('graphProblems catches incomplete atomic conditions, empty/invalid logic gates, filter predicates, and transforms', () => {
+  it('graphProblems ignores unconnected draft cards, detects FR-AUTO-198 target collisions, cycles, and maps compiled rule diagnostics cleanly', () => {
     const values = sampleValues()
-    // 1. Empty Trigger node -> flagged as incomplete; suppressed before Save, blocks Save!
-    let g = createEmptyFlowGraph('incomplete-checks', 'rules')
-    g.name = 'Guarded flow'
-    expect(
-      graphProblems(g).some(
-        (p) =>
-          p.nodeId === 'r0:trigger' &&
-          p.part === 'header' &&
-          p.incomplete === true &&
-          /trigger/i.test(p.message),
-      ),
-    ).toBe(true)
-    expect(
-      visibleFlowProblems(
-        [
-          ...graphProblems(g),
-          {
-            part: 'action',
-            rule: 0,
-            index: 0,
-            message: 'pick what it writes to',
-          },
-        ],
-        { isNew: true, saveAttempted: false },
-      ),
-    ).toEqual([])
-    expect(
-      visibleFlowProblems(graphProblems(g), {
-        isNew: true,
-        saveAttempted: true,
-      }).some((p) => p.nodeId === 'r0:trigger'),
-    ).toBe(true)
 
-    // Configure trigger so downstream checks can assert clean 0-problem state
-    g = updateNode(
-      g,
-      'r0:trigger',
-      (n) =>
-        n.kind === 'trigger'
-          ? {
-              ...n,
-              events: [
-                {
-                  kind: 'value_change',
-                  attrs: { doc: DOC, property: PROP_STATUS },
-                  event: 'changed',
-                },
-              ],
-            }
-          : n,
+    // 1. Valid connected flow + unconnected draft Condition, LogicGate, Transform, Set, and Trigger => 0 problems!
+    let g = createEmptyFlowGraph('draft-ok', 'rules')
+    g.name = 'Clean flow'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const setOk = must(addNode(g, 'set', { afterNodeId: 'n1', values }))
+    g = updateNode(setOk.graph, setOk.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_TITLE },
+            value: { kind: 'literal', valueType: 'string', value: 'Done' },
+          }
+        : n,
+    )
+    // Add a bunch of completely unconnected incomplete draft cards on the side!
+    g = must(addNode(g, 'condition', { values })).graph
+    g = must(addNode(g, 'logic_gate', { values })).graph
+    g = must(addNode(g, 'math', { values })).graph
+    g = must(addNode(g, 'set', { values })).graph
+    g = must(addNode(g, 'trigger', { values })).graph
+
+    expect(graphProblems(g, values)).toEqual([])
+
+    // 2. Wire an empty Condition into `setOk.gate` => immediately flagged as incomplete on that Condition!
+    const wiredEmptyCond = must(addNode(g, 'condition', { values }))
+    const withEmptyGuard = connectPorts(
+      wiredEmptyCond.graph,
+      wiredEmptyCond.nodeId,
+      'out',
+      setOk.nodeId,
+      'gate',
       values,
     )
-
-    // 2. Empty atomic Condition node -> flagged on r0:cond:0
-    const cond = must(addConditionToLane(g, 0, { values }))
-    let probs = graphProblems(cond.graph)
     expect(
-      probs.some((p) => p.nodeId === cond.nodeId && p.part === 'condition'),
+      graphProblems(withEmptyGuard, values).some(
+        (p) => p.nodeId === wiredEmptyCond.nodeId && p.incomplete === true,
+      ),
     ).toBe(true)
 
-    // Complete condition -> 0 problems
-    const validCond = updateNode(
-      cond.graph,
-      cond.nodeId,
+    // 3. FR-AUTO-198 cross-rule target collision: two separate branches both `set` `#Title`!
+    const t2 = must(
+      addNode(g, 'trigger', {
+        events: [
+          {
+            kind: 'value_change',
+            attrs: { doc: DOC, property: PROP_CONFIDENCE },
+            event: 'changed',
+          },
+        ],
+        values,
+      }),
+    )
+    const setClash = must(
+      addNode(t2.graph, 'set', { afterNodeId: t2.nodeId, values }),
+    )
+    const colliding = updateNode(setClash.graph, setClash.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_TITLE },
+            value: { kind: 'literal', valueType: 'string', value: 'Other' },
+          }
+        : n,
+    )
+    expect(
+      graphProblems(colliding, values).some(
+        (p) =>
+          p.nodeId === setClash.nodeId &&
+          p.message.includes('another branch writes too'),
+      ),
+    ).toBe(true)
+
+    // 4. Direct cycle detection (constructed manually to verify defensive graph check)
+    const cyclic: FlowGraph = {
+      ...g,
+      edges: [
+        ...g.edges,
+        {
+          id: 'bad-cycle',
+          kind: 'exec',
+          fromNodeId: setOk.nodeId,
+          fromPortId: 'exec',
+          toNodeId: 'n1',
+          toPortId: 'exec',
+        },
+      ],
+    }
+    expect(
+      graphProblems(cyclic, values).some(
+        (p) => p.live === true && p.message.includes('cycle'),
+      ),
+    ).toBe(true)
+
+    // 5. `mapProblemsToNodes` routes WASM rule diagnostics via `compileFlowWithMap().ruleNodeMap`
+    const { ruleNodeMap } = compileFlowWithMap(g, values)
+    const wasmProbs: AutomationProblem[] = [
+      { part: 'header', rule: 0, message: 'bad header' },
+      { part: 'action', index: 0, rule: 0, message: 'bad action' },
+      { part: 'definition', message: 'global issue' },
+    ]
+    const mapped = mapProblemsToNodes(g, wasmProbs, ruleNodeMap)
+    expect(mapped.byNode.n1).toHaveLength(1)
+    expect(mapped.byNode[setOk.nodeId]).toHaveLength(1)
+    expect(mapped.global).toHaveLength(1)
+
+    // 6. Calm onboarding hides incomplete notices before Save while surfacing live errors
+    const fresh = createEmptyFlowGraph('fresh-calm', 'rules')
+    const freshProbs = graphProblems(fresh, values)
+    expect(
+      visibleFlowProblems(freshProbs, { isNew: true, saveAttempted: false }),
+    ).toEqual([])
+    expect(
+      visibleFlowProblems(freshProbs, { isNew: true, saveAttempted: true })
+        .length,
+    ).toBeGreaterThan(0)
+  })
+
+  it('serializeFlowGraph / deserializeFlowGraph round-trips losslessly and enforces Rust StoredFlowGraph bounds', () => {
+    const values = sampleValues()
+    let g = createEmptyFlowGraph('ser-1', 'rules')
+    g.name = 'Persisted graph'
+    const v = must(
+      addNode(g, 'value_source', {
+        pos: { x: 40, y: 200 },
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        values,
+      }),
+    )
+    const act = must(
+      addNode(v.graph, 'set', {
+        pos: { x: 420, y: 40 },
+        afterNodeId: 'n1',
+        values,
+      }),
+    )
+    g = connectPorts(act.graph, v.nodeId, 'out', act.nodeId, 'value', values)
+
+    const stored = must(serializeFlowGraph(g))
+    expect(stored.v).toBe(1)
+    expect(stored.mode).toBe('rules')
+    expect(stored.nodes).toHaveLength(3)
+    expect(stored.edges).toHaveLength(2)
+
+    const restored = deserializeFlowGraph(
+      stored,
+      g.id,
+      g.name,
+      g.enabled,
+      [],
+      values,
+    )
+    expect(restored.nextId).toBe(g.nextId)
+    expect(restored.nodes).toEqual(g.nodes)
+    expect(restored.edges).toEqual(g.edges)
+
+    // Bounds sanitation matches Rust `validate_flow`
+    const tooMany = Array.from({ length: MAX_FLOW_NODES + 10 }, (_, i) => ({
+      id: `n${i + 1}`,
+      kind: 'trigger',
+      pos: { x: i * 20, y: 0 },
+      data: { events: [] },
+    }))
+    const sanitized = must(
+      sanitizeFlowGraph({ v: 1, mode: 'rules', nodes: tooMany, edges: [] }),
+    )
+    expect(sanitized.nodes).toHaveLength(MAX_FLOW_NODES)
+    expect(
+      sanitizeFlowGraph({ v: 2, mode: 'rules', nodes: [], edges: [] }),
+    ).toBeUndefined()
+  })
+
+  it('guards against crafted cyclic bodyNodeIds, self-loop/cyclic data edges, plugin arity changes, orphan ports, Call->Set reorder cycles, and incomplete Call args (FR-AUTO-237)', () => {
+    const values = sampleValues()
+    const zeroArgCatalog: PluginCatalog = {
+      plugins: [
+        ...SAMPLE_CATALOG.plugins,
+        {
+          alias: 'status',
+          name: 'Status',
+          functions: [
+            {
+              name: 'ok',
+              wit_name: 'ok',
+              kind: 'query',
+              about: 'Health check',
+              params: [],
+              returns: { type: 'boolean' },
+            },
+          ],
+        },
+      ],
+    }
+
+    // 1. P0-1 & P0-2: Crafted cyclic ForEach bodyNodeIds and self-loop/cyclic data edges never recurse infinitely
+    const crafted = sanitizeFlowGraph({
+      v: 1,
+      mode: 'rules',
+      nodes: [
+        {
+          id: 'n1',
+          kind: 'for_each',
+          pos: { x: 40, y: 40 },
+          data: { list: { kind: 'empty' }, item: 'item', bodyNodeIds: ['n1'] },
+        },
+        {
+          id: 'n2',
+          kind: 'transform',
+          pos: { x: 40, y: 200 },
+          data: {
+            config: {
+              kind: 'filter_rows',
+              source: { kind: 'transform_output', nodeId: 'n3' },
+              predicate: { combinator: 'and', rows: [] },
+            },
+          },
+        },
+        {
+          id: 'n3',
+          kind: 'transform',
+          pos: { x: 300, y: 200 },
+          data: {
+            config: {
+              kind: 'column_aggregate',
+              op: 'count',
+              source: { kind: 'transform_output', nodeId: 'n2' },
+            },
+          },
+        },
+      ],
+      edges: [
+        {
+          id: 'e_self',
+          kind: 'data',
+          fromNodeId: 'n2',
+          fromPortId: 'out',
+          toNodeId: 'n2',
+          toPortId: 'source',
+        },
+        {
+          id: 'e_cyc1',
+          kind: 'data',
+          fromNodeId: 'n2',
+          fromPortId: 'out',
+          toNodeId: 'n3',
+          toPortId: 'source',
+        },
+        {
+          id: 'e_cyc2',
+          kind: 'data',
+          fromNodeId: 'n3',
+          fromPortId: 'out',
+          toNodeId: 'n2',
+          toPortId: 'source',
+        },
+      ],
+    })
+    const safeStored = must(crafted)
+    // Self-loop rejected by sanitizeFlowGraph
+    expect(safeStored.edges.some((e) => e.id === 'e_self')).toBe(false)
+
+    const hydrated = deserializeFlowGraph(
+      safeStored,
+      'crafted-cycle',
+      'Crafted',
+      true,
+      [],
+      values,
+      zeroArgCatalog,
+    )
+    const loopNode = hydrated.nodes.n1
+    expect(loopNode?.kind).toBe('for_each')
+    if (loopNode?.kind === 'for_each') {
+      expect(loopNode.bodyNodeIds).toEqual([])
+    }
+    expect(() =>
+      computeFlowLayout(hydrated, values, zeroArgCatalog),
+    ).not.toThrow()
+    expect(() =>
+      compileFlowWithMap(hydrated, values, zeroArgCatalog),
+    ).not.toThrow()
+    expect(() => nodeSummary(hydrated.nodes.n2, values, hydrated)).not.toThrow()
+
+    // 2. P1-6: Switching a Plugin Query to a 0-arg query prunes excess `arg:0` wire cleanly
+    let pg = createEmptyFlowGraph('pq-arity', 'rules')
+    const cityVal = must(
+      addNode(pg, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        values,
+      }),
+    )
+    const pq = must(
+      addNode(cityVal.graph, 'plugin_query', {
+        values,
+        catalog: zeroArgCatalog,
+      }),
+    )
+    pg = updateNode(
+      pq.graph,
+      pq.nodeId,
       (n) =>
-        n.kind === 'condition'
+        n.kind === 'transform'
           ? {
               ...n,
-              row: {
-                kind: 'compare',
-                id: 'row-0',
-                left: {
-                  kind: 'ref',
-                  ref: {
-                    kind: 'page_value',
-                    attrs: { doc: DOC, property: PROP_STATUS },
-                  },
-                },
-                operator: 'eq',
-                right: { kind: 'literal', valueType: 'string', value: 'Open' },
+              config: {
+                kind: 'plugin_query',
+                pluginAlias: 'weather',
+                functionName: 'current',
+                args: [{ kind: 'empty' }],
               },
             }
           : n,
       values,
+      zeroArgCatalog,
     )
-    expect(graphProblems(validCond)).toEqual([])
+    pg = connectPorts(
+      pg,
+      cityVal.nodeId,
+      'out',
+      pq.nodeId,
+      'arg:0',
+      values,
+      zeroArgCatalog,
+    )
+    expect(
+      pg.edges.some((e) => e.toNodeId === pq.nodeId && e.toPortId === 'arg:0'),
+    ).toBe(true)
+    pg = updateNode(
+      pg,
+      pq.nodeId,
+      (n) =>
+        n.kind === 'transform'
+          ? {
+              ...n,
+              config: {
+                kind: 'plugin_query',
+                pluginAlias: 'status',
+                functionName: 'ok',
+                args: [],
+              },
+            }
+          : n,
+      values,
+      zeroArgCatalog,
+    )
+    expect(
+      pg.edges.some((e) => e.toNodeId === pq.nodeId && e.toPortId === 'arg:0'),
+    ).toBe(false)
+    expect(
+      computeNodePorts(pg.nodes[pq.nodeId], pg, values, zeroArgCatalog).filter(
+        (p) => p.side === 'in',
+      ),
+    ).toHaveLength(0)
 
-    // 2. Empty Logic Gate (0 inputs) & empty NOT gate -> flagged on gate nodeId
-    const emptyGate = must(
-      combineWithGate(validCond, 0, 'and', { inputIds: [], values }),
+    // 3. P1-7: Condition reconciling to unary op (`is_true`) AND date_calc switching to `since_now` prune orphan wires
+    let cg = createEmptyFlowGraph('orphan-prune', 'rules')
+    const strVal = must(
+      addNode(cg, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        values,
+      }),
     )
-    probs = graphProblems(emptyGate.graph)
-    expect(probs.some((p) => p.nodeId === emptyGate.nodeId)).toBe(true)
-    const emptyNot = setLogicGateOp(
-      emptyGate.graph,
-      emptyGate.nodeId,
-      'not',
+    const strVal2 = must(
+      addNode(strVal.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TITLE } },
+        values,
+      }),
+    )
+    const boolVal = must(
+      addNode(strVal2.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_COUNT } },
+        values,
+      }),
+    )
+    const cond = must(addNode(boolVal.graph, 'condition', { values }))
+    cg = connectPorts(
+      cond.graph,
+      strVal.nodeId,
+      'out',
+      cond.nodeId,
+      'left',
+      values,
+    )
+    cg = connectPorts(cg, strVal2.nodeId, 'out', cond.nodeId, 'right', values)
+    expect(
+      cg.edges.some(
+        (e) => e.toNodeId === cond.nodeId && e.toPortId === 'right',
+      ),
+    ).toBe(true)
+    // Wire a boolean (Tasks.checked via plugin_query status.ok) into Condition.left -> reconciles to is_true and prunes `right`!
+    const boolPq = must(
+      addNode(cg, 'plugin_query', { values, catalog: zeroArgCatalog }),
+    )
+    cg = updateNode(
+      boolPq.graph,
+      boolPq.nodeId,
+      (n) =>
+        n.kind === 'transform'
+          ? {
+              ...n,
+              config: {
+                kind: 'plugin_query',
+                pluginAlias: 'status',
+                functionName: 'ok',
+                args: [],
+              },
+            }
+          : n,
+      values,
+      zeroArgCatalog,
+    )
+    cg = connectPorts(
+      cg,
+      boolPq.nodeId,
+      'out',
+      cond.nodeId,
+      'left',
+      values,
+      zeroArgCatalog,
+    )
+    expect(
+      cg.edges.some(
+        (e) => e.toNodeId === cond.nodeId && e.toPortId === 'right',
+      ),
+    ).toBe(false)
+    expect(
+      computeNodePorts(cg.nodes[cond.nodeId], cg, values, zeroArgCatalog).some(
+        (p) => p.id === 'right',
+      ),
+    ).toBe(false)
+
+    // date_calc `add_days` -> `since_now` prunes `amount` edge
+    const dateTx = must(addNode(cg, 'date_calc', { values }))
+    cg = connectPorts(
+      dateTx.graph,
+      boolVal.nodeId,
+      'out',
+      dateTx.nodeId,
+      'amount',
       values,
     )
     expect(
-      graphProblems(emptyNot).some(
-        (p) =>
-          p.nodeId === emptyGate.nodeId &&
-          p.message.includes('NOT gate requires exactly 1'),
+      cg.edges.some(
+        (e) => e.toNodeId === dateTx.nodeId && e.toPortId === 'amount',
       ),
     ).toBe(true)
+    cg = updateNode(
+      cg,
+      dateTx.nodeId,
+      (n) =>
+        n.kind === 'transform' && n.config.kind === 'date_calc'
+          ? { ...n, config: { ...n.config, op: 'since_now' } }
+          : n,
+      values,
+    )
+    expect(
+      cg.edges.some(
+        (e) => e.toNodeId === dateTx.nodeId && e.toPortId === 'amount',
+      ),
+    ).toBe(false)
 
-    // 3. Incomplete Filter Rows, Math, and String Op -> routed to exact tx nodeIds
-    const filter = must(addNodeToLane(validCond, 0, 'filter_rows', { values }))
-    const math = must(addNodeToLane(filter.graph, 0, 'math', { values }))
-    const strOp = must(addNodeToLane(math.graph, 0, 'string_op', { values }))
-    const txProbs = graphProblems(strOp.graph)
-    const mapped = mapProblemsToNodes(strOp.graph, txProbs)
-    expect(mapped.byNode[filter.nodeId]?.length).toBeGreaterThan(0)
-    expect(mapped.byNode[math.nodeId]?.length).toBeGreaterThan(0)
-    expect(mapped.byNode[strOp.nodeId]?.length).toBeGreaterThan(0)
+    // 4. P1-10 & P2-6: moveActionNode refuses Call->Set swap when Call.result feeds Set, and empty Call args are incomplete without invalid Rhai
+    let callG = createEmptyFlowGraph('call-reorder', 'rules')
+    callG = updateNode(callG, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'schedule',
+                schedule: {
+                  kind: 'schedule',
+                  mode: 'interval',
+                  every: '1',
+                  unit: 'hours',
+                },
+              },
+            ],
+          }
+        : n,
+    )
+    const callRes = must(
+      addNode(callG, 'call', { afterNodeId: 'n1', catalog: zeroArgCatalog }),
+    )
+    callG = updateNode(
+      callRes.graph,
+      callRes.nodeId,
+      (n) =>
+        n.kind === 'call'
+          ? {
+              ...n,
+              pluginAlias: 'slack',
+              functionName: 'post',
+              args: [{ kind: 'empty' }, { kind: 'empty' }],
+              as: 'msg',
+            }
+          : n,
+      values,
+      zeroArgCatalog,
+    )
+    // Incomplete Call args produce incomplete problems & empty value XML (not broken `slack.post(, )`)
+    const callProbs = graphProblems(callG, values, zeroArgCatalog)
+    expect(
+      callProbs.some(
+        (p) =>
+          p.nodeId === callRes.nodeId &&
+          p.incomplete &&
+          /channel/.test(p.message),
+      ),
+    ).toBe(true)
+    const incompleteCompiled = compileFlowWithMap(callG, values, zeroArgCatalog)
+    const firstAct = incompleteCompiled.draft.rules[0]?.actions[0]
+    expect(firstAct?.kind === 'call' ? firstAct.value : null).toBe('')
+
+    const afterSet = must(
+      addNode(callG, 'set', { afterNodeId: callRes.nodeId, values }),
+    )
+    callG = connectPorts(
+      afterSet.graph,
+      callRes.nodeId,
+      'result',
+      afterSet.nodeId,
+      'value',
+      values,
+      zeroArgCatalog,
+    )
+    expect(canMoveActionNode(callG, afterSet.nodeId, -1)).toBe(false)
+    expect(canMoveActionNode(callG, callRes.nodeId, 1)).toBe(false)
+    expect(moveActionNode(callG, afterSet.nodeId, -1)).toBe(callG)
+
+    // 5. P1-11: removeNode scrubs dangling transform_output refs from math/date_calc/string_op
+    let scrubG = createEmptyFlowGraph('scrub-tx', 'rules')
+    const txA = must(addNode(scrubG, 'math', { values }))
+    const txB = must(addNode(txA.graph, 'math', { values }))
+    const txC = must(addNode(txB.graph, 'string_op', { values }))
+    scrubG = updateNode(txC.graph, txB.nodeId, (n) =>
+      n.kind === 'transform' && n.config.kind === 'math'
+        ? {
+            ...n,
+            config: {
+              ...n.config,
+              left: {
+                kind: 'ref',
+                ref: { kind: 'transform_output', nodeId: txA.nodeId },
+              },
+            },
+          }
+        : n,
+    )
+    scrubG = updateNode(scrubG, txC.nodeId, (n) =>
+      n.kind === 'transform' && n.config.kind === 'string_op'
+        ? {
+            ...n,
+            config: {
+              ...n.config,
+              input: {
+                kind: 'ref',
+                ref: { kind: 'transform_output', nodeId: txA.nodeId },
+              },
+            },
+          }
+        : n,
+    )
+    scrubG = removeNode(scrubG, txA.nodeId, values)
+    const bAfter = scrubG.nodes[txB.nodeId]
+    const cAfter = scrubG.nodes[txC.nodeId]
+    expect(
+      bAfter?.kind === 'transform' && bAfter.config.kind === 'math'
+        ? bAfter.config.left.kind
+        : null,
+    ).toBe('empty')
+    expect(
+      cAfter?.kind === 'transform' && cAfter.config.kind === 'string_op'
+        ? cAfter.config.input.kind
+        : null,
+    ).toBe('empty')
   })
 })

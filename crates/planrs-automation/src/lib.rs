@@ -25,10 +25,11 @@ pub use analysis::{
 pub use engine::{MAX_OPERATIONS, MAX_RUN_OPERATIONS};
 pub use listing::{listing, listing_with};
 pub use model::{
-    Action, Automation, BLOCK_KEYS, ENTRY_FIELDS, FlowUi, Handle, Location, MAX_MEMBERS,
+    Action, Automation, BLOCK_KEYS, ENTRY_FIELDS, FLOW_FIELD, FLOW_SCHEMA_VERSION, FlowNodeData,
+    FlowUi, Handle, Location, MAX_FLOW_EDGES, MAX_FLOW_JSON_BYTES, MAX_FLOW_NODES, MAX_MEMBERS,
     MAX_UI_COORD, MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES, MIN_UI_COORD, Members, NodePosition, Part,
-    RULES_FIELD, Rule, RuleAction, Slot, Target, Trigger, UI_FIELD, Unread, ValueType, has_rules,
-    split_path,
+    RULES_FIELD, Rule, RuleAction, Slot, StoredFlowEdge, StoredFlowGraph, StoredFlowNode, Target,
+    Trigger, UI_FIELD, Unread, ValueType, has_rules, split_path,
 };
 pub use rules::{
     Lookup, MAX_RULES, TableColumn, checklist_handle, entry_field_handle, entry_handle, labels_of,
@@ -5295,6 +5296,286 @@ mod worked_examples {
         assert_eq!(err.why, planrs_richtext::expression::NotUnderstood::Damaged);
     }
 
+    // FR-AUTO-043, FR-AUTO-129, FR-AUTO-237: bounded `flow` graph document on stored shape-2 rules
+    // is parsed, validated, rewritten across page duplication (`rewrite_ids`), and strictly ignored
+    // by check, analysis, listing, and run.
+    #[test]
+    fn rules_flow_graph_is_bounded_rewritten_and_ignored_by_check_and_run() {
+        const DOC: &str = "0190a000-0000-7000-8000-000000000001";
+        const COPY: &str = "0190a000-0000-7000-8000-000000000002";
+        const STATUS: &str = "0190a000-0000-7000-8000-000000000010";
+        const PROGRESS: &str = "0190a000-0000-7000-8000-000000000011";
+
+        let lookup = |value: &planrs_richtext::expression::ValueNode| {
+            use planrs_richtext::expression::ValueAt;
+            if value.doc != DOC {
+                return Lookup::Gone;
+            }
+            match &value.at {
+                ValueAt::Property { property } if property == STATUS => {
+                    Lookup::Found(property_handle(
+                        "Status",
+                        None,
+                        &json!({ "type": "string", "value": "Open" }),
+                    ))
+                }
+                ValueAt::Property { property } if property == PROGRESS => Lookup::Found(
+                    property_handle("Progress", None, &json!({ "type": "integer", "value": 0 })),
+                ),
+                _ => Lookup::Gone,
+            }
+        };
+
+        let base = json!({
+            "name": "Mark done",
+            "rules": [{
+                "on": format!("<expression v=\"1\"><value doc=\"{DOC}\" property=\"{STATUS}\"/>.changed</expression>"),
+                "if": [format!("<expression v=\"1\"><value doc=\"{DOC}\" property=\"{STATUS}\"/> == \"Done\"</expression>")],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": DOC, "property": PROGRESS } },
+                    "value": "<expression v=\"1\">100</expression>",
+                }],
+            }],
+        });
+
+        let mut with_flow = base.clone();
+        with_flow["flow"] = json!({
+            "v": 1,
+            "mode": "rules",
+            "nodes": [
+                {
+                    "id": "n1",
+                    "kind": "trigger",
+                    "pos": { "x": 40, "y": 40 },
+                    "data": { "events": [{ "kind": "value", "attrs": { "doc": DOC, "property": STATUS }, "event": "changed" }] }
+                },
+                {
+                    "id": "n2",
+                    "kind": "value_source",
+                    "pos": { "x": 40, "y": 160 },
+                    "data": { "ref": { "kind": "page_value", "attrs": { "doc": DOC, "property": STATUS } } }
+                },
+                {
+                    "id": "n3",
+                    "kind": "condition",
+                    "pos": { "x": 340, "y": 160 },
+                    "data": { "mode": "compare", "operator": "eq", "right": { "kind": "literal", "valueType": "string", "value": "Done" }, "exprXml": format!("<expression v=\"1\"><value doc=\"{DOC}\" property=\"{STATUS}\"/> == \"Done\"</expression>") }
+                },
+                {
+                    "id": "n4",
+                    "kind": "set",
+                    "pos": { "x": 680, "y": -0.0 },
+                    "data": { "target": { "doc": DOC, "property": PROGRESS }, "value": { "kind": "literal", "valueType": "integer", "value": 100 } }
+                },
+                {
+                    "id": "n5",
+                    "kind": "value_source",
+                    "pos": { "x": 40, "y": 300 },
+                    "data": { "ref": { "kind": "clock", "which": "today" } }
+                }
+            ],
+            "edges": [
+                { "id": "e1", "kind": "exec", "fromNodeId": "n1", "fromPortId": "exec", "toNodeId": "n4", "toPortId": "exec" },
+                { "id": "e2", "kind": "data", "fromNodeId": "n2", "fromPortId": "out", "toNodeId": "n3", "toPortId": "left" },
+                { "id": "e3", "kind": "bool", "fromNodeId": "n3", "fromPortId": "out", "toNodeId": "n4", "toPortId": "gate" }
+            ]
+        });
+
+        let plain = parse_with(&base, DOC, &lookup).unwrap();
+        let graphed = parse_with(&with_flow, DOC, &lookup).unwrap();
+        assert_eq!(plain.flow, None);
+        let parsed_flow = graphed.flow.as_ref().expect("flow parsed");
+        assert_eq!(parsed_flow.v, 1);
+        assert_eq!(parsed_flow.nodes.len(), 5);
+        assert_eq!(parsed_flow.edges.len(), 3);
+        assert_eq!(parsed_flow.nodes[3].pos, NodePosition { x: 680.0, y: 0.0 });
+
+        // Analysis, listing, and run result are identical with or without `flow` (FR-AUTO-043).
+        assert_eq!(analyze(&plain).unwrap(), analyze(&graphed).unwrap());
+        assert_eq!(listing(&plain), listing(&graphed));
+        let now = BTreeMap::from([
+            (Location::property(None, "Status".to_owned()), json!("Done")),
+            (Location::property(None, "Progress".to_owned()), json!(0)),
+        ]);
+        let before = BTreeMap::from([(
+            Location::property(None, "Status".to_owned()),
+            Some(json!("Open")),
+        )]);
+        let trigger = Fired::Rules { rules: vec![0] };
+        assert_eq!(
+            run(&plain, &now, &before, &trigger, 0),
+            run(&graphed, &now, &before, &trigger, 0)
+        );
+
+        // FR-AUTO-129: page duplication rewrites `doc` and `row` UUIDs inside `flow` nodes AND XML strings!
+        let row = "0190a000-0000-7000-8000-000000000088";
+        let row_copy = "0190a000-0000-7000-8000-000000000089";
+        let mut with_row_flow = with_flow.clone();
+        with_row_flow["flow"]["nodes"][1]["data"]["ref"]["attrs"]["row"] = json!(row);
+        let ids = BTreeMap::from([
+            (DOC.to_owned(), COPY.to_owned()),
+            (row.to_owned(), row_copy.to_owned()),
+        ]);
+        let duplicated = rewrite_ids(&with_row_flow, &ids);
+        let dup_flow = &duplicated["flow"];
+        assert_eq!(
+            dup_flow["nodes"][0]["data"]["events"][0]["attrs"]["doc"],
+            COPY
+        );
+        assert_eq!(dup_flow["nodes"][1]["data"]["ref"]["attrs"]["doc"], COPY);
+        assert_eq!(
+            dup_flow["nodes"][1]["data"]["ref"]["attrs"]["row"],
+            row_copy
+        );
+        assert!(
+            dup_flow["nodes"][2]["data"]["exprXml"]
+                .as_str()
+                .unwrap()
+                .contains(COPY)
+        );
+        assert_eq!(dup_flow["nodes"][3]["data"]["target"]["doc"], COPY);
+
+        // Strictness: unknown version / unknown field (root, node, edge) / unknown edge kind => Newer.
+        let mut newer_v = with_flow.clone();
+        newer_v["flow"]["v"] = json!(2);
+        assert_eq!(
+            unread(&newer_v).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Newer
+        );
+
+        let mut unknown_field = with_flow.clone();
+        unknown_field["flow"]["extra"] = json!(true);
+        assert_eq!(
+            unread(&unknown_field).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Newer
+        );
+
+        let mut unknown_node_field = with_flow.clone();
+        unknown_node_field["flow"]["nodes"][0]["future"] = json!(1);
+        assert_eq!(
+            unread(&unknown_node_field).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Newer
+        );
+
+        let mut unknown_edge_field = with_flow.clone();
+        unknown_edge_field["flow"]["edges"][0]["future"] = json!(1);
+        assert_eq!(
+            unread(&unknown_edge_field).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Newer
+        );
+
+        let mut unknown_edge_kind = with_flow.clone();
+        unknown_edge_kind["flow"]["edges"][0]["kind"] = json!("stream");
+        assert_eq!(
+            unread(&unknown_edge_kind).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Newer
+        );
+
+        // Bounds & integrity: dangling edge / self-loop / bad parentLoopId / duplicate ids / NUL key /
+        // out-of-range coord / too many nodes / too many edges / > 256 KiB payload => Damaged.
+        let mut dangling = with_flow.clone();
+        dangling["flow"]["edges"][0]["toNodeId"] = json!("missing");
+        assert_eq!(
+            unread(&dangling).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut self_loop = with_flow.clone();
+        self_loop["flow"]["edges"][0]["toNodeId"] = json!("n1");
+        assert_eq!(
+            unread(&self_loop).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut non_loop_parent = with_flow.clone();
+        non_loop_parent["flow"]["nodes"][3]["parentLoopId"] = json!("n1");
+        assert_eq!(
+            unread(&non_loop_parent).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut dup_node = with_flow.clone();
+        dup_node["flow"]["nodes"][1]["id"] = json!("n1");
+        assert_eq!(
+            unread(&dup_node).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut dup_edge = with_flow.clone();
+        dup_edge["flow"]["edges"][1]["id"] = json!("e1");
+        assert_eq!(
+            unread(&dup_edge).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut nul_key = with_flow.clone();
+        nul_key["flow"]["nodes"][0]["id"] = json!("n1\0bad");
+        assert_eq!(
+            unread(&nul_key).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut bad_coord = with_flow.clone();
+        bad_coord["flow"]["nodes"][0]["pos"]["x"] = json!(200_000.0);
+        assert_eq!(
+            unread(&bad_coord).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut too_many = base.clone();
+        let nodes: Vec<_> = (0..=MAX_FLOW_NODES)
+            .map(|i| json!({ "id": format!("n{i}"), "kind": "trigger", "pos": { "x": 0, "y": 0 }, "data": {} }))
+            .collect();
+        too_many["flow"] = json!({ "v": 1, "mode": "rules", "nodes": nodes, "edges": [] });
+        assert_eq!(
+            unread(&too_many).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut too_many_edges = base.clone();
+        let edges: Vec<_> = (0..=MAX_FLOW_EDGES)
+            .map(|i| {
+                json!({
+                    "id": format!("e{i}"),
+                    "kind": "exec",
+                    "fromNodeId": "n1",
+                    "fromPortId": "exec",
+                    "toNodeId": "n2",
+                    "toPortId": "exec"
+                })
+            })
+            .collect();
+        too_many_edges["flow"] = json!({
+            "v": 1,
+            "mode": "rules",
+            "nodes": [
+                { "id": "n1", "kind": "trigger", "pos": { "x": 0, "y": 0 }, "data": {} },
+                { "id": "n2", "kind": "set", "pos": { "x": 200, "y": 0 }, "data": {} }
+            ],
+            "edges": edges
+        });
+        assert_eq!(
+            unread(&too_many_edges).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut oversized = base;
+        let big_str = "x".repeat(MAX_FLOW_JSON_BYTES + 128);
+        oversized["flow"] = json!({
+            "v": 1,
+            "mode": "rules",
+            "nodes": [
+                { "id": "n1", "kind": "trigger", "pos": { "x": 0, "y": 0 }, "data": { "pad": big_str } }
+            ],
+            "edges": []
+        });
+        assert_eq!(
+            unread(&oversized).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+    }
+
     // FR-AUTO-131, FR-AUTO-132, FR-AUTO-133, FR-AUTO-021: shape-2 RuleAction::Call checks
     // plugin commands with call-action scope, binds its `as` answer only within the same rule,
     // refuses commands in non-Call actions / change-triggered rules / formulas, and tolerates
@@ -5789,6 +6070,7 @@ mod worked_examples {
             rules: Vec::new(),
             other_page_values: BTreeMap::new(),
             ui: None,
+            flow: None,
         };
         assert!(analyze(&automation).is_ok(), "{:?}", analyze(&automation));
         let stored = BTreeMap::from([

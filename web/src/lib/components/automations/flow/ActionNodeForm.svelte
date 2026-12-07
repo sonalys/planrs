@@ -23,21 +23,26 @@
   import ValueTreePicker from '@/lib/components/automations/ValueTreePicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import { type DslType, typeLabel } from '@/lib/models/automations'
-  import { compileFlowToRules } from '@/lib/models/flowCompile'
+  import { compileFlowWithMap, compileSlotToXml } from '@/lib/models/flowCompile'
   import {
     type AppendNode,
     type CallNode,
     createEmptyConditionGroup,
+    edgeSourceValueRef,
+    effectivePortSlot,
     type FlowGraph,
     type ForEachNode,
+    incomingDataEdge,
     isLoopReadOnly,
     isTypeCompatible,
+    resolveValueRefType,
     type RuleTarget,
     type SetNode,
     type SlotValue,
     targetDisplayName,
     targetExpectedType,
     type ValueRef,
+    valueRefLabel,
   } from '@/lib/models/flowGraph'
   import ConditionGroupForm from './ConditionGroupForm.svelte'
   import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
@@ -52,6 +57,8 @@
     exprContext: FlowExpressionContext
     disabled?: boolean
     onchange: (next: ActionFlowNode) => void
+    ondisconnect?: (edgeId: string) => void
+    onselectnode?: (nodeId: string) => void
     onactivate?: (insert: (ref: ValueRef) => void, expected: DslType | null, label: string) => void
   }
 
@@ -63,6 +70,8 @@
     exprContext,
     disabled = false,
     onchange,
+    ondisconnect,
+    onselectnode,
     onactivate,
   }: Props = $props()
 
@@ -86,20 +95,46 @@
   const itemFields = $derived(values.values.filter((v) => v.node === 'item'))
   const listItemFields = $derived(itemFields.filter((v) => v.type === 'list'))
 
+  function wiredPort(portId: string): {
+    edgeId: string
+    fromNodeId: string
+    ref: ValueRef
+    label: string
+    type: DslType
+  } | null {
+    const edge = incomingDataEdge(graph, node.id, portId)
+    if (!edge) return null
+    const ref = edgeSourceValueRef(graph, edge)
+    if (!ref) return null
+    return {
+      edgeId: edge.id,
+      fromNodeId: edge.fromNodeId,
+      ref,
+      label: valueRefLabel(ref, values, graph),
+      type: resolveValueRefType(ref, graph, values, catalog),
+    }
+  }
+
   function seedCallXml(callNode: CallNode): string {
     if (!callNode.pluginAlias || !callNode.functionName) return ''
-    const compiled = compileFlowToRules(graph)
-    const rule = compiled.rules[callNode.laneIndex]
-    if (!rule) return ''
-    const actions = callNode.parentLoopId
-      ? (() => {
-          const parent = graph.nodes[callNode.parentLoopId]
-          const loopAct = parent ? rule.actions[parent.orderIndex] : undefined
-          return loopAct?.kind === 'for_each' ? loopAct.actions : []
-        })()
-      : rule.actions
-    const act = actions[callNode.orderIndex]
-    return act?.kind === 'call' ? act.value : ''
+    const compiled = compileFlowWithMap(graph, values, catalog)
+    for (let r = 0; r < compiled.ruleNodeMap.length; r += 1) {
+      const idx = compiled.ruleNodeMap[r].actionIds.indexOf(callNode.id)
+      if (idx >= 0) {
+        const act = compiled.draft.rules[r]?.actions[idx]
+        if (act?.kind === 'call' && act.value) return act.value
+      }
+    }
+    const renderedArgs = callNode.args.map((arg, i) => {
+      const slot = effectivePortSlot(graph, callNode.id, `arg:${i}`, arg)
+      const xml = compileSlotToXml(slot, graph, catalog)
+      const m = /^<expression\s+v="1">([\s\S]*)<\/expression>$/.exec(xml.trim())
+      return m ? m[1] : ''
+    })
+    if (renderedArgs.some((a) => a === '')) {
+      return `<expression v="1">${callNode.pluginAlias}.${callNode.functionName}()</expression>`
+    }
+    return `<expression v="1">${callNode.pluginAlias}.${callNode.functionName}(${renderedArgs.join(', ')})</expression>`
   }
 
   const appendVariables = $derived(
@@ -177,15 +212,19 @@
   function toggleConditionalMode(targetNode: SetNode | AppendNode, on: boolean): void {
     if (disabled) return
     if (on) {
+      const wiredVal = wiredPort('value')
+      if (wiredVal && ondisconnect) ondisconnect(wiredVal.edgeId)
+      const seedTrue: SlotValue = wiredVal
+        ? { kind: 'ref', ref: wiredVal.ref }
+        : targetNode.value.kind === 'conditional'
+          ? targetNode.value.whenTrue
+          : targetNode.value
       onchange({
         ...targetNode,
         value: {
           kind: 'conditional',
           condition: createEmptyConditionGroup(),
-          whenTrue:
-            targetNode.value.kind === 'conditional'
-              ? targetNode.value.whenTrue
-              : targetNode.value,
+          whenTrue: seedTrue,
           whenFalse: { kind: 'empty' },
         },
       })
@@ -228,8 +267,8 @@
         <label for={`${uid}-set-item-target`}>Loop item field ({parentLoop.item})</label>
         {#if loopReadOnly}
           <p class="muted small" style="margin: 0;">
-            <Icon name="lock" size={12} /> Loop items from <code>removed(…)</code> are read-only
-            (FR-AUTO-169). Pick a page value below instead.
+            <Icon name="lock" size={12} /> Loop items from <code>removed(…)</code> are read-only.
+            Pick a page value below instead.
           </p>
         {:else}
           <select
@@ -285,7 +324,7 @@
       {@const cond = node.value}
       <p class="muted small" style="margin: 0;">
         Write one value when the condition holds and another otherwise — avoids writing the same
-        target from two branches (FR-AUTO-198).
+        target from two branches.
       </p>
       <ConditionGroupForm
         group={cond.condition}
@@ -325,19 +364,53 @@
         {onactivate}
       />
     {:else}
-      <SlotValueField
-        value={node.value}
-        label="New value"
-        expectedType={expected}
-        {values}
-        {graph}
-        {exprContext}
-        {disabled}
-        allowTemplate={expected?.type === 'string' || !expected || expected.type === 'any'}
-        allowClear={true}
-        onchange={(value) => onchange({ ...node, value })}
-        {onactivate}
-      />
+      {@const wiredValue = wiredPort('value')}
+      {#if wiredValue}
+        {@const compat = isTypeCompatible(wiredValue.type, expected)}
+        <div class="flow-field">
+          <span class="flow-field-label">New value</span>
+          <div class="flow-wired-pill-row" class:incompatible={!compat}>
+            <button
+              type="button"
+              class="flow-wire-target-btn"
+              title={!compat && expected
+                ? `Type mismatch: ${wiredValue.label} is ${typeLabel(wiredValue.type)}, expected ${typeLabel(expected)}`
+                : undefined}
+              onclick={() => onselectnode?.(wiredValue.fromNodeId)}
+            >
+              <span>{wiredValue.label}</span>
+              {#if wiredValue.type.type !== 'any'}
+                <span class="flow-type-badge">{typeLabel(wiredValue.type)}</span>
+              {/if}
+            </button>
+            {#if !disabled && ondisconnect}
+              <button
+                type="button"
+                class="flow-node-action-btn danger"
+                aria-label={`Disconnect ${wiredValue.label} from Value`}
+                title="Disconnect"
+                onclick={() => ondisconnect(wiredValue.edgeId)}
+              >
+                <Icon name="close" size={13} />
+              </button>
+            {/if}
+          </div>
+        </div>
+      {:else}
+        <SlotValueField
+          value={node.value}
+          label="New value"
+          expectedType={expected}
+          {values}
+          {graph}
+          {exprContext}
+          {disabled}
+          allowTemplate={expected?.type === 'string' || !expected || expected.type === 'any'}
+          allowClear={true}
+          onchange={(value) => onchange({ ...node, value })}
+          {onactivate}
+        />
+      {/if}
     {/if}
   </div>
 {:else if node.kind === 'append'}
@@ -349,8 +422,8 @@
         <label for={`${uid}-append-item-target`}>Loop item list field ({parentLoop.item})</label>
         {#if loopReadOnly}
           <p class="muted small" style="margin: 0;">
-            <Icon name="lock" size={12} /> Loop items from <code>removed(…)</code> are read-only
-            (FR-AUTO-169). Pick a page list below instead.
+            <Icon name="lock" size={12} /> Loop items from <code>removed(…)</code> are read-only.
+            Pick a page list below instead.
           </p>
         {:else}
           <select
@@ -438,36 +511,97 @@
         {onactivate}
       />
     {:else}
-      <SlotValueField
-        value={node.value}
-        label="Item to add"
-        expectedType={expected}
-        {values}
-        {graph}
-        {exprContext}
-        {disabled}
-        allowTemplate={expected?.type === 'string' || !expected || expected.type === 'any'}
-        onchange={(value) => onchange({ ...node, value })}
-        {onactivate}
-      />
+      {@const wiredValue = wiredPort('value')}
+      {#if wiredValue}
+        {@const compat = isTypeCompatible(wiredValue.type, expected)}
+        <div class="flow-field">
+          <span class="flow-field-label">Item to add</span>
+          <div class="flow-wired-pill-row" class:incompatible={!compat}>
+            <button
+              type="button"
+              class="flow-wire-target-btn"
+              onclick={() => onselectnode?.(wiredValue.fromNodeId)}
+            >
+              <span>{wiredValue.label}</span>
+              {#if wiredValue.type.type !== 'any'}
+                <span class="flow-type-badge">{typeLabel(wiredValue.type)}</span>
+              {/if}
+            </button>
+            {#if !disabled && ondisconnect}
+              <button
+                type="button"
+                class="flow-node-action-btn danger"
+                aria-label={`Disconnect ${wiredValue.label} from Value`}
+                title="Disconnect"
+                onclick={() => ondisconnect(wiredValue.edgeId)}
+              >
+                <Icon name="close" size={13} />
+              </button>
+            {/if}
+          </div>
+        </div>
+      {:else}
+        <SlotValueField
+          value={node.value}
+          label="Item to add"
+          expectedType={expected}
+          {values}
+          {graph}
+          {exprContext}
+          {disabled}
+          allowTemplate={expected?.type === 'string' || !expected || expected.type === 'any'}
+          onchange={(value) => onchange({ ...node, value })}
+          {onactivate}
+        />
+      {/if}
     {/if}
   </div>
 {:else if node.kind === 'for_each'}
   {@const readOnly = isLoopReadOnly(graph, node.id)}
+  {@const wiredList = wiredPort('list')}
   <div class="flow-inspector-section">
     <span class="flow-inspector-label">For Each Loop</span>
-    <SlotValueField
-      value={node.list}
-      label="List, table, or filtered rows"
-      expectedType={{ type: 'list', item: { type: 'record', fields: {} } }}
-      {values}
-      {graph}
-      {exprContext}
-      {disabled}
-      placeholder="Click a table, checklist, or Filter Rows Data Pill…"
-      onchange={(list) => onchange({ ...node, list })}
-      {onactivate}
-    />
+    {#if wiredList}
+      <div class="flow-field">
+        <span class="flow-field-label">List, table, or filtered rows</span>
+        <div class="flow-wired-pill-row">
+          <button
+            type="button"
+            class="flow-wire-target-btn"
+            onclick={() => onselectnode?.(wiredList.fromNodeId)}
+          >
+            <span>{wiredList.label}</span>
+            {#if wiredList.type.type !== 'any'}
+              <span class="flow-type-badge">{typeLabel(wiredList.type)}</span>
+            {/if}
+          </button>
+          {#if !disabled && ondisconnect}
+            <button
+              type="button"
+              class="flow-node-action-btn danger"
+              aria-label={`Disconnect ${wiredList.label} from List`}
+              title="Disconnect"
+              onclick={() => ondisconnect(wiredList.edgeId)}
+            >
+              <Icon name="close" size={13} />
+            </button>
+          {/if}
+        </div>
+      </div>
+    {:else}
+      <SlotValueField
+        value={node.list}
+        label="List, table, or filtered rows"
+        expectedType={{ type: 'list', item: { type: 'record', fields: {} } }}
+        {values}
+        {graph}
+        {exprContext}
+        {disabled}
+        placeholder="Click a table, checklist, or Filter Rows Data Pill…"
+        onchange={(list) => onchange({ ...node, list })}
+        {onactivate}
+      />
+    {/if}
 
     <div class="flow-field">
       <label for={`${uid}-loop-item`}>Item variable name</label>
@@ -570,22 +704,55 @@
 
       {#if activeFn}
         {#each activeFn.params as param, paramIdx (param.name)}
-          <SlotValueField
-            value={node.args[paramIdx] ?? { kind: 'empty' }}
-            label={param.about ? `${param.name} — ${param.about}` : param.name}
-            expectedType={param.type}
-            {values}
-            {graph}
-            {exprContext}
-            {disabled}
-            allowTemplate={param.type.type === 'string'}
-            onchange={(slot) => {
-              const args = activeFn.params.map((_, i) => node.args[i] ?? { kind: 'empty' as const })
-              args[paramIdx] = slot
-              onchange({ ...node, args })
-            }}
-            {onactivate}
-          />
+          {@const wiredArg = wiredPort(`arg:${paramIdx}`)}
+          {#if wiredArg}
+            {@const compat = isTypeCompatible(wiredArg.type, param.type)}
+            <div class="flow-field">
+              <span class="flow-field-label">
+                {param.about ? `${param.name} — ${param.about}` : param.name}
+              </span>
+              <div class="flow-wired-pill-row" class:incompatible={!compat}>
+                <button
+                  type="button"
+                  class="flow-wire-target-btn"
+                  onclick={() => onselectnode?.(wiredArg.fromNodeId)}
+                >
+                  <span>{wiredArg.label}</span>
+                  {#if wiredArg.type.type !== 'any'}
+                    <span class="flow-type-badge">{typeLabel(wiredArg.type)}</span>
+                  {/if}
+                </button>
+                {#if !disabled && ondisconnect}
+                  <button
+                    type="button"
+                    class="flow-node-action-btn danger"
+                    aria-label={`Disconnect ${wiredArg.label} from ${param.name}`}
+                    title="Disconnect"
+                    onclick={() => ondisconnect(wiredArg.edgeId)}
+                  >
+                    <Icon name="close" size={13} />
+                  </button>
+                {/if}
+              </div>
+            </div>
+          {:else}
+            <SlotValueField
+              value={node.args[paramIdx] ?? { kind: 'empty' }}
+              label={param.about ? `${param.name} — ${param.about}` : param.name}
+              expectedType={param.type}
+              {values}
+              {graph}
+              {exprContext}
+              {disabled}
+              allowTemplate={param.type.type === 'string'}
+              onchange={(slot) => {
+                const args = activeFn.params.map((_, i) => node.args[i] ?? { kind: 'empty' as const })
+                args[paramIdx] = slot
+                onchange({ ...node, args })
+              }}
+              {onactivate}
+            />
+          {/if}
         {/each}
         <span class="flow-type-badge" style="align-self: flex-start;">
           returns {typeLabel(activeFn.returns)}

@@ -1,49 +1,49 @@
 /**
- * Decompiles a stored shape-2 `RulesDraft` into an interactive Flow Data-Graph
- * v2 `FlowGraph` with left-side `ValueSourceNode` blocks, atomic single-predicate
- * `ConditionNode` blocks, explicit `AND`/`OR`/`NOT` `LogicGateNode` trees,
- * converging multi-trigger shared branches, chained Transform blocks, For-Each
- * loops, Actions, and Plugin Calls (DR-0076, FR-AUTO-229–FR-AUTO-236).
+ * Graph-First hydration (`hydrateFlowGraph`) and one-time legacy shape-2
+ * importer (`DR-0077`, `FR-AUTO-237`):
  *
- * Preserves arbitrary hand-written Rhai losslessly in `expr` mode and retains
- * persisted manual `ui.nodes` coordinates across reload.
+ * - When `draft.flow` is present: deserializes `draft.flow` directly with
+ *   ZERO code-to-graph reconstruction (preserving every stable node ID,
+ *   coordinate, explicit wire, unconnected draft block, and custom topology).
+ * - When `draft.flow` is absent (legacy shape-2 automation): performs a
+ *   one-time import from `draft.rules` into explicit nodes (`n1`, `n2`, …)
+ *   and explicit `exec`/`bool`/`data` edges, computes crisp 20px-grid Tidy
+ *   positions, and migrates any legacy `draft.ui.nodes` coordinates.
  */
 import type { PluginCatalog } from '@/lib/api/plugins'
 import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
 import { handleType, scheduleFromTrigger } from './automations'
 import {
   type AggregateOp,
-  actionNodeId,
   type CallNode,
   type ChangeOf,
   type ConditionGroup,
   type ConditionNode,
   type ConditionOperator,
   type ConditionRow,
-  computeTransformOutputType,
-  conditionNodeId,
   createEmptyConditionRow,
+  deserializeFlowGraph,
+  type FlowEdge,
   type FlowGraph,
-  type FlowLane,
   type FlowNode,
   type ForEachNode,
-  finalizeGraph,
   findVariableByAttrs,
   type LogicGateNode,
   type LogicGateOp,
-  logicGateNodeId,
-  loopBodyNodeId,
   type MathOp,
+  makeEdgeId,
+  resolveTransformOutputType,
   type SlotValue,
   type StringOp,
   type TemplateSegment,
   type TransformConfig,
   type TransformNode,
   type TriggerEvent,
-  transformNodeId,
-  triggerNodeId,
   type ValueRef,
-} from './flowGraph'
+  type ValueSourceNode,
+  valueRefCanonicalKey,
+} from './flowCatalog'
+import { computeTidyPositions } from './flowLayout'
 import {
   type RuleActionDraft,
   type RulesDraft,
@@ -219,7 +219,6 @@ function serializePiecesToXml(pieces: readonly XmlPiece[]): string {
 // Token-level structural utilities (respecting strings, parens, and nodes)
 // ---------------------------------------------------------------------------
 
-/** Replaces XML leaf nodes with sentinel tokens `\uE000N\uE001` so standard string splitting never breaks inside node attributes. */
 interface MaskedExpr {
   text: string
   nodes: XmlPiece[]
@@ -286,7 +285,6 @@ function isSingleBalancedParens(text: string): boolean {
   return depth === 0
 }
 
-/** Strips redundant balanced outer parentheses `( ... )`, preserving unit `()`. */
 function stripOuterParens(text: string): string {
   let s = text.trim()
   while (isSingleBalancedParens(s)) {
@@ -295,7 +293,6 @@ function stripOuterParens(text: string): string {
   return s
 }
 
-/** Splits `text` on a top-level delimiter (outside quotes, parens, brackets, braces). */
 function splitTopLevel(text: string, delimiter: string): string[] {
   const parts: string[] = []
   let start = 0
@@ -389,7 +386,6 @@ function decompileSingleEvent(
   const rawXml = serializePiecesToXml(unmaskToPieces(eventText, nodes))
   const s = eventText.trim()
 
-  // Schedule calls: every(...), schedule(...), at(...)
   const callMatch = /^(every|schedule|at)\(([\s\S]*)\)$/.exec(s)
   if (callMatch) {
     const fn = callMatch[1]
@@ -436,7 +432,6 @@ function decompileSingleEvent(
     return { kind: 'expr', xml: rawXml }
   }
 
-  // Value/Column/Field/Key change event: `<value/>[.<col/> | .field | .k1.k2].(changed|added|removed)`
   const evMatch = /^([\s\S]+)\.(changed|added|removed)$/.exec(s)
   if (evMatch) {
     const event = evMatch[2] as 'changed' | 'added' | 'removed'
@@ -494,19 +489,22 @@ export function decompileHeader(xml: string): TriggerEvent[] {
 }
 
 // ---------------------------------------------------------------------------
-// Expression / Pipeline / Boolean Tree / Slot decompilation
+// One-time legacy shape-2 importer internals
 // ---------------------------------------------------------------------------
 
-interface DecompileLaneCtx {
-  laneIndex: number
+interface ImportRuleCtx {
+  ruleIndex: number
+  allocId: () => string
+  legacyIdMap: Map<string, string>
   conditions: ConditionNode[]
-  logicGates: LogicGateNode[]
+  logicGates: Array<{ node: LogicGateNode; inputIds: string[] }>
   transforms: TransformNode[]
   transformByKey: Map<string, string>
   callAliases: Set<string>
   itemName: string
   lambdaItem?: string
   values?: ExpressionValues
+  catalog?: PluginCatalog | null
 }
 
 const AGG_METHODS = new Set<AggregateOp>([
@@ -533,17 +531,17 @@ const STRING_METHODS = new Set<StringOp>(['trim', 'lower', 'upper', 'length'])
 function registerTransform(
   config: TransformConfig,
   key: string,
-  ctx: DecompileLaneCtx,
+  ctx: ImportRuleCtx,
 ): ValueRef {
   const existing = ctx.transformByKey.get(key)
   if (existing) return { kind: 'transform_output', nodeId: existing }
   const idx = ctx.transforms.length
-  const id = transformNodeId(ctx.laneIndex, idx)
+  const id = ctx.allocId()
+  ctx.legacyIdMap.set(`r${ctx.ruleIndex}:tx:${idx}`, id)
   const node: TransformNode = {
     id,
-    laneIndex: ctx.laneIndex,
-    category: 'transform',
-    orderIndex: idx,
+    category: config.kind === 'plugin_query' ? 'plugin' : 'transform',
+    pos: { x: 0, y: 0 },
     kind: 'transform',
     config,
     outputType: { type: 'any' },
@@ -553,16 +551,83 @@ function registerTransform(
   return { kind: 'transform_output', nodeId: id }
 }
 
-/** Tries to parse a direct `ValueRef` (including Stage 3 `#Table.#Col`, `.filter()`, `.<agg>()`, `string_op`, `math`/`clamp`, `date_calc`). */
+function lastTopLevelDot(text: string): number {
+  let paren = 0
+  let brace = 0
+  let bracket = 0
+  let inStr: string | null = null
+  let found = -1
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (inStr) {
+      if (ch === '\\') i += 1
+      else if (ch === inStr) inStr = null
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      inStr = ch
+      continue
+    }
+    if (ch === '(') paren += 1
+    else if (ch === ')') paren -= 1
+    else if (ch === '{') brace += 1
+    else if (ch === '}') brace -= 1
+    else if (ch === '[') bracket += 1
+    else if (ch === ']') bracket -= 1
+    else if (paren === 0 && brace === 0 && bracket === 0 && ch === '.') {
+      found = i
+    }
+  }
+  return found
+}
+
+function splitTrailingMethodCall(
+  text: string,
+): { receiver: string; method: string; argsText: string } | null {
+  if (!text.endsWith(')')) return null
+  let depth = 0
+  let inStr: string | null = null
+  let openParen = -1
+  for (let i = text.length - 1; i >= 0; i -= 1) {
+    const ch = text[i]
+    if (inStr) {
+      if (ch === inStr && text[i - 1] !== '\\') inStr = null
+      continue
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      inStr = ch
+      continue
+    }
+    if (ch === ')') depth += 1
+    else if (ch === '(') {
+      depth -= 1
+      if (depth === 0) {
+        openParen = i
+        break
+      }
+    }
+  }
+  if (openParen <= 0) return null
+  const beforeParen = text.slice(0, openParen)
+  const dot = lastTopLevelDot(beforeParen)
+  if (dot <= 0) return null
+  const method = beforeParen.slice(dot + 1).trim()
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(method)) return null
+  return {
+    receiver: beforeParen.slice(0, dot).trim(),
+    method,
+    argsText: text.slice(openParen + 1, -1),
+  }
+}
+
 function tryParseValueRef(
   rawText: string,
   nodes: readonly XmlPiece[],
-  ctx: DecompileLaneCtx,
+  ctx: ImportRuleCtx,
 ): ValueRef | null {
   const s = stripOuterParens(rawText)
   if (s === 'today' || s === 'now') return { kind: 'clock', which: s }
 
-  // Direct leaf `<value .../>` or `<item .../>`
   const direct = singleNode(s, nodes)
   if (direct?.kind === 'value') {
     const { of, ...cleanAttrs } = direct.attrs
@@ -582,7 +647,6 @@ function tryParseValueRef(
     }
   }
 
-  // Lambda item field: `row.<column id="..."/>`, `row.checked`, or `old(row.<col/>)`
   if (ctx.lambdaItem) {
     const oldLambda = /^old\(([\s\S]+)\)$/.exec(s)
     if (oldLambda) {
@@ -602,7 +666,6 @@ function tryParseValueRef(
     }
   }
 
-  // Plugin call result alias (`res` or `res.field`)
   const callHit =
     /^([A-Za-z_][A-Za-z0-9_]*)(?:\.([A-Za-z_][A-Za-z0-9_]*))?$/.exec(s)
   if (callHit && ctx.callAliases.has(callHit[1])) {
@@ -613,7 +676,6 @@ function tryParseValueRef(
     }
   }
 
-  // Math clamp function call: `clamp(left, min, max)`
   const clampMatch = /^clamp\(([\s\S]+)\)$/.exec(s)
   if (clampMatch) {
     const args = splitTopLevel(clampMatch[1], ',')
@@ -632,7 +694,6 @@ function tryParseValueRef(
     }
   }
 
-  // Date calc: `time.since(<base>)`
   const sinceMatch = /^time\.since\(([\s\S]+)\)$/.exec(s)
   if (sinceMatch) {
     return registerTransform(
@@ -646,11 +707,9 @@ function tryParseValueRef(
     )
   }
 
-  // Postfix method call: `<receiver>.<method>(<args>)`
   const methodSplit = splitTrailingMethodCall(s)
   if (methodSplit) {
     const { receiver, method, argsText } = methodSplit
-    // Unary text transforms: `.trim()`, `.lower()`, `.upper()`, `.length()`
     if (STRING_METHODS.has(method as StringOp) && argsText.trim() === '') {
       return registerTransform(
         {
@@ -662,7 +721,6 @@ function tryParseValueRef(
         ctx,
       )
     }
-    // Unary math: `.round()`, `.floor()`, `.ceil()`, `.abs()`
     if (
       (method === 'round' ||
         method === 'floor' ||
@@ -680,7 +738,6 @@ function tryParseValueRef(
         ctx,
       )
     }
-    // Method-form clamp: `<receiver>.clamp(min, max)`
     if (method === 'clamp') {
       const args = splitTopLevel(argsText, ',')
       if (args.length === 2 && args[0] !== '' && args[1] !== '') {
@@ -697,7 +754,6 @@ function tryParseValueRef(
         )
       }
     }
-    // Date format: `<base>.format("...")`
     if (method === 'format') {
       const fmt = unquoteRhaiString(argsText)
       if (fmt !== null) {
@@ -713,7 +769,6 @@ function tryParseValueRef(
         )
       }
     }
-    // Filter Rows: `<source>.filter(|row| <pred>)`
     if (method === 'filter') {
       const lambda = /^\|\s*([A-Za-z_][A-Za-z0-9_]*)\s*\|\s*([\s\S]+)$/.exec(
         argsText.trim(),
@@ -738,8 +793,6 @@ function tryParseValueRef(
         }
       }
     }
-
-    // Column / List aggregation: `<source>[.<col/> | .field].<op>([arg])` or `<source>.(all|any)(|x| x.<col|field>)`
     if (AGG_METHODS.has(method as AggregateOp)) {
       const op = method as AggregateOp
       if ((op === 'all' || op === 'any') && argsText.trim() !== '') {
@@ -841,7 +894,6 @@ function tryParseValueRef(
     }
   }
 
-  // Dotted page_value: `<value/>.<column id="..."/>`, `<value/>.checked`, `<value/>.k1.k2`
   const dotParts = splitTopLevel(s, '.')
   if (dotParts.length >= 2) {
     const head = singleNode(dotParts[0], nodes)
@@ -877,7 +929,62 @@ function tryParseValueRef(
     }
   }
 
-  // Date arithmetic: `base + amt * time.day | time.hour`, `base - amt * time.day`
+  // Plugin query: `alias.fn(arg0, arg1)` or `alias.fn(arg0, arg1).field`
+  const pqDot = lastTopLevelDot(s)
+  let pqCallText = s
+  let pqField: string | undefined
+  if (pqDot > 0) {
+    const tail = s.slice(pqDot + 1).trim()
+    const head = s.slice(0, pqDot).trim()
+    if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(tail) && head.endsWith(')')) {
+      pqCallText = head
+      pqField = tail
+    }
+  }
+  const pqSplit = splitTrailingMethodCall(pqCallText)
+  if (
+    pqSplit &&
+    /^[A-Za-z_][A-Za-z0-9_]*$/.test(pqSplit.receiver) &&
+    !/^__NODE_\d+__$/.test(pqSplit.receiver) &&
+    pqSplit.receiver !== 'time' &&
+    pqSplit.receiver !== 'math' &&
+    pqSplit.receiver !== 'list' &&
+    pqSplit.receiver !== 'text' &&
+    pqSplit.receiver !== 'date' &&
+    pqSplit.receiver !== ctx.lambdaItem &&
+    pqSplit.receiver !== ctx.itemName &&
+    !ctx.callAliases.has(pqSplit.receiver)
+  ) {
+    const pluginAlias = pqSplit.receiver
+    const functionName = pqSplit.method
+    const catalogMatches = ctx.catalog
+      ? ctx.catalog.plugins.some(
+          (p) =>
+            p.alias === pluginAlias &&
+            p.functions.some(
+              (f) => f.name === functionName && f.kind === 'query',
+            ),
+        )
+      : true
+    if (catalogMatches) {
+      const argTexts =
+        pqSplit.argsText.trim() === ''
+          ? []
+          : splitTopLevel(pqSplit.argsText, ',')
+      return registerTransform(
+        {
+          kind: 'plugin_query',
+          pluginAlias,
+          functionName,
+          args: argTexts.map((a) => parseSlotMasked(a, nodes, ctx)),
+          ...(pqField ? { field: pqField } : {}),
+        },
+        `pq:${s}`,
+        ctx,
+      )
+    }
+  }
+
   const dateArith =
     /^([\s\S]+?)\s*([+-])\s*([\s\S]+?)\s*\*\s*time\.(day|hour)$/.exec(s)
   if (
@@ -907,7 +1014,6 @@ function tryParseValueRef(
     }
   }
 
-  // Binary math: `left + right`, `left - right`, `left * right`, `left / right`
   if (
     !s.includes(';') &&
     !s.startsWith('if ') &&
@@ -946,14 +1052,11 @@ function tryParseValueRef(
   return null
 }
 
-function lastTopLevelDot(text: string): number {
-  let paren = 0
-  let brace = 0
-  let bracket = 0
+function matchingBrace(s: string, openIndex: number): number {
+  let depth = 0
   let inStr: string | null = null
-  let found = -1
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i]
+  for (let i = openIndex; i < s.length; i += 1) {
+    const ch = s[i]
     if (inStr) {
       if (ch === '\\') i += 1
       else if (ch === inStr) inStr = null
@@ -963,119 +1066,19 @@ function lastTopLevelDot(text: string): number {
       inStr = ch
       continue
     }
-    if (ch === '(') paren += 1
-    else if (ch === ')') paren -= 1
-    else if (ch === '{') brace += 1
-    else if (ch === '}') brace -= 1
-    else if (ch === '[') bracket += 1
-    else if (ch === ']') bracket -= 1
-    else if (paren === 0 && brace === 0 && bracket === 0 && ch === '.') {
-      found = i
-    }
-  }
-  return found
-}
-
-function splitTrailingMethodCall(
-  text: string,
-): { receiver: string; method: string; argsText: string } | null {
-  if (!text.endsWith(')')) return null
-  let depth = 0
-  let inStr: string | null = null
-  let openParen = -1
-  for (let i = text.length - 1; i >= 0; i -= 1) {
-    const ch = text[i]
-    if (inStr) {
-      if (ch === inStr && text[i - 1] !== '\\') inStr = null
-      continue
-    }
-    if (ch === '"' || ch === "'" || ch === '`') {
-      inStr = ch
-      continue
-    }
-    if (ch === ')') depth += 1
-    else if (ch === '(') {
+    if (ch === '{') depth += 1
+    else if (ch === '}') {
       depth -= 1
-      if (depth === 0) {
-        openParen = i
-        break
-      }
+      if (depth === 0) return i
     }
   }
-  if (openParen <= 0) return null
-  const beforeParen = text.slice(0, openParen)
-  const dot = lastTopLevelDot(beforeParen)
-  if (dot <= 0) return null
-  const method = beforeParen.slice(dot + 1).trim()
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(method)) return null
-  return {
-    receiver: beforeParen.slice(0, dot).trim(),
-    method,
-    argsText: text.slice(openParen + 1, -1),
-  }
-}
-
-function parseSlotMasked(
-  rawText: string,
-  nodes: readonly XmlPiece[],
-  ctx: DecompileLaneCtx,
-): SlotValue {
-  const s = stripOuterParens(rawText)
-  if (s === '') return { kind: 'empty' }
-  if (s === '()') return { kind: 'clear' }
-  if (s === 'true' || s === 'false') {
-    return { kind: 'literal', valueType: 'boolean', value: s === 'true' }
-  }
-  if (/^-?\d+$/.test(s)) {
-    return {
-      kind: 'literal',
-      valueType: 'integer',
-      value: Number.parseInt(s, 10),
-    }
-  }
-  if (/^-?\d+\.\d+$/.test(s)) {
-    return {
-      kind: 'literal',
-      valueType: 'float',
-      value: Number.parseFloat(s),
-    }
-  }
-  const str = unquoteRhaiString(s)
-  if (str !== null) {
-    return { kind: 'literal', valueType: 'string', value: str }
-  }
-  const dateCall =
-    /^time\.date\(\s*(\d{4})\s*,\s*(\d{1,2})\s*,\s*(\d{1,2})\s*\)$/.exec(s)
-  if (dateCall) {
-    const pad = (n: string) => n.padStart(2, '0')
-    return {
-      kind: 'literal',
-      valueType: 'date',
-      value: `${dateCall[1]}-${pad(dateCall[2])}-${pad(dateCall[3])}`,
-    }
-  }
-  const directNode = singleNode(s, nodes)
-  if (directNode?.kind === 'user') {
-    return { kind: 'literal', valueType: 'user', value: directNode.id }
-  }
-
-  // If / Else conditional value: `if <cond> { <whenTrue> } else { <whenFalse> }`
-  const condVal = parseConditionalValue(s, nodes, ctx)
-  if (condVal) return condVal
-
-  const ref = tryParseValueRef(s, nodes, ctx)
-  if (ref) return { kind: 'ref', ref }
-
-  return {
-    kind: 'expr',
-    xml: serializePiecesToXml(unmaskToPieces(rawText.trim(), nodes)),
-  }
+  return -1
 }
 
 function parseConditionalValue(
   s: string,
   nodes: readonly XmlPiece[],
-  ctx: DecompileLaneCtx,
+  ctx: ImportRuleCtx,
 ): SlotValue | null {
   if (!s.startsWith('if ')) return null
   let paren = 0
@@ -1122,30 +1125,63 @@ function parseConditionalValue(
   }
 }
 
-function matchingBrace(s: string, openIndex: number): number {
-  let depth = 0
-  let inStr: string | null = null
-  for (let i = openIndex; i < s.length; i += 1) {
-    const ch = s[i]
-    if (inStr) {
-      if (ch === '\\') i += 1
-      else if (ch === inStr) inStr = null
-      continue
-    }
-    if (ch === '"' || ch === "'" || ch === '`') {
-      inStr = ch
-      continue
-    }
-    if (ch === '{') depth += 1
-    else if (ch === '}') {
-      depth -= 1
-      if (depth === 0) return i
+function parseSlotMasked(
+  rawText: string,
+  nodes: readonly XmlPiece[],
+  ctx: ImportRuleCtx,
+): SlotValue {
+  const s = stripOuterParens(rawText)
+  if (s === '') return { kind: 'empty' }
+  if (s === '()') return { kind: 'clear' }
+  if (s === 'true' || s === 'false') {
+    return { kind: 'literal', valueType: 'boolean', value: s === 'true' }
+  }
+  if (/^-?\d+$/.test(s)) {
+    return {
+      kind: 'literal',
+      valueType: 'integer',
+      value: Number.parseInt(s, 10),
     }
   }
-  return -1
+  if (/^-?\d+\.\d+$/.test(s)) {
+    return {
+      kind: 'literal',
+      valueType: 'float',
+      value: Number.parseFloat(s),
+    }
+  }
+  const str = unquoteRhaiString(s)
+  if (str !== null) {
+    return { kind: 'literal', valueType: 'string', value: str }
+  }
+  const dateCall =
+    /^time\.date\(\s*(\d{4})\s*,\s*(\d{1,2})\s*,\s*(\d{1,2})\s*\)$/.exec(s)
+  if (dateCall) {
+    const pad = (n: string) => n.padStart(2, '0')
+    return {
+      kind: 'literal',
+      valueType: 'date',
+      value: `${dateCall[1]}-${pad(dateCall[2])}-${pad(dateCall[3])}`,
+    }
+  }
+  const directNode = singleNode(s, nodes)
+  if (directNode?.kind === 'user') {
+    return { kind: 'literal', valueType: 'user', value: directNode.id }
+  }
+
+  const condVal = parseConditionalValue(s, nodes, ctx)
+  if (condVal) return condVal
+
+  const ref = tryParseValueRef(s, nodes, ctx)
+  if (ref) return { kind: 'ref', ref }
+
+  return {
+    kind: 'expr',
+    xml: serializePiecesToXml(unmaskToPieces(rawText.trim(), nodes)),
+  }
 }
 
-function isListOperand(slot: SlotValue, ctx: DecompileLaneCtx): boolean {
+function isListOperand(slot: SlotValue, ctx: ImportRuleCtx): boolean {
   if (slot.kind !== 'ref') return false
   const ref = slot.ref
   if (ref.kind === 'page_value') {
@@ -1186,12 +1222,11 @@ function parseConditionRowMasked(
   rawText: string,
   index: number,
   nodes: readonly XmlPiece[],
-  ctx: DecompileLaneCtx,
+  ctx: ImportRuleCtx,
 ): ConditionRow {
   const s = stripOuterParens(rawText)
   const id = `row-${index}`
 
-  // Multi-statement expressions always remain lossless `expr` rows
   if (splitTopLevel(s, ';').length > 1) {
     return {
       kind: 'expr',
@@ -1200,7 +1235,6 @@ function parseConditionRowMasked(
     }
   }
 
-  // Method predicates: `.is_empty()`, `.is_set()`, `.contains(x)`, `.starts_with(x)`, `.ends_with(x)`
   const method = splitTrailingMethodCall(s)
   if (method) {
     const { receiver, method: name, argsText } = method
@@ -1230,7 +1264,6 @@ function parseConditionRowMasked(
     }
   }
 
-  // Binary comparison operators (longest first so `>=`, `<=`, `==`, `!=` win over `>`, `<`)
   const ops: Array<[string, ConditionOperator]> = [
     ['==', 'eq'],
     ['!=', 'neq'],
@@ -1284,11 +1317,10 @@ function parseConditionRowMasked(
   }
 }
 
-/** Used for `filter_rows` predicates and `If / Else` conditional value slots. */
 function parseConditionGroupMasked(
   rawText: string,
   nodes: readonly XmlPiece[],
-  ctx: DecompileLaneCtx,
+  ctx: ImportRuleCtx,
 ): ConditionGroup {
   const s = stripOuterParens(rawText)
   if (splitTopLevel(s, ';').length > 1) {
@@ -1350,14 +1382,14 @@ function hasTopLevelBinaryOp(text: string): boolean {
   return ops.some((op) => splitTopLevel(text, op).length > 1)
 }
 
-function addConditionNode(row: ConditionRow, ctx: DecompileLaneCtx): string {
+function addConditionNode(row: ConditionRow, ctx: ImportRuleCtx): string {
   const idx = ctx.conditions.length
-  const id = conditionNodeId(ctx.laneIndex, idx)
+  const id = ctx.allocId()
+  ctx.legacyIdMap.set(`r${ctx.ruleIndex}:cond:${idx}`, id)
   ctx.conditions.push({
     id,
-    laneIndex: ctx.laneIndex,
     category: 'condition',
-    orderIndex: idx,
+    pos: { x: 0, y: 0 },
     kind: 'condition',
     row,
   })
@@ -1366,36 +1398,33 @@ function addConditionNode(row: ConditionRow, ctx: DecompileLaneCtx): string {
 
 function addLogicGateNode(
   op: LogicGateOp,
-  inputs: string[],
-  ctx: DecompileLaneCtx,
+  inputIds: string[],
+  ctx: ImportRuleCtx,
 ): string {
   const idx = ctx.logicGates.length
-  const id = logicGateNodeId(ctx.laneIndex, idx)
+  const id = ctx.allocId()
+  ctx.legacyIdMap.set(`r${ctx.ruleIndex}:gate:${idx}`, id)
   ctx.logicGates.push({
-    id,
-    laneIndex: ctx.laneIndex,
-    category: 'logic_gate',
-    orderIndex: idx,
-    kind: 'logic_gate',
-    op,
-    inputs,
+    node: {
+      id,
+      category: 'logic_gate',
+      pos: { x: 0, y: 0 },
+      kind: 'logic_gate',
+      op,
+      inputCount: op === 'not' ? 1 : Math.max(2, inputIds.length),
+    },
+    inputIds,
   })
   return id
 }
 
-/**
- * Recursively parses a boolean condition expression into atomic `ConditionNode`s
- * and explicit `AND`/`OR`/`NOT` `LogicGateNode`s (respecting Rhai precedence:
- * `||` < `&&` < unary `!` < comparison/predicate).
- */
 function parseBoolTreeMasked(
   rawText: string,
   nodes: readonly XmlPiece[],
-  ctx: DecompileLaneCtx,
+  ctx: ImportRuleCtx,
 ): string {
   const s = stripOuterParens(rawText)
 
-  // Multi-statement Rhai blocks stay lossless as a single Expression ConditionNode
   if (splitTopLevel(s, ';').length > 1) {
     return addConditionNode(
       {
@@ -1407,7 +1436,6 @@ function parseBoolTreeMasked(
     )
   }
 
-  // 1. Lowest precedence: top-level `||` -> `OR` gate
   const orParts = splitTopLevel(s, '||')
   if (orParts.length > 1 && orParts.every((p) => p !== '')) {
     const childIds = orParts.map((part) =>
@@ -1416,7 +1444,6 @@ function parseBoolTreeMasked(
     return addLogicGateNode('or', childIds, ctx)
   }
 
-  // 2. Next precedence: top-level `&&` -> `AND` gate
   const andParts = splitTopLevel(s, '&&')
   if (andParts.length > 1 && andParts.every((p) => p !== '')) {
     const childIds = andParts.map((part) =>
@@ -1425,7 +1452,6 @@ function parseBoolTreeMasked(
     return addLogicGateNode('and', childIds, ctx)
   }
 
-  // 3. Prefix unary `!` -> `NOT` gate (only when `!` applies to the entire expression)
   if (s.startsWith('!') && !s.startsWith('!=')) {
     const rest = s.slice(1).trim()
     if (
@@ -1437,16 +1463,15 @@ function parseBoolTreeMasked(
     }
   }
 
-  // 4. Atomic predicate -> single `ConditionNode`
   const row = parseConditionRowMasked(s, 0, nodes, ctx)
   return addConditionNode(row, ctx)
 }
 
-function decompileRuleConditions(
+function importRuleConditions(
   condXmls: readonly string[],
-  ctx: DecompileLaneCtx,
-): void {
-  if (condXmls.length === 0) return
+  ctx: ImportRuleCtx,
+): string[] {
+  if (condXmls.length === 0) return []
 
   const entryRootIds: string[] = []
   for (const xml of condXmls) {
@@ -1463,43 +1488,29 @@ function decompileRuleConditions(
     }
   }
 
+  if (entryRootIds.length === 1) return entryRootIds
+
   // Multiple `rule.if` entries are implicitly ANDed -> materialize ONE explicit top-level `Match All (AND)` gate
-  if (entryRootIds.length > 1) {
-    const flattenedInputs: string[] = []
-    const droppedGateIds = new Set<string>()
-    for (const rootId of entryRootIds) {
-      const gate = ctx.logicGates.find((g) => g.id === rootId)
-      if (gate?.op === 'and') {
-        flattenedInputs.push(...gate.inputs)
-        droppedGateIds.add(gate.id)
-      } else {
-        flattenedInputs.push(rootId)
-      }
-    }
-    if (droppedGateIds.size > 0) {
-      ctx.logicGates = ctx.logicGates.filter((g) => !droppedGateIds.has(g.id))
-      // Compact remaining gate IDs and update any nested references
-      const gateRemap = new Map<string, string>()
-      ctx.logicGates.forEach((g, idx) => {
-        const nextId = logicGateNodeId(ctx.laneIndex, idx)
-        gateRemap.set(g.id, nextId)
-        g.id = nextId
-        g.orderIndex = idx
-      })
-      for (const g of ctx.logicGates) {
-        g.inputs = g.inputs.map((id) => gateRemap.get(id) ?? id)
-      }
-      const remappedInputs = flattenedInputs.map(
-        (id) => gateRemap.get(id) ?? id,
-      )
-      addLogicGateNode('and', remappedInputs, ctx)
+  const flattenedInputs: string[] = []
+  const droppedGateIds = new Set<string>()
+  for (const rootId of entryRootIds) {
+    const gate = ctx.logicGates.find((g) => g.node.id === rootId)
+    if (gate?.node.op === 'and') {
+      flattenedInputs.push(...gate.inputIds)
+      droppedGateIds.add(gate.node.id)
     } else {
-      addLogicGateNode('and', flattenedInputs, ctx)
+      flattenedInputs.push(rootId)
     }
   }
+  if (droppedGateIds.size > 0) {
+    ctx.logicGates = ctx.logicGates.filter(
+      (g) => !droppedGateIds.has(g.node.id),
+    )
+  }
+  return [addLogicGateNode('and', flattenedInputs, ctx)]
 }
 
-function decompileSlotXml(xml: string, ctx: DecompileLaneCtx): SlotValue {
+function decompileSlotXml(xml: string, ctx: ImportRuleCtx): SlotValue {
   const parsed = parseExpressionXml(xml)
   if (parsed.kind === 'empty') return { kind: 'empty' }
   if (parsed.kind === 'invalid') return { kind: 'expr', xml }
@@ -1540,13 +1551,11 @@ function decompileSlotXml(xml: string, ctx: DecompileLaneCtx): SlotValue {
   return parseSlotMasked(masked.text, masked.nodes, ctx)
 }
 
-function decompileCallAction(
+function importCallAction(
   action: Extract<RuleActionDraft, { kind: 'call' }>,
   id: string,
-  laneIndex: number,
-  orderIndex: number,
   parentLoopId: string | undefined,
-  ctx: DecompileLaneCtx,
+  ctx: ImportRuleCtx,
 ): CallNode {
   const parsed = parseExpressionXml(action.value)
   if (parsed.kind === 'code') {
@@ -1559,10 +1568,9 @@ function decompileCallAction(
       const argTexts = call[3].trim() === '' ? [] : splitTopLevel(call[3], ',')
       return {
         id,
-        laneIndex,
         category: 'plugin',
-        parentLoopId,
-        orderIndex,
+        pos: { x: 0, y: 0 },
+        ...(parentLoopId ? { parentLoopId } : {}),
         kind: 'call',
         pluginAlias: call[1],
         functionName: call[2],
@@ -1573,10 +1581,9 @@ function decompileCallAction(
   }
   return {
     id,
-    laneIndex,
     category: 'plugin',
-    parentLoopId,
-    orderIndex,
+    pos: { x: 0, y: 0 },
+    ...(parentLoopId ? { parentLoopId } : {}),
     kind: 'call',
     pluginAlias: '',
     functionName: '',
@@ -1586,7 +1593,6 @@ function decompileCallAction(
   }
 }
 
-/** Canonical identity key of a `value_change` trigger event's target value (ignoring `of`). */
 function triggerEventValueKey(ev: TriggerEvent): string | null {
   if (ev.kind !== 'value_change') return null
   const entries = Object.entries(ev.attrs)
@@ -1596,22 +1602,48 @@ function triggerEventValueKey(ev: TriggerEvent): string | null {
   return entries.map(([k, v]) => `${k}=${v}`).join('&')
 }
 
+function legacyValueSourceId(
+  ruleIndex: number,
+  ref: ValueRef,
+  parentLoopId?: string,
+): string {
+  const raw = valueRefCanonicalKey(ref)
+  let hash = 0x811c9dc5
+  for (let i = 0; i < raw.length; i += 1) {
+    hash ^= raw.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  const hex = (hash >>> 0).toString(36)
+  return parentLoopId
+    ? `${parentLoopId}:val:${hex}`
+    : `r${ruleIndex}:val:${hex}`
+}
+
 /**
- * Decompiles a shape-2 `RulesDraft` into an interactive visual Flow Data-Graph v2:
- * - Keeps multi-event `value_change` headers watching the SAME value on ONE exclusive
- *   `TriggerNode` (preserving Rust `Header::scope`), while splitting distinct values or
- *   schedules/expressions into converging `TriggerNode` blocks.
- * - Reconstructs atomic `ConditionNode`s and `AND`/`OR`/`NOT` `LogicGateNode` trees.
- * - Extracts chained `TransformNode`s (`filter_rows`, `column_aggregate`, `math`/`clamp`, `date_calc`, `string_op`).
- * - Auto-materializes deduplicated left-side `ValueSourceNode` blocks and typed wires via `finalizeGraph`.
- * - Restores persisted manual `ui.nodes` coordinates across reload.
+ * Hydrates a `RulesDraft` into an interactive Graph-First `FlowGraph`
+ * (`DR-0077`, `FR-AUTO-237`):
+ * - If `draft.flow` is present: deserializes it directly (zero decompilation!).
+ * - Otherwise: performs a one-time legacy import from `draft.rules` into
+ *   explicit nodes (`n1`, `n2`, …) + explicit edges + 20px-grid Tidy layout.
  */
-export function decompileRulesToFlow(
+export function hydrateFlowGraph(
   draft: RulesDraft,
   values?: ExpressionValues,
   watches: readonly string[] = [],
   catalog?: PluginCatalog | null,
 ): FlowGraph {
+  if (draft.flow) {
+    return deserializeFlowGraph(
+      draft.flow,
+      draft.id,
+      draft.name,
+      draft.enabled,
+      watches,
+      values,
+      catalog,
+    )
+  }
+
   const isFormula =
     draft.rules.length === 1 &&
     draft.rules[0].on.trim() === '' &&
@@ -1619,37 +1651,77 @@ export function decompileRulesToFlow(
     draft.rules[0].actions.length > 0 &&
     draft.rules[0].actions.every((a) => a.kind === 'set')
 
+  let nextNum = 1
+  const allocId = (): string => {
+    const id = `n${nextNum}`
+    nextNum += 1
+    return id
+  }
+
   const nodes: Record<string, FlowNode> = {}
-  const lanes: FlowLane[] = []
+  const edges: FlowEdge[] = []
+  const legacyIdMap = new Map<string, string>()
 
-  draft.rules.forEach((rule, laneIndex) => {
-    const laneFormula = isFormula && laneIndex === 0
-    const triggerNodeIds: string[] = []
+  const pushEdge = (
+    kind: FlowEdge['kind'],
+    fromNodeId: string,
+    fromPortId: string,
+    toNodeId: string,
+    toPortId: string,
+  ): void => {
+    if (
+      edges.some(
+        (e) =>
+          e.kind === kind &&
+          e.fromNodeId === fromNodeId &&
+          e.fromPortId === fromPortId &&
+          e.toNodeId === toNodeId &&
+          e.toPortId === toPortId,
+      )
+    ) {
+      return
+    }
+    edges.push({
+      id: makeEdgeId(kind, fromNodeId, fromPortId, toNodeId, toPortId, edges),
+      kind,
+      fromNodeId,
+      fromPortId,
+      toNodeId,
+      toPortId,
+    })
+  }
 
-    if (laneFormula) {
-      const tId = triggerNodeId(laneIndex)
+  const rulesToImport =
+    draft.rules.length > 0 ? draft.rules : [{ on: '', if: [], actions: [] }]
+
+  rulesToImport.forEach((rule, ruleIndex) => {
+    const ruleIsFormula = isFormula && ruleIndex === 0
+    const triggerIds: string[] = []
+
+    if (ruleIsFormula) {
+      const tId = allocId()
+      legacyIdMap.set(`r${ruleIndex}:trigger`, tId)
       nodes[tId] = {
         id: tId,
-        laneIndex,
         category: 'formula',
-        orderIndex: 0,
+        pos: { x: 0, y: 0 },
         kind: 'formula_source',
         watches: [...watches],
       }
-      triggerNodeIds.push(tId)
+      triggerIds.push(tId)
     } else {
       const events = decompileHeader(rule.on)
       if (events.length <= 1) {
-        const tId = triggerNodeId(laneIndex, 0)
+        const tId = allocId()
+        legacyIdMap.set(`r${ruleIndex}:trigger`, tId)
         nodes[tId] = {
           id: tId,
-          laneIndex,
           category: 'trigger',
-          orderIndex: 0,
+          pos: { x: 0, y: 0 },
           kind: 'trigger',
           events,
         }
-        triggerNodeIds.push(tId)
+        triggerIds.push(tId)
       } else {
         const groups: TriggerEvent[][] = []
         const byValueKey = new Map<string, TriggerEvent[]>()
@@ -1669,22 +1741,29 @@ export function decompileRulesToFlow(
           }
         }
         groups.forEach((groupEvents, trigIdx) => {
-          const tId = triggerNodeId(laneIndex, trigIdx)
+          const tId = allocId()
+          legacyIdMap.set(
+            trigIdx === 0
+              ? `r${ruleIndex}:trigger`
+              : `r${ruleIndex}:trigger:${trigIdx}`,
+            tId,
+          )
           nodes[tId] = {
             id: tId,
-            laneIndex,
             category: 'trigger',
-            orderIndex: trigIdx,
+            pos: { x: 0, y: 0 },
             kind: 'trigger',
             events: groupEvents,
           }
-          triggerNodeIds.push(tId)
+          triggerIds.push(tId)
         })
       }
     }
 
-    const ctx: DecompileLaneCtx = {
-      laneIndex,
+    const ctx: ImportRuleCtx = {
+      ruleIndex,
+      allocId,
+      legacyIdMap,
       conditions: [],
       logicGates: [],
       transforms: [],
@@ -1692,131 +1771,289 @@ export function decompileRulesToFlow(
       callAliases: new Set(),
       itemName: 'item',
       values,
+      catalog,
     }
 
-    decompileRuleConditions(rule.if, ctx)
+    const boolRootIds = importRuleConditions(rule.if, ctx)
 
-    const conditionNodeIds = ctx.conditions.map((c) => {
-      nodes[c.id] = c
-      return c.id
-    })
-    const logicGateNodeIds = ctx.logicGates.map((g) => {
-      nodes[g.id] = g
-      return g.id
-    })
+    for (const c of ctx.conditions) nodes[c.id] = c
+    for (const g of ctx.logicGates) {
+      nodes[g.node.id] = g.node
+      g.inputIds.forEach((childId, idx) => {
+        pushEdge('bool', childId, 'out', g.node.id, `in:${idx}`)
+      })
+    }
 
-    const actionNodeIds: string[] = rule.actions.map((action, actIndex) => {
-      const aId = actionNodeId(laneIndex, actIndex)
+    const callIdByAlias = new Map<string, string>()
+    const actionIds: string[] = []
+    const loopBodyIds: string[] = []
+
+    rule.actions.forEach((action, actIndex) => {
+      const aId = allocId()
+      legacyIdMap.set(`r${ruleIndex}:act:${actIndex}`, aId)
       if (action.kind === 'for_each') {
         const listSlot = decompileSlotXml(action.list, ctx)
-        const loopCtx: DecompileLaneCtx = {
+        const loopCtx: ImportRuleCtx = {
           ...ctx,
           itemName: action.item || 'item',
         }
-        const bodyNodeIds: string[] = action.actions.map((inner, bodyIndex) => {
-          const bId = loopBodyNodeId(laneIndex, actIndex, bodyIndex)
+        const bodyNodeIds: string[] = []
+        action.actions.forEach((inner, bodyIndex) => {
+          const bId = allocId()
+          legacyIdMap.set(
+            `r${ruleIndex}:act:${actIndex}:body:${bodyIndex}`,
+            bId,
+          )
           if (inner.kind === 'call') {
-            const cn = decompileCallAction(
-              inner,
-              bId,
-              laneIndex,
-              bodyIndex,
-              aId,
-              loopCtx,
-            )
-            if (cn.as.trim()) loopCtx.callAliases.add(cn.as.trim())
+            const cn = importCallAction(inner, bId, aId, loopCtx)
+            if (cn.as.trim()) {
+              loopCtx.callAliases.add(cn.as.trim())
+              callIdByAlias.set(cn.as.trim(), bId)
+            }
             nodes[bId] = cn
+            bodyNodeIds.push(bId)
+            loopBodyIds.push(bId)
           } else if (inner.kind === 'set' || inner.kind === 'append') {
             nodes[bId] = {
               id: bId,
-              laneIndex,
               category: 'action',
+              pos: { x: 0, y: 0 },
               parentLoopId: aId,
-              orderIndex: bodyIndex,
               kind: inner.kind,
               target: inner.target,
               value: decompileSlotXml(inner.value, loopCtx),
             }
+            bodyNodeIds.push(bId)
+            loopBodyIds.push(bId)
           }
-          return bId
         })
         const loopNode: ForEachNode = {
           id: aId,
-          laneIndex,
           category: 'for_each',
-          orderIndex: actIndex,
+          pos: { x: 0, y: 0 },
           kind: 'for_each',
           list: listSlot,
           item: action.item || 'item',
           bodyNodeIds,
         }
         nodes[aId] = loopNode
-        return aId
+        for (let i = 0; i < bodyNodeIds.length - 1; i += 1) {
+          pushEdge('exec', bodyNodeIds[i], 'exec', bodyNodeIds[i + 1], 'exec')
+        }
+        actionIds.push(aId)
+        return
       }
       if (action.kind === 'call') {
-        const cn = decompileCallAction(
-          action,
-          aId,
-          laneIndex,
-          actIndex,
-          undefined,
-          ctx,
-        )
-        if (cn.as.trim()) ctx.callAliases.add(cn.as.trim())
+        const cn = importCallAction(action, aId, undefined, ctx)
+        if (cn.as.trim()) {
+          ctx.callAliases.add(cn.as.trim())
+          callIdByAlias.set(cn.as.trim(), aId)
+        }
         nodes[aId] = cn
-        return aId
+        actionIds.push(aId)
+        return
       }
       nodes[aId] = {
         id: aId,
-        laneIndex,
         category: 'action',
-        orderIndex: actIndex,
+        pos: { x: 0, y: 0 },
         kind: action.kind,
         target: action.target,
         value: decompileSlotXml(action.value, ctx),
       }
-      return aId
+      actionIds.push(aId)
     })
 
-    const transformNodeIds = ctx.transforms.map((tx) => {
-      nodes[tx.id] = tx
-      return tx.id
-    })
+    for (const tx of ctx.transforms) nodes[tx.id] = tx
 
-    lanes.push({
-      index: laneIndex,
-      isFormula: laneFormula,
-      triggerNodeId: triggerNodeIds[0] ?? triggerNodeId(laneIndex, 0),
-      triggerNodeIds,
-      valueSourceNodeIds: [],
-      conditionNodeIds,
-      logicGateNodeIds,
-      transformNodeIds,
-      actionNodeIds,
-      scope: null,
-      hasSchedule: false,
-      hasPluginCall: false,
-    })
+    // Explicit `exec` edges: Trigger(s) -> Action 0 -> Action 1 -> ...
+    if (actionIds.length > 0) {
+      const firstAct = actionIds[0]
+      for (const tid of triggerIds) {
+        pushEdge('exec', tid, 'exec', firstAct, 'exec')
+      }
+      for (let i = 0; i < actionIds.length - 1; i += 1) {
+        pushEdge('exec', actionIds[i], 'exec', actionIds[i + 1], 'exec')
+      }
+      // Explicit `bool` guard edges: root(s) -> Action 0 `gate`
+      for (const rootId of boolRootIds) {
+        pushEdge('bool', rootId, 'out', firstAct, 'gate')
+      }
+    }
+
+    // Materialize deduplicated `ValueSourceNode`s and explicit `data` edges for direct ports
+    const valNodeByScopeKey = new Map<string, string>()
+    const ensureValueSource = (
+      ref: ValueRef,
+      consumerLoopId?: string,
+    ): string => {
+      const canonical = valueRefCanonicalKey(ref)
+      const loopScope = ref.kind === 'item_field' ? consumerLoopId : undefined
+      const key = `${loopScope ?? ''}::${canonical}`
+      const existing = valNodeByScopeKey.get(key)
+      if (existing) return existing
+      const id = allocId()
+      const legacyLoopKey = loopScope
+        ? [...legacyIdMap.entries()].find(([, v]) => v === loopScope)?.[0]
+        : undefined
+      legacyIdMap.set(legacyValueSourceId(ruleIndex, ref, legacyLoopKey), id)
+      const valNode: ValueSourceNode = {
+        id,
+        category: 'value_source',
+        pos: { x: 0, y: 0 },
+        ...(loopScope ? { parentLoopId: loopScope } : {}),
+        kind: 'value_source',
+        ref,
+      }
+      nodes[id] = valNode
+      valNodeByScopeKey.set(key, id)
+      return id
+    }
+
+    const wireRefToPort = (
+      ref: ValueRef,
+      consumerId: string,
+      portId: string,
+      consumerLoopId?: string,
+    ): boolean => {
+      if (ref.kind === 'transform_output') {
+        if (!nodes[ref.nodeId] || ref.nodeId === consumerId) return false
+        pushEdge('data', ref.nodeId, 'out', consumerId, portId)
+        return true
+      }
+      if (ref.kind === 'call_result' && !ref.field) {
+        const callId = callIdByAlias.get(ref.alias.trim())
+        if (callId && callId !== consumerId) {
+          pushEdge('data', callId, 'result', consumerId, portId)
+          return true
+        }
+      }
+      const valId = ensureValueSource(ref, consumerLoopId)
+      pushEdge('data', valId, 'out', consumerId, portId)
+      return true
+    }
+
+    const wireSlotPort = (
+      slot: SlotValue | undefined,
+      consumerId: string,
+      portId: string,
+      consumerLoopId?: string,
+    ): SlotValue => {
+      if (!slot) return { kind: 'empty' }
+      if (slot.kind === 'ref') {
+        if (wireRefToPort(slot.ref, consumerId, portId, consumerLoopId)) {
+          return { kind: 'empty' }
+        }
+      }
+      return slot
+    }
+
+    const consumerIds = [
+      ...ctx.conditions.map((c) => c.id),
+      ...ctx.transforms.map((t) => t.id),
+      ...actionIds,
+      ...loopBodyIds,
+    ]
+    for (const cid of consumerIds) {
+      const node = nodes[cid]
+      if (!node) continue
+      switch (node.kind) {
+        case 'condition':
+          if (node.row.kind === 'compare') {
+            node.row = {
+              ...node.row,
+              left: wireSlotPort(node.row.left, node.id, 'left'),
+              right: wireSlotPort(node.row.right, node.id, 'right'),
+            }
+          }
+          break
+        case 'transform': {
+          const cfg = node.config
+          if (cfg.kind === 'filter_rows' && cfg.source) {
+            if (wireRefToPort(cfg.source, node.id, 'source')) {
+              node.config = { ...cfg, source: null }
+            }
+          } else if (cfg.kind === 'column_aggregate' && cfg.source) {
+            if (wireRefToPort(cfg.source, node.id, 'source')) {
+              node.config = { ...cfg, source: null }
+            }
+          } else if (cfg.kind === 'math') {
+            node.config = {
+              ...cfg,
+              left: wireSlotPort(cfg.left, node.id, 'left'),
+              ...(cfg.right !== undefined
+                ? { right: wireSlotPort(cfg.right, node.id, 'right') }
+                : {}),
+              ...(cfg.min !== undefined
+                ? { min: wireSlotPort(cfg.min, node.id, 'min') }
+                : {}),
+              ...(cfg.max !== undefined
+                ? { max: wireSlotPort(cfg.max, node.id, 'max') }
+                : {}),
+            }
+          } else if (cfg.kind === 'date_calc') {
+            node.config = {
+              ...cfg,
+              base: wireSlotPort(cfg.base, node.id, 'base'),
+              ...(cfg.amount !== undefined
+                ? { amount: wireSlotPort(cfg.amount, node.id, 'amount') }
+                : {}),
+            }
+          } else if (cfg.kind === 'string_op') {
+            node.config = {
+              ...cfg,
+              input: wireSlotPort(cfg.input, node.id, 'input'),
+            }
+          } else if (cfg.kind === 'plugin_query') {
+            node.config = {
+              ...cfg,
+              args: cfg.args.map((arg, idx) =>
+                wireSlotPort(arg, node.id, `arg:${idx}`),
+              ),
+            }
+          }
+          break
+        }
+        case 'for_each':
+          node.list = wireSlotPort(node.list, node.id, 'list')
+          break
+        case 'set':
+        case 'append':
+          node.value = wireSlotPort(
+            node.value,
+            node.id,
+            'value',
+            node.parentLoopId,
+          )
+          break
+        case 'call':
+          node.args = node.args.map((arg, idx) =>
+            wireSlotPort(arg, node.id, `arg:${idx}`, node.parentLoopId),
+          )
+          break
+        default:
+          break
+      }
+    }
   })
 
-  const baseGraph: FlowGraph = {
+  const imported: FlowGraph = {
     id: draft.id,
     name: draft.name,
     enabled: draft.enabled,
     mode: isFormula ? 'formula' : 'rules',
-    lanes,
+    nextId: Math.max(2, nextNum),
     nodes,
-    edges: [],
-    ui: sanitizeFlowUi(draft.ui) ?? { nodes: {} },
+    edges,
   }
 
-  // Hydrate exact output types for all extracted transforms before edge materialization.
-  if (values) {
-    for (const node of Object.values(baseGraph.nodes)) {
+  // Hydrate transform output types before Tidy positioning
+  if (values || catalog) {
+    for (const node of Object.values(imported.nodes)) {
       if (node.kind === 'transform') {
-        node.outputType = computeTransformOutputType(
-          node.config,
-          baseGraph,
+        node.outputType = resolveTransformOutputType(
+          node,
+          imported,
           values,
           catalog,
         )
@@ -1824,5 +2061,22 @@ export function decompileRulesToFlow(
     }
   }
 
-  return finalizeGraph(baseGraph, values, catalog)
+  // Assign crisp 20px-grid Tidy positions, then apply any legacy `draft.ui.nodes` overrides
+  const tidy = computeTidyPositions(imported, values, catalog)
+  for (const [id, pos] of Object.entries(tidy)) {
+    if (imported.nodes[id]) imported.nodes[id].pos = pos
+  }
+
+  const legacyUi = sanitizeFlowUi(draft.ui)
+  if (legacyUi) {
+    for (const [legacyKey, pos] of Object.entries(legacyUi.nodes)) {
+      const mappedId = legacyIdMap.get(legacyKey) ?? legacyKey
+      const target = imported.nodes[mappedId]
+      if (target && !target.parentLoopId) {
+        target.pos = { x: pos.x, y: pos.y }
+      }
+    }
+  }
+
+  return imported
 }

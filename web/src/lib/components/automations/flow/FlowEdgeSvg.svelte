@@ -34,6 +34,7 @@
   export interface FlowDraftWire {
     d: string
     kind: PortKind
+    valueTypeName?: string
     incompatible?: boolean
     feedback?: { x: number; y: number; text: string }
   }
@@ -65,6 +66,56 @@
     return edge.fromId === highlightedNodeId || edge.toId === highlightedNodeId
   }
 
+  type DataColorBucket =
+    | 'text'
+    | 'number'
+    | 'boolean'
+    | 'time'
+    | 'list'
+    | 'object'
+    | 'default'
+
+  const DATA_MARKERS: ReadonlyArray<{ bucket: DataColorBucket; colorVar: string }> = [
+    { bucket: 'text', colorVar: '--flow-type-text' },
+    { bucket: 'number', colorVar: '--flow-type-number' },
+    { bucket: 'boolean', colorVar: '--flow-type-boolean' },
+    { bucket: 'time', colorVar: '--flow-type-time' },
+    { bucket: 'list', colorVar: '--flow-type-list' },
+    { bucket: 'object', colorVar: '--flow-type-object' },
+    { bucket: 'default', colorVar: '--flow-type-default' },
+  ]
+
+  function dataTypeBucket(typeName?: string): DataColorBucket {
+    switch (typeName) {
+      case 'string':
+      case 'url':
+        return 'text'
+      case 'integer':
+      case 'float':
+        return 'number'
+      case 'boolean':
+        return 'boolean'
+      case 'time':
+      case 'duration':
+        return 'time'
+      case 'list':
+        return 'list'
+      case 'record':
+      case 'dict':
+      case 'reference':
+      case 'user':
+      case 'coordinates':
+      case 'color':
+        return 'object'
+      default:
+        return 'default'
+    }
+  }
+
+  function dataColorVar(typeName?: string): string {
+    return `var(--flow-type-${dataTypeBucket(typeName)})`
+  }
+
   function markerFor(edge: FlowEdgeRenderItem, active: boolean): string {
     if (edge.kind === 'exec') {
       return `url(#${uid}-${active ? 'arrow-active' : 'arrow'})`
@@ -72,7 +123,7 @@
     if (edge.kind === 'bool') {
       return `url(#${uid}-${active ? 'arrow-bool-active' : 'arrow-bool'})`
     }
-    return `url(#${uid}-${active ? 'arrow-data-active' : 'arrow-data'})`
+    return `url(#${uid}-arrow-data-${dataTypeBucket(edge.valueTypeName)})`
   }
 </script>
 
@@ -127,30 +178,20 @@
     >
       <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--flow-edge-bool-active)" />
     </marker>
-    <marker
-      id={`${uid}-arrow-data`}
-      viewBox="0 0 16 10"
-      refX="15"
-      refY="5"
-      markerWidth="16"
-      markerHeight="10"
-      markerUnits="userSpaceOnUse"
-      orient="auto"
-    >
-      <path d="M 1.5 2 L 9 5 L 1.5 8 z" fill="var(--flow-edge-data)" />
-    </marker>
-    <marker
-      id={`${uid}-arrow-data-active`}
-      viewBox="0 0 16 10"
-      refX="15"
-      refY="5"
-      markerWidth="16"
-      markerHeight="10"
-      markerUnits="userSpaceOnUse"
-      orient="auto"
-    >
-      <path d="M 1.5 2 L 9 5 L 1.5 8 z" fill="var(--flow-edge-data-active)" />
-    </marker>
+    {#each DATA_MARKERS as item (item.bucket)}
+      <marker
+        id={`${uid}-arrow-data-${item.bucket}`}
+        viewBox="0 0 16 10"
+        refX="15"
+        refY="5"
+        markerWidth="16"
+        markerHeight="10"
+        markerUnits="userSpaceOnUse"
+        orient="auto"
+      >
+        <path d="M 1.5 2 L 9 5 L 1.5 8 z" fill={`var(${item.colorVar})`} />
+      </marker>
+    {/each}
   </defs>
 
   {#each edges as edge (edge.id)}
@@ -181,8 +222,10 @@
       />
       {#if edge.kind === 'data' && edge.label && active}
         {@const pillW = Math.max(46, edge.label.length * 7 + 16)}
+        {@const edgeColor = dataColorVar(edge.valueTypeName)}
         <rect
           class="flow-edge-type-bg"
+          style:--edge-data-color={edgeColor}
           x={edge.midX - pillW / 2}
           y={edge.midY - 30}
           width={pillW}
@@ -191,6 +234,7 @@
         />
         <text
           class="flow-edge-type-pill"
+          style:--edge-data-color={edgeColor}
           x={edge.midX}
           y={edge.midY - 16}
           text-anchor="middle"
@@ -208,6 +252,7 @@
       class:flow-edge-bool={draftWire.kind === 'bool'}
       class:flow-edge-data={draftWire.kind === 'data'}
       class:incompatible={Boolean(draftWire.incompatible)}
+      data-value-type={draftWire.valueTypeName ?? ''}
       d={draftWire.d}
     />
   {/if}
@@ -254,8 +299,9 @@
       <button
         type="button"
         class="flow-edge-disconnect-btn"
+        class:offset-from-insert={edge.insertable}
         data-disconnect-edge-id={edge.id}
-        style:left={`${edge.midX + (edge.insertable ? 24 : 0)}px`}
+        style:left={`${edge.midX}px`}
         style:top={`${edge.midY}px`}
         aria-label={edge.disconnectAriaLabel ?? 'Disconnect wire'}
         title={edge.disconnectAriaLabel ?? 'Disconnect wire'}
