@@ -545,11 +545,9 @@ function compileTransformNodeInner(
         const m = /^arg:(\d+)$/.exec(e.toPortId)
         if (m) maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
       }
-      const argCount = Math.max(
-        config.args.length,
-        fn?.params.length ?? 0,
-        maxWiredArg + 1,
-      )
+      const argCount = fn
+        ? fn.params.length
+        : Math.max(config.args.length, maxWiredArg + 1)
       const renderedArgs: string[] = []
       for (let i = 0; i < argCount; i += 1) {
         const slot = portSlot(`arg:${i}`, config.args[i])
@@ -799,7 +797,9 @@ function compileActionNode(
   node: FlowNode,
   graph: FlowGraph,
   catalog?: PluginCatalog | null,
+  visited: ReadonlySet<string> = new Set(),
 ): RuleActionDraft | null {
+  if (visited.has(node.id)) return null
   switch (node.kind) {
     case 'set':
     case 'append': {
@@ -812,11 +812,14 @@ function compileActionNode(
     }
     case 'for_each': {
       const loop = node as ForEachNode
+      const nextVisited = new Set(visited)
+      nextVisited.add(loop.id)
       const listSlot = effectivePortSlot(graph, loop.id, 'list', loop.list)
       const actions = loop.bodyNodeIds
+        .filter((bid) => bid !== loop.id && !nextVisited.has(bid))
         .map((bid) => graph.nodes[bid])
-        .filter((n): n is FlowNode => Boolean(n))
-        .map((n) => compileActionNode(n, graph, catalog))
+        .filter((n): n is FlowNode => Boolean(n && n.kind !== 'for_each'))
+        .map((n) => compileActionNode(n, graph, catalog, nextVisited))
         .filter((a): a is RuleActionDraft => a !== null)
       return {
         kind: 'for_each',
@@ -841,16 +844,18 @@ function compileActionNode(
         const m = /^arg:(\d+)$/.exec(e.toPortId)
         if (m) maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
       }
-      const argCount = Math.max(
-        call.args.length,
-        fn?.params.length ?? 0,
-        maxWiredArg + 1,
-      )
+      const argCount = fn
+        ? fn.params.length
+        : Math.max(call.args.length, maxWiredArg + 1)
       const ctx: CompileCtx = { graph, visited: new Set(), catalog }
       const renderedArgs: string[] = []
       for (let i = 0; i < argCount; i += 1) {
         const slot = effectivePortSlot(graph, call.id, `arg:${i}`, call.args[i])
-        renderedArgs.push(compileSlotInner(slot, ctx))
+        const compiled = compileSlotInner(slot, ctx)
+        if (!compiled) {
+          return { kind: 'call', value: '', as: call.as }
+        }
+        renderedArgs.push(compiled)
       }
       const xml = wrapCodeXml(
         `${escapeXmlText(call.pluginAlias)}.${escapeXmlText(call.functionName)}(${renderedArgs.join(', ')})`,
@@ -1011,6 +1016,7 @@ function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
       for (const g of ownGuards) {
         if (!mergedGuards.includes(g)) mergedGuards.push(g)
       }
+      mergedGuards.sort(compareNodeIds)
       const guardKey = mergedGuards.join(',')
       const stateKey = `${actionId}::${guardKey}`
       if (visitedStates.has(stateKey)) return
@@ -1053,7 +1059,8 @@ function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
   const merged: CompiledBucket[] = []
   const bySignature = new Map<string, CompiledBucket>()
   for (const bucket of perTriggerBuckets) {
-    const sig = `${bucket.guardRootIds.join(',')}==>${bucket.actionIds.join(',')}`
+    const sortedGuards = [...bucket.guardRootIds].sort(compareNodeIds)
+    const sig = `${sortedGuards.join(',')}==>${bucket.actionIds.join(',')}`
     const existing = bySignature.get(sig)
     if (existing) {
       for (const tid of bucket.triggerIds) {

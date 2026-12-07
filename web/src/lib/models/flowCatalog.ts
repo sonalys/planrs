@@ -2360,6 +2360,7 @@ export function valueRefLabel(
   ref: ValueRef | null | undefined,
   values?: ExpressionValues,
   graph?: FlowGraph,
+  visited: ReadonlySet<string> = new Set(),
 ): string {
   if (!ref) return 'Pick data…'
   switch (ref.kind) {
@@ -2391,10 +2392,15 @@ export function valueRefLabel(
     case 'call_result':
       return ref.field ? `${ref.alias}.${ref.field}` : ref.alias
     case 'transform_output': {
+      if (visited.has(ref.nodeId)) return 'Transform'
       const tx = graph?.nodes[ref.nodeId]
-      return tx?.kind === 'transform'
-        ? tx.label?.trim() || transformDefaultLabel(tx, values, graph)
-        : 'Transform'
+      if (tx?.kind !== 'transform') return 'Transform'
+      const nextVisited = new Set(visited)
+      nextVisited.add(ref.nodeId)
+      return (
+        tx.label?.trim() ||
+        transformDefaultLabel(tx, values, graph, nextVisited)
+      )
     }
   }
 }
@@ -2423,16 +2429,20 @@ export function transformDefaultLabel(
   node: TransformNode,
   values?: ExpressionValues,
   graph?: FlowGraph,
+  visited: ReadonlySet<string> = new Set(),
 ): string {
   const cfg = node.config
+  const nextVisited = visited.has(node.id)
+    ? visited
+    : new Set([...visited, node.id])
   if (cfg.kind === 'filter_rows') {
     const src = graph ? effectiveTransformSource(graph, node) : cfg.source
-    return `Filter ${valueRefLabel(src, values, graph)}`
+    return `Filter ${valueRefLabel(src, values, graph, nextVisited)}`
   }
   if (cfg.kind === 'column_aggregate') {
     const op = aggregateOpSpec(cfg.op).label
     const src = graph ? effectiveTransformSource(graph, node) : cfg.source
-    const srcText = valueRefLabel(src, values, graph)
+    const srcText = valueRefLabel(src, values, graph, nextVisited)
     if (cfg.column) {
       const col =
         values?.columns.find((c) => c.attrs.id === cfg.column)?.name ?? 'column'
@@ -2720,13 +2730,36 @@ export function deserializeFlowGraph(
     if (Number.isFinite(num) && num > maxId) maxId = num
   }
 
-  // Ensure every `parentLoopId` and `bodyNodeIds` references an existing node
+  // Ensure every `parentLoopId` references a top-level `for_each` and `bodyNodeIds`
+  // contains only deduplicated non-loop direct children owned by that loop (prevents cycles).
   for (const node of Object.values(nodes)) {
-    if (node.parentLoopId && !nodes[node.parentLoopId]) {
-      delete node.parentLoopId
+    if (node.parentLoopId) {
+      const parent = nodes[node.parentLoopId]
+      if (
+        node.kind === 'for_each' ||
+        parent?.kind !== 'for_each' ||
+        parent.parentLoopId
+      ) {
+        delete node.parentLoopId
+      }
     }
+  }
+  for (const node of Object.values(nodes)) {
     if (node.kind === 'for_each') {
-      node.bodyNodeIds = node.bodyNodeIds.filter((bid) => Boolean(nodes[bid]))
+      const seen = new Set<string>()
+      node.bodyNodeIds = node.bodyNodeIds.filter((bid) => {
+        if (bid === node.id || seen.has(bid)) return false
+        const child = nodes[bid]
+        if (
+          !child ||
+          child.kind === 'for_each' ||
+          child.parentLoopId !== node.id
+        ) {
+          return false
+        }
+        seen.add(bid)
+        return true
+      })
     }
   }
 

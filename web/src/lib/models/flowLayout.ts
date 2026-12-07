@@ -237,7 +237,7 @@ export function computeNodePorts(
           leftType ?? { type: 'any' },
         )
         const rightEdge = incomingDataEdge(graph, node.id, 'right')
-        if (spec.takesRight || rightEdge || node.row.right.kind === 'ref') {
+        if (spec.takesRight) {
           let rightType: DslType | null = null
           if (values) {
             if (rightEdge) {
@@ -401,10 +401,7 @@ export function computeNodePorts(
           valueType: { type: 'time' },
           offsetY: portRowCenter(0),
         })
-        if (
-          dateOpSpec(cfg.op).takesAmount ||
-          incomingDataEdge(graph, node.id, 'amount')
-        ) {
+        if (dateOpSpec(cfg.op).takesAmount) {
           leftPorts.push({
             id: 'amount',
             side: 'in',
@@ -434,11 +431,9 @@ export function computeNodePorts(
           const m = /^arg:(\d+)$/.exec(e.toPortId)
           if (m) maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
         }
-        const argCount = Math.max(
-          cfg.args.length,
-          fn?.params.length ?? 0,
-          maxWiredArg + 1,
-        )
+        const argCount = fn
+          ? fn.params.length
+          : Math.max(cfg.args.length, maxWiredArg + 1)
         for (let i = 0; i < argCount; i += 1) {
           const param = fn?.params[i]
           leftPorts.push({
@@ -539,7 +534,15 @@ export function computeNodePorts(
       }
       const plugin = catalog?.plugins.find((p) => p.alias === node.pluginAlias)
       const fn = plugin?.functions.find((f) => f.name === node.functionName)
-      const argCount = Math.max(node.args.length, fn?.params.length ?? 0)
+      let maxWiredArg = -1
+      for (const e of graph.edges) {
+        if (e.kind !== 'data' || e.toNodeId !== node.id) continue
+        const m = /^arg:(\d+)$/.exec(e.toPortId)
+        if (m) maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
+      }
+      const argCount = fn
+        ? fn.params.length
+        : Math.max(node.args.length, maxWiredArg + 1)
       for (let i = 0; i < argCount; i += 1) {
         const param = fn?.params[i]
         leftPorts.push({
@@ -646,7 +649,11 @@ function computeNodeSize(
   graph: FlowGraph,
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
+  visited: ReadonlySet<string> = new Set(),
 ): { width: number; height: number } {
+  if (visited.has(node.id)) {
+    return { width: NODE_WIDTH, height: NODE_HEIGHT }
+  }
   if (node.kind === 'value_source') {
     return { width: VALUE_NODE_WIDTH, height: VALUE_NODE_HEIGHT }
   }
@@ -661,15 +668,28 @@ function computeNodeSize(
     return { width: GATE_NODE_WIDTH, height }
   }
   if (node.kind === 'for_each') {
+    const nextVisited = new Set(visited)
+    nextVisited.add(node.id)
     const localValIds = localLoopValueIds(graph, node.id)
-    const bodyIds = node.bodyNodeIds.filter((bid) => Boolean(graph.nodes[bid]))
+    const bodyIds = node.bodyNodeIds.filter((bid) => {
+      if (bid === node.id || nextVisited.has(bid)) return false
+      const bn = graph.nodes[bid]
+      return Boolean(bn && bn.kind !== 'for_each')
+    })
     const bodyCount = Math.max(1, bodyIds.length)
     let maxBodyHeight = NODE_HEIGHT
     for (const bid of bodyIds) {
       const bn = graph.nodes[bid]
       if (!bn) continue
       const bPorts = computeNodePorts(bn, graph, values, catalog)
-      const bSize = computeNodeSize(bn, bPorts, graph, values, catalog)
+      const bSize = computeNodeSize(
+        bn,
+        bPorts,
+        graph,
+        values,
+        catalog,
+        nextVisited,
+      )
       if (bSize.height > maxBodyHeight) maxBodyHeight = bSize.height
     }
     const localValHeight =

@@ -1424,6 +1424,18 @@ export function connectPorts(
             right: fallbackOp.takesRight ? condRow.right : { kind: 'empty' },
           },
         }
+        if (!fallbackOp.takesRight) {
+          for (let i = nextEdges.length - 1; i >= 0; i -= 1) {
+            const e = nextEdges[i]
+            if (
+              e.kind === 'data' &&
+              e.toNodeId === toNodeId &&
+              e.toPortId === 'right'
+            ) {
+              nextEdges.splice(i, 1)
+            }
+          }
+        }
       }
     }
   }
@@ -1546,10 +1558,15 @@ export function connectNodes(
 }
 
 /** Removes ONLY `edgeId` from `graph.edges`. Zero cards move, zero nodes deleted, zero unrelated edges touched. */
-export function disconnectEdge(graph: FlowGraph, edgeId: string): FlowGraph {
+export function disconnectEdge(
+  graph: FlowGraph,
+  edgeId: string,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): FlowGraph {
   const nextEdges = graph.edges.filter((e) => e.id !== edgeId)
   if (nextEdges.length === graph.edges.length) return graph
-  return { ...graph, edges: nextEdges }
+  return refreshTransformTypes({ ...graph, edges: nextEdges }, values, catalog)
 }
 
 /** Updates one node's payload in-place without moving cards or synthesizing edges. */
@@ -1655,7 +1672,12 @@ export function setLogicGateOp(
  * Removes `nodeId` (plus inner body nodes if `ForEach`) and ONLY incident edges.
  * Refuses deleting the last `Trigger` / `FormulaSource`. Zero remaining cards move.
  */
-export function removeNode(graph: FlowGraph, nodeId: string): FlowGraph {
+export function removeNode(
+  graph: FlowGraph,
+  nodeId: string,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): FlowGraph {
   const target = graph.nodes[nodeId]
   if (!target) return graph
 
@@ -1738,6 +1760,42 @@ export function removeNode(graph: FlowGraph, nodeId: string): FlowGraph {
             ? null
             : cfg.source
         nextNode = { ...nextNode, config: { ...cfg, source: src } }
+      } else if (cfg.kind === 'math') {
+        nextNode = {
+          ...nextNode,
+          config: {
+            ...cfg,
+            left: scrubDeletedNodeFromSlot(cfg.left, removedIds),
+            ...(cfg.right
+              ? { right: scrubDeletedNodeFromSlot(cfg.right, removedIds) }
+              : {}),
+            ...(cfg.min
+              ? { min: scrubDeletedNodeFromSlot(cfg.min, removedIds) }
+              : {}),
+            ...(cfg.max
+              ? { max: scrubDeletedNodeFromSlot(cfg.max, removedIds) }
+              : {}),
+          },
+        }
+      } else if (cfg.kind === 'date_calc') {
+        nextNode = {
+          ...nextNode,
+          config: {
+            ...cfg,
+            base: scrubDeletedNodeFromSlot(cfg.base, removedIds),
+            ...(cfg.amount
+              ? { amount: scrubDeletedNodeFromSlot(cfg.amount, removedIds) }
+              : {}),
+          },
+        }
+      } else if (cfg.kind === 'string_op') {
+        nextNode = {
+          ...nextNode,
+          config: {
+            ...cfg,
+            input: scrubDeletedNodeFromSlot(cfg.input, removedIds),
+          },
+        }
       } else if (cfg.kind === 'plugin_query') {
         nextNode = {
           ...nextNode,
@@ -1769,7 +1827,11 @@ export function removeNode(graph: FlowGraph, nodeId: string): FlowGraph {
     )
   }
 
-  return { ...graph, nodes: nextNodes, edges: nextEdges }
+  return refreshTransformTypes(
+    { ...graph, nodes: nextNodes, edges: nextEdges },
+    values,
+    catalog,
+  )
 }
 
 /** Reorders an action inside a `ForEach` container (`direction`: `-1` left, `+1` right). */
@@ -1785,6 +1847,12 @@ export function moveLoopBodyAction(
   const idx = loop.bodyNodeIds.indexOf(nodeId)
   const targetIdx = idx + direction
   if (idx < 0 || targetIdx < 0 || targetIdx >= loop.bodyNodeIds.length) {
+    return graph
+  }
+  const firstId = direction === 1 ? nodeId : loop.bodyNodeIds[targetIdx]
+  const secondId = direction === 1 ? loop.bodyNodeIds[targetIdx] : nodeId
+  const nonExecEdges = graph.edges.filter((e) => e.kind !== 'exec')
+  if (canReachNode(nonExecEdges, firstId, secondId)) {
     return graph
   }
   const nextBody = [...loop.bodyNodeIds]
@@ -1803,9 +1871,90 @@ export function moveLoopBodyAction(
   return { ...graph, nodes: nextNodes, edges: nextEdges }
 }
 
+function findSwappableActionPair(
+  graph: FlowGraph,
+  nodeId: string,
+  direction: -1 | 1,
+): { firstId: string; secondId: string; directEdge: FlowEdge } | null {
+  const node = graph.nodes[nodeId]
+  if (!node || node.parentLoopId) return null
+  const isTopAction = (n: FlowNode | undefined): boolean =>
+    Boolean(
+      n &&
+        !n.parentLoopId &&
+        (n.kind === 'set' ||
+          n.kind === 'append' ||
+          n.kind === 'for_each' ||
+          n.kind === 'call'),
+    )
+  if (!isTopAction(node)) return null
+
+  let firstId: string
+  let secondId: string
+  if (direction === -1) {
+    const inc = graph.edges.filter(
+      (e) => e.kind === 'exec' && e.toNodeId === nodeId,
+    )
+    if (inc.length !== 1 || !isTopAction(graph.nodes[inc[0].fromNodeId])) {
+      return null
+    }
+    firstId = inc[0].fromNodeId
+    secondId = nodeId
+  } else {
+    const out = graph.edges.filter(
+      (e) => e.kind === 'exec' && e.fromNodeId === nodeId,
+    )
+    if (out.length !== 1 || !isTopAction(graph.nodes[out[0].toNodeId])) {
+      return null
+    }
+    firstId = nodeId
+    secondId = out[0].toNodeId
+  }
+
+  const directEdge = graph.edges.find(
+    (e) =>
+      e.kind === 'exec' && e.fromNodeId === firstId && e.toNodeId === secondId,
+  )
+  if (!directEdge) return null
+
+  // Refuse swaps that would create a directed cycle via data/bool/indirect paths (e.g. Call.result -> Set)
+  const otherEdges = graph.edges.filter((e) => e.id !== directEdge.id)
+  if (canReachNode(otherEdges, firstId, secondId)) return null
+
+  return { firstId, secondId, directEdge }
+}
+
+/** Reports whether `moveActionNode(graph, nodeId, direction)` can legally reorder `nodeId`. */
+export function canMoveActionNode(
+  graph: FlowGraph,
+  nodeId: string,
+  direction: -1 | 1,
+): boolean {
+  const node = graph.nodes[nodeId]
+  if (!node) return false
+  if (node.parentLoopId) {
+    const loop = graph.nodes[node.parentLoopId]
+    if (loop?.kind !== 'for_each') return false
+    const idx = loop.bodyNodeIds.indexOf(nodeId)
+    const targetIdx = idx + direction
+    if (idx < 0 || targetIdx < 0 || targetIdx >= loop.bodyNodeIds.length) {
+      return false
+    }
+    const firstId = direction === 1 ? nodeId : loop.bodyNodeIds[targetIdx]
+    const secondId = direction === 1 ? loop.bodyNodeIds[targetIdx] : nodeId
+    return !canReachNode(
+      graph.edges.filter((e) => e.kind !== 'exec'),
+      firstId,
+      secondId,
+    )
+  }
+  return findSwappableActionPair(graph, nodeId, direction) !== null
+}
+
 /**
  * Reorders an action inside a `ForEach` container OR swaps two adjacent
- * top-level actions along a linear `exec` edge without touching unrelated edges.
+ * top-level actions along a linear `exec` edge without touching unrelated edges
+ * or introducing data/execution cycles.
  */
 export function moveActionNode(
   graph: FlowGraph,
@@ -1816,45 +1965,9 @@ export function moveActionNode(
   if (!node) return graph
   if (node.parentLoopId) return moveLoopBodyAction(graph, nodeId, direction)
 
-  const isTopAction = (n: FlowNode | undefined): boolean =>
-    Boolean(
-      n &&
-        !n.parentLoopId &&
-        (n.kind === 'set' ||
-          n.kind === 'append' ||
-          n.kind === 'for_each' ||
-          n.kind === 'call'),
-    )
-  if (!isTopAction(node)) return graph
-
-  let firstId: string
-  let secondId: string
-  if (direction === -1) {
-    const inc = graph.edges.filter(
-      (e) => e.kind === 'exec' && e.toNodeId === nodeId,
-    )
-    if (inc.length !== 1 || !isTopAction(graph.nodes[inc[0].fromNodeId])) {
-      return graph
-    }
-    firstId = inc[0].fromNodeId
-    secondId = nodeId
-  } else {
-    const out = graph.edges.filter(
-      (e) => e.kind === 'exec' && e.fromNodeId === nodeId,
-    )
-    if (out.length !== 1 || !isTopAction(graph.nodes[out[0].toNodeId])) {
-      return graph
-    }
-    firstId = nodeId
-    secondId = out[0].toNodeId
-  }
-
-  // Only swap cleanly when the pair is directly connected `firstId -> secondId`
-  const directEdge = graph.edges.find(
-    (e) =>
-      e.kind === 'exec' && e.fromNodeId === firstId && e.toNodeId === secondId,
-  )
-  if (!directEdge) return graph
+  const pair = findSwappableActionPair(graph, nodeId, direction)
+  if (!pair) return graph
+  const { firstId, secondId, directEdge } = pair
 
   const remapped: FlowEdge[] = []
   for (const e of graph.edges) {
@@ -3669,7 +3782,17 @@ export function graphProblems(
             const fn = plugin?.functions.find(
               (f) => f.name === cfg.functionName && f.kind === 'query',
             )
-            const argCount = Math.max(cfg.args.length, fn?.params.length ?? 0)
+            let maxWiredArg = -1
+            for (const e of graph.edges) {
+              if (e.kind !== 'data' || e.toNodeId !== node.id) continue
+              const m = /^arg:(\d+)$/.exec(e.toPortId)
+              if (m) {
+                maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
+              }
+            }
+            const argCount = fn
+              ? fn.params.length
+              : Math.max(cfg.args.length, maxWiredArg + 1)
             for (let i = 0; i < argCount; i += 1) {
               const argSlot = effectivePortSlot(
                 graph,
@@ -3766,11 +3889,41 @@ export function graphProblems(
           incomplete: true,
           message: 'Pick a plugin command',
         })
+      } else if (node.rawXml === undefined) {
+        const plugin = catalog?.plugins.find(
+          (p) => p.alias === node.pluginAlias,
+        )
+        const fn = plugin?.functions.find((f) => f.name === node.functionName)
+        let maxWiredArg = -1
+        for (const e of graph.edges) {
+          if (e.kind !== 'data' || e.toNodeId !== node.id) continue
+          const m = /^arg:(\d+)$/.exec(e.toPortId)
+          if (m) maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
+        }
+        const argCount = fn
+          ? fn.params.length
+          : Math.max(node.args.length, maxWiredArg + 1)
+        for (let idx = 0; idx < argCount; idx += 1) {
+          const eff = effectivePortSlot(
+            graph,
+            node.id,
+            `arg:${idx}`,
+            node.args[idx],
+          )
+          if (!isSlotComplete(eff, graph)) {
+            const paramName = fn?.params[idx]?.name ?? `argument ${idx + 1}`
+            problems.push({
+              part: 'action',
+              index: 0,
+              nodeId: node.id,
+              incomplete: true,
+              message: `Plugin command: connect or enter ${paramName}`,
+            })
+          } else {
+            collectConditionalSlotProblems(eff, graph, node.id, problems)
+          }
+        }
       }
-      node.args.forEach((arg, idx) => {
-        const eff = effectivePortSlot(graph, node.id, `arg:${idx}`, arg)
-        collectConditionalSlotProblems(eff, graph, node.id, problems)
-      })
     }
 
     // FR-AUTO-236 trigger-specific output gating on active consuming nodes

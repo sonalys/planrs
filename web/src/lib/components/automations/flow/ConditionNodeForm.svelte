@@ -298,6 +298,7 @@
         <SlotValueField
           value={row.right}
           label="Compare to"
+          placeholder="Enter a value or connect one below…"
           expectedType={rightExpected}
           {values}
           {graph}

@@ -72,6 +72,7 @@
     type PortConnectionCheck,
     type PortKind,
     resolvePortExpectedType,
+    resolveTransformOutputType,
     resolveValueRefType,
     type ValueRef,
     valueRefLabel,
@@ -788,10 +789,15 @@
   }
 
   function isEditableTarget(target: EventTarget | null): boolean {
+    if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) {
+      return true
+    }
     if (!(target instanceof HTMLElement)) return false
     if (target.isContentEditable) return true
     return Boolean(
-      target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="dialog"]'),
+      target.closest(
+        'input, textarea, select, [contenteditable="true"], [contenteditable=""], dialog, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+      ),
     )
   }
 
@@ -831,7 +837,14 @@
     }
 
     const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
       if (event.key === 'Escape') {
+        if (
+          (event.target instanceof HTMLElement && event.target.closest('dialog')) ||
+          document.querySelector('dialog[open]')
+        ) {
+          return
+        }
         if (paletteOpen) {
           event.preventDefault()
           closePalette(true)
@@ -861,13 +874,15 @@
       if (paletteOpen || valuePicker) return
       if (isEditableTarget(event.target)) return
 
-      // Space+drag pan (skip preventing default on interactive buttons/gridcells so keyboard activation works)
+      // Space+drag pan (skip when focus is on interactive buttons/links/gridcells so keyboard activation works)
       if (event.key === ' ' || event.code === 'Space') {
-        spaceHeld = true
         if (
-          event.target instanceof HTMLElement &&
-          !event.target.closest('button, a, [role="gridcell"]')
+          !(event.target instanceof HTMLElement) ||
+          !event.target.closest(
+            'button, a, summary, [role="gridcell"], [role="button"], [role="option"], [role="tab"]',
+          )
         ) {
+          spaceHeld = true
           event.preventDefault()
         }
         return
@@ -971,7 +986,7 @@
           onaddstep({}, 'for_each')
         }
       } else if (event.key === '8') {
-        if (!pluginBtnDisabled) {
+        if (!isFormula && !atNodeLimit) {
           event.preventDefault()
           openPalette(
             { filterKinds: ['plugin_query', 'call'] },
@@ -1156,17 +1171,38 @@
     const { pill } = entry
     closeValuePicker(false)
     if (pill.ref.kind === 'transform_output') {
+      const check = canConnectPorts(graph, pill.ref.nodeId, 'out', nodeId, portId, values, catalog)
+      if (!check.ok) {
+        showWireNotice(check.reason)
+        return
+      }
       onconnectports(pill.ref.nodeId, 'out', nodeId, portId)
       announceStatus(`Connected ${pill.label}`)
       return
     }
     if (pill.ref.kind === 'call_result' && !pill.ref.field && pill.sourceNodeId) {
+      const check = canConnectPorts(
+        graph,
+        pill.sourceNodeId,
+        'result',
+        nodeId,
+        portId,
+        values,
+        catalog,
+      )
+      if (!check.ok) {
+        showWireNotice(check.reason)
+        return
+      }
       onconnectports(pill.sourceNodeId, 'result', nodeId, portId)
       announceStatus(`Connected ${pill.label}`)
       return
     }
     if (onspawnvalueforport) {
-      onspawnvalueforport(nodeId, portId, pill.ref, dropPos)
+      const ok = onspawnvalueforport(nodeId, portId, pill.ref, dropPos)
+      if (ok === false) {
+        showWireNotice('Could not connect value block')
+      }
     }
   }
 
@@ -1447,13 +1483,8 @@
       return
     }
 
-    // DR-0077: clicking/Enter on an unconnected Condition data input port opens Connect-a-Value popover
-    const node = graph.nodes[nodeId]
-    if (
-      node?.kind === 'condition' &&
-      port.kind === 'data' &&
-      !incomingDataEdge(graph, nodeId, port.id)
-    ) {
+    // DR-0077: clicking/Enter on any unconnected data input port opens Connect-a-Value popover
+    if (port.kind === 'data' && !incomingDataEdge(graph, nodeId, port.id)) {
       onselect(nodeId)
       openValuePickerForPort(nodeId, port.id, event.currentTarget as HTMLElement)
       return
@@ -1476,8 +1507,42 @@
     onpointer?.(null)
   }
 
+  // Ensure a pending card drag before 4px pointer-capture cleans up if released outside the canvas
+  $effect(() => {
+    if (!draggingNode) return
+    const pointerId = draggingNode.pointerId
+    const cleanup = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return
+      if (draggingNode?.pointerId === pointerId && !draggingNode.moved) {
+        draggingNode = null
+      }
+    }
+    window.addEventListener('pointerup', cleanup, true)
+    window.addEventListener('pointercancel', cleanup, true)
+    return () => {
+      window.removeEventListener('pointerup', cleanup, true)
+      window.removeEventListener('pointercancel', cleanup, true)
+    }
+  })
+
   function handlePointerMove(event: PointerEvent): void {
     reportPointer(event)
+    if (event.pointerType === 'mouse' && (event.buttons & 1) === 0) {
+      if (draggingNode?.pointerId === event.pointerId) {
+        releasePointer(event.pointerId)
+        draggingNode = null
+      }
+      if (wireDrag?.pointerId === event.pointerId) {
+        releasePointer(event.pointerId)
+        wireDrag = null
+      }
+      if (panning && panStart?.pointerId === event.pointerId) {
+        releasePointer(event.pointerId)
+        panning = false
+        panStart = null
+      }
+      return
+    }
     if (wireDrag && wireDrag.pointerId === event.pointerId && surface) {
       const dx = event.clientX - wireDrag.startClientX
       const dy = event.clientY - wireDrag.startClientY
@@ -1934,6 +1999,7 @@
       const el = surface?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(nodeId)}"]`)
       if (node && el) {
         event.preventDefault()
+        event.stopPropagation()
         openPalette(
           {
             parentLoopId: node.kind === 'for_each' ? node.id : node.parentLoopId,
@@ -1945,6 +2011,7 @@
       return
     }
     if ((event.key === 'Delete' || event.key === 'Backspace') && canEdit) {
+      event.stopPropagation()
       const node = graph.nodes[nodeId]
       if (node && isDeletable(node)) {
         event.preventDefault()
@@ -2126,7 +2193,7 @@
       return typeLabel(resolveValueRefType(node.ref, graph, values, catalog))
     }
     if (node.kind === 'transform') {
-      return typeLabel(node.outputType ?? { type: 'any' })
+      return typeLabel(resolveTransformOutputType(node, graph, values, catalog))
     }
     return null
   }
@@ -2167,6 +2234,7 @@
 
   const isFormula = $derived(graph.mode === 'formula')
   const atNodeLimit = $derived(Object.keys(graph.nodes).length >= MAX_FLOW_NODES)
+  const pluginBtnHardDisabled = $derived(isFormula || atNodeLimit)
   const pluginBtnReason = $derived.by((): string | null => {
     if (isFormula) return 'Plugins require a scheduled flow (convert Formula to Flow first)'
     if (atNodeLimit) return `Maximum of ${MAX_FLOW_NODES} blocks reached`
@@ -2174,12 +2242,11 @@
     const callCheck = canAddNodeKind(graph, 'call', { catalog })
     if (!queryCheck.allowed && !callCheck.allowed) {
       const hasAnyPlugin = (catalog?.plugins ?? []).some((p) => p.functions.length > 0)
-      if (!hasAnyPlugin) return 'No plugins are installed yet'
+      if (!hasAnyPlugin) return 'No plugins are installed yet — click to view details'
       return callCheck.reason
     }
     return null
   })
-  const pluginBtnDisabled = $derived(pluginBtnReason !== null)
 </script>
 
 <div
@@ -2705,9 +2772,9 @@
             bind:this={pluginBtnEl}
             aria-label="Add Plugin"
             title={pluginBtnReason ?? 'Add a Plugin Query or Plugin Call (8)'}
-            aria-disabled={pluginBtnDisabled ? 'true' : undefined}
+            aria-disabled={pluginBtnHardDisabled ? 'true' : undefined}
             onclick={(event) => {
-              if (pluginBtnDisabled) return
+              if (pluginBtnHardDisabled) return
               openPalette(
                 { filterKinds: ['plugin_query', 'call'] },
                 event.currentTarget,

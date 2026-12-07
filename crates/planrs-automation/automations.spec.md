@@ -1767,7 +1767,7 @@ then they stand as written.
   operable by keyboard and assistive technology with no drag-only controls
   (roving focus in topological order, Canvas-aligned single-key keyboard
   shortcuts with corner keycap badges mirroring `FR-CANVAS-169` for adding
-  blocks `1`–`7`, Fit `F`, Tidy `T`, Zoom `+`/`-`/`0`, `Space`-pan, and
+  blocks `1`–`8`, Fit `F`, Tidy `T`, Zoom `+`/`-`/`0`, `Space`-pan, and
   `Delete`/`Backspace` removal when focus is outside text inputs, keyboard
   action reordering, click-to-insert data pills, keyboard-accessible port
   wiring, input-port Value block spawning, and wire splicing, calm new-flow
@@ -2503,8 +2503,8 @@ by their installation's alias.
   pan/zoom/arrow navigation);
   `web/src/lib/components/automations/flow/FlowCanvas.browser.test.ts` (real
   Chromium verification of `<= 1.5px` multi-port wire & `+` splice alignment,
-  `<= 1.5px` pixel vertical center alignment across topbar buttons, `+ Add
-  step`, and bottom Block Add Bar icons+labels, distinct computed RGB colors
+  `<= 1.5px` pixel vertical center alignment across topbar buttons, inspector
+  `.secondary.small` icon buttons, `+ Add step`, and bottom Block Add Bar icons+labels, distinct computed RGB colors
   between `text` and `number` Value cards & wires with per-type SVG markers,
   empty Trigger hiding `+ Add step`, strictly 1 `Tidy layout` button, zero
   `Rule 1` chrome, zero accidental text selection during pointer drag, and
@@ -2517,7 +2517,7 @@ by their installation's alias.
   Query & Plugin Call, and `FR-AUTO-235` presence strip, Follow/Stop
   following, and cleanup);
   `web/src/lib/components/automations/flow/AutomationFlowEditor.usability.test.ts`
-  (51 end-to-end real-DOM + real-WASM adversarial usability scenarios
+  (53 end-to-end real-DOM + real-WASM adversarial usability scenarios
   covering type-mismatch guardrails, accessible `.incompatible` Data Pills,
   bound ref compatibility & target-switch literal reconciliation,
   `FR-AUTO-162`–`168` out-of-scope change functions, `FR-AUTO-169`
@@ -2541,12 +2541,14 @@ by their installation's alias.
   round-trips `5a`–`5b`, multi-trigger shared-vs-exclusive branch gating &
   zero Rule chrome `6a`–`6d`, `FR-AUTO-234` calm new-automation onboarding
   `7a`–`7b`, and `FR-AUTO-231`/`FR-AUTO-233`/`FR-AUTO-234`/`FR-AUTO-237`
-  DR-0077 Graph-First suite `8a`–`8h`: 0px card shift on add/connect/
+  DR-0077 Graph-First suite `8a`–`8j`: 0px card shift on add/connect/
   disconnect/splice, `+` splicing on `Trigger -> Action` preserving sibling
   triggers and `When` guards, empty Trigger hiding `+ Add step`, Condition
   inspector omitting Available Data + pull-to-spawn Value picker, 20px grid
   snap + `Alt` bypass, Canvas shortcuts, Plugin Query + Plugin Call scheduled
-  flow, and single non-redundant `Tidy` button);
+  flow, single non-redundant `Tidy` button, roving-focus Delete & native
+  `<dialog>` shortcut isolation, and click-to-connect on any unconnected data
+  input port plus calm `+ Plugin` empty state);
   `web/src/lib/components/automations/AutomationsPage.test.ts`
   (`.automations-page.flow-open` mounting `AutomationFlowEditor`);
   `web/src/lib/collab/awareness.test.ts` and

@@ -299,8 +299,9 @@
       <button
         type="button"
         class="flow-edge-disconnect-btn"
+        class:offset-from-insert={edge.insertable}
         data-disconnect-edge-id={edge.id}
-        style:left={`${edge.midX + (edge.insertable ? 24 : 0)}px`}
+        style:left={`${edge.midX}px`}
         style:top={`${edge.midY}px`}
         aria-label={edge.disconnectAriaLabel ?? 'Disconnect wire'}
         title={edge.disconnectAriaLabel ?? 'Disconnect wire'}

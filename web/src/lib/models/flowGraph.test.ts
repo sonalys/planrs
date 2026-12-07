@@ -14,6 +14,7 @@ import {
   availableDataPills,
   canAddNodeKind,
   canConnectPorts,
+  canMoveActionNode,
   changeOfsForParts,
   connectNodes,
   connectPorts,
@@ -2028,5 +2029,411 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(
       sanitizeFlowGraph({ v: 2, mode: 'rules', nodes: [], edges: [] }),
     ).toBeUndefined()
+  })
+
+  it('guards against crafted cyclic bodyNodeIds, self-loop/cyclic data edges, plugin arity changes, orphan ports, Call->Set reorder cycles, and incomplete Call args (FR-AUTO-237)', () => {
+    const values = sampleValues()
+    const zeroArgCatalog: PluginCatalog = {
+      plugins: [
+        ...SAMPLE_CATALOG.plugins,
+        {
+          alias: 'status',
+          name: 'Status',
+          functions: [
+            {
+              name: 'ok',
+              wit_name: 'ok',
+              kind: 'query',
+              about: 'Health check',
+              params: [],
+              returns: { type: 'boolean' },
+            },
+          ],
+        },
+      ],
+    }
+
+    // 1. P0-1 & P0-2: Crafted cyclic ForEach bodyNodeIds and self-loop/cyclic data edges never recurse infinitely
+    const crafted = sanitizeFlowGraph({
+      v: 1,
+      mode: 'rules',
+      nodes: [
+        {
+          id: 'n1',
+          kind: 'for_each',
+          pos: { x: 40, y: 40 },
+          data: { list: { kind: 'empty' }, item: 'item', bodyNodeIds: ['n1'] },
+        },
+        {
+          id: 'n2',
+          kind: 'transform',
+          pos: { x: 40, y: 200 },
+          data: {
+            config: {
+              kind: 'filter_rows',
+              source: { kind: 'transform_output', nodeId: 'n3' },
+              predicate: { combinator: 'and', rows: [] },
+            },
+          },
+        },
+        {
+          id: 'n3',
+          kind: 'transform',
+          pos: { x: 300, y: 200 },
+          data: {
+            config: {
+              kind: 'column_aggregate',
+              op: 'count',
+              source: { kind: 'transform_output', nodeId: 'n2' },
+            },
+          },
+        },
+      ],
+      edges: [
+        {
+          id: 'e_self',
+          kind: 'data',
+          fromNodeId: 'n2',
+          fromPortId: 'out',
+          toNodeId: 'n2',
+          toPortId: 'source',
+        },
+        {
+          id: 'e_cyc1',
+          kind: 'data',
+          fromNodeId: 'n2',
+          fromPortId: 'out',
+          toNodeId: 'n3',
+          toPortId: 'source',
+        },
+        {
+          id: 'e_cyc2',
+          kind: 'data',
+          fromNodeId: 'n3',
+          fromPortId: 'out',
+          toNodeId: 'n2',
+          toPortId: 'source',
+        },
+      ],
+    })
+    const safeStored = must(crafted)
+    // Self-loop rejected by sanitizeFlowGraph
+    expect(safeStored.edges.some((e) => e.id === 'e_self')).toBe(false)
+
+    const hydrated = deserializeFlowGraph(
+      safeStored,
+      'crafted-cycle',
+      'Crafted',
+      true,
+      [],
+      values,
+      zeroArgCatalog,
+    )
+    const loopNode = hydrated.nodes.n1
+    expect(loopNode?.kind).toBe('for_each')
+    if (loopNode?.kind === 'for_each') {
+      expect(loopNode.bodyNodeIds).toEqual([])
+    }
+    expect(() =>
+      computeFlowLayout(hydrated, values, zeroArgCatalog),
+    ).not.toThrow()
+    expect(() =>
+      compileFlowWithMap(hydrated, values, zeroArgCatalog),
+    ).not.toThrow()
+    expect(() => nodeSummary(hydrated.nodes.n2, values, hydrated)).not.toThrow()
+
+    // 2. P1-6: Switching a Plugin Query to a 0-arg query prunes excess `arg:0` wire cleanly
+    let pg = createEmptyFlowGraph('pq-arity', 'rules')
+    const cityVal = must(
+      addNode(pg, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        values,
+      }),
+    )
+    const pq = must(
+      addNode(cityVal.graph, 'plugin_query', {
+        values,
+        catalog: zeroArgCatalog,
+      }),
+    )
+    pg = updateNode(
+      pq.graph,
+      pq.nodeId,
+      (n) =>
+        n.kind === 'transform'
+          ? {
+              ...n,
+              config: {
+                kind: 'plugin_query',
+                pluginAlias: 'weather',
+                functionName: 'current',
+                args: [{ kind: 'empty' }],
+              },
+            }
+          : n,
+      values,
+      zeroArgCatalog,
+    )
+    pg = connectPorts(
+      pg,
+      cityVal.nodeId,
+      'out',
+      pq.nodeId,
+      'arg:0',
+      values,
+      zeroArgCatalog,
+    )
+    expect(
+      pg.edges.some((e) => e.toNodeId === pq.nodeId && e.toPortId === 'arg:0'),
+    ).toBe(true)
+    pg = updateNode(
+      pg,
+      pq.nodeId,
+      (n) =>
+        n.kind === 'transform'
+          ? {
+              ...n,
+              config: {
+                kind: 'plugin_query',
+                pluginAlias: 'status',
+                functionName: 'ok',
+                args: [],
+              },
+            }
+          : n,
+      values,
+      zeroArgCatalog,
+    )
+    expect(
+      pg.edges.some((e) => e.toNodeId === pq.nodeId && e.toPortId === 'arg:0'),
+    ).toBe(false)
+    expect(
+      computeNodePorts(pg.nodes[pq.nodeId], pg, values, zeroArgCatalog).filter(
+        (p) => p.side === 'in',
+      ),
+    ).toHaveLength(0)
+
+    // 3. P1-7: Condition reconciling to unary op (`is_true`) AND date_calc switching to `since_now` prune orphan wires
+    let cg = createEmptyFlowGraph('orphan-prune', 'rules')
+    const strVal = must(
+      addNode(cg, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        values,
+      }),
+    )
+    const strVal2 = must(
+      addNode(strVal.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TITLE } },
+        values,
+      }),
+    )
+    const boolVal = must(
+      addNode(strVal2.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_COUNT } },
+        values,
+      }),
+    )
+    const cond = must(addNode(boolVal.graph, 'condition', { values }))
+    cg = connectPorts(
+      cond.graph,
+      strVal.nodeId,
+      'out',
+      cond.nodeId,
+      'left',
+      values,
+    )
+    cg = connectPorts(cg, strVal2.nodeId, 'out', cond.nodeId, 'right', values)
+    expect(
+      cg.edges.some(
+        (e) => e.toNodeId === cond.nodeId && e.toPortId === 'right',
+      ),
+    ).toBe(true)
+    // Wire a boolean (Tasks.checked via plugin_query status.ok) into Condition.left -> reconciles to is_true and prunes `right`!
+    const boolPq = must(
+      addNode(cg, 'plugin_query', { values, catalog: zeroArgCatalog }),
+    )
+    cg = updateNode(
+      boolPq.graph,
+      boolPq.nodeId,
+      (n) =>
+        n.kind === 'transform'
+          ? {
+              ...n,
+              config: {
+                kind: 'plugin_query',
+                pluginAlias: 'status',
+                functionName: 'ok',
+                args: [],
+              },
+            }
+          : n,
+      values,
+      zeroArgCatalog,
+    )
+    cg = connectPorts(
+      cg,
+      boolPq.nodeId,
+      'out',
+      cond.nodeId,
+      'left',
+      values,
+      zeroArgCatalog,
+    )
+    expect(
+      cg.edges.some(
+        (e) => e.toNodeId === cond.nodeId && e.toPortId === 'right',
+      ),
+    ).toBe(false)
+    expect(
+      computeNodePorts(cg.nodes[cond.nodeId], cg, values, zeroArgCatalog).some(
+        (p) => p.id === 'right',
+      ),
+    ).toBe(false)
+
+    // date_calc `add_days` -> `since_now` prunes `amount` edge
+    const dateTx = must(addNode(cg, 'date_calc', { values }))
+    cg = connectPorts(
+      dateTx.graph,
+      boolVal.nodeId,
+      'out',
+      dateTx.nodeId,
+      'amount',
+      values,
+    )
+    expect(
+      cg.edges.some(
+        (e) => e.toNodeId === dateTx.nodeId && e.toPortId === 'amount',
+      ),
+    ).toBe(true)
+    cg = updateNode(
+      cg,
+      dateTx.nodeId,
+      (n) =>
+        n.kind === 'transform' && n.config.kind === 'date_calc'
+          ? { ...n, config: { ...n.config, op: 'since_now' } }
+          : n,
+      values,
+    )
+    expect(
+      cg.edges.some(
+        (e) => e.toNodeId === dateTx.nodeId && e.toPortId === 'amount',
+      ),
+    ).toBe(false)
+
+    // 4. P1-10 & P2-6: moveActionNode refuses Call->Set swap when Call.result feeds Set, and empty Call args are incomplete without invalid Rhai
+    let callG = createEmptyFlowGraph('call-reorder', 'rules')
+    callG = updateNode(callG, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'schedule',
+                schedule: {
+                  kind: 'schedule',
+                  mode: 'interval',
+                  every: '1',
+                  unit: 'hours',
+                },
+              },
+            ],
+          }
+        : n,
+    )
+    const callRes = must(
+      addNode(callG, 'call', { afterNodeId: 'n1', catalog: zeroArgCatalog }),
+    )
+    callG = updateNode(
+      callRes.graph,
+      callRes.nodeId,
+      (n) =>
+        n.kind === 'call'
+          ? {
+              ...n,
+              pluginAlias: 'slack',
+              functionName: 'post',
+              args: [{ kind: 'empty' }, { kind: 'empty' }],
+              as: 'msg',
+            }
+          : n,
+      values,
+      zeroArgCatalog,
+    )
+    // Incomplete Call args produce incomplete problems & empty value XML (not broken `slack.post(, )`)
+    const callProbs = graphProblems(callG, values, zeroArgCatalog)
+    expect(
+      callProbs.some(
+        (p) =>
+          p.nodeId === callRes.nodeId &&
+          p.incomplete &&
+          /channel/.test(p.message),
+      ),
+    ).toBe(true)
+    const incompleteCompiled = compileFlowWithMap(callG, values, zeroArgCatalog)
+    const firstAct = incompleteCompiled.draft.rules[0]?.actions[0]
+    expect(firstAct?.kind === 'call' ? firstAct.value : null).toBe('')
+
+    const afterSet = must(
+      addNode(callG, 'set', { afterNodeId: callRes.nodeId, values }),
+    )
+    callG = connectPorts(
+      afterSet.graph,
+      callRes.nodeId,
+      'result',
+      afterSet.nodeId,
+      'value',
+      values,
+      zeroArgCatalog,
+    )
+    expect(canMoveActionNode(callG, afterSet.nodeId, -1)).toBe(false)
+    expect(canMoveActionNode(callG, callRes.nodeId, 1)).toBe(false)
+    expect(moveActionNode(callG, afterSet.nodeId, -1)).toBe(callG)
+
+    // 5. P1-11: removeNode scrubs dangling transform_output refs from math/date_calc/string_op
+    let scrubG = createEmptyFlowGraph('scrub-tx', 'rules')
+    const txA = must(addNode(scrubG, 'math', { values }))
+    const txB = must(addNode(txA.graph, 'math', { values }))
+    const txC = must(addNode(txB.graph, 'string_op', { values }))
+    scrubG = updateNode(txC.graph, txB.nodeId, (n) =>
+      n.kind === 'transform' && n.config.kind === 'math'
+        ? {
+            ...n,
+            config: {
+              ...n.config,
+              left: {
+                kind: 'ref',
+                ref: { kind: 'transform_output', nodeId: txA.nodeId },
+              },
+            },
+          }
+        : n,
+    )
+    scrubG = updateNode(scrubG, txC.nodeId, (n) =>
+      n.kind === 'transform' && n.config.kind === 'string_op'
+        ? {
+            ...n,
+            config: {
+              ...n.config,
+              input: {
+                kind: 'ref',
+                ref: { kind: 'transform_output', nodeId: txA.nodeId },
+              },
+            },
+          }
+        : n,
+    )
+    scrubG = removeNode(scrubG, txA.nodeId, values)
+    const bAfter = scrubG.nodes[txB.nodeId]
+    const cAfter = scrubG.nodes[txC.nodeId]
+    expect(
+      bAfter?.kind === 'transform' && bAfter.config.kind === 'math'
+        ? bAfter.config.left.kind
+        : null,
+    ).toBe('empty')
+    expect(
+      cAfter?.kind === 'transform' && cAfter.config.kind === 'string_op'
+        ? cAfter.config.input.kind
+        : null,
+    ).toBe('empty')
   })
 })

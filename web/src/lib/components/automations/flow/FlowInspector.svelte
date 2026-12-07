@@ -26,6 +26,7 @@
   import {
     availableDataPills,
     canConnectPorts,
+    canMoveActionNode,
     type DataPill,
     type FlowGraph,
     type FlowNode,
@@ -153,10 +154,15 @@
   $effect(() => {
     if (!node || !narrowViewport) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        onclose()
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (
+        (event.target instanceof HTMLElement && event.target.closest('dialog')) ||
+        document.querySelector('dialog[open]')
+      ) {
+        return
       }
+      event.preventDefault()
+      onclose()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
@@ -330,36 +336,10 @@
     item: '',
   })
 
-  function isTopActionNode(n: FlowNode | undefined): boolean {
-    return Boolean(
-      n &&
-        !n.parentLoopId &&
-        (n.kind === 'set' || n.kind === 'append' || n.kind === 'for_each' || n.kind === 'call'),
-    )
-  }
-
   const moveState = $derived.by(() => {
     if (!canEdit || !node) return { movable: false, canEarlier: false, canLater: false }
-    if (node.parentLoopId) {
-      const parent = graph.nodes[node.parentLoopId]
-      if (parent?.kind !== 'for_each') {
-        return { movable: false, canEarlier: false, canLater: false }
-      }
-      const idx = parent.bodyNodeIds.indexOf(node.id)
-      const count = parent.bodyNodeIds.length
-      return {
-        movable: count > 1 && idx >= 0,
-        canEarlier: idx > 0,
-        canLater: idx >= 0 && idx < count - 1,
-      }
-    }
-    if (!isTopActionNode(node)) {
-      return { movable: false, canEarlier: false, canLater: false }
-    }
-    const inc = graph.edges.filter((e) => e.kind === 'exec' && e.toNodeId === node.id)
-    const out = graph.edges.filter((e) => e.kind === 'exec' && e.fromNodeId === node.id)
-    const canEarlier = inc.length === 1 && isTopActionNode(graph.nodes[inc[0].fromNodeId])
-    const canLater = out.length === 1 && isTopActionNode(graph.nodes[out[0].toNodeId])
+    const canEarlier = canMoveActionNode(graph, node.id, -1)
+    const canLater = canMoveActionNode(graph, node.id, 1)
     return {
       movable: canEarlier || canLater,
       canEarlier,

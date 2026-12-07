@@ -269,6 +269,16 @@
   flex: none;
 }
 
+.flow-editor-root button.small,
+.flow-inspector button.secondary,
+.flow-inspector button:has(svg) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  line-height: 1.2;
+}
+
 .flow-editor-root.expanded {
   position: fixed;
   inset: 0;
@@ -292,7 +302,8 @@
   z-index: var(--z-sticky);
 }
 
-.flow-topbar button {
+.flow-topbar-left > button,
+.flow-topbar-right > button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -304,7 +315,8 @@
   box-sizing: border-box;
 }
 
-.flow-topbar button > span {
+.flow-topbar-left > button > span,
+.flow-topbar-right > button > span {
   display: inline-flex;
   align-items: center;
   line-height: 1;
@@ -407,7 +419,11 @@
     var(--flow-cat-transform) 40%,
     var(--border)
   );
-  background: color-mix(in oklab, var(--flow-cat-transform-bg) 70%, var(--page));
+  background: color-mix(
+    in oklab,
+    var(--flow-cat-transform-bg) 70%,
+    var(--page)
+  );
   color: var(--flow-cat-transform);
 }
 
@@ -702,6 +718,10 @@
   min-inline-size: 20px;
   min-block-size: 20px;
   opacity: 0.72;
+}
+
+.flow-edge-disconnect-btn.offset-from-insert {
+  margin-inline-start: 24px;
 }
 
 .flow-edge-insert-btn:focus-visible,
@@ -2454,6 +2474,10 @@
   .flow-edge-disconnect-btn {
     min-inline-size: 36px;
     min-block-size: 36px;
+  }
+
+  .flow-edge-disconnect-btn.offset-from-insert {
+    margin-inline-start: 40px;
   }
 
   .flow-tool-btn.has-key {

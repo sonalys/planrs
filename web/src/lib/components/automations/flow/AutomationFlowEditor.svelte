@@ -312,11 +312,22 @@
   // FR-AUTO-198: live detection of cross-rule Set nodes targeting the same page value.
   const collisionNodeIds = $derived.by(() => {
     const byTarget = new Map<string, Array<{ nodeId: string; ruleIndex: number }>>()
-    const recordSet = (nodeId: string, ruleIndex: number): void => {
+    const recordSet = (
+      nodeId: string,
+      ruleIndex: number,
+      visited: ReadonlySet<string> = new Set(),
+    ): void => {
+      if (visited.has(nodeId)) return
       const node = graph.nodes[nodeId]
       if (!node) return
       if (node.kind === 'for_each') {
-        for (const bid of node.bodyNodeIds) recordSet(bid, ruleIndex)
+        const nextVisited = new Set(visited)
+        nextVisited.add(nodeId)
+        for (const bid of node.bodyNodeIds) {
+          if (bid !== nodeId && graph.nodes[bid]?.kind !== 'for_each') {
+            recordSet(bid, ruleIndex, nextVisited)
+          }
+        }
         return
       }
       if (node.kind !== 'set' || !node.target || 'item' in node.target) return
@@ -453,9 +464,14 @@
   $effect(() => {
     if (!expanded) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) {
-        expanded = false
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (
+        (event.target instanceof HTMLElement && event.target.closest('dialog')) ||
+        document.querySelector('dialog[open]')
+      ) {
+        return
       }
+      expanded = false
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
@@ -653,7 +669,7 @@
 
   function handleDisconnectEdge(edgeId: string): void {
     if (!canEdit) return
-    const next = disconnectEdge(graph, edgeId)
+    const next = disconnectEdge(graph, edgeId, baseValues, catalog)
     if (next === graph) return
     graph = next
     announceStatus('Wire disconnected')
@@ -719,7 +735,7 @@
 
   function handleRemoveNode(nodeId: string): void {
     if (!canEdit) return
-    const next = removeNode(graph, nodeId)
+    const next = removeNode(graph, nodeId, baseValues, catalog)
     if (next === graph) return
     graph = next
     if (selectedNodeId === nodeId || (selectedNodeId && !graph.nodes[selectedNodeId])) {
@@ -745,10 +761,6 @@
     if (!canEdit) return
     handleStopFollowing()
     graph = tidyFlowLayout(graph, baseValues, catalog)
-    void tick().then(() => {
-      canvasRef?.fitToView()
-      announceStatus('Flow layout tidied')
-    })
   }
 
   function handlePickCollaborator(person: PresenceUser): void {

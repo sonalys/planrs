@@ -945,7 +945,14 @@ function tryParseValueRef(
   if (
     pqSplit &&
     /^[A-Za-z_][A-Za-z0-9_]*$/.test(pqSplit.receiver) &&
+    !/^__NODE_\d+__$/.test(pqSplit.receiver) &&
     pqSplit.receiver !== 'time' &&
+    pqSplit.receiver !== 'math' &&
+    pqSplit.receiver !== 'list' &&
+    pqSplit.receiver !== 'text' &&
+    pqSplit.receiver !== 'date' &&
+    pqSplit.receiver !== ctx.lambdaItem &&
+    pqSplit.receiver !== ctx.itemName &&
     !ctx.callAliases.has(pqSplit.receiver)
   ) {
     const pluginAlias = pqSplit.receiver

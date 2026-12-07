@@ -298,7 +298,10 @@ function buildPostmanMultiPortGraph() {
   if (!vNum) throw new Error('expected number value source')
   graph = vNum.graph
 
-  const gate = addNode(graph, 'logic_gate', { values: VALUES, catalog: CATALOG })
+  const gate = addNode(graph, 'logic_gate', {
+    values: VALUES,
+    catalog: CATALOG,
+  })
   if (!gate) throw new Error('expected logic gate')
   graph = connectPorts(
     gate.graph,
@@ -484,7 +487,8 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     const numCard = container.querySelector<HTMLElement>(
       `[data-node-id="${numberValueId}"]`,
     )
-    if (!textCard || !numCard) throw new Error('expected text & number Value cards')
+    if (!textCard || !numCard)
+      throw new Error('expected text & number Value cards')
     expect(textCard.dataset.valueType).toBe('string')
     expect(numCard.dataset.valueType).toBe('integer')
     expect(getComputedStyle(textCard).borderInlineStartColor).not.toBe(
@@ -497,7 +501,8 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     const numEdge = container.querySelector<SVGPathElement>(
       '.flow-edge-data[data-value-type="integer"]',
     )
-    if (!textEdge || !numEdge) throw new Error('expected string & integer data wires')
+    if (!textEdge || !numEdge)
+      throw new Error('expected string & integer data wires')
     expect(getComputedStyle(textEdge).stroke).not.toBe(
       getComputedStyle(numEdge).stroke,
     )
@@ -514,13 +519,13 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     ).toBe(1)
 
     // 1d. Real pixel vertical center alignment (<= 1.5px) for `+ Add step` & bottom bar `+ Trigger`
-    const addStepBtn = container.querySelector<HTMLButtonElement>(
-      '.flow-add-step-btn',
-    )
+    const addStepBtn =
+      container.querySelector<HTMLButtonElement>('.flow-add-step-btn')
     if (!addStepBtn) throw new Error('expected trailing + Add step button')
     const addStepSvg = addStepBtn.querySelector('svg')
     const addStepText = addStepBtn.querySelector('span')
-    if (!addStepSvg || !addStepText) throw new Error('expected icon + label in + Add step')
+    if (!addStepSvg || !addStepText)
+      throw new Error('expected icon + label in + Add step')
     const addSvgRect = addStepSvg.getBoundingClientRect()
     const addTextRect = addStepText.getBoundingClientRect()
     expect(
@@ -537,7 +542,8 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     if (!triggerBarBtn) throw new Error('expected + Trigger bar button')
     const barSvg = triggerBarBtn.querySelector('svg')
     const barLabel = triggerBarBtn.querySelector('span:not(.flow-tool-key)')
-    if (!barSvg || !barLabel) throw new Error('expected icon + label in + Trigger button')
+    if (!barSvg || !barLabel)
+      throw new Error('expected icon + label in + Trigger button')
     const barSvgRect = barSvg.getBoundingClientRect()
     const barLabelRect = barLabel.getBoundingClientRect()
     expect(
@@ -878,7 +884,9 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       container.querySelectorAll('button[aria-label="Tidy layout"]').length,
     ).toBe(1)
     const topbarButtons = [
-      ...container.querySelectorAll<HTMLButtonElement>('.flow-topbar button'),
+      ...container.querySelectorAll<HTMLButtonElement>(
+        '.flow-topbar-left > button, .flow-topbar-right > button',
+      ),
     ]
     expect(topbarButtons.length).toBe(4)
     const refRect = topbarButtons[0].getBoundingClientRect()
@@ -889,6 +897,25 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       expect(Math.abs(r.top + r.height / 2 - refCenterY)).toBeLessThanOrEqual(
         1.5,
       )
+    }
+
+    // 2c. DR-0077 regression check (P1-1): Inspector `.secondary.small` icon+text buttons
+    // keep SVG and text horizontally side-by-side AND vertically centered (never stacked vertically!)
+    const inspectorIconBtns = [
+      ...inspector.querySelectorAll<HTMLButtonElement>(
+        'button.secondary.small',
+      ),
+    ].filter((btn) => Boolean(btn.querySelector('svg')))
+    expect(inspectorIconBtns.length).toBeGreaterThanOrEqual(2)
+    for (const btn of inspectorIconBtns) {
+      const svg = btn.querySelector<SVGElement>('svg')
+      if (!svg) continue
+      const br = btn.getBoundingClientRect()
+      const sr = svg.getBoundingClientRect()
+      expect(br.height).toBeLessThanOrEqual(34)
+      expect(
+        Math.abs(sr.top + sr.height / 2 - (br.top + br.height / 2)),
+      ).toBeLessThanOrEqual(1.5)
     }
 
     // 3. Adding an empty Condition via bottom Block Add Bar keeps immutable ID across inspector close

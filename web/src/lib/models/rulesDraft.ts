@@ -253,13 +253,19 @@ export function sanitizeFlowGraph(raw: unknown): StoredFlowGraph | undefined {
       data,
     })
   }
-  const cleanNodes = nodes.filter(
-    (n) => !n.parentLoopId || nodeIds.has(n.parentLoopId),
+  const topLevelLoopIds = new Set(
+    nodes
+      .filter((n) => n.kind === 'for_each' && !n.parentLoopId)
+      .map((n) => n.id),
   )
-  if (cleanNodes.length !== nodes.length) {
-    nodeIds.clear()
-    for (const n of cleanNodes) nodeIds.add(n.id)
-  }
+  const cleanNodes = nodes.map((n) => {
+    if (!n.parentLoopId) return n
+    if (n.kind === 'for_each' || !topLevelLoopIds.has(n.parentLoopId)) {
+      const { parentLoopId: _drop, ...rest } = n
+      return rest
+    }
+    return n
+  })
 
   const edges: StoredFlowEdge[] = []
   const edgeIds = new Set<string>()
@@ -283,6 +289,7 @@ export function sanitizeFlowGraph(raw: unknown): StoredFlowGraph | undefined {
       continue
     }
     if (edgeIds.has(entry.id)) continue
+    if (entry.fromNodeId === entry.toNodeId) continue
     if (!nodeIds.has(entry.fromNodeId) || !nodeIds.has(entry.toNodeId)) continue
     edgeIds.add(entry.id)
     edges.push({
@@ -301,7 +308,12 @@ export function sanitizeFlowGraph(raw: unknown): StoredFlowGraph | undefined {
     nodes: cleanNodes,
     edges,
   }
-  if (utf8Length(JSON.stringify(result)) > MAX_FLOW_JSON_BYTES) return undefined
+  if (
+    utf8Length(JSON.stringify(result)) + cleanNodes.length * 4 >
+    MAX_FLOW_JSON_BYTES
+  ) {
+    return undefined
+  }
   return result
 }
 

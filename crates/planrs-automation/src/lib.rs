@@ -5408,15 +5408,26 @@ mod worked_examples {
             run(&graphed, &now, &before, &trigger, 0)
         );
 
-        // FR-AUTO-129: page duplication rewrites `doc` UUIDs inside `flow` nodes AND XML strings!
-        let ids = BTreeMap::from([(DOC.to_owned(), COPY.to_owned())]);
-        let duplicated = rewrite_ids(&with_flow, &ids);
+        // FR-AUTO-129: page duplication rewrites `doc` and `row` UUIDs inside `flow` nodes AND XML strings!
+        let row = "0190a000-0000-7000-8000-000000000088";
+        let row_copy = "0190a000-0000-7000-8000-000000000089";
+        let mut with_row_flow = with_flow.clone();
+        with_row_flow["flow"]["nodes"][1]["data"]["ref"]["attrs"]["row"] = json!(row);
+        let ids = BTreeMap::from([
+            (DOC.to_owned(), COPY.to_owned()),
+            (row.to_owned(), row_copy.to_owned()),
+        ]);
+        let duplicated = rewrite_ids(&with_row_flow, &ids);
         let dup_flow = &duplicated["flow"];
         assert_eq!(
             dup_flow["nodes"][0]["data"]["events"][0]["attrs"]["doc"],
             COPY
         );
         assert_eq!(dup_flow["nodes"][1]["data"]["ref"]["attrs"]["doc"], COPY);
+        assert_eq!(
+            dup_flow["nodes"][1]["data"]["ref"]["attrs"]["row"],
+            row_copy
+        );
         assert!(
             dup_flow["nodes"][2]["data"]["exprXml"]
                 .as_str()
@@ -5425,7 +5436,7 @@ mod worked_examples {
         );
         assert_eq!(dup_flow["nodes"][3]["data"]["target"]["doc"], COPY);
 
-        // Strictness: unknown version / unknown field / unknown edge kind => Newer.
+        // Strictness: unknown version / unknown field (root, node, edge) / unknown edge kind => Newer.
         let mut newer_v = with_flow.clone();
         newer_v["flow"]["v"] = json!(2);
         assert_eq!(
@@ -5440,6 +5451,20 @@ mod worked_examples {
             planrs_richtext::expression::NotUnderstood::Newer
         );
 
+        let mut unknown_node_field = with_flow.clone();
+        unknown_node_field["flow"]["nodes"][0]["future"] = json!(1);
+        assert_eq!(
+            unread(&unknown_node_field).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Newer
+        );
+
+        let mut unknown_edge_field = with_flow.clone();
+        unknown_edge_field["flow"]["edges"][0]["future"] = json!(1);
+        assert_eq!(
+            unread(&unknown_edge_field).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Newer
+        );
+
         let mut unknown_edge_kind = with_flow.clone();
         unknown_edge_kind["flow"]["edges"][0]["kind"] = json!("stream");
         assert_eq!(
@@ -5447,11 +5472,47 @@ mod worked_examples {
             planrs_richtext::expression::NotUnderstood::Newer
         );
 
-        // Bounds: dangling edge / duplicate id / out-of-range coord / too many nodes => Damaged.
+        // Bounds & integrity: dangling edge / self-loop / bad parentLoopId / duplicate ids / NUL key /
+        // out-of-range coord / too many nodes / too many edges / > 256 KiB payload => Damaged.
         let mut dangling = with_flow.clone();
         dangling["flow"]["edges"][0]["toNodeId"] = json!("missing");
         assert_eq!(
             unread(&dangling).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut self_loop = with_flow.clone();
+        self_loop["flow"]["edges"][0]["toNodeId"] = json!("n1");
+        assert_eq!(
+            unread(&self_loop).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut non_loop_parent = with_flow.clone();
+        non_loop_parent["flow"]["nodes"][3]["parentLoopId"] = json!("n1");
+        assert_eq!(
+            unread(&non_loop_parent).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut dup_node = with_flow.clone();
+        dup_node["flow"]["nodes"][1]["id"] = json!("n1");
+        assert_eq!(
+            unread(&dup_node).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut dup_edge = with_flow.clone();
+        dup_edge["flow"]["edges"][1]["id"] = json!("e1");
+        assert_eq!(
+            unread(&dup_edge).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut nul_key = with_flow.clone();
+        nul_key["flow"]["nodes"][0]["id"] = json!("n1\0bad");
+        assert_eq!(
+            unread(&nul_key).unwrap().why,
             planrs_richtext::expression::NotUnderstood::Damaged
         );
 
@@ -5462,13 +5523,55 @@ mod worked_examples {
             planrs_richtext::expression::NotUnderstood::Damaged
         );
 
-        let mut too_many = base;
+        let mut too_many = base.clone();
         let nodes: Vec<_> = (0..=MAX_FLOW_NODES)
             .map(|i| json!({ "id": format!("n{i}"), "kind": "trigger", "pos": { "x": 0, "y": 0 }, "data": {} }))
             .collect();
         too_many["flow"] = json!({ "v": 1, "mode": "rules", "nodes": nodes, "edges": [] });
         assert_eq!(
             unread(&too_many).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut too_many_edges = base.clone();
+        let edges: Vec<_> = (0..=MAX_FLOW_EDGES)
+            .map(|i| {
+                json!({
+                    "id": format!("e{i}"),
+                    "kind": "exec",
+                    "fromNodeId": "n1",
+                    "fromPortId": "exec",
+                    "toNodeId": "n2",
+                    "toPortId": "exec"
+                })
+            })
+            .collect();
+        too_many_edges["flow"] = json!({
+            "v": 1,
+            "mode": "rules",
+            "nodes": [
+                { "id": "n1", "kind": "trigger", "pos": { "x": 0, "y": 0 }, "data": {} },
+                { "id": "n2", "kind": "set", "pos": { "x": 200, "y": 0 }, "data": {} }
+            ],
+            "edges": edges
+        });
+        assert_eq!(
+            unread(&too_many_edges).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut oversized = base;
+        let big_str = "x".repeat(MAX_FLOW_JSON_BYTES + 128);
+        oversized["flow"] = json!({
+            "v": 1,
+            "mode": "rules",
+            "nodes": [
+                { "id": "n1", "kind": "trigger", "pos": { "x": 0, "y": 0 }, "data": { "pad": big_str } }
+            ],
+            "edges": []
+        });
+        assert_eq!(
+            unread(&oversized).unwrap().why,
             planrs_richtext::expression::NotUnderstood::Damaged
         );
     }

@@ -34,8 +34,8 @@ DR-0076 stored shape-2 `rules[]` plus optional `ui.nodes` coordinates, rebuildin
 
 3. **Postman Flows + `planrs` Canvas UX Parity (`FR-AUTO-231`, `FR-AUTO-233`, `FR-AUTO-234`).**
    - Dragging cards magnetically snaps to the 20px dot grid matching `CanvasBlock` (`GRID = 20`, `Alt` bypasses snap).
-   - Floating bottom bars reuse Canvas island styling, single-key shortcuts (`1`–`7` add blocks, `F` Fit, `T` Tidy, `+`/`-`/`0` Zoom, `Space`-pan, `Delete`/`Backspace` delete), and corner `.flow-tool-key` keycaps (`FR-CANVAS-169`, hidden on coarse touch pointers).
-   - Topbar (`Tidy`, `Fullscreen`, `Cancel`, `Save`), `+ Add step`, and bottom-bar buttons use uniform `inline-flex` centering with `line-height: 1` and `display: block` SVGs.
+   - Floating bottom bars reuse Canvas island styling, single-key shortcuts (`1`–`8` add blocks including Plugins, `F` Fit, `T` Tidy, `+`/`-`/`0` Zoom, `Space`-pan, `Delete`/`Backspace` delete), and corner `.flow-tool-key` keycaps (`FR-CANVAS-169`, hidden on coarse touch pointers).
+   - Topbar (`Back`, `Fullscreen`, `Cancel`, `Save`), Canvas Controls (`Tidy`, Zoom, `Fit`), `+ Add step`, and bottom-bar buttons use uniform `inline-flex` centering with `line-height: 1` and `display: block` SVGs (with strictly one `Tidy` control in Canvas Controls).
    - Empty unconfigured Trigger cards omit the trailing `+ Add step` button until a trigger is chosen.
    - Condition inspectors omit the Available Data drawer; members plug a Value block on the canvas or drag out from (or click) any data input port to open a searchable **Connect a value** popover that spawns and wires a grid-aligned Value block at the drop point.
    - Cohesive WCAG-verified light/dark/forced-colors accents harmonize with `tokens.css`, with distinct data-type accents (`text` Cobalt Sky Blue, `number` Jade Teal, `boolean` Warm Amber, `date`/`duration` Warm Coral, `list` Orchid Plum, `object`/`page`/`user` Dusty Rose) applied consistently across Value cards (`data-value-type`), data ports, dashed data wires, and per-type SVG arrowheads.

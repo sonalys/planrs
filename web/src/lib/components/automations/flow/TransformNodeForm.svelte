@@ -34,6 +34,7 @@
     type MathOp,
     mathOpSpec,
     mathOpsForType,
+    resolveTransformOutputType,
     resolveValueRefType,
     type StringOp,
     stringOpsForType,
@@ -247,6 +248,7 @@
   const MATH_OPS = mathOpsForType({ type: 'float' })
   const STRING_OPS = stringOpsForType({ type: 'string' })
   const DATE_OPS = dateOpsForType({ type: 'time' })
+  const resolvedOutputType = $derived(resolveTransformOutputType(node, graph, values, catalog))
 </script>
 
 <div class="flow-inspector-section">
@@ -254,7 +256,7 @@
     <span class="flow-inspector-label">
       {node.config.kind === 'plugin_query' ? 'Plugin Query' : 'Transform'}
     </span>
-    <span class="flow-type-badge">outputs {typeLabel(node.outputType ?? { type: 'any' })}</span>
+    <span class="flow-type-badge">outputs {typeLabel(resolvedOutputType)}</span>
   </div>
 
   <div class="flow-field">
@@ -1036,7 +1038,7 @@
         {/if}
 
         <span class="flow-type-badge" style="align-self: flex-start;">
-          returns {typeLabel(node.outputType ?? { type: 'any' })}
+          returns {typeLabel(resolvedOutputType)}
         </span>
       {/if}
     {/if}

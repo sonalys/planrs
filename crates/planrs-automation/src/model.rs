@@ -447,6 +447,7 @@ fn validate_flow(mut flow: StoredFlowGraph) -> Result<StoredFlowGraph, Unread> {
     }
 
     let mut node_ids = std::collections::BTreeSet::new();
+    let mut top_level_loops = std::collections::BTreeSet::new();
     for node in &mut flow.nodes {
         if !valid_flow_key(&node.id) || !valid_flow_key(&node.kind) {
             return Err(Unread {
@@ -479,6 +480,9 @@ fn validate_flow(mut flow: StoredFlowGraph) -> Result<StoredFlowGraph, Unread> {
                 message: format!("flow node '{}' has an invalid parentLoopId", node.id),
             });
         }
+        if node.kind == "for_each" && node.parent_loop_id.is_none() {
+            top_level_loops.insert(node.id.clone());
+        }
         if !node.data.0.is_object() && !node.data.0.is_null() {
             return Err(Unread {
                 why: NotUnderstood::Damaged,
@@ -488,12 +492,12 @@ fn validate_flow(mut flow: StoredFlowGraph) -> Result<StoredFlowGraph, Unread> {
     }
     for node in &flow.nodes {
         if let Some(pid) = &node.parent_loop_id
-            && !node_ids.contains(pid)
+            && !top_level_loops.contains(pid)
         {
             return Err(Unread {
                 why: NotUnderstood::Damaged,
                 message: format!(
-                    "flow node '{}' references missing parent loop '{pid}'",
+                    "flow node '{}' references invalid parent loop '{pid}'",
                     node.id
                 ),
             });
@@ -523,6 +527,12 @@ fn validate_flow(mut flow: StoredFlowGraph) -> Result<StoredFlowGraph, Unread> {
             return Err(Unread {
                 why: NotUnderstood::Damaged,
                 message: format!("flow holds duplicate edge id '{}'", edge.id),
+            });
+        }
+        if edge.from_node_id == edge.to_node_id {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!("flow edge '{}' cannot self-loop", edge.id),
             });
         }
         if !node_ids.contains(&edge.from_node_id) || !node_ids.contains(&edge.to_node_id) {
