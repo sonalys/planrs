@@ -8,7 +8,11 @@ import {
   createEmptyFlowGraph,
   updateNode,
 } from '@/lib/models/flowGraph'
-import { computeFlowLayout } from '@/lib/models/flowLayout'
+import {
+  computeFlowLayout,
+  LOOP_PORT_Y,
+  NODE_PORT_Y,
+} from '@/lib/models/flowLayout'
 import FlowCanvas from './FlowCanvas.svelte'
 
 const DOC = '11111111-1111-4111-8111-111111111111'
@@ -515,5 +519,70 @@ describe('FlowCanvas', () => {
     unmount()
     expect(onpointer).toHaveBeenLastCalledWith(null)
     expect(onview).toHaveBeenLastCalledWith(null)
+  })
+
+  // FR-AUTO-231: port rings and SVG edge endpoints share exact layout portY
+  // anchors across regular cards, For-Each loop headers, and data wires.
+  it('anchors regular card ports, For-Each header ports, and SVG markers to shared flowLayout portY', () => {
+    const graph = buildSampleGraph()
+    const layout = computeFlowLayout(graph)
+
+    // Every laid-out edge must anchor to exact (x + width, y + portY) -> (x, y + portY)
+    for (const laid of layout.edges) {
+      const fromRect = layout.nodes[laid.edge.fromNodeId]
+      const toRect = layout.nodes[laid.edge.toNodeId]
+      expect(fromRect).toBeDefined()
+      expect(toRect).toBeDefined()
+      expect(laid.from.x).toBeCloseTo(fromRect.x + fromRect.width, 1)
+      expect(laid.from.y).toBeCloseTo(fromRect.y + fromRect.portY, 1)
+      expect(laid.to.x).toBeCloseTo(toRect.x, 1)
+      expect(laid.to.y).toBeCloseTo(toRect.y + toRect.portY, 1)
+    }
+
+    const { container } = render(FlowCanvas, {
+      graph,
+      layout,
+      values: VALUES,
+      catalog: CATALOG,
+      problemsByNode: {},
+      collisionNodeIds: new Set<string>(),
+      selectedNodeId: graph.lanes[0].triggerNodeId,
+      canEdit: true,
+      onselect: vi.fn(),
+      onaddstep: vi.fn(),
+      onremovenode: vi.fn(),
+      onaddlane: vi.fn(),
+      onmovelane: vi.fn(),
+      onremovelane: vi.fn(),
+      onmovenode: vi.fn(),
+      ontidy: vi.fn(),
+    })
+
+    const triggerEl = container.querySelector<HTMLElement>(
+      `[data-node-id="${graph.lanes[0].triggerNodeId}"]`,
+    )
+    const loopEl = container.querySelector<HTMLElement>(
+      `[data-node-id="${graph.lanes[0].actionNodeIds[0]}"]`,
+    )
+    expect(triggerEl?.style.getPropertyValue('--flow-port-y')).toBe(
+      `${NODE_PORT_Y}px`,
+    )
+    expect(loopEl?.style.getPropertyValue('--flow-port-y')).toBe(
+      `${LOOP_PORT_Y}px`,
+    )
+
+    // Execution arrow markers use userSpaceOnUse so tip lands cleanly on the port ring edge
+    const execMarkers = [
+      ...container.querySelectorAll<SVGMarkerElement>(
+        'marker[id$="-arrow"], marker[id$="-arrow-active"]',
+      ),
+    ]
+    expect(execMarkers.length).toBe(2)
+    for (const marker of execMarkers) {
+      expect(marker.getAttribute('markerUnits')).toBe('userSpaceOnUse')
+      expect(marker.getAttribute('orient')).toBe('auto')
+      expect(marker.getAttribute('refX')).toBe('15')
+      expect(marker.getAttribute('refY')).toBe('5')
+    }
   })
 })

@@ -8,6 +8,7 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
+  import { NODE_PORT_Y } from '@/lib/models/flowLayout'
   import FlowIcon, { type FlowIconName } from './FlowIcon.svelte'
 
   export interface FlowRemoteSelector {
@@ -38,6 +39,7 @@
     y: number
     width: number
     height: number
+    portY?: number
     selected: boolean
     focused: boolean
     canEdit: boolean
@@ -69,6 +71,7 @@
     y,
     width,
     height,
+    portY = NODE_PORT_Y,
     selected,
     focused,
     canEdit,
@@ -139,6 +142,7 @@
   style:top={`${y}px`}
   style:width={`${width}px`}
   style:min-height={`${height}px`}
+  style:--flow-port-y={`${portY}px`}
   onclick={(event) => {
     event.stopPropagation()
     onselect(id)
