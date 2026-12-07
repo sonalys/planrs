@@ -16,13 +16,17 @@ export const MAX_RULES = 16
 /** How many events one rule's header holds at most (FR-AUTO-152's limit). */
 export const MAX_EVENTS = 8
 
-/** Persisted visual flow canvas bounds (DR-0076, FR-AUTO-043). */
+/** Persisted visual flow canvas bounds (DR-0076, DR-0077, FR-AUTO-043). */
 export const MAX_UI_NODES = 256
 const MAX_UI_NODE_KEY_BYTES = 128
 export const MIN_UI_COORD = -100_000
 export const MAX_UI_COORD = 100_000
+export const FLOW_SCHEMA_VERSION = 1
+export const MAX_FLOW_NODES = 256
+export const MAX_FLOW_EDGES = 512
+export const MAX_FLOW_JSON_BYTES = 256 * 1024
 
-/** A node's manual position on the visual flow canvas (DR-0076). */
+/** A node's manual position on the visual flow canvas (DR-0076, DR-0077). */
 export interface NodePosition {
   x: number
   y: number
@@ -34,6 +38,38 @@ export interface NodePosition {
  */
 export interface FlowUi {
   nodes: Record<string, NodePosition>
+}
+
+/** One persisted node in a Graph-First visual flow (`DR-0077`, `FR-AUTO-237`). */
+export interface StoredFlowNode {
+  id: string
+  kind: string
+  pos: NodePosition
+  parentLoopId?: string
+  data: Record<string, unknown>
+}
+
+/** One persisted explicit port-to-port wire in a Graph-First flow (`DR-0077`, `FR-AUTO-237`). */
+export interface StoredFlowEdge {
+  id: string
+  kind: 'exec' | 'bool' | 'data'
+  fromNodeId: string
+  fromPortId: string
+  toNodeId: string
+  toPortId: string
+}
+
+/**
+ * Persisted Graph-First visual flow document (`DR-0077`, `FR-AUTO-237`):
+ * explicit nodes with immutable stable IDs and coordinates plus explicit
+ * port-to-port edges, stored alongside the compiled `rules` that check,
+ * analyze, schedule, and run the automation (`FR-AUTO-043`).
+ */
+export interface StoredFlowGraph {
+  v: 1
+  mode: 'rules' | 'formula'
+  nodes: StoredFlowNode[]
+  edges: StoredFlowEdge[]
 }
 
 /**
@@ -69,6 +105,8 @@ export interface RulesDraft {
   rules: RuleDraft[]
   /** Optional persisted visual flow canvas node positions (`FR-AUTO-043`, DR-0076). */
   ui?: FlowUi
+  /** Optional persisted Graph-First visual flow document (`FR-AUTO-237`, DR-0077). */
+  flow?: StoredFlowGraph
 }
 
 function newRule(): RuleDraft {
@@ -168,6 +206,105 @@ function normalizedCoord(value: unknown): number | null {
 const utf8Length = (value: string): number =>
   new TextEncoder().encode(value).length
 
+function validFlowKey(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim() !== '' &&
+    !value.includes('\0') &&
+    utf8Length(value) <= MAX_UI_NODE_KEY_BYTES
+  )
+}
+
+/**
+ * Sanitizes a persisted Graph-First flow document to the core's exact bounded
+ * contract (`DR-0077`, `FR-AUTO-237`). Returns `undefined` if empty or invalid.
+ */
+export function sanitizeFlowGraph(raw: unknown): StoredFlowGraph | undefined {
+  if (!isRecord(raw)) return undefined
+  if (raw.v !== FLOW_SCHEMA_VERSION) return undefined
+  if (raw.mode !== 'rules' && raw.mode !== 'formula') return undefined
+  if (!Array.isArray(raw.nodes) || !Array.isArray(raw.edges)) return undefined
+
+  const nodes: StoredFlowNode[] = []
+  const nodeIds = new Set<string>()
+  for (const entry of raw.nodes) {
+    if (nodes.length >= MAX_FLOW_NODES) break
+    if (!isRecord(entry)) continue
+    if (!validFlowKey(entry.id) || !validFlowKey(entry.kind)) continue
+    if (nodeIds.has(entry.id)) continue
+    if (!isRecord(entry.pos)) continue
+    const x = normalizedCoord(entry.pos.x)
+    const y = normalizedCoord(entry.pos.y)
+    if (x === null || y === null) continue
+    const parentLoopId =
+      entry.parentLoopId === undefined
+        ? undefined
+        : validFlowKey(entry.parentLoopId) && entry.parentLoopId !== entry.id
+          ? entry.parentLoopId
+          : null
+    if (parentLoopId === null) continue
+    const data = isRecord(entry.data) ? entry.data : {}
+    nodeIds.add(entry.id)
+    nodes.push({
+      id: entry.id,
+      kind: entry.kind,
+      pos: { x, y },
+      ...(parentLoopId ? { parentLoopId } : {}),
+      data,
+    })
+  }
+  const cleanNodes = nodes.filter(
+    (n) => !n.parentLoopId || nodeIds.has(n.parentLoopId),
+  )
+  if (cleanNodes.length !== nodes.length) {
+    nodeIds.clear()
+    for (const n of cleanNodes) nodeIds.add(n.id)
+  }
+
+  const edges: StoredFlowEdge[] = []
+  const edgeIds = new Set<string>()
+  for (const entry of raw.edges) {
+    if (edges.length >= MAX_FLOW_EDGES) break
+    if (!isRecord(entry)) continue
+    if (
+      !validFlowKey(entry.id) ||
+      !validFlowKey(entry.fromNodeId) ||
+      !validFlowKey(entry.fromPortId) ||
+      !validFlowKey(entry.toNodeId) ||
+      !validFlowKey(entry.toPortId)
+    ) {
+      continue
+    }
+    if (
+      entry.kind !== 'exec' &&
+      entry.kind !== 'bool' &&
+      entry.kind !== 'data'
+    ) {
+      continue
+    }
+    if (edgeIds.has(entry.id)) continue
+    if (!nodeIds.has(entry.fromNodeId) || !nodeIds.has(entry.toNodeId)) continue
+    edgeIds.add(entry.id)
+    edges.push({
+      id: entry.id,
+      kind: entry.kind,
+      fromNodeId: entry.fromNodeId,
+      fromPortId: entry.fromPortId,
+      toNodeId: entry.toNodeId,
+      toPortId: entry.toPortId,
+    })
+  }
+
+  const result: StoredFlowGraph = {
+    v: FLOW_SCHEMA_VERSION,
+    mode: raw.mode,
+    nodes: cleanNodes,
+    edges,
+  }
+  if (utf8Length(JSON.stringify(result)) > MAX_FLOW_JSON_BYTES) return undefined
+  return result
+}
+
 /**
  * Sanitizes persisted canvas node coordinates to the core's bounded contract
  * (DR-0076): finite coordinates within `[-100_000, 100_000]`, non-empty keys
@@ -205,6 +342,7 @@ export function rulesDraftFromAutomation(
 ): RulesDraft {
   const rules = Array.isArray(automation.rules) ? automation.rules : []
   const ui = sanitizeFlowUi((automation as { ui?: unknown }).ui)
+  const flow = sanitizeFlowGraph((automation as { flow?: unknown }).flow)
   return {
     id,
     name: automation.name ?? '',
@@ -215,6 +353,7 @@ export function rulesDraftFromAutomation(
       actions: actionsOf(rule.then),
     })),
     ...(ui ? { ui } : {}),
+    ...(flow ? { flow } : {}),
   }
 }
 
@@ -252,6 +391,7 @@ function storedAction(action: RuleActionDraft): Record<string, unknown> {
  */
 export function automationFromRulesDraft(draft: RulesDraft): Automation {
   const ui = sanitizeFlowUi(draft.ui)
+  const flow = sanitizeFlowGraph(draft.flow)
   const stored = {
     name: draft.name,
     enabled: draft.enabled,
@@ -262,6 +402,7 @@ export function automationFromRulesDraft(draft: RulesDraft): Automation {
       then: rule.actions.map(storedAction),
     })),
     ...(ui ? { ui } : {}),
+    ...(flow ? { flow } : {}),
   }
   // Shape 2 holds none of shape 1's keys (`context`, `when`, `if`, `then`).
   return stored as unknown as Automation
