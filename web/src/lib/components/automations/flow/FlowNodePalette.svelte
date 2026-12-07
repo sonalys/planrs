@@ -157,12 +157,16 @@
       return { left: 24, top: 80 }
     }
     const width = Math.min(320, Math.max(240, window.innerWidth - 24))
-    const estHeight = 360
+    const maxHeight = Math.min(440, Math.max(200, window.innerHeight - 32))
     const left = Math.max(12, Math.min(anchorRect.left, window.innerWidth - width - 12))
-    const fitsBelow = anchorRect.bottom + estHeight + 12 <= window.innerHeight
-    const top = fitsBelow
-      ? Math.max(12, anchorRect.bottom + 6)
-      : Math.max(12, anchorRect.top - estHeight - 6)
+    const fitsBelow = anchorRect.bottom + maxHeight + 12 <= window.innerHeight
+    const fitsAbove = anchorRect.top - maxHeight - 12 >= 0
+    const rawTop = fitsBelow
+      ? anchorRect.bottom + 6
+      : fitsAbove
+        ? anchorRect.top - maxHeight - 6
+        : window.innerHeight - maxHeight - 12
+    const top = Math.max(12, Math.min(rawTop, window.innerHeight - maxHeight - 12))
     return { left, top }
   })
 
@@ -171,7 +175,7 @@
       query = ''
       return
     }
-    void tick().then(() => searchInput?.focus())
+    void tick().then(() => searchInput?.focus({ preventScroll: true }))
   })
 
   $effect(() => {

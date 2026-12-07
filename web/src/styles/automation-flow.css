@@ -281,24 +281,33 @@
   outline-offset: 2px;
 }
 
-/* Main workspace: canvas + slide-over inspector */
+/* Main workspace: 2D grid splitting canvas and desktop docked inspector */
 .flow-workspace {
   position: relative;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: clip;
+}
+
+@media (min-width: 1024px) {
+  .flow-workspace:has(> .flow-inspector) {
+    grid-template-columns:
+      minmax(0, 1fr)
+      minmax(280px, min(var(--flow-inspector-width), 38%));
+  }
 }
 
 /* Pan/zoom canvas surface */
 .flow-canvas-shell {
   position: relative;
   display: flex;
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: clip;
 }
 
 .flow-canvas-surface {
@@ -343,6 +352,7 @@
 
 /* SVG edge layer */
 .flow-edges-svg {
+  display: block;
   position: absolute;
   top: 0;
   left: 0;
@@ -438,16 +448,20 @@
 /* Lane headers & reorder bar on canvas */
 .flow-lane-band {
   position: absolute;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 8px;
+  inline-size: max-content;
+  padding: 2px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   background: color-mix(in oklab, var(--page) 88%, transparent);
   color: var(--muted);
   font-size: var(--text-xs);
   font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+  transform: translateY(-100%);
   z-index: 2;
 }
 
@@ -485,11 +499,15 @@
 
 /* Node cards */
 .flow-node {
+  --flow-border-top: 1px;
+  --flow-border-start: 4px;
+  --flow-border-end: 1px;
   position: absolute;
   display: flex;
   flex-direction: column;
-  border: 1.5px solid var(--border-strong);
-  border-inline-start: 4px solid var(--node-accent, var(--border-strong));
+  border: var(--flow-border-top) solid var(--border-strong);
+  border-inline-start: var(--flow-border-start) solid
+    var(--node-accent, var(--border-strong));
   border-radius: var(--radius-lg);
   background: var(--flow-card-bg);
   color: var(--text);
@@ -739,25 +757,27 @@
   border-color: color-mix(in oklab, var(--good) 40%, transparent);
 }
 
-/* Input/Output Port Rings */
+/* Input/Output Port Rings — anchored to the card border-box (x, y + portY) */
 .flow-port {
   position: absolute;
-  top: 50%;
-  width: 11px;
-  height: 11px;
+  top: calc(var(--flow-port-y, 48px) - var(--flow-border-top, 1px));
+  width: 12px;
+  height: 12px;
   border: 2px solid var(--node-accent, var(--border-strong));
   border-radius: 50%;
   background: var(--flow-port-bg);
-  transform: translateY(-50%);
   pointer-events: none;
+  box-sizing: border-box;
 }
 
 .flow-port-in {
-  left: -6px;
+  left: calc(-1 * var(--flow-border-start, 4px));
+  transform: translate(-50%, -50%);
 }
 
 .flow-port-out {
-  right: -6px;
+  right: calc(-1 * var(--flow-border-end, 1px));
+  transform: translate(50%, -50%);
 }
 
 .flow-port-data {
@@ -766,10 +786,13 @@
 
 /* For-Each Loop Container */
 .flow-loop-container {
+  --flow-border-top: 2px;
+  --flow-border-start: 2px;
+  --flow-border-end: 2px;
   position: absolute;
   display: flex;
   flex-direction: column;
-  border: 2px dashed var(--flow-cat-loop);
+  border: var(--flow-border-top) dashed var(--flow-cat-loop);
   border-radius: var(--radius-xl);
   background: color-mix(in oklab, var(--flow-cat-loop-bg) 18%, var(--page));
   box-shadow: var(--flow-card-shadow);
@@ -793,7 +816,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-block-size: 52px;
   padding: 8px 12px;
+  box-sizing: border-box;
   border-bottom: 1px dashed
     color-mix(in oklab, var(--flow-cat-loop) 50%, var(--border));
   background: color-mix(in oklab, var(--flow-cat-loop-bg) 35%, var(--page));
@@ -825,7 +850,7 @@
 
 .flow-loop-body-hint {
   position: absolute;
-  inset: 44px 12px 12px;
+  inset: 56px 12px 12px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -841,6 +866,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
+  inline-size: max-content;
   min-inline-size: 112px;
   min-block-size: 36px;
   padding: 6px 12px;
@@ -851,6 +877,7 @@
   font: inherit;
   font-size: var(--text-sm);
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   z-index: 3;
 }
@@ -1007,6 +1034,7 @@
 
 .flow-palette-list {
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -1078,11 +1106,11 @@
 
 /* Right Slide-Over Node Inspector & Data-Mapping Drawer */
 .flow-inspector {
-  flex: none;
-  width: min(var(--flow-inspector-width), 100%);
+  inline-size: 100%;
+  min-inline-size: 0;
   display: flex;
   flex-direction: column;
-  min-height: 0;
+  min-block-size: 0;
   border-inline-start: 1px solid var(--border);
   background: var(--page);
   color: var(--text);
@@ -1098,7 +1126,7 @@
     position: absolute;
     inset-block: 0;
     inset-inline-end: 0;
-    width: min(400px, 92vw);
+    inline-size: min(400px, 92vw);
     box-shadow: var(--shadow);
   }
 
@@ -1143,8 +1171,9 @@
 
 .flow-inspector-body {
   flex: 1 1 auto;
-  min-height: 0;
+  min-block-size: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -1741,6 +1770,10 @@
   .flow-data-pill,
   .flow-mode-tab {
     min-block-size: 36px;
+  }
+
+  .flow-palette-search input {
+    font-size: 16px;
   }
 }
 

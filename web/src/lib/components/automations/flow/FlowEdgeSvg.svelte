@@ -42,38 +42,42 @@
 
 <svg class="flow-edges-svg" width="1" height="1" aria-hidden="true">
   <defs>
+    <!-- Marker tip (9, 5) lands at (to.x - 6, to.y) — the exact outer edge of the 12px .flow-port-in ring. -->
     <marker
       id={`${uid}-arrow`}
-      viewBox="0 0 10 10"
-      refX="8"
+      viewBox="0 0 16 10"
+      refX="15"
       refY="5"
-      markerWidth="6"
-      markerHeight="6"
-      orient="auto-start-reverse"
+      markerWidth="16"
+      markerHeight="10"
+      markerUnits="userSpaceOnUse"
+      orient="auto"
     >
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--flow-edge-exec)" />
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--flow-edge-exec)" />
     </marker>
     <marker
       id={`${uid}-arrow-active`}
-      viewBox="0 0 10 10"
-      refX="8"
+      viewBox="0 0 16 10"
+      refX="15"
       refY="5"
-      markerWidth="6"
-      markerHeight="6"
-      orient="auto-start-reverse"
+      markerWidth="16"
+      markerHeight="10"
+      markerUnits="userSpaceOnUse"
+      orient="auto"
     >
-      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--flow-edge-exec-active)" />
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--flow-edge-exec-active)" />
     </marker>
     <marker
       id={`${uid}-arrow-data`}
-      viewBox="0 0 10 10"
-      refX="8"
+      viewBox="0 0 14 10"
+      refX="14"
       refY="5"
-      markerWidth="5.5"
-      markerHeight="5.5"
-      orient="auto-start-reverse"
+      markerWidth="14"
+      markerHeight="10"
+      markerUnits="userSpaceOnUse"
+      orient="auto"
     >
-      <circle cx="5" cy="5" r="3" fill="var(--flow-edge-data)" />
+      <circle cx="5" cy="5" r="2.75" fill="var(--flow-edge-data)" />
     </marker>
   </defs>
 

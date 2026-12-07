@@ -40,7 +40,12 @@
     type NodePosition,
     nodeSummary,
   } from '@/lib/models/flowGraph'
-  import { type FlowLayout, NODE_HEIGHT, NODE_WIDTH } from '@/lib/models/flowLayout'
+  import {
+    type FlowLayout,
+    NODE_HEIGHT,
+    NODE_PORT_Y,
+    NODE_WIDTH,
+  } from '@/lib/models/flowLayout'
   import FlowEdgeSvg, { type FlowEdgeRenderItem } from './FlowEdgeSvg.svelte'
   import FlowIcon, { type FlowIconName } from './FlowIcon.svelte'
   import FlowLoopContainer from './FlowLoopContainer.svelte'
@@ -132,6 +137,8 @@
 
   let hoveredNodeId = $state<string | null>(null)
   let focusedNodeId = $state<string | null>(null)
+  let lastSelectedId = untrack(() => selectedNodeId)
+  let lastNodeCount = untrack(() => Object.keys(graph.nodes).length)
 
   const remoteSelectorsByNode = $derived.by(() => {
     const map = new Map<string, FlowRemoteSelector[]>()
@@ -284,6 +291,35 @@
     })
   })
 
+  // Keep newly selected or added nodes unobstructed when the docked inspector opens or widens the flow.
+  $effect(() => {
+    const sel = selectedNodeId
+    const nodeCount = Object.keys(graph.nodes).length
+    const changedSelection = sel !== lastSelectedId
+    const addedNode = nodeCount > lastNodeCount
+    lastSelectedId = sel
+    lastNodeCount = nodeCount
+    if (!sel || (!changedSelection && !addedNode) || followed || draggingNode) return
+    void tick().then(() => {
+      if (!surface || followed || draggingNode) return
+      const box = surface.getBoundingClientRect()
+      if (box.width > 0 && box.height > 0) {
+        surfaceSize = { width: box.width, height: box.height }
+      }
+      const rect = layout.nodes[sel]
+      if (!rect) return
+      ensureNodeVisible(
+        {
+          x: rect.x,
+          y: rect.y - 36,
+          width: rect.width,
+          height: Math.max(rect.height, 132) + 36,
+        },
+        false,
+      )
+    })
+  })
+
   onDestroy(() => {
     onpointer?.(null)
     onview?.(null)
@@ -294,8 +330,32 @@
     viewport = next
   }
 
+  /** Bounding box covering all nodes plus lane headers, realistic card height, and trailing `+ Add step` controls. */
+  function canvasContentBounds(): Rect {
+    const base = layout.bounds
+    const minX = base.x
+    const minY = base.y - 36
+    let maxX = base.x + base.width
+    let maxY = base.y + base.height + 36
+    if (canEdit) {
+      for (const lane of graph.lanes) {
+        const trailing = trailingAddPos(lane)
+        maxX = Math.max(maxX, trailing.x + 120)
+      }
+      if (graph.mode === 'rules') {
+        maxY = Math.max(maxY, base.y + base.height + 68)
+      }
+    }
+    return {
+      x: minX,
+      y: minY,
+      width: Math.max(1, maxX - minX),
+      height: Math.max(1, maxY - minY),
+    }
+  }
+
   export function fitToView(): void {
-    viewport = revealViewport({ x: 0, y: 0, zoom: 1 }, layout.bounds, surfaceSize, 56, 36)
+    viewport = revealViewport({ x: 0, y: 0, zoom: 1 }, canvasContentBounds(), surfaceSize, 32, 20)
   }
 
   function handleFitClick(): void {
@@ -368,7 +428,6 @@
       originY: rect.y,
       moved: false,
     }
-    surface?.setPointerCapture?.(event.pointerId)
   }
 
   function reportPointer(event: PointerEvent): void {
@@ -391,8 +450,11 @@
     if (draggingNode && draggingNode.pointerId === event.pointerId) {
       const dx = event.clientX - draggingNode.startClientX
       const dy = event.clientY - draggingNode.startClientY
-      if (!draggingNode.moved && Math.hypot(dx, dy) < 4) return
-      draggingNode.moved = true
+      if (!draggingNode.moved) {
+        if (Math.hypot(dx, dy) < 4) return
+        draggingNode.moved = true
+        surface?.setPointerCapture?.(event.pointerId)
+      }
       const nextX = draggingNode.originX + dx / viewport.zoom
       const nextY = draggingNode.originY + dy / viewport.zoom
       onmovenode(draggingNode.nodeId, { x: nextX, y: nextY })
@@ -415,16 +477,20 @@
       if (draggingNode.moved) {
         suppressCanvasClick = true
         announceStatus('Node position updated')
+        if (surface?.hasPointerCapture?.(event.pointerId)) {
+          surface.releasePointerCapture(event.pointerId)
+        }
       }
       draggingNode = null
-      surface?.releasePointerCapture?.(event.pointerId)
       return
     }
     if (panning && panStart && panStart.pointerId === event.pointerId) {
       if (panStart.moved) suppressCanvasClick = true
       panning = false
       panStart = null
-      surface?.releasePointerCapture?.(event.pointerId)
+      if (surface?.hasPointerCapture?.(event.pointerId)) {
+        surface.releasePointerCapture(event.pointerId)
+      }
     }
   }
 
@@ -519,23 +585,40 @@
     return pool[0]?.id ?? null
   }
 
-  function ensureNodeVisible(rect: Rect): void {
-    const tl = toCanvasPoint(viewport, { x: 24, y: 24 })
-    const br = toCanvasPoint(viewport, {
-      x: surfaceSize.width - 24,
-      y: surfaceSize.height - 64,
-    })
-    const visible =
-      rect.x >= tl.x &&
-      rect.y >= tl.y &&
-      rect.x + rect.width <= br.x &&
-      rect.y + rect.height <= br.y
-    if (!visible) {
-      moveView({
+  function ensureNodeVisible(rect: Rect, cancelFollow = true): void {
+    const padX = 24
+    const padTop = 24
+    const padBottom = 64
+    const left = viewport.x + rect.x * viewport.zoom
+    const right = viewport.x + (rect.x + rect.width) * viewport.zoom
+    const top = viewport.y + rect.y * viewport.zoom
+    const bottom = viewport.y + (rect.y + rect.height) * viewport.zoom
+
+    const maxX = Math.max(padX, surfaceSize.width - padX)
+    const maxY = Math.max(padTop, surfaceSize.height - padBottom)
+
+    let dx = 0
+    if (right - left > maxX - padX || left < padX) {
+      dx = padX - left
+    } else if (right > maxX) {
+      dx = maxX - right
+    }
+
+    let dy = 0
+    if (bottom - top > maxY - padTop || top < padTop) {
+      dy = padTop - top
+    } else if (bottom > maxY) {
+      dy = maxY - bottom
+    }
+
+    if (dx !== 0 || dy !== 0) {
+      const next: Viewport = {
         ...viewport,
-        x: surfaceSize.width / 2 - (rect.x + rect.width / 2) * viewport.zoom,
-        y: surfaceSize.height / 2 - (rect.y + rect.height / 2) * viewport.zoom,
-      })
+        x: viewport.x + dx,
+        y: viewport.y + dy,
+      }
+      if (cancelFollow) moveView(next)
+      else viewport = next
     }
   }
 
@@ -686,22 +769,23 @@
   function trailingAddPos(lane: FlowLane): { x: number; y: number } {
     const chainIds = [lane.triggerNodeId, ...lane.conditionNodeIds, ...lane.actionNodeIds]
     let maxRight = 48
-    let centerY = 48 + NODE_HEIGHT / 2
+    let portY = 48 + NODE_PORT_Y
     for (const id of chainIds) {
       const rect = layout.nodes[id]
       if (!rect) continue
       if (rect.x + rect.width >= maxRight) {
         maxRight = rect.x + rect.width
-        centerY = rect.y + rect.height / 2
+        portY = rect.y + rect.portY
       }
     }
-    return { x: maxRight + 36, y: centerY - 18 }
+    return { x: maxRight + 36, y: portY - 18 }
   }
 
   function laneBandPos(lane: FlowLane): { x: number; y: number } {
     const trig = layout.nodes[lane.triggerNodeId]
-    if (!trig) return { x: 48, y: 12 }
-    return { x: trig.x, y: trig.y - 34 }
+    if (!trig) return { x: 48, y: 40 }
+    // Anchored by its bottom edge via CSS `translateY(-100%)` so there is always an 8px gap above the Trigger card.
+    return { x: trig.x, y: trig.y - 8 }
   }
 
   function laneMainNodes(lane: FlowLane): FlowNode[] {
@@ -816,6 +900,7 @@
               y: 48,
               width: NODE_WIDTH,
               height: NODE_HEIGHT,
+              portY: NODE_PORT_Y,
             }}
             {@const problems = problemsByNode[node.id] ?? []}
             {#if node.kind === 'for_each'}
@@ -829,6 +914,7 @@
                 y={rect.y}
                 width={rect.width}
                 height={rect.height}
+                portY={rect.portY}
                 selected={selectedNodeId === node.id}
                 focused={activeFocusId === node.id}
                 {canEdit}
@@ -860,6 +946,7 @@
                     y={childRect.y}
                     width={childRect.width}
                     height={childRect.height}
+                    portY={childRect.portY}
                     selected={selectedNodeId === child.id}
                     focused={activeFocusId === child.id}
                     {canEdit}
@@ -891,6 +978,7 @@
                 y={rect.y}
                 width={rect.width}
                 height={rect.height}
+                portY={rect.portY}
                 selected={selectedNodeId === node.id}
                 focused={activeFocusId === node.id}
                 {canEdit}

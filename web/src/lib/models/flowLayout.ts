@@ -10,9 +10,12 @@ import type { FlowEdge, FlowGraph, FlowNode } from './flowGraph'
 
 export const NODE_WIDTH = 264
 export const NODE_HEIGHT = 96
+export const NODE_PORT_Y = NODE_HEIGHT / 2
 const LOOP_HEADER_HEIGHT = 56
+export const LOOP_PORT_Y = LOOP_HEADER_HEIGHT / 2
 const LOOP_PAD_X = 24
-const LOOP_PAD_BOTTOM = 24
+const LOOP_PAD_TOP = 12
+const LOOP_PAD_BOTTOM = 28
 const LOOP_BODY_GAP = 56
 const COL_GAP = 88
 const ROW_GAP = 36
@@ -22,6 +25,8 @@ const CANVAS_ORIGIN_Y = 48
 
 interface NodeRect extends Rect {
   id: string
+  /** Vertical offset from `y` to the node's input/output `.flow-port` centers. */
+  portY: number
   /** Whether this node's position came from persisted manual `ui` coordinates. */
   manual: boolean
 }
@@ -67,18 +72,23 @@ function r(n: number): number {
   return Math.round(n * 10) / 10
 }
 
-/** Computes dimensions of a single node (expanded for For-Each loop containers). */
-function nodeSize(node: FlowNode): { width: number; height: number } {
+/** Computes dimensions and port anchor offset of a single node (expanded for For-Each loop containers). */
+function nodeSize(node: FlowNode): {
+  width: number
+  height: number
+  portY: number
+} {
   if (node.kind === 'for_each') {
     const count = Math.max(1, node.bodyNodeIds.length)
     const innerWidth =
       count * NODE_WIDTH + Math.max(0, count - 1) * LOOP_BODY_GAP
     return {
       width: Math.max(NODE_WIDTH + LOOP_PAD_X * 2, innerWidth + LOOP_PAD_X * 2),
-      height: LOOP_HEADER_HEIGHT + NODE_HEIGHT + LOOP_PAD_BOTTOM,
+      height: LOOP_HEADER_HEIGHT + LOOP_PAD_TOP + NODE_HEIGHT + LOOP_PAD_BOTTOM,
+      portY: LOOP_PORT_Y,
     }
   }
-  return { width: NODE_WIDTH, height: NODE_HEIGHT }
+  return { width: NODE_WIDTH, height: NODE_HEIGHT, portY: NODE_PORT_Y }
 }
 
 /** Computes deterministic left-to-right layout merged with persisted manual `graph.ui.nodes`. */
@@ -89,12 +99,19 @@ export function computeFlowLayout(graph: FlowGraph): FlowLayout {
   for (const lane of graph.lanes) {
     const laneTop = cursorY
     let cursorX = CANVAS_ORIGIN_X
+    const loopOffsetY = NODE_PORT_Y - LOOP_PORT_Y
     let mainRowHeight = NODE_HEIGHT
 
-    // Compute tallest main-chain item (For-Each containers are taller than standard cards).
+    // Compute tallest main-chain item while keeping main-spine ports horizontally collinear
+    // (regular nodes sit at `laneTop` with port at `NODE_PORT_Y`; For-Each sits at
+    // `laneTop + loopOffsetY` so its header port at `LOOP_PORT_Y` meets the same Y line).
     for (const aid of lane.actionNodeIds) {
       const node = graph.nodes[aid]
-      if (node) mainRowHeight = Math.max(mainRowHeight, nodeSize(node).height)
+      if (!node) continue
+      const size = nodeSize(node)
+      const neededHeight =
+        node.kind === 'for_each' ? loopOffsetY + size.height : size.height
+      mainRowHeight = Math.max(mainRowHeight, neededHeight)
     }
 
     const place = (
@@ -103,18 +120,20 @@ export function computeFlowLayout(graph: FlowGraph): FlowLayout {
       autoY: number,
       width: number,
       height: number,
+      portY: number,
       deltaX = 0,
       deltaY = 0,
     ): NodeRect => {
       const saved = graph.ui.nodes[id]
       const rect: NodeRect = saved
-        ? { id, x: saved.x, y: saved.y, width, height, manual: true }
+        ? { id, x: saved.x, y: saved.y, width, height, portY, manual: true }
         : {
             id,
             x: r(autoX + deltaX),
             y: r(autoY + deltaY),
             width,
             height,
+            portY,
             manual: false,
           }
       rects[id] = rect
@@ -122,16 +141,23 @@ export function computeFlowLayout(graph: FlowGraph): FlowLayout {
     }
 
     // Main horizontal execution spine: Trigger -> Conditions -> Actions
-    const mainY = laneTop + Math.max(0, (mainRowHeight - NODE_HEIGHT) / 2)
+    const mainY = laneTop
     const triggerNode = graph.nodes[lane.triggerNodeId]
     if (triggerNode) {
-      place(triggerNode.id, cursorX, mainY, NODE_WIDTH, NODE_HEIGHT)
+      place(
+        triggerNode.id,
+        cursorX,
+        mainY,
+        NODE_WIDTH,
+        NODE_HEIGHT,
+        NODE_PORT_Y,
+      )
       cursorX += NODE_WIDTH + COL_GAP
     }
 
     for (const cid of lane.conditionNodeIds) {
       if (!graph.nodes[cid]) continue
-      place(cid, cursorX, mainY, NODE_WIDTH, NODE_HEIGHT)
+      place(cid, cursorX, mainY, NODE_WIDTH, NODE_HEIGHT, NODE_PORT_Y)
       cursorX += NODE_WIDTH + COL_GAP
     }
 
@@ -142,7 +168,7 @@ export function computeFlowLayout(graph: FlowGraph): FlowLayout {
       let txX = CANVAS_ORIGIN_X + NODE_WIDTH + COL_GAP
       for (const txId of lane.transformNodeIds) {
         if (!graph.nodes[txId]) continue
-        place(txId, txX, txY, NODE_WIDTH, NODE_HEIGHT)
+        place(txId, txX, txY, NODE_WIDTH, NODE_HEIGHT, NODE_PORT_Y)
         txX += NODE_WIDTH + COL_GAP
       }
       laneBottom = txY + NODE_HEIGHT
@@ -152,20 +178,33 @@ export function computeFlowLayout(graph: FlowGraph): FlowLayout {
       const node = graph.nodes[aid]
       if (!node) continue
       const size = nodeSize(node)
-      const autoY =
-        node.kind === 'for_each'
-          ? laneTop
-          : laneTop + Math.max(0, (mainRowHeight - size.height) / 2)
-      const rect = place(aid, cursorX, autoY, size.width, size.height)
+      const autoY = node.kind === 'for_each' ? laneTop + loopOffsetY : mainY
+      const rect = place(
+        aid,
+        cursorX,
+        autoY,
+        size.width,
+        size.height,
+        size.portY,
+      )
       if (node.kind === 'for_each') {
         // Position inner loop body cards inside the For-Each container (shifting with it if dragged).
         const dx = rect.x - cursorX
         const dy = rect.y - autoY
         let innerX = cursorX + LOOP_PAD_X
-        const innerY = autoY + LOOP_HEADER_HEIGHT
+        const innerY = autoY + LOOP_HEADER_HEIGHT + LOOP_PAD_TOP
         for (const bid of node.bodyNodeIds) {
           if (!graph.nodes[bid]) continue
-          place(bid, innerX, innerY, NODE_WIDTH, NODE_HEIGHT, dx, dy)
+          place(
+            bid,
+            innerX,
+            innerY,
+            NODE_WIDTH,
+            NODE_HEIGHT,
+            NODE_PORT_Y,
+            dx,
+            dy,
+          )
           innerX += NODE_WIDTH + LOOP_BODY_GAP
         }
       }
@@ -175,26 +214,20 @@ export function computeFlowLayout(graph: FlowGraph): FlowLayout {
     cursorY = laneBottom + LANE_GAP
   }
 
-  // Build SVG cubic bezier paths for every edge.
+  // Build SVG cubic bezier paths anchored to exact `.flow-port` centers.
   const laidEdges: LaidOutEdge[] = []
   for (const edge of graph.edges) {
     const fromRect = rects[edge.fromNodeId]
     const toRect = rects[edge.toNodeId]
     if (!fromRect || !toRect) continue
-    const from: Point =
-      edge.kind === 'data'
-        ? {
-            x: fromRect.x + fromRect.width,
-            y: fromRect.y + fromRect.height * 0.68,
-          }
-        : {
-            x: fromRect.x + fromRect.width,
-            y: fromRect.y + fromRect.height / 2,
-          }
-    const to: Point =
-      edge.kind === 'data'
-        ? { x: toRect.x, y: toRect.y + toRect.height * 0.68 }
-        : { x: toRect.x, y: toRect.y + toRect.height / 2 }
+    const from: Point = {
+      x: r(fromRect.x + fromRect.width),
+      y: r(fromRect.y + fromRect.portY),
+    }
+    const to: Point = {
+      x: r(toRect.x),
+      y: r(toRect.y + toRect.portY),
+    }
     const { d, mid } = cubicBezierPath(from, to)
     laidEdges.push({ edge, from, to, d, mid })
   }

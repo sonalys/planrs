@@ -7,6 +7,7 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
+  import { LOOP_PORT_Y } from '@/lib/models/flowLayout'
   import FlowIcon from './FlowIcon.svelte'
   import type { FlowRemoteSelector } from './FlowNodeCard.svelte'
 
@@ -20,6 +21,7 @@
     y: number
     width: number
     height: number
+    portY?: number
     selected: boolean
     focused: boolean
     canEdit: boolean
@@ -45,6 +47,7 @@
     y,
     width,
     height,
+    portY = LOOP_PORT_Y,
     selected,
     focused,
     canEdit,
@@ -102,6 +105,7 @@
   style:top={`${y}px`}
   style:width={`${width}px`}
   style:height={`${height}px`}
+  style:--flow-port-y={`${portY}px`}
   onclick={(event) => {
     event.stopPropagation()
     onselect(id)

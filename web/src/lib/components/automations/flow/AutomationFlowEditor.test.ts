@@ -965,7 +965,8 @@ describe('AutomationFlowEditor', () => {
     const projInner = first.container.querySelector<HTMLElement>(
       '[data-node-id="r0:act:0:body:0"]',
     )
-    if (!projInner) throw new Error('expected r0:act:0:body:0 inside projection loop')
+    if (!projInner)
+      throw new Error('expected r0:act:0:body:0 inside projection loop')
     await fireEvent.click(projInner)
     expect(mockedValues).not.toHaveBeenCalledWith(TABLE_EXPENSES)
     first.unmount()
@@ -1009,9 +1010,130 @@ describe('AutomationFlowEditor', () => {
     const tableInner = second.container.querySelector<HTMLElement>(
       '[data-node-id="r0:act:0:body:0"]',
     )
-    if (!tableInner) throw new Error('expected r0:act:0:body:0 inside table loop')
+    if (!tableInner)
+      throw new Error('expected r0:act:0:body:0 inside table loop')
     await fireEvent.click(tableInner)
     expect(mockedValues).toHaveBeenCalledWith(TABLE_EXPENSES)
     second.unmount()
+  })
+
+  // FR-AUTO-230, FR-AUTO-233: unconfigured empty Condition and Transform nodes stay
+  // on the canvas across closing the inspector, selecting other nodes, and reactive draft updates.
+  it('preserves empty unconfigured Condition and Transform nodes when closing the inspector or switching nodes', async () => {
+    const initial: RulesDraft = {
+      id: 'flow-empty-cond',
+      name: 'Keep empty nodes',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: '<expression v="1"><template>Done</template></expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const onchange = vi.fn((_edited: RulesDraft) => {})
+    const { container, rerender } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'Launch plan',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        onchange,
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Add an empty Condition node -> selected in Inspector
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add step to Rule 1' }),
+    )
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Condition/ },
+      ),
+    )
+    expect(
+      container.querySelector('[data-node-id="r0:cond:0"]'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('complementary', { name: /Inspector: Condition/ }),
+    ).toBeInTheDocument()
+
+    // Closing the inspector must NOT drop the unconfigured Condition node
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Close inspector' }),
+    )
+    expect(screen.queryByRole('complementary')).toBeNull()
+    expect(
+      container.querySelector('[data-node-id="r0:cond:0"]'),
+    ).toBeInTheDocument()
+
+    // Add an empty Column Aggregate Transform node, then close inspector -> both stay
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add step to Rule 1' }),
+    )
+    await fireEvent.click(
+      within(screen.getByRole('dialog', { name: 'Add step' })).getByRole(
+        'button',
+        { name: /Column Aggregate/ },
+      ),
+    )
+    expect(
+      container.querySelector('[data-node-id="r0:tx:0"]'),
+    ).toBeInTheDocument()
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Close inspector' }),
+    )
+    expect(
+      container.querySelector('[data-node-id="r0:cond:0"]'),
+    ).toBeInTheDocument()
+    expect(
+      container.querySelector('[data-node-id="r0:tx:0"]'),
+    ).toBeInTheDocument()
+
+    // Selecting another node, echoing a draft prop with `if: []`, and tidying must keep both
+    const triggerCell = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:trigger"]',
+    )
+    const actionCell = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:act:0"]',
+    )
+    if (!triggerCell || !actionCell) throw new Error('expected trigger and set')
+    await fireEvent.click(triggerCell)
+    await fireEvent.click(actionCell)
+    await rerender({
+      draft: {
+        ...initial,
+        rules: initial.rules.map((r) => ({ ...r, if: [] })),
+      },
+      page: DOC,
+      pageTitle: 'Launch plan',
+      canEdit: true,
+      analyze: analyzeDraft,
+      context: contextFor,
+      onsave: vi.fn(() => true),
+      onchange,
+      oncancel: vi.fn(),
+    })
+    await fireEvent.click(screen.getByRole('button', { name: 'Tidy layout' }))
+
+    expect(
+      container.querySelector('[data-node-id="r0:cond:0"]'),
+    ).toBeInTheDocument()
+    expect(
+      container.querySelector('[data-node-id="r0:tx:0"]'),
+    ).toBeInTheDocument()
   })
 })
