@@ -1,9 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import AutomationEditor from './AutomationEditor.svelte'
-  import AutomationRulesEditor from './AutomationRulesEditor.svelte'
   import type { ExpressionLabels } from '@/lib/api/wasm'
-  import type { RulesDraft } from '@/lib/models/rulesDraft'
+  import type { PageAutomation } from '@/lib/app/automations.svelte'
   import { refreshPluginCatalog } from '@/lib/app/pluginCatalog.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
@@ -14,15 +12,17 @@
     type Checked,
     type Completion,
     type DslType,
-    type PageVariable,
-    type SchedulePreview,
-    type ScheduleTrigger,
     formatRunTime,
     hasRules,
     locationLabels,
+    type PageVariable,
+    type SchedulePreview,
+    type ScheduleTrigger,
     scheduleDescription,
   } from '@/lib/models/automations'
-  import type { PageAutomation } from '@/lib/app/automations.svelte'
+  import type { RulesDraft } from '@/lib/models/rulesDraft'
+  import AutomationEditor from './AutomationEditor.svelte'
+  import AutomationFlowEditor from './flow/AutomationFlowEditor.svelte'
 
   interface Props {
     pageTitle: string
@@ -126,6 +126,7 @@
   const uid = $props.id()
   // The automation being edited, in either editor.
   const open = $derived<{ name: string } | null>(draft ?? rules)
+  const flowOpen = $derived(Boolean(rules && analyzeRules && rulesContext && onsaverules))
 
   // FR-AUTO-134: opened, the page reads the plugins' catalog again, so what
   // an administrator installed or removed since sign-in is known; offline,
@@ -218,57 +219,68 @@
   // A new place: its heading takes the focus, so the keyboard and a screen
   // reader start there; a writer's editor focuses its first field instead.
   $effect(() => {
-    if (!open || !canEdit) heading?.focus()
+    if (!flowOpen && (!open || !canEdit)) heading?.focus()
   })
 </script>
 
 <!-- FR-AUTO-060: a page of its own in the page column, not a dialog. -->
-<section class="settings-page automations-page" aria-labelledby={`${uid}-title`}>
-  <header class="settings-header">
-    <!-- One title: the list's, or the automation's being edited. -->
-    <div>
-      <h1 id={`${uid}-title`} tabindex="-1" bind:this={heading}>
-        {#if !open}
-          Automations
-        {:else if creating}
-          New automation
-        {:else}
-          {open.name.trim() || 'Unnamed automation'}
-        {/if}
-      </h1>
-      <p class="muted small">
-        {#if open}
-          An automation of “{pageTitle}”.
-        {:else}
-          Of “{pageTitle}”. When something happens, if every condition holds, then write. A
-          change runs the automations that watch it on the device that makes it, offline
-          too; schedules run on the server.
-        {/if}
-      </p>
-    </div>
-    <button
-      type="button"
-      class="settings-back"
-      aria-label={open ? 'Back to the automations' : 'Back to the page'}
-      title={open ? 'Back to the automations' : 'Back to the page'}
-      onclick={open ? onlist : onclose}
-    >
-      <Icon name="arrow-left" />
-      <span>Back</span>
-    </button>
-  </header>
+<section
+  class="settings-page automations-page"
+  class:flow-open={flowOpen}
+  aria-labelledby={`${uid}-title`}
+>
+  {#if !flowOpen}
+    <header class="settings-header">
+      <!-- One title: the list's, or the automation's being edited. -->
+      <div>
+        <h1 id={`${uid}-title`} tabindex="-1" bind:this={heading}>
+          {#if !open}
+            Automations
+          {:else if creating}
+            New automation
+          {:else}
+            {open.name.trim() || 'Unnamed automation'}
+          {/if}
+        </h1>
+        <p class="muted small">
+          {#if open}
+            An automation of “{pageTitle}”.
+          {:else}
+            Of “{pageTitle}”. When something happens, if every condition holds, then write. A
+            change runs the automations that watch it on the device that makes it, offline
+            too; schedules run on the server.
+          {/if}
+        </p>
+      </div>
+      <button
+        type="button"
+        class="settings-back"
+        aria-label={open ? 'Back to the automations' : 'Back to the page'}
+        title={open ? 'Back to the automations' : 'Back to the page'}
+        onclick={open ? onlist : onclose}
+      >
+        <Icon name="arrow-left" />
+        <span>Back</span>
+      </button>
+    </header>
+  {/if}
   <div class="automations-page-content">
     {#if rules && analyzeRules && rulesContext && onsaverules}
       {#key rules.id}
-        <AutomationRulesEditor
+        <AutomationFlowEditor
           draft={rules}
           {page}
+          {pageTitle}
+          {creating}
           {canEdit}
+          titleId={`${uid}-title`}
           labelledby={`${uid}-title`}
           analyze={analyzeRules}
           context={rulesContext}
+          {preview}
           onsave={onsaverules}
           onchange={onchangerules}
+          {onlist}
           {oncancel}
         />
       {/key}
@@ -406,7 +418,7 @@
             checked={rulesEditor.on}
             onchange={(event) => rulesEditor.set(event.currentTarget.checked)}
           />
-          New automations use the rules editor (preview)
+          New automations use the visual flow editor (preview)
         </label>
       {/if}
       {#if canEdit}

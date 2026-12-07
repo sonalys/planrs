@@ -320,6 +320,8 @@ struct RuleRole {
     #[serde(default)]
     formula: bool,
     #[serde(default)]
+    call: bool,
+    #[serde(default)]
     on: String,
     #[serde(default)]
     page: String,
@@ -413,13 +415,24 @@ pub(crate) fn check_rule(
             "values": values.iter().map(value_json).collect::<Vec<_>>(),
         }));
     }
-    let checked = document::check_rule_document_with(
-        &document,
-        (item, &env, expected.as_ref()),
-        &planrs_automation::plugins::catalog(),
-        &rule_of(&role, &env),
-        &labels,
-    );
+    let scope = rule_of(&role, &env);
+    let checked = if role.call {
+        document::check_rule_call_document_with(
+            &document,
+            (item, &env),
+            &planrs_automation::plugins::catalog(),
+            &scope,
+            &labels,
+        )
+    } else {
+        document::check_rule_document_with(
+            &document,
+            (item, &env, expected.as_ref()),
+            &planrs_automation::plugins::catalog(),
+            &scope,
+            &labels,
+        )
+    };
     Ok(json!({
         "xml": write(&document),
         "canonical": canonical,

@@ -20,7 +20,10 @@ and status endpoint (`src/controller/automations.rs`,
 `web/src/lib/app/automationRuns.ts`, `web/src/lib/app/automationValues.svelte.ts`,
 `web/src/lib/app/automationRunner.ts`, `web/src/lib/app/automationHandles.ts`,
 `web/src/lib/api/automationReports.ts`,
-`web/src/lib/components/automations/`, `web/src/lib/models/expressionDocument.ts`
+`web/src/lib/components/automations/`, `web/src/lib/models/flowGraph.ts`,
+`web/src/lib/models/flowLayout.ts`, `web/src/lib/models/flowCompile.ts`,
+`web/src/lib/models/flowDecompile.ts`, `web/src/lib/models/rulesDraft.ts`,
+`web/src/lib/models/expressionDocument.ts`
 and `web/src/lib/editor/userMentionNode.ts` (the expression field's
 document and mention, DR-0069), and, for what the picker draws, a
 view's block preview (`web/src/lib/components/view/ViewBlockPreview.svelte`,
@@ -1490,7 +1493,8 @@ each carries a note naming that package, and until then stands as written:
 
 - **FR-AUTO-192** (proposed, DR-0071) When a writer creates an automation,
   the system shall let them choose rules or a formula.
-- **FR-AUTO-193** (proposed, DR-0071) The system shall show each rule of an
+- **FR-AUTO-193** (proposed, DR-0071; superseded on acceptance of DR-0076 by
+  `FR-AUTO-229`–`FR-AUTO-234`) The system shall show each rule of an
   automation of rules as a group named "On" holding its events, each a
   button showing its value and event that opens the picker's tree on that
   value with the event to pick (changed, added, removed; any field or one
@@ -1611,6 +1615,55 @@ then they stand as written.
 - **FR-AUTO-220** (proposed, DR-0074) When a writer pastes text holding a
   character XML 1.0 forbids into an expression field, the system shall
   refuse the paste, say why, and change nothing.
+
+### Visual automation flow canvas (DR-0076)
+
+- **FR-AUTO-229** (DR-0076) When a member opens a shape-2 automation (or
+  creates one in the visual rules editor), the system shall present it on a
+  left-to-right pan-and-zoom flow canvas of typed node cards (Trigger or
+  Formula Source, Condition, Data Transform / Column Operation, For-Each
+  Loop container, Set Value, Add to List, and Plugin Call) connected by
+  execution wires and data-flow wires, replacing the card-list rules editor.
+- **FR-AUTO-230** (DR-0076) While authoring a node on the flow canvas, the
+  system shall prevent syntactically invalid automations by construction:
+  filtering trigger events by the watched value's kind (including table
+  columns and structured schedules), filtering condition operators and
+  column aggregations by operand type, offering change-scoped values
+  (`old`, `added`, `removed`, `edited`) only when the rule watches that
+  single value, locking `removed` loop item targets read-only, preventing
+  nested For-Each loops and incompatible trigger/plugin combinations,
+  offering a visual template builder and conditional If/Else value builder,
+  and providing a per-field Expression escape hatch alongside a collapsible
+  read-only Rhai listing and diagnostics drawer.
+- **FR-AUTO-231** (DR-0076) When a member drags nodes on the flow canvas,
+  the system shall persist optional bounded node coordinates beside the
+  stored shape-2 rules (finite coordinates within `[-100000, 100000]`,
+  non-empty keys up to 128 UTF-8 bytes, at most 256 nodes), ignore those
+  coordinates during checking, analysis, listing, and execution
+  (`FR-AUTO-043`), preserve them when duplicating the page (`FR-AUTO-129`),
+  refuse out-of-bounds layout metadata as damaged and unknown layout fields
+  as written by a newer app, fall back to deterministic left-to-right
+  auto-layout for unpositioned nodes, and provide a Tidy action that clears
+  manual coordinates.
+- **FR-AUTO-232** (DR-0076) When saving or opening a shape-2 automation on
+  the flow canvas, the system shall compile structured nodes (including
+  triggers, schedules, conditions, Filter Rows, column aggregations,
+  For-Each loops, Set/Template/If-Else/Clear/Append writes, and Plugin
+  Calls) to canonical `<expression v="1">` documents and decompile stored
+  shape-2 rules back into visual nodes while preserving any unrecognized
+  hand-written Rhai losslessly in Expression mode.
+- **FR-AUTO-233** (DR-0076) When a member selects a node on the flow
+  canvas, the system shall open a slide-over inspector pairing the node's
+  structured configuration with a searchable Available Data drawer of
+  reachable upstream and page values (each displaying its type), highlight
+  type-compatible pills for the active input, and insert a pill on click or
+  drag-and-drop as well as offering the full page value tree.
+- **FR-AUTO-234** (DR-0076) The flow canvas shall remain fully operable by
+  keyboard and assistive technology with no drag-only controls (roving
+  focus in topological order, keyboard lane and action reordering,
+  click-to-insert data pills, live per-node validation badges, read-only
+  inspection per `FR-AUTO-033`, unsaved draft retention per `FR-AUTO-035`,
+  and light, dark, forced-colors, and reduced-motion styling).
 
 ### Plugins (DR-0073, proof of concept)
 
@@ -2247,6 +2300,53 @@ by their installation's alias.
   (the field's ProseMirror JSON to the document and back, through a
   Tiptap editor, with the positions the Rust spike computes), which E3
   deletes.
+- `FR-AUTO-229`–`FR-AUTO-234` (DR-0076) — `rules_ui_layout_is_bounded_and_ignored_by_check_and_run`
+  and `rules_call_action_checks_plugin_command_and_binds_answer`
+  in `crates/planrs-automation/src/lib.rs` (bounded `ui` validation,
+  unknown subfield refused as `Newer`, out-of-bounds/empty/overlong/excess
+  refused as `Damaged`, identical analysis/listing/run with or without
+  `ui`, preserved by `rewrite_ids`; shape-2 `RuleAction::Call` checking
+  plugin commands with call-action scope, binding `as` per rule, and
+  lenient `analyze_stored`); `web/src/lib/models/flowGraph.test.ts`
+  (type-filtered operators & aggregations, lexical scope & read-only
+  `removed` loops, nesting/formula/plugin construction guards, lane/action
+  reordering & `ui` remapping, deterministic left-to-right auto-layout,
+  loop container sizing, bezier paths, `graphProblems` completeness checks,
+  and problem mapping);
+  `web/src/lib/models/flowRoundTrip.test.ts` (real Rust WASM canonical XML
+  and `analyzeAutomation` round-trips for value/column/dict/schedule
+  triggers, conditions, Filter Rows + all 16 column aggregations, For-Each,
+  Templates, If/Else Value, Clear `()`, scheduled Plugin Calls with `as`
+  bindings, Formula mode, lossless arbitrary Rhai fallback, incomplete
+  transform guards, and persisted `ui` + Tidy);
+  `web/src/lib/components/automations/flow/FlowCanvas.test.ts` (palette
+  context filtering, `removed()` read-only loop badge, roving-tabindex
+  spatial arrow navigation, Move Rule Up/Down, Zoom/Tidy toolbar, node drag
+  `ui` persistence);
+  `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
+  (WASM-checked save, Data Pill click-to-insert into `TemplatePillInput`,
+  If/Else value, collapsible Rhai & Diagnostics drawer, Tidy clearing `ui`,
+  failed Save validation summary, Formula to Rules conversion, `FR-AUTO-033`
+  read-only mode, Stage 3 Column Aggregate + scheduled Plugin Call);
+  `web/src/lib/components/automations/flow/AutomationFlowEditor.usability.test.ts`
+  (25 end-to-end real-DOM + real-WASM adversarial usability scenarios
+  covering type-mismatch guardrails, accessible `.incompatible` Data Pills,
+  bound ref compatibility & target-switch literal reconciliation,
+  `FR-AUTO-162`–`168` out-of-scope change functions, `FR-AUTO-169`
+  read-only `removed()` loops, nested `For-Each` and in-loop Plugin Call
+  refusals, `FR-AUTO-198` cross-lane target collisions, `FR-AUTO-175`
+  circular self-loop conflict diagnostics via `crdt.automationConflicts`,
+  `FR-AUTO-133` Plugin Call value-trigger refusal & scheduled save,
+  `FR-AUTO-042` schedule cross-page refusal, empty/partial Condition /
+  Filter Rows / Plugin Call save guards with jump-to-node focus, hostile &
+  arbitrary Rhai lossless round-trip, `MAX_EVENTS`/`MAX_RULES` limits,
+  multi-step Filter + Aggregate + Template pipelines, `For-Each` over
+  `edited()` with `old()` + `If / Else` + `Append`, live Formula auto-watch
+  updates & conversion, pointer drag keeping Inspector open + `ui` clamping
+  + Tidy, keyboard-only navigation + narrow viewport dialog + `FR-AUTO-033`
+  read-only immutability, and upstream Transform deletion);
+  `web/src/lib/components/automations/AutomationsPage.test.ts`
+  (`.automations-page.flow-open` mounting `AutomationFlowEditor`).
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration

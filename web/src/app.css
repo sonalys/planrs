@@ -12,6 +12,7 @@
 @import "./styles/notices.css";
 @import "./styles/overlays.css";
 @import "./styles/automations.css";
+@import "./styles/automation-flow.css";
 @import "./styles/dialogs-menus.css";
 @import "./styles/settings.css";
 @import "./styles/responsive.css";

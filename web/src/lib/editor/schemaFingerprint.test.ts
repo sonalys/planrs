@@ -71,6 +71,16 @@ describe('editor schema fingerprint', () => {
     expect(fingerprint(3)).toBe(fingerprint(2))
   })
 
+  // FR-WS-016, DR-0076 (FR-AUTO-231): wire 4 added the optional bounded `ui`
+  // layout field on stored shape-2 automation rules, not an editor schema
+  // change, so its entry carries the fingerprint wire 3 recorded.
+  it('records the layout bump of wire 4 with an unchanged schema', () => {
+    const fingerprint = (wire: number) =>
+      entries.find((entry) => entry.wire === wire)?.fingerprint
+    expect(fingerprint(4)).toBeDefined()
+    expect(fingerprint(4)).toBe(fingerprint(3))
+  })
+
   // FR-WS-016
   it('describes the schema without depending on extension order', () => {
     const description = JSON.parse(editorSchemaDescription())

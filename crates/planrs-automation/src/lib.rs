@@ -25,8 +25,9 @@ pub use analysis::{
 pub use engine::{MAX_OPERATIONS, MAX_RUN_OPERATIONS};
 pub use listing::{listing, listing_with};
 pub use model::{
-    Action, Automation, BLOCK_KEYS, Handle, Location, MAX_MEMBERS, Members, Part, RULES_FIELD,
-    Rule, RuleAction, Slot, TABLES_FIELD, Target, Trigger, Unread, ValueType, has_rules,
+    Action, Automation, BLOCK_KEYS, FlowUi, Handle, Location, MAX_MEMBERS, MAX_UI_COORD,
+    MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES, MIN_UI_COORD, Members, NodePosition, Part, RULES_FIELD,
+    Rule, RuleAction, Slot, TABLES_FIELD, Target, Trigger, UI_FIELD, Unread, ValueType, has_rules,
     split_path,
 };
 pub use rules::{
@@ -4926,6 +4927,289 @@ mod worked_examples {
                 .iter()
                 .any(|problem| problem.message.contains("holds at most 32 values")),
             "{cap_errs:?}"
+        );
+    }
+
+    // FR-AUTO-043, FR-AUTO-231: optional bounded `ui` layout metadata on stored shape-2 rules
+    // is parsed, validated, preserved across page duplication (`rewrite_ids`), and strictly
+    // ignored by check, analysis, listing, and run.
+    #[test]
+    fn rules_ui_layout_is_bounded_and_ignored_by_check_and_run() {
+        const DOC: &str = "0190a000-0000-7000-8000-000000000001";
+        const COPY: &str = "0190a000-0000-7000-8000-000000000002";
+        const STATUS: &str = "0190a000-0000-7000-8000-000000000010";
+        const PROGRESS: &str = "0190a000-0000-7000-8000-000000000011";
+
+        let lookup = |value: &planrs_richtext::expression::ValueNode| {
+            use planrs_richtext::expression::ValueAt;
+            if value.doc != DOC {
+                return Lookup::Gone;
+            }
+            match &value.at {
+                ValueAt::Property { property } if property == STATUS => {
+                    Lookup::Found(property_handle(
+                        "Status",
+                        None,
+                        &json!({ "type": "string", "value": "Open" }),
+                    ))
+                }
+                ValueAt::Property { property } if property == PROGRESS => Lookup::Found(
+                    property_handle("Progress", None, &json!({ "type": "integer", "value": 0 })),
+                ),
+                _ => Lookup::Gone,
+            }
+        };
+
+        let base = json!({
+            "name": "Mark done",
+            "rules": [{
+                "on": format!("<expression v=\"1\"><value doc=\"{DOC}\" property=\"{STATUS}\"/>.changed</expression>"),
+                "if": [format!("<expression v=\"1\"><value doc=\"{DOC}\" property=\"{STATUS}\"/> == \"Done\"</expression>")],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": DOC, "property": PROGRESS } },
+                    "value": "<expression v=\"1\">100</expression>",
+                }],
+            }],
+        });
+
+        let mut with_ui = base.clone();
+        with_ui["ui"] = json!({
+            "nodes": {
+                "r0:trigger": { "x": 48.0, "y": 48.0 },
+                "r0:cond:0": { "x": 400.5, "y": 64.0 },
+                "r0:act:0": { "x": 760, "y": -0.0 },
+            }
+        });
+
+        let plain = parse_with(&base, DOC, &lookup).unwrap();
+        let laid_out = parse_with(&with_ui, DOC, &lookup).unwrap();
+        assert_eq!(plain.ui, None);
+        let parsed_ui = laid_out.ui.as_ref().expect("ui parsed");
+        assert_eq!(parsed_ui.nodes.len(), 3);
+        assert_eq!(
+            parsed_ui.nodes.get("r0:act:0"),
+            Some(&NodePosition { x: 760.0, y: 0.0 })
+        );
+
+        // Analysis, listing, and run result are identical with or without `ui` (FR-AUTO-043).
+        assert_eq!(analyze(&plain).unwrap(), analyze(&laid_out).unwrap());
+        assert_eq!(listing(&plain), listing(&laid_out));
+        let now = BTreeMap::from([
+            (Location::property(None, "Status".to_owned()), json!("Done")),
+            (Location::property(None, "Progress".to_owned()), json!(0)),
+        ]);
+        let before = BTreeMap::from([(
+            Location::property(None, "Status".to_owned()),
+            Some(json!("Open")),
+        )]);
+        let trigger = Fired::Rules { rules: vec![0] };
+        let out_plain = run(&plain, &now, &before, &trigger, 0);
+        let out_ui = run(&laid_out, &now, &before, &trigger, 0);
+        assert_eq!(out_plain, out_ui);
+        assert!(matches!(out_ui, Ok(Outcome::Rules { .. })), "{out_ui:?}");
+
+        // FR-AUTO-129: page duplication preserves `ui` intact while rewriting doc ids in rules.
+        let ids = BTreeMap::from([(DOC.to_owned(), COPY.to_owned())]);
+        let duplicated = rewrite_ids(&with_ui, &ids);
+        assert_eq!(duplicated["ui"], with_ui["ui"]);
+        assert!(
+            duplicated["rules"][0]["on"]
+                .as_str()
+                .unwrap()
+                .contains(COPY)
+        );
+
+        // Bounds & strictness: unknown fields in `ui` => Newer; out-of-range / too many / empty key => Damaged.
+        let mut unknown_ui = base.clone();
+        unknown_ui["ui"] = json!({ "nodes": {}, "zoom": 1.5 });
+        let err = unread(&unknown_ui).expect("unknown ui field rejected");
+        assert_eq!(err.why, planrs_richtext::expression::NotUnderstood::Newer);
+
+        let mut bad_coord = base.clone();
+        bad_coord["ui"] = json!({ "nodes": { "r0:trigger": { "x": 200_000.0, "y": 0.0 } } });
+        let err = unread(&bad_coord).expect("out-of-range coord rejected");
+        assert_eq!(err.why, planrs_richtext::expression::NotUnderstood::Damaged);
+
+        let mut empty_key = base.clone();
+        empty_key["ui"] = json!({ "nodes": { "   ": { "x": 0.0, "y": 0.0 } } });
+        let err = unread(&empty_key).expect("empty node key rejected");
+        assert_eq!(err.why, planrs_richtext::expression::NotUnderstood::Damaged);
+
+        let mut long_key = base.clone();
+        long_key["ui"] =
+            json!({ "nodes": { "x".repeat(MAX_UI_NODE_KEY_BYTES + 1): { "x": 0.0, "y": 0.0 } } });
+        let err = unread(&long_key).expect("overlong node key rejected");
+        assert_eq!(err.why, planrs_richtext::expression::NotUnderstood::Damaged);
+
+        let mut nul_key = base.clone();
+        nul_key["ui"] = json!({ "nodes": { "r0:trigger\0bad": { "x": 0.0, "y": 0.0 } } });
+        let err = unread(&nul_key).expect("NUL node key rejected");
+        assert_eq!(err.why, planrs_richtext::expression::NotUnderstood::Damaged);
+
+        let mut too_many_nodes = base;
+        let nodes: serde_json::Map<String, Value> = (0..=MAX_UI_NODES)
+            .map(|i| (format!("n{i}"), json!({ "x": i, "y": 0.0 })))
+            .collect();
+        too_many_nodes["ui"] = json!({ "nodes": nodes });
+        let err = unread(&too_many_nodes).expect("too many ui nodes rejected");
+        assert_eq!(err.why, planrs_richtext::expression::NotUnderstood::Damaged);
+    }
+
+    // FR-AUTO-131, FR-AUTO-132, FR-AUTO-133, FR-AUTO-021: shape-2 RuleAction::Call checks
+    // plugin commands with call-action scope, binds its `as` answer only within the same rule,
+    // refuses commands in non-Call actions / change-triggered rules / formulas, and tolerates
+    // missing plugins leniently under `analyze_stored`.
+    #[test]
+    fn rules_call_action_checks_plugin_command_and_binds_answer() {
+        const DOC: &str = "0190a000-0000-7000-8000-000000000001";
+        const STATUS: &str = "0190a000-0000-7000-8000-000000000010";
+        const REPORT: &str = "0190a000-0000-7000-8000-000000000011";
+
+        let lookup = |value: &planrs_richtext::expression::ValueNode| {
+            use planrs_richtext::expression::ValueAt;
+            if value.doc != DOC {
+                return Lookup::Gone;
+            }
+            match &value.at {
+                ValueAt::Property { property } if property == STATUS => {
+                    Lookup::Found(property_handle(
+                        "Status",
+                        None,
+                        &json!({ "type": "string", "value": "Open" }),
+                    ))
+                }
+                ValueAt::Property { property } if property == REPORT => Lookup::Found(
+                    property_handle("NoteId", None, &json!({ "type": "integer", "value": 0 })),
+                ),
+                _ => Lookup::Gone,
+            }
+        };
+
+        let catalog = plugins::fixture();
+
+        // 1. Valid scheduled shape-2 rule with Call + `as` answer read by subsequent Set.
+        let scheduled = parse_with(
+            &json!({
+                "name": "Morning note",
+                "rules": [{
+                    "on": "<expression v=\"1\">every(time.day)</expression>",
+                    "if": [],
+                    "then": [
+                        {
+                            "kind": "call",
+                            "value": "<expression v=\"1\">notes.add(&quot;Daily check&quot;)</expression>",
+                            "as": "note",
+                        },
+                        {
+                            "kind": "set",
+                            "target": { "value": { "doc": DOC, "property": REPORT } },
+                            "value": "<expression v=\"1\">note.id</expression>",
+                        },
+                    ],
+                }],
+            }),
+            DOC,
+            &lookup,
+        )
+        .unwrap();
+
+        let analysis = analyze_with(&scheduled, &catalog).expect("scheduled Call passes");
+        assert!(analysis.needs_server);
+        assert!(!analysis.runs_offline);
+        assert!(
+            analysis
+                .plugins
+                .contains(&("notes".to_owned(), "add".to_owned()))
+        );
+
+        // 2. Stored-mode analysis stays lenient when catalog is empty (FR-AUTO-021).
+        let stored_analysis =
+            analyze_stored(&scheduled).expect("analyze_stored accepts stored Call leniently");
+        assert!(stored_analysis.needs_server);
+
+        // 3. Same Call on a value-change trigger is refused (FR-AUTO-133).
+        let on_change = parse_with(
+            &json!({
+                "name": "Bad value plugin",
+                "rules": [{
+                    "on": format!("<expression v=\"1\"><value doc=\"{DOC}\" property=\"{STATUS}\"/>.changed</expression>"),
+                    "if": [],
+                    "then": [{
+                        "kind": "call",
+                        "value": "<expression v=\"1\">notes.add(&quot;Nope&quot;)</expression>",
+                    }],
+                }],
+            }),
+            DOC,
+            &lookup,
+        )
+        .unwrap();
+        let errs = analyze_with(&on_change, &catalog).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|p| p.message.contains("only be used on a schedule")),
+            "{errs:?}"
+        );
+
+        // 4. Using a command inside a Set action is still refused (FR-AUTO-131).
+        let command_in_set = parse_with(
+            &json!({
+                "name": "Bad command in set",
+                "rules": [{
+                    "on": "<expression v=\"1\">every(time.day)</expression>",
+                    "if": [],
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": DOC, "property": REPORT } },
+                        "value": "<expression v=\"1\">notes.add(&quot;Nope&quot;).id</expression>",
+                    }],
+                }],
+            }),
+            DOC,
+            &lookup,
+        )
+        .unwrap();
+        let errs = analyze_with(&command_in_set, &catalog).unwrap_err();
+        assert!(
+            errs.iter()
+                .any(|p| p.message.contains("use it as a Call action")),
+            "{errs:?}"
+        );
+
+        // 5. Rule 0's Call `as` binding does not leak into Rule 1.
+        let leaky = parse_with(
+            &json!({
+                "name": "Isolated rule env",
+                "rules": [
+                    {
+                        "on": "<expression v=\"1\">every(time.day)</expression>",
+                        "if": [],
+                        "then": [{
+                            "kind": "call",
+                            "value": "<expression v=\"1\">notes.add(&quot;Hi&quot;)</expression>",
+                            "as": "note",
+                        }],
+                    },
+                    {
+                        "on": "<expression v=\"1\">every(time.day)</expression>",
+                        "if": [],
+                        "then": [{
+                            "kind": "set",
+                            "target": { "value": { "doc": DOC, "property": REPORT } },
+                            "value": "<expression v=\"1\">note.id</expression>",
+                        }],
+                    },
+                ],
+            }),
+            DOC,
+            &lookup,
+        )
+        .unwrap();
+        let errs = analyze_with(&leaky, &catalog).unwrap_err();
+        assert!(
+            errs.iter().any(|p| p.rule == Some(1)),
+            "expected rule 1 to reject rule 0's Call binding: {errs:?}"
         );
     }
 }

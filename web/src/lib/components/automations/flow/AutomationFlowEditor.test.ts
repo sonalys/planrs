@@ -1,0 +1,677 @@
+import { fireEvent, render, screen, within } from '@testing-library/svelte'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+
+const DOC = '11111111-1111-4111-8111-111111111111'
+const STATUS_PROP = '22222222-2222-4222-8222-222222222222'
+const SUMMARY_PROP = '33333333-3333-4333-8333-333333333333'
+const TABLE_EXPENSES = '44444444-4444-4444-8444-444444444444'
+const COL_AMOUNT = '55555555-5555-4555-8555-555555555555'
+
+const MOCK_EXPRESSION_VALUES = {
+  values: [
+    {
+      node: 'value' as const,
+      attrs: { doc: DOC, property: STATUS_PROP },
+      name: 'Status',
+      path: ['Properties'],
+      type: 'string',
+      key: 'prop:status',
+    },
+    {
+      node: 'value' as const,
+      attrs: { doc: DOC, property: SUMMARY_PROP },
+      name: 'Summary',
+      path: ['Properties'],
+      type: 'string',
+      key: 'prop:summary',
+    },
+    {
+      node: 'value' as const,
+      attrs: { doc: DOC, block: TABLE_EXPENSES },
+      name: 'Table: Expenses',
+      path: [],
+      type: 'table',
+      key: 'list:expenses',
+    },
+  ],
+  columns: [
+    {
+      node: 'column' as const,
+      attrs: { id: COL_AMOUNT },
+      name: 'Amount',
+      path: ['Table: Expenses'],
+      type: 'float',
+      table: TABLE_EXPENSES,
+    },
+  ],
+  variables: [
+    {
+      key: 'prop:status',
+      label: 'Status',
+      description: 'Status',
+      path: ['Properties'],
+      name: 'Status',
+      handle: {
+        kind: 'property' as const,
+        name: 'Status',
+        type: 'string' as const,
+        source: { kind: 'property' as const, label: 'Status' },
+      },
+    },
+    {
+      key: 'prop:summary',
+      label: 'Summary',
+      description: 'Summary',
+      path: ['Properties'],
+      name: 'Summary',
+      handle: {
+        kind: 'property' as const,
+        name: 'Summary',
+        type: 'string' as const,
+        source: { kind: 'property' as const, label: 'Summary' },
+      },
+    },
+    {
+      key: 'list:expenses',
+      label: 'Expenses',
+      description: 'Expenses',
+      path: [],
+      name: 'Table: Expenses',
+      handle: {
+        kind: 'list' as const,
+        block: TABLE_EXPENSES,
+        fields: { amount: { name: 'Amount', type: 'float' as const } },
+        source: {
+          kind: 'table' as const,
+          label: 'Expenses',
+          block: TABLE_EXPENSES,
+          fields: { amount: 'Amount' },
+          columns: { amount: COL_AMOUNT },
+        },
+      },
+    },
+  ],
+}
+
+vi.mock('@/lib/app/pluginCatalog.svelte', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/lib/app/pluginCatalog.svelte')>()
+  return { ...actual, refreshPluginCatalog: vi.fn(async () => {}) }
+})
+
+vi.mock('@/lib/app/automationValues.svelte', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/lib/app/automationValues.svelte')>()
+  return {
+    ...actual,
+    pageExpressionValues: vi.fn(() => MOCK_EXPRESSION_VALUES),
+    pageBlock: vi.fn(() => null),
+  }
+})
+
+import { analyzeAutomation, initWasm } from '@/lib/api/wasm'
+import { pluginCatalogState } from '@/lib/app/pluginCatalog.svelte'
+import type { AutomationReport, DslType } from '@/lib/models/automations'
+import {
+  automationFromRulesDraft,
+  newRulesDraft,
+  type RulesDraft,
+  untargeted,
+  withTargetsOnly,
+} from '@/lib/models/rulesDraft'
+import AutomationFlowEditor from './AutomationFlowEditor.svelte'
+
+beforeAll(async () => {
+  await initWasm()
+})
+
+const vProp = (propId: string) =>
+  `v_${DOC.replaceAll('-', '_')}_prop_${propId.replaceAll('-', '_')}`
+
+const HANDLES = {
+  [vProp(STATUS_PROP)]: {
+    kind: 'property',
+    name: 'Status',
+    type: 'string',
+  },
+  [vProp(SUMMARY_PROP)]: {
+    kind: 'property',
+    name: 'Summary',
+    type: 'string',
+  },
+}
+
+const LABELS = {
+  [vProp(STATUS_PROP)]: 'Status',
+  [vProp(SUMMARY_PROP)]: 'Summary',
+}
+
+function analyzeDraft(draft: RulesDraft): AutomationReport {
+  const auto = automationFromRulesDraft(withTargetsOnly(draft))
+  const report = JSON.parse(
+    analyzeAutomation(
+      JSON.stringify(auto),
+      DOC,
+      JSON.stringify(HANDLES),
+      JSON.stringify(LABELS),
+    ),
+  ) as AutomationReport
+  const missing = untargeted(draft).map(({ rule, index }) => ({
+    part: 'action' as const,
+    index,
+    rule,
+    message: 'pick what it writes to',
+  }))
+  return { ...report, problems: [...missing, ...report.problems] }
+}
+
+function contextFor(): {
+  env: Record<string, DslType>
+  labels: Record<string, string>
+} {
+  return {
+    env: {
+      [vProp(STATUS_PROP)]: { type: 'string' },
+      [vProp(SUMMARY_PROP)]: { type: 'string' },
+    },
+    labels: LABELS,
+  }
+}
+
+describe('AutomationFlowEditor', () => {
+  // FR-AUTO-229, FR-AUTO-230, FR-AUTO-231, FR-AUTO-233, FR-AUTO-035
+  it('edits a flow with Data Pills, templates, If/Else value, Tidy, Rhai drawer, and persists draft changes', async () => {
+    const initial: RulesDraft = {
+      id: 'flow-1',
+      name: 'Sync summary',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: '<expression v="1"><template>Done</template></expression>',
+            },
+          ],
+        },
+      ],
+      ui: {
+        nodes: { 'r0:trigger': { x: 220, y: 140 } },
+      },
+    }
+
+    const onsave = vi.fn((_draft: RulesDraft) => true)
+    const onchange = vi.fn((_edited: RulesDraft) => {})
+    const oncancel = vi.fn()
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'Launch plan',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        onchange,
+        oncancel,
+      },
+    })
+
+    // Shows live Runs offline badge from WASM analysis
+    expect(screen.getByText('Runs offline')).toBeInTheDocument()
+
+    // Select the Set Value node -> opens Inspector + Data Pill drawer (FR-AUTO-233)
+    const actionCell = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:act:0"]',
+    )
+    if (!actionCell) throw new Error('expected r0:act:0 cell')
+    await fireEvent.click(actionCell)
+    const inspector = screen.getByRole('complementary', {
+      name: /Inspector: Set Value/,
+    })
+
+    // Focus the TemplatePillInput, then click a Trigger Output Data Pill to interpolate it!
+    const templateInput = within(inspector).getByRole('textbox', {
+      name: 'New value',
+    })
+    await fireEvent.focus(templateInput)
+    const statusPill = within(inspector).getByRole('button', {
+      name: /Insert #Status from Trigger Outputs/,
+    })
+    await fireEvent.click(statusPill)
+    expect(
+      within(inspector).getByRole('button', { name: 'Remove #Status' }),
+    ).toBeInTheDocument()
+
+    // Switch to If / Else Value mode (FR-AUTO-198 / FR-AUTO-230) and back
+    await fireEvent.click(
+      within(inspector).getByRole('button', { name: 'If / Else value' }),
+    )
+    expect(within(inspector).getByText('If condition')).toBeInTheDocument()
+    await fireEvent.click(
+      within(inspector).getByRole('button', { name: 'Simple value' }),
+    )
+
+    // Open collapsible Rhai & Diagnostics drawer (FR-AUTO-008, FR-AUTO-230)
+    const drawerToggle = screen.getByRole('button', {
+      name: /Rhai & Diagnostics/,
+    })
+    expect(drawerToggle).toHaveAttribute('aria-expanded', 'false')
+    await fireEvent.click(drawerToggle)
+    expect(drawerToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('Generated Rhai')).toBeInTheDocument()
+
+    // Tidy clears persisted manual `ui` coordinates (FR-AUTO-231)
+    await fireEvent.click(screen.getByRole('button', { name: 'Tidy layout' }))
+
+    // Save compiles cleanly and passes the WASM-checked shape-2 RulesDraft
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsave).toHaveBeenCalledOnce()
+    const saved = onsave.mock.calls[0][0] as RulesDraft
+    expect(saved.name).toBe('Sync summary')
+    expect(saved.ui).toBeUndefined()
+    expect(saved.rules[0].actions[0].kind).toBe('set')
+    if (saved.rules[0].actions[0].kind === 'set') {
+      expect(saved.rules[0].actions[0].value).toContain('<template>')
+      expect(saved.rules[0].actions[0].value).toContain(
+        `property="${STATUS_PROP}"`,
+      )
+    }
+    expect(onchange).toHaveBeenCalled()
+  })
+
+  // FR-AUTO-032, FR-AUTO-234
+  it('shows a focusable validation summary when Save fails', async () => {
+    const empty = newRulesDraft('flow-empty')
+    const onsave = vi.fn(() => true)
+
+    render(AutomationFlowEditor, {
+      props: {
+        draft: empty,
+        page: DOC,
+        pageTitle: 'Launch plan',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        oncancel: vi.fn(),
+      },
+    })
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsave).not.toHaveBeenCalled()
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('Name: give it a name')
+  })
+
+  // FR-AUTO-195, FR-AUTO-196
+  it('renders Formula mode and allows converting to a triggered flow', async () => {
+    const formulaDraft: RulesDraft = {
+      id: 'formula-1',
+      name: 'Auto summary',
+      enabled: true,
+      rules: [
+        {
+          on: '',
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/></expression>`,
+            },
+          ],
+        },
+      ],
+    }
+
+    render(AutomationFlowEditor, {
+      props: {
+        draft: formulaDraft,
+        page: DOC,
+        pageTitle: 'Launch plan',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    expect(screen.getAllByText('Formula').length).toBeGreaterThan(0)
+    await fireEvent.click(
+      screen.getAllByRole('button', { name: 'Convert to Triggered Flow' })[0],
+    )
+    expect(screen.getByText('Rules')).toBeInTheDocument()
+  })
+
+  // FR-AUTO-033, FR-AUTO-234
+  it('renders read-only mode cleanly when canEdit is false', async () => {
+    const draft: RulesDraft = {
+      id: 'flow-ro',
+      name: 'Read only flow',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value:
+                '<expression v="1"><template>Locked</template></expression>',
+            },
+          ],
+        },
+      ],
+    }
+    const oncancel = vi.fn()
+
+    render(AutomationFlowEditor, {
+      props: {
+        draft,
+        page: DOC,
+        pageTitle: 'Launch plan',
+        canEdit: false,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel,
+      },
+    })
+
+    expect(screen.getByText('Read-only')).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Name' })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: 'Enabled' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Save automation' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Tidy layout' })).toBeNull()
+
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Back to the list' }),
+    )
+    expect(oncancel).toHaveBeenCalledOnce()
+  })
+
+  // FR-AUTO-227, FR-AUTO-229, FR-AUTO-230, FR-AUTO-233: Stage 3 Column Aggregate
+  // transform + scheduled Plugin Call structured parameter form.
+  it('builds a Column Aggregate transform and a scheduled Plugin Call with typed params', async () => {
+    pluginCatalogState.catalog = {
+      plugins: [
+        {
+          alias: 'slack',
+          name: 'Slack',
+          functions: [
+            {
+              name: 'post',
+              wit_name: 'post',
+              kind: 'command',
+              about: 'Post a channel message',
+              params: [{ name: 'message', type: { type: 'string' } }],
+              returns: { type: 'boolean' },
+            },
+          ],
+        },
+      ],
+    }
+
+    const scheduled: RulesDraft = {
+      id: 'flow-sched',
+      name: 'Daily expense summary',
+      enabled: true,
+      rules: [
+        {
+          on: '<expression v="1">every(time.day)</expression>',
+          if: [],
+          actions: [],
+        },
+      ],
+    }
+
+    const onchange = vi.fn((_edited: RulesDraft) => {})
+    render(AutomationFlowEditor, {
+      props: {
+        draft: scheduled,
+        page: DOC,
+        pageTitle: 'Budget',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        onchange,
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Add a Column Aggregate transform via + Add step palette
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add step to Rule 1' }),
+    )
+    const palette = screen.getByRole('dialog', { name: 'Add step' })
+    await fireEvent.click(
+      within(palette).getByRole('button', { name: /Column Aggregate/ }),
+    )
+
+    // Configure Expenses -> #Amount -> Sum
+    const txInspector = screen.getByRole('complementary', {
+      name: /Inspector: Data Transform/,
+    })
+    const srcSelect = within(txInspector).getByLabelText(
+      'Table, checklist, or filtered rows',
+    )
+    await fireEvent.change(srcSelect, {
+      target: {
+        value: JSON.stringify({
+          kind: 'page_value',
+          attrs: { doc: DOC, block: TABLE_EXPENSES },
+        }),
+      },
+    })
+    const colSelect = within(txInspector).getByLabelText('Column / field')
+    await fireEvent.change(colSelect, {
+      target: { value: `col:${COL_AMOUNT}` },
+    })
+    expect(within(txInspector).getByLabelText('Operation')).toHaveValue('sum')
+
+    // Add a Plugin Call step (allowed on scheduled rule!) and fill parameter + `as`
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add step to Rule 1' }),
+    )
+    const palette2 = screen.getByRole('dialog', { name: 'Add step' })
+    await fireEvent.click(
+      within(palette2).getByRole('button', { name: /Plugin Call/ }),
+    )
+
+    const callInspector = screen.getByRole('complementary', {
+      name: /Inspector: Plugin Call/,
+    })
+    expect(within(callInspector).getByLabelText('Plugin')).toHaveValue('slack')
+    expect(within(callInspector).getByLabelText('Command')).toHaveValue('post')
+    await fireEvent.input(within(callInspector).getByLabelText('message'), {
+      target: { value: 'Daily total ready' },
+    })
+    await fireEvent.input(
+      within(callInspector).getByLabelText('Save result as (optional)'),
+      {
+        target: { value: 'posted' },
+      },
+    )
+
+    const latest = onchange.mock.calls.at(-1)?.[0]
+    expect(latest?.rules[0].actions[0]).toMatchObject({
+      kind: 'call',
+      as: 'posted',
+    })
+
+    // Switching Plugin Call to Expression mode seeds rawXml from the compiled call
+    await fireEvent.click(
+      within(callInspector).getByRole('button', {
+        name: 'Expression (plugin call)',
+      }),
+    )
+    const afterToggle = onchange.mock.calls.at(-1)?.[0]
+    expect(afterToggle?.rules[0].actions[0]).toMatchObject({
+      kind: 'call',
+      as: 'posted',
+    })
+    if (afterToggle?.rules[0].actions[0]?.kind === 'call') {
+      expect(afterToggle.rules[0].actions[0].value).toContain('slack.post(')
+    }
+
+    pluginCatalogState.catalog = null
+  })
+
+  // FR-AUTO-033: scheduled Trigger controls inside ScheduleField are disabled in read-only mode
+  it('disables ScheduleField controls in read-only mode', async () => {
+    const scheduled: RulesDraft = {
+      id: 'flow-sched-ro',
+      name: 'Weekly check',
+      enabled: true,
+      rules: [
+        {
+          on: '<expression v="1">schedule("0 9 * * 1", "UTC")</expression>',
+          if: [],
+          actions: [],
+        },
+      ],
+    }
+
+    render(AutomationFlowEditor, {
+      props: {
+        draft: scheduled,
+        page: DOC,
+        pageTitle: 'Budget',
+        canEdit: false,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    expect(
+      screen.getByRole('combobox', { name: 'When 1: repeats' }),
+    ).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'When 1: Mon' })).toBeDisabled()
+    expect(screen.getByLabelText('When 1: at, time')).toBeDisabled()
+  })
+
+  // FR-AUTO-194, FR-AUTO-230, FR-AUTO-234: inspector tracks moved actions & rules,
+  // SlotValueField seeds Expression mode, and Date format uses Go layout `2006-01-02`.
+  it('follows reordered actions and rules in the inspector, seeds Expression mode, and uses Go date layout', async () => {
+    const twoSteps: RulesDraft = {
+      id: 'flow-reorder',
+      name: 'Reorder test',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: '<expression v="1">"First"</expression>',
+            },
+            {
+              kind: 'set',
+              target: { doc: DOC, property: STATUS_PROP },
+              value: '<expression v="1">"Second"</expression>',
+            },
+          ],
+        },
+        {
+          on: '<expression v="1">every(time.day)</expression>',
+          if: [],
+          actions: [],
+        },
+      ],
+    }
+
+    const onchange = vi.fn((_edited: RulesDraft) => {})
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: twoSteps,
+        page: DOC,
+        pageTitle: 'Launch',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        onchange,
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Select first Set action (#Summary = "First") and move it later -> inspector follows to r0:act:1
+    const firstAction = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:act:0"]',
+    )
+    if (!firstAction) throw new Error('expected r0:act:0')
+    await fireEvent.click(firstAction)
+    const inspector = screen.getByRole('complementary', {
+      name: /Inspector: Set Value/,
+    })
+    expect(
+      within(inspector).getByRole('textbox', { name: 'New value' }),
+    ).toHaveValue('First')
+
+    await fireEvent.click(
+      within(inspector).getByRole('button', { name: 'Move step later' }),
+    )
+    expect(
+      within(inspector).getByRole('textbox', { name: 'New value' }),
+    ).toHaveValue('First')
+    expect(
+      container.querySelector('[data-node-id="r0:act:1"]'),
+    ).toHaveAttribute('aria-selected', 'true')
+
+    // Toggling SlotValueField to Expression preserves the compiled literal `"First"`
+    await fireEvent.click(
+      within(inspector).getByRole('button', { name: 'Expression' }),
+    )
+    const afterSlotToggle = onchange.mock.calls.at(-1)?.[0]
+    const movedAct = afterSlotToggle?.rules[0].actions[1]
+    expect(movedAct?.kind).toBe('set')
+    if (movedAct?.kind === 'set') {
+      expect(movedAct.value).toContain('&quot;First&quot;')
+    }
+
+    // Move Rule 1 down -> inspector selection follows the moved rule to r1:act:1
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Move Rule 1 down' }),
+    )
+    expect(
+      container.querySelector('[data-node-id="r1:act:1"]'),
+    ).toHaveAttribute('aria-selected', 'true')
+
+    // Date transform format defaults to Go layout `2006-01-02`
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add step to Rule 1' }),
+    )
+    const pal = screen.getByRole('dialog', { name: 'Add step' })
+    await fireEvent.click(
+      within(pal).getByRole('button', { name: /Date \/ Time/ }),
+    )
+    const dateInspector = screen.getByRole('complementary', {
+      name: /Inspector: Data Transform/,
+    })
+    await fireEvent.change(
+      within(dateInspector).getByLabelText('Date operation'),
+      {
+        target: { value: 'format' },
+      },
+    )
+    expect(within(dateInspector).getByLabelText('Format layout')).toHaveValue(
+      '2006-01-02',
+    )
+  })
+})

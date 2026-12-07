@@ -47,7 +47,7 @@ use super::scan::{
     value_chip,
 };
 
-use super::check::{Rewrite, check_with, read_rule, rewrite};
+use super::check::{Plugins, Rewrite, check_with, read_rule, rewrite};
 use super::complete::{complete_rule, complete_with};
 use super::header::placed;
 pub use super::places::rhai_index;
@@ -1469,7 +1469,11 @@ pub fn check_document(
     expected: Option<&Type>,
     catalog: &PluginCatalog,
 ) -> DocumentCheck {
-    check_in(document, item, env, expected, catalog, None)
+    let plugins = Plugins {
+        catalog,
+        lenient: false,
+    };
+    check_in(document, item, env, expected, plugins, false, None)
 }
 
 /// [`check_document`] for an expression of a rule (DR-0071 decision 4,
@@ -1488,7 +1492,25 @@ pub fn check_rule_document(
     catalog: &PluginCatalog,
     rule: &Rule,
 ) -> DocumentCheck {
-    check_in(document, item, env, expected, catalog, Some(rule))
+    let plugins = Plugins {
+        catalog,
+        lenient: false,
+    };
+    check_in(document, item, env, expected, plugins, false, Some(rule))
+}
+
+/// [`check_rule_document`] with explicit `plugins` leniency and Call-action
+/// flag (`FR-AUTO-131`, `FR-AUTO-021`).
+pub(crate) fn check_rule_document_in(
+    document: &Expression,
+    item: Option<&str>,
+    env: &Env,
+    expected: Option<&Type>,
+    plugins: Plugins<'_>,
+    call: bool,
+    rule: &Rule,
+) -> DocumentCheck {
+    check_in(document, item, env, expected, plugins, call, Some(rule))
 }
 
 /// [`check_rule_document`], each message of its final problems naming
@@ -1503,6 +1525,27 @@ pub fn check_rule_document_with(
     labels: &Labels,
 ) -> DocumentCheck {
     let checked = check_rule_document(document, item, env, expected, catalog, rule);
+    DocumentCheck {
+        diagnostics: labelled_diagnostics(checked.diagnostics, labels),
+        ..checked
+    }
+}
+
+/// [`check_rule_document_with`] for a Call action's value (`FR-AUTO-131`):
+/// one call of a plugin's command, in `rule`'s scope.
+#[must_use]
+pub fn check_rule_call_document_with(
+    document: &Expression,
+    (item, env): (Option<&str>, &Env),
+    catalog: &PluginCatalog,
+    rule: &Rule,
+    labels: &Labels,
+) -> DocumentCheck {
+    let plugins = Plugins {
+        catalog,
+        lenient: false,
+    };
+    let checked = check_in(document, item, env, None, plugins, true, Some(rule));
     DocumentCheck {
         diagnostics: labelled_diagnostics(checked.diagnostics, labels),
         ..checked
@@ -1528,7 +1571,8 @@ fn check_in(
     item: Option<&str>,
     env: &Env,
     expected: Option<&Type>,
-    catalog: &PluginCatalog,
+    plugins: Plugins<'_>,
+    call: bool,
     rule: Option<&Rule>,
 ) -> DocumentCheck {
     if let Err(limit) = within_limits(document) {
@@ -1558,9 +1602,9 @@ fn check_in(
         })
         .collect();
     let checked = match rule {
-        None => check_with(&generated.rhai, env, expected, catalog),
+        None => check_with(&generated.rhai, env, expected, plugins.catalog),
         Some(rule) => {
-            let checked = read_rule(&generated.rhai, env, expected, catalog, rule, item);
+            let checked = read_rule(&generated.rhai, env, expected, plugins, call, rule, item);
             // What the scope rule says where the checker does not read the
             // Rhai, and a schedule wherever it is called.
             let mut found = called(&generated.rhai);

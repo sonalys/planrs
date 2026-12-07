@@ -228,6 +228,8 @@ export type AutomationProblem = AutomationPart & {
    * tried: it keeps one automation from running another (FR-AUTO-064).
    */
   live?: boolean
+  /** Visual canvas node ID when a client-side FlowGraph check targets a specific node (DR-0076). */
+  nodeId?: string
 }
 
 /** What the core says of an automation without running it (FR-AUTO-004–008). */
