@@ -2,10 +2,8 @@ import { untrack } from 'svelte'
 import { SvelteMap } from 'svelte/reactivity'
 import { withDocumentSocket } from '@/lib/api/documentSockets'
 import {
-  automationColumnName,
   automationOtherPages,
-  automationTableValues,
-  type ExpressionValueRead,
+  readBlock,
   resolveAutomation,
 } from '@/lib/api/wasm'
 import {
@@ -20,111 +18,106 @@ import { pageExpressionValues } from './automationValues.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 
 /**
- * The core resolves a list's handle by its block and names none of it
- * (DR-0074 package P3): it is named as the page's values name it, so the
- * list of automations and every message say `Checklist: Checklist 1`, not
- * its id.
+ * The core resolves a list's, row's, or cell's handle by its block on the page
+ * (DR-0074 package P3, DR-0060 stage 3, FR-AUTO-225): enrich each with the
+ * page's display labels (inspecting `'table'` vs `'checklist'`), so the list
+ * of automations, notices, and dot-completions say `Table: Tasks` and each
+ * column's current display name (never raw column ids or `'Checklist'`).
  */
 function named(
   handles: Record<string, AutomationHandle>,
 ): Record<string, AutomationHandle> {
-  const values = pageExpressionValues(null).values
-  const named: Record<string, AutomationHandle> = {}
+  const crdt = pageDocumentState.crdt
+  const { values, variables } = pageExpressionValues(null)
+  const result: Record<string, AutomationHandle> = {}
   for (const [name, handle] of Object.entries(handles)) {
-    if (handle.kind !== 'list' || handle.source?.label) {
-      named[name] = handle
+    if (handle.kind === 'list') {
+      const block = handle.block.trim()
+      const found = values.find(
+        (value) =>
+          value.node === 'value' &&
+          value.attrs.block === block &&
+          !value.attrs.field &&
+          !value.attrs.row,
+      )
+      const isTable =
+        handle.source?.kind === 'table' ||
+        found?.type === 'table' ||
+        (handle.source?.kind !== 'checklist' &&
+          found?.type !== 'checklist' &&
+          crdt !== null &&
+          readBlock(crdt, block)?.type === 'table')
+      if (isTable) {
+        const label = found?.name ?? (handle.source?.label?.trim() || 'Table')
+        const fields: Record<string, string> = {}
+        const columns: Record<string, string> = {}
+        for (const [field, slot] of Object.entries(handle.fields)) {
+          const colId = handle.source?.columns?.[field] ?? slot.name
+          const colLabel = handle.source?.fields?.[field]?.trim() || 'Column'
+          fields[field] = colLabel
+          columns[field] = colId
+        }
+        result[name] = {
+          ...handle,
+          source: { kind: 'table', label, block, fields, columns },
+        }
+        continue
+      }
+      const label = found?.name ?? handle.source?.label
+      result[name] = label
+        ? {
+            ...handle,
+            source: {
+              kind: 'checklist',
+              label,
+              block,
+              ...(handle.source?.fields ? { fields: handle.source.fields } : {}),
+            },
+          }
+        : handle
       continue
     }
-    const label = values.find(
-      (value) =>
-        value.node === 'value' &&
-        value.attrs.block === handle.block &&
-        !value.attrs.field,
-    )?.name
-    named[name] = label
-      ? { ...handle, source: { kind: 'checklist', label } }
-      : handle
-  }
-  return named
-}
-
-/** Whether a value `#` lists is the node `ids` names (`of` aside). */
-function sameIds(listed: Readonly<Record<string, string>>, ids: Record<string, string>): boolean {
-  const held = Object.entries(ids).filter(([name]) => name !== 'of')
-  return (
-    Object.keys(listed).length === held.length &&
-    held.every(([name, id]) => listed[name] === id)
-  )
-}
-
-/**
- * A row's or a table's handle with its fields keyed by their columns
- * (`v_col_<id>`), as the core reads it; `columns` is the table's, each
- * field's column id.
- */
-function keyedByColumn(
-  handle: AutomationHandle,
-  columns: Readonly<Record<string, string>>,
-): AutomationHandle {
-  if (handle.kind === 'property') return handle
-  const key = (field: string): string => {
-    const column = columns[field]
-    return column ? automationColumnName(column) : field
-  }
-  const rekeyed = <T>(map: Readonly<Record<string, T>> | undefined): Record<string, T> | undefined =>
-    map && Object.fromEntries(Object.entries(map).map(([field, value]) => [key(field), value]))
-  const fields: typeof handle.fields = rekeyed(handle.fields) ?? {}
-  // The labels and columns kept beside the fields move with them, so the
-  // list of automations names a column, not its key.
-  const source = handle.source && {
-    ...handle.source,
-    ...(handle.source.fields ? { fields: rekeyed(handle.source.fields) } : {}),
-    ...(handle.source.columns ? { columns: rekeyed(handle.source.columns) } : {}),
-  }
-  return { ...handle, fields, ...(source ? { source } : {}) }
-}
-
-/**
- * DR-0074 package P2b: the handles of the table values (rows, cells) an
- * automation stored with rules names, by their generated names, as the open
- * page resolves them; what is stored beside its rules (`tables`) until
- * DR-0060 stage 3, since the core cannot read a table. A value the page no
- * longer holds is left out, and the core asks for the automation to be
- * saved again.
- */
-export function tablesFor(automation: Automation): Record<string, AutomationHandle> {
-  if (!hasRules(automation)) return {}
-  let listed: ExpressionValueRead[]
-  try {
-    listed = JSON.parse(automationTableValues(JSON.stringify(automation))) as ExpressionValueRead[]
-  } catch {
-    return {}
-  }
-  if (listed.length === 0) return {}
-  const values = pageExpressionValues(null)
-  const tables: Record<string, AutomationHandle> = {}
-  for (const { value, name } of listed) {
-    const found = values.values.find((entry) => entry.node === 'value' && sameIds(entry.attrs, value))
-    const variable = found?.key
-      ? values.variables.find((entry) => entry.key === found.key)
-      : undefined
-    if (!variable) continue
-    // A block is stored only as a table, whole: the core finds a checklist.
-    if (!value.row && !(variable.handle.kind === 'list' && variable.handle.source?.kind === 'table'))
+    if (handle.kind === 'object' && handle.source?.kind === 'row') {
+      const rowId = Object.values(handle.fields)[0]?.block
+      const rowVar = rowId
+        ? variables.find((entry) => entry.place?.row === rowId && !entry.place?.column)
+        : undefined
+      const fields: Record<string, string> = {}
+      for (const field of Object.keys(handle.fields)) {
+        fields[field] = handle.source.fields?.[field]?.trim() || 'Column'
+      }
+      result[name] = {
+        ...handle,
+        source: {
+          ...handle.source,
+          label: rowVar?.label || handle.source.label || 'Row',
+          fields,
+        },
+      }
       continue
-    // A row's handle names no columns: its table's list does.
-    const table = values.variables.find(
-      (entry) => entry.handle.kind === 'list' && entry.handle.block === value.block,
-    )
-    tables[name] = keyedByColumn(variable.handle, table?.handle.source?.columns ?? {})
+    }
+    if (
+      handle.kind === 'property' &&
+      handle.block &&
+      (handle.source?.kind === 'cell' || handle.typed)
+    ) {
+      const cellVar = variables.find(
+        (entry) => entry.place?.row === handle.block && entry.place?.column === handle.name,
+      )
+      const label = cellVar?.label || handle.source?.label?.trim() || 'Column'
+      result[name] = {
+        ...handle,
+        source: {
+          kind: 'cell',
+          label,
+          ...(cellVar?.place?.block ? { block: cellVar.place.block } : {}),
+        },
+      }
+      continue
+    }
+    result[name] = handle
   }
-  return tables
-}
-
-/** `automation` with the handles of its table values stored beside its rules (`tablesFor`). */
-export function withTables(automation: Automation): Automation {
-  const tables = tablesFor(automation)
-  return Object.keys(tables).length > 0 ? { ...automation, tables } : automation
+  return result
 }
 
 /** The most other pages whose values are kept; the one read longest ago goes first. */

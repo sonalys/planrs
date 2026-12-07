@@ -365,14 +365,6 @@ export function automationNextRun(automation_json: string, anchor: number | null
 export function automationOtherPages(definition_json: string, page: string): string;
 
 /**
- * DR-0074 package P2b: the table values an automation stored with
- * rules names, `[{ value, name }]` (see
- * [`crate::expression::table_values`]): what the device resolves and
- * stores beside the rules when it saves them.
- */
-export function automationTableValues(definition_json: string): string;
-
-/**
  * Checks an expression against the types of the names it may use
  * (`env_json`: name to type) and the type it must give (`expected_json`,
  * `null` for any): `{ type, type_name, understood, diagnostics }`,
@@ -615,7 +607,6 @@ export interface InitOutput {
     readonly automationFunctions: () => [number, number, number, number];
     readonly automationNextRun: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly automationOtherPages: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-    readonly automationTableValues: (a: number, b: number) => [number, number, number, number];
     readonly checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly checkExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly checkRuleExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];

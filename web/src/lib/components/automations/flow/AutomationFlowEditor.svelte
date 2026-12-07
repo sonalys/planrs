@@ -24,6 +24,7 @@
     publishFlowView,
   } from '@/lib/app/presence.svelte'
   import { awarenessMemberKey } from '@/lib/collab/awareness'
+  import { forEachListBlock as forEachListBlockXml } from '@/lib/components/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import PresenceAvatars, {
     type PresenceUser,
@@ -59,6 +60,7 @@
     setNodePosition,
     tidyFlowLayout,
     updateNode,
+    type ValueRef,
   } from '@/lib/models/flowGraph'
   import { computeFlowLayout } from '@/lib/models/flowLayout'
   import { automationFromRulesDraft, type RulesDraft } from '@/lib/models/rulesDraft'
@@ -246,13 +248,25 @@
 
   /** Traces the list block of an enclosing For-Each loop (including through Filter Rows). */
   function forEachListBlock(loopNode: ForEachNode): string | null {
-    const traceRef = (ref: unknown, seen = new Set<string>()): string | null => {
-      if (!ref || typeof ref !== 'object') return null
-      const typed = ref as { kind?: string; attrs?: Record<string, string>; nodeId?: string }
-      if (typed.kind === 'page_value') return typed.attrs?.block ?? null
-      if (typed.kind === 'transform_output' && typed.nodeId && !seen.has(typed.nodeId)) {
-        seen.add(typed.nodeId)
-        const tx = graph.nodes[typed.nodeId]
+    const traceRef = (ref: ValueRef | null | undefined, seen = new Set<string>()): string | null => {
+      if (!ref) return null
+      if (ref.kind === 'page_value') {
+        if (
+          ref.column ||
+          ref.field ||
+          (ref.path && ref.path.length > 0) ||
+          ref.attrs.row ||
+          ref.attrs.column ||
+          ref.attrs.field ||
+          ref.attrs.property
+        ) {
+          return null
+        }
+        return ref.attrs.block ?? null
+      }
+      if (ref.kind === 'transform_output' && !seen.has(ref.nodeId)) {
+        seen.add(ref.nodeId)
+        const tx = graph.nodes[ref.nodeId]
         if (tx?.kind === 'transform' && tx.config.kind === 'filter_rows') {
           return traceRef(tx.config.source, seen)
         }
@@ -261,7 +275,7 @@
     }
     if (loopNode.list.kind === 'ref') return traceRef(loopNode.list.ref)
     if (loopNode.list.kind === 'expr') {
-      return /<value\b[^>]*\bblock="([^"]+)"/.exec(loopNode.list.xml)?.[1] ?? null
+      return forEachListBlockXml(loopNode.list.xml)
     }
     return null
   }

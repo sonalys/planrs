@@ -22,7 +22,6 @@
     loadCanvasPreview,
     loadEntryChecklistPreview,
     loadTablePreview,
-    type HeldValues,
     type PreviewLimits,
     type PreviewMark,
     type TablePreview,
@@ -44,18 +43,14 @@
     /** How much of a checklist or a table it shows; a view's few lines unless said. */
     limits?: PreviewLimits
     /**
-     * The blocks inside it (a checklist's entries) when the caller holds its
-     * page; read from the view's copy of the page unless said.
+     * The blocks inside it (a checklist's entries or a table's columns and
+     * rows) when the caller holds its page; read from the view's copy of the
+     * page unless said.
      */
     inside?: readonly CoreBlock[]
-    /**
-     * The properties of the documents the caller holds (a table's rows),
-     * drawn as they are now; the others are read as a view reads them.
-     */
-    values?: HeldValues
   }
 
-  let { pageId, block, mark, limits, inside, values }: Props = $props()
+  let { pageId, block, mark, limits, inside }: Props = $props()
 
   type Loaded =
     | { kind: 'checklist'; value: ChecklistPreview }
@@ -79,7 +74,6 @@
     current: PageSectionEntry,
     held: readonly CoreBlock[] | undefined,
     limit: PreviewLimits | undefined,
-    heldValues: HeldValues | undefined,
   ): Promise<Loaded> | null {
     // A view's preview is read with the loaders' own limits.
     const limited = limit ? ([limit] as const) : ([] as const)
@@ -92,11 +86,12 @@
         ...limited,
       ).then((value) => ({ kind: 'checklist', value }))
     }
-    if (current.type === 'table' && current.table) {
-      return (
-        heldValues
-          ? loadTablePreview(current.table, limit, heldValues)
-          : loadTablePreview(current.table, ...limited)
+    if (current.type === 'table') {
+      // FR-SECTION-133, FR-TABLE-106: read column and row blocks live from
+      // `inside` with zero per-row reads; legacy `block.table` is unread.
+      return loadTablePreview(
+        held ?? viewSourceBlocksInside(page, current.id),
+        ...limited,
       ).then((value) => ({
         kind: 'table',
         value,
@@ -112,7 +107,7 @@
   }
 
   $effect(() => {
-    const load = startLoad(pageId, block, inside, limits, values)
+    const load = startLoad(pageId, block, inside, limits)
     const key = `${pageId}|${block.id}`
     if (!load) {
       shownKey = ''
@@ -178,14 +173,23 @@
   const count = $derived(
     heading
       ? `Level ${heading.level}`
-      : blockCountLabel(block, checklist?.total ?? null),
+      : blockCountLabel(
+          block,
+          checklist?.total ?? null,
+          table
+            ? {
+                columns: table.totalColumns ?? table.columns.length,
+                rows: table.totalRows ?? table.rows.length,
+              }
+            : null,
+        ),
   )
   const icon = $derived(ICONS[block.type])
   const moreEntries = $derived(
     checklist ? checklist.total - checklist.entries.length : 0,
   )
   const moreRows = $derived(
-    table ? (block.table?.rows?.length ?? 0) - table.rows.length : 0,
+    table ? (table.totalRows ?? table.rows.length) - table.rows.length : 0,
   )
   /*
    * FR-AUTO-098: the marked part when it is drawn. An entry or a row past

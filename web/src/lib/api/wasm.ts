@@ -2,7 +2,6 @@ import init, {
   analyzeAutomation,
   automationColumnName,
   automationOtherPages,
-  automationTableValues,
   automationFunctions,
   automationNextRun,
   checkExpression,
@@ -95,11 +94,8 @@ export {
    */
   resolveAutomation,
   /**
-   * DR-0074 package P2b: the table values an automation's rules name, by
-   * their generated names (`[{ value, name }]`), which the device resolves
-   * and stores beside the rules; and a row's field's name by its column.
+   * DR-0074 package P2b: a table row's field name by its column id (`v_col_<id>`).
    */
-  automationTableValues,
   automationColumnName,
   /**
    * DR-0074 package P2d (FR-AUTO-222): the pages other than the given one

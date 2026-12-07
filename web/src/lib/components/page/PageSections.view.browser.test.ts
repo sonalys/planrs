@@ -43,7 +43,6 @@ const sourceBlocks: PageSectionEntry[] = [
   {
     id: sourceTable,
     type: 'table',
-    table: { columns: [], rows: [], cells: {} },
   },
   { id: sourceText, type: 'text', value: '<p>source text</p>' },
   { id: sourceCanvas, type: 'canvas', canvas: { objects: [] } },

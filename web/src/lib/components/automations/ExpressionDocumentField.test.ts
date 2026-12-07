@@ -383,3 +383,171 @@ describe('ExpressionDocumentField: `#` picks a value (FR-AUTO-116)', () => {
     expect(options()[0]).toBe('#Status')
   })
 })
+
+describe('ExpressionDocumentField: table column triggers and projections (FR-AUTO-226, FR-AUTO-227, FR-AUTO-228)', () => {
+  const TABLE = '0190a000-0000-7000-8000-00000000b0b2'
+  const COL_AMOUNT = '0190a000-0000-7000-8000-00000000c001'
+  const COL_STATUS = '0190a000-0000-7000-8000-00000000c002'
+  const COL_DUE = '0190a000-0000-7000-8000-00000000c003'
+  const TABLE_VAR = `v_${DOC.replaceAll('-', '_')}_blk_${TABLE.replaceAll('-', '_')}`
+  const TABLE_NODE = `<value block="${TABLE}" doc="${DOC}"/>`
+  const colKey = (id: string): string => `v_col_${id.replaceAll('-', '_')}`
+  const AMOUNT_KEY = colKey(COL_AMOUNT)
+  const STATUS_KEY = colKey(COL_STATUS)
+  const DUE_KEY = colKey(COL_DUE)
+
+  const tableProps = {
+    env: {
+      [TABLE_VAR]: {
+        type: 'list' as const,
+        item: {
+          type: 'record' as const,
+          fields: {
+            [AMOUNT_KEY]: { type: 'integer' as const },
+            [STATUS_KEY]: { type: 'string' as const },
+            [DUE_KEY]: { type: 'time' as const },
+          },
+        },
+      },
+    },
+    labels: {
+      [TABLE_VAR]: 'Budget',
+      [AMOUNT_KEY]: 'Amount',
+      [STATUS_KEY]: 'Status',
+      [DUE_KEY]: 'Due',
+    },
+    names: {
+      value: (attrs: Record<string, unknown>) => (attrs.block === TABLE ? 'Budget' : null),
+      column: (id: string) =>
+        id === COL_AMOUNT ? 'Amount' : id === COL_STATUS ? 'Status' : id === COL_DUE ? 'Due' : null,
+    },
+  }
+
+  const suggestionItems = (): Array<{ label: string; detail: string }> =>
+    within(screen.getByRole('listbox', { name: 'Suggestions' }))
+      .getAllByRole('option')
+      .map((option) => ({
+        label: option.querySelector('.expression-suggestion-label')?.textContent ?? '',
+        detail: option.querySelector('.expression-suggestion-detail')?.textContent ?? '',
+      }))
+
+  const suggestionLabels = (): string[] => suggestionItems().map((item) => item.label)
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** Types `text` at the end of `field`, moving the caret past it. */
+  async function typeAtEnd(field: LoadedExpressionField, text: string): Promise<void> {
+    const { state, view } = field.editor
+    const end = state.doc.content.size - 1
+    const tr = state.tr.insertText(text, end)
+    tr.setSelection(TextSelection.create(tr.doc, end + text.length))
+    view.dispatch(tr)
+    await vi.advanceTimersByTimeAsync(0)
+    await tick()
+  }
+
+  // FR-AUTO-226: in a rule header, `#Table.` offers columns by display label,
+  // accepting lifts `.v_col_<id>` into `<column/>`, and `#Table.#Col.` offers `changed`.
+  it('completes #Table. columns into column chips and offers .changed in a rule header', async () => {
+    const { onchange } = setup(xml(TABLE_NODE), {
+      ...tableProps,
+      rule: { header: true, page: DOC, now: 0 },
+      ariaLabel: 'Rule 1: on',
+    })
+    const field = await loadedExpressionField('Rule 1: on')
+    await typeAtEnd(field, '.')
+    const offered = suggestionLabels()
+    expect(offered).toContain('Amount')
+    expect(offered).toContain('Status')
+    for (const label of offered) {
+      expect(label).not.toContain('v_col_')
+      expect(label).not.toContain(COL_AMOUNT)
+    }
+
+    // Filter to Amount and accept -> lifts `.v_col_<id>` into `[Text("."), Column]`.
+    await typeAtEnd(field, 'am')
+    expect(suggestionLabels()).toEqual(['Amount'])
+    await fireEvent.keyDown(field, { key: 'Enter' })
+    await vi.advanceTimersByTimeAsync(0)
+    await tick()
+    expect(onchange).toHaveBeenLastCalledWith(
+      xml(`${TABLE_NODE}.<column id="${COL_AMOUNT}"/>`),
+    )
+    expect(field.textContent).toBe('#Budget.#Amount')
+    expect(field.querySelector('[data-expression="column"]')).toHaveTextContent('#Amount')
+
+    // `#Table.#Col.` in header offers `changed`.
+    await typeAtEnd(field, '.')
+    expect(suggestionLabels()).toEqual(['changed'])
+    await fireEvent.keyDown(field, { key: 'Enter' })
+    await vi.advanceTimersByTimeAsync(500)
+    await tick()
+    expect(onchange).toHaveBeenLastCalledWith(
+      xml(`${TABLE_NODE}.<column id="${COL_AMOUNT}"/>.changed`),
+    )
+    expect(field).toHaveAttribute('aria-invalid', 'false')
+  })
+
+  // FR-AUTO-227, FR-AUTO-228: in an expression, `#Table.` offers labelled columns
+  // lifting into `<column/>` chips, and `#Table.#Col.` offers type-matched
+  // aggregations (`sum`/`avg`/`median`/`percentile`/`min`/`max` for numbers,
+  // `join`/`unique`/`count` for text).
+  it('offers column projections and type-matched aggregations after #Table.#Col. in expressions', async () => {
+    const { onchange } = setup(xml(TABLE_NODE), {
+      ...tableProps,
+      rule: { formula: true, page: DOC, now: 0 },
+      ariaLabel: 'Then 1: the value',
+    })
+    const field = await loadedExpressionField('Then 1: the value')
+
+    await typeAtEnd(field, '.')
+    await typeAtEnd(field, 'am')
+    expect(suggestionLabels()).toContain('Amount')
+    await fireEvent.keyDown(field, { key: 'Enter' })
+    await vi.advanceTimersByTimeAsync(0)
+    await tick()
+    expect(onchange).toHaveBeenLastCalledWith(
+      xml(`${TABLE_NODE}.<column id="${COL_AMOUNT}"/>`),
+    )
+
+    // Numeric column offers direct numeric aggregations (not `join`).
+    await typeAtEnd(field, '.')
+    const numeric = suggestionItems()
+    const numericLabels = numeric.map((item) => item.label)
+    for (const fn of ['sum', 'avg', 'median', 'percentile', 'min', 'max', 'count', 'unique']) {
+      expect(numericLabels).toContain(fn)
+    }
+    expect(numeric).toContainEqual({ label: 'sum', detail: '→ a whole number' })
+    expect(numericLabels).not.toContain('join')
+    await typeAtEnd(field, 'sum')
+    await fireEvent.keyDown(field, { key: 'Enter' })
+    await vi.advanceTimersByTimeAsync(500)
+    await tick()
+    expect(onchange).toHaveBeenLastCalledWith(
+      xml(`${TABLE_NODE}.<column id="${COL_AMOUNT}"/>.sum()`),
+    )
+    expect(field).toHaveAttribute('aria-invalid', 'false')
+
+    // Text column offers `join`, `unique`, `count` and no direct numeric `sum`/`avg`.
+    cleanup()
+    setup(xml(`${TABLE_NODE}.<column id="${COL_STATUS}"/>`), {
+      ...tableProps,
+      rule: { formula: true, page: DOC, now: 0 },
+      ariaLabel: 'Then 2: the value',
+    })
+    const textField = await loadedExpressionField('Then 2: the value')
+    await typeAtEnd(textField, '.')
+    const textOffers = suggestionItems()
+    const textLabels = textOffers.map((item) => item.label)
+    expect(textLabels).toContain('join')
+    expect(textLabels).toContain('unique')
+    expect(textLabels).toContain('count')
+    expect(textOffers.some((item) => item.label === 'sum' && item.detail.startsWith('→'))).toBe(false)
+    expect(textOffers.some((item) => item.label === 'avg' && item.detail.startsWith('→'))).toBe(false)
+  })
+})

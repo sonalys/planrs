@@ -7,9 +7,9 @@ import {
 } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
-import { documentId, newColumnId, trySectionId } from '@/lib/models/ids'
+import { documentId, newColumnId, newRowId, trySectionId } from '@/lib/models/ids'
 import { SECTION_COMMANDS } from '@/lib/models/sectionCommands'
-import type { PageSectionEntry } from '@/lib/models/types'
+import type { PageSectionEntry, TableSectionConfig } from '@/lib/models/types'
 
 /*
  * Requirements: the slash-command menu highlight lives in App state because the
@@ -34,7 +34,6 @@ const tableBlock: PageSectionEntry = {
     '0190a000-0000-7000-8000-000000000502',
   ) as PageSectionEntry['id'],
   type: 'table',
-  table: { columns: [], rows: [], cells: {} },
 }
 
 const commands = SECTION_COMMANDS.slice(0, 3)
@@ -283,12 +282,10 @@ describe('PageSections command menu binding', () => {
         {
           id: first,
           type: 'table',
-          table: { columns: [], rows: [], cells: {} },
         },
         {
           id: second,
           type: 'table',
-          table: { columns: [], rows: [], cells: {} },
         },
       ],
       newSectionAfterKey: null,
@@ -315,18 +312,21 @@ describe('PageSections command menu binding', () => {
     const second = trySectionId(
       '0190a000-0000-7000-8000-000000000614',
     ) as PageSectionEntry['id']
-    const dragged = documentId('0190a000-0000-7000-8000-000000000615')
-    const target = documentId('0190a000-0000-7000-8000-000000000616')
-    const table = {
-      columns: [{ id: newColumnId(), name: 'Name', type: 'string' as const }],
-      rows: [{ $ref: dragged }, { $ref: target }],
-      cells: {},
+    const dragged = newRowId()
+    const target = newRowId()
+    const table: TableSectionConfig = {
+      columns: [{ id: newColumnId(), name: 'Name', type: 'string' }],
+      rows: [
+        { id: dragged, cells: {} },
+        { id: target, cells: {} },
+      ],
     }
     renderHarness(0, {
       sections: [
-        { id: first, type: 'table', table },
-        { id: second, type: 'table', table },
+        { id: first, type: 'table' },
+        { id: second, type: 'table' },
       ],
+      tableConfigFor: () => table,
       newSectionAfterKey: null,
       tableRowDrag: dragged,
       tableRowDragSection: first,

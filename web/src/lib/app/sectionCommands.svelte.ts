@@ -1,13 +1,15 @@
 import { tick } from 'svelte'
+import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import { pickImageFiles } from '@/lib/editor/imageFiles'
 import { isRichTextEmpty } from '@/lib/editor/richText'
 import { createDraft } from '@/lib/forms/draft.svelte'
-import { newColumnId, newLocalRowId, newSectionId } from '@/lib/models/ids'
+import { newSectionId } from '@/lib/models/ids'
 import {
   filterSectionCommands,
   SECTION_COMMANDS,
   type SectionCommandId,
 } from '@/lib/models/sectionCommands'
+import { newTableBlocks } from '@/lib/models/tableView'
 import type { PageSectionEntry } from '@/lib/models/types'
 import {
   focusChecklistDraftLabel,
@@ -73,12 +75,14 @@ async function insertBuiltInBlockAfter(
   }
   if (command.type === 'image') return
   const made = builtInBlock(command.type)
-  // FR-SECTION-113: next to the block where it is when the write is made.
+  // FR-SECTION-113, FR-TABLE-100: insert next to the anchor together with any
+  // initial child blocks (table column + row) in one atomic update.
   const saved = await insertPageSection(
     pageSectionIndex(afterKey) >= 0
       ? { after: afterKey }
       : pageSectionsState.pageSections.length,
     made.block,
+    made.inside,
   )
   if (saved) await made.settle()
 }
@@ -90,6 +94,7 @@ async function insertBuiltInBlockAfter(
  */
 function builtInBlock(type: 'checklist' | 'table' | 'view' | 'canvas'): {
   block: PageSectionEntry
+  inside?: readonly NewPageBlock[]
   settle: () => Promise<void>
 } {
   const sectionId = newSectionId()
@@ -128,25 +133,20 @@ function builtInBlock(type: 'checklist' | 'table' | 'view' | 'canvas'): {
     }
   }
   if (type === 'table') {
-    const firstColumnId = newColumnId()
-    const firstRowRef = newLocalRowId()
+    // FR-TABLE-100: a new table inserts the `table` block, its initial `Name`
+    // string column, and its initial empty plain `row` block in one atomic
+    // page update and one history step.
+    const { columnId, rowId, inside } = newTableBlocks(sectionId)
     return {
-      block: {
-        id: sectionId,
-        type,
-        table: {
-          columns: [{ id: firstColumnId, name: 'Name', type: 'string' }],
-          rows: [{ $ref: firstRowRef }],
-          cells: {},
-        },
-      },
+      block: { id: sectionId, type },
+      inside,
       settle: async () => {
         // FR-SECTION-024: a new table takes the caret, so typing does not
         // continue in the text above it. The cell mounts a moment after
         // the section.
         let attempts = 180
         const focusFirstCell = () => {
-          if (focusTableCell(firstRowRef, firstColumnId)) return
+          if (focusTableCell(rowId, columnId, sectionId)) return
           attempts -= 1
           if (attempts > 0) requestAnimationFrame(focusFirstCell)
         }
@@ -228,6 +228,7 @@ export function applyTextSectionCommand(
   insert?: (
     sections: PageSectionEntry[],
     replaceEmpty: boolean,
+    inside?: readonly NewPageBlock[],
   ) => { replaced: boolean } | null,
 ): (() => void) | undefined {
   if (!requirePageWrite()) return
@@ -255,7 +256,7 @@ export function applyTextSectionCommand(
     // command back with.
     const made = builtInBlock(command.type)
     const source = findPageSection(sectionId)
-    const placed = insert([made.block], isRichTextEmpty(html))
+    const placed = insert([made.block], isRichTextEmpty(html), made.inside)
     if (placed) {
       if (placed.replaced && source) forgetSectionState(source)
       touchSelectedDocument()

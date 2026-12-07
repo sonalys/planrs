@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import type { PageVariable } from '@/lib/models/automations'
-import { type DocumentId, newColumnId, newDocumentId, newSectionId } from '@/lib/models/ids'
+import { type DocumentId, newColumnId, newDocumentId, newRowId, newSectionId } from '@/lib/models/ids'
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import { type ValueNode, valueTree } from '@/lib/models/valueTree'
-import { listMembers, pageBlock, pageVariables } from './automationValues.svelte'
+import {
+  listMembers,
+  pageBlock,
+  pageExpressionValues,
+  pageVariables,
+} from './automationValues.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
 import { pageSectionsState } from './pageSections.svelte'
 import { routingState } from './routing.svelte'
-import { tableDataState } from './tableData.svelte'
 
 /** Opens a page holding `blocks`, with `inside` the entry blocks of each. */
 function openPage(blocks: PageSectionEntry[], inside: Record<string, CoreBlock[]> = {}): DocumentId {
@@ -97,34 +101,31 @@ describe('the page values an automation may use', () => {
     })
   })
 
+  // FR-AUTO-040, FR-AUTO-076, FR-AUTO-080, FR-AUTO-081, FR-AUTO-098, FR-AUTO-223:
+  // table columns and rows live inside `snapshot.inside[tableId]` as blocks of
+  // the page; foreign children are ignored, rows carry a first-column hint, and
+  // dict cells expand with typed block slots.
   it('offers a row whole above its cells, and what lies inside a cell', () => {
-    const row = newDocumentId()
-    const [title, info] = [newColumnId(), newColumnId()]
-    pagePropertiesState.pageProperties = {}
-    tableDataState.tableDocValues = {
-      [row]: {
-        title: 'Write spec',
-        Info: { type: 'dict', value: { contact: { type: 'dict', value: { city: 'Porto' } } } },
-      },
-    }
-    pageSectionsState.pageSections = [
-      {
-        id: newSectionId(),
-        type: 'table',
-        table: {
-          columns: [
-            { id: title, name: 'Name', type: 'string' },
-            { id: info, name: 'Contact', type: 'dict' },
-          ],
-          rows: [{ $ref: row }],
-          cells: {
-            [`${row}|${title}`]: { $ref: row, path: '' },
-            // A cell may show a value inside a property.
-            [`${row}|${info}`]: { $ref: row, path: 'Info.contact' },
-          },
+    const tableId = newSectionId()
+    const row = newRowId()
+    const [titleCol, contactCol, tagsCol] = [newColumnId(), newColumnId(), newColumnId()]
+    const foreignId = newSectionId()
+    openPage([{ id: tableId, type: 'table' }], {
+      [tableId]: [
+        { id: titleCol, type: 'column', parent: tableId, name: 'Name', columnType: 'string' },
+        { id: contactCol, type: 'column', parent: tableId, name: 'Contact', columnType: 'dict' },
+        { id: tagsCol, type: 'column', parent: tableId, name: 'Tags', columnType: 'list' },
+        { id: foreignId, type: 'poll', parent: tableId },
+        {
+          id: row,
+          type: 'row',
+          parent: tableId,
+          [titleCol]: { type: 'string', value: 'Write spec' },
+          [contactCol]: { type: 'dict', value: { city: 'Porto' } },
+          [tagsCol]: { type: 'list', item_type: 'string', value: ['ops'] },
         },
-      },
-    ] as typeof pageSectionsState.pageSections
+      ],
+    })
     const variables = pageVariables()
     const table = nodesAt(variables, ['Table: Table 1'])
     expect(table).toHaveLength(1)
@@ -134,92 +135,165 @@ describe('the page values an automation may use', () => {
     expect(cells.map((node) => [node.label, node.children.length, node.value])).toEqual([
       ['Name', 0, 'Write spec'],
       ['Contact', 1, undefined],
+      ['Tags', 0, '["ops"]'],
     ])
-    // The cell's path is its property, then the keys inside it.
-    expect(cells[1].variable?.handle).toMatchObject({
+    // Cells live on the row block itself (`block: row`, `name: colId`, `typed: true`).
+    expect(cells[1].variable?.handle).toEqual({
       kind: 'property',
-      document: row,
-      name: 'Info',
-      path: ['contact'],
+      block: row,
+      name: contactCol,
       type: 'dict',
+      typed: true,
+      source: { kind: 'cell', label: 'Table 1 › Row 1 › Contact', block: tableId },
     })
-    // FR-AUTO-081: the table whole is a list of its rows, picked or opened.
+    // FR-AUTO-081, FR-AUTO-223: the table whole is an `in_page` list of its row blocks.
     const top = nodesAt(variables, []).find((node) => node.label === 'Table: Table 1')
-    expect(top?.variable?.handle).toMatchObject({
+    expect(top?.variable?.handle).toEqual({
       kind: 'list',
-      fields: { name: { name: 'title', type: 'string' }, contact: { name: 'Info', path: ['contact'] } },
-      source: { kind: 'table', label: 'Table 1', fields: { name: 'Name', contact: 'Contact' } },
+      block: tableId,
+      in_page: true,
+      fields: {
+        name: { name: titleCol, type: 'string', typed: true },
+        contact: { name: contactCol, type: 'dict', typed: true },
+        tags: { name: tagsCol, type: 'list', item_type: 'string', typed: true },
+      },
+      source: {
+        kind: 'table',
+        label: 'Table 1',
+        block: tableId,
+        fields: { name: 'Name', contact: 'Contact', tags: 'Tags' },
+        columns: { name: titleCol, contact: contactCol, tags: tagsCol },
+      },
     })
-    expect(top?.variable?.description).toBe('Table · []{ name: text, contact: dictionary }')
+    expect(top?.variable?.description).toBe(
+      'Table · []{ name: text, contact: dictionary, tags: []text }',
+    )
     const handle = top?.variable?.handle
     if (handle?.kind !== 'list') throw new Error('the table is no list')
     expect(listMembers(handle)).toEqual([
       {
-        name: { name: 'title', document: row, type: 'string' },
-        contact: { name: 'Info', document: row, type: 'dict', path: ['contact'] },
+        name: { name: titleCol, block: row, type: 'string', typed: true },
+        contact: { name: contactCol, block: row, type: 'dict', typed: true },
+        tags: { name: tagsCol, block: row, type: 'list', item_type: 'string', typed: true },
       },
     ])
     expect(listMembers({ ...handle, block: 'no-such-block' })).toBeNull()
-    // A column added since: the members keep the fields the list was
-    // saved with, so every run reads the same fields.
-    const section = pageSectionsState.pageSections[0]
-    if (section.type !== 'table' || !section.table) throw new Error('no table')
+    // A column added since: members keep the fields the list was saved with,
+    // and column/foreign blocks are never counted as members.
     const added = newColumnId()
-    section.table.columns.push({ id: added, name: 'Owner', type: 'string' })
-    section.table.cells[`${row}|${added}`] = { $ref: row, path: 'Owner' }
-    expect(Object.keys(listMembers(handle)?.[0] ?? {})).toEqual(['name', 'contact'])
+    pageDocumentState.snapshot.inside?.[tableId]?.push({
+      id: added,
+      type: 'column',
+      parent: tableId,
+      name: 'Owner',
+      columnType: 'string',
+    })
+    expect(Object.keys(listMembers(handle)?.[0] ?? {})).toEqual(['name', 'contact', 'tags'])
+
     const [city] = nodesAt(variables, ['Table: Table 1', 'Row 1', 'Contact'])
     expect(city.value).toBe('Porto')
     // FR-AUTO-098: where each lies in its table, for the picker to mark.
-    const block = pageSectionsState.pageSections[0].id
-    expect(top?.variable?.place).toEqual({ block })
-    expect(table[0].variable?.place).toEqual({ block, row })
-    expect(cells[1].variable?.place).toEqual({ block, row, column: info })
-    // FR-AUTO-099: a cell draws its value, read where its path leads.
-    expect(cells[0].variable?.drawn).toEqual({ value: 'Write spec' })
+    expect(top?.variable?.place).toEqual({ block: tableId })
+    expect(table[0].variable?.place).toEqual({ block: tableId, row })
+    expect(cells[1].variable?.place).toEqual({ block: tableId, row, column: contactCol })
+    expect(pageBlock(tableId)).toEqual({
+      pageId: routingState.selectedId,
+      block: { id: tableId, type: 'table' },
+      inside: pageDocumentState.snapshot.inside?.[tableId],
+    })
+    // FR-AUTO-099: a cell draws its stored value; nested dict keys carry block + path + typed.
+    expect(cells[0].variable?.drawn).toEqual({ value: { type: 'string', value: 'Write spec' } })
     expect(cells[1].variable?.drawn).toEqual({ value: { type: 'dict', value: { city: 'Porto' } } })
-    expect(city.variable?.drawn).toEqual({ value: { type: 'dict', value: { city: 'Porto' } }, key: 'city' })
-    expect(city.variable?.place).toEqual({ block, row, column: info })
-    expect(city.variable?.handle).toMatchObject({
-      name: 'Info',
-      path: ['contact', 'city'],
+    expect(city.variable?.drawn).toEqual({
+      value: { type: 'dict', value: { city: 'Porto' } },
+      key: 'city',
+    })
+    expect(city.variable?.place).toEqual({ block: tableId, row, column: contactCol })
+    expect(city.variable?.handle).toEqual({
+      kind: 'property',
+      block: row,
+      name: contactCol,
+      path: ['city'],
       type: 'string',
-      source: { kind: 'cell', label: 'Table 1 › Row 1 › Contact › city' },
+      typed: true,
+      source: { kind: 'cell', label: 'Table 1 › Row 1 › Contact › city', block: tableId },
     })
   })
 
-  // FR-AUTO-081: two columns may show the same property of different
-  // documents (a row's title, and a linked page's); each field keeps its
-  // own column's.
-  it('keeps each field of a list with its own column', () => {
-    const [row, linked] = [newDocumentId(), newDocumentId()]
-    const [title, link] = [newColumnId(), newColumnId()]
-    pagePropertiesState.pageProperties = {}
-    tableDataState.tableDocValues = { [row]: { title: 'Row' }, [linked]: { title: 'Linked' } }
-    pageSectionsState.pageSections = [
+  // FR-AUTO-223, FR-AUTO-225, FR-AUTO-228: a 0-row table with ≥1 column is
+  // offered whole in the picker and exposes all its columns to `#` /
+  // ExpressionValues.columns, naming unnamed columns 'Column' (never UUIDs).
+  it('offers a 0-row table with columns whole and exposes its columns to ExpressionValues', () => {
+    const tableId = newSectionId()
+    const [amountCol, unnamedCol] = [newColumnId(), newColumnId()]
+    openPage(
+      [
+        { id: newSectionId(), type: 'heading', level: 2, value: '<p>Budget</p>' },
+        { id: tableId, type: 'table' },
+      ],
       {
-        id: newSectionId(),
-        type: 'table',
-        table: {
-          columns: [
-            { id: title, name: 'Name', type: 'string' },
-            { id: link, name: 'Linked', type: 'string' },
-          ],
-          rows: [{ $ref: row }],
-          cells: {
-            [`${row}|${title}`]: { $ref: row, path: 'title' },
-            [`${row}|${link}`]: { $ref: linked, path: 'title' },
-          },
-        },
+        [tableId]: [
+          { id: amountCol, type: 'column', parent: tableId, name: 'Amount', columnType: 'integer' },
+          { id: unnamedCol, type: 'column', parent: tableId, name: '', columnType: 'string' },
+        ],
       },
-    ] as typeof pageSectionsState.pageSections
-    const list = nodesAt(pageVariables(), []).find((node) => node.label === 'Table: Table 1')
-    const handle = list?.variable?.handle
-    if (handle?.kind !== 'list') throw new Error('the table is no list')
-    expect(listMembers(handle)?.[0]).toMatchObject({
-      name: { name: 'title', document: row },
-      linked: { name: 'title', document: linked },
+    )
+    const variables = pageVariables()
+    const top = nodesAt(variables, []).find((node) => node.label === 'Table: Budget')
+    expect(top?.variable?.handle).toEqual({
+      kind: 'list',
+      block: tableId,
+      in_page: true,
+      fields: {
+        amount: { name: amountCol, type: 'integer', typed: true },
+        column: { name: unnamedCol, type: 'string', typed: true },
+      },
+      source: {
+        kind: 'table',
+        label: 'Budget',
+        block: tableId,
+        fields: { amount: 'Amount', column: 'Column' },
+        columns: { amount: amountCol, column: unnamedCol },
+      },
     })
+    const expr = pageExpressionValues(null)
+    expect(expr.values.find((entry) => entry.attrs.block === tableId)).toMatchObject({
+      node: 'value',
+      name: 'Table: Budget',
+      type: 'table',
+    })
+    expect(expr.columns).toEqual([
+      {
+        node: 'column',
+        attrs: { id: amountCol },
+        name: 'Amount',
+        path: ['Table: Budget'],
+        type: 'integer',
+        table: tableId,
+      },
+      {
+        node: 'column',
+        attrs: { id: unnamedCol },
+        name: 'Column',
+        path: ['Table: Budget'],
+        type: 'string',
+        table: tableId,
+      },
+    ])
+  })
+
+  // FR-AUTO-223, FR-TABLE-106: legacy `block.table` without column blocks in
+  // `inside` is unread.
+  it('ignores legacy block.table when inside holds no column blocks', () => {
+    const tableId = newSectionId()
+    openPage([
+      {
+        id: tableId,
+        type: 'table',
+        table: { columns: [{ id: newColumnId(), name: 'Legacy', type: 'string' }], rows: [] },
+      } as unknown as PageSectionEntry,
+    ])
+    expect(pageVariables().filter((variable) => variable.handle.kind === 'list')).toEqual([])
   })
 
   // FR-AUTO-040, FR-AUTO-081, FR-CHECK-092, DR-0066: an entry of a

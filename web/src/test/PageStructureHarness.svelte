@@ -3,7 +3,10 @@
   import { onDestroy } from 'svelte'
   import { Awareness } from 'y-protocols/awareness'
   import * as Y from 'yjs'
+  import { shownBlocksInside } from '@/lib/collab/blocksInside'
   import {
+    addPageBlocks,
+    type NewPageBlock,
     observePageBlocks,
     pageBlockRoots,
     REMOTE_ORIGIN,
@@ -13,6 +16,7 @@
   import { pageSectionsFromClipboard } from '@/lib/editor/pageClipboard'
   import type { ChecklistItemState } from '@/lib/models/checklist'
   import { type DocumentId, newSectionId } from '@/lib/models/ids'
+  import { EMPTY_TABLE_CONFIG, tableFromBlocks } from '@/lib/models/tableView'
   import type {
     CoreBlock,
     PageSectionEntry,
@@ -40,6 +44,8 @@
     lists: Record<string, ChecklistItemState[]>
     /** The tables views show, by view block id. */
     viewTables?: Record<string, TableSectionConfig>
+    /** The tables of local table blocks, by section id. */
+    tableConfigs?: Record<string, TableSectionConfig>
     /** The blocks of the pages views show, by page (DR-0037). */
     viewSources?: Record<string, PageSectionEntry[]>
     /** Told the block list each time the page document changes it. */
@@ -82,6 +88,7 @@
     sections: initial,
     lists: initialLists,
     viewTables = {},
+    tableConfigs = {},
     viewSources = {},
     onBlocks,
     editorCommands,
@@ -111,14 +118,47 @@
   const doc = new Y.Doc()
   const awareness = new Awareness(doc)
   const blocks = pageBlockRoots(doc)
+  const initialTableInside = (): NewPageBlock[] => {
+    const made: NewPageBlock[] = []
+    for (const [tableId, config] of Object.entries(tableConfigs)) {
+      for (const column of config.columns) {
+        made.push({
+          parent: tableId,
+          block: {
+            id: column.id,
+            type: 'column',
+            name: column.name,
+            columnType: column.type,
+          },
+        })
+      }
+      for (const row of config.rows) {
+        made.push({
+          parent: tableId,
+          block: {
+            id: row.id,
+            type: 'row',
+            ...row.cells,
+          },
+        })
+      }
+    }
+    return made
+  }
   // svelte-ignore state_referenced_locally
-  doc.transact(() => setPageBlocks(blocks, initial), REMOTE_ORIGIN)
+  doc.transact(() => {
+    setPageBlocks(blocks, initial)
+    const tableBlocks = initialTableInside()
+    if (tableBlocks.length > 0) addPageBlocks(blocks, tableBlocks)
+  }, REMOTE_ORIGIN)
   const readBlocks = (): PageSectionEntry[] =>
     shownPageBlocks(blocks) as unknown as PageSectionEntry[]
   // The app reads the block list back from the page document.
   let sections = $state.raw(readBlocks())
+  let insideBlocks = $state.raw(shownBlocksInside(blocks))
   const showBlocks = (): void => {
     sections = readBlocks()
+    insideBlocks = shownBlocksInside(blocks)
     onBlocks?.(sections)
   }
   const stopBlocks = observePageBlocks(blocks, showBlocks)
@@ -130,9 +170,21 @@
   // svelte-ignore state_referenced_locally
   let lists = $state.raw(initialLists)
 
+  const resolvedViewTables = $derived.by(() => {
+    const map: Record<string, TableSectionConfig> = { ...viewTables }
+    for (const section of sections) {
+      if (section.type !== 'view' || !section.view || map[section.id]) continue
+      const target = viewBlock(section.view)
+      if (target?.type !== 'table') continue
+      const config = tableConfigs[target.id] ?? viewTables[target.id]
+      if (config) map[section.id] = config
+    }
+    return map
+  })
+
   const viewTableStatuses = $derived(
     Object.fromEntries(
-      Object.keys(viewTables).map((id) => [id, 'ready' as const]),
+      Object.keys(resolvedViewTables).map((id) => [id, 'ready' as const]),
     ),
   )
 
@@ -150,6 +202,12 @@
   function itemsFor(sectionId: string): ChecklistItemState[] {
     const section = sections.find((entry) => entry.id === sectionId)
     return section ? (lists[listKey(section)] ?? []) : []
+  }
+
+  function tableConfigFor(sectionId: string): TableSectionConfig {
+    const inside = insideBlocks.get(sectionId)
+    if (inside && inside.length > 0) return tableFromBlocks(inside)
+    return tableConfigs[sectionId] ?? EMPTY_TABLE_CONFIG
   }
 
   // The page editor removes the blocks itself; the app only says it may.
@@ -236,7 +294,6 @@
     void pageSectionsFromClipboard(pasted, {
       newSectionId,
       checklists: true,
-      cloneTable: async (table) => table,
     }).then(({ sections: made, inside }) => {
       for (const section of made) {
         if (section.type !== 'checklist') continue
@@ -267,7 +324,8 @@
   {pageCanWrite}
   checklistSupported={true}
   checklistItemsFor={itemsFor}
-  viewTableConfigs={viewTables}
+  {tableConfigFor}
+  viewTableConfigs={resolvedViewTables}
   {viewTableStatuses}
   {resolveView}
   onRemoveCoveredSections={removeCoveredSections}

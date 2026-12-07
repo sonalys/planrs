@@ -222,3 +222,65 @@ export function valueNames(
     },
   }
 }
+
+/**
+ * The table or checklist block a For each's list XML iterates over (DR-0074,
+ * FR-AUTO-227): returns the `block` id only when the expression iterates the
+ * block's rows/entries (`#Table`, `added(#Table)`, `#Table.filter(…)`,
+ * `filter(#Table, …)`), and `null` when it projects to a scalar list
+ * (`#Table.#Col`, `#Table.filter(…).#Col`, `#Tasks.checked`, `#Table.map(…)`),
+ * or names a single row, cell, entry field, or property.
+ */
+export function forEachListBlock(xml: string): string | null {
+  const inner = xml.replace(/^<expression\b[^>]*>/, '').replace(/<\/expression>\s*$/, '')
+  const match = /<value\b([^>]*)\/>/.exec(inner)
+  if (!match) return null
+  const attrs = match[1] ?? ''
+  if (/\b(?:row|column|field|property)="[^"]+"/.test(attrs)) return null
+  const block = /\bblock="([^"]+)"/.exec(attrs)?.[1]
+  if (!block) return null
+
+  let depth = 0
+  let quote: string | null = null
+  const scanChar = (char: string, escaped: boolean): void => {
+    if (quote) {
+      if (!escaped && char === quote) quote = null
+      return
+    }
+    if (char === '"' || char === "'" || char === '`') quote = char
+    else if (char === '(') depth += 1
+    else if (char === ')') depth = Math.max(0, depth - 1)
+  }
+
+  const prefix = inner.slice(0, match.index)
+  for (let i = 0; i < prefix.length; i += 1) {
+    scanChar(prefix[i], i > 0 && prefix[i - 1] === '\\')
+  }
+  const baseDepth = depth
+  // In function-call form (`filter(#Table, |r| r.#Active)`), `,` at `baseDepth`
+  // starts subsequent arguments whose `.` accesses belong to those arguments,
+  // not to the outer list expression, until `)` closes the call.
+  let inOtherArg = false
+  const rest = inner.slice(match.index + match[0].length)
+  for (let i = 0; i < rest.length; i += 1) {
+    const char = rest[i]
+    if (!quote) {
+      if (inOtherArg && depth < baseDepth) inOtherArg = false
+      if (depth === baseDepth && char === ',') {
+        inOtherArg = true
+        continue
+      }
+      if (!inOtherArg && depth <= baseDepth && char === '.') {
+        const afterDot = rest.slice(i + 1).trimStart()
+        if (afterDot.startsWith('<column')) return null
+        const member = /^([A-Za-z_][A-Za-z0-9_]*)\s*(\(?)/.exec(afterDot)
+        if (member) {
+          const [, name, paren] = member
+          if (paren !== '(' || name === 'map') return null
+        }
+      }
+    }
+    scanChar(char, i > 0 && rest[i - 1] === '\\')
+  }
+  return block
+}

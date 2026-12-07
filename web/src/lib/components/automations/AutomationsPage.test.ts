@@ -15,6 +15,7 @@ vi.mock('@/lib/app/pluginCatalog.svelte', async (importOriginal) => {
 
 import {
   analyzeAutomation,
+  automationColumnName,
   checkExpression,
   completeExpression,
   initWasm,
@@ -813,5 +814,77 @@ describe('AutomationsPage', () => {
       screen.getByRole('button', { name: 'Back to the automations' }),
     )
     expect(onlist).toHaveBeenCalledOnce()
+  })
+
+  // FR-AUTO-223, FR-AUTO-225, FR-AUTO-226: an own-page table rule lists its
+  // table and column by display name (never raw column UUIDs).
+  it('lists an own-page table rule using table and column display names', () => {
+    const pageId = '0190a000-0000-7000-8000-00000000d0c1'
+    const tableId = '0190a000-0000-7000-8000-00000000b001'
+    const colAmount = '0190a000-0000-7000-8000-00000000c001'
+    const totalId = '0190a000-0000-7000-8000-00000000a001'
+    const tableVar = `v_${pageId.replaceAll('-', '_')}_blk_${tableId.replaceAll('-', '_')}`
+    const totalVar = `v_${pageId.replaceAll('-', '_')}_prop_${totalId.replaceAll('-', '_')}`
+    const amountKey = automationColumnName(colAmount)
+
+    const values: Record<string, AutomationHandle> = {
+      [tableVar]: {
+        kind: 'list',
+        block: tableId,
+        in_page: true,
+        fields: { [amountKey]: { name: colAmount, type: 'integer', typed: true } },
+        source: {
+          kind: 'table',
+          label: 'Table: Budget',
+          block: tableId,
+          fields: { [amountKey]: 'Amount' },
+          columns: { [amountKey]: colAmount },
+        },
+      },
+      [totalVar]: {
+        kind: 'property',
+        name: 'Total',
+        type: 'integer',
+        source: { kind: 'property', label: 'Total' },
+      },
+    }
+    const labels = { [tableVar]: 'Table: Budget', [amountKey]: 'Amount', [totalVar]: 'Total' }
+    const tableRule = {
+      name: 'Sum budget',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${pageId}" block="${tableId}"/>.<column id="${colAmount}"/>.changed</expression>`,
+          if: [],
+          // biome-ignore lint/suspicious/noThenProperty: stored rule THEN list (DR-0071).
+          then: [
+            {
+              kind: 'set',
+              target: { value: { doc: pageId, property: totalId } },
+              value: `<expression v="1"><value doc="${pageId}" block="${tableId}"/>.<column id="${colAmount}"/>.sum()</expression>`,
+            },
+          ],
+        },
+      ],
+    } as unknown as Automation
+
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(tableRule),
+        pageId,
+        JSON.stringify(values),
+        JSON.stringify(labels),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+    setup({
+      automations: [{ id: 't1', automation: tableRule, report, values }],
+    })
+    const item = screen.getByRole('listitem')
+    expect(item).toHaveTextContent('Sum budget')
+    expect(item).toHaveTextContent('Runs offline · watches Table: Budget › Amount · writes Total')
+    expect(item.textContent).not.toContain(colAmount)
+    expect(item.textContent).not.toContain('v_col_')
   })
 })

@@ -2,7 +2,7 @@ import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
-import { newColumnId, newDocumentId } from '@/lib/models/ids'
+import { newColumnId, newRowId } from '@/lib/models/ids'
 import { tableCellKey } from '@/lib/table/tableCells'
 import { fieldCaretX } from './caretColumn'
 import {
@@ -296,7 +296,7 @@ describe('table cell focus across blocks', () => {
 
   // FR-TABLE-027
   it('focuses the cell of the named block when two blocks show the same row', () => {
-    const rowRef = newDocumentId()
+    const rowRef = newRowId()
     const columnId = newColumnId()
     const key = tableCellKey(rowRef, columnId)
     const viewCell = sectionWithCell('view-block', key)
@@ -310,7 +310,7 @@ describe('table cell focus across blocks', () => {
   })
 
   it('uses the first matching cell when no block is named', () => {
-    const rowRef = newDocumentId()
+    const rowRef = newRowId()
     const columnId = newColumnId()
     const key = tableCellKey(rowRef, columnId)
     const first = sectionWithCell('one', key)

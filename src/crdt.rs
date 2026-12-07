@@ -7659,21 +7659,6 @@ mod wasm {
         serde_json::to_string(&automation).map_err(js_error)
     }
 
-    /// DR-0074 package P2b: the table values an automation stored with
-    /// rules names, `[{ value, name }]` (see
-    /// [`crate::expression::table_values`]): what the device resolves and
-    /// stores beside the rules when it saves them.
-    #[wasm_bindgen(js_name = automationTableValues)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn automation_table_values(definition_json: &str) -> Result<String, JsValue> {
-        crate::expression::table_values(definition_json)
-            .map(|values| values.to_string())
-            .map_err(|error| JsValue::from_str(&error))
-    }
-
     /// DR-0074 package P2d (`FR-AUTO-222`): the pages other than `page` an
     /// automation's rules name values of, each with those values' generated
     /// names, as JSON `{ <page>: [<name>, …] }`; the device resolves each

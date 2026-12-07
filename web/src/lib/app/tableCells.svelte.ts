@@ -1,29 +1,17 @@
 import { tableFeatures } from '@tanstack/svelte-table'
 import { tick } from 'svelte'
-import { withDocumentSocket } from '@/lib/api/documentSockets'
-import { writePageProperty } from '@/lib/api/pagePropertyWrites'
-import { errorText, type WasmCrdtDocument } from '@/lib/api/wasm'
 import {
   CHECKLIST_CLIPBOARD_MIME,
   parseChecklistClipboard,
 } from '@/lib/editor/checklistClipboard'
-import {
-  type ColumnId,
-  type DocumentId,
-  isDocumentId,
-  isLocalRowId,
-  type LocalRowId,
-  type TableRowKey,
-} from '@/lib/models/ids'
+import type { ColumnId, TableRowKey } from '@/lib/models/ids'
 import { linkImageBlob } from '@/lib/models/link'
 import {
   propertyEntry,
-  propertyValueAtPath,
+  propertyInputValue,
   urlPropertyLink,
 } from '@/lib/models/properties'
-import { OFFLINE_REFERENCE, REDACTED_REFERENCE } from '@/lib/models/references'
 import type {
-  TableCellConfig,
   TableColumnConfig,
   TableSectionConfig,
 } from '@/lib/models/types'
@@ -31,11 +19,6 @@ import { focusBlockEnd, focusTableCell } from '@/lib/navigation/focusNavigation'
 import { CellEditSaves } from '@/lib/table/cellEditSaves.svelte'
 import {
   adjacentTableCell,
-  emptyTableCellValue,
-  tableCellCanWrite as linkedTableCellCanWrite,
-  tableCellConfig as linkedTableCellConfig,
-  tableCellRedacted as linkedTableCellRedacted,
-  tableCellSourceId,
   parseTableCellClipboard,
   serializeTableCellClipboard,
   tabAdjacentTableCell,
@@ -44,19 +27,13 @@ import {
   tableCellClipboardHtml,
   tableCellClipboardText,
   type TableCellDirection,
-  tableCellDisplayValue,
-  tableCellEmptyValue,
-  tableCellIsColumnBinding,
   tableCellKey,
-  tableCellNextValue,
   tableCellPastedValue,
+  tableCellReferenceTarget,
+  tableCellSelectionText,
+  tableCellValue,
   tableCellValueForColumn,
   tableCellValueFromHtml,
-  tableCellValueUnchanged,
-  tableColumnBindingPath,
-  tableColumnLinksByHand,
-  tableDocValuesAfterSave,
-  tableRowStoredTitle,
 } from '@/lib/table/tableCells'
 import {
   readClipboardContents,
@@ -64,33 +41,34 @@ import {
 } from '@/lib/utils/clipboard'
 import {
   accessState,
-  canWriteReference,
+  referenceDisplayAccess,
   requirePageWrite,
-  tableDocumentReadable,
 } from './access.svelte'
-import { cellSetupState, openTableCellSetup } from './cellSetup.svelte'
-import { documentSummary, documentsState, pageTitle } from './documents.svelte'
+import {
+  blockTableConfig,
+  blockTableForSection,
+  setTableCellField,
+  updateTableCellField,
+} from './blockTables.svelte'
 import {
   linkPreviewKey,
   newLinkHref,
   shareLinkImagesWith,
   storeLinkPreview,
 } from './linkPreviews.svelte'
-import { noticesState, showError, showWarning } from './notices.svelte'
+import { noticesState, showError } from './notices.svelte'
 import { handlePageHistoryShortcut } from './pageHistory'
 import { pagePropertiesState } from './pageProperties.svelte'
 import { focusAdjacentPageSection } from './pageSections.svelte'
+import { routingState } from './routing.svelte'
 import {
   focusTableColumnHeader,
   moveTableColumn,
   tableColumnsState,
 } from './tableColumns.svelte'
-import { saveTableConfig, tableDataState } from './tableData.svelte'
+import { tableDataState } from './tableData.svelte'
 import {
-  isTableRowDraftEmpty,
-  materializeTableRow,
   moveTableRow,
-  removeTableRow,
   tableCellSelector,
   tableRowsState,
 } from './tableRows.svelte'
@@ -117,36 +95,34 @@ export const tableCellsState = new TableCellsState()
 
 let tableCellPointerTarget: HTMLElement | null = null
 
-// FR-TABLE-047: an open editor builds on its own latest value while the
-// saves before it are still on their way to the row's page.
+// FR-TABLE-047: an open editor builds on its own latest value while rapid
+// edits serialize in order.
 export const tableCellSaves = new CellEditSaves()
 
 let tableCellPointerType: string | null = null
 
 export const tableFeatureSet = tableFeatures({})
 
-export function tableRowLabel(ref: TableRowKey): string {
-  if (isDocumentId(ref) && tableDataState.tableDocRedacted[ref])
-    return REDACTED_REFERENCE
-  // FR-ACCESS-012
-  if (isDocumentId(ref) && tableDataState.tableDocOffline[ref])
-    return OFFLINE_REFERENCE
-  const text = isDocumentId(ref)
-    ? tableRowStoredTitle(tableDataState.tableDocValues[ref])
-    : ''
-  if (text.trim() !== '') return text
-  return isDocumentId(ref) ? pageTitle(ref) : 'New row'
-}
-
-export function isLocalTableRow(rowRef: TableRowKey): rowRef is LocalRowId {
-  return isLocalRowId(rowRef)
-}
-
-export function tableCellConfig(
+/**
+ * Accessible label for a table row's reorder handle: the display text of its
+ * first column's cell, or `'Row'` when empty.
+ */
+export function tableRowLabel(
   rowRef: TableRowKey,
-  column: TableColumnConfig,
-): TableCellConfig | null {
-  return linkedTableCellConfig(tableDataState.tableConfig, rowRef, column)
+  config: TableSectionConfig = tableDataState.tableConfig,
+): string {
+  const firstColumn = config.columns[0]
+  if (!firstColumn) return 'Row'
+  const value = tableCellValue(config, rowRef, firstColumn.id)
+  if (value === undefined || value === null || tableCellRedactedValue(value)) {
+    return 'Row'
+  }
+  const text =
+    tableCellSelectionText(value, {
+      documents: pagePropertiesState.propertyDocumentOptions,
+      users: pagePropertiesState.propertyUserOptions,
+    }) ?? propertyInputValue(value)
+  return text.trim() !== '' ? text.trim() : 'Row'
 }
 
 export function tableCellValueFrom(
@@ -154,237 +130,73 @@ export function tableCellValueFrom(
   rowRef: TableRowKey,
   column: TableColumnConfig,
 ): unknown {
-  const cell = linkedTableCellConfig(config, rowRef, column)
-  if (!cell) return undefined
-  if (cell.path === '' || cell.path === 'title') {
-    return { type: 'reference', value: { $ref: cell.$ref } }
-  }
-  return propertyValueAtPath(
-    tableDataState.tableDocValues[cell.$ref] ?? {},
-    cell.path,
-  )
-}
-
-function tableCellValue(
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-): unknown {
-  return tableCellValueFrom(tableDataState.tableConfig, rowRef, column)
-}
-
-function tableCellShownValue(
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-): unknown {
-  return tableCellDisplayValueFrom(tableDataState.tableConfig, rowRef, column)
-}
-
-/**
- * What a table or table view cell shows: its value, with a title cell outside
- * a reference column shown as the title text (FR-TABLE-068).
- */
-export function tableCellDisplayValueFrom(
-  config: TableSectionConfig,
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-): unknown {
-  const cell = linkedTableCellConfig(config, rowRef, column)
-  return tableCellDisplayValue(
-    cell,
-    column,
-    tableCellValueFrom(config, rowRef, column),
-    cell ? tableCellTitleText(cell.$ref) : '',
-  )
-}
-
-/**
- * The stored title of the page a cell reads. Until the table has loaded that
- * page's values, the workspace's document list already knows its title.
- */
-function tableCellTitleText(id: DocumentId): string {
-  const values = tableDataState.tableDocValues[id]
-  if (values) return tableRowStoredTitle(values)
-  return tableRowStoredTitle(documentSummary(id)?.properties)
+  return tableCellValue(config, rowRef, column.id)
 }
 
 export function tableCellEditorValue(
   rowRef: TableRowKey,
   column: TableColumnConfig,
+  config: TableSectionConfig = tableDataState.tableConfig,
 ): unknown {
-  const cell = tableCellConfig(rowRef, column)
-  if (cell?.path === 'title') {
-    // The "Untitled" label is only how an empty title is displayed. Editing
-    // starts from what is stored, so typing does not append to the label.
-    return {
-      type: 'string',
-      value: tableRowStoredTitle(tableDataState.tableDocValues[cell.$ref]),
-    }
-  }
-  const value = tableCellValue(rowRef, column)
-  if (cell && tableCellIsColumnBinding(cell, rowRef, column)) {
-    // The column's type decides the editor, so a cell keeps up when the
-    // column type is changed after it was filled in.
-    return tableCellValueForColumn(value, column.type).value
-  }
-  return value === undefined ? emptyTableCellValue(column.type) : value
+  const value = tableCellValueFrom(config, rowRef, column)
+  // FR-TABLE-029, FR-TABLE-094: the column's current type decides the editor.
+  return tableCellValueForColumn(value, column.type).value
 }
 
 export function tableCellCanWrite(
+  sectionId: string | undefined = tableDataState.tableSection?.id,
+): boolean {
+  if (!accessState.pageCanWrite || !sectionId) return false
+  const table = blockTableForSection(sectionId)
+  return table !== null && !table.source.view
+}
+
+/**
+ * FR-TABLE-006, FR-TABLE-108: a non-reference cell is never redacted apart
+ * from its page; only a `reference`-typed cell whose target page is unreadable
+ * or not available offline hides its resolved title from copy/selection.
+ */
+export function tableCellRedactedValue(value: unknown): boolean {
+  const target = tableCellReferenceTarget(value)
+  if (target === null) return false
+  return referenceDisplayAccess(target) !== 'readable'
+}
+
+function activeSectionId(sectionId?: string): string | null {
+  return (
+    sectionId ??
+    tableCellsState.tableCellEdit?.sectionId ??
+    tableDataState.tableSection?.id ??
+    null
+  )
+}
+
+export function startTableCellEdit(
   rowRef: TableRowKey,
   column: TableColumnConfig,
-): boolean {
-  return (
-    accessState.pageCanWrite &&
-    linkedTableCellCanWrite(
-      tableDataState.tableConfig,
+  sectionId?: string,
+): void {
+  if (!requirePageWrite()) return
+  const targetSectionId = activeSectionId(sectionId)
+  if (!targetSectionId || !tableCellCanWrite(targetSectionId)) return
+  const config = blockTableConfig(targetSectionId)
+  const stored = tableCellValueFrom(config, rowRef, column)
+  const read = tableCellValueForColumn(stored, column.type)
+  const current = propertyEntry(read.value)
+  // FR-TABLE-019, FR-TABLE-030: activating a readable boolean cell toggles it
+  // in place without opening a second checkbox editor.
+  if (current.type === 'boolean' && !read.mismatch) {
+    saveTableCell(
       rowRef,
       column,
-      canWriteReference,
+      { type: 'boolean', value: current.value !== true },
+      targetSectionId,
     )
-  )
-}
-
-export function tableCellRedacted(
-  config: TableSectionConfig,
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-): boolean {
-  return linkedTableCellRedacted(
-    config,
-    rowRef,
-    column,
-    tableDocumentReadable,
-    tableDataState.tableDocRedacted,
-  )
-}
-
-/**
- * FR-ACCESS-012: a cell whose source page is hidden only because the device
- * is offline and knows nothing of it. It shows as not available offline,
- * never redacted; `tableCellRedacted` still keeps its value hidden.
- */
-export function tableCellUnavailableOffline(
-  config: TableSectionConfig,
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-): boolean {
-  const source = tableCellSourceId(config, rowRef, column)
-  return source !== null && tableDataState.tableDocOffline[source] === true
-}
-
-function tableCellCanEnterEdit(
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-): boolean {
-  if (!accessState.pageCanWrite) return false
-  const cell = tableCellConfig(rowRef, column)
-  if (!cell) return true
-  if (cell.path === '') return false
-  return tableCellCanWrite(rowRef, column)
-}
-
-function tableCellValueEditable(
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-): boolean {
-  const cell = tableCellConfig(rowRef, column)
-  return !!cell && cell.path !== '' && tableCellCanWrite(rowRef, column)
-}
-
-/**
- * Link a cell outside a reference column to the row page's property for its
- * column, the way a new column is linked (FR-TABLE-067). Returns the linked
- * cell, or null after telling the writer why it cannot be linked.
- */
-async function bindTableCellToRow(
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-): Promise<TableCellConfig | null> {
-  const path = isDocumentId(rowRef)
-    ? tableColumnBindingPath(tableDataState.tableConfig, column)
-    : null
-  if (!isDocumentId(rowRef) || !path) {
-    showWarning(
-      `A column named "${column.name}" cannot store values. Rename the column to use it.`,
-    )
-    return null
-  }
-  // The table is only changed for a cell the writer can then edit.
-  if (!canWriteReference(rowRef)) {
-    showWarning('You do not have write access to that document.')
-    return null
-  }
-  const key = tableCellKey(rowRef, column.id)
-  const cell: TableCellConfig = { $ref: rowRef, path }
-  const saved = await saveTableConfig({
-    ...tableDataState.tableConfig,
-    cells: { ...tableDataState.tableConfig.cells, [key]: cell },
-  })
-  return saved ? cell : null
-}
-
-export async function startTableCellEdit(
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-): Promise<void> {
-  if (!requirePageWrite()) return
-  let target = rowRef
-  if (!tableCellConfig(rowRef, column) && isLocalTableRow(rowRef)) {
-    const id = await materializeTableRow(rowRef)
-    if (!id) return
-    // The row page has to be rendered under its new identity before the
-    // edit state names it, otherwise the editor opens on a row that is
-    // about to be replaced.
-    await tick()
-    target = id
-  }
-  let cell = tableCellConfig(target, column)
-  // FR-TABLE-075: an unlinked column's cell is linked by hand before it
-  // takes a value, as a reference column's is.
-  if (!cell && tableColumnLinksByHand(column)) {
-    openTableCellSetup(target, column)
     return
   }
-  // FR-TABLE-067: any other column keeps its value on the row page, as a new
-  // column does.
-  cell ??= await bindTableCellToRow(target, column)
-  if (!cell) return
-  if (cell.path === '') {
-    return
-  }
-  if (!tableCellCanWrite(target, column)) {
-    showWarning('You do not have write access to that document.')
-    return
-  }
-  const current = propertyEntry(tableCellEditorValue(target, column))
-  const targetCell = tableCellConfig(target, column)
-  // FR-TABLE-030: a stored value the column cannot read stays until the
-  // writer replaces it on purpose, so do not flip it from a key press.
-  const unreadable =
-    targetCell !== null &&
-    targetCell !== undefined &&
-    tableCellIsColumnBinding(targetCell, target, column) &&
-    tableCellValueForColumn(tableCellValue(target, column), column.type)
-      .mismatch
-  if (current.type === 'boolean' && !unreadable) {
-    // A checkbox has no draft to type, so activating the cell flips it
-    // instead of opening a second checkbox on top of the first. A row that
-    // was only just created keeps its default; the press that created it
-    // was aimed at an empty cell, not at a checkbox.
-    if (target === rowRef) {
-      await saveTableCell(target, column, {
-        type: 'boolean',
-        value: current.value !== true,
-      })
-    } else {
-      focusTableCell(target, column.id, tableDataState.tableSection?.id)
-    }
-    return
-  }
-  cellSetupState.tableCellSetup = null
   tableCellsState.tableCellEdit = {
-    sectionId: tableDataState.tableSection?.id ?? '',
-    rowRef: target,
+    sectionId: targetSectionId,
+    rowRef,
     columnId: column.id,
   }
 }
@@ -393,7 +205,6 @@ export async function startTableCellEdit(
 export function activateTableSection(sectionId: string): void {
   if (tableDataState.tableSection?.id === sectionId) return
   finishTableCellEdit()
-  cellSetupState.tableCellSetup = null
   tableColumnsState.tableColumnEditor = null
   tableColumnsState.tableColumnMenu = null
   tableColumnsState.tableColumnDrag = null
@@ -449,6 +260,7 @@ export function handleTableCellEditorKeydown(
   event: KeyboardEvent,
   rowRef: TableRowKey,
   column: TableColumnConfig,
+  sectionId?: string,
 ): void {
   if (event.key === 'Escape') {
     // The field has already put the stored value back, so closing saves
@@ -461,29 +273,13 @@ export function handleTableCellEditorKeydown(
     return
   }
   // An editor can hold several controls (list items, dictionary entries, a
-  // date picker, the link action). Tab walks those first and moves to the
-  // next cell only from the editor's edge — except inside a `list` (`Tags`)
-  // editor, where Tab advances directly to the cell's link action (if shown)
-  // or adjacent cell instead of stopping on the add button and item-type menu.
+  // date picker). Tab walks those first and moves to the next cell only from
+  // the editor's edge — except inside a `list` (`Tags`) editor, where Tab /
+  // Shift+Tab advances directly to the adjacent cell (FR-TABLE-098).
   const editor = event.currentTarget
   if (editor instanceof HTMLElement) {
     const active = document.activeElement
-    if (active instanceof HTMLElement && active.closest('.list-editor')) {
-      if (!event.shiftKey) {
-        const linkAction = editor.querySelector<HTMLElement>(
-          '.table-cell-link-action',
-        )
-        if (
-          linkAction &&
-          !(linkAction as HTMLButtonElement).disabled &&
-          linkAction.getClientRects().length > 0
-        ) {
-          event.preventDefault()
-          linkAction.focus()
-          return
-        }
-      }
-    } else {
+    if (!(active instanceof HTMLElement && active.closest('.list-editor'))) {
       const stops = [
         ...editor.querySelectorAll<HTMLElement>(
           'input, select, textarea, button, [contenteditable="true"], [tabindex]',
@@ -498,10 +294,12 @@ export function handleTableCellEditorKeydown(
       if (edge && active !== edge && editor.contains(active)) return
     }
   }
-  const sectionId =
-    tableCellsState.tableCellEdit?.sectionId ?? tableDataState.tableSection?.id
+  const targetSectionId = activeSectionId(sectionId)
+  const config = targetSectionId
+    ? blockTableConfig(targetSectionId)
+    : tableDataState.tableConfig
   const next = tabAdjacentTableCell(
-    tableDataState.tableConfig,
+    config,
     rowRef,
     column.id,
     event.shiftKey ? -1 : 1,
@@ -511,64 +309,58 @@ export function handleTableCellEditorKeydown(
   if (!next) return
   event.preventDefault()
   if (!commitTableCellEditor()) return
-  focusTableCell(next.rowRef, next.columnId, sectionId)
+  focusTableCell(next.rowRef, next.columnId, targetSectionId ?? undefined)
 }
 
 export function focusAdjacentTableCell(
   rowRef: TableRowKey,
   column: TableColumnConfig,
   direction: -1 | 1,
+  sectionId?: string,
 ): void {
   if (!commitTableCellEditor()) return
-  moveTableCellFocus(rowRef, column, direction < 0 ? 'up' : 'down')
+  moveTableCellFocus(rowRef, column, direction < 0 ? 'up' : 'down', sectionId)
 }
 
 function moveTableCellFocus(
   rowRef: TableRowKey,
   column: TableColumnConfig,
   direction: TableCellDirection,
+  sectionId?: string,
 ): void {
   finishTableCellEdit()
-  const sectionId = tableDataState.tableSection?.id
-  // A blank draft row at the end is disposable: arrowing out of it drops it
-  // instead of leaving an empty row behind.
-  const trailingDraft =
-    accessState.pageCanWrite &&
-    (direction === 'up' || direction === 'down') &&
-    tableDataState.tableConfig.rows[tableDataState.tableConfig.rows.length - 1]
-      ?.$ref === rowRef &&
-    isTableRowDraftEmpty(rowRef)
-  if (trailingDraft) void removeTableRow({ $ref: rowRef }, { recordHistory: false })
-  const next = adjacentTableCell(
-    tableDataState.tableConfig,
-    rowRef,
-    column.id,
-    direction,
-  )
+  const targetSectionId = activeSectionId(sectionId) ?? undefined
+  const config = targetSectionId
+    ? blockTableConfig(targetSectionId)
+    : tableDataState.tableConfig
+  const next = adjacentTableCell(config, rowRef, column.id, direction)
   if (next) {
-    // The same row can also be shown by a view of this table elsewhere on
-    // the page; stay in the table the key was pressed in.
-    focusTableCell(next.rowRef, next.columnId, sectionId)
+    // The same table can also be shown by a view elsewhere on the page; stay
+    // in the table the key was pressed in.
+    focusTableCell(next.rowRef, next.columnId, targetSectionId)
     return
   }
   if (direction === 'up') {
-    // FR-TABLE-088: above the first row is the column's header, for a
-    // writer; a reader's header is no control, so the key leaves the block.
-    if (accessState.pageCanWrite && focusTableColumnHeader(column.id, sectionId)) {
+    // FR-TABLE-088: above the first row is the column's header, for a writer;
+    // a reader's header is no control, so the key leaves the block.
+    if (
+      accessState.pageCanWrite &&
+      focusTableColumnHeader(column.id, targetSectionId)
+    ) {
       return
     }
-    if (sectionId) focusAdjacentPageSection(sectionId, -1)
+    if (targetSectionId) focusAdjacentPageSection(targetSectionId, -1)
     return
   }
   if (direction === 'down') {
     if (!accessState.pageCanWrite) {
-      if (sectionId) focusAdjacentPageSection(sectionId, 1)
+      if (targetSectionId) focusAdjacentPageSection(targetSectionId, 1)
       return
     }
     // FR-SECTION-029: arrows never add a row or a block. Past the last row
     // the caret moves to the next block, or stops after the table.
-    if (sectionId && !focusAdjacentPageSection(sectionId, 1)) {
-      focusBlockEnd(sectionId)
+    if (targetSectionId && !focusAdjacentPageSection(targetSectionId, 1)) {
+      focusBlockEnd(targetSectionId)
     }
   }
 }
@@ -591,6 +383,7 @@ export function handleTableCellClick(
   column: TableColumnConfig,
   editing: boolean,
   allowAnchor = false,
+  sectionId?: string,
 ): void {
   if (!accessState.pageCanWrite || editing) return
   const target = event.target as HTMLElement | null
@@ -600,36 +393,30 @@ export function handleTableCellClick(
   const firstClick = tableCellPointerTarget === cell
   tableCellPointerTarget = null
   if (firstClick) {
-    if (isLocalTableRow(rowRef) && !tableCellConfig(rowRef, column)) {
-      // A draft row has nothing to inspect, so the first click should start
-      // filling it instead of needing a second click.
-      void startTableCellEdit(rowRef, column)
-      return
-    }
     cell.focus()
     return
   }
-  void startTableCellEdit(rowRef, column)
+  startTableCellEdit(rowRef, column, sectionId)
 }
 
 export function handleTableCellClickCapture(
   event: MouseEvent,
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
+  _rowRef: TableRowKey,
+  _column: TableColumnConfig,
   editing: boolean,
+  sectionId?: string,
 ): void {
   // Keyboard activation and modified clicks still follow the reference link.
   if (event.detail === 0) return
   if (event.ctrlKey || event.metaKey || event.shiftKey) return
   if (editing) return
-  if (!tableCellCanEnterEdit(rowRef, column)) return
+  if (!tableCellCanWrite(activeSectionId(sectionId) ?? undefined)) return
   const pointerType = tableCellPointerType
   tableCellPointerType = null
   const target = event.target as HTMLElement | null
   if (!target?.closest('a')) return
   // Touch has no modifier key for "follow the link", so let the tap open the
-  // reference instead of starting cell selection. Tapping off the link still
-  // selects and edits the cell as usual.
+  // reference instead of starting cell selection.
   if (pointerType === 'touch' || pointerType === 'pen') return
   const cell = event.currentTarget as HTMLElement
   const firstClick = tableCellPointerTarget === cell
@@ -647,8 +434,10 @@ export function handleTableCellKeydown(
   event: KeyboardEvent,
   rowRef: TableRowKey,
   column: TableColumnConfig,
+  sectionId?: string,
 ): void {
   if (event.target !== event.currentTarget) return
+  const targetSectionId = activeSectionId(sectionId) ?? undefined
   if (event.altKey) {
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault()
@@ -656,6 +445,7 @@ export function handleTableCellKeydown(
         rowRef,
         event.key === 'ArrowUp' ? -1 : 1,
         tableCellSelector(rowRef, column.id),
+        targetSectionId,
       )
     } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       event.preventDefault()
@@ -671,19 +461,20 @@ export function handleTableCellKeydown(
   if (event.ctrlKey || event.metaKey) {
     if (event.key === 'c' || event.key === 'C') {
       event.preventDefault()
-      void copyTableCellValue(rowRef, column)
+      void copyTableCellValue(rowRef, column, targetSectionId)
     } else if (event.key === 'x' || event.key === 'X') {
       event.preventDefault()
-      void cutTableCellValue(rowRef, column)
+      void cutTableCellValue(rowRef, column, targetSectionId)
     } else if (event.key === 'v' || event.key === 'V') {
       event.preventDefault()
-      void pasteTableCellValue(rowRef, column)
+      void pasteTableCellValue(rowRef, column, targetSectionId)
     } else if (
       event.key === 'z' ||
       event.key === 'Z' ||
       event.key === 'y' ||
       event.key === 'Y'
     ) {
+      // FR-TABLE-093: Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z / Ctrl+Y invoke page undo/redo.
       handlePageHistoryShortcut(event)
     }
     return
@@ -691,28 +482,28 @@ export function handleTableCellKeydown(
 
   if (event.key === 'Delete' || event.key === 'Backspace') {
     event.preventDefault()
-    void deleteTableCellValue(rowRef, column)
+    clearTableCellValue(rowRef, column, targetSectionId)
     return
   }
 
   if (event.key === 'ArrowUp') {
     event.preventDefault()
-    moveTableCellFocus(rowRef, column, 'up')
+    moveTableCellFocus(rowRef, column, 'up', targetSectionId)
     return
   }
   if (event.key === 'ArrowDown') {
     event.preventDefault()
-    moveTableCellFocus(rowRef, column, 'down')
+    moveTableCellFocus(rowRef, column, 'down', targetSectionId)
     return
   }
   if (event.key === 'ArrowLeft') {
     event.preventDefault()
-    moveTableCellFocus(rowRef, column, 'left')
+    moveTableCellFocus(rowRef, column, 'left', targetSectionId)
     return
   }
   if (event.key === 'ArrowRight') {
     event.preventDefault()
-    moveTableCellFocus(rowRef, column, 'right')
+    moveTableCellFocus(rowRef, column, 'right', targetSectionId)
     return
   }
   if (
@@ -720,54 +511,35 @@ export function handleTableCellKeydown(
     accessState.pageCanWrite
   ) {
     event.preventDefault()
-    void startTableCellEdit(rowRef, column)
+    startTableCellEdit(rowRef, column, targetSectionId)
   }
-}
-
-function tableCellCopyText(
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-): string {
-  if (tableCellRedacted(tableDataState.tableConfig, rowRef, column)) return ''
-  // Copied as shown: a title cell outside a reference column is text.
-  return tableCellClipboardText(tableCellShownValue(rowRef, column), {
-    documents: pagePropertiesState.propertyDocumentOptions,
-    users: pagePropertiesState.propertyUserOptions,
-  })
-}
-
-function tableCellCopyHtml(
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-): string {
-  if (tableCellRedacted(tableDataState.tableConfig, rowRef, column)) return ''
-  return tableCellClipboardHtml(tableCellShownValue(rowRef, column), {
-    documents: pagePropertiesState.propertyDocumentOptions,
-    users: pagePropertiesState.propertyUserOptions,
-  })
 }
 
 function tableCellCopyValue(
   rowRef: TableRowKey,
   column: TableColumnConfig,
+  sectionId?: string,
 ): unknown | undefined {
-  if (tableCellRedacted(tableDataState.tableConfig, rowRef, column))
-    return undefined
-  const cell = tableCellConfig(rowRef, column)
-  if (!cell) return undefined
-  if (cell.path === 'title') {
-    return { type: 'string', value: tableRowLabel(rowRef) }
-  }
-  return tableCellValue(rowRef, column)
+  const config = sectionId
+    ? blockTableConfig(sectionId)
+    : tableDataState.tableConfig
+  const value = tableCellValueFrom(config, rowRef, column)
+  if (value === undefined || tableCellRedactedValue(value)) return undefined
+  return value
 }
 
 async function writeTableCellClipboard(
   rowRef: TableRowKey,
   column: TableColumnConfig,
+  sectionId?: string,
 ): Promise<boolean> {
-  const value = tableCellCopyValue(rowRef, column)
-  const text = tableCellCopyText(rowRef, column)
-  const html = tableCellCopyHtml(rowRef, column)
+  const value = tableCellCopyValue(rowRef, column, sectionId)
+  const lookups = {
+    documents: pagePropertiesState.propertyDocumentOptions,
+    users: pagePropertiesState.propertyUserOptions,
+  }
+  const text = value === undefined ? '' : tableCellClipboardText(value, lookups)
+  const html = value === undefined ? '' : tableCellClipboardHtml(value, lookups)
   tableCellsState.tableCellClipboardSnapshot = {
     text,
     html,
@@ -791,22 +563,23 @@ async function writeTableCellClipboard(
 async function copyTableCellValue(
   rowRef: TableRowKey,
   column: TableColumnConfig,
+  sectionId?: string,
 ): Promise<void> {
-  await writeTableCellClipboard(rowRef, column)
+  await writeTableCellClipboard(rowRef, column, sectionId)
 }
 
 async function pasteTableCellValue(
   rowRef: TableRowKey,
   column: TableColumnConfig,
+  sectionId?: string,
 ): Promise<void> {
-  if (!tableCellValueEditable(rowRef, column)) return
-  const cell = tableCellConfig(rowRef, column)
-  if (!cell) return
+  const targetSectionId = activeSectionId(sectionId)
+  if (!targetSectionId || !tableCellCanWrite(targetSectionId)) return
   const clipboard = await readClipboardContents()
   const snapshot = tableCellsState.tableCellClipboardSnapshot
   const freshSnapshot =
     snapshot && Date.now() - snapshot.at < 60_000 ? snapshot : null
-  const targetType = cell.path === 'title' ? 'string' : column.type
+  const targetType = column.type
   let source: unknown | undefined
   if (clipboard) {
     if (
@@ -850,182 +623,61 @@ async function pasteTableCellValue(
     showError(`That value is not compatible with the ${column.name} column.`)
     return
   }
-  // FR-PROP-070: the readers of the cell's page can see a pasted preview's
-  // image. Adding a reference the page already has changes nothing.
+  // FR-PROP-070: the readers of the table's page can see a pasted preview's
+  // thumbnail image.
+  const pageId = routingState.selectedId
   const image = linkImageBlob(urlPropertyLink(next))
-  if (image) void shareLinkImagesWith([image], cell.$ref)
-  await saveTableCell(rowRef, column, next)
+  if (image && pageId) void shareLinkImagesWith([image], pageId)
+  saveTableCell(rowRef, column, next, targetSectionId)
 }
 
-async function clearTableCellValue(
+function clearTableCellValue(
   rowRef: TableRowKey,
   column: TableColumnConfig,
-): Promise<void> {
-  if (!tableCellValueEditable(rowRef, column)) return
-  const value = tableCellValue(rowRef, column)
-  if (value === undefined) return
-  await saveTableCell(rowRef, column, tableCellEmptyValue(value))
+  sectionId?: string,
+): void {
+  const targetSectionId = activeSectionId(sectionId)
+  if (!targetSectionId || !tableCellCanWrite(targetSectionId)) return
+  setTableCellField(targetSectionId, rowRef, column.id, null)
 }
 
 async function cutTableCellValue(
   rowRef: TableRowKey,
   column: TableColumnConfig,
+  sectionId?: string,
 ): Promise<void> {
-  const copied = await writeTableCellClipboard(rowRef, column)
-  if (copied) await clearTableCellValue(rowRef, column)
-}
-
-async function deleteTableCellValue(
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-): Promise<void> {
-  await clearTableCellValue(rowRef, column)
+  const copied = await writeTableCellClipboard(rowRef, column, sectionId)
+  if (copied) clearTableCellValue(rowRef, column, sectionId)
 }
 
 /**
- * The property a cell edit is stored in, or `null` when the cell cannot be
- * written; the writer is told why. It is looked up when the edit is made:
- * a save can wait behind another one, and by the time it runs a different
- * table may be the active one.
+ * FR-TABLE-100, FR-TABLE-103, FR-PROP-068: store a cell value directly in the
+ * plain `row` block's field on the open page, and request a link preview on
+ * the page document when a new URL is entered.
  */
-export function tableCellSaveTarget(
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-): TableCellConfig | null {
-  const cell = tableCellConfig(rowRef, column)
-  if (!cell && tableColumnLinksByHand(column)) {
-    openTableCellSetup(rowRef, column)
-    return null
-  }
-  if (!cell) {
-    // The cell lost its link while it was being edited, for example through
-    // another member's change; say so rather than drop the edit unseen.
-    showWarning('This cell is no longer linked. Open it again to edit it.')
-    return null
-  }
-  if (!tableCellCanWrite(rowRef, column)) {
-    showWarning('You do not have write access to that document.')
-    return null
-  }
-  return cell
-}
-
-export async function saveTableCell(
+export function saveTableCell(
   rowRef: TableRowKey,
   column: TableColumnConfig,
   value: unknown,
-): Promise<void> {
-  const cell = tableCellSaveTarget(rowRef, column)
-  if (cell) await storeTableCell(cell, value)
-}
-
-export async function storeTableCell(
-  cell: TableCellConfig,
-  value: unknown,
-): Promise<void> {
-  const existing = tableDataState.tableDocValues[cell.$ref]?.[cell.path]
-  const scalar = propertyEntry(value).value
-  if (tableCellValueUnchanged(cell.path, existing, value, scalar)) return
-  const next = tableCellNextValue(cell.path, existing, value, scalar)
-  try {
-    let savedProperties: Record<string, unknown> | null = null
-    await withDocumentSocket(
-      cell.$ref,
-      (document, socket) => {
-        const update = writePageProperty(document, cell.$ref, cell.path, next)
-        if (update.length > 0) socket.sendUpdate(update)
-        savedProperties = documentProperties(document)
-      },
-      'properties',
-    )
-    // The section event for this write can arrive with a stale projection.
-    // Keep the full properties map from the document we just edited so other
-    // cells in the same row never disappear.
-    tableDataState.tableDocValues = {
-      ...tableDataState.tableDocValues,
-      [cell.$ref]: tableDocValuesAfterSave(
-        tableDataState.tableDocValues[cell.$ref],
-        savedProperties,
-        cell.path,
-        next,
-      ),
-    }
-    // FR-PROP-068: a link with a new `href` is saved without a preview at
-    // once; its preview follows when the server answers.
-    const href = newLinkHref(existing, next)
-    if (href) {
-      void storeLinkPreview(
-        href,
-        cell.$ref,
-        linkPreviewKey(cell.$ref, cell.path),
-        (apply) => updateStoredTableCell(cell, apply),
-      )
-    }
-    if (cell.path === 'title') {
-      const title = typeof next === 'string' ? next : ''
-      documentsState.pageTitles = {
-        ...documentsState.pageTitles,
-        [cell.$ref]: title.trim() === '' ? '📄 Untitled' : title,
-      }
-      documentsState.documents = documentsState.documents.map((document) =>
-        document.id === cell.$ref
-          ? {
-              ...document,
-              properties: { ...document.properties, title: next },
-            }
-          : document,
-      )
-    }
-  } catch (error) {
-    noticesState.editorError = errorText(error)
-  }
-}
-
-/** A document's properties section, or `null` when it cannot be read. */
-function documentProperties(
-  document: WasmCrdtDocument,
-): Record<string, unknown> | null {
-  try {
-    const section = JSON.parse(document.getSection('properties'))
-    return section && typeof section === 'object' && !Array.isArray(section)
-      ? (section as Record<string, unknown>)
-      : null
-  } catch {
-    return null
-  }
-}
-
-/**
- * Store `apply(current)` in the property a cell reads, unless it answers
- * `undefined`, reading the value the row's page holds now rather than the
- * one the table last saw.
- */
-async function updateStoredTableCell(
-  cell: TableCellConfig,
-  apply: (current: unknown) => unknown,
-): Promise<void> {
-  let written: unknown
-  let savedProperties: Record<string, unknown> | null = null
-  await withDocumentSocket(
-    cell.$ref,
-    (document, socket) => {
-      const next = apply(documentProperties(document)?.[cell.path])
-      if (next === undefined) return
-      written = next
-      const update = writePageProperty(document, cell.$ref, cell.path, next)
-      if (update.length > 0) socket.sendUpdate(update)
-      savedProperties = documentProperties(document)
-    },
-    'properties',
+  sectionId?: string,
+): void {
+  const targetSectionId = activeSectionId(sectionId)
+  if (!targetSectionId || !tableCellCanWrite(targetSectionId)) return
+  const existing = tableCellValue(
+    blockTableConfig(targetSectionId),
+    rowRef,
+    column.id,
   )
-  if (written === undefined) return
-  tableDataState.tableDocValues = {
-    ...tableDataState.tableDocValues,
-    [cell.$ref]: tableDocValuesAfterSave(
-      tableDataState.tableDocValues[cell.$ref],
-      savedProperties,
-      cell.path,
-      written,
-    ),
+  const write = setTableCellField(targetSectionId, rowRef, column.id, value)
+  if (!write.sent) return
+  const pageId = routingState.selectedId
+  const href = newLinkHref(existing, value)
+  if (href && pageId) {
+    void storeLinkPreview(
+      href,
+      pageId,
+      linkPreviewKey(pageId, tableCellKey(rowRef, column.id)),
+      (apply) => updateTableCellField(targetSectionId, rowRef, column.id, apply),
+    )
   }
 }

@@ -68,6 +68,7 @@
     type SelectionPoint,
   } from '@/lib/navigation/selectionStops'
   import type { SectionCommand, SectionCommandId } from '@/lib/models/sectionCommands'
+  import { EMPTY_TABLE_CONFIG } from '@/lib/models/tableView'
   import type {
     PageSectionEntry,
     Snapshot,
@@ -149,6 +150,7 @@
     arrangeActiveEntry: PageSectionEntry | null
     arrangeSelection: string[]
     checklistItemsFor: (sectionId: string) => ChecklistProps['items']
+    tableConfigFor?: (sectionId: string) => TableSectionConfig
     checklistDraft: ChecklistProps['draft']
     checklistDraftIndent: (direction: -1 | 1) => void
     checklistSupported: ChecklistProps['supported']
@@ -285,7 +287,6 @@
     availableNewSectionCommands: () => SectionCommand[]
     dropzone: Snippet<[number]>
     tableColumnEditor: Snippet<[]>
-    tableCellSetup: Snippet<[]>
     viewSourceEditor: Snippet<[]>
     addChecklistItemAfter: (
       item: ChecklistItemState,
@@ -302,6 +303,7 @@
       insert?: (
         sections: PageSectionEntry[],
         replaceEmpty: boolean,
+        inside?: readonly NewPageBlock[],
       ) => { replaced: boolean } | null,
     ) => (() => void) | undefined
     beginChecklistDrag: (
@@ -443,6 +445,7 @@
     arrangeActiveSection,
     arrangeSelection,
     checklistItemsFor,
+    tableConfigFor = () => EMPTY_TABLE_CONFIG,
     checklistDraft,
     checklistDraftIndent,
     checklistSupported,
@@ -501,7 +504,6 @@
     availableNewSectionCommands,
     dropzone,
     tableColumnEditor,
-    tableCellSetup,
     viewSourceEditor,
     addChecklistItemAfter,
     addSectionAfter,
@@ -2455,8 +2457,8 @@
       if (!section || section.draft) continue
       const frame = widgetFrame(part.id)
       if (section.type === 'table') {
-        if (!part.whole || !section.table) continue
-        blocks.push({ type: 'table', table: section.table })
+        if (!part.whole) continue
+        blocks.push({ type: 'table', table: tableConfigFor(section.id) })
         frames.push(frame)
         continue
       }
@@ -2888,6 +2890,7 @@
       sections: FlowSectionInput[],
       blocks: readonly object[],
       replaceEmpty: boolean,
+      inside?: readonly NewPageBlock[],
     ) => { replaced: boolean } | null,
   ): (() => void) | undefined {
     if (!sectionId) return
@@ -2896,8 +2899,8 @@
       commandId,
       html,
       insert
-        ? (sections, replaceEmpty) =>
-            insert(sections.map(sectionFlowInput), sections, replaceEmpty)
+        ? (sections, replaceEmpty, inside) =>
+            insert(sections.map(sectionFlowInput), sections, replaceEmpty, inside)
         : undefined,
     )
   }
@@ -3553,9 +3556,7 @@
             {@const LinkedTableView = lazyLinkedTableView.get()}
             {#if LinkedTableView}
               <LinkedTableView
-                config={viewTableConfigs[section.id] ??
-                  viewTarget.block.table ??
-                  null}
+                config={viewTableConfigs[section.id] ?? null}
                 status={viewTableStatuses[section.id] ?? 'ready'}
                 error={viewTableErrors[section.id] ?? ''}
                 tableId={section.id}
@@ -3810,7 +3811,7 @@
           {#if LocalTableView}
             <LocalTableView
               sectionId={section.id}
-              config={section.table ?? { columns: [], rows: [], cells: {} }}
+              config={tableConfigFor(section.id)}
               pageCanWrite={pageCanWrite}
               dragEnabled={pageCanWrite && tableCellEdit === null}
               columnDrag={tableColumnDrag}
@@ -4372,6 +4373,5 @@
   </div>
 {/if}
 {@render tableColumnEditor()}
-{@render tableCellSetup()}
 {@render viewSourceEditor()}
 {@render dropzone(pageSections.length)}

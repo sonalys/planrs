@@ -45,7 +45,6 @@ import './automationRunner'
 import {
   automationValuesFor,
   tellAutomationValues,
-  withTables,
 } from './automationHandles'
 import { connectionState } from './connection.svelte'
 import { noticesState } from './notices.svelte'
@@ -569,7 +568,7 @@ export function setRulesEditor(on: boolean): void {
  * automation for, so it reads the rest: `withTargetsOnly`).
  */
 export function reportForRules(draft: RulesDraft): AutomationReport {
-  const automation = withTables(automationFromRulesDraft(withTargetsOnly(draft)))
+  const automation = automationFromRulesDraft(withTargetsOnly(draft))
   const report = reportFor(automation)
   const page = routingState.selectedId ?? ''
   const { labels } = automationValuesFor(automation, page)
@@ -613,7 +612,7 @@ export function rulesContext(draft: RulesDraft): {
   labels: Record<string, string>
 } {
   const { handles, labels, unloaded } = automationValuesFor(
-    withTables(automationFromRulesDraft(withTargetsOnly(draft))),
+    automationFromRulesDraft(withTargetsOnly(draft)),
     routingState.selectedId ?? '',
   )
   const env: Record<string, DslType> = {}
@@ -627,8 +626,7 @@ export function rulesContext(draft: RulesDraft): {
 export function saveRules(draft: RulesDraft): boolean {
   if (draft.name.trim() === '' || reportForRules(draft).problems.length > 0)
     return false
-  // P2b: a table's values are stored beside the rules, as the page resolves them.
-  const automation = withTables(automationFromRulesDraft(draft))
+  const automation = automationFromRulesDraft(draft)
   const saved = write((crdt) =>
     crdt.setAutomation(draft.id, JSON.stringify(automation)),
   )

@@ -207,15 +207,16 @@ each entry's label in the page's labels root instead of a field.
   blocks (with `reference` cells pointing to the read-only table entry page and
   the private notes page), `Tags` and `Related pages` properties, and the
   private reference.
-- `FR-SEED-002`, `FR-SEED-017`, `FR-SEED-024` — `demoWorkspace.test.ts` ("gives
-  every checklist block entry blocks of its own, written with its page" and
-  Stage 3 table block assertions) checks that each checklist block stores only
-  its id and type and holds `entry` blocks inside it, that each seeded table
-  block stores only its id and type (no `block.table`) and holds `column` and
-  plain `row` blocks with typed cell fields inside it in the page document,
-  that no seeded document but a canvas object is a part (zero table row
-  documents created), compares the launch checklist's labels and checked
-  states, and asserts no page keeps a non-empty `checklist` section.
+- `FR-SEED-002`, `FR-SEED-017`, `FR-SEED-024` — `demoWorkspace.test.ts`
+  ("gives every checklist block entry blocks of its own, written with its
+  page" and "links the pages and fills the gallery with views, tables, and
+  checklists") checks that each checklist block stores only its id and type
+  and holds `entry` blocks inside it, that each seeded table block stores only
+  its id and type (no `block.table`) and holds `column` and plain `row` blocks
+  with typed cell fields inside it in the page document, that no seeded
+  document but a canvas object is a part (zero table row documents created),
+  compares the launch checklist's labels and checked states, and asserts no
+  page keeps a non-empty `checklist` section.
 - `FR-SEED-004`, `FR-SEED-018` — `demoWorkspace.test.ts` ("names an existing,
   non-view block of the source page in every view") checks every view stores
   only `$ref` and `block` and names a non-view block of another seeded page,

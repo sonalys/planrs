@@ -8,6 +8,7 @@ import {
   referenceAccess,
   referenceVisible,
 } from '@/lib/app/access.svelte'
+import { directoryUser, pageTitle } from '@/lib/app/documents.svelte'
 import { inertHtml, richTextToPlainText } from '@/lib/editor/richText'
 import {
   arrowPath,
@@ -26,17 +27,21 @@ import {
   type CanvasBlockKind,
   readCanvasBlock,
 } from '@/lib/models/canvasBlock'
-import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
+import {
+  type DocumentId,
+  tryDocumentId,
+  tryUserId,
+} from '@/lib/models/ids'
 import { linkText, parseLinkValue } from '@/lib/models/link'
-import { propertyEntry, propertyValueAtPath } from '@/lib/models/properties'
+import { propertyEntry } from '@/lib/models/properties'
 import { OFFLINE_REFERENCE } from '@/lib/models/references'
+import { tableFromBlocks } from '@/lib/models/tableView'
+import { memberDisplayName } from '@/lib/models/users'
 import type {
   CanvasSectionConfig,
   CoreBlock,
   PageSectionEntry,
-  TableSectionConfig,
 } from '@/lib/models/types'
-import { tableCellKey } from '@/lib/table/tableCells'
 
 /**
  * FR-SECTION-078: the small, read-only previews of a page's blocks shown by
@@ -190,6 +195,20 @@ function previewValueText(value: unknown): string {
     const link = parseLinkValue(inner)
     return link ? linkText(link) : ''
   }
+  if (entry.type === 'reference') {
+    const id = tryDocumentId((inner as { $ref?: unknown } | null)?.$ref)
+    if (!id) return ''
+    const access = previewAccess(id)
+    if (access === 'offline') return OFFLINE_REFERENCE
+    if (access !== 'readable') return ''
+    return richTextToPlainText(pageTitle(id)).trim()
+  }
+  if (entry.type === 'user') {
+    const id = tryUserId((inner as { $user?: unknown } | null)?.$user)
+    if (!id) return ''
+    const user = directoryUser(id)
+    return user ? memberDisplayName(user) : ''
+  }
   if (entry.type === 'list' && Array.isArray(inner)) {
     return inner
       .map((item) => previewValueText({ type: entry.itemType, value: item }))
@@ -239,86 +258,36 @@ export interface TablePreview {
   columns: string[]
   /** The first rows' cells as text, one per shown column. */
   rows: string[][]
-  /** The shown rows' documents and columns' ids, to mark one (FR-AUTO-098). */
+  /** The shown rows' block ids and columns' ids, to mark one (FR-AUTO-098). */
   rowIds?: string[]
   columnIds?: string[]
+  /** Total columns and rows held by the table, including those past limits. */
+  totalColumns?: number
+  totalRows?: number
 }
 
 /**
- * The properties of a document its caller holds already (the rows of a
- * table of the open page), or none to read it as a preview does.
+ * FR-SECTION-133, FR-TABLE-100, FR-TABLE-106 (DR-0060 stage 3): read a table
+ * block's preview synchronously from its child `column` and `row` blocks
+ * (`inside`), with zero network reads and leaving legacy `block.table` unread.
  */
-export type HeldValues = (
-  id: DocumentId,
-) => Record<string, unknown> | undefined
-
-/**
- * A cell's value in the properties its caller holds, as the automations'
- * "Now" reads it (FR-AUTO-093): an empty path is the row's title.
- */
-function heldCellText(properties: Record<string, unknown>, path: string): string {
-  const empty = path.split('.').every((segment) => segment === '')
-  return previewValueText(propertyValueAtPath(properties, empty ? 'title' : path))
-}
-
-/**
- * A table block's column names and its first rows, as text. A cell whose
- * document `held` gives is drawn from it, read before anything is awaited
- * so a reactive caller hears of its changes (FR-AUTO-098); the others are
- * read as a view reads them.
- */
-export async function loadTablePreview(
-  table: TableSectionConfig,
+export function loadTablePreview(
+  blocks: readonly CoreBlock[],
   limits: PreviewLimits = VIEW_PREVIEW_LIMITS,
-  held?: HeldValues,
 ): Promise<TablePreview> {
-  const columns = (table.columns ?? []).slice(0, limits.columns)
-  const rows = (table.rows ?? []).slice(0, limits.rows)
-  const cells = rows.map((row) =>
-    columns.map(
-      (column) => table.cells?.[tableCellKey(row.$ref, column.id)] ?? null,
-    ),
-  )
-  const heldTexts = cells.map((row) =>
-    row.map((cell) => {
-      const id = cell && held ? tryDocumentId(cell.$ref) : null
-      const values = id ? held?.(id) : undefined
-      return cell && values ? heldCellText(values, cell.path) : null
-    }),
-  )
-  const ids = new Set<DocumentId>()
-  for (const [rowIndex, row] of cells.entries()) {
-    for (const [cellIndex, cell] of row.entries()) {
-      const id = cell ? tryDocumentId(cell.$ref) : null
-      if (id && heldTexts[rowIndex][cellIndex] === null) ids.add(id)
-    }
-  }
-  const read = new Map(
-    await Promise.all(
-      Array.from(
-        ids,
-        async (id) => [id, await previewDocument(id)] as const,
-      ),
-    ),
-  )
-  return {
+  const table = tableFromBlocks(blocks)
+  const columns = table.columns.slice(0, limits.columns)
+  const rows = table.rows.slice(0, limits.rows)
+  return Promise.resolve({
     columns: columns.map((column) => column.name),
-    rowIds: rows.map((row) => row.$ref),
+    rowIds: rows.map((row) => row.id),
     columnIds: columns.map((column) => column.id),
-    rows: cells.map((row, rowIndex) =>
-      row.map((cell, cellIndex) => {
-        const kept = heldTexts[rowIndex][cellIndex]
-        if (kept !== null) return kept
-        const values = cell ? read.get(cell.$ref) : null
-        if (values && cell) {
-          return previewValueText(propertyValueAtPath(values.properties, cell.path))
-        }
-        // FR-ACCESS-012
-        const id = cell ? tryDocumentId(cell.$ref) : null
-        return id && previewAccess(id) === 'offline' ? OFFLINE_REFERENCE : ''
-      }),
+    totalColumns: table.columns.length,
+    totalRows: table.rows.length,
+    rows: rows.map((row) =>
+      columns.map((column) => previewValueText(row.cells[column.id])),
     ),
-  }
+  })
 }
 
 interface CanvasPreviewShape extends Rect {
@@ -442,20 +411,24 @@ function plural(count: number, one: string, many: string): string {
 
 /**
  * How much a block holds, shown beside its kind: "3 columns · 12 rows".
- * `entries` is a checklist's entry count once its list has been read.
+ * `entries` is a checklist's entry count and `tableCounts` is a table's
+ * column and row counts once read from `inside`.
  */
 export function blockCountLabel(
   block: PageSectionEntry,
   entries: number | null = null,
+  tableCounts: { columns: number; rows: number } | null = null,
 ): string {
   if (block.type === 'checklist') {
     return entries === null ? '' : plural(entries, 'entry', 'entries')
   }
   if (block.type === 'table') {
-    return [
-      plural(block.table?.columns?.length ?? 0, 'column', 'columns'),
-      plural(block.table?.rows?.length ?? 0, 'row', 'rows'),
-    ].join(' · ')
+    return tableCounts === null
+      ? ''
+      : [
+          plural(tableCounts.columns, 'column', 'columns'),
+          plural(tableCounts.rows, 'row', 'rows'),
+        ].join(' · ')
   }
   if (block.type === 'canvas') {
     return plural(block.canvas?.objects?.length ?? 0, 'object', 'objects')

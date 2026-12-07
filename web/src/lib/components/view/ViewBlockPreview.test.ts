@@ -222,7 +222,7 @@ describe('ViewBlockPreview', () => {
     expect(loadEntryChecklistPreview).toHaveBeenCalledWith([])
   })
 
-  // FR-SECTION-078
+  // FR-SECTION-078, FR-SECTION-133
   it('shows a table’s column names and first rows', async () => {
     vi.mocked(loadTablePreview).mockResolvedValue({
       columns: ['Name', 'Status'],
@@ -230,19 +230,12 @@ describe('ViewBlockPreview', () => {
         ['Alpha', 'Open'],
         ['Beta', '✓'],
       ],
+      totalColumns: 2,
+      totalRows: 5,
     })
-    const table = {
-      columns: [
-        { id: 'a', name: 'Name', type: 'string' },
-        { id: 'b', name: 'Status', type: 'string' },
-      ],
-      rows: [1, 2, 3, 4, 5].map((n) => ({ $ref: id(20 + n) })),
-      cells: {},
-    } as unknown as NonNullable<PageSectionEntry['table']>
     const { container } = preview({
       id: 'tb' as SectionId,
       type: 'table',
-      table,
     })
 
     await waitFor(() =>
@@ -312,26 +305,29 @@ describe('ViewBlockPreview', () => {
       ],
       rowIds: [id(51), id(52)],
       columnIds: ['a', 'b'],
+      totalColumns: 2,
+      totalRows: 2,
     })
-    const block = {
+    const held: CoreBlock[] = [
+      { id: 'a', type: 'column', parent: 'tb2', name: 'Name', columnType: 'string' },
+      { id: 'b', type: 'column', parent: 'tb2', name: 'Owner', columnType: 'string' },
+      { id: id(51), type: 'row', parent: 'tb2' },
+      { id: id(52), type: 'row', parent: 'tb2' },
+    ]
+    const block: PageSectionEntry = {
       id: 'tb2' as SectionId,
       type: 'table',
-      table: {
-        columns: [
-          { id: 'a', name: 'Name', type: 'string' },
-          { id: 'b', name: 'Owner', type: 'string' },
-        ],
-        rows: [{ $ref: id(51) }, { $ref: id(52) }],
-        cells: {},
-      },
-    } as unknown as PageSectionEntry
+    }
     const limits = { entries: 50, rows: 50, columns: 12 }
-    const { container, setMark } = previewMarking({ block, limits }, { row: id(52) })
+    const { container, setMark } = previewMarking(
+      { block, inside: held, limits },
+      { row: id(52) },
+    )
     await waitFor(() =>
       expect(container.querySelectorAll('.view-block-grid tbody tr')).toHaveLength(2),
     )
     // As much of the table as asked for.
-    expect(loadTablePreview).toHaveBeenCalledWith(block.table, limits)
+    expect(loadTablePreview).toHaveBeenCalledWith(held, limits)
     const rows = container.querySelectorAll('.view-block-grid tbody tr')
     const marked = () => Array.from(container.querySelectorAll('[data-marked]'))
     expect(marked()).toEqual([rows[1]])
@@ -386,16 +382,13 @@ describe('ViewBlockPreview', () => {
       rows: rowIds.slice(0, 50).map(() => columnIds.slice(0, 8)),
       rowIds: rowIds.slice(0, 50),
       columnIds: columnIds.slice(0, 8),
+      totalColumns: columnIds.length,
+      totalRows: rowIds.length,
     })
-    const block = {
+    const block: PageSectionEntry = {
       id: 'tb3' as SectionId,
       type: 'table',
-      table: {
-        columns: columnIds.map((column) => ({ id: column, name: column, type: 'string' })),
-        rows: rowIds.map(($ref) => ({ $ref })),
-        cells: {},
-      },
-    } as unknown as PageSectionEntry
+    }
     const table = previewMarking({ block, limits }, { row: rowIds[50] })
     await waitFor(() =>
       expect(table.container.querySelectorAll('.view-block-grid tbody tr')).toHaveLength(50),
@@ -413,34 +406,31 @@ describe('ViewBlockPreview', () => {
     expect(markedIn(table.container)).toEqual([moreRows])
   })
 
-  // FR-AUTO-098: a table drawn from the values its caller holds follows a
-  // change to them, as "Now" does: no placeholder, nothing read.
-  it('redraws a held cell when its value changes, reading nothing', async () => {
+  // FR-AUTO-098, FR-SECTION-133: a table drawn from `inside` follows a change
+  // to its child blocks: no placeholder, nothing read from the network.
+  it('redraws a table cell when its row block changes, reading nothing', async () => {
     const actual = await vi.importActual<typeof import('./viewPreviews')>('./viewPreviews')
     vi.mocked(loadTablePreview).mockImplementation(actual.loadTablePreview)
     const row = id(60)
-    const rows = new SvelteMap<string, Record<string, unknown>>([[row, { Owner: 'Ana' }]])
-    const values = vi.fn((document: DocumentId) => rows.get(document))
-    const block = {
+    const tableInside = (owner: string): CoreBlock[] => [
+      { id: 'o', type: 'column', parent: 'tb4', name: 'Owner', columnType: 'string' },
+      { id: row, type: 'row', parent: 'tb4', o: { type: 'string', value: owner } },
+    ]
+    const block: PageSectionEntry = {
       id: 'tb4' as SectionId,
       type: 'table',
-      table: {
-        columns: [{ id: 'o', name: 'Owner', type: 'string' }],
-        rows: [{ $ref: row }],
-        cells: { [`${row}|o`]: { $ref: row, path: 'Owner' } },
-      },
-    } as unknown as PageSectionEntry
+    }
+    setEntries('tb4', tableInside('Ana'))
     const { container } = render(ViewBlockPreview, {
-      props: { pageId: PAGE, block, values },
+      props: { pageId: PAGE, block },
     })
     const cell = () => container.querySelector('.view-block-grid td')
     await waitFor(() => expect(cell()).toHaveTextContent('Ana'))
 
-    rows.set(row, { Owner: 'Bo' })
+    setEntries('tb4', tableInside('Bo'))
     flushSync()
     expect(container.querySelector('.skeleton')).toBeNull()
     await waitFor(() => expect(cell()).toHaveTextContent('Bo'))
-    expect(values).toHaveBeenCalledWith(row)
   })
 
   // FR-SECTION-078

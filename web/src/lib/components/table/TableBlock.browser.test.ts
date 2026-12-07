@@ -1,7 +1,7 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import TableBlockHarness from '@/test/TableBlockHarness.svelte'
-import { newColumnId, newDocumentId } from '@/lib/models/ids'
+import { newColumnId, newRowId } from '@/lib/models/ids'
 import { requestColumnWidthReset } from '@/lib/table/columnResize.svelte'
 import type { TableSectionConfig } from '@/lib/models/types'
 
@@ -18,8 +18,7 @@ function wideConfig(columns: number): TableSectionConfig {
       name: `Column ${index + 1}`,
       type: 'string',
     })),
-    rows: [{ $ref: newDocumentId() }],
-    cells: {},
+    rows: [{ id: newRowId(), cells: {} }],
   }
 }
 
@@ -583,14 +582,13 @@ describe('TableBlock layout', () => {
     host.style.paddingRight = '40px'
     document.body.append(host)
     const noop = () => {}
-    const rows = Array.from({ length: 40 }, () => ({ $ref: newDocumentId() }))
+    const rows = Array.from({ length: 40 }, () => ({ id: newRowId(), cells: {} }))
     const config: TableSectionConfig = {
       columns: [
         { id: newColumnId(), name: 'Name', type: 'string' },
         { id: newColumnId(), name: 'Status', type: 'string' },
       ],
       rows,
-      cells: {},
     }
 
     render(

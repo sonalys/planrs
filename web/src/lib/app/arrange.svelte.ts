@@ -1,6 +1,5 @@
 import { tick } from 'svelte'
 import { accessState, requirePageWrite } from './access.svelte'
-import { cellSetupState, closeTableCellSetup } from './cellSetup.svelte'
 import { connectionState } from './connection.svelte'
 import { dialogsState, emojiDrawer } from './dialogs.svelte'
 import { layoutState } from './layout.svelte'
@@ -72,7 +71,6 @@ export function togglePageReorderMode(): void {
   // first so it does not stay half-active underneath the layout mode.
   if (tableColumnsState.tableColumnEditor) closeTableColumnEditor()
   tableColumnsState.tableColumnMenu = null
-  if (cellSetupState.tableCellSetup) closeTableCellSetup()
   if (tableCellsState.tableCellEdit) finishTableCellEdit(true)
   if (pagePropertiesState.editingProperty) finishPropertyEdit()
   closeViewSourceEditor(false)
@@ -268,7 +266,6 @@ export function arrangeShortcutsBlocked(): boolean {
       pagePropertiesState.editingProperty ||
       viewSourceState.viewSourceEditor ||
       tableColumnsState.tableColumnEditor ||
-      cellSetupState.tableCellSetup ||
       tableCellsState.tableCellEdit ||
       emojiDrawer.open,
   )

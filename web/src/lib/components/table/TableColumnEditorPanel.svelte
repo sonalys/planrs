@@ -49,7 +49,6 @@
   const LABELS: Record<TableColumnTypeChange, string> = {
     convert: 'Convert values',
     empty: 'Start empty',
-    unlink: 'Unlink rows',
   }
 
   const chosen = $derived(tableColumnTypeChangeChosen(choices, editor.change))
@@ -58,10 +57,7 @@
     if (change === 'convert') {
       return `Values that cannot be read as ${editor.type} become empty.`
     }
-    if (change === 'empty') {
-      return `Rows made in this table get an empty ${editor.type} value.`
-    }
-    return 'Values stay on the row pages. Link each cell by hand.'
+    return `Existing values in this column are cleared so every row starts empty as ${editor.type}.`
   }
 
   // Capture the anchor once so teardown focusout handlers in PopupForm never

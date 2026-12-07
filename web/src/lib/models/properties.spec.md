@@ -19,7 +19,7 @@ stops of the table in `web/src/lib/navigation/pageHeaderFocus.ts` and
 `moveFromPageHeader` in `pageSectionFocus.ts`, the
 `.page-properties` and colour property rules in `web/src/app.css`,
 `web/src/lib/components/table/TableColumnEditorPanel.svelte`,
-`TableCellSetupPanel.svelte`, `web/src/lib/table/tableCells.ts`, and the table
+`web/src/lib/table/tableCells.ts`, and the table
 cell components `PageTableCell.svelte` and `PageViewTableCell.svelte` in
 `web/src/lib/components/app/`. Link values: `web/src/lib/models/link.ts`,
 `web/src/lib/components/page/LinkPreviewCard.svelte`, and

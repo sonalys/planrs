@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import ViewTableCellHarness from '@/test/ViewTableCellHarness.svelte'
 import ViewTableCellRowHarness from '@/test/ViewTableCellRowHarness.svelte'
-import { documentId, newColumnId } from '@/lib/models/ids'
+import { newColumnId, newRowId } from '@/lib/models/ids'
 
 /*
  * Requirements: a linked table view cell takes focus on the first press
@@ -11,7 +11,7 @@ import { documentId, newColumnId } from '@/lib/models/ids'
  * on the next press.
  */
 
-const rowRef = documentId('0190a000-0000-7000-8000-000000000a01')
+const rowRef = newRowId()
 const columnId = newColumnId()
 
 function setup(
@@ -89,7 +89,7 @@ describe('linked table view cell', () => {
   // FR-TABLE-011
   it('fills the row height so the blank part of a short cell takes the press', async () => {
     const result = render(ViewTableCellRowHarness, {
-      rowRef: documentId('0190a000-0000-7000-8000-000000000a02'),
+      rowRef: newRowId(),
       columnIds: [newColumnId(), newColumnId()],
     })
     const cells = await waitFor(() => {

@@ -104,14 +104,12 @@
     return result
   })
 
-  // Rows are identified by the document they point at, so a row keeps its DOM,
-  // focus, and open editor when it is reordered. A repeated reference (possible
-  // in a concurrently edited document) falls back to a positional id so keys
-  // stay unique.
+  // Rows are identified by their `row` block UUID, so a row keeps its DOM,
+  // focus, and open editor when it is reordered.
   const firstRowIndex = $derived.by(() => {
     const result = new Map<TableRowKey, number>()
     config.rows.forEach((row, index) => {
-      if (!result.has(row.$ref)) result.set(row.$ref, index)
+      if (!result.has(row.id)) result.set(row.id, index)
     })
     return result
   })
@@ -125,9 +123,7 @@
       return config.rows
     },
     getRowId: (row, index) =>
-      firstRowIndex.get(row.$ref) === index
-        ? row.$ref
-        : `${row.$ref}#${index}`,
+      firstRowIndex.get(row.id) === index ? row.id : `${row.id}#${index}`,
   })
 </script>
 

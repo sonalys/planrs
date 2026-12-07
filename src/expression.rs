@@ -231,35 +231,6 @@ pub(crate) fn complete(
     }))
 }
 
-/// The table values (a row, a cell, a block that may be a table, whole) an
-/// automation stored with rules names (DR-0074 package E4a): `[{ value, name }]`, each node's attributes and its
-/// generated name, which the device resolves and stores beside the rules
-/// (`tables`) until DR-0060 stage 3. An automation stored with WHEN, IF, and
-/// THEN names none.
-///
-/// # Errors
-///
-/// An automation that does not read, with why.
-pub(crate) fn table_values(definition_json: &str) -> Result<Value, String> {
-    let automation = handed(definition_json)?;
-    Ok(Value::Array(
-        planrs_automation::rule_values(&automation)
-            .iter()
-            .filter(|value| {
-                // A block may be a table, whole: the device stores it only
-                // when it is one (`tablesFor`).
-                matches!(
-                    value.at,
-                    planrs_richtext::expression::ValueAt::Row { .. }
-                        | planrs_richtext::expression::ValueAt::Cell { .. }
-                        | planrs_richtext::expression::ValueAt::Block { .. }
-                )
-            })
-            .map(value_json)
-            .collect(),
-    ))
-}
-
 /// DR-0074 package P2d (`FR-AUTO-222`): the pages other than `page` an
 /// automation's rules name properties of, each with the generated names of
 /// those properties: `{ <page>: [<name>, …] }`, which the device resolves
@@ -550,7 +521,7 @@ mod tests {
 
     use super::{
         MAX_ENV_BYTES, check, check_rule, complete, complete_rule, from_pm, import, other_pages,
-        rhai, table_values, to_pm,
+        rhai, to_pm,
     };
     use planrs_richtext::expression::MAX_INPUT_BYTES;
 
@@ -808,39 +779,6 @@ mod tests {
         assert_eq!(offered(&typed, 4), ["added"]);
         let single = paragraph(&json!([value_pm(), { "type": "text", "text": "." }]));
         assert_eq!(offered(&single, 3), ["changed"]);
-    }
-
-    // FR-AUTO-218 (P2b): the table values an automation's rules name, each
-    // by its generated name, are what the device resolves and stores beside
-    // them; a page's property is none of them.
-    #[test]
-    fn an_automations_table_values_are_listed_by_their_names() {
-        let table = "0190a000-0000-7000-8000-00000000b001";
-        let row = "0190a000-0000-7000-8000-00000000c001";
-        let column = "0190a000-0000-7000-8000-00000000c0c1";
-        let cell =
-            format!("<value block=\"{table}\" column=\"{column}\" doc=\"{DOC}\" row=\"{row}\"/>");
-        let status = format!("<value doc=\"{DOC}\" property=\"{STATUS}\"/>");
-        let automation = json!({
-            "name": "Copy",
-            "rules": [{
-                "on": format!("<expression v=\"1\">{status}.changed</expression>"),
-                "if": [format!("<expression v=\"1\">{cell} == 1</expression>")],
-                "then": [],
-            }],
-        });
-        let listed = table_values(&automation.to_string()).unwrap();
-        let listed = listed.as_array().unwrap();
-        assert_eq!(listed.len(), 1, "{listed:?}");
-        assert_eq!(listed[0]["value"]["row"], row);
-        assert_eq!(listed[0]["value"]["column"], column);
-        assert!(
-            listed[0]["name"]
-                .as_str()
-                .unwrap()
-                .ends_with(&column.replace('-', "_"))
-        );
-        assert!(table_values("{").is_err());
     }
 
     // FR-AUTO-222 (P2d): the other pages an automation's rules name values

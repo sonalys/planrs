@@ -15,17 +15,16 @@ import {
   type DocumentId,
   newColumnId,
   newDocumentId,
+  newRowId,
   newSectionId,
 } from '@/lib/models/ids'
+import { newTableBlocks, tableFromBlocks } from '@/lib/models/tableView'
 import {
   CANVAS_DEFAULTS,
   canvasLinkValue,
   canvasStoredValue,
 } from '@/lib/models/canvas'
-import {
-  CANVAS_BLOCK_DEFAULT_SIZE,
-  type CanvasBlockValue,
-} from '@/lib/models/canvasBlock'
+import { CANVAS_BLOCK_DEFAULT_SIZE } from '@/lib/models/canvasBlock'
 import type { DocumentSummary } from '@/lib/models/types'
 import type { PageHistoryEntry } from './pageHistory'
 
@@ -121,16 +120,6 @@ vi.mock('./pageHistory', async (importOriginal) => ({
   },
 }))
 
-// FR-CANVAS-186: the documents each block object owns, by object.
-const blockParts = vi.hoisted(() => ({ ids: new Map<string, string[]>() }))
-
-vi.mock('./canvasSections.svelte', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./canvasSections.svelte')>()),
-  canvasBlockPartIds: vi.fn(
-    (objectId: string) => blockParts.ids.get(objectId) ?? [],
-  ),
-}))
-
 // FR-CANVAS-188: the documents the viewer may not write, whatever else the
 // access model says.
 const readOnly = vi.hoisted(() => ({ ids: new Set<string>() }))
@@ -167,7 +156,6 @@ const {
   saveCanvasLink,
   setCanvasTextValue,
 } = await import('./canvas.svelte')
-const { canvasBlockPartIds } = await import('./canvasSections.svelte')
 const { pastePageBlocks } = await import('./pageSections.svelte')
 const { documentsState } = await import('./documents.svelte')
 const { workspace } = await import('./connection.svelte')
@@ -494,7 +482,6 @@ describe('block objects', () => {
     server.sent = []
     server.gate = Promise.resolve()
     history.steps = []
-    blockParts.ids.clear()
     readOnly.ids.clear()
     canvasState.selectRequest = null
   })
@@ -944,66 +931,81 @@ describe('block objects', () => {
     ])
   }
 
-  // FR-CANVAS-187
-  it('gives the copy of a table object copies of its rows, in the same batch', async () => {
-    connectPage()
-    const row = newDocumentId()
-    const linked = newDocumentId()
+  /** A page CRDT holding a canvas with a table object's columns and rows. */
+  function pageWithTable(
+    sectionId: string,
+    id: string,
+    columnId: string,
+    rowId: string,
+    cellText: string,
+  ): WasmCrdtDocument {
+    const page = new WasmCrdtDocument()
+    page.setPageBlocks(
+      JSON.stringify([
+        { id: sectionId, type: 'canvas', canvas: { objects: [{ $ref: id }] } },
+      ]),
+    )
+    page.addBlocks(
+      JSON.stringify([
+        { block: { id, type: 'table' }, parent: sectionId },
+        {
+          block: { id: columnId, type: 'column', name: 'Name', columnType: 'string' },
+          parent: id,
+        },
+        {
+          block: {
+            id: rowId,
+            type: 'row',
+            [columnId]: { type: 'string', value: cellText },
+          },
+          parent: id,
+        },
+      ]),
+    )
+    return page
+  }
+
+  // FR-CANVAS-187, FR-CANVAS-219, FR-CANVAS-220
+  it('gives the copy of a table object copies of its column and row blocks with zero row documents, undone in one step', async () => {
+    const doc = connectPage()
     const column = newColumnId()
-    const block = {
-      type: 'table',
-      table: {
-        columns: [{ id: column, name: 'Name', type: 'string' }],
-        rows: [{ $ref: row }, { $ref: linked }],
-        cells: { [`${row}|${column}`]: { $ref: row, path: 'title' } },
-      },
-    }
-    const { id, sectionId, pageId } = placeBlock(block)
-    // The row made for the object; the other row is a page of its own.
-    serverDocument(row, pageId, { source: id, title: 'First' })
-    placeUnder(linked, newDocumentId())
+    const row = newRowId()
+    const { id, sectionId } = placeBlock({ type: 'table' })
+    const page = pageWithTable(sectionId, id, column, row, 'First')
+    pageDocumentState.crdt = page
     const batch = acceptBatch()
 
     const [copy] = await duplicateCanvasObjects(sectionId, [id])
 
     if (!copy) throw new Error('nothing was copied')
-    // One batch, so the one step of history takes both away.
+    // Only the object document itself: its columns and rows are blocks of the page.
     expect(batch).toHaveBeenCalledTimes(1)
+    expect(batch.mock.calls[0]?.[0]).toHaveLength(1)
+    expect(createdProperties(batch)[0]?.block).toEqual({ type: 'table' })
     expect(history.steps).toHaveLength(1)
-    const [operations] = batch.mock.calls[0] ?? []
-    expect(operations?.map((operation) => operation.sourceId)).toEqual([
-      undefined,
-      row,
-    ])
-    const rowCopy = operations?.[1]
-    if (!rowCopy) throw new Error('the row was not copied')
-    expect(rowCopy.properties).toMatchObject({ parent: pageId })
-    expect(cloned(rowCopy).properties).toMatchObject({
-      source: copy,
-      title: 'First',
-    })
-    const [properties] = createdProperties(batch)
-    expect(properties?.block).toEqual({
+    expect(readBlock(page, copy)).toMatchObject({
       type: 'table',
-      table: {
-        ...block.table,
-        rows: [{ $ref: rowCopy.id }, { $ref: linked }],
-        cells: {
-          [`${rowCopy.id}|${column}`]: { $ref: rowCopy.id, path: 'title' },
-        },
-      },
+      parent: sectionId,
     })
-    // The copied row is a part of the copy from the start, so undo takes
-    // it away with the copy (FR-CANVAS-186); the original keeps its own.
-    const actual = await vi.importActual<
-      typeof import('./canvasSections.svelte')
-    >('./canvasSections.svelte')
-    expect(
-      actual.canvasBlockPartIds(copy, properties?.block as CanvasBlockValue),
-    ).toEqual([
-      rowCopy.id,
-    ])
-    expect(actual.canvasBlockPartIds(id, block as never)).toEqual([row])
+    const copied = tableFromBlocks(readBlocksInside(page, copy))
+    expect(copied.columns).toHaveLength(1)
+    expect(copied.columns[0]?.id).not.toBe(column)
+    expect(copied.columns[0]?.name).toBe('Name')
+    expect(copied.rows).toHaveLength(1)
+    expect(copied.rows[0]?.id).not.toBe(row)
+    expect(copied.rows[0]?.cells).toEqual({
+      [copied.columns[0]?.id as string]: { type: 'string', value: 'First' },
+    })
+
+    // Undo removes the copied table's blocks; redo restores them.
+    pageDocumentState.canvasOverlays = readCanvasOverlays(doc)
+    vi.spyOn(workspace, 'deleteDocument').mockResolvedValue()
+    vi.spyOn(workspace, 'restoreDocument').mockResolvedValue({} as DocumentSummary)
+    await history.steps[0]?.undo()
+    expect(readBlock(page, copy)).toBeNull()
+    expect(readBlocksInside(page, copy)).toEqual([])
+    await history.steps[0]?.redo()
+    expect(tableFromBlocks(readBlocksInside(page, copy)).rows).toEqual(copied.rows)
   })
 
   // FR-CANVAS-204, FR-CANVAS-203
@@ -1051,10 +1053,8 @@ describe('block objects', () => {
     expect(entriesOf(page, copy)).toEqual(entriesOf(page, id))
   })
 
-  // FR-CANVAS-187
-  // FR-CANVAS-204
-  it('gives the block objects of a pasted canvas copies of their rows and entries, in the same batch', async () => {
-    // A canvas copied from one page, pasted into another.
+  // FR-CANVAS-187, FR-CANVAS-204, FR-CANVAS-220
+  it('gives the block objects of a pasted canvas copies of their table and checklist blocks with zero row documents', async () => {
     const from = newDocumentId()
     const to = newDocumentId()
     routingState.selectedId = to
@@ -1064,16 +1064,8 @@ describe('block objects', () => {
       newDocumentId(),
       newDocumentId(),
     ]
-    const row = newDocumentId()
     const column = newColumnId()
-    const tableBlock = {
-      type: 'table',
-      table: {
-        columns: [{ id: column, name: 'Name', type: 'string' }],
-        rows: [{ $ref: row }],
-        cells: { [`${row}|${column}`]: { $ref: row, path: 'title' } },
-      },
-    }
+    const row = newRowId()
     const imageBlock = {
       type: 'image',
       image: { blob: newDocumentId(), alt: 'Plan' },
@@ -1083,23 +1075,34 @@ describe('block objects', () => {
       source: canvasSection,
       block,
     })
-    serverDocument(table, from, object(tableBlock))
+    serverDocument(table, from, object({ type: 'table' }))
     serverDocument(checklist, from, object({ type: 'checklist' }))
     serverDocument(image, from, object(imageBlock))
-    serverDocument(row, from, { source: table, title: 'First' })
-    // The page the canvas was copied from holds the checklist's entries.
     const fromPage = new WasmCrdtDocument()
     fromPage.setPageBlocks(
       JSON.stringify([
         {
           id: canvasSection,
           type: 'canvas',
-          canvas: { objects: [{ $ref: checklist }] },
+          canvas: { objects: [{ $ref: table }, { $ref: checklist }] },
         },
       ]),
     )
     fromPage.addBlocks(
       JSON.stringify([
+        { block: { id: table, type: 'table' }, parent: canvasSection },
+        {
+          block: { id: column, type: 'column', name: 'Name', columnType: 'string' },
+          parent: table,
+        },
+        {
+          block: {
+            id: row,
+            type: 'row',
+            [column]: { type: 'string', value: 'First' },
+          },
+          parent: table,
+        },
         { block: { id: checklist, type: 'checklist' }, parent: canvasSection },
         {
           block: { id: 'e1', type: 'entry', label: 'One', checked: true },
@@ -1134,52 +1137,59 @@ describe('block objects', () => {
     )
     await vi.waitFor(() => expect(insert).toHaveBeenCalledTimes(1))
 
-    // The copies of the objects and of their parts are made in one batch.
     expect(batch).toHaveBeenCalledTimes(1)
     const [operations] = batch.mock.calls[0] ?? []
     expect(operations?.map((operation) => operation.sourceId)).toEqual([
       table,
       checklist,
       image,
-      row,
     ])
-    const [tableCopy, checklistCopy, imageCopy, rowCopy] = operations ?? []
-    if (!tableCopy || !checklistCopy || !imageCopy || !rowCopy) {
+    const [tableCopy, checklistCopy, imageCopy] = operations ?? []
+    if (!tableCopy || !checklistCopy || !imageCopy) {
       throw new Error('the canvas was not copied')
     }
     for (const operation of operations ?? []) {
       expect(operation.properties).toMatchObject({ parent: to })
     }
-    // The copied row is made for the copied table object.
-    expect(cloned(rowCopy).properties).toMatchObject({
-      source: tableCopy.id,
-      title: 'First',
-    })
-    expect(
-      documentsState.documents.find((document) => document.id === rowCopy.id)
-        ?.properties.source,
-    ).toBe(tableCopy.id)
-    // The copied table names the copied row; an image is shared.
-    expect(cloned(tableCopy).properties.block).toEqual({
-      type: 'table',
-      table: {
-        ...tableBlock.table,
-        rows: [{ $ref: rowCopy.id }],
-        cells: {
-          [`${rowCopy.id}|${column}`]: { $ref: rowCopy.id, path: 'title' },
-        },
-      },
-    })
+    expect(cloned(tableCopy).properties.block).toEqual({ type: 'table' })
     expect(cloned(checklistCopy).properties.block).toEqual({
       type: 'checklist',
     })
     expect(cloned(imageCopy).properties.block).toEqual(imageBlock)
-    // The checklist object's copy gets copies of its entries, inside a
-    // checklist block of its own in the pasted canvas.
     const pastedCanvas = (
       insert.mock.calls[0]?.[0] as Array<{ id: string }> | undefined
     )?.[0]?.id
-    expect(insert.mock.calls[0]?.[2]).toEqual([
+    const pastedInside = (insert.mock.calls[0]?.[2] ?? []) as Array<{
+      block: Record<string, unknown>
+      parent: string
+    }>
+    expect(
+      pastedInside.find(
+        (entry) => entry.parent === pastedCanvas && entry.block.id === tableCopy.id,
+      ),
+    ).toEqual({
+      block: { id: tableCopy.id, type: 'table' },
+      parent: pastedCanvas,
+    })
+    const pastedTable = tableFromBlocks(
+      pastedInside
+        .filter((entry) => entry.parent === tableCopy.id)
+        .map((entry) => entry.block as never),
+    )
+    expect(pastedTable.columns).toHaveLength(1)
+    expect(pastedTable.columns[0]?.id).not.toBe(column)
+    expect(pastedTable.columns[0]?.name).toBe('Name')
+    expect(pastedTable.rows).toHaveLength(1)
+    expect(pastedTable.rows[0]?.id).not.toBe(row)
+    expect(pastedTable.rows[0]?.cells).toEqual({
+      [pastedTable.columns[0]?.id as string]: { type: 'string', value: 'First' },
+    })
+    expect(
+      pastedInside.filter(
+        (entry) =>
+          entry.parent === checklistCopy.id || entry.block.id === checklistCopy.id,
+      ),
+    ).toEqual([
       {
         block: { id: checklistCopy.id, type: 'checklist' },
         parent: pastedCanvas,
@@ -1195,7 +1205,6 @@ describe('block objects', () => {
         parent: checklistCopy.id,
       },
     ])
-    // The pasted canvas lists the copies.
     expect(insert.mock.calls[0]?.[0]).toMatchObject([
       {
         type: 'canvas',
@@ -1210,16 +1219,15 @@ describe('block objects', () => {
     ])
   })
 
-  // FR-CANVAS-186
-  it('trashes the parts of a removed block object in the same step, and undo brings them back', async () => {
+  // FR-CANVAS-186, FR-CANVAS-219
+  it('removes a table object and its child blocks in one step, and undo puts them back as they were', async () => {
     const doc = connectPage()
-    const rows = [newDocumentId(), newDocumentId()]
-    const block = {
-      type: 'table',
-      table: { columns: [], rows: rows.map(($ref) => ({ $ref })) },
-    }
-    const { id, sectionId } = placeBlock(block)
-    blockParts.ids.set(id, rows)
+    const column = newColumnId()
+    const row = newRowId()
+    const { id, sectionId } = placeBlock({ type: 'table' })
+    const page = pageWithTable(sectionId, id, column, row, 'Alpha')
+    pageDocumentState.crdt = page
+    const before = readBlocksInside(page, id)
     const deleted = vi.spyOn(workspace, 'deleteDocument').mockResolvedValue()
     const restored = vi
       .spyOn(workspace, 'restoreDocument')
@@ -1227,28 +1235,31 @@ describe('block objects', () => {
 
     await removeCanvasObjects(sectionId, [id])
 
-    expect(canvasBlockPartIds).toHaveBeenCalledWith(id, block)
-    expect(deleted.mock.calls.map(([trashed]) => trashed)).toEqual([id, ...rows])
+    expect(deleted.mock.calls.map(([trashed]) => trashed)).toEqual([id])
     expect(readCanvasOverlays(doc)[sectionId]?.orders[id]).toBeNull()
+    expect(readBlock(page, id)).toBeNull()
+    expect(readBlocksInside(page, id)).toEqual([])
     expect(history.steps).toHaveLength(1)
 
     await history.steps[0]?.undo()
-    expect(restored.mock.calls.map(([back]) => back).sort()).toEqual(
-      [id, ...rows].sort(),
-    )
+    expect(restored.mock.calls.map(([back]) => back)).toEqual([id])
     expect(readCanvasOverlays(doc)[sectionId]?.orders[id]).toEqual(
       expect.any(Number),
     )
+    expect(readBlock(page, id)).toMatchObject({
+      type: 'table',
+      parent: sectionId,
+    })
+    expect(readBlocksInside(page, id)).toEqual(before)
 
-    // Redo trashes them again, and the next undo brings them back again.
     deleted.mockClear()
     restored.mockClear()
     await history.steps[0]?.redo()
-    expect(deleted.mock.calls.map(([trashed]) => trashed)).toEqual([id, ...rows])
+    expect(deleted.mock.calls.map(([trashed]) => trashed)).toEqual([id])
+    expect(readBlock(page, id)).toBeNull()
     await history.steps[0]?.undo()
-    expect(restored.mock.calls.map(([back]) => back).sort()).toEqual(
-      [id, ...rows].sort(),
-    )
+    expect(restored.mock.calls.map(([back]) => back)).toEqual([id])
+    expect(readBlocksInside(page, id)).toEqual(before)
   })
 
   // FR-CANVAS-203
@@ -1305,15 +1316,9 @@ describe('block objects', () => {
   })
 
   // FR-CANVAS-186, FR-CANVAS-032
-  it('leaves the parts of an object whose document stays', async () => {
+  it('leaves the document of a linked table object whose document belongs to another page', async () => {
     connectPage()
-    const row = newDocumentId()
-    const { id, sectionId } = placeBlock({
-      type: 'table',
-      table: { columns: [], rows: [{ $ref: row }] },
-    })
-    blockParts.ids.set(id, [row])
-    // The object's document belongs to another page: it is not trashed.
+    const { id, sectionId } = placeBlock({ type: 'table' })
     documentsState.documents = documentsState.documents.map((document) => ({
       ...document,
       properties: { ...document.properties, parent: newDocumentId() },
@@ -1326,33 +1331,47 @@ describe('block objects', () => {
     expect(history.steps).toHaveLength(1)
   })
 
-  // FR-CANVAS-186
-  it('brings back on redo of an undone creation the parts its undo trashed', async () => {
+  // FR-CANVAS-181, FR-CANVAS-219
+  it('creates a table object with initial column and row blocks and restores them across undo and redo', async () => {
     const doc = connectPage()
     placeObject(0, 0)
     const sectionId = canvasId()
+    const page = new WasmCrdtDocument()
+    page.setPageBlocks(
+      JSON.stringify([{ id: sectionId, type: 'canvas', canvas: { objects: [] } }]),
+    )
+    pageDocumentState.crdt = page
     acceptBatch()
+    const tableId = newDocumentId()
+    const { inside } = newTableBlocks(tableId)
     const id = await createCanvasBlockObject(
       sectionId,
-      { type: 'table', table: { columns: [], rows: [] } } as never,
+      { type: 'table' },
       { x: 0, y: 0, width: 300, height: 200 },
+      {
+        id: tableId,
+        blocks: [{ block: { id: tableId, type: 'table' }, parent: sectionId }, ...inside],
+      },
     )
+    expect(id).toBe(tableId)
     if (!id) throw new Error('no object was created')
-    // The page hears its canvas list as it now is.
     pageDocumentState.canvasOverlays = readCanvasOverlays(doc)
-    const row = newDocumentId()
-    blockParts.ids.set(id, [row])
+    const createdInside = readBlocksInside(page, id)
+    expect(tableFromBlocks(createdInside).columns).toMatchObject([
+      { name: 'Name', type: 'string' },
+    ])
+    expect(tableFromBlocks(createdInside).rows).toHaveLength(1)
     const deleted = vi.spyOn(workspace, 'deleteDocument').mockResolvedValue()
     const restored = vi
       .spyOn(workspace, 'restoreDocument')
       .mockResolvedValue({} as DocumentSummary)
 
     await history.steps[0]?.undo()
-    expect(deleted.mock.calls.map(([trashed]) => trashed)).toEqual([id, row])
+    expect(deleted.mock.calls.map(([trashed]) => trashed)).toEqual([id])
+    expect(readBlock(page, id)).toBeNull()
     await history.steps[0]?.redo()
-    expect(restored.mock.calls.map(([back]) => back).sort()).toEqual(
-      [id, row].sort(),
-    )
+    expect(restored.mock.calls.map(([back]) => back)).toEqual([id])
+    expect(readBlocksInside(page, id)).toEqual(createdInside)
   })
 
   // FR-CANVAS-211

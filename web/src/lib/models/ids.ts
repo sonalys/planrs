@@ -4,7 +4,7 @@ declare const documentIdBrand: unique symbol
 declare const sectionIdBrand: unique symbol
 declare const columnIdBrand: unique symbol
 declare const folderKeyBrand: unique symbol
-declare const localRowIdBrand: unique symbol
+declare const rowIdBrand: unique symbol
 
 /** A canonical hyphenated UUID string. */
 export type Uuid = string & { readonly [uuidBrand]: true }
@@ -12,7 +12,7 @@ export type Uuid = string & { readonly [uuidBrand]: true }
 /** Stable identifier of a workspace user. */
 export type UserId = Uuid & { readonly [userIdBrand]: true }
 
-/** Stable identifier of a document (page, checklist item, or table row). */
+/** Stable identifier of a document (page, canvas object, or blob). */
 export type DocumentId = Uuid & { readonly [documentIdBrand]: true }
 
 /** Client-generated identifier of a page section. */
@@ -21,6 +21,9 @@ export type SectionId = Uuid & { readonly [sectionIdBrand]: true }
 /** Client-generated identifier of a table column. */
 export type ColumnId = Uuid & { readonly [columnIdBrand]: true }
 
+/** Client-generated identifier of a table row block (DR-0060 stage 3). */
+export type RowId = Uuid & { readonly [rowIdBrand]: true }
+
 /** A folder path of UUID segments such as `<root-uuid>/<folder-uuid>`. */
 export type FolderKey = string & { readonly [folderKeyBrand]: true }
 
@@ -28,13 +31,8 @@ export type FolderKey = string & { readonly [folderKeyBrand]: true }
 export const WORKSPACE_FOLDER_KEY =
   '0190a000-0000-7000-8000-000000000001' as FolderKey
 
-/** A table row that does not own a document yet. */
-export type LocalRowId = `local-row:${Uuid}` & {
-  readonly [localRowIdBrand]: true
-}
-
-/** A table row key: either a real document or a local draft row. */
-export type TableRowKey = DocumentId | LocalRowId
+/** A table row key: the UUID of a plain `row` block in the page document. */
+export type TableRowKey = RowId
 
 /** A workspace role grant applies to every user with that role. */
 export type RoleSubject = `role:${string}`
@@ -44,7 +42,6 @@ export type SubjectId = UserId | RoleSubject | '*'
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const LOCAL_ROW_PATTERN = /^local-row:([0-9a-f-]{36})$/i
 
 function isUuid(value: unknown): value is Uuid {
   return typeof value === 'string' && UUID_PATTERN.test(value)
@@ -70,12 +67,6 @@ function isSectionId(value: unknown): value is SectionId {
 
 function isFolderKey(value: unknown): value is FolderKey {
   return typeof value === 'string' && isUuidFolderPath(value)
-}
-
-export function isLocalRowId(value: unknown): value is LocalRowId {
-  if (typeof value !== 'string') return false
-  const match = LOCAL_ROW_PATTERN.exec(value)
-  return !!match && isUuid(match[1])
 }
 
 function required<T extends Uuid>(value: string, label: string): T {
@@ -108,7 +99,7 @@ export function tryColumnId(value: unknown): ColumnId | null {
 }
 
 export function tryTableRowKey(value: unknown): TableRowKey | null {
-  return tryDocumentId(value) ?? (isLocalRowId(value) ? value : null)
+  return isUuid(value) ? (value as TableRowKey) : null
 }
 
 export function tryDocumentId(value: unknown): DocumentId | null {
@@ -163,8 +154,8 @@ export function newColumnId(): ColumnId {
   return uuidv7() as ColumnId
 }
 
-export function newLocalRowId(): LocalRowId {
-  return `local-row:${uuidv7()}` as LocalRowId
+export function newRowId(): RowId {
+  return uuidv7() as RowId
 }
 
 const ROLE_SUBJECT_PATTERN = /^role:[a-z0-9_-]+$/

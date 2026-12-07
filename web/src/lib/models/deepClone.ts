@@ -14,30 +14,25 @@ import { normalizePageBlock } from './blockFields'
 import { canvasOrders, remappedArrowEnds } from './canvas'
 import {
   CANVAS_BLOCK_PROPERTY,
-  type CanvasBlockValue,
-  canvasBlockStoredValue,
   canvasChecklistCopy,
+  canvasTableCopy,
   readCanvasBlock,
 } from './canvasBlock'
 import { isDocumentId, type DocumentId } from './ids'
 import { partSource } from './properties'
-import { remapTableRows } from './tableClone'
-import type { PageSectionEntry } from './types'
 
 /**
  * Plan a copy of a page together with the documents that exist only as parts
- * of it (FR-DOC-011): the rows of its tables and the objects of its
- * canvases. Each of those gets its own copy, so the duplicate shares nothing
- * editable with the original. Pages that the original merely links to are
- * left shared. A checklist's entries are blocks of the page (DR-0060): they
- * come with the page's state (FR-CHECK-048), one stored pointing at a page
- * among them, read there as a plain entry too (FR-CHECK-092). A list
- * document a checklist stored before names is not read or copied
- * (FR-CHECK-090).
+ * of it (FR-DOC-011): the objects of its canvases. Each of those gets its own
+ * copy, so the duplicate shares nothing editable with the original. Pages that
+ * the original merely links to are left shared. A checklist's entries and a
+ * table's columns and plain rows are blocks of the page (DR-0060): they come
+ * with the page's state (FR-CHECK-048, FR-TABLE-109). Legacy list documents
+ * named by a checklist and legacy `block.table` payloads are unread and
+ * untouched (FR-CHECK-090, FR-TABLE-106).
  *
  * A document is a part of the one it is placed under, and of no other
- * (DR-0023): a view of another page's checklist is a link. A table row also
- * names the table it was made for, since a page can hold several.
+ * (DR-0023): a view of another page's checklist or table is a link.
  *
  * The result is one all-or-nothing batch: the page first, then the documents
  * inside it, each cloned under a new id, with the references between them
@@ -106,69 +101,33 @@ function partCopier(
     return operation
   }
   /**
-   * FR-TABLE-061: clone the rows made for the table `block` of `from`. A row
-   * that is a page of its own, or was made for another table, is a link.
-   * `renamed` is the table the copies are made for, when it is not `block`
-   * (FR-CANVAS-187: the copy of a table object). Resolves to false when a
-   * row placed under `from` cannot be read.
+   * FR-CANVAS-040: clone the documents made for block `block` of `from`. A
+   * document placed elsewhere or made for another block stays a link. Resolves
+   * to false when a part placed under `from` cannot be read.
    */
-  const cloneRows = async (
+  const cloneParts = async (
     refs: readonly string[],
     block: string,
-    renamed?: string,
   ): Promise<boolean> => {
-    const rows = refs.filter(isDocumentId)
-    const parents = await Promise.all(rows.map((ref) => reader.parentOf(ref)))
-    for (const [index, ref] of rows.entries()) {
+    const ids = refs.filter(isDocumentId)
+    const parents = await Promise.all(ids.map((ref) => reader.parentOf(ref)))
+    for (const [index, ref] of ids.entries()) {
       if (parents[index] !== from || copies.has(ref)) continue
       const state = await reader.state(ref)
       if (!state) return false
-      const row = new WasmCrdtDocument()
-      row.loadSnapshot(state)
-      if (partSource(parseSnapshot(row).properties) !== block) continue
-      const operation = clonePart(ref, from)
-      if (renamed === undefined) continue
-      const update = merged([
-        row.setProperty('source', JSON.stringify(renamed)),
-      ])
-      if (update) operation.update = update
+      const part = new WasmCrdtDocument()
+      part.loadSnapshot(state)
+      if (partSource(parseSnapshot(part).properties) !== block) continue
+      clonePart(ref, from)
     }
     return true
-  }
-  /**
-   * FR-CANVAS-187: copy the documents that are parts of block object
-   * `objectId`, whose copy `copies` already names: a table's rows and a
-   * checklist's list. Resolves to the value of the copy, which names those
-   * copies; an image, a link, and a viewed block stay shared. Null when a
-   * part cannot be read.
-   */
-  const cloneBlockParts = async (
-    objectId: DocumentId,
-    block: CanvasBlockValue,
-  ): Promise<CanvasBlockValue | null> => {
-    const copy = copies.get(objectId)
-    if (!copy) return block
-    if (block.type === 'table') {
-      const table = block.table
-      const read = await cloneRows(
-        table.rows.map((row) => row.$ref),
-        objectId,
-        copy,
-      )
-      if (!read) return null
-      return table.rows.some((row) => copies.has(row.$ref))
-        ? { type: 'table', table: remapTableRows(table, copyOf) }
-        : block
-    }
-    return block
   }
 
   return {
     copies,
     children,
     copyOf,
-    cloneRows,
-    cloneBlockParts,
+    cloneParts,
   }
 }
 
@@ -193,40 +152,21 @@ export async function planDeepClone(
     updates.push(root.setProperty('title', JSON.stringify(input.rootTitle)))
   }
   const blocks: readonly unknown[] = snapshot.blocks ?? []
-  for (const [index, stored] of blocks.entries()) {
+  for (const stored of blocks) {
     // DR-0067: each block is read as the app draws it, a name holding
     // another type as its zero value; a block written back keeps every
     // other name as stored.
     const block = normalizePageBlock(stored)
     if (!block) continue
-    if (block.type === 'table' && block.table) {
-      const table = block.table
-      const read = await parts.cloneRows(
-        table.rows.map((row) => row.$ref),
-        block.id,
-      )
-      if (!read) return null
-      const changed = table.rows.some((row) => copies.has(row.$ref))
-      if (!changed) continue
-      updates.push(
-        root.setPageBlock(
-          index,
-          JSON.stringify({
-            ...(stored as PageSectionEntry),
-            table: remapTableRows(table, copyOf),
-          }),
-        ),
-      )
-    }
     if (block.type === 'canvas') {
-      // FR-CANVAS-040: the objects made for a canvas are parts of it, as
-      // rows are of a table; anything else it lists stays a link. What it
-      // lists is its block as changed by the page document (DR-0031).
+      // FR-CANVAS-040: the objects made for a canvas are parts of it; anything
+      // else it lists stays a link. What it lists is its block as changed by
+      // the page document (DR-0031).
       const listed = canvasOrders(
         block.canvas?.objects ?? [],
         readCanvasOverlays(replica)[block.id]?.orders,
       ).map(({ id }) => id)
-      const read = await parts.cloneRows(listed, block.id)
+      const read = await parts.cloneParts(listed, block.id)
       if (!read) return null
       if (!listed.some((id) => copies.has(id))) continue
       for (const id of listed) {
@@ -241,30 +181,28 @@ export async function planDeepClone(
           properties,
           (end) => copies.get(end),
         )
-        // FR-CANVAS-187: a copied block object has copies of its parts.
         const value = readCanvasBlock(properties[CANVAS_BLOCK_PROPERTY])
-        if (value) {
-          const copied = await parts.cloneBlockParts(id, value)
-          if (!copied) return null
-          if (copied !== value) {
-            changes[CANVAS_BLOCK_PROPERTY] = canvasBlockStoredValue(copied)
-          }
-        }
         const update = merged(
           Object.entries(changes).map(([name, change]) =>
             part.setProperty(name, JSON.stringify(change)),
           ),
         )
         if (update) operation.update = update
-        // FR-CANVAS-204: a copied checklist object's entries come with the
-        // page's state, inside the checklist block of the original object:
-        // that block is keyed to the object's copy.
-        // An empty checklist block goes too: the copy writes its own with
-        // its first entry (FR-CANVAS-182).
+        // FR-CANVAS-204, FR-CANVAS-220: a copied checklist or table object's
+        // child blocks come with the page's state, inside the block of the
+        // original object: that block is re-keyed to the object's copy.
         if (value?.type === 'checklist' && readBlock(root, id) !== null) {
           const entries = readBlocksInside(root, id)
           updates.push(root.removeBlockTrees(JSON.stringify([id])))
           const copied = canvasChecklistCopy(entries, copyOf(id), block.id)
+          if (copied.length > 0) {
+            updates.push(root.addBlocks(JSON.stringify(copied)))
+          }
+        }
+        if (value?.type === 'table' && readBlock(root, id) !== null) {
+          const inner = readBlocksInside(root, id)
+          updates.push(root.removeBlockTrees(JSON.stringify([id])))
+          const copied = canvasTableCopy(inner, copyOf(id), block.id)
           if (copied.length > 0) {
             updates.push(root.addBlocks(JSON.stringify(copied)))
           }
@@ -299,35 +237,4 @@ export async function planDeepClone(
       ...children,
     ],
   }
-}
-
-export interface CanvasBlockCopyInput extends PartReader {
-  /** The block object copied, and the page it is a part of. */
-  objectId: DocumentId
-  from: DocumentId
-  /** Its copy, and the page the copy is a part of. */
-  copyId: DocumentId
-  to: DocumentId
-  block: CanvasBlockValue
-  /** What every copy of a part is made with, besides its parent. */
-  placement?: Record<string, unknown>
-}
-
-/**
- * FR-CANVAS-187: plan the copies of the documents that are parts of a block
- * object, for a copy of the object (a duplicate, or a pasted canvas): a
- * table's rows, made for the copy, and a checklist's list with its entries,
- * as page duplication copies them. Resolves to the copy's block value, which
- * names those copies, and the clones that make them, to go in the batch
- * that makes the copy; an image, a link, and a viewed block stay shared.
- * Null when a part cannot be read.
- */
-export async function planCanvasBlockCopy(input: CanvasBlockCopyInput): Promise<{
-  block: CanvasBlockValue
-  operations: DocumentBatchOperation[]
-} | null> {
-  const parts = partCopier(input, input.from, input.to, input.placement)
-  parts.copies.set(input.objectId, input.copyId)
-  const block = await parts.cloneBlockParts(input.objectId, input.block)
-  return block ? { block, operations: parts.children } : null
 }

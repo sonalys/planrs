@@ -3,6 +3,7 @@
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { TableRowConfig } from '@/lib/models/types'
   import { accessState } from '@/lib/app/access.svelte'
+  import { blockTableConfig } from '@/lib/app/blockTables.svelte'
   import {
     tableCellsState,
     tableFeatureSet,
@@ -13,9 +14,16 @@
     removeTableRow,
   } from '@/lib/app/tableRows.svelte'
 
-  let { context }: { context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown> } = $props()
+  let {
+    sectionId,
+    context,
+  }: {
+    sectionId: string
+    context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>
+  } = $props()
 
   const row = $derived(context.row.original)
+  const label = $derived(tableRowLabel(row.id, blockTableConfig(sectionId)))
 </script>
 
 {#if accessState.pageCanWrite}
@@ -26,11 +34,11 @@
     draggable={tableCellsState.tableCellEdit === null}
     data-touch-drag={tableCellsState.tableCellEdit === null ? 'immediate' : undefined}
     data-mouse-drag-fallback
-    data-table-row-drag={row.$ref}
-    title={`Reorder row ${tableRowLabel(row.$ref)} (Alt+↑/↓)`}
-    aria-label={`Reorder row ${tableRowLabel(row.$ref)}`}
+    data-table-row-drag={row.id}
+    title={`Reorder row ${label} (Alt+↑/↓)`}
+    aria-label={`Reorder row ${label}`}
     onkeydown={(event) =>
-      handleTableRowReorderKeydown(event, context.row.original.$ref)}
+      handleTableRowReorderKeydown(event, context.row.original.id, sectionId)}
   >
     <Icon name="grip" />
   </button>
@@ -41,7 +49,7 @@
       data-touch-drag-ignore
       title="Remove row"
       aria-label="Remove table row"
-      onclick={() => void removeTableRow(context.row.original)}
+      onclick={() => void removeTableRow(context.row.original, sectionId)}
     >
       <Icon name="trash" />
     </button>

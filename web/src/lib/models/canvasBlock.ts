@@ -1,10 +1,10 @@
 import type { NewPageBlock } from '@/lib/collab/pageBlocks'
-import type { DocumentId } from './ids'
+import { isColumnBlock, isRowBlock } from './blockFields'
+import type { ColumnId, DocumentId, TableRowKey } from './ids'
 import type {
   CoreBlock,
   ImageBlockConfig,
   LinkBlockConfig,
-  TableSectionConfig,
   ViewBlockConfig,
 } from './types'
 
@@ -21,9 +21,11 @@ import type {
  *   page.
  * - `link` — the link block's config (FR-LINK), or null until a writer gives
  *   an address.
- * - `table` — the table block's config (FR-TABLE). Its rows are documents
- *   with `parent` the page and `source` the object's document id: the object
- *   is the block they are parts of (DR-0023).
+ * - `table` — nothing more: its columns and rows are `column` and plain `row`
+ *   blocks of the page inside a `table` block that carries the object's id and
+ *   lies inside the canvas block (FR-CANVAS-181, FR-TABLE-100). An object
+ *   stored holding a legacy `table` config reads as this, that config unread
+ *   (FR-TABLE-106).
  * - `checklist` — nothing more: its entries are entry blocks of the page
  *   inside a `checklist` block that carries the object's id and lies inside
  *   the canvas block (FR-CANVAS-182, FR-CHECK-089). An object stored naming
@@ -98,7 +100,7 @@ export function canvasLinkLayout(
 export type CanvasBlockValue =
   | { type: 'image'; image: ImageBlockConfig; fit?: 'fill' }
   | { type: 'link'; link: CanvasLinkConfig | null }
-  | { type: 'table'; table: TableSectionConfig }
+  | { type: 'table' }
   | { type: 'checklist' }
   | { type: 'view'; view: ViewBlockConfig | null }
   | { type: 'list' }
@@ -215,11 +217,8 @@ export function readCanvasBlock(raw: unknown): CanvasBlockValue | null {
         ? ({ type: 'link', link: raw.link ?? null } as CanvasBlockValue)
         : null
     case 'table':
-      return isRecord(raw.table) &&
-        Array.isArray(raw.table.columns) &&
-        Array.isArray(raw.table.rows)
-        ? (raw as CanvasBlockValue)
-        : null
+      // FR-CANVAS-181, FR-TABLE-106: legacy `block.table` is not read.
+      return { type: 'table' }
     case 'checklist':
       // FR-CHECK-090: a list it names is not read.
       return { type: 'checklist' }
@@ -264,6 +263,67 @@ export function canvasChecklistCopy(
   ]
 }
 
+/**
+ * FR-CANVAS-220 (DR-0060 stage 3): the blocks that give the copy `copyId` of a
+ * table object on the canvas block `canvasId` copies of the original's `column`
+ * and `row` blocks (`blocks`, read whole, in order): its `table` block first,
+ * then each `column` and `row` inside it with its fields and order. When
+ * `newIds` is given (duplicating or pasting onto an existing page), columns
+ * and rows get fresh ids and row cell keys are remapped to the copied column
+ * ids so editing one table never affects the other.
+ */
+export function canvasTableCopy(
+  blocks: readonly CoreBlock[],
+  copyId: string,
+  canvasId: string,
+  newIds?: {
+    column: () => ColumnId
+    row: () => TableRowKey
+  },
+): NewPageBlock[] {
+  const tableBlocks = blocks.filter(
+    (block) => isColumnBlock(block) || isRowBlock(block),
+  )
+  if (tableBlocks.length === 0) return []
+  const columnMap = new Map<string, string>()
+  if (newIds) {
+    for (const block of tableBlocks) {
+      if (isColumnBlock(block)) columnMap.set(block.id, newIds.column())
+    }
+  }
+  const copied: NewPageBlock[] = [
+    { block: { id: copyId, type: 'table' }, parent: canvasId },
+  ]
+  for (const block of tableBlocks) {
+    if (isColumnBlock(block)) {
+      const { parent: _parent, ...whole } = block
+      copied.push({
+        block: newIds
+          ? { ...structuredClone(whole), id: columnMap.get(block.id) ?? newIds.column() }
+          : structuredClone(whole),
+        parent: copyId,
+      })
+      continue
+    }
+    const cells: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(block)) {
+      if (key === 'id' || key === 'type' || key === 'parent') continue
+      if (value === undefined) continue
+      const mapped = newIds ? (columnMap.get(key) ?? key) : key
+      cells[mapped] = structuredClone(value)
+    }
+    copied.push({
+      block: {
+        id: newIds ? newIds.row() : block.id,
+        type: 'row',
+        ...cells,
+      },
+      parent: copyId,
+    })
+  }
+  return copied
+}
+
 /** The value stored in the `block` property: a deep copy, plain JSON. */
 export function canvasBlockStoredValue(value: CanvasBlockValue): unknown {
   return JSON.parse(JSON.stringify(value))
@@ -282,7 +342,11 @@ export function canvasBlockStoredValue(value: CanvasBlockValue): unknown {
 export type CreateCanvasBlock = (
   value: CanvasBlockValue,
   rect: { x: number; y: number; width: number; height: number },
-  init?: { text?: unknown; id?: DocumentId },
+  init?: {
+    text?: unknown
+    id?: DocumentId
+    blocks?: readonly NewPageBlock[]
+  },
 ) => Promise<DocumentId | null>
 
 /**

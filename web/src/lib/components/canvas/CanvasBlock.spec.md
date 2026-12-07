@@ -1155,22 +1155,28 @@ style panel for the selection, and zoom controls in a corner.
   locks a linked value the viewer cannot write; `canvas.svelte.test.ts` stores
   an own and a linked value and adds a list object from a page's list
   property; running app: items added to a list object.
-- `FR-CANVAS-186`, `FR-CANVAS-219` — `canvas.svelte.test.ts` removes a table
-  object's `table` block, `column` and `row` blocks, and cell fields from the
-  page in the removal's one history step and restores them on undo and redo
-  without creating or trashing row documents; concurrent column/row edits
-  during removal preserve non-deleted data per CRDT rules.
-- `FR-CANVAS-187`, `FR-CANVAS-220` — `canvas.svelte.test.ts` (duplicate and
-  pasted canvas through `pastePageBlocks`) and `deepClone.test.ts` (page
-  duplication) copy a table object's `table` block and its `column` and `row`
-  blocks under the copy's object id so original and copy edit independently,
-  and share the image, link, and viewed block.
-- `FR-CANVAS-221`–`FR-CANVAS-223` — Stage B canvas table block tests verify
-  read-only streaming of another page's owned canvas table object
-  (`CanvasTableEmbed.svelte` + `viewSourceBlocksInside`), refusal with notice
-  when the canvas block was removed concurrently, and two-device convergence
-  on concurrent table edits or canvas removal (mirroring `FR-CANVAS-205`–`207`
-  tests in `checklistEntryBlocks.test.ts` and `src/crdt.rs`).
+- `FR-CANVAS-186`, `FR-CANVAS-219` — `canvas.svelte.test.ts`,
+  `canvasBlocks.svelte.test.ts` (`adds a table object centred in the view with
+  initial Name column and empty row blocks`), and `tableBlocks.test.ts`
+  (`duplicates canvas table blocks independently and preserves concurrent
+  edits on remove/undo`) verify removing a table object removes its `table`,
+  `column`, and `row` blocks and cell fields in one history step, restores
+  them on undo and redo without creating or trashing row documents, and
+  preserves concurrent edits.
+- `FR-CANVAS-187`, `FR-CANVAS-220` — `canvas.svelte.test.ts`,
+  `deepClone.test.ts`, `canvasBlock.test.ts`, and `tableBlocks.test.ts`
+  (`duplicates canvas table blocks independently and preserves concurrent
+  edits on remove/undo`) verify copying a table object's `table`, `column`,
+  and `row` blocks under the copy's object id (`canvasTableCopy`) so original
+  and copy edit independently, while sharing the image, link, and viewed
+  block.
+- `FR-CANVAS-221`–`FR-CANVAS-223` — `web/src/lib/app/tableBlocks.test.ts`:
+  `reads a linked table object owned by another page read-only and writes
+  nothing` (`FR-CANVAS-221`, with `CanvasTableEmbed.test.ts` and
+  `canvasSections.svelte.test.ts`), `refuses editing a canvas table whose
+  canvas was removed and reports an error notice` (`FR-CANVAS-222`), and
+  `converges when two devices concurrently initialize a canvas table or one
+  removes the canvas while another edits` (`FR-CANVAS-223`).
 - `FR-CANVAS-203` — `canvas.svelte.test.ts` ("removes a checklist object's
   entries with it in one step") removes the object's checklist block and
   entries in the removal's one step, an undo puts them back as they were

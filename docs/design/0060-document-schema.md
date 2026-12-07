@@ -395,7 +395,28 @@ Each stage is merged by itself and leaves the product working.
   `Automation::location_label`, typed row cell writes/clearing/append,
   `#Table.<Column>.changed` header completion, `List<Record>.<field>` column
   projection, `__column`, formula auto-watching, completions); `src/expression.rs`.
-- Stage 3 (web): to be filled in as Stage B lands (`blockTables.svelte.ts`,
-  `blocksInside.ts`, `pageBlocks.ts`, table/canvas/seed/view/automation web
-  modules).
+- Stage 3 (web): `web/src/lib/collab/pageBlocks.ts` (column/row fields in
+  `map:fields`, retype cleanup, atomic sibling-row cell cleanup in
+  `removePageBlockTrees`), `web/src/lib/collab/blocksInside.ts` (JS↔WASM
+  `column`/`row` reading), `web/src/lib/models/tableView.ts` (`isColumnBlock`,
+  `isRowBlock`, `normalizeColumn`, `normalizeRow`, `tableFromBlocks`,
+  `newTableBlocks`, `tableConfigToBlocks`, `tableInsideCellValues`),
+  `web/src/lib/models/blockFields.ts` (dropping legacy `block.table`),
+  `web/src/lib/models/canvasBlock.ts` (`readCanvasBlock`, `canvasTableCopy`),
+  `web/src/lib/models/deepClone.ts` (re-keying canvas table blocks, zero row
+  docs; retired `tableClone.ts`), `web/src/lib/models/demoWorkspace.ts`
+  (seeding `column` and plain `row` blocks with zero row docs),
+  `web/src/lib/app/blockTables.svelte.ts` (live table state from
+  `snapshot.inside` and `viewSourceBlocksInside`, atomic mutations via
+  `writePageBlocksOutcome` and `setBlocksFields`, single-step `pushPageHistory`
+  undo/redo), `web/src/lib/app/{tableData,tableRows,tableCells,tableColumns,sectionCommands,pageSections,references,offline,duplicate,canvas,canvasBlocks,canvasSections}.svelte.ts`
+  (retired `cellSetup.svelte.ts`, `TableCellSetupPanel.svelte`,
+  `PageTableCellSetup.svelte`), `web/src/lib/components/view/{viewPreviews.ts,ViewBlockPreview.svelte}`
+  (synchronous `loadTablePreview` from `inside`),
+  `web/src/lib/editor/pageClipboard.ts`,
+  `web/src/lib/components/canvas/embeds/{CanvasTableEmbed,CanvasViewEmbed}.svelte`,
+  and `web/src/lib/app/{automationValues.svelte.ts,automationHandles.ts,automations.svelte.ts,automationRunner.ts}`,
+  `web/src/lib/models/automations.ts`,
+  `web/src/lib/components/automations/{expressionValues.ts,ValueTreePicker.svelte,flow/AutomationFlowEditor.svelte}`
+  (retired `tablesFor`/`withTables`/`keyedByColumn` and `automationTableValues`).
 - Later stages: to be filled in as each lands.

@@ -7,10 +7,13 @@ import {
 import {
   APP_BLOCK_KEYS,
   isKnownPageBlockType,
+  normalizeColumn,
   normalizeEntry,
   normalizePageBlock,
+  normalizeRow,
 } from './blockFields'
 import { MAX_CHECKLIST_INDENT } from './checklistIndent'
+import { PROPERTY_TYPE_OPTIONS } from './properties'
 import type { CoreBlock } from './types'
 
 /*
@@ -93,29 +96,10 @@ function expectPageField(key: string, stored: unknown, shown: unknown): void {
           : undefined,
       )
       return
-    case 'table': {
-      expect(isRecord(shown)).toBe(true)
-      const table = shown as Record<string, unknown>
-      const from = isRecord(stored) ? stored : {}
-      expect(Array.isArray(table.columns)).toBe(true)
-      for (const column of table.columns as unknown[]) {
-        expect(isRecord(column) && isName(column.id)).toBe(true)
-        const { name, type } = column as Record<string, unknown>
-        expect([typeof name, typeof type]).toEqual(['string', 'string'])
-      }
-      const rows = Array.isArray(from.rows) ? from.rows : []
-      expect(table.rows).toEqual(
-        rows.flatMap((row) =>
-          isRecord(row) && isName(row.$ref) ? [{ $ref: row.$ref }] : [],
-        ),
-      )
-      expect(isRecord(table.cells)).toBe(true)
-      for (const cell of Object.values(table.cells as object)) {
-        expect(isRecord(cell) && isName(cell.$ref)).toBe(true)
-        expect(typeof (cell as Record<string, unknown>).path).toBe('string')
-      }
+    case 'table':
+      // FR-TABLE-106: legacy `block.table` payload is unread.
+      expect(shown).toBeUndefined()
       return
-    }
     case 'canvas': {
       expect(isRecord(shown)).toBe(true)
       const canvas = shown as Record<string, unknown>
@@ -322,6 +306,47 @@ describe('normalizeEntry with arbitrary values', () => {
       expect(typeof shown.label).toBe('string')
       expect(shown.indent).toBeGreaterThanOrEqual(0)
       expect(shown.indent).toBeLessThanOrEqual(MAX_CHECKLIST_INDENT)
+    }
+  })
+})
+
+describe('normalizeColumn and normalizeRow with arbitrary values', () => {
+  // FR-TABLE-107, FR-COLLAB-040, NFR-RELIABILITY-030 (DR-0067)
+  it('never throws for a column holding anything in name or columnType', () => {
+    const random = seededRandom(seedOf('column', 'record'))
+    const allowed = new Set<string>(
+      PROPERTY_TYPE_OPTIONS.map((option) => option.value),
+    )
+    for (let round = 0; round < VALUES_PER_FIELD * 2; round += 1) {
+      const fields = arbitraryJson(random, { depth: 4 })
+      const block = {
+        ...(isRecord(fields) ? fields : {}),
+        id: 'c1',
+        type: 'column',
+      }
+      const shown = normalizeColumn(block)
+      expect(shown.id).toBe('c1')
+      expect(typeof shown.name).toBe('string')
+      expect(allowed.has(shown.type)).toBe(true)
+    }
+  })
+
+  // FR-TABLE-107, FR-COLLAB-040, NFR-RELIABILITY-030 (DR-0067)
+  it('never throws for a row holding arbitrary cell fields and strips id/type/parent', () => {
+    const random = seededRandom(seedOf('row', 'record'))
+    for (let round = 0; round < VALUES_PER_FIELD * 2; round += 1) {
+      const fields = arbitraryJson(random, { depth: 4 })
+      const block = {
+        ...(isRecord(fields) ? fields : {}),
+        id: 'r1',
+        type: 'row',
+        parent: 't1',
+      }
+      const shown = normalizeRow(block)
+      expect(shown.id).toBe('r1')
+      expect(shown.cells).not.toHaveProperty('id')
+      expect(shown.cells).not.toHaveProperty('type')
+      expect(shown.cells).not.toHaveProperty('parent')
     }
   })
 })

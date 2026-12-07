@@ -101,34 +101,29 @@ describe('TableColumnEditorPanel', () => {
     )
   })
 
-  // FR-TABLE-070
+  // FR-TABLE-070, FR-TABLE-105
   it('asks what to do with the existing values when the type changes', async () => {
     const { onchange } = await setup(
       { mode: 'edit', type: 'integer' },
       [
         { value: 'convert', unavailable: '' },
         { value: 'empty', unavailable: '' },
-        { value: 'unlink', unavailable: '' },
       ],
     )
 
     const group = screen.getByRole('group', { name: 'Existing values' })
     const convert = screen.getByRole('radio', { name: 'Convert values' })
     const empty = screen.getByRole('radio', { name: 'Start empty' })
-    const unlink = screen.getByRole('radio', { name: 'Unlink rows' })
-    for (const radio of [convert, empty, unlink]) {
+    for (const radio of [convert, empty]) {
       expect(group).toContainElement(radio)
     }
     expect(convert).toBeChecked()
     expect(convert).toHaveAccessibleDescription(
       'Values that cannot be read as integer become empty.',
     )
-    expect(unlink).toHaveAccessibleDescription(
-      'Values stay on the row pages. Link each cell by hand.',
-    )
 
-    await userEvent.click(unlink)
-    expect(onchange).toHaveBeenCalledWith({ change: 'unlink' })
+    await userEvent.click(empty)
+    expect(onchange).toHaveBeenCalledWith({ change: 'empty' })
   })
 
   // FR-TABLE-080
@@ -139,7 +134,6 @@ describe('TableColumnEditorPanel', () => {
         unavailable: 'string values cannot become list values.',
       },
       { value: 'empty', unavailable: '' },
-      { value: 'unlink', unavailable: '' },
     ])
 
     const convert = screen.getByRole('radio', { name: 'Convert values' })

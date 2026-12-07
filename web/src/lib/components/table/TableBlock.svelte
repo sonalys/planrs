@@ -135,8 +135,8 @@
   function rowDropSide(rowRef: TableRowKey): 'before' | 'after' | null {
     if (!rowDrop || rowDrop.rowRef !== rowRef || !rowDrag) return null
     const rows = table.getRowModel().rows
-    const sourceIndex = rows.findIndex((row) => row.original.$ref === rowDrag)
-    const targetIndex = rows.findIndex((row) => row.original.$ref === rowRef)
+    const sourceIndex = rows.findIndex((row) => row.original.id === rowDrag)
+    const targetIndex = rows.findIndex((row) => row.original.id === rowRef)
     if (isNoopReorder(sourceIndex, targetIndex, rowDrop.after)) return null
     return rowDrop.after ? 'after' : 'before'
   }
@@ -236,7 +236,7 @@
     </thead>
     <tbody>
       {#each table.getRowModel().rows as row (row.id)}
-        {@const dropSide = rowDropSide(row.original.$ref)}
+        {@const dropSide = rowDropSide(row.original.id)}
         {#if dropSide === 'before'}
           <tr class="table-drop-placeholder" aria-hidden="true">
             <td colspan={row.getAllCells().length}></td>
@@ -246,18 +246,18 @@
              selecting text; the gutter grip starts native drags and the hold
              marker keeps the touch path. -->
         <tr
-          class:dragging={rowDrag === row.original.$ref}
+          class:dragging={rowDrag === row.original.id}
           data-touch-drag={dragEnabled ? 'hold' : undefined}
-          data-table-row-ref={row.original.$ref}
+          data-table-row-ref={row.original.id}
           ondragstart={dragEnabled
-            ? (event) => onRowDragStart(event, row.original.$ref)
+            ? (event) => onRowDragStart(event, row.original.id)
             : undefined}
           ondragend={dragEnabled ? onRowDragEnd : undefined}
           ondragover={pageCanWrite
-            ? (event) => onRowDragOver(event, row.original.$ref)
+            ? (event) => onRowDragOver(event, row.original.id)
             : undefined}
           ondrop={pageCanWrite
-            ? (event) => onRowDrop(event, row.original.$ref)
+            ? (event) => onRowDrop(event, row.original.id)
             : undefined}
         >
           {#each row.getAllCells() as cell (cell.id)}

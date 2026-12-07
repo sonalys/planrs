@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { documentId, newLocalRowId, newSectionId } from '@/lib/models/ids'
+import {
+  documentId,
+  newColumnId,
+  newRowId,
+  newSectionId,
+} from '@/lib/models/ids'
 import { linkedDocumentIds } from './offlineLinks'
 import type { Snapshot } from '@/lib/models/types'
 
@@ -15,12 +20,14 @@ const INLINE = documentId('0190a000-0000-7000-8000-000000000301')
 const SECTIONS = documentId('0190a000-0000-7000-8000-000000000302')
 const CHECKLIST = documentId('0190a000-0000-7000-8000-000000000303')
 const VIEW = documentId('0190a000-0000-7000-8000-000000000304')
-const ROW = documentId('0190a000-0000-7000-8000-000000000305')
+const TABLE = newSectionId()
+const COLUMN = newColumnId()
+const ROW = newRowId()
 const CELL = documentId('0190a000-0000-7000-8000-000000000306')
 const PROPERTY = documentId('0190a000-0000-7000-8000-000000000307')
 
 describe('linkedDocumentIds', () => {
-  it('collects inline, typed, checklist, view, table, and property links', () => {
+  it('collects inline, typed, checklist, view, table cell, and property links', () => {
     const snapshot: Snapshot = {
       shape: {
         name: 'page',
@@ -44,17 +51,20 @@ describe('linkedDocumentIds', () => {
           view: { $ref: VIEW, block: newSectionId() },
         },
         {
-          id: newSectionId(),
+          id: TABLE,
           type: 'table',
-          table: {
-            columns: [],
-            rows: [{ $ref: ROW }, { $ref: newLocalRowId() }],
-            cells: {
-              [`${CELL}|column`]: { $ref: CELL, path: 'title' },
-            },
-          },
         },
       ],
+      inside: {
+        [TABLE]: [
+          { id: COLUMN, type: 'column', name: 'Link', columnType: 'reference' },
+          {
+            id: ROW,
+            type: 'row',
+            [COLUMN]: { type: 'reference', value: { $ref: CELL } },
+          },
+        ],
+      },
     }
 
     expect(new Set(linkedDocumentIds(snapshot))).toEqual(
@@ -63,7 +73,6 @@ describe('linkedDocumentIds', () => {
         SECTIONS,
         CHECKLIST,
         VIEW,
-        ROW,
         CELL,
         PROPERTY,
       ]),

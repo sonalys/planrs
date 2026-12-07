@@ -11,7 +11,6 @@ export const automationColumnName: (a: number, b: number) => [number, number];
 export const automationFunctions: () => [number, number, number, number];
 export const automationNextRun: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
 export const automationOtherPages: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-export const automationTableValues: (a: number, b: number) => [number, number, number, number];
 export const checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
 export const checkExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
 export const checkRuleExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];

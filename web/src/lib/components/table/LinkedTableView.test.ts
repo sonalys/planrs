@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
 import LinkedTableViewHarness from '@/test/LinkedTableViewHarness.svelte'
-import { newColumnId, newDocumentId } from '@/lib/models/ids'
+import { newColumnId, newRowId } from '@/lib/models/ids'
 import type { TableSectionConfig } from '@/lib/models/types'
 
 /*
@@ -11,9 +11,11 @@ import type { TableSectionConfig } from '@/lib/models/types'
 
 function config(name = 'Status'): TableSectionConfig {
   return {
-    columns: [{ id: newColumnId(), name, type: 'text' }],
-    rows: [{ $ref: newDocumentId() }, { $ref: newDocumentId() }],
-    cells: {},
+    columns: [{ id: newColumnId(), name, type: 'string' }],
+    rows: [
+      { id: newRowId(), cells: {} },
+      { id: newRowId(), cells: {} },
+    ],
   }
 }
 

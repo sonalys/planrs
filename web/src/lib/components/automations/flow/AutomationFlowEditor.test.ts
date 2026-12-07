@@ -110,6 +110,7 @@ vi.mock('@/lib/app/automationValues.svelte', async (importOriginal) => {
 })
 
 import { analyzeAutomation, initWasm } from '@/lib/api/wasm'
+import { pageExpressionValues } from '@/lib/app/automationValues.svelte'
 import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
 import { pluginCatalogState } from '@/lib/app/pluginCatalog.svelte'
 import { presenceState } from '@/lib/app/presence.svelte'
@@ -916,5 +917,101 @@ describe('AutomationFlowEditor', () => {
       presenceState.flowViews = {}
       pageDocumentState.collabAwareness = prevAwareness
     }
+  })
+
+  // FR-AUTO-227: For-Each over a scalar column projection (`#Table.#Col`)
+  // does not expose table row `itemFields` in the inspector, whereas iterating
+  // the table itself (`#Table`) does.
+  it('does not expose row item fields for a For-Each over a scalar column projection', async () => {
+    const mockedValues = vi.mocked(pageExpressionValues)
+    const projectionDraft: RulesDraft = {
+      id: 'flow-col-proj',
+      name: 'Column projection loop',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'for_each',
+              list: `<expression v="1"><value doc="${DOC}" block="${TABLE_EXPENSES}"/>.<column id="${COL_AMOUNT}"/></expression>`,
+              item: 'amt',
+              actions: [
+                {
+                  kind: 'set',
+                  target: { doc: DOC, property: SUMMARY_PROP },
+                  value: '<expression v="1">&quot;done&quot;</expression>',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+
+    const first = render(AutomationFlowEditor, {
+      props: {
+        draft: projectionDraft,
+        page: DOC,
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+    mockedValues.mockClear()
+    const projInner = first.container.querySelector<HTMLElement>(
+      '[data-node-id="r0:act:0:body:0"]',
+    )
+    if (!projInner) throw new Error('expected r0:act:0:body:0 inside projection loop')
+    await fireEvent.click(projInner)
+    expect(mockedValues).not.toHaveBeenCalledWith(TABLE_EXPENSES)
+    first.unmount()
+
+    const tableLoopDraft: RulesDraft = {
+      ...projectionDraft,
+      id: 'flow-table-loop',
+      rules: [
+        {
+          ...projectionDraft.rules[0],
+          actions: [
+            {
+              kind: 'for_each',
+              list: `<expression v="1"><value doc="${DOC}" block="${TABLE_EXPENSES}"/></expression>`,
+              item: 'row',
+              actions: [
+                {
+                  kind: 'set',
+                  target: { doc: DOC, property: SUMMARY_PROP },
+                  value: '<expression v="1">&quot;done&quot;</expression>',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+
+    const second = render(AutomationFlowEditor, {
+      props: {
+        draft: tableLoopDraft,
+        page: DOC,
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+    mockedValues.mockClear()
+    const tableInner = second.container.querySelector<HTMLElement>(
+      '[data-node-id="r0:act:0:body:0"]',
+    )
+    if (!tableInner) throw new Error('expected r0:act:0:body:0 inside table loop')
+    await fireEvent.click(tableInner)
+    expect(mockedValues).toHaveBeenCalledWith(TABLE_EXPENSES)
+    second.unmount()
   })
 })

@@ -4,13 +4,14 @@ import {
   type CreateCanvasBlock,
   canvasBlockRect,
 } from '@/lib/models/canvasBlock'
+import { newDocumentId } from '@/lib/models/ids'
+import { newTableBlocks } from '@/lib/models/tableView'
 import { createCanvasBlockObject } from './canvas.svelte'
 import {
   insertCanvasImages,
   insertCanvasLink,
   pickCanvasImages,
 } from './canvasMediaObjects.svelte'
-import { newCanvasTableBlock } from './canvasSections.svelte'
 import {
   newCanvasValueText,
   newCanvasViewBlock,
@@ -49,9 +50,18 @@ export async function insertCanvasBlock(
     case 'link':
       await insertCanvasLink(sectionId, null, at, create)
       return
-    case 'table':
-      await create(newCanvasTableBlock(), rect)
+    case 'table': {
+      // FR-CANVAS-181: a new table object carries its own `table` block inside
+      // the canvas block, initialized with a `Name` column and one empty row,
+      // creating no separate row documents.
+      const id = newDocumentId()
+      const { inside } = newTableBlocks(id)
+      await create({ type: 'table' }, rect, {
+        id,
+        blocks: [{ block: { id, type: 'table' }, parent: sectionId }, ...inside],
+      })
       return
+    }
     case 'checklist':
       // FR-CANVAS-182, FR-CHECK-089: no list; its checklist block is
       // written with its first entry.

@@ -226,4 +226,13 @@ follow-up above (`FR-AUTO-223`–`228`):
   `rules.rs` removing `Lookup::Table` bypass and reading display column names
   in `labels_of`; `run.rs` and `analysis.rs` for typed row cell
   unwrapping/wrapping, `()` clearing, `list` appending, and updated
-  `FR-AUTO-042` schedule refusal wording).
+  `FR-AUTO-042` schedule refusal wording); `web/src/lib/app/automationValues.svelte.ts`
+  (reading `column`/`row` blocks from `snapshot.inside`, 0-row table templates),
+  `web/src/lib/app/automationHandles.ts` (`named()` distinguishing `'table'`
+  vs `'checklist'` with display column labels; `tablesFor`/`withTables`/
+  `keyedByColumn` retired), `web/src/lib/app/automationRunner.ts`
+  (`misnamedBlock`, `membersOf`, `ruleActionsWritable` for in-page table rows),
+  `web/src/lib/models/automations.ts` (`Slot.typed`, display labels in
+  `automationLabels`/`locationLabels`), and
+  `web/src/lib/components/automations/expressionValues.ts`
+  (`forEachListBlock`).

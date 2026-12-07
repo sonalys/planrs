@@ -5,21 +5,12 @@ import {
   type CanvasBlockValue,
   readCanvasBlock,
 } from '@/lib/models/canvasBlock'
-import {
-  type DocumentId,
-  isDocumentId,
-  newColumnId,
-  newLocalRowId,
-  type SectionId,
-} from '@/lib/models/ids'
-import { partSource } from '@/lib/models/properties'
+import type { DocumentId, SectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
 import { canvasBlockObjects, saveCanvasBlock } from './canvas.svelte'
-import { documentsState, documentSummary } from './documents.svelte'
 import { noticesState } from './notices.svelte'
 import { pageSectionsState } from './pageSections.svelte'
-import { routingState } from './routing.svelte'
 import { tableDataState } from './tableData.svelte'
 import { viewSourceBlock } from './viewSources.svelte'
 
@@ -28,15 +19,11 @@ import { viewSourceBlock } from './viewSources.svelte'
  * FR-CANVAS-182, FR-CANVAS-183, DR-0057).
  *
  * Each such object is a **virtual section**: a page block entry whose id is
- * the object document's id. Looking a section up by id finds it
- * (`findPageSection`), and saving it writes the object's `block` property
- * instead of the page's blocks (`savePageSection`). The table and checklist
- * modules therefore work on a canvas table or checklist as on a page block,
- * and the rows of a canvas table are documents whose `parent` is the page and
- * whose `source` is the object's id: parts of the object (DR-0023). The
- * entries of a canvas checklist are entry blocks of the page inside the
- * checklist block that carries the object's id, inside the canvas block
- * (FR-CANVAS-182, DR-0068 package 6a-1b).
+ * the object document's id. A checklist object's entries are entry blocks of
+ * the page inside a `checklist` block carrying the object's id inside the
+ * canvas block (`FR-CANVAS-182`), and a table object's columns and plain rows
+ * are `column` and `row` blocks inside a `table` block carrying the object's
+ * id inside the canvas block (`FR-CANVAS-181`, DR-0060 stage 3).
  */
 
 export interface CanvasSectionEntry {
@@ -62,7 +49,9 @@ export function canvasVirtualSection(
   const id = objectId as string as SectionId
   switch (block.type) {
     case 'table':
-      return { id, type: 'table', table: block.table }
+      // FR-CANVAS-181: its columns and rows are blocks inside the table block
+      // of the page that carries the object's id.
+      return { id, type: 'table' }
     case 'checklist':
       // FR-CANVAS-182: its entries are blocks inside the checklist block of
       // the page that carries the object's id.
@@ -81,10 +70,7 @@ function canvasBlockOfSection(
 ): CanvasBlockValue | null {
   switch (section.type) {
     case 'table':
-      return {
-        type: 'table',
-        table: section.table ?? { columns: [], rows: [], cells: {} },
-      }
+      return { type: 'table' }
     case 'checklist':
       return { type: 'checklist' }
     case 'view':
@@ -140,8 +126,7 @@ class CanvasSectionsState {
       add(sectionId, objectId, block)
     }
     // FR-CANVAS-141, FR-CANVAS-188: a canvas of another page that a view
-    // shows draws its block objects for a reader. Their rows and lists are
-    // read as the page's own are, so the view has something to show.
+    // shows draws its block objects for a reader.
     for (const section of pageSectionsState.pageSections) {
       if (section.type !== 'view' || section.draft || !section.view) continue
       const canvas = viewSourceBlock(section.view.$ref, section.view.block)
@@ -214,66 +199,4 @@ export async function saveCanvasSection(
     noticesState.editorError = errorText(error)
     return false
   }
-}
-
-/**
- * FR-CANVAS-181: the value of a new table object, as the table slash command
- * makes it: one "Name" column and one empty row to type into.
- */
-export function newCanvasTableBlock(): CanvasBlockValue {
-  return {
-    type: 'table',
-    table: {
-      columns: [{ id: newColumnId(), name: 'Name', type: 'string' }],
-      rows: [{ $ref: newLocalRowId() }],
-      cells: {},
-    },
-  }
-}
-
-/**
- * Whether document `id` is a part of block object `objectId` on page
- * `pageId` (DR-0023): made for the object (its `source`) and placed under
- * the page. A document made for a page block, or placed elsewhere, is not.
- */
-function isObjectPart(
-  id: DocumentId,
-  objectId: DocumentId,
-  pageId: unknown,
-): boolean {
-  const summary = documentSummary(id)?.properties
-  const source =
-    partSource(tableDataState.tableDocValues[id]) ?? partSource(summary)
-  if (source !== objectId) return false
-  const parent = summary?.parent ?? tableDataState.tableDocValues[id]?.parent
-  return typeof parent === 'string' && parent === pageId
-}
-
-/**
- * FR-CANVAS-186, FR-CANVAS-187: the documents a table object owns, which go
- * to the trash and are copied with it: its row documents, each only when it
- * was made for the object (its `source` is the object) and is placed under
- * the object's page. A checklist object owns no document: its entries are
- * blocks of the page (FR-CANVAS-203, FR-CANVAS-204).
- */
-export function canvasBlockPartIds(
-  objectId: DocumentId,
-  block: CanvasBlockValue,
-): DocumentId[] {
-  const pageId =
-    documentSummary(objectId)?.properties.parent ?? routingState.selectedId
-  if (block.type === 'table') {
-    const ids = new Set<DocumentId>()
-    for (const row of block.table.rows) {
-      if (!isDocumentId(row.$ref)) continue
-      if (isObjectPart(row.$ref, objectId, pageId)) ids.add(row.$ref)
-    }
-    // A row made for the object that it no longer lists (another writer's
-    // change in flight) is still one of its parts.
-    for (const document of documentsState.documents) {
-      if (isObjectPart(document.id, objectId, pageId)) ids.add(document.id)
-    }
-    return [...ids]
-  }
-  return []
 }

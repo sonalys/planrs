@@ -9,10 +9,11 @@ import {
   canvasBlockRect,
   canvasBlockStoredValue,
   canvasLinkLayout,
+  canvasTableCopy,
   inCanvasBlockContent,
   readCanvasBlock,
 } from './canvasBlock'
-import { documentId } from './ids'
+import { documentId, newColumnId, newRowId } from './ids'
 
 /*
  * Requirements: the value a block object keeps in its document
@@ -31,10 +32,7 @@ const EVERY_KIND: CanvasBlockValue[] = [
     type: 'link',
     link: { href: 'https://example.com', title: 'Example', layout: 'side' },
   } as CanvasBlockValue,
-  {
-    type: 'table',
-    table: { columns: [], rows: [{ $ref: row }] },
-  } as unknown as CanvasBlockValue,
+  { type: 'table' },
   { type: 'checklist' },
   {
     type: 'view',
@@ -109,11 +107,69 @@ describe('reading a block value', () => {
     ['an image without a blob', { type: 'image', image: { alt: 'x' } }],
     ['an image that is not an object', { type: 'image', image: blob }],
     ['a link without an address', { type: 'link', link: { title: 'x' } }],
-    ['a table without rows', { type: 'table', table: { columns: [] } }],
-    ['a table without columns', { type: 'table', table: { rows: [] } }],
     ['a view without a block', { type: 'view', view: { $ref: page } }],
   ])('reads %s as no block value', (_label, raw) => {
     expect(readCanvasBlock(raw)).toBeNull()
+  })
+
+  // FR-CANVAS-181, FR-TABLE-106: a table object stored with a legacy table
+  // payload, or anything there, reads as a table of column and row blocks;
+  // legacy block.table is unread.
+  it.each([
+    ['with a legacy payload', { type: 'table', table: { columns: [], rows: [{ $ref: row }] } }],
+    ['without rows', { type: 'table', table: { columns: [] } }],
+    ['without columns', { type: 'table', table: { rows: [] } }],
+  ])('reads a table %s as a table of column and row blocks', (_label, raw) => {
+    expect(readCanvasBlock(raw)).toEqual({ type: 'table' })
+  })
+
+  // FR-CANVAS-220: copying a canvas table object with fresh id generators remaps
+  // column/row ids and cell keys; without them (page deep clone) it keeps ids.
+  it('copies a canvas table object into fresh column and row blocks', () => {
+    const col = newColumnId()
+    const rowId = newRowId()
+    const copyId = documentId('0190a000-0000-7000-8000-00000000b099')
+    const blocks = [
+      { id: col, type: 'column', name: 'Status', columnType: 'string' },
+      { id: 'foreign', type: 'note', text: 'skip' },
+      {
+        id: rowId,
+        type: 'row',
+        [col]: { type: 'string', value: 'Ready' },
+      },
+    ]
+    const samePage = canvasTableCopy(blocks, copyId, 'canvas-1', {
+      column: newColumnId,
+      row: newRowId,
+    })
+    expect(samePage).toHaveLength(3)
+    expect(samePage[0]).toEqual({
+      block: { id: copyId, type: 'table' },
+      parent: 'canvas-1',
+    })
+    const copiedCol = samePage[1]?.block as Record<string, unknown>
+    const copiedRow = samePage[2]?.block as Record<string, unknown>
+    expect(samePage[1]?.parent).toBe(copyId)
+    expect(samePage[2]?.parent).toBe(copyId)
+    expect(copiedCol.id).not.toBe(col)
+    expect(copiedCol.name).toBe('Status')
+    expect(copiedCol.columnType).toBe('string')
+    expect(copiedRow.id).not.toBe(rowId)
+    expect(copiedRow[copiedCol.id as string]).toEqual({
+      type: 'string',
+      value: 'Ready',
+    })
+    expect(copiedRow[col]).toBeUndefined()
+
+    const pageClone = canvasTableCopy(blocks, copyId, 'canvas-1')
+    const cloneCol = pageClone[1]?.block as Record<string, unknown> | undefined
+    const cloneRow = pageClone[2]?.block as Record<string, unknown> | undefined
+    expect(cloneCol?.id).toBe(col)
+    expect(cloneRow?.id).toBe(rowId)
+    expect(cloneRow?.[col]).toEqual({
+      type: 'string',
+      value: 'Ready',
+    })
   })
 
   // FR-CANVAS-182, FR-CHECK-090: a checklist object stored naming a list

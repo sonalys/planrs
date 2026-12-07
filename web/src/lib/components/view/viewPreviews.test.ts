@@ -1,7 +1,13 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { normalizePageBlock } from '@/lib/models/blockFields'
-import { type DocumentId, newColumnId, newDocumentId } from '@/lib/models/ids'
+import {
+  type DocumentId,
+  newColumnId,
+  newDocumentId,
+  newRowId,
+  userId,
+} from '@/lib/models/ids'
 import { OFFLINE_REFERENCE, REDACTED_REFERENCE } from '@/lib/models/references'
 import type { CoreBlock } from '@/lib/models/types'
 import { arbitraryJson, seededRandom } from '@/test/arbitraryJson'
@@ -22,6 +28,7 @@ const access = vi.hoisted(() => ({
 }))
 
 vi.mock('@/lib/app/access.svelte', () => ({
+  accessState: { hydratedDocuments: {} },
   canReadReference: (id: string, parentId?: string) =>
     !parentId || !access.deniedUnderParent.has(id),
   ensureReferenceMetadata: () => {},
@@ -42,6 +49,8 @@ vi.mock('@/lib/api/documentSockets', () => ({
   },
 }))
 
+const { documentsState } = await import('@/lib/app/documents.svelte')
+const { membersState } = await import('@/lib/app/members.svelte')
 const {
   blockCountLabel,
   blockKindLabel,
@@ -64,21 +73,35 @@ describe('view source previews while offline', () => {
     await initWasm()
   })
 
-  // FR-ACCESS-012
-  it('shows a table cell unknown offline as not available offline, and an unreadable one empty', async () => {
+  // FR-ACCESS-012, FR-ACCESS-014, FR-SECTION-133
+  it('shows a table reference cell unknown offline as not available offline, and an unreadable one empty', async () => {
     const [offline, unreadable] = [newDocumentId(), newDocumentId()]
     access.visibility.set(offline, { visible: false, request: false, offline: true })
     access.visibility.set(unreadable, { visible: false, request: false, offline: false })
     const column = newColumnId()
+    const [row1, row2] = [newRowId(), newRowId()]
 
-    const preview = await loadTablePreview({
-      columns: [{ id: column, name: 'Owner', type: 'string' }],
-      rows: [{ $ref: offline }, { $ref: unreadable }],
-      cells: {
-        [`${offline}|${column}`]: { $ref: offline, path: 'title' },
-        [`${unreadable}|${column}`]: { $ref: unreadable, path: 'title' },
+    const preview = await loadTablePreview([
+      {
+        id: column,
+        type: 'column',
+        parent: 'tb',
+        name: 'Owner',
+        columnType: 'reference',
       },
-    })
+      {
+        id: row1,
+        type: 'row',
+        parent: 'tb',
+        [column]: { type: 'reference', value: { $ref: offline } },
+      },
+      {
+        id: row2,
+        type: 'row',
+        parent: 'tb',
+        [column]: { type: 'reference', value: { $ref: unreadable } },
+      },
+    ])
 
     expect(preview.rows).toEqual([[OFFLINE_REFERENCE], ['']])
     expect(preview.rows.flat()).not.toContain(REDACTED_REFERENCE)
@@ -86,43 +109,146 @@ describe('view source previews while offline', () => {
 })
 
 /*
- * Requirements: FR-AUTO-098, FR-AUTO-093. The value picker draws a table of
- * the open page from the values the page holds, as its "Now" reads them,
- * and reads only the documents it does not hold.
+ * Requirements: FR-SECTION-133, FR-TABLE-100, FR-TABLE-107, FR-AUTO-098. A
+ * table whose columns and rows are blocks of its page (DR-0060) previews
+ * synchronously from `inside` with zero per-row reads and ignores foreign
+ * child blocks.
  */
-describe('a table preview from values its caller holds', () => {
-  // FR-AUTO-098
-  it('draws a held row from what is held, an empty path as its title, and reads the rest', async () => {
-    const [heldRow, other] = [newDocumentId(), newDocumentId()]
-    access.visibility.set(other, { visible: false, request: false, offline: true })
+describe('previews of a table whose columns and rows are blocks of its page', () => {
+  // FR-SECTION-133, FR-TABLE-100, FR-TABLE-107, FR-AUTO-098
+  it('reads columns, rows, cell text, counts, and ignores foreign blocks without network reads', async () => {
     const [title, owner] = [newColumnId(), newColumnId()]
-    const held = vi.fn((id: DocumentId) =>
-      id === heldRow ? { title: 'Write spec', Owner: { type: 'string', value: 'Ana' } } : undefined,
-    )
+    const [row1, row2, row3] = [newRowId(), newRowId(), newRowId()]
 
     const preview = await loadTablePreview(
-      {
-        columns: [
-          { id: title, name: 'Name', type: 'string' },
-          { id: owner, name: 'Owner', type: 'string' },
-        ],
-        rows: [{ $ref: heldRow }, { $ref: other }],
-        cells: {
-          [`${heldRow}|${title}`]: { $ref: heldRow, path: '' },
-          [`${heldRow}|${owner}`]: { $ref: heldRow, path: 'Owner' },
-          [`${other}|${title}`]: { $ref: other, path: 'title' },
+      [
+        {
+          id: title,
+          type: 'column',
+          parent: 'tb',
+          name: 'Name',
+          columnType: 'string',
         },
-      },
-      { entries: 50, rows: 50, columns: 8 },
-      held,
+        {
+          id: owner,
+          type: 'column',
+          parent: 'tb',
+          name: 'Owner',
+          columnType: 'string',
+        },
+        // Foreign child block: ignored per DR-0067.
+        { id: 'foreign', type: 'text', parent: 'tb', value: 'skip' },
+        {
+          id: row1,
+          type: 'row',
+          parent: 'tb',
+          [title]: { type: 'string', value: 'Write spec' },
+          [owner]: { type: 'string', value: 'Ana' },
+        },
+        {
+          id: row2,
+          type: 'row',
+          parent: 'tb',
+          [title]: { type: 'string', value: 'Ship code' },
+        },
+        {
+          id: row3,
+          type: 'row',
+          parent: 'tb',
+          [title]: { type: 'string', value: 'Hidden by limit' },
+        },
+      ],
+      { entries: 50, rows: 2, columns: 8 },
     )
 
+    expect(preview.columns).toEqual(['Name', 'Owner'])
+    expect(preview.columnIds).toEqual([title, owner])
+    expect(preview.rowIds).toEqual([row1, row2])
+    expect(preview.totalColumns).toBe(2)
+    expect(preview.totalRows).toBe(3)
     expect(preview.rows).toEqual([
       ['Write spec', 'Ana'],
-      [OFFLINE_REFERENCE, ''],
+      ['Ship code', ''],
     ])
-    expect(preview.rowIds).toEqual([heldRow, other])
-    expect(held).toHaveBeenCalledWith(other)
+  })
+
+  // FR-SECTION-133, FR-TABLE-104, FR-ACCESS-012, FR-ACCESS-014
+  it('shows readable reference titles and known user display names, never leaking unreadable titles or raw user UUIDs', async () => {
+    const [readable, unreadable, offline] = [
+      newDocumentId(),
+      newDocumentId(),
+      newDocumentId(),
+    ]
+    const [knownUser, usernameOnlyUser, unknownUser] = [
+      userId('0190a000-0000-7000-8000-000000000101'),
+      userId('0190a000-0000-7000-8000-000000000102'),
+      userId('0190a000-0000-7000-8000-000000000103'),
+    ]
+    access.visibility.set(readable, { visible: true, request: false, offline: false })
+    access.visibility.set(unreadable, { visible: false, request: false, offline: false })
+    access.visibility.set(offline, { visible: false, request: false, offline: true })
+    documentsState.pageTitles = {
+      [readable]: 'Release checklist',
+      [unreadable]: 'Secret roadmap',
+    }
+    membersState.userDirectory = [
+      {
+        id: knownUser,
+        username: 'ada',
+        first_name: 'Ada',
+        last_name: 'Lovelace',
+        avatar_url: null,
+      },
+      {
+        id: usernameOnlyUser,
+        username: 'grace',
+        first_name: null,
+        last_name: null,
+        avatar_url: null,
+      },
+    ]
+
+    try {
+      const [refCol, userCol] = [newColumnId(), newColumnId()]
+      const [r1, r2, r3] = [newRowId(), newRowId(), newRowId()]
+
+      const preview = await loadTablePreview([
+        { id: refCol, type: 'column', parent: 'tb', name: 'Page', columnType: 'reference' },
+        { id: userCol, type: 'column', parent: 'tb', name: 'Owner', columnType: 'user' },
+        {
+          id: r1,
+          type: 'row',
+          parent: 'tb',
+          [refCol]: { type: 'reference', value: { $ref: readable } },
+          [userCol]: { type: 'user', value: { $user: knownUser } },
+        },
+        {
+          id: r2,
+          type: 'row',
+          parent: 'tb',
+          [refCol]: { type: 'reference', value: { $ref: unreadable } },
+          [userCol]: { type: 'user', value: { $user: usernameOnlyUser } },
+        },
+        {
+          id: r3,
+          type: 'row',
+          parent: 'tb',
+          [refCol]: { type: 'reference', value: { $ref: offline } },
+          [userCol]: { type: 'user', value: { $user: unknownUser } },
+        },
+      ])
+
+      expect(preview.rows).toEqual([
+        ['Release checklist', 'Ada Lovelace'],
+        ['', 'grace'],
+        [OFFLINE_REFERENCE, ''],
+      ])
+      expect(preview.rows.flat().join(' ')).not.toContain('Secret roadmap')
+      expect(preview.rows.flat().join(' ')).not.toContain(unknownUser)
+    } finally {
+      documentsState.pageTitles = {}
+      membersState.userDirectory = []
+    }
   })
 })
 
@@ -362,8 +488,29 @@ describe('previews of blocks holding arbitrary values', () => {
         expect(typeof blockCountLabel(block, random() < 0.5 ? null : 3)).toBe(
           'string',
         )
-        if (block.type === 'table' && block.table)
-          await loadTablePreview(block.table)
+        if (block.type === 'table') {
+          await loadTablePreview([
+            {
+              id: 'c1',
+              type: 'column',
+              parent: block.id,
+              name: next(),
+              columnType: next(),
+            } as CoreBlock,
+            {
+              id: 'r1',
+              type: 'row',
+              parent: block.id,
+              c1: next(),
+            } as CoreBlock,
+            {
+              id: 'x1',
+              type: next(),
+              parent: block.id,
+              value: next(),
+            } as CoreBlock,
+          ])
+        }
         if (block.type === 'canvas' && block.canvas)
           await loadCanvasPreview(block.canvas)
         const value = next()

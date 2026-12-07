@@ -1,13 +1,15 @@
 import { MAX_CHECKLIST_INDENT } from './checklistIndent'
 import type { ColumnId, DocumentId, SectionId, TableRowKey } from './ids'
 import { parseLinkValue } from './link'
+import { tableColumnType } from './properties'
 import type {
   CanvasSectionConfig,
   CoreBlock,
   ImageBlockConfig,
   LinkBlockConfig,
   PageSectionEntry,
-  TableSectionConfig,
+  TableColumnConfig,
+  TableRowConfig,
   ViewBlockConfig,
 } from './types'
 
@@ -77,40 +79,6 @@ function positive(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
     ? value
     : undefined
-}
-
-function tableConfig(value: unknown): TableSectionConfig {
-  const table = isRecord(value) ? value : {}
-  const columns = Array.isArray(table.columns) ? table.columns : []
-  const rows = Array.isArray(table.rows) ? table.rows : []
-  const cells = isRecord(table.cells) ? table.cells : {}
-  return {
-    columns: columns.flatMap((column) => {
-      const id = isRecord(column) ? name(column.id) : null
-      if (!isRecord(column) || id === null) return []
-      return [
-        {
-          id: id as ColumnId,
-          name: typeof column.name === 'string' ? column.name : '',
-          type: typeof column.type === 'string' ? column.type : '',
-          ...(column.unlinked === true ? { unlinked: true as const } : {}),
-        },
-      ]
-    }),
-    rows: rows.flatMap((row) => {
-      const ref = isRecord(row) ? name(row.$ref) : null
-      return ref === null ? [] : [{ $ref: ref as TableRowKey }]
-    }),
-    cells: Object.fromEntries(
-      Object.entries(cells).flatMap(([key, cell]) => {
-        const ref = isRecord(cell) ? name(cell.$ref) : null
-        if (!isRecord(cell) || ref === null || typeof cell.path !== 'string') {
-          return []
-        }
-        return [[key, { $ref: ref as DocumentId, path: cell.path }]]
-      }),
-    ),
-  }
 }
 
 function canvasConfig(value: unknown): CanvasSectionConfig {
@@ -185,7 +153,9 @@ const APP_BLOCK_READERS: Record<
   draft: (value) => (typeof value === 'boolean' ? value : undefined),
   checklist: checklistConfig,
   view: viewConfig,
-  table: tableConfig,
+  // FR-TABLE-106: legacy `block.table` is never read; columns and rows live
+  // as child `column` and `row` blocks inside the `table` block.
+  table: () => undefined,
   canvas: canvasConfig,
   image: imageConfig,
   link: linkConfig,
@@ -252,5 +222,46 @@ export function normalizeEntry(block: CoreBlock): EntryFields {
       typeof indent === 'number' && Number.isInteger(indent) && indent > 0
         ? Math.min(indent, MAX_CHECKLIST_INDENT)
         : 0,
+  }
+}
+
+/** Whether `block`, a block inside a table, is one of its columns (FR-TABLE-100). */
+export function isColumnBlock(block: CoreBlock): boolean {
+  return block.type === 'column'
+}
+
+/** Whether `block`, a block inside a table, is one of its plain rows (FR-TABLE-100). */
+export function isRowBlock(block: CoreBlock): boolean {
+  return block.type === 'row'
+}
+
+/**
+ * FR-COLLAB-080, FR-TABLE-107 (DR-0067): the fields of a `column` block as the
+ * app shows them. Missing or wrong-typed `name` reads as empty and missing or
+ * unknown `columnType` falls back to `'string'`; the stored block is unchanged.
+ */
+export function normalizeColumn(block: CoreBlock): TableColumnConfig {
+  return {
+    id: block.id as ColumnId,
+    name: typeof block.name === 'string' ? block.name : '',
+    type: tableColumnType(
+      typeof block.columnType === 'string' ? block.columnType : 'string',
+    ),
+  }
+}
+
+/**
+ * FR-COLLAB-081, FR-TABLE-107 (DR-0067): a plain `row` block's cell fields,
+ * keyed by column id, stripping structural keys (`id`, `type`, `parent`).
+ */
+export function normalizeRow(block: CoreBlock): TableRowConfig {
+  const cells: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(block)) {
+    if (key === 'id' || key === 'type' || key === 'parent') continue
+    if (value !== undefined) cells[key] = value
+  }
+  return {
+    id: block.id as TableRowKey,
+    cells,
   }
 }

@@ -47,6 +47,7 @@ const FIELD_KEY_SEPARATOR = '|'
  */
 const BLOCK_FIELDS: Readonly<Record<string, readonly string[]>> = {
   entry: ['checked', 'label', 'indent'],
+  column: ['name', 'columnType'],
 }
 
 /** Origin of a structural write the app makes to the page document. */
@@ -302,22 +303,36 @@ function mergedRecord(
 }
 
 /**
- * FR-COLLAB-042: a block whose type a write changes loses, in that write,
- * the fields its old type declared.
+ * FR-COLLAB-042, FR-COLLAB-082: a block whose type a write changes loses, in
+ * that write, the fields its old type declared — and for a `row` block, every
+ * existing field in `map:fields` (except any incoming field names in `keep`).
  */
 function dropRetypedFields(
   roots: PageBlockRoots,
   id: string,
   before: unknown,
   after: PageBlock,
+  keep: ReadonlySet<string> = new Set(),
 ): void {
   const type = (value: unknown): string => {
     const named = (value as { type?: unknown } | null | undefined)?.type
     return typeof named === 'string' ? named : ''
   }
   const old = type(before)
-  if (old === type(after)) return
+  const nextType = type(after)
+  if (old === nextType) return
+  if (old === 'row') {
+    const prefix = `${id}${FIELD_KEY_SEPARATOR}`
+    for (const key of [...roots.fields.keys()]) {
+      if (!key.startsWith(prefix)) continue
+      const fieldName = key.slice(prefix.length)
+      if (!keep.has(fieldName)) roots.fields.delete(key)
+    }
+    return
+  }
+  const nextDeclared = new Set(BLOCK_FIELDS[nextType] ?? [])
   for (const name of BLOCK_FIELDS[old] ?? []) {
+    if (nextDeclared.has(name) || keep.has(name)) continue
     const key = `${id}${FIELD_KEY_SEPARATOR}${name}`
     if (roots.fields.has(key)) roots.fields.delete(key)
   }
@@ -441,10 +456,20 @@ export function addPageBlocks(
     if (parent != null && (parent === id || !shown.has(parent))) continue
     const type = typeof record.type === 'string' ? record.type : ''
     const fields: Array<[string, unknown]> = []
-    for (const name of BLOCK_FIELDS[type] ?? []) {
-      if (!(name in record)) continue
-      fields.push([name, record[name]])
-      delete record[name]
+    if (type === 'row') {
+      // FR-COLLAB-081: every non-`id`/`type`/`parent` key of a `row` block
+      // lives solely in `map:fields`.
+      for (const name of Object.keys(record)) {
+        if (name === 'id' || name === 'type') continue
+        fields.push([name, record[name]])
+        delete record[name]
+      }
+    } else {
+      for (const name of BLOCK_FIELDS[type] ?? []) {
+        if (!(name in record)) continue
+        fields.push([name, record[name]])
+        delete record[name]
+      }
     }
     // Where it lies is its entry of `map:parents`, not the block's.
     if (parent != null) {
@@ -452,14 +477,27 @@ export function addPageBlocks(
     } else if (roots.parents.has(id)) {
       roots.parents.delete(id)
     }
-    if (JSON.stringify(roots.blocks.get(id)) !== JSON.stringify(record)) {
+    const beforeRecord = roots.blocks.get(id)
+    if (JSON.stringify(beforeRecord) !== JSON.stringify(record)) {
       roots.blocks.set(id, record as PageBlock)
+    }
+    if (beforeRecord !== undefined) {
+      dropRetypedFields(
+        roots,
+        id,
+        beforeRecord,
+        record as PageBlock,
+        new Set(fields.map(([name]) => name)),
+      )
     }
     for (const [name, value] of fields) {
       const key = `${id}${FIELD_KEY_SEPARATOR}${name}`
       if (value === null) {
         if (roots.fields.has(key)) roots.fields.delete(key)
-      } else if (!roots.fields.has(key) || roots.fields.get(key) !== value) {
+      } else if (
+        !roots.fields.has(key) ||
+        !sameValue(roots.fields.get(key), value)
+      ) {
         roots.fields.set(key, value)
       }
     }
@@ -559,6 +597,33 @@ export function removePageBlockTrees(
   ids: readonly string[],
 ): number {
   const doomed = withInsides(roots.parents, ids)
+  // FR-COLLAB-083: removing a `column` block whose parent table remains cleans
+  // its `<siblingRowId>|<colId>` fields from sibling `row` blocks in the same
+  // transaction (matching `remove_in` in `src/crdt.rs`).
+  const deletedColumns = new Map<string, string[]>()
+  for (const id of doomed) {
+    const block = roots.blocks.get(id)
+    if (block?.type !== 'column') continue
+    const parent = roots.parents.get(id)
+    if (typeof parent === 'string' && !doomed.has(parent)) {
+      const list = deletedColumns.get(parent)
+      if (list) list.push(id)
+      else deletedColumns.set(parent, [id])
+    }
+  }
+  const orphanCellKeys: string[] = []
+  if (deletedColumns.size > 0) {
+    for (const [sibling, parent] of roots.parents.entries()) {
+      if (typeof parent !== 'string' || doomed.has(sibling)) continue
+      const colIds = deletedColumns.get(parent)
+      if (!colIds) continue
+      const block = roots.blocks.get(sibling)
+      if (block?.type !== 'row') continue
+      for (const colId of colIds) {
+        orphanCellKeys.push(`${sibling}${FIELD_KEY_SEPARATOR}${colId}`)
+      }
+    }
+  }
   const listed = new Set<string>()
   const indexes: number[] = []
   roots.order.toArray().forEach((entry, index) => {
@@ -575,6 +640,9 @@ export function removePageBlockTrees(
     if (had || listed.has(id)) removed += 1
   }
   deleteFields(roots.fields, (id) => doomed.has(id))
+  for (const key of orphanCellKeys) {
+    if (roots.fields.has(key)) roots.fields.delete(key)
+  }
   // FR-CHECK-080 (DR-0068 5d-1): and every label naming them, as the core
   // removes them whatever its switch says; nothing before labels exist.
   const doc = roots.blocks.doc

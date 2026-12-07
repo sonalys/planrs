@@ -90,21 +90,6 @@ async function createTemplatePage(
       value: section.value,
     })
   }
-  if (options.table) {
-    if (options.tableHeading) {
-      const level = options.tableHeadingLevel ?? 2
-      pageSections.push({
-        id: newSectionId(),
-        type: 'text',
-        value: `<h${level}>${options.tableHeading}</h${level}>`,
-      })
-    }
-    pageSections.push({
-      id: newSectionId(),
-      type: 'table',
-      table: options.table,
-    })
-  }
   await withPageSocket(page.id, (document, pageSocket) => {
     // DR-0068 6a-3c: the new page's row may not be in the tab's list yet,
     // so its copy is declared from the content type it was created with.

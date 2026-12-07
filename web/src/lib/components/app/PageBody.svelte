@@ -3,7 +3,6 @@
   import PageCanvas from './PageCanvas.svelte'
   import PageTableAddColumn from './PageTableAddColumn.svelte'
   import PageTableCell from './PageTableCell.svelte'
-  import PageTableCellSetup from './PageTableCellSetup.svelte'
   import PageTableColumnEditor from './PageTableColumnEditor.svelte'
   import PageTableColumnHeader from './PageTableColumnHeader.svelte'
   import PageTableRowActions from './PageTableRowActions.svelte'
@@ -20,6 +19,7 @@
   import { arrangeState, togglePageReorderMode } from '@/lib/app/arrange.svelte'
   import { authState } from '@/lib/app/auth.svelte'
   import { blockChecklistItems } from '@/lib/app/blockChecklists.svelte'
+  import { blockTableConfig } from '@/lib/app/blockTables.svelte'
   import {
     backspaceEmptyChecklistEntry,
     checklistEntriesState,
@@ -160,7 +160,7 @@
   sectionId: string
   context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>
 })}
-  <PageTableRowActions context={args.context} />
+  <PageTableRowActions sectionId={args.sectionId} context={args.context} />
 {/snippet}
 
 {#snippet tableCellSnippet(args: {
@@ -190,8 +190,6 @@
 {/snippet}
 
 {#snippet tableColumnEditorPanel()}<PageTableColumnEditor />{/snippet}
-
-{#snippet tableCellSetupPanel()}<PageTableCellSetup />{/snippet}
 
 {#snippet viewSourceEditorPanel()}<PageViewSourceEditor />{/snippet}
 
@@ -226,6 +224,7 @@
   pageCanWrite={accessState.pageCanWrite}
   pageReorderMode={arrangeState.pageReorderMode}
   checklistItemsFor={blockChecklistItems}
+  tableConfigFor={blockTableConfig}
   checklistDraft={checklistEntriesState.checklistDraft}
   checklistDraftIndent={indentChecklistDraft}
   checklistSupported={checklistItemsState.checklistSupported}
@@ -296,7 +295,6 @@
   resolveView={resolveViewTarget}
   {viewCanvasBlock}
   tableColumnEditor={tableColumnEditorPanel}
-  tableCellSetup={tableCellSetupPanel}
   viewSourceEditor={viewSourceEditorPanel}
   {addChecklistItemAfter}
   {addSectionAfter}

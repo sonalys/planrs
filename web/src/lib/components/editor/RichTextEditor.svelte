@@ -1398,6 +1398,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         sections: FlowSectionInput[],
         blocks: readonly object[],
         replaceEmpty: boolean,
+        inside?: readonly NewPageBlock[],
       ) => { replaced: boolean } | null,
     ) => (() => void) | undefined
     onFlowSectionsChange?: (sections: SerializedFlowSection[]) => void
@@ -5160,8 +5161,15 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         source?.value ?? '',
         sectionId ?? undefined,
         sectionId
-          ? (sections, blocks, replaceEmpty) =>
-              insertPageSections(sectionId, sections, blocks, replaceEmpty)
+          ? (sections, blocks, replaceEmpty, inside) =>
+              insertPageSections(
+                sectionId,
+                sections,
+                blocks,
+                replaceEmpty,
+                undefined,
+                inside,
+              )
           : undefined,
       )
       emitFlowSections()

@@ -55,6 +55,7 @@ import {
   referenceOfflineUnavailable,
   referenceReadState,
 } from './access.svelte'
+import { allBlockTables } from './blockTables.svelte'
 import { connectionState, workspace } from './connection.svelte'
 import {
   documentsState,
@@ -174,6 +175,23 @@ function formatPropertyOptionValue(
   }
   return propertyPathLabel(properties, path)
 }
+
+/**
+ * FR-TABLE-005, FR-TABLE-006, FR-TABLE-104: collect `{ $ref, section?,
+ * property? }` references stored directly in local, canvas, and viewed table
+ * row cells so their resolved labels stream live into `referenceValues`.
+ */
+let tableCellReferences = $derived.by(() => {
+  const cells: Record<string, unknown> = {}
+  for (const table of allBlockTables()) {
+    for (const row of table.config.rows) {
+      for (const [columnId, value] of Object.entries(row.cells)) {
+        cells[`${table.sectionId}|${row.id}|${columnId}`] = value
+      }
+    }
+  }
+  return nestedPropertyReferences(cells)
+})
 
 export async function resolveReferenceValue(
   id: DocumentId,
@@ -488,6 +506,7 @@ function refreshReferenceGraph(): void {
   for (const references of [
     ...Object.values(referencesState.richTextReferences),
     pagePropertyReferences,
+    tableCellReferences,
   ]) {
     for (const reference of references) {
       roots.set(
@@ -588,6 +607,7 @@ export function removeRichTextReferences(key: string): void {
 
 export function trackPagePropertyReferences() {
   pagePropertyReferences
+  tableCellReferences
   refreshReferenceGraph()
 }
 

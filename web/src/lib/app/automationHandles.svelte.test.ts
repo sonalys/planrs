@@ -1,9 +1,22 @@
 import { flushSync } from 'svelte'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { writePageProperty } from '@/lib/api/pagePropertyWrites'
-import { declarePage, initWasm, propertiesById, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  automationColumnName,
+  declarePage,
+  initWasm,
+  propertiesById,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import type { Automation } from '@/lib/models/automations'
-import { type DocumentId, newDocumentId } from '@/lib/models/ids'
+import {
+  type DocumentId,
+  newColumnId,
+  newDocumentId,
+  newRowId,
+  newSectionId,
+} from '@/lib/models/ids'
+import type { PageSectionEntry } from '@/lib/models/types'
 
 /*
  * FR-AUTO-222 (DR-0074 package P2d): Svelte 5 reactivity safety for
@@ -60,6 +73,7 @@ vi.mock('./access.svelte', () => ({
 
 const { withDocumentSocket } = await import('@/lib/api/documentSockets')
 const { pageDocumentState, refreshSnapshot } = await import('./pageDocument.svelte')
+const { pageSectionsState } = await import('./pageSections.svelte')
 const { routingState } = await import('./routing.svelte')
 const { automationValuesFor, forgetOtherPages, OTHER_PAGES_KEPT, readOtherPages } = await import(
   './automationHandles'
@@ -272,5 +286,131 @@ describe('other-page handles in Svelte 5 reactivity (FR-AUTO-222)', () => {
     } finally {
       destroy()
     }
+  })
+})
+
+describe('native own-page table handles and labels (FR-AUTO-223, FR-AUTO-225)', () => {
+  beforeAll(() => initWasm())
+
+  beforeEach(() => {
+    forgetOtherPages()
+    pageSectionsState.pageSections = []
+  })
+
+  it('resolves own-page table handles with table kind and column display labels, never UUIDs', () => {
+    const pageId = newDocumentId()
+    const headingId = newSectionId()
+    const tableId = newSectionId()
+    const colAmount = newColumnId()
+    const colStatus = newColumnId()
+    const colUnnamed = newColumnId()
+    const rowId = newRowId()
+
+    const page = new WasmCrdtDocument()
+    declarePage(page, pageId)
+    writePageProperty(page, pageId, 'Total', { type: 'integer', value: 0 })
+    page.setPageBlocks(
+      JSON.stringify([
+        { id: headingId, type: 'heading', level: 2, value: '<p>Budget</p>' },
+        { id: tableId, type: 'table' },
+      ]),
+    )
+    page.addBlocks(
+      JSON.stringify([
+        { block: { id: colAmount, type: 'column', name: 'Amount', columnType: 'integer' }, parent: tableId },
+        { block: { id: colStatus, type: 'column', name: 'Status', columnType: 'string' }, parent: tableId },
+        { block: { id: colUnnamed, type: 'column', name: '', columnType: 'string' }, parent: tableId },
+        {
+          block: {
+            id: rowId,
+            type: 'row',
+            [colAmount]: { type: 'integer', value: 15 },
+            [colStatus]: { type: 'string', value: 'Open' },
+          },
+          parent: tableId,
+        },
+      ]),
+    )
+    page.takeLocalChanges()
+
+    routingState.selectedId = pageId
+    pageDocumentState.crdt = page
+    refreshSnapshot()
+    pageSectionsState.pageSections = [
+      { id: headingId, type: 'heading', level: 2, value: '<p>Budget</p>' },
+      { id: tableId, type: 'table' },
+    ] as PageSectionEntry[]
+
+    const totalId = propertiesById(page).find((held) => held.name === 'Total')?.id ?? ''
+    const rule = {
+      name: 'Budget summary',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${pageId}" block="${tableId}"/>.<column id="${colAmount}"/>.changed</expression>`,
+          if: [
+            `<expression v="1"><value doc="${pageId}" block="${tableId}" row="${rowId}" column="${colAmount}"/> &gt; 0 &amp;&amp; <value doc="${pageId}" block="${tableId}" row="${rowId}"/>.<column id="${colStatus}"/> == &quot;Open&quot;</expression>`,
+          ],
+          // biome-ignore lint/suspicious/noThenProperty: a rule's stored THEN list (DR-0071).
+          then: [
+            {
+              kind: 'set',
+              target: { value: { doc: pageId, property: totalId } },
+              value: `<expression v="1"><value doc="${pageId}" block="${tableId}"/>.<column id="${colAmount}"/>.sum()</expression>`,
+            },
+          ],
+        },
+      ],
+    } as unknown as Automation
+
+    const amountKey = automationColumnName(colAmount)
+    const statusKey = automationColumnName(colStatus)
+    const unnamedKey = automationColumnName(colUnnamed)
+    const resolved = automationValuesFor(rule, pageId, false)
+
+    const listHandle = Object.values(resolved.handles).find((handle) => handle.kind === 'list')
+    expect(listHandle).toMatchObject({
+      kind: 'list',
+      block: tableId,
+      in_page: true,
+      source: {
+        kind: 'table',
+        label: 'Table: Budget',
+        block: tableId,
+        fields: { [amountKey]: 'Amount', [statusKey]: 'Status', [unnamedKey]: 'Column' },
+        columns: { [amountKey]: colAmount, [statusKey]: colStatus, [unnamedKey]: colUnnamed },
+      },
+    })
+    const rowHandle = Object.values(resolved.handles).find((handle) => handle.kind === 'object')
+    expect(rowHandle?.source).toMatchObject({
+      kind: 'row',
+      label: 'Budget › Row 1',
+      fields: { [amountKey]: 'Amount', [statusKey]: 'Status', [unnamedKey]: 'Column' },
+    })
+    const cellHandle = Object.values(resolved.handles).find(
+      (handle) => handle.kind === 'property' && handle.block === rowId,
+    )
+    expect(cellHandle?.source).toMatchObject({
+      kind: 'cell',
+      label: 'Budget › Row 1 › Amount',
+    })
+
+    expect(resolved.labels[amountKey]).toBe('Amount')
+    expect(resolved.labels[statusKey]).toBe('Status')
+    expect(resolved.labels[unnamedKey]).toBe('Column')
+    for (const label of Object.values(resolved.labels)) {
+      expect(label).not.toContain(colAmount)
+      expect(label).not.toContain(colStatus)
+      expect(label).not.toContain(colUnnamed)
+      expect(label).not.toContain('v_col_')
+    }
+
+    // Even before pageSectionsState hydrates, table handles never fall back to 'checklist'.
+    pageSectionsState.pageSections = []
+    const crdtOnly = automationValuesFor(rule, pageId, false)
+    const crdtList = Object.values(crdtOnly.handles).find((handle) => handle.kind === 'list')
+    expect(crdtList?.source?.kind).toBe('table')
+    expect(crdtOnly.labels[amountKey]).toBe('Amount')
+    expect(crdtOnly.labels[unnamedKey]).toBe('Column')
   })
 })

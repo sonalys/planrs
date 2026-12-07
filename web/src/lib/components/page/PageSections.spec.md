@@ -1070,16 +1070,19 @@ block's text and labels as `FR-SECTION-124` says.
   once the checklist is removed from its page the view has no rows and
   resolves to "The block this view shows was removed from …"
   (`resolveViewTarget` in `viewSource.svelte.ts`).
-- `FR-SECTION-133` — `blocksInside.test.ts` reads `column` (`name`,
-  `columnType`) and `row` (cell fields) blocks inside a `table` block from a
-  page's JavaScript copy in order, matching the core's `blocksInside` and
-  snapshot `inside`; `viewSources.test.ts` and Stage B table view tests verify
-  that a viewed table and `ViewBlockPreview` (`viewPreviews.test.ts`,
-  `ViewBlockPreview.test.ts`) read columns, rows, and cells live from
-  `viewSourceBlocksInside` without opening per-row subscriptions or reading
-  legacy `block.table`, reactively reflect additions, removals, reorders, and
-  cell edits, stay read-only (`FR-TABLE-058`), and report removal when the
-  source table is deleted (`FR-SECTION-081`).
+- `FR-SECTION-133` — `blocksInside.test.ts` (`reads table column and row blocks
+  from map:fields identically to the WASM core`), `tableBlocks.test.ts` (`shows
+  a viewed table live as the source page changes, read-only, with zero row
+  documents`), `viewPreviews.test.ts` (`shows a table reference cell unknown
+  offline as not available offline, and an unreadable one empty`, `reads
+  columns, rows, cell text, counts, and ignores foreign blocks without network
+  reads`, `shows readable reference titles and known user display names, never
+  leaking unreadable titles or raw user UUIDs`), and `ViewBlockPreview.test.ts` (`shows a table’s column names and
+  first rows`, `redraws a table cell when its row block changes, reading
+  nothing`) verify live read-only viewed tables and previews from
+  `viewSourceBlocksInside` without per-row subscriptions or reading legacy
+  `block.table`, plus `FR-SECTION-081` removal reporting when the source table
+  is deleted.
 - `FR-SECTION-021` — `PageSections.selection.browser.test.ts` presses inside a
   table widget and asserts the page selection bridge stays non-editable and the
   page editor is not focused.
@@ -1306,18 +1309,19 @@ block's text and labels as `FR-SECTION-124` says.
   state in turn. Verified in the running app with real `Ctrl+A`, `Ctrl+X` or
   Backspace, `Ctrl+V`, `Ctrl+Z`, and `Ctrl+Shift+Z` in ten such sequences.
 - `FR-SECTION-059` — `pageClipboard.test.ts` asserts `pageSectionsFromClipboard`
-  rebuilds each kind of block in order with new ids; `tableClone.test.ts`
-  asserts a pasted table gets copies of the rows it owns and keeps linked and
-  local rows. `PageSections.structure.browser.test.ts` selects all on the "All
+  rebuilds each kind of block in order with new ids (with a pasted table's
+  `column` and plain `row` blocks remapped to fresh ids with zero row
+  documents, also covered by `tableBlocks.test.ts`, `FR-TABLE-109`).
+  `PageSections.structure.browser.test.ts` selects all on the "All
   features" structure, cuts, pastes, and asserts the rendered structure equals
   the original with no quotation or plain list, the pasted checklist editable,
-  and both views still views; a pasted checklist is a block naming no list,
-  with new entry blocks inside it that the page editor adds in the same step
+  and both views still views; a pasted checklist or table is a block with new
+  child blocks inside it that the page editor adds in the same step
   (`pageSectionsFromClipboard` returning the blocks and what lies inside
   them; `insertPageSections` in `RichTextEditor.svelte`). Verified in the running app on the seeded "All
   features" page with real `Ctrl+A`, `Ctrl+X`, `Ctrl+V`: same structure, table
-  rows, and checked states, before and after a reload (`pastePageBlocks` and
-  `cloneTableForPaste` in `pageSections.svelte.ts`).
+  rows, and checked states, before and after a reload (`pastePageBlocks` in
+  `pageSections.svelte.ts`).
 - `FR-SECTION-063` — `clipboardHtml.test.ts` passes hostile HTML (event
   handler attributes, `script`, `img` with `onerror`, `iframe`, inline style,
   a forged widget section) through `sanitizeRichTextHtml` and

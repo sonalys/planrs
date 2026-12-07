@@ -515,4 +515,45 @@ describe('the expression field on documents (DR-0074 E3)', () => {
       expect(target.doc()).toEqual(paragraph(text('x && '), other, text(' == 1')))
     })
   })
+
+  // FR-AUTO-226, FR-AUTO-228: accepting a column dot-completion (`.v_col_<id>`
+  // with `from` at `.`) lifts it into `[Text("."), Column]` and undoes cleanly.
+  it('accepts column dot-completion into a column chip and undoes it', () => {
+    const TABLE = '0190a000-0000-7000-8000-00000000b0b2'
+    const COL = '0190a000-0000-7000-8000-00000000c001'
+    const TABLE_VAR = `v_${DOC.replaceAll('-', '_')}_blk_${TABLE.replaceAll('-', '_')}`
+    const COL_KEY = wasm.automationColumnName(COL)
+    const tableNode: ExpressionPmNode = {
+      type: 'value',
+      attrs: { block: TABLE, column: null, doc: DOC, field: null, of: null, property: null, row: null },
+    }
+    context = {
+      env: {
+        [TABLE_VAR]: {
+          type: 'list',
+          item: { type: 'record', fields: { [COL_KEY]: { type: 'integer' } } },
+        },
+      },
+      expected: null,
+      item: '',
+      labels: { [TABLE_VAR]: 'Budget', [COL_KEY]: 'Amount' },
+      rule: { formula: true, page: DOC, now: 0 },
+    }
+    const editor = mount(paragraph(tableNode, text('.am')))
+    const { view } = editor.editor
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 5)))
+    const offered = editor.completions()?.completions ?? []
+    const amount = offered.find((item) => item.label === 'Amount')
+    expect(amount).toMatchObject({ kind: 'field', from: 2, to: 5, insert: `.${COL_KEY}` })
+    if (!amount) throw new Error('Amount completion missing')
+
+    editor.acceptCompletion(amount)
+    expect(editor.doc()).toEqual(
+      paragraph(tableNode, text('.'), { type: 'column', attrs: { id: COL } }),
+    )
+    expect(editor.caret()).toBe(4)
+
+    undo(editor.editor.state, editor.editor.view.dispatch)
+    expect(editor.doc()).toEqual(paragraph(tableNode, text('.am')))
+  })
 })

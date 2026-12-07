@@ -13,8 +13,9 @@ synchronously across rows, and preserving reference targets in `reference`
 table cells and linked table views.
 
 Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`,
-`TableColumnEditorPanel.svelte`, and the table row drag, cell editing, and
-column handlers in `web/src/lib/app/` (`tableRows.svelte.ts`,
+`TableColumnEditorPanel.svelte`, `web/src/lib/models/tableView.ts`, and the
+table block store, row drag, cell editing, and column handlers in
+`web/src/lib/app/` (`blockTables.svelte.ts`, `tableRows.svelte.ts`,
 `tableCells.svelte.ts`, `tableColumns.svelte.ts`). `cellEditorSurface.ts` sizes and places the
 open cell editor, and `cellEditSaves.svelte.ts` orders the saves made from it.
 `ColumnResizer.svelte`, `columnResize.svelte.ts`, and
@@ -912,33 +913,41 @@ page history step (`FR-TABLE-105`).
   `PageViewTableCell.svelte` render `tableCellDisplayValueFrom`, and copying a
   cell copies that shown value. The live app shows the demo table's Status,
   Due, and Tags cells, read from pages of their own, without links.
+  *(Withdrawn with DR-0060 stage 3, `FR-TABLE-103`.)*
 - `FR-TABLE-068` — `tableCells.test.ts` shows a title cell outside a reference
   column as its title text (`tableCellDisplayValue`), empty for an untitled
   page; `cellSetup.svelte.test.ts` takes that title from the document list
   until the table has loaded the page, then from the page. The live app turns
   the demo table's Title column into a string column and its cells show plain
-  titles.
+  titles. *(Withdrawn with DR-0060 stage 3, `FR-TABLE-103`;
+  `cellSetup.svelte.test.ts` retired.)*
 - `FR-TABLE-064` — `tableCells.test.ts` collects the documents made for a
   table and leaves pages of their own out, and `tableCellReferenceDisplay`
   renders a reference column's field from a page of its own as a reference to
   that page; `cellSetup.svelte.test.ts` keeps a reference column's title cell
   a page reference; `staleReferenceRedaction.test.ts` shows the link once the
-  page is confirmed readable.
+  page is confirmed readable. *(Withdrawn with DR-0060 stage 3, `FR-TABLE-103`,
+  replaced by `FR-TABLE-006`; `cellSetup.svelte.test.ts` retired.)*
 - `FR-TABLE-065` — `tableCells.test.ts` treats only `reference` as a linkable
   column type; `cellSetup.svelte.test.ts` opens the link panel for a reference
   column only and refuses a link once the column is no longer a reference
   column. `PageTableCell.svelte` shows `Change linked property` only in a
   reference column; the live app finds it in the Title (reference) cell's
-  editor and not in the Status (string) cell's.
+  editor and not in the Status (string) cell's. *(Withdrawn with DR-0060
+  stage 3, `FR-TABLE-103`; `cellSetup.svelte.test.ts` retired.)*
 - `FR-TABLE-066` — `cellSetup.svelte.test.ts` links a reference column's cell
   to a text property of another page and the saved table keeps the column a
-  reference column.
+  reference column. *(Withdrawn with DR-0060 stage 3, `FR-TABLE-103`;
+  `cellSetup.svelte.test.ts` retired.)*
 - `FR-TABLE-067` — `cellSetup.svelte.test.ts` presses Enter on an unlinked
   string cell: the saved table links it to the row page's `Status` property
   without opening the link panel and the cell editor opens; a renamed column
-  links to the property its other rows read.
+  links to the property its other rows read. *(Withdrawn with DR-0060 stage 3,
+  `FR-TABLE-103`; `cellSetup.svelte.test.ts` retired.)*
 - `FR-TABLE-069` — `cellSetup.svelte.test.ts` presses Enter on an unlinked
   cell of a column named `source`: a warning says why and nothing is saved.
+  *(Withdrawn with DR-0060 stage 3, `FR-TABLE-103`; `cellSetup.svelte.test.ts`
+  retired.)*
 - `FR-TABLE-070` — `tableCells.test.ts` covers when the choices are asked
   for, their order, and the first available one being chosen
   (`tableColumnTypeChangeChoices`, `tableColumnTypeChangeChosen`);
@@ -962,38 +971,47 @@ page history step (`FR-TABLE-105`).
 - `FR-TABLE-074` — `tableCells.test.ts` drops every link of the column and
   keeps the others; `tableColumns.svelte.test.ts` finds the column unlinked,
   no document written, and the flag kept when the column is renamed later;
-  `pageClipboard.test.ts` keeps the flag through copy and paste.
+  `pageClipboard.test.ts` keeps the flag through copy and paste. *(Withdrawn
+  with DR-0060 stage 3, `FR-TABLE-103`, `FR-TABLE-104`.)*
 - `FR-TABLE-075` — `cellSetup.svelte.test.ts` presses Enter on a cell of an
   unlinked integer column: the link panel opens on the row's page, nothing is
   linked for the writer, a new property is offered as an integer, and linking
-  keeps the column unlinked.
+  keeps the column unlinked. *(Withdrawn with DR-0060 stage 3, `FR-TABLE-103`,
+  `FR-TABLE-104`; `cellSetup.svelte.test.ts` retired.)*
 - `FR-TABLE-076` — `tableCells.test.ts` covers which columns are linked by
   hand (`tableColumnLinksByHand`), which `PageTableCell.svelte` uses for
   `Change linked property`; the running app shows the control in an unlinked
-  column's linked cell.
+  column's linked cell. *(Withdrawn with DR-0060 stage 3, `FR-TABLE-103`,
+  `FR-TABLE-104`.)*
 - `FR-TABLE-077` — `tableCells.test.ts` leaves a new row's cell of an unlinked
-  column unlinked (`tableRowBinding`).
+  column unlinked (`tableRowBinding`). *(Withdrawn with DR-0060 stage 3,
+  `FR-TABLE-103`, `FR-TABLE-104`.)*
 - `FR-TABLE-078` — `tableCells.test.ts` drops the flag on `Start empty` and
-  keeps it on `Convert values`.
+  keeps it on `Convert values`. *(Withdrawn with DR-0060 stage 3,
+  `FR-TABLE-103`, `FR-TABLE-104`.)*
 - `FR-TABLE-079` — `tableCells.test.ts` leaves pages of their own, cells
   reading another page, and title columns out of the rewrite;
   `tableColumns.svelte.test.ts` writes nothing to a document whose own
-  `source` no longer names the table.
+  `source` no longer names the table. *(Withdrawn with DR-0060 stage 3,
+  `FR-TABLE-103`, `FR-TABLE-104`.)*
 - `FR-TABLE-080` — `tableCells.test.ts` covers each reason;
   `TableColumnEditorPanel.browser.test.ts` renders an unavailable choice as a
   disabled radio described by its reason.
 - `FR-TABLE-081` — `tableColumns.svelte.test.ts` fails one write and finds the
   other rows rewritten and a warning counting only that row, not a document
   that is not the table's, and tries a row whose document had not been read
-  yet.
+  yet. *(Withdrawn with DR-0060 stage 3, `FR-TABLE-104`.)*
 - `FR-TABLE-082` — `tableCells.test.ts` covers which cells must be linked first
   (`tableCellNeedsLink`), which `PageTableCell.svelte` marks `Not linked` with
   the link icon for a writer; the running app shows the mark on an unlinked
-  column's cells and keeps `—` on the empty cells of other columns.
+  column's cells and keeps `—` on the empty cells of other columns. *(Withdrawn
+  with DR-0060 stage 3, `FR-TABLE-103`, `FR-TABLE-104`.)*
 - `FR-TABLE-083` — `cellSetup.svelte.test.ts` refuses to link an unlinked
   integer column's cell to the page alone and still links a reference
   column's cell to it; `TableCellSetupPanel.svelte` labels the action
-  `Link property` for such a cell.
+  `Link property` for such a cell. *(Withdrawn with DR-0060 stage 3,
+  `FR-TABLE-103`, `FR-TABLE-104`; `cellSetup.svelte.test.ts` and
+  `TableCellSetupPanel.svelte` retired.)*
 - `FR-TABLE-084` — `tableColumns.svelte.test.ts` holds a row document back
   while a second type change is saved, while the change is undone, while the
   column is removed, and while a second change fails to save, and finds only
@@ -1012,8 +1030,9 @@ page history step (`FR-TABLE-105`).
 - `FR-TABLE-094` — `tableCells.test.ts` verifies empty `list` and `dict`
   report `tableCellDisplayEmpty === true`, new `integer`/`float` cells store
   `null`, and converting an untouched `integer` cell to `string` yields `""`
-  instead of `"0"`; `tableColumns.svelte.test.ts` verifies `Start empty` and
-  unconvertible `Convert values` store `null` for `integer`.
+  instead of `"0"`; `tableColumns.svelte.test.ts` (`FR-TABLE-105`) verifies
+  `Start empty` clears the cell field (absent/`undefined`) and unconvertible
+  `Convert values` stores `{ type: 'integer', value: null }`.
 - `FR-TABLE-095` — `cellEditorSurface.test.ts` verifies a widened surface over
   a narrow tall wrapped cell (`80×246`) caps `minHeight` to a compact floor
   (`40`) while keeping full cell height when the surface does not widen.
@@ -1047,17 +1066,16 @@ page history step (`FR-TABLE-105`).
   `removing_a_column_block_cleans_sibling_row_cells_and_mentions_atomically`,
   `set_blocks_fields_updates_multiple_blocks_atomically_and_rejects_invalid_writes`,
   `hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_growth`;
-  `FR-COLLAB-080`–`084`, `NFR-RELIABILITY-042`) verify `column` and `row` block
-  storage, concurrent cell/column/row merges, delete-wins and atomic
-  column-delete cell cleanup, `set_blocks_fields`, and tolerant DR-0067
-  reading; Stage B web unit and browser tests (`blocksInside.test.ts`,
-  `pageBlocks.test.ts`, table block/cell/column/row suites, `deepClone.test.ts`,
-  `pageClipboard.test.ts`, `staleReferenceRedaction.test.ts`,
-  `TableBlock.browser.test.ts`, `TableColumnEditorPanel.browser.test.ts`,
-  `PageSections.paste.browser.test.ts`, `PageSections.structure.browser.test.ts`)
-  verify `/table` single-update creation, page-level undo/redo (including
-  column delete, type conversion, and removed tables), synchronous column type
-  conversion with no `Unlink rows`, plain rows with `reference` cell
-  redaction/offline masking (`FR-TABLE-006`), legacy `block.table` unread,
-  DR-0067 resilience, and duplication/copy-paste with zero row documents
-  (exact Stage B test anchors folded in as Stage B lands).
+  `FR-COLLAB-080`–`084`, `NFR-RELIABILITY-042`) and Stage B web tests in
+  `web/src/lib/app/tableBlocks.test.ts`:
+  - `FR-TABLE-100`: `stores columns and plain rows inside the table block with zero row documents and inserts new tables atomically` (plus `tableData.svelte.test.ts`, `tableCells.svelte.test.ts`);
+  - `FR-TABLE-101`: `merges concurrent cell, row, and column edits across two devices`;
+  - `FR-TABLE-102`: `keeps deleted rows and columns deleted under concurrent edits, cleans sibling row cells atomically, and restores both on undo`;
+  - `FR-TABLE-103`: `records one page history step per table mutation and restores a removed table subtree without reverting concurrent edits` (plus `tableRows.svelte.test.ts`);
+  - `FR-TABLE-104`, `FR-TABLE-108`: `stores reference cells directly on plain row blocks without creating row documents or per-row redaction` (plus `staleReferenceRedaction.test.ts`, `tableData.svelte.test.ts`);
+  - `FR-TABLE-105`: `converts or clears a column synchronously in one atomic page update with single-step undo and no Unlink choice` (plus `tableColumns.svelte.test.ts`, `TableColumnEditorPanel.browser.test.ts`);
+  - `FR-TABLE-106`: `leaves legacy block.table unread and creates only child column/row blocks` (plus `blockFields.test.ts`, `deepClone.test.ts`);
+  - `FR-TABLE-107`: `ignores foreign child blocks without deleting them and tolerates malformed column/row fields` (plus `blockFields.test.ts`);
+  - `FR-TABLE-109`: `copies and pastes a whole table as independent plain blocks with remapped IDs and zero row documents` (plus `pageClipboard.test.ts`, `deepClone.test.ts`, `PageSections.paste.browser.test.ts`, `PageSections.structure.browser.test.ts`);
+  - `NFR-RELIABILITY-042`: `reads and edits a 100x10 mixed-type table with proportional single-cell updates and atomic column cleanup`;
+  - JS↔WASM CRDT parity in `blocksInside.test.ts` and `pageBlocks.test.ts`, plus Chromium browser verification in `TableBlock.browser.test.ts`, `TableColumnEditorPanel.browser.test.ts`, `ViewTableCell.browser.test.ts`, and `focusNavigation.browser.test.ts`.

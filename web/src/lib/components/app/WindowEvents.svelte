@@ -8,10 +8,6 @@
     exitArrangeMode,
     moveArrangeSelection,
   } from '@/lib/app/arrange.svelte'
-  import {
-    cellSetupState,
-    closeTableCellSetup,
-  } from '@/lib/app/cellSetup.svelte'
   import { checklistPasteState } from '@/lib/app/checklistPaste'
   import { checklistReorderState } from '@/lib/app/checklistReorder.svelte'
   import { connectionState } from '@/lib/app/connection.svelte'
@@ -207,10 +203,6 @@
       }
       if (tableColumnsState.tableColumnEditor) {
         closeTableColumnEditor()
-        return
-      }
-      if (cellSetupState.tableCellSetup) {
-        closeTableCellSetup()
         return
       }
       if (tableCellsState.tableCellEdit) {

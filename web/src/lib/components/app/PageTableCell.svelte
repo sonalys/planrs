@@ -1,6 +1,5 @@
 <script lang="ts">
   import type { CellContext } from '@tanstack/svelte-table'
-  import Icon from '@/lib/components/common/Icon.svelte'
   import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
   import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
   import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
@@ -18,18 +17,12 @@
   } from '@/lib/table/cellEditorSurface'
   import {
     glueLeadingIcon,
-    tableCellConfig as linkedTableCellConfig,
     tableCellDisplayEmpty,
-    tableCellIsColumnBinding,
     tableCellKey,
-    tableCellReferenceDisplay,
     tableCellSelectionText,
-    tableCellNeedsLink,
     tableCellValueForColumn,
-    tableColumnLinksByHand,
   } from '@/lib/table/tableCells'
   import { accessState, referenceDisplayAccess } from '@/lib/app/access.svelte'
-  import { openTableCellSetup } from '@/lib/app/cellSetup.svelte'
   import {
     linkPreviewKey,
     linkPreviewPending,
@@ -43,6 +36,7 @@
   import {
     openDocumentReference,
     openUserProfile,
+    routingState,
   } from '@/lib/app/routing.svelte'
   import {
     finishTableCellEdit,
@@ -53,20 +47,15 @@
     handleTableCellKeydown,
     handleTableCellPointerDown,
     saveTableCell,
-    storeTableCell,
     tableCellCanWrite,
     tableCellDraftInvalid,
     tableCellEditorValue,
-    tableCellRedacted,
-    tableCellUnavailableOffline,
-    tableCellSaveTarget,
-    tableCellDisplayValueFrom,
+    tableCellRedactedValue,
     tableCellSaves,
     tableCellValueFrom,
     tableCellsState,
     tableFeatureSet,
   } from '@/lib/app/tableCells.svelte'
-  import { tableRowsState } from '@/lib/app/tableRows.svelte'
 
   let {
     sectionId,
@@ -101,17 +90,9 @@
 </script>
 
 {#if column}
-  {@const cellValue = tableCellValueFrom(config, row.$ref, column)}
-  {@const cellShownValue = tableCellDisplayValueFrom(config, row.$ref, column)}
-  {@const cellRedacted = tableCellRedacted(config, row.$ref, column)}
-  {@const cellOffline = tableCellUnavailableOffline(config, row.$ref, column)}
-  {@const cellReference = tableCellReferenceDisplay(
-    config,
-    row.$ref,
-    column,
-    tableRowsState.tableRowPageIds,
-  )}
-  {@const cellSelectionKey = tableCellKey(row.$ref, column.id)}
+  {@const cellValue = tableCellValueFrom(config, row.id, column)}
+  {@const cellRedacted = tableCellRedactedValue(cellValue)}
+  {@const cellSelectionKey = tableCellKey(row.id, column.id)}
   {@const cellSelections = cellRedacted
     ? []
     : (pageDocumentState.remoteSelections[cellSelectionKey] ?? [])}
@@ -121,37 +102,29 @@
       (selection) =>
         selection.references.length > 0 && selection.ranges.length === 0,
     )?.color ?? null}
-  {@const cellSelectionText = tableCellSelectionText(cellShownValue, {
+  {@const cellSelectionText = tableCellSelectionText(cellValue, {
     documents: pagePropertiesState.propertyDocumentOptions,
     users: pagePropertiesState.propertyUserOptions,
   })}
+  {@const canWrite = tableCellCanWrite(sectionId)}
   {@const editing =
-    accessState.pageCanWrite &&
+    canWrite &&
     tableCellsState.tableCellEdit?.sectionId === sectionId &&
-    tableCellsState.tableCellEdit.rowRef === row.$ref &&
+    tableCellsState.tableCellEdit.rowRef === row.id &&
     tableCellsState.tableCellEdit.columnId === column.id}
-  {@const cellBinding = linkedTableCellConfig(config, row.$ref, column)}
-  {@const cellBoundWritable = accessState.pageCanWrite && cellBinding !== null}
-  {@const hasLinkAction = cellBoundWritable && tableColumnLinksByHand(column)}
-  {@const cellNeedsLink =
-    accessState.pageCanWrite && tableCellNeedsLink(config, row.$ref, column)}
   {@const cellTypeMismatch =
-    cellBinding !== null &&
     !cellRedacted &&
-    tableCellIsColumnBinding(cellBinding, row.$ref, column) &&
     tableCellValueForColumn(cellValue, column.type).mismatch}
   {@const cellDisplayValue =
-    cellShownValue === undefined && cellBoundWritable && column.type === 'boolean'
+    cellValue === undefined && canWrite && column.type === 'boolean'
       ? defaultTablePropertyValue(column.type)
-      : cellShownValue}
+      : cellValue}
   {@const cellDisplayEntry = propertyEntry(cellDisplayValue)}
   {@const cellShowsLink =
     !cellRedacted &&
-    !cellNeedsLink &&
     !tableCellDisplayEmpty(cellDisplayValue) &&
-    (cellDisplayEntry.type === 'reference' ||
-      cellDisplayEntry.type === 'url' ||
-      cellReference !== null)}
+    (cellDisplayEntry.type === 'reference' || cellDisplayEntry.type === 'url')}
+  {@const pageId = routingState.selectedId}
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
   <div
@@ -161,18 +134,14 @@
     class:is-redacted={cellRedacted}
     class:remote-cell-focus={cellFocusUsers.length > 0}
     class:remote-selection-tint={cellReferenceColor !== null}
-    class:has-link-action={hasLinkAction}
     class:type-mismatch={cellTypeMismatch}
-    class:needs-link={cellNeedsLink}
     title={cellTypeMismatch
       ? `This value is not a valid ${tableColumnType(column.type)}. Edit the cell to replace it.`
-      : cellNeedsLink
-        ? 'Link this cell before it takes a value.'
-        : accessState.pageCanWrite && cellShowsLink
-          ? 'Click link again to open, or press Enter to edit'
-          : undefined}
+      : canWrite && cellShowsLink
+        ? 'Click link again to open, or press Enter to edit'
+        : undefined}
     data-table-cell={cellSelectionKey}
-    data-table-row-ref={row.$ref}
+    data-table-row-ref={row.id}
     data-table-column-id={column.id}
     data-selection-key={cellSelectionKey}
     data-selection-private="true"
@@ -186,34 +155,47 @@
       if (!targetColumn) return
       const targetRow = currentRow()
       const isEditing =
-        accessState.pageCanWrite &&
+        tableCellCanWrite(sectionId) &&
         tableCellsState.tableCellEdit?.sectionId === sectionId &&
-        tableCellsState.tableCellEdit.rowRef === targetRow.$ref &&
+        tableCellsState.tableCellEdit.rowRef === targetRow.id &&
         tableCellsState.tableCellEdit.columnId === targetColumn.id
-      handleTableCellClickCapture(event, targetRow.$ref, targetColumn, isEditing)
+      handleTableCellClickCapture(
+        event,
+        targetRow.id,
+        targetColumn,
+        isEditing,
+        sectionId,
+      )
     }}
     onclick={(event) => {
       const targetColumn = currentColumn()
       if (!targetColumn) return
       const targetRow = currentRow()
       const isEditing =
-        accessState.pageCanWrite &&
+        tableCellCanWrite(sectionId) &&
         tableCellsState.tableCellEdit?.sectionId === sectionId &&
-        tableCellsState.tableCellEdit.rowRef === targetRow.$ref &&
+        tableCellsState.tableCellEdit.rowRef === targetRow.id &&
         tableCellsState.tableCellEdit.columnId === targetColumn.id
-      handleTableCellClick(event, targetRow.$ref, targetColumn, isEditing)
+      handleTableCellClick(
+        event,
+        targetRow.id,
+        targetColumn,
+        isEditing,
+        false,
+        sectionId,
+      )
     }}
     onkeydown={(event) => {
       const targetColumn = currentColumn()
       if (!targetColumn) return
       const targetRow = currentRow()
       const isEditing =
-        accessState.pageCanWrite &&
+        tableCellCanWrite(sectionId) &&
         tableCellsState.tableCellEdit?.sectionId === sectionId &&
-        tableCellsState.tableCellEdit.rowRef === targetRow.$ref &&
+        tableCellsState.tableCellEdit.rowRef === targetRow.id &&
         tableCellsState.tableCellEdit.columnId === targetColumn.id
       if (isEditing) return
-      handleTableCellKeydown(event, targetRow.$ref, targetColumn)
+      handleTableCellKeydown(event, targetRow.id, targetColumn, sectionId)
     }}
   >
     {#if cellSelections.length > 0}
@@ -224,13 +206,7 @@
         mode={cellSelectionText === null ? 'chip' : 'both'}
       />
     {/if}
-    {#if cellNeedsLink && !editing}
-      <!-- FR-TABLE-082: not an empty value, a cell to link first. -->
-      <span class="table-cell-unlinked">
-        <Icon name="clip" size={12} />
-        Not linked
-      </span>
-    {:else if tableCellDisplayEmpty(cellDisplayValue) && !cellRedacted}
+    {#if tableCellDisplayEmpty(cellDisplayValue) && !cellRedacted}
       <span class="muted">—</span>
     {:else}
       <PropertyValueDisplay
@@ -238,22 +214,20 @@
         documents={displayDocuments}
         users={pagePropertiesState.propertyUserOptions}
         referenceValues={displayReferenceValues}
-        redacted={cellRedacted}
-        unavailableOffline={cellOffline}
-        referenceTarget={cellReference?.$ref ?? null}
-        referenceProperty={cellReference?.path}
         referenceAccess={referenceDisplayAccess}
         booleanLabel={column.name}
-        linkLoading={cellBinding !== null &&
-          linkPreviewPending(linkPreviewKey(cellBinding.$ref, cellBinding.path))}
-        onToggleBoolean={tableCellCanWrite(row.$ref, column)
+        linkLoading={pageId !== null &&
+          linkPreviewPending(linkPreviewKey(pageId, cellSelectionKey))}
+        onToggleBoolean={canWrite
           ? (next) => {
               const targetColumn = currentColumn()
               if (!targetColumn) return
-              void saveTableCell(currentRow().$ref, targetColumn, {
-                type: 'boolean',
-                value: next,
-              })
+              saveTableCell(
+                currentRow().id,
+                targetColumn,
+                { type: 'boolean', value: next },
+                sectionId,
+              )
             }
           : undefined}
         onOpenDocument={(id, section, property) =>
@@ -274,7 +248,7 @@
         aria-label="Edit cell value"
         tabindex="-1"
         use:floatCellEditor={cellEditorMinWidth(
-          propertyEntry(tableCellEditorValue(row.$ref, column)).type,
+          propertyEntry(tableCellEditorValue(row.id, column, config)).type,
         )}
         use:focusTableCellEditorOnMount
         onfocusout={(event) => {
@@ -293,16 +267,21 @@
         onkeydown={(event) => {
           const targetColumn = currentColumn()
           if (!targetColumn) return
-          handleTableCellEditorKeydown(event, currentRow().$ref, targetColumn)
+          handleTableCellEditorKeydown(
+            event,
+            currentRow().id,
+            targetColumn,
+            sectionId,
+          )
         }}
       >
         <PropertyValueEditor
           value={pendingEdit
             ? pendingEdit.value
-            : tableCellEditorValue(row.$ref, column)}
+            : tableCellEditorValue(row.id, column, config)}
           documents={referencesState.linkOptions}
           users={pagePropertiesState.propertyUserOptions}
-          readOnly={!tableCellCanWrite(row.$ref, column)}
+          readOnly={!canWrite}
           showType={false}
           multiline
           commitInPlace
@@ -324,37 +303,23 @@
           onNavigate={(direction) => {
             const targetColumn = currentColumn()
             if (!targetColumn) return
-            focusAdjacentTableCell(currentRow().$ref, targetColumn, direction)
+            focusAdjacentTableCell(
+              currentRow().id,
+              targetColumn,
+              direction,
+              sectionId,
+            )
           }}
           onchange={(next) => {
             const targetColumn = currentColumn()
             if (!targetColumn) return
             const targetRow = currentRow()
-            const target = tableCellSaveTarget(targetRow.$ref, targetColumn)
-            if (!target) return
-            const key = tableCellKey(targetRow.$ref, targetColumn.id)
-            void tableCellSaves.save(key, next, (value) =>
-              storeTableCell(target, value),
-            )
+            const key = tableCellKey(targetRow.id, targetColumn.id)
+            void tableCellSaves.save(key, next, async (value) => {
+              saveTableCell(targetRow.id, targetColumn, value, sectionId)
+            })
           }}
         />
-        {#if hasLinkAction}
-          <button
-            type="button"
-            class="table-cell-link-action"
-            title="Change linked page or property"
-            aria-label="Change linked property"
-            onpointerdown={(event) => event.preventDefault()}
-            onclick={(event) => {
-              event.stopPropagation()
-              const targetColumn = currentColumn()
-              if (!targetColumn) return
-              openTableCellSetup(currentRow().$ref, targetColumn)
-            }}
-          >
-            <Icon name="clip" />
-          </button>
-        {/if}
       </div>
     {/if}
   </div>

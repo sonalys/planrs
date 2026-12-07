@@ -27,7 +27,6 @@ import {
 } from './access.svelte'
 import { authState, handleUnauthorized, loadInvitation } from './auth.svelte'
 import { automationsRoute, showAutomations } from './automations.svelte'
-import { cellSetupState } from './cellSetup.svelte'
 import { checklistEntriesState } from './checklistEntries.svelte'
 import { connectionState, workspace } from './connection.svelte'
 import { documentsState, pageTitle, userLabel } from './documents.svelte'
@@ -538,7 +537,6 @@ export async function selectPage(id: DocumentId): Promise<void> {
   tableCellsState.tableCellEdit = null
   tableColumnsState.tableColumnEditor = null
   tableColumnsState.tableColumnMenu = null
-  cellSetupState.tableCellSetup = null
   await connectDocument(id)
 }
 

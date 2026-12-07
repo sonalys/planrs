@@ -239,4 +239,84 @@ describe('blocks inside a block, read from the JavaScript copy', () => {
     })
     expect(pageBlockRoots(doc).blocks.get('e1')).toEqual({ id: 'e1', type: 'entry' })
   })
+
+  // FR-COLLAB-080, FR-COLLAB-081, FR-SECTION-133
+  it('reads table column and row blocks from map:fields identically to the WASM core', () => {
+    const { doc, core, coreInside, wasm } = page()
+    core((document) =>
+      document.insertPageBlock(3, JSON.stringify({ id: 'tb1', type: 'table' })),
+    )
+    core((document) =>
+      document.addBlocks(
+        JSON.stringify([
+          {
+            block: { id: 'c1', type: 'column', name: 'Task', columnType: 'string' },
+            parent: 'tb1',
+          },
+          {
+            block: { id: 'c2', type: 'column', name: 'Done', columnType: 'boolean' },
+            parent: 'tb1',
+          },
+          {
+            block: {
+              id: 'r1',
+              type: 'row',
+              c1: { type: 'string', value: 'Ship Stage 3' },
+              c2: { type: 'boolean', value: true },
+            },
+            parent: 'tb1',
+          },
+        ]),
+      ),
+    )
+
+    // Extra keys placed directly in a row record or column declared fields in
+    // the record are ignored; map:fields is the single source of truth.
+    const roots = pageBlockRoots(doc)
+    doc.transact(() => {
+      roots.blocks.set('r1', { id: 'r1', type: 'row', stray: 'ignored', c1: 'stale' })
+      roots.blocks.set('c1', { id: 'c1', type: 'column', name: 'stale', columnType: 'integer' })
+      roots.fields.set('r1|value', { type: 'string', value: 'allowed-on-row' })
+    })
+
+    const shown = shownBlocksInsideBlock(doc, 'tb1')
+    expect(shown).toEqual([
+      { id: 'c1', type: 'column', name: 'Task', columnType: 'string', parent: 'tb1' },
+      { id: 'c2', type: 'column', name: 'Done', columnType: 'boolean', parent: 'tb1' },
+      {
+        id: 'r1',
+        type: 'row',
+        c1: { type: 'string', value: 'Ship Stage 3' },
+        c2: { type: 'boolean', value: true },
+        value: { type: 'string', value: 'allowed-on-row' },
+        parent: 'tb1',
+      },
+    ])
+
+    // Syncing a clean table from WASM matches parseSnapshot().inside verbatim.
+    const fresh = page()
+    fresh.core((document) =>
+      document.insertPageBlock(3, JSON.stringify({ id: 'tb2', type: 'table' })),
+    )
+    fresh.core((document) =>
+      document.addBlocks(
+        JSON.stringify([
+          {
+            block: { id: 'c1', type: 'column', name: 'Name', columnType: 'string' },
+            parent: 'tb2',
+          },
+          {
+            block: { id: 'r1', type: 'row', c1: { type: 'string', value: 'Alpha' } },
+            parent: 'tb2',
+          },
+        ]),
+      ),
+    )
+    expect(Object.fromEntries(shownBlocksInside(fresh.doc))).toEqual(fresh.coreInside())
+    expect(shownBlocksInsideBlock(fresh.doc, 'tb2')).toEqual(
+      readBlocksInside(fresh.wasm, 'tb2'),
+    )
+    expect(readBlocksInside(wasm, 'tb1')).toHaveLength(3)
+    expect(coreInside().tb1).toHaveLength(3)
+  })
 })

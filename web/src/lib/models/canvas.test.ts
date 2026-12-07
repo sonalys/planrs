@@ -1102,7 +1102,7 @@ describe('a linked value of every property type', () => {
 })
 
 describe('block objects', () => {
-  const tableBlock = { type: 'table', table: { columns: [], rows: [] } }
+  const tableBlock = { type: 'table' }
   const block = {
     ...own,
     shape: { type: 'string', value: 'block' },

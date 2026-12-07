@@ -1362,10 +1362,12 @@ Landed 2026-12-07 (`FR-AUTO-223`–`228`):
   `List<Record>.<field>` column projection, aggregations, exact span mapping,
   formula watching, and column/aggregation completions with zero changes to
   the `<expression v="1">` XML schema (`FR-AUTO-227`–`228`).
-- **Transitional WASM surface.** `automationTableValues` remains as a
-  pass-through export during Stage A until Stage B removes the last web
-  callers (`tablesFor`/`withTables`/`keyedByColumn` in
-  `automationHandles.ts`).
+- **Retired P2b bridge.** `tablesFor`, `withTables`, and `keyedByColumn` in
+  `web/src/lib/app/automationHandles.ts`, `Automation.tables` in
+  `web/src/lib/models/automations.ts`, and the `automationTableValues` /
+  `table_values` Rust/WASM export (`src/crdt.rs`, `src/expression.rs`,
+  `web/src/lib/api/wasm.ts`) are removed; previously stored shape-2
+  automations carrying a `tables` map remain readable and ignored on load.
 
 ## Consequences
 
@@ -1480,7 +1482,12 @@ Landed 2026-12-07 (`FR-AUTO-223`–`228`):
   `Lookup::Table`, reading `source.fields` in `labels_of`);
   `crates/planrs-automation/src/dsl/service/` (`document.rs`, `check.rs`,
   `lists.rs`, `reads.rs`, `complete.rs` for `#Table.<Column>.changed` header
-  completion and `List<Record>.<field>` column projection/aggregations).
+  completion and `List<Record>.<field>` column projection/aggregations);
+  `web/src/lib/app/` (`automationValues.svelte.ts`, `automationHandles.ts`,
+  `automations.svelte.ts`, `automationRunner.ts`),
+  `web/src/lib/models/automations.ts`, and
+  `web/src/lib/components/automations/` (`expressionValues.ts`
+  `forEachListBlock`, `flow/AutomationFlowEditor.svelte`, `ValueTreePicker.svelte`).
 - To come in E4 and the flip: `crates/planrs-automation/src/model.rs`
   (stored shape 2's documents), `run.rs` (stored documents run through
   `run_generated`, their errors labelled);
