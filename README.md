@@ -264,9 +264,12 @@ logging but does not try to reach a collector.
 ## Development
 
 `make check` runs the full local gate, including the dead-code and
-specification checks. `make static` runs only its static analysis (no tests):
-every finding is fixed, and dead code removed, before a change goes to review.
-The checks are:
+specification checks. Scoped gates avoid compiling or testing an untouched
+stack: `make check-web` (`make static-web` for static analysis only) covers
+frontend-only changes (`web/` + docs/specs), and `make check-rust`
+(`make static-rust`) covers server-only Rust changes. `make static` runs the
+whole repo's static analysis (no tests): every finding is fixed, and dead code
+removed, before a change goes to review. The checks are:
 
 - WebSocket protocol: `make wire` writes the Rust and TypeScript codecs from
   `src/controller/websocket.protocol`, and `make wire-check` fails when they

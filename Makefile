@@ -28,7 +28,8 @@ endif
 
 .PHONY: help image image-push up up-build down reset logs ps \
 	spec-check install-test test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
-	web-browser-test web-storybook web-cache wire wire-check static check verify lsp-check \
+	web-browser-test web-storybook web-cache wire wire-check \
+	static-rust static-web static check-rust check-web check verify lsp-check \
 	preview preview-down preview-session plugins plugins-publish
 
 help: ## Show this help
@@ -121,7 +122,15 @@ wire-check: ## Fail when the generated WebSocket wire codecs are out of date
 	@test -d web/node_modules || (cd web && bun install --frozen-lockfile)
 	bun scripts/wire-codegen.mjs --check
 
-static: spec-check fmt-check clippy machete wire-check web-check web-lint web-cache web-deadcode ## Static analysis only (no tests): run and fix before a change goes to review
+static-rust: spec-check fmt-check clippy machete wire-check ## Static analysis for Rust-only changes (no tests)
+
+static-web: spec-check wire-check web-check web-lint web-cache web-deadcode ## Static analysis for web-only changes (no tests)
+
+static: spec-check fmt-check clippy machete wire-check web-check web-lint web-cache web-deadcode ## Static analysis for the whole repo (no tests): run and fix before a change goes to review
+
+check-rust: static-rust test ## Local merge gate for server-only Rust changes
+
+check-web: static-web web-test web-build ## Local merge gate for web-only changes
 
 check: static install-test test web-test ## Run the full CI check set
 
