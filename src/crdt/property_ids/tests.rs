@@ -1791,10 +1791,12 @@ fn formula_setting(doc: &str, property: &str) -> Value {
     })
 }
 
-// DR-0074 package E4a: an automation stored with rules reads its values
-// on the page its loader declared, never on one its nodes name: a formula
-// whose target is another page's property finds nothing here and is
-// refused, and a copy whose page is not known finds none of its own.
+// DR-0074 package E4a, P2d (FR-AUTO-222): an automation stored with rules
+// reads its values on the page its loader declared, never on one its nodes
+// name: a formula whose target is another page's property finds none of
+// this page's properties (leaving it unloaded for the device), a missing
+// property of this page is refused without leaking its generated name, and
+// a copy whose page is not known finds none of its own or another's.
 #[test]
 fn an_automation_of_rules_reads_only_the_page_its_loader_declared() {
     let mut page = device_page();
@@ -1804,8 +1806,18 @@ fn an_automation_of_rules_reads_only_the_page_its_loader_declared() {
     page.set_automation("own", &formula_setting(PAGE, &points))
         .unwrap();
     let other = "01a24223-0aeb-76e9-8b37-c011d5f64fcd";
+    let parsed_other = page
+        .parse_automation(&formula_setting(other, &points))
+        .unwrap();
+    assert!(
+        parsed_other.context.is_empty(),
+        "{:?}",
+        parsed_other.context
+    );
+    assert!(parsed_other.uses_other_documents());
+    let missing = "01a24223-0aeb-76e9-8b37-c011d5f64fff";
     let refused = page
-        .set_automation("other", &formula_setting(other, &points))
+        .set_automation("missing", &formula_setting(PAGE, missing))
         .unwrap_err()
         .to_string();
     assert!(
@@ -1817,7 +1829,15 @@ fn an_automation_of_rules_reads_only_the_page_its_loader_declared() {
         .set_automation("again", &formula_setting(PAGE, &points))
         .unwrap_err()
         .to_string();
-    assert!(unknown.contains("a missing value"), "{unknown}");
+    assert!(
+        unknown.contains("a missing value") && !unknown.contains("v_"),
+        "{unknown}"
+    );
+    let unknown_other = undeclared
+        .set_automation("other", &formula_setting(other, &points))
+        .unwrap_err()
+        .to_string();
+    assert!(unknown_other.contains("a missing value"), "{unknown_other}");
     // Once its loader declares it, the same automation is read.
     undeclared
         .declare_from_row(false, PAGE, Some("page"))

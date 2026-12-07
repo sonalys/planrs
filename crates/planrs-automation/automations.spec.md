@@ -18,7 +18,8 @@ and status endpoint (`src/controller/automations.rs`,
 `web/src/lib/models/automations.ts`, `web/src/lib/models/valueTree.ts`,
 `web/src/lib/app/automations.svelte.ts`,
 `web/src/lib/app/automationRuns.ts`, `web/src/lib/app/automationValues.svelte.ts`,
-`web/src/lib/app/automationRunner.ts`, `web/src/lib/api/automationReports.ts`,
+`web/src/lib/app/automationRunner.ts`, `web/src/lib/app/automationHandles.ts`,
+`web/src/lib/api/automationReports.ts`,
 `web/src/lib/components/automations/`, `web/src/lib/models/expressionDocument.ts`
 and `web/src/lib/editor/userMentionNode.ts` (the expression field's
 document and mention, DR-0069), and, for what the picker draws, a
@@ -1584,6 +1585,25 @@ then they stand as written.
 - **FR-AUTO-218** (DR-0074) The system shall take an
   automation's values from the value nodes of its expression documents
   and from its targets, each once however often it is named.
+- **FR-AUTO-222** (DR-0074) When a rule of an automation reads or writes a
+  property of another page (`FR-AUTO-218`), the system shall store it on
+  its own page without holding that other page, refuse it in a rule with a
+  schedule (`FR-AUTO-042`), count it toward the automation's value limit
+  (`FR-AUTO-122`), and leave its runs to the device (`FR-AUTO-044`,
+  `FR-AUTO-199`), where the device resolves that property from the other
+  page's own document when the member may read it, reports it as missing
+  once that page has been read and lacks it (`FR-AUTO-123`), and leaves
+  the automation alone without a word when the member may not read or
+  write what a run uses.
+  *Package P2d: properties of another page only (another page's blocks and
+  entries are refused as missing, as `FR-AUTO-044` holds, and headers
+  watch only the page's own values, `FR-AUTO-155`). Two rules setting the
+  same property of another page are still refused (`FR-AUTO-198`). On the
+  device, each readable other page is read once while showing or checking
+  automations (kept up to 64 pages, dropping the one read longest ago, and
+  hidden when read access is revoked) and read again as it is now when a
+  run starts, reporting a failed read during a run as a failure of that
+  run.*
 - **FR-AUTO-219** (proposed, DR-0074) When a writer pastes into an
   expression field what was copied from one, the system shall insert its
   nodes as they were copied, a value of another page still naming that
@@ -1991,9 +2011,37 @@ by their installation's alias.
   (the same table test: matching rules once, in order, one snapshot, all
   or nothing, two additions to one list, reports by rule;
   `rules_run_on_a_change_and_on_a_schedule` in `src/crdt.rs`),
-  `FR-AUTO-198` (`rules_are_refused_by_rule_and_part`), and `FR-AUTO-218`
+  `FR-AUTO-198` (`rules_are_refused_by_rule_and_part`), `FR-AUTO-218`
   (`values_and_when_are_derived_from_the_nodes_each_once`,
-  `a_tables_values_come_from_the_stored_handles_or_ask_for_a_save`). The
+  `a_tables_values_come_from_the_stored_handles_or_ask_for_a_save`), and,
+  with package P2d, `FR-AUTO-222`
+  (`other_page_properties_are_unloaded_reads_and_writes_and_checked_when_gone`
+  in `crates/planrs-automation/src/lib.rs`: unloaded other-page properties
+  read and written, `FR-AUTO-042` schedule refusal, `FR-AUTO-122` value
+  limit, `FR-AUTO-198` duplicate-write refusal, other-page blocks refused,
+  and missing properties reported once checked per `FR-AUTO-123`;
+  `an_automations_other_pages_are_listed_with_their_values` in
+  `src/expression.rs`;
+  `a_rule_reading_another_pages_value_is_left_to_the_device`,
+  `a_rule_writing_another_pages_property_is_saved_and_left_to_the_device`,
+  and `automation_handles_for_another_page_returns_only_its_properties` in
+  `src/crdt.rs`; in
+  [`automationRunner.test.ts`](../../web/src/lib/app/automationRunner.test.ts):
+  `runs a rule reading another page’s value from that page`,
+  `runs a rule writing another page’s property to that page`,
+  `leaves a rule naming an unreadable or unwritable page alone without a word`,
+  `reports a failed read of another page during a run and retries next time`,
+  `reads each page once and keeps what it found`,
+  `hides cached handles when read access is revoked and never reads unreadable pages`,
+  `caches a missing property on a loaded page, reports it on analysis, and refreshes when asked again`,
+  `retries a failed other-page read on the next explicit request`,
+  `serializes concurrent reads of the same page without duplicate fetches`,
+  and `drops the page read longest ago past the most it keeps`; and in
+  [`automationHandles.svelte.test.ts`](../../web/src/lib/app/automationHandles.svelte.test.ts):
+  `resolves reactively inside $derived without unsafe state mutation or no-op churn`,
+  `resolves sibling properties from two rules reading the same other page inside $derived`,
+  `does not enter an LRU thrashing loop when a page references more than OTHER_PAGES_KEPT pages`,
+  and `backs off failed background reads inside $derived instead of storming on re-renders`). The
   others it landed stay proposed until DR-0074's package P4 stores shape 2
   from the editor, each evidenced so far by: `FR-AUTO-150`, `FR-AUTO-152`
   (one schedule and no zone on `every` until T3), `FR-AUTO-182`, and

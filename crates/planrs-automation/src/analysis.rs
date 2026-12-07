@@ -577,7 +577,11 @@ pub(crate) fn analyze_in(
     }
     let rules = !automation.rules.is_empty();
     for (count, limit, what) in [
-        (automation.context.len(), MAX_HANDLES, "values"),
+        (
+            automation.context.len() + automation.other_page_values.len(),
+            MAX_HANDLES,
+            "values",
+        ),
         (automation.when.len(), MAX_TRIGGERS, "triggers"),
         (automation.conditions.len(), MAX_CONDITIONS, "conditions"),
         (automation.then.len(), MAX_ACTIONS, "actions"),
@@ -748,6 +752,11 @@ pub(crate) fn analyze_in(
                 }
                 analysis.reads.insert(location);
             }
+        }
+    }
+    for location in automation.other_page_values.values() {
+        if let Some(document) = &location.document {
+            analysis.documents.insert(document.clone());
         }
     }
 

@@ -1,6 +1,7 @@
 import init, {
   analyzeAutomation,
   automationColumnName,
+  automationOtherPages,
   automationTableValues,
   automationFunctions,
   automationNextRun,
@@ -100,6 +101,13 @@ export {
    */
   automationTableValues,
   automationColumnName,
+  /**
+   * DR-0074 package P2d (FR-AUTO-222): the pages other than the given one
+   * an automation's rules name properties of, each with those properties'
+   * generated names (`{ <page>: [<name>, …] }`), which the device resolves
+   * from each page's own document.
+   */
+  automationOtherPages,
   /**
    * FR-AUTO-130, FR-AUTO-134 (DR-0073): the plugins' catalog every check,
    * completion, and analysis reads, as `GET /api/plugins/catalog` gives it.

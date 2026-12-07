@@ -41,7 +41,12 @@ pub enum Lookup {
     /// only the device knows which document holds each cell, so it is
     /// read from the handles the device stored ([`Automation::tables`]).
     Table,
-    /// Nothing the documents hold (`FR-AUTO-123`), or a page not loaded.
+    /// A property of another page that this caller does not hold (the
+    /// page's own document, or a device that has not read that page yet):
+    /// read and written as a value of any type until the device reads that
+    /// page (`FR-AUTO-044`, `FR-AUTO-222`).
+    Unloaded,
+    /// Nothing the documents hold (`FR-AUTO-123`): a missing value.
     Gone,
 }
 
@@ -326,6 +331,7 @@ pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNo
     page.clone_into(&mut automation.page);
     let mut context = BTreeMap::new();
     let mut unresolved = BTreeSet::new();
+    let mut other_page_values = BTreeMap::new();
     for value in rule_values(automation) {
         let name = value_name(&value);
         let found = if is_table_value(&value) {
@@ -345,6 +351,22 @@ pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNo
                     unresolved.insert(name);
                 }
             },
+            // Another page's property this caller does not hold yet: the
+            // device reads it from that page (FR-AUTO-222). Only properties
+            // of another page are resolved there (not blocks or entries),
+            // and none when this page is not known.
+            Lookup::Unloaded => {
+                if !page.is_empty()
+                    && value.doc != page
+                    && !value.doc.is_empty()
+                    && let ValueAt::Property { property } = &value.at
+                {
+                    other_page_values.insert(
+                        name,
+                        Location::property(Some(value.doc.clone()), property.clone()),
+                    );
+                }
+            }
             Lookup::Gone => {}
         }
     }
@@ -387,6 +409,7 @@ pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNo
     automation.context = context;
     automation.when = when;
     automation.unresolved_tables = unresolved;
+    automation.other_page_values = other_page_values;
 }
 
 /// [`crate::parse`] and [`resolve`] in one.
@@ -420,12 +443,14 @@ struct Checking<'a> {
     calls: Vec<PluginUse>,
 }
 
-/// One write of a rule: where, whether it sets (rather than adds), and
-/// the action it is.
+/// One write of a rule: where, whether it sets (rather than adds), whether
+/// its target resolved to a known property name (rather than an unloaded
+/// other-page placeholder id), and the action it is.
 struct Written {
     action: usize,
     location: Location,
     sets: bool,
+    resolved: bool,
     name: String,
 }
 
@@ -459,15 +484,31 @@ impl Checking<'_> {
         }
     }
 
-    /// The single value a target names, or why it names none.
-    fn target(&self, value: &ValueNode) -> Result<(String, Slot), String> {
+    /// The single value a target names, and whether it resolved to a known
+    /// handle (rather than an unloaded other-page property, `FR-AUTO-222`),
+    /// or why it names none.
+    fn target(&self, value: &ValueNode) -> Result<(String, Slot, bool), String> {
         let name = value_name(value);
         match self.automation.context.get(&name) {
-            None => Err(format!("writes {name}, a missing value")),
+            None => match self.automation.other_page_values.get(&name) {
+                Some(location) => Ok((
+                    name,
+                    Slot {
+                        name: location.property.clone(),
+                        document: location.document.clone(),
+                        block: None,
+                        value_type: None,
+                        item_type: None,
+                        path: Vec::new(),
+                    },
+                    false,
+                )),
+                None => Err(format!("writes {name}, a missing value")),
+            },
             Some(Handle::Property { .. }) => self
                 .automation
                 .slot_at(&name)
-                .map(|slot| (name.clone(), slot))
+                .map(|slot| (name.clone(), slot, true))
                 .ok_or_else(|| format!("writes {name}, which holds no value")),
             Some(_) => Err(format!(
                 "writes {name}, which holds several values: write one of its values"
@@ -515,11 +556,17 @@ impl Checking<'_> {
                              (on … { … })",
                         ));
                     }
-                    let (name, location, ty, block_field) = match target {
+                    let (name, location, ty, block_field, resolved) = match target {
                         Target::Value(target) => match self.target(target) {
-                            Ok((name, slot)) => {
+                            Ok((name, slot, resolved)) => {
                                 let ty = slot.ty();
-                                (name, vec![slot.location()], ty, slot.is_block_field())
+                                (
+                                    name,
+                                    vec![slot.location()],
+                                    ty,
+                                    slot.is_block_field(),
+                                    resolved,
+                                )
                             }
                             Err(why) => {
                                 self.problems.push(Problem::in_rule(rule, part, why));
@@ -572,7 +619,7 @@ impl Checking<'_> {
                                 _ => Type::Any,
                             };
                             let in_page = list.is_list_in_page();
-                            (format!("{item_name}.{key}"), locations, ty, in_page)
+                            (format!("{item_name}.{key}"), locations, ty, in_page, true)
                         }
                     };
                     if append && block_field {
@@ -595,6 +642,7 @@ impl Checking<'_> {
                             action: at,
                             location,
                             sets: !append,
+                            resolved,
                             name: name.clone(),
                         });
                     }
@@ -756,9 +804,15 @@ pub(crate) fn check_rules(
             format!("reads {name}, a table's value this automation was not saved with: save the automation again"),
         ));
     }
+    let mut env = env_of(&automation.context);
+    // Another page's property this caller has not loaded is of a type not
+    // known here (FR-AUTO-222): the device that reads it checks it.
+    for name in automation.other_page_values.keys() {
+        env.entry(name.clone()).or_insert(Type::Any);
+    }
     let mut checking = Checking {
         automation,
-        env: env_of(&automation.context),
+        env,
         plugins,
         problems: Vec::new(),
         calls: Vec::new(),
@@ -849,13 +903,17 @@ pub(crate) fn check_rules(
                 ..Automation::default()
             })
             .iter()
-            .filter_map(|value| automation.context.get(&value_name(value)))
-            .any(|handle| {
-                matches!(handle, Handle::List { in_page: false, .. })
-                    || handle
-                        .slots()
-                        .iter()
-                        .any(|(_, slot)| slot.location().document.is_some())
+            .any(|value| {
+                let name = value_name(value);
+                (!automation.page.is_empty() && value.doc != automation.page)
+                    || automation.other_page_values.contains_key(&name)
+                    || automation.context.get(&name).is_some_and(|handle| {
+                        matches!(handle, Handle::List { in_page: false, .. })
+                            || handle
+                                .slots()
+                                .iter()
+                                .any(|(_, slot)| slot.location().document.is_some())
+                    })
             })
         {
             checking.problems.push(Problem::in_rule(
@@ -865,9 +923,12 @@ pub(crate) fn check_rules(
                  cells, a linked entry)",
             ));
         }
-        analysis
-            .writes
-            .extend(written.iter().map(|write| write.location.clone()));
+        analysis.writes.extend(
+            written
+                .iter()
+                .filter(|write| write.resolved)
+                .map(|write| write.location.clone()),
+        );
         writes.push(written);
     }
     // Question 3 (FR-AUTO-198): with one snapshot, a later set would
