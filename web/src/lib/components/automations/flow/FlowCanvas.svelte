@@ -8,18 +8,26 @@
   zoom/fit/tidy toolbar island.
 -->
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onDestroy, onMount, tick, untrack } from 'svelte'
   import type { PluginCatalog } from '@/lib/api/plugins'
   import { announceStatus } from '@/lib/app/notices.svelte'
+  import type {
+    AwarenessFlowPointer,
+    AwarenessFlowSelection,
+    AwarenessFlowView,
+  } from '@/lib/collab/awareness'
   import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import { type AutomationProblem, typeLabel } from '@/lib/models/automations'
   import {
+    followViewport,
     type Rect,
     revealViewport,
     stepZoom,
     toCanvasPoint,
     type Viewport,
+    viewOf,
     zoomAt,
   } from '@/lib/models/canvas'
   import {
@@ -36,7 +44,7 @@
   import FlowEdgeSvg, { type FlowEdgeRenderItem } from './FlowEdgeSvg.svelte'
   import FlowIcon, { type FlowIconName } from './FlowIcon.svelte'
   import FlowLoopContainer from './FlowLoopContainer.svelte'
-  import FlowNodeCard, { type FlowCardCategory } from './FlowNodeCard.svelte'
+  import FlowNodeCard, { type FlowCardCategory, type FlowRemoteSelector } from './FlowNodeCard.svelte'
   import FlowNodePalette, { buildPaletteOptions } from './FlowNodePalette.svelte'
 
   interface PaletteTarget {
@@ -54,6 +62,10 @@
     collisionNodeIds: ReadonlySet<string>
     selectedNodeId: string | null
     canEdit: boolean
+    /** FR-AUTO-235: remote collaborators' live pointers, selections, and followed view. */
+    remotePointers?: readonly AwarenessFlowPointer[]
+    remoteSelections?: readonly AwarenessFlowSelection[]
+    followed?: AwarenessFlowView | null
     onselect: (nodeId: string | null) => void
     onaddstep: (target: PaletteTarget, kind: AddableNodeKind) => void
     onremovenode: (nodeId: string) => void
@@ -62,6 +74,9 @@
     onremovelane: (laneIndex: number) => void
     onmovenode: (nodeId: string, pos: NodePosition) => void
     ontidy: () => void
+    onpointer?: (point: { x: number; y: number } | null) => void
+    onview?: (view: { x: number; y: number; zoom: number } | null) => void
+    onstopfollow?: () => void
   }
 
   let {
@@ -73,6 +88,9 @@
     collisionNodeIds,
     selectedNodeId,
     canEdit,
+    remotePointers = [],
+    remoteSelections = [],
+    followed = null,
     onselect,
     onaddstep,
     onremovenode,
@@ -81,6 +99,9 @@
     onremovelane,
     onmovenode,
     ontidy,
+    onpointer,
+    onview,
+    onstopfollow,
   }: Props = $props()
 
   let surface = $state<HTMLDivElement | null>(null)
@@ -111,6 +132,24 @@
 
   let hoveredNodeId = $state<string | null>(null)
   let focusedNodeId = $state<string | null>(null)
+
+  const remoteSelectorsByNode = $derived.by(() => {
+    const map = new Map<string, FlowRemoteSelector[]>()
+    for (const sel of remoteSelections) {
+      const entry: FlowRemoteSelector = {
+        clientId: sel.clientId,
+        name: sel.name,
+        color: sel.color,
+        avatar: sel.avatar,
+      }
+      for (const nodeId of sel.nodeIds) {
+        const list = map.get(nodeId)
+        if (list) list.push(entry)
+        else map.set(nodeId, [entry])
+      }
+    }
+    return map
+  })
 
   // + Add Step popover state
   let paletteOpen = $state(false)
@@ -163,7 +202,7 @@
         surfaceSize = { width: rect.width, height: rect.height }
         if (!hasInitialFit) {
           hasInitialFit = true
-          fitToView()
+          if (!followed) fitToView()
         }
       }
     }
@@ -225,18 +264,54 @@
     }
   })
 
+  // FR-AUTO-235: publish the local flow canvas viewport for teammates / Follow.
+  $effect(() => {
+    const report = onview
+    if (!report) return
+    const size = surfaceSize
+    if (size.width <= 0 || size.height <= 0) return
+    const view = viewOf(viewport, size)
+    untrack(() => report(view))
+  })
+
+  // FR-AUTO-235: mirror CanvasBlock Follow — glide to the followed collaborator's view.
+  $effect(() => {
+    const target = followed
+    if (!target) return
+    const size = surfaceSize
+    untrack(() => {
+      viewport = followViewport(target, size)
+    })
+  })
+
+  onDestroy(() => {
+    onpointer?.(null)
+    onview?.(null)
+  })
+
+  function moveView(next: Viewport): void {
+    if (followed) onstopfollow?.()
+    viewport = next
+  }
+
   export function fitToView(): void {
     viewport = revealViewport({ x: 0, y: 0, zoom: 1 }, layout.bounds, surfaceSize, 56, 36)
+  }
+
+  function handleFitClick(): void {
+    if (followed) onstopfollow?.()
+    fitToView()
   }
 
   function zoomStep(direction: 1 | -1): void {
     const center = { x: surfaceSize.width / 2, y: surfaceSize.height / 2 }
     const nextZoom = stepZoom(viewport.zoom, direction)
-    viewport = zoomAt(viewport, center, nextZoom)
+    moveView(zoomAt(viewport, center, nextZoom))
     announceStatus(`Zoom ${Math.round(viewport.zoom * 100)}%`)
   }
 
   function handleTidy(): void {
+    if (followed) onstopfollow?.()
     ontidy()
     void tick().then(() => {
       fitToView()
@@ -251,13 +326,13 @@
       const rect = surface.getBoundingClientRect()
       const screen = { x: event.clientX - rect.left, y: event.clientY - rect.top }
       const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12
-      viewport = zoomAt(viewport, screen, viewport.zoom * factor)
+      moveView(zoomAt(viewport, screen, viewport.zoom * factor))
     } else {
-      viewport = {
+      moveView({
         ...viewport,
         x: viewport.x - event.deltaX,
         y: viewport.y - event.deltaY,
-      }
+      })
     }
   }
 
@@ -296,7 +371,23 @@
     surface?.setPointerCapture?.(event.pointerId)
   }
 
+  function reportPointer(event: PointerEvent): void {
+    if (!onpointer || !surface) return
+    const rect = surface.getBoundingClientRect()
+    const point = toCanvasPoint(viewport, {
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+    })
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return
+    onpointer({ x: Math.round(point.x), y: Math.round(point.y) })
+  }
+
+  function handlePointerLeave(): void {
+    onpointer?.(null)
+  }
+
   function handlePointerMove(event: PointerEvent): void {
+    reportPointer(event)
     if (draggingNode && draggingNode.pointerId === event.pointerId) {
       const dx = event.clientX - draggingNode.startClientX
       const dy = event.clientY - draggingNode.startClientY
@@ -311,11 +402,11 @@
       const dx = event.clientX - panStart.clientX
       const dy = event.clientY - panStart.clientY
       if (!panStart.moved && Math.hypot(dx, dy) >= 4) panStart.moved = true
-      viewport = {
+      moveView({
         ...viewport,
         x: panStart.x + dx,
         y: panStart.y + dy,
-      }
+      })
     }
   }
 
@@ -440,11 +531,11 @@
       rect.x + rect.width <= br.x &&
       rect.y + rect.height <= br.y
     if (!visible) {
-      viewport = {
+      moveView({
         ...viewport,
         x: surfaceSize.width / 2 - (rect.x + rect.width / 2) * viewport.zoom,
         y: surfaceSize.height / 2 - (rect.y + rect.height / 2) * viewport.zoom,
-      }
+      })
     }
   }
 
@@ -626,7 +717,11 @@
   }
 </script>
 
-<div class="flow-canvas-shell">
+<div
+  class="flow-canvas-shell"
+  class:following={followed !== null}
+  style:--flow-follow={followed?.color}
+>
   <div
     class="flow-canvas-surface"
     class:panning
@@ -643,6 +738,7 @@
     onpointermove={handlePointerMove}
     onpointerup={handlePointerUp}
     onpointercancel={handlePointerUp}
+    onpointerleave={handlePointerLeave}
     onclick={() => {
       if (suppressCanvasClick) {
         suppressCanvasClick = false
@@ -657,6 +753,7 @@
     <div
       class="flow-world"
       style:transform={`translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`}
+      style:--flow-inverse={1 / viewport.zoom}
     >
       <FlowEdgeSvg
         edges={renderEdges}
@@ -737,6 +834,7 @@
                 {canEdit}
                 errorCount={problems.length}
                 innerCount={node.bodyNodeIds.length}
+                remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
                 {onselect}
                 onfocus={(id) => (focusedNodeId = id)}
                 ondelete={onremovenode}
@@ -771,6 +869,7 @@
                     collisionText={collisionNodeIds.has(child.id)
                       ? 'Multiple rules write this same target (FR-AUTO-198)'
                       : null}
+                    remoteSelectors={remoteSelectorsByNode.get(child.id) ?? []}
                     {onselect}
                     onfocus={(id) => (focusedNodeId = id)}
                     ondelete={onremovenode}
@@ -803,6 +902,7 @@
                 collisionText={collisionNodeIds.has(node.id)
                   ? 'Multiple rules write this same target (FR-AUTO-198)'
                   : null}
+                remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
                 {onselect}
                 onfocus={(id) => (focusedNodeId = id)}
                 ondelete={onremovenode}
@@ -857,8 +957,45 @@
           <span>{atRuleLimit ? `Add rule (${graph.lanes.length}/${MAX_RULES} limit)` : 'Add rule'}</span>
         </button>
       {/if}
+
+      {#each remotePointers as pointer (pointer.clientId)}
+        <div
+          class="flow-remote-pointer"
+          data-flow-pointer={pointer.name}
+          aria-hidden="true"
+          style:transform={`translate(${pointer.x}px, ${pointer.y}px) scale(var(--flow-inverse, 1))`}
+          style:color={pointer.color}
+        >
+          <Icon name="cursor" />
+          <span class="flow-remote-pointer-name" style:background={pointer.color}>
+            <span class="flow-remote-pointer-avatar">
+              <MemberAvatar name={pointer.name} avatarUrl={pointer.avatar} />
+            </span>
+            <span>{pointer.name}</span>
+          </span>
+        </div>
+      {/each}
     </div>
   </div>
+
+  {#if followed}
+    <!-- FR-AUTO-235: whose flow canvas view this viewer is following. -->
+    <div
+      class="flow-following-banner"
+      role="status"
+      style:background={followed.color}
+    >
+      <span>Following {followed.name}</span>
+      <button
+        type="button"
+        class="flow-following-stop"
+        aria-label={`Stop following ${followed.name}`}
+        onclick={() => onstopfollow?.()}
+      >
+        Stop following
+      </button>
+    </div>
+  {/if}
 
   <!-- Floating zoom / fit / tidy toolbar island (`toolbar` guide) -->
   <div
@@ -893,7 +1030,7 @@
         class="flow-tool-btn"
         aria-label="Fit flow to view"
         title="Fit to view"
-        onclick={fitToView}
+        onclick={handleFitClick}
       >
         <FlowIcon name="fit" size={15} />
         <span>Fit</span>

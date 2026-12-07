@@ -113,6 +113,20 @@ still compiling cleanly to planrs's existing shape-2 `rules` model
      Up & Down (`FR-AUTO-194`), click-to-insert Data Pills, live WASM
      validation badges per node, `FR-AUTO-033` read-only inspection, and
      `FR-AUTO-035` unsaved draft persistence.
+7. **Real-time collaborative flow canvas awareness (`FR-AUTO-235`).**
+   - Mirrors Canvas awareness (`FR-CANVAS-060`–`FR-CANVAS-066`) over the
+     page's ephemeral Yjs awareness channel using `flowPointer`,
+     `flowSelection`, and `flowView` keyed by `automation` ID, with strict
+     validation (finite bounded coordinates `[-100_000, 100_000]`, bounded
+     zoom `[0.05, 8]`, non-empty ≤128-byte keys free of ASCII control
+     characters, capped selection `MAX_FLOW_SELECTION = 64`), per-member
+     deduplication (`awarenessMemberKey`), 50 ms trailing-edge throttling,
+     and automation-scoped cleanup on leave/close/switch.
+   - Renders remote pointers, multi-collaborator node selection rings, a
+     presence strip in the flow top bar, and Follow / Jump-to-view (which
+     unfollows automatically on manual pan, zoom, Fit, Tidy, or teammate
+     departure), working identically for read-only viewers (`FR-AUTO-033`)
+     without mutating CRDT state.
 
 ## Consequences
 
@@ -175,6 +189,11 @@ still compiling cleanly to planrs's existing shape-2 `rules` model
 - `web/src/lib/models/flowGraph.test.ts` &
   `web/src/lib/models/flowRoundTrip.test.ts` — pure model, layout, scope,
   and real Rust WASM round-trip tests.
+- `web/src/lib/collab/awareness.ts`, `web/src/lib/app/pageDocument.svelte.ts`,
+  `web/src/lib/app/presence.svelte.ts`, `web/src/lib/collab/awareness.test.ts`,
+  and `web/src/lib/app/presence.svelte.test.ts` — ephemeral flow canvas
+  awareness (`flowPointer`, `flowSelection`, `flowView`, validation,
+  deduplication, 50 ms throttling, and lifecycle cleanup; `FR-AUTO-235`).
 - `web/src/lib/components/automations/flow/` &
   `web/src/styles/automation-flow.css` — Svelte 5 visual flow canvas, node
   cards, wires, palette, and slide-over Data Mapping Inspector
@@ -186,6 +205,6 @@ still compiling cleanly to planrs's existing shape-2 `rules` model
   `ActionNodeForm.svelte`, `FlowIcon.svelte`).
 - `web/src/lib/components/automations/flow/FlowCanvas.test.ts`,
   `AutomationFlowEditor.test.ts`,
-  `AutomationFlowEditor.usability.test.ts` (25 end-to-end adversarial
-  real-WASM usability scenarios), and `AutomationsPage.test.ts` — UI,
+  `AutomationFlowEditor.usability.test.ts` (30 end-to-end adversarial
+  real-WASM usability & flow awareness scenarios), and `AutomationsPage.test.ts` — UI,
   keyboard, read-only, drag `ui` persistence, and integration evidence.

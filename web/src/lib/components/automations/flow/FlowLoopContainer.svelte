@@ -6,7 +6,9 @@
 -->
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
+  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import FlowIcon from './FlowIcon.svelte'
+  import type { FlowRemoteSelector } from './FlowNodeCard.svelte'
 
   interface Props {
     id: string
@@ -23,6 +25,7 @@
     canEdit: boolean
     errorCount?: number
     innerCount: number
+    remoteSelectors?: readonly FlowRemoteSelector[]
     onselect: (id: string) => void
     onfocus?: (id: string) => void
     ondelete?: (id: string) => void
@@ -47,6 +50,7 @@
     canEdit,
     errorCount = 0,
     innerCount,
+    remoteSelectors = [],
     onselect,
     onfocus,
     ondelete,
@@ -57,7 +61,7 @@
   }: Props = $props()
 
   const accessibleName = $derived(
-    `For each loop: ${title}. ${summary}${readOnlyItems ? '. Loop items are read-only' : ''}${errorCount > 0 ? `. ${errorCount} issues` : ''}`,
+    `For each loop: ${title}. ${summary}${readOnlyItems ? '. Loop items are read-only' : ''}${errorCount > 0 ? `. ${errorCount} issues` : ''}${remoteSelectors.length > 0 ? `. Selected by ${remoteSelectors.map((s) => s.name).join(', ')}` : ''}`,
   )
 
   function handleKeyDown(event: KeyboardEvent): void {
@@ -87,6 +91,7 @@
   class="flow-loop-container"
   class:selected
   class:has-error={errorCount > 0}
+  class:remote-selected={remoteSelectors.length > 0}
   data-node-id={id}
   data-category="loop"
   role="gridcell"
@@ -107,6 +112,31 @@
   onkeydown={handleKeyDown}
   onkeyup={handleKeyUp}
 >
+  {#if remoteSelectors.length > 0}
+    {#each remoteSelectors as selector, ring (selector.clientId)}
+      <span
+        class="flow-remote-ring"
+        aria-hidden="true"
+        style:--person={selector.color}
+        style:--ring={ring}
+      ></span>
+    {/each}
+    <div class="flow-remote-selectors" aria-hidden="true">
+      {#each remoteSelectors as selector (selector.clientId)}
+        <span
+          class="flow-remote-selector-chip"
+          data-flow-remote-selection={selector.name}
+          style:background={selector.color}
+        >
+          <span class="flow-remote-pointer-avatar">
+            <MemberAvatar name={selector.name} avatarUrl={selector.avatar} />
+          </span>
+          <span>{selector.name}</span>
+        </span>
+      {/each}
+    </div>
+  {/if}
+
   <span class="flow-port flow-port-in" style:--node-accent="var(--flow-cat-loop)" aria-hidden="true"></span>
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->

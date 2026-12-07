@@ -1664,6 +1664,20 @@ then they stand as written.
   click-to-insert data pills, live per-node validation badges, read-only
   inspection per `FR-AUTO-033`, unsaved draft retention per `FR-AUTO-035`,
   and light, dark, forced-colors, and reduced-motion styling).
+- **FR-AUTO-235** (DR-0076) While a member views or edits an automation on
+  the flow canvas, the system shall publish their flow pointer in flow
+  coordinates (cleared on leave), selected node ids, and viewport centre
+  and zoom keyed by automation id over the page's ephemeral awareness
+  channel (`FR-PRESENCE-001`, mirroring `FR-CANVAS-060`–`FR-CANVAS-066`),
+  validate and deduplicate remote payloads per collaborator while ignoring
+  malformed, non-finite, out-of-range, or control-character payloads, draw
+  remote collaborator pointers and multi-collaborator node selection rings
+  with member name chips alongside any validation badges, show teammates
+  viewing the automation with follow/jump-to-view controls that stop
+  following on manual pan, zoom, Fit, Tidy, or teammate departure, and
+  clear local flow awareness when leaving, closing, or switching
+  automations (including for read-only viewers per `FR-AUTO-033` without
+  mutating the automation).
 
 ### Plugins (DR-0073, proof of concept)
 
@@ -2300,7 +2314,7 @@ by their installation's alias.
   (the field's ProseMirror JSON to the document and back, through a
   Tiptap editor, with the positions the Rust spike computes), which E3
   deletes.
-- `FR-AUTO-229`–`FR-AUTO-234` (DR-0076) — `rules_ui_layout_is_bounded_and_ignored_by_check_and_run`
+- `FR-AUTO-229`–`FR-AUTO-235` (DR-0076) — `rules_ui_layout_is_bounded_and_ignored_by_check_and_run`
   and `rules_call_action_checks_plugin_command_and_binds_answer`
   in `crates/planrs-automation/src/lib.rs` (bounded `ui` validation,
   unknown subfield refused as `Newer`, out-of-bounds/empty/overlong/excess
@@ -2322,14 +2336,17 @@ by their installation's alias.
   `web/src/lib/components/automations/flow/FlowCanvas.test.ts` (palette
   context filtering, `removed()` read-only loop badge, roving-tabindex
   spatial arrow navigation, Move Rule Up/Down, Zoom/Tidy toolbar, node drag
-  `ui` persistence);
+  `ui` persistence, and `FR-AUTO-235` remote pointers, selection rings,
+  local pointer/view publishing, and unfollow on manual pan/zoom/arrow
+  navigation);
   `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
   (WASM-checked save, Data Pill click-to-insert into `TemplatePillInput`,
   If/Else value, collapsible Rhai & Diagnostics drawer, Tidy clearing `ui`,
   failed Save validation summary, Formula to Rules conversion, `FR-AUTO-033`
-  read-only mode, Stage 3 Column Aggregate + scheduled Plugin Call);
+  read-only mode, Stage 3 Column Aggregate + scheduled Plugin Call, and
+  `FR-AUTO-235` presence strip, Follow/Stop following, and cleanup);
   `web/src/lib/components/automations/flow/AutomationFlowEditor.usability.test.ts`
-  (25 end-to-end real-DOM + real-WASM adversarial usability scenarios
+  (30 end-to-end real-DOM + real-WASM adversarial usability scenarios
   covering type-mismatch guardrails, accessible `.incompatible` Data Pills,
   bound ref compatibility & target-switch literal reconciliation,
   `FR-AUTO-162`–`168` out-of-scope change functions, `FR-AUTO-169`
@@ -2344,9 +2361,16 @@ by their installation's alias.
   `edited()` with `old()` + `If / Else` + `Append`, live Formula auto-watch
   updates & conversion, pointer drag keeping Inspector open + `ui` clamping
   + Tidy, keyboard-only navigation + narrow viewport dialog + `FR-AUTO-033`
-  read-only immutability, and upstream Transform deletion);
+  read-only immutability, upstream Transform deletion, and `FR-AUTO-235`
+  adversarial awareness scenarios `3a`–`3e`: malformed/hostile payloads,
+  multi-collaborator node selection with error badges, switch/close/departure
+  cleanup, Follow/unfollow on manual gestures, and read-only awareness);
   `web/src/lib/components/automations/AutomationsPage.test.ts`
-  (`.automations-page.flow-open` mounting `AutomationFlowEditor`).
+  (`.automations-page.flow-open` mounting `AutomationFlowEditor`);
+  `web/src/lib/collab/awareness.test.ts` and
+  `web/src/lib/app/presence.svelte.test.ts` (`FR-AUTO-235` flow pointer,
+  selection, and viewport awareness validation, deduplication, throttling,
+  and automation-scoped cleanup).
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration

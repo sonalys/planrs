@@ -15,7 +15,19 @@
   import { pageExpressionValues } from '@/lib/app/automationValues.svelte'
   import { announceStatus } from '@/lib/app/notices.svelte'
   import { pluginCatalogState, refreshPluginCatalog } from '@/lib/app/pluginCatalog.svelte'
+  import {
+    clearFlowAwareness,
+    clearFlowPointer,
+    presenceState,
+    publishFlowPointer,
+    publishFlowSelection,
+    publishFlowView,
+  } from '@/lib/app/presence.svelte'
+  import { awarenessMemberKey } from '@/lib/collab/awareness'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import PresenceAvatars, {
+    type PresenceUser,
+  } from '@/lib/components/common/PresenceAvatars.svelte'
   import {
     type AutomationProblem,
     type AutomationReport,
@@ -124,6 +136,54 @@
   let savedProblems = $state<AutomationProblem[]>([])
   let diagnosticsOpen = $state(false)
   let expanded = $state(false)
+  // FR-AUTO-235: collaborator member key (`awarenessMemberKey`) currently being followed.
+  let following = $state<string | null>(null)
+
+  const automationId = $derived(draft.id)
+  const remotePointers = $derived(presenceState.flowPointers[automationId] ?? [])
+  const remoteSelections = $derived(presenceState.flowSelections[automationId] ?? [])
+  const remoteViews = $derived(presenceState.flowViews[automationId] ?? [])
+
+  function memberKey(entry: {
+    clientId: number
+    name: string
+    id?: PresenceUser['id']
+  }): string {
+    return awarenessMemberKey(entry) || `client:${entry.clientId}`
+  }
+
+  const collaborators = $derived.by<PresenceUser[]>(() => {
+    const byKey = new Map<string, PresenceUser>()
+    const add = (entry: {
+      clientId: number
+      name: string
+      color: string
+      id?: PresenceUser['id']
+      avatar?: string
+    }): void => {
+      const key = memberKey(entry)
+      if (byKey.has(key)) return
+      byKey.set(key, {
+        clientId: entry.clientId,
+        name: entry.name,
+        color: entry.color,
+        id: entry.id,
+        avatar: entry.avatar,
+      })
+    }
+    for (const v of remoteViews) add(v)
+    for (const s of remoteSelections) add(s)
+    for (const p of remotePointers) add(p)
+    return [...byKey.values()].sort(
+      (a, b) => a.name.localeCompare(b.name) || a.clientId - b.clientId,
+    )
+  })
+
+  const followed = $derived(
+    following === null
+      ? null
+      : (remoteViews.find((v) => memberKey(v) === following) ?? null),
+  )
 
   let summary = $state<HTMLElement | null>(null)
   let nameInput = $state<HTMLInputElement | null>(null)
@@ -223,6 +283,34 @@
     const trig = graph.nodes[lane.triggerNodeId]
     const on = trig?.kind === 'trigger' ? compileHeaderToXml(trig.events) : ''
     return { on, page, now }
+  })
+
+  // FR-AUTO-235: clear local awareness & reset follow when leaving or switching automations.
+  $effect(() => {
+    const id = automationId
+    untrack(() => {
+      following = null
+    })
+    return () => {
+      clearFlowAwareness(id)
+    }
+  })
+
+  // FR-AUTO-235: stop following if the followed collaborator leaves this automation.
+  $effect(() => {
+    if (following === null) return
+    if (!followed) {
+      untrack(() => {
+        following = null
+      })
+    }
+  })
+
+  // FR-AUTO-235: publish currently selected flow node so teammates see selection rings.
+  $effect(() => {
+    const id = automationId
+    const ids = selectedNodeId ? [selectedNodeId] : []
+    untrack(() => publishFlowSelection(id, ids))
   })
 
   // FR-AUTO-035: persist every draft mutation (including dragged `ui` coordinates) while unsaved.
@@ -364,11 +452,48 @@
 
   function handleTidy(): void {
     if (!canEdit) return
+    handleStopFollowing()
     graph = tidyFlowLayout(graph)
     void tick().then(() => {
       canvasRef?.fitToView()
       announceStatus('Flow layout tidied')
     })
+  }
+
+  function handlePickCollaborator(person: PresenceUser): void {
+    const key = memberKey(person)
+    if (following === key) {
+      following = null
+      announceStatus(`Stopped following ${person.name}`)
+      return
+    }
+    if (!remoteViews.some((v) => memberKey(v) === key)) return
+    following = key
+    announceStatus(`Following ${person.name}`)
+  }
+
+  function handleStopFollowing(): void {
+    if (following === null) return
+    const name = followed?.name
+    following = null
+    if (name) announceStatus(`Stopped following ${name}`)
+  }
+
+  function handleCanvasPointer(point: { x: number; y: number } | null): void {
+    if (point === null) clearFlowPointer(automationId)
+    else publishFlowPointer(automationId, point)
+  }
+
+  function handleBack(): void {
+    following = null
+    clearFlowAwareness(automationId)
+    ;(onlist ?? oncancel)()
+  }
+
+  function handleCancel(): void {
+    following = null
+    clearFlowAwareness(automationId)
+    oncancel()
   }
 
   function handleConvertFormula(): void {
@@ -435,7 +560,7 @@
         class="settings-back"
         aria-label="Back to the automations"
         title="Back to the automations"
-        onclick={onlist ?? oncancel}
+        onclick={handleBack}
       >
         <Icon name="arrow-left" />
         <span>Back</span>
@@ -504,6 +629,24 @@
     </div>
 
     <div class="flow-topbar-right">
+      {#if collaborators.length > 0}
+        <div class="flow-presence">
+          <PresenceAvatars
+            users={collaborators}
+            onpick={handlePickCollaborator}
+            picked={collaborators.find((p) => memberKey(p) === following)?.clientId ?? null}
+            pickLabel={(user, isPicked) => {
+              if (isPicked) return `Stop following ${user.name}`
+              const key = memberKey(user)
+              const hasView = remoteViews.some((v) => memberKey(v) === key)
+              return hasView
+                ? `Follow ${user.name}`
+                : `${user.name} is viewing this automation`
+            }}
+          />
+        </div>
+      {/if}
+
       {#if canEdit}
         <button
           type="button"
@@ -528,7 +671,7 @@
         <Icon name={expanded ? 'collapse' : 'expand'} size={13} />
       </button>
 
-      <button type="button" class="secondary small" onclick={oncancel}>
+      <button type="button" class="secondary small" onclick={handleCancel}>
         {canEdit ? 'Cancel' : 'Back to the list'}
       </button>
 
@@ -593,6 +736,9 @@
       {collisionNodeIds}
       {selectedNodeId}
       {canEdit}
+      {remotePointers}
+      {remoteSelections}
+      {followed}
       onselect={(id) => (selectedNodeId = id)}
       onaddstep={handleAddStep}
       onremovenode={handleRemoveNode}
@@ -601,6 +747,9 @@
       onremovelane={handleRemoveLane}
       onmovenode={handleMoveNodePosition}
       ontidy={handleTidy}
+      onpointer={handleCanvasPointer}
+      onview={(view) => publishFlowView(automationId, view)}
+      onstopfollow={handleStopFollowing}
     />
 
     <FlowInspector

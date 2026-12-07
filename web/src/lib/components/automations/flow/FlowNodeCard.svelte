@@ -7,7 +7,15 @@
 -->
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
+  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import FlowIcon, { type FlowIconName } from './FlowIcon.svelte'
+
+  export interface FlowRemoteSelector {
+    clientId: number
+    name: string
+    color: string
+    avatar?: string
+  }
 
   export type FlowCardCategory =
     | 'trigger'
@@ -40,6 +48,7 @@
     errorCount?: number
     warningText?: string | null
     collisionText?: string | null
+    remoteSelectors?: readonly FlowRemoteSelector[]
     onselect: (id: string) => void
     onfocus?: (id: string) => void
     ondelete?: (id: string) => void
@@ -70,6 +79,7 @@
     errorCount = 0,
     warningText = null,
     collisionText = null,
+    remoteSelectors = [],
     onselect,
     onfocus,
     ondelete,
@@ -84,6 +94,9 @@
     if (errorCount > 0) parts.push(errorCount === 1 ? '1 error' : `${errorCount} errors`)
     if (collisionText) parts.push(collisionText)
     else if (warningText) parts.push(warningText)
+    if (remoteSelectors.length > 0) {
+      parts.push(`Selected by ${remoteSelectors.map((s) => s.name).join(', ')}`)
+    }
     return parts.join('. ')
   })
 
@@ -115,6 +128,7 @@
   class:selected
   class:has-error={errorCount > 0}
   class:collision={Boolean(collisionText)}
+  class:remote-selected={remoteSelectors.length > 0}
   data-node-id={id}
   data-category={category}
   role="gridcell"
@@ -135,6 +149,31 @@
   onkeydown={handleKeyDown}
   onkeyup={handleKeyUp}
 >
+  {#if remoteSelectors.length > 0}
+    {#each remoteSelectors as selector, ring (selector.clientId)}
+      <span
+        class="flow-remote-ring"
+        aria-hidden="true"
+        style:--person={selector.color}
+        style:--ring={ring}
+      ></span>
+    {/each}
+    <div class="flow-remote-selectors" aria-hidden="true">
+      {#each remoteSelectors as selector (selector.clientId)}
+        <span
+          class="flow-remote-selector-chip"
+          data-flow-remote-selection={selector.name}
+          style:background={selector.color}
+        >
+          <span class="flow-remote-pointer-avatar">
+            <MemberAvatar name={selector.name} avatarUrl={selector.avatar} />
+          </span>
+          <span>{selector.name}</span>
+        </span>
+      {/each}
+    </div>
+  {/if}
+
   {#if hasInPort}
     <span class="flow-port flow-port-in" aria-hidden="true"></span>
   {/if}

@@ -7,6 +7,10 @@ import {
   awarenessChangePlan,
   CANVAS_SELECTION_FIELD,
   CANVAS_VIEW_FIELD,
+  FLOW_POINTER_FIELD,
+  FLOW_SELECTION_FIELD,
+  FLOW_VIEW_FIELD,
+  MAX_FLOW_SELECTION,
   POINTER_FIELD,
   SELECTION_FIELD,
   awarenessFocusKey,
@@ -496,6 +500,151 @@ describe('collectAwarenessPresence', () => {
     expect(result.users).toHaveLength(4)
     expect(result.focused).toEqual({})
     expect(result.selections).toEqual({})
+  })
+
+  // FR-AUTO-235
+  it('groups flow pointers, selections, and views by automation, dedupes per member, and rejects hostile payloads', () => {
+    const cara = userId('0190a000-0000-7000-8000-000000000403')
+    const dan = userId('0190a000-0000-7000-8000-000000000404')
+    const manyNodes = Array.from(
+      { length: MAX_FLOW_SELECTION + 15 },
+      (_, i) => `r0:act:${i}`,
+    )
+
+    const result = collectAwarenessPresence(
+      [
+        // Alice has two tabs: client 2 is newer and wins for pointer, selection, and view
+        [
+          1,
+          state('Alice', alice, {
+            [FLOW_POINTER_FIELD]: { automation: 'auto-1', x: 10, y: 20 },
+            [FLOW_SELECTION_FIELD]: {
+              automation: 'auto-1',
+              nodeIds: ['r0:trigger'],
+            },
+            [FLOW_VIEW_FIELD]: { automation: 'auto-1', x: 100, y: 50, zoom: 1 },
+          }),
+        ],
+        [
+          2,
+          state('Alice', alice, {
+            [FLOW_POINTER_FIELD]: { automation: 'auto-2', x: 300, y: -40 },
+            [FLOW_SELECTION_FIELD]: {
+              automation: 'auto-2',
+              nodeIds: ['r0:act:0', 'r0:act:0', 'r0:cond:0'],
+            },
+            [FLOW_VIEW_FIELD]: {
+              automation: 'auto-2',
+              x: 420,
+              y: 180,
+              zoom: 1.5,
+            },
+          }),
+        ],
+        // Bob is valid on auto-2 with capped selection list & canvas awareness untouched
+        [
+          3,
+          state('Bob', bob, {
+            [POINTER_FIELD]: { block: 'canvas-1', x: 5, y: 6 },
+            [FLOW_POINTER_FIELD]: { automation: 'auto-2', x: 50, y: 60 },
+            [FLOW_SELECTION_FIELD]: {
+              automation: 'auto-2',
+              nodeIds: manyNodes,
+            },
+            [FLOW_VIEW_FIELD]: {
+              automation: 'auto-2',
+              x: 200,
+              y: 100,
+              zoom: 0.75,
+            },
+          }),
+        ],
+        // Cara sends hostile/invalid payloads: NaN, Infinity, out-of-range, zoom <= 0, NUL, control chars, >128 chars
+        [
+          4,
+          state('Cara', cara, {
+            [FLOW_POINTER_FIELD]: {
+              automation: 'auto-2',
+              x: Number.NaN,
+              y: 10,
+            },
+            [FLOW_SELECTION_FIELD]: {
+              automation: 'auto-2\u0000bad',
+              nodeIds: ['r0:trigger'],
+            },
+            [FLOW_VIEW_FIELD]: { automation: 'auto-2', x: 10, y: 20, zoom: 0 },
+          }),
+        ],
+        [
+          5,
+          state('Dan', dan, {
+            [FLOW_POINTER_FIELD]: {
+              automation: 'auto-2',
+              x: 250_000,
+              y: 10,
+            },
+            [FLOW_SELECTION_FIELD]: {
+              automation: 'auto-2',
+              nodeIds: ['', '   ', 'bad\nkey', 'x'.repeat(129)],
+            },
+            [FLOW_VIEW_FIELD]: {
+              automation: 'auto-2',
+              x: 10,
+              y: 20,
+              zoom: 25,
+            },
+          }),
+        ],
+        // Local client (99) is always skipped
+        [
+          99,
+          state('Me', alice, {
+            [FLOW_POINTER_FIELD]: { automation: 'auto-2', x: 1, y: 2 },
+            [FLOW_SELECTION_FIELD]: {
+              automation: 'auto-2',
+              nodeIds: ['r0:trigger'],
+            },
+            [FLOW_VIEW_FIELD]: { automation: 'auto-2', x: 1, y: 2, zoom: 1 },
+          }),
+        ],
+      ],
+      99,
+      (clientId) => clientId * 10,
+    )
+
+    // Canvas pointer stays intact and isolated from flow awareness
+    expect(result.pointers['canvas-1']).toHaveLength(1)
+
+    // Alice's older tab on auto-1 is replaced by her newer tab on auto-2
+    expect(result.flowPointers['auto-1']).toBeUndefined()
+    expect(result.flowSelections['auto-1']).toBeUndefined()
+    expect(result.flowViews['auto-1']).toBeUndefined()
+
+    expect(result.flowPointers['auto-2']).toHaveLength(2)
+    expect(
+      result.flowPointers['auto-2']?.map((p) => [p.name, p.x, p.y]),
+    ).toEqual([
+      ['Alice', 300, -40],
+      ['Bob', 50, 60],
+    ])
+
+    expect(result.flowSelections['auto-2']).toHaveLength(2)
+    const aliceSel = result.flowSelections['auto-2']?.find(
+      (s) => s.name === 'Alice',
+    )
+    const bobSel = result.flowSelections['auto-2']?.find(
+      (s) => s.name === 'Bob',
+    )
+    expect(aliceSel?.nodeIds).toEqual(['r0:act:0', 'r0:cond:0'])
+    expect(bobSel?.nodeIds).toHaveLength(MAX_FLOW_SELECTION)
+
+    expect(result.flowViews['auto-2']).toHaveLength(2)
+    expect(
+      result.flowViews['auto-2']?.map((v) => [v.name, v.x, v.y, v.zoom]),
+    ).toEqual([
+      ['Alice', 420, 180, 1.5],
+      ['Bob', 200, 100, 0.75],
+    ])
   })
 })
 

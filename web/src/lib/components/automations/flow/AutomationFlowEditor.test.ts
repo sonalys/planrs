@@ -110,8 +110,16 @@ vi.mock('@/lib/app/automationValues.svelte', async (importOriginal) => {
 })
 
 import { analyzeAutomation, initWasm } from '@/lib/api/wasm'
+import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
 import { pluginCatalogState } from '@/lib/app/pluginCatalog.svelte'
+import { presenceState } from '@/lib/app/presence.svelte'
+import {
+  FLOW_POINTER_FIELD,
+  FLOW_SELECTION_FIELD,
+  FLOW_VIEW_FIELD,
+} from '@/lib/collab/awareness'
 import type { AutomationReport, DslType } from '@/lib/models/automations'
+import type { UserId } from '@/lib/models/ids'
 import {
   automationFromRulesDraft,
   newRulesDraft,
@@ -673,5 +681,240 @@ describe('AutomationFlowEditor', () => {
     expect(within(dateInspector).getByLabelText('Format layout')).toHaveValue(
       '2006-01-02',
     )
+  })
+
+  // FR-AUTO-235: Canvas-style awareness — local publishing, remote pointers/selections,
+  // presence strip + Follow/Jump-to-view + auto-unfollow + cleanup on leave & read-only.
+  it('publishes local flow awareness, displays collaborators, follows views, and cleans up on leave', async () => {
+    const localState: Record<string, unknown> = {}
+    const fakeAwareness = {
+      getLocalState: () => localState,
+      setLocalStateField: (field: string, value: unknown) => {
+        if (value === null) delete localState[field]
+        else localState[field] = value
+      },
+    }
+    const prevAwareness = pageDocumentState.collabAwareness
+    pageDocumentState.collabAwareness =
+      fakeAwareness as typeof pageDocumentState.collabAwareness
+    presenceState.flowPointers = {}
+    presenceState.flowSelections = {}
+    presenceState.flowViews = {}
+
+    try {
+      const draft: RulesDraft = {
+        id: 'flow-aware',
+        name: 'Team flow',
+        enabled: true,
+        rules: [
+          {
+            on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+            if: [],
+            actions: [
+              {
+                kind: 'set',
+                target: { doc: DOC, property: SUMMARY_PROP },
+                value: '<expression v="1">"Done"</expression>',
+              },
+            ],
+          },
+        ],
+      }
+
+      presenceState.flowPointers = {
+        'flow-aware': [
+          {
+            clientId: 201,
+            name: 'Alice',
+            color: '#1971c2',
+            x: 180,
+            y: 95,
+          },
+        ],
+      }
+      presenceState.flowSelections = {
+        'flow-aware': [
+          {
+            clientId: 201,
+            name: 'Alice',
+            color: '#1971c2',
+            nodeIds: ['r0:act:0'],
+          },
+        ],
+      }
+      presenceState.flowViews = {
+        'flow-aware': [
+          {
+            clientId: 201,
+            name: 'Alice',
+            color: '#1971c2',
+            x: 400,
+            y: 220,
+            zoom: 1.5,
+          },
+        ],
+      }
+
+      const onchange = vi.fn((_edited: RulesDraft) => {})
+      const { container, unmount } = render(AutomationFlowEditor, {
+        props: {
+          draft,
+          page: DOC,
+          pageTitle: 'Launch',
+          canEdit: false,
+          analyze: analyzeDraft,
+          context: contextFor,
+          onsave: vi.fn(() => true),
+          onchange,
+          oncancel: vi.fn(),
+        },
+      })
+
+      // Local selection & view are published immediately even in read-only mode (without mutating draft)
+      expect(localState[FLOW_SELECTION_FIELD]).toEqual({
+        automation: 'flow-aware',
+        nodeIds: ['r0:trigger'],
+      })
+      expect(localState[FLOW_VIEW_FIELD]).toMatchObject({
+        automation: 'flow-aware',
+      })
+      expect(onchange).not.toHaveBeenCalled()
+
+      // Remote pointer & selection appear on the canvas
+      expect(
+        container.querySelector('[data-flow-pointer="Alice"]'),
+      ).toBeInTheDocument()
+      const actNode = container.querySelector<HTMLElement>(
+        '[data-node-id="r0:act:0"]',
+      )
+      expect(actNode).toHaveClass('remote-selected')
+      expect(
+        actNode?.querySelector('[data-flow-remote-selection="Alice"]'),
+      ).toBeInTheDocument()
+
+      // Clicking a node updates local flowSelection
+      if (!actNode) throw new Error('expected r0:act:0')
+      await fireEvent.click(actNode)
+      expect(localState[FLOW_SELECTION_FIELD]).toEqual({
+        automation: 'flow-aware',
+        nodeIds: ['r0:act:0'],
+      })
+
+      // Pointer move publishes flowPointer, pointer leave clears it
+      const surface = screen.getByRole('grid', {
+        name: 'Automation flow canvas',
+      })
+      await fireEvent.pointerMove(surface, { clientX: 200, clientY: 140 })
+      expect(localState[FLOW_POINTER_FIELD]).toMatchObject({
+        automation: 'flow-aware',
+      })
+      await fireEvent.pointerLeave(surface)
+      expect(localState[FLOW_POINTER_FIELD]).toBeUndefined()
+
+      // Clicking Alice's avatar starts following & jumps viewport to her view (zoom 1.5 -> 150%)
+      await fireEvent.click(
+        screen.getByRole('button', { name: 'Follow Alice' }),
+      )
+      expect(screen.getByRole('status')).toHaveTextContent('Following Alice')
+      expect(
+        within(
+          screen.getByRole('toolbar', { name: 'Canvas controls' }),
+        ).getByText('150%'),
+      ).toBeInTheDocument()
+
+      // Collaborator zooming updates followed viewer synchronously
+      presenceState.flowViews = {
+        'flow-aware': [
+          {
+            clientId: 201,
+            name: 'Alice',
+            color: '#1971c2',
+            x: 500,
+            y: 300,
+            zoom: 0.75,
+          },
+        ],
+      }
+      await vi.waitFor(() => {
+        expect(
+          within(
+            screen.getByRole('toolbar', { name: 'Canvas controls' }),
+          ).getByText('75%'),
+        ).toBeInTheDocument()
+      })
+
+      // Manual pan/zoom cancels Follow automatically
+      await fireEvent.wheel(surface, { deltaX: 30, deltaY: 0 })
+      expect(screen.queryByText('Following Alice')).toBeNull()
+
+      // Re-follow Alice, then Alice leaves -> Follow clears automatically
+      await fireEvent.click(
+        screen.getByRole('button', { name: 'Follow Alice' }),
+      )
+      expect(screen.getByRole('status')).toHaveTextContent('Following Alice')
+      presenceState.flowViews = {}
+      await vi.waitFor(() => {
+        expect(screen.queryByText('Following Alice')).toBeNull()
+      })
+
+      // Two collaborators with the same display name and distinct user IDs both appear
+      // and can be followed independently via awarenessMemberKey (FR-AUTO-235).
+      presenceState.flowViews = {
+        'flow-aware': [
+          {
+            clientId: 301,
+            id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' as UserId,
+            name: 'Alex',
+            color: '#1971c2',
+            x: 100,
+            y: 100,
+            zoom: 1.2,
+          },
+          {
+            clientId: 302,
+            id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' as UserId,
+            name: 'Alex',
+            color: '#2f9e44',
+            x: 800,
+            y: 400,
+            zoom: 0.8,
+          },
+        ],
+      }
+      await vi.waitFor(() => {
+        expect(
+          screen.getAllByRole('button', { name: 'Follow Alex' }),
+        ).toHaveLength(2)
+      })
+      const alexButtons = screen.getAllByRole('button', { name: 'Follow Alex' })
+      await fireEvent.click(alexButtons[1])
+      expect(
+        within(
+          screen.getByRole('toolbar', { name: 'Canvas controls' }),
+        ).getByText('80%'),
+      ).toBeInTheDocument()
+      const presenceStrip =
+        container.querySelector<HTMLElement>('.flow-presence')
+      if (!presenceStrip) throw new Error('expected .flow-presence')
+      expect(
+        within(presenceStrip).getByRole('button', {
+          name: 'Stop following Alex',
+        }),
+      ).toHaveAttribute('aria-pressed', 'true')
+      expect(
+        within(presenceStrip).getByRole('button', { name: 'Follow Alex' }),
+      ).toHaveAttribute('aria-pressed', 'false')
+
+      // Unmounting clears all 3 local flow awareness fields
+      unmount()
+      expect(localState[FLOW_POINTER_FIELD]).toBeUndefined()
+      expect(localState[FLOW_SELECTION_FIELD]).toBeUndefined()
+      expect(localState[FLOW_VIEW_FIELD]).toBeUndefined()
+    } finally {
+      presenceState.flowPointers = {}
+      presenceState.flowSelections = {}
+      presenceState.flowViews = {}
+      pageDocumentState.collabAwareness = prevAwareness
+    }
   })
 })

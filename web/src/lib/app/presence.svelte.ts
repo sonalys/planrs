@@ -1,6 +1,13 @@
 import {
+  type AwarenessFlowPointer,
+  type AwarenessFlowSelection,
+  type AwarenessFlowView,
   type AwarenessSelectionReport,
   CELL_FOCUS_FIELD,
+  FLOW_POINTER_FIELD,
+  FLOW_SELECTION_FIELD,
+  FLOW_VIEW_FIELD,
+  MAX_FLOW_SELECTION,
   SELECTION_FIELD,
 } from '@/lib/collab/awareness'
 import { caretPublishingAllowed } from '@/lib/collab/caretActivation'
@@ -45,9 +52,319 @@ class PresenceState {
   collabSelectionSignature = ''
   collabSelectionFrame = 0
   pointerSelectAllContainer: HTMLElement | null = null
+
+  /** FR-AUTO-235: remote flow pointers grouped by automation id (reactive via `pageDocumentState`). */
+  get flowPointers(): Record<string, AwarenessFlowPointer[]> {
+    return pageDocumentState.remoteFlowPointers
+  }
+  set flowPointers(next: Record<string, AwarenessFlowPointer[]>) {
+    pageDocumentState.remoteFlowPointers = next
+  }
+
+  /** FR-AUTO-235: remote flow node selections grouped by automation id (reactive via `pageDocumentState`). */
+  get flowSelections(): Record<string, AwarenessFlowSelection[]> {
+    return pageDocumentState.remoteFlowSelections
+  }
+  set flowSelections(next: Record<string, AwarenessFlowSelection[]>) {
+    pageDocumentState.remoteFlowSelections = next
+  }
+
+  /** FR-AUTO-235: remote flow viewports grouped by automation id (reactive via `pageDocumentState`). */
+  get flowViews(): Record<string, AwarenessFlowView[]> {
+    return pageDocumentState.remoteFlowViews
+  }
+  set flowViews(next: Record<string, AwarenessFlowView[]>) {
+    pageDocumentState.remoteFlowViews = next
+  }
 }
 
 export const presenceState = new PresenceState()
+
+// FR-AUTO-235: throttled flow canvas awareness publishing (mirrors FR-CANVAS-060–066).
+const FLOW_AWARENESS_THROTTLE_MS = 50
+const MAX_FLOW_KEY_LENGTH = 128
+const MIN_FLOW_COORD = -100_000
+const MAX_FLOW_COORD = 100_000
+const MIN_FLOW_ZOOM = 0.05
+const MAX_FLOW_ZOOM = 8
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentionally rejecting ASCII control characters in untrusted awareness keys
+const FLOW_CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+
+let flowPointerTimer: ReturnType<typeof setTimeout> | null = null
+let flowPointerSentAt = 0
+let flowPointerSent = ''
+let flowPointerPendingAutomation = ''
+let flowSelectionSent = ''
+let flowViewTimer: ReturnType<typeof setTimeout> | null = null
+let flowViewSentAt = 0
+let flowViewSent = ''
+let flowViewPendingAutomation = ''
+
+function cleanFlowId(value: string): string | null {
+  if (value.length === 0 || value.length > MAX_FLOW_KEY_LENGTH) return null
+  if (FLOW_CONTROL_CHARS.test(value)) return null
+  const trimmed = value.trim()
+  return trimmed === '' ? null : trimmed
+}
+
+/** Cancels pending flow awareness timers and local dedupe signatures (e.g. on page disconnect). */
+export function resetFlowAwarenessTimers(): void {
+  if (flowPointerTimer) {
+    clearTimeout(flowPointerTimer)
+    flowPointerTimer = null
+  }
+  if (flowViewTimer) {
+    clearTimeout(flowViewTimer)
+    flowViewTimer = null
+  }
+  flowPointerSentAt = 0
+  flowPointerSent = ''
+  flowPointerPendingAutomation = ''
+  flowSelectionSent = ''
+  flowViewSentAt = 0
+  flowViewSent = ''
+  flowViewPendingAutomation = ''
+}
+
+/**
+ * FR-AUTO-235: clear this client's published flow pointer, optionally scoped to
+ * one automation id so leaving a prior automation never clobbers a newer one.
+ */
+export function clearFlowPointer(automationId?: string): void {
+  const automation =
+    automationId === undefined ? undefined : cleanFlowId(automationId)
+  if (automationId !== undefined && !automation) return
+  if (
+    flowPointerTimer &&
+    (automation === undefined || flowPointerPendingAutomation === automation)
+  ) {
+    clearTimeout(flowPointerTimer)
+    flowPointerTimer = null
+    flowPointerPendingAutomation = ''
+  }
+  const awareness = pageDocumentState.collabAwareness
+  if (!awareness) {
+    flowPointerSent = ''
+    return
+  }
+  const current = awareness.getLocalState()?.[FLOW_POINTER_FIELD] as
+    | { automation?: unknown }
+    | null
+    | undefined
+  if (!current) {
+    flowPointerSent = ''
+    return
+  }
+  if (automation !== undefined && current.automation !== automation) return
+  flowPointerSent = ''
+  awareness.setLocalStateField(FLOW_POINTER_FIELD, null)
+}
+
+/**
+ * FR-AUTO-235: publish this client's pointer position in flow world coordinates
+ * (50ms trailing-edge throttle, matching FR-CANVAS-060); `null` clears it.
+ */
+export function publishFlowPointer(
+  automationId: string,
+  point: { x: number; y: number } | null,
+): void {
+  const automation = cleanFlowId(automationId)
+  if (!automation) return
+  if (point === null) {
+    clearFlowPointer(automation)
+    return
+  }
+  if (
+    !Number.isFinite(point.x) ||
+    !Number.isFinite(point.y) ||
+    point.x < MIN_FLOW_COORD ||
+    point.x > MAX_FLOW_COORD ||
+    point.y < MIN_FLOW_COORD ||
+    point.y > MAX_FLOW_COORD
+  ) {
+    return
+  }
+  const awareness = pageDocumentState.collabAwareness
+  if (!awareness) return
+  const x = Math.round(point.x)
+  const y = Math.round(point.y)
+  const send = () => {
+    flowPointerTimer = null
+    flowPointerPendingAutomation = ''
+    const currentAwareness = pageDocumentState.collabAwareness
+    if (!currentAwareness) return
+    const key = `${automation}:${x},${y}`
+    if (
+      key === flowPointerSent &&
+      currentAwareness.getLocalState()?.[FLOW_POINTER_FIELD]
+    ) {
+      return
+    }
+    flowPointerSent = key
+    flowPointerSentAt = Date.now()
+    currentAwareness.setLocalStateField(FLOW_POINTER_FIELD, {
+      automation,
+      x,
+      y,
+    })
+  }
+  if (flowPointerTimer) clearTimeout(flowPointerTimer)
+  flowPointerPendingAutomation = automation
+  const wait = FLOW_AWARENESS_THROTTLE_MS - (Date.now() - flowPointerSentAt)
+  if (wait <= 0) send()
+  else flowPointerTimer = setTimeout(send, wait)
+}
+
+/**
+ * FR-AUTO-235: publish the flow node ids this client has selected inside an
+ * automation. An empty list clears what that automation published, without
+ * touching another automation's published selection.
+ */
+export function publishFlowSelection(
+  automationId: string,
+  nodeIds: readonly string[],
+): void {
+  const automation = cleanFlowId(automationId)
+  if (!automation) return
+  const awareness = pageDocumentState.collabAwareness
+  if (!awareness) return
+  const valid = [
+    ...new Set(
+      nodeIds
+        .slice(0, MAX_FLOW_SELECTION)
+        .map((id) => cleanFlowId(id))
+        .filter((id): id is string => id !== null),
+    ),
+  ]
+  if (valid.length === 0) {
+    const current = awareness.getLocalState()?.[FLOW_SELECTION_FIELD] as
+      | { automation?: unknown }
+      | null
+      | undefined
+    if (current?.automation !== automation) return
+    flowSelectionSent = ''
+    awareness.setLocalStateField(FLOW_SELECTION_FIELD, null)
+    return
+  }
+  const signature = `${automation}:${valid.join(',')}`
+  if (
+    signature === flowSelectionSent &&
+    awareness.getLocalState()?.[FLOW_SELECTION_FIELD]
+  ) {
+    return
+  }
+  flowSelectionSent = signature
+  awareness.setLocalStateField(FLOW_SELECTION_FIELD, {
+    automation,
+    nodeIds: valid,
+  })
+}
+
+/**
+ * FR-AUTO-235: publish where this client is looking inside an automation flow
+ * canvas (`x`, `y` centre in flow coordinates, and `zoom`, 50ms trailing-edge
+ * throttle matching FR-CANVAS-064); `null` clears it for that automation.
+ */
+export function publishFlowView(
+  automationId: string,
+  viewport: { x: number; y: number; zoom: number } | null,
+): void {
+  const automation = cleanFlowId(automationId)
+  if (!automation) return
+  if (viewport === null) {
+    if (flowViewTimer && flowViewPendingAutomation === automation) {
+      clearTimeout(flowViewTimer)
+      flowViewTimer = null
+      flowViewPendingAutomation = ''
+    }
+    const awareness = pageDocumentState.collabAwareness
+    if (!awareness) {
+      flowViewSent = ''
+      return
+    }
+    const current = awareness.getLocalState()?.[FLOW_VIEW_FIELD] as
+      | { automation?: unknown }
+      | null
+      | undefined
+    if (current?.automation !== automation) return
+    flowViewSent = ''
+    awareness.setLocalStateField(FLOW_VIEW_FIELD, null)
+    return
+  }
+  if (
+    !Number.isFinite(viewport.x) ||
+    !Number.isFinite(viewport.y) ||
+    !Number.isFinite(viewport.zoom) ||
+    viewport.x < MIN_FLOW_COORD ||
+    viewport.x > MAX_FLOW_COORD ||
+    viewport.y < MIN_FLOW_COORD ||
+    viewport.y > MAX_FLOW_COORD ||
+    viewport.zoom < MIN_FLOW_ZOOM ||
+    viewport.zoom > MAX_FLOW_ZOOM
+  ) {
+    return
+  }
+  const awareness = pageDocumentState.collabAwareness
+  if (!awareness) return
+  const x = Math.round(viewport.x * 100) / 100
+  const y = Math.round(viewport.y * 100) / 100
+  const zoom = Math.round(viewport.zoom * 1000) / 1000
+  const send = () => {
+    flowViewTimer = null
+    flowViewPendingAutomation = ''
+    const currentAwareness = pageDocumentState.collabAwareness
+    if (!currentAwareness) return
+    const key = `${automation}:${x},${y},${zoom}`
+    if (
+      key === flowViewSent &&
+      currentAwareness.getLocalState()?.[FLOW_VIEW_FIELD]
+    ) {
+      return
+    }
+    flowViewSent = key
+    flowViewSentAt = Date.now()
+    currentAwareness.setLocalStateField(FLOW_VIEW_FIELD, {
+      automation,
+      x,
+      y,
+      zoom,
+    })
+  }
+  if (flowViewTimer) clearTimeout(flowViewTimer)
+  flowViewPendingAutomation = automation
+  const wait = FLOW_AWARENESS_THROTTLE_MS - (Date.now() - flowViewSentAt)
+  if (wait <= 0) send()
+  else flowViewTimer = setTimeout(send, wait)
+}
+
+/**
+ * FR-AUTO-235: clear all local flow canvas awareness fields (`flowPointer`,
+ * `flowSelection`, `flowView`) and cancel pending throttle timers on unmount,
+ * editor close, or automation switch.
+ */
+export function clearFlowAwareness(automationId?: string): void {
+  if (automationId === undefined) {
+    resetFlowAwarenessTimers()
+    const awareness = pageDocumentState.collabAwareness
+    if (!awareness) return
+    const local = awareness.getLocalState()
+    if (local?.[FLOW_POINTER_FIELD]) {
+      awareness.setLocalStateField(FLOW_POINTER_FIELD, null)
+    }
+    if (local?.[FLOW_SELECTION_FIELD]) {
+      awareness.setLocalStateField(FLOW_SELECTION_FIELD, null)
+    }
+    if (local?.[FLOW_VIEW_FIELD]) {
+      awareness.setLocalStateField(FLOW_VIEW_FIELD, null)
+    }
+    return
+  }
+  const automation = cleanFlowId(automationId)
+  if (!automation) return
+  clearFlowPointer(automation)
+  publishFlowSelection(automation, [])
+  publishFlowView(automation, null)
+}
 
 let suppressFocusClearUntil = 0
 

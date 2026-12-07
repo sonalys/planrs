@@ -14,6 +14,21 @@ import {
   setPluginCatalog,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
+import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
+import {
+  presenceState,
+  resetFlowAwarenessTimers,
+} from '@/lib/app/presence.svelte'
+import {
+  type AwarenessFlowPointer,
+  type AwarenessFlowSelection,
+  type AwarenessFlowView,
+  collectAwarenessPresence,
+  FLOW_POINTER_FIELD,
+  FLOW_SELECTION_FIELD,
+  FLOW_VIEW_FIELD,
+  MAX_FLOW_SELECTION,
+} from '@/lib/collab/awareness'
 import {
   type ExpressionValues,
   expressionValues,
@@ -487,6 +502,11 @@ beforeAll(async () => {
 afterEach(() => {
   pluginCatalogState.catalog = null
   setPluginCatalog(JSON.stringify({ plugins: [] }))
+  resetFlowAwarenessTimers()
+  presenceState.flowPointers = {}
+  presenceState.flowSelections = {}
+  presenceState.flowViews = {}
+  pageDocumentState.collabAwareness = null
 })
 
 // ---------------------------------------------------------------------------
@@ -2930,6 +2950,559 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
     )
+    expect(onsave).not.toHaveBeenCalled()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 3. ADVERSARIAL FLOW AWARENESS (FR-AUTO-235)
+// ---------------------------------------------------------------------------
+
+describe('Adversarial usability: Flow Awareness (FR-AUTO-235)', () => {
+  it('3a. Malformed/NaN/NUL/out-of-bounds/self remote awareness payloads are ignored safely without crashing the flow canvas', () => {
+    const autoId = 'aware-hostile'
+    const validNodes = Array.from({ length: 80 }, (_, i) => `r0:act:${i}`)
+    const states = new Map<number, Record<string, unknown>>([
+      // Self client must be skipped completely
+      [
+        1,
+        {
+          user: { name: 'Self', color: '#111111' },
+          [FLOW_POINTER_FIELD]: { automation: autoId, x: 50, y: 60 },
+          [FLOW_SELECTION_FIELD]: { automation: autoId, nodeIds: ['r0:trigger'] },
+          [FLOW_VIEW_FIELD]: { automation: autoId, x: 100, y: 100, zoom: 1 },
+        },
+      ],
+      // NaN / Infinity / out-of-bounds coords & zoom
+      [
+        2,
+        {
+          user: { name: 'BadCoords', color: '#222222' },
+          [FLOW_POINTER_FIELD]: { automation: autoId, x: Number.NaN, y: 10 },
+          [FLOW_VIEW_FIELD]: {
+            automation: autoId,
+            x: 200_000,
+            y: -200_000,
+            zoom: 99,
+          },
+        },
+      ],
+      // NUL & control-char keys and bad zoom (0)
+      [
+        3,
+        {
+          user: { name: 'ControlChars', color: '#333333' },
+          [FLOW_POINTER_FIELD]: {
+            automation: `${autoId}\u0000evil`,
+            x: 10,
+            y: 20,
+          },
+          [FLOW_SELECTION_FIELD]: {
+            automation: autoId,
+            nodeIds: ['r0:trigger\u0000', '\u0007bad', '', 42, null],
+          },
+          [FLOW_VIEW_FIELD]: {
+            automation: autoId,
+            x: 10,
+            y: 20,
+            zoom: 0,
+          },
+        },
+      ],
+      // Oversized automation id (>128 chars)
+      [
+        4,
+        {
+          user: { name: 'LongKey', color: '#444444' },
+          [FLOW_POINTER_FIELD]: {
+            automation: 'a'.repeat(200),
+            x: 10,
+            y: 20,
+          },
+        },
+      ],
+      // Valid collaborator with >64 nodeIds (must cap cleanly to MAX_FLOW_SELECTION) + valid pointer/view
+      [
+        5,
+        {
+          user: { name: 'Ada', color: '#2563eb' },
+          [FLOW_POINTER_FIELD]: { automation: autoId, x: 120, y: 80 },
+          [FLOW_SELECTION_FIELD]: {
+            automation: autoId,
+            nodeIds: ['r0:trigger\u0000', ...validNodes],
+          },
+          [FLOW_VIEW_FIELD]: {
+            automation: autoId,
+            x: 240,
+            y: 120,
+            zoom: 1.25,
+          },
+        },
+      ],
+    ])
+
+    const collected = collectAwarenessPresence(states, 1)
+    expect(collected.flowPointers[autoId]).toHaveLength(1)
+    expect(collected.flowPointers[autoId]?.[0]?.name).toBe('Ada')
+    expect(collected.flowViews[autoId]).toHaveLength(1)
+    expect(collected.flowViews[autoId]?.[0]?.name).toBe('Ada')
+    expect(collected.flowSelections[autoId]).toHaveLength(1)
+    const cleanIds = collected.flowSelections[autoId]?.[0]?.nodeIds ?? []
+    expect(cleanIds.length).toBeGreaterThan(0)
+    expect(cleanIds.length).toBeLessThanOrEqual(MAX_FLOW_SELECTION)
+    expect(cleanIds).not.toContain('r0:trigger\u0000')
+
+    presenceState.flowPointers = collected.flowPointers
+    presenceState.flowSelections = collected.flowSelections
+    presenceState.flowViews = collected.flowViews
+
+    const draft: RulesDraft = {
+      id: autoId,
+      name: 'Hostile awareness test',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_SUMMARY },
+              value: '<expression v="1">&quot;Safe&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn((_d: RulesDraft) => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Only Ada's cursor renders; zero hostile pointers or rings leak into DOM
+    const pointers = container.querySelectorAll('.flow-remote-pointer')
+    expect(pointers).toHaveLength(1)
+    expect(pointers[0]).toHaveAttribute('data-flow-pointer', 'Ada')
+    expect(
+      container.querySelector('[data-node-id="r0:act:0"] .flow-remote-selector-chip')
+        ?.textContent,
+    ).toContain('Ada')
+  })
+
+  it('3b. Multiple collaborators selecting the same errored node and For-Each loop coexist cleanly alongside validation error badges', () => {
+    const autoId = 'aware-multi-error'
+    const adaSel: AwarenessFlowSelection = {
+      clientId: 10,
+      name: 'Ada',
+      color: '#2563eb',
+      nodeIds: ['r0:act:0', 'r0:act:1'],
+    }
+    const bobSel: AwarenessFlowSelection = {
+      clientId: 11,
+      name: 'Bob',
+      color: '#16a34a',
+      nodeIds: ['r0:act:0'],
+    }
+    const adaPtr: AwarenessFlowPointer = {
+      clientId: 10,
+      name: 'Ada',
+      color: '#2563eb',
+      x: 320,
+      y: 140,
+    }
+    presenceState.flowSelections = { [autoId]: [adaSel, bobSel] }
+    presenceState.flowPointers = { [autoId]: [adaPtr] }
+
+    // r0:act:0 has a live WASM type error (string assigned to integer #Progress) + r0:act:1 is a For-Each loop!
+    const draft: RulesDraft = {
+      id: autoId,
+      name: 'Multi selector + error',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_PROGRESS },
+              value: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/></expression>`,
+            },
+            {
+              kind: 'for_each',
+              list: `<expression v="1"><value doc="${DOC}" block="${CHECKLIST_TASKS}"/></expression>`,
+              item: 'entry',
+              actions: [],
+            },
+          ],
+        },
+      ],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn((_d: RulesDraft) => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    const erroredSet = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:act:0"]',
+    )
+    if (!erroredSet) throw new Error('expected r0:act:0')
+    expect(erroredSet).toHaveClass('has-error')
+    expect(
+      erroredSet.querySelector('.flow-status-badge.error')?.textContent ?? '',
+    ).toMatch(/1 issue/i)
+    expect(erroredSet.querySelectorAll('.flow-remote-ring')).toHaveLength(2)
+    const chips = [
+      ...erroredSet.querySelectorAll('.flow-remote-selector-chip'),
+    ].map((el) => el.textContent?.trim() ?? '')
+    expect(chips).toHaveLength(2)
+    expect(chips[0]).toContain('Ada')
+    expect(chips[1]).toContain('Bob')
+    const label = erroredSet.getAttribute('aria-label') ?? ''
+    expect(label).toMatch(/1 error/i)
+    expect(label).toMatch(/Ada/)
+    expect(label).toMatch(/Bob/)
+
+    const loopNode = container.querySelector<HTMLElement>(
+      '[data-node-id="r0:act:1"]',
+    )
+    if (!loopNode) throw new Error('expected r0:act:1')
+    expect(loopNode.querySelectorAll('.flow-remote-ring')).toHaveLength(1)
+    expect(
+      loopNode.querySelector('.flow-remote-selector-chip')?.textContent ?? '',
+    ).toContain('Ada')
+  })
+
+  it('3c. Switching automations, cancelling, unmounting, and teammate departure clear local flow awareness and stop Following', async () => {
+    const localState: Record<string, unknown> = {}
+    const fakeAwareness = {
+      getLocalState: () => localState,
+      setLocalStateField: vi.fn((field: string, value: unknown) => {
+        if (value === null) delete localState[field]
+        else localState[field] = value
+      }),
+    }
+    pageDocumentState.collabAwareness =
+      fakeAwareness as unknown as typeof pageDocumentState.collabAwareness
+
+    const adaViewA: AwarenessFlowView = {
+      clientId: 20,
+      name: 'Ada',
+      color: '#2563eb',
+      x: 400,
+      y: 220,
+      zoom: 1.2,
+    }
+    presenceState.flowViews = { 'flow-a': [adaViewA] }
+
+    const makeDraft = (id: string): RulesDraft => ({
+      id,
+      name: `Flow ${id}`,
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_SUMMARY },
+              value: '<expression v="1">&quot;Ok&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    })
+
+    const oncancel = vi.fn()
+    const { container, rerender, unmount } = render(AutomationFlowEditor, {
+      props: {
+        draft: makeDraft('flow-a'),
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn((_d: RulesDraft) => true),
+        oncancel,
+      },
+    })
+
+    // Local flowSelection published for flow-a
+    expect(localState[FLOW_SELECTION_FIELD]).toEqual({
+      automation: 'flow-a',
+      nodeIds: ['r0:trigger'],
+    })
+
+    // Start following Ada on flow-a
+    await fireEvent.click(screen.getByRole('button', { name: /Ada/ }))
+    expect(screen.getByText('Following Ada')).toBeInTheDocument()
+
+    // Move pointer over canvas -> publishes flowPointer for flow-a; pointerleave clears it
+    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
+    if (!surface) throw new Error('expected surface')
+    await fireEvent.pointerMove(surface, { clientX: 150, clientY: 120 })
+    expect(localState[FLOW_POINTER_FIELD]).toMatchObject({
+      automation: 'flow-a',
+    })
+    await fireEvent.pointerLeave(surface)
+    expect(localState[FLOW_POINTER_FIELD]).toBeUndefined()
+
+    // Switch automation to flow-b -> clears flow-a awareness, publishes flow-b selection, stops Following!
+    await rerender({ draft: makeDraft('flow-b') })
+    expect(screen.queryByText('Following Ada')).toBeNull()
+    expect(localState[FLOW_SELECTION_FIELD]).toEqual({
+      automation: 'flow-b',
+      nodeIds: ['r0:trigger'],
+    })
+
+    // Follow Ada on flow-b, then Ada leaves -> Following stops automatically!
+    presenceState.flowViews = {
+      'flow-b': [{ ...adaViewA, x: 500 }],
+    }
+    const adaBtnB = await screen.findByRole('button', { name: /Follow Ada/ })
+    await fireEvent.click(adaBtnB)
+    expect(screen.getByText('Following Ada')).toBeInTheDocument()
+    presenceState.flowViews = {}
+    await vi.waitFor(() => {
+      expect(screen.queryByText('Following Ada')).toBeNull()
+    })
+
+    // Clicking Cancel clears all local flow awareness fields cleanly
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(oncancel).toHaveBeenCalledOnce()
+    expect(localState[FLOW_SELECTION_FIELD]).toBeUndefined()
+    expect(localState[FLOW_POINTER_FIELD]).toBeUndefined()
+    expect(localState[FLOW_VIEW_FIELD]).toBeUndefined()
+    unmount()
+  })
+
+  it('3d. Following syncs viewport and cancels cleanly on Stop following, wheel, pointer pan, Zoom, Fit, and top-bar Tidy', async () => {
+    const autoId = 'aware-follow'
+    const adaView: AwarenessFlowView = {
+      clientId: 30,
+      name: 'Ada',
+      color: '#2563eb',
+      x: 500,
+      y: 250,
+      zoom: 1.5,
+    }
+    presenceState.flowViews = { [autoId]: [adaView] }
+
+    const draft: RulesDraft = {
+      id: autoId,
+      name: 'Follow viewport flow',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_SUMMARY },
+              value: '<expression v="1">&quot;Sync&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn((_d: RulesDraft) => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    const shell = container.querySelector<HTMLElement>('.flow-canvas-shell')
+    const surface = container.querySelector<HTMLElement>('.flow-canvas-surface')
+    const world = container.querySelector<HTMLElement>('.flow-world')
+    if (!shell || !surface || !world) throw new Error('expected canvas chrome')
+
+    const startFollow = async () => {
+      await fireEvent.click(screen.getByRole('button', { name: /Ada/ }))
+      expect(screen.getByText('Following Ada')).toBeInTheDocument()
+      expect(shell).toHaveClass('following')
+    }
+
+    // 1. Following tracks remote flowView updates and Stop following cancels cleanly
+    await startFollow()
+    const transform1 = world.style.transform
+    presenceState.flowViews = {
+      [autoId]: [{ ...adaView, x: 900, y: 400, zoom: 1.25 }],
+    }
+    await vi.waitFor(() => {
+      expect(world.style.transform).not.toBe(transform1)
+    })
+    const followBanner = container.querySelector<HTMLElement>(
+      '.flow-following-banner',
+    )
+    if (!followBanner) throw new Error('expected .flow-following-banner')
+    await fireEvent.click(
+      within(followBanner).getByRole('button', { name: 'Stop following Ada' }),
+    )
+    expect(screen.queryByText('Following Ada')).toBeNull()
+    expect(shell).not.toHaveClass('following')
+
+    // 2. Manual wheel cancels Follow
+    await startFollow()
+    await fireEvent.wheel(surface, { deltaX: 20, deltaY: 30 })
+    expect(screen.queryByText('Following Ada')).toBeNull()
+
+    // 3. Manual pointer drag pan cancels Follow
+    await startFollow()
+    await fireEvent.pointerDown(surface, {
+      button: 0,
+      pointerId: 5,
+      clientX: 100,
+      clientY: 100,
+    })
+    await fireEvent.pointerMove(surface, {
+      pointerId: 5,
+      clientX: 160,
+      clientY: 130,
+    })
+    await fireEvent.pointerUp(surface, {
+      pointerId: 5,
+      clientX: 160,
+      clientY: 130,
+    })
+    expect(screen.queryByText('Following Ada')).toBeNull()
+
+    // 4. Toolbar Zoom & Fit cancel Follow
+    await startFollow()
+    await fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    expect(screen.queryByText('Following Ada')).toBeNull()
+
+    await startFollow()
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Fit flow to view' }),
+    )
+    expect(screen.queryByText('Following Ada')).toBeNull()
+
+    // 5. Top-bar Tidy button MUST also cancel Follow (matching toolbar Tidy)!
+    await startFollow()
+    await fireEvent.click(screen.getByRole('button', { name: 'Tidy layout' }))
+    expect(
+      screen.queryByText('Following Ada'),
+      'Clicking the top-bar Tidy button while Following must cancel Follow just like the canvas toolbar Tidy button!',
+    ).toBeNull()
+  })
+
+  it('3e. Read-only viewer (canEdit: false) sees remote cursors/selections/teammates and can Follow/unfollow without mutating the draft', async () => {
+    const autoId = 'aware-readonly'
+    presenceState.flowPointers = {
+      [autoId]: [
+        { clientId: 40, name: 'Ada', color: '#2563eb', x: 180, y: 90 },
+        { clientId: 41, name: 'Bob', color: '#16a34a', x: 260, y: 120 },
+      ],
+    }
+    presenceState.flowSelections = {
+      [autoId]: [
+        { clientId: 40, name: 'Ada', color: '#2563eb', nodeIds: ['r0:act:0'] },
+      ],
+    }
+    // Only Ada has published a flowView; Bob has pointer only
+    presenceState.flowViews = {
+      [autoId]: [
+        {
+          clientId: 40,
+          name: 'Ada',
+          color: '#2563eb',
+          x: 420,
+          y: 210,
+          zoom: 1.1,
+        },
+      ],
+    }
+
+    const draft: RulesDraft = {
+      id: autoId,
+      name: 'Read-only aware flow',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_SUMMARY },
+              value: '<expression v="1">&quot;Locked&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const onchange = vi.fn()
+    const onsave = vi.fn((_d: RulesDraft) => true)
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: false,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave,
+        onchange,
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Remote cursors & selection chip visible to read-only viewer
+    expect(container.querySelectorAll('.flow-remote-pointer')).toHaveLength(2)
+    expect(
+      container.querySelector(
+        '[data-node-id="r0:act:0"] .flow-remote-selector-chip',
+      )?.textContent,
+    ).toContain('Ada')
+
+    // Clicking Bob (no flowView) is a safe no-op; clicking Ada starts Following!
+    await fireEvent.click(screen.getByRole('button', { name: /Bob/ }))
+    expect(screen.queryByText(/Following/)).toBeNull()
+
+    await fireEvent.click(screen.getByRole('button', { name: /Ada/ }))
+    expect(screen.getByText('Following Ada')).toBeInTheDocument()
+
+    // Stop following via banner button
+    const roBanner = container.querySelector<HTMLElement>(
+      '.flow-following-banner',
+    )
+    if (!roBanner) throw new Error('expected .flow-following-banner')
+    await fireEvent.click(
+      within(roBanner).getByRole('button', { name: 'Stop following Ada' }),
+    )
+    expect(screen.queryByText('Following Ada')).toBeNull()
+
+    // Zero mutations in read-only mode
+    expect(onchange).not.toHaveBeenCalled()
     expect(onsave).not.toHaveBeenCalled()
   })
 })

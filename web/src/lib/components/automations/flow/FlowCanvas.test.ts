@@ -331,4 +331,189 @@ describe('FlowCanvas', () => {
     })
     expect(onmovenode).not.toHaveBeenCalled()
   })
+
+  // FR-AUTO-235: remote pointers, multi-collaborator selections alongside error badges,
+  // Follow banner + Stop following + automatic unfollow on manual pan/zoom/Fit/Tidy.
+  it('renders remote pointers & multi-collaborator selections without hiding errors, publishes pointer/view, and cancels follow on manual motion', async () => {
+    const graph = buildSampleGraph()
+    const layout = computeFlowLayout(graph)
+    const triggerId = graph.lanes[0].triggerNodeId
+    const loopId = graph.lanes[0].actionNodeIds[0]
+    const onpointer = vi.fn()
+    const onview = vi.fn()
+    const onstopfollow = vi.fn()
+
+    const { container, unmount } = render(FlowCanvas, {
+      graph,
+      layout,
+      values: VALUES,
+      catalog: CATALOG,
+      problemsByNode: {
+        [triggerId]: [
+          { part: 'header', rule: 0, message: 'Trigger needs an event' },
+        ],
+      },
+      collisionNodeIds: new Set<string>(),
+      selectedNodeId: null,
+      canEdit: true,
+      remotePointers: [
+        {
+          clientId: 101,
+          name: 'Alice',
+          color: '#1971c2',
+          x: 240,
+          y: 120,
+        },
+      ],
+      remoteSelections: [
+        {
+          clientId: 101,
+          name: 'Alice',
+          color: '#1971c2',
+          nodeIds: [triggerId, loopId],
+        },
+        {
+          clientId: 102,
+          name: 'Bob',
+          color: '#2f9e44',
+          nodeIds: [triggerId],
+        },
+      ],
+      followed: {
+        clientId: 101,
+        name: 'Alice',
+        color: '#1971c2',
+        x: 320,
+        y: 180,
+        zoom: 1.25,
+      },
+      onselect: vi.fn(),
+      onaddstep: vi.fn(),
+      onremovenode: vi.fn(),
+      onaddlane: vi.fn(),
+      onmovelane: vi.fn(),
+      onremovelane: vi.fn(),
+      onmovenode: vi.fn(),
+      ontidy: vi.fn(),
+      onpointer,
+      onview,
+      onstopfollow,
+    })
+
+    // Remote pointer is rendered inside the world transform and hidden from AT
+    const pointerEl = container.querySelector('[data-flow-pointer="Alice"]')
+    expect(pointerEl).toBeInTheDocument()
+    expect(pointerEl).toHaveAttribute('aria-hidden', 'true')
+
+    // Multiple remote collaborators on the trigger card + error badge still visible
+    const triggerCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${triggerId}"]`,
+    )
+    if (!triggerCard) throw new Error('expected trigger card')
+    expect(triggerCard).toHaveClass('has-error')
+    expect(triggerCard).toHaveClass('remote-selected')
+    expect(triggerCard.querySelectorAll('.flow-remote-ring').length).toBe(2)
+    expect(
+      triggerCard.querySelector('[data-flow-remote-selection="Alice"]'),
+    ).toBeInTheDocument()
+    expect(
+      triggerCard.querySelector('[data-flow-remote-selection="Bob"]'),
+    ).toBeInTheDocument()
+    expect(within(triggerCard).getByText('1 issue')).toBeInTheDocument()
+
+    // For-Each container also highlights remote selection
+    const loopEl = container.querySelector<HTMLElement>(
+      `[data-node-id="${loopId}"]`,
+    )
+    expect(loopEl).toHaveClass('remote-selected')
+    expect(
+      loopEl?.querySelector('[data-flow-remote-selection="Alice"]'),
+    ).toBeInTheDocument()
+
+    // Following banner & colored shell border + explicit Stop following button
+    expect(container.querySelector('.flow-canvas-shell')).toHaveClass(
+      'following',
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Following Alice')
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Stop following Alice' }),
+    )
+    expect(onstopfollow).toHaveBeenCalledTimes(1)
+
+    // Manual Zoom, Wheel, Fit, and Tidy also trigger onstopfollow
+    const surface = screen.getByRole('grid', { name: 'Automation flow canvas' })
+    await fireEvent.wheel(surface, { deltaX: 20, deltaY: 10 })
+    expect(onstopfollow).toHaveBeenCalledTimes(2)
+
+    const toolbar = screen.getByRole('toolbar', { name: 'Canvas controls' })
+    await fireEvent.click(
+      within(toolbar).getByRole('button', { name: 'Zoom in' }),
+    )
+    expect(onstopfollow).toHaveBeenCalledTimes(3)
+    await fireEvent.click(
+      within(toolbar).getByRole('button', { name: 'Fit flow to view' }),
+    )
+    expect(onstopfollow).toHaveBeenCalledTimes(4)
+    await fireEvent.click(
+      within(toolbar).getByRole('button', { name: 'Tidy flow layout' }),
+    )
+    expect(onstopfollow).toHaveBeenCalledTimes(5)
+
+    // Arrow-key spatial navigation panning to an off-screen node also cancels Follow
+    const farFollowed = render(FlowCanvas, {
+      graph,
+      layout,
+      values: VALUES,
+      catalog: CATALOG,
+      problemsByNode: {},
+      collisionNodeIds: new Set<string>(),
+      selectedNodeId: triggerId,
+      canEdit: true,
+      followed: {
+        clientId: 101,
+        name: 'Alice',
+        color: '#1971c2',
+        x: 6000,
+        y: 6000,
+        zoom: 1,
+      },
+      onselect: vi.fn(),
+      onaddstep: vi.fn(),
+      onremovenode: vi.fn(),
+      onaddlane: vi.fn(),
+      onmovelane: vi.fn(),
+      onremovelane: vi.fn(),
+      onmovenode: vi.fn(),
+      ontidy: vi.fn(),
+      onstopfollow,
+    })
+    const farTrigger = farFollowed.container.querySelector<HTMLElement>(
+      `[data-node-id="${triggerId}"]`,
+    )
+    if (!farTrigger) throw new Error('expected trigger card')
+    farTrigger.focus()
+    await fireEvent.keyDown(farTrigger, { key: 'ArrowRight' })
+    expect(onstopfollow).toHaveBeenCalledTimes(6)
+    farFollowed.unmount()
+
+    // Local pointer move publishes coordinates, pointer leave clears them
+    await fireEvent.pointerMove(surface, { clientX: 150, clientY: 90 })
+    expect(onpointer).toHaveBeenCalledWith(
+      expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }),
+    )
+    await fireEvent.pointerLeave(surface)
+    expect(onpointer).toHaveBeenLastCalledWith(null)
+
+    // Local view was published and clears on unmount
+    expect(onview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        x: expect.any(Number),
+        y: expect.any(Number),
+        zoom: expect.any(Number),
+      }),
+    )
+    unmount()
+    expect(onpointer).toHaveBeenLastCalledWith(null)
+    expect(onview).toHaveBeenLastCalledWith(null)
+  })
 })
