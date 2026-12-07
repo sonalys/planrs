@@ -707,7 +707,7 @@
           <span class="flow-inspector-label">Formula Mode</span>
           <p class="muted small" style="margin: 0;">
             A formula watches every value its steps read and recalculates automatically offline
-            whenever any of them change (FR-AUTO-195).
+            whenever any of them change.
           </p>
           {#if node.watches.length > 0}
             <ul class="flow-event-chips" aria-label="Auto-watched values">

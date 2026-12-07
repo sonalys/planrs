@@ -1638,7 +1638,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     const trigInspector = screen.getByRole('complementary', {
       name: /Inspector: Trigger/,
     })
-    expect(trigInspector.textContent ?? '').toMatch(/FR-AUTO-133/)
+    expect(trigInspector.textContent ?? '').toMatch(/only scheduled triggers/i)
     expect(
       within(trigInspector).getByRole('button', { name: /Watch a value/ }),
     ).toBeDisabled()

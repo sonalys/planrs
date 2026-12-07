@@ -205,6 +205,7 @@
   }: Props = $props()
 
   let surface = $state<HTMLDivElement | null>(null)
+  let bottomBarContainerEl = $state<HTMLDivElement | null>(null)
   let toolbarEl = $state<HTMLDivElement | null>(null)
   let blockBarEl = $state<HTMLDivElement | null>(null)
   let transformBtnEl = $state<HTMLButtonElement | null>(null)
@@ -563,17 +564,29 @@
       return { left: 24, top: 80 }
     }
     const anchor = valuePicker.anchorRect
-    const width = Math.min(340, Math.max(240, window.innerWidth - 24))
-    const maxHeight = Math.min(420, Math.max(200, window.innerHeight - 32))
-    const left = Math.max(12, Math.min(anchor.left, window.innerWidth - width - 12))
-    const fitsBelow = anchor.bottom + maxHeight + 12 <= window.innerHeight
-    const fitsAbove = anchor.top - maxHeight - 12 >= 0
+    const surfBox = surface?.getBoundingClientRect()
+    const minLeft = surfBox && surfBox.width > 0 ? Math.max(12, Math.round(surfBox.left) + 8) : 12
+    const maxRight =
+      surfBox && surfBox.width > 0
+        ? Math.min(window.innerWidth - 12, Math.round(surfBox.right) - 8)
+        : window.innerWidth - 12
+    const minTop = surfBox && surfBox.height > 0 ? Math.max(12, Math.round(surfBox.top) + 8) : 12
+    const maxBottom =
+      surfBox && surfBox.height > 0
+        ? Math.min(window.innerHeight - 12, Math.round(surfBox.bottom) - 8)
+        : window.innerHeight - 12
+    const availW = Math.max(220, maxRight - minLeft)
+    const width = Math.min(340, availW)
+    const maxHeight = Math.min(420, Math.max(200, maxBottom - minTop))
+    const left = Math.max(minLeft, Math.min(anchor.left, maxRight - width))
+    const fitsBelow = anchor.bottom + maxHeight + 6 <= maxBottom
+    const fitsAbove = anchor.top - maxHeight - 6 >= minTop
     const rawTop = fitsBelow
       ? anchor.bottom + 6
       : fitsAbove
         ? anchor.top - maxHeight - 6
-        : window.innerHeight - maxHeight - 12
-    const top = Math.max(12, Math.min(rawTop, window.innerHeight - maxHeight - 12))
+        : maxBottom - maxHeight
+    const top = Math.max(minTop, Math.min(rawTop, maxBottom - maxHeight))
     return { left, top }
   })
 
@@ -1094,13 +1107,19 @@
     viewport = next
   }
 
+  function bottomBarClearance(): number {
+    if (!bottomBarContainerEl) return 76
+    const rect = bottomBarContainerEl.getBoundingClientRect()
+    return rect.height > 0 ? Math.ceil(rect.height) + 28 : 76
+  }
+
   /** Bounding box covering all nodes plus ONLY rendered trailing `+ Add step` controls. */
   function canvasContentBounds(): Rect {
     const base = layout.bounds
     const minX = base.x
     const minY = base.y - 16
     let maxX = base.x + base.width
-    const maxY = base.y + base.height + 72
+    const maxY = base.y + base.height
     for (const anchor of trailingAddAnchors) {
       maxX = Math.max(maxX, anchor.x + 120)
     }
@@ -1113,7 +1132,20 @@
   }
 
   export function fitToView(): void {
-    viewport = revealViewport({ x: 0, y: 0, zoom: 1 }, canvasContentBounds(), surfaceSize, 32, 24)
+    let size = surfaceSize
+    if (surface) {
+      const box = surface.getBoundingClientRect()
+      if (box.width > 0 && box.height > 0) {
+        size = { width: box.width, height: box.height }
+        surfaceSize = size
+      }
+    }
+    const clearance = bottomBarClearance()
+    const usable = {
+      width: size.width,
+      height: Math.max(160, size.height - clearance),
+    }
+    viewport = revealViewport({ x: 0, y: 0, zoom: 1 }, canvasContentBounds(), usable, 32, 24)
   }
 
   /** Opens the searchable `Connect a value` popover anchored to a port or inspector button. */
@@ -1387,10 +1419,10 @@
         moved: false,
         hoverTarget: null,
       }
-      capturePointer(event.pointerId)
       return
     }
     // DR-0077: allow dragging OUT from any `data` input port to reverse-connect or pull-to-spawn a Value block!
+    // Defer `setPointerCapture` until movement >= 4px so clean clicks fire `onclick` on the port button in Chromium.
     if (port.side === 'in' && port.kind === 'data') {
       const anchorCanvas: Point = { x: rect.x, y: rect.y + port.offsetY }
       wireDrag = {
@@ -1407,7 +1439,6 @@
         moved: false,
         hoverTarget: null,
       }
-      capturePointer(event.pointerId)
     }
   }
 
@@ -1507,21 +1538,24 @@
     onpointer?.(null)
   }
 
-  // Ensure a pending card drag before 4px pointer-capture cleans up if released outside the canvas
+  // Ensure a pending card or wire drag before 4px pointer-capture cleans up if released outside the canvas
   $effect(() => {
-    if (!draggingNode) return
-    const pointerId = draggingNode.pointerId
+    const activePointerId = draggingNode?.pointerId ?? wireDrag?.pointerId
+    if (activePointerId === undefined) return
     const cleanup = (ev: PointerEvent) => {
-      if (ev.pointerId !== pointerId) return
-      if (draggingNode?.pointerId === pointerId && !draggingNode.moved) {
+      if (ev.pointerId !== activePointerId) return
+      if (draggingNode?.pointerId === activePointerId && !draggingNode.moved) {
         draggingNode = null
       }
+      if (wireDrag?.pointerId === activePointerId && !wireDrag.moved) {
+        wireDrag = null
+      }
     }
-    window.addEventListener('pointerup', cleanup, true)
-    window.addEventListener('pointercancel', cleanup, true)
+    window.addEventListener('pointerup', cleanup)
+    window.addEventListener('pointercancel', cleanup)
     return () => {
-      window.removeEventListener('pointerup', cleanup, true)
-      window.removeEventListener('pointercancel', cleanup, true)
+      window.removeEventListener('pointerup', cleanup)
+      window.removeEventListener('pointercancel', cleanup)
     }
   })
 
@@ -1551,6 +1585,7 @@
         wireDrag.moved = true
         pendingConnect = null
         clearTextSelection()
+        capturePointer(event.pointerId)
       }
       const box = surface.getBoundingClientRect()
       const currentCanvas = toCanvasPoint(viewport, {
@@ -1925,7 +1960,7 @@
   function ensureNodeVisible(rect: Rect, cancelFollow = true): void {
     const padX = 24
     const padTop = 24
-    const padBottom = 76
+    const padBottom = bottomBarClearance()
     const left = viewport.x + rect.x * viewport.zoom
     const right = viewport.x + (rect.x + rect.width) * viewport.zoom
     const top = viewport.y + rect.y * viewport.zoom
@@ -2411,7 +2446,7 @@
                   {canEdit}
                   errorCount={childProblems.length}
                   collisionText={collisionNodeIds.has(child.id)
-                    ? 'Multiple branches write this same target (FR-AUTO-198)'
+                    ? 'Multiple branches write this same target'
                     : null}
                   remoteSelectors={remoteSelectorsByNode.get(child.id) ?? []}
                   {onselect}
@@ -2448,7 +2483,7 @@
               deletable={isDeletable(node)}
               errorCount={problems.length}
               collisionText={collisionNodeIds.has(node.id)
-                ? 'Multiple branches write this same target (FR-AUTO-198)'
+                ? 'Multiple branches write this same target'
                 : null}
               remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
               {onselect}
@@ -2553,7 +2588,7 @@
   {/if}
 
   <!-- Floating Bottom Bar: Canvas Controls Island (Zoom / Fit / single Tidy) + Block Add Bar (1–8) -->
-  <div class="flow-canvas-bottom-bar">
+  <div class="flow-canvas-bottom-bar" bind:this={bottomBarContainerEl}>
     <div
       class="flow-controls-island flow-toolbar"
       role="toolbar"

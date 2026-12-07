@@ -267,8 +267,8 @@
         <label for={`${uid}-set-item-target`}>Loop item field ({parentLoop.item})</label>
         {#if loopReadOnly}
           <p class="muted small" style="margin: 0;">
-            <Icon name="lock" size={12} /> Loop items from <code>removed(…)</code> are read-only
-            (FR-AUTO-169). Pick a page value below instead.
+            <Icon name="lock" size={12} /> Loop items from <code>removed(…)</code> are read-only.
+            Pick a page value below instead.
           </p>
         {:else}
           <select
@@ -324,7 +324,7 @@
       {@const cond = node.value}
       <p class="muted small" style="margin: 0;">
         Write one value when the condition holds and another otherwise — avoids writing the same
-        target from two branches (FR-AUTO-198).
+        target from two branches.
       </p>
       <ConditionGroupForm
         group={cond.condition}
@@ -422,8 +422,8 @@
         <label for={`${uid}-append-item-target`}>Loop item list field ({parentLoop.item})</label>
         {#if loopReadOnly}
           <p class="muted small" style="margin: 0;">
-            <Icon name="lock" size={12} /> Loop items from <code>removed(…)</code> are read-only
-            (FR-AUTO-169). Pick a page list below instead.
+            <Icon name="lock" size={12} /> Loop items from <code>removed(…)</code> are read-only.
+            Pick a page list below instead.
           </p>
         {:else}
           <select

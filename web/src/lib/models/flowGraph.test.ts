@@ -1428,7 +1428,7 @@ describe('flowGraph bidirectional type-constrained wire insertion & Plugin Queri
         (p) =>
           p.nodeId === splicedPQ.nodeId &&
           p.live === true &&
-          p.message.includes('Plugin queries require a schedule trigger'),
+          p.message.includes('Plugin queries require a scheduled trigger'),
       ),
     ).toBe(true)
   })
@@ -1928,7 +1928,8 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(
       graphProblems(colliding, values).some(
         (p) =>
-          p.nodeId === setClash.nodeId && p.message.includes('FR-AUTO-198'),
+          p.nodeId === setClash.nodeId &&
+          p.message.includes('another branch writes too'),
       ),
     ).toBe(true)
 

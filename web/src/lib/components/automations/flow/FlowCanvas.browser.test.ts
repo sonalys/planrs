@@ -930,6 +930,45 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     if (!condCard?.dataset.nodeId) throw new Error('expected Condition card')
     const condId = condCard.dataset.nodeId
 
+    // 3b. Real Chromium mouse click on unconnected Condition Input port opens Connect-a-Value
+    // (proving handlePortPointerDown defers pointer capture until >= 4px drag) AND stays inside canvas!
+    const condInputPort = condCard.querySelector<HTMLButtonElement>(
+      '.flow-port-in[data-port-id="left"]',
+    )
+    if (!condInputPort) throw new Error('expected Condition Input port')
+    await userEvent.click(condInputPort)
+    await nextFrame()
+    const valuePickerDialog = screen.getByRole('dialog', {
+      name: 'Connect a value',
+    })
+    expect(valuePickerDialog).toBeInTheDocument()
+    expect(valuePickerDialog.getBoundingClientRect().right).toBeLessThanOrEqual(
+      canvasSurface.getBoundingClientRect().right + 2,
+    )
+    await userEvent.keyboard('{Escape}')
+    await nextFrame()
+
+    // 3c. Fit to view frames every node strictly ABOVE the floating bottom bar and INSIDE the canvas surface
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Fit flow to view' }),
+    )
+    await nextFrame()
+    const bottomBar = container.querySelector<HTMLElement>(
+      '.flow-canvas-bottom-bar',
+    )
+    const surfaceRect = canvasSurface.getBoundingClientRect()
+    const bottomBarRect = bottomBar?.getBoundingClientRect()
+    for (const card of container.querySelectorAll<HTMLElement>(
+      '.flow-node[data-node-id]',
+    )) {
+      const cr = card.getBoundingClientRect()
+      expect(cr.left).toBeGreaterThanOrEqual(surfaceRect.left - 2)
+      expect(cr.right).toBeLessThanOrEqual(surfaceRect.right + 2)
+      if (bottomBarRect && bottomBarRect.height > 0) {
+        expect(cr.bottom).toBeLessThanOrEqual(bottomBarRect.top + 2)
+      }
+    }
+
     await userEvent.click(
       screen.getByRole('button', { name: 'Close inspector' }),
     )

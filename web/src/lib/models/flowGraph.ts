@@ -231,8 +231,8 @@ export function canAddNodeKind(
   if (kind === 'call' || kind === 'plugin_query') {
     const isQuery = kind === 'plugin_query'
     const scheduleReason = isQuery
-      ? 'Plugin queries require a schedule trigger (FR-AUTO-133)'
-      : 'Plugin calls can only run on scheduled triggers (FR-AUTO-133)'
+      ? 'Plugin queries require a scheduled trigger'
+      : 'Plugin calls can only run on scheduled triggers'
     if (opts?.afterNodeId) {
       const reaching = upstreamTriggerIds(graph, opts.afterNodeId)
       const hasValueTrigger = reaching.some((tid) => {
@@ -1148,8 +1148,7 @@ export function canConnectPorts(
       if (hasCall && hasValueTrigger) {
         return {
           ok: false,
-          reason:
-            'Plugin calls can only run on scheduled triggers (FR-AUTO-133)',
+          reason: 'Plugin calls can only run on scheduled triggers',
         }
       }
     }
@@ -3533,8 +3532,7 @@ export function graphProblems(
           nodeId: an.id,
           live: true,
           incomplete: false,
-          message:
-            'Plugin calls can only run on scheduled triggers (FR-AUTO-133)',
+          message: 'Plugin calls can only run on scheduled triggers',
         })
       }
       if (an.kind === 'set' || an.kind === 'append') {
@@ -3560,8 +3558,7 @@ export function graphProblems(
               nodeId: bn.id,
               live: true,
               incomplete: false,
-              message:
-                'Plugin calls can only run on scheduled triggers (FR-AUTO-133)',
+              message: 'Plugin calls can only run on scheduled triggers',
             })
           }
         }
@@ -3589,7 +3586,7 @@ export function graphProblems(
             nodeId: w.nodeId,
             live: true,
             incomplete: false,
-            message: `Writes ${targetDisplayName(w.target, values)}, which another branch writes too (FR-AUTO-198)`,
+            message: `Writes ${targetDisplayName(w.target, values)}, which another branch writes too`,
           })
         }
       }
@@ -3826,8 +3823,7 @@ export function graphProblems(
               nodeId: node.id,
               live: true,
               incomplete: false,
-              message:
-                'Plugin queries require a schedule trigger (FR-AUTO-133)',
+              message: 'Plugin queries require a scheduled trigger',
             })
           }
           break
