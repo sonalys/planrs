@@ -297,8 +297,8 @@
     gap: 0.75rem;
     margin: 0;
     padding: 0.75rem;
-    border: 1px solid var(--border, #c8c8c8);
-    border-radius: 6px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md, 6px);
     min-inline-size: 0;
   }
 
@@ -338,7 +338,7 @@
 
   .plugin-field :is(input, select, textarea):user-invalid,
   .plugin-field :is(input, select, textarea)[aria-invalid='true'] {
-    border-color: var(--danger, #c62828);
+    border-color: var(--bad);
   }
 
   .plugin-field-error {

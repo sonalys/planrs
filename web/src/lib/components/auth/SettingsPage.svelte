@@ -389,7 +389,7 @@
         <section class="card settings-card">
           <div class="settings-card-head">
             <div>
-              <h3>Offline pages</h3>
+              <h3>Offline storage</h3>
               <p class="muted small">
                 Recently opened pages stay on this device, up to your limit.
               </p>
@@ -428,21 +428,27 @@
               </div>
             {/if}
           </div>
-          <label class="settings-limit">
-            Keep the last
-            <select
-              value={offlineLimit}
-              onchange={(event) => onSetOfflineLimit(event.currentTarget.value)}
-            >
-              {#each OFFLINE_DOCUMENT_LIMIT_OPTIONS as option}
-                <option value={option}>{option} pages</option>
-              {/each}
-              {#if !(OFFLINE_DOCUMENT_LIMIT_OPTIONS as readonly number[]).includes(offlineLimit)}
-                <option value={offlineLimit}>{offlineLimit} pages</option>
-              {/if}
-            </select>
-            rotating pages offline
-          </label>
+          <div class="settings-limit">
+            <label for={`${uid}-offline-limit`}>Keep the last</label>
+            <Select
+              id={`${uid}-offline-limit`}
+              ariaLabel="Rotating offline pages limit"
+              value={String(offlineLimit)}
+              options={[
+                ...OFFLINE_DOCUMENT_LIMIT_OPTIONS.map((option) => ({
+                  value: String(option),
+                  label: `${option} pages`,
+                })),
+                ...(!(OFFLINE_DOCUMENT_LIMIT_OPTIONS as readonly number[]).includes(
+                  offlineLimit,
+                )
+                  ? [{ value: String(offlineLimit), label: `${offlineLimit} pages` }]
+                  : []),
+              ]}
+              onchange={onSetOfflineLimit}
+            />
+            <span>rotating pages offline</span>
+          </div>
           <p class="muted small">
             “Always keep” pages are not counted toward the limit. Pages with
             unsynced edits stay until they reach the server, and the workspace
@@ -510,30 +516,31 @@
                     </span>
                   </div>
                   {#if !entry.isIndex}
-                    <select
-                      class="offline-policy-select"
-                      value={entry.policy}
-                      aria-label={`Offline policy for ${entry.title}`}
-                      disabled={offlineStorageBusy !== null}
-                      onchange={(event) =>
-                        onSetOfflinePolicy(entry.id, event.currentTarget.value)}
-                    >
-                      <option value="auto">Rotate</option>
-                      <option value="pinned">Always keep</option>
-                      <option value="excluded">Never cache</option>
-                    </select>
-                    {#if entry.stateBytes > 0 || entry.pendingBytes > 0}
-                      <button
-                        class="secondary small"
+                    <div class="offline-page-actions">
+                      <Select
+                        ariaLabel={`Offline policy for ${entry.title}`}
+                        value={entry.policy}
                         disabled={offlineStorageBusy !== null}
-                        aria-label={`Remove offline copy of ${entry.title}`}
-                        onclick={() => void onRemoveOfflinePage(entry.id)}
-                      >
-                        {offlineStorageBusy === entry.id
-                          ? 'Removing…'
-                          : 'Remove copy'}
-                      </button>
-                    {/if}
+                        options={[
+                          { value: 'auto', label: 'Rotate' },
+                          { value: 'pinned', label: 'Always keep' },
+                          { value: 'excluded', label: 'Never cache' },
+                        ]}
+                        onchange={(value) => onSetOfflinePolicy(entry.id, value)}
+                      />
+                      {#if entry.stateBytes > 0 || entry.pendingBytes > 0}
+                        <button
+                          class="secondary small"
+                          disabled={offlineStorageBusy !== null}
+                          aria-label={`Remove offline copy of ${entry.title}`}
+                          onclick={() => void onRemoveOfflinePage(entry.id)}
+                        >
+                          {offlineStorageBusy === entry.id
+                            ? 'Removing…'
+                            : 'Remove copy'}
+                        </button>
+                      {/if}
+                    </div>
                   {/if}
                 </li>
               {/each}
@@ -810,14 +817,18 @@
                         </label>
                         <label>
                           Role
-                          <select
-                            bind:value={editingUser.role}
+                          <Select
+                            ariaLabel={`Role for ${user.username}`}
+                            value={editingUser.role}
                             disabled={isSelf}
-                          >
-                            {#each roleOptions as role (role.name)}
-                              <option value={role.name}>{role.name}</option>
-                            {/each}
-                          </select>
+                            options={roleOptions.map((role) => ({
+                              value: role.name,
+                              label: role.name,
+                            }))}
+                            onchange={(value) => {
+                              if (editingUser) editingUser.role = value
+                            }}
+                          />
                         </label>
                       </div>
                       <div class="user-actions">

@@ -593,7 +593,7 @@
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--good, #448361);
+    background: var(--good);
   }
 
   .presence-card-action {

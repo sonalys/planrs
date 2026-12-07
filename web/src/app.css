@@ -1,19 +1,23 @@
 :root {
-  --bg: #f7f7f5;
-  --sidebar: #fbfbfa;
+  /* 60-30-10 surface hierarchy: --page is the 60% reading canvas; --sidebar,
+     --surface, --bg, and --code form the 30% structural chrome; --accent is
+     the 10% interactive focal colour. */
+  --bg: #f5f5f2;
+  --sidebar: #f7f7f5;
   --page: #ffffff;
+  --surface: #fafaf8;
   --text: #37352f;
-  --muted: #787774;
-  --border: #e9e9e7;
-  --border-strong: #d9d9d6;
+  --muted: #676662;
+  --border: #e5e5e1;
+  --border-strong: #c8c8c3;
   --accent: #1a6fc7;
   --on-accent: #fff;
   --accent-soft: rgba(26, 111, 199, 0.1);
   --hover: rgba(55, 53, 47, 0.06);
-  --code: #f1f1ef;
+  --code: #efefec;
   --good: #0f7b4f;
   --good-bg: #e5f5ec;
-  --warn: #9a6410;
+  --warn: #8c580a;
   --warn-bg: #fdf1d8;
   --bad: #b42318;
   --on-bad: #fff;
@@ -21,28 +25,36 @@
   --shadow: 0 10px 30px rgba(15, 15, 15, 0.12);
   --skeleton: rgba(55, 53, 47, 0.1);
   --skeleton-shine: rgba(255, 255, 255, 0.7);
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-pill: 999px;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --sans:
     -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
   --toc-edge: 0px;
   --section-gap: 0.3lh;
   color-scheme: light dark;
+  accent-color: var(--accent);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #191919;
-    --sidebar: #202020;
+    --bg: #171717;
+    --sidebar: #1d1d1d;
     --page: #252525;
+    --surface: #2b2b29;
     --text: #e9e9e7;
-    --muted: #9b9b9b;
-    --border: #333331;
-    --border-strong: #454542;
+    --muted: #a1a19e;
+    --border: #363633;
+    --border-strong: #52524e;
     --accent: #6ea8ff;
     --on-accent: #0b1f3a;
     --accent-soft: rgba(110, 168, 255, 0.14);
     --hover: rgba(255, 255, 255, 0.06);
-    --code: #2c2c2c;
+    --code: #2f2f2d;
     --good: #7cd8a7;
     --good-bg: #123226;
     --warn: #f0c374;
@@ -1184,7 +1196,8 @@ button.folder-icon {
   place-items: center;
   width: 20px;
   height: 20px;
-  border-radius: 4px;
+  overflow: hidden;
+  border-radius: 50%;
   background: var(--accent);
   color: var(--on-accent);
   font-size: 11px;
@@ -1818,11 +1831,17 @@ button.folder-icon {
 
 @media (max-width: 560px) {
   .page-properties td:first-child {
-    min-width: 120px;
+    min-width: 76px;
+    max-width: 32vw;
   }
 
   .page-properties td:nth-child(2) {
-    min-width: 84px;
+    min-width: 56px;
+    max-width: 74px;
+  }
+
+  .page-properties .property-type-reserve {
+    display: none;
   }
 }
 
@@ -5512,9 +5531,9 @@ progress.image-upload-spinner:indeterminate::-moz-progress-bar {
 .rich-text-content .document-reference.reference-redacted::after {
   content: "[Redacted]";
   padding: 0 3px;
-  border-radius: 3px;
-  background: rgba(37, 99, 235, 0.1);
-  color: #2563eb;
+  border-radius: var(--radius-xs);
+  background: var(--accent-soft);
+  color: var(--accent);
   font-size: 15px;
 }
 
@@ -7369,7 +7388,7 @@ div.table-column-button:hover {
 }
 
 .linked-page-title.redacted-reference {
-  color: #2563eb;
+  color: var(--accent);
   cursor: help;
 }
 
@@ -7674,10 +7693,10 @@ div.table-column-button:hover {
   flex-direction: column;
   gap: 14px;
   width: min(420px, calc(100% - 32px));
-  margin: 8vh auto;
+  margin: auto;
   padding: 30px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-xl);
   background: var(--page);
   box-shadow: var(--shadow);
 }
@@ -10042,10 +10061,10 @@ button.automation-add:hover:not(:disabled) {
   gap: 14px;
   padding: 18px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: var(--radius-xl);
   background: linear-gradient(180deg,
-      var(--page),
-      color-mix(in srgb, var(--accent) 5%, var(--page)));
+      var(--surface),
+      color-mix(in srgb, var(--accent) 4%, var(--surface)));
 }
 
 .settings-avatar {
@@ -10054,13 +10073,12 @@ button.automation-add:hover:not(:disabled) {
   width: 52px;
   height: 52px;
   flex: 0 0 auto;
-  border-radius: 14px;
-  background: color-mix(in srgb,
-      var(--avatar-color, var(--accent)) 16%,
-      var(--page));
-  color: var(--avatar-color, var(--accent));
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--avatar-color, var(--accent));
+  color: #fff;
   font-size: 22px;
-  font-weight: 800;
+  font-weight: 700;
 }
 
 .settings-profile-info {
@@ -10074,20 +10092,21 @@ button.automation-add:hover:not(:disabled) {
 
 .settings-profile-action {
   flex: none;
-  align-self: center;
+  justify-content: center;
 }
 
 .settings-profile-actions {
   display: flex;
   flex: none;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: stretch;
   gap: 6px;
+  min-width: 118px;
   max-width: 14rem;
 }
 
 .settings-profile-actions .settings-profile-action {
-  align-self: flex-end;
+  width: 100%;
 }
 
 .settings-profile-hint {
@@ -10163,12 +10182,16 @@ button.automation-add:hover:not(:disabled) {
   width: 100%;
   height: 35px;
   padding: 0 9px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--page);
   color: var(--text);
   font: inherit;
   font-size: 13px;
+}
+
+.settings-content .select-control select {
+  padding-right: 34px;
 }
 
 .settings-password-form {
@@ -10280,16 +10303,18 @@ button.automation-add:hover:not(:disabled) {
 
 .settings-limit {
   display: flex;
+  flex-direction: row;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-wrap: wrap;
   color: var(--muted);
   font-size: 12px;
 }
 
+.settings-limit .select-control,
 .settings-limit select {
   width: auto;
-  min-width: 108px;
+  min-width: 118px;
 }
 
 .offline-pages {
@@ -10317,6 +10342,7 @@ button.automation-add:hover:not(:disabled) {
 
 .offline-page-info {
   display: flex;
+  flex: 1 1 200px;
   flex-direction: column;
   gap: 3px;
   min-width: 0;
@@ -10339,15 +10365,29 @@ button.automation-add:hover:not(:disabled) {
   font-size: 11px;
 }
 
+.offline-page-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
 .offline-page-row button {
   flex: 0 0 auto;
 }
 
+.offline-page-row .select-control,
 .offline-page-row .offline-policy-select {
   width: auto;
-  min-width: 104px;
+  min-width: 132px;
   flex: 0 0 auto;
-  font-size: 11px;
+  font-size: 12px;
+}
+
+.offline-page-row .select-control select {
+  height: 28px;
+  font-size: 12px;
 }
 
 .context-menu button.menu-radio {
@@ -10592,13 +10632,12 @@ button.automation-add:hover:not(:disabled) {
   width: 32px;
   height: 32px;
   flex: 0 0 auto;
-  border-radius: 9px;
-  background: color-mix(in srgb,
-      var(--avatar-color, var(--accent)) 16%,
-      var(--page));
-  color: var(--avatar-color, var(--accent));
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--avatar-color, var(--accent));
+  color: #fff;
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 700;
 }
 
 .user-identity {
@@ -10675,9 +10714,10 @@ button.automation-add:hover:not(:disabled) {
 }
 
 .settings-empty {
+  margin: 0;
   color: var(--muted);
   font-size: 12px;
-  text-align: center;
+  text-align: left;
 }
 
 .danger-text {
@@ -10707,10 +10747,10 @@ button.automation-add:hover:not(:disabled) {
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  padding: 14px;
+  padding: 16px;
   border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--page);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
 }
 
 .section-editor {
@@ -10887,11 +10927,41 @@ th {
   }
 
   .page {
-    padding: 26px 40px 90px 30px;
+    padding: 24px 38px 90px 18px;
   }
 
   .page-title-input {
     font-size: 28px;
+  }
+}
+
+/* FR-ASSISTIVE-015: coarse pointers get larger tap targets on top-bar and
+   drawer chrome without growing the 44px top bar (FR-NAV-005). */
+@media (pointer: coarse) {
+  .topbar {
+    gap: 4px;
+    padding: 0 6px;
+  }
+
+  .topbar-actions {
+    gap: 2px;
+  }
+
+  .topbar .icon-button {
+    width: 40px;
+    height: 44px;
+  }
+
+  .topbar .icon-button.mobile-sidebar-toggle {
+    width: 44px;
+    height: 44px;
+  }
+
+  .sidebar-mobile-close {
+    top: 4px;
+    right: 4px;
+    width: 44px;
+    height: 44px;
   }
 }
 
@@ -10975,15 +11045,15 @@ th {
 .canvas-root {
   --canvas-paper: #ffffff;
   --canvas-ink: #1e1e1e;
-  --canvas-muted: #868e96;
+  --canvas-muted: #666e76;
   --canvas-line: #e3e3e8;
   --canvas-island: #ffffff;
-  --canvas-island-hover: #f1f0ff;
-  --canvas-accent: #6965db;
-  --canvas-accent-soft: #e0dfff;
+  --canvas-island-hover: var(--hover);
+  --canvas-accent: var(--accent);
+  --canvas-accent-soft: var(--accent-soft);
   --canvas-grid-line: rgba(0, 0, 0, 0.045);
   --canvas-chip: #f1f3f5;
-  --canvas-accent-ink: #030064;
+  --canvas-accent-ink: color-mix(in oklab, var(--accent) 85%, var(--text));
   position: relative;
   height: 100%;
   border: 1px solid var(--border);
@@ -11280,7 +11350,7 @@ th {
   height: 16px;
   border-radius: 50%;
   background: var(--canvas-accent);
-  color: #fff;
+  color: var(--on-accent);
   transform: scale(var(--canvas-inverse, 1));
 }
 
@@ -12283,10 +12353,10 @@ th {
     --canvas-muted: #9a9aa3;
     --canvas-line: #3a3a42;
     --canvas-island: #232329;
-    --canvas-island-hover: #31303b;
-    --canvas-accent: #a8a5ff;
-    --canvas-accent-soft: #403e6a;
-    --canvas-accent-ink: #e0dfff;
+    --canvas-island-hover: var(--hover);
+    --canvas-accent: var(--accent);
+    --canvas-accent-soft: var(--accent-soft);
+    --canvas-accent-ink: var(--accent);
     --canvas-grid-line: rgba(255, 255, 255, 0.05);
     --canvas-chip: #2e2e36;
   }

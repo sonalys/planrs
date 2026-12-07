@@ -371,7 +371,7 @@
     display: grid;
     gap: 0.25rem;
     padding-inline-start: 0.75rem;
-    border-inline-start: 2px solid var(--border, #767676);
+    border-inline-start: 2px solid var(--border);
   }
 
   :global(.rule-action-head),

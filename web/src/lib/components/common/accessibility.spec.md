@@ -1,6 +1,6 @@
 # App Shell Accessibility Specification
 
-Status: implemented (2026-11-30)
+Status: implemented (2026-12-07)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -10,8 +10,8 @@ feature stays in that feature's spec.
 
 Implemented by: `modalDialog.ts`, `ConfirmDialog.svelte`,
 `ShareDialog.svelte`, `SetupScreen.svelte`, `InvitationScreen.svelte`,
-`authForm.ts`, `PageProperties.svelte`, and the `--accent`, `--on-accent`, and
-`--on-bad` tokens in `app.css`.
+`authForm.ts`, `PageProperties.svelte`, `FieldDropdown.svelte`, `avatar.ts`,
+`web/index.html`, and the design/contrast tokens in `app.css`.
 
 Related specs: [ShareDialog.spec.md](../auth/ShareDialog.spec.md) (what the
 share dialog loads and saves) and
@@ -58,11 +58,25 @@ share dialog loads and saves) and
 - **FR-ASSISTIVE-010** When a signed-out form is submitted with an invalid field, the
   system shall move focus to the first invalid field.
 
-### Contrast
+### Contrast and color schemes
 
 - **FR-ASSISTIVE-011** The system shall render the label of a default button and of a
   destructive button with a contrast ratio of at least 4.5:1 against the button
   background in the light and dark color schemes.
+- **FR-ASSISTIVE-013** The system shall render muted text, warning text on its
+  warning surface, canvas muted text on the canvas sheet, and avatar initial
+  labels on generated member colors with a contrast ratio of at least 4.5:1 in
+  both the light and dark color schemes, and shall resolve error, focus, and
+  redacted-reference styling from the app's scheme tokens rather than
+  light-only hardcoded colors.
+- **FR-ASSISTIVE-014** The system shall declare both light and dark color
+  schemes in the document metadata and apply the app's accent color across
+  native form controls without forcing a single color scheme on shared form
+  controls.
+- **FR-ASSISTIVE-015** On coarse-pointer touch screens, top-bar icon actions
+  and the mobile sidebar close control shall provide touch targets of at least
+  40×44 CSS pixels (and 44×44 for standalone drawer controls) without expanding
+  the 44px top bar.
 
 ### Tables
 
@@ -103,6 +117,13 @@ are verified in the running app, not in jsdom.
   computed colors in both color schemes.
 - `FR-ASSISTIVE-012` — verified in the running app with the Lighthouse
   accessibility audit, which reports no data cell without a header.
+- `FR-ASSISTIVE-011`, `FR-ASSISTIVE-013`, `FR-ASSISTIVE-014` — `designTokens.test.ts`
+  computes WCAG contrast ratios from `app.css` and `avatar.ts` in both color
+  schemes, verifies that plugin components and redacted references use defined
+  scheme tokens without undefined variables or light-only hex overrides, and
+  checks `<meta name="color-scheme">`, global `accent-color`, and `FieldDropdown`.
+- `FR-ASSISTIVE-015` — verified in `app.css` coarse-pointer rules and in the
+  running app at mobile viewport widths alongside `appShell.browser.test.ts`.
 
 ## Out of scope
 

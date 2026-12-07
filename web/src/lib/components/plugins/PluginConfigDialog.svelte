@@ -671,6 +671,12 @@
     inline-size: min(40rem, calc(100vw - 2rem));
     max-block-size: calc(100dvh - 2rem);
     overflow: auto;
+    padding: 20px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl, 12px);
+    background: var(--page);
+    color: var(--text);
+    box-shadow: var(--shadow);
   }
 
   .plugin-dialog:modal {
@@ -699,8 +705,8 @@
     gap: 0.75rem;
     margin: 0;
     padding: 0.75rem;
-    border: 1px solid var(--border, #c8c8c8);
-    border-radius: 6px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md, 6px);
     min-inline-size: 0;
   }
 
@@ -730,8 +736,8 @@
     gap: 0.5rem;
     margin: 0;
     padding: 0.5rem;
-    border: 1px dashed var(--border, #c8c8c8);
-    border-radius: 6px;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-md, 6px);
   }
 
   .plugin-grant-row > .plugin-checkbox,

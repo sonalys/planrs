@@ -462,8 +462,8 @@
   .account-card {
     overflow: hidden;
     border: 1px solid var(--border);
-    border-radius: 12px;
-    background: var(--page);
+    border-radius: var(--radius-xl, 12px);
+    background: var(--surface);
   }
 
   .account-row + .account-row {
@@ -579,8 +579,8 @@
     height: 36px;
     padding: 0 10px;
     border: 1px solid var(--border-strong);
-    border-radius: 7px;
-    background: var(--bg);
+    border-radius: var(--radius-md, 6px);
+    background: var(--page);
     font-size: 13px;
   }
 
