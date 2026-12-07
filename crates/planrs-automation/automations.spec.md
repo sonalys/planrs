@@ -1746,11 +1746,13 @@ then they stand as written.
   (covering exclusive and converging multi-trigger headers, fan-out branches,
   spliced actions, far-left Value Source blocks, atomic Conditions, nested
   `AND`/`OR`/`NOT` Logic Gate trees, Filter Rows, column aggregations,
-  math/clamp, date and text transforms, For-Each loops, Set/Template/If-Else/
-  Clear/Append writes, Plugin Calls, and Formulas) and perform a one-time
-  import into explicit nodes and edges when opening a legacy shape-2
-  automation that has no persisted `flow` graph, preserving any unrecognized
-  hand-written Rhai losslessly in Expression mode.
+  math/clamp, date and text transforms, Plugin Query data blocks with typed
+  argument ports and record field extraction per `FR-AUTO-130`–`138`,
+  For-Each loops, Set/Template/If-Else/Clear/Append writes, Plugin Call
+  commands, and Formulas) and perform a one-time import into explicit nodes
+  and edges when opening a legacy shape-2 automation that has no persisted
+  `flow` graph, preserving any unrecognized hand-written Rhai losslessly in
+  Expression mode.
 - **FR-AUTO-233** (DR-0076, DR-0077) When a member selects a node on the flow
   canvas, the system shall open a slide-over inspector pairing the node's
   structured configuration with a searchable Available Data drawer of

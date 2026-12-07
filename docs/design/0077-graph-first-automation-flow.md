@@ -29,7 +29,7 @@ DR-0076 stored shape-2 `rules[]` plus optional `ui.nodes` coordinates, rebuildin
    - Connecting two ports adds only that edge (replacing a prior wire on a single-arity target port); disconnecting removes only that edge.
    - Splicing `+` on wire `A.p1 -> B.p2` replaces only that one edge with `A.p1 -> New.in` and `New.out -> B.p2`, leaving every other card's position and edges untouched.
    - Trigger scope (`FR-AUTO-236`) is derived from graph reachability (`upstreamTriggersOf`): nodes reachable from 2+ triggers withhold/refuse `old`/`added`/`removed`/`edited` while single-trigger branches retain full access.
-   - `compileFlowToRules(graph)` traverses explicit `exec`, `bool`, and `data` edges one-way to emit canonical shape-2 `<expression v="1">` rules (supporting converging triggers, fan-out branches, spliced actions before guarded targets, nested `AND`/`OR`/`NOT` gates, chained transforms, loops, plugin calls, formulas, and lossless Expression fallback). Unconnected draft nodes stay safely persisted in `flow`.
+   - `compileFlowToRules(graph)` traverses explicit `exec`, `bool`, and `data` edges one-way to emit canonical shape-2 `<expression v="1">` rules (supporting converging triggers, fan-out branches, spliced actions before guarded targets, nested `AND`/`OR`/`NOT` gates, chained transforms, first-class Plugin Query data blocks with typed argument ports and record field extraction alongside Plugin Call commands per `DR-0073`, loops, formulas, and lossless Expression fallback). Unconnected draft nodes stay safely persisted in `flow`.
    - Explicit **Tidy** (`tidyFlowLayout`) recomputes 20px-grid-aligned left-to-right DAG coordinates on demand.
 
 3. **Postman Flows + `planrs` Canvas UX Parity (`FR-AUTO-231`, `FR-AUTO-233`, `FR-AUTO-234`).**
