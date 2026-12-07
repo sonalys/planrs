@@ -34,6 +34,38 @@ describe('native select chevrons', () => {
     await expectRotated(chevron, 0)
   })
 
+  it('applies progressive base-select styling and inline alignment cleanly', async () => {
+    const onchange = vi.fn()
+    render(Select, {
+      value: 'text',
+      variant: 'inline',
+      options: [
+        { value: 'text', label: 'Text' },
+        { value: 'number', label: 'Number' },
+      ],
+      ariaLabel: 'Inline property type',
+      onchange,
+    })
+
+    const select = screen.getByLabelText(
+      'Inline property type',
+    ) as HTMLSelectElement
+    expect(getComputedStyle(select).paddingLeft).toBe('0px')
+
+    if (CSS.supports('appearance', 'base-select')) {
+      expect(getComputedStyle(select).appearance).toBe('base-select')
+      expect(getComputedStyle(select).alignItems).toBe('center')
+      expect(getComputedStyle(select, '::picker-icon').display).toBe('none')
+    }
+
+    await userEvent.click(select)
+    expect(select.matches(':open')).toBe(true)
+
+    await userEvent.keyboard('{ArrowDown}{Enter}')
+    expect(select.matches(':open')).toBe(false)
+    expect(onchange).toHaveBeenCalledWith('number')
+  })
+
   it('rotates the field dropdown chevron with the native picker', async () => {
     render(FieldDropdown, {
       value: 'status',

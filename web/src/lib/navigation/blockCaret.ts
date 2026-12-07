@@ -47,11 +47,13 @@ function fitBlockCaret(host: HTMLElement): void {
   const height = host.getBoundingClientRect().height
   if (height <= 0) return
   const share = textHeightPerPixel(getComputedStyle(host))
-  host.style.fontSize = `${height / share}px`
-  host.style.lineHeight = `${height}px`
+  const fontSize = `${height / share}px`
+  const lineHeight = `${height}px`
+  if (host.style.fontSize !== fontSize) host.style.fontSize = fontSize
+  if (host.style.lineHeight !== lineHeight) host.style.lineHeight = lineHeight
 }
 
-const resizeWatches = new WeakMap<HTMLElement, ResizeObserver>()
+const resizeWatches = new WeakMap<HTMLElement, () => void>()
 
 /**
  * On focus: put the selection in the host, where the browser draws its caret,
@@ -60,9 +62,27 @@ const resizeWatches = new WeakMap<HTMLElement, ResizeObserver>()
 export function showBlockCaret(host: HTMLElement): void {
   fitBlockCaret(host)
   if (typeof ResizeObserver === 'function' && !resizeWatches.has(host)) {
-    const watch = new ResizeObserver(() => fitBlockCaret(host))
+    let frame = 0
+    const schedule = () => {
+      if (frame !== 0) return
+      if (typeof requestAnimationFrame === 'function') {
+        frame = requestAnimationFrame(() => {
+          frame = 0
+          if (host.isConnected) fitBlockCaret(host)
+        })
+      } else {
+        fitBlockCaret(host)
+      }
+    }
+    const watch = new ResizeObserver(schedule)
     watch.observe(host)
-    resizeWatches.set(host, watch)
+    resizeWatches.set(host, () => {
+      if (frame !== 0 && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frame)
+        frame = 0
+      }
+      watch.disconnect()
+    })
   }
   const selection = window.getSelection()
   if (!selection) return
@@ -81,7 +101,7 @@ export function showBlockCaret(host: HTMLElement): void {
  * that is no longer shown.
  */
 export function hideBlockCaret(host: HTMLElement): void {
-  resizeWatches.get(host)?.disconnect()
+  resizeWatches.get(host)?.()
   resizeWatches.delete(host)
   const selection = window.getSelection()
   if (selection && selection.rangeCount > 0 && host.contains(selection.anchorNode)) {

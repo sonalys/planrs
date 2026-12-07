@@ -1,0 +1,161 @@
+* {
+  box-sizing: border-box;
+}
+
+body.touch-dragging,
+body.touch-dragging *,
+.touch-drag-pending {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.touch-drag-pending {
+  -webkit-touch-callout: none;
+}
+
+body.touch-dragging * {
+  -webkit-touch-callout: none;
+  cursor: grabbing;
+}
+
+/* Loading placeholders: a quiet grey surface with a highlight that sweeps
+   across it. Keep the same box for every placeholder so loading rows do not
+   jump when their content arrives. */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--skeleton);
+}
+
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--skeleton-shine),
+    transparent
+  );
+  transform: translateX(-100%);
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes skeleton-shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton::after {
+    animation: none;
+  }
+}
+
+/* The drag preview is a clone of the dragged surface. The frame clips tall
+   surfaces around the grab point; the surface keeps its own layout inside. */
+.drag-preview {
+  position: fixed;
+  z-index: var(--z-drag-preview);
+  overflow: hidden;
+  max-height: 60vh;
+  border-radius: 6px;
+  background: var(--page);
+  box-shadow: var(--shadow);
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+.drag-preview-surface {
+  margin: 0;
+  pointer-events: none;
+}
+
+.drag-preview-table {
+  border-collapse: collapse;
+}
+
+/* Reorder drags never insert their payload into text, so no text editor may
+   show its drop cursor while one is active. */
+body.internal-drag .prosemirror-dropcursor-block,
+body.internal-drag .prosemirror-dropcursor-inline {
+  display: none;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font: var(--text-body) / 1.5 var(--sans);
+  color: var(--text);
+  background: var(--bg);
+}
+
+h1,
+h2,
+h3 {
+  margin: 0;
+  color: var(--text);
+  line-height: 1.25;
+}
+
+h1 {
+  font-size: var(--text-3xl);
+  letter-spacing: -0.5px;
+}
+
+h2 {
+  font-size: var(--text-lg);
+}
+
+h3 {
+  font-size: var(--text-body);
+}
+
+p {
+  margin: 0;
+}
+
+code,
+pre {
+  font-family: var(--mono);
+  font-size: 0.88em;
+}
+
+code {
+  background: var(--code);
+  border-radius: 3px;
+  padding: 1px 5px;
+  overflow-wrap: anywhere;
+}
+
+pre {
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--code);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: var(--text-sm);
+}
+
+.error {
+  color: var(--bad);
+  background: var(--bad-bg);
+  border-radius: 6px;
+  padding: 8px 10px;
+}

@@ -1,0 +1,1127 @@
+/* Automations (FR-AUTO-030–FR-AUTO-034) */
+
+/* Hidden from sight, kept for assistive technology (forms). */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  clip-path: inset(50%) !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* The automations page (FR-AUTO-060): laid out as the settings page is. */
+.automations-page {
+  width: min(820px, 100%);
+}
+
+/* The headings take the focus when shown, for where the reader starts; a
+   keyboard's focus there is still drawn. */
+.automations-page :is(h1, h2):focus:not(:focus-visible) {
+  outline: none;
+}
+
+.automations-page .settings-header h1 {
+  margin: 0;
+  font-size: var(--text-2xl);
+  line-height: 1.2;
+}
+
+.automations-page-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 24px 0 0;
+}
+
+.automations-page-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 0 0;
+}
+
+/* On the page the form scrolls with the page column. */
+.automations-page .automation-editor-actions {
+  bottom: 0;
+  margin-block-end: 0;
+  padding-block: 12px;
+}
+
+/* The list on the page: rows divided by a rule, not boxes. */
+.automations-page .access-list {
+  gap: 0;
+}
+
+.automations-page .automation-entry {
+  padding: 14px 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.automation-entry-unsaved {
+  color: var(--accent);
+}
+
+.automation-entry {
+  flex-wrap: wrap;
+}
+
+.automation-entry-text {
+  display: flex;
+  flex: 1 1 260px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.automation-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.automation-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* The editor on its page (FR-AUTO-060): sections are not boxes but parts
+   of the page, divided by a rule, all on the page's own background; only
+   what floats (the value picker, the suggestions) lifts off it. */
+.automation-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.automation-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.automation-name-row {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.automation-name-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text);
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+.automation-name-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.automation-name {
+  flex: 1 1 260px;
+}
+
+.automation-check {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: var(--text-md);
+}
+
+.automation-group {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 20px 0 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+
+/* Floated, the legend leaves the fieldset's border and is laid out like
+   the fieldset's other children: a grid item, above what it titles. */
+.automation-group > legend {
+  float: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  color: var(--text);
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+.automation-legend-hint {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+
+.automation-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* One value, trigger, condition, or action: its parts on a grid so they
+   line up from one to the next. */
+.automation-row.automation-item {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+}
+
+.automation-row.automation-variable {
+  grid-template-columns: minmax(0, 1fr) auto minmax(6em, 11em) auto;
+  align-items: stretch;
+}
+
+.automation-variable > .automation-as,
+.automation-variable > .icon-button {
+  align-self: center;
+}
+
+.automation-row.automation-trigger {
+  grid-template-columns: repeat(4, auto) minmax(0, 1fr) auto;
+  justify-items: start;
+}
+
+.automation-trigger > .icon-button {
+  grid-column: -2;
+  grid-row: 1;
+  justify-self: end;
+}
+
+/* A schedule (FR-AUTO-070): its controls on a line of their own below
+   what fires it, as an action's value is below what it writes, wrapping as
+   they need, and its next runs below them; removing it stays on the first
+   line. */
+.automation-row.automation-trigger.automation-scheduled {
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: 0;
+}
+
+.automation-row.automation-trigger.automation-scheduled > .icon-button {
+  grid-row: 1;
+}
+
+.automation-schedule {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: start;
+  gap: 8px 16px;
+  min-width: 0;
+  margin-block-start: 10px;
+  padding-inline-start: 14px;
+  /* Tied to the trigger it details. */
+  border-inline-start: 2px solid var(--border);
+}
+
+/* A name on its control's first line, however tall the control. */
+.automation-schedule-label {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 37px;
+}
+
+.automation-schedule-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+  min-block-size: 37px;
+}
+
+.automation-schedule-stack {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+/* Every control as tall as a select, so the rows keep one rhythm. */
+.automation-schedule :is(input, button) {
+  box-sizing: border-box;
+  block-size: 37px;
+}
+
+.automation-schedule .automation-time,
+.automation-schedule .automation-date {
+  min-inline-size: 0;
+}
+
+.automation-cron {
+  inline-size: 100%;
+  font-size: var(--text-base);
+}
+
+/* The days of the week: toggles in a row, pressed drawn with the border
+   and a tint, which keep each its size. */
+.automation-weekdays {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+button.automation-day {
+  min-inline-size: 2.75rem;
+  padding: 0 8px;
+  color: var(--muted);
+}
+
+button.automation-day[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text);
+  /* Not by colour alone: heavier, with a bar under the name. */
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+button.automation-day[aria-pressed="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+/* Forced colours drop the tint, so a pressed day is outlined. */
+@media (forced-colors: active) {
+  button.automation-day[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+button.automation-weekdays-preset {
+  padding: 0 8px;
+  border-color: transparent;
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+/* The next runs, as the core computes them. */
+.automation-schedule-runs p {
+  margin: 0;
+}
+
+.automation-schedule-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.automation-schedule-times time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.automation-row.automation-condition {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+
+/* What an action writes on the first line, the value below it. */
+.automation-row.automation-action {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.automation-action .expression-field {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+.automation-item > .icon-button {
+  margin-block-start: 3px;
+}
+
+/* A For each (FR-AUTO-083): what it goes through on its first line, its
+   writes below it, set in by a rule as code is, not in a box. */
+fieldset.automation-for-each {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.automation-for-each-legend {
+  padding: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.automation-row.automation-for-each-head {
+  display: grid;
+  grid-template-columns: minmax(6em, 11em) auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
+
+.automation-for-each-head > .muted,
+.automation-for-each-head > .icon-button {
+  align-self: center;
+}
+
+.automation-for-each-writes {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-inline-size: 0;
+  margin-inline-start: 8px;
+  padding-inline-start: 16px;
+  border-inline-start: 2px solid var(--border);
+}
+
+/* Between two rows of a section: how they go together, on a rule that
+   runs to the end of the column. */
+.automation-join {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.automation-join::after {
+  content: "";
+  flex: 1;
+  border-top: 1px dashed var(--border-strong);
+}
+
+/* Adding is quiet: text with a plus, at the start of the column. */
+button.automation-add {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  margin-inline-start: -8px;
+  padding: 5px 8px;
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+button.automation-add:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.automation-hint {
+  margin: 0;
+}
+
+.automation-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* A row that holds an expression: its field takes the room and its
+   findings open below it, so the row starts at the top. */
+.automation-expression-row {
+  align-items: flex-start;
+}
+
+.automation-row .select-control {
+  width: auto;
+  max-width: 100%;
+}
+
+.automation-picker {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.automation-variable-name {
+  min-width: 0;
+  height: 100%;
+  font-size: var(--text-md);
+}
+
+.automation-variable-what {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.automation-variable-label,
+.automation-variable-what .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.automation-action-target {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.automation-code,
+.expression-text {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.automation-number {
+  width: 6em;
+}
+
+.automation-problem {
+  margin: 0;
+  color: var(--bad);
+  font-size: var(--text-sm);
+}
+
+.automation-problem::before {
+  content: "⚠ ";
+}
+
+.automation-summary {
+  margin: 0;
+}
+
+.automation-summary ul {
+  margin: 4px 0 0;
+  padding-inline-start: 18px;
+}
+
+.automation-runs-where {
+  margin-block-start: -8px;
+}
+
+.automation-runs-where:empty {
+  display: none;
+}
+
+.automation-listing summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.automation-listing pre {
+  margin: 6px 0 0;
+  padding: 10px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--code);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Always in reach: the form scrolls under it. */
+.automation-editor-actions {
+  position: sticky;
+  z-index: 2;
+  bottom: -12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-block-end: -12px;
+  padding-block: 10px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--page);
+}
+
+.automation-unsaved {
+  flex: 1 1 200px;
+}
+
+/* The value picker (FR-AUTO-051): the button that opens its dialog. */
+
+.value-picker {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+/* A value shown as the control that changes it. */
+.value-picker-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  text-align: start;
+}
+
+.value-picker-field .automation-variable-what {
+  flex: 1 1 auto;
+}
+
+.automation-variable .value-picker {
+  align-items: stretch;
+  min-width: 0;
+}
+
+.automation-variable .value-picker-field {
+  width: 100%;
+}
+
+/* The value picker's dialog (FR-AUTO-051, FR-AUTO-093): a tree of the
+   page's values beside a preview of the node in focus. The page under it
+   does not scroll: `dialog:modal` and `dialog::backdrop` above. */
+.value-tree-dialog {
+  flex-direction: column;
+  gap: 10px;
+  box-sizing: border-box;
+  width: min(760px, calc(100% - 32px));
+  /* FR-AUTO-098: one height whatever the node in focus draws. */
+  height: min(82vh, 640px);
+  padding: 14px 16px 16px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--page);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+.value-tree-dialog[open] {
+  display: flex;
+}
+
+.value-tree-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.value-tree-title {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.value-tree-search {
+  flex: none;
+}
+
+.value-tree-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  container-type: inline-size;
+}
+
+/* Side by side where there is room; the preview under the tree where
+   there is not, each with half the height, so neither moves as the other
+   changes. */
+.value-tree-panes {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: 10px;
+  height: 100%;
+}
+
+@container (min-width: 560px) {
+  .value-tree-panes {
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+}
+
+.value-tree-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.value-tree {
+  flex: 1 1 auto;
+  min-height: 120px;
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  list-style: none;
+}
+
+.value-tree-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 28px;
+  padding-inline: calc((var(--level, 1) - 1) * 16px + 2px) 8px;
+  border-radius: 4px;
+  font-size: var(--text-md);
+  cursor: default;
+}
+
+.value-tree-item:hover {
+  background: var(--hover);
+}
+
+.value-tree-item[aria-selected="true"] {
+  background: var(--hover);
+  font-weight: 600;
+}
+
+.value-tree-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* The arrow that expands a node: a target of its own (FR-AUTO-080). */
+.value-tree-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  inline-size: 24px;
+  block-size: 24px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.value-tree-toggle:empty {
+  cursor: default;
+}
+
+.value-tree-item[aria-expanded="true"] > .value-tree-toggle svg {
+  rotate: 90deg;
+}
+
+.value-tree-label,
+.value-tree-hint,
+.value-tree-inside-name,
+.value-tree-inside-look {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.value-tree-label {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.value-tree-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+
+.value-tree-status:empty {
+  display: none;
+}
+
+.value-tree-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 10px 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+/* What the node in focus is; it scrolls apart from what is drawn under
+   it, and leaves that at least half the pane, keeping room for its name. */
+.value-tree-details {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: min(4.5em, 100%);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.value-tree-preview:has(.value-tree-value, .value-tree-drawn)
+  > .value-tree-details {
+  max-height: 50%;
+}
+
+/* Pick, never scrolled away with the details. */
+.value-tree-actions {
+  flex: none;
+}
+
+.value-tree-actions > p {
+  margin: 0;
+}
+
+/* FR-AUTO-099: the value in focus as the page's property table draws it. */
+.value-tree-value {
+  flex: 0 1 auto;
+  min-height: 2.5em;
+  max-height: 40%;
+  padding: 6px 4px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: var(--text-md);
+  cursor: default;
+  user-select: none;
+}
+
+/* FR-AUTO-098: the checklist or table holding the node in focus, drawn as a
+   view's preview draws it; a picture, never a control (it is inert), so
+   it is not dimmed as an inactive part would be. */
+.value-tree-drawn {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 72px;
+  padding: 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 6px;
+  background: var(--hover);
+  cursor: default;
+  user-select: none;
+}
+
+/* A table as wide as its columns need, scrolled sideways to a cell. */
+.value-tree-drawn .view-block-grid {
+  width: max-content;
+  min-width: 100%;
+  table-layout: auto;
+}
+
+.value-tree-drawn .view-block-grid :is(th, td) {
+  max-width: 14em;
+}
+
+.value-tree-where {
+  margin: 0;
+}
+
+.value-tree-name {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.value-tree-facts {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.value-tree-facts > div {
+  display: flex;
+  gap: 8px;
+}
+
+.value-tree-facts dt {
+  flex: none;
+  min-width: 48px;
+  color: var(--muted);
+}
+
+.value-tree-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.value-tree-inside {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  font-size: var(--text-sm);
+  list-style: none;
+}
+
+.value-tree-inside li {
+  display: flex;
+  gap: 8px;
+}
+
+.value-tree-inside-name {
+  flex: 0 1 auto;
+}
+
+.value-tree-inside-look {
+  flex: 1 1 auto;
+  color: var(--muted);
+}
+
+@media (pointer: coarse) {
+  .value-tree-item {
+    min-block-size: 36px;
+  }
+}
+
+/* The expression field (FR-AUTO-047–FR-AUTO-049, DR-0069): a small editor
+   of the expression's text and user mentions, where what the checker marks
+   is underlined. A reader's field is a static line of the same. */
+
+.expression-field {
+  display: flex;
+  flex: 1 1 280px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* Floats the suggestions under the field it completes, over what follows. */
+.expression-input {
+  position: relative;
+  min-width: 0;
+}
+
+.expression-editor[hidden] {
+  display: none;
+}
+
+.expression-text {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 34px;
+  margin: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--page);
+  color: var(--text);
+  font-size: var(--text-md);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.expression-text:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.expression-text p {
+  margin: 0;
+}
+
+/* The field's own aria-placeholder says it to a screen reader; the drawn
+   text gets an empty alternative, so it is not read twice. */
+.expression-text.is-empty::before {
+  content: attr(data-placeholder);
+  float: inline-start;
+  height: 0;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+@supports (content: "" / "") {
+  .expression-text.is-empty::before {
+    content: attr(data-placeholder) / "";
+  }
+}
+
+/* A failed load said beside a Retry button; while nothing is said, the
+   status takes no room (it stays in the page to be read when it changes). */
+.expression-load {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.expression-load:not(:has(button)) {
+  position: absolute;
+}
+
+.expression-load > p {
+  margin: 0;
+}
+
+.expression-static[aria-disabled="true"] {
+  background: transparent;
+}
+
+.expression-field.invalid .expression-text {
+  border-color: var(--bad);
+}
+
+/* Not colour alone: a wavy line under what is wrong, text or a mention,
+   and its message below the field. An error is read after a warning. A
+   mark is only its line: no padding or box, so it never grows past its
+   line onto the text of the lines around it (the classes are the field's
+   own, not the page's `.error` utility). */
+.expression-mark-warning {
+  text-decoration: underline dotted var(--muted);
+}
+
+.expression-mark-error {
+  text-decoration: underline wavy var(--bad);
+}
+
+/* DR-0074: a text value's block, and its code drawn read-only between the
+   `${` and `}` it is written in. */
+.expression-text .expression-template {
+  margin: 0;
+}
+
+.expression-text .expression-code {
+  border-radius: 3px;
+  background: var(--accent-soft);
+  font-family: var(--mono);
+}
+
+.expression-text .expression-code::before {
+  content: "${";
+  color: var(--muted);
+}
+
+.expression-text .expression-code::after {
+  content: "}";
+  color: var(--muted);
+}
+
+/* Something missing at the end: a mark of its own, a dotted line where it
+   is wanted (not colour alone), with no text. */
+.expression-end-mark {
+  display: inline-block;
+  inline-size: 0.75em;
+  block-size: 1em;
+  vertical-align: text-bottom;
+  border-block-end: 2px dotted var(--bad);
+}
+
+.expression-end-mark.expression-mark-warning {
+  border-block-end-color: var(--muted);
+}
+
+/* A limit (FR-AUTO-211): the whole field is wrong, underlined whole. */
+.expression-text.expression-whole-error {
+  text-decoration: underline wavy var(--bad);
+}
+
+.expression-popup {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 4px);
+  right: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  box-shadow: var(--shadow);
+}
+
+.expression-suggestions {
+  display: flex;
+  flex-direction: column;
+  max-height: 190px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.expression-popup .expression-info {
+  padding: 4px 8px;
+  border-top: 1px solid var(--border);
+}
+
+.expression-suggestion {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: var(--text-md);
+  cursor: pointer;
+}
+
+.expression-suggestion.active {
+  background: var(--hover);
+}
+
+.expression-suggestion-label {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.expression-suggestion-kind {
+  color: var(--muted);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.expression-suggestion-detail {
+  margin-inline-start: auto;
+  text-align: end;
+}
+
+.expression-info,
+.expression-type {
+  margin: 0;
+}
+
+.expression-type:empty {
+  display: none;
+}
+
+.expression-findings {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.expression-findings:empty {
+  display: none;
+}
+
+.expression-warning {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}

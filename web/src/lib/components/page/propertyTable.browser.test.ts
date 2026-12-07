@@ -568,10 +568,11 @@ describe('Property table arrow keys', () => {
     await userEvent.keyboard('{ArrowUp}')
     expect(document.activeElement).toBe(date)
 
-    // The type select keeps them too.
+    // The type select keeps them too; customizable base-select opens its
+    // picker and moves focus to the selected <option> inside the <select>.
     type.focus()
     await userEvent.keyboard('{ArrowUp}')
-    expect(document.activeElement).toBe(type)
+    expect(type.contains(document.activeElement)).toBe(true)
     cleanup()
   })
 

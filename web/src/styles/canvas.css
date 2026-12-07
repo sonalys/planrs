@@ -1,0 +1,1564 @@
+/* Canvas inks (FR-CANVAS-143, FR-CANVAS-144, DR-0044). An object stores an
+   ink's name; each ink has a stroke and a background colour for each scheme,
+   and nothing is filtered. In either scheme every stroke contrasts at least
+   3:1 with the sheet (#ffffff, #121212) and the Ink stroke at least 4.5:1 with
+   every background (FR-CANVAS-147, checked by `canvasInks.test.ts`). The light
+   variants follow Open Color; the dark backgrounds are a 40% mix of the hue
+   with the dark sheet. `CANVAS_INKS` in `canvas.ts` names the same inks. */
+:root {
+  --ink-ink-stroke: #1e1e1e;
+  --ink-ink-fill: #f1f3f5;
+  --ink-grey-stroke: #495057;
+  --ink-grey-fill: #dee2e6;
+  --ink-red-stroke: #e03131;
+  --ink-red-fill: #ffc9c9;
+  --ink-pink-stroke: #c2255c;
+  --ink-pink-fill: #fcc2d7;
+  --ink-purple-stroke: #9c36b5;
+  --ink-purple-fill: #eebefa;
+  --ink-violet-stroke: #6741d9;
+  --ink-violet-fill: #d0bfff;
+  --ink-indigo-stroke: #3b5bdb;
+  --ink-indigo-fill: #bac8ff;
+  --ink-blue-stroke: #1971c2;
+  --ink-blue-fill: #a5d8ff;
+  --ink-cyan-stroke: #0c8599;
+  --ink-cyan-fill: #99e9f2;
+  --ink-teal-stroke: #099268;
+  --ink-teal-fill: #96f2d7;
+  --ink-green-stroke: #2f9e44;
+  --ink-green-fill: #b2f2bb;
+  --ink-lime-stroke: #5c940d;
+  --ink-lime-fill: #d8f5a2;
+  --ink-yellow-stroke: #d26900;
+  --ink-yellow-fill: #ffec99;
+  --ink-orange-stroke: #e8590c;
+  --ink-orange-fill: #ffd8a8;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink-ink-stroke: #e3e3e8;
+    --ink-ink-fill: #2e2e35;
+    --ink-grey-stroke: #adb5bd;
+    --ink-grey-fill: #404447;
+    --ink-red-stroke: #ff8787;
+    --ink-red-fill: #641e1e;
+    --ink-pink-stroke: #f783ac;
+    --ink-pink-fill: #581a30;
+    --ink-purple-stroke: #da77f2;
+    --ink-purple-fill: #492053;
+    --ink-violet-stroke: #9775fa;
+    --ink-violet-fill: #342562;
+    --ink-indigo-stroke: #748ffc;
+    --ink-indigo-fill: #222f62;
+    --ink-blue-stroke: #4dabf7;
+    --ink-blue-fill: #153858;
+    --ink-cyan-stroke: #3bc9db;
+    --ink-cyan-fill: #104048;
+    --ink-teal-stroke: #38d9a9;
+    --ink-teal-fill: #0e4534;
+    --ink-green-stroke: #69db7c;
+    --ink-green-fill: #1e4a26;
+    --ink-lime-stroke: #a9e34b;
+    --ink-lime-fill: #304610;
+    --ink-yellow-stroke: #ffd43b;
+    --ink-yellow-fill: #6b430b;
+    --ink-orange-stroke: #ffa94d;
+    --ink-orange-fill: #682e10;
+  }
+}
+
+@supports (color: light-dark(white, black)) {
+  :root {
+    --ink-ink-stroke: light-dark(#1e1e1e, #e3e3e8);
+    --ink-ink-fill: light-dark(#f1f3f5, #2e2e35);
+    --ink-grey-stroke: light-dark(#495057, #adb5bd);
+    --ink-grey-fill: light-dark(#dee2e6, #404447);
+    --ink-red-stroke: light-dark(#e03131, #ff8787);
+    --ink-red-fill: light-dark(#ffc9c9, #641e1e);
+    --ink-pink-stroke: light-dark(#c2255c, #f783ac);
+    --ink-pink-fill: light-dark(#fcc2d7, #581a30);
+    --ink-purple-stroke: light-dark(#9c36b5, #da77f2);
+    --ink-purple-fill: light-dark(#eebefa, #492053);
+    --ink-violet-stroke: light-dark(#6741d9, #9775fa);
+    --ink-violet-fill: light-dark(#d0bfff, #342562);
+    --ink-indigo-stroke: light-dark(#3b5bdb, #748ffc);
+    --ink-indigo-fill: light-dark(#bac8ff, #222f62);
+    --ink-blue-stroke: light-dark(#1971c2, #4dabf7);
+    --ink-blue-fill: light-dark(#a5d8ff, #153858);
+    --ink-cyan-stroke: light-dark(#0c8599, #3bc9db);
+    --ink-cyan-fill: light-dark(#99e9f2, #104048);
+    --ink-teal-stroke: light-dark(#099268, #38d9a9);
+    --ink-teal-fill: light-dark(#96f2d7, #0e4534);
+    --ink-green-stroke: light-dark(#2f9e44, #69db7c);
+    --ink-green-fill: light-dark(#b2f2bb, #1e4a26);
+    --ink-lime-stroke: light-dark(#5c940d, #a9e34b);
+    --ink-lime-fill: light-dark(#d8f5a2, #304610);
+    --ink-yellow-stroke: light-dark(#d26900, #ffd43b);
+    --ink-yellow-fill: light-dark(#ffec99, #6b430b);
+    --ink-orange-stroke: light-dark(#e8590c, #ffa94d);
+    --ink-orange-fill: light-dark(#ffd8a8, #682e10);
+  }
+}
+
+@supports not (color: light-dark(white, black)) {
+  :root:has(> head > meta[name="color-scheme"][content="dark"]) {
+    --ink-ink-stroke: #e3e3e8;
+    --ink-ink-fill: #2e2e35;
+    --ink-grey-stroke: #adb5bd;
+    --ink-grey-fill: #404447;
+    --ink-red-stroke: #ff8787;
+    --ink-red-fill: #641e1e;
+    --ink-pink-stroke: #f783ac;
+    --ink-pink-fill: #581a30;
+    --ink-purple-stroke: #da77f2;
+    --ink-purple-fill: #492053;
+    --ink-violet-stroke: #9775fa;
+    --ink-violet-fill: #342562;
+    --ink-indigo-stroke: #748ffc;
+    --ink-indigo-fill: #222f62;
+    --ink-blue-stroke: #4dabf7;
+    --ink-blue-fill: #153858;
+    --ink-cyan-stroke: #3bc9db;
+    --ink-cyan-fill: #104048;
+    --ink-teal-stroke: #38d9a9;
+    --ink-teal-fill: #0e4534;
+    --ink-green-stroke: #69db7c;
+    --ink-green-fill: #1e4a26;
+    --ink-lime-stroke: #a9e34b;
+    --ink-lime-fill: #304610;
+    --ink-yellow-stroke: #ffd43b;
+    --ink-yellow-fill: #6b430b;
+    --ink-orange-stroke: #ffa94d;
+    --ink-orange-fill: #682e10;
+  }
+
+  :root:has(> head > meta[name="color-scheme"][content="light"]) {
+    --ink-ink-stroke: #1e1e1e;
+    --ink-ink-fill: #f1f3f5;
+    --ink-grey-stroke: #495057;
+    --ink-grey-fill: #dee2e6;
+    --ink-red-stroke: #e03131;
+    --ink-red-fill: #ffc9c9;
+    --ink-pink-stroke: #c2255c;
+    --ink-pink-fill: #fcc2d7;
+    --ink-purple-stroke: #9c36b5;
+    --ink-purple-fill: #eebefa;
+    --ink-violet-stroke: #6741d9;
+    --ink-violet-fill: #d0bfff;
+    --ink-indigo-stroke: #3b5bdb;
+    --ink-indigo-fill: #bac8ff;
+    --ink-blue-stroke: #1971c2;
+    --ink-blue-fill: #a5d8ff;
+    --ink-cyan-stroke: #0c8599;
+    --ink-cyan-fill: #99e9f2;
+    --ink-teal-stroke: #099268;
+    --ink-teal-fill: #96f2d7;
+    --ink-green-stroke: #2f9e44;
+    --ink-green-fill: #b2f2bb;
+    --ink-lime-stroke: #5c940d;
+    --ink-lime-fill: #d8f5a2;
+    --ink-yellow-stroke: #d26900;
+    --ink-yellow-fill: #ffec99;
+    --ink-orange-stroke: #e8590c;
+    --ink-orange-fill: #ffd8a8;
+  }
+}
+
+/* Canvas block (FR-CANVAS). The sheet and the controls follow the colour
+   scheme; objects are drawn in their inks (FR-CANVAS-143). */
+.canvas-slot {
+  height: var(--canvas-height, 420px);
+}
+
+.canvas-root {
+  --canvas-paper: #ffffff;
+  --canvas-ink: #1e1e1e;
+  --canvas-muted: #666e76;
+  --canvas-line: #e3e3e8;
+  --canvas-island: #ffffff;
+  --canvas-island-hover: var(--hover);
+  --canvas-accent: var(--accent);
+  --canvas-accent-soft: var(--accent-soft);
+  --canvas-grid-line: rgba(0, 0, 0, 0.045);
+  --canvas-chip: #f1f3f5;
+  --canvas-accent-ink: color-mix(in oklab, var(--accent) 85%, var(--text));
+  --canvas-island-shadow: 0 1px 5px rgba(0, 0, 0, 0.12);
+  position: relative;
+  height: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--canvas-paper);
+  color: var(--canvas-ink);
+  /* Clipped, never scrolled: see .canvas-surface. */
+  overflow: clip;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: var(--sans);
+  font-size: var(--text-md);
+  line-height: 1.3;
+}
+
+.canvas-root.expanded {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-fullscreen);
+  height: auto;
+  border: 0;
+  border-radius: 0;
+}
+
+.canvas-surface {
+  position: absolute;
+  inset: 0;
+  /* Clipped, never scrolled: a field focused inside a block object near the
+     edge would otherwise scroll the surface, and the objects would be drawn
+     away from where presses find them (FR-CANVAS-176). */
+  overflow: clip;
+  outline: none;
+  cursor: default;
+  /* A canvas in the page lets a touch scroll the page until it is in use. */
+  touch-action: pan-y;
+  /* FR-CANVAS-073: a faint grid that scrolls and zooms with the canvas. */
+  background-image:
+    linear-gradient(to right, var(--canvas-grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--canvas-grid-line) 1px, transparent 1px);
+  background-size: var(--canvas-grid, 20px) var(--canvas-grid, 20px);
+  background-position: var(--canvas-grid-x, 0) var(--canvas-grid-y, 0);
+}
+
+.canvas-surface:focus,
+.canvas-root.expanded .canvas-surface {
+  touch-action: none;
+}
+
+.canvas-surface:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--canvas-accent-soft);
+}
+
+.canvas-surface.drawing {
+  cursor: crosshair;
+}
+
+.canvas-surface.panning {
+  cursor: grab;
+}
+
+.canvas-surface.dragging {
+  cursor: grabbing;
+}
+
+.canvas-world {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  transform-origin: 0 0;
+}
+
+.canvas-object {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.canvas-object.canvas-arrow {
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  display: block;
+}
+
+.canvas-line {
+  position: absolute;
+  height: 0;
+  transform-origin: 0 50%;
+}
+
+.canvas-arrow.selected .canvas-line {
+  box-shadow: 0 0 0 calc(1px * var(--canvas-inverse, 1)) var(--canvas-accent);
+}
+
+/* FR-CANVAS-154: the dots, faint dots, and ends of the selected arrow, in
+   the accent at full strength, with a ring of the sheet that sets them off
+   from the line under them. */
+.canvas-dot {
+  --dot: calc(11px * var(--canvas-inverse, 1));
+  position: absolute;
+  width: var(--dot);
+  height: var(--dot);
+  margin: calc(var(--dot) / -2) 0 0 calc(var(--dot) / -2);
+  border: calc(2px * var(--canvas-inverse, 1)) solid var(--canvas-accent);
+  border-radius: 50%;
+  background: var(--canvas-island);
+  box-shadow: 0 0 0 calc(2px * var(--canvas-inverse, 1)) var(--canvas-paper);
+  pointer-events: auto;
+  cursor: move;
+}
+
+.canvas-dot.ghost {
+  --dot: calc(9px * var(--canvas-inverse, 1));
+  border-width: calc(1.5px * var(--canvas-inverse, 1));
+  border-style: dashed;
+  cursor: copy;
+}
+
+.canvas-dot::after {
+  content: "";
+  position: absolute;
+  inset: calc(-6px * var(--canvas-inverse, 1));
+}
+
+/* FR-CANVAS-102: the two ends of the selected arrow. */
+.canvas-dot.canvas-end {
+  background: var(--canvas-accent);
+  cursor: crosshair;
+}
+
+/* The one under the pointer grows and fills: it can be pressed. Only where
+   the pointer hovers: a touch screen keeps :hover on the last dot tapped. */
+@media (hover: hover) {
+  .canvas-dot:hover {
+    border-style: solid;
+    background: var(--canvas-accent);
+    scale: 1.35;
+  }
+}
+
+.canvas-dot:active {
+  scale: 1.2;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .canvas-dot {
+    transition:
+      scale 120ms ease-out,
+      background-color 120ms ease-out;
+  }
+}
+
+/* A finger needs more to see and to hit. */
+@media (hover: none), (pointer: coarse) {
+  .canvas-dot {
+    --dot: calc(15px * var(--canvas-inverse, 1));
+  }
+
+  .canvas-dot.ghost {
+    --dot: calc(12px * var(--canvas-inverse, 1));
+  }
+
+  .canvas-dot::after {
+    inset: calc(-10px * var(--canvas-inverse, 1));
+  }
+}
+
+/* FR-CANVAS-099: the connection points a dragged arrow end can catch on. */
+.canvas-anchor {
+  --dot: calc(7px * var(--canvas-inverse, 1));
+  position: absolute;
+  width: var(--dot);
+  height: var(--dot);
+  margin: calc(var(--dot) / -2) 0 0 calc(var(--dot) / -2);
+  border: calc(1.5px * var(--canvas-inverse, 1)) solid var(--canvas-accent);
+  border-radius: 50%;
+  background: var(--canvas-island);
+  pointer-events: none;
+}
+
+.canvas-anchor.active {
+  --dot: calc(11px * var(--canvas-inverse, 1));
+  background: var(--canvas-accent);
+  box-shadow: 0 0 0 calc(4px * var(--canvas-inverse, 1))
+    color-mix(in srgb, var(--canvas-accent) 25%, transparent);
+}
+
+.canvas-object.pending {
+  opacity: 0.55;
+}
+
+.canvas-shape {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border-radius: 6px;
+}
+
+.canvas-shape.sharp {
+  border-radius: 0;
+}
+
+.canvas-shape.ellipse {
+  border-radius: 50%;
+}
+
+.canvas-shape[style*="clip-path"] {
+  border-radius: 0;
+}
+
+.canvas-object-text,
+.canvas-text-editor {
+  position: relative;
+  max-width: 100%;
+  max-height: 100%;
+  padding: 4px 6px;
+  overflow: hidden;
+  color: inherit;
+  font: 16px / 20px var(--sans);
+  text-align: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* FR-CANVAS-130: a linked value drawn as its type shows it anywhere in the
+   app. It keeps the sheet's own ink instead of the object's stroke. */
+.canvas-object-value {
+  position: relative;
+  display: flex;
+  max-width: 100%;
+  max-height: 100%;
+  padding: 4px 8px;
+  overflow: hidden;
+  color: var(--canvas-ink);
+  font: 14px / 1.35 var(--sans);
+  text-align: left;
+}
+
+.canvas-object-value .property-display {
+  min-width: 0;
+}
+
+.canvas-object-value .property-display-list {
+  flex-wrap: wrap;
+  justify-content: inherit;
+}
+
+.canvas-object-value .property-display-dict {
+  font-size: 13px;
+}
+
+.canvas-object-value .property-boolean {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+
+.canvas-object.text-shape .canvas-object-text,
+.canvas-object.text-shape .canvas-text-editor {
+  white-space: pre;
+  max-width: none;
+  max-height: none;
+  overflow: visible;
+}
+
+.canvas-text-editor {
+  width: 100%;
+  height: 100%;
+  min-width: 80px;
+  min-height: 28px;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  outline: 1px dashed var(--canvas-accent);
+  background: transparent;
+  resize: none;
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.canvas-object-linked {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--canvas-accent);
+  color: var(--on-accent);
+  transform: scale(var(--canvas-inverse, 1));
+}
+
+.canvas-selection {
+  position: absolute;
+  pointer-events: none;
+  outline: calc(1px * var(--canvas-inverse, 1)) solid var(--canvas-accent);
+  outline-offset: calc(4px * var(--canvas-inverse, 1));
+}
+
+.canvas-handle {
+  --handle: calc(8px * var(--canvas-inverse, 1));
+  --offset: calc(-4px * var(--canvas-inverse, 1) - var(--handle) / 2);
+  position: absolute;
+  width: var(--handle);
+  height: var(--handle);
+  border: calc(1px * var(--canvas-inverse, 1)) solid var(--canvas-accent);
+  border-radius: calc(2px * var(--canvas-inverse, 1));
+  background: var(--canvas-island);
+  pointer-events: auto;
+}
+
+/* FR-CANVAS-096: dots beyond the connection points that an arrow is pulled
+   from; each is placed `--reach` out from its point. */
+.canvas-handle.canvas-connector {
+  --handle: calc(9px * var(--canvas-inverse, 1));
+  --reach: calc(20px * var(--canvas-inverse, 1));
+  border-radius: 50%;
+  background: var(--canvas-accent);
+  opacity: 0.45;
+  cursor: crosshair !important;
+}
+
+.canvas-handle.canvas-connector:hover {
+  opacity: 1;
+}
+
+/* A larger target than the square that is drawn. */
+.canvas-handle::after {
+  content: "";
+  position: absolute;
+  inset: calc(-6px * var(--canvas-inverse, 1));
+}
+
+.canvas-handle[data-canvas-handle="nw"] {
+  top: var(--offset);
+  left: var(--offset);
+  cursor: nwse-resize;
+}
+.canvas-handle[data-canvas-handle="n"] {
+  top: var(--offset);
+  left: calc(50% - var(--handle) / 2);
+  cursor: ns-resize;
+}
+.canvas-handle[data-canvas-handle="ne"] {
+  top: var(--offset);
+  right: var(--offset);
+  cursor: nesw-resize;
+}
+.canvas-handle[data-canvas-handle="e"] {
+  top: calc(50% - var(--handle) / 2);
+  right: var(--offset);
+  cursor: ew-resize;
+}
+.canvas-handle[data-canvas-handle="se"] {
+  right: var(--offset);
+  bottom: var(--offset);
+  cursor: nwse-resize;
+}
+.canvas-handle[data-canvas-handle="s"] {
+  bottom: var(--offset);
+  left: calc(50% - var(--handle) / 2);
+  cursor: ns-resize;
+}
+.canvas-handle[data-canvas-handle="sw"] {
+  bottom: var(--offset);
+  left: var(--offset);
+  cursor: nesw-resize;
+}
+.canvas-handle[data-canvas-handle="w"] {
+  top: calc(50% - var(--handle) / 2);
+  left: var(--offset);
+  cursor: ew-resize;
+}
+
+.canvas-marquee {
+  position: absolute;
+  border: calc(1px * var(--canvas-inverse, 1)) solid var(--canvas-accent);
+  background: color-mix(in srgb, var(--canvas-accent) 10%, transparent);
+  pointer-events: none;
+}
+
+.canvas-pointer {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  transform: scale(var(--canvas-inverse, 1));
+  transform-origin: 0 0;
+  transition:
+    left 80ms linear,
+    top 80ms linear;
+}
+
+.canvas-pointer svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+}
+
+/* FR-CANVAS-063: what another person has selected, in their colour; a second
+   person's outline is a ring outside the first. */
+.canvas-remote-selection {
+  --gap: calc((4px + var(--ring, 0) * 4px) * var(--canvas-inverse, 1));
+  position: absolute;
+  pointer-events: none;
+  outline: calc(2px * var(--canvas-inverse, 1)) solid var(--person);
+  outline-offset: var(--gap);
+}
+
+.canvas-remote-name {
+  position: absolute;
+  left: calc(-1 * var(--gap));
+  bottom: calc(100% + var(--gap) + 3px * var(--canvas-inverse, 1));
+  padding: 1px 6px;
+  border-radius: 8px;
+  color: #fff;
+  font-size: var(--text-xs);
+  line-height: 16px;
+  white-space: nowrap;
+  transform: scale(var(--canvas-inverse, 1));
+  transform-origin: 0 100%;
+}
+
+/* FR-CANVAS-065: a frame and a label in the colour of the person followed;
+   the view glides between the positions their view reports. */
+.canvas-root.following::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border: 2px solid var(--canvas-follow);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.canvas-root.following .canvas-world {
+  transition: transform 90ms linear;
+}
+
+.canvas-following {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  z-index: 4;
+  padding: 3px 10px;
+  border-radius: 10px;
+  color: #fff;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+/* FR-CANVAS-075: the page's avatars, beside the full-screen control. */
+.canvas-presence {
+  position: absolute;
+  top: 10px;
+  right: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 200px;
+  height: 32px;
+}
+
+.canvas-pointer-name {
+  position: absolute;
+  top: 14px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px 1px 2px;
+  border-radius: 8px;
+  color: #fff;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+/* FR-PRESENCE-018: the person's picture, or their initial, before the name. */
+.canvas-pointer-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.25);
+  font-size: 0.5625rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.canvas-hint {
+  position: absolute;
+  inset: 50% 16px auto;
+  margin: 0;
+  color: var(--canvas-muted);
+  text-align: center;
+  pointer-events: none;
+  transform: translateY(-50%);
+}
+
+.canvas-toolbar,
+.canvas-panel,
+.canvas-zoom,
+.canvas-expand {
+  position: absolute;
+  border: 1px solid var(--canvas-line);
+  border-radius: 8px;
+  background: var(--canvas-island);
+  box-shadow: var(--canvas-island-shadow);
+}
+
+.canvas-toolbar {
+  top: 10px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100% - 100px);
+  padding: 4px;
+  transform: translateX(-50%);
+}
+
+.canvas-toolbar-divider {
+  width: 1px;
+  height: 20px;
+  margin: 0 3px;
+  background: var(--canvas-line);
+}
+
+.canvas-toolbar button,
+.canvas-panel button:not(.canvas-swatch),
+.canvas-zoom button,
+.canvas-root .canvas-expand {
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: var(--canvas-ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.canvas-tool,
+.canvas-expand {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 6px;
+}
+
+.canvas-root .canvas-expand {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  border: 1px solid var(--canvas-line);
+  background: var(--canvas-island);
+}
+
+.canvas-tool:hover,
+.canvas-expand:hover,
+.canvas-width:hover,
+.canvas-zoom button:hover,
+.canvas-data-link:hover {
+  background: var(--canvas-island-hover);
+}
+
+.canvas-tool.active,
+.canvas-width.active,
+.canvas-data-link.active {
+  background: var(--canvas-accent-soft);
+  color: var(--canvas-accent-ink);
+}
+
+.canvas-toolbar button:focus-visible,
+.canvas-panel button:focus-visible,
+.canvas-zoom button:focus-visible,
+.canvas-expand:focus-visible {
+  outline: 2px solid var(--canvas-accent);
+  outline-offset: 1px;
+}
+
+.canvas-tool-key {
+  position: absolute;
+  right: 3px;
+  bottom: 1px;
+  color: var(--canvas-muted);
+  font-size: 0.5625rem;
+  line-height: 1;
+}
+
+.canvas-value-editor {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 300px;
+  max-height: min(360px, calc(100% - 16px));
+  padding: 10px 12px;
+  overflow-y: auto;
+  border: 1px solid var(--canvas-line);
+  border-radius: 8px;
+  background: var(--canvas-island);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  color: var(--text);
+  font-size: var(--text-md);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.canvas-value-editor .canvas-panel-close {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--canvas-muted);
+  cursor: pointer;
+}
+
+.canvas-panel.floating,
+.canvas-menu {
+  z-index: 2;
+  max-height: calc(100% - 16px);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+}
+
+/* FR-CANVAS-101: what can be done with the selection. */
+.canvas-menu {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  width: 200px;
+  padding: 4px;
+  border: 1px solid var(--canvas-line);
+  border-radius: 8px;
+  background: var(--canvas-island);
+  overflow-y: auto;
+}
+
+.canvas-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  margin: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--canvas-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.canvas-menu button:hover,
+.canvas-menu button:focus-visible {
+  background: var(--canvas-island-hover);
+  outline: none;
+}
+
+.canvas-menu button.danger {
+  color: var(--bad);
+}
+
+.canvas-menu button span:not(.canvas-menu-glyph) {
+  flex: 1;
+}
+
+.canvas-menu-glyph {
+  width: 14px;
+  text-align: center;
+}
+
+.canvas-menu kbd {
+  border: 0;
+  background: none;
+  color: var(--canvas-muted);
+  font: var(--text-xs) var(--sans);
+}
+
+.canvas-menu-divider {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--canvas-line);
+}
+
+/* FR-CANVAS-173: the Insert menu, below its button and flipped where it
+   would not fit. It is a popover, so it is in the top layer. */
+.canvas-insert-menu {
+  position: fixed;
+  inset: auto;
+  width: 190px;
+  margin: 0;
+  padding: 4px;
+  overflow: visible;
+  border: 1px solid var(--canvas-line);
+  border-radius: 8px;
+  background: var(--canvas-island);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  color: var(--canvas-ink);
+  font: var(--text-md) / 1.3 var(--sans);
+}
+
+@supports (position-area: block-end) {
+  .canvas-insert-menu {
+    position-area: block-end span-inline-end;
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline;
+    margin-block: 6px;
+  }
+}
+
+/* Without popovers it opens under the toolbar, in the canvas. */
+@supports not selector(:popover-open) {
+  .canvas-insert-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 3;
+  }
+}
+
+.canvas-insert-items {
+  display: flex;
+  flex-direction: column;
+}
+
+.canvas-toolbar .canvas-insert-items button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 5px;
+  text-align: left;
+}
+
+.canvas-toolbar .canvas-insert-items button:hover {
+  background: var(--canvas-island-hover);
+}
+
+.canvas-toolbar .canvas-insert-items button:focus-visible {
+  outline: 2px solid var(--canvas-accent);
+  outline-offset: -2px;
+}
+
+@media (pointer: coarse) {
+  .canvas-toolbar .canvas-insert-items button {
+    min-height: 44px;
+  }
+}
+
+/* FR-CANVAS-175: a block object is a frame drawn as the page's own blocks
+   are: the page surface, a hairline border, and a quiet top bar holding a
+   grip, its kind, and its title, with the content below it filling the
+   frame to its border. The border is the frame's own, so nothing the
+   content draws (a sticky table header) can cover it. A stroke ink other
+   than Ink colours the border; a background ink tints the bar.
+   FR-CANVAS-200: the frame inside the object's box is laid out at the box
+   divided by the object's scale and enlarged by it from its top left
+   corner, so its bar, border, and content keep their layout at any scale.
+   The frame always has its transform, so a scale of 1 stacks as any other. */
+.canvas-object.canvas-block-object {
+  box-sizing: border-box;
+  /* Clipped, never scrolled, so the bar stays at the top whatever the
+     content focuses. */
+  overflow: clip;
+  /* The content's own layers (a sticky table header, a column resizer, an
+     open chip editor) stay inside the object, beneath the objects stacked
+     above it; the selection and its handles are drawn after every object. */
+  isolation: isolate;
+  border-radius: calc(8px * var(--block-scale, 1));
+  background: var(--page);
+  box-shadow:
+    0 1px 2px rgba(15, 15, 15, 0.06),
+    0 4px 14px rgba(15, 15, 15, 0.06);
+  color: var(--text);
+  font: 14px / 1.5 var(--sans);
+  text-align: left;
+}
+
+.canvas-block-frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: clip;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  transform-origin: 0 0;
+}
+
+.canvas-block-object.inked .canvas-block-frame {
+  border: var(--block-border-width, 1px) var(--block-border-style, solid)
+    var(--block-stroke);
+}
+
+.canvas-block-object.sharp,
+.canvas-block-object.sharp .canvas-block-frame {
+  border-radius: 0;
+}
+
+.canvas-block-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  height: var(--block-bar, 28px);
+  min-width: 0;
+  padding: 0 8px 0 2px;
+  border-bottom: 1px solid var(--border);
+  background: var(--block-fill, transparent);
+  color: var(--muted);
+  font: 500 12px / 1 var(--sans);
+  /* The bar is the handle the object is dragged by (FR-CANVAS-176). */
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: auto;
+}
+
+.canvas-block-bar:hover {
+  background:
+    linear-gradient(var(--hover), var(--hover)), var(--block-fill, transparent);
+  color: var(--text);
+}
+
+.canvas-surface.dragging .canvas-block-bar,
+.canvas-block-bar:active {
+  cursor: grabbing;
+}
+
+.canvas-root.read-only .canvas-block-bar {
+  cursor: default;
+}
+
+.canvas-block-grip,
+.canvas-block-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+}
+
+.canvas-block-grip {
+  width: 14px;
+  opacity: 0.55;
+}
+
+.canvas-block-bar:hover .canvas-block-grip {
+  opacity: 1;
+}
+
+.canvas-root.read-only .canvas-block-grip {
+  display: none;
+}
+
+.canvas-block-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-block-bar .canvas-text-editor {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 0 2px;
+  color: var(--text);
+  font: inherit;
+  line-height: calc(var(--block-bar, 28px) - 1px);
+  white-space: nowrap;
+}
+
+.canvas-block-linked {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.canvas-block-content {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: clip;
+  /* The content takes its own presses, scrolls, and selections. */
+  pointer-events: auto;
+  cursor: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* The fields inside a block object look as the page's own fields do; the
+   canvas has no page around them to give them their font, colours, and the
+   colours of a select's options (FR-CANVAS-175). Without specificity, they
+   only replace the browser's defaults; every rule of the fields' own wins. */
+:where(.canvas-block-content) :where(input, select, textarea, button) {
+  color: var(--text);
+  font: inherit;
+}
+
+:where(.canvas-block-content) :where(select option) {
+  background: var(--page);
+  color: var(--text);
+}
+
+/* With another tool, or Space held to pan, the canvas takes the press. */
+.canvas-surface:not([data-tool="select"]) .canvas-block-content,
+.canvas-surface.panning .canvas-block-content {
+  pointer-events: none;
+}
+
+/* The property editor: a title, tabs, then one labelled row per property. */
+.canvas-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 22px;
+  font-size: var(--text-md);
+}
+
+.canvas-panel .canvas-panel-close {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+  color: var(--canvas-muted);
+}
+
+.canvas-panel .canvas-panel-close:hover {
+  background: var(--canvas-island-hover);
+  color: var(--canvas-ink);
+}
+
+.canvas-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--canvas-chip);
+}
+
+.canvas-panel .canvas-tabs button {
+  flex: 1;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  color: var(--canvas-muted);
+  font-size: var(--text-sm);
+}
+
+.canvas-panel .canvas-tabs button.active {
+  background: var(--canvas-island);
+  color: var(--canvas-ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+}
+
+/* Four 28px choices (the border's) fit beside the name on one line, also
+   when the panel shows a scroll bar. */
+.canvas-field {
+  display: grid;
+  flex-shrink: 0;
+  grid-template-columns: 72px 1fr;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+/* A set of ink swatches needs the full width: its name sits above it. */
+.canvas-field.wide {
+  grid-template-columns: 1fr;
+  gap: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--canvas-line);
+}
+
+.canvas-field-name {
+  color: var(--canvas-muted);
+  font-size: var(--text-sm);
+}
+
+.canvas-panel-note {
+  margin: 0;
+  color: var(--canvas-muted);
+  font-size: var(--text-xs);
+}
+
+/* FR-CANVAS-201: a block object's scale, and a button back to 100%. */
+.canvas-scale {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-sm);
+}
+
+.canvas-scale-value {
+  font-variant-numeric: tabular-nums;
+}
+
+.canvas-panel button.canvas-scale-reset {
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--canvas-line);
+  border-radius: 6px;
+}
+
+.canvas-panel button.canvas-scale-reset:hover:not(:disabled) {
+  background: var(--canvas-island-hover);
+}
+
+.canvas-panel button.canvas-scale-reset:disabled {
+  color: var(--canvas-muted);
+  cursor: default;
+}
+
+/* FR-CANVAS-160: the border and corner choices are icons (`icons.ts`); the
+   text alignments are drawn here. */
+.canvas-choice span {
+  width: 14px;
+  height: 12px;
+}
+
+/* Three bars of text, pushed to one side or one edge. */
+.canvas-choice[data-choice^="text_align"] span {
+  height: 10px;
+  background:
+    linear-gradient(currentColor, currentColor) 0 0 / 100% 2px no-repeat,
+    linear-gradient(currentColor, currentColor) var(--at, 0) 4px / 60% 2px
+    no-repeat,
+    linear-gradient(currentColor, currentColor) var(--at, 0) 8px / 80% 2px
+    no-repeat;
+}
+.canvas-choice[data-choice="text_align:center"] span {
+  --at: 50%;
+}
+.canvas-choice[data-choice="text_align:right"] span {
+  --at: 100%;
+}
+
+.canvas-choice[data-choice^="text_valign"] span {
+  height: 14px;
+  border-top: 1px solid var(--canvas-muted);
+  border-bottom: 1px solid var(--canvas-muted);
+  background:
+    linear-gradient(currentColor, currentColor) 50% var(--at, 2px) / 70% 3px
+    no-repeat;
+}
+.canvas-choice[data-choice="text_valign:middle"] span {
+  --at: 50%;
+}
+.canvas-choice[data-choice="text_valign:bottom"] span {
+  --at: calc(100% - 2px);
+}
+
+.canvas-panel {
+  top: 56px;
+  left: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 248px;
+  max-height: calc(100% - 110px);
+  padding: 12px;
+  overflow-y: auto;
+}
+
+.canvas-panel fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.canvas-panel legend {
+  margin-bottom: 4px;
+  padding: 0;
+  color: var(--canvas-muted);
+  font-size: var(--text-xs);
+}
+
+.canvas-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* FR-CANVAS-146: an ink drawn as the sheet draws it; none shows the
+   checkerboard of `.color-swatch`. */
+.canvas-root .canvas-swatch {
+  width: 22px;
+  height: 22px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--canvas-line);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.canvas-root .canvas-swatch[aria-pressed="true"] {
+  box-shadow:
+    0 0 0 2px var(--canvas-island),
+    0 0 0 4px var(--canvas-accent);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .canvas-root .canvas-swatch {
+    width: 30px;
+    height: 30px;
+  }
+}
+
+/* The colour is what a swatch says, so forced colours keep it; the current
+   choice is outlined, since forced colours drop the ring's box-shadow. */
+@media (forced-colors: active) {
+  .canvas-root .canvas-swatch {
+    forced-color-adjust: none;
+    border-color: CanvasText;
+  }
+
+  .canvas-root .canvas-swatch[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
+.canvas-width {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border-radius: 5px;
+  background: var(--canvas-chip) !important;
+}
+
+.canvas-width.active {
+  background: var(--canvas-accent-soft) !important;
+}
+
+/* A bar as thick as the stroke width it chooses. Only the width buttons: on
+   a choice a filled bar would paint over the picture of the choice. */
+.canvas-width span {
+  display: block;
+  width: 14px;
+}
+
+.canvas-width:not(.canvas-choice) span {
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.canvas-data summary {
+  color: var(--canvas-muted);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.canvas-data[open] summary {
+  margin-bottom: 4px;
+}
+
+.canvas-data-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+}
+
+.canvas-data-name {
+  flex: 0 0 76px;
+  color: var(--canvas-muted);
+  font-size: var(--text-xs);
+}
+
+.canvas-data-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-data-row.linked .canvas-data-value {
+  color: var(--canvas-accent);
+}
+
+.canvas-data-link {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+}
+
+.canvas-zoom {
+  bottom: 14px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+}
+
+.canvas-zoom button {
+  height: 30px;
+  padding: 0 10px;
+  font-size: var(--text-base);
+}
+
+.canvas-zoom .canvas-zoom-value {
+  min-width: 54px;
+  font-size: var(--text-sm);
+}
+
+.canvas-height-handle {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 8px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.canvas-height-handle::after {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  left: calc(50% - 16px);
+  width: 32px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--canvas-line);
+}
+
+.canvas-height-handle:hover::after {
+  background: var(--canvas-accent);
+}
+
+.canvas-link-form {
+  color: var(--text);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.canvas-link-form .canvas-link-title {
+  margin: 0;
+}
+
+@media (prefers-color-scheme: dark) {
+  .canvas-root {
+    --canvas-paper: #121212;
+    --canvas-ink: #e3e3e8;
+    --canvas-muted: #9a9aa3;
+    --canvas-line: #3a3a42;
+    --canvas-island: #232329;
+    --canvas-island-hover: var(--hover);
+    --canvas-accent: var(--accent);
+    --canvas-accent-soft: var(--accent-soft);
+    --canvas-accent-ink: var(--accent);
+    --canvas-grid-line: rgba(255, 255, 255, 0.05);
+    --canvas-chip: #2e2e36;
+    --canvas-island-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+  }
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) .canvas-root {
+  --canvas-island-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) .canvas-root {
+  --canvas-island-shadow: 0 1px 5px rgba(0, 0, 0, 0.12);
+}
+
+@supports (color: light-dark(white, black)) {
+  .canvas-root {
+    --canvas-paper: light-dark(#ffffff, #121212);
+    --canvas-ink: light-dark(#1e1e1e, #e3e3e8);
+    --canvas-muted: light-dark(#666e76, #9a9aa3);
+    --canvas-line: light-dark(#e3e3e8, #3a3a42);
+    --canvas-island: light-dark(#ffffff, #232329);
+    --canvas-accent-ink: light-dark(
+      color-mix(in oklab, var(--accent) 85%, var(--text)),
+      var(--accent)
+    );
+    --canvas-grid-line: light-dark(
+      rgba(0, 0, 0, 0.045),
+      rgba(255, 255, 255, 0.05)
+    );
+    --canvas-chip: light-dark(#f1f3f5, #2e2e36);
+  }
+}
+
+@supports not (color: light-dark(white, black)) {
+  :root:has(> head > meta[name="color-scheme"][content="dark"]) .canvas-root {
+    --canvas-paper: #121212;
+    --canvas-ink: #e3e3e8;
+    --canvas-muted: #9a9aa3;
+    --canvas-line: #3a3a42;
+    --canvas-island: #232329;
+    --canvas-accent-ink: var(--accent);
+    --canvas-grid-line: rgba(255, 255, 255, 0.05);
+    --canvas-chip: #2e2e36;
+  }
+
+  :root:has(> head > meta[name="color-scheme"][content="light"]) .canvas-root {
+    --canvas-paper: #ffffff;
+    --canvas-ink: #1e1e1e;
+    --canvas-muted: #666e76;
+    --canvas-line: #e3e3e8;
+    --canvas-island: #ffffff;
+    --canvas-accent-ink: color-mix(in oklab, var(--accent) 85%, var(--text));
+    --canvas-grid-line: rgba(0, 0, 0, 0.045);
+    --canvas-chip: #f1f3f5;
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .canvas-tool,
+  .canvas-expand {
+    width: 38px;
+    height: 38px;
+  }
+
+  .canvas-handle {
+    --handle: calc(12px * var(--canvas-inverse, 1));
+  }
+}
+
+@media (max-width: 860px) {
+  .canvas-panel {
+    width: 224px;
+  }
+}

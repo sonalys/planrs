@@ -1,0 +1,1103 @@
+.table-add-column {
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.table-add-column:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* FR-TABLE-085, FR-TABLE-086: the table spans the page column, lined up with
+   the text around it, and the row grips hang in a gutter past its right edge,
+   in the page margin. The wrapper itself reaches into that margin: it has to
+   scroll sideways (FR-TABLE-026), and a scroll box clips whatever leaves it,
+   so the gutter is part of the box rather than outside it. */
+.data-table-wrap {
+  --row-handle-gutter: 26px;
+  width: calc(100% + var(--row-handle-gutter));
+  margin: 6px calc(-1 * var(--row-handle-gutter)) 6px 0;
+  padding-right: var(--row-handle-gutter);
+  overflow-x: auto;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .data-table-wrap {
+    --row-handle-gutter: 36px;
+  }
+}
+
+.data-table {
+  width: 100%;
+  --table-stripe: color-mix(in srgb, var(--text) 3%, transparent);
+  border: 1px solid var(--border);
+  border-collapse: separate;
+  border-spacing: 0;
+  border-radius: 5px;
+  font-size: var(--text-md);
+}
+
+.data-table th,
+.data-table td {
+  padding: 0;
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+/* A column never gets narrower than a short word. Past that the table grows
+   wider than its wrapper, which scrolls, instead of squeezing the columns and
+   the row tools into nothing. */
+.data-table th:not(.table-tools-head),
+.data-table td:not(.table-tools-cell) {
+  min-width: 120px;
+}
+
+/* Once a column has a remembered width the table lays its columns out from
+   those widths alone, so content can no longer push a column wider than it
+   was dragged (FR-TABLE-041). Content that does not fit wraps instead. */
+.data-table.fixed-columns {
+  table-layout: fixed;
+}
+
+.data-table.fixed-columns th:not(.table-tools-head),
+.data-table.fixed-columns td:not(.table-tools-cell) {
+  min-width: 0;
+}
+
+.data-table.fixed-columns .table-cell,
+.data-table.fixed-columns .table-column-button {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A chip is one value: in a column too narrow for it, it is cut short rather
+   than broken across lines letter by letter. */
+.data-table.fixed-columns .property-display-list {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.data-table.fixed-columns .property-display-chip {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The right edge of a column header resizes the column. */
+.table-column-resizer {
+  position: absolute;
+  top: 0;
+  right: -5px;
+  bottom: 0;
+  z-index: 3;
+  width: 9px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.table-column-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background 120ms ease;
+}
+
+.table-column-resizer:hover,
+.table-column-resizer:hover:not(:disabled) {
+  filter: none;
+}
+
+.table-column-resizer:hover::after,
+.table-column-resizer.active::after {
+  background: var(--accent);
+}
+
+/* The last column's edge stays inside the table, or it would add a strip the
+   wrapper scrolls to and hide half the handle. */
+.data-table thead th:last-child .table-column-resizer {
+  right: 0;
+}
+
+.data-table thead th:last-child .table-column-resizer::after {
+  right: 0;
+  left: auto;
+}
+
+/* Says what a keyboard resize did; it is read out, never shown. */
+.table-width-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.data-table-wrap.resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* A finger needs a wider edge to catch than a cursor does. */
+@media (hover: none), (pointer: coarse) {
+  .table-column-resizer {
+    right: -10px;
+    width: 20px;
+  }
+
+  .table-column-resizer::after {
+    left: 9px;
+  }
+}
+
+.data-table th:first-child,
+.data-table td:first-child {
+  border-left: 0;
+}
+
+.data-table th:last-child,
+.data-table td:last-child {
+  border-right: 0;
+}
+
+.data-table thead th {
+  border-top: 0;
+}
+
+.data-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.data-table thead th:first-child {
+  border-top-left-radius: 5px;
+}
+
+.data-table thead th:last-child {
+  border-top-right-radius: 5px;
+}
+
+.data-table tbody tr:last-child td:first-child {
+  border-bottom-left-radius: 5px;
+}
+
+.data-table tbody tr:last-child td:last-child {
+  border-bottom-right-radius: 5px;
+}
+
+.data-table thead th {
+  position: relative;
+  background: color-mix(in srgb, var(--bg) 70%, transparent);
+  font-weight: 600;
+}
+
+.data-table thead th.dragging {
+  opacity: 0.45;
+}
+
+.data-table thead th.drop-before::after,
+.data-table thead th.drop-after::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 5;
+  width: 2px;
+  background: var(--accent);
+}
+
+.data-table thead th.drop-before::after {
+  left: 0;
+}
+
+.data-table thead th.drop-after::after {
+  right: 0;
+}
+
+.table-column-head {
+  position: relative;
+}
+
+.table-column-button {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.table-column-button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.table-column-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.table-column-name {
+  font-weight: 600;
+}
+
+.table-column-meta {
+  color: var(--muted);
+  font-size: var(--text-2xs);
+  font-weight: 400;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+/* The type line of a writer's header ends in the mark of the column's menu
+   (FR-TABLE-049). It is always shown, so the menu can be found without a
+   pointer to hover with, and it fits a column at its narrowest. */
+.table-column-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.table-column-meta-row .table-column-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.table-column-more {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 16px;
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: var(--text-base);
+  font-weight: 600;
+  line-height: 1;
+}
+
+.table-column-button:hover .table-column-more,
+.table-column-button[aria-expanded="true"] .table-column-more {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.table-column-button[aria-expanded="true"] {
+  background: var(--hover);
+}
+
+.table-column-menu .hint {
+  margin-left: auto;
+  padding-left: 16px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+}
+
+.table-column-menu button:focus-visible {
+  outline: none;
+  background: var(--hover);
+}
+
+.table-column-menu button.danger:focus-visible {
+  background: var(--bad-bg);
+}
+
+.table-column-menu:focus {
+  outline: none;
+}
+
+/* The highlight above is a background, which forced colors drop. */
+@media (forced-colors: active) {
+  .table-column-menu button:focus-visible {
+    outline: 2px solid;
+    outline-offset: -2px;
+  }
+}
+
+/* A header that is not a control does not look like one. */
+div.table-column-button {
+  cursor: default;
+}
+
+div.table-column-button:hover {
+  background: transparent;
+}
+
+.table-cell {
+  position: relative;
+  min-height: 30px;
+  height: 100%;
+  padding: 5px 8px;
+  border-radius: 3px;
+  cursor: text;
+}
+
+/* A value left over from before the column's type changed. */
+.table-cell.type-mismatch:not(.is-editing) {
+  box-shadow: inset 2px 0 0 var(--warn);
+  background: var(--warn-bg);
+}
+
+/* FR-TABLE-082: a cell to link before it takes a value, as opposed to an
+   empty one. Text and an icon carry it, not the colour alone. */
+.table-cell-unlinked {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 0 6px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.table-cell-unlinked svg {
+  flex: none;
+}
+
+.table-cell.is-editing > :not(.table-cell-editor) {
+  visibility: hidden;
+}
+
+.table-cell:not(.is-editing):hover,
+.table-cell:not(.is-editing):focus {
+  background: var(--hover);
+}
+
+.table-cell:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Cell-level presence: a remote viewer has this cell focused without editing
+   it. Text selections inside the cell render their own overlays instead. */
+.table-cell.remote-cell-focus:not(.is-editing) {
+  background: color-mix(
+    in srgb,
+    var(--cell-focus-color, var(--accent)) 18%,
+    transparent
+  );
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--cell-focus-color, var(--accent)) 45%, transparent);
+}
+
+/* A remote selection that only covers opaque reference parts has no text range
+   to mirror, so tint the cell instead of drawing a "reference" tag. */
+.table-cell.remote-selection-tint:not(.is-editing) {
+  background: color-mix(
+    in srgb,
+    var(--remote-selection-color, var(--accent)) 16%,
+    transparent
+  );
+}
+
+.table-cell-editor {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+/* The open editor is a surface laid over its cell. `floatCellEditor` sizes and
+   places it, so a narrow column does not decide how much room there is to
+   edit in (FR-TABLE-033, FR-TABLE-034). */
+.table-cell-editor.floating {
+  position: fixed;
+  inset: auto;
+  z-index: var(--z-menu);
+  box-sizing: border-box;
+  margin: 0;
+  border: 0;
+  border-radius: 4px;
+  background: var(--page);
+  color: var(--text);
+  box-shadow:
+    0 0 0 2px var(--accent),
+    var(--shadow);
+  overflow: auto;
+}
+
+.table-cell-editor.floating:focus {
+  outline: none;
+}
+
+.table-cell-editor .list-editor,
+.table-cell-editor .dict-editor {
+  padding: 5px 8px;
+}
+
+.table-cell-editor .dict-editor .list-editor {
+  padding: 0;
+}
+
+.table-cell-editor .property-value-editor > .error {
+  flex-basis: 100%;
+  margin: 0 8px 6px;
+  padding: 4px 8px;
+}
+
+.table-cell-editor .property-value-editor {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: stretch;
+  flex-wrap: wrap;
+  min-width: 0;
+  min-height: 0;
+}
+
+.property-multiline {
+  width: 100%;
+  min-height: 0;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font: inherit;
+  line-height: 1.5;
+  resize: none;
+  field-sizing: content;
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+.table-cell-editor input,
+.table-cell-editor textarea,
+.table-cell-editor select {
+  min-height: 0;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font: inherit;
+  line-height: 1.5;
+}
+
+.table-cell-editor input:focus,
+.table-cell-editor textarea:focus,
+.table-cell-editor select:focus,
+.table-cell-editor input:focus-visible,
+.table-cell-editor textarea:focus-visible,
+.table-cell-editor select:focus-visible {
+  border-color: transparent;
+  background: transparent;
+  outline: none;
+}
+
+.data-table tbody td {
+  position: relative;
+  /* A definite cell height lets the cell wrapper below fill the whole row even
+     when a sibling cell is taller, so the blank area is still part of the
+     clickable cell. Table layout stretches the cell to the row height. */
+  height: 1px;
+}
+
+/* Firefox sizes a row from that 1px instead of from the wrapped content, so a
+   cell taller than one line would spill over the rows below it. There the
+   same fill comes from a percentage height resolved against a table that has
+   a height of its own; the table still grows to its content (FR-TABLE-040). */
+@supports (-moz-appearance: none) {
+  .data-table {
+    height: 1px;
+  }
+
+  .data-table tbody td {
+    height: 100%;
+  }
+}
+
+/* Zebra rows keep wide tables readable; drop placeholders and the header stay
+   unstyled so the inserted slot reads as a gap rather than a row. The low
+   specificity lets hover, selection, and drag states win over the stripe. */
+:where(.data-table tbody tr:nth-child(even):not(.table-drop-placeholder)) > td {
+  background: var(--table-stripe);
+}
+
+.data-table tbody tr:hover .row-action,
+.data-table tbody .row-action:focus-visible {
+  opacity: 1;
+}
+
+.data-table tbody tr.dragging td {
+  opacity: 0.45;
+}
+
+.data-table tbody .table-drop-placeholder td {
+  height: 1lh;
+  padding: 0;
+  border: 0;
+  background: var(--sidebar);
+}
+
+.data-table tbody .table-drop-placeholder td:first-child {
+  border-radius: 6px 0 0 6px;
+}
+
+.data-table tbody .table-drop-placeholder td:last-child {
+  border-radius: 0 6px 6px 0;
+}
+
+.data-table .table-tools-cell {
+  width: 44px;
+  min-width: 44px;
+  padding: 0;
+  text-align: center;
+  vertical-align: middle;
+}
+
+.table-row-tools {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  height: 100%;
+  min-height: 30px;
+}
+
+.table-row-drag {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: grab;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.table-row-drag-outside {
+  position: absolute;
+  top: 0;
+  right: calc(-1 * var(--row-handle-gutter));
+  bottom: 0;
+  z-index: 3;
+  /* Sit flush against the row's right edge and span its full height, like the
+     contents tab does against the sidebar. */
+  width: var(--row-handle-gutter);
+  height: auto;
+  border: 1px solid var(--border);
+  border-left: 0;
+  border-radius: 0 5px 5px 0;
+  /* Keep the hidden handle hoverable so entering its gutter slot reveals it,
+     even though the pointer is outside the table row. */
+  pointer-events: auto;
+}
+
+.table-row-drag-outside:hover {
+  opacity: 1;
+}
+
+.data-table tbody tr:hover .table-row-drag,
+.data-table tbody tr.dragging .table-row-drag,
+.table-row-drag:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.table-row-drag:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.table-row-drag:active {
+  cursor: grabbing;
+}
+
+.table-row-drag:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.table-row-drag {
+  touch-action: none;
+}
+
+/* Touch devices hold a section, row, or header to drag it, so the grips only
+   get in the way. */
+@media (hover: none), (pointer: coarse) {
+  .checklist,
+  .data-table-wrap {
+    width: 100%;
+    margin-right: 0;
+    padding-right: 0;
+  }
+
+  .check-drag,
+  .table-row-drag,
+  .table-row-drag-outside {
+    display: none;
+  }
+}
+
+.check-row.touch-drag-pending,
+.data-table tbody tr.touch-drag-pending td,
+.data-table thead th.touch-drag-pending {
+  background: var(--hover);
+}
+
+.table-tools-cell .table-row-delete {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border-radius: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  /* The row tools cell is mostly blank space. Only the visible icon should
+     own a click; clicking the surrounding gap must not remove the row. */
+  .table-tools-cell .table-row-delete {
+    inset: auto;
+    top: 50%;
+    left: 50%;
+    width: 22px;
+    height: 22px;
+    border-radius: 4px;
+    transform: translate(-50%, -50%);
+  }
+}
+
+.table-empty-row-cell {
+  height: 30px;
+}
+
+.table-cell.has-link-action {
+  padding-right: 28px;
+}
+
+.table-cell-link-action {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  opacity: 0;
+  cursor: pointer;
+  transform: translateY(-50%);
+  transition: opacity 0.12s ease;
+}
+
+.table-cell:hover .table-cell-link-action,
+.table-cell:focus-within .table-cell-link-action,
+.table-cell.is-editing.has-link-action .table-cell-link-action {
+  opacity: 1;
+}
+
+.table-cell.is-editing.has-link-action .table-cell-editor {
+  padding-right: 28px;
+}
+
+/* The surface can be much taller than one row; the action stays on the first. */
+.table-cell-editor.floating .table-cell-link-action {
+  top: 5px;
+  transform: none;
+}
+
+.table-cell-link-action:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.table-cell-setup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(340px, calc(100vw - 20px));
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+}
+
+.table-cell-setup.floating {
+  position: fixed;
+  z-index: var(--z-menu);
+  box-shadow: var(--shadow);
+}
+
+.table-cell-setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.table-tools-head {
+  position: relative;
+  width: 44px;
+  min-width: 44px;
+  padding: 0;
+}
+
+.table-tools-head .table-ghost-add {
+  position: absolute;
+  inset: 0;
+  min-height: 0;
+  padding: 0;
+  border-radius: 0;
+}
+
+.table-ghost-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-md);
+  cursor: pointer;
+}
+
+/* Sits under the table, as wide as it (FR-TABLE-085); the row handle gutter
+   is out in the page margin. */
+.table-add-row {
+  width: 100%;
+  margin-top: -4px;
+  border: 1px dashed var(--border);
+  border-radius: 5px;
+}
+
+.table-ghost-add:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.table-column-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(320px, calc(100vw - 20px));
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+}
+
+/* The form only exists for submit; the panel keeps laying out its fields. */
+.table-column-editor form {
+  display: contents;
+}
+
+.table-column-editor.floating {
+  position: fixed;
+  z-index: var(--z-menu);
+  box-shadow: var(--shadow);
+}
+
+.table-column-editor input,
+.table-column-editor select {
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-md);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.table-column-editor input:focus,
+.table-column-editor select:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+/* FR-TABLE-070: what happens to a column's values when its type changes. */
+.table-column-values {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.table-column-values legend {
+  margin-bottom: 4px;
+  padding: 0;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.table-column-value-choice {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 6px;
+  align-items: center;
+  font-size: var(--text-md);
+}
+
+.table-column-value-choice p {
+  grid-column: 2;
+  margin: 0;
+}
+
+.table-column-editor .table-column-value-choice input[type="radio"] {
+  width: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  accent-color: var(--accent);
+}
+
+.table-column-editor
+  .table-column-value-choice
+  input[type="radio"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.table-column-value-choice input:disabled + label {
+  color: var(--muted);
+}
+
+.table-row-link {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 320px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+}
+
+.table-row-link.floating {
+  position: fixed;
+  z-index: var(--z-menu);
+  box-shadow: var(--shadow);
+}
+
+.table-row-link-input {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-md);
+}
+
+.table-row-link-input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.table-row-link-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.table-row-link-list button {
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-md);
+  text-align: left;
+  cursor: pointer;
+}
+
+.table-row-link-list button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.link-block {
+  border-top: 1px solid var(--border);
+}
+
+.link-block > .page-block-content {
+  padding-top: 10px;
+}
+
+.linked-page-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.linked-page-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.linked-page-card:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+
+.linked-page-icon {
+  font-size: 1.25rem;
+}
+
+.linked-page-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.linked-page-kicker {
+  color: var(--muted);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.linked-page-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-base);
+  font-weight: 500;
+}
+
+.linked-page-title.redacted-reference {
+  color: var(--accent);
+  cursor: help;
+}
+
+.linked-page-arrow {
+  color: var(--muted);
+  font-size: var(--text-lg);
+}
+
+.link-change {
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.link-change:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.link-select {
+  margin-top: 8px;
+  max-width: 320px;
+}
+
+.legacy-block {
+  margin-top: 26px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
+.legacy-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 12px 0;
+}
+
+.legacy-section {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  gap: 10px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--text-md);
+}
+
+.legacy-section-name {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--text-sm);
+}
+
+.legacy-section-value {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+  font-size: var(--text-sm);
+}

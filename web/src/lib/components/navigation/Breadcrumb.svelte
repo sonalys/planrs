@@ -198,9 +198,26 @@
     }
     update()
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(update)
+    let frame = 0
+    const schedule = () => {
+      if (frame !== 0) return
+      if (typeof requestAnimationFrame === 'function') {
+        frame = requestAnimationFrame(() => {
+          frame = 0
+          update()
+        })
+      } else {
+        update()
+      }
+    }
+    const observer = new ResizeObserver(schedule)
     observer.observe(nav)
-    return () => observer.disconnect()
+    return () => {
+      if (frame !== 0 && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frame)
+      }
+      observer.disconnect()
+    }
   })
 </script>
 

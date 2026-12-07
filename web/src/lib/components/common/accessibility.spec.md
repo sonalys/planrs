@@ -10,8 +10,9 @@ feature stays in that feature's spec.
 
 Implemented by: `modalDialog.ts`, `ConfirmDialog.svelte`,
 `ShareDialog.svelte`, `SetupScreen.svelte`, `InvitationScreen.svelte`,
-`authForm.ts`, `PageProperties.svelte`, `FieldDropdown.svelte`, `avatar.ts`,
-`web/index.html`, and the design/contrast tokens in `app.css`.
+`SettingsPage.svelte`, `theme.svelte.ts`, `authForm.ts`, `PageProperties.svelte`,
+`FieldDropdown.svelte`, `avatar.ts`, `web/index.html`, `app.css`, and the
+modular design/contrast stylesheets under `web/src/styles/`.
 
 Related specs: [ShareDialog.spec.md](../auth/ShareDialog.spec.md) (what the
 share dialog loads and saves) and
@@ -77,6 +78,12 @@ share dialog loads and saves) and
   and the mobile sidebar close control shall provide touch targets of at least
   40×44 CSS pixels (and 44×44 for standalone drawer controls) without expanding
   the 44px top bar.
+- **FR-ASSISTIVE-016** In Settings > User, the system shall offer a three-state
+  Appearance control (System, Light, Dark) that persists explicit Light/Dark
+  overrides on the device, removes the stored override when System is chosen,
+  syncs `<meta name="color-scheme">` before first paint and across tabs, and
+  keeps a pinned override even when the operating system theme later changes to
+  match it.
 
 ### Tables
 
@@ -122,8 +129,13 @@ are verified in the running app, not in jsdom.
   schemes, verifies that plugin components and redacted references use defined
   scheme tokens without undefined variables or light-only hex overrides, and
   checks `<meta name="color-scheme">`, global `accent-color`, and `FieldDropdown`.
-- `FR-ASSISTIVE-015` — verified in `app.css` coarse-pointer rules and in the
-  running app at mobile viewport widths alongside `appShell.browser.test.ts`.
+- `FR-ASSISTIVE-015` — verified in `web/src/styles/responsive.css`
+  coarse-pointer rules and in the running app at mobile viewport widths
+  alongside `appShell.browser.test.ts`.
+- `FR-ASSISTIVE-016` — `theme.svelte.test.ts` and `SettingsPage.test.ts` cover
+  persistence, `<meta name="color-scheme">` updates, retaining explicit
+  overrides across OS changes, cross-tab storage sync, and the Settings > User
+  Appearance control; verified in the running app across all three states.
 
 ## Out of scope
 

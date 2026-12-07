@@ -15,6 +15,7 @@ import { ApiError, api } from '@/lib/api/client'
 import { authState } from '@/lib/app/auth.svelte'
 import { connectionState } from '@/lib/app/connection.svelte'
 import { membersState } from '@/lib/app/members.svelte'
+import { STORAGE_KEY, syncThemeFromStorage } from '@/lib/app/theme.svelte'
 import { userId } from '@/lib/models/ids'
 import type { UserSummary } from '@/lib/models/types'
 
@@ -32,6 +33,9 @@ beforeEach(() => {
   membersState.roleNotice = ''
   membersState.roleBusy = null
   authState.authMethods = { password: true, oidc: null }
+  localStorage.removeItem(STORAGE_KEY)
+  document.head.innerHTML = '<meta name="color-scheme" content="light dark" />'
+  syncThemeFromStorage()
 })
 
 function setup(overrides: Record<string, unknown> = {}) {
@@ -337,5 +341,84 @@ describe('SettingsPage', () => {
       'Use lowercase letters, numbers, hyphens, and underscores.',
     )
     expect(api.createRole).not.toHaveBeenCalled()
+  })
+
+  // FR-ASSISTIVE-016
+  it('renders the three-state Appearance control on the user tab and updates color-scheme', async () => {
+    const user = userEvent.setup()
+    setup()
+
+    expect(screen.getByRole('heading', { name: 'Appearance' })).toBeVisible()
+    const group = screen.getByRole('group', { name: 'Color theme' })
+    const systemButton = within(group).getByRole('button', {
+      name: 'System (light)',
+    })
+    const lightButton = within(group).getByRole('button', { name: 'Light' })
+    const darkButton = within(group).getByRole('button', { name: 'Dark' })
+
+    expect(systemButton).toHaveAttribute('aria-pressed', 'true')
+    expect(lightButton).toHaveAttribute('aria-pressed', 'false')
+    expect(darkButton).toHaveAttribute('aria-pressed', 'false')
+    expect(
+      document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
+        ?.content,
+    ).toBe('light dark')
+
+    await user.click(darkButton)
+    expect(darkButton).toHaveAttribute('aria-pressed', 'true')
+    expect(systemButton).toHaveAttribute('aria-pressed', 'false')
+    expect(localStorage.getItem(STORAGE_KEY)).toBe('dark')
+    expect(
+      document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
+        ?.content,
+    ).toBe('dark')
+
+    await user.click(lightButton)
+    expect(lightButton).toHaveAttribute('aria-pressed', 'true')
+    expect(darkButton).toHaveAttribute('aria-pressed', 'false')
+    expect(localStorage.getItem(STORAGE_KEY)).toBe('light')
+    expect(
+      document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
+        ?.content,
+    ).toBe('light')
+
+    await user.click(systemButton)
+    expect(systemButton).toHaveAttribute('aria-pressed', 'true')
+    expect(lightButton).toHaveAttribute('aria-pressed', 'false')
+    expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
+    expect(
+      document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
+        ?.content,
+    ).toBe('light dark')
+  })
+
+  // FR-ASSISTIVE-016
+  it('shows the active OS color scheme in the System option label', () => {
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn(
+      (query: string) =>
+        ({
+          matches: true,
+          media: query,
+          onchange: null,
+          addListener: () => {},
+          removeListener: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          dispatchEvent: () => false,
+        }) as MediaQueryList,
+    )
+    try {
+      syncThemeFromStorage()
+      setup()
+
+      const group = screen.getByRole('group', { name: 'Color theme' })
+      expect(
+        within(group).getByRole('button', { name: 'System (dark)' }),
+      ).toHaveAttribute('aria-pressed', 'true')
+    } finally {
+      window.matchMedia = originalMatchMedia
+      syncThemeFromStorage()
+    }
   })
 })

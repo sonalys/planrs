@@ -13,6 +13,11 @@
     roleMemberCounts,
     setRoleLevel,
   } from '@/lib/app/members.svelte'
+  import {
+    setThemePreference,
+    themeState,
+    type ThemePreference,
+  } from '@/lib/app/theme.svelte'
   import { avatarColor } from '@/lib/utils/avatar'
   import { formatBytes, formatTime } from '@/lib/utils/format'
   import {
@@ -227,6 +232,15 @@
           displayUsername()
       : '',
   )
+
+  // FR-ASSISTIVE-016: three-state appearance control in Settings > User.
+  const themeOptions = $derived<
+    readonly { value: ThemePreference; label: string }[]
+  >([
+    { value: 'system', label: `System (${themeState.systemTheme})` },
+    { value: 'light', label: 'Light' },
+    { value: 'dark', label: 'Dark' },
+  ])
 </script>
 
   <section class="settings-page" aria-label="Settings">
@@ -346,6 +360,31 @@
                 {signOutError}
               </p>
             {/if}
+          </div>
+        </section>
+
+        <!-- FR-ASSISTIVE-016: three-state Appearance control in Settings > User. -->
+        <section class="card settings-card">
+          <div class="settings-card-head">
+            <div>
+              <h3>Appearance</h3>
+              <p class="muted small">Choose how planrs looks on this device.</p>
+            </div>
+            <div
+              class="theme-selector"
+              role="group"
+              aria-label="Color theme"
+            >
+              {#each themeOptions as option (option.value)}
+                <button
+                  type="button"
+                  aria-pressed={themeState.preference === option.value}
+                  onclick={() => setThemePreference(option.value)}
+                >
+                  {option.label}
+                </button>
+              {/each}
+            </div>
           </div>
         </section>
 
@@ -869,3 +908,63 @@
       {/if}
     </div>
   </section>
+
+<style>
+  .theme-selector {
+    display: inline-flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg);
+  }
+
+  .theme-selector button {
+    min-block-size: 26px;
+    min-inline-size: 24px;
+    padding: 4px 10px;
+    border: 0;
+    border-radius: calc(var(--radius-md) - 2px);
+    background: transparent;
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+
+  .theme-selector button[aria-pressed='true'] {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .theme-selector button:hover:not(:disabled):not([aria-pressed='true']) {
+    background: var(--hover);
+    color: var(--text);
+    filter: none;
+  }
+
+  .theme-selector button[aria-pressed='true']:hover:not(:disabled) {
+    filter: none;
+  }
+
+  .theme-selector button:focus-visible {
+    position: relative;
+    z-index: 1;
+  }
+
+  @media (pointer: coarse) {
+    .theme-selector button {
+      min-block-size: 36px;
+      padding: 6px 12px;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .theme-selector button[aria-pressed='true'] {
+      background: SelectedItem;
+      color: SelectedItemText;
+    }
+  }
+</style>

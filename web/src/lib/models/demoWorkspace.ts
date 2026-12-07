@@ -602,9 +602,9 @@ export function planDemoWorkspace(
   const shapeSpecs: CanvasObjectSpec[] = [
     {
       shape: 'rectangle',
-      x: 40,
+      x: 32,
       y: 60,
-      width: 160,
+      width: 148,
       height: 80,
       text: stringValue('Plan'),
       fill: 'blue',
@@ -612,36 +612,36 @@ export function planDemoWorkspace(
     },
     {
       shape: 'diamond',
-      x: 270,
+      x: 240,
       y: 40,
-      width: 180,
+      width: 172,
       height: 120,
       text: stringValue('Review?'),
       fill: 'yellow',
     },
     {
       shape: 'ellipse',
-      x: 520,
+      x: 472,
       y: 60,
-      width: 160,
+      width: 148,
       height: 80,
       text: stringValue('Ship'),
       fill: 'green',
     },
     {
       shape: 'text',
-      x: 40,
+      x: 32,
       y: 230,
-      width: 280,
+      width: 256,
       height: 40,
       text: stringValue('Every shape is a document'),
       fill: 'transparent',
     },
     {
       shape: 'rectangle',
-      x: 400,
+      x: 360,
       y: 210,
-      width: 280,
+      width: 260,
       height: 80,
       text: {
         type: 'reference',
@@ -656,11 +656,11 @@ export function planDemoWorkspace(
   )
   // Arrows join the first three shapes and are listed after them, so they
   // stack on top. The second bends through a dot midway between the
-  // "Review?" and "Ship" centres (360,100 and 600,100), 50 above.
+  // "Review?" and "Ship" centres (326,100 and 546,100), 50 above.
   const [plan, review, ship] = shapes
   const arrows = [
     planner.canvasArrow(gallery, canvasId, plan, review, [], 'solid'),
-    planner.canvasArrow(gallery, canvasId, review, ship, [[480, 50]], 'dotted'),
+    planner.canvasArrow(gallery, canvasId, review, ship, [[436, 50]], 'dotted'),
   ]
   const canvasParts = planner.operations.splice(galleryStart)
 
