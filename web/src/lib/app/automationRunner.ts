@@ -2,6 +2,7 @@ import { type LocalChanges, onLocalChanges } from '@/lib/api/automationReports'
 import { withDocumentSocket } from '@/lib/api/documentSockets'
 import { addsNothing } from '@/lib/api/socket'
 import {
+  automationColumnName,
   errorText,
   parseSnapshot,
   readBlock,
@@ -12,6 +13,7 @@ import {
 import {
   type Automation,
   handleSlots,
+  hasRules,
   locationLabels,
   parseAutomations,
   type RuleRun,
@@ -22,7 +24,7 @@ import {
 import { isEntryBlock } from '@/lib/models/blockFields'
 import type { DocumentId } from '@/lib/models/ids'
 import { accessState, canReadReference, canWriteLocally } from './access.svelte'
-import { automationValuesFor, resolvedForRun } from './automationHandles'
+import { automationValuesFor, otherPagesOf, readOtherPages, resolvedForRun } from './automationHandles'
 import { entryMember, listMembers } from './automationValues.svelte'
 import { showError, showNotice } from './notices.svelte'
 import { pageDocumentState, refreshSnapshot, sendPageUpdate } from './pageDocument.svelte'
@@ -308,18 +310,93 @@ function slotsRead(automation: Automation, ...lists: Members[]): Slot[] {
   ]
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * Whether the member may make every write in a stored shape-2 rule's `then`
+ * actions (DR-0074, FR-AUTO-044, FR-AUTO-222): own-page targets and checklist
+ * entry fields need `pageWritable`; table cells, table-row item columns, and
+ * other-page properties need `canWriteLocally` on their target document.
+ */
+function ruleActionsWritable(
+  actions: unknown,
+  pageId: string,
+  members: Members,
+  pageWritable: boolean,
+): boolean {
+  if (!Array.isArray(actions)) return true
+  for (const action of actions) {
+    if (!isRecord(action) || action.kind === 'call') continue
+    if (action.kind === 'for_each') {
+      if (!ruleActionsWritable(action.then, pageId, members, pageWritable)) return false
+      continue
+    }
+    if (action.kind !== 'set' && action.kind !== 'append') continue
+    const target = action.target
+    if (!isRecord(target)) continue
+    if (isRecord(target.value)) {
+      const row = typeof target.value.row === 'string' ? target.value.row : ''
+      const doc = typeof target.value.doc === 'string' ? target.value.doc : ''
+      if (row) {
+        if (!canWriteLocally(row as DocumentId)) return false
+      } else if (doc && doc !== pageId) {
+        if (!canWriteLocally(doc as DocumentId)) return false
+      } else if (!pageWritable) {
+        return false
+      }
+      continue
+    }
+    if (isRecord(target.item)) {
+      if (typeof target.item.field === 'string') {
+        if (!pageWritable) return false
+      } else if (typeof target.item.column === 'string') {
+        const key = automationColumnName(target.item.column)
+        for (const list of Object.values(members)) {
+          for (const member of list) {
+            const slot = member[key]
+            if (!slot) continue
+            if (!slot.document ? !pageWritable : !canWriteLocally(slot.document as DocumentId))
+              return false
+          }
+        }
+      }
+    }
+  }
+  return true
+}
+
+function isPageWritable(): boolean {
+  return accessState.pageCanWrite && !accessState.pageSchemaBlocked && !!pageDocumentState.socket
+}
+
 /**
  * Whether the member may run it: reads every document it reads and writes
  * every document it writes, the page (its properties and its blocks'
  * fields) through its open, writable copy. One that the member may not
  * run is left alone, without a word.
  */
-function mayRun(automation: Automation, members: Members, before: Members): boolean {
+function mayRun(
+  definition: Automation,
+  pageId: string,
+  automation: Automation,
+  members: Members,
+  before: Members,
+): boolean {
   const context = automation.context ?? {}
-  const pageWritable =
-    accessState.pageCanWrite && !accessState.pageSchemaBlocked && !!pageDocumentState.socket
+  const pageWritable = isPageWritable()
+  for (const other of Object.keys(otherPagesOf(definition, pageId))) {
+    if (!canReadReference(other as DocumentId)) return false
+  }
   for (const slot of slotsRead(automation, members, before)) {
     if (slot.document && !canReadReference(slot.document as DocumentId)) return false
+  }
+  if (hasRules(definition)) {
+    for (const rule of definition.rules ?? []) {
+      if (isRecord(rule) && !ruleActionsWritable(rule.then, pageId, members, pageWritable))
+        return false
+    }
   }
   const written: Slot[] = []
   for (const action of automation.then ?? []) {
@@ -374,7 +451,7 @@ function writeLabel(automation: Automation, members: Members, write: Write): str
 function resolvedOrNone(automation: Automation): Automation | null {
   const page = routingState.selectedId ?? ''
   try {
-    return resolvedForRun(automation, page, automationValuesFor(automation, page).handles)
+    return resolvedForRun(automation, page, automationValuesFor(automation, page, false).handles)
   } catch {
     return null
   }
@@ -388,8 +465,28 @@ async function run(
   const name = definition.name || 'An automation'
   // DR-0074 package E4a: one stored with rules runs by the values its page
   // resolves for it, named as the app names them; it gathers them as one
-  // stored with WHEN, IF, and THEN does, by its derived values.
-  const { handles, labels } = automationValuesFor(definition, pageId)
+  // stored with WHEN, IF, and THEN does, by its derived values. Another
+  // page's values it reads are resolved from that page as it is now (P2d);
+  // one naming a page the member cannot read or a static target the member
+  // cannot write is left alone without opening any page or saying a word.
+  for (const other of Object.keys(otherPagesOf(definition, pageId))) {
+    if (!canReadReference(other as DocumentId)) return
+  }
+  if (hasRules(definition)) {
+    const pageWritable = isPageWritable()
+    for (const rule of definition.rules ?? []) {
+      if (isRecord(rule) && !ruleActionsWritable(rule.then, pageId, {}, pageWritable)) return
+    }
+  }
+  let readError: unknown = null
+  await readOtherPages([definition], pageId, true, (_other, error) => {
+    readError ??= error
+  })
+  if (readError) {
+    showError(`Automation “${name}” failed: ${errorText(readError)}`)
+    return
+  }
+  const { handles, labels } = automationValuesFor(definition, pageId, false)
   let automation: Automation
   try {
     automation = resolvedForRun(definition, pageId, handles)
@@ -408,7 +505,7 @@ async function run(
     showError(`Automation “${name}” failed: ${problem}`)
     return
   }
-  if (!mayRun(automation, members, membersBefore)) return
+  if (!mayRun(definition, pageId, automation, members, membersBefore)) return
   try {
     // Each value once: a member may be in the list now and before.
     const slots = [

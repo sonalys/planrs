@@ -4251,6 +4251,11 @@ impl CrdtDocument {
         page: &str,
     ) -> Result<BTreeMap<String, planrs_automation::Handle>, String> {
         let mut automation = planrs_automation::parse(value)?;
+        // A table's stored handles belong to the automation's own page,
+        // never to another page queried for its own properties (FR-AUTO-222).
+        if this != page {
+            automation.tables.clear();
+        }
         planrs_automation::resolve(&mut automation, page, &|node| {
             self.automation_lookup(this, page, node)
         });
@@ -4285,8 +4290,9 @@ impl CrdtDocument {
     /// automation's own page also a checklist, an entry, or an entry's
     /// field (DR-0066), and a table told as one, whose values the device
     /// resolves ([`planrs_automation::Lookup::Table`]). Another page's
-    /// blocks are not read here (`FR-AUTO-044`); a value of another
-    /// document than this one is [`planrs_automation::Lookup::Gone`].
+    /// property on the automation's own page is [`planrs_automation::Lookup::Unloaded`]
+    /// (`FR-AUTO-222`); another page's blocks or entries are never read here
+    /// (`FR-AUTO-044`, [`planrs_automation::Lookup::Gone`]).
     pub fn automation_lookup(
         &self,
         this: &str,
@@ -4296,7 +4302,14 @@ impl CrdtDocument {
         use planrs_automation::Lookup;
         use planrs_richtext::expression::ValueAt;
         if value.doc != this {
-            return Lookup::Gone;
+            return if this == page
+                && !page.is_empty()
+                && matches!(value.at, ValueAt::Property { .. })
+            {
+                Lookup::Unloaded
+            } else {
+                Lookup::Gone
+            };
         }
         let own = this == page;
         match &value.at {
@@ -6868,15 +6881,24 @@ mod wasm {
         unreachable_pub,
         reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
     )]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen hands an optional string over by value"
+    )]
     pub fn analyze_automation(
         value_json: &str,
         page: &str,
         handles_json: &str,
         labels_json: &str,
+        checked_json: Option<String>,
     ) -> Result<String, JsValue> {
         let value: serde_json::Value = serde_json::from_str(value_json).map_err(js_error)?;
         let labels: BTreeMap<String, String> =
             serde_json::from_str(labels_json).map_err(js_error)?;
+        let checked: std::collections::BTreeSet<String> = match checked_json.as_deref() {
+            Some(json) if !json.is_empty() => serde_json::from_str(json).map_err(js_error)?,
+            _ => std::collections::BTreeSet::new(),
+        };
         // FR-AUTO-208, FR-AUTO-215: one stored with rules not read is newer
         // or damaged, kept as stored and never run.
         if let Some(unread) = planrs_automation::unread(&value) {
@@ -6892,7 +6914,7 @@ mod wasm {
             });
             return serde_json::to_string(&report).map_err(js_error);
         }
-        let report = match handed_automation(&value, page, handles_json) {
+        let report = match handed_automation(&value, page, handles_json, Some(&checked)) {
             Err(error) => serde_json::json!({
                 "analysis": null,
                 "problems": [{ "part": "definition", "message": error }],
@@ -6976,7 +6998,7 @@ mod wasm {
         }
         let definition: serde_json::Value =
             serde_json::from_str(definition_json).map_err(js_error)?;
-        let automation = handed_automation(&definition, page, handles_json)
+        let automation = handed_automation(&definition, page, handles_json, None)
             .map_err(|error| JsValue::from_str(&error))?;
         let labels: BTreeMap<String, String> =
             serde_json::from_str(labels_json).map_err(js_error)?;
@@ -7046,26 +7068,43 @@ mod wasm {
         serde_json::to_string(&report).map_err(js_error)
     }
 
-    /// An automation read for a device's run (DR-0074 package E4a): one
-    /// stored with rules resolved against `handles_json`, the handles the
-    /// device found for its values by their generated names
+    /// An automation read for a device's analysis or run (DR-0074 package
+    /// E4a, P2d): one stored with rules resolved against `handles_json`, the
+    /// handles the device found for its values by their generated names
     /// (`automationHandles` of each document it holds), on the page `page`.
+    /// When `checked_other` is `Some`, an other-page property absent from
+    /// `handles_json` is missing (`Lookup::Gone`, `FR-AUTO-123`) once its
+    /// name was asked of that page (`checked_other`), and unloaded
+    /// (`Lookup::Unloaded`, `FR-AUTO-222`) until then; when `None` (a run),
+    /// every absent value is missing.
     fn handed_automation(
         value: &serde_json::Value,
         page: &str,
         handles_json: &str,
+        checked_other: Option<&std::collections::BTreeSet<String>>,
     ) -> Result<planrs_automation::Automation, String> {
         let handles: BTreeMap<String, planrs_automation::Handle> =
             serde_json::from_str(handles_json).map_err(|error| error.to_string())?;
         let mut automation = planrs_automation::parse(value)?;
         planrs_automation::resolve(&mut automation, page, &|node| {
-            handles
-                .get(&planrs_automation::dsl::document::value_name(node))
-                .cloned()
-                .map_or(
-                    planrs_automation::Lookup::Gone,
-                    planrs_automation::Lookup::Found,
+            let name = planrs_automation::dsl::document::value_name(node);
+            if let Some(handle) = handles.get(&name) {
+                return planrs_automation::Lookup::Found(handle.clone());
+            }
+            if let Some(checked) = checked_other
+                && !page.is_empty()
+                && node.doc != page
+                && !node.doc.is_empty()
+                && matches!(
+                    node.at,
+                    planrs_richtext::expression::ValueAt::Property { .. }
                 )
+                && !checked.contains(&name)
+            {
+                planrs_automation::Lookup::Unloaded
+            } else {
+                planrs_automation::Lookup::Gone
+            }
         });
         Ok(automation)
     }
@@ -7086,7 +7125,7 @@ mod wasm {
     ) -> Result<String, JsValue> {
         let definition: serde_json::Value =
             serde_json::from_str(definition_json).map_err(js_error)?;
-        let automation = handed_automation(&definition, page, handles_json)
+        let automation = handed_automation(&definition, page, handles_json, None)
             .map_err(|error| JsValue::from_str(&error))?;
         serde_json::to_string(&automation).map_err(js_error)
     }
@@ -11298,6 +11337,156 @@ mod tests {
             matches!(&refused, Err(CrdtError::InvalidAutomation(message))
                 if message.contains("a schedule can use only")),
             "{refused:?}"
+        );
+    }
+
+    // FR-AUTO-044, FR-AUTO-222, FR-AUTO-042, FR-AUTO-198 (DR-0074 package P2d):
+    // a rule writing another page's property is saved and left to the device;
+    // duplicate writes across rules, schedules touching it, and another page's
+    // blocks/entries are refused on save.
+    #[test]
+    fn a_rule_writing_another_pages_property_is_saved_and_left_to_the_device() {
+        let other = "0190a000-0000-7000-8000-00000000f001";
+        let theirs = "0190a000-0000-7000-8000-00000000f0a1";
+        let list = format!("<value block=\"{RULES_LIST}\" doc=\"{RULES_PAGE}\"/>");
+        let write_other = json!({
+            "name": "Mark ready",
+            "rules": [{
+                "on": format!("<expression v=\"1\">{list}.checked.changed</expression>"),
+                "if": [],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": other, "property": theirs } },
+                    "value": "<expression v=\"1\">true</expression>",
+                }],
+            }],
+        });
+        let mut device = rules_device(&[("w1", write_other)]);
+        device
+            .set_block_fields(
+                "0190a000-0000-7000-8000-0000000e0001",
+                &json!({ "checked": true }),
+            )
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        let runs = device.run_automations_for(&mut changes, NOW);
+        assert!(runs.is_empty(), "{runs:?}");
+        assert_eq!(changes.automations, BTreeSet::from(["w1".to_owned()]));
+
+        // Two rules setting the same property on another page are refused (FR-AUTO-198).
+        let duplicate = json!({
+            "name": "Duplicate write",
+            "rules": [
+                {
+                    "on": format!("<expression v=\"1\">{list}.checked.changed</expression>"),
+                    "if": [],
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": other, "property": theirs } },
+                        "value": "<expression v=\"1\">true</expression>",
+                    }],
+                },
+                {
+                    "on": format!("<expression v=\"1\">{list}.checked.changed</expression>"),
+                    "if": [],
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": other, "property": theirs } },
+                        "value": "<expression v=\"1\">false</expression>",
+                    }],
+                },
+            ],
+        });
+        let dup = device.set_automation("d1", &duplicate);
+        assert!(
+            matches!(&dup, Err(CrdtError::InvalidAutomation(message))
+                if message.contains("rule 1 writes")),
+            "{dup:?}"
+        );
+
+        // A rule reading another page's block is refused on save (FR-AUTO-044).
+        let other_block =
+            format!("<value block=\"0190a000-0000-7000-8000-00000000b001\" doc=\"{other}\"/>");
+        let refused_block = device.set_automation(
+            "b1",
+            &rename_all(
+                "#Tasks.checked.changed",
+                &format!("{other_block}.count() > 0"),
+            ),
+        );
+        assert!(
+            matches!(&refused_block, Err(CrdtError::InvalidAutomation(_))),
+            "{refused_block:?}"
+        );
+    }
+
+    // FR-AUTO-222 (DR-0074 package P2d): querying another page with
+    // automation_handles resolves only that page's own properties and never
+    // leaks table handles stored beside the automation, even when that page is
+    // also a table row.
+    #[test]
+    fn automation_handles_for_another_page_returns_only_its_properties() {
+        let other_id = "0190a000-0000-7000-8000-00000000f002";
+        let mut other = CrdtDocument::new();
+        other.declare_page(other_id).unwrap();
+        let ready_id = other
+            .create_property(
+                other_id,
+                "Ready",
+                &json!({ "type": "boolean", "value": true }),
+                NOW,
+            )
+            .unwrap();
+        let table = "0190a000-0000-7000-8000-00000000b009";
+        let column = "0190a000-0000-7000-8000-00000000c009";
+        let cell_name = format!(
+            "v_{}_cell_{}_{}_{}",
+            RULES_PAGE.replace('-', "_"),
+            table.replace('-', "_"),
+            other_id.replace('-', "_"),
+            column.replace('-', "_"),
+        );
+        let ready_name = format!(
+            "v_{}_prop_{}",
+            other_id.replace('-', "_"),
+            ready_id.replace('-', "_"),
+        );
+        let definition = json!({
+            "name": "Mixed",
+            "rules": [{
+                "on": format!("<expression v=\"1\"><value block=\"{RULES_LIST}\" doc=\"{RULES_PAGE}\"/>.changed</expression>"),
+                "if": [format!(
+                    "<expression v=\"1\"><value doc=\"{other_id}\" property=\"{ready_id}\"/> &amp;&amp; <value block=\"{table}\" column=\"{column}\" doc=\"{RULES_PAGE}\" row=\"{other_id}\"/> == 1</expression>"
+                )],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": other_id, "property": ready_id } },
+                    "value": "<expression v=\"1\">false</expression>",
+                }],
+            }],
+            "tables": {
+                cell_name: {
+                    "kind": "property",
+                    "name": "Score",
+                    "document": other_id,
+                    "type": "integer",
+                },
+            },
+        });
+        let handles = other
+            .automation_handles(&definition, other_id, RULES_PAGE)
+            .unwrap();
+        assert_eq!(
+            handles.keys().cloned().collect::<Vec<_>>(),
+            vec![ready_name.clone()]
+        );
+        assert_eq!(
+            handles[&ready_name],
+            planrs_automation::property_handle(
+                "Ready",
+                Some(other_id),
+                &json!({ "type": "boolean" })
+            )
         );
     }
 

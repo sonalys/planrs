@@ -1110,7 +1110,7 @@ deviations included:
   page's document (`automationHandles`, which the web calls on the open
   page today; a lookup across every document the device holds is still to
   come, and a rule reading another page's value is refused as reading a
-  missing value until it does). `when` is the union of the headers'
+  missing value until it does; settled with package P2d). `when` is the union of the headers'
   events, a header read with values not found typed as anything so its
   schedules are projected; a formula's is its watched values, the page's
   only, less its targets; each rule keeps the indices of its own.
@@ -1269,6 +1269,76 @@ later would have shown the field again.
 
 Still open from P2b: the web's lookup of another document's values.
 
+## Settled with package P2d (another page's properties resolved on the device)
+
+Landed 2026-12-07, closing the second of the two gaps P2b left
+(`FR-AUTO-222`): rules reading or writing a property of another page.
+
+- **Core: `Lookup::Unloaded` and `other_page_values`.** `Lookup::Unloaded`
+  separates a property of another page that the caller does not hold from
+  `Lookup::Gone` (a property checked and absent, or another page's block
+  or entry, which `automation_lookup` refuses per `FR-AUTO-044`). Only
+  `ValueAt::Property` on a page other than the automation's own enters
+  `Automation.other_page_values` (`BTreeMap<String, Location>`).
+  `check_rules` types each unloaded property as `Type::Any` for both
+  expression reads and action targets (`Set` and `Append`), still
+  enforcing `FR-AUTO-198` duplicate-write checks across rules, counting
+  `context.len() + other_page_values.len()` against `MAX_HANDLES`
+  (`FR-AUTO-122`), recording their document ids in `analysis.documents`,
+  and keeping raw property ids out of `analysis.writes`.
+  `uses_other_documents()` counts `other_page_values`, so a write on the
+  page's document leaves the automation to the device (`FR-AUTO-044`,
+  `FR-AUTO-199`) instead of running it inside the write, and a scheduled
+  rule naming any other-page value (found, unloaded, or missing) is
+  refused (`FR-AUTO-042`).
+- **WASM exports (`src/expression.rs`, `src/crdt.rs`).**
+  `automationOtherPages` (`other_pages`) returns `{ <page>: [<name>, …] }`
+  for the properties of pages other than `page` that an automation's rules
+  name (empty for shape 1 or an empty `page`; properties only).
+  `CrdtDocument::automation_handles(value, this, page)` clears
+  `automation.tables` when `this != page` so the automation's own page's
+  stored table handles never leak into another page's lookup.
+  `analyzeAutomation` takes an optional `checked_json` list of generated
+  names already asked of readable other pages: an absent name present in
+  `checked_json` resolves to `Lookup::Gone` and is reported as missing
+  (`FR-AUTO-123`), while a property on an unread page stays
+  `Lookup::Unloaded` (`Type::Any`). `runAutomation` passes none (strict),
+  so a missing property on a loaded other page always fails the run
+  cleanly.
+- **Device lookup, reactivity, and runs (`automationHandles.ts`,
+  `automations.svelte.ts`, `automationRunner.ts`).** `readOtherPages`
+  resolves each readable other page once from its own document through
+  `withDocumentSocket` (`copy.automationHandles(json, other, page)`,
+  filtered to the requested names, serialized per page with at most 8
+  pages side by side) and stores found handles and asked names in
+  `otherPages`, bounded to `OTHER_PAGES_KEPT` (64) pages with
+  least-recently-read eviction tracked in a plain `recency` set so
+  unchanged `again = true` refreshes cause no Svelte reactivity churn.
+  `fromOtherPages` checks `canReadReference(other)` synchronously
+  (preventing stale handles from leaking when read access is revoked and
+  tracking access changes via `referenceAccessVersion`), returns
+  `{ handles, checked, unloaded }`, schedules background reads inside
+  `untrack(...)` with per-name in-flight tracking (`readingNames`, released
+  before updating `otherPages` so sibling properties on the same page are
+  never dropped during Svelte flushes; skipped with `background = false`
+  inside runner lookups), prevents LRU thrashing loops when a page
+  references more than 64 other pages (`evictedOnPage`), and backs off
+  failed background reads (`RETRY_BACKOFF_MS = 15_000`) while explicit
+  `readOtherPages` retries immediately; `forgetOtherPages()` resets the
+  cache with a generation guard. `reportFor` passes `checked` to
+  `analyzeAutomation` and `rulesContext` types `unloaded` names as
+  `{ type: 'any' }`, keeping editor fields and analysis aligned. During a
+  run, `automationRunner.ts` checks both `canReadReference` for every
+  referenced other page and static write permissions for shape-2 rule
+  targets (`pageWritable`, `canWriteLocally`) before opening any socket
+  (exiting silently per `FR-AUTO-044`), refreshes other pages with
+  `again = true` (reporting a failed read as a run error), and enforces
+  full read and write permissions in `mayRun()` for shape-2 rule targets
+  as well (including `ForEach` item fields and columns, table cells, and
+  other-page properties).
+
+Both follow-up gaps left open by P2b are now closed.
+
 ## Consequences
 
 - **Positive** — A value counts as a value, not as 80 bytes. Values are
@@ -1365,6 +1435,17 @@ Still open from P2b: the web's lookup of another document's values.
   `insertValue` in `expressionDocumentEditor.ts`, the list in
   `ExpressionDocumentField.svelte`, `ValueTreePicker.svelte`'s `buttonless`,
   `onclose`, and `show()`, and their tests.
+- Package P2d: `crates/planrs-automation/src/model.rs`
+  (`other_page_values`, `uses_other_documents`), `rules.rs`
+  (`Lookup::Unloaded`, `resolve`, `Checking::target`, `check_rules`),
+  `analysis.rs` (`MAX_HANDLES`, `documents`), and `src/lib.rs`;
+  `src/expression.rs` (`other_pages`) and `src/crdt.rs`
+  (`automation_handles`, `handed_automation`, `analyze_automation`,
+  `automationOtherPages`); `web/src/lib/api/wasm.ts`,
+  `web/src/lib/app/automationHandles.ts` (`OTHER_PAGES_KEPT`,
+  `readOtherPages`, `fromOtherPages`, `forgetOtherPages`),
+  `automations.svelte.ts`, `automationRunner.ts`,
+  `automationRunner.test.ts`, and `automationHandles.svelte.test.ts`.
 - To come in E4 and the flip: `crates/planrs-automation/src/model.rs`
   (stored shape 2's documents), `run.rs` (stored documents run through
   `run_generated`, their errors labelled);

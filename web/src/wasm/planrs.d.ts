@@ -322,7 +322,7 @@ export class WorkspaceCore {
  * `analysis` is `null` when there are problems and `listing` is `null`
  * when the value is no automation at all.
  */
-export function analyzeAutomation(value_json: string, page: string, handles_json: string, labels_json: string): string;
+export function analyzeAutomation(value_json: string, page: string, handles_json: string, labels_json: string, checked_json?: string | null): string;
 
 export function authModel(): string;
 
@@ -347,6 +347,14 @@ export function automationFunctions(): string;
  * the server says again.
  */
 export function automationNextRun(automation_json: string, anchor: number | null | undefined, due: number | null | undefined, now: number): string;
+
+/**
+ * DR-0074 package P2d (`FR-AUTO-222`): the pages other than `page` an
+ * automation's rules name values of, each with those values' generated
+ * names, as JSON `{ <page>: [<name>, …] }`; the device resolves each
+ * from that page's own document (`automationHandles`).
+ */
+export function automationOtherPages(definition_json: string, page: string): string;
 
 /**
  * DR-0074 package P2b: the table values an automation stored with
@@ -593,11 +601,12 @@ export interface InitOutput {
     readonly __wbg_wasmaccesscontrol_free: (a: number, b: number) => void;
     readonly __wbg_wasmcrdtdocument_free: (a: number, b: number) => void;
     readonly __wbg_workspacecore_free: (a: number, b: number) => void;
-    readonly analyzeAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
+    readonly analyzeAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;
     readonly authModel: (a: number) => void;
     readonly automationColumnName: (a: number, b: number, c: number) => void;
     readonly automationFunctions: (a: number) => void;
     readonly automationNextRun: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly automationOtherPages: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly automationTableValues: (a: number, b: number, c: number) => void;
     readonly checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly checkExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => void;

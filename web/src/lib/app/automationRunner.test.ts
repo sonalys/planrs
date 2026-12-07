@@ -1,7 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DocumentSocket } from '@/lib/api/socket'
-import { initWasm, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
-import type { AutomationHandle } from '@/lib/models/automations'
+import { writePageProperty } from '@/lib/api/pagePropertyWrites'
+import { declarePage, initWasm, parseSnapshot, propertiesById, WasmCrdtDocument } from '@/lib/api/wasm'
+import type { Automation, AutomationHandle } from '@/lib/models/automations'
 import { type DocumentId, newDocumentId } from '@/lib/models/ids'
 
 /*
@@ -15,9 +16,27 @@ import { type DocumentId, newDocumentId } from '@/lib/models/ids'
  */
 
 // Documents other than the open page, as their own copies see them.
-const elsewhere = vi.hoisted(() => ({ documents: new Map<string, unknown>(), sent: [] as string[] }))
+const elsewhere = vi.hoisted(() => ({
+  documents: new Map<string, unknown>(),
+  sent: [] as string[],
+  fail: new Set<string>(),
+  beforeRead: null as ((id: string) => Promise<void>) | null,
+}))
 const told = vi.hoisted(() => ({ notices: [] as string[], errors: [] as string[] }))
 const device = vi.hoisted(() => ({ runs: 0 }))
+const access = vi.hoisted(() => ({
+  state: {
+    pageCanWrite: true,
+    pageSchemaBlocked: false,
+    accessRelations: [] as unknown[],
+    accessControl: null,
+    hydratedDocuments: {} as Record<string, unknown>,
+    deniedReferenceIds: {} as Record<string, true>,
+    pageAccessCache: {} as Record<string, { read: boolean; write: boolean }>,
+  },
+  canRead: (_id?: string | null): boolean => true,
+  canWrite: (_id?: string | null): boolean => true,
+}))
 
 vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/documentSockets')>()),
@@ -26,6 +45,8 @@ vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
       id: string,
       action: (document: WasmCrdtDocument, socket: { sendUpdate: (update: Uint8Array) => void }) => void,
     ) => {
+      if (elsewhere.beforeRead) await elsewhere.beforeRead(id)
+      if (elsewhere.fail.has(id)) throw new Error('socket offline')
       const document = elsewhere.documents.get(id) as WasmCrdtDocument
       action(document, { sendUpdate: () => elsewhere.sent.push(id) })
     },
@@ -44,10 +65,28 @@ vi.mock('@/lib/api/wasm', async (importOriginal) => {
   }
 })
 
-vi.mock('./access.svelte', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./access.svelte')>()),
-  canReadReference: () => true,
-  canWriteLocally: () => true,
+// Mocked without importOriginal: access.svelte transitively imports
+// automationHandles via routing -> automations, so importOriginal would bind
+// automationHandles to the real unmocked access module.
+vi.mock('./access.svelte', () => ({
+  accessState: access.state,
+  failedDocumentRequests: new Map(),
+  canReadReference: (id?: string | null) => access.canRead(id),
+  canWriteLocally: (id?: string | null) => access.canWrite(id),
+  canWriteReference: (id?: string | null) => access.canWrite(id),
+  cachedWriteAccess: (id?: string) => access.canWrite(id),
+  requireLocalWrite: (id?: string | null) => access.canWrite(id),
+  requirePageWrite: () => access.state.pageCanWrite,
+  createAccessControl: () => null,
+  rebuildAccessControl: () => {},
+  refreshAccessRelations: async () => {},
+  syncReferenceTargets: () => {},
+  ensureReferenceMetadata: () => {},
+  referenceAccess: () => 'readable',
+  referenceVisible: () => ({ visible: true, request: false, offline: false }),
+  referenceOfflineUnavailable: () => false,
+  referenceReadState: () => 'readable',
+  filterReadableDocuments: <T,>(docs: T[]) => docs,
 }))
 
 vi.mock('./notices.svelte', async (importOriginal) => ({
@@ -61,6 +100,11 @@ const { automationRunsSettled } = await import('./automationRunner')
 const { pageDocumentState, refreshSnapshot } = await import('./pageDocument.svelte')
 const { routingState } = await import('./routing.svelte')
 const { accessState } = await import('./access.svelte')
+const { withDocumentSocket } = await import('@/lib/api/documentSockets')
+const { automationValuesFor, forgetOtherPages, OTHER_PAGES_KEPT, readOtherPages } = await import(
+  './automationHandles'
+)
+const { reportFor, rulesContext } = await import('./automations.svelte')
 
 /** A checklist of the page whole: each entry's `checked` and `label`. */
 const tasks: AutomationHandle = {
@@ -123,8 +167,14 @@ describe('the automations the device runs beside a write', () => {
   beforeEach(() => {
     accessState.pageCanWrite = true
     accessState.pageSchemaBlocked = false
+    access.canRead = () => true
+    access.canWrite = () => true
     elsewhere.documents.clear()
     elsewhere.sent = []
+    elsewhere.fail.clear()
+    elsewhere.beforeRead = null
+    forgetOtherPages()
+    vi.mocked(withDocumentSocket).mockClear()
     told.notices = []
     told.errors = []
     device.runs = 0
@@ -416,5 +466,462 @@ describe('the automations the device runs beside a write', () => {
     expect(told.notices).toEqual(['Automation “Close all” changed Tasks › Entry 1 › checked, Tasks › Entry 2 › checked'])
     expect(JSON.parse(page.block('x1')).checked).toBeUndefined()
     expect(JSON.parse(page.block('v1')).checked).toBeUndefined()
+  })
+
+  // FR-AUTO-044, FR-AUTO-222 (DR-0074 package P2d): a rule reading another
+  // page's value is left to the device, which resolves that value from
+  // that page's own document and reads it there.
+  it('runs a rule reading another page’s value from that page', async () => {
+    const other = otherPage({ Ready: boolean(true) })
+    const page = openPage([], {})
+    const pageId = routingState.selectedId ?? ''
+    const rule = goWhenReady(page, other)
+    page.setAutomation('r1', JSON.stringify(rule))
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+    refreshSnapshot()
+
+    writePageProperty(page, pageId, 'Go', boolean(true))
+    await reportPage(page)
+
+    expect(told.errors).toEqual([])
+    expect(device.runs).toBe(1)
+    expect(property(page, 'Note')).toEqual({ type: 'string', value: 'go' })
+    expect(told.notices).toEqual(['Automation “Go when ready” changed Note'])
+  })
+
+  // FR-AUTO-044, FR-AUTO-222 (DR-0074 package P2d): a rule writing another
+  // page's property resolves it from that page and writes it there.
+  it('runs a rule writing another page’s property to that page', async () => {
+    const other = otherPage({ Ready: boolean(false) })
+    const page = openPage([], {})
+    const pageId = routingState.selectedId ?? ''
+    const rule = markOtherReady(page, other)
+    page.setAutomation('w1', JSON.stringify(rule))
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+    refreshSnapshot()
+
+    writePageProperty(page, pageId, 'Go', boolean(true))
+    await reportPage(page)
+
+    expect(told.errors).toEqual([])
+    expect(device.runs).toBe(1)
+    expect(property(elsewhere.documents.get(other) as WasmCrdtDocument, 'Ready')).toEqual(
+      boolean(true),
+    )
+    expect(elsewhere.sent).toEqual([other])
+    expect(told.notices).toEqual(['Automation “Mark ready” changed Ready'])
+  })
+
+  // FR-AUTO-044, FR-AUTO-222 (DR-0074 package P2d): a rule naming an
+  // unreadable or unwritable page (or a read-only own page) is left alone
+  // without opening it or showing an error.
+  it('leaves a rule naming an unreadable or unwritable page alone without a word', async () => {
+    const other = otherPage({ Ready: boolean(true) })
+    const page = openPage([], {})
+    const pageId = routingState.selectedId ?? ''
+    page.setAutomation('r1', JSON.stringify(goWhenReady(page, other)))
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+    refreshSnapshot()
+
+    // Unreadable other page: silent, never opens socket.
+    access.canRead = (id) => id !== other
+    writePageProperty(page, pageId, 'Go', boolean(true))
+    await reportPage(page)
+    expect(told.errors).toEqual([])
+    expect(told.notices).toEqual([])
+    expect(device.runs).toBe(0)
+    expect(withDocumentSocket).not.toHaveBeenCalled()
+    expect(property(page, 'Note')).toEqual({ type: 'string', value: '' })
+
+    // Read-only own page: silent and never opens other page even if offline.
+    access.canRead = () => true
+    accessState.pageCanWrite = false
+    elsewhere.fail.add(other)
+    writePageProperty(page, pageId, 'Go', boolean(false))
+    await reportPage(page)
+    expect(told.errors).toEqual([])
+    expect(told.notices).toEqual([])
+    expect(device.runs).toBe(0)
+    expect(withDocumentSocket).not.toHaveBeenCalled()
+    expect(property(page, 'Note')).toEqual({ type: 'string', value: '' })
+    elsewhere.fail.delete(other)
+
+    // Unwritable target on another page: silent, never opens target even if offline.
+    accessState.pageCanWrite = true
+    const target = otherPage({ Ready: boolean(false) })
+    const page2 = openPage([], {})
+    const page2Id = routingState.selectedId ?? ''
+    page2.setAutomation('w1', JSON.stringify(markOtherReady(page2, target)))
+    page2.takeAutomationRuns()
+    page2.takeLocalChanges()
+    refreshSnapshot()
+    access.canWrite = (id) => id !== target
+    elsewhere.fail.add(target)
+    writePageProperty(page2, page2Id, 'Go', boolean(true))
+    await reportPage(page2)
+    expect(told.errors).toEqual([])
+    expect(told.notices).toEqual([])
+    expect(device.runs).toBe(0)
+    expect(withDocumentSocket).not.toHaveBeenCalled()
+    expect(elsewhere.sent).toEqual([])
+    expect(property(elsewhere.documents.get(target) as WasmCrdtDocument, 'Ready')).toEqual(
+      boolean(false),
+    )
+  })
+
+  // FR-AUTO-044, FR-AUTO-222: a failed read of another page during a run
+  // reports the read failure (not a missing variable) and retries next time.
+  it('reports a failed read of another page during a run and retries next time', async () => {
+    const other = otherPage({ Ready: boolean(true) })
+    const page = openPage([], {})
+    const pageId = routingState.selectedId ?? ''
+    page.setAutomation('r1', JSON.stringify(goWhenReady(page, other)))
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+    refreshSnapshot()
+
+    elsewhere.fail.add(other)
+    writePageProperty(page, pageId, 'Go', boolean(true))
+    await reportPage(page)
+    expect(told.errors).toEqual(['Automation “Go when ready” failed: socket offline'])
+    expect(device.runs).toBe(0)
+    expect(property(page, 'Note')).toEqual({ type: 'string', value: '' })
+
+    // Once reachable again, the next change resolves and runs cleanly.
+    told.errors = []
+    elsewhere.fail.delete(other)
+    writePageProperty(page, pageId, 'Go', boolean(false))
+    await reportPage(page)
+    expect(told.errors).toEqual([])
+    expect(device.runs).toBe(1)
+    expect(property(page, 'Note')).toEqual({ type: 'string', value: 'go' })
+  })
+})
+
+/** Another page holding `properties`, each by an id of its own, as its own copy reads it. */
+function otherPage(properties: Record<string, unknown>): DocumentId {
+  const id = newDocumentId()
+  const document = new WasmCrdtDocument()
+  declarePage(document, id)
+  for (const [name, value] of Object.entries(properties)) writePageProperty(document, id, name, value)
+  document.takeLocalChanges()
+  elsewhere.documents.set(id, document)
+  return id
+}
+
+/** The id of the property `name` of `document`. */
+function propertyId(document: WasmCrdtDocument, name: string): string {
+  return propertiesById(document).find((held) => held.name === name)?.id ?? ''
+}
+
+/**
+ * A rule of the open page `page`: when its Go changes, and the page
+ * `other`'s property `otherProp` (default `Ready`) is true, its Note is `go`.
+ * Gives the page its Go and Note.
+ */
+function goWhenReady(page: WasmCrdtDocument, other: string, otherProp?: string): Automation {
+  const pageId = routingState.selectedId ?? ''
+  declarePage(page, pageId)
+  writePageProperty(page, pageId, 'Go', boolean(false))
+  writePageProperty(page, pageId, 'Note', { type: 'string', value: '' })
+  const value = (doc: string, property: string) => `<value doc="${doc}" property="${property}"/>`
+  const expression = (text: string) => `<expression v="1">${text}</expression>`
+  const ready =
+    otherProp ?? propertyId(elsewhere.documents.get(other) as WasmCrdtDocument, 'Ready')
+  return {
+    name: 'Go when ready',
+    enabled: true,
+    rules: [
+      {
+        on: expression(`${value(pageId, propertyId(page, 'Go'))}.changed`),
+        if: [expression(`${value(other, ready)} == true`)],
+        // biome-ignore lint/suspicious/noThenProperty: a rule's stored THEN list (DR-0071); an array is no thenable.
+        then: [
+          {
+            kind: 'set',
+            target: { value: { doc: pageId, property: propertyId(page, 'Note') } },
+            value: expression('&quot;go&quot;'),
+          },
+        ],
+      },
+    ],
+  } as unknown as Automation
+}
+
+/**
+ * A rule of the open page `page`: when its Go changes, sets `other`'s
+ * `Ready` property to `true`.
+ */
+function markOtherReady(page: WasmCrdtDocument, other: string): Automation {
+  const pageId = routingState.selectedId ?? ''
+  declarePage(page, pageId)
+  writePageProperty(page, pageId, 'Go', boolean(false))
+  const value = (doc: string, property: string) => `<value doc="${doc}" property="${property}"/>`
+  const expression = (text: string) => `<expression v="1">${text}</expression>`
+  const ready = propertyId(elsewhere.documents.get(other) as WasmCrdtDocument, 'Ready')
+  return {
+    name: 'Mark ready',
+    enabled: true,
+    rules: [
+      {
+        on: expression(`${value(pageId, propertyId(page, 'Go'))}.changed`),
+        if: [],
+        // biome-ignore lint/suspicious/noThenProperty: a rule's stored THEN list (DR-0071); an array is no thenable.
+        then: [
+          {
+            kind: 'set',
+            target: { value: { doc: other, property: ready } },
+            value: expression('true'),
+          },
+        ],
+      },
+    ],
+  } as unknown as Automation
+}
+
+/*
+ * FR-AUTO-222 (DR-0074 package P2d): what other pages resolve for the
+ * values a page's automations read of them is read once from each, in the
+ * background where something shows it, and kept for the most pages; the
+ * page read longest ago goes first.
+ */
+describe('another page’s values an automation reads', () => {
+  beforeAll(() => initWasm())
+
+  beforeEach(() => {
+    access.canRead = () => true
+    access.canWrite = () => true
+    elsewhere.documents.clear()
+    elsewhere.fail.clear()
+    elsewhere.beforeRead = null
+    forgetOtherPages()
+    vi.mocked(withDocumentSocket).mockClear()
+  })
+
+  it('reads each page once and keeps what it found', async () => {
+    const other = otherPage({ Ready: boolean(true), Count: integer(3) })
+    const page = openPage([], {})
+    const pageId = routingState.selectedId ?? ''
+    const rule = goWhenReady(page, other)
+    const countId = propertyId(elsewhere.documents.get(other) as WasmCrdtDocument, 'Count')
+    const countRule = goWhenReady(page, other, countId)
+    const named = (handles: Record<string, AutomationHandle>) =>
+      Object.values(handles).filter(
+        (handle) => handle.kind === 'property' && handle.document === other,
+      )
+
+    // Not read yet: nothing resolved until readOtherPages completes.
+    await readOtherPages([rule], pageId)
+    expect(named(automationValuesFor(rule, pageId).handles)).toEqual([
+      { kind: 'property', name: 'Ready', document: other, type: 'boolean' },
+    ])
+    expect(withDocumentSocket).toHaveBeenCalledTimes(1)
+    // Asked already: not read again, unless a run asks for it as it is now.
+    await readOtherPages([rule], pageId)
+    expect(withDocumentSocket).toHaveBeenCalledTimes(1)
+    // Another automation reading a different property of the same page merges it in.
+    await readOtherPages([countRule], pageId)
+    expect(withDocumentSocket).toHaveBeenCalledTimes(2)
+    expect(named(automationValuesFor(countRule, pageId).handles)).toEqual([
+      { kind: 'property', name: 'Count', document: other, type: 'integer' },
+    ])
+    // Refreshing one automation's property preserves other cached properties of that page.
+    await readOtherPages([rule], pageId, true)
+    expect(withDocumentSocket).toHaveBeenCalledTimes(3)
+    expect(named(automationValuesFor(countRule, pageId).handles)).toEqual([
+      { kind: 'property', name: 'Count', document: other, type: 'integer' },
+    ])
+  })
+
+  it('hides cached handles when read access is revoked and never reads unreadable pages', async () => {
+    const other = otherPage({ Ready: boolean(true) })
+    const page = openPage([], {})
+    const pageId = routingState.selectedId ?? ''
+    const rule = goWhenReady(page, other)
+
+    await readOtherPages([rule], pageId)
+    expect(withDocumentSocket).toHaveBeenCalledTimes(1)
+    expect(
+      Object.values(automationValuesFor(rule, pageId).handles).some(
+        (handle) => handle.kind === 'property' && handle.document === other,
+      ),
+    ).toBe(true)
+
+    // Revoke read access: cached handle is no longer exposed and refresh skips the page.
+    access.canRead = (id) => id !== other
+    const afterRevoke = automationValuesFor(rule, pageId)
+    expect(
+      Object.values(afterRevoke.handles).filter(
+        (handle) => handle.kind === 'property' && handle.document === other,
+      ),
+    ).toEqual([])
+    expect(afterRevoke.checked).toEqual([])
+    expect(afterRevoke.unloaded).toHaveLength(1)
+    await readOtherPages([rule], pageId, true)
+    expect(withDocumentSocket).toHaveBeenCalledTimes(1)
+  })
+
+  it('caches a missing property on a loaded page, reports it on analysis, and refreshes when asked again', async () => {
+    const other = otherPage({ Ready: boolean(true) })
+    const missingProp = newDocumentId()
+    const page = openPage([], {})
+    const pageId = routingState.selectedId ?? ''
+    const rule = goWhenReady(page, other, missingProp)
+
+    // Before reading `other`, unloaded other-page property produces no false error
+    // and rulesContext types it as `any`.
+    // Prevent background fetch while asserting the pre-read state.
+    elsewhere.fail.add(other)
+    const before = reportFor(rule)
+    expect(before.problems).toEqual([])
+    expect(before.analysis?.documents).toContain(other)
+    const missingName = `v_${other.replaceAll('-', '_')}_prop_${missingProp.replaceAll('-', '_')}`
+    const draft = {
+      id: 'd1',
+      name: 'Go when ready',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${pageId}" property="${propertyId(page, 'Go')}"/>.changed</expression>`,
+          if: [`<expression v="1"><value doc="${other}" property="${missingProp}"/> == true</expression>`],
+          actions: [
+            {
+              kind: 'set' as const,
+              target: { doc: pageId, property: propertyId(page, 'Note') },
+              value: '<expression v="1">&quot;go&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+    expect(rulesContext(draft).env[missingName]).toEqual({ type: 'any' })
+    elsewhere.fail.delete(other)
+    vi.mocked(withDocumentSocket).mockClear()
+
+    // Once read, the missing property is remembered as asked (not re-fetched)
+    // and both analysis and rulesContext treat it as missing (FR-AUTO-123).
+    await readOtherPages([rule], pageId)
+    expect(withDocumentSocket).toHaveBeenCalledTimes(1)
+    await readOtherPages([rule], pageId)
+    expect(withDocumentSocket).toHaveBeenCalledTimes(1)
+    const afterMissing = reportFor(rule)
+    expect(afterMissing.problems.length).toBeGreaterThan(0)
+    expect(
+      afterMissing.problems.some((problem) => problem.message.includes('This value is missing')),
+    ).toBe(true)
+    expect(rulesContext(draft).env[missingName]).toBeUndefined()
+
+    // A previously found property that is later deleted drops on refresh (`again = true`),
+    // and reappears if restored and refreshed again.
+    const foundRule = goWhenReady(page, other)
+    const otherDoc = elsewhere.documents.get(other) as WasmCrdtDocument
+    const snapshotWithReady = otherDoc.encodeState()
+    await readOtherPages([foundRule], pageId)
+    expect(reportFor(foundRule).problems).toEqual([])
+    otherDoc.removePropertyById(propertyId(otherDoc, 'Ready'))
+    await readOtherPages([foundRule], pageId, true)
+    expect(
+      Object.values(automationValuesFor(foundRule, pageId).handles).filter(
+        (handle) => handle.kind === 'property' && handle.document === other,
+      ),
+    ).toEqual([])
+    expect(
+      reportFor(foundRule).problems.some((problem) =>
+        problem.message.includes('This value is missing'),
+      ),
+    ).toBe(true)
+    const restored = new WasmCrdtDocument()
+    restored.loadSnapshot(snapshotWithReady)
+    declarePage(restored, other)
+    elsewhere.documents.set(other, restored)
+    await readOtherPages([foundRule], pageId, true)
+    expect(reportFor(foundRule).problems).toEqual([])
+  })
+
+  it('retries a failed other-page read on the next explicit request', async () => {
+    const other = otherPage({ Ready: boolean(true) })
+    const page = openPage([], {})
+    const pageId = routingState.selectedId ?? ''
+    const rule = goWhenReady(page, other)
+
+    elsewhere.fail.add(other)
+    await readOtherPages([rule], pageId)
+    expect(withDocumentSocket).toHaveBeenCalledTimes(1)
+    expect(automationValuesFor(rule, pageId).checked).toEqual([])
+
+    elsewhere.fail.delete(other)
+    await readOtherPages([rule], pageId)
+    expect(withDocumentSocket).toHaveBeenCalledTimes(2)
+    expect(
+      Object.values(automationValuesFor(rule, pageId).handles).filter(
+        (handle) => handle.kind === 'property' && handle.document === other,
+      ),
+    ).toEqual([{ kind: 'property', name: 'Ready', document: other, type: 'boolean' }])
+  })
+
+  it('serializes concurrent reads of the same page without duplicate fetches', async () => {
+    const other = otherPage({ Ready: boolean(true), Count: integer(2) })
+    const page = openPage([], {})
+    const pageId = routingState.selectedId ?? ''
+    const readyRule = goWhenReady(page, other)
+    const countRule = goWhenReady(
+      page,
+      other,
+      propertyId(elsewhere.documents.get(other) as WasmCrdtDocument, 'Count'),
+    )
+
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    elsewhere.beforeRead = async () => {
+      await gate
+    }
+
+    const first = readOtherPages([readyRule], pageId)
+    const duplicate = readOtherPages([readyRule], pageId)
+    const secondProp = readOtherPages([countRule], pageId)
+    release()
+    await Promise.all([first, duplicate, secondProp])
+
+    // Duplicate read for `Ready` saw it cached after the first finished; `Count` did 1 read.
+    expect(withDocumentSocket).toHaveBeenCalledTimes(2)
+    expect(
+      Object.values(automationValuesFor(readyRule, pageId).handles).some(
+        (handle) => handle.kind === 'property' && handle.name === 'Ready',
+      ),
+    ).toBe(true)
+    expect(
+      Object.values(automationValuesFor(countRule, pageId).handles).some(
+        (handle) => handle.kind === 'property' && handle.name === 'Count',
+      ),
+    ).toBe(true)
+  })
+
+  it('drops the page read longest ago past the most it keeps', async () => {
+    const page = openPage([], {})
+    const pageId = routingState.selectedId ?? ''
+    const rules = Array.from({ length: OTHER_PAGES_KEPT + 1 }, () =>
+      goWhenReady(page, otherPage({ Ready: boolean(true) })),
+    )
+    for (const rule of rules) await readOtherPages([rule], pageId)
+    expect(withDocumentSocket).toHaveBeenCalledTimes(OTHER_PAGES_KEPT + 1)
+    const reads = (rule: Automation) =>
+      Object.values(automationValuesFor(rule, pageId).handles).filter(
+        (handle) => handle.kind === 'property' && handle.name === 'Ready',
+      ).length
+    expect(reads(rules[OTHER_PAGES_KEPT] as Automation)).toBe(1)
+    expect(reads(rules[1] as Automation)).toBe(1)
+    // The first was dropped: shown as not read, without triggering an LRU thrash loop.
+    expect(reads(rules[0] as Automation)).toBe(0)
+    await Promise.resolve()
+    expect(withDocumentSocket).toHaveBeenCalledTimes(OTHER_PAGES_KEPT + 1)
+    // Explicit read fetches it again cleanly.
+    await readOtherPages([rules[0] as Automation], pageId)
+    expect(withDocumentSocket).toHaveBeenCalledTimes(OTHER_PAGES_KEPT + 2)
+    expect(reads(rules[0] as Automation)).toBe(1)
   })
 })

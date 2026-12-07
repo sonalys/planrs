@@ -4739,4 +4739,193 @@ mod worked_examples {
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
+
+    // FR-AUTO-222, FR-AUTO-042, FR-AUTO-122, FR-AUTO-123, FR-AUTO-198
+    // (DR-0074 package P2d): unloaded properties of another page are typed
+    // as any for reads and writes, count toward MAX_HANDLES and documents,
+    // keep raw ids out of analysis.writes, enforce FR-AUTO-198 and
+    // FR-AUTO-042, never admit blocks/fields of another page, and report
+    // missing once the lookup says Lookup::Gone.
+    #[test]
+    fn other_page_properties_are_unloaded_reads_and_writes_and_checked_when_gone() {
+        use planrs_richtext::expression::ValueAt;
+
+        let other = "0190a000-0000-7000-8000-00000000f001";
+        let ready = "0190a000-0000-7000-8000-00000000f0a1";
+        let log = "0190a000-0000-7000-8000-00000000f0a2";
+        let their_ready = format!("<value doc=\"{other}\" property=\"{ready}\"/>");
+        let unloaded_lookup = |value: &planrs_richtext::expression::ValueNode| {
+            if value.doc == DOC {
+                lookup(value)
+            } else {
+                Lookup::Unloaded
+            }
+        };
+
+        // Read + Set + Append targeting another page's unloaded properties.
+        let stored = json!({
+            "name": "Sync other",
+            "rules": [{
+                "on": doc("#Status.changed"),
+                "if": [format!("<expression v=\"1\">{their_ready} == true</expression>")],
+                "then": [
+                    {
+                        "kind": "set",
+                        "target": { "value": { "doc": other, "property": ready } },
+                        "value": doc("false"),
+                    },
+                    {
+                        "kind": "append",
+                        "target": { "value": { "doc": other, "property": log } },
+                        "value": doc("#Status"),
+                    },
+                ],
+            }],
+        });
+        let automation = parse_with(&stored, DOC, &unloaded_lookup).unwrap();
+        assert!(automation.uses_other_documents());
+        let analysis = analyze(&automation).unwrap();
+        assert!(analysis.documents.contains(other));
+        assert!(analysis.writes.is_empty(), "{:?}", analysis.writes);
+
+        // Once the other page was read and lacks the property (Lookup::Gone),
+        // both read and write target are refused as missing (FR-AUTO-123).
+        let gone = parse_with(&stored, DOC, &|value| {
+            if value.doc == DOC {
+                lookup(value)
+            } else {
+                Lookup::Gone
+            }
+        })
+        .unwrap();
+        assert!(!gone.uses_other_documents());
+        let problems = analyze(&gone).unwrap_err();
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.part == Part::Condition(0)),
+            "{problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.part == Part::Action(0)
+                    && problem.message.contains("a missing value")),
+            "{problems:?}"
+        );
+
+        // FR-AUTO-198: two rules setting the same unloaded other-page property.
+        let duplicate = json!({
+            "name": "Two writes",
+            "rules": [
+                {
+                    "on": doc("#Status.changed"),
+                    "if": [],
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": other, "property": ready } },
+                        "value": doc("true"),
+                    }],
+                },
+                {
+                    "on": doc("#Status.changed"),
+                    "if": [],
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": other, "property": ready } },
+                        "value": doc("false"),
+                    }],
+                },
+            ],
+        });
+        let dup_auto = parse_with(&duplicate, DOC, &unloaded_lookup).unwrap();
+        let dup_problems = analyze(&dup_auto).unwrap_err();
+        assert!(
+            dup_problems
+                .iter()
+                .any(|problem| problem.rule == Some(1) && problem.message.contains("rule 1 writes")),
+            "{dup_problems:?}"
+        );
+
+        // Blocks and entry fields on another page are never unloaded properties.
+        let other_block =
+            format!("<value block=\"0190a000-0000-7000-8000-00000000b001\" doc=\"{other}\"/>");
+        let block_rule = json!({
+            "name": "Other block",
+            "rules": [{
+                "on": doc("#Status.changed"),
+                "if": [format!("<expression v=\"1\">{other_block}.count() > 0</expression>")],
+                "then": [write("#Progress = 1")],
+            }],
+        });
+        let block_auto = parse_with(&block_rule, DOC, &unloaded_lookup).unwrap();
+        assert!(block_auto.other_page_values.is_empty());
+        assert!(analyze(&block_auto).is_err());
+
+        // FR-AUTO-042: scheduled rule naming another page's property is refused
+        // whether unloaded or already known missing.
+        let scheduled = json!({
+            "name": "Morning sync",
+            "rules": [{
+                "on": doc("schedule(\"0 9 * * *\")"),
+                "if": [],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": other, "property": ready } },
+                    "value": doc("true"),
+                }],
+            }],
+        });
+        for missing in [false, true] {
+            let sched_auto = parse_with(&scheduled, DOC, &|value| {
+                if value.doc == DOC {
+                    lookup(value)
+                } else if missing {
+                    Lookup::Gone
+                } else {
+                    Lookup::Unloaded
+                }
+            })
+            .unwrap();
+            let errs = analyze(&sched_auto).unwrap_err();
+            assert!(
+                errs.iter()
+                    .any(|problem| problem.message.contains("a schedule can use only")),
+                "missing={missing}: {errs:?}"
+            );
+        }
+
+        // FR-AUTO-122: MAX_HANDLES counts own + unloaded other-page values together.
+        let conditions: Vec<String> = (0..=MAX_HANDLES)
+            .map(|i| {
+                format!(
+                    "<expression v=\"1\"><value doc=\"{other}\" property=\"0190a000-0000-7000-8000-00000000{:04x}\"/> == 1</expression>",
+                    i + 1
+                )
+            })
+            .collect();
+        let too_many = json!({
+            "name": "Too many",
+            "rules": [{
+                "on": doc("#Status.changed"),
+                "if": conditions,
+                "then": [write("#Progress = 1")],
+            }],
+        });
+        let capped = parse_with(&too_many, DOC, &|value| {
+            if value.doc != DOC && matches!(value.at, ValueAt::Property { .. }) {
+                Lookup::Unloaded
+            } else {
+                lookup(value)
+            }
+        })
+        .unwrap();
+        let cap_errs = analyze(&capped).unwrap_err();
+        assert!(
+            cap_errs
+                .iter()
+                .any(|problem| problem.message.contains("holds at most 32 values")),
+            "{cap_errs:?}"
+        );
+    }
 }

@@ -173,13 +173,14 @@ export function reportFor(automation: Automation): AutomationReport {
     // DR-0074 package E4a: one stored with rules is read with the values
     // its page resolves and the names the app knows them by.
     const page = routingState.selectedId ?? ''
-    const { handles, labels } = automationValuesFor(automation, page)
+    const { handles, labels, checked } = automationValuesFor(automation, page)
     return JSON.parse(
       analyzeAutomation(
         JSON.stringify(automation),
         page,
         JSON.stringify(handles),
         JSON.stringify(labels),
+        JSON.stringify(checked),
       ),
     ) as AutomationReport
   } catch (error) {
@@ -520,11 +521,12 @@ export function rulesContext(draft: RulesDraft): {
   env: Record<string, DslType>
   labels: Record<string, string>
 } {
-  const { handles, labels } = automationValuesFor(
+  const { handles, labels, unloaded } = automationValuesFor(
     withTables(automationFromRulesDraft(withTargetsOnly(draft))),
     routingState.selectedId ?? '',
   )
   const env: Record<string, DslType> = {}
+  for (const name of unloaded) env[name] = { type: 'any' }
   for (const [name, handle] of Object.entries(handles)) env[name] = handleType(handle)
   return { env, labels }
 }

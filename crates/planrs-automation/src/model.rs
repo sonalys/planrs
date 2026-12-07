@@ -58,13 +58,14 @@ pub struct Automation {
     /// (`crate::resolve`): a header names its values only (`FR-AUTO-155`).
     #[serde(skip)]
     pub page: String,
-    /// The generated names of the values of pages other than
-    /// [`Self::page`] its rules name that the lookup did not find
-    /// (`crate::resolve`): a page's document holds none of another's, so it
-    /// reads each as a value of any type, and the device, which reads that
-    /// page, checks and runs it (`FR-AUTO-044`, `FR-AUTO-222`).
+    /// The generated names of the properties of pages other than
+    /// [`Self::page`] its rules name that the lookup did not load
+    /// (`crate::resolve`), mapped to their placeholder location (their page
+    /// and property id): a page's document holds none of another's, so it
+    /// reads and writes each as a value of any type, and the device, which
+    /// reads that page, checks and runs it (`FR-AUTO-044`, `FR-AUTO-222`).
     #[serde(skip)]
-    pub other_page_values: std::collections::BTreeSet<String>,
+    pub other_page_values: BTreeMap<String, Location>,
 }
 
 const fn enabled() -> bool {
@@ -319,7 +320,7 @@ pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread
         tables: stored.tables,
         unresolved_tables: std::collections::BTreeSet::new(),
         page: String::new(),
-        other_page_values: std::collections::BTreeSet::new(),
+        other_page_values: BTreeMap::new(),
     })
 }
 

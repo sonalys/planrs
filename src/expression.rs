@@ -260,19 +260,29 @@ pub(crate) fn table_values(definition_json: &str) -> Result<Value, String> {
 }
 
 /// DR-0074 package P2d (`FR-AUTO-222`): the pages other than `page` an
-/// automation's rules name values of, each with the generated names of
-/// those values: `{ <page>: [<name>, …] }`, which the device resolves each
-/// from that page's own document. An automation stored with WHEN, IF, and
-/// THEN names none.
+/// automation's rules name properties of, each with the generated names of
+/// those properties: `{ <page>: [<name>, …] }`, which the device resolves
+/// each from that page's own document. Another page's blocks or entries are
+/// never resolved (`FR-AUTO-044`), and an automation stored with WHEN, IF,
+/// and THEN names none.
 ///
 /// # Errors
 ///
 /// An automation that does not read, with why.
 pub(crate) fn other_pages(definition_json: &str, page: &str) -> Result<Value, String> {
     let automation = handed(definition_json)?;
+    if page.is_empty() {
+        return Ok(Value::Object(Map::new()));
+    }
     let mut pages = Map::new();
     for value in planrs_automation::rule_values(&automation) {
-        if value.doc == page {
+        if value.doc == page
+            || value.doc.is_empty()
+            || !matches!(
+                value.at,
+                planrs_richtext::expression::ValueAt::Property { .. }
+            )
+        {
             continue;
         }
         if let Value::Array(names) = pages
@@ -846,6 +856,30 @@ mod tests {
             theirs.replace('-', "_")
         );
         assert_eq!(listed, json!({ other: [name] }));
+        // Non-property nodes on another page (block, field, row, cell) are
+        // never listed, and an empty page id lists none.
+        let other_block =
+            format!("<value block=\"0190a000-0000-7000-8000-00000000b001\" doc=\"{other}\"/>");
+        let other_field = format!(
+            "<value block=\"0190a000-0000-7000-8000-00000000b002\" doc=\"{other}\" field=\"checked\"/>"
+        );
+        let with_blocks = json!({
+            "name": "Blocks",
+            "rules": [{
+                "on": format!("<expression v=\"1\">{status}.changed</expression>"),
+                "if": [format!("<expression v=\"1\">{other_block} == {other_field}</expression>")],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": DOC, "property": STATUS } },
+                    "value": format!("<expression v=\"1\">{status}</expression>"),
+                }],
+            }],
+        });
+        assert_eq!(
+            other_pages(&with_blocks.to_string(), DOC).unwrap(),
+            json!({})
+        );
+        assert_eq!(other_pages(&automation.to_string(), "").unwrap(), json!({}));
         // One stored with WHEN, IF, and THEN names none.
         let shape_1 = json!({ "name": "Old", "when": [], "if": [], "then": [] });
         assert_eq!(other_pages(&shape_1.to_string(), DOC).unwrap(), json!({}));
