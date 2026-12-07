@@ -11,6 +11,7 @@ import {
 } from '@/lib/models/folders'
 import { type DocumentId, newDocumentId } from '@/lib/models/ids'
 import { newFolderBlock } from '@/lib/models/indexTree'
+import { tableInsideCellValues } from '@/lib/models/tableView'
 import { canCreateFolderKey } from './access.svelte'
 import { authState } from './auth.svelte'
 import { workspace } from './connection.svelte'
@@ -93,14 +94,19 @@ async function duplicatePage(
     ...documentsState.pageTitles,
     [plan.rootId]: copyTitle || '📄 Untitled',
   }
-  // FR-PROP-071: each copy's readers may read the thumbnails of the links in
-  // the properties it copied from its source.
+  // FR-PROP-071, FR-TABLE-109: each copy's readers may read the thumbnails of
+  // the links in the properties and table row cells copied from its source.
   const linksShared = await Promise.all(
     plan.operations.map(async (operation) => {
       const sourceId = operation.sourceId
       if (!sourceId) return true
-      let properties = sourceSnapshot.properties
-      if (sourceId !== id) {
+      let properties: Record<string, unknown> = sourceSnapshot.properties
+      if (sourceId === id) {
+        properties = {
+          ...sourceSnapshot.properties,
+          ...tableInsideCellValues(sourceSnapshot.inside),
+        }
+      } else {
         const part = await readPageState(sourceId).catch(() => null)
         if (!part) return true
         const document = loadedCopy(part, sourceId)

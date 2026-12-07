@@ -156,7 +156,7 @@ beforeEach(() => {
         type: 'checklist',
         checklist: { $ref: newDocumentId() },
       },
-      { id: table, type: 'table', table: { columns: [], rows: [], cells: {} } },
+      { id: table, type: 'table' },
       { id: nestedView, type: 'view', view: viewOf(OTHER, otherText) },
     ]),
     [OTHER]: ready([{ id: otherText, type: 'text', value: '<p>x</p>' }]),
@@ -227,7 +227,6 @@ describe('view target', () => {
       {
         id: newDocumentId() as unknown as PageSectionEntry['id'],
         type: 'table',
-        table: { columns: [], rows: [], cells: {} },
       },
     ]
     const stop = syncPageViews()
@@ -296,7 +295,7 @@ describe('view source picker', () => {
     const image = newSectionId()
     const blob = newDocumentId()
     fake.sources[SOURCE] = ready([
-      { id: table, type: 'table', table: { columns: [], rows: [], cells: {} } },
+      { id: table, type: 'table' },
       { id: image, type: 'image', image: { blob, alt: 'Diagram' } },
     ])
     openViewSourceEditor(viewId)
@@ -321,7 +320,7 @@ describe('view source picker', () => {
   it('never offers or shows a link block', async () => {
     const link = newSectionId()
     fake.sources[SOURCE] = ready([
-      { id: table, type: 'table', table: { columns: [], rows: [], cells: {} } },
+      { id: table, type: 'table' },
       { id: link, type: 'link', link: { href: 'https://example.com/' } },
     ])
     openViewSourceEditor(viewId)

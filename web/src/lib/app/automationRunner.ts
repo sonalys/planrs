@@ -2,7 +2,6 @@ import { type LocalChanges, onLocalChanges } from '@/lib/api/automationReports'
 import { withDocumentSocket } from '@/lib/api/documentSockets'
 import { addsNothing } from '@/lib/api/socket'
 import {
-  automationColumnName,
   errorText,
   parseSnapshot,
   readBlock,
@@ -78,33 +77,48 @@ function shownType(id: string): string | undefined {
   return block ? (typeof block.type === 'string' ? block.type : '') : undefined
 }
 
+/** Bare fields of a checklist entry block (DR-0066, FR-AUTO-084). */
+const ENTRY_FIELD_NAMES = new Set(['checked', 'label', 'indent'])
+
 /**
  * Why a run cannot read a block of the page it names, as the core says it
- * (FR-AUTO-081, FR-AUTO-090): a list of the page whose block the page no
- * longer shows or is no checklist, or an entry whose block is gone or lies
- * inside no checklist of the page. A view only points at a block of
- * another page: nothing reads or writes through it.
+ * (FR-AUTO-081, FR-AUTO-090, FR-AUTO-223, FR-AUTO-224): a list of the page
+ * whose block the page no longer shows or is neither the checklist nor table
+ * expected, or an entry/row whose block is gone or lies inside no checklist
+ * or table of the page. A view only points at a block of another page:
+ * nothing reads or writes through it.
  */
 function misnamedBlock(automation: Automation): string | undefined {
   const context = Object.entries(automation.context ?? {})
   for (const [name, handle] of context) {
     if (handle.kind !== 'list' || !handle.in_page) continue
     const list = handle.source?.label ?? name
+    const expected = handle.source?.kind === 'table' ? 'table' : 'checklist'
     const type = shownType(handle.block.trim())
     if (type === undefined) return `its list ‘${list}’ is no longer on this page`
-    if (type !== 'checklist') return `its list ‘${list}’ names no checklist of this page`
+    if (type !== expected) return `its list ‘${list}’ names no ${expected} of this page`
   }
   const crdt = pageDocumentState.crdt
   for (const [name, handle] of context) {
+    const rowHandle = handle.source?.kind === 'row' || handle.source?.kind === 'cell'
     for (const { slot } of handleSlots(handle)) {
       const id = slot.block?.trim()
       if (!id) continue
-      const entry = handle.source?.label ?? name
+      const isRow = rowHandle || slot.typed === true || !ENTRY_FIELD_NAMES.has(slot.name.trim())
+      const label = handle.source?.label ?? name
       const block = crdt ? readBlock(crdt, id) : null
-      if (!block) return `its entry ‘${entry}’ is no longer on this page`
+      if (!block) {
+        return isRow
+          ? `its row ‘${label}’ is no longer on this page`
+          : `its entry ‘${label}’ is no longer on this page`
+      }
       const parent = typeof block.parent === 'string' ? block.parent : ''
-      if (!parent || shownType(parent) !== 'checklist')
-        return `its entry ‘${entry}’ names no entry of a checklist of this page`
+      if (isRow) {
+        if (block.type !== 'row' || !parent || shownType(parent) !== 'table')
+          return `its row ‘${label}’ names no row of a table of this page`
+      } else if (block.type !== 'entry' || !parent || shownType(parent) !== 'checklist') {
+        return `its entry ‘${label}’ names no entry of a checklist of this page`
+      }
     }
   }
   return undefined
@@ -112,14 +126,13 @@ function misnamedBlock(automation: Automation): string | undefined {
 
 /**
  * The members of an automation's lists as the page holds them now
- * (DR-0065, DR-0066) and as they were before the change (`inside`: the
- * entries each block held before; a block it does not name held what it
- * holds now), and why it cannot run, if it cannot: a block of the page it
- * names that is not the page's own checklist or entry (FR-AUTO-090), a
- * list whose block the page no longer holds (none of its members), or one
- * with too many items (it would read none of them). A checklist of the
- * page holds its entry blocks, read from the page's copy, each an entry of
- * the page's own (`entryMember`, FR-CHECK-092).
+ * (DR-0065, DR-0066, DR-0060 stage 3) and as they were before the change
+ * (`inside`: the entries/rows each block held before; a block it does not name
+ * held what it holds now), and why it cannot run, if it cannot: a block of the
+ * page it names that is not the page's own checklist/entry or table/row
+ * (FR-AUTO-090, FR-AUTO-223), a list whose block the page no longer holds, or
+ * one with too many items. A checklist holds its `entry` blocks; a table holds
+ * its `row` blocks (ignoring `column` and foreign blocks).
  */
 function membersOf(
   automation: Automation,
@@ -134,14 +147,20 @@ function membersOf(
     const label = handle.source?.label ?? name
     if (handle.in_page) {
       const block = handle.block.trim()
-      // A view, or a block of another type, holds none (FR-AUTO-090); a
-      // block inside the checklist that is no entry is no member
-      // (FR-AUTO-091, FR-CHECK-074).
-      const lying = crdt && shownType(block) === 'checklist' ? readBlocksInside(crdt, block) : []
-      const held = lying.filter(isEntryBlock)
+      const expectedParent = handle.source?.kind === 'table' ? 'table' : 'checklist'
+      const expectedMember = expectedParent === 'table' ? 'row' : 'entry'
+      // A view, or a block of another type, holds none (FR-AUTO-090); a block
+      // inside that is not an entry/row (including table column blocks) is no
+      // member (FR-AUTO-091, FR-CHECK-074, FR-AUTO-223).
+      const lying = crdt && shownType(block) === expectedParent ? readBlocksInside(crdt, block) : []
+      const held = lying.filter((child) =>
+        expectedMember === 'entry' ? isEntryBlock(child) : child.type === 'row',
+      )
       // The core names each block a block held before with its type then,
-      // and, as the core does, only one that was an entry was a member.
-      const was = inside[block]?.filter((entry) => (entry as { type?: unknown }).type === 'entry')
+      // and, as the core does, only matching entries/rows were members.
+      const was = inside[block]?.filter(
+        (entry) => (entry as { type?: unknown }).type === expectedMember,
+      )
       members[name] = held.map((entry) => entryMember(handle.fields, entry))
       before[name] = (was ?? held).map((entry) => entryMember(handle.fields, entry))
       if (held.length > MAX_MEMBERS) problem ??= `its list ${label} holds more than ${MAX_MEMBERS} items`
@@ -316,32 +335,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Whether the member may make every write in a stored shape-2 rule's `then`
- * actions (DR-0074, FR-AUTO-044, FR-AUTO-222): own-page targets and checklist
- * entry fields need `pageWritable`; table cells, table-row item columns, and
- * other-page properties need `canWriteLocally` on their target document.
+ * actions (DR-0074, DR-0060 stage 3, FR-AUTO-044, FR-AUTO-222, FR-AUTO-223):
+ * own-page targets (including table rows/cells and checklist entries) and
+ * For each item fields/columns need `pageWritable`; other-page properties
+ * need `canWriteLocally` on their target document.
  */
 function ruleActionsWritable(
   actions: unknown,
   pageId: string,
-  members: Members,
   pageWritable: boolean,
 ): boolean {
   if (!Array.isArray(actions)) return true
   for (const action of actions) {
     if (!isRecord(action) || action.kind === 'call') continue
     if (action.kind === 'for_each') {
-      if (!ruleActionsWritable(action.then, pageId, members, pageWritable)) return false
+      if (!ruleActionsWritable(action.then, pageId, pageWritable)) return false
       continue
     }
     if (action.kind !== 'set' && action.kind !== 'append') continue
     const target = action.target
     if (!isRecord(target)) continue
     if (isRecord(target.value)) {
-      const row = typeof target.value.row === 'string' ? target.value.row : ''
       const doc = typeof target.value.doc === 'string' ? target.value.doc : ''
-      if (row) {
-        if (!canWriteLocally(row as DocumentId)) return false
-      } else if (doc && doc !== pageId) {
+      if (doc && doc !== pageId) {
         if (!canWriteLocally(doc as DocumentId)) return false
       } else if (!pageWritable) {
         return false
@@ -349,18 +365,8 @@ function ruleActionsWritable(
       continue
     }
     if (isRecord(target.item)) {
-      if (typeof target.item.field === 'string') {
+      if (typeof target.item.field === 'string' || typeof target.item.column === 'string') {
         if (!pageWritable) return false
-      } else if (typeof target.item.column === 'string') {
-        const key = automationColumnName(target.item.column)
-        for (const list of Object.values(members)) {
-          for (const member of list) {
-            const slot = member[key]
-            if (!slot) continue
-            if (!slot.document ? !pageWritable : !canWriteLocally(slot.document as DocumentId))
-              return false
-          }
-        }
       }
     }
   }
@@ -394,7 +400,7 @@ function mayRun(
   }
   if (hasRules(definition)) {
     for (const rule of definition.rules ?? []) {
-      if (isRecord(rule) && !ruleActionsWritable(rule.then, pageId, members, pageWritable))
+      if (isRecord(rule) && !ruleActionsWritable(rule.then, pageId, pageWritable))
         return false
     }
   }
@@ -438,7 +444,10 @@ function writeLabel(automation: Automation, members: Members, write: Write): str
       )?.[0]
       if (field === undefined) continue
       const place = handle.source?.kind === 'table' ? 'Row' : 'Entry'
-      return `${handle.source?.label ?? name} › ${place} ${index + 1} › ${handle.source?.fields?.[field] ?? field}`
+      const fieldLabel =
+        handle.source?.fields?.[field]?.trim() ||
+        (field.startsWith('v_col_') || handle.source?.kind === 'table' ? 'Column' : field)
+      return `${handle.source?.label ?? name} › ${place} ${index + 1} › ${fieldLabel}`
     }
   }
   return locationLabels(automation, [write])[0]
@@ -475,7 +484,7 @@ async function run(
   if (hasRules(definition)) {
     const pageWritable = isPageWritable()
     for (const rule of definition.rules ?? []) {
-      if (isRecord(rule) && !ruleActionsWritable(rule.then, pageId, {}, pageWritable)) return
+      if (isRecord(rule) && !ruleActionsWritable(rule.then, pageId, pageWritable)) return
     }
   }
   let readError: unknown = null

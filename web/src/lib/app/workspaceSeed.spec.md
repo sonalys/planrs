@@ -22,7 +22,8 @@ specs: [`product.spec.md`](../../../../docs/specs/product.spec.md)
 [DR-0035](../../../../docs/design/0035-client-seeded-demo-workspace.md);
 the stored view block shape follows
 [DR-0037](../../../../docs/design/0037-views-name-a-block.md), and the
-checklist block with its entry blocks
+checklist block with its entry blocks and table block with its column and
+row blocks follow
 [DR-0060](../../../../docs/design/0060-document-schema.md).
 
 ## Context
@@ -67,10 +68,11 @@ access relations it installs.
   project hub, a launch checklist, a release tracker, a shared-resources page, a
   gallery, a read-only checklist page, a read-only table entry page, and a
   private notes page, and shall create no second workspace index.
-- **FR-SEED-002** The seed shall create the table row, source, and canvas
-  object documents referenced by the gallery in the same request as the pages
-  that point at them, each part after the document it belongs to; checklist
-  entries are blocks of their page and are written with it.
+- **FR-SEED-002** The seed shall create the canvas object documents referenced
+  by the gallery in the same request as the pages that point at them, each part
+  after the document it belongs to; checklist entries and table columns and
+  rows are blocks of their page and are written with it, with no table row
+  documents created (DR-0060 stage 3).
 - **FR-SEED-003** The Resources folder shall grant the public subject `viewer`,
   and the read-only checklist and read-only table entry documents shall each
   grant the `member` role and the public subject a direct `viewer` relation.
@@ -84,9 +86,12 @@ access relations it installs.
 - **FR-SEED-005** The gallery shall contain one local checklist, one local table,
   and user properties including a `Tags` list, so views, tags, tables, and
   checklists appear on one page.
-- **FR-SEED-006** The gallery local table shall include the read-only table
-  entry as a row whose cells link to that page's properties, and the private
-  notes page as a row whose cells stay hidden from readers without access.
+- **FR-SEED-006** The gallery local table shall include plain row blocks whose
+  `reference` column holds a reference value pointing to the read-only table
+  entry page and another row pointing to the private notes page, so readers
+  with access follow the read-only page link while the private notes reference
+  stays redacted for readers without access (`FR-TABLE-006`, `FR-TABLE-104`,
+  DR-0060 stage 3).
 - **FR-SEED-007** The gallery text shall reference the private notes page, so a
   guest sees a redacted reference while an owner sees the linked page.
 - **FR-SEED-008** The gallery shall contain one `canvas` block whose objects
@@ -101,13 +106,19 @@ access relations it installs.
   (`FR-SEED-008`) shall be placed below the canvas toolbar's top band and
   above its bottom zoom controls so no seeded object is obscured at 100% zoom.
 
-### Checklists and views
+### Checklists, tables, and views
 
 - **FR-SEED-017** Every seeded checklist block of a page shall hold its own
   entries as entry blocks inside it, written with the page, each with its
   label, checked state, and indent and with no document of its own, and shall
   name no list document; no seeded page shall keep checklist entries in a
   page-level `checklist` section (`FR-CHECK-054`, `FR-CHECK-070`, DR-0060).
+- **FR-SEED-024** (DR-0060 stage 3) Every seeded table block of a page shall
+  hold its columns as `column` blocks and its rows as plain `row` blocks inside
+  that `table` block, written with the page, with cell values stored as typed
+  fields of each `row` block keyed by column id, storing no legacy `block.table`
+  payload and creating no separate row documents (`FR-TABLE-100`,
+  `FR-TABLE-104`, `FR-TABLE-106`).
 - **FR-SEED-018** The project hub shall hold a view of the launch checklist
   page's checklist block, and the feature tour a view of the gallery's canvas
   block, so the demo shows views of a checklist, a table, a text block, and a
@@ -192,15 +203,20 @@ each entry's label in the page's labels root instead of a field.
   ("adds inside the Workspace folder only the named folders it lacks, in one
   update") check how the demo's folders are found and added.
 - `FR-SEED-004`–`FR-SEED-007` — `demoWorkspace.test.ts` asserts the gallery's
-  three view blocks, its one local checklist, local table rows and cells,
-  `Tags` and `Related pages` properties, and the private reference.
-- `FR-SEED-002`, `FR-SEED-017` — `demoWorkspace.test.ts` ("gives every
-  checklist block entry blocks of its own, written with its page") checks that
-  each checklist block stores only its id and type and holds `entry` blocks
-  inside it in the page document, each with a label and checked state and a
-  distinct id, that no seeded document but a canvas object is a part, compares
-  the launch checklist's labels and checked states, and asserts no page keeps a
-  non-empty `checklist` section.
+  three view blocks, its one local checklist, local table column and plain row
+  blocks (with `reference` cells pointing to the read-only table entry page and
+  the private notes page), `Tags` and `Related pages` properties, and the
+  private reference.
+- `FR-SEED-002`, `FR-SEED-017`, `FR-SEED-024` — `demoWorkspace.test.ts`
+  ("gives every checklist block entry blocks of its own, written with its
+  page" and "links the pages and fills the gallery with views, tables, and
+  checklists") checks that each checklist block stores only its id and type
+  and holds `entry` blocks inside it, that each seeded table block stores only
+  its id and type (no `block.table`) and holds `column` and plain `row` blocks
+  with typed cell fields inside it in the page document, that no seeded
+  document but a canvas object is a part (zero table row documents created),
+  compares the launch checklist's labels and checked states, and asserts no
+  page keeps a non-empty `checklist` section.
 - `FR-SEED-004`, `FR-SEED-018` — `demoWorkspace.test.ts` ("names an existing,
   non-view block of the source page in every view") checks every view stores
   only `$ref` and `block` and names a non-view block of another seeded page,

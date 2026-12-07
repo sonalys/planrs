@@ -58,6 +58,8 @@
     flowRevision?: number
     /** The entries of one checklist block, when blocks differ. */
     checklistItemsFor?: (sectionId: string) => ChecklistItemState[]
+    /** The columns and rows of a table block, when blocks differ. */
+    tableConfigFor?: ComponentProps<typeof PageSections>['tableConfigFor']
     onPastePageBlocks?: ComponentProps<typeof PageSections>['pastePageBlocks']
     viewTableConfigs?: ComponentProps<typeof PageSections>['viewTableConfigs']
     viewTableStatuses?: ComponentProps<
@@ -129,6 +131,7 @@
     onToggleChecklist,
     flowRevision = 0,
     checklistItemsFor,
+    tableConfigFor,
     onPastePageBlocks,
     viewTableConfigs = {},
     viewTableStatuses = {},
@@ -164,7 +167,6 @@
     | 'resolveView'
     | 'dropzone'
     | 'tableColumnEditor'
-    | 'tableCellSetup'
     | 'viewSourceEditor'
   >
 
@@ -184,6 +186,8 @@
     arrangeSelection: [],
     checklistItemsFor: (sectionId) =>
       checklistItemsFor?.(sectionId) ?? checklistItems,
+    tableConfigFor: (sectionId) =>
+      tableConfigFor?.(sectionId) ?? { columns: [], rows: [] },
     pastePageBlocks: (sectionId, blocks, replaceEmpty, insert) =>
       onPastePageBlocks?.(sectionId, blocks, replaceEmpty, insert),
     onRemoveBlockEnd: (id) => onRemoveBlockEnd?.(id),
@@ -327,7 +331,6 @@
 
 {#snippet dropzone(_index: number)}{/snippet}
 {#snippet tableColumnEditor()}{/snippet}
-{#snippet tableCellSetup()}{/snippet}
 {#snippet viewSourceEditor()}{/snippet}
 {#snippet canvasBlock(section: PageSectionEntry)}
   <CanvasBlock
@@ -366,7 +369,6 @@
   bind:newSectionMenuIndex
   {dropzone}
   {tableColumnEditor}
-  {tableCellSetup}
   {viewSourceEditor}
   canvasBlock={realCanvas ? canvasBlock : undefined}
 />

@@ -4,12 +4,15 @@ import * as Y from 'yjs'
 import { readPageState } from '@/lib/api/documentSockets'
 import {
   errorText,
+  labelsInRoot,
   parseSnapshot,
   readBlocksInside,
+  readLabelRichText,
   type WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import { canvasOrders, remappedArrowEnds } from '@/lib/models/canvas'
 import {
+  addPageBlocks,
   insertPageBlocks,
   movePageBlock,
   movePageBlocksAfter,
@@ -36,25 +39,25 @@ import {
   type CanvasBlockValue,
   canvasBlockStoredValue,
   canvasChecklistCopy,
+  canvasTableCopy,
   readCanvasBlock,
 } from '@/lib/models/canvasBlock'
 import { normalizePageBlock } from '@/lib/models/blockFields'
-import { planCanvasBlockCopy } from '@/lib/models/deepClone'
 import {
   type DocumentId,
   isDocumentId,
+  newColumnId,
   newDocumentId,
+  newRowId,
   newSectionId,
-  tryDocumentId,
 } from '@/lib/models/ids'
 import { PAGE_SECTION_LABELS } from '@/lib/models/pageModel'
 import { partSource } from '@/lib/models/properties'
-import { planTableClone } from '@/lib/models/tableClone'
+import { tableInsideCellValues } from '@/lib/models/tableView'
 import type {
   CanvasSectionConfig,
   CoreBlock,
   PageSectionEntry,
-  TableSectionConfig,
 } from '@/lib/models/types'
 import { parseCanvasFocusKey } from '@/lib/navigation/canvasFocusKey'
 import { focusTextSection } from '@/lib/navigation/focusNavigation'
@@ -76,8 +79,8 @@ import {
   saveCanvasSection,
 } from './canvasSections.svelte'
 import { blockChecklistItems } from './blockChecklists.svelte'
-import { cellSetupState } from './cellSetup.svelte'
 import { IMAGE_SHARE_WARNING, shareImagesWith } from './imageUpload.svelte'
+import { propertyLinkImages, shareLinkImagesWith } from './linkPreviews.svelte'
 import { checklistReorderState } from './checklistReorder.svelte'
 import { workspace } from './connection.svelte'
 import { requestConfirm } from './dialogs.svelte'
@@ -97,7 +100,6 @@ import { removeRichTextReferences } from './references.svelte'
 import { routingState } from './routing.svelte'
 import { tableCellsState } from './tableCells.svelte'
 import { tableColumnsState } from './tableColumns.svelte'
-import { stopTableSubscriptions } from './tableData.svelte'
 import { documentParent, tableRowsState } from './tableRows.svelte'
 
 export type PageSectionKey = string
@@ -384,22 +386,27 @@ export function savePageSection(section: PageSectionEntry): Promise<boolean> {
 export function insertPageSection(
   place: PageBlockPlace,
   section: PageSectionEntry,
+  inside: readonly NewPageBlock[] = [],
 ): Promise<boolean> {
-  return insertPageSectionsAt(place, [section])
+  return insertPageSectionsAt(place, [section], inside)
 }
 
 /**
- * Insert `sections` at `place`, in their order, as one change of the block
- * list, so one undo takes them all back.
+ * Insert `sections` at `place`, in their order, together with any blocks
+ * inside them (a new table's initial column and row, `FR-TABLE-100`, or a
+ * restored block's children, `FR-TABLE-103`), as one change of the block list.
  */
 export function insertPageSectionsAt(
   place: PageBlockPlace,
   sections: readonly PageSectionEntry[],
+  inside: readonly NewPageBlock[] = [],
 ): Promise<boolean> {
   if (sections.length === 0) return Promise.resolve(true)
-  return applyPageSectionUpdate((roots) =>
-    insertPageBlocks(roots, sections, place),
-  )
+  return applyPageSectionUpdate((roots) => {
+    if (!insertPageBlocks(roots, sections, place)) return false
+    if (inside.length > 0) addPageBlocks(roots, inside)
+    return true
+  })
 }
 
 function removePageSection(id: string): Promise<boolean> {
@@ -556,65 +563,12 @@ export function removeCoveredSections(
 }
 
 /**
- * Give a pasted table its own copies of the row documents that were made
- * for the copied table (DR-0023: a row made for a table names it in
- * `source`). Each copy is placed under this page and names the pasted table
- * `sectionId`. A row that points at a page of its own stays a link.
+ * FR-CANVAS-204, FR-CANVAS-220: the child blocks of checklist or table object
+ * `objectId`, read whole from the page it is on (the open page as it is now,
+ * or another page as the device or the server holds it). Null when that page
+ * cannot be read.
  */
-async function cloneTableForPaste(
-  table: TableSectionConfig,
-  pageId: DocumentId | null,
-  sectionId: string,
-): Promise<TableSectionConfig> {
-  if (!pageId) return table
-  // What a row is is read from the row itself, as page duplication does: the
-  // copied table may be on another page, with none of its rows loaded here.
-  const updates = new Map<DocumentId, Uint8Array>()
-  for (const row of table.rows) {
-    const id = tryDocumentId(row.$ref)
-    if (!id || updates.has(id)) continue
-    try {
-      const document = loadedCopy(await readPageState(id), id)
-      if (partSource(parseSnapshot(document).properties) === null) continue
-      updates.set(id, document.setProperty('source', JSON.stringify(sectionId)))
-    } catch {
-      // An unreadable row stays a link to the original.
-    }
-  }
-  const plan = planTableClone(
-    table,
-    (ref) => updates.has(ref),
-    newDocumentId,
-    { content_type: PAGE_CONTENT_TYPE, parent: pageId },
-    (ref) => updates.get(ref),
-  )
-  if (plan.operations.length === 0) return table
-  try {
-    const created = await workspace.applyDocumentBatch(plan.operations)
-    const ids = new Set(created.map((document) => document.id))
-    documentsState.documents = [
-      // The copies are rows of the pasted table from the start, before
-      // their content is read back.
-      ...created.map((document) => ({
-        ...document,
-        properties: { ...document.properties, source: sectionId },
-      })),
-      ...documentsState.documents.filter((document) => !ids.has(document.id)),
-    ]
-    return plan.table
-  } catch {
-    // The rows could not be copied (gone, unreadable, or not on this device
-    // while offline): the pasted table shows the original rows instead.
-    return table
-  }
-}
-
-/**
- * FR-CANVAS-204: the entries of checklist object `objectId`, read whole from
- * the page it is on (the open page as it is now, or another page as the
- * device or the server holds it). Null when that page cannot be read.
- */
-async function objectChecklistEntries(
+async function objectInnerBlocks(
   objectId: DocumentId,
 ): Promise<CoreBlock[] | null> {
   try {
@@ -637,7 +591,7 @@ async function objectChecklistEntries(
  * canvas; a copied arrow joins the copies of its objects (FR-CANVAS-095). An
  * object that is not a part of the copied canvas stays shared. With the
  * canvas, the blocks that go inside it: copies of its checklist objects'
- * entries (FR-CANVAS-204).
+ * entries (FR-CANVAS-204) and table objects' columns and rows (FR-CANVAS-220).
  */
 async function cloneCanvasForPaste(
   canvas: CanvasSectionConfig,
@@ -664,14 +618,9 @@ async function cloneCanvasForPaste(
   const copies = new Map<DocumentId, DocumentId>(
     [...parts.keys()].map((id) => [id, newDocumentId()]),
   )
-  // FR-CANVAS-187: the copy of a table object gets copies of the documents
-  // that are parts of the original, made in the same batch, and the copy of
-  // a checklist object copies of its entries (FR-CANVAS-204). One whose
-  // parts cannot be read stays a link to the original, as an unreadable
-  // object does.
+  // FR-CANVAS-187, FR-CANVAS-204, FR-CANVAS-220: checklist and table objects
+  // copy their child blocks inside the pasted canvas (zero row documents).
   const blocks = new Map<DocumentId, CanvasBlockValue>()
-  const partOperations: DocumentBatchOperation[] = []
-  const partSources = new Map<DocumentId, string>()
   const inside: NewPageBlock[] = []
   for (const [id, document] of parts) {
     const block = readCanvasBlock(
@@ -679,7 +628,7 @@ async function cloneCanvasForPaste(
     )
     const copyId = copies.get(id) as DocumentId
     if (block?.type === 'checklist') {
-      const entries = await objectChecklistEntries(id)
+      const entries = await objectInnerBlocks(id)
       if (!entries) {
         parts.delete(id)
         copies.delete(id)
@@ -691,66 +640,68 @@ async function cloneCanvasForPaste(
       )
       continue
     }
-    if (block?.type !== 'table') continue
-    const planned = await planPastedBlockParts(id, copyId, block, pageId)
-    if (!planned) {
-      parts.delete(id)
-      copies.delete(id)
-      continue
-    }
-    if (planned.block !== block) blocks.set(id, planned.block)
-    partOperations.push(...planned.operations)
-    if (planned.block.type !== 'table') continue
-    for (const operation of planned.operations) {
-      partSources.set(operation.id, copyId)
+    if (block?.type === 'table') {
+      const inner = await objectInnerBlocks(id)
+      if (!inner) {
+        parts.delete(id)
+        copies.delete(id)
+        continue
+      }
+      blocks.set(id, block)
+      inside.push(
+        ...canvasTableCopy(inner, copyId, sectionId, {
+          column: newColumnId,
+          row: newRowId,
+        }),
+      )
     }
   }
   if (parts.size === 0) return unchanged
-  const operations = [...parts].map(([id, document]) => {
-    const block = blocks.get(id)
-    const changes = {
-      source: sectionId,
-      ...remappedArrowEnds(parseSnapshot(document).properties, (end) =>
-        copies.get(end),
-      ),
-      ...(block
-        ? { [CANVAS_BLOCK_PROPERTY]: canvasBlockStoredValue(block) }
-        : {}),
-    }
-    const updates = Object.entries(changes)
-      .map(([name, value]) => document.setProperty(name, JSON.stringify(value)))
-      .filter((update) => update.length > 0)
-    return {
-      id: copies.get(id) as DocumentId,
-      sourceId: id,
-      properties: { content_type: PAGE_CONTENT_TYPE, parent: pageId },
-      ...(updates.length > 0
-        ? {
-            update:
-              updates.length === 1
-                ? (updates[0] as Uint8Array)
-                : Y.mergeUpdates(updates),
-          }
-        : {}),
-    }
-  })
+  const operations: DocumentBatchOperation[] = [...parts].map(
+    ([id, document]) => {
+      const block = blocks.get(id)
+      const changes = {
+        source: sectionId,
+        ...remappedArrowEnds(parseSnapshot(document).properties, (end) =>
+          copies.get(end),
+        ),
+        ...(block
+          ? { [CANVAS_BLOCK_PROPERTY]: canvasBlockStoredValue(block) }
+          : {}),
+      }
+      const updates = Object.entries(changes)
+        .map(([name, value]) =>
+          document.setProperty(name, JSON.stringify(value)),
+        )
+        .filter((update) => update.length > 0)
+      return {
+        id: copies.get(id) as DocumentId,
+        sourceId: id,
+        properties: { content_type: PAGE_CONTENT_TYPE, parent: pageId },
+        ...(updates.length > 0
+          ? {
+              update:
+                updates.length === 1
+                  ? (updates[0] as Uint8Array)
+                  : Y.mergeUpdates(updates),
+            }
+          : {}),
+      }
+    },
+  )
   try {
-    const created = await workspace.applyDocumentBatch([
-      ...operations,
-      ...partOperations,
-    ])
+    const created = await workspace.applyDocumentBatch(operations)
     const ids = new Set(created.map((document) => document.id))
     const objects = new Set<string>(copies.values())
-    // What each copy is a part of, before its content is read back.
-    const sourceOf = (id: DocumentId): string | undefined =>
-      objects.has(id) ? sectionId : partSources.get(id)
     documentsState.documents = [
-      ...created.map((document) => {
-        const source = sourceOf(document.id)
-        return source === undefined
-          ? document
-          : { ...document, properties: { ...document.properties, source } }
-      }),
+      ...created.map((document) =>
+        objects.has(document.id)
+          ? {
+              ...document,
+              properties: { ...document.properties, source: sectionId },
+            }
+          : document,
+      ),
       ...documentsState.documents.filter((document) => !ids.has(document.id)),
     ]
     return {
@@ -765,40 +716,6 @@ async function cloneCanvasForPaste(
   } catch {
     // The objects could not be copied: the pasted canvas shows the originals.
     return unchanged
-  }
-}
-
-/**
- * FR-CANVAS-187: plan copies of the parts of pasted block object `objectId`
- * for its copy `copyId` on page `pageId`. Null when the page it is on, or a
- * part of it, cannot be read.
- */
-async function planPastedBlockParts(
-  objectId: DocumentId,
-  copyId: DocumentId,
-  block: CanvasBlockValue,
-  pageId: DocumentId,
-): Promise<{
-  block: CanvasBlockValue
-  operations: DocumentBatchOperation[]
-} | null> {
-  try {
-    // The copied canvas may be on another page: its parts are there.
-    const from = await documentParent(objectId)
-    if (!from || !isDocumentId(from)) return null
-    return await planCanvasBlockCopy({
-      objectId,
-      copyId,
-      block,
-      from,
-      to: pageId,
-      placement: { content_type: PAGE_CONTENT_TYPE },
-      state: (id) => readPageState(id).catch(() => null),
-      parentOf: documentParent,
-      newId: newDocumentId,
-    })
-  } catch {
-    return null
   }
 }
 
@@ -823,18 +740,13 @@ export function pastePageBlocks(
     const { sections, inside } = await pageSectionsFromClipboard(blocks, {
       newSectionId,
       checklists: pageSectionsState.isTemplatePage,
-      cloneTable: (table, sectionId) =>
-        cloneTableForPaste(table, pageId, sectionId),
       cloneCanvas: (canvas, sectionId) =>
         cloneCanvasForPaste(canvas, pageId, sectionId),
     })
     if (sections.length === 0 || routingState.selectedId !== pageId) return
     // The page editor adds the blocks, to the text and to the block list,
-    // with the blocks inside them (a checklist's entries, DR-0060), as one
-    // step of its history: undo and redo are its own (DR-0026). The blocks
-    // took a moment to make (a table's rows), and the writer may have typed
-    // into the caret's block meanwhile; the editor only takes it away if it
-    // is still empty.
+    // with the blocks inside them (checklists' entries, tables' columns and
+    // rows, DR-0060), as one step of its history (DR-0026).
     const anchor = findPageSection(sectionId)
     const pasted = insert(sections, replaceEmpty, inside)
     if (!pasted) {
@@ -843,9 +755,13 @@ export function pastePageBlocks(
     }
     if (pasted.replaced && anchor) forgetSectionState(anchor)
     touchSelectedDocument()
-    // FR-IMAGE-022: the page's readers may read the pasted images too. The
-    // paste stays when that fails; one warning says so.
+    // FR-IMAGE-022, FR-PROP-070: share image blocks and URL cell thumbnails.
     if (pageId) {
+      const pastedInsideBlocks = inside.map((item) => item.block as CoreBlock)
+      const cellImages = propertyLinkImages(
+        tableInsideCellValues({ pasted: pastedInsideBlocks }),
+      )
+      if (cellImages.length > 0) void shareLinkImagesWith(cellImages, pageId)
       void shareImagesWith(sections, pageId).then((shared) => {
         if (!shared) showWarning(IMAGE_SHARE_WARNING)
       })
@@ -945,14 +861,41 @@ export function forgetSectionState(section: PageSectionEntry): void {
     tableCellsState.tableCellEdit = null
     tableColumnsState.tableColumnEditor = null
     tableColumnsState.tableColumnMenu = null
-    cellSetupState.tableCellSetup = null
     tableColumnsState.tableColumnDrag = null
     tableColumnsState.tableColumnDrop = null
     tableRowsState.tableRowDrag = null
     tableRowsState.tableRowDragSection = null
     tableRowsState.tableRowDrop = null
-    stopTableSubscriptions()
   }
+}
+
+/**
+ * DR-0060, FR-TABLE-103: capture every child block inside `parentId`
+ * recursively (each parent before its children, stripping `parent`) so undo of
+ * removing a table, checklist, or canvas restores its entire block subtree.
+ */
+function captureBlockTreeChildren(
+  document: WasmCrdtDocument | null,
+  parentId: string,
+): NewPageBlock[] {
+  if (!document) return []
+  const result: NewPageBlock[] = []
+  const walk = (containerId: string) => {
+    for (const child of readBlocksInside(document, containerId)) {
+      const { parent: _parent, ...whole } = structuredClone(child)
+      const label = labelsInRoot()
+        ? readLabelRichText(document, child.id)
+        : undefined
+      result.push({
+        block: whole,
+        parent: containerId,
+        ...(label === undefined ? {} : { label }),
+      })
+      walk(child.id)
+    }
+  }
+  walk(parentId)
+  return result
 }
 
 export async function removeSection(section: PageSectionEntry): Promise<void> {
@@ -990,10 +933,13 @@ export async function removeBlockAtEnd(id: PageSectionKey): Promise<void> {
   const section = findPageSection(id)
   if (!section) return
   const index = pageSectionIndex(id)
+  // FR-TABLE-103: snapshot child blocks (`column`/`row` blocks & cells, or
+  // checklist entries) before `removeSection` deletes the subtree.
+  let inside = captureBlockTreeChildren(pageDocumentState.crdt, section.id)
   await removeSection(section)
   pushPageHistory({
     undo: async () => {
-      const inserted = await insertPageSection(index, section)
+      const inserted = await insertPageSection(index, section, inside)
       if (!inserted) return
       await tick()
       document
@@ -1004,7 +950,9 @@ export async function removeBlockAtEnd(id: PageSectionKey): Promise<void> {
     },
     redo: async () => {
       const current = findPageSection(id)
-      if (current) await removeSection(current)
+      if (!current) return
+      inside = captureBlockTreeChildren(pageDocumentState.crdt, current.id)
+      await removeSection(current)
     },
   })
   // The caret is back in the page text, whose editor has its own history;

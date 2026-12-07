@@ -54,16 +54,16 @@ import {
   type CanvasBlockValue,
   canvasBlockStoredValue,
   canvasChecklistCopy,
+  canvasTableCopy,
   readCanvasBlock,
 } from '@/lib/models/canvasBlock'
-import { planCanvasBlockCopy } from '@/lib/models/deepClone'
 import { cacheJson, readJson } from '@/lib/api/offline'
 import {
   type DocumentId,
-  isDocumentId,
+  newColumnId,
   newDocumentId,
+  newRowId,
   newSectionId,
-  tryDocumentId,
 } from '@/lib/models/ids'
 import { partSource, propertyLabel } from '@/lib/models/properties'
 import type {
@@ -88,7 +88,6 @@ import {
   pageTitle,
   touchSelectedDocument,
 } from './documents.svelte'
-import { canvasBlockPartIds } from './canvasSections.svelte'
 import { noticesState } from './notices.svelte'
 import {
   flushCollabUpdates,
@@ -265,11 +264,6 @@ export function canvasDocumentIds(): DocumentId[] {
       if (block?.type !== 'view' || !block.view) continue
       const source = viewSourceBlock(block.view.$ref, block.view.block)
       if (source?.type === 'canvas') addCanvas(source, false)
-      else if (source?.type === 'table') {
-        for (const row of source.table?.rows ?? []) {
-          if (isDocumentId(row.$ref)) ids.push(row.$ref)
-        }
-      }
     }
   }
   for (const section of pageSectionsState.pageSections) {
@@ -579,19 +573,18 @@ interface DetachedObject {
   id: DocumentId
   order: number
   trashed?: boolean
-  parts?: DocumentId[]
   /**
-   * FR-CANVAS-203: the blocks of the page a checklist object took with it
-   * (its checklist block and entries), read whole, to add back.
+   * FR-CANVAS-203, FR-CANVAS-219: the blocks of the page a checklist or table
+   * object took with it (`checklist` + entries, or `table` + columns/rows),
+   * read whole, to add back on undo.
    */
   blocks?: NewPageBlock[]
 }
 
 /**
- * FR-CANVAS-186, FR-CANVAS-203: `entries` with the block object parts a
- * later removal of the same objects trashed added to theirs, and the blocks
- * of the page it took as they were then, so the next undo brings back those
- * as well.
+ * FR-CANVAS-186, FR-CANVAS-203, FR-CANVAS-219: `entries` with the blocks a
+ * later removal of the same objects took as they were then, so the next undo
+ * brings back those as well.
  */
 function withParts(
   entries: readonly DetachedObject[],
@@ -600,13 +593,9 @@ function withParts(
   const later = new Map(again.map((entry) => [entry.id, entry]))
   return entries.map((entry) => {
     const next = later.get(entry.id)
-    const parts = [
-      ...new Set([...(entry.parts ?? []), ...(next?.parts ?? [])]),
-    ]
     const blocks = next?.blocks ?? entry.blocks
     return {
       ...entry,
-      ...(parts.length > 0 ? { parts } : {}),
       ...(blocks ? { blocks } : {}),
     }
   })
@@ -633,11 +622,12 @@ function blockTree(
 }
 
 /**
- * FR-CANVAS-203: take the checklist blocks of checklist objects `ids` of the
- * canvas `sectionId` out of the page, each with its entries, in one update.
- * Resolves to the blocks each took, read whole, to add back.
+ * FR-CANVAS-203, FR-CANVAS-219: take the `checklist` and `table` blocks of
+ * objects `ids` on canvas `sectionId` out of the page, each with its entries
+ * or columns and rows, in one update. Returns the blocks each took, read
+ * whole, to add back on undo.
  */
-function removeObjectChecklists(
+function removeObjectBlocks(
   sectionId: string,
   ids: readonly DocumentId[],
 ): Map<DocumentId, NewPageBlock[]> {
@@ -646,7 +636,12 @@ function removeObjectChecklists(
   if (!document) return taken
   for (const id of ids) {
     const block = readBlock(document, id)
-    if (block?.type !== 'checklist' || block.parent !== sectionId) continue
+    if (
+      (block?.type !== 'checklist' && block?.type !== 'table') ||
+      block.parent !== sectionId
+    ) {
+      continue
+    }
     taken.set(id, blockTree(document, block, sectionId))
   }
   if (taken.size === 0) return taken
@@ -657,8 +652,9 @@ function removeObjectChecklists(
 }
 
 /**
- * FR-CANVAS-203, FR-CANVAS-204: add blocks to the page in one update: the
- * checklist blocks and entries of checklist objects put back or copied.
+ * FR-CANVAS-203, FR-CANVAS-204, FR-CANVAS-219, FR-CANVAS-220: add blocks to
+ * the page in one update: the blocks of checklist and table objects created,
+ * put back, or copied.
  */
 function addObjectBlocks(blocks: readonly NewPageBlock[]): void {
   if (blocks.length === 0) return
@@ -673,14 +669,10 @@ async function attachObjects(
   entries: readonly DetachedObject[],
 ): Promise<void> {
   if (!canvasConfig(sectionId)) return
-  // Only a document this canvas trashed comes back with its object, and
-  // FR-CANVAS-186 the parts of a block object that went with it.
+  // Only a document this canvas trashed comes back with its object.
   await Promise.all(
     entries
-      .flatMap(({ id, trashed, parts }) => [
-        ...(trashed ? [id] : []),
-        ...(parts ?? []),
-      ])
+      .flatMap(({ id, trashed }) => (trashed ? [id] : []))
       .map((id) => workspace.restoreDocument(id).catch(() => undefined)),
   )
   if (!canvasConfig(sectionId)) return
@@ -688,7 +680,8 @@ async function attachObjects(
     sectionId,
     Object.fromEntries(entries.map(({ id, order }) => [id, order])),
   )
-  // FR-CANVAS-203: a checklist object's entries come back with it.
+  // FR-CANVAS-203, FR-CANVAS-219: checklist entries and table columns/rows
+  // come back with their objects.
   addObjectBlocks(entries.flatMap(({ blocks }) => blocks ?? []))
 }
 
@@ -713,24 +706,15 @@ async function detachObjects(
       (partSource(tableDataState.tableDocValues[id]) ??
         partSource(documentSummary(id)?.properties)) === sectionId,
   )
-  // FR-CANVAS-186: what a block object owns (a table's rows, a checklist's
-  // list), read while its value is still loaded.
-  const blockParts = new Map(
-    parts.map(({ id }) => {
-      const block = readCanvasBlock(
-        tableDataState.tableDocValues[id]?.[CANVAS_BLOCK_PROPERTY],
-      )
-      return [id, block ? canvasBlockPartIds(id, block) : []] as const
-    }),
-  )
   const saved = saveCanvasList(
     sectionId,
     Object.fromEntries(entries.map(({ id }) => [id, null])),
   )
   if (!saved) return []
-  // FR-CANVAS-203: a checklist object's entries go with it, in the same
-  // step of the page's history.
-  const taken = removeObjectChecklists(
+  // FR-CANVAS-203, FR-CANVAS-219: checklist entries and table columns/rows go
+  // with their objects, in the same step of the page's history, trashing zero
+  // table row documents (`FR-CANVAS-186`).
+  const taken = removeObjectBlocks(
     sectionId,
     entries.map(({ id }) => id),
   )
@@ -750,24 +734,7 @@ async function detachObjects(
       if (!(error instanceof ApiError && error.status === 404)) {
         noticesState.editorError = errorText(error)
       }
-      continue
     }
-    // FR-CANVAS-186: the documents that are parts of a block object go to
-    // the trash with it, in the same step, and come back with it.
-    const owned = blockParts.get(id) ?? []
-    if (owned.length === 0) continue
-    const trashed: DocumentId[] = []
-    for (const ownedId of owned) {
-      try {
-        await workspace.deleteDocument(ownedId)
-        trashed.push(ownedId)
-      } catch (error) {
-        if (!(error instanceof ApiError && error.status === 404)) {
-          noticesState.editorError = errorText(error)
-        }
-      }
-    }
-    if (trashed.length > 0) part.parts = trashed
   }
   return entries
 }
@@ -1055,55 +1022,24 @@ export async function duplicateCanvasObjects(
       )
     }
     if (block?.type === 'table') {
-      const planned = await planBlockPartsCopy(ref, copyId, block)
-      if (!planned) {
-        noticesState.editorError = 'A block object could not be copied'
-        return []
-      }
-      copy[CANVAS_BLOCK_PROPERTY] = canvasBlockStoredValue(planned.block)
-      parts.operations.push(...planned.operations)
-      if (planned.block.type === 'table') {
-        for (const { id } of planned.operations) parts.sources.set(id, copyId)
-      }
+      // FR-CANVAS-220: a table object's copy gets copies of its columns and
+      // rows inside a `table` block of its own on this canvas, creating no
+      // separate row documents (`FR-CANVAS-187`).
+      copy[CANVAS_BLOCK_PROPERTY] = canvasBlockStoredValue(block)
+      const page = pageDocumentState.crdt
+      parts.blocks.push(
+        ...canvasTableCopy(
+          page ? readBlocksInside(page, ref) : [],
+          copyId,
+          sectionId,
+          { column: newColumnId, row: newRowId },
+        ),
+      )
     }
     copies.push(copy)
     copyIds.push(copyId)
   }
   return createObjects(sectionId, copies, copyIds, parts)
-}
-
-/**
- * FR-CANVAS-187: plan copies of the documents that are parts of block object
- * `objectId` for its copy `copyId` on the open page. Null when a part cannot
- * be read.
- */
-async function planBlockPartsCopy(
-  objectId: DocumentId,
-  copyId: DocumentId,
-  block: CanvasBlockValue,
-): Promise<{
-  block: CanvasBlockValue
-  operations: DocumentBatchOperation[]
-} | null> {
-  const pageId = routingState.selectedId
-  if (!pageId) return null
-  try {
-    return await planCanvasBlockCopy({
-      objectId,
-      copyId,
-      block,
-      from: tryDocumentId(await documentParent(objectId)) ?? pageId,
-      to: pageId,
-      placement: { content_type: PAGE_CONTENT_TYPE },
-      state: (id) => readPageState(id).catch(() => null),
-      // A lookup that fails fails the copy: guessing "not a part" would
-      // leave the copy sharing the original's entries.
-      parentOf: documentParent,
-      newId: newDocumentId,
-    })
-  } catch {
-    return null
-  }
 }
 
 /** FR-CANVAS-034: change the stacking order of the chosen objects. */
@@ -1577,7 +1513,11 @@ export async function createCanvasBlockObject(
   sectionId: string,
   value: CanvasBlockValue,
   rect: { x: number; y: number; width: number; height: number },
-  init: { text?: unknown; id?: DocumentId } = {},
+  init: {
+    text?: unknown
+    id?: DocumentId
+    blocks?: readonly NewPageBlock[]
+  } = {},
 ): Promise<DocumentId | null> {
   const [id] = await createObjects(
     sectionId,
@@ -1599,6 +1539,9 @@ export async function createCanvasBlockObject(
     ],
     // A part made before the object names it by this id.
     init.id ? [init.id] : [],
+    init.blocks
+      ? { operations: [], sources: new Map(), blocks: init.blocks }
+      : undefined,
   )
   if (!id) return null
   // FR-CANVAS-173: the canvas selects what was just made.

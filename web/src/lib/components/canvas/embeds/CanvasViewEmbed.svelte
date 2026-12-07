@@ -128,9 +128,7 @@
         <p class="canvas-view-message" role="status">{target.message}</p>
       {:else if target.block.type === 'table'}
         <LinkedTableView
-          config={tableDataState.viewTableConfigs[ctx.objectId] ??
-            target.block.table ??
-            null}
+          config={tableDataState.viewTableConfigs[ctx.objectId] ?? null}
           status={tableDataState.viewTableStatuses[ctx.objectId] ?? 'ready'}
           error={tableDataState.viewTableErrors[ctx.objectId] ?? ''}
           tableId={ctx.objectId}

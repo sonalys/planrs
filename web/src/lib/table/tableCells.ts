@@ -1,69 +1,49 @@
-import { richTextToPlainText } from '@/lib/editor/richText'
-import { sameValue } from '@/lib/utils/equality'
 import {
+  type ColumnId,
+  type DocumentId,
+  type TableRowKey,
   tryColumnId,
   tryDocumentId,
   tryTableRowKey,
   tryUserId,
-  type ColumnId,
-  type DocumentId,
-  type TableRowKey,
 } from '@/lib/models/ids'
 import { linkHref, parseLinkValue } from '@/lib/models/link'
 import {
   defaultTablePropertyValue,
-  INTERNAL_PROPERTY_KEYS,
   parsePropertyValue,
-  partSource,
   propertyEntry,
   propertyInputValue,
   propertyValueHtml,
   tableColumnType,
 } from '@/lib/models/properties'
 import type {
-  TableCellConfig,
   TableColumnConfig,
   TableSectionConfig,
 } from '@/lib/models/types'
 
 /**
- * Stable identity of a table cell: the row key (a document UUID or a
- * `local-row:<UUID>`) plus the column UUID. It deliberately never uses row or
- * column indexes, so reordering the table leaves selections, focus markers,
- * and pending edits attached to the same logical cell.
+ * Stable identity of a table cell: the row block UUID plus the column block
+ * UUID. It deliberately never uses row or column indexes, so reordering the
+ * table leaves selections, focus markers, and pending edits attached to the
+ * same logical cell.
  */
 export function tableCellKey(rowRef: TableRowKey, columnId: ColumnId): string {
   return `${rowRef}|${columnId}`
 }
 
-export function tableCellConfig(
+/**
+ * Read the stored typed value of cell `(rowRef, columnId)` from `config`, or
+ * `undefined` when the row or cell is absent (`FR-TABLE-100`, `FR-TABLE-104`).
+ */
+export function tableCellValue(
   config: TableSectionConfig,
   rowRef: TableRowKey,
-  column: TableColumnConfig,
-): TableCellConfig | null {
-  return config.cells[tableCellKey(rowRef, column.id)] ?? null
-}
-
-/**
- * The title stored on a row page, as plain text. It is empty while the row is
- * untitled: the "Untitled" label is how that is displayed, never a value, so
- * an editor that starts from this text does not prepend the label to what the
- * writer types.
- */
-export function tableRowStoredTitle(
-  properties: Record<string, unknown> | undefined,
-): string {
-  const title = propertyEntry(properties?.title).value
-  return typeof title === 'string' ? richTextToPlainText(title) : ''
+  columnId: ColumnId,
+): unknown {
+  return config.rows.find((row) => row.id === rowRef)?.cells[columnId]
 }
 
 export type TableCellDirection = 'up' | 'down' | 'left' | 'right'
-
-export function tableCellEmptyValue(value: unknown): unknown {
-  const type = propertyEntry(value).type
-  if (type === 'integer' || type === 'float') return { type, value: null }
-  return defaultTablePropertyValue(type)
-}
 
 export interface TableCellPosition {
   rowRef: TableRowKey
@@ -104,7 +84,7 @@ export function adjacentTableCell(
   columnId: ColumnId,
   direction: TableCellDirection,
 ): TableCellPosition | null {
-  const rowIndex = config.rows.findIndex((row) => row.$ref === rowRef)
+  const rowIndex = config.rows.findIndex((row) => row.id === rowRef)
   const columnIndex = config.columns.findIndex(
     (column) => column.id === columnId,
   )
@@ -117,7 +97,7 @@ export function adjacentTableCell(
   }
 
   const row = config.rows[rowIndex + (direction === 'down' ? 1 : -1)]
-  return row ? { rowRef: row.$ref, columnId } : null
+  return row ? { rowRef: row.id, columnId } : null
 }
 
 /**
@@ -131,7 +111,7 @@ export function tabAdjacentTableCell(
   columnId: ColumnId,
   step: -1 | 1,
 ): TableCellPosition | null {
-  const rowIndex = config.rows.findIndex((row) => row.$ref === rowRef)
+  const rowIndex = config.rows.findIndex((row) => row.id === rowRef)
   const columnIndex = config.columns.findIndex(
     (column) => column.id === columnId,
   )
@@ -140,7 +120,7 @@ export function tabAdjacentTableCell(
   if (column) return { rowRef, columnId: column.id }
   const row = config.rows[rowIndex + step]
   const edge = config.columns[step > 0 ? 0 : config.columns.length - 1]
-  return row && edge ? { rowRef: row.$ref, columnId: edge.id } : null
+  return row && edge ? { rowRef: row.id, columnId: edge.id } : null
 }
 
 /**
@@ -234,8 +214,8 @@ export function tableCellClipboardHtml(
 
 /**
  * Lossless flavour for copying a whole cell. Pasting this into another cell
- * lets the caller write the exact typed value to that cell's target property
- * instead of re-parsing the visible text.
+ * lets the caller write the exact typed value to that cell's field instead of
+ * re-parsing the visible text.
  */
 export const TABLE_CELL_CLIPBOARD_MIME = 'application/x-planrs-property+json'
 
@@ -374,205 +354,36 @@ export function tableCellPastedValue(
   }
 }
 
-export function tableCellSourceId(
-  config: TableSectionConfig,
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-): DocumentId | null {
-  return tableCellConfig(config, rowRef, column)?.$ref ?? null
-}
-
 /**
- * Ids of documents that were made for a table, as opposed to pages of their
- * own that a row points at. They are table data, so their cells keep normal
- * value/column-type rendering instead of becoming page references.
- * `documents` covers persisted pages while `tableValues` covers pages whose
- * properties were loaded through a table subscription.
+ * FR-TABLE-006, FR-TABLE-108: target document id of a top-level `reference`
+ * cell value, or null for any other cell value.
  */
-export function tableOwnedPageIds(
-  documents: ReadonlyArray<{
-    id: DocumentId
-    properties: Record<string, unknown>
-  }>,
-  tableValues: Readonly<Record<string, Record<string, unknown>>> = {},
-): Set<string> {
-  const ids = new Set<string>()
-  for (const document of documents) {
-    if (partSource(document.properties) !== null) ids.add(document.id)
-  }
-  for (const [id, properties] of Object.entries(tableValues)) {
-    if (partSource(properties) === null) continue
-    const documentId = tryDocumentId(id)
-    if (documentId) ids.add(documentId)
-  }
-  return ids
-}
-
-export interface TableCellReferenceDisplay {
-  $ref: DocumentId
-  path: string
+export function tableCellReferenceTarget(value: unknown): DocumentId | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const entry = propertyEntry(value)
+  if (entry.type !== 'reference') return null
+  const target = (entry.value as { $ref?: unknown } | null)?.$ref
+  return tryDocumentId(target)
 }
 
 /**
- * Whether a column holds references. Only its cells link to a page, and only
- * they can be linked by hand to another page or property (FR-TABLE-065).
- */
-export function tableColumnIsReference(
-  column: Pick<TableColumnConfig, 'type'>,
-): boolean {
-  return tableColumnType(column.type) === 'reference'
-}
-
-/**
- * Whether a column's cells are linked by hand to a page and a property: a
- * reference column's (FR-TABLE-065), and an unlinked column's, which must be
- * linked before a cell takes a value (FR-TABLE-075, DR-0043).
- */
-export function tableColumnLinksByHand(
-  column: Pick<TableColumnConfig, 'type' | 'unlinked'>,
-): boolean {
-  return tableColumnIsReference(column) || column.unlinked === true
-}
-
-/**
- * Whether a cell has to be linked by hand before it can take a value, and is
- * not yet (FR-TABLE-082).
- */
-export function tableCellNeedsLink(
-  config: TableSectionConfig,
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-): boolean {
-  return (
-    tableColumnLinksByHand(column) &&
-    tableCellConfig(config, rowRef, column) === null
-  )
-}
-
-/**
- * A cell of a reference column read from a page that exists on its own
- * renders its field as a reference to that page (FR-TABLE-064). A cell read
- * from a page created only for a table row, and every cell of any other
- * column type, shows its value as its type does (FR-TABLE-063).
- */
-export function tableCellReferenceDisplay(
-  config: TableSectionConfig,
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-  rowPageIds: ReadonlySet<string>,
-): TableCellReferenceDisplay | null {
-  if (!tableColumnIsReference(column)) return null
-  const cell = tableCellConfig(config, rowRef, column)
-  if (!cell || rowPageIds.has(cell.$ref)) return null
-  return { $ref: cell.$ref, path: cell.path === '' ? 'title' : cell.path }
-}
-
-/**
- * The value a cell shows. A title cell is read as a reference to its page,
- * which a reference column shows as a link; any other column shows the page
- * title as text (FR-TABLE-068). Other cells show their value unchanged.
- */
-export function tableCellDisplayValue(
-  cell: TableCellConfig | null,
-  column: TableColumnConfig,
-  value: unknown,
-  title: string,
-): unknown {
-  if (!cell || tableColumnIsReference(column)) return value
-  if (cell.path !== '' && cell.path !== 'title') return value
-  return { type: 'string', value: title }
-}
-
-/**
- * Property path a table column writes to. A column named like the page title
- * maps to the title property, reserved structural keys cannot become row-page
- * properties, and blank names stay unbound.
- */
-function tableColumnPropertyPath(column: TableColumnConfig): string | null {
-  const path = column.name.trim()
-  if (path === '') return null
-  if (path.toLowerCase() === 'title' || path.toLowerCase() === 'name') {
-    return 'title'
-  }
-  if (INTERNAL_PROPERTY_KEYS.has(path)) return null
-  return path
-}
-
-/**
- * The column that already stores its values where a column called `name`
- * would. Two such columns would show and overwrite one value, which also
- * covers "Name" and "Title": both are the row title.
+ * FR-TABLE-021 (amended for DR-0060 stage 3): another column of the table that
+ * already carries the same display name (case-insensitively). Cell fields are
+ * keyed by column UUID, so `Name` and `Title` no longer collide.
  */
 export function tableColumnNameConflict(
   columns: readonly TableColumnConfig[],
   name: string,
   exceptId: ColumnId | null = null,
 ): TableColumnConfig | null {
-  const path = tableColumnPropertyPath({ id: '' as ColumnId, name, type: '' })
-  if (path === null) return null
+  const normalized = name.trim().toLowerCase()
+  if (normalized === '') return null
   return (
     columns.find(
       (column) =>
-        column.id !== exceptId && tableColumnPropertyPath(column) === path,
-    ) ?? null
-  )
-}
-
-/**
- * The column whose cells already read the property a column called `name`
- * would use. A renamed column keeps the property it was created with, so its
- * current name alone does not show the clash.
- */
-export function tableColumnPathHolder(
-  config: TableSectionConfig,
-  name: string,
-  exceptId: ColumnId | null = null,
-): TableColumnConfig | null {
-  const path = tableColumnPropertyPath({ id: '' as ColumnId, name, type: '' })
-  if (path === null) return null
-  return (
-    config.columns.find(
-      (column) =>
         column.id !== exceptId &&
-        config.rows.some((row) => {
-          const cell = config.cells[tableCellKey(row.$ref, column.id)]
-          return cell?.$ref === row.$ref && cell.path === path
-        }),
+        column.name.trim().toLowerCase() === normalized,
     ) ?? null
-  )
-}
-
-/**
- * The row-page property a column's cells read, for linking another of its
- * cells to its own row page (FR-TABLE-067). A renamed column keeps the
- * property it was created with, so the path the column's other rows already
- * use wins over the one its current name would give.
- */
-export function tableColumnBindingPath(
-  config: TableSectionConfig,
-  column: TableColumnConfig,
-): string | null {
-  for (const row of config.rows) {
-    const cell = config.cells[tableCellKey(row.$ref, column.id)]
-    if (cell && cell.$ref === row.$ref && cell.path !== '') return cell.path
-  }
-  return tableColumnPropertyPath(column)
-}
-
-/**
- * Whether a cell is the column's own link to the row page, as created with the
- * row or the column. A cell linked by hand can point at any property of any
- * page; its stored type is that property's business, not the column's.
- */
-export function tableCellIsColumnBinding(
-  cell: TableCellConfig,
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-): boolean {
-  return (
-    cell.$ref === rowRef &&
-    cell.path !== 'title' &&
-    cell.path === tableColumnPropertyPath(column)
   )
 }
 
@@ -611,17 +422,17 @@ export function glueLeadingIcon(label: string): string {
 
 /**
  * Read a stored cell value as its column's type, which can differ after the
- * column type is changed. A value that reads cleanly (the text `42` in an
- * integer column) becomes that type when the cell is next saved. One that does
- * not is reported as a mismatch and keeps its text, so the writer sees what
- * to replace; nothing is rewritten until they do.
+ * column type is changed (`FR-TABLE-029`, `FR-TABLE-030`). A value that reads
+ * cleanly (the text `42` in an integer column) becomes that type when the cell
+ * is next saved. One that does not is reported as a mismatch and keeps its
+ * text, so the writer sees what to replace; nothing is rewritten until they do.
  */
 export function tableCellValueForColumn(
   value: unknown,
   columnType: string,
 ): TableCellColumnValue {
   const type = tableColumnType(columnType)
-  if (value === undefined) {
+  if (value === undefined || value === null) {
     return { value: emptyTableCellValue(type), mismatch: false }
   }
   const entry = propertyEntry(value)
@@ -660,8 +471,12 @@ export function tableCellValueForColumn(
   }
 }
 
-/** What a writer does with a column's values when its type changes. */
-export type TableColumnTypeChange = 'convert' | 'empty' | 'unlink'
+/**
+ * What a writer does with a column's values when its type changes
+ * (`FR-TABLE-070`, `FR-TABLE-105`). Plain rows offer only `convert` and
+ * `empty` (`FR-TABLE-074` withdrawn).
+ */
+export type TableColumnTypeChange = 'convert' | 'empty'
 
 // A list or a dictionary has no single value to carry over, and a page or a
 // person is picked by id, which means nothing as another type.
@@ -669,7 +484,7 @@ const NEVER_CONVERTED = new Set(['list', 'dict', 'reference', 'user'])
 
 /**
  * Whether values of type `from` can ever be read as type `to`
- * (FR-TABLE-072). A given value may still fail, for example the text `abc`
+ * (`FR-TABLE-072`). A given value may still fail, for example the text `abc`
  * as an integer.
  */
 export function tableColumnTypeConvertible(from: string, to: string): boolean {
@@ -680,8 +495,9 @@ export function tableColumnTypeConvertible(from: string, to: string): boolean {
 }
 
 /**
- * A stored value rewritten as `type` (FR-TABLE-071): read the way an edited
- * cell reads it (FR-TABLE-029), and the type's empty value where it cannot be.
+ * A stored value rewritten as `type` (`FR-TABLE-071`, `FR-TABLE-105`): read
+ * the way an edited cell reads it (`FR-TABLE-029`), and the type's empty value
+ * where it cannot be.
  */
 export function tableColumnConvertedValue(
   value: unknown,
@@ -695,44 +511,6 @@ export function tableColumnConvertedValue(
   return read.mismatch ? emptyTableCellValue(target) : read.value
 }
 
-/** A row document a type change writes, and the property it writes there. */
-export interface TableColumnRewrite {
-  id: DocumentId
-  path: string
-}
-
-function isColumnProperty(path: string | null): path is string {
-  return path !== null && path !== '' && path !== 'title'
-}
-
-/**
- * The row documents a type change rewrites (FR-TABLE-079): only documents
- * made for this table (`ownsRow`), never a row's title. `convert` rewrites
- * the property a row's cell already reads on its own document; `empty` also
- * gives a row without one the column's property (FR-TABLE-073).
- */
-function tableColumnRewrites(
-  config: TableSectionConfig,
-  column: TableColumnConfig,
-  change: 'convert' | 'empty',
-  ownsRow: (id: DocumentId) => boolean,
-): TableColumnRewrite[] {
-  const fallback = tableColumnBindingPath(config, column)
-  const rewrites: TableColumnRewrite[] = []
-  for (const row of config.rows) {
-    const id = tryDocumentId(row.$ref)
-    if (!id || !ownsRow(id)) continue
-    const cell = config.cells[tableCellKey(id, column.id)]
-    const own = cell?.$ref === id ? cell.path : null
-    // A cell linked by hand to another page keeps reading it.
-    if (change === 'convert' && !isColumnProperty(own)) continue
-    if (cell && cell.$ref !== id) continue
-    const path = isColumnProperty(own) ? own : fallback
-    if (isColumnProperty(path)) rewrites.push({ id, path })
-  }
-  return rewrites
-}
-
 export interface TableColumnTypeChangeChoice {
   value: TableColumnTypeChange
   /** Why the choice has nothing to act on; empty when it is available. */
@@ -741,50 +519,41 @@ export interface TableColumnTypeChangeChoice {
 
 /**
  * What a writer is asked when a column is saved as `next`, the same column
- * with its new name and type (FR-TABLE-070, FR-TABLE-072, FR-TABLE-080).
- * Nothing is asked for a new column, when the type stays, or when no choice
- * has anything to act on.
+ * with its new name and type (`FR-TABLE-070`, `FR-TABLE-072`, `FR-TABLE-080`,
+ * `FR-TABLE-105`). Nothing is asked for a new column, when the type stays, or
+ * when no row holds a value for the column.
  */
 export function tableColumnTypeChangeChoices(
   config: TableSectionConfig,
   next: TableColumnConfig,
-  ownsRow: (id: DocumentId) => boolean,
 ): TableColumnTypeChangeChoice[] {
   const current = config.columns.find((column) => column.id === next.id)
   if (!current) return []
   const from = tableColumnType(current.type)
   const to = tableColumnType(next.type)
   if (from === to) return []
-  const linked = config.rows.some(
-    (row) => config.cells[tableCellKey(row.$ref, next.id)] !== undefined,
+  const hasValues = config.rows.some(
+    (row) => !tableCellDisplayEmpty(row.cells[next.id]),
   )
+  if (!hasValues) return []
   const choices: TableColumnTypeChangeChoice[] = [
     {
       value: 'convert',
-      unavailable: !tableColumnTypeConvertible(from, to)
-        ? `${from} values cannot become ${to} values.`
-        : tableColumnRewrites(config, next, 'convert', ownsRow).length === 0
-          ? 'No row of this table holds a value for this column.'
-          : '',
+      unavailable: tableColumnTypeConvertible(from, to)
+        ? ''
+        : `${from} values cannot become ${to} values.`,
     },
     {
       value: 'empty',
-      unavailable:
-        tableColumnRewrites(config, next, 'empty', ownsRow).length === 0
-          ? 'No row of this table can hold a value for this column.'
-          : '',
-    },
-    {
-      value: 'unlink',
-      unavailable: linked ? '' : 'No cell of this column is linked.',
+      unavailable: '',
     },
   ]
-  return choices.some((choice) => choice.unavailable === '') ? choices : []
+  return choices
 }
 
 /**
  * The choice that applies: the writer's pick while it is available, else the
- * first available one in offered order (FR-TABLE-070).
+ * first available one in offered order (`FR-TABLE-070`).
  */
 export function tableColumnTypeChangeChosen(
   choices: readonly TableColumnTypeChangeChoice[],
@@ -796,76 +565,6 @@ export function tableColumnTypeChangeChosen(
     available[0]?.value ??
     null
   )
-}
-
-export interface TableColumnTypeChangePlan {
-  /** The table to save, with the changed column and its cell links. */
-  config: TableSectionConfig
-  /** The row documents whose value is rewritten after the table is saved. */
-  rewrites: TableColumnRewrite[]
-  /**
-   * Rows `Start empty` links only once their rewrite has found the document
-   * made for the table (FR-TABLE-073, FR-TABLE-079).
-   */
-  linkAfterRewrite: TableColumnRewrite[]
-}
-
-/**
- * Plan saving `next` over the column of the same id with `change`
- * (DR-0043). `convert` keeps the links and rewrites the values the row
- * documents hold (FR-TABLE-071); `empty` links every row document to the
- * column's property and makes the column an ordinary one again
- * (FR-TABLE-073, FR-TABLE-078); `unlink` drops every link of the column and
- * marks it unlinked (FR-TABLE-074). `ownsRow` may include rows not read yet;
- * `confirmed` names those already known to be the table's, whose cells
- * `empty` links at once.
- */
-export function tableColumnTypeChangePlan(
-  config: TableSectionConfig,
-  next: TableColumnConfig,
-  change: TableColumnTypeChange,
-  ownsRow: (id: DocumentId) => boolean,
-  confirmed: (id: DocumentId) => boolean = () => true,
-): TableColumnTypeChangePlan {
-  const ordinary: TableColumnConfig = { ...next }
-  delete ordinary.unlinked
-  const column: TableColumnConfig =
-    change === 'unlink'
-      ? { ...ordinary, unlinked: true }
-      : change === 'empty'
-        ? ordinary
-        : next
-  const columns = config.columns.map((entry) =>
-    entry.id === column.id ? column : entry,
-  )
-  if (change === 'unlink') {
-    const suffix = `|${column.id}`
-    const cells = Object.fromEntries(
-      Object.entries(config.cells).filter(([key]) => !key.endsWith(suffix)),
-    )
-    return {
-      config: { ...config, columns, cells },
-      rewrites: [],
-      linkAfterRewrite: [],
-    }
-  }
-  const rewrites = tableColumnRewrites(config, next, change, ownsRow)
-  if (change === 'convert') {
-    return { config: { ...config, columns }, rewrites, linkAfterRewrite: [] }
-  }
-  const cells = { ...config.cells }
-  const linkAfterRewrite: TableColumnRewrite[] = []
-  for (const rewrite of rewrites) {
-    if (!confirmed(rewrite.id)) {
-      linkAfterRewrite.push(rewrite)
-      continue
-    }
-    cells[tableCellKey(rewrite.id, column.id)] = {
-      $ref: rewrite.id,
-      path: rewrite.path,
-    }
-  }
-  return { config: { ...config, columns, cells }, rewrites, linkAfterRewrite }
 }
 
 /**
@@ -893,115 +592,6 @@ export function tableCellDisplayEmpty(value: unknown): boolean {
     )
   }
   return false
-}
-
-export interface TableRowBinding {
-  properties: Record<string, unknown>
-  cells: Record<string, TableCellConfig>
-}
-
-/**
- * Bind a freshly created row page to every column: create a property matching
- * the column name with the column type, and link the cell to it. Columns
- * sharing a name share the property, and title-like columns reuse the page
- * title instead of creating another property. An unlinked column's cell is
- * left for the writer to link by hand (FR-TABLE-077).
- */
-export function tableRowBinding(
-  rowRef: DocumentId,
-  columns: TableColumnConfig[],
-): TableRowBinding {
-  const properties: Record<string, unknown> = {}
-  const cells: Record<string, TableCellConfig> = {}
-  for (const column of columns) {
-    if (column.unlinked) continue
-    const path = tableColumnPropertyPath(column)
-    if (!path) continue
-    if (path !== 'title' && !(path in properties)) {
-      properties[path] = emptyTableCellValue(column.type)
-    }
-    cells[tableCellKey(rowRef, column.id)] = { $ref: rowRef, path }
-  }
-  return { properties, cells }
-}
-
-/**
- * Merge a cell save into the row's cached properties. A section event for the
- * same write can carry a stale projection, so keep every property the table
- * already knew about instead of replacing the row with that partial snapshot.
- */
-export function tableDocValuesAfterSave(
-  current: Record<string, unknown> | undefined,
-  saved: Record<string, unknown> | null,
-  path: string,
-  value: unknown,
-): Record<string, unknown> {
-  return {
-    ...(current ?? {}),
-    ...(saved ?? {}),
-    [path]: value,
-  }
-}
-
-/**
- * Resolve the value an inline table-cell edit should store. Typed property
- * objects are written whole, plain scalar properties keep the editor's scalar,
- * and title columns always store a plain string.
- */
-export function tableCellNextValue(
-  path: string,
-  existing: unknown,
-  value: unknown,
-  scalar: unknown,
-): unknown {
-  const existingIsTyped =
-    !!existing &&
-    typeof existing === 'object' &&
-    !Array.isArray(existing) &&
-    'type' in existing
-  if (path === 'title') {
-    return typeof scalar === 'string' ? scalar : String(scalar ?? '')
-  }
-  if (existing !== undefined && !existingIsTyped) return scalar
-  return value
-}
-
-/** Whether committing this inline edit would rewrite the existing cell value. */
-export function tableCellValueUnchanged(
-  path: string,
-  existing: unknown,
-  value: unknown,
-  scalar: unknown,
-): boolean {
-  return sameValue(existing, tableCellNextValue(path, existing, value, scalar))
-}
-
-/** A linked cell may only be edited when its source document is writable. */
-export function tableCellCanWrite(
-  config: TableSectionConfig,
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-  canWrite: (id: DocumentId) => boolean,
-): boolean {
-  const source = tableCellSourceId(config, rowRef, column)
-  return source !== null && canWrite(source)
-}
-
-/**
- * A cell is redacted when its source document is unreadable. The explicit
- * redaction map covers documents removed from the readable set after their
- * subscription started.
- */
-export function tableCellRedacted(
-  config: TableSectionConfig,
-  rowRef: TableRowKey,
-  column: TableColumnConfig,
-  canRead: (id: DocumentId) => boolean,
-  redacted: Record<string, boolean>,
-): boolean {
-  const source = tableCellSourceId(config, rowRef, column)
-  if (source === null) return false
-  return redacted[source] === true || !canRead(source)
 }
 
 /**

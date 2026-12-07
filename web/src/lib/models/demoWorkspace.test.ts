@@ -20,6 +20,7 @@ import { linkHref, parseLinkValue } from './link'
 import { createDocumentAccessControl, documentMeta } from './documentAccess'
 import { folderKey, userId, WORKSPACE_FOLDER_KEY, type DocumentId } from './ids'
 import { readIndexTree } from './indexTree'
+import { tableFromBlocks } from './tableView'
 import type { AccessRelation, Snapshot } from './types'
 
 const OWNER = userId('0190a000-0000-7000-8000-0000000000aa')
@@ -433,24 +434,50 @@ describe('planDemoWorkspace', () => {
       ),
     ).toBe(true)
 
-    const tracker = blocks(page('📊 Release tracker')).find(
+    // FR-SEED-024: every seeded table stores its columns and plain rows inside
+    // the page document, with zero legacy `block.table` payloads and zero row docs.
+    const trackerPage = page('📊 Release tracker')
+    const trackerBlock = blocks(trackerPage).find(
       (block) => block.type === 'table',
-    ) as { table: { cells: Record<string, { $ref: string }> } }
-    expect(Object.keys(tracker.table.cells)).not.toHaveLength(0)
-    for (const cell of Object.values(tracker.table.cells)) {
-      expect(known.has(cell.$ref)).toBe(true)
-    }
+    ) as { id: string }
+    expect(Object.keys(trackerBlock).sort()).toEqual(['id', 'type'])
+    const trackerTable = tableFromBlocks(
+      trackerPage.snapshot.inside?.[trackerBlock.id] ?? [],
+    )
+    expect(trackerTable.columns.map((c) => [c.name, c.type])).toEqual([
+      ['Title', 'reference'],
+      ['Status', 'string'],
+      ['Due', 'date'],
+    ])
+    expect(trackerTable.rows).toHaveLength(2)
+    const trackerTitleCol = trackerTable.columns[0]?.id as string
+    expect(
+      trackerTable.rows.map(
+        (row) =>
+          (row.cells[trackerTitleCol] as { value?: { $ref?: string } })?.value
+            ?.$ref,
+      ),
+    ).toEqual([id('🚀 Launch checklist'), id('📚 Project hub')])
 
     const gallery = page('🧪 All features')
     expect(
       blocks(gallery).filter((block) => block.type === 'view'),
     ).toHaveLength(3)
-    const table = blocks(gallery).find((block) => block.type === 'table') as {
-      table: { rows: Array<{ $ref: string }> }
-    }
-    const rows = table.table.rows.map((row) => row.$ref)
-    expect(rows).toContain(id('🔒 Read-only table entry'))
-    expect(rows).toContain(id('🔐 Private notes'))
+    const galleryTableBlock = blocks(gallery).find(
+      (block) => block.type === 'table',
+    ) as { id: string }
+    expect(Object.keys(galleryTableBlock).sort()).toEqual(['id', 'type'])
+    const galleryTable = tableFromBlocks(
+      gallery.snapshot.inside?.[galleryTableBlock.id] ?? [],
+    )
+    const galleryTitleCol = galleryTable.columns[0]?.id as string
+    const galleryRefs = galleryTable.rows.map(
+      (row) =>
+        (row.cells[galleryTitleCol] as { value?: { $ref?: string } })?.value
+          ?.$ref,
+    )
+    expect(galleryRefs).toContain(id('🔒 Read-only table entry'))
+    expect(galleryRefs).toContain(id('🔐 Private notes'))
     expect(
       blocks(gallery).filter((block) => block.type === 'checklist'),
     ).toHaveLength(1)

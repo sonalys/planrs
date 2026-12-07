@@ -2,7 +2,6 @@ import init, {
   analyzeAutomation,
   automationColumnName,
   automationOtherPages,
-  automationTableValues,
   automationFunctions,
   automationNextRun,
   checkExpression,
@@ -95,11 +94,8 @@ export {
    */
   resolveAutomation,
   /**
-   * DR-0074 package P2b: the table values an automation's rules name, by
-   * their generated names (`[{ value, name }]`), which the device resolves
-   * and stores beside the rules; and a row's field's name by its column.
+   * DR-0074 package P2b: a table row's field name by its column id (`v_col_<id>`).
    */
-  automationTableValues,
   automationColumnName,
   /**
    * DR-0074 package P2d (FR-AUTO-222): the pages other than the given one
@@ -367,6 +363,24 @@ export function setBlockFields(
   fields: Readonly<Record<string, unknown>>,
 ): Uint8Array {
   return document.setBlockFields(id, JSON.stringify(fields))
+}
+
+/** One block's field updates for {@link setBlocksFields} (FR-COLLAB-084). */
+export interface BlockFieldsUpdate {
+  id: string
+  fields: Readonly<Record<string, unknown>>
+}
+
+/**
+ * FR-COLLAB-084: sets fields across several shown blocks in one update
+ * (`null` removes a field). Every field write is validated before anything is
+ * written; unshown blocks are skipped.
+ */
+export function setBlocksFields(
+  document: WasmCrdtDocument,
+  updates: readonly BlockFieldsUpdate[],
+): Uint8Array {
+  return document.setBlocksFields(JSON.stringify(updates))
 }
 
 /**

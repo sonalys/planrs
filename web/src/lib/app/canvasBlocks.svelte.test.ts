@@ -8,7 +8,6 @@ import { CANVAS_BLOCK_KINDS, canvasBlockRect } from '@/lib/models/canvasBlock'
  */
 
 const made = vi.hoisted(() => ({
-  table: { type: 'table', table: { columns: [], rows: [] } },
   view: { type: 'view', view: null },
   listText: { type: 'list', item_type: 'string', value: [] },
   dictText: { type: 'dict', value: {} },
@@ -21,9 +20,6 @@ vi.mock('./canvasMediaObjects.svelte', () => ({
   insertCanvasImages: vi.fn(async () => undefined),
   insertCanvasLink: vi.fn(async () => undefined),
   pickCanvasImages: vi.fn(),
-}))
-vi.mock('./canvasSections.svelte', () => ({
-  newCanvasTableBlock: vi.fn(() => made.table),
 }))
 vi.mock('./canvasViewObjects.svelte', () => ({
   newCanvasValueText: vi.fn((kind: 'list' | 'dict') =>
@@ -45,9 +41,34 @@ describe('inserting a block object', () => {
     vi.clearAllMocks()
   })
 
+  // FR-CANVAS-173, FR-CANVAS-219
+  it('adds a table object centred in the view with initial Name column and empty row blocks', async () => {
+    await insertCanvasBlock('canvas', 'table', at)
+    expect(createCanvasBlockObject).toHaveBeenCalledTimes(1)
+    const call = vi.mocked(createCanvasBlockObject).mock.calls[0]
+    if (!call) throw new Error('expected createCanvasBlockObject call')
+    const [canvasId, value, rect, init] = call
+    expect(canvasId).toBe('canvas')
+    expect(value).toEqual({ type: 'table' })
+    expect(rect).toEqual(canvasBlockRect('table', at))
+    expect(init?.id).toBeTruthy()
+    expect(init?.blocks).toHaveLength(3)
+    expect(init?.blocks?.[0]).toEqual({
+      parent: 'canvas',
+      block: { id: init?.id, type: 'table' },
+    })
+    expect(init?.blocks?.[1]).toMatchObject({
+      parent: init?.id,
+      block: { type: 'column', name: 'Name', columnType: 'string' },
+    })
+    expect(init?.blocks?.[2]).toMatchObject({
+      parent: init?.id,
+      block: { type: 'row' },
+    })
+  })
+
   // FR-CANVAS-173
   it.each([
-    ['table', () => made.table, undefined],
     // FR-CANVAS-182, FR-CHECK-089: no list document is made.
     ['checklist', () => ({ type: 'checklist' }), undefined],
     ['view', () => made.view, undefined],

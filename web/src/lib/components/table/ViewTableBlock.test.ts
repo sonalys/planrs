@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
 import ViewTableBlock from './ViewTableBlock.svelte'
 import ViewTableBlockHarness from '@/test/ViewTableBlockHarness.svelte'
-import { newColumnId, newDocumentId } from '@/lib/models/ids'
+import { newColumnId, newRowId } from '@/lib/models/ids'
 import type { TableSectionConfig } from '@/lib/models/types'
 
 /*
@@ -14,9 +14,11 @@ import type { TableSectionConfig } from '@/lib/models/types'
 function config(): TableSectionConfig {
   const columnId = newColumnId()
   return {
-    columns: [{ id: columnId, name: 'Status', type: 'text' }],
-    rows: [{ $ref: newDocumentId() }, { $ref: newDocumentId() }],
-    cells: {},
+    columns: [{ id: columnId, name: 'Status', type: 'string' }],
+    rows: [
+      { id: newRowId(), cells: {} },
+      { id: newRowId(), cells: {} },
+    ],
   }
 }
 

@@ -7,7 +7,11 @@
   import PageViewTableCell from '@/lib/components/app/PageViewTableCell.svelte'
   import LinkedTableView from '@/lib/components/table/LinkedTableView.svelte'
   import LocalTableView from '@/lib/components/table/LocalTableView.svelte'
-  import { canvasSectionEntry } from '@/lib/app/canvasSections.svelte'
+  import {
+    blockTableConfig,
+    linkedTablePage,
+  } from '@/lib/app/blockTables.svelte'
+  import { retainViewSource } from '@/lib/app/viewSources.svelte'
   import {
     activateTableSection,
     tableCellsState,
@@ -45,14 +49,14 @@
   let { ctx }: { ctx: CanvasEmbedContext } = $props()
 
   const id = $derived(ctx.objectId as string)
-  // What the table modules edit is the virtual section's table; it is the
-  // same value the object holds.
-  const config = $derived<TableSectionConfig>(
-    canvasSectionEntry(id)?.section.table ??
-      (ctx.block.type === 'table'
-        ? ctx.block.table
-        : { columns: [], rows: [], cells: {} }),
-  )
+  // FR-CANVAS-221: an object another page owns is read from that page, kept
+  // open while it is shown, and is read only here.
+  const linkedPage = $derived(ctx.inView ? null : linkedTablePage(id))
+  $effect(() => {
+    if (linkedPage) return retainViewSource(linkedPage)
+  })
+  const readOnly = $derived(!ctx.canWrite || linkedPage !== null)
+  const config = $derived(blockTableConfig(id))
   const name = $derived(ctx.text.trim() || 'Table')
 </script>
 
@@ -72,7 +76,7 @@
   sectionId: string
   context: CellContext<typeof tableFeatureSet, TableRowConfig, unknown>
 })}
-  <PageTableRowActions context={args.context} />
+  <PageTableRowActions sectionId={args.sectionId} context={args.context} />
 {/snippet}
 
 {#snippet cellSnippet(args: {
@@ -112,12 +116,12 @@
   aria-label={name}
   tabindex="0"
   use:keepWheelInContent
-  onpointerdowncapture={ctx.canWrite
+  onpointerdowncapture={!readOnly
     ? () => activateTableSection(id)
     : undefined}
-  onfocusincapture={ctx.canWrite ? () => activateTableSection(id) : undefined}
+  onfocusincapture={!readOnly ? () => activateTableSection(id) : undefined}
 >
-  {#if ctx.canWrite}
+  {#if !readOnly}
     <LocalTableView
       sectionId={id}
       {config}

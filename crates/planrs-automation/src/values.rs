@@ -249,6 +249,131 @@ pub(crate) fn field_value(
     }
 }
 
+/// What a table row cell field stores when an expression writes `value` over
+/// `current` (DR-0060 stage 3, `FR-AUTO-224`): `None` clears the cell; a
+/// non-null value is wrapped as `{ "type": …, "value": …, "item_type"?: … }`
+/// matching the column's `value_type` (or inferred when untyped), converting
+/// text ids, links, and dates as [`stored_value`] does. A value that does not
+/// fit the column's declared type is refused.
+pub(crate) fn cell_value(
+    value_type: Option<crate::ValueType>,
+    item_type: Option<crate::ValueType>,
+    current: Option<&Value>,
+    value: Value,
+) -> Result<Option<Value>, String> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    check_integers(&value)?;
+    let Some(expected) = value_type else {
+        return stored_value(None, current, value);
+    };
+    let kind = expected.as_str();
+    let item_type = item_type.map(crate::ValueType::as_str).or_else(|| {
+        current
+            .and_then(typed)
+            .and_then(|(_, record)| record.get("item_type").and_then(Value::as_str))
+    });
+    // A page and a member written as text are their id.
+    let value = match (kind, value) {
+        ("reference", Value::String(id)) if !id.is_empty() => keyed("$ref", id),
+        ("user", Value::String(id)) if !id.is_empty() => keyed("$user", id),
+        (_, value) => value,
+    };
+    // A time written to a date keeps its day.
+    let value = match (kind, value) {
+        ("date", Value::String(text))
+            if text.len() > 10 && text.as_bytes()[10] == b'T' && is_date(&text[..10]) =>
+        {
+            Value::String(text[..10].to_owned())
+        }
+        (_, value) => value,
+    };
+    if !fits(kind, &value) {
+        let ty = Type::of(expected, None);
+        return Err(format!(
+            "holds {}, and {value} is not {}",
+            ty.name(),
+            ty.name()
+        ));
+    }
+    let value = if kind == "url" {
+        url_value(value)
+    } else {
+        value
+    };
+    Ok(Some(typed_value(kind, value, item_type)))
+}
+
+/// What a table row cell field stores when an expression appends `item` to
+/// `current` (DR-0060 stage 3, `FR-AUTO-224`): only valid for a list column
+/// (or an untyped cell holding a list or empty), creating a typed list when
+/// the cell is empty and coercing `reference`/`user`/`date`/`url` items
+/// consistently on both empty and non-empty lists (validating links before
+/// wrapping).
+pub(crate) fn cell_appended_value(
+    value_type: Option<crate::ValueType>,
+    item_type: Option<crate::ValueType>,
+    current: Option<&Value>,
+    item: Value,
+) -> Result<Value, String> {
+    if value_type.is_some_and(|kind| kind != crate::ValueType::List) {
+        return Err("holds no list".into());
+    }
+    if item.is_null() {
+        return Err("adds nothing: the value is ()".into());
+    }
+    check_integers(&item)?;
+    let (mut items, stored_item_type) = match current {
+        Some(current) => {
+            let Some(("list", record)) = typed(current) else {
+                return Err("holds no list".into());
+            };
+            let items = match record.get("value") {
+                Some(Value::Array(items)) => items.clone(),
+                None | Some(Value::Null) => Vec::new(),
+                Some(_) => return Err("holds no list".into()),
+            };
+            let stored_item_type = record.get("item_type").and_then(Value::as_str);
+            (items, stored_item_type)
+        }
+        None => (Vec::new(), None),
+    };
+    let kind = stored_item_type.or_else(|| item_type.map(crate::ValueType::as_str));
+    let item = match (kind, item) {
+        (Some("reference"), Value::String(id)) if !id.is_empty() => keyed("$ref", id),
+        (Some("user"), Value::String(id)) if !id.is_empty() => keyed("$user", id),
+        (Some("date"), Value::String(text))
+            if text.len() > 10 && text.as_bytes()[10] == b'T' && is_date(&text[..10]) =>
+        {
+            Value::String(text[..10].to_owned())
+        }
+        (_, item) => item,
+    };
+    if let Some(kind) = kind
+        && PROPERTY_TYPES.contains(&kind)
+        && !fits(kind, &item)
+    {
+        let item_ty = serde_json::from_value::<crate::ValueType>(Value::String(kind.into()))
+            .map_or(Type::Any, |kind| Type::of(kind, None));
+        let list = Type::List {
+            item: Some(Box::new(item_ty.clone())),
+        };
+        return Err(format!(
+            "holds {}, and {item} is not {}",
+            list.name(),
+            item_ty.name()
+        ));
+    }
+    let item = if kind == Some("url") {
+        url_value(item)
+    } else {
+        item
+    };
+    items.push(item);
+    Ok(typed_value("list", Value::Array(items), kind))
+}
+
 /// Whether an expression reads `value` as the type `value_type` gives it
 /// (FR-AUTO-091, DR-0067): nothing, and any value when the type is not
 /// known, always; otherwise a value of that type as an expression reads

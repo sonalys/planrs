@@ -63,6 +63,7 @@
     get data() {
       return config?.rows ?? []
     },
+    getRowId: (row, index) => row.id || String(index),
   })
 </script>
 

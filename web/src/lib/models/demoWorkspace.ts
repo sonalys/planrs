@@ -6,6 +6,7 @@ import type { CanvasValues } from './canvas'
 import {
   newColumnId,
   newDocumentId,
+  newRowId,
   newSectionId,
   roleSubject,
   WORKSPACE_FOLDER_KEY,
@@ -15,6 +16,7 @@ import {
 } from './ids'
 import { type IndexTree, workspaceChildKey } from './indexTree'
 import { pageNameWithIcon } from './pageModel'
+import type { PropertyType } from './properties'
 import type { SectionType } from './types'
 
 /*
@@ -85,7 +87,26 @@ class ChecklistBlockSpec {
   ) {}
 }
 
-type BlockSpec = Block | ChecklistBlockSpec
+interface SeedTableColumn {
+  key: string
+  name: string
+  type: PropertyType
+}
+
+/**
+ * FR-SEED-024 (DR-0060 stage 3): a table block and its columns and plain rows,
+ * written as `column` and `row` blocks inside the `table` block with typed
+ * cell fields and zero separate row documents.
+ */
+class TableBlockSpec {
+  constructor(
+    readonly id: string,
+    readonly columns: readonly SeedTableColumn[],
+    readonly rows: ReadonlyArray<Readonly<Record<string, unknown>>>,
+  ) {}
+}
+
+type BlockSpec = Block | ChecklistBlockSpec | TableBlockSpec
 
 interface PageSpec {
   id: DocumentId
@@ -162,8 +183,12 @@ function viewBlock(source: DocumentId, block: string): Block {
   return { id: newSectionId(), type: 'view', view: { $ref: source, block } }
 }
 
-function tableBlock(table: unknown, id = newSectionId()): Block {
-  return { id, type: 'table', table }
+function tableBlock(
+  columns: readonly SeedTableColumn[],
+  rows: ReadonlyArray<Readonly<Record<string, unknown>>>,
+  id = newSectionId(),
+): TableBlockSpec {
+  return new TableBlockSpec(id, columns, rows)
 }
 
 function stringValue(value: string) {
@@ -222,20 +247,51 @@ class DemoPlanner {
 
   /**
    * A page and its blocks; each checklist block holds its entries as entry
-   * blocks inside it, with no document of their own (FR-SEED-017, DR-0060).
+   * blocks inside it (FR-SEED-017) and each table block holds its columns and
+   * plain rows as `column` and `row` blocks inside it (FR-SEED-024), with no
+   * separate row documents (DR-0060).
    */
   page(spec: PageSpec): void {
     const blocks: Block[] = []
-    const entries: Array<{ block: Block; parent: string }> = []
+    const inside: Array<{ block: Block; parent: string }> = []
     for (const block of spec.blocks) {
-      if (!(block instanceof ChecklistBlockSpec)) {
-        blocks.push(block)
+      if (block instanceof ChecklistBlockSpec) {
+        blocks.push({ id: block.id, type: 'checklist' })
+        for (const [label, checked] of block.items) {
+          inside.push({ block: entryBlock(label, checked), parent: block.id })
+        }
         continue
       }
-      blocks.push({ id: block.id, type: 'checklist' })
-      for (const [label, checked] of block.items) {
-        entries.push({ block: entryBlock(label, checked), parent: block.id })
+      if (block instanceof TableBlockSpec) {
+        blocks.push({ id: block.id, type: 'table' })
+        const columnIds = new Map<string, string>()
+        for (const column of block.columns) {
+          const columnId = newColumnId()
+          columnIds.set(column.key, columnId)
+          inside.push({
+            block: {
+              id: columnId,
+              type: 'column',
+              name: column.name,
+              columnType: column.type,
+            },
+            parent: block.id,
+          })
+        }
+        for (const row of block.rows) {
+          const cells: Record<string, unknown> = {}
+          for (const [key, value] of Object.entries(row)) {
+            const columnId = columnIds.get(key)
+            if (columnId && value !== undefined) cells[columnId] = value
+          }
+          inside.push({
+            block: { id: newRowId(), type: 'row', ...cells },
+            parent: block.id,
+          })
+        }
+        continue
       }
+      blocks.push(block)
     }
     this.add(
       spec.id,
@@ -255,7 +311,7 @@ class DemoPlanner {
           writePageProperty(document, spec.id, name, value)
         }
         document.setPageBlocks(JSON.stringify(blocks))
-        if (entries.length > 0) document.addBlocks(JSON.stringify(entries))
+        if (inside.length > 0) document.addBlocks(JSON.stringify(inside))
       },
     )
   }
@@ -444,24 +500,8 @@ export function planDemoWorkspace(
     },
   })
 
-  // Each cell links the property it shows, so one table combines
-  // properties from several pages.
-  const trackerColumns = {
-    title: newColumnId(),
-    status: newColumnId(),
-    due: newColumnId(),
-  }
-  const trackerCells: Record<string, unknown> = {}
-  for (const [page, column, path] of [
-    [launch, trackerColumns.title, 'title'],
-    [launch, trackerColumns.status, 'Status'],
-    [launch, trackerColumns.due, 'Due'],
-    [project, trackerColumns.title, 'title'],
-    [project, trackerColumns.status, 'Status'],
-    [project, trackerColumns.due, 'Launch date'],
-  ] as const) {
-    trackerCells[`${page}|${column}`] = { $ref: page, path }
-  }
+  // FR-SEED-024: each seeded table stores its columns and plain rows as blocks
+  // inside the page document, with typed cell values and zero row documents.
   planner.page({
     id: tracker,
     folder: folders.projects,
@@ -469,18 +509,28 @@ export function planDemoWorkspace(
     icon: '📊',
     blocks: [
       text(
-        '<p>Each row is a page and each cell independently links the property it shows. The cells below pull Status and Due from different documents, so one table can combine properties from several pages. Click a cell to edit the linked value. A cell of a reference column, such as Title, can also be relinked to another page with its link action.</p>',
+        '<p>Each row lives right inside the page as a plain table block, with typed columns for page references, status text, and target dates. Click any cell to edit it in place, or open a reference cell to jump straight to that page.</p>',
       ),
       heading(2, 'Tracked releases'),
-      tableBlock({
-        columns: [
-          { id: trackerColumns.title, name: 'Title', type: 'reference' },
-          { id: trackerColumns.status, name: 'Status', type: 'string' },
-          { id: trackerColumns.due, name: 'Due', type: 'date' },
+      tableBlock(
+        [
+          { key: 'title', name: 'Title', type: 'reference' },
+          { key: 'status', name: 'Status', type: 'string' },
+          { key: 'due', name: 'Due', type: 'date' },
         ],
-        rows: [{ $ref: launch }, { $ref: project }],
-        cells: trackerCells,
-      }),
+        [
+          {
+            title: referenceValue(launch),
+            status: stringValue('In progress'),
+            due: { type: 'date', value: '2026-12-15' },
+          },
+          {
+            title: referenceValue(project),
+            status: stringValue('Active'),
+            due: { type: 'date', value: '2026-12-15' },
+          },
+        ],
+      ),
     ],
   })
 
@@ -504,37 +554,34 @@ export function planDemoWorkspace(
     },
   })
 
-  // Shared fixtures for the read-only and redaction scenarios. They live in
-  // the public folder so a guest can open the gallery through its public
-  // link and see the same content without write access.
-  const featureColumns = {
-    title: newColumnId(),
-    status: newColumnId(),
-    due: newColumnId(),
-    tags: newColumnId(),
-  }
-  const featureRows = [readOnlyChecklist, readOnlyEntry, privateNotes]
-  const featureCells: Record<string, unknown> = {}
-  for (const row of featureRows) {
-    for (const [column, path] of [
-      [featureColumns.title, 'title'],
-      [featureColumns.status, 'Status'],
-      [featureColumns.due, 'Due'],
-      [featureColumns.tags, 'Tags'],
-    ] as const) {
-      featureCells[`${row}|${column}`] = { $ref: row, path }
-    }
-  }
-  const featureTable = {
-    columns: [
-      { id: featureColumns.title, name: 'Title', type: 'reference' },
-      { id: featureColumns.status, name: 'Status', type: 'string' },
-      { id: featureColumns.due, name: 'Due', type: 'date' },
-      { id: featureColumns.tags, name: 'Tags', type: 'list' },
-    ],
-    rows: featureRows.map((row) => ({ $ref: row })),
-    cells: featureCells,
-  }
+  // Shared fixtures for the read-only and redaction scenarios (FR-SEED-006,
+  // FR-SEED-024). Both the source table on `readOnlyChecklist` and the local
+  // table on `gallery` use plain `row` blocks whose `Title` reference column
+  // points to `readOnlyChecklist`, `readOnlyEntry`, and `privateNotes`.
+  const featureColumns: readonly SeedTableColumn[] = [
+    { key: 'title', name: 'Title', type: 'reference' },
+    { key: 'status', name: 'Status', type: 'string' },
+    { key: 'due', name: 'Due', type: 'date' },
+    { key: 'tags', name: 'Tags', type: 'list' },
+  ]
+  const featureRows: ReadonlyArray<Readonly<Record<string, unknown>>> = [
+    {
+      title: referenceValue(readOnlyChecklist),
+      status: stringValue('Viewer access'),
+      due: { type: 'date', value: '2026-12-20' },
+      tags: stringList(['checklist', 'read-only', 'shared']),
+    },
+    {
+      title: referenceValue(readOnlyEntry),
+      status: stringValue('Blocked'),
+      due: { type: 'date', value: '2026-12-31' },
+      tags: stringList(['table', 'read-only', 'shared']),
+    },
+    {
+      title: referenceValue(privateNotes),
+      status: stringValue('Private'),
+    },
+  ]
 
   // The gallery views this page's introduction, checklist, and table.
   planner.page({
@@ -556,7 +603,7 @@ export function planDemoWorkspace(
         sourceChecklistId,
       ),
       heading(2, 'Shared table'),
-      tableBlock(featureTable, sourceTableId),
+      tableBlock(featureColumns, featureRows, sourceTableId),
     ],
     properties: {
       Status: stringValue('Viewer access'),
@@ -572,7 +619,7 @@ export function planDemoWorkspace(
     icon: '🔒',
     blocks: [
       text(
-        "<p>This page is a <strong>viewer-only</strong> row in the feature table. Its cells link back to these properties and cannot be edited outside the owner's session.</p>",
+        "<p>This page is a <strong>viewer-only</strong> target referenced from the feature table. Readers with access can open it, while edits stay restricted to the owner's session.</p>",
       ),
     ],
     properties: {
@@ -683,7 +730,7 @@ export function planDemoWorkspace(
       viewBlock(readOnlyChecklist, sourceChecklistId),
       heading(2, 'Table view'),
       text(
-        "<p>This block is a view of the source page's table. Its cells link to the source properties and are read-only for everyone; edit them on the source page.</p>",
+        "<p>This block is a view of the source page's table. Its columns and rows stream live from the source page and stay read-only here; edit them on the source page.</p>",
       ),
       viewBlock(readOnlyChecklist, sourceTableId),
       heading(2, 'Text view'),
@@ -693,9 +740,9 @@ export function planDemoWorkspace(
       viewBlock(readOnlyChecklist, sourceIntroId),
       heading(2, 'Local table'),
       text(
-        "<p>The local table links each cell to the row page's property. The private row is redacted for guests, and the read-only row cannot be edited by a viewer.</p>",
+        '<p>The local table stores its columns and rows right inside this page. Its reference column links to the read-only page for anyone with access and redacts the private notes reference for guests.</p>',
       ),
-      tableBlock(featureTable),
+      tableBlock(featureColumns, featureRows),
       heading(2, 'Local checklist'),
       text(
         '<p>This checklist belongs to the gallery itself. The owner can edit it; a public or member reader sees it read-only.</p>',
@@ -745,7 +792,7 @@ export function planDemoWorkspace(
       ),
       heading(2, 'Try these features'),
       text(
-        `<ul><li>Type <code>#</code> at the start of a line for a heading, or <code>/</code> for a checklist or table.</li><li>Type <code>@</code> to mention a teammate, or <code>@me</code> to tag yourself.</li><li>Select text to format it or insert a link.</li><li>Toggle a checklist item and watch the linked view update.</li><li>Open the ${reference(gallery, '🧪 All features')} to see views, tags, tables, checklists, read-only sharing, and redaction in one place.</li><li>Open the ${reference(tracker, '📊 Release tracker')} to see table cells linking properties from different documents.</li><li>Open the ${reference(shared, '🌐 Shared resources')} page through its public link.</li><li>Share a page with a teammate from the Share dialog.</li></ul>`,
+        `<ul><li>Type <code>#</code> at the start of a line for a heading, or <code>/</code> for a checklist or table.</li><li>Type <code>@</code> to mention a teammate, or <code>@me</code> to tag yourself.</li><li>Select text to format it or insert a link.</li><li>Toggle a checklist item and watch the linked view update.</li><li>Open the ${reference(gallery, '🧪 All features')} to see views, tags, tables, checklists, read-only sharing, and redaction in one place.</li><li>Open the ${reference(tracker, '📊 Release tracker')} to see a local table with reference, status, and date columns.</li><li>Open the ${reference(shared, '🌐 Shared resources')} page through its public link.</li><li>Share a page with a teammate from the Share dialog.</li></ul>`,
       ),
       heading(2, 'Sharing model'),
       text(

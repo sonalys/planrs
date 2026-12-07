@@ -8,414 +8,98 @@ import {
   serializeTableCellClipboard,
   TABLE_CELL_CLIPBOARD_MIME,
   TABLE_CELL_FOCUS_PREFIX,
-  tableCellCanWrite,
   tableCellChecklistSource,
   tableCellClipboardHtml,
   tableCellClipboardText,
-  tableCellConfig,
+  tableCellDisplayEmpty,
   tableCellFocusKey,
   tableCellKey,
-  tableCellNextValue,
   tableCellPastedValue,
-  tableCellRedacted,
-  tableCellReferenceDisplay,
+  tableCellReferenceTarget,
   tableCellSelectionText,
-  tableCellSourceId,
-  tableCellValueUnchanged,
-  tableDocValuesAfterSave,
-  tableOwnedPageIds,
-  tableRowBinding,
-  tableCellDisplayEmpty,
-  tableCellDisplayValue,
-  tableCellIsColumnBinding,
-  tableCellNeedsLink,
+  tableCellValue,
   tableCellValueForColumn,
   tableCellValueFromHtml,
   tableColumnConvertedValue,
-  tableColumnIsReference,
-  tableColumnLinksByHand,
   tableColumnNameConflict,
-  tableColumnPathHolder,
   tableColumnTypeChangeChoices,
   tableColumnTypeChangeChosen,
-  tableColumnTypeChangePlan,
   tableColumnTypeConvertible,
-  tableRowStoredTitle,
   tabAdjacentTableCell,
 } from './tableCells'
 import {
   newColumnId,
   newDocumentId,
-  newLocalRowId,
-  newSectionId,
+  newRowId,
   tryColumnId,
   tryTableRowKey,
 } from '@/lib/models/ids'
 import type { TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
 
 /*
- * Requirements: each cell independently links the attribute it displays, so
- * one row can surface properties from several documents. A reference column's
- * cell linked to a page that exists on its own renders its field as a
- * reference to that page; every other column shows its value as its type
- * does, a title as text, and cells linked to pages created just to back a
- * table row keep normal value rendering.
- * Adding or first filling a draft row creates its page document, adds one
- * property per column, and links every cell to the matching property.
- * Clicking a reference opens the document, while clicking elsewhere in the
- * cell does not navigate. Reference text opens the document; the chain
- * icon re-links or unlinks the cell. Inline edits only apply when the source
- * document is writable, and unreadable sources are redacted. Up/Down move to
- * the cell above/below in the same column, falling back to the adjacent
- * section at the first/last row. Shift+Enter inserts a hard break in multiline
- * cells; plain Enter commits.
+ * Requirements (DR-0060 stage 3): table rows are plain `row` blocks keyed by
+ * UUID (`RowId`), holding typed cell values directly keyed by `ColumnId`
+ * (`FR-TABLE-100`, `FR-TABLE-104`). Up/Down/Left/Right and Tab/Shift+Tab
+ * navigate across cells; Shift+Enter inserts a hard break in multiline cells;
+ * clipboard copy/paste preserves typed values; column type changes offer
+ * `convert` and `empty` only (`FR-TABLE-105`).
  */
 
-function linkedTable() {
-  const column: TableColumnConfig = {
-    id: newColumnId(),
-    name: 'Owner',
-    type: 'reference',
-  }
-  const row = newDocumentId()
-  const source = newDocumentId()
-  const config: TableSectionConfig = {
-    columns: [column],
-    rows: [{ $ref: row }],
-    cells: {
-      [tableCellKey(row, column.id)]: { $ref: source, path: 'title' },
-    },
-  }
-  return { config, row, column, source }
-}
-
 describe('table cell identity', () => {
-  it('accepts document, local-row, and column UUIDs only', () => {
-    const documentRow = newDocumentId()
-    const localRow = newLocalRowId()
+  it('accepts row and column UUIDs only', () => {
+    const rowId = newRowId()
     const columnId = newColumnId()
 
-    expect(tryTableRowKey(documentRow)).toBe(documentRow)
-    expect(tryTableRowKey(localRow)).toBe(localRow)
+    expect(tryTableRowKey(rowId)).toBe(rowId)
+    expect(tryTableRowKey('local-row:abc')).toBeNull()
     expect(tryTableRowKey('row-1')).toBeNull()
     expect(tryColumnId(columnId)).toBe(columnId)
     expect(tryColumnId('column-1')).toBeNull()
   })
 })
 
-describe('table cell access', () => {
-  it('resolves the linked source document for a cell', () => {
-    const { config, row, column, source } = linkedTable()
-    expect(tableCellConfig(config, row, column)).toEqual({
-      $ref: source,
-      path: 'title',
-    })
-    expect(tableCellSourceId(config, row, column)).toBe(source)
-  })
-
-  it('only allows inline edits when the source document is writable', () => {
-    const { config, row, column, source } = linkedTable()
-    expect(tableCellCanWrite(config, row, column, (id) => id === source)).toBe(
-      true,
-    )
-    expect(tableCellCanWrite(config, row, column, () => false)).toBe(false)
-  })
-
-  it('redacts cells whose source document is unreadable', () => {
-    const { config, row, column, source } = linkedTable()
-    expect(
-      tableCellRedacted(config, row, column, (id) => id === source, {}),
-    ).toBe(false)
-    expect(tableCellRedacted(config, row, column, () => false, {})).toBe(true)
-    expect(
-      tableCellRedacted(config, row, column, () => true, { [source]: true }),
-    ).toBe(true)
-  })
-
-  // FR-TABLE-064
-  it('collects documents made for a table and leaves pages of their own', () => {
-    const rowPage = newDocumentId()
-    const subscribedRowPage = newDocumentId()
-    const existingPage = newDocumentId()
-    const table = newSectionId()
-
-    expect(
-      tableOwnedPageIds(
-        [
-          { id: rowPage, properties: { source: table } },
-          { id: existingPage, properties: { title: 'Roadmap' } },
-        ],
-        {
-          [subscribedRowPage]: { source: table },
-          [existingPage]: { source: '' },
-          'not-a-document': { source: table },
-        },
-      ),
-    ).toEqual(new Set([rowPage, subscribedRowPage]))
-  })
-
-  it('keeps other row cell values when a saved snapshot is partial', () => {
-    const status = { type: 'string', value: 'In review' }
-    const due = { type: 'date', value: '2026-12-01' }
-    const next = { type: 'date', value: '2026-12-05' }
-
-    expect(
-      tableDocValuesAfterSave({ Status: status, Due: due }, null, 'Due', next),
-    ).toEqual({ Status: status, Due: next })
-    expect(
-      tableDocValuesAfterSave(
-        { Status: status, Due: due },
-        { Due: next, title: 'Release' },
-        'Due',
-        next,
-      ),
-    ).toEqual({ Status: status, Due: next, title: 'Release' })
-  })
-
-  // FR-TABLE-064
-  it('turns fields from existing pages into page references only', () => {
-    const { config, row, column, source } = linkedTable()
-
-    expect(tableCellReferenceDisplay(config, row, column, new Set())).toEqual({
-      $ref: source,
-      path: 'title',
-    })
-
-    config.cells[tableCellKey(row, column.id)] = { $ref: source, path: 'owner' }
-    expect(tableCellReferenceDisplay(config, row, column, new Set())).toEqual({
-      $ref: source,
-      path: 'owner',
-    })
-
-    config.cells[tableCellKey(row, column.id)] = { $ref: source, path: '' }
-    expect(tableCellReferenceDisplay(config, row, column, new Set())).toEqual({
-      $ref: source,
-      path: 'title',
-    })
-
-    expect(
-      tableCellReferenceDisplay(config, row, column, new Set([source])),
-    ).toBeNull()
-
-    config.cells = {}
-    expect(tableCellReferenceDisplay(config, row, column, new Set())).toBeNull()
-  })
-
-  // FR-TABLE-063
-  it('never links a field of a column that is not a reference column', () => {
-    const { config, row, column } = linkedTable()
-
-    for (const type of ['string', 'url', 'integer', 'boolean', 'date', 'list']) {
-      const typed = { ...column, type }
-      config.cells[tableCellKey(row, column.id)] = {
-        $ref: newDocumentId(),
-        path: 'owner',
-      }
-      expect(
-        tableCellReferenceDisplay(config, row, typed, new Set()),
-      ).toBeNull()
-      config.cells[tableCellKey(row, column.id)] = {
-        $ref: newDocumentId(),
-        path: 'title',
-      }
-      expect(
-        tableCellReferenceDisplay(config, row, typed, new Set()),
-      ).toBeNull()
-    }
-  })
-
-  // FR-TABLE-068
-  it('shows a title cell as text outside a reference column', () => {
-    const { column, source } = linkedTable()
-    const titleReference = { type: 'reference', value: { $ref: source } }
-    const name = { ...column, name: 'Name', type: 'string' }
-
-    for (const path of ['title', '']) {
-      expect(
-        tableCellDisplayValue(
-          { $ref: source, path },
-          name,
-          titleReference,
-          'Roadmap',
-        ),
-      ).toEqual({ type: 'string', value: 'Roadmap' })
-    }
-    // An untitled page shows the empty placeholder, as any empty text does.
-    expect(
-      tableCellDisplayEmpty(
-        tableCellDisplayValue(
-          { $ref: source, path: 'title' },
-          name,
-          titleReference,
-          '',
-        ),
-      ),
-    ).toBe(true)
-  })
-
-  // FR-TABLE-064, FR-TABLE-068
-  it('keeps the stored value of every other cell', () => {
-    const { column, source } = linkedTable()
-    const titleReference = { type: 'reference', value: { $ref: source } }
-    const status = { type: 'string', value: 'Done' }
-
-    expect(
-      tableCellDisplayValue(
-        { $ref: source, path: 'title' },
-        column,
-        titleReference,
-        'Roadmap',
-      ),
-    ).toBe(titleReference)
-    expect(
-      tableCellDisplayValue(
-        { $ref: source, path: 'status' },
-        { ...column, type: 'string' },
-        status,
-        'Roadmap',
-      ),
-    ).toBe(status)
-    expect(
-      tableCellDisplayValue(null, { ...column, type: 'string' }, undefined, ''),
-    ).toBeUndefined()
-  })
-
-  // FR-TABLE-065
-  it('treats only reference columns as linkable', () => {
-    expect(tableColumnIsReference({ type: 'reference' })).toBe(true)
-    for (const type of ['string', 'url', 'user', 'integer', 'list', '']) {
-      expect(tableColumnIsReference({ type })).toBe(false)
-    }
-  })
-
-  it('binds a new row page to every column property', () => {
-    const row = newDocumentId()
-    const name: TableColumnConfig = {
+describe('tableCellValue and tableCellReferenceTarget', () => {
+  // FR-TABLE-100, FR-TABLE-104, FR-TABLE-006
+  it('reads cell values directly from plain row blocks and extracts reference targets', () => {
+    const colText: TableColumnConfig = {
       id: newColumnId(),
       name: 'Name',
       type: 'string',
     }
-    const status: TableColumnConfig = {
+    const colRef: TableColumnConfig = {
       id: newColumnId(),
-      name: 'Status',
+      name: 'Page',
       type: 'reference',
     }
-    const title: TableColumnConfig = {
-      id: newColumnId(),
-      name: 'Title',
-      type: 'string',
-    }
-    const summary: TableColumnConfig = {
-      id: newColumnId(),
-      name: 'Summary',
-      type: 'integer',
-    }
-    const done: TableColumnConfig = {
-      id: newColumnId(),
-      name: 'Done',
-      type: 'boolean',
-    }
-    const reserved: TableColumnConfig = {
-      id: newColumnId(),
-      name: 'parent',
-      type: 'string',
-    }
-    const blank: TableColumnConfig = {
-      id: newColumnId(),
-      name: '   ',
-      type: 'string',
-    }
-    const duplicate: TableColumnConfig = {
-      id: newColumnId(),
-      name: 'Status',
-      type: 'integer',
+    const row = newRowId()
+    const targetDoc = newDocumentId()
+    const config: TableSectionConfig = {
+      columns: [colText, colRef],
+      rows: [
+        {
+          id: row,
+          cells: {
+            [colText.id]: { type: 'string', value: 'Alpha' },
+            [colRef.id]: { type: 'reference', value: { $ref: targetDoc } },
+          },
+        },
+      ],
     }
 
-    const binding = tableRowBinding(row, [
-      name,
-      status,
-      title,
-      summary,
-      done,
-      reserved,
-      blank,
-      duplicate,
-    ])
-
-    expect(binding.properties).toEqual({
-      Status: { type: 'reference', value: null },
-      Summary: { type: 'integer', value: null },
-      Done: { type: 'boolean', value: false },
+    expect(tableCellValue(config, row, colText.id)).toEqual({
+      type: 'string',
+      value: 'Alpha',
     })
-    expect(binding.cells[tableCellKey(row, name.id)]).toEqual({
-      $ref: row,
-      path: 'title',
-    })
-    expect(binding.cells[tableCellKey(row, status.id)]).toEqual({
-      $ref: row,
-      path: 'Status',
-    })
-    expect(binding.cells[tableCellKey(row, title.id)]).toEqual({
-      $ref: row,
-      path: 'title',
-    })
-    expect(binding.cells[tableCellKey(row, summary.id)]).toEqual({
-      $ref: row,
-      path: 'Summary',
-    })
-    expect(binding.cells[tableCellKey(row, done.id)]).toEqual({
-      $ref: row,
-      path: 'Done',
-    })
-    expect(binding.cells[tableCellKey(row, duplicate.id)]).toEqual({
-      $ref: row,
-      path: 'Status',
-    })
-    expect(binding.cells[tableCellKey(row, reserved.id)]).toBeUndefined()
-    expect(binding.cells[tableCellKey(row, blank.id)]).toBeUndefined()
-  })
-
-  it('detects inline cell edits that keep the same value', () => {
-    // Title columns store a plain string.
-    expect(tableCellValueUnchanged('title', 'Roadmap', null, 'Roadmap')).toBe(
-      true,
+    expect(tableCellValue(config, newRowId(), colText.id)).toBeUndefined()
+    expect(tableCellReferenceTarget(tableCellValue(config, row, colRef.id))).toBe(
+      targetDoc,
     )
-    expect(tableCellValueUnchanged('title', 'Roadmap', null, 'Other')).toBe(
-      false,
-    )
-
-    // Typed property objects are stored whole.
-    const typed = { type: 'string', value: 'Owner' }
-    expect(tableCellValueUnchanged('owner', typed, typed, 'Owner')).toBe(true)
     expect(
-      tableCellValueUnchanged(
-        'owner',
-        typed,
-        { type: 'string', value: 'Owner' },
-        'Owner',
-      ),
-    ).toBe(true)
+      tableCellReferenceTarget(tableCellValue(config, row, colText.id)),
+    ).toBeNull()
     expect(
-      tableCellValueUnchanged(
-        'owner',
-        typed,
-        { type: 'string', value: 'Other' },
-        'Other',
-      ),
-    ).toBe(false)
-
-    // Plain scalar properties use the editor scalar.
-    expect(tableCellValueUnchanged('status', 'Open', null, 'Open')).toBe(true)
-    expect(tableCellValueUnchanged('status', 'Open', null, 'Done')).toBe(false)
-    expect(tableCellNextValue('title', undefined, null, 'New')).toBe('New')
-  })
-
-  it('does not treat cells without a linked source as writable or redacted', () => {
-    const { config, row, column } = linkedTable()
-    config.cells = {}
-    expect(tableCellSourceId(config, row, column)).toBeNull()
-    expect(tableCellCanWrite(config, row, column, () => true)).toBe(false)
-    expect(tableCellRedacted(config, row, column, () => false, {})).toBe(false)
+      tableCellReferenceTarget({ type: 'reference', value: { $ref: 'bad' } }),
+    ).toBeNull()
   })
 })
 
@@ -424,19 +108,21 @@ describe('table cell navigation', () => {
     const first: TableColumnConfig = {
       id: newColumnId(),
       name: 'Title',
-      type: 'text',
+      type: 'string',
     }
     const second: TableColumnConfig = {
       id: newColumnId(),
       name: 'Owner',
       type: 'reference',
     }
-    const topRow = newDocumentId()
-    const bottomRow = newDocumentId()
+    const topRow = newRowId()
+    const bottomRow = newRowId()
     const config: TableSectionConfig = {
       columns: [first, second],
-      rows: [{ $ref: topRow }, { $ref: bottomRow }],
-      cells: {},
+      rows: [
+        { id: topRow, cells: {} },
+        { id: bottomRow, cells: {} },
+      ],
     }
 
     expect(adjacentTableCell(config, topRow, first.id, 'right')).toEqual({
@@ -461,32 +147,27 @@ describe('table cell navigation', () => {
     const first: TableColumnConfig = {
       id: newColumnId(),
       name: 'Title',
-      type: 'text',
+      type: 'string',
     }
     const second: TableColumnConfig = {
       id: newColumnId(),
       name: 'Status',
-      type: 'text',
+      type: 'string',
     }
-    const firstRow = newDocumentId()
-    const secondRow = newDocumentId()
-    const config: TableSectionConfig = {
-      columns: [first, second],
-      rows: [{ $ref: firstRow }, { $ref: secondRow }],
-      cells: {},
-    }
+    const firstRow = newRowId()
+    const secondRow = newRowId()
+    const val = { type: 'string', value: 'One' }
     const originalKey = tableCellKey(firstRow, first.id)
     const reordered: TableSectionConfig = {
-      ...config,
       columns: [second, first],
-      rows: [{ $ref: secondRow }, { $ref: firstRow }],
+      rows: [
+        { id: secondRow, cells: {} },
+        { id: firstRow, cells: { [first.id]: val } },
+      ],
     }
 
     expect(tableCellKey(firstRow, first.id)).toBe(originalKey)
-    expect(tableCellConfig(reordered, firstRow, first)).toBe(
-      tableCellConfig(config, firstRow, first),
-    )
-    // Navigation follows the new visual order while still returning stable ids.
+    expect(tableCellValue(reordered, firstRow, first.id)).toBe(val)
     expect(adjacentTableCell(reordered, firstRow, first.id, 'left')).toEqual({
       rowRef: firstRow,
       columnId: second.id,
@@ -501,13 +182,12 @@ describe('table cell navigation', () => {
     const column: TableColumnConfig = {
       id: newColumnId(),
       name: 'Status',
-      type: 'text',
+      type: 'string',
     }
-    const row = newDocumentId()
+    const row = newRowId()
     const config: TableSectionConfig = {
       columns: [column],
-      rows: [{ $ref: row }],
-      cells: {},
+      rows: [{ id: row, cells: {} }],
     }
 
     expect(adjacentTableCell(config, row, column.id, 'left')).toBeNull()
@@ -520,25 +200,22 @@ describe('table cell navigation', () => {
     const column: TableColumnConfig = {
       id: newColumnId(),
       name: 'Status',
-      type: 'text',
+      type: 'string',
     }
-    const row = newDocumentId()
+    const row = newRowId()
     const config: TableSectionConfig = {
       columns: [column],
-      rows: [{ $ref: row }],
-      cells: {},
+      rows: [{ id: row, cells: {} }],
     }
 
-    expect(
-      adjacentTableCell(config, newDocumentId(), column.id, 'down'),
-    ).toBeNull()
+    expect(adjacentTableCell(config, newRowId(), column.id, 'down')).toBeNull()
     expect(adjacentTableCell(config, row, newColumnId(), 'right')).toBeNull()
   })
 })
 
 describe('table cell focus keys', () => {
-  it('round-trips a document row and column', () => {
-    const row = newDocumentId()
+  it('round-trips a row and column and rejects malformed keys', () => {
+    const row = newRowId()
     const column = newColumnId()
     const key = tableCellFocusKey(row, column)
 
@@ -547,18 +224,8 @@ describe('table cell focus keys', () => {
       rowRef: row,
       columnId: column,
     })
-  })
-
-  it('round-trips local rows and rejects malformed keys', () => {
-    const localRow = newLocalRowId()
-    const column = newColumnId()
-    const documentRow = newDocumentId()
-
-    expect(parseTableCellFocusKey(tableCellFocusKey(localRow, column))).toEqual(
-      { rowRef: localRow, columnId: column },
-    )
     expect(parseTableCellFocusKey('cell:nope|invalid')).toBeNull()
-    expect(parseTableCellFocusKey(`cell:${documentRow}`)).toBeNull()
+    expect(parseTableCellFocusKey(`cell:${row}`)).toBeNull()
     expect(parseTableCellFocusKey('section-1')).toBeNull()
   })
 })
@@ -838,37 +505,20 @@ describe('table cell clipboard value', () => {
   })
 })
 
-describe('tableRowStoredTitle', () => {
-  // FR-TABLE-014
-  it('is empty for an untitled row so the editor does not start from a label', () => {
-    expect(tableRowStoredTitle(undefined)).toBe('')
-    expect(tableRowStoredTitle({ title: '' })).toBe('')
-    expect(tableRowStoredTitle({ source: newSectionId() })).toBe('')
-  })
-
-  it('returns the stored title as plain text', () => {
-    expect(tableRowStoredTitle({ title: 'Ship v1' })).toBe('Ship v1')
-    expect(tableRowStoredTitle({ title: '<p>Ship <b>v1</b></p>' })).toBe(
-      'Ship v1',
-    )
-    expect(
-      tableRowStoredTitle({ title: { type: 'string', value: 'Typed' } }),
-    ).toBe('Typed')
-  })
-})
-
 describe('tabAdjacentTableCell', () => {
   const first = newColumnId()
   const second = newColumnId()
-  const top = newDocumentId()
-  const bottom = newDocumentId()
-  const config = {
+  const top = newRowId()
+  const bottom = newRowId()
+  const config: TableSectionConfig = {
     columns: [
       { id: first, name: 'Name', type: 'string' },
       { id: second, name: 'Status', type: 'string' },
     ],
-    rows: [{ $ref: top }, { $ref: bottom }],
-    cells: {},
+    rows: [
+      { id: top, cells: {} },
+      { id: bottom, cells: {} },
+    ],
   }
 
   // FR-TABLE-018
@@ -899,46 +549,28 @@ describe('tabAdjacentTableCell', () => {
   it('has no target past the table so Tab can leave it', () => {
     expect(tabAdjacentTableCell(config, bottom, second, 1)).toBeNull()
     expect(tabAdjacentTableCell(config, top, first, -1)).toBeNull()
-    expect(tabAdjacentTableCell(config, newDocumentId(), first, 1)).toBeNull()
-  })
-})
-
-describe('tableColumnPathHolder', () => {
-  // FR-TABLE-021
-  it('finds a renamed column that still reads the property a new name would use', () => {
-    const renamed = { id: newColumnId(), name: 'State', type: 'string' }
-    const row = newDocumentId()
-    const config: TableSectionConfig = {
-      columns: [renamed],
-      rows: [{ $ref: row }],
-      cells: { [tableCellKey(row, renamed.id)]: { $ref: row, path: 'Status' } },
-    }
-
-    expect(tableColumnPathHolder(config, 'Status')).toBe(renamed)
-    expect(tableColumnPathHolder(config, 'Status', renamed.id)).toBeNull()
-    expect(tableColumnPathHolder(config, 'Owner')).toBeNull()
+    expect(tabAdjacentTableCell(config, newRowId(), first, 1)).toBeNull()
   })
 })
 
 describe('tableColumnNameConflict', () => {
-  const name = { id: newColumnId(), name: 'Name', type: 'string' }
-  const status = { id: newColumnId(), name: 'Status', type: 'string' }
+  const name: TableColumnConfig = {
+    id: newColumnId(),
+    name: 'Name',
+    type: 'string',
+  }
+  const status: TableColumnConfig = {
+    id: newColumnId(),
+    name: 'Status',
+    type: 'string',
+  }
   const columns = [name, status]
 
-  // FR-TABLE-021
-  it('finds a column with the same name, ignoring surrounding spaces', () => {
+  // FR-TABLE-021 (amended for DR-0060 stage 3)
+  it('finds a column with the same name case-insensitively and allows Name alongside Title', () => {
     expect(tableColumnNameConflict(columns, 'Status')).toBe(status)
-    expect(tableColumnNameConflict(columns, '  Status ')).toBe(status)
-  })
-
-  // FR-TABLE-021
-  it('treats Name and Title as the same column because both are the row title', () => {
-    expect(tableColumnNameConflict(columns, 'Title')).toBe(name)
-    expect(tableColumnNameConflict(columns, 'title')).toBe(name)
-  })
-
-  // FR-TABLE-021
-  it('allows a new name and the column keeping its own name', () => {
+    expect(tableColumnNameConflict(columns, '  status ')).toBe(status)
+    expect(tableColumnNameConflict(columns, 'Title')).toBeNull()
     expect(tableColumnNameConflict(columns, 'Owner')).toBeNull()
     expect(tableColumnNameConflict(columns, 'Status', status.id)).toBeNull()
     expect(tableColumnNameConflict(columns, '')).toBeNull()
@@ -1026,96 +658,6 @@ describe('tableCellValueForColumn', () => {
   })
 })
 
-describe('tableCellIsColumnBinding', () => {
-  const rowRef = newDocumentId()
-  const column = { id: newColumnId(), name: 'Status', type: 'string' }
-
-  // FR-TABLE-029
-  it('is true only for the column property on the row page itself', () => {
-    expect(
-      tableCellIsColumnBinding({ $ref: rowRef, path: 'Status' }, rowRef, column),
-    ).toBe(true)
-    expect(
-      tableCellIsColumnBinding({ $ref: rowRef, path: 'done' }, rowRef, column),
-    ).toBe(false)
-    expect(
-      tableCellIsColumnBinding(
-        { $ref: newDocumentId(), path: 'Status' },
-        rowRef,
-        column,
-      ),
-    ).toBe(false)
-    expect(
-      tableCellIsColumnBinding(
-        { $ref: rowRef, path: 'title' },
-        rowRef,
-        { ...column, name: 'Name' },
-      ),
-    ).toBe(false)
-  })
-})
-
-/*
- * Changing a column type (FR-TABLE-070 to FR-TABLE-081, DR-0043): convert,
- * start empty, or unlink. Only row documents made for the table are written,
- * never a title, never a page of its own or another page a cell reads.
- */
-function typeChangeTable() {
-  const column: TableColumnConfig = {
-    id: newColumnId(),
-    name: 'Estimate',
-    type: 'string',
-  }
-  const owned = newDocumentId()
-  const ownedEmpty = newDocumentId()
-  const ownedUnlinked = newDocumentId()
-  const page = newDocumentId()
-  const handLinked = newDocumentId()
-  const elsewhere = newDocumentId()
-  const local = newLocalRowId()
-  const config: TableSectionConfig = {
-    columns: [column],
-    rows: [
-      { $ref: owned },
-      { $ref: ownedEmpty },
-      { $ref: ownedUnlinked },
-      { $ref: page },
-      { $ref: handLinked },
-      { $ref: local },
-    ],
-    cells: {
-      [tableCellKey(owned, column.id)]: { $ref: owned, path: 'Estimate' },
-      [tableCellKey(ownedEmpty, column.id)]: {
-        $ref: ownedEmpty,
-        path: 'Estimate',
-      },
-      [tableCellKey(page, column.id)]: { $ref: page, path: 'Estimate' },
-      [tableCellKey(handLinked, column.id)]: {
-        $ref: elsewhere,
-        path: 'Estimate',
-      },
-    },
-  }
-  const ownedRows = new Set<string>([
-    owned,
-    ownedEmpty,
-    ownedUnlinked,
-    handLinked,
-  ])
-  const ownsRow = (id: string) => ownedRows.has(id)
-  return {
-    column,
-    config,
-    ownsRow,
-    owned,
-    ownedEmpty,
-    ownedUnlinked,
-    page,
-    handLinked,
-    elsewhere,
-  }
-}
-
 describe('tableColumnTypeConvertible', () => {
   // FR-TABLE-072
   it('converts between single values that can be written as text', () => {
@@ -1186,7 +728,6 @@ describe('tableColumnConvertedValue', () => {
     expect(
       tableColumnConvertedValue({ type: 'string', value: 'maybe' }, 'boolean'),
     ).toEqual({ type: 'boolean', value: false })
-    // A value of a type that never converts, held by a column of another.
     expect(
       tableColumnConvertedValue(
         { type: 'list', item_type: 'string', value: ['a'] },
@@ -1203,316 +744,79 @@ describe('tableColumnConvertedValue', () => {
 })
 
 describe('tableColumnTypeChangeChoices', () => {
-  // FR-TABLE-070
-  it('asks nothing when the type stays or the column is new', () => {
-    const { column, config, ownsRow } = typeChangeTable()
-    expect(tableColumnTypeChangeChoices(config, column, ownsRow)).toEqual([])
+  function sampleTable(cellValue: unknown) {
+    const column: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Estimate',
+      type: 'string',
+    }
+    const row = newRowId()
+    const config: TableSectionConfig = {
+      columns: [column],
+      rows: [
+        {
+          id: row,
+          cells: cellValue === undefined ? {} : { [column.id]: cellValue },
+        },
+      ],
+    }
+    return { column, config }
+  }
+
+  // FR-TABLE-070, FR-TABLE-105
+  it('asks nothing when the type stays, the column is new, or no row holds a value', () => {
+    const { column, config } = sampleTable({ type: 'string', value: '12' })
+    expect(tableColumnTypeChangeChoices(config, column)).toEqual([])
     expect(
-      tableColumnTypeChangeChoices(
-        config,
-        { ...column, id: newColumnId(), type: 'integer' },
-        ownsRow,
-      ),
+      tableColumnTypeChangeChoices(config, {
+        ...column,
+        id: newColumnId(),
+        type: 'integer',
+      }),
+    ).toEqual([])
+    const empty = sampleTable(undefined)
+    expect(
+      tableColumnTypeChangeChoices(empty.config, {
+        ...empty.column,
+        type: 'integer',
+      }),
     ).toEqual([])
   })
 
-  // FR-TABLE-070
-  it('offers converting, starting empty, and unlinking, in that order', () => {
-    const { column, config, ownsRow } = typeChangeTable()
-    const choices = tableColumnTypeChangeChoices(
-      config,
-      { ...column, type: 'integer' },
-      ownsRow,
-    )
+  // FR-TABLE-070, FR-TABLE-105
+  it('offers converting and starting empty in order', () => {
+    const { column, config } = sampleTable({ type: 'string', value: '12' })
+    const choices = tableColumnTypeChangeChoices(config, {
+      ...column,
+      type: 'integer',
+    })
     expect(choices).toEqual([
       { value: 'convert', unavailable: '' },
       { value: 'empty', unavailable: '' },
-      { value: 'unlink', unavailable: '' },
     ])
     expect(tableColumnTypeChangeChosen(choices, null)).toBe('convert')
-    expect(tableColumnTypeChangeChosen(choices, 'unlink')).toBe('unlink')
+    expect(tableColumnTypeChangeChosen(choices, 'empty')).toBe('empty')
   })
 
-  // FR-TABLE-072, FR-TABLE-080
+  // FR-TABLE-072, FR-TABLE-080, FR-TABLE-105
   it('says why converting is unavailable between types that never convert', () => {
-    const { column, config, ownsRow } = typeChangeTable()
-    const choices = tableColumnTypeChangeChoices(
-      config,
-      { ...column, type: 'list' },
-      ownsRow,
-    )
-    expect(choices[0]).toEqual({
-      value: 'convert',
-      unavailable: 'string values cannot become list values.',
+    const { column, config } = sampleTable({ type: 'string', value: '12' })
+    const choices = tableColumnTypeChangeChoices(config, {
+      ...column,
+      type: 'list',
     })
-    // A pick that is not available gives way to the first one that is.
-    expect(tableColumnTypeChangeChosen(choices, 'convert')).toBe('empty')
-  })
-
-  // FR-TABLE-080
-  it('says why a choice has nothing to act on', () => {
-    const column: TableColumnConfig = {
-      id: newColumnId(),
-      name: 'Estimate',
-      type: 'string',
-    }
-    const page = newDocumentId()
-    // Only a page of its own, linked: nothing of the table's to rewrite.
-    const config: TableSectionConfig = {
-      columns: [column],
-      rows: [{ $ref: page }],
-      cells: { [tableCellKey(page, column.id)]: { $ref: page, path: 'Estimate' } },
-    }
-    expect(
-      tableColumnTypeChangeChoices(
-        config,
-        { ...column, type: 'integer' },
-        () => false,
-      ),
-    ).toEqual([
+    expect(choices).toEqual([
       {
         value: 'convert',
-        unavailable: 'No row of this table holds a value for this column.',
+        unavailable: 'string values cannot become list values.',
       },
-      {
-        value: 'empty',
-        unavailable: 'No row of this table can hold a value for this column.',
-      },
-      { value: 'unlink', unavailable: '' },
+      { value: 'empty', unavailable: '' },
     ])
-    // Nothing linked and nothing to rewrite: nothing to ask.
-    expect(
-      tableColumnTypeChangeChoices(
-        { ...config, cells: {} },
-        { ...column, type: 'integer' },
-        () => false,
-      ),
-    ).toEqual([])
-  })
-
-  // FR-TABLE-079, FR-TABLE-080
-  it('does not offer rewriting a column that shows row titles', () => {
-    const column: TableColumnConfig = {
-      id: newColumnId(),
-      name: 'Name',
-      type: 'reference',
-    }
-    const row = newDocumentId()
-    const config: TableSectionConfig = {
-      columns: [column],
-      rows: [{ $ref: row }],
-      cells: { [tableCellKey(row, column.id)]: { $ref: row, path: 'title' } },
-    }
-    const choices = tableColumnTypeChangeChoices(
-      config,
-      { ...column, type: 'string' },
-      () => true,
-    )
-    expect(choices.map((choice) => choice.unavailable === '')).toEqual([
-      false,
-      false,
-      true,
-    ])
+    expect(tableColumnTypeChangeChosen(choices, 'convert')).toBe('empty')
   })
 })
 
-describe('tableColumnTypeChangePlan', () => {
-  // FR-TABLE-071, FR-TABLE-079
-  it('converts only the values the table’s own row documents hold', () => {
-    const { column, config, ownsRow, owned, ownedEmpty } = typeChangeTable()
-    const next = { ...column, type: 'integer' }
-    const plan = tableColumnTypeChangePlan(config, next, 'convert', ownsRow)
-
-    expect(plan.config.columns).toEqual([next])
-    expect(plan.config.cells).toEqual(config.cells)
-    expect(plan.rewrites).toEqual([
-      { id: owned, path: 'Estimate' },
-      { id: ownedEmpty, path: 'Estimate' },
-    ])
-  })
-
-  // FR-TABLE-073, FR-TABLE-079
-  it('starts every row document of the table empty and links its cell', () => {
-    const {
-      column,
-      config,
-      ownsRow,
-      owned,
-      ownedEmpty,
-      ownedUnlinked,
-      page,
-      handLinked,
-      elsewhere,
-    } = typeChangeTable()
-    const next = { ...column, type: 'integer' }
-    const plan = tableColumnTypeChangePlan(config, next, 'empty', ownsRow)
-
-    expect(plan.rewrites).toEqual([
-      { id: owned, path: 'Estimate' },
-      { id: ownedEmpty, path: 'Estimate' },
-      { id: ownedUnlinked, path: 'Estimate' },
-    ])
-    expect(plan.config.cells[tableCellKey(ownedUnlinked, column.id)]).toEqual({
-      $ref: ownedUnlinked,
-      path: 'Estimate',
-    })
-    // A page of its own and a cell reading another page stay as they were.
-    expect(plan.config.cells[tableCellKey(page, column.id)]).toEqual({
-      $ref: page,
-      path: 'Estimate',
-    })
-    expect(plan.config.cells[tableCellKey(handLinked, column.id)]).toEqual({
-      $ref: elsewhere,
-      path: 'Estimate',
-    })
-  })
-
-  // FR-TABLE-073, FR-TABLE-079
-  it('leaves the link of a row not confirmed yet until its document is', () => {
-    const { column, config, ownsRow, owned, ownedUnlinked } = typeChangeTable()
-    const plan = tableColumnTypeChangePlan(
-      config,
-      { ...column, type: 'integer' },
-      'empty',
-      ownsRow,
-      (id) => id !== ownedUnlinked,
-    )
-    expect(plan.rewrites.map((rewrite) => rewrite.id)).toContain(ownedUnlinked)
-    expect(plan.linkAfterRewrite).toEqual([
-      { id: ownedUnlinked, path: 'Estimate' },
-    ])
-    expect(
-      plan.config.cells[tableCellKey(ownedUnlinked, column.id)],
-    ).toBeUndefined()
-    expect(plan.config.cells[tableCellKey(owned, column.id)]).toEqual({
-      $ref: owned,
-      path: 'Estimate',
-    })
-  })
-
-  // FR-TABLE-078
-  it('makes an unlinked column an ordinary one again when it starts empty', () => {
-    const { column, config, ownsRow } = typeChangeTable()
-    const unlinked: TableColumnConfig = { ...column, unlinked: true }
-    const plan = tableColumnTypeChangePlan(
-      { ...config, columns: [unlinked] },
-      { ...unlinked, type: 'integer' },
-      'empty',
-      ownsRow,
-    )
-    expect(plan.config.columns).toEqual([{ ...column, type: 'integer' }])
-    // Converting keeps the column unlinked.
-    expect(
-      tableColumnTypeChangePlan(
-        { ...config, columns: [unlinked] },
-        { ...unlinked, type: 'integer' },
-        'convert',
-        ownsRow,
-      ).config.columns,
-    ).toEqual([{ ...unlinked, type: 'integer' }])
-  })
-
-  // FR-TABLE-074
-  it('unlinks every cell of the column and rewrites nothing', () => {
-    const { column, config, ownsRow, owned } = typeChangeTable()
-    const other: TableColumnConfig = {
-      id: newColumnId(),
-      name: 'Owner',
-      type: 'string',
-    }
-    const kept = {
-      [tableCellKey(owned, other.id)]: { $ref: owned, path: 'Owner' },
-    }
-    const plan = tableColumnTypeChangePlan(
-      {
-        ...config,
-        columns: [column, other],
-        cells: { ...config.cells, ...kept },
-      },
-      { ...column, type: 'integer' },
-      'unlink',
-      ownsRow,
-    )
-    expect(plan.rewrites).toEqual([])
-    expect(plan.config.cells).toEqual(kept)
-    expect(plan.config.columns).toEqual([
-      { ...column, type: 'integer', unlinked: true },
-      other,
-    ])
-  })
-})
-
-describe('tableColumnLinksByHand', () => {
-  // FR-TABLE-065, FR-TABLE-075
-  it('links a reference column and an unlinked column by hand only', () => {
-    expect(tableColumnLinksByHand({ type: 'reference' })).toBe(true)
-    expect(tableColumnLinksByHand({ type: 'integer', unlinked: true })).toBe(
-      true,
-    )
-    expect(tableColumnLinksByHand({ type: 'integer' })).toBe(false)
-  })
-})
-
-describe('tableRowBinding of an unlinked column', () => {
-  // FR-TABLE-077
-  it('leaves a new row’s cell of an unlinked column unlinked', () => {
-    const row = newDocumentId()
-    const status: TableColumnConfig = {
-      id: newColumnId(),
-      name: 'Status',
-      type: 'string',
-    }
-    const estimate: TableColumnConfig = {
-      id: newColumnId(),
-      name: 'Estimate',
-      type: 'integer',
-      unlinked: true,
-    }
-    const binding = tableRowBinding(row, [status, estimate])
-    expect(binding.properties).toEqual({
-      Status: { type: 'string', value: '' },
-    })
-    expect(Object.keys(binding.cells)).toEqual([tableCellKey(row, status.id)])
-  })
-})
-
-describe('tableCellNeedsLink', () => {
-  // FR-TABLE-082
-  it('marks a cell that must be linked by hand and is not yet', () => {
-    const row = newDocumentId()
-    const local = newLocalRowId()
-    const owner: TableColumnConfig = {
-      id: newColumnId(),
-      name: 'Owner',
-      type: 'reference',
-    }
-    const estimate: TableColumnConfig = {
-      id: newColumnId(),
-      name: 'Estimate',
-      type: 'integer',
-      unlinked: true,
-    }
-    const status: TableColumnConfig = {
-      id: newColumnId(),
-      name: 'Status',
-      type: 'string',
-    }
-    const config: TableSectionConfig = {
-      columns: [owner, estimate, status],
-      rows: [{ $ref: row }, { $ref: local }],
-      cells: {
-        [tableCellKey(row, estimate.id)]: { $ref: row, path: 'Effort' },
-      },
-    }
-    expect(tableCellNeedsLink(config, row, owner)).toBe(true)
-    expect(tableCellNeedsLink(config, local, estimate)).toBe(true)
-    // Linked, or linked to the row page on its own when opened.
-    expect(tableCellNeedsLink(config, row, estimate)).toBe(false)
-    expect(tableCellNeedsLink(config, row, status)).toBe(false)
-  })
-})
-
-describe('link values in cells', () => {
+describe('link values and usability formatting in cells', () => {
   const image = newDocumentId()
   const previewed = {
     type: 'url',
@@ -1529,7 +833,6 @@ describe('link values in cells', () => {
     expect(tableCellClipboardHtml(previewed)).toBe(
       '<a href="https://example.com/" target="_blank" rel="noopener noreferrer">Example</a>',
     )
-    // The title is shown, not the href, so a selection is a chip.
     expect(tableCellSelectionText(previewed)).toBeNull()
   })
 
@@ -1541,8 +844,6 @@ describe('link values in cells', () => {
       type: 'string',
       value: 'https://example.com/',
     })
-    // The clipboard is untrusted: a broken preview is dropped, a broken link
-    // is refused.
     expect(
       tableCellPastedValue(
         {

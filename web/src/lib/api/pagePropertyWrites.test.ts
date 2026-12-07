@@ -2,7 +2,6 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import {
   removePageProperty,
   writePageProperty,
-  writeTableRowProperties,
 } from './pagePropertyWrites'
 import {
   createProperty,
@@ -103,24 +102,7 @@ describe('page property writes', () => {
     document.free()
   })
 
-  it('writes a new table row source first, before an integer-like column', () => {
-    const document = declared()
-    const updates = writeTableRowProperties(document, {
-      title: '',
-      '2024': 'x',
-      source: 'section',
-    })
-    expect(updates.length).toBe(3)
-    expect(parseSnapshot(document).properties).toEqual({
-      source: 'section',
-      title: '',
-      '2024': 'x',
-    })
-    expect(propertiesById(document)).toEqual([])
-    document.free()
-  })
-
-  it('keeps a table row, a page with a source, by name', () => {
+  it('keeps a part document with a source by name', () => {
     const document = declared()
     writePageProperty(document, PAGE, 'source', 'section')
     writePageProperty(document, PAGE, 'Done', true)

@@ -2649,7 +2649,6 @@ describe('block objects', () => {
   it('renames a table object from its menu, in its text', async () => {
     const table: CanvasBlockValue = {
       type: 'table',
-      table: { columns: [], rows: [], cells: {} },
     }
     const { menu, container, onchange } = setupBlocks({
       objects: [blockObject(blockId, { block: table, text: 'Plan' })],

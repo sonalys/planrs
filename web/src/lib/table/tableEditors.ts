@@ -1,4 +1,4 @@
-import type { ColumnId, DocumentId, TableRowKey } from '@/lib/models/ids'
+import type { ColumnId, DocumentId } from '@/lib/models/ids'
 import type { PropertyType } from '@/lib/models/properties'
 import type { TableColumnTypeChange } from './tableCells'
 
@@ -10,25 +10,11 @@ export interface TableColumnEditorState {
   type: PropertyType
   /**
    * What to do with the column's values when its type changes
-   * (FR-TABLE-070); `null` until the writer picks, which means the first
-   * available choice.
+   * (FR-TABLE-070, FR-TABLE-105); `null` until the writer picks, which means
+   * the first available choice.
    */
   change: TableColumnTypeChange | null
   insertIndex: number | null
-  error: string
-}
-
-export interface TableCellSetupState {
-  rowRef: TableRowKey
-  columnId: ColumnId
-  anchor: string
-  docId: DocumentId | null
-  loading: boolean
-  fields: Array<{ path: string; label: string; type: string }>
-  path: string
-  newPropertyOpen: boolean
-  newPropertyName: string
-  newPropertyType: PropertyType
   error: string
 }
 

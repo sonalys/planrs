@@ -739,3 +739,68 @@ describe('a block whose record holds a name the app cannot write', () => {
     expect(roots.blocks.get('c3')).toEqual({ id: 'c3', type: 'text', value: '' })
   })
 })
+
+describe('table column and row blocks written through the JavaScript replica', () => {
+  // FR-COLLAB-080, FR-COLLAB-081, FR-COLLAB-083
+  it('stores column/row fields in map:fields, drops stale row fields on retype, and cleans sibling row cells on column removal', () => {
+    const { doc, wasm, write } = page([{ id: 'tb1', type: 'table' }])
+    write((roots) =>
+      addPageBlocks(roots, [
+        {
+          parent: 'tb1',
+          block: { id: 'col1', type: 'column', name: 'Title', columnType: 'string' },
+        },
+        {
+          parent: 'tb1',
+          block: { id: 'col2', type: 'column', name: 'Count', columnType: 'integer' },
+        },
+        {
+          parent: 'tb1',
+          block: {
+            id: 'row1',
+            type: 'row',
+            col1: { type: 'string', value: 'First' },
+            col2: { type: 'integer', value: 42 },
+          },
+        },
+      ]),
+    )
+    const roots = pageBlockRoots(doc)
+    // Records hold only id + type; all fields live in map:fields.
+    expect(roots.blocks.get('col1')).toEqual({ id: 'col1', type: 'column' })
+    expect(roots.blocks.get('row1')).toEqual({ id: 'row1', type: 'row' })
+    expect(roots.fields.get('col1|name')).toBe('Title')
+    expect(roots.fields.get('col1|columnType')).toBe('string')
+    expect(roots.fields.get('row1|col1')).toEqual({ type: 'string', value: 'First' })
+    expect(roots.fields.get('row1|col2')).toEqual({ type: 'integer', value: 42 })
+    expect(readBlocksInside(wasm, 'tb1')).toEqual([
+      { id: 'col1', type: 'column', name: 'Title', columnType: 'string', parent: 'tb1' },
+      { id: 'col2', type: 'column', name: 'Count', columnType: 'integer', parent: 'tb1' },
+      {
+        id: 'row1',
+        type: 'row',
+        col1: { type: 'string', value: 'First' },
+        col2: { type: 'integer', value: 42 },
+        parent: 'tb1',
+      },
+    ])
+
+    // FR-COLLAB-083: removing col2 while tb1 remains cleans row1|col2 in the
+    // same transaction, matching WASM's `remove_in`.
+    write((r) => removePageBlockTrees(r, ['col2']))
+    expect(roots.fields.has('row1|col2')).toBe(false)
+    expect(roots.fields.get('row1|col1')).toEqual({ type: 'string', value: 'First' })
+    expect(readBlock(wasm, 'row1')).toEqual({
+      id: 'row1',
+      type: 'row',
+      col1: { type: 'string', value: 'First' },
+      parent: 'tb1',
+    })
+
+    // Retyping row1 to text drops its old row cell fields.
+    write((r) =>
+      addPageBlocks(r, [{ parent: 'tb1', block: { id: 'row1', type: 'text', value: 'hi' } }]),
+    )
+    expect(roots.fields.has('row1|col1')).toBe(false)
+  })
+})

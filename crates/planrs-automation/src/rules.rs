@@ -24,7 +24,8 @@ use crate::dsl::scope::{Rule as ScopeRule, origin_of};
 use crate::dsl::{Env, PluginUse, Plugins, Severity, Type};
 use crate::engine::{self, Bindings, Item, change_name};
 use crate::model::{
-    Automation, Handle, Location, Members, Part, Rule, RuleAction, Slot, Target, Trigger, ValueType,
+    Automation, ENTRY_FIELDS, Handle, Location, Members, Part, Rule, RuleAction, Slot, Target,
+    Trigger, ValueType,
 };
 use crate::plugins::PluginCatalog;
 use crate::run::{
@@ -37,10 +38,6 @@ use crate::schedule::Schedule;
 pub enum Lookup {
     /// The value, as a handle.
     Found(Handle),
-    /// A table's value (the table, a row, a cell): until DR-0060 stage 3
-    /// only the device knows which document holds each cell, so it is
-    /// read from the handles the device stored ([`Automation::tables`]).
-    Table,
     /// A property of another page that this caller does not hold (the
     /// page's own document, or a device that has not read that page yet):
     /// read and written as a value of any type until the device reads that
@@ -87,6 +84,7 @@ pub fn property_handle(name: &str, document: Option<&str>, stored: &Value) -> Ha
         value_type,
         item_type,
         path: Vec::new(),
+        typed: false,
         source: None,
     }
 }
@@ -108,6 +106,7 @@ fn entry_fields(block: Option<&str>) -> BTreeMap<String, Slot> {
                 value_type: Some(value_type),
                 item_type: None,
                 path: Vec::new(),
+                typed: false,
             },
         )
     })
@@ -147,8 +146,103 @@ pub fn entry_field_handle(block: &str, field: &str) -> Option<Handle> {
         value_type: slot.value_type,
         item_type: None,
         path: Vec::new(),
+        typed: false,
         source: None,
     })
+}
+
+/// One column of a table of the page (DR-0060 stage 3, `FR-AUTO-223`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableColumn {
+    pub id: String,
+    pub name: String,
+    pub value_type: ValueType,
+    pub item_type: Option<ValueType>,
+}
+
+/// The fields of a table's row, keyed by each column's generated identifier
+/// (`v_col_<id>`), with `Slot.name` set to the raw column id (`map:fields`
+/// key).
+fn table_fields(row: Option<&str>, columns: &[TableColumn]) -> BTreeMap<String, Slot> {
+    columns
+        .iter()
+        .map(|column| {
+            (
+                column_name(&column.id),
+                Slot {
+                    name: column.id.clone(),
+                    document: None,
+                    block: row.map(str::to_owned),
+                    value_type: Some(column.value_type),
+                    item_type: column.item_type,
+                    path: Vec::new(),
+                    typed: true,
+                },
+            )
+        })
+        .collect()
+}
+
+/// A table's `source.fields` map (`v_col_<id>` -> display name).
+fn table_field_labels(columns: &[TableColumn]) -> serde_json::Map<String, Value> {
+    columns
+        .iter()
+        .map(|column| (column_name(&column.id), Value::String(column.name.clone())))
+        .collect()
+}
+
+/// A table of the page whose rows are its blocks (DR-0060 stage 3,
+/// `FR-AUTO-223`), as a list of its rows.
+#[must_use]
+pub fn table_handle(block: &str, columns: &[TableColumn]) -> Handle {
+    let field_labels = table_field_labels(columns);
+    let col_ids: serde_json::Map<String, Value> = columns
+        .iter()
+        .map(|column| (column_name(&column.id), Value::String(column.id.clone())))
+        .collect();
+    Handle::List {
+        block: block.to_owned(),
+        in_page: true,
+        fields: table_fields(None, columns),
+        source: Some(serde_json::json!({
+            "kind": "table",
+            "label": "Table",
+            "fields": field_labels,
+            "columns": col_ids,
+        })),
+    }
+}
+
+/// One row of a table of the page, as an object of its column cells
+/// (`FR-AUTO-223`).
+#[must_use]
+pub fn table_row_handle(row: &str, columns: &[TableColumn]) -> Handle {
+    Handle::Object {
+        fields: table_fields(Some(row), columns),
+        source: Some(serde_json::json!({
+            "kind": "row",
+            "label": "Row",
+            "fields": table_field_labels(columns),
+        })),
+    }
+}
+
+/// One cell of a row of a table of the page (`FR-AUTO-223`).
+#[must_use]
+pub fn table_cell_handle(row: &str, column: &TableColumn) -> Handle {
+    Handle::Property {
+        name: column.id.clone(),
+        document: None,
+        block: Some(row.to_owned()),
+        value_type: Some(column.value_type),
+        item_type: column.item_type,
+        path: Vec::new(),
+        typed: true,
+        source: Some(serde_json::json!({
+            "kind": "cell",
+            "label": column.name,
+        })),
+    }
 }
 
 /// Every document of a rule: its header, its conditions, and its actions'.
@@ -206,12 +300,6 @@ pub fn rule_values(automation: &Automation) -> Vec<ValueNode> {
         }
     }
     out
-}
-
-/// A value of a table: a row, or a cell; a table itself is told by the
-/// documents ([`Lookup::Table`]).
-const fn is_table_value(value: &ValueNode) -> bool {
-    matches!(value.at, ValueAt::Row { .. } | ValueAt::Cell { .. })
 }
 
 /// The schedule a header's timing names, as DR-0064 stores one.
@@ -302,6 +390,14 @@ fn formula_triggers(rule: &Rule, page: &str, context: &BTreeMap<String, Handle>)
                 });
             }
             for keys in &watch.keys {
+                if list && keys.len() == 1 {
+                    triggers.push(Trigger::Added {
+                        handle: name.clone(),
+                    });
+                    triggers.push(Trigger::Removed {
+                        handle: name.clone(),
+                    });
+                }
                 triggers.push(Trigger::Changed {
                     handle: std::iter::once(name.clone())
                         .chain(keys.iter().cloned())
@@ -315,42 +411,26 @@ fn formula_triggers(rule: &Rule, page: &str, context: &BTreeMap<String, Handle>)
 }
 
 /// Derives an automation stored with rules' values and WHEN (DR-0070
-/// decision 4, DR-0071 decision 5): each value its rules name
-/// ([`rule_values`]) as `lookup` finds it by its ids, a table's from the
-/// handles the device stored ([`Automation::tables`]), into `context` by
-/// its generated name; a value found nowhere is left out, a missing value
-/// the checker tells at its node (`FR-AUTO-123`), and a table's value with
-/// no stored handle noted in [`Automation::unresolved_tables`]. `when` is
-/// the union of the headers' events, a formula's watched values its own,
-/// and each rule notes the indices of its own. `page` is the automation's
-/// page's id. Does nothing to one stored with WHEN, IF, and THEN.
+/// decision 4, DR-0071 decision 5, `FR-AUTO-223`): each value its rules name
+/// ([`rule_values`]) as `lookup` finds it by its ids into `context` by its
+/// generated name; a value found nowhere is left out, a missing value the
+/// checker tells at its node (`FR-AUTO-123`). `when` is the union of the
+/// headers' events, a formula's watched values its own, and each rule notes
+/// the indices of its own. `page` is the automation's page's id. Does nothing
+/// to one stored with WHEN, IF, and THEN.
 pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNode) -> Lookup) {
     if automation.rules.is_empty() {
         return;
     }
     page.clone_into(&mut automation.page);
     let mut context = BTreeMap::new();
-    let mut unresolved = BTreeSet::new();
     let mut other_page_values = BTreeMap::new();
     for value in rule_values(automation) {
         let name = value_name(&value);
-        let found = if is_table_value(&value) {
-            Lookup::Table
-        } else {
-            lookup(&value)
-        };
-        match found {
+        match lookup(&value) {
             Lookup::Found(handle) => {
                 context.insert(name, handle);
             }
-            Lookup::Table => match automation.tables.get(&name) {
-                Some(handle) => {
-                    context.insert(name, handle.clone());
-                }
-                None => {
-                    unresolved.insert(name);
-                }
-            },
             // Another page's property this caller does not hold yet: the
             // device reads it from that page (FR-AUTO-222). Only properties
             // of another page are resolved there (not blocks or entries),
@@ -408,7 +488,6 @@ pub fn resolve(automation: &mut Automation, page: &str, lookup: &dyn Fn(&ValueNo
     }
     automation.context = context;
     automation.when = when;
-    automation.unresolved_tables = unresolved;
     automation.other_page_values = other_page_values;
 }
 
@@ -500,6 +579,7 @@ impl Checking<'_> {
                         value_type: None,
                         item_type: None,
                         path: Vec::new(),
+                        typed: false,
                     },
                     false,
                 )),
@@ -556,7 +636,7 @@ impl Checking<'_> {
                              (on … { … })",
                         ));
                     }
-                    let (name, location, ty, block_field, resolved) = match target {
+                    let (name, location, ty, entry_field, resolved) = match target {
                         Target::Value(target) => match self.target(target) {
                             Ok((name, slot, resolved)) => {
                                 let ty = slot.ty();
@@ -564,7 +644,7 @@ impl Checking<'_> {
                                     name,
                                     vec![slot.location()],
                                     ty,
-                                    slot.is_block_field(),
+                                    slot.is_entry_field(),
                                     resolved,
                                 )
                             }
@@ -618,11 +698,22 @@ impl Checking<'_> {
                                 },
                                 _ => Type::Any,
                             };
-                            let in_page = list.is_list_in_page();
-                            (format!("{item_name}.{key}"), locations, ty, in_page, true)
+                            let is_entry = matches!(
+                                list,
+                                Handle::List {
+                                    in_page: true,
+                                    fields,
+                                    ..
+                                } if fields
+                                    .get(&key)
+                                    .is_some_and(|slot| {
+                                        !slot.typed && ENTRY_FIELDS.contains(&slot.name.trim())
+                                    })
+                            );
+                            (format!("{item_name}.{key}"), locations, ty, is_entry, true)
                         }
                     };
-                    if append && block_field {
+                    if append && entry_field {
                         self.problems
                             .push(Problem::in_rule(rule, part, block_append(&name)));
                     }
@@ -819,12 +910,6 @@ pub(crate) fn check_rules(
             ));
         }
     }
-    for name in &automation.unresolved_tables {
-        problems.push(Problem::new(
-            Part::Definition,
-            format!("reads {name}, a table's value this automation was not saved with: save the automation again"),
-        ));
-    }
     let mut env = env_of(&automation.context);
     // Another page's property this caller has not loaded is of a type not
     // known here (FR-AUTO-222): the device that reads it checks it.
@@ -940,8 +1025,7 @@ pub(crate) fn check_rules(
             checking.problems.push(Problem::in_rule(
                 index,
                 Part::Header,
-                "a schedule can use only this page's own values, not another page's (a table's \
-                 cells, a linked entry)",
+                "a schedule can use only this page's own values, not another page's",
             ));
         }
         analysis.writes.extend(
@@ -1482,16 +1566,19 @@ fn run_rule(
             }
         }
     }
-    let touched = combine(inputs.values.stored, planned, combined).map_err(|failure| Failure {
-        problems: failure
-            .problems
-            .into_iter()
-            .map(|problem| Problem {
-                rule: Some(index),
-                ..problem
-            })
-            .collect(),
-    })?;
+    let touched =
+        combine(automation, inputs.values.stored, planned, combined).map_err(|failure| {
+            Failure {
+                problems: failure
+                    .problems
+                    .into_iter()
+                    .map(|problem| Problem {
+                        rule: Some(index),
+                        ..problem
+                    })
+                    .collect(),
+            }
+        })?;
     Ok(RuleRun {
         rule: index,
         skipped: None,
@@ -1575,27 +1662,85 @@ pub(crate) fn run_rules(
     })
 }
 
+/// Display name used when a table column has an empty or missing `name`
+/// (DR-0067 zero value), so labels and diagnostics never leak raw column IDs.
+const UNNAMED_COLUMN: &str = "Column";
+
+/// Inserts display names for `v_col_<id>` fields from `source.fields`,
+/// falling back to `"Column"` when `source.fields` carries no non-empty label
+/// so raw column UUIDs are never exposed (`FR-AUTO-225`).
+fn insert_column_labels(
+    labels: &mut BTreeMap<String, String>,
+    fields: &BTreeMap<String, Slot>,
+    source: Option<&Value>,
+) {
+    let names = source
+        .and_then(|source| source.get("fields"))
+        .and_then(Value::as_object);
+    for field in fields.keys() {
+        if field.starts_with("v_col_") {
+            let label = names
+                .and_then(|map| map.get(field))
+                .and_then(Value::as_str)
+                .filter(|label| !label.is_empty())
+                .unwrap_or(UNNAMED_COLUMN);
+            labels.insert(field.clone(), label.to_owned());
+        }
+    }
+}
+
 /// The names a run's messages give the values of `automation`, by their
-/// generated names (DR-0074 decision 9): a property's own name, a list's
-/// or an entry's label, a table's column's property; what the core knows
-/// of them where the app hands it no names.
+/// generated names (DR-0074 decision 9, `FR-AUTO-225`): a property's own
+/// name, a list's or an entry's or a row's label, a table column's display
+/// name (never its raw id); what the core knows of them where the app hands
+/// it no names.
 #[must_use]
 pub fn labels_of(automation: &Automation) -> BTreeMap<String, String> {
     let mut labels = BTreeMap::new();
     for (name, handle) in &automation.context {
         let label = match handle {
-            Handle::Property { name, path, .. } => std::iter::once(name.as_str())
-                .chain(path.iter().map(String::as_str))
-                .collect::<Vec<_>>()
-                .join(" › "),
-            Handle::Object { .. } => handle.label().unwrap_or("an entry").to_owned(),
-            Handle::List { fields, .. } => {
-                for (field, slot) in fields {
-                    if field.starts_with("v_col_") {
-                        labels.insert(field.clone(), slot.name.clone());
+            Handle::Property {
+                name,
+                path,
+                block,
+                typed,
+                ..
+            } => {
+                if block.is_some() {
+                    if let Some(label) = handle.label().filter(|label| !label.is_empty()) {
+                        label.to_owned()
+                    } else if *typed || handle.source_kind() == Some("cell") {
+                        UNNAMED_COLUMN.to_owned()
+                    } else {
+                        std::iter::once(name.as_str())
+                            .chain(path.iter().map(String::as_str))
+                            .collect::<Vec<_>>()
+                            .join(" › ")
                     }
+                } else {
+                    std::iter::once(name.as_str())
+                        .chain(path.iter().map(String::as_str))
+                        .collect::<Vec<_>>()
+                        .join(" › ")
                 }
-                handle.label().unwrap_or("the checklist").to_owned()
+            }
+            Handle::Object { fields, source, .. } => {
+                insert_column_labels(&mut labels, fields, source.as_ref());
+                let fallback = if handle.source_kind() == Some("row") {
+                    "a row"
+                } else {
+                    "an entry"
+                };
+                handle.label().unwrap_or(fallback).to_owned()
+            }
+            Handle::List { fields, source, .. } => {
+                insert_column_labels(&mut labels, fields, source.as_ref());
+                let fallback = if handle.source_kind() == Some("table") {
+                    "the table"
+                } else {
+                    "the checklist"
+                };
+                handle.label().unwrap_or(fallback).to_owned()
             }
         };
         labels.insert(name.clone(), label);
@@ -1645,27 +1790,12 @@ fn moved_document(text: &str, ids: &BTreeMap<String, String>) -> String {
     write(&document)
 }
 
-/// Every string of `json` that is an id `ids` moves, moved.
-fn moved_json(json: &mut Value, ids: &BTreeMap<String, String>) {
-    match json {
-        Value::String(text) => {
-            if let Some(to) = ids.get(text.as_str()) {
-                to.clone_into(text);
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(|item| moved_json(item, ids)),
-        Value::Object(fields) => fields.values_mut().for_each(|field| moved_json(field, ids)),
-        _ => {}
-    }
-}
-
 /// An automation stored with rules as a copy of its page holds it
 /// (`FR-AUTO-129`, DR-0074 decision 8): each value node's and target's
 /// `doc` and `row` attributes moved by `ids` (each original's id to its
-/// copy's: the page's, its rows'), and the table handles stored with it
-/// likewise; never its text. A page's blocks keep their ids in its copy.
-/// One stored with WHEN, IF, and THEN, or not read, is given back as it
-/// is.
+/// copy's); never its text. A page's blocks (rows, columns, entries) keep
+/// their ids in its copy. One stored with WHEN, IF, and THEN, or not read,
+/// is given back as it is.
 #[must_use]
 pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
     fn actions(then: &mut Value, ids: &BTreeMap<String, String>) {
@@ -1718,22 +1848,6 @@ pub fn rewrite_ids(stored: &Value, ids: &BTreeMap<String, String>) -> Value {
                 actions(then, ids);
             }
         }
-    }
-    if let Some(Value::Object(tables)) = stored.get_mut(crate::model::TABLES_FIELD) {
-        let underscored: Vec<(String, String)> = ids
-            .iter()
-            .map(|(from, to)| (from.replace('-', "_"), to.replace('-', "_")))
-            .collect();
-        *tables = std::mem::take(tables)
-            .into_iter()
-            .map(|(name, mut handle)| {
-                moved_json(&mut handle, ids);
-                let name = underscored
-                    .iter()
-                    .fold(name, |name, (from, to)| name.replace(from.as_str(), to));
-                (name, handle)
-            })
-            .collect();
     }
     stored
 }

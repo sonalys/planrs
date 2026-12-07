@@ -5,16 +5,28 @@
 // Set Value / Template / If-Else / Clear, Append, Plugin Call, arbitrary Rhai
 // lossless fallback, and persisted `ui` coordinates + Tidy.
 import { beforeAll, describe, expect, it } from 'vitest'
+import { writePageProperty } from '@/lib/api/pagePropertyWrites'
 import {
   analyzeAutomation,
+  automationColumnName,
+  declarePage,
   expressionPmFromXml,
   expressionXmlFromPm,
   initWasm,
+  parseSnapshot,
+  propertiesById,
   setPluginCatalog,
+  WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
-import type { AutomationReport, PageVariable } from './automations'
-import { scheduleFromTrigger } from './automations'
+import {
+  type AutomationHandle,
+  type AutomationReport,
+  automationLabels,
+  type PageVariable,
+  parseAutomationRuns,
+  scheduleFromTrigger,
+} from './automations'
 import {
   compileFlowToRules,
   compileHeaderToXml,
@@ -31,6 +43,7 @@ import {
   tidyFlowLayout,
   updateNode,
 } from './flowGraph'
+import { newRowId, newSectionId } from './ids'
 import {
   automationFromRulesDraft,
   type RulesDraft,
@@ -1227,5 +1240,193 @@ describe('flowCompile + flowDecompile round-trips with Rust WASM (FR-AUTO-231, F
     )
     const badReport = analyzeWithPageHandles(compileFlowToRules(incomplete))
     expect(badReport.problems.length).toBeGreaterThan(0)
+  })
+
+  // FR-AUTO-223, FR-AUTO-225, FR-AUTO-226, FR-AUTO-227, FR-AUTO-231:
+  // End-to-end live Stage 3 CRDT block table (`table` + `column` + `row` blocks
+  // in a real WasmCrdtDocument) compiled from a Flow Canvas `#Table.#Col.changed`
+  // + `#Table.#Amount.sum()` graph, analyzed with native `automationHandles()`,
+  // and executed automatically inside the Rust CRDT write on row cell edits.
+  it('runs a Stage 3 CRDT block table #Table.#Col.changed + #Table.#Amount.sum() flow natively in WasmCrdtDocument', () => {
+    const page = new WasmCrdtDocument()
+    const headingId = newSectionId()
+    const row1 = newRowId()
+    const row2 = newRowId()
+    const integer = (value: number) => ({ type: 'integer', value })
+
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Total', integer(0))
+    const totalId = must(
+      propertiesById(page).find((prop) => prop.name === 'Total')?.id,
+    )
+
+    page.setPageBlocks(
+      JSON.stringify([
+        { id: headingId, type: 'heading', level: 2, value: '<p>Expenses</p>' },
+        { id: TABLE_EXPENSES, type: 'table' },
+      ]),
+    )
+    page.addBlocks(
+      JSON.stringify([
+        {
+          block: {
+            id: COL_AMOUNT,
+            type: 'column',
+            name: 'Amount',
+            columnType: 'integer',
+          },
+          parent: TABLE_EXPENSES,
+        },
+        {
+          block: {
+            id: COL_CATEGORY,
+            type: 'column',
+            name: 'Category',
+            columnType: 'string',
+          },
+          parent: TABLE_EXPENSES,
+        },
+        {
+          block: {
+            id: row1,
+            type: 'row',
+            [COL_AMOUNT]: integer(40),
+            [COL_CATEGORY]: { type: 'string', value: 'Travel' },
+          },
+          parent: TABLE_EXPENSES,
+        },
+        {
+          block: {
+            id: row2,
+            type: 'row',
+            [COL_AMOUNT]: integer(15),
+            [COL_CATEGORY]: { type: 'string', value: 'Meals' },
+          },
+          parent: TABLE_EXPENSES,
+        },
+      ]),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    // Build DR-0076 FlowGraph: #Expenses.#Amount.changed -> #Expenses.#Amount.sum() -> set Total
+    let g = createEmptyFlowGraph('live-table-sum', 'rules')
+    g.name = 'Sum expenses'
+    g = updateNode(g, 'r0:trigger', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, block: TABLE_EXPENSES },
+                column: COL_AMOUNT,
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const agg = must(addNodeToLane(g, 0, 'column_aggregate'))
+    g = updateNode(agg.graph, agg.nodeId, (n) =>
+      n.kind === 'transform'
+        ? {
+            ...n,
+            config: {
+              kind: 'column_aggregate',
+              source: {
+                kind: 'page_value',
+                attrs: { doc: DOC, block: TABLE_EXPENSES },
+              },
+              column: COL_AMOUNT,
+              op: 'sum',
+            },
+          }
+        : n,
+    )
+    const set = must(addNodeToLane(g, 0, 'set'))
+    g = updateNode(set.graph, set.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: totalId },
+            value: {
+              kind: 'ref',
+              ref: { kind: 'transform_output', nodeId: agg.nodeId },
+            },
+          }
+        : n,
+    )
+
+    // 1. Canonical XML compilation + lossless Flow Canvas decompile round-trip.
+    const compiled = compileFlowToRules(g)
+    assertAllDraftXmlCanonical(compiled)
+    const rehydrated = decompileRulesToFlow(compiled)
+    expect(rehydrated.lanes[0].transformNodeIds).toHaveLength(1)
+    expect(compileFlowToRules(rehydrated)).toEqual(compiled)
+
+    // 2. Native Rust CRDT handle resolution + display labels + WASM analysis (zero sidecar).
+    const stored = automationFromRulesDraft(compiled)
+    const handles = JSON.parse(
+      page.automationHandles(JSON.stringify(stored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const tableHandle = handles[vBlock(TABLE_EXPENSES)]
+    const amountKey = automationColumnName(COL_AMOUNT)
+    expect(tableHandle).toMatchObject({
+      kind: 'list',
+      block: TABLE_EXPENSES,
+      in_page: true,
+      source: { kind: 'table' },
+    })
+    if (tableHandle?.kind === 'list') {
+      expect(tableHandle.fields[amountKey]).toMatchObject({
+        name: COL_AMOUNT,
+        type: 'integer',
+        typed: true,
+      })
+    }
+    const labels = automationLabels(handles)
+    expect(labels[amountKey]).toBe('Amount')
+    expect(Object.values(labels).join(' ')).not.toContain(COL_AMOUNT)
+    expect(Object.values(labels).join(' ')).not.toContain('v_col_')
+
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(stored),
+        DOC,
+        JSON.stringify(handles),
+        JSON.stringify(labels),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+    expect(report.analysis?.runs_offline).toBe(true)
+    expect(report.analysis?.needs_server).toBe(false)
+    expect(report.analysis?.watches).toContainEqual({
+      list: TABLE_EXPENSES,
+      property: COL_AMOUNT,
+    })
+
+    // 3. Save on the real CRDT page & verify editing Amount triggers native execution.
+    page.setAutomation('live-table-sum', JSON.stringify(stored))
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    page.setBlockFields(row1, JSON.stringify({ [COL_AMOUNT]: integer(85) }))
+    const runs = parseAutomationRuns(page.takeAutomationRuns())
+    expect(runs).toHaveLength(1)
+    expect(runs[0]).toMatchObject({
+      automation: 'live-table-sum',
+      result: 'rules',
+    })
+    expect(parseSnapshot(page).properties.Total).toEqual(integer(100))
+
+    // 4. Editing an unwatched column does not fire `#Table.#Amount.changed`.
+    page.setBlockFields(
+      row1,
+      JSON.stringify({ [COL_CATEGORY]: { type: 'string', value: 'Flights' } }),
+    )
+    expect(parseAutomationRuns(page.takeAutomationRuns())).toEqual([])
+    expect(parseSnapshot(page).properties.Total).toEqual(integer(100))
   })
 })

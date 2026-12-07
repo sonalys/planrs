@@ -24,6 +24,7 @@ import {
   actionExpectedType,
   addVariable,
   automationFromDraft,
+  automationLabels,
   changeKinds,
   describeRun,
   draftEnv,
@@ -1142,5 +1143,99 @@ describe('schedules', () => {
       scheduleNextRuns(JSON.stringify({ kind: 'schedule', at: '2001-01-01T00:00', time_zone: 'UTC' }), now, 3),
     ) as { next: number[] }
     expect(past.next).toEqual([])
+  })
+})
+
+describe('table block handles and display labels (FR-AUTO-223, FR-AUTO-225)', () => {
+  // FR-AUTO-225: automationLabels and locationLabels use column display names
+  // from source.fields (falling back to 'Column'), never raw column UUIDs.
+  it('maps v_col_ fields and table cells to display names, never column UUIDs', () => {
+    const tableId = '0190a000-0000-7000-8000-00000000b001'
+    const rowId = '0190a000-0000-7000-8000-00000000b002'
+    const colAmount = '0190a000-0000-7000-8000-00000000c001'
+    const colUnnamed = '0190a000-0000-7000-8000-00000000c002'
+    const amountKey = `v_col_${colAmount.replaceAll('-', '_')}`
+    const unnamedKey = `v_col_${colUnnamed.replaceAll('-', '_')}`
+
+    const tableHandle: AutomationHandle = {
+      kind: 'list',
+      block: tableId,
+      in_page: true,
+      fields: {
+        [amountKey]: { name: colAmount, type: 'integer', typed: true },
+        [unnamedKey]: { name: colUnnamed, type: 'string', typed: true },
+      },
+      source: {
+        kind: 'table',
+        label: 'Table: Budget',
+        block: tableId,
+        fields: { [amountKey]: 'Amount', [unnamedKey]: '' },
+        columns: { [amountKey]: colAmount, [unnamedKey]: colUnnamed },
+      },
+    }
+    const cellHandle: AutomationHandle = {
+      kind: 'property',
+      name: colUnnamed,
+      block: rowId,
+      type: 'string',
+      typed: true,
+      source: { kind: 'cell', label: '' },
+    }
+    const namedCellHandle: AutomationHandle = {
+      kind: 'property',
+      name: colAmount,
+      block: rowId,
+      type: 'integer',
+      typed: true,
+      source: { kind: 'cell', label: 'Budget › Row 1 › Amount' },
+    }
+
+    const labels = automationLabels({
+      v_table: tableHandle,
+      v_cell: cellHandle,
+      v_named_cell: namedCellHandle,
+    })
+    expect(labels.v_table).toBe('Table: Budget')
+    expect(labels[amountKey]).toBe('Amount')
+    expect(labels[unnamedKey]).toBe('Column')
+    expect(labels.v_cell).toBe('Column')
+    expect(labels.v_named_cell).toBe('Budget › Row 1 › Amount')
+    for (const label of Object.values(labels)) {
+      expect(label).not.toContain(colAmount)
+      expect(label).not.toContain(colUnnamed)
+      expect(label).not.toContain('v_col_')
+    }
+
+    expect(handleSlots(namedCellHandle)).toEqual([
+      {
+        field: null,
+        slot: {
+          name: colAmount,
+          document: undefined,
+          block: rowId,
+          type: 'integer',
+          item_type: undefined,
+          typed: true,
+        },
+      },
+    ])
+
+    const automation = {
+      name: 'Budget total',
+      enabled: true,
+      context: { v_table: tableHandle, v_cell: cellHandle },
+      when: [],
+      if: [],
+      // biome-ignore lint/suspicious/noThenProperty: stored THEN list (DR-0062).
+      then: [],
+    }
+    expect(usesOtherDocuments(automation)).toBe(false)
+    expect(
+      locationLabels(automation, [
+        { list: tableId, property: colAmount },
+        { list: tableId, property: colUnnamed },
+        { block: rowId, property: colUnnamed },
+      ]),
+    ).toEqual(['Table: Budget › Amount', 'Table: Budget › Column', 'Column'])
   })
 })

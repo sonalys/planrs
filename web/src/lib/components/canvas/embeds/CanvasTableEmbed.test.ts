@@ -1,39 +1,84 @@
 import { render, screen } from '@testing-library/svelte'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
+import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
-import { newColumnId, newDocumentId, newLocalRowId } from '@/lib/models/ids'
+import {
+  newColumnId,
+  newDocumentId,
+  newRowId,
+  newSectionId,
+} from '@/lib/models/ids'
 import CanvasTableEmbed from './CanvasTableEmbed.svelte'
 
 /*
- * Requirements: a table object is the page's table, edited in place by a
- * writer (FR-CANVAS-181), and read only for a viewer who cannot change it
- * or in a view of the canvas (FR-CANVAS-188).
+ * Requirements (DR-0060 stage 3): a table object is the page's table whose
+ * `column` and `row` blocks live inside the canvas in the page CRDT, edited in
+ * place by a writer (FR-CANVAS-181), and read only for a viewer who cannot
+ * change it or in a view of the canvas (FR-CANVAS-188, FR-CANVAS-221).
  */
 
+const OBJECT = newDocumentId()
+const CANVAS_ID = newSectionId()
+const COLUMN = newColumnId()
+const ROW = newRowId()
+
 vi.mock('@/lib/app/canvas.svelte', () => ({
-  canvasBlockObjects: () => [],
+  canvasBlockObjects: () => [
+    {
+      sectionId: CANVAS_ID,
+      objectId: OBJECT,
+      block: { type: 'table' },
+    },
+  ],
   saveCanvasBlock: async () => true,
   canvasDocumentIds: () => [],
   forgetCanvasState: () => {},
 }))
 
-const OBJECT = newDocumentId()
-const COLUMN = newColumnId()
+const { pageDocumentState, refreshSnapshot } = await import(
+  '@/lib/app/pageDocument.svelte'
+)
+const { pageSectionsState } = await import('@/lib/app/pageSections.svelte')
+const { routingState } = await import('@/lib/app/routing.svelte')
+
+let crdt: WasmCrdtDocument | null = null
+
+function seedCanvasTable(): void {
+  crdt?.free()
+  crdt = new WasmCrdtDocument()
+  crdt.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
+  crdt.insertPageBlock(
+    0,
+    JSON.stringify({
+      id: CANVAS_ID,
+      type: 'canvas',
+      canvas: { objects: [{ $ref: OBJECT }] },
+    }),
+  )
+  crdt.addBlocks(
+    JSON.stringify([
+      { block: { id: OBJECT, type: 'table' }, parent: CANVAS_ID },
+      {
+        block: { id: COLUMN, type: 'column', name: 'Name', columnType: 'string' },
+        parent: OBJECT,
+      },
+      { block: { id: ROW, type: 'row' }, parent: OBJECT },
+    ]),
+  )
+  routingState.selectedId = newDocumentId()
+  pageDocumentState.crdt = crdt
+  refreshSnapshot()
+  pageSectionsState.pageSections = pageDocumentState.snapshot.blocks ?? []
+}
 
 function context(
   overrides: Partial<CanvasEmbedContext> = {},
 ): CanvasEmbedContext {
   return {
-    sectionId: 'canvas',
+    sectionId: CANVAS_ID,
     objectId: OBJECT,
-    block: {
-      type: 'table',
-      table: {
-        columns: [{ id: COLUMN, name: 'Name', type: 'string' }],
-        rows: [{ $ref: newLocalRowId() }],
-        cells: {},
-      },
-    },
+    block: { type: 'table' },
     text: 'Tasks',
     canWrite: true,
     inView: false,
@@ -46,8 +91,17 @@ function context(
 }
 
 describe('table object', () => {
+  beforeAll(() => initWasm())
+
+  afterEach(() => {
+    crdt?.free()
+    crdt = null
+    pageDocumentState.crdt = null
+  })
+
   // FR-CANVAS-181
   it('offers a writer the table block controls, scoped to the object', () => {
+    seedCanvasTable()
     const { container } = render(CanvasTableEmbed, {
       props: { ctx: context() },
     })
@@ -64,6 +118,7 @@ describe('table object', () => {
 
   // FR-CANVAS-188
   it('shows a viewer who cannot change it the read-only table', () => {
+    seedCanvasTable()
     const { container } = render(CanvasTableEmbed, {
       props: { ctx: context({ canWrite: false, inView: true }) },
     })

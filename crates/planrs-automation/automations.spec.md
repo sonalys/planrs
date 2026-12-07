@@ -1,6 +1,6 @@
 # Document automations Specification
 
-Status: accepted (2026-12-04)
+Status: accepted (2026-12-07)
 
 Scope: automations a document holds: WHEN a trigger fires, IF every
 condition holds, THEN write. What an automation is and how it is stored,
@@ -506,6 +506,9 @@ to run is generated with a map of where each part came from, is
   *Its clause on an entry that points at a page is withdrawn with
   `FR-CHECK-091` (DR-0068), and its clause on one of a checklist of other
   documents with `FR-CHECK-089` (DR-0068).*
+  *Amended with DR-0060 stage 3 (`FR-AUTO-223`, `FR-AUTO-224`): a table's
+  columns and rows are blocks of the page, each cell a typed field of its
+  `row` block keyed by its `column` block's id.*
 - **FR-AUTO-041** The system shall read and write a value where it is
   stored: a property of the page, and an entry of a checklist of the page
   (its tick, label, and indent, fields of the entry's block), in the page,
@@ -514,12 +517,19 @@ to run is generated with a map of where each part came from, is
   other document written by an update of its own.
   *Its clause on the tick and label of an entry that points at a page is
   withdrawn with `FR-CHECK-091` (DR-0068).*
+  *Amended with DR-0060 stage 3 (`FR-AUTO-223`, `FR-AUTO-224`): a table's
+  cells are fields of its `row` blocks inside the page and are read and
+  written inside the page's own update.*
 - **FR-AUTO-042** When an automation with a schedule uses a value of
   another document (a table's cell or row), the system shall refuse it: a schedule uses the page's own values, its
   properties and its blocks' fields, a checklist of the page whole
   included (DR-0066).
   *Its clause on a list of other documents is withdrawn with
   `FR-CHECK-089` (DR-0068).*
+  *Amended with DR-0060 stage 3 (`FR-AUTO-223`): an own-page table's columns,
+  rows, and cells are blocks and fields of the page itself, so a scheduled
+  automation may read and write them on the server; only values of another
+  document are refused.*
   *On acceptance of DR-0071's package T3, said of a rule with a schedule;
   of T3b, of a formula the server runs (`FR-AUTO-184`, `FR-AUTO-185`).*
 - **FR-AUTO-043** The system shall keep with an automation what the editor
@@ -539,6 +549,9 @@ to run is generated with a map of where each part came from, is
   *Its clause on a checklist one of whose entries points at a page is
   withdrawn with `FR-CHECK-091` (DR-0068), and its clause on a list of
   other documents with `FR-CHECK-089` (DR-0068).*
+  *Amended with DR-0060 stage 3 (`FR-AUTO-223`): an automation that uses only
+  the page's own properties, checklists, and tables runs inside the change
+  (`FR-AUTO-010`, `FR-AUTO-014`).*
   *On acceptance of DR-0071's package T2 (`FR-AUTO-155`, `FR-AUTO-158`,
   `FR-AUTO-199`), only a change of a value of the automation's own page
   starts a run, values of other documents being read and written beside
@@ -737,6 +750,9 @@ to run is generated with a map of where each part came from, is
   addition to such a field is refused when the automation is saved. The
   document itself accepts any kind in a field (`FR-COLLAB-038`, DR-0067):
   this check belongs to the automation alone.
+  *Amended with DR-0060 stage 3 (`FR-AUTO-224`): applies as written to bare
+  checklist entry fields; a table `row` block's typed cell fields accept
+  clearing (`()`) and list appending (`+=` / Add to list).*
 - **FR-AUTO-085** The system shall fire a "changed" trigger on a value of
   the page's blocks when what it reads is different after the change: a
   checklist of the page whole when a field of an entry it holds changes,
@@ -788,12 +804,20 @@ to run is generated with a map of where each part came from, is
   other than an entry inside such a checklist (a view, a block of another
   type, or one the page no longer shows), the run shall fail, writing
   nothing, and say why (DR-0066).
+  *Extended with DR-0060 stage 3 (`FR-AUTO-223`, `FR-AUTO-224`): equally
+  accepts a shown `table` block as a list of its shown `row` blocks (ignoring
+  `column` blocks as list members) and a shown `row` inside a shown `table`
+  whose field names a shown `column` of that same table, refusing anything
+  else.*
 - **FR-AUTO-091** When a run reads a field a block's type declares (a
   field of a block, or the value of a list's member) and the field holds a
   value of another type, the system shall read it as not there
   (`FR-AUTO-046`: false for a tick, nothing otherwise), so one malformed
   member never fails a run over its list; a block inside a checklist that
   is no entry shall be no member of the list (DR-0067).
+  *Extended with DR-0060 stage 3 (`FR-AUTO-223`): a block inside a `table`
+  that is no `row` (`column` or foreign block) is no member of the table's
+  row list.*
 - **FR-AUTO-092** The system shall tell the members a list gained and lost
   in a time bounded by the list's size, and when a list holds more than
   1,000 members, a trigger on it shall fail with the run's reason without
@@ -1616,6 +1640,59 @@ then they stand as written.
   character XML 1.0 forbids into an expression field, the system shall
   refuse the paste, say why, and change nothing.
 
+### Tables as page blocks, column triggers, and column projection (DR-0060 stage 3)
+
+- **FR-AUTO-223** (DR-0060 stage 3, DR-0066) When an automation names a table,
+  a row, or a cell of its own page, the system shall resolve the table's
+  columns and rows directly from the page's own blocks without storing a
+  separate table map (ignoring `column` blocks as rows and never resolving
+  another page's table blocks), run change-triggered automations that use only
+  the page's own properties, checklists, and tables inside the change
+  (`FR-AUTO-010`, `FR-AUTO-014`), and accept own-page tables in scheduled
+  automations (`FR-AUTO-042`).
+  *Previously stored automations carrying a `tables` map remain readable, with
+  that map ignored once resolved from the page's blocks.*
+- **FR-AUTO-224** (DR-0060 stage 3, DR-0066) When an automation reads or
+  writes a cell of a table's `row` block, the system shall read and store the
+  cell's typed property value (`FR-AUTO-041`), accept clearing a cell by
+  writing nothing (`()`), accept appending items to a list-typed cell, and
+  fail the run with nothing written if the target block is not a shown `row`
+  inside a shown `table` or the target field does not name a shown `column` of
+  that row's table (`FR-AUTO-090`); checklist entry fields shall remain bare
+  and non-nullable (`FR-AUTO-084`).
+- **FR-AUTO-225** (DR-0060 stage 3, DR-0071) When a change adds, removes, or
+  edits rows of an own-page table, the system shall fire `.added` and
+  `.removed` events on that table (ignoring column reorders and row reorders),
+  provide `added(#Table)`, `removed(#Table)`, `edited(#Table)`, and
+  `old(row.<column>)` during the run (`FR-AUTO-160`, `FR-AUTO-164`,
+  `FR-AUTO-165`, `FR-AUTO-167`), and identify rows by their 1-based place
+  (`Row N`) and columns by their current display name rather than by column id
+  (`FR-AUTO-054`).
+- **FR-AUTO-226** (DR-0060 stage 3, DR-0071) When a rule header watches a
+  table column (`#Table.<Column>.changed`), the system shall fire the rule
+  whenever any row's cell in that column changes or a row holding a non-null
+  cell in that column is added or removed, ignore changes to other columns and
+  column reorders (`FR-AUTO-161`), and offer `.changed` on dot-completion
+  immediately after `#Table.<Column>.` in a rule header.
+- **FR-AUTO-227** (DR-0060 stage 3, DR-0071) When an expression reads a column
+  or field directly on a list of records (such as `#Table.<Column>`,
+  `#Table.filter(…).<Column>`, `added(#Table).<Column>`, `old(#Table).<Column>`,
+  or `#Tasks.checked`), the system shall type the projection as a list of that
+  field's type (`[]<type>`), project each record's value in order (yielding
+  nothing for missing cells and counting one engine operation per item,
+  `FR-AUTO-074`), support all list and aggregation operations (`sum`, `avg`,
+  `median`, `percentile`, `min`, `max`, `count`, `unique`, `join`, and the
+  rest of `FR-AUTO-101`–`106`, `FR-AUTO-139`–`141`, skipping missing cells and
+  returning the type's zero for `sum` on an empty list per `FR-AUTO-102`), and
+  map any checker or runtime error back to the exact written expression span
+  (`FR-AUTO-210`).
+- **FR-AUTO-228** (DR-0060 stage 3, DR-0071) When a formula reads a projected
+  column or field on a list of records (including through `filter` or chained
+  aggregations such as `#Table.<Column>.sum()`), the system shall watch that
+  list's entries and that field automatically (`FR-AUTO-183`), and
+  dot-completion in expressions shall offer a table's columns after `#Table.`
+  and type-matched list and aggregation operations after `#Table.<Column>.`.
+
 ### Visual automation flow canvas (DR-0076)
 
 - **FR-AUTO-229** (DR-0076) When a member opens a shape-2 automation (or
@@ -1735,9 +1812,8 @@ by their installation's alias.
 
 ## Out of scope
 
-- Adding rows to a table and entries to a checklist (an action), a
-  variable for "the row that changed", and a table's rows as blocks of the
-  page (DR-0060 stage 3; until then a row is a document of its own).
+- Adding rows to a table and entries to a checklist (an action), and a
+  variable for "the row that changed".
 - Running an automation that uses other documents on a device that does
   not have its page open, online-only actions other than plugin calls
   on a schedule (`FR-AUTO-130`–`FR-AUTO-138`; web requests,
@@ -2839,6 +2915,24 @@ by their installation's alias.
   `src/main.rs`; `a_panicking_run_leaves_the_others_of_the_tick` (recorded
   as failed, the others still run) and `a_stopped_scheduler_ends` in
   `src/controller/automations_tests.rs`.
+- `FR-AUTO-223`–`FR-AUTO-228` (DR-0060 stage 3) — Stage A Rust evidence:
+  - `FR-AUTO-223`: `native_table_automations_resolve_run_in_write_and_on_schedule` in `src/crdt.rs`; `a_tables_values_resolve_natively_and_legacy_tables_field_is_tolerated` and `a_copy_names_the_copy_and_its_rows` in `crates/planrs-automation/src/lib.rs` (plus updated `FR-AUTO-042` schedule refusal message).
+  - `FR-AUTO-224`: `table_row_cells_read_write_clear_append_typed_and_validate_table_membership` in `src/crdt.rs`; `table_cell_value_wrapping_clearing_and_list_appending` in `crates/planrs-automation/src/lib.rs`.
+  - `FR-AUTO-225`: `table_added_removed_and_row_labels_never_leak_column_uuids` in `src/crdt.rs`; PoC `8`, `8-all`, and `R11-allowed` in `the_worked_examples_come_to_what_the_design_says` and `R8` in `the_proof_of_concepts_refusals_are_refused` in `crates/planrs-automation/src/lib.rs`.
+  - `FR-AUTO-226`: `table_column_changed_trigger_fires_only_for_its_column` in `src/crdt.rs`; `header_dot_completion_offers_columns_and_column_changed` in `src/expression.rs`.
+  - `FR-AUTO-227`: `column_projection_rewrites_evaluates_all_aggregations_and_maps_spans` in `crates/planrs-automation/src/dsl/service/check.rs` (also covering `FR-AUTO-074` `__column` operation charging); `hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_growth` in `src/crdt.rs`.
+  - `FR-AUTO-228`: `column_projections_watch_entries_and_projected_fields` in `crates/planrs-automation/src/dsl/service/reads.rs`; `formula_watching_column_projections_and_aggregations` in `crates/planrs-automation/src/lib.rs`; `expression_dot_completion_offers_table_columns_and_type_matched_aggregations` in `src/expression.rs`.
+  - Stage B web evidence:
+    - `web/src/lib/models/automations.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`): `maps v_col_ fields and table cells to display names, never column UUIDs`.
+    - `web/src/lib/app/automationValues.svelte.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`, `FR-AUTO-228`, `FR-TABLE-106`): `offers a row whole above its cells, and what lies inside a cell`, `offers a 0-row table with columns whole and exposes its columns to ExpressionValues`, `ignores legacy block.table when inside holds no column blocks`.
+    - `web/src/lib/app/automationHandles.svelte.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`): `resolves own-page table handles with table kind and column display labels, never UUIDs`.
+    - `web/src/lib/app/automationRunner.test.ts` (`FR-AUTO-223`–`227`): `runs an own-page table rule natively inside the write without invoking the device runner`, `runs a cross-page rule combining an own-page table with another page on the device`, `fails a device run whose table list became a view or whose row is misnamed, saying why`.
+    - `web/src/lib/components/automations/expressionValues.test.ts` (`FR-AUTO-227`): `returns the block id for lists of rows/entries and filtered chains`, `returns null for column/field projections, map(), and single-row values` (`forEachListBlock` wired into `flow/AutomationFlowEditor.svelte`).
+    - `web/src/lib/components/automations/expressionDocumentEditor.test.ts` (`FR-AUTO-226`, `FR-AUTO-228`): `accepts column dot-completion into a column chip and undoes it`.
+    - `web/src/lib/components/automations/ExpressionDocumentField.test.ts` (`FR-AUTO-226`–`228`): `completes #Table. columns into column chips and offers .changed in a rule header`, `offers column projections and type-matched aggregations after #Table.#Col. in expressions`.
+    - `web/src/lib/components/automations/AutomationsPage.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`, `FR-AUTO-226`): `lists an own-page table rule using table and column display names`; `ValueTreePicker.browser.test.ts` previews `column`/`row` table blocks from `inside` through `loadTablePreview`.
+    - `web/src/lib/models/flowRoundTrip.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`, `FR-AUTO-226`, `FR-AUTO-227`, `FR-AUTO-231`): `runs a Stage 3 CRDT block table #Table.#Col.changed + #Table.#Amount.sum() flow natively in WasmCrdtDocument`.
+    - `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts` (`FR-AUTO-227`): `does not expose row item fields for a For-Each over a scalar column projection`.
 - Running app (2026-12-03): a property changed on the page runs its
   automation in the same update, the notice says what it changed, and a
   second session shows the change and its effect; a one-minute schedule
@@ -2953,6 +3047,20 @@ by their installation's alias.
   change; a member is told by where its values are, so a reorder keeps it.
   A run's `Write` names a block's field by `block` and stores its bare
   value (`values::field_value`).
+- Own-page tables, column triggers, and column projection (DR-0060 stage 3,
+  `FR-AUTO-223`–`228`): `Automation::location_label` (`model.rs`, used by
+  `analysis.rs` and `run.rs`) resolves column display names from
+  `source.fields` so overlap errors and runtime failures never leak raw column
+  UUIDs. Both header (`complete_header_document`) and expression
+  (`complete_document_with`/`complete_rule_document_with`) dot-completions
+  offer table columns by display label with `kind: "field"`, `from` at the
+  `.` before the typed query, `to` at the caret, and `insert: ".v_col_<id>"`
+  so `importExpressionText` lifts the completion cleanly into a `.` followed
+  by a `column` node. `Checker::field` types `List<Record>.<field>` as
+  `[]<field_type>`, `rewrite_in` rewrites only the `.<field>` suffix to
+  `.__column("<field>")` without overlapping surrounding rewrites, and
+  `lists::__column` charges one op per item (`FR-AUTO-074`) while yielding
+  `()` for missing cells.
 
 - Values in place (DR-0070), until package 2 derives an automation's
   values from its chips: `scan` (`src/dsl/service/scan.rs`) finds the

@@ -16,7 +16,7 @@ import type { ChecklistItemState } from '@/lib/models/checklist'
 import {
   documentId,
   newDocumentId,
-  newLocalRowId,
+  newRowId,
   newSectionId,
   tryColumnId,
   type ColumnId,
@@ -134,22 +134,23 @@ function setup(): HTMLElement {
       {
         id: table,
         type: 'table',
-        table: {
-          columns: [
-            {
-              id: tryColumnId('0190a000-0000-7000-8000-0000000000e2') as ColumnId,
-              name: 'Title',
-              type: 'string',
-            },
-          ],
-          rows: [{ $ref: newLocalRowId() }],
-          cells: {},
-        },
       },
       { id: canvas, type: 'canvas', canvas: { objects: [] } },
       text('<p>After</p>'),
     ],
     lists: { [checklist]: entries(['first entry', 'second entry']) },
+    tableConfigs: {
+      [table]: {
+        columns: [
+          {
+            id: tryColumnId('0190a000-0000-7000-8000-0000000000e2') as ColumnId,
+            name: 'Title',
+            type: 'string',
+          },
+        ],
+        rows: [{ id: newRowId(), cells: {} }],
+      },
+    },
     onBlocks: (next: PageSectionEntry[]) => {
       blocks = next
     },

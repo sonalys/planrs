@@ -42,18 +42,6 @@ pub struct Automation {
     /// `conditions` and `then` are empty.
     #[serde(skip)]
     pub rules: Vec<Rule>,
-    /// A table's values, by their generated names, as the device resolved
-    /// them when it saved the automation (stored as [`TABLES_FIELD`]):
-    /// until DR-0060 stage 3 a table's rows are documents of their own,
-    /// and only the device knows which holds each cell. Never authored,
-    /// rewritten on every save, and read only for a table's nodes.
-    #[serde(skip)]
-    pub tables: BTreeMap<String, Handle>,
-    /// The generated names of a table's values its rules name that
-    /// [`Self::tables`] holds no handle for: the automation is saved again
-    /// to run (`crate::resolve`).
-    #[serde(skip)]
-    pub unresolved_tables: std::collections::BTreeSet<String>,
     /// The id of its page, for one stored with rules once resolved
     /// (`crate::resolve`): a header names its values only (`FR-AUTO-155`).
     #[serde(skip)]
@@ -79,10 +67,6 @@ const fn enabled() -> bool {
 
 /// The key of stored shape 2 that holds the rules.
 pub const RULES_FIELD: &str = "rules";
-
-/// The key of stored shape 2 that holds the handles the device resolved
-/// for a table's values ([`Automation::tables`]).
-pub const TABLES_FIELD: &str = "tables";
 
 /// The key of stored shape 2 that holds optional visual canvas layout
 /// metadata ([`Automation::ui`], DR-0076).
@@ -137,7 +121,6 @@ pub struct FlowUi {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub nodes: BTreeMap<String, NodePosition>,
 }
-
 /// One rule of an automation stored with rules (DR-0071 decision 1):
 /// WHEN its header names a change or a firing, IF every condition holds,
 /// THEN every action runs. Each expression is a document (DR-0074).
@@ -196,8 +179,10 @@ struct StoredRules {
     #[serde(default = "enabled")]
     enabled: bool,
     rules: Vec<StoredRule>,
-    #[serde(default)]
-    tables: BTreeMap<String, Handle>,
+    /// Legacy sidecar stored before DR-0060 stage 3: tolerated and ignored so
+    /// previously stored automations still parse cleanly (`FR-AUTO-223`).
+    #[serde(default, rename = "tables")]
+    _tables: Option<serde_json::Value>,
     #[serde(default)]
     ui: Option<FlowUi>,
 }
@@ -410,8 +395,6 @@ pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread
         conditions: Vec::new(),
         then: Vec::new(),
         rules,
-        tables: stored.tables,
-        unresolved_tables: std::collections::BTreeSet::new(),
         page: String::new(),
         other_page_values: BTreeMap::new(),
         ui,
@@ -442,6 +425,34 @@ pub enum ValueType {
     Color,
 }
 
+impl ValueType {
+    /// The property type name stored in `{ "type": … }` (`FR-PROP`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Url => "url",
+            Self::Reference => "reference",
+            Self::User => "user",
+            Self::Integer => "integer",
+            Self::Float => "float",
+            Self::Boolean => "boolean",
+            Self::Date => "date",
+            Self::List => "list",
+            Self::Dict => "dict",
+            Self::Coordinates => "coordinates",
+            Self::Color => "color",
+        }
+    }
+}
+
+/// The bare fields a checklist entry block declares (DR-0060 stage 2, DR-0066):
+/// stored as bare scalars, never removed by `()` and never added to. Every
+/// other block field (a table row's cell, DR-0060 stage 3) holds a typed
+/// property object (`{ "type": …, "value": …, "item_type"?: … }`), may be
+/// cleared by `()`, and may be appended to when list-typed (`FR-AUTO-224`).
+pub const ENTRY_FIELDS: [&str; 3] = ["checked", "label", "indent"];
+
 /// One stored value: a property of a document, or a field of a block of
 /// the automation's own document, and its type when the editor knew it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -470,6 +481,12 @@ pub struct Slot {
     /// `email` entry. None for the property itself.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub path: Vec<String>,
+    /// Whether this block field stores a typed property object (a table row's
+    /// cell, DR-0060 stage 3, `FR-AUTO-224`) rather than a bare checklist
+    /// entry field, so a column whose id collides with `ENTRY_FIELDS` under
+    /// DR-0067 is still treated as a typed cell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub typed: bool,
 }
 
 impl Slot {
@@ -500,6 +517,20 @@ impl Slot {
         self.block.is_some()
     }
 
+    /// Whether it is a bare declared field of a checklist entry (`checked`,
+    /// `label`, `indent`), stored bare and never cleared by `()` or added to.
+    #[must_use]
+    pub fn is_entry_field(&self) -> bool {
+        self.is_block_field() && !self.typed && ENTRY_FIELDS.contains(&self.name.trim())
+    }
+
+    /// Whether it is a typed cell field of a table row block (DR-0060 stage 3,
+    /// `FR-AUTO-224`).
+    #[must_use]
+    pub fn is_typed_cell(&self) -> bool {
+        self.is_block_field() && (self.typed || !ENTRY_FIELDS.contains(&self.name.trim()))
+    }
+
     /// The type an expression reads it as.
     #[must_use]
     pub fn ty(&self) -> Type {
@@ -527,6 +558,8 @@ pub enum Handle {
         item_type: Option<ValueType>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         path: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        typed: bool,
         /// What the editor picked it as, for the editor alone: nothing that
         /// checks or runs an automation reads it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -656,6 +689,97 @@ impl Location {
     }
 }
 
+impl Automation {
+    /// How a writer reads `location`: resolves table column UUIDs to their
+    /// display label from `self.context` (`source.label` / `source.fields`),
+    /// falling back to `"Column"` for unnamed columns so error messages never
+    /// leak raw column IDs (`FR-AUTO-225`).
+    #[must_use]
+    pub fn location_label(&self, location: &Location) -> String {
+        let with_path = |head: &str| {
+            std::iter::once(head)
+                .chain(location.path.iter().map(String::as_str))
+                .collect::<Vec<_>>()
+                .join(" › ")
+        };
+        if location.block.is_some() || location.list.is_some() {
+            for handle in self.context.values() {
+                match handle {
+                    Handle::Property {
+                        document,
+                        block,
+                        name,
+                        typed,
+                        ..
+                    } if *document == location.document
+                        && *block == location.block
+                        && *name == location.property =>
+                    {
+                        if let Some(label) = handle.label().filter(|label| !label.is_empty()) {
+                            return with_path(label);
+                        }
+                        if *typed || handle.source_kind() == Some("cell") {
+                            return with_path("Column");
+                        }
+                    }
+                    Handle::Object { fields, source, .. } => {
+                        if let Some((field_key, slot)) = fields.iter().find(|(_, slot)| {
+                            slot.block == location.block && slot.name == location.property
+                        }) {
+                            if let Some(label) = source
+                                .as_ref()
+                                .and_then(|s| s.get("fields"))
+                                .and_then(|f| f.get(field_key))
+                                .and_then(serde_json::Value::as_str)
+                                .filter(|label| !label.is_empty())
+                            {
+                                return with_path(label);
+                            }
+                            if slot.typed
+                                || handle.source_kind() == Some("row")
+                                || field_key.starts_with("v_col_")
+                            {
+                                return with_path("Column");
+                            }
+                        }
+                    }
+                    Handle::List {
+                        block,
+                        fields,
+                        source,
+                        ..
+                    } if location.list.as_deref() == Some(block.trim())
+                        || location.block.is_some() =>
+                    {
+                        if let Some((field_key, slot)) = fields
+                            .iter()
+                            .find(|(_, slot)| slot.name == location.property)
+                        {
+                            if let Some(label) = source
+                                .as_ref()
+                                .and_then(|s| s.get("fields"))
+                                .and_then(|f| f.get(field_key))
+                                .and_then(serde_json::Value::as_str)
+                                .filter(|label| !label.is_empty())
+                            {
+                                return with_path(label);
+                            }
+                            if slot.typed
+                                || handle.source_kind() == Some("table")
+                                || field_key.starts_with("v_col_")
+                            {
+                                return with_path("Column");
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        location.label()
+    }
+}
+
 impl Handle {
     /// Every value the handle holds: one for a property, one a field for
     /// an object (with the field's name).
@@ -669,6 +793,7 @@ impl Handle {
                 value_type,
                 item_type,
                 path,
+                typed,
                 ..
             } => vec![(
                 None,
@@ -679,6 +804,7 @@ impl Handle {
                     value_type: *value_type,
                     item_type: *item_type,
                     path: path.clone(),
+                    typed: *typed,
                 },
             )],
             Self::Object { fields, .. } => fields
@@ -728,6 +854,16 @@ impl Handle {
         | Self::Object { source, .. }
         | Self::List { source, .. }) = self;
         source.as_ref()?.get("label")?.as_str()
+    }
+
+    /// What kind of value the handle came from (`"table"`, `"row"`, `"cell"`,
+    /// `"checklist"`, etc.), when `source` says.
+    #[must_use]
+    pub fn source_kind(&self) -> Option<&str> {
+        let (Self::Property { source, .. }
+        | Self::Object { source, .. }
+        | Self::List { source, .. }) = self;
+        source.as_ref()?.get("kind")?.as_str()
     }
 
     /// Where a field of a list is in each of its members: its property or

@@ -25,14 +25,15 @@ pub use analysis::{
 pub use engine::{MAX_OPERATIONS, MAX_RUN_OPERATIONS};
 pub use listing::{listing, listing_with};
 pub use model::{
-    Action, Automation, BLOCK_KEYS, FlowUi, Handle, Location, MAX_MEMBERS, MAX_UI_COORD,
-    MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES, MIN_UI_COORD, Members, NodePosition, Part, RULES_FIELD,
-    Rule, RuleAction, Slot, TABLES_FIELD, Target, Trigger, UI_FIELD, Unread, ValueType, has_rules,
+    Action, Automation, BLOCK_KEYS, ENTRY_FIELDS, FlowUi, Handle, Location, MAX_MEMBERS,
+    MAX_UI_COORD, MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES, MIN_UI_COORD, Members, NodePosition, Part,
+    RULES_FIELD, Rule, RuleAction, Slot, Target, Trigger, UI_FIELD, Unread, ValueType, has_rules,
     split_path,
 };
 pub use rules::{
-    Lookup, MAX_RULES, checklist_handle, entry_field_handle, entry_handle, labels_of, parse_with,
-    property_handle, resolve, rewrite_ids, rule_values,
+    Lookup, MAX_RULES, TableColumn, checklist_handle, entry_field_handle, entry_handle, labels_of,
+    parse_with, property_handle, resolve, rewrite_ids, rule_values, table_cell_handle,
+    table_handle, table_row_handle,
 };
 pub use run::{
     Answers, Failure, Fired, Outcome, Round, RuleRun, Write, fired, fired_in, fired_with, run,
@@ -1046,6 +1047,7 @@ mod tests {
             value_type: Some(value_type),
             item_type: None,
             path: Vec::new(),
+            typed: false,
         };
         Members::from([(
             "tasks".to_owned(),
@@ -1186,6 +1188,7 @@ mod tests {
             value_type: Some(value_type),
             item_type: None,
             path: Vec::new(),
+            typed: false,
         };
         let members = Members::from([(
             "tasks".to_owned(),
@@ -2243,6 +2246,7 @@ mod tests {
             value_type: Some(value_type),
             item_type: None,
             path: Vec::new(),
+            typed: false,
         };
         Members::from([(
             list.to_owned(),
@@ -3467,7 +3471,39 @@ mod rules_tests {
                 json!({ "type": "dict", "value": { "owner": "Ada" } }),
             ),
             ValueAt::Block { block } if block == TASKS => Lookup::Found(checklist_handle(TASKS)),
-            ValueAt::Block { block } if block == TABLE => Lookup::Table,
+            ValueAt::Block { block } if block == TABLE => Lookup::Found(table_handle(
+                TABLE,
+                &[TableColumn {
+                    id: COLUMN.to_owned(),
+                    name: "Points".to_owned(),
+                    value_type: ValueType::Integer,
+                    item_type: None,
+                }],
+            )),
+            ValueAt::Row { block, row } if block == TABLE && row == ROW => {
+                Lookup::Found(table_row_handle(
+                    ROW,
+                    &[TableColumn {
+                        id: COLUMN.to_owned(),
+                        name: "Points".to_owned(),
+                        value_type: ValueType::Integer,
+                        item_type: None,
+                    }],
+                ))
+            }
+            ValueAt::Cell { block, row, column }
+                if block == TABLE && row == ROW && column == COLUMN =>
+            {
+                Lookup::Found(table_cell_handle(
+                    ROW,
+                    &TableColumn {
+                        id: COLUMN.to_owned(),
+                        name: "Points".to_owned(),
+                        value_type: ValueType::Integer,
+                        item_type: None,
+                    },
+                ))
+            }
             _ => Lookup::Gone,
         }
     }
@@ -3504,25 +3540,35 @@ mod rules_tests {
         assert_eq!(automation.context[&tasks], checklist_handle(TASKS));
         assert_eq!(automation.when, [Trigger::Changed { handle: tasks }]);
         assert_eq!(automation.rules[0].triggers, [0]);
-        assert!(automation.unresolved_tables.is_empty());
     }
 
-    // FR-AUTO-218: a table's values come from the handles the device stored.
+    // FR-AUTO-218, FR-AUTO-223: a table's values resolve natively through
+    // `lookup`, and any legacy stored `tables` sidecar is tolerated and ignored.
     #[test]
-    fn a_tables_values_come_from_the_stored_handles_or_ask_for_a_save() {
+    fn a_tables_values_resolve_natively_and_legacy_tables_field_is_tolerated() {
         let cell =
             format!("<value block=\"{TABLE}\" column=\"{COLUMN}\" doc=\"{DOC}\" row=\"{ROW}\"/>");
         let mut stored = close_when_done();
         stored["rules"][0]["if"] = json!([document(&format!("{cell} == 1"))]);
-        let unsaved = parse_with(&stored, DOC, &lookup).unwrap();
         let cell_name = name_of(&cell);
-        assert!(!unsaved.context.contains_key(&cell_name));
-        assert_eq!(unsaved.unresolved_tables, [cell_name.clone()].into());
-        let handle = property_handle("Points", Some(ROW), &json!({ "type": "integer" }));
-        stored[TABLES_FIELD] = json!({ cell_name.clone(): handle });
-        let saved = parse_with(&stored, DOC, &lookup).unwrap();
-        assert_eq!(saved.context[&cell_name], handle);
-        assert!(saved.unresolved_tables.is_empty());
+        let expected_handle = table_cell_handle(
+            ROW,
+            &TableColumn {
+                id: COLUMN.to_owned(),
+                name: "Points".to_owned(),
+                value_type: ValueType::Integer,
+                item_type: None,
+            },
+        );
+        let native = parse_with(&stored, DOC, &lookup).unwrap();
+        assert_eq!(native.context[&cell_name], expected_handle);
+        // Legacy stored `tables` sidecar is tolerated without error and ignored
+        // in favor of native resolution.
+        stored["tables"] = json!({
+            cell_name.clone(): property_handle("Stale", Some(ROW), &json!({ "type": "string" }))
+        });
+        let with_legacy = parse_with(&stored, DOC, &lookup).unwrap();
+        assert_eq!(with_legacy.context[&cell_name], expected_handle);
     }
 
     // FR-AUTO-183, FR-AUTO-205: a formula watches what it reads, less what
@@ -3814,29 +3860,24 @@ mod rules_tests {
         stored["rules"][0]["if"] = json!([document(&format!(
             "{cell} == 1 &amp;&amp; <value doc=\"{OTHER}\" property=\"{STATUS}\"/> != 2"
         ))]);
-        let handle = property_handle("Points", Some(ROW), &json!({ "type": "integer" }));
-        stored[TABLES_FIELD] = json!({ name_of(&cell): handle });
         let ids = BTreeMap::from([
             (DOC.to_owned(), COPY.to_owned()),
             (ROW.to_owned(), ROW_COPY.to_owned()),
         ]);
         let copied = rewrite_ids(&stored, &ids);
         let automation = parse(&copied).unwrap();
-        let pages: std::collections::BTreeSet<String> = rule_values(&automation)
-            .into_iter()
-            .map(|value| value.doc)
-            .collect();
+        let values = rule_values(&automation);
+        let pages: std::collections::BTreeSet<String> =
+            values.iter().map(|value| value.doc.clone()).collect();
         assert_eq!(pages, [COPY.to_owned(), OTHER.to_owned()].into());
-        let moved_cell = cell.replace(DOC, COPY).replace(ROW, ROW_COPY);
-        let moved = automation.tables.get(&name_of(&moved_cell)).cloned();
-        assert_eq!(
-            moved,
-            Some(property_handle(
-                "Points",
-                Some(ROW_COPY),
-                &json!({ "type": "integer" })
-            ))
-        );
+        assert!(values.iter().any(|value| {
+            value.doc == COPY
+                && matches!(
+                    &value.at,
+                    planrs_richtext::expression::ValueAt::Cell { block, row, column }
+                        if block == TABLE && row == ROW_COPY && column == COLUMN
+                )
+        }));
         assert_eq!(
             copied["rules"][0]["then"][0]["target"]["value"]["doc"],
             json!(COPY)
@@ -4020,9 +4061,29 @@ mod worked_examples {
 
     const DOC: &str = "0190a000-0000-7000-8000-00000000d0c1";
     const TASKS: &str = "0190a000-0000-7000-8000-0000000b10c1";
+    const RELEASES: &str = "0190a000-0000-7000-8000-0000000b10c2";
+    const COL_STATUS: &str = "0190a000-0000-7000-8000-00000000c001";
+    const COL_TAGS: &str = "0190a000-0000-7000-8000-00000000c002";
     const OTHER_PAGE: &str = "0190a000-0000-7000-8000-00000000d0c2";
     /// 2026-12-03 12:00 UTC.
     const NOON: i64 = 1_796_299_200_000;
+
+    fn release_columns() -> Vec<TableColumn> {
+        vec![
+            TableColumn {
+                id: COL_STATUS.to_owned(),
+                name: "Status".to_owned(),
+                value_type: ValueType::String,
+                item_type: None,
+            },
+            TableColumn {
+                id: COL_TAGS.to_owned(),
+                name: "Tags".to_owned(),
+                value_type: ValueType::List,
+                item_type: Some(ValueType::String),
+            },
+        ]
+    }
 
     /// The page's properties: name, id, type.
     const PROPERTIES: [(&str, &str, &str); 8] = [
@@ -4045,6 +4106,9 @@ mod worked_examples {
         if name == "Tasks" {
             return format!("<value block=\"{TASKS}\" doc=\"{DOC}\"{of}/>");
         }
+        if name == "Releases" {
+            return format!("<value block=\"{RELEASES}\" doc=\"{DOC}\"{of}/>");
+        }
         let (_, id, _) = PROPERTIES
             .iter()
             .find(|(named, ..)| *named == name)
@@ -4053,7 +4117,8 @@ mod worked_examples {
     }
 
     /// A document of `text`, each `#Name` a value's node, `old(#Name)` (and
-    /// `added`, `removed`, `edited`) its change's.
+    /// `added`, `removed`, `edited`) its change's, and `.#ColStatus` /
+    /// `.#ColTags` column chips.
     fn doc(text: &str) -> String {
         let mut xml = text
             .replace('&', "&amp;")
@@ -4068,7 +4133,10 @@ mod worked_examples {
                 PROPERTIES[0].1
             ),
         );
-        for name in ["Tasks"]
+        xml = xml
+            .replace(".#ColStatus", &format!(".<column id=\"{COL_STATUS}\"/>"))
+            .replace(".#ColTags", &format!(".<column id=\"{COL_TAGS}\"/>"));
+        for name in ["Tasks", "Releases"]
             .into_iter()
             .chain(PROPERTIES.iter().map(|(name, ..)| *name))
         {
@@ -4117,6 +4185,9 @@ mod worked_examples {
         use planrs_richtext::expression::ValueAt;
         match &value.at {
             ValueAt::Block { block } if block == TASKS => Lookup::Found(checklist_handle(TASKS)),
+            ValueAt::Block { block } if block == RELEASES => {
+                Lookup::Found(table_handle(RELEASES, &release_columns()))
+            }
             ValueAt::Property { property } => PROPERTIES
                 .iter()
                 .find(|(_, id, _)| id == property)
@@ -4127,12 +4198,13 @@ mod worked_examples {
         }
     }
 
-    /// The page at one moment: its properties' values, its entries
-    /// (`id`, ticked, label).
+    /// The page at one moment: its properties' values, its checklist entries
+    /// (`id`, ticked, label), and its Releases table rows (`id`, status, tags).
     #[derive(Clone, Default)]
     struct Page {
         properties: BTreeMap<&'static str, Value>,
         entries: Vec<(&'static str, bool, &'static str)>,
+        rows: Vec<(&'static str, &'static str, Vec<&'static str>)>,
     }
 
     impl Page {
@@ -4145,6 +4217,16 @@ mod worked_examples {
         fn entries(&self, entries: &[(&'static str, bool, &'static str)]) -> Self {
             Self {
                 entries: entries.to_vec(),
+                ..self.clone()
+            }
+        }
+
+        fn rows(&self, rows: &[(&'static str, &'static str, &[&'static str])]) -> Self {
+            Self {
+                rows: rows
+                    .iter()
+                    .map(|(id, status, tags)| (*id, *status, tags.to_vec()))
+                    .collect(),
                 ..self.clone()
             }
         }
@@ -4168,6 +4250,16 @@ mod worked_examples {
                 );
                 stored.insert(Location::field(entry(id), "label".to_owned()), json!(label));
             }
+            for (id, status, tags) in &self.rows {
+                stored.insert(
+                    Location::field(row_id(id), COL_STATUS.to_owned()),
+                    json!({ "type": "string", "value": status }),
+                );
+                stored.insert(
+                    Location::field(row_id(id), COL_TAGS.to_owned()),
+                    json!({ "type": "list", "item_type": "string", "value": tags }),
+                );
+            }
             stored
         }
 
@@ -4182,10 +4274,28 @@ mod worked_examples {
                 })
                 .collect()
         }
+
+        fn row_members(&self) -> Vec<BTreeMap<String, Slot>> {
+            let columns = release_columns();
+            self.rows
+                .iter()
+                .map(|(id, ..)| {
+                    let Handle::Object { fields, .. } = table_row_handle(&row_id(id), &columns)
+                    else {
+                        unreachable!()
+                    };
+                    fields
+                })
+                .collect()
+        }
     }
 
     fn entry(id: &str) -> String {
         format!("0190a000-0000-7000-8000-0000000e00{id}")
+    }
+
+    fn row_id(id: &str) -> String {
+        format!("0190a000-0000-7000-8000-0000000f00{id}")
     }
 
     /// One step: the page before and after a change, or a schedule due.
@@ -4196,15 +4306,19 @@ mod worked_examples {
 
     /// What a step came to, as the proof of concept's report prints it.
     fn outcome(automation: &Automation, step: &Step) -> String {
-        let tasks = automation
-            .context
-            .iter()
-            .find(|(_, handle)| matches!(handle, Handle::List { .. }))
-            .map(|(name, _)| name.clone());
         let lists = |page: &Page| -> Members {
-            tasks
+            automation
+                .context
                 .iter()
-                .map(|name| (name.clone(), page.members()))
+                .filter_map(|(name, handle)| match handle {
+                    Handle::List { block, .. } if block == TASKS => {
+                        Some((name.clone(), page.members()))
+                    }
+                    Handle::List { block, .. } if block == RELEASES => {
+                        Some((name.clone(), page.row_members()))
+                    }
+                    _ => None,
+                })
                 .collect()
         };
         let (after, previous, before, fired) = match step {
@@ -4263,9 +4377,19 @@ mod worked_examples {
                                 });
                                 let place =
                                     write.block.as_deref().map_or_else(String::new, |block| {
-                                        format!("entry {}.", &block[block.len() - 2..])
+                                        let kind = if block.contains("000f00") {
+                                            "row"
+                                        } else {
+                                            "entry"
+                                        };
+                                        format!("{kind} {}.", &block[block.len() - 2..])
                                     });
-                                format!("{place}{} = {value}", write.property)
+                                let property = match write.property.as_str() {
+                                    COL_STATUS => "Status",
+                                    COL_TAGS => "Tags",
+                                    other => other,
+                                };
+                                format!("{place}{property} = {value}")
                             })
                             .collect::<Vec<_>>()
                             .join("; ")
@@ -4548,9 +4672,107 @@ mod worked_examples {
                     "rule 1 ran: Flag = \"1 open tasks\"",
                 )],
             },
+            // 8. Tag rows that become blocked, through edited(#Releases): a row
+            // added already Blocked is missed (DR-0071 question 2, FR-AUTO-225).
+            Case {
+                id: "8",
+                rules: json!([{
+                    "on": doc("#Releases.#ColStatus.changed"),
+                    "if": [],
+                    "then": [{
+                        "kind": "for_each",
+                        "list": doc("edited(#Releases).filter(|r| r.#ColStatus == \"Blocked\" && old(r.#ColStatus) != \"Blocked\")"),
+                        "item": "row",
+                        "then": [{
+                            "kind": "set",
+                            "target": { "item": { "column": COL_TAGS } },
+                            "value": format!(
+                                "<expression v=\"1\"><item column=\"{COL_TAGS}\"/>.append(&quot;blocked&quot;)</expression>"
+                            )
+                        }]
+                    }]
+                }]),
+                steps: vec![
+                    (
+                        Step::Change(
+                            open.rows(&[("01", "Open", &[])]),
+                            open.rows(&[("01", "Blocked", &[])]),
+                        ),
+                        "rule 1 ran: row 01.Tags = [\"blocked\"]",
+                    ),
+                    (
+                        Step::Change(
+                            open.rows(&[("01", "Blocked", &["blocked"])]),
+                            open.rows(&[("01", "Blocked", &["blocked"]), ("02", "Blocked", &[])]),
+                        ),
+                        "rule 1 ran, wrote nothing",
+                    ),
+                ],
+            },
+            // 8 (whole list): through #Releases with old(r.#ColStatus), catches
+            // both edited and newly added Blocked rows, using Append on a list
+            // column (DR-0071 question 2, FR-AUTO-224, FR-AUTO-225).
+            Case {
+                id: "8-all",
+                rules: json!([{
+                    "on": doc("#Releases.#ColStatus.changed"),
+                    "if": [],
+                    "then": [{
+                        "kind": "for_each",
+                        "list": doc("#Releases.filter(|r| r.#ColStatus == \"Blocked\" && old(r.#ColStatus) != \"Blocked\")"),
+                        "item": "row",
+                        "then": [{
+                            "kind": "append",
+                            "target": { "item": { "column": COL_TAGS } },
+                            "value": doc("\"blocked\"")
+                        }]
+                    }]
+                }]),
+                steps: vec![
+                    (
+                        Step::Change(
+                            open.rows(&[("01", "Open", &[])]),
+                            open.rows(&[("01", "Blocked", &[])]),
+                        ),
+                        "rule 1 ran: row 01.Tags = [\"blocked\"]",
+                    ),
+                    (
+                        Step::Change(
+                            open.rows(&[("01", "Blocked", &["blocked"])]),
+                            open.rows(&[("01", "Blocked", &["blocked"]), ("02", "Blocked", &[])]),
+                        ),
+                        "rule 1 ran: row 02.Tags = [\"blocked\"]",
+                    ),
+                ],
+            },
+            // R11 (settled by DR-0071 Q1 as ALLOWED, FR-AUTO-225): a table's
+            // `.added` and `added(#Releases)` trigger and run natively.
+            Case {
+                id: "R11-allowed",
+                rules: json!([rule(
+                    Some("#Releases.added"),
+                    &[],
+                    &[write("#Flag = added(#Releases).#ColStatus.join(\", \")")]
+                )]),
+                steps: vec![
+                    (
+                        Step::Change(
+                            open.rows(&[("01", "Open", &[])]),
+                            open.rows(&[("01", "Open", &[]), ("02", "Blocked", &[])]),
+                        ),
+                        "rule 1 ran: Flag = \"Blocked\"",
+                    ),
+                    (
+                        Step::Change(
+                            open.rows(&[("01", "Open", &[])]),
+                            open.rows(&[("01", "Done", &[])]),
+                        ),
+                        "—",
+                    ),
+                ],
+            },
             // Example 6 (a wake-up when a time is reached) waits for DR-0071's
-            // package T3b, and example 8 (a table's rows edited) for DR-0060
-            // stage 3, when a table's rows are the page's.
+            // package T3b.
             // All or nothing (FR-AUTO-173): the second rule fails, so the
             // run writes nothing, and says which rule and why.
             Case {
@@ -4572,9 +4794,8 @@ mod worked_examples {
     }
 
     /// The proof of concept's refusals the model holds now, each with what
-    /// its problem says; R8 and R11 (a table's rows) wait for DR-0060
-    /// stage 3, and R11 is no refusal since question 1 decided a table's
-    /// `.added`.
+    /// its problem says; R11 is allowed since DR-0071 Q1 + DR-0060 stage 3
+    /// (tested in `cases()` as `R11-allowed`).
     fn refusals() -> Vec<(&'static str, Value, &'static str)> {
         let nine: Vec<String> = (0..9)
             .map(|minute| format!("schedule(\"{minute} * * * *\")"))
@@ -4647,6 +4868,24 @@ mod worked_examples {
                     )]
                 )]),
                 "",
+            ),
+            (
+                "R8 writing a removed table row's cell",
+                json!([{
+                    "on": doc("#Releases.removed"),
+                    "if": [],
+                    "then": [{
+                        "kind": "for_each",
+                        "list": doc("removed(#Releases)"),
+                        "item": "row",
+                        "then": [{
+                            "kind": "set",
+                            "target": { "item": { "column": COL_STATUS } },
+                            "value": doc("\"Archived\"")
+                        }]
+                    }]
+                }]),
+                "are gone: their fields are read, never written",
             ),
             (
                 "R9 a header's event written as a list's member",
@@ -5210,6 +5449,401 @@ mod worked_examples {
         assert!(
             errs.iter().any(|p| p.rule == Some(1)),
             "expected rule 1 to reject rule 0's Call binding: {errs:?}"
+        );
+    }
+
+    // FR-AUTO-228: a formula using `#Table.#Col.sum()` and chained `.filter()`
+    // auto-watches `Added`, `Removed`, and each referenced column, ignoring
+    // edits to unrelated columns.
+    #[test]
+    fn formula_watching_column_projections_and_aggregations() {
+        const COL_AMOUNT: &str = "0190a000-0000-7000-8000-00000000c003";
+        const COL_NOTES: &str = "0190a000-0000-7000-8000-00000000c004";
+        let cols = vec![
+            TableColumn {
+                id: COL_STATUS.to_owned(),
+                name: "Status".to_owned(),
+                value_type: ValueType::String,
+                item_type: None,
+            },
+            TableColumn {
+                id: COL_AMOUNT.to_owned(),
+                name: "Amount".to_owned(),
+                value_type: ValueType::Integer,
+                item_type: None,
+            },
+            TableColumn {
+                id: COL_NOTES.to_owned(),
+                name: "Notes".to_owned(),
+                value_type: ValueType::String,
+                item_type: None,
+            },
+        ];
+        let table_lookup = |value: &planrs_richtext::expression::ValueNode| {
+            if let planrs_richtext::expression::ValueAt::Block { block } = &value.at
+                && block == RELEASES
+            {
+                return Lookup::Found(table_handle(RELEASES, &cols));
+            }
+            lookup(value)
+        };
+        let formula = json!({
+            "name": "Total",
+            "rules": [{
+                "then": [{
+                    "kind": "set",
+                    "target": target("Progress"),
+                    "value": format!(
+                        "<expression v=\"1\"><value block=\"{RELEASES}\" doc=\"{DOC}\"/>.filter(|r| r.<column id=\"{COL_STATUS}\"/> == &quot;Open&quot;).<column id=\"{COL_AMOUNT}\"/>.sum()</expression>"
+                    )
+                }]
+            }]
+        });
+        let automation = parse_with(&formula, DOC, &table_lookup).unwrap();
+        assert!(analyze(&automation).is_ok());
+        let releases = format!(
+            "v_{}_blk_{}",
+            DOC.replace('-', "_"),
+            RELEASES.replace('-', "_")
+        );
+        let status_key = dsl::document::column_name(COL_STATUS);
+        let amount_key = dsl::document::column_name(COL_AMOUNT);
+        let notes_key = dsl::document::column_name(COL_NOTES);
+        assert!(automation.when.contains(&Trigger::Added {
+            handle: releases.clone()
+        }));
+        assert!(automation.when.contains(&Trigger::Removed {
+            handle: releases.clone()
+        }));
+        assert!(automation.when.contains(&Trigger::Changed {
+            handle: format!("{releases}.{status_key}")
+        }));
+        assert!(automation.when.contains(&Trigger::Changed {
+            handle: format!("{releases}.{amount_key}")
+        }));
+        assert!(!automation.when.contains(&Trigger::Changed {
+            handle: format!("{releases}.{notes_key}")
+        }));
+    }
+
+    // FR-AUTO-224: table cell writes wrap typed values (including empty cells
+    // of user/reference/url/date/list columns), clear on `()`, append to list
+    // columns, and reject mismatched types.
+    #[test]
+    fn table_cell_value_wrapping_clearing_and_list_appending() {
+        use crate::values::{cell_appended_value, cell_value};
+
+        assert_eq!(
+            cell_value(Some(ValueType::Integer), None, None, json!(42)),
+            Ok(Some(json!({ "type": "integer", "value": 42 })))
+        );
+        assert_eq!(
+            cell_value(Some(ValueType::Integer), None, None, Value::Null),
+            Ok(None)
+        );
+        assert_eq!(
+            cell_value(Some(ValueType::User), None, None, json!("u1")),
+            Ok(Some(json!({ "type": "user", "value": { "$user": "u1" } })))
+        );
+        assert_eq!(
+            cell_value(Some(ValueType::Reference), None, None, json!("p1")),
+            Ok(Some(
+                json!({ "type": "reference", "value": { "$ref": "p1" } })
+            ))
+        );
+        assert_eq!(
+            cell_value(
+                Some(ValueType::Url),
+                None,
+                None,
+                json!("https://planrs.dev")
+            ),
+            Ok(Some(
+                json!({ "type": "url", "value": { "href": "https://planrs.dev" } })
+            ))
+        );
+        assert_eq!(
+            cell_value(
+                Some(ValueType::Date),
+                None,
+                None,
+                json!("2026-12-03T12:00:00Z")
+            ),
+            Ok(Some(json!({ "type": "date", "value": "2026-12-03" })))
+        );
+        assert!(cell_value(Some(ValueType::Integer), None, None, json!("bad")).is_err());
+        assert!(cell_value(Some(ValueType::Url), None, None, json!("not-a-url")).is_err());
+
+        assert_eq!(
+            cell_appended_value(
+                Some(ValueType::List),
+                Some(ValueType::String),
+                None,
+                json!("a")
+            ),
+            Ok(json!({ "type": "list", "item_type": "string", "value": ["a"] }))
+        );
+        let existing = json!({ "type": "list", "item_type": "string", "value": ["a"] });
+        assert_eq!(
+            cell_appended_value(
+                Some(ValueType::List),
+                Some(ValueType::String),
+                Some(&existing),
+                json!("b"),
+            ),
+            Ok(json!({ "type": "list", "item_type": "string", "value": ["a", "b"] }))
+        );
+        assert!(cell_appended_value(Some(ValueType::String), None, None, json!("a")).is_err());
+
+        // 1st + 2nd append on user, reference, date, and url lists (including
+        // when the stored list lacks `item_type`), rejecting invalid URLs on
+        // both 1st and 2nd appends.
+        let users_1 = cell_appended_value(
+            Some(ValueType::List),
+            Some(ValueType::User),
+            None,
+            json!("u1"),
+        )
+        .unwrap();
+        assert_eq!(
+            users_1,
+            json!({ "type": "list", "item_type": "user", "value": [{ "$user": "u1" }] })
+        );
+        assert_eq!(
+            cell_appended_value(
+                Some(ValueType::List),
+                Some(ValueType::User),
+                Some(&users_1),
+                json!("u2"),
+            ),
+            Ok(json!({
+                "type": "list",
+                "item_type": "user",
+                "value": [{ "$user": "u1" }, { "$user": "u2" }]
+            }))
+        );
+        let users_untyped = json!({ "type": "list", "value": [{ "$user": "u1" }] });
+        assert_eq!(
+            cell_appended_value(
+                Some(ValueType::List),
+                Some(ValueType::User),
+                Some(&users_untyped),
+                json!("u2"),
+            ),
+            Ok(json!({
+                "type": "list",
+                "item_type": "user",
+                "value": [{ "$user": "u1" }, { "$user": "u2" }]
+            }))
+        );
+        let refs_1 = cell_appended_value(
+            Some(ValueType::List),
+            Some(ValueType::Reference),
+            None,
+            json!("p1"),
+        )
+        .unwrap();
+        assert_eq!(
+            cell_appended_value(
+                Some(ValueType::List),
+                Some(ValueType::Reference),
+                Some(&refs_1),
+                json!("p2"),
+            ),
+            Ok(json!({
+                "type": "list",
+                "item_type": "reference",
+                "value": [{ "$ref": "p1" }, { "$ref": "p2" }]
+            }))
+        );
+        let dates_1 = cell_appended_value(
+            Some(ValueType::List),
+            Some(ValueType::Date),
+            None,
+            json!("2026-12-03T12:00:00Z"),
+        )
+        .unwrap();
+        assert_eq!(
+            cell_appended_value(
+                Some(ValueType::List),
+                Some(ValueType::Date),
+                Some(&dates_1),
+                json!("2026-12-04T09:30:00Z"),
+            ),
+            Ok(json!({
+                "type": "list",
+                "item_type": "date",
+                "value": ["2026-12-03", "2026-12-04"]
+            }))
+        );
+        assert!(
+            cell_appended_value(
+                Some(ValueType::List),
+                Some(ValueType::Url),
+                None,
+                json!("not-a-url"),
+            )
+            .is_err()
+        );
+        let urls_1 = cell_appended_value(
+            Some(ValueType::List),
+            Some(ValueType::Url),
+            None,
+            json!("https://planrs.dev"),
+        )
+        .unwrap();
+        assert_eq!(
+            urls_1,
+            json!({
+                "type": "list",
+                "item_type": "url",
+                "value": [{ "href": "https://planrs.dev" }]
+            })
+        );
+        assert!(
+            cell_appended_value(
+                Some(ValueType::List),
+                Some(ValueType::Url),
+                Some(&urls_1),
+                json!("not-a-url"),
+            )
+            .is_err()
+        );
+
+        // Nested dict-path writes (`Set` + `Append`) on a table row dict cell,
+        // including when the column id collides with `ENTRY_FIELDS` (`"checked"`
+        // and `"label"`) under DR-0067.
+        let dict_col = TableColumn {
+            id: "checked".into(),
+            name: "Meta".into(),
+            value_type: ValueType::Dict,
+            item_type: None,
+        };
+        let list_col = TableColumn {
+            id: "label".into(),
+            name: "Tags".into(),
+            value_type: ValueType::List,
+            item_type: Some(ValueType::String),
+        };
+        let mut dict_owner = table_cell_handle("r1", &dict_col);
+        if let Handle::Property {
+            value_type, path, ..
+        } = &mut dict_owner
+        {
+            *value_type = Some(ValueType::String);
+            *path = vec!["owner".into()];
+        }
+        let mut dict_tags = table_cell_handle("r1", &dict_col);
+        if let Handle::Property {
+            value_type,
+            item_type,
+            path,
+            ..
+        } = &mut dict_tags
+        {
+            *value_type = Some(ValueType::List);
+            *item_type = Some(ValueType::String);
+            *path = vec!["tags".into()];
+        }
+        let list_cell = table_cell_handle("r1", &list_col);
+        assert!(list_cell.slot(None).unwrap().is_typed_cell());
+        assert!(!list_cell.slot(None).unwrap().is_entry_field());
+        let trigger_prop = Handle::Property {
+            name: "Flag".into(),
+            document: None,
+            block: None,
+            value_type: Some(ValueType::Boolean),
+            item_type: None,
+            path: Vec::new(),
+            typed: false,
+            source: None,
+        };
+        let automation = Automation {
+            name: "Dict path & DR-0067 collision".into(),
+            enabled: true,
+            context: BTreeMap::from([
+                ("flag".into(), trigger_prop),
+                ("owner".into(), dict_owner),
+                ("dict_tags".into(), dict_tags),
+                ("tags".into(), list_cell),
+            ]),
+            when: vec![Trigger::Changed {
+                handle: "flag".into(),
+            }],
+            conditions: Vec::new(),
+            then: vec![
+                Action::Set {
+                    handle: "owner".into(),
+                    value: "\"Ada\"".into(),
+                },
+                Action::Append {
+                    handle: "dict_tags".into(),
+                    value: "\"urgent\"".into(),
+                },
+                Action::Append {
+                    handle: "tags".into(),
+                    value: "\"p0\"".into(),
+                },
+            ],
+            page: String::new(),
+            rules: Vec::new(),
+            other_page_values: BTreeMap::new(),
+            ui: None,
+        };
+        assert!(analyze(&automation).is_ok(), "{:?}", analyze(&automation));
+        let stored = BTreeMap::from([
+            (
+                Location::property(None, "Flag".into()),
+                json!({ "type": "boolean", "value": true }),
+            ),
+            (
+                Location::field("r1".into(), "checked".into()),
+                json!({
+                    "type": "dict",
+                    "value": {
+                        "owner": { "type": "string", "value": "Old" },
+                        "tags": { "type": "list", "item_type": "string", "value": ["base"] }
+                    }
+                }),
+            ),
+        ]);
+        let previous = BTreeMap::from([(
+            Location::property(None, "Flag".into()),
+            Some(json!({ "type": "boolean", "value": false })),
+        )]);
+        let outcome = run_in(
+            &automation,
+            &stored,
+            &previous,
+            &Members::new(),
+            &Members::new(),
+            &Fired::Changed {
+                handle: "flag".into(),
+            },
+            0,
+        )
+        .unwrap();
+        let Outcome::Ran { writes } = outcome else {
+            panic!("expected Ran, got {outcome:?}");
+        };
+        assert_eq!(writes.len(), 2, "{writes:?}");
+        assert_eq!(writes[0].block.as_deref(), Some("r1"));
+        assert_eq!(writes[0].property, "checked");
+        assert_eq!(
+            writes[0].value,
+            Some(json!({
+                "type": "dict",
+                "value": {
+                    "owner": { "type": "string", "value": "Ada" },
+                    "tags": { "type": "list", "item_type": "string", "value": ["base", "urgent"] }
+                }
+            }))
+        );
+        assert_eq!(writes[1].block.as_deref(), Some("r1"));
+        assert_eq!(writes[1].property, "label");
+        assert_eq!(
+            writes[1].value,
+            Some(json!({ "type": "list", "item_type": "string", "value": ["p0"] }))
         );
     }
 }

@@ -3,8 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import TableBlockHarness from '@/test/TableBlockHarness.svelte'
 import {
   newColumnId,
-  newDocumentId,
-  newLocalRowId,
+  newRowId,
   type ColumnId,
   type TableRowKey,
 } from '@/lib/models/ids'
@@ -41,20 +40,22 @@ function setup(
   } = {},
 ) {
   const columnId = options.columnId ?? newColumnId()
-  const documentRow = options.documentRow ?? newDocumentId()
-  const localRow = options.localRow ?? newLocalRowId()
+  const documentRow = options.documentRow ?? newRowId()
+  const localRow = options.localRow ?? newRowId()
   const extraColumnId = options.extraColumn
     ? (options.extraColumnId ?? newColumnId())
     : null
   const config: TableSectionConfig = {
     columns: [
-      { id: columnId, name: 'Priority', type: 'text' },
+      { id: columnId, name: 'Priority', type: 'string' },
       ...(extraColumnId
-        ? [{ id: extraColumnId, name: 'Owner', type: 'text' as const }]
+        ? [{ id: extraColumnId, name: 'Owner', type: 'string' as const }]
         : []),
     ],
-    rows: [{ $ref: documentRow }, { $ref: localRow }],
-    cells: {},
+    rows: [
+      { id: documentRow, cells: {} },
+      { id: localRow, cells: {} },
+    ],
   }
 
   const onColumnDragStart = vi.fn()
@@ -226,7 +227,7 @@ describe('TableBlock', () => {
   })
 
   it('hides the drop row when the dragged row would not move', () => {
-    const rowKey = newDocumentId()
+    const rowKey = newRowId()
     setup({
       documentRow: rowKey,
       rowDrag: rowKey,
@@ -240,8 +241,8 @@ describe('TableBlock', () => {
   })
 
   it('renders an empty drop row for a real row move', () => {
-    const rowKey = newDocumentId()
-    const localRow = newLocalRowId()
+    const rowKey = newRowId()
+    const localRow = newRowId()
     setup({
       documentRow: rowKey,
       localRow,

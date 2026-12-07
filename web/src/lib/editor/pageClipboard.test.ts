@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
   documentId,
+  newColumnId,
   newDocumentId,
+  newRowId,
   newSectionId,
   tryColumnId,
   type ColumnId,
   type SectionId,
 } from '@/lib/models/ids'
-import type { TableSectionConfig } from '@/lib/models/types'
+import { tableFromBlocks } from '@/lib/models/tableView'
+import type { CoreBlock, TableSectionConfig } from '@/lib/models/types'
 import {
   pageClipboardHasStructure,
   pageClipboardText,
@@ -25,13 +28,12 @@ import {
 
 const SOURCE = documentId('0190a000-0000-7000-8000-000000000a01')
 const SOURCE_BLOCK = newSectionId()
-const ROW = documentId('0190a000-0000-7000-8000-000000000a02')
+const ROW = newRowId()
 const COLUMN = tryColumnId('0190a000-0000-7000-8000-000000000a03') as ColumnId
 
 const table: TableSectionConfig = {
   columns: [{ id: COLUMN, name: 'Title', type: 'string' }],
-  rows: [{ $ref: ROW }],
-  cells: { [`${ROW}|${COLUMN}`]: { $ref: ROW, path: 'title' } },
+  rows: [{ id: ROW, cells: { [COLUMN]: { type: 'string', value: 'Row one' } } }],
 }
 
 const blocks: PageClipboardBlock[] = [
@@ -59,19 +61,28 @@ describe('page clipboard format', () => {
     expect(parsePageClipboard(serializePageClipboard(blocks))).toEqual(blocks)
   })
 
-  // FR-TABLE-074: a copied unlinked column stays unlinked (DR-0043).
-  it('keeps a column unlinked through the clipboard', () => {
-    const unlinked: PageClipboardBlock = {
+  // FR-TABLE-109: typed reference cells round-trip through the clipboard.
+  it('round-trips typed reference and url cells in a plain table', () => {
+    const refCol = newColumnId()
+    const typed: PageClipboardBlock = {
       type: 'table',
       table: {
-        ...table,
-        columns: [{ id: COLUMN, name: 'Estimate', type: 'integer', unlinked: true }],
-        cells: {},
+        columns: [
+          { id: COLUMN, name: 'Title', type: 'string' },
+          { id: refCol, name: 'Page', type: 'reference' },
+        ],
+        rows: [
+          {
+            id: ROW,
+            cells: {
+              [COLUMN]: { type: 'string', value: 'Alpha' },
+              [refCol]: { type: 'reference', value: { $ref: SOURCE } },
+            },
+          },
+        ],
       },
     }
-    expect(parsePageClipboard(serializePageClipboard([unlinked]))).toEqual([
-      unlinked,
-    ])
+    expect(parsePageClipboard(serializePageClipboard([typed]))).toEqual([typed])
   })
 
   // FR-SECTION-057
@@ -100,20 +111,31 @@ describe('page clipboard format', () => {
     expect(parsePageClipboard(payload({ type: 'text', html: 7 }))).toBeNull()
   })
 
-  // FR-SECTION-063
-  it('rejects a table whose cells are not named by a row and a column', () => {
-    const payload = (cells: string) =>
-      `{"version":1,"blocks":[{"type":"table","table":{"columns":[],"rows":[],"cells":${cells}}}]}`
-    const cell = `{"$ref":"${ROW}","path":"title"}`
-    expect(parsePageClipboard(payload(`{"__proto__":${cell}}`))).toBeNull()
-    expect(parsePageClipboard(payload(`{"${ROW}":${cell}}`))).toBeNull()
-    const parsed = parsePageClipboard(payload(`{"${ROW}|${COLUMN}":${cell}}`))
+  // FR-SECTION-063, FR-TABLE-109
+  it('rejects a table with non-UUID row ids or invalid cell column keys', () => {
+    const payload = (rows: string) =>
+      `{"version":1,"blocks":[{"type":"table","table":{"columns":[{"id":"${COLUMN}","name":"Title","type":"string"}],"rows":${rows}}}]}`
+    expect(
+      parsePageClipboard(payload(`[{"id":"not-a-uuid","cells":{}}]`)),
+    ).toBeNull()
+    expect(
+      parsePageClipboard(
+        payload(`[{"id":"${ROW}","cells":{"__proto__":{"type":"string","value":"x"}}}]`),
+      ),
+    ).toBeNull()
+    expect(
+      parsePageClipboard(
+        payload(`[{"id":"${ROW}","cells":{"not-a-col":{"type":"string","value":"x"}}}]`),
+      ),
+    ).toBeNull()
+    const parsed = parsePageClipboard(
+      payload(`[{"id":"${ROW}","cells":{"${COLUMN}":{"type":"string","value":"ok"}}}]`),
+    )
     expect(parsed?.[0]).toEqual({
       type: 'table',
       table: {
-        columns: [],
-        rows: [],
-        cells: { [`${ROW}|${COLUMN}`]: { $ref: ROW, path: 'title' } },
+        columns: [{ id: COLUMN, name: 'Title', type: 'string' }],
+        rows: [{ id: ROW, cells: { [COLUMN]: { type: 'string', value: 'ok' } } }],
       },
     })
   })
@@ -153,7 +175,8 @@ describe('page clipboard format', () => {
 })
 
 describe('a copied canvas', () => {
-  const canvas = { objects: [{ $ref: ROW }, { $ref: SOURCE }], height: 300 }
+  const objectA = documentId('0190a000-0000-7000-8000-000000000a02')
+  const canvas = { objects: [{ $ref: objectA }, { $ref: SOURCE }], height: 300 }
 
   // FR-CANVAS-041
   it('survives the clipboard and rejects objects that are not documents', () => {
@@ -176,7 +199,6 @@ describe('a copied canvas', () => {
       {
         newSectionId,
         checklists: true,
-        cloneTable: async (source) => source,
         cloneCanvas: async (source, sectionId) => {
           asked.push(source, sectionId)
           return {
@@ -196,11 +218,9 @@ describe('a copied canvas', () => {
 })
 
 describe('pasting page blocks', () => {
-  // FR-SECTION-059, FR-CHECK-047
-  it('rebuilds the blocks in order with ids of their own', async () => {
-    const cloned: TableSectionConfig = { ...table, rows: [] }
+  // FR-SECTION-059, FR-CHECK-047, FR-TABLE-109
+  it('rebuilds the blocks in order with ids of their own and fresh table column/row blocks', async () => {
     const ids: SectionId[] = []
-    const asked: unknown[] = []
     const { sections, inside } = await pageSectionsFromClipboard(blocks, {
       newSectionId: () => {
         const id = newSectionId()
@@ -208,28 +228,24 @@ describe('pasting page blocks', () => {
         return id
       },
       checklists: true,
-      cloneTable: async (source, sectionId) => {
-        asked.push(source)
-        // The copies of the table's rows are made for the pasted block.
-        expect(sectionId).toBe(ids.at(-1))
-        return cloned
-      },
     })
 
-    // The checklist block's id, then its two entries' ids.
+    // The checklist block's id, then its two entries' ids, then the table and view ids.
     expect(sections).toEqual([
       { id: ids[0], type: 'text', value: '<h2>Heading</h2>' },
       { id: ids[1], type: 'text', value: '<p>One</p><p>Two</p>' },
       // FR-CHECK-041, FR-CHECK-054, DR-0060: a pasted checklist is a
       // checklist block holding entries of its own, and names no list.
       { id: ids[2], type: 'checklist' },
-      { id: ids[5], type: 'table', table: cloned },
+      // FR-TABLE-109: a pasted table is a plain table block whose columns and
+      // rows arrive in `inside` with fresh ids and zero row documents.
+      { id: ids[5], type: 'table' },
       { id: ids[6], type: 'view', view: { $ref: SOURCE, block: SOURCE_BLOCK } },
     ])
     expect(new Set(ids).size).toBe(7)
-    // FR-CHECK-040, FR-CHECK-047: new entry blocks with the copied labels,
-    // checked states, and indents, naming nothing they were copied from.
-    expect(inside).toEqual([
+    // Checklist entries inside ids[2].
+    const checklistInside = inside.filter((entry) => entry.parent === ids[2])
+    expect(checklistInside).toEqual([
       {
         block: { id: ids[3], type: 'entry', checked: true, label: 'First' },
         parent: ids[2],
@@ -239,7 +255,21 @@ describe('pasting page blocks', () => {
         parent: ids[2],
       },
     ])
-    expect(asked).toEqual([table])
+    // Table column and row blocks inside ids[5] with fresh remapped ids.
+    const tableInside = inside.filter((entry) => entry.parent === ids[5])
+    const rebuilt = tableFromBlocks(
+      tableInside.map(({ block }) => block as CoreBlock),
+    )
+    expect(rebuilt.columns).toHaveLength(1)
+    expect(rebuilt.columns[0]?.id).not.toBe(COLUMN)
+    expect(rebuilt.columns[0]?.name).toBe('Title')
+    expect(rebuilt.columns[0]?.type).toBe('string')
+    expect(rebuilt.rows).toHaveLength(1)
+    expect(rebuilt.rows[0]?.id).not.toBe(ROW)
+    const freshCol = rebuilt.columns[0]?.id as string
+    expect(rebuilt.rows[0]?.cells).toEqual({
+      [freshCol]: { type: 'string', value: 'Row one' },
+    })
   })
 
   // FR-CHECK-054, FR-CHECK-092
@@ -251,14 +281,13 @@ describe('pasting page blocks', () => {
         html: 'Plan',
         text: 'Plan',
         indent: 2,
-        page: { $ref: ROW, label: 'title', done: 'done' },
+        page: { $ref: SOURCE, label: 'title', done: 'done' },
       },
     ]
     const paste = () =>
       pageSectionsFromClipboard([{ type: 'checklist', entries }], {
         newSectionId,
         checklists: true,
-        cloneTable: async (source) => source,
       })
     const first = await paste()
     const second = await paste()
@@ -280,7 +309,6 @@ describe('pasting page blocks', () => {
     const { sections, inside } = await pageSectionsFromClipboard(blocks, {
       newSectionId,
       checklists: false,
-      cloneTable: async (source) => source,
     })
     expect(sections.map((section) => section.type)).toEqual([
       'text',
@@ -288,10 +316,13 @@ describe('pasting page blocks', () => {
       'table',
       'view',
     ])
-    expect(inside).toEqual([])
+    // Only the table's column and row blocks are inside; no checklist entries.
+    expect(inside.every(({ block }) => (block as { type: string }).type !== 'entry')).toBe(
+      true,
+    )
     const empty = await pageSectionsFromClipboard(
       [{ type: 'checklist', entries: [{ html: '', text: ' ' }] }],
-      { newSectionId, checklists: true, cloneTable: async (source) => source },
+      { newSectionId, checklists: true },
     )
     expect(empty).toEqual({ sections: [], inside: [] })
   })
@@ -372,7 +403,6 @@ describe('copied image blocks', () => {
     const { sections } = await pageSectionsFromClipboard(blocks ?? [], {
       newSectionId,
       checklists: true,
-      cloneTable: async (table) => table,
     })
     expect(sections.map((section) => section.image)).toEqual([
       { blob, width: 800, height: 400, alt: 'Plan', displayWidth: 320, align: 'center' },
@@ -390,7 +420,6 @@ describe('copied image blocks', () => {
     const { sections } = await pageSectionsFromClipboard(blocks ?? [], {
       newSectionId,
       checklists: true,
-      cloneTable: async (table) => table,
     })
     expect(sections).toEqual([
       {
@@ -511,7 +540,6 @@ describe('copied link blocks', () => {
       {
         newSectionId,
         checklists: true,
-        cloneTable: async (table) => table,
       },
     )
     expect(sections).toEqual([
@@ -580,7 +608,6 @@ describe('copied link blocks', () => {
     const { sections } = await pageSectionsFromClipboard(blocks ?? [], {
       newSectionId,
       checklists: true,
-      cloneTable: async (table) => table,
     })
     expect(sections).toEqual([
       {

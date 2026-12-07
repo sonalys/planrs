@@ -750,6 +750,7 @@ fn members(rng: &mut Rng) -> Members {
         value_type: None,
         item_type: None,
         path: Vec::new(),
+        typed: false,
     };
     let list = (0..rng.below(4))
         .map(|_| {
@@ -783,6 +784,7 @@ fn page_member(rng: &mut Rng) -> BTreeMap<String, Slot> {
         value_type: None,
         item_type: None,
         path: Vec::new(),
+        typed: false,
     };
     let mut member = BTreeMap::from([
         ("checked".to_owned(), field("checked")),

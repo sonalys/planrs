@@ -383,12 +383,25 @@ fn own_name(expression: &str) -> Option<(usize, usize)> {
 /// What the checker reads `expression` as, nothing reported; anything when
 /// it does not read it.
 pub(super) fn type_of(expression: &str, env: &Env, catalog: &PluginCatalog) -> Typed {
+    type_of_in(expression, env, catalog, None)
+}
+
+/// [`type_of`], in `rule` when given (so change functions like `added(#Table)`
+/// keep their list type for dot-completions).
+pub(super) fn type_of_in(
+    expression: &str,
+    env: &Env,
+    catalog: &PluginCatalog,
+    rule: Option<&Rule>,
+) -> Typed {
     let plugins = Plugins {
         catalog,
         lenient: true,
     };
     parse(expression).map_or(Typed::plain(Type::Any), |tree| {
-        Checker::new(env, plugins, false).expr(&tree)
+        let mut checker = Checker::new(env, plugins, false);
+        checker.rule = rule;
+        checker.expr(&tree)
     })
 }
 
@@ -614,6 +627,25 @@ pub(crate) fn rewrite_in(
             ));
             edits.push((close, (1, 0), String::new(), close + 1));
         }
+    }
+    // FR-AUTO-227: list-record field/column projection (`#Table.#Amount`) runs
+    // as `#Table.__column("v_col_...")` (suffix-only edit, never overlapping
+    // `old(...)`, `truthy(...)`, or `sum("integer")`).
+    for projection in &checker.projections {
+        let mut dot = chars.index(projection.after);
+        let end = chars.index(projection.to);
+        while dot < end && chars.get(dot).is_some_and(char::is_whitespace) {
+            dot += 1;
+        }
+        if chars.get(dot) != Some('.') || end <= dot {
+            continue;
+        }
+        edits.push((
+            dot,
+            (3, 0),
+            format!(".{}({:?})", super::lists::COLUMN, projection.field),
+            end,
+        ));
     }
     // FR-AUTO-189: noted inner ones first; one noted twice is wrapped once.
     let mut seen = BTreeSet::new();
@@ -1098,6 +1130,18 @@ struct Checker<'a> {
     /// `__old_of(<item>).<field>`: where `old(` starts, where the item's
     /// name ends, and where its `)` is (UTF-16 offsets).
     item_olds: Vec<(usize, usize, usize)>,
+    /// Each field/column projection on a list of records (`#Table.#Amount`),
+    /// which runs as `.__column("v_col_...")` (`FR-AUTO-227`).
+    projections: Vec<Projection>,
+}
+
+/// A field/column projection on a list of records: where the receiver ends,
+/// where the field name ends (UTF-16 offsets), and the projected field key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Projection {
+    after: usize,
+    to: usize,
+    field: String,
 }
 
 /// A `sum` call the checker types as a duration or a number: where its
@@ -1130,6 +1174,7 @@ impl<'a> Checker<'a> {
             rule: None,
             items: BTreeMap::new(),
             item_olds: Vec::new(),
+            projections: Vec::new(),
         }
     }
 
@@ -1475,6 +1520,7 @@ impl<'a> Checker<'a> {
             }
             Kind::Field { receiver, field } => {
                 let chip = chip_of(receiver);
+                let receiver_to = receiver.to;
                 let receiver = self.expr(receiver);
                 if receiver.of == Of::Package {
                     self.call(
@@ -1499,7 +1545,7 @@ impl<'a> Checker<'a> {
                         );
                         return Typed::plain(Type::Any);
                     }
-                    self.field(&receiver.ty, field)
+                    self.field(&receiver.ty, receiver_to, field)
                 }
             }
             // DR-0073: `alias.function(args)`, a plugin's function.
@@ -1892,11 +1938,34 @@ impl<'a> Checker<'a> {
         Typed::plain(Type::Any)
     }
 
-    fn field(&mut self, receiver: &Type, field: &Ident) -> Type {
+    fn field(&mut self, receiver: &Type, receiver_to: usize, field: &Ident) -> Type {
         match receiver {
             Type::Record { fields } => {
                 if let Some(ty) = fields.get(&field.text) {
                     return ty.clone();
+                }
+                let message = if column_chip(&field.text).is_some() {
+                    MISSING.to_owned()
+                } else {
+                    no_field(&field.text, fields)
+                };
+                self.report(field.from, field.to, Severity::Error, message);
+            }
+            // FR-AUTO-227: reading a field or column on a list of records
+            // projects it across every row/entry as `[]<field_type>`.
+            Type::List { item: Some(item) } if matches!(item.as_ref(), Type::Record { .. }) => {
+                let Type::Record { fields } = item.as_ref() else {
+                    unreachable!()
+                };
+                if let Some(ty) = fields.get(&field.text) {
+                    self.projections.push(Projection {
+                        after: receiver_to,
+                        to: field.to,
+                        field: field.text.clone(),
+                    });
+                    return Type::List {
+                        item: Some(Box::new(ty.clone())),
+                    };
                 }
                 let message = if column_chip(&field.text).is_some() {
                     MISSING.to_owned()
@@ -2249,6 +2318,7 @@ impl<'a> Checker<'a> {
         self.truths.append(&mut inner.truths);
         self.calls.append(&mut inner.calls);
         self.item_olds.append(&mut inner.item_olds);
+        self.projections.append(&mut inner.projections);
         if let Some(wanted) = wanted
             && !fits(&typed, wanted)
         {
@@ -4821,6 +4891,290 @@ mod tests {
                 "{expression}: {found:?}"
             );
         }
+    }
+
+    // FR-AUTO-227, FR-AUTO-074: column/field projection on `List<Record>`
+    // (`#Table.#Amount`, `.filter(...).#Amount`, `old(#Table).#Amount`,
+    // `added(#Table).#Amount`, `#Tasks.checked`) types as `[]<field_type>`,
+    // rewrites suffix-only to `.__column("<field>")` without overlap, evaluates
+    // every aggregation (skipping missing cells, empty sum zero, charging
+    // `list.len()`), and preserves exact span mapping.
+    #[test]
+    fn column_projection_rewrites_evaluates_all_aggregations_and_maps_spans() {
+        use super::super::scope::Rule;
+        let doc = "0190a000_0000_7000_8000_00000000d0c1";
+        let table = format!("v_{doc}_blk_0190a000_0000_7000_8000_0000000b10c2");
+        let tasks = format!("v_{doc}_blk_0190a000_0000_7000_8000_0000000b10c1");
+        let col_amount = "v_col_0190a000_0000_7000_8000_00000000c001";
+        let col_price = "v_col_0190a000_0000_7000_8000_00000000c002";
+        let col_status = "v_col_0190a000_0000_7000_8000_00000000c003";
+        let col_active = "v_col_0190a000_0000_7000_8000_00000000c004";
+        let col_missing = "v_col_0190a000_0000_7000_8000_00000000c099";
+
+        let row_ty = Type::Record {
+            fields: BTreeMap::from([
+                (col_amount.to_owned(), Type::Integer),
+                (col_price.to_owned(), Type::Float),
+                (col_status.to_owned(), Type::String),
+                (col_active.to_owned(), Type::Boolean),
+            ]),
+        };
+        let table_ty = Type::List {
+            item: Some(Box::new(row_ty)),
+        };
+        let tasks_ty = Type::List {
+            item: Some(Box::new(Type::Record {
+                fields: BTreeMap::from([
+                    ("checked".to_owned(), Type::Boolean),
+                    ("label".to_owned(), Type::String),
+                ]),
+            })),
+        };
+        let env = Env::from([
+            (table.clone(), table_ty.clone()),
+            (tasks.clone(), tasks_ty.clone()),
+        ]);
+
+        // Type checking + suffix-only rewrite checks.
+        let sum_expr = format!("{table}.{col_amount}.sum()");
+        let checked_sum = check(&sum_expr, &env, None);
+        assert_eq!(checked_sum.diagnostics, []);
+        assert_eq!(checked_sum.ty, Type::Integer);
+        assert_eq!(
+            to_run(&sum_expr, &env),
+            format!("{table}.__column(\"{col_amount}\").sum()")
+        );
+
+        let float_sum_expr = format!("{table}.{col_price}.sum()");
+        assert_eq!(check(&float_sum_expr, &env, None).ty, Type::Float);
+        assert_eq!(
+            to_run(&float_sum_expr, &env),
+            format!("{table}.__column(\"{col_price}\").sum(\"number\")")
+        );
+
+        let tasks_checked = format!("{tasks}.checked");
+        assert_eq!(
+            check(&tasks_checked, &env, None).ty,
+            Type::List {
+                item: Some(Box::new(Type::Boolean))
+            }
+        );
+
+        // Missing column and `#Table.added` refusal in a rule.
+        let missing_checked = check(&format!("{table}.{col_missing}"), &env, None);
+        assert!(
+            missing_checked
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error),
+            "{missing_checked:?}"
+        );
+        let rule = Rule {
+            scope: Some(table.clone()),
+            ..Rule::default()
+        };
+        let catalog = PluginCatalog::default();
+        let member_added = read_rule(
+            &format!("{table}.added"),
+            &env,
+            None,
+            Plugins {
+                catalog: &catalog,
+                lenient: false,
+            },
+            false,
+            &rule,
+            None,
+        );
+        assert!(
+            member_added
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == Severity::Error),
+            "{member_added:?}"
+        );
+
+        // Non-overlap with `old(#Table)`, `added(#Table)`, and `truthy(...)`.
+        let old_sum = format!("if old({table}).{col_amount}.sum() > 0 {{ 1 }} else {{ 0 }}");
+        let old_rewritten = rewrite_in(&old_sum, &env, &catalog, Some(&rule), None);
+        assert_eq!(
+            old_rewritten.text,
+            format!("if __old_{table}.__column(\"{col_amount}\").sum() > 0 {{ 1 }} else {{ 0 }}")
+        );
+        let added_sum = format!("added({table}).{col_amount}.sum()");
+        let added_rewritten = rewrite_in(&added_sum, &env, &catalog, Some(&rule), None);
+        assert_eq!(
+            added_rewritten.text,
+            format!("__added_{table}.__column(\"{col_amount}\").sum()")
+        );
+        let truthy_proj = format!("if {table}.{col_amount} {{ 1 }} else {{ 0 }}");
+        assert_eq!(
+            to_run(&truthy_proj, &env),
+            format!("if truthy({table}.__column(\"{col_amount}\")) {{ 1 }} else {{ 0 }}")
+        );
+
+        // Runtime evaluation over mixed rows including missing/empty cells.
+        let rows = serde_json::json!([
+            { col_amount: 10, col_price: 1.5, col_status: "Open", col_active: true },
+            { col_status: "Done", col_active: false },
+            { col_amount: 20, col_price: 2.5, col_status: "Open", col_active: true },
+            { col_amount: 30, col_price: 3.5, col_status: "Blocked", col_active: false },
+        ]);
+        let old_rows = serde_json::json!([
+            { col_amount: 5, col_price: 1.0, col_status: "Open", col_active: true },
+        ]);
+        let added_rows = serde_json::json!([
+            { col_amount: 40, col_price: 4.0, col_status: "New", col_active: true },
+        ]);
+        let task_rows = serde_json::json!([
+            { "checked": true, "label": "One" },
+            { "checked": false, "label": "Two" },
+            { "checked": true, "label": "Three" },
+        ]);
+        let eval = |expr: &str, rows_val: &Value, scoped: bool| -> Value {
+            let ran = if scoped {
+                rewrite_in(expr, &env, &catalog, Some(&rule), None)
+            } else {
+                rewrite(expr, &env, &catalog)
+            };
+            let mut bindings = Bindings::values(
+                [
+                    (table.clone(), rows_val.clone(), table_ty.clone()),
+                    (tasks.clone(), task_rows.clone(), tasks_ty.clone()),
+                ],
+                0,
+                &Value::Null,
+                (serde_json::json!({}), Type::Dict),
+            )
+            .unwrap();
+            if scoped {
+                bindings
+                    .bind_value(&engine::change_name("old", &table), &old_rows, &table_ty)
+                    .unwrap();
+                bindings
+                    .bind_value(
+                        &engine::change_name("added", &table),
+                        &added_rows,
+                        &table_ty,
+                    )
+                    .unwrap();
+            }
+            let ast = engine::compile(&bindings, &ran.text).unwrap();
+            engine::evaluate(&mut bindings, &ast).unwrap()
+        };
+
+        assert_eq!(
+            eval(&format!("{table}.{col_amount}.sum()"), &rows, false),
+            serde_json::json!(60)
+        );
+        assert_eq!(
+            eval(&format!("{table}.{col_amount}.avg()"), &rows, false),
+            serde_json::json!(20.0)
+        );
+        assert_eq!(
+            eval(&format!("{table}.{col_amount}.min()"), &rows, false),
+            serde_json::json!(10)
+        );
+        assert_eq!(
+            eval(&format!("{table}.{col_amount}.max()"), &rows, false),
+            serde_json::json!(30)
+        );
+        assert_eq!(
+            eval(&format!("{table}.{col_amount}.median()"), &rows, false),
+            serde_json::json!(20.0)
+        );
+        assert_eq!(
+            eval(
+                &format!("{table}.{col_amount}.percentile(90)"),
+                &rows,
+                false
+            ),
+            serde_json::json!(28.0)
+        );
+        assert_eq!(
+            eval(&format!("{table}.{col_amount}.count()"), &rows, false),
+            serde_json::json!(4)
+        );
+        assert_eq!(
+            eval(
+                &format!("{table}.{col_status}.unique().join(\", \")"),
+                &rows,
+                false
+            ),
+            serde_json::json!("Open, Done, Blocked")
+        );
+        assert_eq!(
+            eval(
+                &format!("{table}.filter(|r| r.{col_active}).{col_amount}.sum()"),
+                &rows,
+                false
+            ),
+            serde_json::json!(30)
+        );
+        assert_eq!(
+            eval(&format!("old({table}).{col_amount}.sum()"), &rows, true),
+            serde_json::json!(5)
+        );
+        assert_eq!(
+            eval(&format!("added({table}).{col_amount}.sum()"), &rows, true),
+            serde_json::json!(40)
+        );
+        assert_eq!(
+            eval(&format!("{tasks}.checked.count(|c| c)"), &rows, false),
+            serde_json::json!(2)
+        );
+
+        // Empty table sum returns exact zero of its type (`0` for int, `0.0` for float).
+        let empty = serde_json::json!([]);
+        assert_eq!(
+            eval(&format!("{table}.{col_amount}.sum()"), &empty, false),
+            serde_json::json!(0)
+        );
+        assert_eq!(
+            eval(&format!("{table}.{col_price}.sum()"), &empty, false),
+            serde_json::json!(0.0)
+        );
+
+        // FR-AUTO-074: `__column` charges `list.len()` against the expression limit.
+        let many: Vec<Value> = (0..200)
+            .map(|n| serde_json::json!({ col_amount: n }))
+            .collect();
+        let mut bindings = Bindings::values(
+            [(table.clone(), Value::Array(many), table_ty.clone())],
+            0,
+            &Value::Null,
+            (serde_json::json!({}), Type::Dict),
+        )
+        .unwrap();
+        let ran = rewrite(&format!("{table}.{col_amount}"), &env, &catalog);
+        let ast = engine::compile(&bindings, &ran.text).unwrap();
+        engine::evaluate(&mut bindings, &ast).unwrap();
+        assert!(
+            engine::MAX_OPERATIONS - engine::operations_left() >= 200,
+            "__column must charge list.len() operations"
+        );
+
+        // Span-map accuracy: a runtime error after a projection maps back to
+        // the exact written position (`/` in `...sum() / 0`).
+        let div_zero = format!("{table}.{col_amount}.sum() / 0");
+        let ran = rewrite(&div_zero, &env, &catalog);
+        let mut bindings = Bindings::values(
+            [(table.clone(), rows, table_ty)],
+            0,
+            &Value::Null,
+            (serde_json::json!({}), Type::Dict),
+        )
+        .unwrap();
+        let ast = engine::compile_placed(&bindings, &ran.text).unwrap();
+        let err = engine::evaluate_placed(&mut bindings, &ast).unwrap_err();
+        let (line, col) = err.at.expect("runtime error has place");
+        let rewritten_idx = rhai_index(&ran.text, line, col);
+        let written_idx = ran.written_at(rewritten_idx);
+        let slash = div_zero.chars().position(|c| c == '/').unwrap();
+        assert_eq!(
+            written_idx, slash,
+            "error mapped to {written_idx}, expected {slash}"
+        );
     }
 }
 

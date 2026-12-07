@@ -29,11 +29,12 @@ export type DslType =
  */
 export interface Slot {
   name: string
-  /** Another document (a table row, a checklist entry); none for the page. */
+  /** Another document (a linked page); none for the page itself. */
   document?: string
   /**
-   * A block of the page whose field `name` is (DR-0066): an entry's
-   * `checked`. Never with `document` or `path`.
+   * A block of the page whose field `name` is (DR-0066, DR-0060 stage 3):
+   * an entry's `checked` or `label`, or a table row's column cell. Never with
+   * `document`; with `path` only for a nested dictionary inside a typed cell.
    */
   block?: string
   type?: ValueType
@@ -43,6 +44,11 @@ export interface Slot {
    * (DR-0065, FR-AUTO-076): `['owner', 'email']`. None for the property.
    */
   path?: string[]
+  /**
+   * A table row's cell in `map:fields` (DR-0060 stage 3): stored as a typed
+   * property value rather than a bare checklist entry field.
+   */
+  typed?: boolean
 }
 
 /**
@@ -77,9 +83,9 @@ export type AutomationHandle =
       kind: 'list'
       block: string
       /**
-       * Its members are the entry blocks inside `block` in the page, each
-       * field a field of the entry (DR-0066); otherwise documents of their
-       * own.
+       * Its members are the entry or row blocks inside `block` in the page,
+       * each field a field of that block (DR-0066, DR-0060 stage 3); otherwise
+       * documents of their own.
        */
       in_page?: boolean
       fields: Record<string, Slot>
@@ -148,12 +154,6 @@ export interface Automation {
    * until DR-0074's package P4; the core derives its values and WHEN.
    */
   rules?: unknown[]
-  /**
-   * A table's values as the device resolved them when it saved the
-   * automation, by their generated names (DR-0074 package E4a, until
-   * DR-0060 stage 3): a row's fields keyed `v_col_<column id>`.
-   */
-  tables?: Record<string, AutomationHandle>
 }
 
 /** Whether `automation` is stored with rules (stored shape 2). */
@@ -163,20 +163,30 @@ export function hasRules(automation: Automation): boolean {
 
 /**
  * The names the app knows the values an automation reads by, each
- * generated name to its current name (DR-0074 decision 9), from the
- * handles the core resolved for them: a property by its name, a list or
- * an entry by its label, a row's column by its property.
+ * generated name to its current name (DR-0074 decision 9, FR-AUTO-225),
+ * from the handles the core resolved for them: a property by its name, a
+ * list, row, cell, or entry by its label, and a table's column by its
+ * current display name (never its column id).
  */
 export function automationLabels(handles: Record<string, AutomationHandle>): Record<string, string> {
   const labels: Record<string, string> = {}
   for (const [name, handle] of Object.entries(handles)) {
     if (handle.kind === 'property') {
-      labels[name] = [handle.name, ...(handle.path ?? [])].join(' › ')
+      if (handle.source?.kind === 'cell' || handle.typed) {
+        const base = handle.source?.label?.trim() || 'Column'
+        labels[name] = handle.path?.length ? [base, ...handle.path].join(' › ') : base
+      } else {
+        labels[name] =
+          handle.source?.label?.trim() || [handle.name, ...(handle.path ?? [])].join(' › ')
+      }
       continue
     }
     if (handle.source?.label) labels[name] = handle.source.label
-    for (const [field, slot] of Object.entries(handle.fields)) {
-      if (field.startsWith('v_col_')) labels[field] = slot.name
+    for (const field of Object.keys(handle.fields)) {
+      if (field.startsWith('v_col_')) {
+        const label = handle.source?.fields?.[field]?.trim()
+        labels[field] = label || 'Column'
+      }
     }
   }
   return labels
@@ -367,7 +377,7 @@ export function typeLabel(type: DslType): string {
 export function handleSlots(handle: AutomationHandle): Array<{ field: string | null; slot: Slot }> {
   if (handle.kind === 'list') return []
   if (handle.kind === 'property') {
-    const { name, document, block, type, item_type, path } = handle
+    const { name, document, block, type, item_type, path, typed } = handle
     return [
       {
         field: null,
@@ -378,6 +388,7 @@ export function handleSlots(handle: AutomationHandle): Array<{ field: string | n
           type,
           item_type,
           ...(path?.length ? { path } : {}),
+          ...(typed ? { typed } : {}),
         },
       },
     ]
@@ -468,7 +479,7 @@ export interface ValuePlace {
   entry?: string
   /** One of the entry's fields. */
   field?: 'checked' | 'label'
-  /** A row, by its document. */
+  /** A row, by its block id. */
   row?: string
   /** One of the row's cells, by its column. */
   column?: string
@@ -1331,15 +1342,20 @@ export function locationLabels(
   /** The values an automation with rules reads, as the core resolved them (it stores none). */
   values?: Record<string, AutomationHandle>,
 ): string[] {
+  const fieldLabel = (handle: AutomationHandle, field: string): string =>
+    handle.source?.fields?.[field]?.trim() ||
+    (field.startsWith('v_col_') || handle.source?.kind === 'table' || handle.source?.kind === 'row'
+      ? 'Column'
+      : field)
   return locations.map((location) => {
     for (const handle of Object.values(values ?? automation.context ?? {})) {
       if (handle.kind === 'list') {
         if (location.list === undefined || handle.block.trim() !== location.list) continue
         const label = handle.source?.label ?? handle.block
-        // What the list holds: the entries it gets and loses (DR-0066).
+        // What the list holds: the entries or rows it gets and loses (DR-0066, DR-0060).
         if (location.property === '') return label
         const field = Object.entries(handle.fields).find(([, slot]) => slot.name === location.property)?.[0]
-        if (field) return `${label} › ${handle.source?.fields?.[field] ?? field}`
+        if (field) return `${label} › ${fieldLabel(handle, field)}`
         continue
       }
       for (const { field, slot } of handleSlots(handle)) {
@@ -1351,8 +1367,10 @@ export function locationLabels(
           JSON.stringify(slot.path ?? []) !== JSON.stringify(location.path ?? [])
         )
           continue
-        const label = handle.source?.label ?? location.property
-        return field ? `${label} › ${handle.source?.fields?.[field] ?? field}` : label
+        const label =
+          handle.source?.label?.trim() ||
+          (handle.source?.kind === 'cell' || slot.typed ? 'Column' : location.property)
+        return field ? `${label} › ${fieldLabel(handle, field)}` : label
       }
     }
     return [location.property, ...(location.path ?? [])].join(' › ')

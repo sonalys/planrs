@@ -17,7 +17,7 @@ import { ClipboardContent } from '@/lib/editor/clipboardCommands'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import {
   documentId,
-  newLocalRowId,
+  newRowId,
   tryColumnId,
   trySectionId,
   type ColumnId,
@@ -55,7 +55,7 @@ function column(suffix: string, name: string) {
   return {
     id: tryColumnId(`0190a000-0000-7000-8000-000000000e${suffix}`) as ColumnId,
     name,
-    type: 'string',
+    type: 'string' as const,
   }
 }
 
@@ -67,8 +67,7 @@ function tableConfig(rows: number): TableSectionConfig {
       column('03', 'Due'),
       column('04', 'Tags'),
     ],
-    rows: Array.from({ length: rows }, () => ({ $ref: newLocalRowId() })),
-    cells: {},
+    rows: Array.from({ length: rows }, () => ({ id: newRowId(), cells: {} })),
   }
 }
 
@@ -105,7 +104,7 @@ function allFeatures(): PageSectionEntry[] {
     { id: tableView, type: 'view', view: { $ref: SOURCE, block: sourceTable } },
     text('09', '<h2>Local table</h2>'),
     text('10', "<p>The local table links each cell to the row page's property.</p>"),
-    { id: localTable, type: 'table', table: tableConfig(3) },
+    { id: localTable, type: 'table' },
     text('12', '<h2>Local checklist</h2>'),
     text('13', '<p>This checklist belongs to the gallery itself.</p>'),
     { id: localChecklist, type: 'checklist' },
@@ -150,7 +149,8 @@ function setup(): HTMLElement {
         ['Check the redacted private reference', false],
       ]),
     },
-    viewTables: { [tableView]: tableConfig(3) },
+    tableConfigs: { [localTable]: tableConfig(3) },
+    viewTables: { [tableView]: tableConfig(3), [sourceTable]: tableConfig(3) },
     viewSources: {
       [SOURCE]: [
         {
@@ -158,7 +158,7 @@ function setup(): HTMLElement {
           type: 'checklist',
           checklist: { $ref: SOURCE_LIST },
         },
-        { id: sourceTable, type: 'table', table: tableConfig(3) },
+        { id: sourceTable, type: 'table' },
       ],
     },
   })

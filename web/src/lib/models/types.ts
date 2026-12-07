@@ -8,6 +8,7 @@ import type {
   UserId,
 } from './ids'
 import type { LinkValue } from './link'
+import type { PropertyType } from './properties'
 
 type SimpleSectionType =
   | 'string'
@@ -184,27 +185,25 @@ interface Shape {
 export interface TableColumnConfig {
   id: ColumnId
   name: string
-  type: string
-  /**
-   * DR-0043, FR-TABLE-074: the column's rows were unlinked when its type
-   * changed, so each of its cells is linked by hand.
-   */
-  unlinked?: true
+  type: PropertyType
 }
 
+/**
+ * DR-0060 stage 3: a plain `row` block inside a `table` block, holding typed
+ * cell values keyed by column id (`FR-TABLE-100`, `FR-TABLE-104`).
+ */
 export interface TableRowConfig {
-  $ref: TableRowKey
+  id: TableRowKey
+  cells: Readonly<Record<string, unknown>>
 }
 
-export interface TableCellConfig {
-  $ref: DocumentId
-  path: string
-}
-
+/**
+ * DR-0060 stage 3: the live view of a table block read from its child
+ * `column` and `row` blocks (`FR-TABLE-100`).
+ */
 export interface TableSectionConfig {
   columns: TableColumnConfig[]
   rows: TableRowConfig[]
-  cells: Record<string, TableCellConfig>
 }
 
 /**
@@ -288,7 +287,6 @@ export interface PageSectionEntry {
     | 'link'
   level?: HeadingLevel
   value?: string
-  table?: TableSectionConfig
   checklist?: ChecklistBlockConfig
   view?: ViewBlockConfig
   canvas?: CanvasSectionConfig
@@ -436,9 +434,6 @@ export interface PageTemplateOptions {
     heading?: string
     level?: HeadingLevel
   }>
-  table?: TableSectionConfig
-  tableHeading?: string
-  tableHeadingLevel?: HeadingLevel
   properties?: Record<string, string>
   userProperties?: Record<string, unknown>
 }

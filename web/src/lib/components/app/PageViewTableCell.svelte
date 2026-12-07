@@ -7,7 +7,6 @@
   import {
     tableCellDisplayEmpty,
     tableCellKey,
-    tableCellReferenceDisplay,
     tableCellSelectionText,
   } from '@/lib/table/tableCells'
   import { referenceDisplayAccess } from '@/lib/app/access.svelte'
@@ -19,15 +18,11 @@
     openUserProfile,
   } from '@/lib/app/routing.svelte'
   import {
-    tableCellDisplayValueFrom,
-    tableCellRedacted,
-    tableCellUnavailableOffline,
+    tableCellRedactedValue,
+    tableCellValueFrom,
     tableFeatureSet,
   } from '@/lib/app/tableCells.svelte'
-  import {
-    moveViewTableCellFocus,
-    tableRowsState,
-  } from '@/lib/app/tableRows.svelte'
+  import { moveViewTableCellFocus } from '@/lib/app/tableRows.svelte'
 
   let {
     config,
@@ -44,16 +39,9 @@
 </script>
 
 {#if column}
-  {@const cellValue = tableCellDisplayValueFrom(config, row.$ref, column)}
-  {@const cellRedacted = tableCellRedacted(config, row.$ref, column)}
-  {@const cellOffline = tableCellUnavailableOffline(config, row.$ref, column)}
-  {@const cellReference = tableCellReferenceDisplay(
-    config,
-    row.$ref,
-    column,
-    tableRowsState.tableRowPageIds,
-  )}
-  {@const cellSelectionKey = tableCellKey(row.$ref, column.id)}
+  {@const cellValue = tableCellValueFrom(config, row.id, column)}
+  {@const cellRedacted = tableCellRedactedValue(cellValue)}
+  {@const cellSelectionKey = tableCellKey(row.id, column.id)}
   {@const cellSelections = cellRedacted
     ? []
     : (pageDocumentState.remoteSelections[cellSelectionKey] ?? [])}
@@ -68,13 +56,13 @@
     users: pagePropertiesState.propertyUserOptions,
   })}
   <ViewTableCell
-    rowRef={row.$ref}
+    rowRef={row.id}
     columnId={column.id}
     remoteFocused={cellFocusUsers.length > 0}
     remoteFocusColor={cellFocusUsers[0]?.color}
     remoteSelectionColor={cellReferenceColor}
     onNavigate={(direction, cell) =>
-      moveViewTableCellFocus(config, row.$ref, column, direction, cell)}
+      moveViewTableCellFocus(config, row.id, column, direction, cell)}
   >
     {#if cellSelections.length > 0}
       <RemoteTextSelection
@@ -92,10 +80,6 @@
         documents={pagePropertiesState.propertyDocumentOptions}
         users={pagePropertiesState.propertyUserOptions}
         referenceValues={referencesState.referenceValues}
-        redacted={cellRedacted}
-        unavailableOffline={cellOffline}
-        referenceTarget={cellReference?.$ref ?? null}
-        referenceProperty={cellReference?.path}
         referenceAccess={referenceDisplayAccess}
         booleanLabel={column.name}
         onOpenDocument={(id, section, property) =>

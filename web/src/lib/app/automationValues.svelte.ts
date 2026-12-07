@@ -13,36 +13,32 @@ import {
 } from '@/lib/models/automations'
 import { isEntryBlock } from '@/lib/models/blockFields'
 import type { ChecklistItemState } from '@/lib/models/checklist'
-import { type DocumentId, isDocumentId } from '@/lib/models/ids'
+import type { DocumentId } from '@/lib/models/ids'
 import {
   INTERNAL_PROPERTY_KEYS,
   propertyEntry,
   propertyInputValue,
   tableColumnType,
 } from '@/lib/models/properties'
-import type { CoreBlock, PageSectionEntry, TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
-import { tableCellConfig } from '@/lib/table/tableCells'
+import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import { blockChecklistForSection } from './blockChecklists.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 import { pagePropertiesState, pagePropertyKey } from './pageProperties.svelte'
 import { pageSectionsState } from './pageSections.svelte'
 import { routingState } from './routing.svelte'
-import { tableDataState } from './tableData.svelte'
-import { isLocalTableRow, tableRowLabel } from './tableCells.svelte'
 
 /**
  * The variables of the open page an automation may use (FR-AUTO-040,
- * FR-AUTO-076): its properties, every row and cell of its tables, every
- * entry of its checklists and each entry's fields, and every value inside
+ * FR-AUTO-076, FR-AUTO-223): its properties, every row and cell of its tables,
+ * every entry of its checklists and each entry's fields, and every value inside
  * a dictionary, at any depth; each with where its values are stored and
  * their types. A row is an object with a field a column; an entry an
  * object with `checked` and `label`. What holds more lies above what it
  * holds, so the picker's tree expands it (FR-AUTO-080); a single value
- * says what it holds now (FR-AUTO-093). Cells are properties of their
- * row's documents today (DR-0060 stage 3 moves them into the page); an
- * entry of a checklist of the page is fields of its block (DR-0066), one
- * stored pointing at a page too (FR-CHECK-092). A view only points
- * at a block of another page and is never a variable (FR-AUTO-090).
+ * says what it holds now (FR-AUTO-093). Table columns and rows (DR-0060
+ * stage 3) and checklist entries (DR-0066) are blocks of the page itself,
+ * with their values in `map:fields`. A view only points at a block of
+ * another page and is never a variable (FR-AUTO-090).
  */
 export function pageVariables(): PageVariable[] {
   return [...propertyVariables(), ...blockVariables()].map(({ handle, ...placed }) => ({
@@ -60,15 +56,8 @@ const NO_BLOCKS: readonly CoreBlock[] = Object.freeze([])
 export interface PageBlock {
   pageId: DocumentId
   block: PageSectionEntry
-  /** What lies inside it as the page holds it now: a checklist's entries (DR-0060). */
+  /** What lies inside it as the page holds it now: a checklist's entries or a table's columns and rows (DR-0060). */
   inside: readonly CoreBlock[]
-  /** A row's values as the page holds them now, as "Now" reads them (FR-AUTO-093). */
-  values: (id: DocumentId) => Record<string, unknown> | undefined
-}
-
-/** A row's values as the open page holds them; none for one it does not. */
-function heldRowValues(id: DocumentId): Record<string, unknown> | undefined {
-  return tableDataState.tableDocValues[id]
 }
 
 /**
@@ -84,7 +73,6 @@ export function pageBlock(blockId: string): PageBlock | null {
     pageId,
     block,
     inside: pageDocumentState.snapshot.inside?.[blockId] ?? NO_BLOCKS,
-    values: heldRowValues,
   }
 }
 
@@ -127,14 +115,18 @@ function slot(
   type: ValueType,
   stored?: unknown,
   keys: readonly string[] = [],
+  block?: string | null,
+  typed?: boolean,
 ): Slot {
   const item = itemType(stored, type)
   return {
     name,
     ...(document ? { document } : {}),
+    ...(block ? { block } : {}),
     type,
     ...(item ? { item_type: item } : {}),
     ...(keys.length > 0 ? { path: [...keys] } : {}),
+    ...(typed ? { typed: true } : {}),
   }
 }
 
@@ -167,17 +159,6 @@ function valueType(stored: unknown): ValueType {
   return dictEntries(stored) ? 'dict' : storedValueType(stored)
 }
 
-/** The value stored at `keys` inside `stored`, as the core finds it. */
-function valueAt(stored: unknown, keys: readonly string[]): unknown {
-  let current = stored
-  for (const key of keys) {
-    const entries = dictEntries(current)
-    if (!entries || !Object.hasOwn(entries, key)) return undefined
-    current = entries[key]
-  }
-  return current
-}
-
 /** How deep a picker goes into dictionaries inside dictionaries. */
 const MAX_DEPTH = 8
 
@@ -187,6 +168,8 @@ interface Inside {
   path: string[]
   hints?: string[]
   document: string | null
+  block?: string | null
+  typed?: boolean
   property: string
   /** The dictionary's own keys, from the property in. */
   keys: string[]
@@ -218,7 +201,15 @@ function insideValues(stored: unknown, inside: Inside, depth = 0): Placed[] {
       ...(inside.place ? { place: inside.place } : {}),
       handle: {
         kind: 'property',
-        ...slot(inside.document, inside.property, valueType(inner), inner, keys),
+        ...slot(
+          inside.document,
+          inside.property,
+          valueType(inner),
+          inner,
+          keys,
+          inside.block,
+          inside.typed,
+        ),
         source: { ...inside.source, label },
       },
     })
@@ -318,68 +309,110 @@ function blockLabels(sections: readonly PageSectionEntry[]): Map<string, string>
   return labels
 }
 
+/** One column block of a table, normalized from `snapshot.inside`. */
+interface TableColumn {
+  id: string
+  name: string
+  type: ValueType
+  field: string
+  itemType?: ValueType
+}
+
 /** One cell of a row: its field, and where its value is. */
 interface RowCell {
-  column: TableColumnConfig
+  column: TableColumn
   field: string
   slot: Slot
   stored: unknown
-  property: string
-  keys: string[]
 }
 
 /** A row of a table, as an object with a field a column. */
 interface TableRow {
   rowIndex: number
-  ref: DocumentId
+  id: string
+  hint: string
   fields: Record<string, Slot>
   cells: RowCell[]
 }
 
+/** The `item_type` of a stored list cell, when it explicitly carries one. */
+function cellItemType(stored: unknown): ValueType | undefined {
+  if (!isPlainObject(stored) || stored.type !== 'list' || typeof stored.item_type !== 'string')
+    return undefined
+  return propertyEntry(stored).itemType
+}
+
 /**
- * A table's rows as objects (FR-AUTO-040, DR-0065): a field a column, named
- * once for the table, so every row and the table's list share them; and the
- * list's fields, as every row holds them.
+ * A table's columns and rows as objects (FR-AUTO-040, DR-0065, DR-0060 stage
+ * 3, FR-AUTO-223): read directly from the `column` and `row` blocks inside the
+ * table block (`snapshot.inside[sectionId]`), building `template` from columns
+ * so even 0-row tables (with ≥1 column) are offered in `#` and
+ * `ExpressionValues.columns`. Foreign blocks inside the table are ignored
+ * (DR-0067).
  */
-function tableRows(table: TableSectionConfig): {
+function tableRows(sectionId: string): {
   rows: TableRow[]
   template: Record<string, Slot>
   labels: Record<string, string>
   columns: Record<string, string>
 } {
+  const inside = pageDocumentState.snapshot.inside?.[sectionId] ?? NO_BLOCKS
+  const columnBlocks = inside.filter((block) => block.type === 'column')
+  const rowBlocks = inside.filter((block) => block.type === 'row')
   const names = new Map<string, string>()
   const columns: Record<string, string> = {}
   const labels: Record<string, string> = {}
   const template: Record<string, Slot> = {}
-  for (const column of table.columns) {
-    const field = identifierFor(column.name, [...names.values()])
+  const parsedColumns: TableColumn[] = []
+
+  for (const column of columnBlocks) {
+    const rawName = typeof column.name === 'string' ? column.name : ''
+    const name = rawName.trim() ? rawName : 'Column'
+    const type = tableColumnType(typeof column.columnType === 'string' ? column.columnType : 'string')
+    const field = identifierFor(name, [...names.values()])
+    const inferredItemType =
+      type === 'list'
+        ? rowBlocks.map((row) => cellItemType(row[column.id])).find((item) => item !== undefined)
+        : undefined
     names.set(column.id, field)
-    labels[field] = column.name
+    labels[field] = name
     columns[field] = column.id
+    template[field] = {
+      name: column.id,
+      type,
+      ...(inferredItemType ? { item_type: inferredItemType } : {}),
+      typed: true,
+    }
+    parsedColumns.push({ id: column.id, name, type, field, itemType: inferredItemType })
   }
+
   const rows: TableRow[] = []
-  for (const [rowIndex, row] of table.rows.entries()) {
-    if (isLocalTableRow(row.$ref) || !isDocumentId(row.$ref)) continue
+  if (parsedColumns.length === 0) return { rows, template, labels, columns }
+  const firstColumn = parsedColumns[0]
+
+  for (const [rowIndex, row] of rowBlocks.entries()) {
     const fields: Record<string, Slot> = {}
     const cells: RowCell[] = []
-    for (const column of table.columns) {
-      const field = names.get(column.id) ?? column.name
-      const cell = tableCellConfig(table, row.$ref, column)
-      if (!cell || !isDocumentId(cell.$ref)) continue
-      // The title column shows the row's own page: its title is text. A
-      // cell's path is its property, then the keys of a value inside it
-      // (FR-AUTO-076).
-      const [first = '', ...keys] = cell.path.split('.').filter((key) => key !== '')
-      const property = first === '' ? 'title' : first
-      const type: ValueType = property === 'title' ? 'string' : tableColumnType(column.type)
-      const stored = valueAt(tableDataState.tableDocValues[cell.$ref]?.[property], keys)
-      const cellSlot = slot(cell.$ref, property, type, stored, keys)
-      fields[field] = cellSlot
-      const { document: _, ...anywhere } = cellSlot
-      template[field] ??= anywhere
-      cells.push({ column, field, slot: cellSlot, stored, property, keys })
+    for (const column of parsedColumns) {
+      const stored = row[column.id]
+      const rowItemType =
+        column.type === 'list' ? (cellItemType(stored) ?? column.itemType) : undefined
+      const cellSlot: Slot = {
+        name: column.id,
+        block: row.id,
+        type: column.type,
+        ...(rowItemType ? { item_type: rowItemType } : {}),
+        typed: true,
+      }
+      fields[column.field] = cellSlot
+      cells.push({ column, field: column.field, slot: cellSlot, stored })
     }
-    if (cells.length > 0) rows.push({ rowIndex, ref: row.$ref, fields, cells })
+    const firstStored = row[firstColumn.id]
+    const hint =
+      firstStored === undefined || dictEntries(firstStored)
+        ? ''
+        : short(propertyInputValue(firstStored).trim())
+    rows.push({ rowIndex, id: row.id, hint, fields, cells })
   }
   return { rows, template, labels, columns }
 }
@@ -455,50 +488,26 @@ function checklistEntries(sectionId: string): {
   return { inPage: true, entries, template: { ...ENTRY_FIELDS }, labels }
 }
 
-/** The same place in a document: one property, and the same keys in it. */
-function samePlace(slot: Slot, other: Slot): boolean {
-  return slot.name === other.name && JSON.stringify(slot.path ?? []) === JSON.stringify(other.path ?? [])
-}
-
 /**
- * The members of a list as its block holds them now (DR-0065): each entry
- * or row, in the block's order, with the fields the list was saved with,
- * whatever columns the table has since, each where it is in that member.
- * A field a member has no cell for is its own document's property. The
- * device gives them to a run; none for a block the page no longer holds.
+ * The members of a list as its block holds them now (DR-0065, DR-0060 stage 3):
+ * each entry or row block, in the block's order, with the fields the list was
+ * saved with, whatever columns the table has since, each pointing at that
+ * block's fields. None for a block the page no longer holds.
  */
 export function listMembers(list: {
   block: string
   fields: Record<string, Slot>
-  source?: { columns?: Record<string, string> }
 }): Array<Record<string, Slot>> | null {
   const section = pageSectionsState.pageSections.find((entry) => entry.id === list.block)
-  const fields = Object.entries(list.fields)
-  if (section?.type === 'table' && section.table) {
-    const table = section.table
-    return table.rows
-      .filter((row) => !isLocalTableRow(row.$ref) && isDocumentId(row.$ref))
-      .map((row) => {
-        const cells = table.columns.flatMap((column) => {
-          const cell = tableCellConfig(table, row.$ref, column)
-          if (!cell || !isDocumentId(cell.$ref)) return []
-          const [first = '', ...keys] = cell.path.split('.').filter((key) => key !== '')
-          return [{ column: column.id, slot: slot(cell.$ref, first === '' ? 'title' : first, 'string', undefined, keys) }]
-        })
-        return Object.fromEntries(
-          fields.map(([field, saved]) => {
-            // The field's own column first: two columns may show the same
-            // property of different documents (a linked title).
-            const column = list.source?.columns?.[field]
-            const cell =
-              cells.find((candidate) => candidate.column === column && samePlace(candidate.slot, saved)) ??
-              cells.find((candidate) => samePlace(candidate.slot, saved))
-            return [field, { ...saved, document: cell?.slot.document ?? row.$ref }]
-          }),
-        )
-      })
+  if (section?.type === 'table') {
+    const inside = pageDocumentState.snapshot.inside?.[list.block] ?? NO_BLOCKS
+    // Only `row` blocks inside the table are members (`column` and foreign blocks are ignored).
+    return inside
+      .filter((block) => block.type === 'row')
+      .map((row) => entryMember(list.fields, row))
   }
   if (section?.type === 'checklist') {
+    const fields = Object.entries(list.fields)
     const checklist = blockChecklistForSection(list.block)
     // DR-0066: entries that are blocks of the page, in their order.
     if (checklist && !checklist.entries.view)
@@ -527,11 +536,12 @@ function blockVariables(): Placed[] {
   const handles: Placed[] = []
   for (const section of sections) {
     const blockLabel = labels.get(section.id) ?? ''
-    if (section.type === 'table' && section.table) {
+    if (section.type === 'table') {
       const tablePath = [`Table: ${blockLabel}`]
-      const { rows, template, labels: fieldLabels, columns } = tableRows(section.table)
-      // The table whole: a list of its rows (DR-0065), or opened for them.
-      if (rows.length > 0 || Object.keys(template).length > 0)
+      const { rows, template, labels: fieldLabels, columns } = tableRows(section.id)
+      // The table whole: a list of its rows (DR-0065, DR-0060 stage 3),
+      // offered whenever it has at least one column (even with 0 rows).
+      if (Object.keys(template).length > 0)
         handles.push({
           path: [],
           name: tablePath[0],
@@ -539,22 +549,22 @@ function blockVariables(): Placed[] {
           handle: {
             kind: 'list',
             block: section.id,
+            in_page: true,
             fields: template,
             source: { kind: 'table', label: blockLabel, block: section.id, fields: fieldLabels, columns },
           },
         })
-      for (const { rowIndex, ref, fields, cells } of rows) {
+      for (const { rowIndex, id, hint, fields, cells } of rows) {
         const rowName = `Row ${rowIndex + 1}`
-        const rowHint = short(tableRowLabel(ref))
-        const hints = ['', rowHint]
+        const hints = ['', hint]
         const rowLabel = `${blockLabel} › ${rowName}`
         const rowPath = [...tablePath, rowName]
         // The row, picked whole or opened for its cells (FR-AUTO-080).
         handles.push({
           path: tablePath,
           name: rowName,
-          preview: rowHint,
-          place: { block: section.id, row: ref },
+          preview: hint,
+          place: { block: section.id, row: id },
           handle: {
             kind: 'object',
             fields,
@@ -566,9 +576,9 @@ function blockVariables(): Placed[] {
             },
           },
         })
-        for (const { column, slot: cellSlot, stored, property, keys } of cells) {
+        for (const { column, slot: cellSlot, stored } of cells) {
           const cellLabel = `${rowLabel} › ${column.name}`
-          const place = { block: section.id, row: ref, column: column.id }
+          const place = { block: section.id, row: id, column: column.id }
           handles.push({
             path: rowPath,
             hints,
@@ -586,9 +596,11 @@ function blockVariables(): Placed[] {
             ...insideValues(stored, {
               path: [...rowPath, column.name],
               hints: [...hints, ''],
-              document: cellSlot.document ?? null,
-              property,
-              keys,
+              document: null,
+              block: id,
+              typed: true,
+              property: column.id,
+              keys: [],
               label: cellLabel,
               source: { kind: 'cell', block: section.id },
               place,

@@ -162,9 +162,29 @@ fn register_reader(engine: &mut Engine, name: &'static str, read: fn(&[Dynamic])
     engine.register_fn(name, move |(): (), _: FnPtr| read(&[]));
 }
 
+/// The hidden function a list's field/column projection rewrites to
+/// (`FR-AUTO-227`): `#Table.#Amount` runs as `#Table.__column("v_col_...")`.
+pub(super) const COLUMN: &str = "__column";
+
 /// Adds the list functions to `engine`. `min` and `max` of two numbers stay
 /// the logic package's (and `either`'s for nothing).
 pub(super) fn register(engine: &mut Engine) {
+    engine.register_fn(
+        COLUMN,
+        |list: Array, field: ImmutableString| -> Outcome<Array> {
+            charged(&list)?;
+            let key = field.as_str();
+            Ok(list
+                .into_iter()
+                .map(|item| {
+                    item.try_cast::<rhai::Map>()
+                        .and_then(|mut map| map.remove(key))
+                        .unwrap_or(Dynamic::UNIT)
+                })
+                .collect())
+        },
+    );
+    engine.register_fn(COLUMN, |(): (), _: ImmutableString| Array::new());
     register_reader(engine, "sum", sum);
     // FR-AUTO-102: a run's `sum` the checker types as a duration or a
     // number is given the zero of its type last (`check::to_run`).

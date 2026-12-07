@@ -250,6 +250,14 @@ export class WasmCrdtDocument {
      */
     setBlock(value_json: string, before?: string | null): Uint8Array;
     /**
+     * Sets fields across several shown blocks in one update
+     * (FR-COLLAB-084): `updates_json` is a JSON array of
+     * `{ id, fields }` objects (`null` removes a field). Every field
+     * write is validated before anything is written; unshown blocks are
+     * skipped.
+     */
+    setBlocksFields(updates_json: string): Uint8Array;
+    /**
      * Registers a member this document tags, or with `tagged` false
      * takes the member out of the register.
      */
@@ -355,14 +363,6 @@ export function automationNextRun(automation_json: string, anchor: number | null
  * from that page's own document (`automationHandles`).
  */
 export function automationOtherPages(definition_json: string, page: string): string;
-
-/**
- * DR-0074 package P2b: the table values an automation stored with
- * rules names, `[{ value, name }]` (see
- * [`crate::expression::table_values`]): what the device resolves and
- * stores beside the rules when it saves them.
- */
-export function automationTableValues(definition_json: string): string;
 
 /**
  * Checks an expression against the types of the names it may use
@@ -607,7 +607,6 @@ export interface InitOutput {
     readonly automationFunctions: () => [number, number, number, number];
     readonly automationNextRun: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number];
     readonly automationOtherPages: (a: number, b: number, c: number, d: number) => [number, number, number, number];
-    readonly automationTableValues: (a: number, b: number) => [number, number, number, number];
     readonly checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number, number];
     readonly checkExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly checkRuleExpressionDocument: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => [number, number, number, number];
@@ -700,6 +699,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setBlockFields: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setBlockParent: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
+    readonly wasmcrdtdocument_setBlocksFields: (a: number, b: number, c: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setMention: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setPageBlock: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly wasmcrdtdocument_setPageBlocks: (a: number, b: number, c: number) => [number, number, number, number];

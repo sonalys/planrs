@@ -511,6 +511,16 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
 - **FR-SECTION-132** When a writer manually activates **Load preview** on a
   link block and no preview can be fetched, the page shall show a concise
   inline status message on that block indicating the preview is unavailable.
+- **FR-SECTION-133** (DR-0060 stage 3) When a view's block is a table whose
+  columns and rows are blocks of its page (DR-0060 stage 3), the system shall
+  read those `column` and `row` blocks and their cell fields live from the
+  viewed page's stream in their order and present them read-only
+  (`FR-TABLE-058`) without opening per-row subscriptions or reading legacy
+  `block.table` (`FR-TABLE-106`): a column or row added, removed, reordered, or
+  edited on the source page shall appear, disappear, move, or update in the
+  view and its preview without a reload, and when that table is removed from
+  its page, the view shall show no rows and say so in its place
+  (`FR-SECTION-081`).
 
 ### Copying, removing, and pasting whole blocks
 
@@ -641,6 +651,9 @@ block tolerantly and lets one block cost only itself.
   name's zero value and leave the stored value as it is; a change to the
   block shall write only the names it edits and keep every name the app does
   not own.
+  *With DR-0060 stage 3 (`FR-TABLE-106`, `FR-TABLE-107`), a `table` block no
+  longer reads `table` from its record; its columns and rows are read tolerantly
+  from its child `column` and `row` blocks.*
 - **FR-SECTION-121** Rich text read from a block's field or from a referenced
   value shall be untrusted: the system shall parse it in an inert document,
   never in an element of the page, show it only through the editor's schema,
@@ -1057,6 +1070,19 @@ block's text and labels as `FR-SECTION-124` says.
   once the checklist is removed from its page the view has no rows and
   resolves to "The block this view shows was removed from …"
   (`resolveViewTarget` in `viewSource.svelte.ts`).
+- `FR-SECTION-133` — `blocksInside.test.ts` (`reads table column and row blocks
+  from map:fields identically to the WASM core`), `tableBlocks.test.ts` (`shows
+  a viewed table live as the source page changes, read-only, with zero row
+  documents`), `viewPreviews.test.ts` (`shows a table reference cell unknown
+  offline as not available offline, and an unreadable one empty`, `reads
+  columns, rows, cell text, counts, and ignores foreign blocks without network
+  reads`, `shows readable reference titles and known user display names, never
+  leaking unreadable titles or raw user UUIDs`), and `ViewBlockPreview.test.ts` (`shows a table’s column names and
+  first rows`, `redraws a table cell when its row block changes, reading
+  nothing`) verify live read-only viewed tables and previews from
+  `viewSourceBlocksInside` without per-row subscriptions or reading legacy
+  `block.table`, plus `FR-SECTION-081` removal reporting when the source table
+  is deleted.
 - `FR-SECTION-021` — `PageSections.selection.browser.test.ts` presses inside a
   table widget and asserts the page selection bridge stays non-editable and the
   page editor is not focused.
@@ -1283,18 +1309,19 @@ block's text and labels as `FR-SECTION-124` says.
   state in turn. Verified in the running app with real `Ctrl+A`, `Ctrl+X` or
   Backspace, `Ctrl+V`, `Ctrl+Z`, and `Ctrl+Shift+Z` in ten such sequences.
 - `FR-SECTION-059` — `pageClipboard.test.ts` asserts `pageSectionsFromClipboard`
-  rebuilds each kind of block in order with new ids; `tableClone.test.ts`
-  asserts a pasted table gets copies of the rows it owns and keeps linked and
-  local rows. `PageSections.structure.browser.test.ts` selects all on the "All
+  rebuilds each kind of block in order with new ids (with a pasted table's
+  `column` and plain `row` blocks remapped to fresh ids with zero row
+  documents, also covered by `tableBlocks.test.ts`, `FR-TABLE-109`).
+  `PageSections.structure.browser.test.ts` selects all on the "All
   features" structure, cuts, pastes, and asserts the rendered structure equals
   the original with no quotation or plain list, the pasted checklist editable,
-  and both views still views; a pasted checklist is a block naming no list,
-  with new entry blocks inside it that the page editor adds in the same step
+  and both views still views; a pasted checklist or table is a block with new
+  child blocks inside it that the page editor adds in the same step
   (`pageSectionsFromClipboard` returning the blocks and what lies inside
   them; `insertPageSections` in `RichTextEditor.svelte`). Verified in the running app on the seeded "All
   features" page with real `Ctrl+A`, `Ctrl+X`, `Ctrl+V`: same structure, table
-  rows, and checked states, before and after a reload (`pastePageBlocks` and
-  `cloneTableForPaste` in `pageSections.svelte.ts`).
+  rows, and checked states, before and after a reload (`pastePageBlocks` in
+  `pageSections.svelte.ts`).
 - `FR-SECTION-063` — `clipboardHtml.test.ts` passes hostile HTML (event
   handler attributes, `script`, `img` with `onerror`, `iframe`, inline style,
   a forged widget section) through `sanitizeRichTextHtml` and

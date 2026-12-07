@@ -3,7 +3,14 @@ import type { DocumentSocket } from '@/lib/api/socket'
 import { writePageProperty } from '@/lib/api/pagePropertyWrites'
 import { declarePage, initWasm, parseSnapshot, propertiesById, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { Automation, AutomationHandle } from '@/lib/models/automations'
-import { type DocumentId, newDocumentId } from '@/lib/models/ids'
+import {
+  type DocumentId,
+  newColumnId,
+  newDocumentId,
+  newRowId,
+  newSectionId,
+} from '@/lib/models/ids'
+import type { PageSectionEntry } from '@/lib/models/types'
 
 /*
  * FR-AUTO-044, FR-AUTO-086, FR-AUTO-090 (DR-0066): the device runs, beside
@@ -98,6 +105,7 @@ vi.mock('./notices.svelte', async (importOriginal) => ({
 const { reportLocalChanges } = await import('@/lib/api/automationReports')
 const { automationRunsSettled } = await import('./automationRunner')
 const { pageDocumentState, refreshSnapshot } = await import('./pageDocument.svelte')
+const { pageSectionsState } = await import('./pageSections.svelte')
 const { routingState } = await import('./routing.svelte')
 const { accessState } = await import('./access.svelte')
 const { withDocumentSocket } = await import('@/lib/api/documentSockets')
@@ -923,5 +931,302 @@ describe('another page’s values an automation reads', () => {
     await readOtherPages([rules[0] as Automation], pageId)
     expect(withDocumentSocket).toHaveBeenCalledTimes(OTHER_PAGES_KEPT + 2)
     expect(reads(rules[0] as Automation)).toBe(1)
+  })
+})
+
+/*
+ * DR-0060 stage 3 (FR-AUTO-223–227): own-page table automations resolve and
+ * run natively inside the Rust CRDT write (never triggering the device runner);
+ * cross-page rules combining an own-page table with another page's property
+ * run cleanly on the device, validating table/row membership, filtering only
+ * `row` blocks (never `column` or foreign blocks), and naming rows and columns
+ * by place and display label.
+ */
+describe('table block automations in-write and on the device (FR-AUTO-223–227)', () => {
+  beforeAll(() => initWasm())
+
+  beforeEach(() => {
+    accessState.pageCanWrite = true
+    accessState.pageSchemaBlocked = false
+    access.canRead = () => true
+    access.canWrite = () => true
+    elsewhere.documents.clear()
+    elsewhere.sent = []
+    elsewhere.fail.clear()
+    elsewhere.beforeRead = null
+    forgetOtherPages()
+    vi.mocked(withDocumentSocket).mockClear()
+    told.notices = []
+    told.errors = []
+    device.runs = 0
+    pageSectionsState.pageSections = []
+  })
+
+  function openTablePage() {
+    const pageId = newDocumentId()
+    const headingId = newSectionId()
+    const tableId = newSectionId()
+    const colAmount = newColumnId()
+    const colStatus = newColumnId()
+    const row1 = newRowId()
+    const row2 = newRowId()
+
+    const page = new WasmCrdtDocument()
+    declarePage(page, pageId)
+    writePageProperty(page, pageId, 'Total', integer(0))
+    writePageProperty(page, pageId, 'Note', { type: 'string', value: '' })
+    page.setPageBlocks(
+      JSON.stringify([
+        { id: headingId, type: 'heading', level: 2, value: '<p>Budget</p>' },
+        { id: tableId, type: 'table' },
+      ]),
+    )
+    page.addBlocks(
+      JSON.stringify([
+        { block: { id: colAmount, type: 'column', name: 'Amount', columnType: 'integer' }, parent: tableId },
+        { block: { id: colStatus, type: 'column', name: 'Status', columnType: 'string' }, parent: tableId },
+        {
+          block: {
+            id: row1,
+            type: 'row',
+            [colAmount]: integer(10),
+            [colStatus]: { type: 'string', value: 'Open' },
+          },
+          parent: tableId,
+        },
+        {
+          block: {
+            id: row2,
+            type: 'row',
+            [colAmount]: integer(25),
+            [colStatus]: { type: 'string', value: 'Open' },
+          },
+          parent: tableId,
+        },
+      ]),
+    )
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    routingState.selectedId = pageId
+    pageDocumentState.crdt = page
+    pageDocumentState.socket = { sendUpdate: vi.fn() } as unknown as DocumentSocket
+    refreshSnapshot()
+    pageSectionsState.pageSections = [
+      { id: headingId, type: 'heading', level: 2, value: '<p>Budget</p>' },
+      { id: tableId, type: 'table' },
+    ] as PageSectionEntry[]
+
+    return { page, pageId, tableId, colAmount, colStatus, row1, row2 }
+  }
+
+  // FR-AUTO-223, FR-AUTO-226, FR-AUTO-227: own-page table rule with column
+  // trigger (`#Table.#Col.changed`) and column projection (`#Table.#Col.sum()`)
+  // runs natively inside the write and never runs on the device runner.
+  it('runs an own-page table rule natively inside the write without invoking the device runner', async () => {
+    const { page, pageId, tableId, colAmount, row1 } = openTablePage()
+    const totalId = propertyId(page, 'Total')
+    const rule = {
+      name: 'Sum budget',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${pageId}" block="${tableId}"/>.<column id="${colAmount}"/>.changed</expression>`,
+          if: [],
+          // biome-ignore lint/suspicious/noThenProperty: stored rule THEN list (DR-0071).
+          then: [
+            {
+              kind: 'set',
+              target: { value: { doc: pageId, property: totalId } },
+              value: `<expression v="1"><value doc="${pageId}" block="${tableId}"/>.<column id="${colAmount}"/>.sum()</expression>`,
+            },
+          ],
+        },
+      ],
+    }
+    page.setAutomation('t1', JSON.stringify(rule))
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    page.setBlockFields(row1, JSON.stringify({ [colAmount]: integer(30) }))
+    expect(property(page, 'Total')).toEqual(integer(55))
+    await reportPage(page)
+
+    expect(device.runs).toBe(0)
+    expect(told.errors).toEqual([])
+  })
+
+  // FR-AUTO-223, FR-AUTO-224, FR-AUTO-225: a rule combining an own-page table
+  // with another page's property runs on the device, writes other-page and
+  // own-page row cells (via For each), handles removed rows via inside-before,
+  // and names writes with Row N + column display names (never column UUIDs).
+  it('runs a cross-page rule combining an own-page table with another page on the device', async () => {
+    const other = otherPage({ Active: boolean(true), Summary: integer(0) })
+    const otherDoc = elsewhere.documents.get(other) as WasmCrdtDocument
+    const activeId = propertyId(otherDoc, 'Active')
+    const summaryId = propertyId(otherDoc, 'Summary')
+    const { page, pageId, tableId, colAmount, colStatus, row1, row2 } = openTablePage()
+    const noteId = propertyId(page, 'Note')
+
+    const syncRule = {
+      name: 'Review budget',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${pageId}" block="${tableId}"/>.<column id="${colAmount}"/>.changed</expression>`,
+          if: [`<expression v="1"><value doc="${other}" property="${activeId}"/> == true</expression>`],
+          // biome-ignore lint/suspicious/noThenProperty: stored rule THEN list (DR-0071).
+          then: [
+            {
+              kind: 'set',
+              target: { value: { doc: other, property: summaryId } },
+              value: `<expression v="1"><value doc="${pageId}" block="${tableId}"/>.<column id="${colAmount}"/>.sum()</expression>`,
+            },
+            {
+              kind: 'for_each',
+              list: `<expression v="1"><value doc="${pageId}" block="${tableId}"/></expression>`,
+              item: 'r',
+              // biome-ignore lint/suspicious/noThenProperty: stored rule THEN list (DR-0071).
+              then: [
+                {
+                  kind: 'set',
+                  target: { item: { column: colStatus } },
+                  value: '<expression v="1">&quot;Reviewed&quot;</expression>',
+                },
+              ],
+            },
+          ],
+        },
+        {
+          on: `<expression v="1"><value doc="${pageId}" block="${tableId}"/>.removed</expression>`,
+          if: [`<expression v="1"><value doc="${other}" property="${activeId}"/> == true</expression>`],
+          // biome-ignore lint/suspicious/noThenProperty: stored rule THEN list (DR-0071).
+          then: [
+            {
+              kind: 'set',
+              target: { value: { doc: pageId, property: noteId } },
+              value: `<expression v="1">&quot;removed &quot; + <value doc="${pageId}" block="${tableId}" of="removed"/>.<column id="${colAmount}"/>.sum().to_string()</expression>`,
+            },
+          ],
+        },
+      ],
+    }
+    page.setAutomation('t2', JSON.stringify(syncRule))
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+    refreshSnapshot()
+
+    // Cell edit triggers the cross-page rule on the device.
+    page.setBlockFields(row1, JSON.stringify({ [colAmount]: integer(40) }))
+    expect(property(otherDoc, 'Summary')).toEqual(integer(0))
+    await reportPage(page)
+
+    expect(told.errors).toEqual([])
+    expect(device.runs).toBe(1)
+    expect(property(otherDoc, 'Summary')).toEqual(integer(65))
+    expect(JSON.parse(page.block(row1))[colStatus]).toEqual({ type: 'string', value: 'Reviewed' })
+    expect(JSON.parse(page.block(row2))[colStatus]).toEqual({ type: 'string', value: 'Reviewed' })
+    expect(told.notices).toEqual([
+      'Automation “Review budget” changed Summary, Table: Budget › Row 1 › Status, Table: Budget › Row 2 › Status',
+    ])
+    expect(told.notices[0]).not.toContain(colStatus)
+
+    // Row removal passes prior `row` blocks (ignoring `column` blocks) to `removed(#Table)`.
+    told.notices = []
+    page.removeBlockTrees(JSON.stringify([row2]))
+    await reportPage(page)
+
+    expect(told.errors).toEqual([])
+    expect(device.runs).toBe(2)
+    expect(property(page, 'Note')).toEqual({ type: 'string', value: 'removed 25' })
+
+    // A read-only own page silently skips a rule writing own-page table rows/item columns
+    // without opening the other page.
+    accessState.pageCanWrite = false
+    elsewhere.fail.add(other)
+    vi.mocked(withDocumentSocket).mockClear()
+    page.setBlockFields(row1, JSON.stringify({ [colAmount]: integer(99) }))
+    await reportPage(page)
+    expect(told.errors).toEqual([])
+    expect(device.runs).toBe(2)
+    expect(withDocumentSocket).not.toHaveBeenCalled()
+  })
+
+  // FR-AUTO-090, FR-AUTO-223, FR-AUTO-224: a device run whose table list became
+  // a view (or whose target row is no longer a row of a table) fails with why.
+  it('fails a device run whose table list became a view or whose row is misnamed, saying why', async () => {
+    const other = otherDocument({})
+    const { page, pageId, tableId, colAmount, row1 } = openTablePage()
+    const tableHandle: AutomationHandle = {
+      kind: 'list',
+      block: tableId,
+      in_page: true,
+      fields: { amount: { name: colAmount, type: 'integer', typed: true } },
+      source: { kind: 'table', label: 'Budget', block: tableId, fields: { amount: 'Amount' } },
+    }
+    page.setAutomation(
+      't3',
+      JSON.stringify({
+        name: 'Table tally',
+        enabled: true,
+        context: {
+          budget: tableHandle,
+          done: { kind: 'property', name: 'Done', type: 'boolean' },
+          total: { kind: 'property', name: 'Total', document: other, type: 'integer' },
+        },
+        when: [{ kind: 'changed', handle: 'done' }],
+        if: [],
+        // biome-ignore lint/suspicious/noThenProperty: stored THEN list (DR-0062).
+        then: [{ kind: 'set', handle: 'total', value: 'budget.count()' }],
+      }),
+    )
+    page.setBlock(
+      JSON.stringify({ id: tableId, type: 'view', view: { $ref: newDocumentId(), block: tableId } }),
+    )
+    page.takeLocalChanges()
+
+    writePageProperty(page, pageId, 'Done', boolean(true))
+    await reportPage(page)
+
+    expect(told.errors).toEqual([
+      'Automation “Table tally” failed: its list ‘Budget’ names no table of this page',
+    ])
+    expect(device.runs).toBe(0)
+
+    // Direct row cell handle whose row block is inside a non-table fails with why.
+    told.errors = []
+    page.removeAutomation('t3')
+    page.setAutomation(
+      't4',
+      JSON.stringify({
+        name: 'Cell copy',
+        enabled: true,
+        context: {
+          cell: {
+            kind: 'property',
+            block: row1,
+            name: colAmount,
+            type: 'integer',
+            typed: true,
+            source: { kind: 'cell', label: 'Budget › Row 1 › Amount', block: tableId },
+          },
+          done: { kind: 'property', name: 'Done', type: 'boolean' },
+          total: { kind: 'property', name: 'Total', document: other, type: 'integer' },
+        },
+        when: [{ kind: 'changed', handle: 'done' }],
+        if: [],
+        // biome-ignore lint/suspicious/noThenProperty: stored THEN list (DR-0062).
+        then: [{ kind: 'set', handle: 'total', value: 'cell' }],
+      }),
+    )
+    page.takeLocalChanges()
+
+    writePageProperty(page, pageId, 'Done', boolean(false))
+    await reportPage(page)
+
+    expect(told.errors).toEqual([
+      'Automation “Cell copy” failed: its row ‘Budget › Row 1 › Amount’ names no row of a table of this page',
+    ])
+    expect(device.runs).toBe(0)
   })
 })

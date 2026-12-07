@@ -12,10 +12,11 @@ import type { ChecklistItemState } from '@/lib/models/checklist'
 import {
   documentId,
   newColumnId,
+  newRowId,
   type SectionId,
   trySectionId,
 } from '@/lib/models/ids'
-import type { PageSectionEntry } from '@/lib/models/types'
+import type { PageSectionEntry, TableSectionConfig } from '@/lib/models/types'
 
 /*
  * Requirements: one pointer selection can cross between text sections and the
@@ -548,21 +549,17 @@ describe('PageSections selection bridge', () => {
   // FR-SECTION-021, FR-TABLE-008
   it('keeps a press inside a table widget out of the page selection bridge', async () => {
     const tableId = '0190a000-0000-7000-8000-000000000807'
+    const tableConfig: TableSectionConfig = {
+      columns: [{ id: newColumnId(), name: 'Name', type: 'string' }],
+      rows: [{ id: newRowId(), cells: {} }],
+    }
     const tableSections: PageSectionEntry[] = [
       section(textA, { type: 'text', value: '<p>alpha beta gamma delta</p>' }),
-      section(tableId, {
-        type: 'table',
-        table: {
-          columns: [
-            { id: newColumnId(), name: 'Name', type: 'string' as const },
-          ],
-          rows: [{ $ref: documentId('0190a000-0000-7000-8000-000000000808') }],
-          cells: {},
-        },
-      }),
+      section(tableId, { type: 'table' }),
     ]
     const { container } = render(PageSectionsHarness, {
       sections: tableSections,
+      tableConfigFor: () => tableConfig,
       singlePageRoot: true,
       newSectionAfterKey: null,
     })
@@ -1269,17 +1266,15 @@ describe('PageSections caret after a block from a press beside it', () => {
   const emptyChecklist = '0190a000-0000-7000-8000-000000000a05'
   const tailText = '0190a000-0000-7000-8000-000000000a06'
 
+  const blockTableConfig: TableSectionConfig = {
+    columns: [{ id: newColumnId(), name: 'Name', type: 'string' }],
+    rows: [{ id: newRowId(), cells: {} }],
+  }
+
   const blocks: PageSectionEntry[] = [
     section(textA, { type: 'text', value: '<p>alpha beta gamma delta</p>' }),
     section(checklist, { type: 'checklist' }),
-    section(tableBlock, {
-      type: 'table',
-      table: {
-        columns: [{ id: newColumnId(), name: 'Name', type: 'string' as const }],
-        rows: [{ $ref: documentId('0190a000-0000-7000-8000-000000000a11') }],
-        cells: {},
-      },
-    }),
+    section(tableBlock, { type: 'table' }),
     section(viewBlock, {
       type: 'view',
       view: {
@@ -1314,6 +1309,7 @@ describe('PageSections caret after a block from a press beside it', () => {
       newSectionAfterKey: null,
       checklistItems: items,
       checklistItemsFor: (id: string) => (id === checklist ? items : []),
+      tableConfigFor: () => blockTableConfig,
       checklistSupported: true,
       onRemoveBlockEnd,
     })
@@ -2014,20 +2010,18 @@ describe('PageSections drag from beside a block', () => {
   // FR-SECTION-071, FR-SECTION-083
   it('selects from after a table to the pointer for a drag that starts beside it', async () => {
     const onRemoveBlockEnd = vi.fn()
+    const tableConfig: TableSectionConfig = {
+      columns: [{ id: newColumnId(), name: 'Name', type: 'string' }],
+      rows: [{ id: newRowId(), cells: {} }],
+    }
     const { container } = render(PageSectionsHarness, {
       sections: [
         section(textA, { type: 'text', value: '<p>alpha beta gamma delta</p>' }),
         section(checklist, { type: 'checklist' }),
-        section(tableBlock, {
-          type: 'table',
-          table: {
-            columns: [{ id: newColumnId(), name: 'Name', type: 'string' as const }],
-            rows: [{ $ref: documentId('0190a000-0000-7000-8000-000000000b11') }],
-            cells: {},
-          },
-        }),
+        section(tableBlock, { type: 'table' }),
         section(below, { type: 'text', value: '<p>below the table text</p>' }),
       ],
+      tableConfigFor: () => tableConfig,
       singlePageRoot: true,
       newSectionAfterKey: null,
       checklistItems: items,
@@ -2144,20 +2138,17 @@ describe('PageSections drag selection at the height of a block', () => {
           value: '<p>middle text between the blocks</p>',
         }),
         section(canvasBlock, { type: 'canvas', canvas: { objects: [] } }),
-        section(tableBlock, {
-          type: 'table',
-          table: {
-            columns: [{ id: newColumnId(), name: 'Name', type: 'string' as const }],
-            rows: [{ $ref: documentId('0190a000-0000-7000-8000-000000000c12') }],
-            cells: {},
-          },
-        }),
+        section(tableBlock, { type: 'table' }),
         section(tailText, { type: 'text', value: '<p>tail text after the blocks</p>' }),
       ],
       singlePageRoot: true,
       newSectionAfterKey: null,
       checklistItems: items,
       checklistItemsFor: (id: string) => (id === checklist ? items : []),
+      tableConfigFor: () => ({
+        columns: [{ id: newColumnId(), name: 'Name', type: 'string' }],
+        rows: [{ id: newRowId(), cells: {} }],
+      }),
       checklistSupported: true,
       realCanvas: true,
     })
@@ -2526,20 +2517,17 @@ describe('PageSections drag from the margin without blinking', () => {
           type: 'text',
           value: '<p>middle one</p><p>middle two</p>',
         }),
-        section(tableBlock, {
-          type: 'table',
-          table: {
-            columns: [{ id: newColumnId(), name: 'Name', type: 'string' as const }],
-            rows: [{ $ref: documentId('0190a000-0000-7000-8000-000000000e11') }],
-            cells: {},
-          },
-        }),
+        section(tableBlock, { type: 'table' }),
         section(tailText, { type: 'text', value: '<p>tail one</p><p>tail two</p>' }),
       ],
       singlePageRoot: true,
       newSectionAfterKey: null,
       checklistItems: items,
       checklistItemsFor: (id: string) => (id === checklist ? items : []),
+      tableConfigFor: () => ({
+        columns: [{ id: newColumnId(), name: 'Name', type: 'string' }],
+        rows: [{ id: newRowId(), cells: {} }],
+      }),
       checklistSupported: true,
     })
     await flowAndLabels(container)
@@ -2698,14 +2686,7 @@ describe('PageSections drag selection over the gaps between blocks', () => {
           type: 'text',
           value: '<p>middle one</p><p>middle two</p>',
         }),
-        section(tableBlock, {
-          type: 'table',
-          table: {
-            columns: [{ id: newColumnId(), name: 'Name', type: 'string' as const }],
-            rows: [{ $ref: documentId('0190a000-0000-7000-8000-000000000f11') }],
-            cells: {},
-          },
-        }),
+        section(tableBlock, { type: 'table' }),
         section(imageBlock, {
           type: 'image',
           image: {
@@ -2722,6 +2703,10 @@ describe('PageSections drag selection over the gaps between blocks', () => {
       newSectionAfterKey: null,
       checklistItems: items,
       checklistItemsFor: (id: string) => (id === checklist ? items : []),
+      tableConfigFor: () => ({
+        columns: [{ id: newColumnId(), name: 'Name', type: 'string' }],
+        rows: [{ id: newRowId(), cells: {} }],
+      }),
       checklistSupported: true,
       realCanvas: true,
     })
@@ -3435,14 +3420,14 @@ describe('PageSections caret beside a block is the browser caret', () => {
   it('focuses the trailing block-end caret when clicking whitespace below a trailing opaque block', async () => {
     const trailingTable = section('0190a000-0000-7000-8000-000000000899', {
       type: 'table',
-      table: {
-        columns: [{ id: newColumnId(), name: 'Item', type: 'string' }],
-        rows: [],
-        cells: {},
-      },
     })
+    const trailingTableConfig: TableSectionConfig = {
+      columns: [{ id: newColumnId(), name: 'Item', type: 'string' }],
+      rows: [],
+    }
     const result = render(PageSectionsHarness, {
       sections: [trailingTable],
+      tableConfigFor: () => trailingTableConfig,
       singlePageRoot: true,
       newSectionAfterKey: null,
       pageCanWrite: true,

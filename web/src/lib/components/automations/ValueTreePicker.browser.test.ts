@@ -10,22 +10,16 @@ import { routingState } from '@/lib/app/routing.svelte'
 import { loadEntryChecklistPreview, loadTablePreview } from '@/lib/components/view/viewPreviews'
 import { type AutomationHandle, type PageVariable, variableDescription, variableKey } from '@/lib/models/automations'
 import { newDocumentId, newSectionId } from '@/lib/models/ids'
-import type { CoreBlock, PageSectionEntry, TableSectionConfig } from '@/lib/models/types'
+import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import ValueTreePicker from './ValueTreePicker.svelte'
 
-// A checklist's own entries are read as a view reads them; a table's cells,
-// documents of their own, are given here.
+// Both checklist entries and table columns/rows are read synchronously from `inside`.
 vi.mock('@/lib/components/view/viewPreviews', async (importOriginal) => {
   const original = await importOriginal<typeof import('@/lib/components/view/viewPreviews')>()
   return {
     ...original,
     loadEntryChecklistPreview: vi.fn(original.loadEntryChecklistPreview),
-    loadTablePreview: vi.fn(async (table: TableSectionConfig) => ({
-      columns: table.columns.map((column) => column.name),
-      rows: table.rows.map((row) => table.columns.map((column) => `${column.name} of ${row.$ref}`)),
-      rowIds: table.rows.map((row) => row.$ref),
-      columnIds: table.columns.map((column) => column.id),
-    })),
+    loadTablePreview: vi.fn(original.loadTablePreview),
   }
 })
 
@@ -367,37 +361,58 @@ describe('ValueTreePicker', () => {
       label: `Task ${index + 1}`,
       checked: index % 2 === 0,
     }))
-    const blocks: Record<string, PageSectionEntry> = {
-      b1: { id: 'b1', type: 'checklist' } as PageSectionEntry,
-      b2: {
-        id: 'b2',
-        type: 'table',
-        table: {
-          columns: [
-            { id: 'ca', name: 'Name', type: 'string' },
-            { id: 'cb', name: 'Owner', type: 'string' },
-          ],
-          rows: [{ $ref: 'r1' }, { $ref: 'r2' }],
-          cells: {},
-        },
-      } as unknown as PageSectionEntry,
-    }
+    const tableBlocks: CoreBlock[] = [
+      { id: 'ca', type: 'column', parent: 'b2', name: 'Name', columnType: 'string' },
+      { id: 'cb', type: 'column', parent: 'b2', name: 'Owner', columnType: 'string' },
+      {
+        id: 'r1',
+        type: 'row',
+        parent: 'b2',
+        ca: { type: 'string', value: 'Name of r1' },
+        cb: { type: 'string', value: 'Owner of r1' },
+      },
+      {
+        id: 'r2',
+        type: 'row',
+        parent: 'b2',
+        ca: { type: 'string', value: 'Name of r2' },
+        cb: { type: 'string', value: 'Owner of r2' },
+      },
+    ]
     // A table wider than the preview: a cell of its last column lies to the
     // right of what the drawn block shows first.
-    const wideColumns = Array.from({ length: 8 }, (_, index) => ({
-      id: `w${index + 1}`,
-      name: `Column ${index + 1} with a rather long name`,
-      type: 'string',
-    }))
-    blocks.b3 = {
-      id: 'b3',
-      type: 'table',
-      table: { columns: wideColumns, rows: [{ $ref: 'q1' }], cells: {} },
-    } as unknown as PageSectionEntry
+    const wideTableBlocks: CoreBlock[] = [
+      ...Array.from({ length: 8 }, (_, index) => ({
+        id: `w${index + 1}`,
+        type: 'column',
+        parent: 'b3',
+        name: `Column ${index + 1} with a rather long name`,
+        columnType: 'string',
+      })),
+      {
+        id: 'q1',
+        type: 'row',
+        parent: 'b3',
+        ...Object.fromEntries(
+          Array.from({ length: 8 }, (_, index) => [
+            `w${index + 1}`,
+            { type: 'string', value: `Column ${index + 1} with a rather long name of q1` },
+          ]),
+        ),
+      },
+    ]
+    const blocks: Record<string, PageSectionEntry> = {
+      b1: { id: 'b1', type: 'checklist' } as PageSectionEntry,
+      b2: { id: 'b2', type: 'table' } as PageSectionEntry,
+      b3: { id: 'b3', type: 'table' } as PageSectionEntry,
+    }
+    const insideByBlock: Record<string, CoreBlock[]> = {
+      b1: entryBlocks,
+      b2: tableBlocks,
+      b3: wideTableBlocks,
+    }
     const blockOf = (id: string): PageBlock | null =>
-      blocks[id]
-        ? { pageId: PAGE, block: blocks[id], inside: id === 'b1' ? entryBlocks : [], values: () => undefined }
-        : null
+      blocks[id] ? { pageId: PAGE, block: blocks[id], inside: insideByBlock[id] ?? [] } : null
 
     const drawnVariables: PageVariable[] = [
       status,
@@ -689,7 +704,7 @@ describe('ValueTreePicker', () => {
       const live = new SvelteMap(Object.entries(blocks))
       const liveBlockOf = (id: string): PageBlock | null => {
         const block = live.get(id)
-        return block ? { pageId: PAGE, block, inside: id === 'b1' ? entryBlocks : [], values: () => undefined } : null
+        return block ? { pageId: PAGE, block, inside: insideByBlock[id] ?? [] } : null
       }
       render(ValueTreePicker, { variables: drawnVariables, blockOf: liveBlockOf, onpick: vi.fn() })
       await open()

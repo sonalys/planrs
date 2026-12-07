@@ -4,7 +4,7 @@ import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { normalizePageBlock } from '@/lib/models/blockFields'
 import { type DocumentId, newDocumentId } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
-import type { HeldValues, PreviewLimits, PreviewMark } from './viewPreviews'
+import type { PreviewLimits, PreviewMark } from './viewPreviews'
 import { arbitraryJson, seededRandom } from '@/test/arbitraryJson'
 
 /*
@@ -30,6 +30,7 @@ vi.mock('@/lib/app/viewSources.svelte', () => ({
 }))
 
 vi.mock('@/lib/app/access.svelte', () => ({
+  accessState: { hydratedDocuments: {} },
   canReadReference: () => true,
   ensureReferenceMetadata: () => {},
   referenceAccess: () => 'readable',
@@ -146,18 +147,38 @@ describe('ViewBlockPreview with arbitrary values', () => {
         if (!block) throw new Error('a block with an id is a block')
         source.inside.set(
           block.id,
-          Array.from({ length: 6 }, (_, index) => {
-            const fields = next()
-            return {
-              ...(isRecord(fields) ? fields : {}),
-              checked: next(),
-              label: next(),
-              page: index % 2 ? { $ref: entry, label: next() } : next(),
-              id: `e${index}`,
-              type: index === 4 ? next() : 'entry',
-              parent: block.id,
-            } as CoreBlock
-          }),
+          type === 'table'
+            ? [
+                {
+                  id: 'c1',
+                  type: 'column',
+                  parent: block.id,
+                  name: next(),
+                  columnType: next(),
+                } as CoreBlock,
+                ...Array.from({ length: 4 }, (_, index) => {
+                  const fields = next()
+                  return {
+                    ...(isRecord(fields) ? fields : {}),
+                    c1: next(),
+                    id: `r${index}`,
+                    type: index === 3 ? next() : 'row',
+                    parent: block.id,
+                  } as CoreBlock
+                }),
+              ]
+            : Array.from({ length: 6 }, (_, index) => {
+                const fields = next()
+                return {
+                  ...(isRecord(fields) ? fields : {}),
+                  checked: next(),
+                  label: next(),
+                  page: index % 2 ? { $ref: entry, label: next() } : next(),
+                  id: `e${index}`,
+                  type: index === 4 ? next() : 'entry',
+                  parent: block.id,
+                } as CoreBlock
+              }),
         )
 
         // FR-AUTO-098: as the value picker draws it, half the time.
@@ -169,7 +190,16 @@ describe('ViewBlockPreview with arbitrary values', () => {
                   return {
                     ...(isRecord(fields) ? fields : {}),
                     id: `p${index}`,
-                    type: random() < 0.7 ? 'entry' : next(),
+                    type:
+                      type === 'table'
+                        ? index === 0
+                          ? 'column'
+                          : index === 1
+                            ? 'row'
+                            : next()
+                        : random() < 0.7
+                          ? 'entry'
+                          : next(),
                     parent: block.id,
                   } as CoreBlock
                 }),
@@ -178,9 +208,8 @@ describe('ViewBlockPreview with arbitrary values', () => {
                   : next()) as PreviewLimits,
                 // A part drawn, or anything.
                 mark: (random() < 0.5
-                  ? { entry: 'p0', field: next(), row: entry, column: 'c1' }
+                  ? { entry: 'p0', field: next(), row: 'p1', column: 'p0' }
                   : next()) as PreviewMark,
-                values: (() => next()) as unknown as HeldValues,
               }
             : {}
         const { container, unmount } = render(ViewBlockPreview, {

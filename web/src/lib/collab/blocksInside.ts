@@ -26,26 +26,26 @@ import {
 /** What separates a block's id from a field's name in a key of `map:fields`. */
 const FIELD_KEY_SEPARATOR = '|'
 
+const STRUCTURAL_NAMES: ReadonlySet<string> = new Set(['id', 'type', 'parent'])
+
 /**
  * DR-0067, FR-COLLAB-041: the names a block keeps in its record, which a
- * field never supplies or hides: its `id`, `type`, and `parent`, and the
- * names the app owns of a page block. An entry keeps `page` there too, and
- * it is never read (FR-CHECK-092).
+ * field never supplies or hides (`record_names` in `src/crdt.rs`): `entry`
+ * keeps `page` (which is never read, FR-CHECK-092), `column` and `row` keep
+ * none (`FR-COLLAB-080`, `FR-COLLAB-081`), and every other block keeps the
+ * names the app owns (`APP_BLOCK_KEYS`).
  */
-const RECORD_NAMES: ReadonlySet<string> = new Set([
-  'id',
-  'type',
-  'parent',
-  ...APP_BLOCK_KEYS,
-])
-const TYPE_RECORD_NAMES: Readonly<Record<string, readonly string[]>> = {
-  entry: ['page'],
+const OTHER_RECORD_NAMES: ReadonlySet<string> = new Set(APP_BLOCK_KEYS)
+const TYPE_RECORD_NAMES: Readonly<Record<string, ReadonlySet<string>>> = {
+  entry: new Set(['page', ...APP_BLOCK_KEYS]),
+  column: new Set(),
+  row: new Set(),
 }
 
 /**
- * DR-0060, DR-0067, FR-COLLAB-040: the fields each block type declares, as
- * `block_fields` in `src/crdt.rs` names them, with the zero value a whole
- * read gives one that is missing or holds another type.
+ * DR-0060, DR-0067, FR-COLLAB-040, FR-COLLAB-080: the fields each block type
+ * declares, as `block_fields` in `src/crdt.rs` names them, with the zero value
+ * a whole read gives one that is missing or holds another type.
  */
 const DECLARED_FIELDS: Readonly<
   Record<string, ReadonlyArray<readonly [string, unknown, (value: unknown) => boolean]>>
@@ -54,6 +54,10 @@ const DECLARED_FIELDS: Readonly<
     ['checked', false, (value) => typeof value === 'boolean'],
     ['label', '', (value) => typeof value === 'string'],
     ['indent', 0, (value) => typeof value === 'number' && Number.isInteger(value)],
+  ],
+  column: [
+    ['name', '', (value) => typeof value === 'string'],
+    ['columnType', '', (value) => typeof value === 'string'],
   ],
 }
 
@@ -117,9 +121,16 @@ function wholeBlock(
   const type = typeof block.type === 'string' ? block.type : ''
   // FR-CHECK-092: an entry stored pointing at a page reads as a plain entry.
   if (type === 'entry') delete whole.page
+  // FR-COLLAB-081: `map:fields` is the single source of truth for a table
+  // row's cells; extra keys in the block record are ignored.
+  if (type === 'row') {
+    for (const key of Object.keys(whole)) {
+      if (key !== 'id' && key !== 'type') delete whole[key]
+    }
+  }
   const declared = DECLARED_FIELDS[type] ?? []
   for (const [name] of declared) delete whole[name]
-  const recordNames = TYPE_RECORD_NAMES[type] ?? []
+  const recordNames = TYPE_RECORD_NAMES[type] ?? OTHER_RECORD_NAMES
   const held = new Set(Object.keys(whole))
   const given = new Map<string, unknown>()
   for (const [name, value] of fields) {
@@ -127,7 +138,7 @@ function wholeBlock(
       given.set(name, value)
       continue
     }
-    if (RECORD_NAMES.has(name) || recordNames.includes(name) || held.has(name)) {
+    if (STRUCTURAL_NAMES.has(name) || recordNames.has(name) || held.has(name)) {
       continue
     }
     whole[name] = structuredClone(value)

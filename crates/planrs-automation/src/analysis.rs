@@ -357,10 +357,19 @@ fn block_field_problems(part: Part, called: &str, slot: &crate::model::Slot) -> 
         ));
     }
     if !slot.path.is_empty() {
-        problems.push(Problem::new(
-            part,
-            format!("{called} names an entry inside a block's field, which holds no dictionary"),
-        ));
+        if !slot.typed && crate::model::ENTRY_FIELDS.contains(&name) {
+            problems.push(Problem::new(
+                part,
+                format!(
+                    "{called} names an entry inside a block's field, which holds no dictionary"
+                ),
+            ));
+        } else if slot.path.iter().any(String::is_empty) {
+            problems.push(Problem::new(
+                part,
+                format!("{called} names an entry with no key"),
+            ));
+        }
     }
     if name.is_empty() {
         problems.push(Problem::new(part, format!("{called} names no field")));
@@ -469,7 +478,7 @@ pub fn conflicts(
             Part::Definition,
             format!(
                 "writes '{}', which {} watches: one automation would run another",
-                location.label(),
+                automation.location_label(location),
                 name(other)
             ),
         ));
@@ -788,7 +797,7 @@ pub(crate) fn analyze_in(
                         problems.push(Problem::new(
                             part,
                             format!(
-                                "'{handle}' is a list of other pages: only a list of this page's entries gets and loses items"
+                                "'{handle}' is a list of other pages: only a list of this page's entries or rows gets and loses items"
                             ),
                         ));
                         continue;
@@ -844,7 +853,7 @@ pub(crate) fn analyze_in(
             if matches!(trigger, Trigger::Schedule(_)) {
                 problems.push(Problem::new(
                     Part::Trigger(index),
-                    "a schedule can use only this page's own values, not another page's (a table's cells, a linked entry)",
+                    "a schedule can use only this page's own values, not another page's",
                 ));
             }
         }
@@ -930,7 +939,7 @@ pub(crate) fn analyze_in(
             ));
             continue;
         };
-        if matches!(action, Action::Append { .. }) && slot.is_block_field() {
+        if matches!(action, Action::Append { .. }) && slot.is_entry_field() {
             problems.push(Problem::new(part, block_append(handle)));
         }
         let expected = expected_value(matches!(action, Action::Append { .. }), handle, slot.ty())
@@ -1100,12 +1109,19 @@ fn check_for_each(
             }
         };
         let target = match split_path(handle) {
-            (name, field) if name == item => field
-                .and_then(|field| fields.get(field))
-                .map(|slot| (slot.ty(), *in_page)),
+            (name, field) if name == item => {
+                field.and_then(|field| fields.get(field)).map(|slot| {
+                    (
+                        slot.ty(),
+                        *in_page
+                            && !slot.typed
+                            && crate::model::ENTRY_FIELDS.contains(&slot.name.trim()),
+                    )
+                })
+            }
             _ => automation
                 .slot_at(handle)
-                .map(|slot| (slot.ty(), slot.is_block_field())),
+                .map(|slot| (slot.ty(), slot.is_entry_field())),
         };
         let Some((ty, of_block)) = target else {
             problems.push(at(format!(

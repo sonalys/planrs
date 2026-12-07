@@ -1,13 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SocketHandlers } from '@/lib/api/socket'
-import { newColumnId, newDocumentId, newSectionId } from '@/lib/models/ids'
+import {
+  newColumnId,
+  newDocumentId,
+  newRowId,
+  newSectionId,
+} from '@/lib/models/ids'
 
 /*
- * Requirements: a table row's values stay shown when the connection drops
- * and comes back (the stress run in DR-0053 restarts the server under open
- * pages); only the server dropping the row's document redacts the row and
- * remembers the denial (FR-TABLE-087). A row the device knows nothing of
- * while offline is not available offline, not redacted (FR-ACCESS-012).
+ * Requirements: canvas object documents keep their values when the connection
+ * drops and comes back; only the server dropping a document redacts it and
+ * remembers the denial. An object the device knows nothing of while offline is
+ * not available offline, not redacted (FR-ACCESS-012). Table blocks hold plain
+ * `column` and `row` blocks inside the page document and open zero per-row
+ * DocumentSockets (FR-TABLE-100, FR-TABLE-108).
  */
 
 const handlers = new Map<string, SocketHandlers>()
@@ -36,63 +42,88 @@ vi.mock('./access.svelte', async (importOriginal) => ({
 
 const { DOCUMENT_UNAVAILABLE } = await import('@/lib/api/socket')
 const { accessState } = await import('./access.svelte')
+const { pageDocumentState } = await import('./pageDocument.svelte')
 const { pageSectionsState } = await import('./pageSections.svelte')
 const { routingState } = await import('./routing.svelte')
 const { syncTableData, tableDataState } = await import('./tableData.svelte')
 
-describe('table rows when the connection drops', () => {
-  it('keeps the values of a closed connection and redacts a dropped document', () => {
-    const rows = [newDocumentId(), newDocumentId()]
-    const column = newColumnId()
+describe('canvas document subscriptions and zero table row sockets', () => {
+  // FR-TABLE-100, FR-TABLE-108
+  it('keeps canvas document values across reconnect, redacts dropped documents, and opens zero sockets for table rows', () => {
+    handlers.clear()
+    const objects = [newDocumentId(), newDocumentId()]
+    const tableId = newSectionId()
+    const columnId = newColumnId()
+    const rowId = newRowId()
     routingState.selectedId = newDocumentId()
-    pageSectionsState.pageSections = [
-      {
-        id: newSectionId(),
-        type: 'table',
-        table: {
-          columns: [{ id: column, name: 'Title', type: 'string' }],
-          rows: rows.map(($ref) => ({ $ref })),
-          cells: Object.fromEntries(
-            rows.map((row) => [`${row}|${column}`, { $ref: row, path: 'title' }]),
-          ),
+    pageDocumentState.snapshot = {
+      shape: null,
+      sections: {},
+      properties: {},
+      blocks: [
+        {
+          id: newSectionId(),
+          type: 'canvas',
+          canvas: { objects: objects.map(($ref) => ({ $ref })) },
         },
+        { id: tableId, type: 'table' },
+      ],
+      inside: {
+        [tableId]: [
+          { id: columnId, type: 'column', name: 'Title', columnType: 'string' },
+          {
+            id: rowId,
+            type: 'row',
+            [columnId]: { type: 'string', value: 'Plain row' },
+          },
+        ],
       },
-    ] as typeof pageSectionsState.pageSections
+    }
+    pageSectionsState.pageSections = pageDocumentState.snapshot.blocks ?? []
     syncTableData()
-    for (const [index, row] of rows.entries()) {
-      handlers.get(row)?.onSectionEvent?.({
+
+    // Zero sockets opened for plain table rows (FR-TABLE-100, FR-TABLE-108).
+    expect(handlers.has(rowId)).toBe(false)
+    expect(handlers.has(tableId)).toBe(false)
+    expect([...handlers.keys()].sort()).toEqual([...objects].sort())
+
+    for (const [index, objectId] of objects.entries()) {
+      handlers.get(objectId)?.onSectionEvent?.({
         type: 'section_event',
-        document_id: row,
+        document_id: objectId,
         id: 1,
         section: 'properties',
         present: true,
-        value: { title: `Row ${index + 1}` },
+        value: { title: `Object ${index + 1}` },
       })
     }
 
     // The connection closes, as when the server restarts.
-    for (const row of rows) handlers.get(row)?.onStatus?.('closed', 'code 1006')
-    for (const row of rows) {
-      expect(tableDataState.tableDocRedacted[row]).toBeFalsy()
-      expect(accessState.deniedReferenceIds[row]).toBeUndefined()
+    for (const objectId of objects) {
+      handlers.get(objectId)?.onStatus?.('closed', 'code 1006')
     }
-    expect(tableDataState.tableDocValues[rows[0]]).toEqual({ title: 'Row 1' })
+    for (const objectId of objects) {
+      expect(tableDataState.tableDocRedacted[objectId]).toBeFalsy()
+      expect(accessState.deniedReferenceIds[objectId]).toBeUndefined()
+    }
+    expect(tableDataState.tableDocValues[objects[0]]).toEqual({
+      title: 'Object 1',
+    })
 
-    // The server drops the first row's document.
-    handlers.get(rows[0])?.onStatus?.('closed', DOCUMENT_UNAVAILABLE)
-    expect(tableDataState.tableDocRedacted[rows[0]]).toBe(true)
-    expect(accessState.deniedReferenceIds[rows[0]]).toBe(true)
-    expect(tableDataState.tableDocValues[rows[1]]).toEqual({ title: 'Row 2' })
+    // The server drops the first object's document.
+    handlers.get(objects[0])?.onStatus?.('closed', DOCUMENT_UNAVAILABLE)
+    expect(tableDataState.tableDocRedacted[objects[0]]).toBe(true)
+    expect(accessState.deniedReferenceIds[objects[0]]).toBe(true)
+    expect(tableDataState.tableDocValues[objects[1]]).toEqual({
+      title: 'Object 2',
+    })
   })
 
-  // FR-ACCESS-012: a row the device knows nothing of while offline is hidden
+  // FR-ACCESS-012: an object the device knows nothing of while offline is hidden
   // as not available offline, not redacted, and read once back online.
-  it('marks an unknown row not available offline instead of redacting it', async () => {
-    // The real access model: the device knows nothing of the row's page.
+  it('marks an unknown canvas object not available offline instead of redacting it', async () => {
     vi.doUnmock('./access.svelte')
     vi.resetModules()
-    // The fresh modules load a WASM core of their own; without it the model
-    // cannot be built and fails open.
     await (await import('@/lib/api/wasm')).initWasm()
     const { connectionState } = await import('./connection.svelte')
     const fresh = {
@@ -100,32 +131,27 @@ describe('table rows when the connection drops', () => {
       routing: (await import('./routing.svelte')).routingState,
       table: await import('./tableData.svelte'),
     }
-    const row = newDocumentId()
-    const column = newColumnId()
+    const objectId = newDocumentId()
     fresh.routing.selectedId = newDocumentId()
     connectionState.networkOnline = false
     fresh.sections.pageSections = [
       {
         id: newSectionId(),
-        type: 'table',
-        table: {
-          columns: [{ id: column, name: 'Title', type: 'string' }],
-          rows: [{ $ref: row }],
-          cells: { [`${row}|${column}`]: { $ref: row, path: 'title' } },
-        },
+        type: 'canvas',
+        canvas: { objects: [{ $ref: objectId }] },
       },
     ] as typeof fresh.sections.pageSections
     fresh.table.syncTableData()
     const state = fresh.table.tableDataState
-    expect(state.tableDocOffline[row]).toBe(true)
-    expect(state.tableDocRedacted[row]).toBeFalsy()
-    expect(handlers.has(row)).toBe(false)
+    expect(state.tableDocOffline[objectId]).toBe(true)
+    expect(state.tableDocRedacted[objectId]).toBeFalsy()
+    expect(handlers.has(objectId)).toBe(false)
 
     // Back online: no longer offline; hidden while it is asked for
     // (FR-ACCESS-007), as before.
     connectionState.networkOnline = true
     fresh.table.syncTableData()
-    expect(state.tableDocOffline[row]).toBeUndefined()
-    expect(state.tableDocRedacted[row]).toBe(true)
+    expect(state.tableDocOffline[objectId]).toBeUndefined()
+    expect(state.tableDocRedacted[objectId]).toBe(true)
   })
 })

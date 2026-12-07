@@ -1235,6 +1235,26 @@ export class WasmCrdtDocument {
         return v3;
     }
     /**
+     * Sets fields across several shown blocks in one update
+     * (FR-COLLAB-084): `updates_json` is a JSON array of
+     * `{ id, fields }` objects (`null` removes a field). Every field
+     * write is validated before anything is written; unshown blocks are
+     * skipped.
+     * @param {string} updates_json
+     * @returns {Uint8Array}
+     */
+    setBlocksFields(updates_json) {
+        const ptr0 = passStringToWasm0(updates_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmcrdtdocument_setBlocksFields(this.__wbg_ptr, ptr0, len0);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v2;
+    }
+    /**
      * Registers a member this document tags, or with `tagged` false
      * takes the member out of the register.
      * @param {string} id
@@ -1869,35 +1889,6 @@ export function automationOtherPages(definition_json, page) {
         return getStringFromWasm0(ptr3, len3);
     } finally {
         wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
-    }
-}
-
-/**
- * DR-0074 package P2b: the table values an automation stored with
- * rules names, `[{ value, name }]` (see
- * [`crate::expression::table_values`]): what the device resolves and
- * stores beside the rules when it saves them.
- * @param {string} definition_json
- * @returns {string}
- */
-export function automationTableValues(definition_json) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const ptr0 = passStringToWasm0(definition_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.automationTableValues(ptr0, len0);
-        var ptr2 = ret[0];
-        var len2 = ret[1];
-        if (ret[3]) {
-            ptr2 = 0; len2 = 0;
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        deferred3_0 = ptr2;
-        deferred3_1 = len2;
-        return getStringFromWasm0(ptr2, len2);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
     }
 }
 

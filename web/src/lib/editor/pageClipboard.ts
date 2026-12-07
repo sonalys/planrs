@@ -13,12 +13,18 @@ import {
   parseLinkValue,
 } from '@/lib/models/link'
 import {
+  type ColumnId,
+  newColumnId,
+  newRowId,
+  type SectionId,
+  type TableRowKey,
   tryColumnId,
   tryDocumentId,
   trySectionId,
   tryTableRowKey,
-  type SectionId,
 } from '@/lib/models/ids'
+import { tableColumnType } from '@/lib/models/properties'
+import { tableConfigToBlocks } from '@/lib/models/tableView'
 import type {
   CanvasSectionConfig,
   ImageBlockConfig,
@@ -95,45 +101,31 @@ function parseTable(value: unknown): TableSectionConfig | null {
   if (!isRecord(value)) return null
   if (!Array.isArray(value.columns) || !Array.isArray(value.rows)) return null
   const columns: TableSectionConfig['columns'] = []
+  const columnIds = new Set<string>()
   for (const column of value.columns) {
     if (!isRecord(column)) return null
     const id = tryColumnId(column.id)
     if (!id || typeof column.name !== 'string') return null
     if (typeof column.type !== 'string') return null
-    // DR-0043: a pasted unlinked column stays unlinked.
-    columns.push(
-      column.unlinked === true
-        ? { id, name: column.name, type: column.type, unlinked: true }
-        : { id, name: column.name, type: column.type },
-    )
+    columnIds.add(id)
+    columns.push({ id, name: column.name, type: tableColumnType(column.type) })
   }
   const rows: TableSectionConfig['rows'] = []
   for (const row of value.rows) {
     if (!isRecord(row)) return null
-    const ref = tryTableRowKey(row.$ref)
-    if (!ref) return null
-    rows.push({ $ref: ref })
-  }
-  const cells: Array<[string, TableSectionConfig['cells'][string]]> = []
-  if (value.cells !== undefined) {
-    if (!isRecord(value.cells)) return null
-    for (const [key, cell] of Object.entries(value.cells)) {
-      if (!isRecord(cell)) return null
-      // A cell is named `<row>|<column>`; nothing else is a cell of a table.
-      const separator = key.indexOf('|')
-      if (
-        separator < 0 ||
-        !tryTableRowKey(key.slice(0, separator)) ||
-        !tryColumnId(key.slice(separator + 1))
-      ) {
-        return null
+    const id = tryTableRowKey(row.id)
+    if (!id) return null
+    if (row.cells !== undefined && !isRecord(row.cells)) return null
+    const cells: Record<string, unknown> = {}
+    if (isRecord(row.cells)) {
+      for (const [key, cellValue] of Object.entries(row.cells)) {
+        if (!tryColumnId(key) || !columnIds.has(key)) return null
+        if (cellValue !== undefined) cells[key] = cellValue
       }
-      const ref = tryDocumentId(cell.$ref)
-      if (!ref || typeof cell.path !== 'string') return null
-      cells.push([key, { $ref: ref, path: cell.path }])
     }
+    rows.push({ id, cells })
   }
-  return { columns, rows, cells: Object.fromEntries(cells) }
+  return { columns, rows }
 }
 
 /** A block of a known kind that is left out, not the whole payload. */
@@ -314,19 +306,15 @@ export interface PageBlockPasteTools {
   newSectionId: () => SectionId
   /** Whether the page can hold a checklist; if not, one is left out. */
   checklists: boolean
-  /**
-   * Give a pasted table its own copies of the rows made for the copied table.
-   * `sectionId` is the pasted table's block, which those copies belong to.
-   */
-  cloneTable: (
-    table: TableSectionConfig,
-    sectionId: SectionId,
-  ) => Promise<TableSectionConfig>
+  /** Optional id generators for pasted table column/row blocks (FR-TABLE-109). */
+  newColumnId?: () => ColumnId
+  newRowId?: () => TableRowKey
   /**
    * Give a pasted canvas its own copies of the objects made for the copied
    * canvas, with the blocks to add inside it (copies of its checklist
-   * objects' entries, FR-CANVAS-204). `sectionId` is the pasted canvas's
-   * block. Without it the pasted canvas lists the copied one's objects.
+   * objects' entries and table objects' columns/rows, FR-CANVAS-204,
+   * FR-CANVAS-220). `sectionId` is the pasted canvas's block. Without it the
+   * pasted canvas lists the copied one's objects.
    */
   cloneCanvas?: (
     canvas: CanvasSectionConfig,
@@ -371,12 +359,16 @@ export async function pageSectionsFromClipboard(
       continue
     }
     if (block.type === 'table') {
+      // FR-TABLE-109: a pasted table creates fresh `column` and plain `row`
+      // blocks inside the new `table` block with zero row documents.
       const id = tools.newSectionId()
-      sections.push({
-        id,
-        type: 'table',
-        table: await tools.cloneTable(block.table, id),
-      })
+      sections.push({ id, type: 'table' })
+      inside.push(
+        ...tableConfigToBlocks(block.table, id, {
+          column: tools.newColumnId ?? newColumnId,
+          row: tools.newRowId ?? newRowId,
+        }),
+      )
       continue
     }
     if (block.type === 'image') {

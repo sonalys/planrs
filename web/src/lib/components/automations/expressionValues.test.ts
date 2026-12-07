@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { PageVariable } from '@/lib/models/automations'
-import { type ExpressionValue, expressionValues, matchingValues } from './expressionValues'
+import {
+  type ExpressionValue,
+  expressionValues,
+  forEachListBlock,
+  matchingValues,
+} from './expressionValues'
 
 /*
  * FR-AUTO-116 (DR-0070 package 3): what `#` lists is read from the value
@@ -35,7 +40,8 @@ const VARIABLES: PageVariable[] = [
     handle: {
       kind: 'list',
       block: TASKS,
-      fields: { done: { name: 'done', type: 'boolean' } },
+      in_page: true,
+      fields: { done: { name: DONE, type: 'boolean', typed: true } },
       source: { kind: 'table', label: 'Tasks', block: TASKS, fields: { done: 'Done' }, columns: { done: DONE } },
     },
   }),
@@ -47,7 +53,7 @@ const VARIABLES: PageVariable[] = [
   variable('cell', 'Done', {
     path: ['Table: Tasks', 'Row 1'],
     place: { block: TASKS, row: ROW, column: DONE },
-    handle: { kind: 'property', name: 'done', document: ROW, type: 'boolean' },
+    handle: { kind: 'property', name: DONE, block: ROW, type: 'boolean', typed: true },
   }),
   variable('todo', 'Checklist: To do', {
     place: { block: TODO },
@@ -123,5 +129,30 @@ describe('matchingValues (FR-AUTO-116)', () => {
     )
     expect(matchingValues(many, 'value 1').map((value) => value.name)).toEqual(['Value 1', 'Value 10', 'Value 11'])
     expect(matchingValues(many, 'nothing')).toEqual([])
+  })
+})
+
+describe('forEachListBlock (FR-AUTO-227)', () => {
+  const xml = (inner: string) => `<expression v="1">${inner}</expression>`
+  const table = `<value doc="${DOC}" block="${TASKS}"/>`
+  const added = `<value doc="${DOC}" block="${TASKS}" of="added"/>`
+  const col = `<column id="${DONE}"/>`
+
+  it('returns the block id for lists of rows/entries and filtered chains', () => {
+    expect(forEachListBlock(xml(table))).toBe(TASKS)
+    expect(forEachListBlock(xml(added))).toBe(TASKS)
+    expect(forEachListBlock(xml(`${table}.filter(|r| r.${col})`))).toBe(TASKS)
+    expect(forEachListBlock(xml(`filter(${table}, |r| r.${col})`))).toBe(TASKS)
+    expect(forEachListBlock(xml(`${table}.filter(|r| r.${col}).reverse()`))).toBe(TASKS)
+  })
+
+  it('returns null for column/field projections, map(), and single-row values', () => {
+    expect(forEachListBlock(xml(`${table}.${col}`))).toBeNull()
+    expect(forEachListBlock(xml(`${table}.filter(|r| r.${col}).${col}`))).toBeNull()
+    expect(forEachListBlock(xml(`filter(${table}, |r| r.${col}).${col}`))).toBeNull()
+    expect(forEachListBlock(xml(`${table}.${col}.unique()`))).toBeNull()
+    expect(forEachListBlock(xml(`${table}.checked`))).toBeNull()
+    expect(forEachListBlock(xml(`${table}.map(|r| r.${col})`))).toBeNull()
+    expect(forEachListBlock(xml(`<value doc="${DOC}" block="${TASKS}" row="${ROW}"/>`))).toBeNull()
   })
 })

@@ -64,28 +64,6 @@ export function writePageProperty(
 }
 
 /**
- * Writes a table row's properties, which it keeps by name (FR-PROP-101),
- * to the new row's page `document`; the updates that wrote something.
- * `source` is written first, in a statement of its own, so the row is
- * never a page without one, which a declared page would read by id and
- * refuse to write by name: `Object.entries` lists integer-like keys first,
- * so a column named `2024` would otherwise come before it.
- */
-export function writeTableRowProperties(
-  document: WasmCrdtDocument,
-  properties: Record<string, unknown> & { source: string },
-): Uint8Array[] {
-  const updates = [
-    document.setProperty('source', JSON.stringify(properties.source)),
-  ]
-  for (const [name, value] of Object.entries(properties)) {
-    if (name === 'source') continue
-    updates.push(document.setProperty(name, JSON.stringify(value)))
-  }
-  return updates.filter((update) => update.length > 0)
-}
-
-/**
  * Removes the property `name` of the page `document` holds; the update,
  * empty when a declared page shows no property under `name`.
  */
