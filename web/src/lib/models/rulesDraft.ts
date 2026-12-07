@@ -13,6 +13,29 @@ const EMPTY_EXPRESSION = '<expression v="1"/>'
 /** How many rules an automation holds at most (FR-AUTO-151's limit). */
 export const MAX_RULES = 16
 
+/** How many events one rule's header holds at most (FR-AUTO-152's limit). */
+export const MAX_EVENTS = 8
+
+/** Persisted visual flow canvas bounds (DR-0076, FR-AUTO-043). */
+export const MAX_UI_NODES = 256
+const MAX_UI_NODE_KEY_BYTES = 128
+export const MIN_UI_COORD = -100_000
+export const MAX_UI_COORD = 100_000
+
+/** A node's manual position on the visual flow canvas (DR-0076). */
+export interface NodePosition {
+  x: number
+  y: number
+}
+
+/**
+ * Optional visual layout metadata kept beside shape-2 rules (`FR-AUTO-043`,
+ * DR-0076): nothing that checks, analyzes, or runs the automation depends on it.
+ */
+export interface FlowUi {
+  nodes: Record<string, NodePosition>
+}
+
 /**
  * What an action writes to: a value by its node's attributes (ids only), or
  * a field of the For each's item, a checklist entry's by its name or a
@@ -23,10 +46,11 @@ export type RuleTarget =
   | { item: { field: string } }
   | { item: { column: string } }
 
-/** One action of a rule: a write, or a For each holding actions of its own. */
+/** One action of a rule: a write, a For each holding actions of its own, or a plugin Call (DR-0073). */
 export type RuleActionDraft =
   | { kind: 'set' | 'append'; target: RuleTarget | null; value: string }
   | { kind: 'for_each'; list: string; item: string; actions: RuleActionDraft[] }
+  | { kind: 'call'; value: string; as: string }
 
 /** One rule: when its header names a change or a time, if every condition holds, its actions run. */
 export interface RuleDraft {
@@ -43,9 +67,11 @@ export interface RulesDraft {
   name: string
   enabled: boolean
   rules: RuleDraft[]
+  /** Optional persisted visual flow canvas node positions (`FR-AUTO-043`, DR-0076). */
+  ui?: FlowUi
 }
 
-export function newRule(): RuleDraft {
+function newRule(): RuleDraft {
   return { on: '', if: [], actions: [] }
 }
 
@@ -54,9 +80,9 @@ export function newRulesDraft(id: string): RulesDraft {
 }
 
 export function newAction(kind: RuleActionDraft['kind']): RuleActionDraft {
-  return kind === 'for_each'
-    ? { kind, list: '', item: 'item', actions: [] }
-    : { kind, target: null, value: '' }
+  if (kind === 'for_each') return { kind, list: '', item: 'item', actions: [] }
+  if (kind === 'call') return { kind, value: '', as: '' }
+  return { kind, target: null, value: '' }
 }
 
 /** A stored expression as the field holds it: empty for the empty document. */
@@ -114,6 +140,13 @@ function actionOf(stored: unknown): RuleActionDraft | null {
       actions: actionsOf(stored.then),
     }
   }
+  if (stored.kind === 'call') {
+    return {
+      kind: 'call',
+      value: fieldXml(stored.value),
+      as: typeof stored.as === 'string' ? stored.as : '',
+    }
+  }
   return null
 }
 
@@ -125,15 +158,53 @@ function actionsOf(stored: unknown): RuleActionDraft[] {
     : []
 }
 
+function normalizedCoord(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null
+  if (value < MIN_UI_COORD || value > MAX_UI_COORD) return null
+  const rounded = Math.round(value * 10) / 10
+  return Object.is(rounded, -0) ? 0 : rounded
+}
+
+const utf8Length = (value: string): number =>
+  new TextEncoder().encode(value).length
+
 /**
- * A stored automation with rules as the editor holds it. A plugin's Call
- * action is not edited here yet: none is written by any editor until it is.
+ * Sanitizes persisted canvas node coordinates to the core's bounded contract
+ * (DR-0076): finite coordinates within `[-100_000, 100_000]`, non-empty keys
+ * up to 128 UTF-8 bytes, at most 256 nodes. Returns `undefined` when empty.
+ */
+export function sanitizeFlowUi(raw: unknown): FlowUi | undefined {
+  if (!isRecord(raw) || !isRecord(raw.nodes)) return undefined
+  const nodes: Record<string, NodePosition> = {}
+  let count = 0
+  for (const [key, entry] of Object.entries(raw.nodes)) {
+    if (count >= MAX_UI_NODES) break
+    if (
+      key.trim() === '' ||
+      key.includes('\0') ||
+      utf8Length(key) > MAX_UI_NODE_KEY_BYTES
+    )
+      continue
+    if (!isRecord(entry)) continue
+    const x = normalizedCoord(entry.x)
+    const y = normalizedCoord(entry.y)
+    if (x === null || y === null) continue
+    nodes[key] = { x, y }
+    count += 1
+  }
+  return count > 0 ? { nodes } : undefined
+}
+
+/**
+ * A stored automation with rules as the editor holds it, including plugin Call
+ * actions (DR-0073) and optional visual canvas layout coordinates (DR-0076).
  */
 export function rulesDraftFromAutomation(
   id: string,
   automation: Automation,
 ): RulesDraft {
   const rules = Array.isArray(automation.rules) ? automation.rules : []
+  const ui = sanitizeFlowUi((automation as { ui?: unknown }).ui)
   return {
     id,
     name: automation.name ?? '',
@@ -143,6 +214,7 @@ export function rulesDraftFromAutomation(
       if: Array.isArray(rule.if) ? rule.if.map(fieldXml) : [],
       actions: actionsOf(rule.then),
     })),
+    ...(ui ? { ui } : {}),
   }
 }
 
@@ -156,6 +228,14 @@ function storedAction(action: RuleActionDraft): Record<string, unknown> {
       then: action.actions.map(storedAction),
     }
   }
+  if (action.kind === 'call') {
+    const as = action.as.trim()
+    return {
+      kind: 'call',
+      value: storedXml(action.value),
+      ...(as === '' ? {} : { as }),
+    }
+  }
   return {
     kind: action.kind,
     target: storedTarget(action.target),
@@ -164,12 +244,14 @@ function storedAction(action: RuleActionDraft): Record<string, unknown> {
 }
 
 /**
- * The draft as it is stored (DR-0074 decision 8): only shape 2's own keys,
- * as the core refuses any other. A rule with no header is stored with none;
- * an empty condition is left out. A target not yet picked is stored as
- * `null`, which the core refuses with why, by rule.
+ * The draft as it is stored (DR-0074 decision 8, DR-0076): only shape 2's own
+ * keys (`name`, `enabled`, `rules`, optional `ui`), as the core refuses any
+ * other. A rule with no header is stored with none; an empty condition is left
+ * out. A target not yet picked is stored as `null`, which the core refuses
+ * with why, by rule.
  */
 export function automationFromRulesDraft(draft: RulesDraft): Automation {
+  const ui = sanitizeFlowUi(draft.ui)
   const stored = {
     name: draft.name,
     enabled: draft.enabled,
@@ -179,6 +261,7 @@ export function automationFromRulesDraft(draft: RulesDraft): Automation {
       // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0071); a stored rule is no thenable.
       then: rule.actions.map(storedAction),
     })),
+    ...(ui ? { ui } : {}),
   }
   // Shape 2 holds none of shape 1's keys (`context`, `when`, `if`, `then`).
   return stored as unknown as Automation
@@ -188,6 +271,7 @@ function targeted(actions: readonly RuleActionDraft[]): RuleActionDraft[] {
   return actions.flatMap((action): RuleActionDraft[] => {
     if (action.kind === 'for_each')
       return [{ ...action, actions: targeted(action.actions) }]
+    if (action.kind === 'call') return [action]
     return action.target ? [action] : []
   })
 }
@@ -212,10 +296,11 @@ export function withTargetsOnly(draft: RulesDraft): RulesDraft {
 export function untargeted(
   draft: RulesDraft,
 ): Array<{ rule: number; index: number }> {
-  const missing = (action: RuleActionDraft): boolean =>
-    action.kind === 'for_each'
-      ? action.actions.some(missing)
-      : action.target === null
+  const missing = (action: RuleActionDraft): boolean => {
+    if (action.kind === 'for_each') return action.actions.some(missing)
+    if (action.kind === 'call') return false
+    return action.target === null
+  }
   return draft.rules.flatMap((rule, ruleIndex) =>
     rule.actions.flatMap((action, index) =>
       missing(action) ? [{ rule: ruleIndex, index }] : [],

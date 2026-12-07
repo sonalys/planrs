@@ -66,6 +66,11 @@ pub struct Automation {
     /// reads that page, checks and runs it (`FR-AUTO-044`, `FR-AUTO-222`).
     #[serde(skip)]
     pub other_page_values: BTreeMap<String, Location>,
+    /// Optional visual flow canvas layout metadata (`FR-AUTO-043`,
+    /// `FR-AUTO-231`, DR-0076): kept for the editor alone; nothing that
+    /// checks, analyzes, or runs an automation depends on it.
+    #[serde(skip)]
+    pub ui: Option<FlowUi>,
 }
 
 const fn enabled() -> bool {
@@ -78,6 +83,60 @@ pub const RULES_FIELD: &str = "rules";
 /// The key of stored shape 2 that holds the handles the device resolved
 /// for a table's values ([`Automation::tables`]).
 pub const TABLES_FIELD: &str = "tables";
+
+/// The key of stored shape 2 that holds optional visual canvas layout
+/// metadata ([`Automation::ui`], DR-0076).
+pub const UI_FIELD: &str = "ui";
+
+/// Bounds on stored visual flow canvas metadata (`FR-AUTO-231`, DR-0076).
+pub const MAX_UI_NODES: usize = 256;
+pub const MAX_UI_NODE_KEY_BYTES: usize = 128;
+pub const MIN_UI_COORD: f64 = -100_000.0;
+pub const MAX_UI_COORD: f64 = 100_000.0;
+
+/// One node's manual coordinates on the visual flow canvas (`FR-AUTO-231`,
+/// DR-0076).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NodePosition {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl NodePosition {
+    fn canonical(value: f64) -> u64 {
+        if value == 0.0 {
+            0.0_f64.to_bits()
+        } else {
+            value.to_bits()
+        }
+    }
+
+    fn normalized(self) -> Self {
+        Self {
+            x: if self.x == 0.0 { 0.0 } else { self.x },
+            y: if self.y == 0.0 { 0.0 } else { self.y },
+        }
+    }
+}
+
+impl PartialEq for NodePosition {
+    fn eq(&self, other: &Self) -> bool {
+        Self::canonical(self.x) == Self::canonical(other.x)
+            && Self::canonical(self.y) == Self::canonical(other.y)
+    }
+}
+
+impl Eq for NodePosition {}
+
+/// Optional visual flow canvas layout metadata (`FR-AUTO-043`, `FR-AUTO-231`,
+/// DR-0076): manual node positions stored for the editor alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FlowUi {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub nodes: BTreeMap<String, NodePosition>,
+}
 
 /// One rule of an automation stored with rules (DR-0071 decision 1):
 /// WHEN its header names a change or a firing, IF every condition holds,
@@ -129,7 +188,7 @@ pub enum RuleAction {
     },
 }
 
-/// Stored shape 2, as stored (DR-0074 decision 8).
+/// Stored shape 2, as stored (DR-0074 decision 8, DR-0076).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredRules {
@@ -139,6 +198,8 @@ struct StoredRules {
     rules: Vec<StoredRule>,
     #[serde(default)]
     tables: BTreeMap<String, Handle>,
+    #[serde(default)]
+    ui: Option<FlowUi>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -259,9 +320,40 @@ fn rule_actions(
         .collect()
 }
 
+fn validate_ui(ui: FlowUi) -> Result<FlowUi, Unread> {
+    if ui.nodes.len() > MAX_UI_NODES {
+        return Err(Unread {
+            why: NotUnderstood::Damaged,
+            message: format!("ui holds more than {MAX_UI_NODES} node positions"),
+        });
+    }
+    let mut normalized = BTreeMap::new();
+    for (key, pos) in ui.nodes {
+        if key.trim().is_empty() || key.len() > MAX_UI_NODE_KEY_BYTES || key.contains('\0') {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: "ui holds an invalid node key".to_owned(),
+            });
+        }
+        if !pos.x.is_finite()
+            || !pos.y.is_finite()
+            || !(MIN_UI_COORD..=MAX_UI_COORD).contains(&pos.x)
+            || !(MIN_UI_COORD..=MAX_UI_COORD).contains(&pos.y)
+        {
+            return Err(Unread {
+                why: NotUnderstood::Damaged,
+                message: format!("ui node '{key}' has out-of-range coordinates"),
+            });
+        }
+        normalized.insert(key, pos.normalized());
+    }
+    Ok(FlowUi { nodes: normalized })
+}
+
 /// Reads an automation stored with rules (stored shape 2): every
 /// expression a document of this version, every target a node's
-/// attributes. Its context and WHEN are left to [`crate::resolve`].
+/// attributes, and optional bounded `ui` layout metadata (`FR-AUTO-231`).
+/// Its context and WHEN are left to [`crate::resolve`].
 ///
 /// # Errors
 ///
@@ -281,6 +373,7 @@ pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread
         };
         Unread { why, message }
     })?;
+    let ui = stored.ui.map(validate_ui).transpose()?;
     let rules = stored
         .rules
         .iter()
@@ -321,6 +414,7 @@ pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread
         unresolved_tables: std::collections::BTreeSet::new(),
         page: String::new(),
         other_page_values: BTreeMap::new(),
+        ui,
     })
 }
 

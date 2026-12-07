@@ -590,7 +590,7 @@ export type ExpressionImport =
 export type ExpressionRule =
   | { header: true; page: string; now: number }
   | { formula: true; page: string; now: number }
-  | { on: string; page: string; now: number }
+  | { on: string; page: string; now: number; call?: boolean }
 
 /** The language service's context for one field. */
 export interface ExpressionContext {

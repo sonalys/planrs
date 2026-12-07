@@ -24,6 +24,9 @@ import {
   type AwarenessBlockSelection,
   type AwarenessCanvasSelection,
   type AwarenessCanvasView,
+  type AwarenessFlowPointer,
+  type AwarenessFlowSelection,
+  type AwarenessFlowView,
   type AwarenessPointer,
   type AwarenessPresence,
   type AwarenessUser,
@@ -87,7 +90,11 @@ import {
 } from './pageProperties.svelte'
 import { pageSectionsState, sectionSaveTimers } from './pageSections.svelte'
 import { pageTitleState } from './pageTitle.svelte'
-import { presenceState, refreshCollabSelection } from './presence.svelte'
+import {
+  presenceState,
+  refreshCollabSelection,
+  resetFlowAwarenessTimers,
+} from './presence.svelte'
 import {
   referencesState,
   stopReferenceResolvers,
@@ -111,6 +118,14 @@ class PageDocumentState {
   >({})
   /** FR-CANVAS-064: where other people are looking in each canvas. */
   remoteCanvasViews = $state.raw<Record<string, AwarenessCanvasView[]>>({})
+  /** FR-AUTO-235: pointers of other people inside each automation flow canvas. */
+  remoteFlowPointers = $state.raw<Record<string, AwarenessFlowPointer[]>>({})
+  /** FR-AUTO-235: node selections of other people inside each automation flow canvas. */
+  remoteFlowSelections = $state.raw<Record<string, AwarenessFlowSelection[]>>(
+    {},
+  )
+  /** FR-AUTO-235: viewports of other people inside each automation flow canvas. */
+  remoteFlowViews = $state.raw<Record<string, AwarenessFlowView[]>>({})
   /** DR-0031: the objects each canvas of the page lists, by block id. */
   canvasOverlays = $state.raw<Record<string, CanvasOverlay>>({})
   remoteSelections = $state.raw<Record<string, AwarenessBlockSelection[]>>({})
@@ -487,6 +502,14 @@ function refreshAwarenessUsers(awareness: Awareness): void {
     pageDocumentState.remoteCanvasSelections = presence.canvasSelections
   if (!sameValue(pageDocumentState.remoteCanvasViews, presence.canvasViews))
     pageDocumentState.remoteCanvasViews = presence.canvasViews
+  if (!sameValue(pageDocumentState.remoteFlowPointers, presence.flowPointers))
+    pageDocumentState.remoteFlowPointers = presence.flowPointers
+  if (
+    !sameValue(pageDocumentState.remoteFlowSelections, presence.flowSelections)
+  )
+    pageDocumentState.remoteFlowSelections = presence.flowSelections
+  if (!sameValue(pageDocumentState.remoteFlowViews, presence.flowViews))
+    pageDocumentState.remoteFlowViews = presence.flowViews
   if (!sameValue(pageDocumentState.remoteSelections, presence.selections))
     pageDocumentState.remoteSelections = presence.selections
 }
@@ -635,12 +658,16 @@ export function destroyCollaboration(): void {
     cancelAnimationFrame(presenceState.collabSelectionFrame)
     presenceState.collabSelectionFrame = 0
   }
+  resetFlowAwarenessTimers()
   pageDocumentState.awarenessUsers = []
   pageDocumentState.focusedSections = {}
   pageDocumentState.remoteCellFocus = {}
   pageDocumentState.remotePointers = {}
   pageDocumentState.remoteCanvasSelections = {}
   pageDocumentState.remoteCanvasViews = {}
+  pageDocumentState.remoteFlowPointers = {}
+  pageDocumentState.remoteFlowSelections = {}
+  pageDocumentState.remoteFlowViews = {}
   pageDocumentState.remoteSelections = {}
 }
 

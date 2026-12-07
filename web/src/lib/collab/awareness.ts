@@ -52,6 +52,21 @@ export const CANVAS_SELECTION_FIELD = 'canvasSelection'
 export const MAX_CANVAS_SELECTION = 200
 /** FR-CANVAS-064: where a client is looking inside a canvas block. */
 export const CANVAS_VIEW_FIELD = 'canvasView'
+/** FR-AUTO-235: where a client's pointer is inside an automation flow canvas. */
+export const FLOW_POINTER_FIELD = 'flowPointer'
+/** FR-AUTO-235: the nodes a client has selected inside an automation flow canvas. */
+export const FLOW_SELECTION_FIELD = 'flowSelection'
+/** More selected flow nodes than this are not published. */
+export const MAX_FLOW_SELECTION = 64
+/** FR-AUTO-235: where a client is looking inside an automation flow canvas. */
+export const FLOW_VIEW_FIELD = 'flowView'
+const MAX_FLOW_ID_LENGTH = 128
+const MIN_FLOW_COORD = -100_000
+const MAX_FLOW_COORD = 100_000
+const MIN_FLOW_ZOOM = 0.05
+const MAX_FLOW_ZOOM = 8
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentionally rejecting ASCII control characters in untrusted awareness keys
+const FLOW_CONTROL_CHARS = /[\u0000-\u001f\u007f]/
 export const MAX_SELECTION_TEXT = 280
 export const MAX_SELECTION_CONTEXT = 48
 export const MAX_SELECTION_PARTS = 64
@@ -141,6 +156,92 @@ export interface AwarenessCanvasView extends AwarenessPresence {
   zoom: number
 }
 
+/** FR-AUTO-235: a pointer inside an automation flow canvas, in flow coordinates. */
+export interface AwarenessFlowPointer extends AwarenessPresence {
+  x: number
+  y: number
+}
+
+/** FR-AUTO-235: the nodes another person has selected inside an automation flow canvas. */
+export interface AwarenessFlowSelection extends AwarenessPresence {
+  nodeIds: string[]
+}
+
+/**
+ * FR-AUTO-235: where another person is looking inside an automation flow canvas:
+ * the flow point at the centre of their view, and their zoom.
+ */
+export interface AwarenessFlowView extends AwarenessPresence {
+  x: number
+  y: number
+  zoom: number
+}
+
+function safeFlowKey(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  if (value.length === 0 || value.length > MAX_FLOW_ID_LENGTH) return null
+  if (FLOW_CONTROL_CHARS.test(value)) return null
+  const trimmed = value.trim()
+  return trimmed === '' ? null : trimmed
+}
+
+function normalizeFlowPointer(
+  value: unknown,
+): { automation: string; x: number; y: number } | null {
+  if (!value || typeof value !== 'object') return null
+  const { automation, x, y } = value as Record<string, unknown>
+  const key = safeFlowKey(automation)
+  if (!key) return null
+  if (
+    typeof x !== 'number' ||
+    !Number.isFinite(x) ||
+    x < MIN_FLOW_COORD ||
+    x > MAX_FLOW_COORD
+  ) {
+    return null
+  }
+  if (
+    typeof y !== 'number' ||
+    !Number.isFinite(y) ||
+    y < MIN_FLOW_COORD ||
+    y > MAX_FLOW_COORD
+  ) {
+    return null
+  }
+  return { automation: key, x, y }
+}
+
+function normalizeFlowSelection(
+  value: unknown,
+): { automation: string; nodeIds: string[] } | null {
+  if (!value || typeof value !== 'object') return null
+  const { automation, nodeIds } = value as Record<string, unknown>
+  const key = safeFlowKey(automation)
+  if (!key || !Array.isArray(nodeIds)) return null
+  const valid = nodeIds
+    .slice(0, MAX_FLOW_SELECTION)
+    .map((id) => safeFlowKey(id))
+    .filter((id): id is string => id !== null)
+  return valid.length > 0 ? { automation: key, nodeIds: [...new Set(valid)] } : null
+}
+
+function normalizeFlowView(
+  value: unknown,
+): { automation: string; x: number; y: number; zoom: number } | null {
+  const point = normalizeFlowPointer(value)
+  if (!point) return null
+  const { zoom } = value as Record<string, unknown>
+  if (
+    typeof zoom !== 'number' ||
+    !Number.isFinite(zoom) ||
+    zoom < MIN_FLOW_ZOOM ||
+    zoom > MAX_FLOW_ZOOM
+  ) {
+    return null
+  }
+  return { ...point, zoom }
+}
+
 function normalizeCanvasView(
   value: unknown,
 ): { block: string; x: number; y: number; zoom: number } | null {
@@ -190,6 +291,12 @@ export interface AwarenessPresenceResult {
   canvasSelections: Record<string, AwarenessCanvasSelection[]>
   /** FR-CANVAS-064: views of canvas blocks, by block; one per person. */
   canvasViews: Record<string, AwarenessCanvasView[]>
+  /** FR-AUTO-235: pointers inside automation flow canvases, by automation id; one per person. */
+  flowPointers: Record<string, AwarenessFlowPointer[]>
+  /** FR-AUTO-235: selections inside automation flow canvases, by automation id; one per person. */
+  flowSelections: Record<string, AwarenessFlowSelection[]>
+  /** FR-AUTO-235: views of automation flow canvases, by automation id; one per person. */
+  flowViews: Record<string, AwarenessFlowView[]>
 }
 
 /**
@@ -514,6 +621,19 @@ export function collectAwarenessPresence(
     string,
     { block: string; view: AwarenessCanvasView; updatedAt: number }
   >()
+  // FR-AUTO-235: one flow pointer, selection, and view per person across tabs.
+  const flowPointerOf = new Map<
+    string,
+    { automation: string; pointer: AwarenessFlowPointer; updatedAt: number }
+  >()
+  const flowSelectionOf = new Map<
+    string,
+    { automation: string; selection: AwarenessFlowSelection; updatedAt: number }
+  >()
+  const flowViewOf = new Map<
+    string,
+    { automation: string; view: AwarenessFlowView; updatedAt: number }
+  >()
   const entries = [...states]
   // One user can have several connected clients (tabs). Render the newest
   // selection report only, so the name tag appears once per person.
@@ -623,6 +743,43 @@ export function collectAwarenessPresence(
         })
       }
     }
+    const flowPointer = normalizeFlowPointer(state[FLOW_POINTER_FIELD])
+    if (flowPointer) {
+      const moved = updatedAt?.(clientId) ?? 0
+      const current = flowPointerOf.get(dedupeKey)
+      if (!current || moved > current.updatedAt) {
+        flowPointerOf.set(dedupeKey, {
+          automation: flowPointer.automation,
+          pointer: { ...presence, x: flowPointer.x, y: flowPointer.y },
+          updatedAt: moved,
+        })
+      }
+    }
+    const flowSelection = normalizeFlowSelection(state[FLOW_SELECTION_FIELD])
+    if (flowSelection) {
+      const changed = updatedAt?.(clientId) ?? 0
+      const current = flowSelectionOf.get(dedupeKey)
+      if (!current || changed > current.updatedAt) {
+        flowSelectionOf.set(dedupeKey, {
+          automation: flowSelection.automation,
+          selection: { ...presence, nodeIds: flowSelection.nodeIds },
+          updatedAt: changed,
+        })
+      }
+    }
+    const flowView = normalizeFlowView(state[FLOW_VIEW_FIELD])
+    if (flowView) {
+      const changed = updatedAt?.(clientId) ?? 0
+      const current = flowViewOf.get(dedupeKey)
+      if (!current || changed > current.updatedAt) {
+        const { automation, ...view } = flowView
+        flowViewOf.set(dedupeKey, {
+          automation,
+          view: { ...presence, ...view },
+          updatedAt: changed,
+        })
+      }
+    }
     const focusKey = awarenessFocusKey(state.focus)
     const cellFocusKey = awarenessFocusKey(state[CELL_FOCUS_FIELD])
     const hasTextSelection = report !== null
@@ -651,6 +808,21 @@ export function collectAwarenessPresence(
   for (const { block, view } of canvasViewOf.values()) {
     canvasViews[block] = [...(canvasViews[block] ?? []), view]
   }
+  const flowPointers: Record<string, AwarenessFlowPointer[]> = {}
+  for (const { automation, pointer } of flowPointerOf.values()) {
+    flowPointers[automation] = [...(flowPointers[automation] ?? []), pointer]
+  }
+  const flowSelections: Record<string, AwarenessFlowSelection[]> = {}
+  for (const { automation, selection } of flowSelectionOf.values()) {
+    flowSelections[automation] = [
+      ...(flowSelections[automation] ?? []),
+      selection,
+    ]
+  }
+  const flowViews: Record<string, AwarenessFlowView[]> = {}
+  for (const { automation, view } of flowViewOf.values()) {
+    flowViews[automation] = [...(flowViews[automation] ?? []), view]
+  }
   return {
     users: users.slice(0, 8),
     focused,
@@ -659,5 +831,8 @@ export function collectAwarenessPresence(
     pointers,
     canvasSelections,
     canvasViews,
+    flowPointers,
+    flowSelections,
+    flowViews,
   }
 }

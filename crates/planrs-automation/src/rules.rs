@@ -15,7 +15,7 @@ use crate::analysis::{Analysis, Problem, answer_name_problem, block_append, expe
 use crate::dsl::Rewrite;
 use crate::dsl::document::{Generated, RunError};
 use crate::dsl::document::{
-    check_rule_document, column_name, generate, is_item_name, value_name, values, within_limits,
+    check_rule_document_in, column_name, generate, is_item_name, value_name, values, within_limits,
 };
 use crate::dsl::header::{Event, HeaderContext, Timing, When, check_header};
 use crate::dsl::reads::reads_document;
@@ -467,7 +467,7 @@ impl Checking<'_> {
         call: bool,
     ) {
         let checked =
-            check_rule_document(document, item, env, expected, self.plugins.catalog, scope);
+            check_rule_document_in(document, item, env, expected, self.plugins, call, scope);
         self.problems.extend(
             checked
                 .diagnostics
@@ -527,7 +527,7 @@ impl Checking<'_> {
         &mut self,
         rule: usize,
         then: &[RuleAction],
-        (scope, each): (&ScopeRule, Option<(usize, &str, &Handle)>),
+        (scope, each, rule_env): (&ScopeRule, Option<(usize, &str, &Handle)>, &mut Env),
         written: &mut Vec<Written>,
     ) {
         let formula = scope.formula;
@@ -536,13 +536,13 @@ impl Checking<'_> {
             let part = Part::Action(at);
             let env = match each {
                 Some((_, item, list)) => {
-                    let mut env = self.env.clone();
+                    let mut env = rule_env.clone();
                     if let Type::List { item: Some(ty) } = list.ty() {
                         env.insert(item.to_owned(), *ty);
                     }
                     env
                 }
-                None => self.env.clone(),
+                None => rule_env.clone(),
             };
             let item = each.map(|(_, item, _)| item);
             match action {
@@ -702,17 +702,38 @@ impl Checking<'_> {
                         item: Some(origin.clone()),
                         ..scope.clone()
                     };
-                    self.actions(rule, then, (&inner, Some((at, name, handle))), written);
+                    self.actions(
+                        rule,
+                        then,
+                        (&inner, Some((at, name, handle)), rule_env),
+                        written,
+                    );
                 }
                 RuleAction::Call { value, name } => {
+                    if formula {
+                        self.problems.push(Problem::in_rule(
+                            rule,
+                            part,
+                            "A formula holds assignments only: calling a plugin is a rule's",
+                        ));
+                        continue;
+                    }
+                    if each.is_some() {
+                        self.problems.push(Problem::in_rule(
+                            rule,
+                            part,
+                            "A Call is never inside a For each: a plugin's command is not made in each item yet",
+                        ));
+                        continue;
+                    }
                     self.document((rule, part), value, (scope, item, &env), None, true);
                     if let Some(name) = name {
-                        if let Some(why) = answer_name_problem(name, &self.env, self.plugins) {
+                        if let Some(why) = answer_name_problem(name, rule_env, self.plugins) {
                             self.problems.push(Problem::in_rule(rule, part, why));
                         } else if within_limits(value).is_ok() {
                             let rhai = generate(value, None).rhai;
-                            let ty = crate::dsl::typed_with(&rhai, &self.env, self.plugins.catalog);
-                            self.env.insert(name.clone(), ty);
+                            let ty = crate::dsl::typed_with(&rhai, rule_env, self.plugins.catalog);
+                            rule_env.insert(name.clone(), ty);
                         }
                     }
                 }
@@ -820,7 +841,7 @@ pub(crate) fn check_rules(
     let mut schedules: Vec<Trigger> = Vec::new();
     let mut writes: Vec<Vec<Written>> = Vec::new();
     for (index, rule) in rules.iter().enumerate() {
-        let env = checking.env.clone();
+        let mut env = checking.env.clone();
         let scope = match &rule.on {
             None => crate::dsl::scope::FORMULA,
             Some(on) => {
@@ -886,7 +907,7 @@ pub(crate) fn check_rules(
             checking.document((index, part), condition, (&scope, None, &env), None, false);
         }
         let mut written = Vec::new();
-        checking.actions(index, &rule.then, (&scope, None), &mut written);
+        checking.actions(index, &rule.then, (&scope, None, &mut env), &mut written);
         if rule.then.is_empty() {
             checking
                 .problems

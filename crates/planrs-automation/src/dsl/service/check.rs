@@ -215,20 +215,18 @@ pub(crate) fn read(
 
 /// [`read`] in `rule` (DR-0071 decision 4), in the For each whose item is
 /// named `item`: the change's functions by its scope, and its time
-/// warnings (FR-AUTO-200, FR-AUTO-201).
+/// warnings (FR-AUTO-200, FR-AUTO-201). With `action`, it is a Call action's
+/// value: one call of a plugin's command (FR-AUTO-131).
 pub(crate) fn read_rule(
     expression: &str,
     env: &Env,
     expected: Option<&Type>,
-    catalog: &PluginCatalog,
+    plugins: Plugins<'_>,
+    action: bool,
     rule: &Rule,
     item: Option<&str>,
 ) -> Checked {
-    let plugins = Plugins {
-        catalog,
-        lenient: false,
-    };
-    read_in(expression, env, expected, plugins, false, Some(rule), item).checked
+    read_in(expression, env, expected, plugins, action, Some(rule), item).checked
 }
 
 /// [`read`], in `rule` when given.
