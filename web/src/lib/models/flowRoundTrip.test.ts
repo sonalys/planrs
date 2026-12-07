@@ -1503,7 +1503,7 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
       graphProblems(nonSched, values, catalog).some(
         (p) =>
           p.nodeId === tempQuery.nodeId &&
-          p.message.includes('Plugin queries require a schedule trigger'),
+          p.message.includes('Plugin queries require a scheduled trigger'),
       ),
     ).toBe(true)
     expect(
