@@ -45,7 +45,8 @@ main_wt="$tmp/repo"
 cache_dir="$tmp/check-cache"
 mkdir -p "$main_wt/scripts" "$main_wt/docs/specs" \
   "$main_wt/src/controller" "$main_wt/crates/planrs-api/src" \
-  "$main_wt/web/src/lib/api" "$main_wt/fixtures/rich-text/v1"
+  "$main_wt/crates/planrs-api/tests" \
+  "$main_wt/web/src/lib/api" "$main_wt/web/src/test" "$main_wt/fixtures/rich-text/v1"
 cp "$repo_root/scripts/check-cache.sh" \
   "$repo_root/scripts/worktree-target.sh" \
   "$main_wt/scripts/"
@@ -59,10 +60,14 @@ printf 'pub fn lib() {}\n' >"$main_wt/src/lib.rs"
 printf 'fn main() {}\n' >"$main_wt/src/main.rs"
 printf 'pub fn ctrl() {}\n' >"$main_wt/src/controller/mod.rs"
 printf 'protocol v1\n' >"$main_wt/src/controller/websocket.protocol"
+printf 'pub const WIRE_VERSION: u32 = 1;\n' >"$main_wt/src/controller/ws_messages.rs"
 printf 'pub fn api() {}\n' >"$main_wt/crates/planrs-api/src/lib.rs"
+printf '#[test] fn t() {}\n' >"$main_wt/crates/planrs-api/tests/it.rs"
 printf '{"name":"web"}\n' >"$main_wt/web/package.json"
 printf 'lock\n' >"$main_wt/web/bun.lock"
 printf 'export const a = 1\n' >"$main_wt/web/src/app.ts"
+printf 'export const WIRE_VERSION = 1\n' >"$main_wt/web/src/lib/api/wire.ts"
+printf 'export const codec = 1\n' >"$main_wt/web/src/test/wireCodec.ts"
 printf 'Status: accepted\n' >"$main_wt/web/src/app.spec.md"
 printf '{}\n' >"$main_wt/fixtures/rich-text/v1/manifest.json"
 printf '#!/bin/sh\n' >"$main_wt/scripts/install.sh"
@@ -199,6 +204,81 @@ k_spec_before=$(bash "$wt2/scripts/check-cache.sh" key spec-check)
 git -C "$wt2" rm -q scripts/install.sh
 k_spec_after=$(bash "$wt2/scripts/check-cache.sh" key spec-check)
 assert_neq "deleting a repo file invalidates spec-check key" "$k_spec_before" "$k_spec_after"
+git -C "$wt2" checkout HEAD -- scripts/install.sh
+
+# 11. Generated wire files invalidate wire-check key and affect wire-check.
+k_wire_before=$(bash "$wt2/scripts/check-cache.sh" key wire-check)
+printf '\n// wire edit\n' >>"$wt2/web/src/lib/api/wire.ts"
+assert_neq "editing wire.ts invalidates wire-check key" \
+  "$(bash "$wt2/scripts/check-cache.sh" key wire-check)" "$k_wire_before"
+assert_contains "editing wire.ts affects wire-check" \
+  "$(bash "$wt2/scripts/check-cache.sh" affected --base main)" "wire-check"
+git -C "$wt2" checkout -- web/src/lib/api/wire.ts
+
+k_wire_msg_before=$(bash "$wt2/scripts/check-cache.sh" key wire-check)
+printf '\n// msg edit\n' >>"$wt2/src/controller/ws_messages.rs"
+assert_neq "editing ws_messages.rs invalidates wire-check key" \
+  "$(bash "$wt2/scripts/check-cache.sh" key wire-check)" "$k_wire_msg_before"
+git -C "$wt2" checkout -- src/controller/ws_messages.rs
+
+# 12. Rust crate integration tests (crates/*/tests/*) do not trigger web checks.
+wt_it="$tmp/wt-crate-test"
+git -C "$main_wt" worktree add -q -b feat/crate-test "$wt_it" main
+printf '\n#[test] fn t2() {}\n' >>"$wt_it/crates/planrs-api/tests/it.rs"
+assert_eq "crates/*/tests/* affects Rust checks only" \
+  "$(bash "$wt_it/scripts/check-cache.sh" affected --base main | tr '\n' ',')" \
+  "fmt-check,machete,clippy,test,"
+
+# 13. FIXTURES_APPEND_ONLY and PLANRS_FUZZ_ITERATIONS separate cache keys.
+k_spec_append=$(FIXTURES_APPEND_ONLY=1 bash "$wt_it/scripts/check-cache.sh" key spec-check)
+k_spec_no_append=$(FIXTURES_APPEND_ONLY=0 bash "$wt_it/scripts/check-cache.sh" key spec-check)
+assert_neq "FIXTURES_APPEND_ONLY separates spec-check key" "$k_spec_append" "$k_spec_no_append"
+
+k_test_def=$(PLANRS_FUZZ_ITERATIONS="" bash "$wt_it/scripts/check-cache.sh" key test)
+k_test_fuzz=$(PLANRS_FUZZ_ITERATIONS=5000 bash "$wt_it/scripts/check-cache.sh" key test)
+assert_neq "PLANRS_FUZZ_ITERATIONS separates test key" "$k_test_def" "$k_test_fuzz"
+
+# 14. Parallel lanes run Rust, Web, and Misc concurrently and never cache failures.
+par_runner="$tmp/par-runner.sh"
+par_log="$tmp/par.log"
+par_fail="$tmp/par-fail"
+cat >"$par_runner" <<EOF
+#!/usr/bin/env bash
+sleep 0.25
+echo "\$1" >> "$par_log"
+if [[ -f "$par_fail" && "\$(cat "$par_fail")" == "\$1" ]]; then
+  exit 1
+fi
+exit 0
+EOF
+chmod +x "$par_runner"
+
+: >"$par_log"
+t0=$(date +%s%3N)
+par_out=$(PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.sh" run --checks fmt-check,web-lint,spec-check)
+t1=$(date +%s%3N)
+par_ms=$((t1 - t0))
+assert_contains "parallel run reports 3 lanes" "$par_out" "running 3 lane(s) in parallel"
+assert_contains "parallel run completed all 3" "$par_out" "0 cached, 3 run"
+if ((par_ms >= 650)); then
+  printf 'FAIL [parallel lanes ran sequentially]: took %dms (expected <650ms for three 250ms lanes)\n' "$par_ms" >&2
+  fail=1
+fi
+# Second run hits all 3 from cache.
+par_hit=$(PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.sh" run --checks fmt-check,web-lint,spec-check)
+assert_contains "second run hits all 3 parallel checks" "$par_hit" "3 cached, 0 run"
+
+# Failing check in one parallel lane does not cache that check, while passing sibling is cached.
+printf 'clippy' >"$par_fail"
+if PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.sh" run --checks clippy,web-cache >/dev/null 2>&1; then
+  echo "FAIL: parallel run with failing lane unexpectedly succeeded" >&2
+  fail=1
+fi
+rm -f "$par_fail"
+par_retry=$(PLANRS_CHECK_RUNNER="$par_runner" bash "$wt_it/scripts/check-cache.sh" run --checks clippy,web-cache)
+assert_contains "passing sibling cached, failing lane re-runs" "$par_retry" "1 cached, 1 run"
+assert_contains "web-cache hit from cache" "$par_retry" "HIT  web-cache"
+assert_contains "clippy re-ran after failure" "$par_retry" "PASS clippy"
 
 if ((fail)); then
   exit 1

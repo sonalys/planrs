@@ -37,9 +37,9 @@ move them into `docs/`; the index links to them.
    Supersede an old record; do not rewrite its history.
 5. **Keep the index current.** If a spec is added, superseded, or its code
    anchors/status change, update `docs/specs/README.md` in the same commit.
-6. **Run the narrowest gate.** Match the gate to what actually changed; do not
-   run the Rust backend gate when only `web/` (and docs/specs) changed, and do
-   not run the web gate for server-only Rust changes:
+6. **Run the narrowest gate (cache-backed).** Match the gate to what actually
+   changed; do not run the Rust backend gate when only `web/` (and docs/specs)
+   changed, and do not run the web gate for server-only Rust changes:
    - Docs/specs only: `make spec-check`
    - Frontend only (`web/`, plus docs/specs): `make check-web`
    - Server-only Rust (no WASM crates and no `websocket.protocol`): `make check-rust`
@@ -48,12 +48,15 @@ move them into `docs/`; the index links to them.
    - Cross-cutting changes (both Rust and `web/`, WASM crates compiled into
      `web/src/wasm`, `src/controller/websocket.protocol`, or shared tooling):
      `make check`
-   Or run `make check-affected` (`scripts/check-cache.sh run`), which selects
-   only the checks affected by `main...HEAD` (and working-tree edits) and
-   reuses content-addressed passing results across rebases and worktrees
-   (DR-0080). Run the matching gate once before merging, in the worktree, after
-   rebasing onto the current `main`. Do not re-run it on `main` after the merge
-   (see "Merging: verify once").
+   All aggregate gates (`make static*`, `make check*`, `make check-affected`,
+   and `make merge-land`) run through `scripts/check-cache.sh` (DR-0080): they
+   execute Rust, Web, and Docs/Scripts lanes in parallel and reuse
+   content-addressed passing results across subagents, rebases, and worktrees
+   (pass `NO_CACHE=1` to force a cold re-run). When ready to land from a clean
+   linked worktree, prefer running `make merge-land` directly instead of running
+   a separate manual `make check` first; if you already ran `make static*` or
+   `make check*`, `make merge-land` reuses those cached results in milliseconds.
+   Do not re-run checks on `main` after the merge (see "Merging: verify once").
 7. **Static analysis before review.** Before a change goes to a reviewer, an
    agent or a person, run the matching static gate (`make static-web` for
    frontend-only, `make static-rust` for server-only Rust, or `make static`
@@ -61,7 +64,8 @@ move them into `docs/`; the index links to them.
    formatting, lints, type errors, unused dependencies, and dead code. Delete
    code the change left unused rather than silencing the tool. A reviewer only
    ever sees code that passes its static gate; findings it would have caught
-   are not review material.
+   are not review material. Because `make static*` writes to the shared check
+   cache, running it before review also warms `make check*` and `make merge-land`.
 
 ## Token-efficient questions
 
@@ -264,9 +268,14 @@ manual steps.
 - Use the in-app `browser` tools for interactive checks; do not launch Chromium
   per probe. Keep Playwright for the checked-in browser suite.
 - Instrument the failing transition once before patching, then re-run only the
-  affected test file. Run the scoped merge gate (`make check-web`,
-  `make check-rust`, or `make check` — matching what changed) once at the end,
-  in the worktree after rebasing onto `main` (see "Merging: verify once").
+  affected test file. For full-stack static or test verification (including
+  inside swarm workers and subagents), run the cache-backed Make targets
+  (`make static-rust`, `make static-web`, `make static`, `make check-rust`,
+  `make check-web`, or `scripts/check-cache.sh run --checks ...`) rather than
+  bare `cargo clippy` / `cargo test` / `bun run check` / `bun run test`, so
+  passing results warm the shared cache and downstream steps (coordinator
+  checks, rebases, `make merge-land`) get instant cache hits. Land once via
+  `make merge-land` (see "Merging: verify once").
 - To read state in the running app, set a breakpoint or a no-pause log point
   with `scripts/agent-debugger.mjs` instead of editing `console.log` into the
   source: no reload, nothing to strip, and the call stack comes with it. See
@@ -336,28 +345,32 @@ already follows every rule below; they apply to anything else you start.
 - [ ] Frontend changes were exercised in a running app and the browser console
       has no new errors or Svelte warnings.
 - [ ] Narrow behavior tests pass.
-- [ ] The branch is rebased onto the current `main`, and the matching merge gate
-      (`make spec-check`, `make check-web`, `make check-rust`, or `make check`)
-      passes in the worktree after that rebase. It is not re-run on `main`
-      after the merge.
+- [ ] The branch is rebased onto the current `main` and verified via
+      `make merge-land` (or, for manual merges, the matching cache-backed merge
+      gate `make spec-check`, `make check-web`, `make check-rust`, or
+      `make check` in the worktree after rebase). Checks are never re-run on
+      `main` after the merge.
 
 ## Merging: verify once
 
 Prefer the local FIFO merge queue (`make merge-land` /
-`bash scripts/merge-queue.sh land`, DR-0080) from a clean linked worktree:
+`bash scripts/merge-queue.sh land`, DR-0080) from a clean linked worktree as
+your **single** rebase + verify + merge step (do not run a separate manual
+rebase + `make check` + `git merge` and then also run `make merge-land`):
 
 ```sh
 # In the linked worktree, after the last commit:
-make merge-land          # pre-flight checks -> FIFO queue -> rebase if main moved -> cached affected checks -> --no-ff merge
+make merge-land          # pre-flight cached checks (parallel lanes) -> FIFO queue -> rebase if main moved -> cached affected checks -> --no-ff merge
 ```
 
 Pre-flight runs outside the queue to warm the content-addressed per-check cache
-(`scripts/check-cache.sh`) and fail fast without blocking other agents. Once at
-the queue head, if `main` moved while waiting, the worktree rebases once and
-re-checks only affected checks whose inputs actually changed (intervening
-merges touching disjoint paths hit 100% cache), then merges `--no-ff` onto
-`main` atomically before releasing the next waiter. Use `make merge-status` to
-inspect the queue.
+(`scripts/check-cache.sh`, shared with `make static*` and `make check*`) and
+fail fast without blocking other agents; checks already warmed by `make static*`
+or worker runs hit cache immediately. Once at the queue head, if `main` moved
+while waiting, the worktree rebases once and re-checks only affected checks
+whose inputs actually changed (intervening merges touching disjoint paths hit
+100% cache), then merges `--no-ff` onto `main` atomically before releasing the
+next waiter. Use `make merge-status` to inspect the queue.
 
 For manual merges without the queue, the gate runs once, in the worktree, on a
 branch that already contains the current `main`. The `--no-ff` merge of such a

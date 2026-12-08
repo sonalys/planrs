@@ -138,17 +138,25 @@ wire-check: ## Fail when the generated WebSocket wire codecs are out of date
 	@bash scripts/web-install.sh
 	bun scripts/wire-codegen.mjs --check
 
-static-rust: spec-check fmt-check clippy machete wire-check ## Static analysis for Rust-only changes (no tests)
+CHECK_CACHE_FLAGS := $(if $(filter 1 true yes,$(NO_CACHE)),--no-cache,)
 
-static-web: spec-check wire-check web-check web-lint web-cache web-deadcode ## Static analysis for web-only changes (no tests)
+static-rust: ## Static analysis for Rust-only changes (cached via check-cache.sh)
+	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,fmt-check,clippy,machete,wire-check
 
-static: spec-check fmt-check clippy machete wire-check web-check web-lint web-cache web-deadcode ## Static analysis for the whole repo (no tests): run and fix before a change goes to review
+static-web: ## Static analysis for web-only changes (cached via check-cache.sh)
+	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,wire-check,web-check,web-lint,web-cache,web-deadcode
 
-check-rust: static-rust test ## Local merge gate for server-only Rust changes
+static: ## Static analysis for the whole repo (cached via check-cache.sh): run and fix before a change goes to review
+	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,fmt-check,clippy,machete,wire-check,web-check,web-lint,web-cache,web-deadcode
 
-check-web: static-web web-test web-build ## Local merge gate for web-only changes
+check-rust: ## Local merge gate for server-only Rust changes (cached via check-cache.sh)
+	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,fmt-check,clippy,machete,wire-check,test
 
-check: static install-test script-test test web-test ## Run the full CI check set
+check-web: ## Local merge gate for web-only changes (cached via check-cache.sh)
+	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,wire-check,web-check,web-lint,web-cache,web-deadcode,web-test,web-build
+
+check: ## Run the full CI check set (cached via check-cache.sh; pass NO_CACHE=1 to force re-run)
+	bash scripts/check-cache.sh run $(CHECK_CACHE_FLAGS) --checks spec-check,fmt-check,clippy,machete,wire-check,web-check,web-lint,web-cache,web-deadcode,install-test,script-test,test,web-test
 
 check-affected: ## Run only checks affected since main, using the content-addressed check cache
 	bash scripts/check-cache.sh run
