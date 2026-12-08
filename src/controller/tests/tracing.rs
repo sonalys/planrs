@@ -1,0 +1,153 @@
+//! WebSocket message and event tracing span tests.
+
+use std::sync::Arc;
+
+use crate::{
+    controller::{
+        events::{AwarenessEvent, HubEvent, PublishedUpdate},
+        ws_protocol::{WsClientMessage, WsSubscriptionMode},
+        ws_session::{message_span, ws_event_span, ws_message_span},
+    },
+    ports::repository::{DocumentId, DocumentUpdate, UserId},
+};
+
+#[test]
+fn websocket_message_spans_are_explicit_roots() {
+    use std::sync::{Arc, Mutex};
+
+    use tracing::subscriber::with_default;
+    use tracing_subscriber::{
+        Layer, layer::Context as LayerContext, layer::SubscriberExt, registry::LookupSpan,
+    };
+
+    #[derive(Clone, Default)]
+    struct RecordedSpans(Arc<Mutex<Vec<(String, bool, bool)>>>);
+
+    impl<S> Layer<S> for RecordedSpans
+    where
+        S: tracing::Subscriber + for<'a> LookupSpan<'a>,
+    {
+        fn on_new_span(
+            &self,
+            attrs: &tracing::span::Attributes<'_>,
+            _id: &tracing::Id,
+            _ctx: LayerContext<'_, S>,
+        ) {
+            self.0.lock().unwrap().push((
+                attrs.metadata().name().to_string(),
+                attrs.is_contextual(),
+                attrs.parent().is_some(),
+            ));
+        }
+    }
+
+    let recorded = RecordedSpans::default();
+    let subscriber = tracing_subscriber::registry().with(recorded.clone());
+    with_default(subscriber, || {
+        let session = tracing::info_span!("websocket.session");
+        session.in_scope(|| {
+            let _ = ws_message_span("session-id", None, "text", 4);
+            let _ = ws_event_span(
+                "session-id",
+                None,
+                &HubEvent::AccessChanged {
+                    document_id: None,
+                    relations: None,
+                },
+            );
+        });
+    });
+
+    let spans = recorded.0.lock().unwrap();
+    for name in ["ws.message", "ws.event"] {
+        let (_, contextual, has_parent) = spans
+            .iter()
+            .find(|(span, _, _)| span == name)
+            .unwrap_or_else(|| panic!("{name} span was not recorded"));
+        assert!(!contextual, "{name} must not be contextual");
+        assert!(!has_parent, "{name} must not have a parent id");
+    }
+}
+
+#[test]
+fn websocket_event_spans_skip_cheap_relay_events() {
+    let document_id = DocumentId::new();
+    let update = HubEvent::Update {
+        document_id,
+        mode: WsSubscriptionMode::Stream,
+        event: Arc::new(PublishedUpdate::new(
+            document_id,
+            DocumentUpdate {
+                id: 1,
+                actor_id: UserId::new(),
+                created_at: chrono::Utc::now(),
+                update: Vec::new(),
+                section_changes: Vec::new(),
+            },
+        )),
+    };
+    assert!(ws_event_span("session-id", None, &update).is_none());
+    assert!(
+        ws_event_span(
+            "session-id",
+            None,
+            &HubEvent::Awareness {
+                document_id,
+                event: AwarenessEvent::Request,
+            },
+        )
+        .is_none()
+    );
+    assert!(
+        ws_event_span(
+            "session-id",
+            None,
+            &HubEvent::Resync {
+                document_id,
+                mode: WsSubscriptionMode::Stream,
+            },
+        )
+        .is_some()
+    );
+    assert!(
+        ws_event_span(
+            "session-id",
+            None,
+            &HubEvent::AccessChanged {
+                document_id: Some(document_id),
+                relations: None,
+            },
+        )
+        .is_some()
+    );
+    let document_id = DocumentId::new();
+    assert!(WsClientMessage::AwarenessRequest { document_id }.is_awareness());
+    assert!(
+        !WsClientMessage::GetSection {
+            document_id,
+            section: "tree".to_string(),
+        }
+        .is_awareness()
+    );
+    assert!(
+        message_span(
+            "session-id",
+            None,
+            &WsClientMessage::AwarenessRequest { document_id },
+            2
+        )
+        .is_none()
+    );
+    assert!(
+        message_span(
+            "session-id",
+            None,
+            &WsClientMessage::GetSection {
+                document_id,
+                section: "tree".to_string(),
+            },
+            2
+        )
+        .is_some()
+    );
+}

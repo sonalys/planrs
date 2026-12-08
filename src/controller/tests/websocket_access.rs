@@ -1,0 +1,676 @@
+//! WebSocket read/write access checks, revocation, and live revalidation tests.
+
+use planrs_api::{DeleteRelationInput, ObjectId, SetRelationInput, WorkspaceBackend};
+use serde_json::json;
+
+use super::*;
+use crate::services::{
+    documents::update_document_properties_service, workspace::ServerWorkspaceBackend,
+};
+
+#[tokio::test]
+async fn websocket_requires_read_access_to_subscribe_and_write_access_to_mutate() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": PRIVATE_FOLDER,
+            "title": "Private page"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+
+    let mut socket = server.connect(&bob_token).await;
+    let initial = consume_initial_access(&mut socket).await;
+    assert_eq!(initial["relations"], json!([]));
+
+    let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+    assert_eq!(denied["type"], json!("error"));
+    // Unreadable documents must look missing, not forbidden.
+    assert_eq!(denied["message"], json!("Document not found"));
+    let denied = subscribe_outcome(
+        &mut socket,
+        page.id,
+        json!({"kind": "sections", "sections": ["title"]}),
+    )
+    .await;
+    assert_eq!(denied["message"], json!("Document not found"));
+
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "viewer",
+        )
+        .await;
+    let granted = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(granted["relations"][0]["relation"], json!("viewer"));
+
+    let _initial_update = subscribe_stream(&mut socket, page.id).await;
+
+    // Reads over the subscription are allowed.
+    send_json(
+        &mut socket,
+        json!({"type": "get_section", "document_id": page.id, "section": "title"}),
+    )
+    .await;
+    let section = next_text_of_type(&mut socket, "section").await;
+    assert_eq!(section["value"], json!("Original"));
+
+    // Text and binary writes are rejected for a read-only grant.
+    send_json(
+        &mut socket,
+        json!({
+            "type": "define_shape",
+            "document_id": page.id,
+            "name": "page",
+            "sections": { "title": "string" }
+        }),
+    )
+    .await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Hacked" }
+        }),
+    )
+    .await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+
+    send_binary_frame(&mut socket, page.id, &[1, 2, 3]).await;
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["message"], json!("Forbidden"));
+    assert_eq!(rejected["retry"], json!(false));
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Original"))
+    );
+
+    // Upgrading the relation immediately unlocks writes on the same socket.
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+    let updated = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(updated["relations"][0]["relation"], json!("editor"));
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Edited" }
+        }),
+    )
+    .await;
+    let _update = receive_binary(&mut socket).await;
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Edited"))
+    );
+}
+
+#[tokio::test]
+async fn websocket_revokes_subscription_when_access_is_removed() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (admin_id, _) = server.session("admin", "admin").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Shared page"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "viewer",
+        )
+        .await;
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _initial_update = subscribe_stream(&mut socket, page.id).await;
+
+    let admin = admin_principal(admin_id);
+    ServerWorkspaceBackend {
+        state: &server.state,
+        principal: &admin,
+    }
+    .delete_relation(DeleteRelationInput {
+        subject_id: SubjectId::user(bob_id),
+        object_type: "document".to_string(),
+        object_id: ObjectId::document(page.id),
+    })
+    .await
+    .unwrap();
+
+    let error = expect_error(&mut socket).await;
+    assert_eq!(error["document_id"], json!(page.id));
+    assert_eq!(error["message"], json!("Document not found"));
+
+    let access_changed = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(access_changed["relations"], json!([]));
+
+    let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+    assert_eq!(denied["type"], json!("error"));
+
+    send_binary_frame(&mut socket, page.id, &[4, 5, 6]).await;
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["message"], json!("No writable subscription"));
+    assert_eq!(rejected["retry"], json!(true));
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Hacked" }
+        }),
+    )
+    .await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Subscribe to the document before sending commands")
+    );
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Original"))
+    );
+}
+
+#[tokio::test]
+async fn websocket_rejects_queued_offline_update_after_access_downgrade() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (admin_id, _) = server.session("admin", "admin").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Shared page"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    // Bob edits while authorized, but disconnects before the edit reaches
+    // the server. The queued update below is exactly what the local-first
+    // client would replay on reconnect.
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _initial = subscribe_stream(&mut socket, page.id).await;
+    let offline_update = queued_title_update(&server.state, page.id, "Offline edit").await;
+    socket.close(None).await.unwrap();
+
+    // The admin downgrades Bob while his socket is gone, so no
+    // access_changed event can correct his stale local authorization.
+    let admin = admin_principal(admin_id);
+    ServerWorkspaceBackend {
+        state: &server.state,
+        principal: &admin,
+    }
+    .set_relation(SetRelationInput {
+        subject_id: SubjectId::user(bob_id),
+        object_type: "document".to_string(),
+        object_id: ObjectId::document(page.id),
+        relation: "viewer".to_string(),
+    })
+    .await
+    .unwrap();
+
+    // On reconnect the client still sends its queued write before applying
+    // the fresh read-only snapshot. The server must validate against the
+    // current relations and reject it.
+    let mut socket = server.connect(&bob_token).await;
+    let _initial = subscribe_stream(&mut socket, page.id).await;
+    send_binary_frame(&mut socket, page.id, &offline_update).await;
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["message"], json!("Forbidden"));
+    assert_eq!(rejected["retry"], json!(false));
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Original")),
+        "a stale offline write must not be persisted"
+    );
+
+    // The same socket still allows reads and reports the authoritative
+    // value, so the client can roll its optimistic state back.
+    send_json(
+        &mut socket,
+        json!({"type": "get_section", "document_id": page.id, "section": "title"}),
+    )
+    .await;
+    let section = next_text_of_type(&mut socket, "section").await;
+    assert_eq!(section["value"], json!("Original"));
+
+    // Regranting editor lets a later reconnect apply the same pending
+    // update; the rejection only reflects the authorization at write time.
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _initial = subscribe_stream(&mut socket, page.id).await;
+    send_binary_frame(&mut socket, page.id, &offline_update).await;
+    let _update = receive_binary(&mut socket).await;
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Offline edit"))
+    );
+}
+
+#[tokio::test]
+async fn websocket_rejects_queued_offline_update_after_access_revocation() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (admin_id, _) = server.session("admin", "admin").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Shared page"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _initial = subscribe_stream(&mut socket, page.id).await;
+    let offline_update = queued_title_update(&server.state, page.id, "Offline edit").await;
+    socket.close(None).await.unwrap();
+
+    let admin = admin_principal(admin_id);
+    ServerWorkspaceBackend {
+        state: &server.state,
+        principal: &admin,
+    }
+    .delete_relation(DeleteRelationInput {
+        subject_id: SubjectId::user(bob_id),
+        object_type: "document".to_string(),
+        object_id: ObjectId::document(page.id),
+    })
+    .await
+    .unwrap();
+
+    // Without read access the subscription itself is denied, so a queued
+    // update is never applied: without a subscription it is refused before
+    // the server looks at it.
+    let mut socket = server.connect(&bob_token).await;
+    let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+    assert_eq!(denied["type"], json!("error"));
+    assert_eq!(denied["message"], json!("Document not found"));
+
+    send_binary_frame(&mut socket, page.id, &offline_update).await;
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["message"], json!("No writable subscription"));
+    assert_eq!(rejected["retry"], json!(true));
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Original"))
+    );
+}
+
+#[tokio::test]
+async fn websocket_revalidates_writes_when_relations_change() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (admin_id, _) = server.session("admin", "admin").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Shared page"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _initial_update = subscribe_stream(&mut socket, page.id).await;
+
+    let admin = admin_principal(admin_id);
+    let backend = || ServerWorkspaceBackend {
+        state: &server.state,
+        principal: &admin,
+    };
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "One" }
+        }),
+    )
+    .await;
+    let _update = receive_binary(&mut socket).await;
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("One"))
+    );
+
+    // Downgrade to viewer: cached subscription state must follow.
+    backend()
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(bob_id),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(page.id),
+            relation: "viewer".to_string(),
+        })
+        .await
+        .unwrap();
+    let downgraded = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(downgraded["relations"][0]["relation"], json!("viewer"));
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Two" }
+        }),
+    )
+    .await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+
+    send_binary_frame(&mut socket, page.id, &[7, 8, 9]).await;
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["message"], json!("Forbidden"));
+    assert_eq!(rejected["retry"], json!(false));
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("One"))
+    );
+
+    // Re-granting editor restores write access without reconnecting.
+    backend()
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(bob_id),
+            object_type: "document".to_string(),
+            object_id: ObjectId::document(page.id),
+            relation: "editor".to_string(),
+        })
+        .await
+        .unwrap();
+    let upgraded = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(upgraded["relations"][0]["relation"], json!("editor"));
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Three" }
+        }),
+    )
+    .await;
+    let _update = receive_binary(&mut socket).await;
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Three"))
+    );
+}
+
+#[tokio::test]
+async fn websocket_revalidates_inherited_folder_access_when_relations_change() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (admin_id, _) = server.session("admin", "admin").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": TEAM_FOLDER,
+            "title": "Team page"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(&SubjectId::user(bob_id), "folder", TEAM_FOLDER, "editor")
+        .await;
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _initial_update = subscribe_stream(&mut socket, page.id).await;
+
+    let admin = admin_principal(admin_id);
+    let backend = || ServerWorkspaceBackend {
+        state: &server.state,
+        principal: &admin,
+    };
+
+    // Downgrading the inherited folder grant keeps read access but
+    // removes write access on the live subscription.
+    backend()
+        .set_relation(SetRelationInput {
+            subject_id: SubjectId::user(bob_id),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(TEAM_FOLDER),
+            relation: "viewer".to_string(),
+        })
+        .await
+        .unwrap();
+    let downgraded = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(downgraded["relations"][0]["relation"], json!("viewer"));
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Hacked" }
+        }),
+    )
+    .await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+
+    send_json(
+        &mut socket,
+        json!({"type": "get_section", "document_id": page.id, "section": "title"}),
+    )
+    .await;
+    let section = next_text_of_type(&mut socket, "section").await;
+    assert_eq!(section["value"], json!("Original"));
+
+    // Removing the folder grant revokes the inherited subscription.
+    backend()
+        .delete_relation(DeleteRelationInput {
+            subject_id: SubjectId::user(bob_id),
+            object_type: "folder".to_string(),
+            object_id: ObjectId::folder(TEAM_FOLDER),
+        })
+        .await
+        .unwrap();
+    let error = expect_error(&mut socket).await;
+    assert_eq!(error["message"], json!("Document not found"));
+    let _access_changed = next_text_of_type(&mut socket, "access_changed").await;
+
+    let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+    assert_eq!(denied["message"], json!("Document not found"));
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Original"))
+    );
+}
+
+#[tokio::test]
+async fn websocket_access_follows_document_folder_changes() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (admin_id, _) = server.session("admin", "admin").await;
+    server
+        .grant(&SubjectId::user(bob_id), "folder", PUBLIC_FOLDER, "editor")
+        .await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": SECRET_FOLDER,
+            "title": "Moving page"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+    assert_eq!(denied["message"], json!("Document not found"));
+
+    let admin = admin_principal(admin_id);
+
+    // Moving the page into a writable folder makes it subscribable.
+    update_document_properties_service(
+        &server.state,
+        &admin,
+        page.id,
+        json!({ "folder": PUBLIC_FOLDER }),
+    )
+    .await
+    .unwrap();
+    let subscribed = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
+    assert_eq!(subscribed["type"], json!("subscribed"));
+    let _initial_update = receive_binary(&mut socket).await;
+
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Moved" }
+        }),
+    )
+    .await;
+    let _update = receive_binary(&mut socket).await;
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Moved"))
+    );
+
+    // Moving it back out of reach revokes the live subscription.
+    update_document_properties_service(
+        &server.state,
+        &admin,
+        page.id,
+        json!({ "folder": SECRET_FOLDER }),
+    )
+    .await
+    .unwrap();
+    let error = expect_error(&mut socket).await;
+    assert_eq!(error["message"], json!("Document not found"));
+
+    send_binary_frame(&mut socket, page.id, &[1, 2]).await;
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["message"], json!("No writable subscription"));
+    assert_eq!(rejected["retry"], json!(true));
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Moved"))
+    );
+}
+
+#[tokio::test]
+async fn websocket_public_grants_never_allow_unauthenticated_writes() {
+    let server = TestServer::start().await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": PUBLIC_FOLDER,
+            "title": "Public page"
+        }))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(&SubjectId::public(), "folder", PUBLIC_FOLDER, "viewer")
+        .await;
+
+    let mut socket = server.connect_anonymous().await;
+    let initial = consume_initial_access(&mut socket).await;
+    assert_eq!(initial["relations"][0]["relation"], json!("viewer"));
+
+    let _initial_update = subscribe_stream(&mut socket, page.id).await;
+    send_json(
+        &mut socket,
+        json!({
+            "type": "set_section",
+            "document_id": page.id,
+            "operation": { "section": "title", "value": "Hacked" }
+        }),
+    )
+    .await;
+    assert_eq!(
+        expect_error(&mut socket).await["message"],
+        json!("Forbidden")
+    );
+
+    // FR-AUTH-005: even an editor grant is capped at read for a public
+    // principal. A binary update without a signed-in member is refused
+    // before any grant is weighed, and may be sent again once a member
+    // signs in (FR-COLLAB-018, FR-SESSION-011).
+    server
+        .grant(&SubjectId::public(), "folder", PUBLIC_FOLDER, "editor")
+        .await;
+    let upgraded = next_text_of_type(&mut socket, "access_changed").await;
+    assert_eq!(upgraded["relations"][0]["relation"], json!("editor"));
+
+    send_binary_frame(&mut socket, page.id, &[3, 4]).await;
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["message"], json!("Authentication required"));
+    assert_eq!(rejected["retry"], json!(true));
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Original"))
+    );
+}
