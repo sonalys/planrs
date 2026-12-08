@@ -314,7 +314,7 @@ affected_checks() {
     [[ -n $file ]] || continue
     any=1
     case "$file" in
-      README.md)
+      README.md | plugins/index/README.md | plugins/published/README.md)
         add_checks spec-check clippy test
         ;;
       *.md | docs/* | scripts/check-specs.sh | scripts/check-fixtures.sh | scripts/check-fixtures.test.sh)

@@ -47,6 +47,7 @@ mkdir -p "$main_wt/scripts" "$main_wt/docs/specs" \
   "$main_wt/src/controller" "$main_wt/crates/planrs-api/src" \
   "$main_wt/crates/planrs-api/tests" "$main_wt/crates/planrs-plugins/src" \
   "$main_wt/crates/planrs-wasm/src" \
+  "$main_wt/plugins/index" "$main_wt/plugins/published" \
   "$main_wt/web/src/lib/api" "$main_wt/web/src/test" "$main_wt/fixtures/rich-text/v1"
 cp "$repo_root/scripts/check-cache.sh" \
   "$repo_root/scripts/worktree-target.sh" \
@@ -68,6 +69,8 @@ printf '#[test] fn t() {}\n' >"$main_wt/crates/planrs-api/tests/it.rs"
 printf 'pub fn plugins() {}\n' >"$main_wt/crates/planrs-plugins/src/lib.rs"
 printf 'pub fn wasm() {}\n' >"$main_wt/crates/planrs-wasm/src/lib.rs"
 printf '# Web\n' >"$main_wt/web/README.md"
+printf '# Plugin Index\n' >"$main_wt/plugins/index/README.md"
+printf '# Published Plugins\n' >"$main_wt/plugins/published/README.md"
 printf '{"name":"web"}\n' >"$main_wt/web/package.json"
 printf 'lock\n' >"$main_wt/web/bun.lock"
 printf 'export const a = 1\n' >"$main_wt/web/src/app.ts"
@@ -177,6 +180,18 @@ assert_eq "crates/*/README.md affects only spec-check" \
   "$(bash "$wt/scripts/check-cache.sh" affected --base main)" \
   "spec-check"
 git -C "$wt" checkout -- crates/planrs-api/README.md
+
+printf '\nmore plugin index readme\n' >>"$wt/plugins/index/README.md"
+assert_eq "plugins/index/README.md affects spec-check, clippy, and test" \
+  "$(bash "$wt/scripts/check-cache.sh" affected --base main | tr '\n' ',')" \
+  "spec-check,clippy,test,"
+git -C "$wt" checkout -- plugins/index/README.md
+
+printf '\nmore published plugin readme\n' >>"$wt/plugins/published/README.md"
+assert_eq "plugins/published/README.md affects spec-check, clippy, and test" \
+  "$(bash "$wt/scripts/check-cache.sh" affected --base main | tr '\n' ',')" \
+  "spec-check,clippy,test,"
+git -C "$wt" checkout -- plugins/published/README.md
 
 git -C "$wt" rm -q src/controller/mod.rs
 assert_contains "deleting a code file triggers spec-check" \
