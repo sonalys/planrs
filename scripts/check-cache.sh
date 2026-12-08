@@ -10,14 +10,14 @@
 # Usage:
 #   scripts/check-cache.sh affected [--base REF]
 #   scripts/check-cache.sh run [--base REF] [--checks c1,c2,...] [--all]
-#                              [--no-cache] [--dry-run]
+#                              [--no-cache] [--serial] [--dry-run]
 #   scripts/check-cache.sh status [--base REF] [--all]
 #   scripts/check-cache.sh key <check>
 #   scripts/check-cache.sh clear
 
 set -euo pipefail
 
-CACHE_SCHEMA="v1"
+CACHE_SCHEMA="v2"
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
@@ -113,6 +113,12 @@ check_key() {
     case "$check" in
       spec-check)
         printf 'jq=%s\n' "$(jq --version 2>/dev/null || echo none)"
+        local append_only="${FIXTURES_APPEND_ONLY:-1}"
+        local fixtures_base="${FIXTURES_BASE:-main}"
+        printf 'FIXTURES_APPEND_ONLY=%s\n' "$append_only"
+        if [[ $append_only != 0 ]]; then
+          printf 'fixtures_base_tree=%s\n' "$(git rev-parse --verify --quiet "${fixtures_base}:fixtures" 2>/dev/null || echo none)"
+        fi
         # Include the full file path list (not contents) so deleting any file
         # referenced by a Markdown link invalidates spec-check.
         printf -- '---paths---\n'
@@ -131,9 +137,9 @@ check_key() {
         hash_pathspecs \
           src/controller/websocket.protocol \
           scripts/wire-codegen.mjs \
-          src/controller/ws_protocol.rs \
-          web/src/lib/api/wsProtocol.ts \
-          web/src/lib/api/wire.vectors.json \
+          src/controller/ws_messages.rs \
+          web/src/lib/api/wire.ts \
+          web/src/test/wireCodec.ts \
           web/biome.jsonc \
           web/package.json \
           web/bun.lock
@@ -159,6 +165,7 @@ check_key() {
       test)
         printf 'rustc=%s\n' "$(rustc --version --verbose 2>/dev/null || echo none)"
         printf 'RUSTFLAGS=%s\n' "${RUSTFLAGS:-}"
+        printf 'PLANRS_FUZZ_ITERATIONS=%s\n' "${PLANRS_FUZZ_ITERATIONS:-}"
         # Keep PostgreSQL-enabled test passes distinct from non-PG runs.
         printf 'has_planrs_pg=%s\n' "$([[ -n ${PLANRS_TEST_DATABASE_URL:-} ]] && echo 1 || echo 0)"
         printf 'has_authz_pg=%s\n' "$([[ -n ${AUTHZ_POSTGRES_URL:-} ]] && echo 1 || echo 0)"
@@ -295,14 +302,14 @@ affected_checks() {
       src/controller/websocket.protocol | scripts/wire-codegen.mjs)
         add_checks wire-check fmt-check clippy test web-check web-lint web-test web-build
         ;;
-      src/controller/ws_protocol.rs)
+      src/controller/ws_messages.rs)
         add_checks wire-check fmt-check clippy machete test
         ;;
-      web/src/lib/api/wsProtocol.ts)
+      web/src/lib/api/wire.ts | web/src/test/wireCodec.ts)
         add_checks wire-check web-check web-lint web-cache web-deadcode web-test web-build
         ;;
       web/src/lib/api/wire.vectors.json)
-        add_checks wire-check clippy test web-check web-lint web-cache web-deadcode web-test web-build
+        add_checks clippy test web-check web-lint web-cache web-deadcode web-test web-build
         ;;
       web/biome.jsonc | web/package.json | web/bun.lock)
         add_checks wire-check web-check web-lint web-cache web-deadcode web-test web-build
@@ -319,8 +326,9 @@ affected_checks() {
       src/main.rs | src/adapters.rs | src/adapters/* | src/controller.rs | src/controller/* | \
       src/oidc.rs | src/oidc/* | src/plugins.rs | src/plugins/* | src/ports.rs | src/ports/* | \
       src/seed.rs | src/seed/* | src/telemetry.rs | src/telemetry/* | \
-      crates/planrs-plugins/src/* | crates/planrs-plugins/tests/* | \
-      crates/planrs-link-preview/src/* | crates/planrs-link-preview/tests/* | \
+      crates/*/tests/* | \
+      crates/planrs-plugins/src/* | \
+      crates/planrs-link-preview/src/* | \
       migrations/* | wit/* | tests/* | \
       plugins/index/* | plugins/published/* | plugins/fixture/dist/*)
         add_checks fmt-check clippy machete test
@@ -361,18 +369,50 @@ affected_checks() {
   done
 }
 
+# Global state for parallel lane cleanup (kept at script scope so EXIT trap
+# never trips `set -u` after a function returns).
+lane_tmp_dir=''
+web_deps_ready=0
+wasm_ready=0
+
+cleanup_lane_tmp() {
+  if [[ -n ${lane_tmp_dir:-} && -d $lane_tmp_dir ]]; then
+    rm -rf -- "$lane_tmp_dir"
+  fi
+}
+
+check_lane() {
+  case "$1" in
+    fmt-check | machete | clippy | test) printf 'rust\n' ;;
+    web-check | web-lint | web-cache | web-deadcode | web-test | web-build) printf 'web\n' ;;
+    *) printf 'misc\n' ;;
+  esac
+}
+
 execute_check() {
   local check=$1
   if [[ -n ${PLANRS_CHECK_RUNNER:-} ]]; then
     "$PLANRS_CHECK_RUNNER" "$check"
     return $?
   fi
-  # Ensure web-check has WASM bindings when needed before invoking svelte-check.
+  # Ensure web-check/web-build have web deps & WASM bindings when running solo.
   if [[ $check == web-check || $check == web-build ]]; then
-    bash "$root/scripts/web-install.sh"
-    bash "$root/scripts/session-build.sh" wasm --if-stale
+    ((web_deps_ready)) || bash "$root/scripts/web-install.sh"
+    ((wasm_ready)) || bash "$root/scripts/session-build.sh" wasm --if-stale
   fi
   make --no-print-directory -C "$root" "$check"
+}
+
+run_one_check() {
+  local cdir=$1 c=$2 key=$3
+  local t0 t1 elapsed_ms
+  printf 'check-cache: RUN  %-14s (%s)\n' "$c" "${key:0:12}"
+  t0=$(date +%s%3N)
+  execute_check "$c"
+  t1=$(date +%s%3N)
+  elapsed_ms=$((t1 - t0))
+  store_cache_hit "$cdir" "$c" "$key" "$elapsed_ms"
+  printf 'check-cache: PASS %-14s (%s, %dms)\n' "$c" "${key:0:12}" "$elapsed_ms"
 }
 
 store_cache_hit() {
@@ -413,6 +453,7 @@ cmd_affected() {
 
 cmd_run() {
   local base=main all=0 no_cache=0 dry_run=0 explicit=''
+  local parallel="${PLANRS_CHECK_PARALLEL:-1}"
   while (($#)); do
     case $1 in
       --base)
@@ -425,6 +466,7 @@ cmd_run() {
         ;;
       --all) all=1 ;;
       --no-cache) no_cache=1 ;;
+      --serial) parallel=0 ;;
       --dry-run) dry_run=1 ;;
       *)
         echo "check-cache: unknown option $1" >&2
@@ -457,9 +499,15 @@ cmd_run() {
   local cdir
   cdir=$(cache_dir)
 
-  local hits=0 ran=0 key entry t0 t1 elapsed_ms
+  local hits=0 ran=0 key entry
+  local -A key_of=()
+  local -a misses=()
+  local -a rust_lane=() web_lane=() misc_lane=()
+  local needs_web_deps=0 needs_wasm=0
+
   for c in "${checks[@]}"; do
     key=$(check_key "$c")
+    key_of[$c]=$key
     entry=""
     [[ -n $cdir ]] && entry="$cdir/$c/$key.ok"
 
@@ -476,16 +524,106 @@ cmd_run() {
       continue
     fi
 
-    printf 'check-cache: RUN  %-14s (%s)\n' "$c" "${key:0:12}"
-    t0=$(date +%s%3N)
-    execute_check "$c"
-    t1=$(date +%s%3N)
-    elapsed_ms=$((t1 - t0))
-    ran=$((ran + 1))
-    store_cache_hit "$cdir" "$c" "$key" "$elapsed_ms"
-    printf 'check-cache: PASS %-14s (%s, %dms)\n' "$c" "${key:0:12}" "$elapsed_ms"
+    misses+=("$c")
+    case "$(check_lane "$c")" in
+      rust) rust_lane+=("$c") ;;
+      web) web_lane+=("$c") ;;
+      misc) misc_lane+=("$c") ;;
+    esac
+    case "$c" in
+      wire-check | web-lint | web-cache | web-deadcode)
+        needs_web_deps=1
+        ;;
+      web-check | web-test | web-build)
+        needs_web_deps=1
+        needs_wasm=1
+        ;;
+    esac
   done
 
+  if ((dry_run)); then
+    printf 'check-cache: ok (%d check(s): %d cached, %d run)\n' "${#checks[@]}" "$hits" "$ran"
+    return 0
+  fi
+
+  if ((${#misses[@]} == 0)); then
+    printf 'check-cache: ok (%d check(s): %d cached, %d run)\n' "${#checks[@]}" "$hits" "$ran"
+    return 0
+  fi
+
+  local active_lanes=0
+  ((${#rust_lane[@]} > 0)) && active_lanes=$((active_lanes + 1))
+  ((${#web_lane[@]} > 0)) && active_lanes=$((active_lanes + 1))
+  ((${#misc_lane[@]} > 0)) && active_lanes=$((active_lanes + 1))
+
+  if [[ $parallel == 0 || $active_lanes -le 1 ]]; then
+    for c in "${misses[@]}"; do
+      run_one_check "$cdir" "$c" "${key_of[$c]}"
+      ran=$((ran + 1))
+    done
+    printf 'check-cache: ok (%d check(s): %d cached, %d run)\n' "${#checks[@]}" "$hits" "$ran"
+    return 0
+  fi
+
+  # Prepare shared web dependencies and WASM artifacts once before spawning
+  # parallel lanes so Rust, Web, and wire-check never contend on bun or Cargo.
+  if [[ -z ${PLANRS_CHECK_RUNNER:-} ]]; then
+    if ((needs_web_deps)); then
+      bash "$root/scripts/web-install.sh"
+      web_deps_ready=1
+    fi
+    if ((needs_wasm)); then
+      bash "$root/scripts/session-build.sh" wasm --if-stale
+      wasm_ready=1
+    fi
+  fi
+
+  lane_tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/planrs-check-lanes.XXXXXX")
+  trap cleanup_lane_tmp EXIT
+
+  local -a lane_names=() lane_pids=() lane_logs=()
+  spawn_lane() {
+    local name=$1
+    shift
+    local log="$lane_tmp_dir/$name.log"
+    (
+      set -euo pipefail
+      local item
+      for item in "$@"; do
+        run_one_check "$cdir" "$item" "${key_of[$item]}"
+      done
+    ) >"$log" 2>&1 &
+    lane_names+=("$name")
+    lane_pids+=("$!")
+    lane_logs+=("$log")
+  }
+
+  printf 'check-cache: running %d lane(s) in parallel (%d check(s) to run)\n' "$active_lanes" "${#misses[@]}"
+  ((${#misc_lane[@]} > 0)) && spawn_lane misc "${misc_lane[@]}"
+  ((${#web_lane[@]} > 0)) && spawn_lane web "${web_lane[@]}"
+  ((${#rust_lane[@]} > 0)) && spawn_lane rust "${rust_lane[@]}"
+
+  local failed=0 i rc
+  for ((i = 0; i < ${#lane_pids[@]}; i++)); do
+    rc=0
+    wait "${lane_pids[$i]}" || rc=$?
+    if [[ -s ${lane_logs[$i]} ]]; then
+      cat "${lane_logs[$i]}"
+    fi
+    if ((rc != 0)); then
+      failed=$rc
+    fi
+  done
+
+  cleanup_lane_tmp
+  lane_tmp_dir=''
+  trap - EXIT
+
+  if ((failed != 0)); then
+    return "$failed"
+  fi
+
+  ran=${#misses[@]}
   printf 'check-cache: ok (%d check(s): %d cached, %d run)\n' "${#checks[@]}" "$hits" "$ran"
 }
 

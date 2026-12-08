@@ -166,3 +166,37 @@ branch landings onto `main` through a lock-protected FIFO queue under
   `scripts/merge-queue.test.sh` — hermetic tests (`make script-test`).
 - `Dockerfile`, `.dockerignore`, `.gitea/workflows/ci.yml` — container and CI
   layer/artifact caching.
+
+## Settled follow-up (2026-12-08)
+
+Retrospective analysis of a cross-cutting swarm landing (DR-0068 5d-2) showed
+checks still running 4–5 times before merge because `make static*` /
+`make check*` bypassed `scripts/check-cache.sh`, swarm workers ran raw
+`cargo`/`bun` commands instead of cache-backed gates, and `check-cache.sh`
+executed independent stacks serially while `main` advanced concurrently:
+
+- **Cache-backed `Makefile` gates**: `static-rust`, `static-web`, `static`,
+  `check-rust`, `check-web`, and `check` now invoke `scripts/check-cache.sh
+  run --checks ...` (`NO_CACHE=1` forwards `--no-cache`), while individual leaf
+  targets (`spec-check`, `clippy`, `test`, `web-test`, …) stay direct for CI
+  and `check-cache.sh` itself. Passing static runs and worker checks now warm
+  the exact cache read by `make check*` and `make merge-land`.
+- **Parallel check lanes**: `scripts/check-cache.sh` partitions cache-miss
+  checks into three independent lanes (`rust`, `web`, `misc`) and runs active
+  lanes concurrently after preparing shared web dependencies and WASM bindings
+  once up front (`--serial` or `PLANRS_CHECK_PARALLEL=0` disables parallelism),
+  buffering per-lane logs so output stays legible and waiting for every lane
+  before exiting on failure.
+- **Cache-key accuracy (`CACHE_SCHEMA=v2`)**: `wire-check` hashes the generated
+  codec files (`src/controller/ws_messages.rs`, `web/src/lib/api/wire.ts`,
+  `web/src/test/wireCodec.ts`) instead of the nonexistent `wsProtocol.ts`;
+  `spec-check` hashes `FIXTURES_APPEND_ONLY` and `${FIXTURES_BASE:-main}:fixtures`;
+  `test` hashes `PLANRS_FUZZ_ITERATIONS`; and `crates/*/tests/*` maps to
+  Rust-only checks (matching `WASM_RUST_SPECS`).
+- **Single-pass agent workflow**: `AGENTS.md` directs agents and swarm workers
+  to warm the shared cache through `make static*` / `check-cache.sh` and land
+  directly via `make merge-land` rather than running separate uncached gates
+  before queueing.
+- **`session-build.sh` cleanup trap**: `wasm_tmp` was moved out of `local`
+  function scope so `EXIT` cleanup never trips `set -u` after a cold WASM
+  build (landed with `ca38ea24`).
