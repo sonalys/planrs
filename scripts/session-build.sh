@@ -206,6 +206,7 @@ esac
 # Fast path for WASM cache hit before acquiring any Cargo target lock.
 wasm_cache_base=''
 wasm_key=''
+wasm_tmp=''
 if [[ $cmd == wasm ]]; then
   wasm_cache_base=$(bash scripts/worktree-target.sh --wasm-cache-dir 2>/dev/null || true)
   if [[ -n $wasm_cache_base ]]; then
@@ -300,9 +301,8 @@ build_wasm() {
   # half-written file, and a binary newer than the sources has its
   # bindings beside it.
   mkdir -p "$wasm_dir"
-  local wasm_tmp
   wasm_tmp=$(mktemp -d "$wasm_dir/.build.XXXXXX")
-  trap 'rm -rf "$wasm_tmp"' EXIT
+  trap '[[ -n ${wasm_tmp:-} ]] && rm -rf "$wasm_tmp"' EXIT
   wasm-bindgen --target web --typescript \
     --remove-name-section --remove-producers-section \
     "$target_dir/wasm32-unknown-unknown/wasm-release/planrs.wasm" \
