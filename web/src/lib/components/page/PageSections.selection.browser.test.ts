@@ -80,15 +80,10 @@ function setup(
     sectionId: string,
     entries: Array<{ html: string; text: string }>,
   ) => void,
-  singlePageRoot = true,
-  onCutChecklistSelection?: (
-    removed: ChecklistItemState[],
-    trimmed: Array<{ item: ChecklistItemState; html: string }>,
-  ) => void,
+  onCutChecklistSelection?: (removed: ChecklistItemState[]) => void,
 ) {
   const result = render(PageSectionsHarness, {
     sections,
-    singlePageRoot,
     newSectionAfterKey: null,
     checklistItems: items,
     checklistSupported: true,
@@ -124,7 +119,7 @@ describe('PageSections selection bridge', () => {
   // FR-SECTION-031
   it('selects from a text section into checklist labels', async () => {
     const onCut = vi.fn()
-    const container = setup(undefined, true, onCut)
+    const container = setup(undefined, onCut)
     const { labels } = await flowAndLabels(container)
     const paragraph = await waitFor(() => {
       const element = container.querySelector<HTMLElement>(
@@ -201,13 +196,10 @@ describe('PageSections selection bridge', () => {
       container.querySelector(`[data-page-section="${textC}"] p`),
     ).toHaveTextContent('tail text after checklist')
     expect(onCut).toHaveBeenCalledTimes(1)
-    const [removed, trimmed] = onCut.mock.calls[0] ?? []
+    const [removed] = onCut.mock.calls[0] ?? []
     expect(removed.map((entry: ChecklistItemState) => entry.key)).toEqual([
       'checklist:0',
     ])
-    expect(trimmed).toHaveLength(1)
-    expect(trimmed[0].item.key).toBe('checklist:1')
-    expect(trimmed[0].html).not.toContain('second checklist label')
   })
 
   // FR-PRESENCE-010, FR-PRESENCE-012, FR-PRESENCE-013
@@ -519,7 +511,7 @@ describe('PageSections selection bridge', () => {
 
   // FR-EDITOR-013
   it('keeps the native page editor editable on a press inside one editor', async () => {
-    const container = setup(undefined, false)
+    const container = setup()
     const flow = await waitFor(() => {
       const element = container.querySelector<HTMLElement>('[data-flow-editor]')
       if (!element) throw new Error('flow editor missing')
@@ -560,7 +552,6 @@ describe('PageSections selection bridge', () => {
     const { container } = render(PageSectionsHarness, {
       sections: tableSections,
       tableConfigFor: () => tableConfig,
-      singlePageRoot: true,
       newSectionAfterKey: null,
     })
     const cell = await waitFor(() => {
@@ -1305,7 +1296,6 @@ describe('PageSections caret after a block from a press beside it', () => {
     const onRemoveBlockEnd = vi.fn()
     const { container } = render(PageSectionsHarness, {
       sections: blocks,
-      singlePageRoot: true,
       newSectionAfterKey: null,
       checklistItems: items,
       checklistItemsFor: (id: string) => (id === checklist ? items : []),
@@ -1633,7 +1623,6 @@ describe('PageSections caret at the end of a wrapped line', () => {
   it('shows the caret at the end of the line pressed beside, not at the start of the next', async () => {
     const { container } = render(PageSectionsHarness, {
       sections: [section(wrapped, { type: 'text', value: `<p>${words}</p>` })],
-      singlePageRoot: true,
       newSectionAfterKey: null,
       checklistItems: [],
       checklistSupported: true,
@@ -1729,7 +1718,6 @@ describe('PageSections caret before a block', () => {
     const { container } = render(PageSectionsHarness, {
       sections,
       realCanvas,
-      singlePageRoot: true,
       newSectionAfterKey: null,
       onRemoveBlockEnd,
       onRemoveEmptyTextSection,
@@ -2022,7 +2010,6 @@ describe('PageSections drag from beside a block', () => {
         section(below, { type: 'text', value: '<p>below the table text</p>' }),
       ],
       tableConfigFor: () => tableConfig,
-      singlePageRoot: true,
       newSectionAfterKey: null,
       checklistItems: items,
       checklistSupported: true,
@@ -2141,7 +2128,6 @@ describe('PageSections drag selection at the height of a block', () => {
         section(tableBlock, { type: 'table' }),
         section(tailText, { type: 'text', value: '<p>tail text after the blocks</p>' }),
       ],
-      singlePageRoot: true,
       newSectionAfterKey: null,
       checklistItems: items,
       checklistItemsFor: (id: string) => (id === checklist ? items : []),
@@ -2405,7 +2391,6 @@ describe('PageSections double-click beside the content', () => {
           value: '<p>tail text after the blocks</p>',
         }),
       ],
-      singlePageRoot: true,
       newSectionAfterKey: null,
       checklistItems: [],
       checklistSupported: true,
@@ -2520,7 +2505,6 @@ describe('PageSections drag from the margin without blinking', () => {
         section(tableBlock, { type: 'table' }),
         section(tailText, { type: 'text', value: '<p>tail one</p><p>tail two</p>' }),
       ],
-      singlePageRoot: true,
       newSectionAfterKey: null,
       checklistItems: items,
       checklistItemsFor: (id: string) => (id === checklist ? items : []),
@@ -2699,7 +2683,6 @@ describe('PageSections drag selection over the gaps between blocks', () => {
         section(canvasBlock, { type: 'canvas', canvas: { objects: [] } }),
         section(tailText, { type: 'text', value: '<p>tail one</p><p>tail two</p>' }),
       ],
-      singlePageRoot: true,
       newSectionAfterKey: null,
       checklistItems: items,
       checklistItemsFor: (id: string) => (id === checklist ? items : []),
@@ -3171,7 +3154,6 @@ describe('PageSections drag selection of the first and last blocks', () => {
           ]
     const { container } = render(PageSectionsHarness, {
       sections: blocks,
-      singlePageRoot: true,
       newSectionAfterKey: null,
       checklistItems: [],
       checklistSupported: true,
@@ -3428,7 +3410,6 @@ describe('PageSections caret beside a block is the browser caret', () => {
     const result = render(PageSectionsHarness, {
       sections: [trailingTable],
       tableConfigFor: () => trailingTableConfig,
-      singlePageRoot: true,
       newSectionAfterKey: null,
       pageCanWrite: true,
     })

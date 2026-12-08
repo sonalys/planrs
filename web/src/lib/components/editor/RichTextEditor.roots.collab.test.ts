@@ -98,10 +98,10 @@ describe('RichTextEditor rich-text roots', () => {
       ).toContain('y')
     })
 
-    expect(richTextRoot(PAGE_BODY_ROOT)).toBe('text:page-body')
+    expect(richTextRoot(PAGE_BODY_ROOT)).toBe('text:body')
     expect(richTextRoot(labelSection)).toBe(`text:${labelSection}`)
-    expect(doc.share.get('text:page-body')).toBeInstanceOf(Y.XmlFragment)
-    expect(doc.getXmlFragment('text:page-body').toString()).toContain(
+    expect(doc.share.get('text:body')).toBeInstanceOf(Y.XmlFragment)
+    expect(doc.getXmlFragment('text:body').toString()).toContain(
       'Body text',
     )
     expect(doc.share.get(`text:${labelSection}`)).toBeInstanceOf(Y.XmlFragment)

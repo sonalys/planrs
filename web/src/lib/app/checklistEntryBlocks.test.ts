@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import type { DocumentSocket } from '@/lib/api/socket'
 import { pageBlockRoots } from '@/lib/collab/pageBlocks'
@@ -8,9 +8,7 @@ import {
   readBlock,
   readBlocksInside,
   readLabelRichText,
-  setLabelsInRootForTests,
   WasmCrdtDocument,
-  writeEntryLabel,
 } from '@/lib/api/wasm'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import { moveChecklistSubtree } from '@/lib/models/checklistIndent'
@@ -52,7 +50,7 @@ const {
 const { checklistEntriesState, handleChecklistDraftEnter } = await import(
   './checklistEntries.svelte'
 )
-const { removeChecklistItem, saveChecklistLabel, toggleChecklist } =
+const { removeChecklistItem, toggleChecklist } =
   await import('./checklistItems.svelte')
 const { handleChecklistReorderKeydown, indentChecklistItem } = await import(
   './checklistReorder.svelte'
@@ -180,7 +178,7 @@ describe('a checklist whose entries are blocks of the page', () => {
     handleChecklistDraftEnter(checklist, '<p>Three</p>')
 
     await vi.waitFor(() => expect(rows()).toHaveLength(3))
-    expect(labels(copy)).toEqual(['<p>One</p>', '<p>Two</p>', '<p>Three</p>'])
+    expect(labels(copy)).toEqual(['<p>One</p>', 'Two', 'Three'])
     expect(entries(copy).map((entry) => entry.indent ?? 0)).toEqual([0, 1, 1])
     expect(rows().every((item) => item.loaded)).toBe(true)
     // One update of the page each, and no document of their own.
@@ -206,15 +204,20 @@ describe('a checklist whose entries are blocks of the page', () => {
     batch.mockRestore()
   })
 
-  // FR-CHECK-058: a tick is shown at once and stored as the entry's field.
-  it('ticks and relabels an entry as its fields', async () => {
-    const copy = checklistPage(['<p>One</p>'])
+  // FR-CHECK-058: a tick is shown at once and stored as the entry's field;
+  // its label, written through the core, lies in `text:labels`.
+  it('ticks an entry as its field and relabels it in its label', async () => {
+    const copy = checklistPage(['One'])
     await toggleChecklist(row('e1'), checklist)
     expect(row('e1').done).toBe(true)
     expect(readBlock(copy.document, 'e1')?.checked).toBe(true)
-    await saveChecklistLabel(row('e1'), '<p>Uno</p>', checklist)
-    expect(row('e1').label).toBe('<p>Uno</p>')
-    expect(labels(copy)).toEqual(['<p>Uno</p>'])
+    expect(setChecklistEntryFields('e1', { label: 'Uno' })).toBe(true)
+    refreshSnapshot()
+    expect(row('e1').label).toBe('Uno')
+    expect(labels(copy)).toEqual(['Uno'])
+    expect(readLabelRichText(copy.document, 'e1')).toBe(
+      '<rich-text v="1"><p>Uno</p></rich-text>',
+    )
     expect(noticesState.editorError).toBe('')
   })
 })
@@ -247,9 +250,9 @@ describe('a checklist of a list document stored before', () => {
     }
     handleChecklistDraftEnter(checklist, '<p>New</p>')
 
-    await vi.waitFor(() => expect(labels(copy)).toEqual(['<p>New</p>']))
+    await vi.waitFor(() => expect(labels(copy)).toEqual(['New']))
     expect(blockChecklistItems(checklist).map((item) => item.label)).toEqual([
-      '<p>New</p>',
+      'New',
     ])
     expect(made.local).toBe(0)
     expect(batch).not.toHaveBeenCalled()
@@ -321,7 +324,7 @@ describe('a canvas checklist object', () => {
     ).toEqual([canvas])
     expect(made.local).toBe(0)
     expect(blockChecklistItems(object).map((item) => item.label)).toEqual([
-      '<p>Mine</p>',
+      'Mine',
     ])
 
     // The other device adds its own first entry before it has this one.
@@ -339,7 +342,7 @@ describe('a canvas checklist object', () => {
         readBlocksInside(copy.document, object)
           .map((entry) => entry.label)
           .toSorted(),
-      ).toEqual(['<p>Mine</p>', '<p>Theirs</p>'])
+      ).toEqual(['Mine', 'Theirs'])
     }
     expect(readBlocksInside(first.document, object)).toEqual(
       readBlocksInside(second.document, object),
@@ -406,7 +409,7 @@ describe('entries changed on two devices at once', () => {
 
     // The other relabels A, moves C to the top, and adds E first.
     open(second)
-    await saveChecklistLabel(row('e1'), '<p>Alpha</p>', checklist)
+    setChecklistEntryFields('e1', { label: 'Alpha' })
     handleChecklistReorderKeydown(altArrow('ArrowUp'), row('e3').key, checklist)
     handleChecklistReorderKeydown(altArrow('ArrowUp'), row('e3').key, checklist)
     await vi.waitFor(() =>
@@ -418,7 +421,7 @@ describe('entries changed on two devices at once', () => {
     const merged = entries(first)
     expect(entries(second)).toEqual(merged)
     expect(merged.map((entry) => entry.id)).toEqual(['e3', 'e1', 'e2', pasted?.id])
-    expect(merged[1]).toMatchObject({ label: '<p>Alpha</p>', checked: true })
+    expect(merged[1]).toMatchObject({ label: 'Alpha', checked: true })
     expect(merged[2]?.indent).toBe(1)
     expect(pasted).toMatchObject({ label: 'D', checked: false })
     open(first)
@@ -456,7 +459,7 @@ describe('entries changed on two devices at once', () => {
     exchange(first, second)
 
     expect(entries(first)).toEqual(entries(second))
-    expect(labels(first).toSorted()).toEqual(['<p>A</p>', '<p>Mine</p>', '<p>Theirs</p>'])
+    expect(labels(first).toSorted()).toEqual(['<p>A</p>', 'Mine', 'Theirs'])
   })
 
   // FR-CHECK-068
@@ -468,7 +471,7 @@ describe('entries changed on two devices at once', () => {
 
     open(second)
     await toggleChecklist(row('e2'), checklist)
-    await saveChecklistLabel(row('e2'), '<p>Bee</p>', checklist)
+    setChecklistEntryFields('e2', { label: 'Bee' })
     handleChecklistReorderKeydown(altArrow('ArrowUp'), row('e2').key, checklist)
     await vi.waitFor(() =>
       expect(entries(second).map((entry) => entry.id)).toEqual(['e2', 'e1', 'e3']),
@@ -482,19 +485,22 @@ describe('entries changed on two devices at once', () => {
   })
 })
 
-describe('labels in text:labels (DR-0068 5d-1, the switch on)', () => {
+describe('labels in text:labels (DR-0068 5d-1, 5d-2)', () => {
   const RICH = '<rich-text v="1"><p>Buy <b>milk</b></p></rich-text>'
 
-  afterEach(() => {
-    setLabelsInRootForTests(null)
-  })
+  /** Writes `RICH` over the label of the shown entry `id`, as an add does. */
+  function writeRichLabel(document: WasmCrdtDocument, id: string): void {
+    const shown = readBlock(document, id)
+    if (!shown) throw new Error(`no entry ${id}`)
+    const { parent, ...block } = shown
+    document.addBlocks(JSON.stringify([{ block, parent, label: RICH }]))
+  }
 
   // FR-CHECK-080: one step takes the entry and its label, and its undo puts
   // both back, the label with its formatting.
   it('undoes the removal of an entry with its label as it was', async () => {
-    setLabelsInRootForTests(true)
     const copy = checklistPage(['A', 'B'])
-    writeEntryLabel(copy.document, 'e1', RICH, true)
+    writeRichLabel(copy.document, 'e1')
     refreshSnapshot()
     await removeChecklistItem(row('e1'), checklist)
     expect(readLabelRichText(copy.document, 'e1')).toBeUndefined()
@@ -507,30 +513,6 @@ describe('labels in text:labels (DR-0068 5d-1, the switch on)', () => {
     await stepPageHistory('redo')
     expect(readLabelRichText(copy.document, 'e1')).toBeUndefined()
     expect(labels(copy)).toEqual(['B'])
-  })
-
-  // FR-CHECK-081, FR-CHECK-087: a label still in its field moves to the root
-  // on its first edit, in one update and one step whose undo writes back the
-  // text it showed; a blur, or anything not the label's XML text form,
-  // writes nothing.
-  it('moves a label still in its field on its first edit, and writes nothing on blur', async () => {
-    const copy = checklistPage(['<b>Old</b>', 'B'])
-    setLabelsInRootForTests(true)
-    expect(readLabelRichText(copy.document, 'e1')).toBeUndefined()
-    copy.sent.splice(0)
-
-    await saveChecklistLabel(row('e1'), '<p>Typed on blur</p>', checklist)
-    expect(copy.sent).toEqual([])
-
-    await saveChecklistLabel(row('e1'), RICH, checklist)
-    expect(copy.sent).toHaveLength(1)
-    expect(readLabelRichText(copy.document, 'e1')).toBe(RICH)
-    expect(readBlock(copy.document, 'e1')?.label).toBe('Buy milk')
-
-    await stepPageHistory('undo')
-    expect(readBlock(copy.document, 'e1')?.label).toBe('<b>Old</b>')
-    await stepPageHistory('redo')
-    expect(readBlock(copy.document, 'e1')?.label).toBe('Buy milk')
   })
 })
 
@@ -546,29 +528,31 @@ describe('the page history of entries', () => {
       indent: 0,
       sectionId: checklist,
     }
-    handleChecklistDraftEnter(checklist, '<p>B</p>')
+    handleChecklistDraftEnter(checklist, '<p>Buy <strong>milk</strong></p>')
     await vi.waitFor(() => expect(entries(copy)).toHaveLength(2))
     checklistEntriesState.checklistDraft = null
+    const addedId = entries(copy)[1]?.id ?? ''
+    const richLabel = '<rich-text v="1"><p>Buy <b>milk</b></p></rich-text>'
+    expect(readLabelRichText(copy.document, addedId)).toBe(richLabel)
 
     await stepPageHistory('undo')
     expect(labels(copy)).toEqual(['<p>A</p>'])
+    expect(readLabelRichText(copy.document, addedId)).toBeUndefined()
     await stepPageHistory('redo')
-    expect(labels(copy)).toEqual(['<p>A</p>', '<p>B</p>'])
+    expect(labels(copy)).toEqual(['<p>A</p>', 'Buy milk'])
+    expect(readLabelRichText(copy.document, addedId)).toBe(richLabel)
   })
 
-  // FR-CHECK-069
-  it('undoes and redoes a tick and a label', async () => {
-    const copy = checklistPage(['<p>A</p>'])
+  // FR-CHECK-069: a tick is a step of the page's history; a relabel is the
+  // label editor's steps (`RichTextEditor.roots.collab.test.ts`).
+  it('undoes and redoes a tick', async () => {
+    const copy = checklistPage(['A'])
     await toggleChecklist(row('e1'), checklist)
-    await saveChecklistLabel(row('e1'), '<p>Ay</p>', checklist)
 
     await stepPageHistory('undo')
-    expect(readBlock(copy.document, 'e1')).toMatchObject({ label: '<p>A</p>', checked: true })
-    await stepPageHistory('undo')
-    expect(readBlock(copy.document, 'e1')?.checked).toBe(false)
+    expect(readBlock(copy.document, 'e1')).toMatchObject({ label: 'A', checked: false })
     await stepPageHistory('redo')
-    await stepPageHistory('redo')
-    expect(readBlock(copy.document, 'e1')).toMatchObject({ label: '<p>Ay</p>', checked: true })
+    expect(readBlock(copy.document, 'e1')).toMatchObject({ label: 'A', checked: true })
   })
 
   // FR-CHECK-069: a removed entry comes back whole, where it was.
@@ -697,7 +681,7 @@ describe('one action is one update of the page', () => {
       ],
       checklist,
     )
-    expect(labels(copy)).toEqual(['<p>One</p>', '<p>A</p>', '<p>B</p>', '<p>C</p>', '<p>Two</p>'])
+    expect(labels(copy)).toEqual(['<p>One</p>', 'A', 'B', 'C', '<p>Two</p>'])
     expect(entries(copy).map((entry) => entry.indent)).toEqual([0, 0, 1, 1, 0])
     expect(copy.sent).toHaveLength(1)
     expect(runs()).toBe(1)
@@ -707,7 +691,7 @@ describe('one action is one update of the page', () => {
     const moved = moveChecklistSubtree(list, 1, list.length)
     if (!moved) throw new Error('no move')
     expect(await setChecklistList(checklist, moved)).toBe(true)
-    expect(labels(copy)).toEqual(['<p>One</p>', '<p>Two</p>', '<p>A</p>', '<p>B</p>', '<p>C</p>'])
+    expect(labels(copy)).toEqual(['<p>One</p>', '<p>Two</p>', 'A', 'B', 'C'])
     expect(copy.sent).toHaveLength(2)
     expect(runs()).toBe(2)
   })
@@ -765,30 +749,28 @@ describe('entries the app does not wholly read', () => {
     return fields
   }
 
-  // FR-CHECK-073
+  // FR-CHECK-073, FR-CHECK-100
   it('an entry whose fields hold another type', async () => {
-    const copy = checklistPage(['<p>One</p>'])
+    const copy = checklistPage(['One'])
     copy.document.setBlockFields(
       'e1',
       JSON.stringify({ checked: 'yes', label: 7, indent: 1.5, color: 'red' }),
     )
     refreshSnapshot()
-    expect([row('e1').done, row('e1').label, row('e1').indent]).toEqual([false, '', 0])
+    // A label of another kind writes nothing: the label is not a field, and
+    // reads as it was (DR-0068 (d)).
+    expect([row('e1').done, row('e1').label, row('e1').indent]).toEqual([false, 'One', 0])
 
     // A tick stores the tick, as a boolean, and nothing else.
     await toggleChecklist(row('e1'), checklist)
-    expect(storedFields(copy, 'e1')).toEqual({ checked: true, label: 7, indent: 1.5, color: 'red' })
+    expect(storedFields(copy, 'e1')).toEqual({ checked: true, indent: 1.5, color: 'red' })
     expect(row('e1').done).toBe(true)
 
-    // A new label stores the label, as text, and nothing else.
-    await saveChecklistLabel(row('e1'), '<p>Named</p>', checklist)
-    expect(storedFields(copy, 'e1')).toEqual({
-      checked: true,
-      label: '<p>Named</p>',
-      indent: 1.5,
-      color: 'red',
-    })
-    expect(row('e1').label).toBe('<p>Named</p>')
+    // A new label is written in its label, and no field.
+    expect(setChecklistEntryFields('e1', { label: 'Named' })).toBe(true)
+    refreshSnapshot()
+    expect(storedFields(copy, 'e1')).toEqual({ checked: true, indent: 1.5, color: 'red' })
+    expect(row('e1').label).toBe('Named')
     expect(noticesState.editorError).toBe('')
   })
 

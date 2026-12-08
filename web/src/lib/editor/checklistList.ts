@@ -5,7 +5,6 @@ import { Text } from '@tiptap/extension-text'
 import { TaskItem, TaskList } from '@tiptap/extension-list'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import { MAX_CHECKLIST_INDENT } from '@/lib/models/checklistIndent'
-import { PARAGRAPH_NODE } from './storedNames'
 
 /**
  * Task items in a checklist list carry the referenced document id and the row
@@ -65,7 +64,9 @@ function checklistListContent(
             ref: item.targetId,
             indent: Math.min(item.indent, MAX_CHECKLIST_INDENT),
           },
-          content: [{ type: PARAGRAPH_NODE }],
+          // The stock paragraph of this private schema (`listExtensions`):
+          // the HTML a checklist is drawn with, never stored text.
+          content: [{ type: 'paragraph' }],
         })),
       },
     ],

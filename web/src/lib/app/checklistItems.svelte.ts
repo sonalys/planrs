@@ -1,12 +1,5 @@
+import { errorText } from '@/lib/api/wasm'
 import {
-  errorText,
-  labelsInRoot,
-  readLabelRichText,
-  writeEntryLabel,
-} from '@/lib/api/wasm'
-import { RICH_TEXT_START } from '@/lib/collab/entryLabels.svelte'
-import {
-  checklistEntryValue,
   type ChecklistItemState,
   checklistValueMatches,
 } from '@/lib/models/checklist'
@@ -20,10 +13,7 @@ import {
 import { beginChecklistDraft } from './checklistEntries.svelte'
 import { checklistPasteState } from './checklistPaste'
 import { noticesState, showWarning } from './notices.svelte'
-import {
-  pageDocumentState,
-  writePageBlocksOutcome,
-} from './pageDocument.svelte'
+import { pageDocumentState } from './pageDocument.svelte'
 import {
   type PageHistoryEntry,
   pageHistoryState,
@@ -35,9 +25,6 @@ import { isReadOnlyView, pageSectionsState } from './pageSections.svelte'
 import { removeRichTextReferences } from './references.svelte'
 import { sectionCommandsState } from './sectionCommands.svelte'
 import { viewSourceBlock } from './viewSources.svelte'
-
-// The label save an Enter in an existing entry must wait for.
-let checklistLabelSave: Promise<void> = Promise.resolve()
 
 let checklistSection = $derived(
   isChecklistView(pageDocumentState.snapshot.shape?.sections.checklist)
@@ -116,88 +103,6 @@ export async function toggleChecklist(
   }
 }
 
-export function saveChecklistLabel(
-  item: ChecklistItemState,
-  value: string,
-  sectionId?: string,
-): Promise<void> {
-  const save = checklistLabelSave.then(() =>
-    writeChecklistLabel(item, value, sectionId),
-  )
-  checklistLabelSave = save.catch(() => {})
-  return save
-}
-
-async function writeChecklistLabel(
-  item: ChecklistItemState,
-  value: string,
-  sectionId?: string,
-): Promise<void> {
-  if (item.mapping.label === '' || item.label === value) return
-  if (isReadOnlyView(sectionId)) return
-  // A cut removes the entry and then blurs its label editor. Do not save a
-  // label for an entry that is no longer in the list; that would push a late
-  // history entry and become the target of the next Ctrl+Z.
-  if (
-    !checklistListFor(sectionId).some(
-      (annotation) => annotation.$ref === item.targetId,
-    )
-  ) {
-    return
-  }
-  if (labelsInRoot()) {
-    storeEntryLabel(item, value)
-    return
-  }
-  // DR-0060: an entry block holds its label as rich text.
-  const next = value
-  const previous = item.values
-    ? checklistEntryValue(item.values, item.mapping.label)
-    : undefined
-  if (!updateChecklistValue(item, item.mapping.label, next)) return
-  if (previous !== undefined) {
-    const path = item.mapping.label
-    pushPageHistory({
-      undo: () => {
-        updateChecklistValue(item, path, previous, true)
-      },
-      redo: () => {
-        updateChecklistValue(item, path, next, true)
-      },
-    })
-  }
-}
-
-/**
- * DR-0068 5d-1 (FR-CHECK-087): with labels in `text:labels`, a label is
- * written by its own editor as it is typed, and nothing on a blur or a
- * cut's trim (the editor wrote that already). Only an editor showing a label
- * still in its field hands its content, as the XML text form
- * (`entryLabelXml`): its first edit writes the label into the root and
- * removes the field in one update, one step of the page's history whose undo
- * writes back the text the field showed (FR-CHECK-081); an edit made before
- * its editor rebinds writes over that label.
- */
-function storeEntryLabel(item: ChecklistItemState, value: string): void {
-  const document = pageDocumentState.crdt
-  if (!document || !value.startsWith(RICH_TEXT_START)) return
-  const first = readLabelRichText(document, item.targetId) === undefined
-  const write = (label: string, rich: boolean): boolean =>
-    writePageBlocksOutcome((page, made) => {
-      made(writeEntryLabel(page, item.targetId, label, rich))
-    }).sent
-  if (!write(value, true) || !first) return
-  const shown = item.label
-  pushPageHistory({
-    undo: () => {
-      write(shown, false)
-    },
-    redo: () => {
-      write(value, true)
-    },
-  })
-}
-
 export async function removeChecklistItem(
   item: ChecklistItemState,
   sectionId?: string,
@@ -268,22 +173,18 @@ export function registerPageCutUndo(part: () => Promise<void> | void): void {
 }
 
 /**
- * Apply a cut inside a checklist: save the labels it trimmed and remove the
- * entries it wholly covered, as one page history step.
+ * Apply a cut inside a checklist: remove the entries it wholly covered, as
+ * one page history step. The labels it trimmed were written by their own
+ * editors as the cut deleted their text (DR-0068 5d-1, FR-CHECK-087).
  */
 export function cutChecklistSelection(
   removed: ChecklistItemState[],
-  trimmed: Array<{ item: ChecklistItemState; html: string }>,
   sectionId?: string,
 ): void {
   const work = (async (): Promise<boolean> => {
     const group: PageHistoryEntry[] = []
     pageHistoryState.pageHistoryGroup = group
     try {
-      // Labels first: removing an entry re-renders the rows after it.
-      for (const { item, html } of trimmed) {
-        await saveChecklistLabel(item, html, sectionId)
-      }
       for (const item of removed) await removeChecklistItem(item, sectionId)
     } finally {
       pageHistoryState.pageHistoryGroup = null

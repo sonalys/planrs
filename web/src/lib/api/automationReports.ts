@@ -20,6 +20,11 @@ export interface LocalChanges {
   properties: Record<string, unknown>
   /** Each field of a block of the page it changed, by block, then field. */
   fields: Record<string, Record<string, unknown>>
+  /**
+   * Each entry whose label in `text:labels` it changed, with the plain text
+   * the label showed before (`null`: it had none; DR-0068 5c).
+   */
+  labels: Record<string, string | null>
   /** The entries each block held before its entries changed, in order. */
   inside: Record<string, EntryBlock[]>
   /**
@@ -75,6 +80,12 @@ export function parseLocalChanges(json: string): LocalChanges | null {
     for (const [block, values] of Object.entries(storedFields))
       if (isRecord(values)) fields[block] = values
   }
+  const labels: LocalChanges['labels'] = {}
+  const storedLabels = read('labels')
+  if (isRecord(storedLabels)) {
+    for (const [entry, text] of Object.entries(storedLabels))
+      if (typeof text === 'string' || text === null) labels[entry] = text
+  }
   const inside: LocalChanges['inside'] = {}
   const storedInside = read('inside')
   if (isRecord(storedInside)) {
@@ -90,8 +101,8 @@ export function parseLocalChanges(json: string): LocalChanges | null {
   const automations = Array.isArray(storedAutomations)
     ? storedAutomations.filter((id): id is string => typeof id === 'string')
     : []
-  const changes = { properties, fields, inside, automations }
-  const empty = [properties, fields, inside].every(
+  const changes = { properties, fields, labels, inside, automations }
+  const empty = [properties, fields, labels, inside].every(
     (map) => Object.keys(map).length === 0,
   )
   return empty && automations.length === 0 ? null : changes

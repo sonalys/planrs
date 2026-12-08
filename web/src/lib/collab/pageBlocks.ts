@@ -1,7 +1,11 @@
 import * as Y from 'yjs'
 import { APP_BLOCK_KEYS, normalizePageBlock } from '@/lib/models/blockFields'
 import { sameValue } from '@/lib/utils/equality'
-import { removeEntryLabels } from './entryLabels.svelte'
+import {
+  addEntryLabel,
+  removeEntryLabels,
+  writeEntryLabelContent,
+} from './entryLabels.svelte'
 import { listRoot, mapRoot } from './pageBody'
 
 /**
@@ -336,6 +340,9 @@ function dropRetypedFields(
     const key = `${id}${FIELD_KEY_SEPARATOR}${name}`
     if (roots.fields.has(key)) roots.fields.delete(key)
   }
+  if (old === 'entry' && nextType !== 'entry' && roots.blocks.doc) {
+    removeEntryLabels(roots.blocks.doc, new Set([id]))
+  }
 }
 
 /**
@@ -360,6 +367,13 @@ export function setPageBlock(
   )
   if (!writesNothing(record, next)) roots.blocks.set(id, next)
   dropRetypedFields(roots, id, record, next)
+  if (
+    (record as { type?: unknown } | undefined)?.type !== 'entry' &&
+    next.type === 'entry' &&
+    roots.blocks.doc
+  ) {
+    addEntryLabel(roots.blocks.doc, id, '')
+  }
   return true
 }
 
@@ -425,7 +439,7 @@ export interface NewPageBlock {
   /**
    * DR-0068 5d-1: an entry's label as its XML text form
    * (`readLabelRichText`), which the core's add writes over the entry's
-   * label in `text:labels` while `labelsInRoot()` holds: how an undo puts
+   * label in `text:labels`: how an undo puts
    * a label back with its formatting. Only the core reads it.
    */
   label?: string
@@ -447,7 +461,7 @@ export function addPageBlocks(
 ): number {
   const shown = new Set(allShownEntries(roots).map(({ block }) => block.id))
   let added = 0
-  for (const { block, parent, before } of blocks) {
+  for (const { block, parent, before, label } of blocks) {
     const { parent: _lies, ...record } = stored(block)
     const id = blockId(record)
     if (id.includes(FIELD_KEY_SEPARATOR)) {
@@ -471,6 +485,14 @@ export function addPageBlocks(
         delete record[name]
       }
     }
+    // DR-0068 (d): an entry's label lives in `text:labels`, never in a
+    // field; an added entry gets its rich-text `NewPageBlock.label` when given,
+    // or else the plain text its `label` field names (FR-CHECK-085).
+    const named = type === 'entry' ? fields.find(([name]) => name === 'label') : undefined
+    if (type === 'entry') {
+      const at = fields.findIndex(([name]) => name === 'label')
+      if (at >= 0) fields.splice(at, 1)
+    }
     // Where it lies is its entry of `map:parents`, not the block's.
     if (parent != null) {
       if (roots.parents.get(id) !== parent) roots.parents.set(id, parent)
@@ -478,6 +500,10 @@ export function addPageBlocks(
       roots.parents.delete(id)
     }
     const beforeRecord = roots.blocks.get(id)
+    const oldType =
+      typeof beforeRecord?.type === 'string' ? beforeRecord.type : ''
+    const isShown = shown.has(id)
+    const retypedToEntry = type === 'entry' && oldType !== 'entry'
     if (JSON.stringify(beforeRecord) !== JSON.stringify(record)) {
       roots.blocks.set(id, record as PageBlock)
     }
@@ -489,6 +515,16 @@ export function addPageBlocks(
         record as PageBlock,
         new Set(fields.map(([name]) => name)),
       )
+    }
+    if (type === 'entry' && roots.blocks.doc) {
+      const plain = typeof named?.[1] === 'string' ? named[1] : undefined
+      if (label !== undefined) {
+        writeEntryLabelContent(roots.blocks.doc, id, { richText: label, plain })
+      } else if (plain !== undefined) {
+        writeEntryLabelContent(roots.blocks.doc, id, { plain })
+      } else if (!isShown || retypedToEntry) {
+        addEntryLabel(roots.blocks.doc, id, '')
+      }
     }
     for (const [name, value] of fields) {
       const key = `${id}${FIELD_KEY_SEPARATOR}${name}`

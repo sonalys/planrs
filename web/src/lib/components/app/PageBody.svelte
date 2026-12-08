@@ -36,7 +36,6 @@
     cutChecklistSelection,
     registerPageCutUndo,
     removeChecklistItem,
-    saveChecklistLabel,
     toggleChecklist,
   } from '@/lib/app/checklistItems.svelte'
   import {
@@ -331,7 +330,6 @@
   {cutChecklistSelection}
   {registerPageCutUndo}
   onRemoveBlockEnd={removeBlockAtEnd}
-  {saveChecklistLabel}
   {saveHeadingSection}
   {saveSection}
   {scheduleHeadingSave}

@@ -1,6 +1,8 @@
-import { Schema, type Slice } from '@tiptap/pm/model'
+import { getSchema } from '@tiptap/core'
+import type { Slice } from '@tiptap/pm/model'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { describe, expect, it } from 'vitest'
+import { editorSchemaExtensions } from './editorSchema'
 import {
   clipboardTextFromSlice,
   mentionifySlice,
@@ -8,64 +10,11 @@ import {
   serializePlanrsClipboard,
 } from './richTextClipboard'
 
-const schema = new Schema({
-  nodes: {
-    doc: { content: 'block+' },
-    paragraph: {
-      group: 'block',
-      content: 'inline*',
-      toDOM: () => ['p', 0],
-    },
-    text: { group: 'inline' },
-    hardBreak: {
-      inline: true,
-      group: 'inline',
-      selectable: false,
-      toDOM: () => ['br'],
-    },
-    documentReference: {
-      inline: true,
-      group: 'inline',
-      atom: true,
-      attrs: {
-        docId: { default: null },
-        docSection: { default: null },
-        docProperty: { default: null },
-        label: { default: '' },
-      },
-      toDOM: (node) => [
-        'span',
-        {
-          'data-doc-ref': node.attrs.docId,
-          'data-doc-section': node.attrs.docSection,
-          'data-doc-property': node.attrs.docProperty,
-        },
-        node.attrs.label,
-      ],
-    },
-    userMention: {
-      inline: true,
-      group: 'inline',
-      atom: true,
-      attrs: {
-        userId: { default: null },
-        label: { default: '' },
-      },
-      toDOM: (node) => [
-        'span',
-        { 'data-user-id': node.attrs.userId },
-        `@${node.attrs.label}`,
-      ],
-    },
-  },
-  marks: {
-    strong: { toDOM: () => ['strong', 0] },
-    code: { toDOM: () => ['code', 0] },
-  },
-})
+// The editor's own schema, under the format's names (DR-0068 5d-2).
+const schema = getSchema(editorSchemaExtensions())
 
 function paragraph(...children: ProseMirrorNode[]) {
-  return schema.node('paragraph', null, children)
+  return schema.node('p', null, children)
 }
 
 function fullSlice(...blocks: ProseMirrorNode[]): Slice {
@@ -74,13 +23,13 @@ function fullSlice(...blocks: ProseMirrorNode[]): Slice {
 }
 
 function mention(id: string, label: string) {
-  return schema.node('userMention', { userId: id, label })
+  return schema.node('mention', { user: id, label })
 }
 
 function reference(label: string) {
-  return schema.node('documentReference', {
-    docId: '0190a000-0000-7000-8000-000000000099',
-    docProperty: 'title',
+  return schema.node('ref', {
+    doc: '0190a000-0000-7000-8000-000000000099',
+    property: 'title',
     label,
   })
 }
@@ -93,7 +42,7 @@ describe('clipboardTextFromSlice', () => {
         reference('Roadmap'),
         schema.text(' with '),
         mention('user-1', 'alice'),
-        schema.node('hardBreak'),
+        schema.node('br'),
         schema.text('tomorrow'),
       ),
     )
@@ -136,8 +85,8 @@ describe('mentionifySlice', () => {
 
     const names: string[] = []
     result.content.descendants((node) => {
-      if (node.type.name === 'userMention') {
-        names.push(`${node.attrs.userId}:${node.attrs.label}`)
+      if (node.type.name === 'mention') {
+        names.push(`${node.attrs.user}:${node.attrs.label}`)
       }
     })
     expect(names).toEqual(['user-1:alice', 'user-2:bob'])
@@ -164,14 +113,14 @@ describe('mentionifySlice', () => {
   })
 
   it('keeps marks on the surrounding text', () => {
-    const strong = schema.marks.strong.create()
+    const strong = schema.marks.b.create()
     const slice = fullSlice(paragraph(schema.text('Hi @alice!', [strong])))
     const result = mentionifySlice(slice, users)
     if (!result) throw new Error('expected a mention')
 
     const trailing = result.content.firstChild?.lastChild
     expect(trailing?.text).toBe('!')
-    expect(trailing?.marks.map((mark) => mark.type.name)).toEqual(['strong'])
+    expect(trailing?.marks.map((mark) => mark.type.name)).toEqual(['b'])
   })
 
   it('does not tag @names inside inline code', () => {

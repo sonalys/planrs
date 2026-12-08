@@ -298,13 +298,6 @@ export class WasmCrdtDocument {
      * was is not there.
      */
     takeLocalChanges(): string;
-    /**
-     * Writes the shown entry `id`'s label into `text:labels` and
-     * removes its field, in one update (FR-CHECK-081): see
-     * [`super::CrdtDocument::write_entry_label`]. The update is empty
-     * when the entry is not shown.
-     */
-    writeEntryLabel(id: string, label: string, rich: boolean): Uint8Array;
 }
 
 export class WorkspaceCore {
@@ -455,14 +448,6 @@ export function expressionToPm(xml: string): string;
 export function importExpression(text: string, item: string, template: boolean): string;
 
 /**
- * Whether entries' labels live in `text:labels` (DR-0068 5d-1):
- * [`super::LABELS_IN_ROOT`], off until 5d-2. While it holds, the
- * web's label editor binds a label's `doc` and the page's history
- * holds the labels root; until then, both stay as they were.
- */
-export function labelsInRoot(): boolean;
-
-/**
  * Device-local credential verifier for cached offline sign-in. This is
  * not the server password hash; the API still verifies the real bcrypt
  * hash when a session is created or refreshed.
@@ -549,9 +534,8 @@ export function richTextToPmJson(tree_json: string): string;
  * now, `{}` for all),
  * `fired_json` `{ kind: "schedule" }` for a schedule; for a change
  * anything else, and the trigger it fires is told from the changed
- * values (FR-AUTO-056). An entry's label (a block's `label`, rich
- * text) is read as the plain text it shows, as inside the write
- * (FR-AUTO-040). Returns `{ outcome: "ran", writes }`,
+ * values (FR-AUTO-056). An entry's label is the plain text of its
+ * label in `text:labels`, as the core reads it (FR-AUTO-040). Returns `{ outcome: "ran", writes }`,
  * `{ outcome: "skipped", condition }`, `{ outcome: "failed", problems }`,
  * or `{ outcome: "idle" }` when the change fires none of its triggers;
  * nothing is written.
@@ -564,12 +548,6 @@ export function runAutomation(definition_json: string, stored_json: string, memb
  * `{ error }`: the same function the server runs it by, offline too.
  */
 export function scheduleNextRuns(trigger_json: string, now: number, count: number): string;
-
-/**
- * Turns [`super::LABELS_IN_ROOT`] on (or back to its value) in this
- * module, for the web's tests of 5d-1 only: nothing else calls it.
- */
-export function setLabelsInRootForTests(on: boolean): void;
 
 /**
  * Makes `catalog_json`, the plugins' catalog (`GET
@@ -620,7 +598,6 @@ export interface InitOutput {
     readonly expressionRhai: (a: number, b: number, c: number, d: number) => [number, number];
     readonly expressionToPm: (a: number, b: number) => [number, number];
     readonly importExpression: (a: number, b: number, c: number, d: number, e: number) => [number, number];
-    readonly labelsInRoot: () => number;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number) => [number, number];
     readonly pagesById: () => number;
     readonly resolveAutomation: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
@@ -634,7 +611,6 @@ export interface InitOutput {
     readonly richTextToPmJson: (a: number, b: number) => [number, number];
     readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number) => [number, number, number, number];
     readonly scheduleNextRuns: (a: number, b: number, c: number, d: number) => [number, number];
-    readonly setLabelsInRootForTests: (a: number) => void;
     readonly setPluginCatalog: (a: number, b: number) => [number, number];
     readonly trimPropertyName: (a: number, b: number) => [number, number];
     readonly updateId: (a: number, b: number) => [number, number];
@@ -711,7 +687,6 @@ export interface InitOutput {
     readonly wasmcrdtdocument_snapshot: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_takeAutomationRuns: (a: number) => [number, number, number, number];
     readonly wasmcrdtdocument_takeLocalChanges: (a: number) => [number, number, number, number];
-    readonly wasmcrdtdocument_writeEntryLabel: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly workspacecore_applyUpdate: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly workspacecore_canCreateFolder: (a: number, b: number, c: number) => number;
     readonly workspacecore_canRead: (a: number, b: number, c: number) => number;

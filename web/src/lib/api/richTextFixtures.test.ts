@@ -1,12 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import {
-  type AttributeSpec,
-  type MarkSpec,
-  Node,
-  type NodeSpec,
-  Schema,
-} from '@tiptap/pm/model'
+import { getSchema } from '@tiptap/core'
+import { Node } from '@tiptap/pm/model'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
   conformRichText,
@@ -22,6 +17,8 @@ import {
   richTextToPm,
   serializeRichText,
 } from './wasm'
+import { editorSchemaExtensions } from '@/lib/editor/editorSchema'
+import { strictAttributes } from '@/lib/editor/formatConstraints'
 
 /*
  * DR-0068 package 3, web parity: every frozen fixture of the rich-text
@@ -35,26 +32,20 @@ import {
  * spell a whole double with `.0` (DR-0068 (i)), which JavaScript does not.
  * The canonical XML form is compared byte for byte.
  *
- * The schema is built here from `names.json` because the editor still
- * names its nodes as Tiptap does (`flowSection`, `userMention`,
- * `documentReference`) until package 5 renames them; that package swaps
- * this check to the editor's own schema (`editorSchemaExtensions`), which
- * must then carry the same constraints.
- *
- * What the schema checks: each attribute's and mark key's type, no
- * character XML forbids in a string (`forbidden.characters`), and its
- * constraints (`oneOf`, `min`, `max`, `integer`, `nonEmpty`,
- * `emptyIsAbsent`, `pattern`) as `validate` functions; `excludes` as
- * ProseMirror spells it. A rule other than "every other mark", a
- * descriptor key it does not model, and a constraint on a type it does not
- * belong to or of a shape it does not read fail the build of the schema,
- * never skipped. What it
+ * The ProseMirror JSON is checked against the editor's own schema
+ * (`editorSchemaExtensions`, DR-0068 package 5 step 5d-2), which carries the
+ * format's constraints (`formatConstraints.ts`: `oneOf`, `min`, `max`,
+ * `integer`, `nonEmpty`, `emptyIsAbsent`, `pattern`, and no character XML
+ * forbids) and `code`'s `excludes`, enforced under `strictAttributes`, as
+ * the editor's write check and its misfit check enforce them. What it
  * cannot check, the core's validator and the fixtures' other checks hold:
  * the depth limits, which ProseMirror has none of; a value's completeness
  * (ProseMirror fills a missing attribute with its default, so the JSON is
  * also written back and compared); the order of marks (ProseMirror sorts
  * them as it reads, hence the same comparison); and a `ref`'s `path`
- * past `maxSegments`, which names no value yet is stored as written.
+ * past `maxSegments`, which names no value yet is stored as written. An
+ * empty value is no editor's document (an editor holds a block), so only
+ * its JSON is compared.
  */
 
 // Tests run from `web/`, as `src/test/setup.ts` assumes.
@@ -123,255 +114,11 @@ function spelled(name: string, json: string): string {
   return read.xml
 }
 
+
+/** The editor's schema of a value: blocks, headings, and every mark. */
+const editorSchema = getSchema(editorSchemaExtensions({ heading: true }))
+
 type Names = ReturnType<typeof richTextNames>
-type Attribute = Names['elements'][string]['attributes'][string]
-
-/** The content expression for each `holds` of `names.json`'s `holdsMeans`. */
-const CONTENT: Record<string, string> = {
-  blocks: 'block*',
-  doc: 'doc',
-  inline: 'inline*',
-  li: 'li*',
-  nothing: '',
-  'p, then blocks': 'p block*',
-  text: 'text*',
-}
-
-/** The group of each kind of `names.json`'s `kinds`; none is held by name. */
-const GROUP: Record<string, string | undefined> = {
-  atom: 'inline',
-  block: 'block',
-  container: undefined,
-  inline: 'inline',
-  'list-item': undefined,
-}
-
-/** An attribute or a mark's key as `names.json` describes it. */
-type Descriptor = { type: string; [constraint: string]: unknown }
-
-/** The types a descriptor may have, and the type its value is checked as. */
-const TYPES: Record<string, 'number' | 'string'> = {
-  number: 'number',
-  string: 'string',
-  'string or null': 'string',
-}
-
-/** Whether a regular expression compiles. */
-function compiles(source: string): boolean {
-  try {
-    new RegExp(source, 'u')
-    return true
-  } catch {
-    return false
-  }
-}
-
-/**
- * The constraint keys a `validate` function checks, by the type they
- * belong to, each with the shape it reads: a key on another type, or of
- * another shape, fails the build of the schema rather than being skipped.
- */
-const CONSTRAINTS: Record<
-  'number' | 'string',
-  Record<string, (value: unknown) => boolean>
-> = {
-  number: {
-    min: (value) => typeof value === 'number' && Number.isFinite(value),
-    max: (value) => typeof value === 'number' && Number.isFinite(value),
-    integer: (value) => value === true,
-  },
-  string: {
-    oneOf: (value) =>
-      Array.isArray(value) &&
-      value.length > 0 &&
-      value.every((option) => typeof option === 'string'),
-    nonEmpty: (value) => value === true,
-    emptyIsAbsent: (value) => value === true,
-    pattern: (value) => typeof value === 'string' && compiles(value),
-  },
-}
-
-/**
- * The characters a stored string never holds, from `names.json`'s
- * `forbidden.characters` (`U+0000-U+0008, U+000B, …`), as a character
- * class. A part it cannot read fails.
- */
-function forbiddenOf(names: Names): RegExp {
-  const forbidden = names.forbidden as { characters?: unknown } | undefined
-  const text = forbidden?.characters
-  if (typeof text !== 'string') throw new Error('forbidden.characters')
-  const parts = text.split(', ').map((part) => {
-    const found = /^U\+([0-9A-F]{4,6})(?:-U\+([0-9A-F]{4,6}))?$/.exec(part)
-    if (!found) throw new Error(`forbidden.characters: ${part}`)
-    const [, from, to] = found
-    return to === undefined ? `\\u{${from}}` : `\\u{${from}}-\\u{${to}}`
-  })
-  return new RegExp(`[${parts.join('')}]`, 'u')
-}
-
-/**
- * The keys of a descriptor `validate` leaves alone: presence and default,
- * which `attribute` declares, and what states no constraint on a value
- * (`holds` is prose; past `maxSegments` a `path` names no value, yet it is
- * stored and spelled as written).
- */
-const UNCHECKED = new Set([
-  'default',
-  'required',
-  'alwaysStored',
-  'holds',
-  'maxSegments',
-])
-
-/**
- * A `validate` function for a descriptor: its type (null only where
- * `nullable` or its type allows it), no character `forbidden` in a string,
- * and each constraint of `names.json` on it. A key the schema does not
- * model, a constraint on a type it does not belong to, or one of a shape
- * it does not read fails, so the vocabulary is never silently left
- * unchecked here.
- */
-function validator(
-  name: string,
-  spec: Descriptor,
-  nullable: boolean,
-  forbidden: RegExp,
-): (value: unknown) => void {
-  const type = TYPES[spec.type]
-  if (type === undefined) throw new Error(`${name}: type ${spec.type}`)
-  for (const [key, given] of Object.entries(spec)) {
-    if (key === 'type' || UNCHECKED.has(key)) continue
-    const shape = CONSTRAINTS[type][key]
-    if (shape === undefined) {
-      throw new Error(
-        `${name}: ${key} on a ${spec.type}, a constraint this schema does not model`,
-      )
-    }
-    if (!shape(given)) {
-      throw new Error(
-        `${name}: ${key} ${JSON.stringify(given)}, not a shape this schema reads`,
-      )
-    }
-  }
-  // Each read only as its shape was checked above.
-  const min = spec.min as number | undefined
-  const max = spec.max as number | undefined
-  const oneOf = spec.oneOf as string[] | undefined
-  const pattern =
-    spec.pattern === undefined
-      ? undefined
-      : new RegExp(spec.pattern as string, 'u')
-  // An empty id is none, and an optional "" is absent: neither is stored.
-  const nonEmpty = spec.nonEmpty === true || spec.emptyIsAbsent === true
-  const nullOk = nullable || spec.type === 'string or null'
-  return (value) => {
-    const fail = (why: string): never => {
-      throw new RangeError(`${name}: ${JSON.stringify(value)} ${why}`)
-    }
-    if (value === null) {
-      if (!nullOk) fail('is null')
-      return
-    }
-    if (typeof value === 'number' && type === 'number') {
-      if (spec.integer === true && !Number.isInteger(value))
-        fail('is not an integer')
-      if (min !== undefined && value < min) fail(`is below ${min}`)
-      if (max !== undefined && value > max) fail(`is above ${max}`)
-    } else if (typeof value === 'string' && type === 'string') {
-      if (forbidden.test(value)) fail('holds a character XML forbids')
-      if (oneOf && !oneOf.includes(value)) {
-        fail(`is not one of ${JSON.stringify(oneOf)}`)
-      }
-      if (nonEmpty && value === '') fail('is empty')
-      if (pattern && !pattern.test(value)) fail(`does not match ${pattern}`)
-    } else {
-      fail(`is not a ${type}`)
-    }
-  }
-}
-
-/**
- * An attribute as ProseMirror checks it: a required one with no default, an
- * always-stored one present, any other null when absent; each of its type
- * and within its constraints.
- */
-function attribute(
-  name: string,
-  attr: Attribute,
-  forbidden: RegExp,
-): AttributeSpec {
-  if (attr.required) {
-    return { validate: validator(name, attr, false, forbidden) }
-  }
-  if (attr.alwaysStored) {
-    return {
-      default: attr.default,
-      validate: validator(name, attr, false, forbidden),
-    }
-  }
-  return { default: null, validate: validator(name, attr, true, forbidden) }
-}
-
-/**
- * How ProseMirror spells each rule of `names.json`'s `excludes`. A rule it
- * does not list fails, so a new one is never read as excluding nothing.
- */
-const EXCLUDES: Record<string, string> = { 'every other mark': '_' }
-
-/** A ProseMirror schema of the format, from its vocabulary. */
-function schemaOf(names: Names): Schema {
-  const forbidden = forbiddenOf(names)
-  const nodes: Record<string, NodeSpec> = { text: { group: 'inline' } }
-  for (const [name, element] of Object.entries(names.elements)) {
-    const content = CONTENT[element.holds]
-    if (content === undefined || !Object.hasOwn(GROUP, element.kind)) {
-      throw new Error(`${name}: ${element.kind} holding ${element.holds}`)
-    }
-    nodes[name] = {
-      content,
-      group: GROUP[element.kind],
-      inline: element.kind === 'inline' || element.kind === 'atom',
-      atom: element.kind === 'atom',
-      marks: element.holds === 'text' ? '' : undefined,
-      attrs: Object.fromEntries(
-        Object.entries(element.attributes).map(([key, attr]) => [
-          key,
-          attribute(`${name}.${key}`, attr, forbidden),
-        ]),
-      ),
-    }
-  }
-  for (const [name, rule] of Object.entries(names.excludes)) {
-    if (!names.markOrder.includes(name) || !Object.hasOwn(EXCLUDES, rule)) {
-      throw new Error(
-        `${name} excludes ${rule}: a rule this schema does not model`,
-      )
-    }
-  }
-  // Declared in the canonical order, so ProseMirror ranks a run's marks as
-  // the format orders them.
-  const marks: Record<string, MarkSpec> = {}
-  for (const name of names.markOrder) {
-    const keys = names.marks[name]?.keys ?? {}
-    const rule = names.excludes[name]
-    marks[name] = {
-      attrs: Object.fromEntries(
-        Object.entries(keys).map(([key, spec]) => {
-          const nullable = spec.type === 'string or null'
-          const validate = validator(
-            `${name}.${key}`,
-            spec,
-            nullable,
-            forbidden,
-          )
-          return [key, nullable ? { default: null, validate } : { validate }]
-        }),
-      ),
-      excludes: rule === undefined ? undefined : EXCLUDES[rule],
-    }
-  }
-  return new Schema({ nodes, marks, topNode: 'doc' })
-}
 
 describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
   beforeAll(async () => {
@@ -435,14 +182,13 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
   })
 
   it("gives a value's ProseMirror JSON, which passes the schema and reads back as the value conformed", () => {
-    // The frozen file, not the WASM's answer, so the schema is the one
-    // the fixtures were written against.
-    const schema = schemaOf(JSON.parse(read('names.json')) as Names)
     for (const { name, meta, tree: golden } of values) {
       const pm = richTextToPm(golden)
       if (!('doc' in pm)) throw new Error(`${name}: ${pm.error}`)
-      const node = Node.fromJSON(schema, pm.doc)
-      expect(() => node.check(), name).not.toThrow()
+      const node = Node.fromJSON(editorSchema, pm.doc)
+      if (node.childCount > 0) {
+        expect(() => strictAttributes(() => node.check()), name).not.toThrow()
+      }
       // ProseMirror writes it back as given: marks in its order, every
       // attribute declared, no text node to join.
       expect(node.toJSON(), name).toEqual(pm.doc)
@@ -452,8 +198,10 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
     }
   })
 
-  it("refuses through the schema a value outside an attribute's or a mark key's constraints", () => {
-    const schema = schemaOf(JSON.parse(read('names.json')) as Names)
+  it("refuses through the editor's schema a value outside an attribute's or a mark key's constraints", () => {
+    const schema = editorSchema
+    // A list holds at least one item in the editor, as ProseMirror's lists
+    // do; the format reads an empty one too (`li*`), which no writer stores.
     const marked = (marks: unknown[]) => ({
       type: 'p',
       attrs: { align: null },
@@ -479,13 +227,13 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
       ],
       [
         'min',
-        { type: 'ol', attrs: { start: 0, type: null } },
-        { type: 'ol', attrs: { start: -1, type: null } },
+        { type: 'ol', attrs: { start: 0, type: null }, content: [{ type: 'li', content: [{ type: 'p', attrs: { align: null } }] }] },
+        { type: 'ol', attrs: { start: -1, type: null }, content: [{ type: 'li', content: [{ type: 'p', attrs: { align: null } }] }] },
       ],
       [
         'oneOf',
-        { type: 'ol', attrs: { start: 1, type: 'a' } },
-        { type: 'ol', attrs: { start: 1, type: 'b' } },
+        { type: 'ol', attrs: { start: 1, type: 'a' }, content: [{ type: 'li', content: [{ type: 'p', attrs: { align: null } }] }] },
+        { type: 'ol', attrs: { start: 1, type: 'b' }, content: [{ type: 'li', content: [{ type: 'p', attrs: { align: null } }] }] },
       ],
       [
         'emptyIsAbsent',
@@ -548,72 +296,42 @@ describe('rich-text fixtures through WASM (DR-0068 package 3)', () => {
       ],
     ]
     const doc = (node: unknown) => () =>
-      Node.fromJSON(schema, { type: 'doc', content: [node] }).check()
+      strictAttributes(() =>
+        Node.fromJSON(schema, { type: 'doc', content: [node] }).check(),
+      )
     for (const [constraint, held, broken] of pairs) {
       expect(doc(held), constraint).not.toThrow()
       expect(doc(broken), constraint).toThrow(RangeError)
     }
   })
 
-  it('fails to build the schema for a constraint it would not check as written', () => {
-    const fresh = () => JSON.parse(read('names.json')) as Names
-    const descriptor = (names: Names, element: string, key: string) => {
-      const found = names.elements[element]?.attributes[key]
-      if (!found) throw new Error(`${element}.${key}`)
-      return found
-    }
-    expect(() => schemaOf(fresh())).not.toThrow()
-    const changes: [string, (names: Names) => void][] = [
-      [
-        'oneOf on a number',
-        (names) => {
-          descriptor(names, 'h', 'level').oneOf = ['1']
-        },
-      ],
-      [
-        'min on a string',
-        (names) => {
-          descriptor(names, 'pre', 'lang').min = 1
-        },
-      ],
-      [
-        'min of another shape',
-        (names) => {
-          descriptor(names, 'h', 'level').min = '1'
-        },
-      ],
-      [
-        'oneOf of another shape',
-        (names) => {
-          descriptor(names, 'ol', 'type').oneOf = 'a'
-        },
-      ],
-      [
-        'a pattern that does not compile',
-        (names) => {
-          descriptor(names, 'pre', 'lang').pattern = '('
-        },
-      ],
-      [
-        'a key it does not model',
-        (names) => {
-          descriptor(names, 'p', 'align').maxLength = 6
-        },
-      ],
-      [
-        'an excludes rule it does not model',
-        (names) => {
-          names.excludes.b = 'code'
-        },
-      ],
-    ]
-    for (const [what, change] of changes) {
-      const names = fresh()
-      change(names)
-      expect(() => schemaOf(names), what).toThrow(
-        /does not model|not a shape this schema reads/,
+  it("carries every element, attribute, and mark of names.json, each attribute with its constraint", () => {
+    const names = JSON.parse(read('names.json')) as Names
+    // Containers bind as units or are the page's (a label's and its `doc`,
+    // a section and a widget); a value's editor holds the rest.
+    const units = new Set(['doc', 'label', 'section', 'widget'])
+    for (const [name, element] of Object.entries(names.elements)) {
+      if (units.has(name)) continue
+      const type = editorSchema.nodes[name]
+      expect(type, name).toBeDefined()
+      for (const attribute of Object.keys(element.attributes)) {
+        const spec = type?.spec.attrs?.[attribute]
+        expect(spec, `${name}.${attribute}`).toBeDefined()
+        expect(typeof spec?.validate, `${name}.${attribute}`).toBe('function')
+      }
+      // No attribute of the editor's own beside the format's.
+      expect(Object.keys(type?.spec.attrs ?? {}).sort(), name).toEqual(
+        Object.keys(element.attributes).sort(),
       )
     }
+    expect(Object.keys(editorSchema.marks)).toEqual(names.markOrder)
+    for (const [name, mark] of Object.entries(names.marks)) {
+      const spec = editorSchema.marks[name]?.spec
+      expect(Object.keys(spec?.attrs ?? {}).sort(), name).toEqual(
+        Object.keys(mark.keys).sort(),
+      )
+    }
+    expect(editorSchema.marks.code?.spec.excludes).toBe('_')
   })
 
   it('gives the vocabulary of names.json', () => {

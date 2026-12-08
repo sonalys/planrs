@@ -1,5 +1,6 @@
 import { tick } from 'svelte'
 import { errorText } from '@/lib/api/wasm'
+import { entryLabelPayload } from '@/lib/editor/entryLabelXml'
 import { isRichTextEmpty, richTextToPlainText } from '@/lib/editor/richText'
 import {
   type ChecklistDraft,
@@ -296,7 +297,11 @@ export function setChecklistDraftLabel(html: string, key: string): void {
  */
 function makeEntryBlock(label: string): ReferenceAnnotation {
   const id = newSectionId() as string as DocumentId
-  rememberEntryBlock({ id, type: 'entry', checked: false, label })
+  const { plain, richText } = entryLabelPayload(label)
+  rememberEntryBlock(
+    { id, type: 'entry', checked: false, label: plain },
+    richText,
+  )
   return { $ref: id, properties: { ...ENTRY_BLOCK_MAPPING } }
 }
 

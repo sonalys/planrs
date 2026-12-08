@@ -3,6 +3,7 @@ import * as Y from 'yjs'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { pageBlockRoots } from '@/lib/collab/pageBlocks'
 import { newDocumentId } from '@/lib/models/ids'
+import { entryLabelElement, entryLabelReader, labelDocElement } from '@/lib/collab/entryLabels.svelte'
 
 /*
  * FR-SYNC-043, FR-AUTO-087 (DR-0066): a change the editor makes to the
@@ -140,11 +141,18 @@ describe('the order of the open page updates', () => {
     })
     const merge = vi.spyOn(crdt, 'mergeLocalUpdate')
 
-    // The editor ticks and relabels an entry, as its undo of both would.
+    // The editor ticks and relabels an entry, as its undo of both would:
+    // the label is its label in `text:labels` (DR-0068 (d)).
     doc.transact(() => {
       const { fields } = pageBlockRoots(doc)
       fields.set('e1|checked', true)
-      fields.set('e1|label', 'plan')
+      const label = entryLabelElement(doc, 'e1')
+      const inner = label ? labelDocElement(label) : null
+      if (!inner) throw new Error('the entry has no label')
+      inner.delete(0, inner.length)
+      const paragraph = new Y.XmlElement('p')
+      paragraph.insert(0, [new Y.XmlText('plan')])
+      inner.insert(0, [paragraph])
     }, 'editor')
 
     // The copy ran the automation inside the merge and wrote its result.
@@ -158,7 +166,7 @@ describe('the order of the open page updates', () => {
     const fromEditor = new Y.Doc()
     Y.applyUpdate(fromEditor, pages.state.initial)
     Y.applyUpdate(fromEditor, first ?? new Uint8Array())
-    expect(pageBlockRoots(fromEditor).fields.get('e1|label')).toBe('plan')
+    expect(entryLabelReader(fromEditor)('e1')).toBe('plan')
     expect(editorUpdates).toHaveLength(1)
 
     // A server copy fed what was sent, in order, never waits on an update

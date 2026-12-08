@@ -1,11 +1,11 @@
 import { Editor } from '@tiptap/core'
 import { type EditorState, Selection, TextSelection } from '@tiptap/pm/state'
-import StarterKit from '@tiptap/starter-kit'
 import { afterEach, describe, expect, it } from 'vitest'
 import { sanitizeRichTextHtml } from './clipboardHtml'
-import { selectionTextAlign, storedTextAlign, TextAlign } from './textAlign'
+import { editorSchemaExtensions } from './editorSchema'
+import { selectionTextAlign, storedTextAlign } from './textAlign'
 
-const extensions = [StarterKit.configure({ trailingNode: false }), TextAlign]
+const extensions = editorSchemaExtensions({ heading: true })
 
 let editor: Editor | null = null
 

@@ -58,6 +58,7 @@ import {
   variableDescription,
   variableKey,
 } from './automations'
+import { removeEntryLabels } from '@/lib/collab/entryLabels.svelte'
 
 /*
  * Requirements (DR-0062, DR-0063): an automation's variables are typed
@@ -668,7 +669,9 @@ describe('automations in the core', () => {
       order.delete(order.toArray().indexOf('e2'), 1)
       editor.getMap('map:blocks').delete('e2')
       editor.getMap('map:parents').delete('e2')
-      for (const field of ['checked', 'label', 'indent']) editor.getMap('map:fields').delete(`e2|${field}`)
+      for (const field of ['checked', 'indent']) editor.getMap('map:fields').delete(`e2|${field}`)
+      // Its label goes with it, as the editor's deletion removes it.
+      removeEntryLabels(editor, new Set(['e2']))
     })
     const twin = new WasmCrdtDocument()
     twin.applyUpdate(page.encodeState())
@@ -681,7 +684,8 @@ describe('automations in the core', () => {
       value: 'removed Build',
     })
     expect(JSON.parse(page.takeLocalChanges())).toEqual({
-      fields: { e2: { checked: true, indent: 0, label: 'Build' } },
+      fields: { e2: { checked: true, indent: 0 } },
+      labels: { e2: 'Build' },
       inside: {
         list: [
           { id: 'e1', type: 'entry' },
@@ -729,12 +733,13 @@ describe('automations in the core', () => {
     })
     const stored = [
       { block: 'e1', property: 'checked', value: false },
-      { block: 'e1', property: 'label', value: '<p>Plan</p>' },
+      // An entry's label is the plain text of its label (DR-0068 (d)).
+      { block: 'e1', property: 'label', value: 'Plan' },
       // Removed: nothing now, and what it held before the change.
       { block: 'e2', property: 'checked', value: null, changed: true, old: true },
-      { block: 'e2', property: 'label', value: null, changed: true, old: '<p>Build &amp; <b>test</b></p>' },
+      { block: 'e2', property: 'label', value: null, changed: true, old: 'Build & test' },
       { block: 'e3', property: 'checked', value: true },
-      { block: 'e3', property: 'label', value: '<p>Release</p>' },
+      { block: 'e3', property: 'label', value: 'Release' },
     ]
     const run = (before: unknown) =>
       JSON.parse(

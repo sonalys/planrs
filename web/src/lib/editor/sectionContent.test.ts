@@ -1,66 +1,61 @@
 import { getSchema } from '@tiptap/core'
 import { Node as ProseMirrorNode } from '@tiptap/pm/model'
-import StarterKit from '@tiptap/starter-kit'
 import { prosemirrorJSONToYXmlFragment } from '@tiptap/y-tiptap'
 import { describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import type { SectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
+import { editorSchemaExtensions } from './editorSchema'
 import { sectionContent } from './sectionContent'
-import { FlowSectionNode, SectionWidgetNode } from './virtualSections'
 
 /*
  * Requirements: a view of a text or heading block shows what that block of
  * its page holds now (FR-SECTION-077, FR-SECTION-079). The page's text is its
- * `page-body` fragment (DR-0019), not the `page_blocks` value.
+ * `text:body` root (DR-0019), not the `page_blocks` value.
  */
 
-const flowSchema = getSchema([
-  StarterKit.configure({ link: false }),
-  FlowSectionNode,
-  SectionWidgetNode,
-])
+const flowSchema = getSchema(
+  editorSchemaExtensions({ flow: true, sectionWidgets: true }),
+)
 // What a view's own editor is: no flow sections, no headings.
-const viewSchema = getSchema([
-  StarterKit.configure({ link: false, heading: false }),
-])
+const viewSchema = getSchema(editorSchemaExtensions())
 
 const pageText = {
   type: 'doc',
   content: [
     {
-      type: 'flowSection',
+      type: 'section',
       attrs: { id: 'first', kind: 'text' },
       content: [
-        { type: 'paragraph', content: [{ type: 'text', text: 'One' }] },
+        { type: 'p', content: [{ type: 'text', text: 'One' }] },
       ],
     },
-    { type: 'sectionWidget', attrs: { id: 'list', kind: 'checklist' } },
+    { type: 'widget', attrs: { id: 'list', kind: 'checklist' } },
     {
-      type: 'flowSection',
+      type: 'section',
       attrs: { id: 'second', kind: 'text' },
       content: [
         {
-          type: 'paragraph',
+          type: 'p',
           content: [
             { type: 'text', text: 'Hello ' },
-            { type: 'text', text: 'bold', marks: [{ type: 'bold' }] },
+            { type: 'text', text: 'bold', marks: [{ type: 'b' }] },
           ],
         },
-        { type: 'paragraph', content: [{ type: 'text', text: 'Next' }] },
+        { type: 'p', content: [{ type: 'text', text: 'Next' }] },
       ],
     },
     {
-      type: 'flowSection',
-      attrs: { id: 'title', kind: 'heading', level: 3 },
+      type: 'section',
+      attrs: { id: 'title', kind: 'heading' },
       content: [
         {
-          type: 'heading',
+          type: 'h',
           attrs: { level: 3 },
           content: [
             { type: 'text', text: 'Plan ' },
-            { type: 'text', text: 'ahead', marks: [{ type: 'italic' }] },
+            { type: 'text', text: 'ahead', marks: [{ type: 'i' }] },
           ],
         },
       ],
@@ -85,13 +80,13 @@ describe('sectionContent', () => {
         type: 'doc',
         content: [
           {
-            type: 'paragraph',
+            type: 'p',
             content: [
               { type: 'text', text: 'Hello ' },
-              { type: 'text', text: 'bold', marks: [{ type: 'bold' }] },
+              { type: 'text', text: 'bold', marks: [{ type: 'b' }] },
             ],
           },
-          { type: 'paragraph', content: [{ type: 'text', text: 'Next' }] },
+          { type: 'p', content: [{ type: 'text', text: 'Next' }] },
         ],
       },
     })
@@ -104,6 +99,7 @@ describe('sectionContent', () => {
     ).not.toThrow()
   })
 
+  // FR-SECTION-125: the level is the heading element's.
   it('reads a heading as its text and level', () => {
     expect(sectionContent(pageBody(), 'title')).toEqual({
       kind: 'heading',
@@ -129,7 +125,7 @@ describe('sectionContent', () => {
       doc: {
         type: 'doc',
         content: [
-          { type: 'paragraph', content: [{ type: 'text', text: 'One' }] },
+          { type: 'p', content: [{ type: 'text', text: 'One' }] },
         ],
       },
     })
@@ -166,13 +162,13 @@ describe('sectionContent', () => {
 
   it('keeps an empty text section editable', () => {
     const body = new Y.Doc().getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
-    body.insert(0, [new Y.XmlElement('flowSection')])
+    body.insert(0, [new Y.XmlElement('section')])
     const section = body.get(0) as Y.XmlElement
     section.setAttribute('id', 'empty')
     section.setAttribute('kind', 'text')
     expect(sectionContent(body, 'empty')).toEqual({
       kind: 'text',
-      doc: { type: 'doc', content: [{ type: 'paragraph' }] },
+      doc: { type: 'doc', content: [{ type: 'p' }] },
     })
   })
 })

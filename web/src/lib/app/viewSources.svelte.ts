@@ -1,7 +1,9 @@
 import { untrack } from 'svelte'
 import * as Y from 'yjs'
 import { DocumentSocket } from '@/lib/api/socket'
+import { initWasm, isWasmLoaded } from '@/lib/api/wasm'
 import { shownBlocksInside } from '@/lib/collab/blocksInside'
+import { entryLabelRichText } from '@/lib/collab/entryLabels.svelte'
 import {
   type CanvasOverlay,
   readCanvasOverlays,
@@ -99,6 +101,17 @@ function clearInside(pageId: DocumentId): void {
  * that did not change, is not redrawn.
  */
 function showInside(pageId: DocumentId, doc: Y.Doc): void {
+  // DR-0068 5d-2: an entry's label is read through the core, which reads
+  // none while it loads; read again once it is loaded, so a view of the
+  // page's checklist does not stay without its labels until the next change.
+  if (!isWasmLoaded()) {
+    void initWasm().then(
+      () => {
+        if (replicas.get(pageId)?.doc === doc) showInside(pageId, doc)
+      },
+      () => undefined,
+    )
+  }
   const previous = untrack(() => insides)[pageId] ?? NOTHING_INSIDE
   const next: Record<string, readonly CoreBlock[]> = {}
   let changed = false
@@ -392,6 +405,18 @@ export function viewSourceBlocksInside(
   blockId: string,
 ): readonly CoreBlock[] {
   return insides[pageId]?.[blockId] ?? NO_BLOCKS
+}
+
+/**
+ * The entry `entryId`'s rich-text label in `text:labels` on the viewed page
+ * `pageId` (`<rich-text v="1">...`), or `undefined` when unavailable.
+ */
+export function viewSourceLabelRichText(
+  pageId: DocumentId,
+  entryId: string,
+): string | undefined {
+  const doc = replicas.get(pageId)?.doc
+  return doc ? entryLabelRichText(doc, entryId) : undefined
 }
 
 /**

@@ -2,10 +2,17 @@ import type { JSONContent } from '@tiptap/core'
 import { yXmlFragmentToProsemirrorJSON } from '@tiptap/y-tiptap'
 import * as Y from 'yjs'
 import type { PageSectionEntry } from '@/lib/models/types'
+import { headingLevel as storedHeadingLevel } from './formatConstraints'
 import { normalizeRichText } from './richText'
-import { PARAGRAPH_NODE, SECTION_NODE } from './storedNames'
+import {
+  HEADING_LEVEL_ATTR,
+  HEADING_NODE,
+  PARAGRAPH_NODE,
+  SECTION_NODE,
+} from './storedNames'
 
-type HeadingLevel = 1 | 2 | 3
+/** A heading's level: 1 to 6, the format's (DR-0068 (a)). */
+type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6
 
 /**
  * What one text or heading block of a page holds, read from the page's text
@@ -23,9 +30,12 @@ export type SectionContent =
     }
   | { kind: 'heading'; level: HeadingLevel; text: string }
 
-function headingLevel(value: unknown): HeadingLevel | null {
+/** A heading block's record level, 1 to 6, or null for anything else. */
+function recordHeadingLevel(value: unknown): HeadingLevel | null {
   const level = Number(value)
-  return level === 1 || level === 2 || level === 3 ? level : null
+  return Number.isInteger(level) && level >= 1 && level <= 6
+    ? (level as HeadingLevel)
+    : null
 }
 
 /** The top-level text or heading section with `id` in a page's text. */
@@ -79,7 +89,7 @@ function storedSectionContent(
   if (block?.type === 'heading') {
     return {
       kind: 'heading',
-      level: headingLevel(block.level) ?? 2,
+      level: recordHeadingLevel(block.level) ?? 2,
       text: block.value ?? '',
     }
   }
@@ -115,16 +125,14 @@ export function sectionContent(
   if (section.getAttribute('kind') === 'heading') {
     const children = section.toArray()
     const first = children[0]
+    // The level is the `h`'s, 1 when it holds none (DR-0068 (d)).
     return {
       kind: 'heading',
-      level:
-        headingLevel(
-          first instanceof Y.XmlElement
-            ? first.getAttribute('level')
-            : undefined,
-        ) ??
-        headingLevel(section.getAttribute('level')) ??
-        2,
+      level: storedHeadingLevel(
+        first instanceof Y.XmlElement && first.nodeName === HEADING_NODE
+          ? first.getAttribute(HEADING_LEVEL_ATTR)
+          : undefined,
+      ) as HeadingLevel,
       text: children.map(plainText).join(' '),
     }
   }

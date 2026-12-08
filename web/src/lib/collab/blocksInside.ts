@@ -7,6 +7,7 @@ import {
   pageBlockRoots,
   shownBlockParents,
 } from './pageBlocks'
+import { entryLabelReader } from './entryLabels.svelte'
 
 /**
  * The blocks inside blocks, read from the JavaScript replica of a page
@@ -115,6 +116,7 @@ function wholeBlock(
   block: PageBlock,
   fields: ReadonlyArray<[string, unknown]>,
   parent: string,
+  label: () => string,
 ): CoreBlock {
   const whole: CoreBlock = structuredClone(block)
   delete whole.parent
@@ -147,6 +149,9 @@ function wholeBlock(
     const value = given.get(name)
     whole[name] = accepts(value) ? structuredClone(value) : zero
   }
+  // DR-0068 (d): an entry's label is its label in `text:labels`, as plain
+  // text, empty when it has none there; a field of that name is not read.
+  if (type === 'entry') whole.label = label()
   whole.parent = parent
   return whole
 }
@@ -167,10 +172,14 @@ export function shownBlocksInside(
   )
   const fields = fieldsOf(roots.fields, new Set(parentOf.keys()))
   const inside = new Map<string, CoreBlock[]>()
+  // One pass over the page's labels for every entry read here.
+  const labelOf = roots.blocks.doc ? entryLabelReader(roots.blocks.doc) : () => ''
   for (const block of shown) {
     const parent = parentOf.get(block.id)
     if (parent === undefined) continue
-    const whole = wholeBlock(block, fields.get(block.id) ?? [], parent)
+    const whole = wholeBlock(block, fields.get(block.id) ?? [], parent, () =>
+      labelOf(block.id),
+    )
     const siblings = inside.get(parent)
     if (siblings) siblings.push(whole)
     else inside.set(parent, [whole])

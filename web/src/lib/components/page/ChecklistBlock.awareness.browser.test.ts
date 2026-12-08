@@ -94,7 +94,6 @@ function setup(options: {
       sections: [],
     }),
     onToggle: () => {},
-    onSaveLabel: () => {},
     onRemove: () => {},
     onEnterItem: () => {},
     onDraftEnter: () => {},

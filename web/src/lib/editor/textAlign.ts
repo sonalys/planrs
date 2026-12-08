@@ -1,6 +1,7 @@
 import { Extension } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { EditorState } from '@tiptap/pm/state'
+import { nonEmptyString } from './formatConstraints'
 import { ALIGN_ATTR, HEADING_NODE, PARAGRAPH_NODE } from './storedNames'
 
 /**
@@ -95,6 +96,10 @@ export const TextAlign = Extension.create({
               const align = storedTextAlign(attributes[ALIGN_ATTR])
               return align ? { style: `text-align: ${align}` } : {}
             },
+            validate: nonEmptyString(ALIGN_ATTR, {
+              nullable: true,
+              oneOf: ['center', 'right'],
+            }),
           },
         },
       },

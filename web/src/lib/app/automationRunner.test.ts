@@ -123,8 +123,18 @@ const tasks: AutomationHandle = {
   source: { kind: 'checklist', label: 'Tasks', block: 'list', fields: { checked: 'checked', label: 'label' } },
 }
 
+/**
+ * An entry of the checklist `list`, its label in `text:labels`: rich text
+ * when `label` is markup in the format's names, plain text otherwise
+ * (DR-0068 (d)).
+ */
 function own(id: string, label: string, checked: boolean) {
-  return { block: { id, type: 'entry', label, checked, indent: 0 }, parent: 'list' }
+  const rich = label.startsWith('<')
+  return {
+    block: { id, type: 'entry', label: rich ? '' : label, checked, indent: 0 },
+    parent: 'list',
+    ...(rich ? { label: `<rich-text v="1">${label}</rich-text>` } : {}),
+  }
 }
 
 function pointing(id: string, page: string) {

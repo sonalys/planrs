@@ -1,26 +1,29 @@
 # Rich text flow editing Specification
 
-Status: implemented (2026-12-07)
+Status: implemented (2026-12-08)
 
-Scope: the page's single rich-text root, Backspace deletion of an empty page
-text section inside it, deleting or typing over a selection that spans page
-sections, and the single floating formatting toolbar shared by the
-rich text editors on a page. Opaque section widgets stay outside the page
-document's content; their own behavior is specified by `FR-CHECK`, `FR-TABLE`,
-and `FR-SECTION`. This spec covers only those behaviors; the rest of the editor
-content contract remains the `FR-EDITOR` gap.
+Scope: the page's single rich-text root (`text:body`), Backspace deletion of
+an empty page text section inside it, deleting or typing over a selection that
+spans page sections, the single floating formatting toolbar shared by the rich
+text editors on a page, and the editor as an adapter of planrs's rich-text
+format (DR-0068: stored names, write-time constraint repair, and paste
+handling). Opaque section widgets stay outside the page document's content;
+their own behavior is specified by `FR-CHECK`, `FR-TABLE`, and `FR-SECTION`.
+This spec covers only those behaviors; the rest of the editor content contract
+remains the `FR-EDITOR` gap.
 
 Implemented by: `RichTextEditor.svelte`, `richTextBubbleMenus.ts`,
 `textAlign.ts` (paragraph and heading alignment, DR-0049),
-`virtualSections.ts`, `PageSections.svelte`,
+`virtualSections.ts`, `formatExtensions.ts`, `formatConstraints.ts`,
+`formatWriteCheck.ts`, `storedNames.ts`, `PageSections.svelte`,
 `web/src/lib/app/pageSections.svelte.ts`, `PageBody.svelte`.
 Related specs: [`PageSections.spec.md`](../page/PageSections.spec.md),
 [`product.spec.md`](../../../../../docs/specs/product.spec.md).
 
 ## Context
 
-A live page renders one rich-text root bound to its `page-body` Yjs fragment
-(DR-0015, DR-0019). Its top-level nodes are the page sections in order. Text and
+A live page renders one rich-text root bound to its `body` (`text:body`) Yjs fragment
+(DR-0015, DR-0019, DR-0068). Its top-level nodes are the page sections in order. Text and
 heading nodes are isolated, so Backspace cannot merge across a boundary.
 Checklist, table, and view nodes are opaque atoms: the document holds their
 identity and kind, while their content and editors stay in the section. The page
@@ -42,8 +45,9 @@ surrounding page model.
   as a virtual section node inside the page root.
 - **Opaque section** — a checklist, table, or view block, rendered as an atom
   node whose NodeView hosts the section's own editor.
-- **Empty text section** — a text section whose serialized HTML has no visible
-  text, images, or horizontal rules.
+- **Empty text section** — a text section that has no visible text or
+  horizontal rules (checked on rendered HTML via `isRichTextEmpty` until
+  package 9 moves emptiness checks to the stored tree).
 - **Section above** — the page section immediately preceding the current one in
   page section order.
 
@@ -196,7 +200,7 @@ section and ends inside a later one.
 - **FR-EDITOR-062** The `#` reference picker shall format list, dictionary, and
   nested reference property values as human-readable text without raw JSON or
   document UUIDs, shall list non-empty text and heading sections of modern
-  page-body documents alongside legacy sections, shall update the active row on
+  `text:body` documents alongside legacy sections, shall update the active row on
   pointer hover only after actual pointer movement, and shall show no focus
   outline on programmatic focus.
 - **FR-EDITOR-063** The inline link hover popup shall display a truncated
@@ -217,7 +221,7 @@ section and ends inside a later one.
 ### Page body collaboration
 
 - **FR-EDITOR-016** While a page is collaborative, the page editor shall bind
-  its document to the single `page-body` fragment and shall not create a
+  its document to the single `body` (`text:body`) fragment and shall not create a
   separate fragment for each text or heading section.
 - **FR-EDITOR-017** While the editor is bound to a Yjs fragment, the system
   shall not replace the whole editor document from page-summary values; a
@@ -229,7 +233,7 @@ section and ends inside a later one.
   allowed protocol or a relative URL, the system shall render it without an
   href and shall not open it when clicked.
 - **FR-EDITOR-019** When a collaborative page contains opaque widget sections,
-  the system shall seed the page-body fragment with the editor's schema so text
+  the system shall seed the `body` (`text:body`) fragment with the editor's schema so text
   and widget sections are both stored.
 
 ### Opaque sections in the page root
@@ -257,33 +261,35 @@ section and ends inside a later one.
   heading section at the pointer column, and shall not move it into an opaque
   widget or a farther section.
 
-### The editor as an adapter of the stored format (proposed, DR-0068)
+### The editor as an adapter of the stored format (DR-0068)
 
-These requirements are proposed. When they are accepted, `FR-EDITOR-042`
-and `FR-EDITOR-019` are retired (nothing fills a body from stored blocks;
-the core writes a new block's place in the body), `FR-EDITOR-016` binds the
-page editor to `text:body`, `FR-EDITOR-046` keeps alignment as the format's
-`align`, and `FR-EDITOR-048`'s page-wide block (no write until reopened, a
-reload asked for) is replaced by the containment of `FR-EDITOR-058` and
-`FR-CHECK-083`; the definition of an empty text section reads the stored
-tree, not serialized HTML.
+`FR-EDITOR-052`–`FR-EDITOR-056`, `FR-EDITOR-059`, `FR-EDITOR-069`, and
+`FR-EDITOR-070` are accepted with DR-0068 package 5 step 5d-2: `FR-EDITOR-016`
+binds the page editor to `text:body` and `FR-EDITOR-046` keeps alignment as the
+format's `align`. `FR-EDITOR-057` (package 8) and `FR-EDITOR-058` (package 4)
+remain proposed; when they are accepted, `FR-EDITOR-042` and `FR-EDITOR-019`
+are retired (nothing fills a body from stored blocks; the core writes a new
+block's place in the body), `FR-EDITOR-048`'s page-wide block (no write until
+reopened, a reload asked for) is replaced by the containment of `FR-EDITOR-058`
+and `FR-CHECK-083`, and when package 9 removes the HTML helpers, the definition
+of an empty text section reads the stored tree instead of rendered HTML.
 
-- **FR-EDITOR-052** (proposed, DR-0068) The editor shall write rich text
+- **FR-EDITOR-052** (DR-0068) The editor shall write rich text
   exactly in the stored format: loading each frozen fixture into the editor
   shall store that fixture's stored tree, and binding the editor to a
   stored tree shall write nothing and show the fixture's content.
-- **FR-EDITOR-053** (proposed, DR-0068) In a list item, Enter shall split
+- **FR-EDITOR-053** (DR-0068) In a list item, Enter shall split
   the item at the caret into two items (in an empty item, take it out of
   the list), Tab shall nest the item under the item before it, Shift+Tab
   shall move a nested item out one level, and Backspace at the start of the
   item shall turn its first paragraph into a paragraph outside the list.
-- **FR-EDITOR-054** (proposed, DR-0068) When a writer undoes a change that
+- **FR-EDITOR-054** (DR-0068) When a writer undoes a change that
   added a paragraph, and that paragraph holds text when the undo runs, the
   system shall keep the paragraph and its text.
-- **FR-EDITOR-055** (proposed, DR-0068) A link shall be stored with its
+- **FR-EDITOR-055** (DR-0068) A link shall be stored with its
   address and title only; how it opens and what it tells the site it opens
   shall be supplied when it is drawn, never stored.
-- **FR-EDITOR-056** (proposed, DR-0068) When a writer colours text, aligns a
+- **FR-EDITOR-056** (DR-0068) When a writer colours text, aligns a
   paragraph or heading, or sets a heading's level, the system shall store
   it as the format's `color` mark, `align` attribute, or the heading
   element's `level`, and show it to every reader and after a refresh.
@@ -296,10 +302,24 @@ tree, not serialized HTML.
   reads it, write nothing to it, keep the page's other blocks editable,
   and offer a writer to repair that section, after which the text is
   editable again without a reload.
-- **FR-EDITOR-059** (proposed, DR-0068) Every change the editor makes to
+- **FR-EDITOR-059** (DR-0068) Every change the editor makes to
   rich text (a command, an input rule, a paste, typing) shall leave the
   stored tree in the canonical form of the format, as the core's validator
   checks it.
+- **FR-EDITOR-069** (DR-0068) When a writer transaction would store a node
+  attribute or mark value outside the rich-text format's constraints, or when
+  an inserted mention or reference label carries characters XML forbids, the
+  system shall strip forbidden characters and repair or drop the out-of-range
+  value in the same transaction and log the misfit in the app so the document
+  remains writable, while throwing on the offending transaction under test
+  setups.
+- **FR-EDITOR-070** (DR-0068) When a writer pastes a plain-text numbered or
+  alphabetic list (without an HTML override), an ordered list styled with CSS
+  `list-style-type`, or code copied with VS Code `vscode-editor-data`, the
+  editor shall build the pasted nodes and attributes under the rich-text
+  format's names (`ol` with `start` and `type`, and `pre` with `lang`) within
+  format constraints, leaving incompatible contexts (code blocks, heading
+  sections, and cross-section selections) unchanged.
 
 ## Non-functional requirements
 
@@ -377,7 +397,7 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   (`sliceAt` in `richTextClipboard.ts`).
 - `FR-EDITOR-042` — `RichTextEditor.flow.collab.test.ts` seeds a collaborative
   page from its section values, presses the undo shortcut, and asserts the
-  text and the `page-body` fragment are still there. Verified in the running
+  text and the `text:body` fragment are still there. Verified in the running
   app: on a seeded page opened for the first time, `Ctrl+Z` leaves all
   fourteen blocks; before, it emptied the page.
 - `FR-EDITOR-045` — `RichTextEditor.browser.test.ts` selects across two of
@@ -417,7 +437,7 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 - `FR-EDITOR-062` — `references.test.ts` asserts `referenceDisplayValue`
   formats lists, dictionaries, and references cleanly without raw JSON or
   UUIDs; `references.svelte.test.ts` asserts `loadReferenceTarget` includes
-  modern `page-body` text/heading sections; `ReferencePicker.test.ts` asserts
+  modern `text:body` text/heading sections; `ReferencePicker.test.ts` asserts
   stationary hover does not hijack the active row until pointer movement occurs.
 - `FR-EDITOR-063` — `LinkBlock.browser.test.ts` and `RichTextEditor.browser.test.ts`
   assert the inline link hover popup displays the link URL, **Edit link** opens
@@ -446,7 +466,7 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   and `PageSections.selection.browser.test.ts` verify single-entry and
   cross-editor selection toolbars mount and position cleanly without flicker.
 - `FR-EDITOR-016` — the live app opens a page, exposes one `[data-flow-editor]`,
-  and its `page-body` Y.Map/fragment carries the typed content across reload.
+  and its `text:body` fragment carries the typed content across reload.
 - `FR-EDITOR-017` — the live app types into a collaborative page, reloads, and
   asserts the text survives; the structure guard keeps the bound fragment from
   being replaced with page-summary values. `RichTextEditor.flow.collab.test.ts`
@@ -455,7 +475,7 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 - `FR-EDITOR-018` — `RichTextEditor.test.ts` loads a `javascript:` link and
   asserts the rendered editor has no unsafe href while keeping its text.
 - `FR-EDITOR-019` — `RichTextEditor.flow.collab.test.ts` renders a collaborative
-  page with a text section and a checklist widget and asserts the `page-body`
+  page with a text section and a checklist widget and asserts the `text:body`
   fragment contains both.
 - `FR-EDITOR-007` — `PageSections.navigation.browser.test.ts` presses
   ArrowDown inside a checklist label and asserts focus moves exactly one
@@ -513,23 +533,53 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   text, the trimmed sections, the caret, and that `Ctrl+Z` restores both; the
   running app repeats it, also across a covered heading and backwards, in
   Chromium and Firefox.
-- `FR-EDITOR-058`–`FR-EDITOR-059` (proposed, DR-0068) — tests to come with
-  the record's packages 4 and 5: `RichTextEditor.browser.test.ts` (a body
-  section holding an unknown element, on opening and arriving from a peer,
-  makes the text read-only with nothing written, a checklist beside it
-  stays editable, and Repair makes the text editable without a reload)
-  (`FR-EDITOR-058`); the browser suite runs `is_canonical_v1` after every
-  editor transaction, and a conformance test drives commands, input rules,
-  and paste over the fixtures (`FR-EDITOR-059`).
-- `FR-EDITOR-052`–`FR-EDITOR-057` (proposed, DR-0068) — tests to come with
-  the record's packages 5 and 8: a conformance test over every fixture in
-  `fixtures/rich-text/v1/` (fixture → editor → stored tree equals
-  `.stored.json`; `.stored.json` bound to the editor writes nothing and
-  reads back the same JSON) (`FR-EDITOR-052`, `FR-EDITOR-055`);
-  `RichTextEditor.browser.test.ts` (Enter, Tab, Shift+Tab, and Backspace in
-  `li`; undo keeping a paragraph a peer typed into; colour, alignment, and
-  heading level stored under the format's names and shown after a reload)
-  (`FR-EDITOR-053`, `FR-EDITOR-054`, `FR-EDITOR-056`);
+- `FR-EDITOR-058` (proposed, DR-0068) — tests to come with the record's
+  package 4: `RichTextEditor.browser.test.ts` (a body section holding an
+  unknown element, on opening and arriving from a peer, makes the text
+  read-only with nothing written, a checklist beside it stays editable, and
+  Repair makes the text editable without a reload).
+- `FR-EDITOR-052`–`FR-EDITOR-056`, `FR-EDITOR-059` (DR-0068, accepted with
+  package 5 step 5d-2): `formatConformance.test.ts` loads every canonical
+  value fixture of `fixtures/rich-text/v1/` from its ProseMirror JSON and
+  stores exactly its `.stored.json`, and binds an editor to each stored tree,
+  which writes nothing and shows the fixture (`FR-EDITOR-052`); splits,
+  nests, lifts, and leaves a list item with its keys (`FR-EDITOR-053`);
+  keeps a paragraph a peer typed into through the undo of its adding
+  (`FR-EDITOR-054`); stores a link with only `href` and `title`, drawn with
+  `target` and `rel` (`FR-EDITOR-055`); stores a colour as `color`, an
+  alignment as `align`, and a level on the `h` (`FR-EDITOR-056`); and finds
+  the tree canonical after every command, an input rule, a paste, and a
+  remote re-sync (`FR-EDITOR-059`). Every editor transaction of both test
+  suites is checked against the format's constraints, a misfit throwing
+  (`formatWriteCheck.ts`, `test/setup.ts`, `test/browser-setup.ts`).
+  `linkAddress.test.ts` draws no stored link to a script's address live.
+- `FR-EDITOR-069` (DR-0068, accepted with package 5 step 5d-2) —
+  `formatWriteCheck.ts` and `formatConstraints.ts` keep constraint checking
+  lenient on Yjs reads (`strictAttributes`) and enforce format constraints on
+  every local writer transaction: `web/src/test/setup.ts` and
+  `web/src/test/browser-setup.ts` enable `refuseFormatMisfitsForTests(true)` so
+  both Vitest suites throw on any misfit write, while the app repairs
+  out-of-range attributes/marks in the same transaction (`repairTransaction`)
+  and logs via `console.error`; `formatSchema.test.ts` verifies both app repair
+  (clamping `h.level` and `ol.start`, resetting invalid `ol.type` and `align`,
+  dropping invalid `color` marks, stripping forbidden XML chars from `link` and
+  `mention`, removing `mention` with empty `user`, and clamping the `9007199254740992.`
+  list input rule) and test-mode throwing; `RichTextEditor.test.ts` verifies
+  inserting a `@` mention or `#` reference strips forbidden XML characters from
+  its stored `label` attribute (`withoutForbidden`).
+- `FR-EDITOR-070` (DR-0068, accepted with package 5 step 5d-2) —
+  `formatExtensions.ts` (`FormatOrderedList`, `FormatCodeBlock`) and
+  `formatPaste.test.ts` verify pasting plain-text numeric, alphabetic
+  (including ambiguous single letters such as `c. one\nd. two`, `i./j.`, `C./D.`,
+  `cd./ce.`), Roman (`i./ii.`, `II./III.`), parenthesis, and CRLF/CR lists builds
+  canonical `ol` nodes with `start`/`type` (preserving `paste`/`uiEvent` meta,
+  stripping forbidden XML chars, leaving non-sequential/HTML-backed pastes,
+  code blocks, heading sections, and cross-section selections unchanged),
+  pasting HTML lists reads CSS `list-style-type` into `ol.type`, and pasting
+  VS Code `vscode-editor-data` builds `pre` with `lang` (leaving code blocks
+  and heading sections unchanged).
+- `FR-EDITOR-057` (proposed, DR-0068) — tests to come with the record's
+  package 8:
   `PageSections.flow.browser.test.ts` (an empty body opens empty and no
   claim is written) (`FR-EDITOR-057`).
 

@@ -1,15 +1,12 @@
 <script lang="ts">
   import { loadedRichTextEditor } from '@/lib/components/editor/lazyRichTextEditor.svelte'
   import type { ComponentProps } from 'svelte'
-  import { labelsInRoot } from '@/lib/api/wasm'
   import {
     entryLabels,
-    entryLabelXml,
     labelDocElement,
   } from '@/lib/collab/entryLabels.svelte'
   import { PARAGRAPH_NODE } from '@/lib/editor/storedNames'
   import { remoteSelectionRects } from '@/lib/collab/textSelection'
-  import { isRichTextEmpty } from '@/lib/editor/richText'
   import type { ChecklistItemState } from '@/lib/models/checklist'
   import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
@@ -22,7 +19,6 @@
 
   interface Props {
     row: ChecklistRowState
-    onSaveLabel: (item: ChecklistItemState, html: string) => void
     onRemove: (item: ChecklistItemState) => void
     onEnterItem: (item: ChecklistItemState) => 'keep' | undefined
     onBackspaceEmptyItem?: (item: ChecklistItemState) => void
@@ -45,7 +41,6 @@
 
   let {
     row,
-    onSaveLabel,
     onRemove,
     onEnterItem,
     onBackspaceEmptyItem,
@@ -63,48 +58,39 @@
   const rowSelections = $derived(row.remoteSelections[selectionKey] ?? [])
   const editable = $derived(row.canWriteSource && row.itemCanWrite)
 
-  // DR-0068 5d-1: whether labels live in `text:labels`; it does not change
-  // while the app runs. With it off, the label is edited as before.
-  const labelsOn = labelsInRoot()
   const collaboration = $derived(
     row.config.collaborationFor(`checklist:${item.targetId}`),
   )
   // FR-CHECK-079, FR-CHECK-086: the `doc` of the first label naming the
-  // entry in the page's labels root, which the editor binds; no root of its
-  // own is ever bound (FR-CHECK-084). Null when the entry has no label
-  // there, or the checklist is another page's (a view), whose labels this
-  // page's document does not hold.
+  // entry in the page's labels root, which the editor binds. Null when the
+  // entry has no label there, or the checklist is another page's (a view),
+  // whose labels this page's document does not hold.
   const labelDoc = $derived.by(() => {
-    if (!labelsOn || !collaboration) return null
+    if (!collaboration) return null
     const label = entryLabels(collaboration.doc).label(item.targetId)
     return label ? labelDocElement(label) : null
   })
-  // FR-CHECK-081: a label still in its field shows its characters as they
-  // are, markup included, as one paragraph; its first edit moves it.
-  const literalText = $derived(item.label)
-  const literalDoc = $derived({
+  // DR-0068 5d-2: a row whose label is not bound shows the label's plain
+  // text, as the core reads it, read-only, since nothing would write what is
+  // typed there: a view of another page's checklist, a page whose document
+  // is not open, or an entry another client left with no label. Its
+  // formatting is not shown.
+  const plainDoc = $derived({
     type: 'doc',
     content: [
       {
         type: PARAGRAPH_NODE,
-        ...(literalText ? { content: [{ type: 'text', text: literalText }] } : {}),
+        ...(item.label ? { content: [{ type: 'text', text: item.label }] } : {}),
       },
     ],
   })
-  // The caret the editor showing the field had at its first edit, where the
-  // editor bound to the label it made goes on.
-  let takeover = $state<{ anchor: number; head: number } | null>(null)
-
-  function storeLabel(edit: {
-    json: unknown
-    text: string
-    anchor: number
-    head: number
-    focused: boolean
-  }): void {
-    takeover = edit.focused ? { anchor: edit.anchor, head: edit.head } : null
-    onSaveLabel(row.item, entryLabelXml(edit.json, edit.text))
-  }
+  // DR-0068 5d-2 (the 5d-1 review): a label's binding blocks only the label
+  // when it holds what the editor cannot represent, never the page.
+  const labelCollaboration = $derived(
+    labelDoc && collaboration
+      ? { ...collaboration, fragment: labelDoc, onSchemaBlocked: undefined }
+      : null,
+  )
 </script>
 
 <!-- The native task item owns the checkbox and row container. This component
@@ -135,24 +121,12 @@
          binds, so a removal unmounts it before it can write into the
          removed label, an undo mounts one on the label put back, and a first
          label of the same entry arriving rebinds it (FR-CHECK-086). -->
-    {#key labelsOn
-      ? (labelDoc ?? collaboration?.doc ?? null)
-      : item.labelIsProperty
-        ? null
-        : (collaboration?.doc ?? null)}
+    {#key labelDoc ?? collaboration?.doc ?? null}
     <RichTextEditor
       value={item.label}
-      doc={labelsOn && !labelDoc ? literalDoc : null}
-      collaboration={labelsOn
-        ? labelDoc && collaboration
-          ? { ...collaboration, fragment: labelDoc }
-          : null
-        : item.labelIsProperty
-          ? null
-          : collaboration}
-      onedit={labelsOn && !labelDoc && editable ? storeLabel : undefined}
-      initialSelection={labelsOn && labelDoc ? takeover : null}
-      readOnly={!editable}
+      doc={labelCollaboration ? null : plainDoc}
+      collaboration={labelCollaboration}
+      readOnly={!editable || !labelCollaboration}
       nativeSelection
       compact
       inlineOnly
@@ -181,11 +155,6 @@
         onBackspaceEmptyItem(row.item)
         return true
       }}
-      onblur={labelsOn
-        ? undefined
-        : (html) => {
-            onSaveLabel(row.item, isRichTextEmpty(html) ? '' : html)
-          }}
     />
     {/key}
   {:else}

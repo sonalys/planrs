@@ -1,9 +1,9 @@
 import { render, waitFor } from '@testing-library/svelte'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { initWasm, setLabelsInRootForTests } from '@/lib/api/wasm'
-import { RICH_TEXT_START } from '@/lib/collab/entryLabels.svelte'
+import { initWasm } from '@/lib/api/wasm'
 import {
+  checklistDocument,
   checklistLabelProps,
   entryRow,
   labelsPage,
@@ -54,7 +54,6 @@ function setup(options: {
   ]
   const onRemove = vi.fn()
   const onPasteEntries = vi.fn()
-  const onSaveLabel = vi.fn()
   const result = render(ChecklistBlock, {
     items,
     draft: null,
@@ -65,7 +64,7 @@ function setup(options: {
     dropActive: false,
     canWriteSource: () => options.canWriteSource ?? true,
     itemCanWrite: () => options.itemCanWrite ?? true,
-    collaborationFor: () => null,
+    collaborationFor: checklistDocument(items).collaborationFor,
     remoteSelections: {},
     linkOptions: [],
     currentUser: null,
@@ -78,7 +77,6 @@ function setup(options: {
     loadReferenceTarget: async () => ({ properties: [], sections: [] }),
     onToggle: vi.fn(),
     onIndent: vi.fn(),
-    onSaveLabel,
     onRemove,
     onEnterItem: vi.fn(),
     onDraftEnter: vi.fn(),
@@ -104,7 +102,6 @@ function setup(options: {
     editors,
     onRemove,
     onPasteEntries,
-    onSaveLabel,
   }
 }
 
@@ -401,19 +398,13 @@ describe('ChecklistBlock paste', () => {
 })
 
 /*
- * DR-0068 5d-1, the switch on: a cut that wholly covers one entry and part of
- * the next removes the first and trims the second in its label: in its label
- * in `text:labels`, as its editor writes it, or, for a label still in its
- * field, by that label's first edit (FR-CHECK-081, FR-CHECK-087).
+ * DR-0068 5d-1: a cut that wholly covers one entry and part of the next
+ * removes the first and trims the second in its label in `text:labels`, as
+ * its editor writes it (FR-CHECK-087).
  */
 describe('ChecklistBlock cut with labels in text:labels', () => {
-  afterEach(() => {
-    setLabelsInRootForTests(null)
-  })
-
   async function cutAcross(labels: Array<[string, string]>) {
     await initWasm()
-    setLabelsInRootForTests(true)
     const first = newDocumentId()
     const second = newDocumentId()
     const doc = labelsPage(
@@ -457,13 +448,5 @@ describe('ChecklistBlock cut with labels in text:labels', () => {
     expect(onCutSelection).toHaveBeenCalledOnce()
     await waitFor(() => expect(labelsXml(doc)).toContain('>ond entry text<'))
     expect(labelsXml(doc)).not.toContain('second entry text')
-  })
-
-  it('trims a label still in its field by its first edit', async () => {
-    const { props } = await cutAcross([['first', 'alpha beta gamma']])
-    await waitFor(() => expect(props.onSaveLabel).toHaveBeenCalled())
-    const [, xml] = props.onSaveLabel.mock.calls.at(-1) as [unknown, string]
-    expect(xml.startsWith(RICH_TEXT_START)).toBe(true)
-    expect(xml).toContain('>ond entry text<')
   })
 })

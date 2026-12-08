@@ -13,7 +13,6 @@ import {
 } from '@/lib/api/pagePropertyWrites'
 import {
   errorText,
-  labelsInRoot,
   parseSnapshot,
   readBlock,
   readBlocksInside,
@@ -612,7 +611,7 @@ function blockTree(
   parent: string,
 ): NewPageBlock[] {
   const { parent: _parent, ...whole } = block
-  const label = labelsInRoot() ? readLabelRichText(document, block.id) : undefined
+  const label = readLabelRichText(document, block.id)
   return [
     { block: whole, parent, ...(label === undefined ? {} : { label }) },
     ...readBlocksInside(document, block.id).flatMap((inner) =>
@@ -1018,6 +1017,7 @@ export async function duplicateCanvasObjects(
           copyId,
           sectionId,
           newSectionId,
+          page ? (entryId) => readLabelRichText(page, entryId) : undefined,
         ),
       )
     }

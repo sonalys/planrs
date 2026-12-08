@@ -8,7 +8,7 @@ export { PAGE_BODY_ROOT } from '@/lib/editor/storedNames'
 
 /**
  * The name of the Yjs root that holds one section's rich text, such as
- * `text:page-body` or `text:checklist:<id>` (NFR-RELIABILITY-025). The name
+ * `text:body` or `text:labels` (NFR-RELIABILITY-025). The name
  * of every root starts with its kind, which is all the server knows of a
  * root: it refuses an element or text in a root without the `text:` prefix,
  * so every XML fragment the client creates or reads is named through this.

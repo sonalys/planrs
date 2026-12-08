@@ -39,7 +39,7 @@ const CORE_SNAPSHOT_MAGIC: &[u8] = b"planrs-core\0";
 /// Version of the layout that follows the magic bytes. Raise it when
 /// [`CoreSnapshot`] or its codec changes. The snapshot is a cache of server
 /// state, so an older one is discarded, not migrated.
-const CORE_SNAPSHOT_VERSION: u32 = 3;
+const CORE_SNAPSHOT_VERSION: u32 = 4;
 
 pub struct WorkspaceCore {
     /// Whether a page's document is declared one, reading its properties by

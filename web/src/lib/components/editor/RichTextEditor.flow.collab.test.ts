@@ -4,7 +4,7 @@ import type { Snippet } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
-import { richTextRoot } from '@/lib/collab/pageBody'
+import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import RichTextEditor from './RichTextEditor.svelte'
 
 /*
@@ -99,7 +99,7 @@ describe('RichTextEditor flow collaboration', () => {
   it('seeds a page containing an opaque widget section', async () => {
     const doc = new Y.Doc()
     const awareness = new Awareness(doc)
-    const section = 'page-body'
+    const section = PAGE_BODY_ROOT
     render(RichTextEditor, {
       value: '',
       flowSections: [
@@ -136,7 +136,7 @@ describe('RichTextEditor flow collaboration', () => {
     })
     await waitFor(() => {
       expect(doc.getXmlFragment(richTextRoot(section)).toString().toLowerCase()).toContain(
-        'sectionwidget',
+        '<widget',
       )
     })
   })
@@ -149,7 +149,7 @@ describe('RichTextEditor flow collaboration', () => {
   // (web/patches/@tiptap%2Fy-tiptap@3.3.1.patch).
   it('opens a page whose sections are stored, starting with a widget, without a selection warning', async () => {
     const doc = new Y.Doc()
-    const section = 'page-body'
+    const section = PAGE_BODY_ROOT
     const props = () => ({
       value: '',
       flowSections: [
@@ -233,7 +233,7 @@ describe('RichTextEditor flow collaboration', () => {
       { timeout: 2000 },
     )
     expect(doc.getXmlFragment(richTextRoot(section)).toString()).toContain(
-      '<heading level="1">Stored heading</heading>',
+      '<h level="1">Stored heading</h>',
     )
   })
 

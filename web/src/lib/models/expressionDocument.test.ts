@@ -93,7 +93,7 @@ describe('expressionDocument', () => {
           type: 'paragraph',
           content: [
             { type: 'text', text: 'owner == ' },
-            { type: 'userMention', attrs: { userId: ADA, label: '' } },
+            { type: 'mention', attrs: { user: ADA, label: '' } },
             { type: 'text', text: '\n' },
           ],
         },
@@ -108,7 +108,7 @@ describe('expressionDocument', () => {
       nodeSegments([
         { type: 'text', text: 'a' },
         { type: 'text', text: 'b' },
-        { type: 'userMention', attrs: { userId: ADA } },
+        { type: 'mention', attrs: { user: ADA } },
         { type: 'hardBreak' },
       ]),
     ).toEqual([

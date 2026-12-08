@@ -252,14 +252,19 @@ export function canvasChecklistCopy(
   copyId: string,
   canvasId: string,
   newId?: () => string,
+  labelOf?: (entryId: string) => string | undefined,
 ): NewPageBlock[] {
   if (entries.length === 0) return []
   return [
     { block: { id: copyId, type: 'checklist' }, parent: canvasId },
-    ...entries.map(({ parent: _parent, ...whole }) => ({
-      block: newId ? { ...whole, id: newId() } : whole,
-      parent: copyId,
-    })),
+    ...entries.map(({ parent: _parent, ...whole }) => {
+      const label = whole.type === 'entry' ? labelOf?.(whole.id) : undefined
+      return {
+        block: newId ? { ...whole, id: newId() } : whole,
+        parent: copyId,
+        ...(label === undefined ? {} : { label }),
+      }
+    }),
   ]
 }
 

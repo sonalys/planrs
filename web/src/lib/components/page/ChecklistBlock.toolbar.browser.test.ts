@@ -4,6 +4,7 @@ import { userEvent } from 'vitest/browser'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import { newDocumentId } from '@/lib/models/ids'
 import ChecklistBlock from './ChecklistBlock.svelte'
+import { checklistDocument } from '@/test/checklistLabels'
 
 /*
  * Requirements: each rich text editor owns a floating formatting toolbar, but
@@ -43,7 +44,7 @@ function setup() {
     dropActive: false,
     canWriteSource: () => true,
     itemCanWrite: () => true,
-    collaborationFor: () => null,
+    collaborationFor: checklistDocument(items).collaborationFor,
     remoteSelections: {},
     linkOptions: [],
     currentUser: null,
@@ -56,7 +57,6 @@ function setup() {
     loadReferenceTarget: async () => ({ properties: [], sections: [] }),
     onToggle: vi.fn(),
     onIndent: vi.fn(),
-    onSaveLabel: vi.fn(),
     onRemove: vi.fn(),
     onEnterItem: vi.fn(),
     onDraftEnter: vi.fn(),

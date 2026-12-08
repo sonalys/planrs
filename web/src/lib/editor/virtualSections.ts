@@ -18,8 +18,19 @@ import { mount, unmount } from 'svelte'
 import PageSectionHost from '@/lib/components/page/PageSectionHost.svelte'
 import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHostContext'
 import {
+  headingLevel as storedHeadingLevel,
+  nonEmptyString,
+  OFFERED_HEADING_LEVELS,
+} from './formatConstraints'
+import {
+  BULLET_LIST_NODE,
+  CODE_BLOCK_NODE,
+  HEADING_LEVEL_ATTR,
   HEADING_NODE,
+  ORDERED_LIST_NODE,
   PARAGRAPH_NODE,
+  QUOTE_NODE,
+  RULE_NODE,
   SECTION_NODE,
   WIDGET_NODE,
 } from './storedNames'
@@ -55,14 +66,30 @@ function sectionText(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
-/** A stored level of another type, or out of range, reads as the default. */
-function headingLevel(level: unknown): number {
+/**
+ * A heading block's level as its record stores it (`page_blocks`, until
+ * DR-0068 package 8): another type, or out of range, reads as 2, the level
+ * a heading block is made with.
+ */
+function recordHeadingLevel(level: unknown): number {
   return typeof level === 'number' &&
     Number.isInteger(level) &&
     level >= 1 &&
     level <= 6
     ? level
     : 2
+}
+
+/**
+ * The level of a heading section: its `h`'s (DR-0068 (d)); the section
+ * itself holds none. A section whose first block is no heading reads as 1,
+ * the format's default.
+ */
+function sectionHeadingLevel(section: ProseMirrorNode): number {
+  const heading = section.firstChild
+  return heading?.type.name === HEADING_NODE
+    ? storedHeadingLevel(heading.attrs[HEADING_LEVEL_ATTR])
+    : 1
 }
 
 export const flowStructureUpdate = new PluginKey('flowStructureUpdate')
@@ -144,8 +171,7 @@ function mountSectionHost(
 export const FlowSectionNode = Node.create<SectionChromeOptions>({
   name: SECTION_NODE,
   group: 'block',
-  content:
-    '(paragraph | heading | bulletList | orderedList | blockquote | codeBlock | horizontalRule)+',
+  content: `(${PARAGRAPH_NODE} | ${HEADING_NODE} | ${BULLET_LIST_NODE} | ${ORDERED_LIST_NODE} | ${QUOTE_NODE} | ${CODE_BLOCK_NODE} | ${RULE_NODE})+`,
   defining: true,
   // Sections stay isolated so Backspace/Delete cannot merge across a boundary.
   // Vertical caret movement across sections is handled explicitly instead;
@@ -154,23 +180,24 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
   isolating: true,
   addAttributes() {
     return {
+      // The block's id: required by the format, never empty.
       id: {
         default: null,
         parseHTML: (element) => element.getAttribute('data-section-id'),
+        validate: nonEmptyString(`${SECTION_NODE}.id`, { nullable: false }),
       },
+      // DR-0068 5d-2: the format's `kind`, `text` or `heading`; a heading
+      // section's level is its `h`'s, and the section holds none.
       kind: {
         default: 'text',
         parseHTML: (element) =>
           element.getAttribute('data-section-kind') === 'heading'
             ? 'heading'
             : 'text',
-      },
-      level: {
-        default: null,
-        parseHTML: (element) => {
-          const level = Number(element.getAttribute('data-heading-level'))
-          return level >= 1 && level <= 3 ? level : null
-        },
+        validate: nonEmptyString(`${SECTION_NODE}.kind`, {
+          nullable: false,
+          oneOf: ['text', 'heading'],
+        }),
       },
     }
   },
@@ -179,7 +206,7 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
   },
   renderHTML({ node, HTMLAttributes }) {
     const kind = node.attrs.kind === 'heading' ? 'heading' : 'text'
-    const level = kind === 'heading' ? Number(node.attrs.level) || 2 : null
+    const level = kind === 'heading' ? sectionHeadingLevel(node) : null
     const classes =
       kind === 'heading'
         ? 'block heading-block page-block flow-section flow-heading'
@@ -254,7 +281,9 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
       options.className = 'heading-level-options'
       options.setAttribute('role', 'menu')
       options.setAttribute('aria-label', 'Heading level')
-      const levelButtons = [1, 2, 3].map((level) => {
+      // The writer is offered levels 1 to 3; a stored 4 to 6 is shown as it
+      // is, with none of these checked.
+      const levelButtons = OFFERED_HEADING_LEVELS.map((level) => {
         const button = document.createElement('button')
         button.type = 'button'
         button.dataset.level = String(level)
@@ -283,16 +312,12 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
         const position = getPos?.()
         if (typeof position !== 'number') return
         if (current.firstChild?.type.name !== HEADING_NODE) return
+        // Only the `h` holds the level (DR-0068 (d)); it keeps its other
+        // attributes, such as its alignment (FR-EDITOR-046).
         const transaction = editor.state.tr
-        transaction.setNodeMarkup(position, undefined, {
-          ...current.attrs,
-          level,
-        })
-        // The heading keeps its other attributes, such as its alignment
-        // (FR-EDITOR-046).
         transaction.setNodeMarkup(position + 1, undefined, {
           ...current.firstChild.attrs,
-          level,
+          [HEADING_LEVEL_ATTR]: level,
         })
         editor.view.dispatch(transaction)
       }
@@ -300,7 +325,7 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
       const render = (next: typeof node): void => {
         current = next
         const kind = next.attrs.kind === 'heading' ? 'heading' : 'text'
-        const level = Number(next.attrs.level) || 2
+        const level = sectionHeadingLevel(next)
         dom.className =
           kind === 'heading'
             ? 'block heading-block page-block flow-section flow-heading'
@@ -530,18 +555,13 @@ export function flowDocumentJSON(
       // writer may have filled with any type: read them as their kind's zero.
       const value = sectionText(section.value)
       if (section.type === 'heading') {
-        const level = headingLevel(section.level)
         return {
           type: SECTION_NODE,
-          attrs: {
-            id: section.id,
-            kind: 'heading',
-            level,
-          },
+          attrs: { id: section.id, kind: 'heading' },
           content: [
             {
               type: HEADING_NODE,
-              attrs: { level },
+              attrs: { [HEADING_LEVEL_ATTR]: recordHeadingLevel(section.level) },
               ...(value.trim() === ''
                 ? {}
                 : {
@@ -553,7 +573,7 @@ export function flowDocumentJSON(
       }
       return {
         type: SECTION_NODE,
-        attrs: { id: section.id, kind: 'text', level: null },
+        attrs: { id: section.id, kind: 'text' },
         content: textSectionContent(value, extensions),
       }
     }),
@@ -564,10 +584,9 @@ function headingValue(section: ProseMirrorNode): {
   value: string
   level: number
 } {
-  const heading = section.firstChild
   return {
     value: section.textBetween(0, section.content.size, ' '),
-    level: Number(heading?.attrs.level) || Number(section.attrs.level) || 2,
+    level: sectionHeadingLevel(section),
   }
 }
 
@@ -946,7 +965,7 @@ export function deleteTextAcrossSections(
     transaction.insert(
       0,
       flowSection.create(
-        { id: placeholder, kind: 'text', level: null },
+        { id: placeholder, kind: 'text' },
         paragraph.create(),
       ),
     )

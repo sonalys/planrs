@@ -23,8 +23,8 @@ const NOTE =
 function seedPage(doc: Y.Doc, unknown: boolean): Y.XmlFragment {
   const fragment = doc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
   doc.transact(() => {
-    const section = new Y.XmlElement('flowSection')
-    const paragraph = new Y.XmlElement('paragraph')
+    const section = new Y.XmlElement('section')
+    const paragraph = new Y.XmlElement('p')
     const text = new Y.XmlText()
     fragment.insert(0, [section])
     section.setAttribute('id', SECTION)
@@ -35,7 +35,7 @@ function seedPage(doc: Y.Doc, unknown: boolean): Y.XmlFragment {
     if (!unknown) return
     // (2) a text with a mark this schema does not know. The binding cannot
     // show any of that text, so it is a paragraph of its own here.
-    const marked = new Y.XmlElement('paragraph')
+    const marked = new Y.XmlElement('p')
     const markedText = new Y.XmlText()
     section.insert(1, [marked])
     marked.insert(0, [markedText])

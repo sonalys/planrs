@@ -107,9 +107,9 @@ describe('the members the page tags', () => {
     // The editor mentions a member in the page's text, and a property names
     // another.
     const body = doc.getXmlFragment('text:body')
-    const paragraph = new Y.XmlElement('paragraph')
-    const mention = new Y.XmlElement('userMention')
-    mention.setAttribute('userId', 'ann')
+    const paragraph = new Y.XmlElement('p')
+    const mention = new Y.XmlElement('mention')
+    mention.setAttribute('user', 'ann')
     paragraph.insert(0, [mention])
     body.insert(0, [paragraph])
     sendPageUpdate(

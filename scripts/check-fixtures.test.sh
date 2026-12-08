@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Test scripts/check-fixtures.sh, its append-only path included (enabled
-# here with FIXTURES_APPEND_ONLY=1 although it is off until DR-0068
-# package 5), against a temporary git repository holding a copy of the
-# script and a small fixture directory with the real names.json.
+# Test scripts/check-fixtures.sh, its append-only path included (on by
+# default since DR-0068 package 5), against a temporary git repository
+# holding a copy of the script and a small fixture directory with the real
+# names.json.
 # Called from scripts/check-specs.sh, so `make spec-check` runs it.
 set -euo pipefail
 
@@ -67,8 +67,9 @@ git_repo rm --quiet "$dir/MANIFEST.sha256"
 git_repo commit --quiet -m "no manifest"
 git_repo checkout --quiet main
 
-# Runs the check with the append-only path on, after `change`; expects it
-# to pass (`ok`) or to fail naming `message`. Every case starts from main.
+# Runs the check as it runs by default, the append-only path on, after
+# `change`; expects it to pass (`ok`) or to fail naming `message`. Every
+# case starts from main.
 check() {
   local name="$1" want="$2" message="${3:-}" output status
   git_repo checkout --quiet --force main
@@ -77,7 +78,7 @@ check() {
   rehash
   git_repo add --all
   set +e
-  output="$(FIXTURES_APPEND_ONLY=1 FIXTURES_BASE="${base:-main}" bash "$repo/scripts/check-fixtures.sh" 2>&1)"
+  output="$(FIXTURES_BASE="${base:-main}" bash "$repo/scripts/check-fixtures.sh" 2>&1)"
   status=$?
   set -e
   if [[ "$want" == ok && $status -ne 0 ]]; then
@@ -165,7 +166,7 @@ mkdir -p "$bin"
 for tool in bash git sha256sum sort sed find grep comm wc cat dirname env; do
   ln -s "$(command -v "$tool")" "$bin/$tool"
 done
-if output="$(PATH="$bin" FIXTURES_APPEND_ONLY=1 bash "$repo/scripts/check-fixtures.sh" 2>&1)"; then
+if output="$(PATH="$bin" bash "$repo/scripts/check-fixtures.sh" 2>&1)"; then
   fail "jq absent: should fail, passed"
 elif [[ "$output" != *"jq is required"* ]]; then
   fail "jq absent: said: $output"
@@ -175,7 +176,7 @@ fi
 git_repo checkout --quiet --force main
 git_repo clean --quiet -fdx
 printf x > "$repo/$dir/stray.json"
-if output="$(bash "$repo/scripts/check-fixtures.sh" 2>&1)"; then
+if output="$(FIXTURES_APPEND_ONLY=0 bash "$repo/scripts/check-fixtures.sh" 2>&1)"; then
   fail "an untracked file: should fail, passed"
 elif [[ "$output" != *"stray.json is untracked"* ]]; then
   fail "an untracked file: said: $output"

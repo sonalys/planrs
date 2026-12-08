@@ -1,10 +1,10 @@
 import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import {
-  newChecklistEntryBlocks,
   parseChecklistClipboard,
   serializeChecklistClipboard,
   type ChecklistClipboardEntry,
 } from '@/lib/editor/checklistClipboard'
+import { clipboardEntryNewBlocks } from '@/lib/editor/entryLabelXml'
 import { inertHtml } from '@/lib/editor/richText'
 import { parseImageConfig } from '@/lib/models/image'
 import {
@@ -402,10 +402,12 @@ export async function pageSectionsFromClipboard(
     // block of the page holding new entry blocks of its own, never the copied
     // block or its entries; it makes no document.
     const id = tools.newSectionId()
-    const entries = newChecklistEntryBlocks(block.entries, tools.newSectionId)
+    const entries = clipboardEntryNewBlocks(block.entries, tools.newSectionId, {
+      normalize: true,
+    })
     if (entries.length === 0) continue
     sections.push({ id, type: 'checklist' })
-    inside.push(...entries.map((entry) => ({ block: entry, parent: id })))
+    inside.push(...entries.map((entry) => ({ ...entry, parent: id })))
   }
   return { sections, inside }
 }

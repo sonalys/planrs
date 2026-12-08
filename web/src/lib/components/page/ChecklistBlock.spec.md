@@ -1,6 +1,6 @@
 # Checklist Block Specification
 
-Status: implemented (2026-12-07)
+Status: implemented (2026-12-08)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -10,8 +10,12 @@ how changes made at once by several people merge.
 
 Implemented by: `ChecklistBlock.svelte`, the selection handle exposed by
 `RichTextEditor.svelte`, `checklistClipboard.ts`, `richTextSelection.ts`, the
-checklist paste handler in `web/src/lib/app/checklistPaste.ts`, the checklist
-store and its writers in `web/src/lib/app/blockChecklists.svelte.ts`,
+checklist paste handler in `web/src/lib/app/checklistPaste.ts`,
+`web/src/lib/app/checklistEntries.svelte.ts`, `web/src/lib/editor/entryLabelXml.ts`
+(`entryLabelPayload`, `clipboardEntryNewBlocks`), the checklist store and its
+writers in `web/src/lib/app/blockChecklists.svelte.ts`,
+`web/src/lib/collab/entryLabels.svelte.ts` (`entryLabelReader`,
+`writeEntryLabelContent`), `web/src/lib/collab/pageBlocks.ts` (`addPageBlocks`),
 `web/src/lib/models/blockFields.ts` for how an entry block's fields are read,
 and `deepClone.ts` for which entries a duplicated page copies.
 
@@ -473,10 +477,11 @@ remain references.
   it points at.
   *Withdrawn with `FR-CHECK-091` (DR-0068): no entry points at a page.*
 
-### Labels stored as rich text (proposed, DR-0068)
+### Labels stored as rich text (DR-0068)
 
-These requirements are proposed. When they are accepted, an entry's `label`
-is no field of its block: `FR-CHECK-067` merges two relabels of one entry by
+Accepted with DR-0068 package 5 step 5d-2, but `FR-CHECK-083`, which
+package 4 accepts; `FR-CHECK-081` and `FR-CHECK-084` are withdrawn (legacy
+data is reseeded). With them an entry's `label` is no field of its block: `FR-CHECK-067` merges two relabels of one entry by
 their edits, and `FR-CHECK-073` no longer reads a label of another type from a
 field (a label with no stored text reads as empty). `FR-CHECK-069` records a
 relabel as the steps of the label's own editor, taken as the label is typed
@@ -484,40 +489,53 @@ relabel as the steps of the label's own editor, taken as the label is typed
 that removal undone, those steps take nothing back, and the label stays as
 it was when removed (DR-0068, settled by its spike).
 
-- **FR-CHECK-079** (proposed, DR-0068) An entry's label shall be stored
+- **FR-CHECK-079** (DR-0068) An entry's label shall be stored
   once, as rich text in the page's labels root under the entry's id.
-- **FR-CHECK-087** (proposed, DR-0068) When a writer edits an entry's
+- **FR-CHECK-087** (DR-0068) When a writer edits an entry's
   label, the system shall write each edit as it is typed, and nothing when
   the label loses focus.
-- **FR-CHECK-088** (proposed, DR-0068) When two people edit different words
+- **FR-CHECK-088** (DR-0068) When two people edit different words
   of one entry's label at the same time, the system shall keep both edits
   once each device has the other's.
-- **FR-CHECK-080** (proposed, DR-0068) When a writer removes an entry, the
+- **FR-CHECK-080** (DR-0068) When a writer removes an entry, the
   system shall remove its label in the same update and the same step of the
   page's history, and an undo of the removal shall bring both back. (The
   spike in DR-0068 settled that the labels root joins the page's history,
   so the fallback of leaving the label unread and sweeping it later is not
   taken.)
-- **FR-CHECK-081** (proposed, DR-0068) When an entry's label is still stored
+- **FR-CHECK-081** (DR-0068) When an entry's label is still stored
   as HTML in a field of its block, the system shall show that field's
   characters literally, markup included, and the label's first edit shall
   store the label as rich text and remove the field in one update.
-- **FR-CHECK-082** (proposed, DR-0068) When another person removes an entry
+  *Withdrawn: legacy data is reseeded (DR-0068, "Settled with package 5
+  step 5d-2").*
+- **FR-CHECK-082** (DR-0068) When another person removes an entry
   while a writer is editing its label, the system shall remove the row and
   close its label editor, and shall write nothing to the removed label.
 - **FR-CHECK-083** (proposed, DR-0068) When an entry's label holds content
   the format does not list, the system shall show that label read-only as
   its plain text, write nothing to it, keep the page and its other labels
   editable, and offer a writer to repair that label.
-- **FR-CHECK-084** (proposed, DR-0068) When a page holds entries whose
+- **FR-CHECK-084** (DR-0068) When a page holds entries whose
   labels were stored in a root of their own, the system shall open the page
   with no reload notice and never bind those roots.
-- **FR-CHECK-085** (proposed, DR-0068) When a writer adds an entry, the
+  *Withdrawn: legacy data is reseeded (DR-0068, "Settled with package 5
+  step 5d-2").*
+- **FR-CHECK-085** (DR-0068) When a writer adds an entry, the
   system shall create its label in the same update, never on its first
   typing.
-- **FR-CHECK-086** (proposed, DR-0068) When two labels carry one entry's id,
+- **FR-CHECK-086** (DR-0068) When two labels carry one entry's id,
   the system shall show the first in the labels root as the entry's label,
   and a label editor bound to another shall rebind to it.
+- **FR-CHECK-099** (DR-0068) When an entry's row has no label to
+  bind (a view of another page's checklist, a page whose document is not
+  open, or an entry with no label in the labels root), the system shall
+  show the label's plain text read-only, so nothing typed there is dropped.
+- **FR-CHECK-100** (DR-0068) When a writer, a script, or an
+  automation writes an entry's `label` as a field of its block, the system
+  shall write it as plain text over the entry's label, storing no field;
+  `null` shall write an empty label, and a value that is no text shall
+  change nothing.
 
 ### Entries are plain blocks (DR-0068)
 
@@ -937,7 +955,7 @@ A checklist stored in a list document before is reset, not converted
   (DR-0037).
 - `FR-CHECK-067` — `checklistEntryBlocks.test.ts` ("entries changed on two
   devices at once"): two WASM copies of one page, each changed through the
-  app's own writers (`toggleChecklist`, `saveChecklistLabel`,
+  app's own writers (`toggleChecklist`, `setChecklistEntryFields`,
   `indentChecklistItem`, the Alt+Arrow reorder, `setChecklistList`, Enter in
   the new-entry row), exchange their updates and end with the same entries,
   holding the tick, the new label, the indent, the new place, and the
@@ -986,72 +1004,60 @@ A checklist stored in a list document before is reset, not converted
   `blockChecklists.svelte.ts`).
 - `FR-CHECK-077`, `FR-CHECK-078` — withdrawn with `FR-CHECK-091`; their
   tests went with the code they covered.
-- `FR-CHECK-083`–`FR-CHECK-084` (proposed, DR-0068) — tests to come with the
-  record's packages 4 and 5: `ChecklistBlock.resilience.browser.test.ts` (a
-  label holding an unknown element shows read-only as its text, the next
-  label still takes typing, and Repair makes it editable; a page whose
-  entries have `text:checklist:<id>` roots with old names opens with no
-  notice, and no such root is bound).
-- `FR-CHECK-085`–`FR-CHECK-086` (proposed, DR-0068) — tests to come with the
-  record's package 5: `checklistEntryBlocks.test.ts` (an entry added through
-  the core holds its `label` in the same update; two copies that each give
-  an old entry a label read the first one, and the editor bound to the
-  other rebinds).
-- `FR-CHECK-079`–`FR-CHECK-082`, `FR-CHECK-087`–`FR-CHECK-088` (proposed,
-  DR-0068) — tests to come with the record's package 5: `checklistEntryBlocks.test.ts` (two copies editing
-  different words of one label hold both edits; a removal takes the label in
-  one update and one undo step brings both back; an old HTML label field
-  read literally and replaced by the first edit in one update);
-  `RichTextEditor.roots.collab.test.ts` (labels bind to `label` elements of
-  one `text:labels` root, and no root is made per entry);
-  `ChecklistBlock.focus.browser.test.ts` (typing writes without a blur, and
-  an entry removed by a peer while its label is edited unmounts the editor
-  and writes nothing).
-- Package 5 step 5c, the core's half of `FR-CHECK-079`–`FR-CHECK-081`,
-  `FR-CHECK-083`, `FR-CHECK-085`–`FR-CHECK-086` (still proposed; dark until
-  5d flips `LABELS_IN_ROOT` in `src/crdt.rs`, so nothing writes
-  `text:labels` yet): an entry's label is read as the plain text of the
-  first `label` naming it in the root and from its field otherwise
-  (`a_label_is_read_from_the_labels_root_and_the_field_otherwise`); with the
-  flag on, an added entry holds its label in the same update, empty as the
-  `labels-label` fixture's when it names no text
-  (`an_added_entry_holds_its_label_in_the_same_update`), and an automation's
-  write moves a label still in its field into the root and removes the
-  field in one update, refusing a label the format does not list
-  (`an_automation_writes_plain_text_over_a_rich_label`); unflagged, a
-  removal takes every label naming its entries in the same update
-  (`removing_an_entry_removes_its_label_in_the_same_update`), all in
-  `src/crdt.rs`. The core's add takes the label's text as plain text; the
-  undo re-add with its rich text, the labels' undo step, and the old field
-  read literally come with 5d.
-- Package 5 step 5d-1, the web's half of `FR-CHECK-079`–`FR-CHECK-082`,
-  `FR-CHECK-084`, `FR-CHECK-086`–`FR-CHECK-087`, and the core's re-add of
-  `FR-CHECK-080` (still proposed; dark until 5d-2 flips `LABELS_IN_ROOT`
-  with the schema rename; the tests turn it on with
-  `setLabelsInRootForTests`; DR-0068, "Settled with package 5 step 5d-1"):
-  a row binds the `doc` of its entry's first label in `text:labels`, keyed
-  by it, and writes typing there with nothing saved on blur
-  (`ChecklistRowContent.svelte`, `entryLabels.svelte.ts`;
-  `ChecklistBlock.labels.test.ts`, `ChecklistBlock.focus.browser.test.ts`);
-  another person's removal closes the editor, which writes nothing into the
-  removed label, not even on the blur before it unmounts (`BoundUnitGuard`
-  in `RichTextEditor.svelte`; the same two files); a first label of the
-  entry arriving rebinds it (`ChecklistBlock.labels.test.ts`); an old
-  `text:checklist:<id>` root is never bound and the row opens with no
-  notice (`ChecklistBlock.resilience.browser.test.ts`); a label still in
-  its field shows literally and its first edit moves it into the root in
-  one update and one undo step (`storeEntryLabel` in
-  `checklistItems.svelte.ts`, `write_entry_label` in `src/crdt.rs`;
-  `ChecklistBlock.labels.test.ts`, `checklistEntryBlocks.test.ts`,
-  `writing_an_entry_label_moves_it_from_its_field_in_one_update`); a cut
-  trims a label in it (`ChecklistBlock.clipboard.browser.test.ts`); the
-  page's undo manager holds the labels root and skips typing inside a label
-  (`holdLabelsInPageHistory`; `RichTextEditor.roots.collab.test.ts`); and
-  the undo of an entry's removal, from its checklist or with a canvas
-  checklist object, adds it back with its label's rich text in one update
-  (`NewBlock.label`, `an_entry_put_back_takes_its_label_s_rich_text`;
-  `checklistEntryBlocks.test.ts`, `canvas.svelte.test.ts`). With the switch
-  off, every row is edited as before.
+- `FR-CHECK-081`, `FR-CHECK-084` — withdrawn (legacy data is reseeded,
+  DR-0068 package 5 step 5d-2).
+- `FR-CHECK-083` (proposed, DR-0068) — tests to come with the record's
+  package 4: `ChecklistBlock.resilience.browser.test.ts` (a label holding an
+  unknown element shows read-only as its text, the next label still takes
+  typing, and Repair makes it editable). Package 5 step 5d-2 already keeps
+  such a label from blocking the page (`ChecklistBlock.labels.test.ts`, "blocks
+  only a label the editor cannot represent, never the page").
+- `FR-CHECK-079`–`FR-CHECK-080`, `FR-CHECK-082`, `FR-CHECK-085`–`FR-CHECK-088`,
+  `FR-CHECK-099`–`FR-CHECK-100` (DR-0068, accepted with package 5 step
+  5d-2): `src/crdt.rs` reads an entry's label only from `text:labels`
+  (`a_label_is_read_from_the_labels_root_only`, `FR-CHECK-079`,
+  `FR-CHECK-086`), adds an entry with its label in the same update
+  (`an_added_entry_holds_its_label_in_the_same_update`,
+  `an_entry_added_with_a_label_writes_it_over_the_named_text`,
+  `FR-CHECK-085`), removes a label with its entry and puts it back with its
+  rich text (`removing_an_entry_removes_its_label_in_the_same_update`,
+  `an_entry_put_back_takes_its_label_s_rich_text`, `FR-CHECK-080`), ensures a
+  label doc and drops old fields when retyping a block
+  (`retyping_a_block_to_entry_without_label_ensures_its_label_doc`,
+  `FR-CHECK-099`, `retyping_a_block_drops_its_old_fields`, `FR-COLLAB-042`), and
+  routes `set_blocks_fields` entry labels over the label while keeping table
+  row label columns in fields
+  (`a_label_written_as_a_field_is_written_over_the_label`,
+  `set_blocks_fields_routes_entry_labels_to_root_and_row_label_columns_to_fields`,
+  `FR-CHECK-100`);
+  `checklistEntryBlocks.test.ts` ("labels in text:labels": one step takes an
+  entry and its label and its undo puts both back, `FR-CHECK-080`; "undoes and
+  redoes an added entry" restores formatted rich text in `text:labels`,
+  `FR-CHECK-085`; an entry whose fields hold another type keeps its label,
+  `FR-CHECK-100`); `pageBlocks.test.ts` ("writes formatted NewPageBlock.label
+  into text:labels, ensures an empty label doc, and drops the label on retype",
+  `FR-CHECK-085`, `FR-CHECK-080`, `FR-CHECK-099`); `checklistPaste.test.ts`
+  and `checklistPaste.undo.browser.test.ts` (pasting entries into a checklist,
+  pasting a checklist into page text, and unlinking a view preserve formatted
+  labels in `text:labels` across undo and redo, `FR-CHECK-080`, `FR-CHECK-085`);
+  `ChecklistBlock.labels.test.ts` (a row binds its label's `doc`, writes
+  typing there and nothing on blur, `FR-CHECK-079`, `FR-CHECK-087`; a
+  removal unmounts the editor, which writes nothing, `FR-CHECK-082`; the
+  first of two labels is shown and a new first rebinds, `FR-CHECK-086`; a
+  row with nothing to bind is read-only plain text, `FR-CHECK-099`);
+  `ChecklistBlock.focus.browser.test.ts` (typing written before any blur;
+  a label removed while typed in), `ChecklistBlock.clipboard.browser.test.ts`
+  (a cut across entries trims a bound label in `text:labels`, `FR-CHECK-087`),
+  `RichTextEditor.labels.test.ts` (an editor whose label was removed takes
+  nothing more, `BoundUnitGuard`, `FR-CHECK-082`), `RichTextEditor.roots.collab.test.ts`
+  (`holdLabelsInPageHistory` keeps `text:labels` in the page's history and
+  skips typing inside labels; `removePageBlockTrees` removes entries' labels
+  in cross-section deletions, `FR-CHECK-080`), `canvas.svelte.test.ts`
+  (duplicating or removing a checklist object keeps formatted entry labels in
+  `text:labels` across undo and redo, `FR-CHECK-080`), `deepClone.test.ts`
+  (cloning a page's canvas checklist object copies formatted entry labels into
+  `text:labels`, `FR-CHECK-085`), and `entryLabels.test.ts` (two people's edits
+  of different words of one label both kept, `FR-CHECK-088`).
 - `FR-CHECK-089` — `canvasBlocks.svelte.test.ts` adds a checklist object
   whose value names no list and makes no document; `ChecklistBlock.test.ts`
   offers no "Edit entry" on any row; `checklistPaste.test.ts` makes every

@@ -2,11 +2,11 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
 import { initWasm } from '@/lib/api/wasm'
 import {
+  addEntryLabel,
   entryLabelElement,
-  entryLabelXml,
+  entryLabelReader,
   LABELS_ROOT,
   labelDocElement,
-  RICH_TEXT_START,
   removeEntryLabels,
 } from './entryLabels.svelte'
 
@@ -59,19 +59,49 @@ describe('entry labels in text:labels', () => {
     ])
   })
 
-  it('hands a label editor\'s content as the XML text form, markup typed as text', () => {
-    const xml = entryLabelXml(
-      {
-        type: 'doc',
-        content: [{ type: 'paragraph', content: [{ type: 'text', text: 'a <b>' }] }],
-      },
-      'a <b>',
-    )
-    expect(xml.startsWith(RICH_TEXT_START)).toBe(true)
-    expect(xml).toContain('a &lt;b&gt;')
-    // JSON that is not read falls back to its plain text.
-    expect(entryLabelXml({ type: 7 }, 'x < y')).toBe(
-      '<rich-text v="1"><p>x &lt; y</p></rich-text>',
-    )
+  // FR-CHECK-088: two people editing different words of one label keep both
+  // edits once each copy holds the other's.
+  it('keeps two people\'s edits of different words of one label', () => {
+    const first = new Y.Doc()
+    const label = new Y.XmlElement('label')
+    label.setAttribute('id', 'e1')
+    const inner = new Y.XmlElement('doc')
+    const paragraph = new Y.XmlElement('p')
+    const run = new Y.XmlText()
+    run.insert(0, 'buy milk today')
+    paragraph.insert(0, [run])
+    inner.insert(0, [paragraph])
+    label.insert(0, [inner])
+    first.getXmlFragment(LABELS_ROOT).insert(0, [label])
+    const second = new Y.Doc()
+    Y.applyUpdate(second, Y.encodeStateAsUpdate(first))
+    const text = (doc: Y.Doc) => {
+      const found = entryLabelElement(doc, 'e1')
+      const held = found ? labelDocElement(found) : null
+      if (!held) throw new Error('the entry has no label')
+      return (held.get(0) as Y.XmlElement).get(0) as Y.XmlText
+    }
+    text(first).insert(0, 'Please ')
+    text(second).insert('buy milk'.length, ' and eggs')
+    Y.applyUpdate(first, Y.encodeStateAsUpdate(second))
+    Y.applyUpdate(second, Y.encodeStateAsUpdate(first))
+    expect(text(first).toString()).toBe('Please buy milk and eggs today')
+    expect(text(second).toString()).toBe(text(first).toString())
+  })
+
+  // FR-CHECK-079, FR-CHECK-086: one pass over the labels serves every
+  // entry read from it; of two labels naming one entry, the first.
+  it('reads every entry\'s label from one pass over the labels root', () => {
+    const doc = new Y.Doc()
+    doc.transact(() => {
+      addEntryLabel(doc, 'e1', 'Buy milk')
+      addEntryLabel(doc, 'e2', 'Call Ana')
+      const second = new Y.XmlElement('label')
+      second.setAttribute('id', 'e1')
+      doc.getXmlFragment(LABELS_ROOT).push([second])
+    })
+    const labelOf = entryLabelReader(doc)
+    expect(['e1', 'e2', 'e3', 'e1'].map(labelOf)).toEqual(['Buy milk', 'Call Ana', '', 'Buy milk'])
+    expect(entryLabelReader(new Y.Doc())('e1')).toBe('')
   })
 })

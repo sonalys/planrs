@@ -5,6 +5,11 @@ import { cleanup } from '@testing-library/svelte'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach } from 'vitest'
+import { refuseFormatMisfitsForTests } from '@/lib/editor/formatWriteCheck'
+
+// DR-0068 (c): every editor transaction a test makes is checked against the
+// rich-text format; one that does not hold to it fails the test.
+refuseFormatMisfitsForTests(true)
 
 // The wasm-bindgen loader fetches its module by URL. jsdom resolves that URL
 // against the page origin, so serve the real binary from disk instead of the

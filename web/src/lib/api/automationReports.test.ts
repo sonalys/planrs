@@ -17,6 +17,8 @@ describe('local changes', () => {
     const json = JSON.stringify({
       properties: { Status: null },
       fields: { e1: { checked: false }, broken: 3 },
+      // DR-0068 5c: an entry's label before, `null` when it had none.
+      labels: { e1: 'Plan', e2: null, e3: 4 },
       inside: {
         list: [
           { id: 'e1' },
@@ -29,6 +31,7 @@ describe('local changes', () => {
     expect(parseLocalChanges(json)).toEqual({
       properties: { Status: null },
       fields: { e1: { checked: false } },
+      labels: { e1: 'Plan', e2: null },
       inside: {
         list: [
           { id: 'e1' },
@@ -49,7 +52,7 @@ describe('local changes', () => {
     reportLocalChanges('d1', JSON.stringify({ automations: [] }))
     reportLocalChanges('d1', JSON.stringify({ automations: ['a1'] }))
     expect(told).toEqual([
-      ['d1', { properties: {}, fields: {}, inside: {}, automations: ['a1'] }],
+      ['d1', { properties: {}, fields: {}, labels: {}, inside: {}, automations: ['a1'] }],
     ])
   })
 })

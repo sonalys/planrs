@@ -166,15 +166,17 @@ function checklistBlock(
 }
 
 /**
- * A checklist entry held by the page (DR-0060, FR-CHECK-070): its label as
- * rich text and its checked state; no indent, as no seeded entry has one.
+ * A checklist entry held by the page (DR-0060, FR-CHECK-070): its label,
+ * plain text the core's add writes into the page's `text:labels` as the
+ * rich-text format and in no field (FR-SEED-019, FR-CHECK-085), and its
+ * checked state; no indent, as no seeded entry has one.
  */
 function entryBlock(label: string, checked: boolean): Block {
   return {
     id: newSectionId(),
     type: 'entry',
     checked,
-    label: escapeHtml(label),
+    label,
   }
 }
 

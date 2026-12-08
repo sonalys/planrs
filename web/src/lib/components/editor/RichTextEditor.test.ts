@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { ComponentProps } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import { beginInternalDrag, endInternalDrag } from '@/lib/drag/internalDrag'
@@ -509,22 +510,22 @@ describe('RichTextEditor', () => {
       slice: {
         content: [
           {
-            type: 'paragraph',
+            type: 'p',
             content: [
               { type: 'text', text: 'See ' },
               {
-                type: 'documentReference',
+                type: 'ref',
                 attrs: {
-                  docId: referenceId,
-                  docSection: null,
-                  docProperty: 'title',
+                  doc: referenceId,
+                  section: null,
+                  property: 'title',
                   label: 'Roadmap',
                 },
               },
               { type: 'text', text: ' with ' },
               {
-                type: 'userMention',
-                attrs: { userId: mentionUserId, label: 'alice' },
+                type: 'mention',
+                attrs: { user: mentionUserId, label: 'alice' },
               },
             ],
           },
@@ -634,6 +635,46 @@ describe('RichTextEditor', () => {
       ),
     )
     expect(editor).toHaveTextContent('@ada_l')
+  })
+
+  // FR-EDITOR-069: a label holds no character XML forbids, so a member's
+  // name or a page's title holding one stores without it.
+  it('stores a mention\'s and a reference\'s label without the characters XML forbids', async () => {
+    const adaId = userId('0190a000-0000-7000-8000-000000000095')
+    const referenceId = documentId('0190a000-0000-7000-8000-000000000098')
+    const { editor } = await setup({
+      value: '',
+      users: [{ id: adaId, username: 'ada\u0007_l' }],
+      referenceOptions: [{ id: referenceId, title: 'Target\u0001 page' }],
+    })
+    const atoms = () => {
+      const found: Record<string, unknown>[] = []
+      ;(editor as HTMLElement & { editor: { state: { doc: ProseMirrorNode } } }).editor.state.doc.descendants(
+        (node) => {
+          if ('label' in node.attrs) found.push({ type: node.type.name, ...node.attrs })
+        },
+      )
+      return found
+    }
+
+    await userEvent.type(editor, '@')
+    const picker = await screen.findByRole('dialog', { name: 'Mention a user' })
+    const option = picker.querySelector<HTMLElement>('[role="option"]')
+    if (!option) throw new Error('mention option missing')
+    await userEvent.click(option)
+    await waitFor(() => expect(atoms()).toHaveLength(1))
+
+    await userEvent.keyboard('#')
+    await screen.findByRole('dialog', { name: 'Insert reference' })
+    await userEvent.keyboard('{Enter}')
+    await screen.findByRole('button', { name: 'Back' })
+    await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(atoms()).toHaveLength(2))
+
+    expect(atoms()).toEqual([
+      expect.objectContaining({ user: adaId, label: 'ada_l' }),
+      expect.objectContaining({ doc: referenceId, label: 'Target page' }),
+    ])
   })
 
   it('closes the reference picker when a compact checklist label blurs', async () => {

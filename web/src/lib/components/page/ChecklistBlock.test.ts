@@ -15,6 +15,7 @@ import {
   REDACTED_REFERENCE,
 } from '@/lib/models/references'
 import ChecklistBlock from './ChecklistBlock.svelte'
+import { checklistDocument } from '@/test/checklistLabels'
 
 const EDITOR_LOAD = { timeout: 10_000 }
 
@@ -66,9 +67,10 @@ function setup(
   } = {},
 ) {
   const items = options.items ?? [item()]
+  // DR-0068 5d-2: the open page's document, holding each item's label.
+  const page = checklistDocument(items)
   const onToggle = vi.fn()
   const onIndent = vi.fn()
-  const onSaveLabel = vi.fn()
   const onRemove = vi.fn()
   const onEnterItem = vi.fn()
   const onDraftEnter = vi.fn()
@@ -93,7 +95,7 @@ function setup(
     reorderable: options.reorderable ?? true,
     canWriteSource: () => options.canWriteSource ?? true,
     itemCanWrite: () => options.itemCanWrite ?? true,
-    collaborationFor: () => null,
+    collaborationFor: page.collaborationFor,
     remoteSelections: options.remoteSelections ?? {},
     linkOptions: [],
     currentUser: null,
@@ -106,7 +108,6 @@ function setup(
     loadReferenceTarget: async () => ({ properties: [], sections: [] }),
     onToggle,
     onIndent,
-    onSaveLabel,
     onRemove,
     onEnterItem,
     onDraftEnter,
@@ -128,10 +129,13 @@ function setup(
 
   return {
     items,
-    rerender: result.rerender,
+    // Items shown later get their labels first, as a page's would have.
+    rerender: (props: Parameters<typeof result.rerender>[0]) => {
+      if (props.items) page.label(props.items)
+      return result.rerender(props)
+    },
     onToggle,
     onIndent,
-    onSaveLabel,
     onRemove,
     onEnterItem,
     onDraftEnter,
@@ -652,8 +656,8 @@ describe('ChecklistBlock', () => {
     ).not.toBeInTheDocument()
   })
 
-  it('submits the label on blur and adds the next entry on Enter', async () => {
-    const { items, onEnterItem, onSaveLabel } = setup({
+  it('adds the next entry on Enter', async () => {
+    const { items, onEnterItem } = setup({
       items: [item({ loaded: true })],
     })
     const editor = await screen.findByRole('textbox', {
@@ -663,9 +667,7 @@ describe('ChecklistBlock', () => {
     await userEvent.click(editor)
     await userEvent.keyboard('{Enter}')
 
-    await vi.waitFor(() => expect(onSaveLabel).toHaveBeenCalled())
-    expect(onSaveLabel.mock.calls.at(-1)?.[0]).toBe(items[0])
-    expect(onEnterItem).toHaveBeenCalledWith(items[0])
+    await vi.waitFor(() => expect(onEnterItem).toHaveBeenCalledWith(items[0]))
   })
 
   it('discards an empty draft on blur', async () => {
@@ -747,7 +749,7 @@ describe('ChecklistBlock', () => {
 
   // FR-CHECK-028
   it('leaves an entry label focused when Enter opens the next entry', async () => {
-    const { items, onEnterItem, onSaveLabel } = setup({
+    const { items, onEnterItem } = setup({
       items: [item({ loaded: true })],
     })
     onEnterItem.mockReturnValue('keep')
@@ -762,7 +764,6 @@ describe('ChecklistBlock', () => {
       expect(onEnterItem).toHaveBeenCalledWith(items[0]),
     )
     expect(editor).toHaveFocus()
-    expect(onSaveLabel).not.toHaveBeenCalled()
   })
 
   // FR-CHECK-029
@@ -1262,7 +1263,6 @@ describe('ChecklistBlock', () => {
       loadReferenceTarget: async () => ({ properties: [], sections: [] }),
       onToggle: vi.fn(),
       onIndent: vi.fn(),
-      onSaveLabel: vi.fn(),
       onRemove: vi.fn(),
       onEnterItem: vi.fn(),
       onDraftEnter: vi.fn(),
