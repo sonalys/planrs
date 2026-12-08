@@ -1,0 +1,837 @@
+import {
+  isDocumentId,
+  newDocumentId,
+  type DocumentId,
+  type FolderKey,
+  type SubjectId,
+  type UserId,
+} from '@/lib/models/ids'
+import type {
+  AccessGrant,
+  AccessRelation,
+  DocumentActivity,
+  DocumentSummary,
+  HistoryEvent,
+  Page,
+  UserActivityEntry,
+  UserMentionEntry,
+} from '@/lib/models/types'
+import {
+  cacheDocumentInitial,
+  cacheJson,
+  isUnsyncedDocument,
+  queueDocumentMutation,
+  queueTrashMutation,
+  readCachedState,
+  readJson,
+  readJsonArray,
+  readOfflineDocumentIds,
+  readTaggingDocuments,
+  type DocumentMutation,
+} from './offline'
+import { loadedCopy } from './pageDeclaration'
+import { initWasm, parseSnapshot, WasmCrdtDocument } from './wasm'
+import {
+  seedWorkspaceCore,
+  workspaceCoreDocument,
+  workspaceCoreDocuments,
+  workspaceCoreFolderRelations,
+  workspaceCoreRelations,
+} from './workspaceCore'
+import {
+  readObjectRelationsCache,
+  updateObjectRelationsCache,
+  type RelationMutation,
+} from './workspaceQueue'
+
+/**
+ * Transport-neutral workspace operations, local doc/relation cache helpers,
+ * filter matching, and the offline `LocalWorkspaceSocket` implementation.
+ */
+
+export interface DocumentFilter {
+  [key: string]: string | undefined
+}
+
+/**
+ * One step of a bulk document operation (FR-SYNC-014): create an empty
+ * document, or clone `sourceId`, under the chosen `id`, then apply `update`
+ * to it. A later step may name an earlier one as its parent or its source.
+ */
+export interface DocumentBatchOperation {
+  id: DocumentId
+  sourceId?: DocumentId
+  properties: Record<string, unknown>
+  update?: Uint8Array
+}
+
+class OfflineUnavailableError extends Error {
+  readonly kind = 'offline'
+
+  constructor(message = 'This data is not available offline.') {
+    super(message)
+    this.name = 'OfflineUnavailableError'
+  }
+}
+
+export interface WorkspaceSocket {
+  readonly kind: 'remote' | 'local'
+  listDocuments(
+    filter: DocumentFilter,
+    before: DocumentId | null,
+    limit: number,
+    trashed?: boolean,
+  ): Promise<Page<DocumentSummary>>
+  getDocument(id: DocumentId): Promise<DocumentSummary | null>
+  /**
+   * `id` is chosen by the client so the same creation can be replayed after a
+   * dropped connection, or made offline and synced later (DR-0022).
+   */
+  createDocument(
+    properties: Record<string, unknown>,
+    id?: DocumentId,
+  ): Promise<DocumentSummary>
+  /**
+   * Copy a document's state while keeping the source author as the clone's
+   * creator and mirroring the source's access grants.
+   */
+  cloneDocument(
+    sourceId: DocumentId,
+    properties: Record<string, unknown>,
+    id?: DocumentId,
+  ): Promise<DocumentSummary>
+  /**
+   * Clone several documents in one request, each with the same properties.
+   * The result has one entry per source, in order; a source that could not be
+   * cloned (gone, or not readable) is null.
+   */
+  cloneDocuments(
+    sourceIds: readonly DocumentId[],
+    properties: Record<string, unknown>,
+    ids?: readonly DocumentId[],
+  ): Promise<Array<DocumentSummary | null>>
+  /**
+   * Create and clone several documents as one all-or-nothing operation
+   * (FR-SYNC-014). Resolves with one summary per operation, in order.
+   */
+  applyDocumentBatch(
+    operations: readonly DocumentBatchOperation[],
+  ): Promise<DocumentSummary[]>
+  updateDocumentProperties(
+    id: DocumentId,
+    properties: Record<string, unknown>,
+  ): Promise<DocumentSummary>
+  deleteDocument(id: DocumentId): Promise<void>
+  restoreDocument(id: DocumentId): Promise<DocumentSummary>
+  documentActivity(id: DocumentId): Promise<DocumentActivity>
+  documentEvents(
+    id: DocumentId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<HistoryEvent>>
+  relations(): Promise<AccessRelation[]>
+  objectRelations(
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<AccessRelation[]>
+  folderRelations(keys: FolderKey[]): Promise<AccessRelation[]>
+  setRelation(
+    subjectId: SubjectId,
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+    relation: AccessGrant,
+  ): Promise<void>
+  deleteRelation(
+    subjectId: SubjectId,
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<void>
+  /** Applies several relation edits in one request where the transport allows it. */
+  applyRelationChanges(changes: RelationMutation[]): Promise<void>
+  userActivity(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserActivityEntry>>
+  userDocuments(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<DocumentSummary>>
+  /**
+   * FR-PROFILE-005, FR-PROFILE-006: the documents that tag the member and
+   * that the signed-in member may read, most recently tagged first.
+   */
+  userMentions(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserMentionEntry>>
+}
+
+export function compactFilter(filter: DocumentFilter): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(filter).filter(
+      (entry): entry is [string, string] =>
+        typeof entry[1] === 'string' && entry[1] !== '',
+    ),
+  )
+}
+
+function matchesFilter(
+  document: DocumentSummary,
+  filter: Record<string, string>,
+): boolean {
+  return Object.entries(filter).every(
+    ([key, value]) => document.properties?.[key] === value,
+  )
+}
+
+/** The trash list as last returned by the server; see `listDocuments`. */
+export const TRASH_CACHE_KEY = 'trashDocuments'
+
+function cachedDocuments(): DocumentSummary[] {
+  return readJsonArray<DocumentSummary>('documents')
+}
+
+/**
+ * Record a document made on this device: list it with the cached documents
+ * and queue its creation. `requested` is what the server is asked for when
+ * that differs from the summary shown meanwhile (a clone's own properties).
+ */
+function rememberLocalDocument(
+  local: Pick<
+    DocumentMutation,
+    'kind' | 'id' | 'sourceId' | 'batch' | 'update'
+  > & {
+    properties: Record<string, unknown>
+    requested?: Record<string, unknown>
+  },
+): DocumentSummary {
+  const now = new Date().toISOString()
+  const summary: DocumentSummary = {
+    id: local.id,
+    created_at: now,
+    updated_at: now,
+    deleted_at: null,
+    properties: local.properties,
+  }
+  cacheJson('documents', [
+    summary,
+    ...cachedDocuments().filter((document) => document.id !== local.id),
+  ])
+  queueDocumentMutation({
+    kind: local.kind,
+    id: local.id,
+    ...(local.sourceId ? { sourceId: local.sourceId } : {}),
+    ...(local.batch ? { batch: local.batch } : {}),
+    ...(local.update ? { update: local.update } : {}),
+    properties: local.requested ?? local.properties,
+  })
+  return summary
+}
+
+/**
+ * DR-0051: make a document on this device with its first content, through
+ * the creation queue (DR-0022), online too. Synchronous: once it returns,
+ * the document is unsynced and every content update is held behind it
+ * (FR-SYNC-011). `state` is the document's state with `update` applied; it
+ * gives the listing the properties the content sets, as the server does.
+ * The caller stores `state` as the device's copy.
+ */
+export function queueLocalCreation(creation: {
+  id: DocumentId
+  properties: Record<string, unknown>
+  update?: Uint8Array
+  state?: Uint8Array
+}): DocumentSummary {
+  const update =
+    creation.update && creation.update.length > 0 ? creation.update : null
+  return rememberLocalDocument({
+    kind: 'create',
+    id: creation.id,
+    // Replayed through the bulk operation, which carries the content.
+    batch: newDocumentId(),
+    ...(update ? { update: toBase64(update) } : {}),
+    properties:
+      update && creation.state
+        ? withContentProperties(
+            creation.id,
+            creation.properties,
+            creation.state,
+          )
+        : creation.properties,
+    requested: creation.properties,
+  })
+}
+
+/** Base64 of a content update, as a queued creation carries it. */
+export function encodeCreationContent(update: Uint8Array): string {
+  return toBase64(update)
+}
+
+/**
+ * Set or clear a cached document's trash state. `updated_at` moves with it:
+ * the local core re-reads the cache only when that changes.
+ */
+function setLocalTrashState(
+  id: DocumentId,
+  deletedAt: string | null,
+): DocumentSummary | null {
+  let changed: DocumentSummary | null = null
+  const documents = cachedDocuments().map((document) => {
+    if (document.id !== id) return document
+    changed = {
+      ...document,
+      deleted_at: deletedAt,
+      updated_at: new Date().toISOString(),
+    }
+    return changed
+  })
+  if (changed) cacheJson('documents', documents)
+  return changed
+}
+
+export function toBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (let index = 0; index < bytes.length; index += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
+  }
+  return btoa(binary)
+}
+
+export function fromBase64(value: string): Uint8Array {
+  const binary = atob(value)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+  return bytes
+}
+
+const STRUCTURAL_PROPERTIES = new Set(['content_type', 'folder', 'parent'])
+
+/** As the server does: listing properties follow the document's content. */
+function withContentProperties(
+  id: string,
+  properties: Record<string, unknown>,
+  state: Uint8Array,
+): Record<string, unknown> {
+  try {
+    // DR-0068 6a-3c: a page's listing is the projection, as the server's.
+    const document = loadedCopy(state, id, properties.content_type)
+    const merged = { ...properties }
+    for (const [name, value] of Object.entries(
+      parseSnapshot(document).properties,
+    )) {
+      if (!STRUCTURAL_PROPERTIES.has(name)) merged[name] = value
+    }
+    return merged
+  } catch {
+    return properties
+  }
+}
+
+/**
+ * Restrict cached pages to the user's offline set (plus ancestors needed to
+ * resolve inheritance). A missing set preserves the pre-existing behavior of
+ * making every cached page available; a configured empty set exposes none.
+ */
+function offlineDocuments(source: DocumentSummary[]): DocumentSummary[] {
+  const selected = readOfflineDocumentIds()
+  if (selected === null) return source
+  const keep = new Set<DocumentId>(selected)
+  // Documents made on this device and not yet synced exist nowhere else.
+  for (const document of source) {
+    if (isUnsyncedDocument(document.id)) keep.add(document.id)
+  }
+  for (const id of [...keep]) {
+    let current = source.find((document) => document.id === id)
+    let depth = 0
+    while (current && depth < 16) {
+      const parent =
+        typeof current.properties.parent === 'string'
+          ? current.properties.parent
+          : ''
+      const parentId = isDocumentId(parent) ? parent : null
+      if (!parentId || keep.has(parentId)) break
+      keep.add(parentId)
+      current = source.find((document) => document.id === parentId)
+      depth += 1
+    }
+  }
+  return source.filter((document) => keep.has(document.id))
+}
+
+function cachedRelations(): AccessRelation[] {
+  const session = readJson<{ user_id?: string } | null>('session', null)
+  const snapshot = readJson<{
+    userId?: string
+    relations?: AccessRelation[]
+  } | null>('offlineAccess', null)
+  if (
+    Array.isArray(snapshot?.relations) &&
+    (!session ||
+      snapshot.userId === session.user_id ||
+      snapshot.userId === '*')
+  ) {
+    return snapshot.relations
+  }
+  return readJsonArray<AccessRelation>('accessRelations')
+}
+
+/** The time and document of a `userMentions` cursor, `<time>|<id>`. */
+function mentionCursorParts(
+  cursor: string | null,
+): { at: string; id: string } | null {
+  if (cursor === null) return null
+  const split = cursor.lastIndexOf('|')
+  if (split < 0) return null
+  return { at: cursor.slice(0, split), id: cursor.slice(split + 1) }
+}
+
+/** Whether an entry comes after the cursor, newest first then by id. */
+function mentionAfterCursor(
+  entry: UserMentionEntry,
+  cursor: { at: string; id: string },
+): boolean {
+  const at = entry.mentioned_at.localeCompare(cursor.at)
+  return at < 0 || (at === 0 && entry.document.id.localeCompare(cursor.id) < 0)
+}
+
+export class LocalWorkspaceSocket implements WorkspaceSocket {
+  readonly kind = 'local' as const
+
+  async listDocuments(
+    filter: DocumentFilter,
+    before: DocumentId | null,
+    limit: number,
+    trashed = false,
+  ): Promise<Page<DocumentSummary>> {
+    const allDocuments = cachedDocuments()
+    const cached = offlineDocuments(allDocuments)
+    if (trashed) {
+      // The trash as this device knows it: what was there when it was last
+      // listed online, plus pages trashed here, minus pages restored here.
+      const properties = compactFilter(filter)
+      const local = new Map(
+        allDocuments.map((document) => [document.id, document]),
+      )
+      const items = [
+        ...allDocuments.filter((document) => document.deleted_at != null),
+        ...readJsonArray<DocumentSummary>(TRASH_CACHE_KEY).filter(
+          (document) => !local.has(document.id),
+        ),
+      ]
+        .filter((document) => matchesFilter(document, properties))
+        .sort((left, right) =>
+          (right.deleted_at ?? '').localeCompare(left.deleted_at ?? ''),
+        )
+        .slice(0, limit)
+      return { items, next_cursor: null }
+    }
+    try {
+      await seedWorkspaceCore(allDocuments, cachedRelations())
+      return await workspaceCoreDocuments(
+        compactFilter(filter),
+        before,
+        limit,
+        trashed,
+      )
+    } catch {
+      // Keep the pre-WASM fallback for browsers without WebAssembly or when
+      // the local module fails to initialize.
+      const properties = compactFilter(filter)
+      let documents = cached.filter(
+        (document) =>
+          (document.deleted_at != null) === trashed &&
+          matchesFilter(document, properties),
+      )
+      documents.sort((left, right) =>
+        left.id < right.id ? 1 : left.id > right.id ? -1 : 0,
+      )
+      if (before) {
+        documents = documents.filter((document) => document.id < before)
+      }
+      const items = documents.slice(0, limit)
+      return {
+        items,
+        next_cursor:
+          documents.length > limit ? (items.at(-1)?.id ?? null) : null,
+      }
+    }
+  }
+
+  async getDocument(id: DocumentId): Promise<DocumentSummary | null> {
+    const documents = cachedDocuments()
+    try {
+      await seedWorkspaceCore(documents, cachedRelations())
+      const document = await workspaceCoreDocument(id)
+      // The core filters its list to the offline set, but references, views,
+      // and checklist items still need metadata for cached linked documents.
+      return document ?? documents.find((entry) => entry.id === id) ?? null
+    } catch {
+      return documents.find((document) => document.id === id) ?? null
+    }
+  }
+
+  /**
+   * DR-0022: make the document on this device. It gets an empty CRDT state
+   * and a summary in the cached list, and its creation is queued for the
+   * server under the same id.
+   */
+  async createDocument(
+    properties: Record<string, unknown>,
+    id: DocumentId,
+  ): Promise<DocumentSummary> {
+    await initWasm()
+    await cacheDocumentInitial(id, new WasmCrdtDocument().encodeState())
+    return rememberLocalDocument({ kind: 'create', id, properties })
+  }
+
+  /**
+   * DR-0022: copy a document this device holds. The copy starts from the
+   * cached state of the source, and the server later makes the real clone
+   * under the same id, so authorship and access follow the clone rule.
+   */
+  async cloneDocument(
+    sourceId: DocumentId,
+    properties: Record<string, unknown>,
+    id: DocumentId,
+  ): Promise<DocumentSummary> {
+    const state = await readCachedState(sourceId)
+    if (!state) {
+      throw new OfflineUnavailableError(
+        'This item is not saved on this device, so it cannot be copied offline.',
+      )
+    }
+    await cacheDocumentInitial(id, state)
+    // As on the server: listing fields come from the source, and a requested
+    // placement replaces the source's.
+    const source =
+      cachedDocuments().find((document) => document.id === sourceId)
+        ?.properties ?? {}
+    const merged: Record<string, unknown> = { ...source }
+    if ('folder' in properties || 'parent' in properties) {
+      delete merged.folder
+      delete merged.parent
+    }
+    return rememberLocalDocument({
+      kind: 'clone',
+      id,
+      sourceId,
+      properties: { ...merged, ...properties },
+      requested: properties,
+    })
+  }
+
+  async cloneDocuments(
+    sourceIds: readonly DocumentId[],
+    properties: Record<string, unknown>,
+    ids: readonly DocumentId[],
+  ): Promise<Array<DocumentSummary | null>> {
+    const clones: Array<DocumentSummary | null> = []
+    for (const [index, sourceId] of sourceIds.entries()) {
+      const id = ids[index]
+      clones.push(
+        id
+          ? await this.cloneDocument(sourceId, properties, id).catch(() => null)
+          : null,
+      )
+    }
+    return clones
+  }
+
+  /**
+   * DR-0022: the bulk operation made on this device. Every step is checked
+   * before any is stored, so a source that is not cached leaves nothing
+   * behind, and the steps are queued as one batch for the server.
+   */
+  async applyDocumentBatch(
+    operations: readonly DocumentBatchOperation[],
+  ): Promise<DocumentSummary[]> {
+    if (operations.length === 0) return []
+    await initWasm()
+    const batch = newDocumentId()
+    const known = cachedDocuments()
+    const planned = new Map<
+      DocumentId,
+      { state: Uint8Array; properties: Record<string, unknown> }
+    >()
+    for (const operation of operations) {
+      let state: Uint8Array
+      let properties = operation.properties
+      if (operation.sourceId) {
+        const earlier = planned.get(operation.sourceId)
+        const cached =
+          earlier?.state ?? (await readCachedState(operation.sourceId))
+        if (!cached) {
+          throw new OfflineUnavailableError(
+            'Part of this is not saved on this device, so it cannot be copied offline.',
+          )
+        }
+        state = cached
+        const source =
+          earlier?.properties ??
+          known.find((document) => document.id === operation.sourceId)
+            ?.properties ??
+          {}
+        const merged: Record<string, unknown> = { ...source }
+        if ('folder' in properties || 'parent' in properties) {
+          delete merged.folder
+          delete merged.parent
+        }
+        properties = { ...merged, ...properties }
+      } else {
+        state = new WasmCrdtDocument().encodeState()
+      }
+      if (operation.update && operation.update.length > 0) {
+        const document = new WasmCrdtDocument()
+        document.loadSnapshot(state)
+        document.applyUpdate(operation.update)
+        state = document.encodeState()
+        properties = withContentProperties(operation.id, properties, state)
+      }
+      planned.set(operation.id, { state, properties })
+    }
+    const summaries: DocumentSummary[] = []
+    for (const operation of operations) {
+      const result = planned.get(operation.id)
+      if (!result) continue
+      await cacheDocumentInitial(operation.id, result.state)
+      summaries.push(
+        rememberLocalDocument({
+          kind: operation.sourceId ? 'clone' : 'create',
+          id: operation.id,
+          ...(operation.sourceId ? { sourceId: operation.sourceId } : {}),
+          batch,
+          ...(operation.update && operation.update.length > 0
+            ? { update: toBase64(operation.update) }
+            : {}),
+          properties: result.properties,
+          requested: operation.properties,
+        }),
+      )
+    }
+    return summaries
+  }
+
+  async updateDocumentProperties(): Promise<DocumentSummary> {
+    throw new OfflineUnavailableError(
+      'Changing structural properties requires a connection.',
+    )
+  }
+
+  /**
+   * DR-0022: move a cached document to the trash on this device. The cached
+   * list is what offline reads are served from, so the change shows at once.
+   */
+  async deleteDocument(id: DocumentId): Promise<void> {
+    setLocalTrashState(id, new Date().toISOString())
+    queueTrashMutation(id, 'delete')
+  }
+
+  async restoreDocument(id: DocumentId): Promise<DocumentSummary> {
+    let restored = setLocalTrashState(id, null)
+    if (!restored) {
+      // Trashed before this device went offline: bring its summary back from
+      // the cached trash list.
+      const trashed = readJsonArray<DocumentSummary>(TRASH_CACHE_KEY).find(
+        (document) => document.id === id,
+      )
+      if (trashed) {
+        restored = {
+          ...trashed,
+          deleted_at: null,
+          updated_at: new Date().toISOString(),
+        }
+        cacheJson('documents', [restored, ...cachedDocuments()])
+      }
+    }
+    if (!restored) {
+      throw new OfflineUnavailableError(
+        'This page is not saved on this device, so it cannot be restored offline.',
+      )
+    }
+    queueTrashMutation(id, 'restore')
+    return restored
+  }
+
+  async documentActivity(_id: DocumentId): Promise<DocumentActivity> {
+    throw new OfflineUnavailableError(
+      'Document activity is not cached offline.',
+    )
+  }
+
+  async documentEvents(
+    _id: DocumentId,
+    _before: string | null,
+    _limit: number,
+  ): Promise<Page<HistoryEvent>> {
+    throw new OfflineUnavailableError(
+      'Document history is not cached offline.',
+    )
+  }
+
+  async relations(): Promise<AccessRelation[]> {
+    const relations = cachedRelations()
+    try {
+      await seedWorkspaceCore(cachedDocuments(), relations)
+      return await workspaceCoreRelations()
+    } catch {
+      return relations
+    }
+  }
+
+  async objectRelations(
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<AccessRelation[]> {
+    const cached = readObjectRelationsCache(objectType, objectId)
+    try {
+      // Seed from the full cached relation list too: an object-specific
+      // snapshot may be missing on a client that has never opened this share
+      // dialog, while the workspace cache already knows the grants.
+      await seedWorkspaceCore(cachedDocuments(), [
+        ...cachedRelations(),
+        ...cached,
+      ])
+      const relations = await workspaceCoreRelations(
+        null,
+        objectType,
+        objectId,
+      )
+      return relations.length > 0 ? relations : cached
+    } catch {
+      return cached
+    }
+  }
+
+  async folderRelations(keys: FolderKey[]): Promise<AccessRelation[]> {
+    if (keys.length === 0) return []
+    const cached = keys.flatMap((key) =>
+      readObjectRelationsCache('folder', key),
+    )
+    try {
+      await seedWorkspaceCore(cachedDocuments(), [
+        ...cachedRelations(),
+        ...cached,
+      ])
+      const relations = await workspaceCoreFolderRelations(keys)
+      return relations.length > 0 ? relations : cached
+    } catch {
+      return cached
+    }
+  }
+
+  async setRelation(
+    subjectId: SubjectId,
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+    relation: AccessGrant,
+  ): Promise<void> {
+    updateObjectRelationsCache({
+      kind: 'set_relation',
+      subject_id: subjectId,
+      object_type: objectType,
+      object_id: objectId,
+      relation,
+    })
+  }
+
+  async deleteRelation(
+    subjectId: SubjectId,
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<void> {
+    updateObjectRelationsCache({
+      kind: 'delete_relation',
+      subject_id: subjectId,
+      object_type: objectType,
+      object_id: objectId,
+    })
+  }
+
+  async applyRelationChanges(changes: RelationMutation[]): Promise<void> {
+    for (const change of changes) updateObjectRelationsCache(change)
+  }
+
+  async userActivity(
+    userId: UserId,
+    before: string | null,
+    _limit: number,
+  ): Promise<Page<UserActivityEntry>> {
+    if (before !== null) {
+      throw new OfflineUnavailableError(
+        'Older activity pages are not cached offline.',
+      )
+    }
+    const cached = readJson<Page<UserActivityEntry> | null>(
+      `profileActivity:${userId}`,
+      null,
+    )
+    if (!cached) {
+      throw new OfflineUnavailableError('This profile is not cached offline.')
+    }
+    return cached
+  }
+
+  async userDocuments(
+    userId: UserId,
+    before: string | null,
+    _limit: number,
+  ): Promise<Page<DocumentSummary>> {
+    if (before !== null) {
+      throw new OfflineUnavailableError(
+        'Older created-page lists are not cached offline.',
+      )
+    }
+    const cached = readJson<Page<DocumentSummary> | null>(
+      `profileDocuments:${userId}`,
+      null,
+    )
+    if (!cached) {
+      throw new OfflineUnavailableError('This profile is not cached offline.')
+    }
+    return cached
+  }
+
+  /**
+   * FR-PROFILE-006, DR-0061: the documents this device holds that tag the
+   * member, among the summaries the server listed for the signed-in member
+   * (what they may read), leaving out the trash, most recently tagged first
+   * as the device saw it. Never unavailable: none is an empty page. The
+   * cursor is `<since>|<document id>`.
+   */
+  async userMentions(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserMentionEntry>> {
+    const tagging = await readTaggingDocuments(userId)
+    if (tagging.length === 0) return { items: [], next_cursor: null }
+    const summaries = new Map(
+      cachedDocuments().map((document) => [document.id, document]),
+    )
+    const entries: UserMentionEntry[] = []
+    for (const { id, since } of tagging) {
+      const document = summaries.get(id)
+      if (!document || document.deleted_at) continue
+      entries.push({ document, mentioned_at: since })
+    }
+    const cursor = mentionCursorParts(before)
+    const remaining = cursor
+      ? entries.filter((entry) => mentionAfterCursor(entry, cursor))
+      : entries
+    const size = Math.max(1, Math.floor(limit))
+    const items = remaining.slice(0, size)
+    const last = items.at(-1)
+    return {
+      items,
+      next_cursor:
+        remaining.length > items.length && last
+          ? `${last.mentioned_at}|${last.document.id}`
+          : null,
+    }
+  }
+}

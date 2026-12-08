@@ -1,0 +1,816 @@
+import {
+  newDocumentId,
+  type DocumentId,
+  type FolderKey,
+  type SubjectId,
+  type UserId,
+} from '@/lib/models/ids'
+import type {
+  AccessGrant,
+  AccessRelation,
+  DocumentActivity,
+  DocumentSummary,
+  HistoryEvent,
+  Page,
+  UserActivityEntry,
+  UserMentionEntry,
+} from '@/lib/models/types'
+import {
+  drainBlobQueue,
+  pendingBlobProperties,
+  queueBlobReference,
+  queueBlobUpload,
+  type RejectedBlob,
+} from './blobQueue'
+import {
+  hasQueuedCreations,
+  isNetworkError,
+  isUnsyncedDocument,
+  readDocumentMutations,
+  readTrashMutations,
+  removeDocumentMutation,
+  removeTrashMutation,
+  type DocumentMutation,
+} from './offline'
+import { isSessionEndedError, reportSessionEnded } from './sessionEnd'
+import {
+  discardUpdatesRequiring,
+  documentSynced,
+  replayPendingContent,
+  subscribeAccess as subscribeAccessTransport,
+} from './socket'
+import {
+  fromBase64,
+  LocalWorkspaceSocket,
+  type DocumentBatchOperation,
+  type DocumentFilter,
+  type WorkspaceSocket,
+} from './workspaceCache'
+import { RemoteWorkspaceSocket } from './workspaceGraphqlMappers'
+import {
+  applyRelationMutation,
+  enqueueMutation,
+  mergeQueuedMutations,
+  pendingMutationCount,
+  readMutations,
+  removeMutation,
+  updateObjectRelationsCache,
+  type RelationMutation,
+} from './workspaceQueue'
+
+/**
+ * HTTP answers that say "not now" rather than "no": a timeout, too early,
+ * or too many requests.
+ */
+const TRANSIENT_STATUSES = new Set([408, 425, 429])
+
+/**
+ * FR-SYNC-038: the server failed to store a request, or could not take it
+ * now, rather than refusing it: an HTTP server error or transient status,
+ * or a GraphQL error whose `extensions.code` says the server failed
+ * (`INTERNAL`).
+ */
+function isServerFailure(error: unknown): boolean {
+  if (error !== null && typeof error === 'object') {
+    const { status, code } = error as { status?: unknown; code?: unknown }
+    if (typeof status === 'number') {
+      if (status >= 500 || TRANSIENT_STATUSES.has(status)) return true
+    }
+    if (code === 'INTERNAL') return true
+  }
+  return false
+}
+
+/** FR-SYNC-038: a creation the server failed to store is tried again. */
+const CREATION_RETRY_BASE_MS = 2_000
+const CREATION_RETRY_MAX_MS = 60_000
+/** After this many failures in a row the member is told, once. */
+const CREATION_FAILURES_TO_REPORT = 3
+
+export interface WorkspaceClientOptions {
+  isOnline: () => boolean
+  /**
+   * FR-SESSION-020: whether the queued changes may be sent now. They belong
+   * to the device owner and wait until that account is confirmed.
+   */
+  canReplay?: () => boolean
+  onOffline?: () => void
+  onMutationRejected?: (error: unknown) => void
+  /** The server accepted a document that was made on this device. */
+  onDocumentSynced?: (id: DocumentId) => void
+  /** The server did not apply a trash change that was made offline. */
+  onTrashRejected?: (
+    id: DocumentId,
+    action: 'delete' | 'restore',
+    error: unknown,
+  ) => void
+  /**
+   * The server refused one; the local copy cannot be kept. `refusedKeys`
+   * are this tab's updates refused with it (FR-SYNC-038): its own, and the
+   * writes that named it. This is the one place the member is told.
+   */
+  onDocumentRejected?: (
+    id: DocumentId,
+    error: unknown,
+    refusedKeys: readonly string[],
+  ) => void
+  /**
+   * FR-SYNC-038: the server kept failing to store a queued creation, so
+   * every change made on this device waits behind it. Told once per run of
+   * failures; the creation is still tried again.
+   */
+  onCreationsStuck?: (error: unknown) => void
+  /**
+   * The device owner's user id, stamped on queued images and references;
+   * one queued by another account is never sent (FR-IMAGE-034).
+   */
+  deviceOwner?: () => string | null
+  /** Queued images and references the server refused and that were dropped. */
+  onBlobsRejected?: (rejected: RejectedBlob[]) => void
+}
+
+/**
+ * Chooses the remote or local adapter and falls back when a request discovers
+ * the network is gone. Callers never branch on connectivity themselves.
+ */
+export class WorkspaceClient implements WorkspaceSocket {
+  private readonly remote = new RemoteWorkspaceSocket()
+  private readonly local = new LocalWorkspaceSocket()
+  private flushing = false
+  private documentFlush: Promise<boolean> | null = null
+  /** A flush was asked for while one ran: its queue may have grown since. */
+  private documentFlushAgain = false
+  /** The last flush stopped on a failure, not on an empty queue. */
+  private documentFlushStopped = false
+  private creationRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private creationRetryDelay = CREATION_RETRY_BASE_MS
+  /** Server failures in a row of the creation at the head of the queue. */
+  private creationFailures = 0
+  /**
+   * Documents the server took while other creations were still queued: what
+   * was written to them is sent once none is (FR-SYNC-011).
+   */
+  private readonly syncedAwaitingContent: DocumentId[] = []
+
+  constructor(private readonly options: WorkspaceClientOptions) {}
+
+  get kind(): 'remote' | 'local' {
+    return this.options.isOnline() ? 'remote' : 'local'
+  }
+
+  /** Online, and the queued changes' owner is confirmed (FR-SESSION-020). */
+  private canReplay(): boolean {
+    return this.options.isOnline() && (this.options.canReplay?.() ?? true)
+  }
+
+  /**
+   * Authoritative relation snapshots are transport-level, but exposing them
+   * here keeps feature code on the workspace abstraction.
+   */
+  subscribeAccess(
+    handler: (relations: AccessRelation[]) => void,
+  ): () => void {
+    return subscribeAccessTransport(handler)
+  }
+
+  private async call<T>(
+    remote: () => Promise<T>,
+    local: () => Promise<T>,
+  ): Promise<T> {
+    return (await this.callFrom(remote, local)).value
+  }
+
+  /**
+   * As `call`, and whether the server gave the answer. A fallback to the
+   * device's copy reads it after the request failed, and the connection may
+   * be back by the time it answers, so the caller cannot tell from the
+   * connection state alone (FR-ACCESS-011).
+   */
+  private async callFrom<T>(
+    remote: () => Promise<T>,
+    local: () => Promise<T>,
+  ): Promise<{ value: T; fromServer: boolean }> {
+    if (!this.options.isOnline()) {
+      return { value: await local(), fromServer: false }
+    }
+    try {
+      return { value: await remote(), fromServer: true }
+    } catch (error) {
+      if (!isNetworkError(error)) throw error
+      this.options.onOffline?.()
+      return { value: await local(), fromServer: false }
+    }
+  }
+
+  listDocuments(
+    filter: DocumentFilter,
+    before: DocumentId | null,
+    limit: number,
+    trashed = false,
+  ): Promise<Page<DocumentSummary>> {
+    return this.call(
+      () => this.remote.listDocuments(filter, before, limit, trashed),
+      () => this.local.listDocuments(filter, before, limit, trashed),
+    )
+  }
+
+  getDocument(id: DocumentId): Promise<DocumentSummary | null> {
+    return this.call(
+      () => this.remote.getDocument(id),
+      () => this.local.getDocument(id),
+    )
+  }
+
+  /**
+   * FR-ACCESS-011: a document's summary, and whether the server gave it. A
+   * null from the server means missing or unreadable; a null from the
+   * device's copy only means the device knows nothing of it.
+   */
+  lookupDocument(
+    id: DocumentId,
+  ): Promise<{ document: DocumentSummary | null; fromServer: boolean }> {
+    return this.callFrom(
+      () => this.remote.getDocument(id),
+      () => this.local.getDocument(id),
+    ).then(({ value, fromServer }) => ({ document: value, fromServer }))
+  }
+
+  /**
+   * A document whose parent, source, or referrer (a pending blob document's
+   * page, FR-BLOB-019) exists only on this device cannot be made on the
+   * server yet: it joins the queue behind it.
+   */
+  private dependsOnUnsynced(
+    properties: Record<string, unknown>,
+    sourceId?: DocumentId,
+  ): boolean {
+    const parent = properties.parent
+    const referrers = Array.isArray(properties.referrers)
+      ? properties.referrers
+      : []
+    return (
+      (typeof parent === 'string' && isUnsyncedDocument(parent)) ||
+      (sourceId !== undefined && isUnsyncedDocument(sourceId)) ||
+      referrers.some(
+        (referrer) =>
+          typeof referrer === 'string' && isUnsyncedDocument(referrer),
+      )
+    )
+  }
+
+  createDocument(
+    properties: Record<string, unknown>,
+    id: DocumentId = newDocumentId(),
+  ): Promise<DocumentSummary> {
+    const local = () => this.local.createDocument(properties, id)
+    if (this.dependsOnUnsynced(properties)) return local()
+    return this.call(() => this.remote.createDocument(properties, id), local)
+  }
+
+  cloneDocument(
+    sourceId: DocumentId,
+    properties: Record<string, unknown>,
+    id: DocumentId = newDocumentId(),
+  ): Promise<DocumentSummary> {
+    const local = () => this.local.cloneDocument(sourceId, properties, id)
+    if (this.dependsOnUnsynced(properties, sourceId)) return local()
+    return this.call(
+      () => this.remote.cloneDocument(sourceId, properties, id),
+      local,
+    )
+  }
+
+  cloneDocuments(
+    sourceIds: readonly DocumentId[],
+    properties: Record<string, unknown>,
+    ids: readonly DocumentId[] = sourceIds.map(() => newDocumentId()),
+  ): Promise<Array<DocumentSummary | null>> {
+    const local = () => this.local.cloneDocuments(sourceIds, properties, ids)
+    if (
+      this.dependsOnUnsynced(properties) ||
+      sourceIds.some((sourceId) => isUnsyncedDocument(sourceId))
+    ) {
+      return local()
+    }
+    return this.call(
+      () => this.remote.cloneDocuments(sourceIds, properties, ids),
+      local,
+    )
+  }
+
+  applyDocumentBatch(
+    operations: readonly DocumentBatchOperation[],
+  ): Promise<DocumentSummary[]> {
+    const local = () => this.local.applyDocumentBatch(operations)
+    const inBatch = new Set<string>(operations.map((operation) => operation.id))
+    const waitsOnQueue = operations.some((operation) => {
+      const parent = operation.properties.parent
+      return [parent, operation.sourceId].some(
+        (id) =>
+          typeof id === 'string' && !inBatch.has(id) && isUnsyncedDocument(id),
+      )
+    })
+    if (waitsOnQueue) return local()
+    return this.call(() => this.remote.applyDocumentBatch(operations), local)
+  }
+
+  /** Documents made on this device that the server has not been told about. */
+  pendingDocuments(): number {
+    return readDocumentMutations().length + readTrashMutations().length
+  }
+
+  /**
+   * DR-0022: tell the server about the documents made on this device, oldest
+   * first so a parent exists before its children. A creation the server
+   * refuses is dropped and reported; a network failure or an ended session
+   * keeps it and the rest queued.
+   */
+  flushDocumentMutations(): Promise<boolean> {
+    // A second caller waits for the flush under way: what it does next (list
+    // the workspace, send content) must come after the creations too. What
+    // it queued after that flush read the queue is sent by one more.
+    if (this.documentFlush) {
+      this.documentFlushAgain = true
+      return this.documentFlush
+    }
+    if (!this.canReplay()) return Promise.resolve(false)
+    this.documentFlushStopped = false
+    this.documentFlush = this.replayDocumentMutations().finally(() => {
+      this.documentFlush = null
+      if (this.documentFlushAgain) {
+        this.documentFlushAgain = false
+        if (!this.documentFlushStopped && hasQueuedCreations()) {
+          void this.flushDocumentMutations()
+          return
+        }
+      }
+      // FR-SYNC-011: content was held while any creation was queued; with
+      // none left it goes now. A flush cut short keeps holding it.
+      const content = hasQueuedCreations()
+        ? Promise.resolve()
+        : this.releaseHeldContent()
+      // FR-IMAGE-032: queued images follow the documents made before them,
+      // and the content held for them. Not awaited: an upload may be large,
+      // and nothing else waits on it.
+      void content.then(() => this.flushBlobQueue())
+    })
+    return this.documentFlush
+  }
+
+  /** FR-SYNC-011: send the content held while creations were queued. */
+  private releaseHeldContent(): Promise<void> {
+    for (const id of this.syncedAwaitingContent.splice(0)) {
+      this.options.onDocumentSynced?.(id)
+    }
+    return replayPendingContent()
+  }
+
+  /**
+   * FR-IMAGE-030, FR-IMAGE-035: keep an image on this device under a new id
+   * and make its pending blob document for `page` (FR-BLOB-019), through the
+   * document queue (DR-0022) so the server has it before the page change
+   * that shows the block. Rejects, keeping nothing, when the device cannot
+   * store the image or the document is refused.
+   */
+  async queueBlobUpload(
+    file: Blob & { name?: string },
+    page: DocumentId,
+  ): Promise<DocumentId> {
+    const blob = newDocumentId()
+    await queueBlobUpload(file, {
+      blob,
+      page,
+      owner: this.options.deviceOwner?.() ?? null,
+      create: () =>
+        this.createDocument(pendingBlobProperties(file, page), blob),
+    })
+    return blob
+  }
+
+  /** FR-IMAGE-033: send the reference of `blob` by `document` later. */
+  queueBlobReference(blob: DocumentId, document: DocumentId): Promise<void> {
+    return queueBlobReference({
+      blob,
+      document,
+      owner: this.options.deviceOwner?.() ?? null,
+    })
+  }
+
+  /**
+   * FR-IMAGE-032–FR-IMAGE-034: send the queued images and references once
+   * the owner is confirmed and every document made on this device before
+   * them is on the server.
+   */
+  flushBlobQueue(): Promise<void> {
+    if (!this.canReplay() || hasQueuedCreations()) {
+      return Promise.resolve()
+    }
+    return drainBlobQueue({
+      owner: this.options.deviceOwner?.() ?? null,
+      onOffline: () => this.options.onOffline?.(),
+      onRejected: (rejected) => this.options.onBlobsRejected?.(rejected),
+      // After a server error, or another tab's drain: through these checks
+      // again, so nothing goes while offline, signed out, or behind a
+      // queued creation.
+      retry: () => {
+        void this.flushBlobQueue()
+      },
+    })
+  }
+
+  /** FR-SYNC-038: flush the creation queue again after a wait that doubles. */
+  private scheduleCreationRetry(): void {
+    if (this.creationRetryTimer) return
+    const delay = this.creationRetryDelay
+    this.creationRetryDelay = Math.min(delay * 2, CREATION_RETRY_MAX_MS)
+    this.creationRetryTimer = setTimeout(() => {
+      this.creationRetryTimer = null
+      void this.flushDocumentMutations()
+    }, delay)
+  }
+
+  /** Resolves true when the server took at least one queued change. */
+  private async replayDocumentMutations(): Promise<boolean> {
+    let applied = false
+    {
+      // Entries of one bulk operation are replayed as one request.
+      const groups: DocumentMutation[][] = []
+      for (const entry of readDocumentMutations()) {
+        const last = groups.at(-1)
+        if (entry.batch && last?.[0]?.batch === entry.batch) last.push(entry)
+        else groups.push([entry])
+      }
+      for (const group of groups) {
+        const [first] = group
+        if (!first) continue
+        try {
+          if (first.batch) {
+            await this.remote.applyDocumentBatch(
+              group.map((entry) => ({
+                id: entry.id,
+                ...(entry.sourceId ? { sourceId: entry.sourceId } : {}),
+                properties: entry.properties,
+                ...(entry.update ? { update: fromBase64(entry.update) } : {}),
+              })),
+            )
+          } else if (first.kind === 'clone' && first.sourceId) {
+            await this.remote.cloneDocument(
+              first.sourceId,
+              first.properties,
+              first.id,
+            )
+          } else {
+            await this.remote.createDocument(first.properties, first.id)
+          }
+        } catch (error) {
+          if (isNetworkError(error)) {
+            this.documentFlushStopped = true
+            this.options.onOffline?.()
+            return applied
+          }
+          // FR-SESSION-011: an ended session refuses every entry. Keep this
+          // one and the rest until the member signs in again.
+          if (isSessionEndedError(error)) {
+            this.documentFlushStopped = true
+            reportSessionEnded()
+            return applied
+          }
+          // FR-SYNC-038: the server could not store it, which says nothing
+          // about the creation. Kept, with the rest, and tried again later.
+          if (isServerFailure(error)) {
+            this.documentFlushStopped = true
+            this.creationFailures += 1
+            // Everything made on this device waits behind it: say so once.
+            if (this.creationFailures === CREATION_FAILURES_TO_REPORT) {
+              this.options.onCreationsStuck?.(error)
+            }
+            this.scheduleCreationRetry()
+            return applied
+          }
+          this.creationFailures = 0
+          const message = error instanceof Error ? error.message : String(error)
+          // FR-SYNC-038: what this device wrote naming a refused document is
+          // refused with it. Discarded while the creation is still queued,
+          // so nothing holding it back (FR-SYNC-011) lets it go first.
+          const refusedKeys = new Map<DocumentId, string[]>()
+          for (const entry of group) {
+            try {
+              refusedKeys.set(
+                entry.id,
+                await discardUpdatesRequiring(entry.id, message),
+              )
+            } catch {
+              // Offline storage failed: the records stay, and the server
+              // decides on them.
+            }
+          }
+          for (const entry of group) {
+            removeDocumentMutation(entry.id)
+            this.options.onDocumentRejected?.(
+              entry.id,
+              error,
+              refusedKeys.get(entry.id) ?? [],
+            )
+          }
+          continue
+        }
+        for (const entry of group) {
+          removeDocumentMutation(entry.id)
+          documentSynced(entry.id)
+          // Its content waits for the rest of the queue (FR-SYNC-011).
+          this.syncedAwaitingContent.push(entry.id)
+        }
+        this.creationRetryDelay = CREATION_RETRY_BASE_MS
+        this.creationFailures = 0
+        applied = true
+      }
+      // Trash changes made offline, in order, once every document exists.
+      for (const entry of readTrashMutations()) {
+        try {
+          if (entry.action === 'delete') {
+            await this.remote.deleteDocument(entry.id)
+          } else {
+            await this.remote.restoreDocument(entry.id)
+          }
+        } catch (error) {
+          if (isNetworkError(error)) {
+            this.options.onOffline?.()
+            return applied
+          }
+          if (isSessionEndedError(error)) {
+            reportSessionEnded()
+            return applied
+          }
+          // Already in that state, gone, or no longer permitted: either way
+          // the server has the final say and the queue must move on.
+          removeTrashMutation(entry)
+          this.options.onTrashRejected?.(entry.id, entry.action, error)
+          continue
+        }
+        removeTrashMutation(entry)
+        applied = true
+      }
+    }
+    return applied
+  }
+
+  updateDocumentProperties(
+    id: DocumentId,
+    properties: Record<string, unknown>,
+  ): Promise<DocumentSummary> {
+    return this.call(
+      () => this.remote.updateDocumentProperties(id, properties),
+      () => this.local.updateDocumentProperties(),
+    )
+  }
+
+  deleteDocument(id: DocumentId): Promise<void> {
+    return this.call(
+      () => this.remote.deleteDocument(id),
+      () => this.local.deleteDocument(id),
+    )
+  }
+
+  restoreDocument(id: DocumentId): Promise<DocumentSummary> {
+    return this.call(
+      () => this.remote.restoreDocument(id),
+      () => this.local.restoreDocument(id),
+    )
+  }
+
+  documentActivity(id: DocumentId): Promise<DocumentActivity> {
+    return this.call(
+      () => this.remote.documentActivity(id),
+      () => this.local.documentActivity(id),
+    )
+  }
+
+  documentEvents(
+    id: DocumentId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<HistoryEvent>> {
+    return this.call(
+      () => this.remote.documentEvents(id, before, limit),
+      () => this.local.documentEvents(id, before, limit),
+    )
+  }
+
+  async relations(): Promise<AccessRelation[]> {
+    const relations = await this.call(
+      () => this.remote.relations(),
+      () => this.local.relations(),
+    )
+    // Pending offline grants/revokes stay visible until the server accepts
+    // them and pushes an authoritative snapshot.
+    return mergeQueuedMutations(relations)
+  }
+
+  async objectRelations(
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<AccessRelation[]> {
+    const relations = await this.call(
+      () => this.remote.objectRelations(objectType, objectId),
+      () => this.local.objectRelations(objectType, objectId),
+    )
+    return readMutations()
+      .filter(
+        (entry) =>
+          entry.mutation.object_type === objectType &&
+          entry.mutation.object_id === objectId,
+      )
+      .reduce(
+        (current, entry) => applyRelationMutation(current, entry.mutation),
+        relations,
+      )
+  }
+
+  async folderRelations(keys: FolderKey[]): Promise<AccessRelation[]> {
+    const relations = await this.call(
+      () => this.remote.folderRelations(keys),
+      () => this.local.folderRelations(keys),
+    )
+    return readMutations()
+      .filter(
+        (entry) =>
+          entry.mutation.object_type === 'folder' &&
+          keys.some((key) => key === entry.mutation.object_id),
+      )
+      .reduce(
+        (current, entry) => applyRelationMutation(current, entry.mutation),
+        relations,
+      )
+  }
+
+  async setRelation(
+    subjectId: SubjectId,
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+    relation: AccessGrant,
+  ): Promise<void> {
+    await this.enqueueOrSend({
+      kind: 'set_relation',
+      subject_id: subjectId,
+      object_type: objectType,
+      object_id: objectId,
+      relation,
+    })
+  }
+
+  async deleteRelation(
+    subjectId: SubjectId,
+    objectType: 'document' | 'folder',
+    objectId: DocumentId | FolderKey,
+  ): Promise<void> {
+    await this.enqueueOrSend({
+      kind: 'delete_relation',
+      subject_id: subjectId,
+      object_type: objectType,
+      object_id: objectId,
+    })
+  }
+
+  async applyRelationChanges(changes: RelationMutation[]): Promise<void> {
+    if (changes.length === 0) return
+    const queueLocally = () => {
+      for (const change of changes) {
+        enqueueMutation(change)
+        updateObjectRelationsCache(change)
+      }
+    }
+    if (!this.options.isOnline()) {
+      queueLocally()
+      return
+    }
+    try {
+      await this.remote.applyRelationChanges(changes)
+      for (const change of changes) updateObjectRelationsCache(change)
+    } catch (error) {
+      // FR-REL-034, FR-SESSION-011: a refusal because the session ended is
+      // not the server's verdict on the edits; queue them for the next
+      // sign-in.
+      if (isSessionEndedError(error)) {
+        queueLocally()
+        reportSessionEnded()
+        return
+      }
+      if (!isNetworkError(error)) throw error
+      this.options.onOffline?.()
+      queueLocally()
+    }
+  }
+
+  pendingMutations(): number {
+    return pendingMutationCount()
+  }
+
+  /** Replay queued relation edits in order; the server validates each one. */
+  async flushMutations(): Promise<void> {
+    if (this.flushing || !this.canReplay()) return
+    this.flushing = true
+    try {
+      for (const entry of readMutations()) {
+        try {
+          await this.applyRemoteMutation(entry.mutation)
+          removeMutation(entry.id)
+        } catch (error) {
+          if (isNetworkError(error)) {
+            this.options.onOffline?.()
+            return
+          }
+          // FR-SESSION-011: keep the queue until the member signs in again.
+          if (isSessionEndedError(error)) {
+            reportSessionEnded()
+            return
+          }
+          // The server rejected this edit (for example the user lost admin
+          // rights). Drop it and let the caller refresh authoritative state.
+          removeMutation(entry.id)
+          this.options.onMutationRejected?.(error)
+        }
+      }
+    } finally {
+      this.flushing = false
+    }
+  }
+
+  private async enqueueOrSend(mutation: RelationMutation): Promise<void> {
+    const entry = enqueueMutation(mutation)
+    updateObjectRelationsCache(mutation)
+    if (!this.options.isOnline()) return
+    try {
+      await this.applyRemoteMutation(mutation)
+      removeMutation(entry.id)
+    } catch (error) {
+      if (isNetworkError(error)) {
+        this.options.onOffline?.()
+        return
+      }
+      // FR-REL-034, FR-SESSION-011: the edit stays queued for the next
+      // sign-in.
+      if (isSessionEndedError(error)) {
+        reportSessionEnded()
+        return
+      }
+      removeMutation(entry.id)
+      this.options.onMutationRejected?.(error)
+      throw error
+    }
+  }
+
+  private applyRemoteMutation(mutation: RelationMutation): Promise<void> {
+    switch (mutation.kind) {
+      case 'set_relation':
+        return this.remote.setRelation(
+          mutation.subject_id,
+          mutation.object_type,
+          mutation.object_id,
+          mutation.relation,
+        )
+      case 'delete_relation':
+        return this.remote.deleteRelation(
+          mutation.subject_id,
+          mutation.object_type,
+          mutation.object_id,
+        )
+    }
+  }
+
+  userActivity(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserActivityEntry>> {
+    return this.call(
+      () => this.remote.userActivity(userId, before, limit),
+      () => this.local.userActivity(userId, before, limit),
+    )
+  }
+
+  userDocuments(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<DocumentSummary>> {
+    return this.call(
+      () => this.remote.userDocuments(userId, before, limit),
+      () => this.local.userDocuments(userId, before, limit),
+    )
+  }
+
+  /**
+   * FR-PROFILE-005, FR-PROFILE-006: the server's list while online; the
+   * device's when offline or the request finds the network gone.
+   */
+  userMentions(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserMentionEntry>> {
+    return this.call(
+      () => this.remote.userMentions(userId, before, limit),
+      () => this.local.userMentions(userId, before, limit),
+    )
+  }
+}
