@@ -17,7 +17,7 @@ Implemented by: `UserProfile.svelte`, `AccountSettings.svelte`,
 `web/src/lib/app/workspace/members.svelte.ts`, `auth.svelte.ts`, and `App.svelte`; the
 tagged list by `userMentions` in `web/src/lib/api/workspaceSocket.ts` (the
 server's `userMentions` online, the device's `mentions` store in `offline.ts`
-offline) and `user_mentions` in `src/controller/workspace.rs` (DR-0061).
+offline) and `user_mentions` in `src/services/workspace.rs` (DR-0061).
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-MEMBER-001` lets a user update their own profile),

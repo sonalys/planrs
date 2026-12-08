@@ -10,11 +10,11 @@ flow, how a provider identity finds or creates its account, how the
 provider's groups set the account's workspace role, and how the sign-in screen
 offers or starts single sign-on.
 
-Implemented by: `src/oidc.rs` (configuration, provider client, group-to-role
+Implemented by: `src/services/oidc.rs` (configuration, provider client, group-to-role
 rules), `src/controller/oidc.rs` (endpoints, accounts, role sync),
-`src/ports/repository.rs` and the PostgreSQL and in-memory user repositories
+`src/ports/repository.rs` (`src/ports/repository/accounts.rs`) and the PostgreSQL (`src/adapters/postgres/users.rs`) and in-memory (`src/adapters/memory/accounts.rs`) user repositories
 (identity links), `migrations/202612020001_user_identities.sql`,
-`web/src/lib/app/sso.ts`, `web/src/lib/app/auth.svelte.ts`,
+`web/src/lib/app/core/sso.ts`, `web/src/lib/app/core/auth.svelte.ts`,
 `web/src/lib/app/boot.ts`, and
 `web/src/lib/components/auth/SignInScreen.svelte`.
 
@@ -259,7 +259,7 @@ built this way is recorded in DR-0038.
 ## Acceptance criteria
 
 - `FR-OIDC-002`, `FR-OIDC-031`–`FR-OIDC-033`, `FR-OIDC-021` (username
-  rule) — unit tests in `src/oidc.rs` parse every variable, refuse invalid
+  rule) — unit tests in `src/services/oidc/tests.rs` (`src/services/oidc.rs`) parse every variable, refuse invalid
   values, translate groups through the role map, order candidate roles, and
   make usernames fit the rule.
 - `FR-OIDC-001`, `FR-OIDC-003`, `FR-OIDC-004`, `FR-OIDC-010`–`FR-OIDC-018`,
@@ -270,7 +270,7 @@ built this way is recorded in DR-0038.
   accounts, forged or stale `state`, a wrong `nonce`, a wrong signature,
   provider errors, an unreachable provider, userinfo claims, group sync with
   created roles, the last administrator, and ended connections.
-- `NFR-OIDC-002` — `src/oidc.rs` keeps the secret out of `Debug`;
+- `NFR-OIDC-002` — `src/services/oidc.rs` keeps the secret out of `Debug`;
   `src/telemetry.rs` redacts secret query parameters in request traces.
 - `FR-OIDC-060`–`FR-OIDC-062` — `src/controller/oidc_tests.rs` refuses
   password sign-in, setup, and invitation acceptance, reports the methods,
@@ -280,11 +280,11 @@ built this way is recorded in DR-0038.
   single sign-on action on the sign-in and setup screens.
 - `FR-OIDC-050`–`FR-OIDC-052` — `src/controller/oidc_tests.rs` signs in with
   and without name and picture claims and reads them back through `me`, the
-  directory, and the user list; `src/oidc.rs` unit tests bound names and
+  directory, and the user list; `src/services/oidc/tests.rs` unit tests bound names and
   refuse non-HTTP picture URLs.
-- `FR-OIDC-020`, `FR-OIDC-025` (storage) — `tests/postgres_repository.rs`
+- `FR-OIDC-020`, `FR-OIDC-025` (storage) — `tests/postgres_repository.rs` (`tests/postgres_repository/accounts_sessions.rs`)
   links identities in PostgreSQL when `PLANRS_TEST_DATABASE_URL` is set.
-- `FR-OIDC-040`–`FR-OIDC-044` — `web/src/lib/app/sso.test.ts` decides when
+- `FR-OIDC-040`–`FR-OIDC-044` — `web/src/lib/app/core/sso.test.ts` decides when
   the sign-in screen redirects, which message an error code shows, and
   which methods it remembers;
   `web/src/lib/components/auth/AuthScreens.test.ts` renders the single

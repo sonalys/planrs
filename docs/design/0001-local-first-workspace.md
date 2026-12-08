@@ -1,6 +1,6 @@
 # DR-0001: Shared Rust core compiled natively and to WebAssembly
 
-Status: accepted (2026-11-28)
+Status: accepted (2026-11-28); amended by [DR-0081](0081-workspace-crate-boundaries-and-wasm-facade.md) (2026-12-08): shared CRDT core moves to `crates/planrs-crdt`, browser WASM bindings (`WorkspaceCore` and FFI adapters) move to `crates/planrs-wasm`, and the root `planrs` crate is native server-only
 
 ## Context
 

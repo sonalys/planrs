@@ -246,10 +246,11 @@ logging but does not try to reach a collector.
 - **Authorization** — the shared ReBAC engine in `crates/planrs-auth` resolves
   relationship grants for the server and the browser. The generic engine lives
   in `crates/authz`.
-- **Unified WASM core** — `src/workspace_core.rs` composes Yrs, the GlueSQL
-  portable projection, the ReBAC model, and the local Juniper schema. The
-  browser persists one binary snapshot (SQL projection + CRDT states + access
-  state) in IndexedDB.
+- **Unified WASM core** — `crates/planrs-wasm/src/workspace_core.rs` (built
+  over `crates/planrs-crdt`, `crates/planrs-local-graphql`, and
+  `crates/planrs-auth`) composes Yrs, the GlueSQL portable projection, the
+  ReBAC model, and the local Juniper schema. The browser persists one binary
+  snapshot (SQL projection + CRDT states + access state) in IndexedDB.
 - **Web client** — `web/` is a Vite + Svelte 5 + TypeScript workspace. It opens
   one multiplexed WebSocket, caches documents in IndexedDB, and keeps editing
   offline through the WASM core. In production a service worker precaches the
@@ -316,9 +317,10 @@ Rebuild the WASM package after changing Rust code:
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo build --target wasm32-unknown-unknown --lib --profile wasm-release
-wasm-bindgen --target web --remove-name-section --remove-producers-section \
-  target/wasm32-unknown-unknown/wasm-release/planrs.wasm --out-dir web/src/wasm
+cargo build -p planrs-wasm --target wasm32-unknown-unknown --lib --profile wasm-release
+wasm-bindgen --target web --typescript --out-name planrs \
+  --remove-name-section --remove-producers-section \
+  target/wasm32-unknown-unknown/wasm-release/planrs_wasm.wasm --out-dir web/src/wasm
 ```
 
 From `web/`, `bun run build:wasm` performs both steps through
@@ -338,9 +340,9 @@ requirement registry and gap register, and
 
 The test suites remain the executable record of current behavior:
 
-- [Rust server tests](src/controller/tests.rs) — login, users, GraphQL,
+- [Rust server tests](src/controller/tests.rs) (`src/controller/tests/`) — login, users, GraphQL,
   ReBAC enforcement, trash, document mutations, and the WebSocket protocol.
-- [Repository tests](src/adapters/memory.rs) — update snapshots, property
+- [Repository tests](src/adapters/memory/tests.rs) and [PostgreSQL integration tests](tests/postgres_repository.rs) (`tests/postgres_repository/`) — update snapshots, property
   projection and filters, trash/purge, and update-log compaction.
 - [CRDT tests](crates/planrs-crdt/tests/conflicts.rs) and [unit tests](crates/planrs-crdt/src/lib.rs) —
   concurrent merge behavior, section types, references, and structural rules.

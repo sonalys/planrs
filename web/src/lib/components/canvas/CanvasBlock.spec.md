@@ -1198,7 +1198,7 @@ style panel for the selection, and zoom controls in a corner.
   entries in the removal's one step, an undo puts them back as they were
   (labels, ticks, indents, order), a redo removes them again; the undo of a
   duplicate takes the copy's entries (`removeObjectChecklists` and
-  `addObjectBlocks` in `canvas.svelte.ts`). In `src/crdt.rs`,
+  `addObjectBlocks` in `canvas.svelte.ts`). In `crates/planrs-crdt/src/tests/blocks.rs`,
   `a_canvas_checklist_holds_entries_and_is_no_page_block` removes them with
   the canvas block's tree; with another person's change at the same time,
   `an_entry_added_to_a_removed_canvas_checklist_surfaces_until_undo` shows
@@ -1228,11 +1228,11 @@ style panel for the selection, and zoom controls in a corner.
   (`linkedChecklistPage` in `blockChecklists.svelte.ts`);
   `CanvasChecklistEmbed.svelte` keeps the owner's page open while the
   object is shown and draws it read only.
-- `FR-CANVAS-205` — in `src/crdt.rs`,
+- `FR-CANVAS-205` — in `crates/planrs-crdt/src/tests/blocks.rs`,
   `two_first_entries_of_a_canvas_checklist_show_one_checklist`, and
   `checklistEntryBlocks.test.ts` ("a canvas checklist object") through the
   app's writers: two devices that each add the checklist block with their
-  first entry show one checklist holding both entries. In `src/crdt.rs`,
+  first entry show one checklist holding both entries. In `crates/planrs-crdt/src/tests/blocks.rs`,
   `a_first_entry_into_a_removed_canvas_surfaces_as_a_page_checklist`: a
   first entry written while another device removes the canvas shows its
   checklist at the top of the page, the same on both.

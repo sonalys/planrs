@@ -12,13 +12,13 @@ Implemented by: `src/controller/websocket.protocol` (the layout),
 `scripts/wire-codegen.mjs` (generates `src/controller/ws_messages.rs`,
 `web/src/lib/api/wire.ts`, `web/src/test/wireCodec.ts`),
 `src/controller/ws_codec.rs` and `web/src/lib/api/wireRuntime.ts` (field
-primitives), `src/controller/ws_protocol.rs`, `src/controller/ws_session.rs`,
+primitives), `src/controller/ws_protocol.rs`, `src/controller/ws_session.rs` (`src/controller/ws_session/{subscribe,writes}.rs`),
 `src/controller/events.rs`, `src/controller/awareness.rs`,
-`web/src/lib/api/socket.ts`, `web/src/lib/api/chunks.ts`; batched
+`web/src/lib/api/socket.ts` (`web/src/lib/api/{socketTransport,socketReplay}.ts`), `web/src/lib/api/chunks.ts`; batched
 subscriptions (DR-0053): `src/controller/access.rs`,
-`src/ports/repository.rs`, `src/adapters/postgres.rs`,
-`src/adapters/document_cache.rs`, `web/src/lib/app/blockChecklists.svelte.ts`,
-`web/src/lib/app/offline.svelte.ts`. Related specs:
+`src/ports/repository.rs` (`src/ports/repository/documents.rs`), `src/adapters/postgres.rs` (`src/adapters/postgres/documents.rs`),
+`src/adapters/document_cache.rs`, `web/src/lib/app/page/blockChecklists.svelte.ts`,
+`web/src/lib/app/core/offline.svelte.ts`. Related specs:
 [`product.spec.md`](../../docs/specs/product.spec.md) (`FR-COLLAB`,
 `FR-SYNC`), [`awareness.spec.md`](../../web/src/lib/collab/awareness.spec.md)
 (`FR-PRESENCE`), [`session.spec.md`](../../web/src/lib/app/core/session.spec.md)
@@ -228,13 +228,13 @@ then the chunk's bytes.
 - `FR-WS-015` — `subscriptions_in_one_frame_are_answered_together`,
   `a_document_that_does_not_decode_fails_alone_in_a_frame_of_subscriptions`,
   and `a_frame_of_more_subscriptions_than_a_batch_is_answered_a_batch_at_a_time`
-  in `src/controller/tests.rs`; `a_document_that_does_not_decode_fails_alone_in_a_batch`
-  in `src/adapters/document_cache.rs`; the undecodable row of
-  `summaries_and_documents_are_read_as_a_batch` in `tests/postgres_repository.rs`.
-- `NFR-WS-004` — `web/src/lib/app/offline.svelte.test.ts` (`FR-SYNC-042`), and the
+  in `src/controller/tests.rs` (`src/controller/tests/websocket_framing.rs`); `a_document_that_does_not_decode_fails_alone_in_a_batch`
+  in `src/adapters/document_cache/tests.rs`; the undecodable row of
+  `summaries_and_documents_are_read_as_a_batch` in `tests/postgres_repository.rs` (`tests/postgres_repository/documents_cache.rs`).
+- `NFR-WS-004` — `web/src/lib/app/core/offline.svelte.test.ts` (`FR-SYNC-042`), and the
   "messages sent together" suite above; verified in the running app on a page
   with a 300-entry checklist and a 200-row table (DR-0053 has the numbers).
 - `NFR-WS-005` — `a_frame_of_subscriptions_reads_storage_a_fixed_number_of_times`
-  in `src/controller/tests.rs`; `load_many` in the unit tests of
-  `src/adapters/document_cache.rs`; the batch reads in
-  `tests/postgres_repository.rs` (PostgreSQL only).
+  in `src/controller/tests.rs` (`src/controller/tests/websocket_framing.rs`); `load_many` in the unit tests of
+  `src/adapters/document_cache/tests.rs`; the batch reads in
+  `tests/postgres_repository.rs` (`tests/postgres_repository/documents_cache.rs`, PostgreSQL only).

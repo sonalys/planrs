@@ -1,6 +1,6 @@
 # DR-0080: Shared build caches, content-addressed check cache, and FIFO agent merge queue
 
-Status: accepted (2026-12-08)
+Status: accepted (2026-12-08); amended by [DR-0081](0081-workspace-crate-boundaries-and-wasm-facade.md) (2026-12-08): WASM cache and affected-check inputs use explicit lockstep WASM crate lists instead of `src/` server blocklists
 
 ## Context
 

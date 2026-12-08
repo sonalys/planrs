@@ -413,11 +413,19 @@ worktree, delete the merged branch, then run
 
 ## Repository notes
 
-- Rust workspace: server, `crates/authz` (generic ReBAC), `crates/planrs-auth`
-  (planrs access model), `crates/planrs-local-graphql` (offline schema), and the
-  WASM core.
-- Web: Vite + Svelte 5 + TypeScript under `web/`. Use `@/` for cross-directory
-  imports and relative imports within a directory.
+- Rust workspace: native server (`src/`: `controller/`, `services/`, `ports/`,
+  `adapters/`), `crates/authz` (generic ReBAC), `crates/planrs-auth` (planrs
+  access model), `crates/planrs-api` (shared GraphQL/workspace contracts),
+  `crates/planrs-crdt` (shared Yrs CRDT core), `crates/planrs-richtext`
+  (rich-text and expression formats), `crates/planrs-automation` (typed
+  automation DSL and Rhai runtime), `crates/planrs-local-graphql` (offline
+  GlueSQL/GraphQL schema), `crates/planrs-wasm` (browser WebAssembly facade),
+  `crates/planrs-net` (public-address SSRF guard), `crates/planrs-link-preview`
+  (server link unfurling), and `crates/planrs-plugins` (server Wasmtime plugin
+  host).
+- Web: Vite + Svelte 5 + TypeScript under `web/` (domain layout and DR-0028
+  boundaries enforced by `web/src/lib/architecture.test.ts`; DR-0083). Use `@/`
+  for cross-directory imports and relative imports within a directory.
 - Behavior changes usually need both server and local/WASM parity. Check the
   owning spec's compatibility requirements before changing one side.
 - Agent LSP tooling: `bash scripts/setup-agent-lsp.sh` installs it under the

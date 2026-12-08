@@ -1,6 +1,6 @@
 # DR-0028: The app is domain modules with module-level state, and `App.svelte` is the shell
 
-Status: accepted (2026-12-01)
+Status: accepted (2026-12-01); amended by [DR-0083](0083-frontend-domain-layout-and-boundaries.md) (2026-12-08): `web/src/lib/{app,models}/` are organized into domain subdirectories, `localStorage` helpers split into `web/src/lib/storage/`, `app/core/` lifecycle decouples foundational modules from feature domains, and Option A boundaries are enforced by `web/src/lib/architecture.test.ts`
 
 ## Context
 

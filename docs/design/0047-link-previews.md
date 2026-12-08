@@ -1,6 +1,6 @@
 # DR-0047: Link previews made once by the pasting member and kept in the document
 
-Status: accepted (2026-12-02)
+Status: accepted (2026-12-02); amended by [DR-0081](0081-workspace-crate-boundaries-and-wasm-facade.md) (2026-12-08): `is_public_address` moves to `crates/planrs-net` (re-exported by `crates/planrs-link-preview`)
 
 ## Context
 

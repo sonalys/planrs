@@ -761,7 +761,7 @@ block's text and labels as `FR-SECTION-124` says.
 - `FR-SECTION-007` — `PageSections.selection.browser.test.ts` copies a range
   across a widget and verifies that its reference target stays in the HTML.
 - `FR-SECTION-008` — `PageSections.test.ts` asserts the page renders no
-  arrangement entry point; `crdtConflict.test.ts` and `tests/crdt_conflicts.rs`
+  arrangement entry point; `crdtConflict.test.ts` and `crates/planrs-crdt/tests/conflicts.rs`
   assert block order is array order and concurrent block edits converge.
 - `FR-SECTION-010` — `PageSections.test.ts` focuses the trailing caret and
   presses Backspace, asserting the block handler runs; the live app removes the
@@ -1141,7 +1141,7 @@ block's text and labels as `FR-SECTION-124` says.
   saves, removes, and inserts after a remote insert the shown list has not
   picked up, and drags two blocks in one transaction.
   `a_block_two_people_changed_or_moved_at_once_is_shown_once` in
-  `src/crdt.rs` holds the shared core to the same rules.
+  `crates/planrs-crdt/src/tests/blocks.rs` holds the shared core to the same rules.
 - `FR-SECTION-111` — `PageSections.selection.browser.test.ts` presses
   ArrowLeft on a canvas that is the page's first block and from the caret
   after it and expects the canvas to keep the focus, then ArrowUp and expects
@@ -1449,7 +1449,7 @@ block's text and labels as `FR-SECTION-124` says.
   DR-0068 package 5 step 5d-2).
 - `FR-SECTION-122`, `FR-SECTION-124` (proposed, DR-0068) — tests to come
   with the record's packages 8 and 9: `pageBlocks.test.ts` and
-  `src/crdt.rs` (a text block added through the core writes its `section`
+  `crates/planrs-crdt/src/blocks.rs` (a text block added through the core writes its `section`
   in the same update, and no record holds `value` or `level`, package 8);
   `sectionContent.test.ts`, `viewPreviews.test.ts`, `PageToc.test.ts`, and
   `references.svelte.test.ts` (a view, its preview, the contents panel, and

@@ -1,6 +1,6 @@
 # DR-0032: The workspace snapshot is postcard behind a magic prefix
 
-Status: accepted (2026-12-01)
+Status: accepted (2026-12-01); amended by [DR-0081](0081-workspace-crate-boundaries-and-wasm-facade.md) (2026-12-08): `WorkspaceCore` moves from `src/workspace_core.rs` to `crates/planrs-wasm/src/workspace_core.rs` (snapshot format and version checks unchanged)
 
 ## Context
 

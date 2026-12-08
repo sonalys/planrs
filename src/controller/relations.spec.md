@@ -7,8 +7,8 @@ Registry: [`docs/specs/README.md`](../../docs/specs/README.md).
 Scope: the server-side relation GraphQL API used by sharing and the
 authenticated member directory, including authorization and validation.
 
-Implemented by: `src/controller/graphql.rs`, `src/controller/workspace.rs`, `src/ports/repository.rs`, and the
-Postgres/In-memory access repositories.
+Implemented by: `src/controller/graphql.rs`, `src/services/workspace.rs`, `src/ports/repository.rs` (`src/ports/repository/access.rs`), and the
+Postgres (`src/adapters/postgres/access.rs`) and in-memory (`src/adapters/memory/access.rs`) access repositories.
 
 Related specs: [ShareDialog.spec.md](../../web/src/lib/components/auth/ShareDialog.spec.md)
 (client flow), [workspaceSocket.spec.md](../../web/src/lib/api/workspaceSocket.spec.md)
@@ -98,11 +98,11 @@ Related specs: [ShareDialog.spec.md](../../web/src/lib/components/auth/ShareDial
 
 ## Acceptance criteria
 
-- `src/controller/tests.rs` covers folder-chain authorization, malformed
+- `src/controller/tests.rs` (`src/controller/tests/graphql_relations.rs`) covers folder-chain authorization, malformed
   keys, batched relation changes, owner protection, public link grant
   validation, and GraphQL relation queries.
-- `src/adapters/postgres.rs` implements the single-query folder-chain read.
-- `crates/planrs-local-graphql/src/lib.rs` mirrors `folderRelations` for the
+- `src/adapters/postgres/access.rs` (`src/adapters/postgres.rs`) implements the single-query folder-chain read.
+- `crates/planrs-local-graphql/src/{lib,schema,tests}.rs` mirrors `folderRelations` for the
   offline transport.
 
 ## Out of scope
