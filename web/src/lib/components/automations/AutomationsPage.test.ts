@@ -832,7 +832,9 @@ describe('AutomationsPage', () => {
         kind: 'list',
         block: tableId,
         in_page: true,
-        fields: { [amountKey]: { name: colAmount, type: 'integer', typed: true } },
+        fields: {
+          [amountKey]: { name: colAmount, type: 'integer', typed: true },
+        },
         source: {
           kind: 'table',
           label: 'Table: Budget',
@@ -848,7 +850,11 @@ describe('AutomationsPage', () => {
         source: { kind: 'property', label: 'Total' },
       },
     }
-    const labels = { [tableVar]: 'Table: Budget', [amountKey]: 'Amount', [totalVar]: 'Total' }
+    const labels = {
+      [tableVar]: 'Table: Budget',
+      [amountKey]: 'Amount',
+      [totalVar]: 'Total',
+    }
     const tableRule = {
       name: 'Sum budget',
       enabled: true,
@@ -883,8 +889,15 @@ describe('AutomationsPage', () => {
     })
     const item = screen.getByRole('listitem')
     expect(item).toHaveTextContent('Sum budget')
-    expect(item).toHaveTextContent('Runs offline · watches Table: Budget › Amount · writes Total')
+    expect(item).toHaveTextContent(
+      'Runs offline · watches Table: Budget › Amount · writes Total',
+    )
     expect(item.textContent).not.toContain(colAmount)
     expect(item.textContent).not.toContain('v_col_')
+    // FR-AUTO-249: shape-2 flow automations always offer Edit/View with no dev-only preview toggle.
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument()
+    expect(
+      screen.queryByText(/New automations use the visual flow editor/i),
+    ).toBeNull()
   })
 })

@@ -22,7 +22,6 @@ import {
   draftReport,
   handleType,
   hasRules,
-  newAutomationDraft,
   parseAutomations,
   type SchedulePreview,
   type ScheduleTrigger,
@@ -386,18 +385,12 @@ export function showAutomations(route: AutomationsRoute | null): void {
     void loadServerStatus()
   }
   pruneUnsaved(pageId)
-  if (route.view === 'new' && canEditAutomations() && rulesEditorOn()) {
+  // FR-AUTO-249: new automations always open in the visual flow editor in all builds.
+  if (route.view === 'new' && canEditAutomations()) {
     if (automationsState.rules && automationsState.creating) return
     automationsState.draft = null
     automationsState.rules =
       unsavedRules.get(rulesKey(pageId, true, '')) ?? newRulesDraft(uuidv7())
-    automationsState.creating = true
-    return
-  }
-  if (route.view === 'new' && canEditAutomations()) {
-    if (automationsState.draft && automationsState.creating) return
-    const kept = unsaved.get(`${pageId ?? ''}:new`) ?? null
-    automationsState.draft = newAutomationDraft(kept?.id ?? uuidv7())
     automationsState.creating = true
     return
   }
@@ -514,49 +507,6 @@ export function saveDraft(draft: AutomationDraft): boolean {
     void loadServerStatus()
   }
   return saved
-}
-
-/**
- * DR-0074 package P3: the rules editor, a developer's preview until the
- * flip (P4). It is offered in development builds only, and holds new
- * automations while its switch, kept on this device, is on.
- */
-const RULES_EDITOR_KEY = 'planrs.rulesEditor'
-
-class RulesEditorSwitch {
-  on = $state(readRulesEditorSwitch())
-}
-
-function readRulesEditorSwitch(): boolean {
-  if (!import.meta.env.DEV || typeof localStorage === 'undefined') return false
-  try {
-    return localStorage.getItem(RULES_EDITOR_KEY) === 'on'
-  } catch {
-    return false
-  }
-}
-
-const rulesEditorSwitch = new RulesEditorSwitch()
-
-/** Whether the rules editor's switch is offered: development builds only. */
-export function rulesEditorOffered(): boolean {
-  return import.meta.env.DEV
-}
-
-/** Whether new automations open in the rules editor. */
-export function rulesEditorOn(): boolean {
-  return rulesEditorOffered() && rulesEditorSwitch.on
-}
-
-export function setRulesEditor(on: boolean): void {
-  if (!rulesEditorOffered()) return
-  rulesEditorSwitch.on = on
-  try {
-    if (on) localStorage.setItem(RULES_EDITOR_KEY, 'on')
-    else localStorage.removeItem(RULES_EDITOR_KEY)
-  } catch {
-    // Kept for this session only.
-  }
 }
 
 /**
