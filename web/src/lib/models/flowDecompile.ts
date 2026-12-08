@@ -28,6 +28,7 @@ import {
   type FlowGraph,
   type FlowNode,
   type ForEachNode,
+  findLoopStartNode,
   findVariableByAttrs,
   isItemTarget,
   type LogicGateNode,
@@ -36,6 +37,7 @@ import {
   makeEdgeId,
   type ObjectTransformField,
   type RuleTarget,
+  resolveMapListOutputType,
   resolveTransformOutputType,
   type SlotValue,
   type StringOp,
@@ -2107,7 +2109,23 @@ export function hydrateFlowGraph(
             }
           })
         }
+        const startId = allocId()
+        nodes[startId] = {
+          id: startId,
+          category: 'for_each',
+          pos: { x: 0, y: 0 },
+          parentLoopId: aId,
+          kind: 'loop_start',
+        }
         flattenLoopBody(action.actions, true)
+        const endId = allocId()
+        nodes[endId] = {
+          id: endId,
+          category: 'for_each',
+          pos: { x: 0, y: 0 },
+          parentLoopId: aId,
+          kind: 'loop_end',
+        }
         const loopNode: ForEachNode = {
           id: aId,
           category: 'for_each',
@@ -2118,8 +2136,20 @@ export function hydrateFlowGraph(
           bodyNodeIds,
         }
         nodes[aId] = loopNode
-        for (let i = 0; i < bodyNodeIds.length - 1; i += 1) {
-          pushEdge('bool', bodyNodeIds[i], 'then', bodyNodeIds[i + 1], 'gate')
+        if (bodyNodeIds.length === 0) {
+          pushEdge('bool', startId, 'run', endId, 'done')
+        } else {
+          pushEdge('bool', startId, 'run', bodyNodeIds[0], 'gate')
+          for (let i = 0; i < bodyNodeIds.length - 1; i += 1) {
+            pushEdge('bool', bodyNodeIds[i], 'then', bodyNodeIds[i + 1], 'gate')
+          }
+          pushEdge(
+            'bool',
+            bodyNodeIds[bodyNodeIds.length - 1],
+            'then',
+            endId,
+            'done',
+          )
         }
         wireFromCurrent(aId)
         actionIds.push(aId)
@@ -2198,6 +2228,18 @@ export function hydrateFlowGraph(
       portId: string,
       consumerLoopId?: string,
     ): boolean => {
+      if (ref.kind === 'item_field' && !ref.old && consumerLoopId) {
+        const startNode = findLoopStartNode({ nodes }, consumerLoopId)
+        if (startNode && startNode.id !== consumerId) {
+          const fromPortId = ref.column
+            ? `col_out:${ref.column}`
+            : ref.field
+              ? `field_out:${ref.field}`
+              : 'item'
+          pushEdge('data', startNode.id, fromPortId, consumerId, portId)
+          return true
+        }
+      }
       if (ref.kind === 'transform_output') {
         if (!nodes[ref.nodeId] || ref.nodeId === consumerId) return false
         pushEdge('data', ref.nodeId, 'out', consumerId, portId)
@@ -2610,11 +2652,18 @@ export function hydrateFlowGraph(
     edges,
   }
 
-  // Hydrate transform output types before Tidy positioning
+  // Hydrate transform and map_list output types before Tidy positioning
   if (values || catalog) {
     for (const node of Object.values(imported.nodes)) {
       if (node.kind === 'transform') {
         node.outputType = resolveTransformOutputType(
+          node,
+          imported,
+          values,
+          catalog,
+        )
+      } else if (node.kind === 'map_list') {
+        node.outputType = resolveMapListOutputType(
           node,
           imported,
           values,

@@ -249,7 +249,7 @@ describe('AutomationFlowEditor', () => {
 
     // Jump to the wired Value block (`"Done"`), switch to Template mode, and insert #Status
     await fireEvent.click(
-      within(inspector).getByRole('button', { name: /^"?Done"? text/ }),
+      within(inspector).getByRole('button', { name: /^"?Done"? string/ }),
     )
     const valInspector = screen.getByRole('complementary', {
       name: /Inspector:/,
@@ -303,12 +303,12 @@ describe('AutomationFlowEditor', () => {
     expect(onchange).toHaveBeenCalled()
   })
 
-  // FR-AUTO-032, FR-AUTO-234
-  it('shows a focusable validation summary when Save fails', async () => {
+  // FR-AUTO-032, FR-AUTO-234, FR-AUTO-255
+  it('shows contextual errors without a redundant save banner when Save fails', async () => {
     const empty = newRulesDraft('flow-empty')
     const onsave = vi.fn(() => true)
 
-    render(AutomationFlowEditor, {
+    const { container } = render(AutomationFlowEditor, {
       props: {
         draft: empty,
         page: DOC,
@@ -321,12 +321,34 @@ describe('AutomationFlowEditor', () => {
       },
     })
 
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Save automation' }),
-    )
+    const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(saveBtn)
     expect(onsave).not.toHaveBeenCalled()
-    const alert = screen.getByRole('alert')
-    expect(alert).toHaveTextContent('Name: give it a name')
+    expect(saveBtn).toHaveClass('save-error')
+    expect(saveBtn.textContent).toMatch(/Fix \d+ issue/)
+    // FR-AUTO-255: no redundant top save-blocking alert banner
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByLabelText('Name')).toHaveAttribute(
+      'aria-invalid',
+      'true',
+    )
+    expect(container.querySelector('.flow-name-error')).toHaveTextContent(
+      'Give it a name',
+    )
+    // First affected node is focused/selected with contextual error badge
+    expect(container.querySelector('[data-category="trigger"]')).toHaveClass(
+      'has-error',
+    )
+    expect(
+      container.querySelector('[data-category="trigger"]'),
+    ).toHaveAttribute('aria-selected', 'true')
+    // Consolidated Rhai & Diagnostics drawer includes Name: give it a name
+    await fireEvent.click(
+      screen.getByRole('button', { name: /Rhai & Diagnostics/ }),
+    )
+    expect(
+      screen.getByRole('button', { name: 'Name: give it a name' }),
+    ).toBeInTheDocument()
   })
 
   // FR-AUTO-195, FR-AUTO-196
@@ -642,22 +664,25 @@ describe('AutomationFlowEditor', () => {
     const actions = [
       ...container.querySelectorAll<HTMLElement>('[data-category="action"]'),
     ]
-    const firstAction = actions.find((el) => el.textContent?.includes('First'))
+    const firstAction = actions[0]
     if (!firstAction) throw new Error('expected first Set Value cell')
+    // FR-AUTO-252: wired Set Value card shows only target (#Summary), never duplicating/clipping `= ...`
+    expect(firstAction.textContent).toContain('#Summary')
+    expect(firstAction.textContent).not.toContain('= "First"')
     const firstId = firstAction.dataset.nodeId
     await fireEvent.click(firstAction)
     const inspector = screen.getByRole('complementary', {
       name: /Inspector: Set Value/,
     })
     expect(
-      within(inspector).getByRole('button', { name: /^"?First"? text/ }),
+      within(inspector).getByRole('button', { name: /^"?First"? string/ }),
     ).toBeInTheDocument()
 
     await fireEvent.click(
       within(inspector).getByRole('button', { name: 'Move step later' }),
     )
     expect(
-      within(inspector).getByRole('button', { name: /^"?First"? text/ }),
+      within(inspector).getByRole('button', { name: /^"?First"? string/ }),
     ).toBeInTheDocument()
     expect(
       container.querySelector(`[data-node-id="${firstId}"]`),
@@ -665,7 +690,7 @@ describe('AutomationFlowEditor', () => {
 
     // Jump to the wired Value block and switch to Expr mode -> preserves compiled literal `"First"`
     await fireEvent.click(
-      within(inspector).getByRole('button', { name: /^"?First"? text/ }),
+      within(inspector).getByRole('button', { name: /^"?First"? string/ }),
     )
     const valInspector = screen.getByRole('complementary', {
       name: /Inspector:/,
@@ -1183,12 +1208,12 @@ describe('AutomationFlowEditor', () => {
       container.querySelector('.flow-status-badge.neutral'),
     ).toHaveTextContent('Pick a trigger to start')
 
-    // Attempting Save reveals full validation summary & illuminates incomplete node errors
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Save automation' }),
-    )
+    // Attempting Save illuminates incomplete node errors in place without a redundant save banner
+    const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(saveBtn)
     expect(onsave).not.toHaveBeenCalled()
-    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(saveBtn).toHaveClass('save-error')
+    expect(screen.queryByRole('alert')).toBeNull()
     expect(
       container.querySelectorAll('.has-error').length,
     ).toBeGreaterThanOrEqual(1)
@@ -1343,7 +1368,7 @@ describe('AutomationFlowEditor', () => {
     const picker1 = screen.getByRole('dialog', { name: 'Connect a value' })
     await fireEvent.click(
       within(picker1).getByRole('button', {
-        name: /#Status text Triggered value/,
+        name: /#Status string Triggered value/,
       }),
     )
     await fireEvent.input(
@@ -1578,7 +1603,9 @@ describe('AutomationFlowEditor', () => {
       expect(
         within(pqInspector).getByText('Short sky description'),
       ).toBeInTheDocument()
-      expect(within(pqInspector).getByText('returns text')).toBeInTheDocument()
+      expect(
+        within(pqInspector).getByText('returns string'),
+      ).toBeInTheDocument()
 
       // Wire Plugin Query output -> Set #Summary.value
       const pqCard = container.querySelector<HTMLElement>(
@@ -1683,12 +1710,12 @@ describe('AutomationFlowEditor', () => {
     expect(saveBtn).toHaveClass('saved')
     expect(saveBtn.textContent).toContain('Saved')
 
-    // Editing resets the Save button back to "Save automation"
+    // Editing resets the Save button back to "Save"
     await fireEvent.input(screen.getByLabelText('Name'), {
       target: { value: 'Feedback flow edited' },
     })
     expect(saveBtn).not.toHaveClass('saved')
-    expect(saveBtn.textContent).toContain('Save automation')
+    expect(saveBtn.textContent?.trim()).toBe('Save')
     unmount()
 
     // 3. Specific error hover highlights the offending block AND arrow with `.has-error` & `.error-focused`
@@ -1724,9 +1751,12 @@ describe('AutomationFlowEditor', () => {
       },
     })
 
-    // Offending data wire (`#Status -> Set #Score:value`) turns red (`has-error`)!
+    // Offending data wire (`#Expenses -> Set #Summary:value`) turns red (`has-error`) and marks the receiving port!
     expect(
       errContainer.querySelectorAll('path.flow-edge-path.has-error').length,
+    ).toBeGreaterThan(0)
+    expect(
+      errContainer.querySelectorAll('.flow-port.port-error').length,
     ).toBeGreaterThan(0)
     await fireEvent.click(
       screen.getByRole('button', { name: 'Save automation' }),
@@ -1734,12 +1764,18 @@ describe('AutomationFlowEditor', () => {
     const errSaveBtn = screen.getByRole('button', { name: 'Save automation' })
     expect(errSaveBtn).toHaveClass('save-error')
     expect(errSaveBtn.textContent).toMatch(/Fix \d+ issue/)
+    expect(screen.queryByRole('alert')).toBeNull()
 
-    // Hovering the specific error button in the validation banner focuses its block & wire!
-    const bannerBtn = within(screen.getByRole('alert')).getAllByRole(
-      'button',
-    )[0]
-    await fireEvent.pointerEnter(bannerBtn)
+    // Hovering the specific error button inside Rhai & Diagnostics focuses its block & wire!
+    await fireEvent.click(
+      screen.getByRole('button', { name: /Rhai & Diagnostics/ }),
+    )
+    const diagBody = errContainer.querySelector<HTMLElement>(
+      '.flow-diagnostics-body',
+    )
+    if (!diagBody) throw new Error('expected diagnostics body')
+    const diagBtn = within(diagBody).getAllByRole('button')[0]
+    await fireEvent.pointerEnter(diagBtn)
     expect(
       errContainer.querySelectorAll('.flow-node.error-focused').length,
     ).toBeGreaterThan(0)
@@ -1860,7 +1896,7 @@ describe('AutomationFlowEditor', () => {
         badges.some(
           (b) =>
             b.getAttribute('title') ===
-            'Type: []{ checked: boolean, label: text }',
+            'Type: []{ checked: bool, label: string }',
         ),
       ).toBe(true)
 
@@ -1887,11 +1923,18 @@ describe('AutomationFlowEditor', () => {
         ).length,
       ).toBeGreaterThanOrEqual(1)
 
-      // 3. Save button turns green "Saved", survives a post-save prop refresh, and reverts after 2000ms
+      // 3. Single persistent Save button turns green "Saved", survives a post-save prop refresh,
+      // holds long enough for the 1s transition in, and reverts cleanly back to idle.
       const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+      const saveStateEl = saveBtn.querySelector('.flow-save-btn-state')
       await fireEvent.click(saveBtn)
       expect(onsave).toHaveBeenCalledOnce()
+      expect(screen.getByRole('button', { name: 'Save automation' })).toBe(
+        saveBtn,
+      )
+      expect(saveBtn.querySelector('.flow-save-btn-state')).toBe(saveStateEl)
       expect(saveBtn).toHaveClass('saved')
+      expect(saveBtn).toHaveAttribute('data-save-state', 'saved')
       expect(saveBtn.textContent).toContain('Saved')
 
       // Simulate CRDT refreshSnapshot() updating props with equivalent content right after save
@@ -1905,17 +1948,777 @@ describe('AutomationFlowEditor', () => {
         onsave,
         oncancel: vi.fn(),
       })
+      expect(screen.getByRole('button', { name: 'Save automation' })).toBe(
+        saveBtn,
+      )
       expect(saveBtn).toHaveClass('saved')
       expect(saveBtn.textContent).toContain('Saved')
 
-      await vi.advanceTimersByTimeAsync(1900)
+      await vi.advanceTimersByTimeAsync(2300)
       expect(saveBtn).toHaveClass('saved')
 
       await vi.advanceTimersByTimeAsync(200)
+      expect(screen.getByRole('button', { name: 'Save automation' })).toBe(
+        saveBtn,
+      )
       expect(saveBtn).not.toHaveClass('saved')
-      expect(saveBtn.textContent).toContain('Save automation')
+      expect(saveBtn).toHaveAttribute('data-save-state', 'idle')
+      expect(saveBtn.textContent?.trim()).toBe('Save')
     } finally {
       vi.useRealTimers()
+      vi.mocked(pageExpressionValues).mockReturnValue(baseValues)
+    }
+  })
+
+  // FR-AUTO-251, FR-AUTO-252: Inline Object Value blocks work like the property dictionary
+  // editor for arbitrary shapes (add/rename/retype/nested fields, no forced checklist lock-in),
+  // and schema-seeded Place blocks expose decimal inputs + unlockable Customize fields.
+  it('models custom typed objects freely in Value Object mode without locking to checklist shape', async () => {
+    const draft: RulesDraft = {
+      id: 'custom-object-modeler',
+      name: 'Custom object modeler',
+      enabled: true,
+      rules: [
+        {
+          on: '<expression v="1"><schedule v="1" kind="every" every="1" unit="hour"/></expression>',
+          if: [],
+          actions: [],
+        },
+      ],
+    }
+
+    const okReport = (): AutomationReport => ({
+      analysis: null,
+      problems: [],
+      listing: '// ok',
+    })
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft,
+        page: DOC,
+        pageTitle: 'Launch',
+        canEdit: true,
+        analyze: okReport,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Add a standalone Value block and switch Kind to Object -> unlocked, zero forced checklist fields!
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Value' }))
+    const valInspector = screen.getByRole('complementary', {
+      name: /Inspector:/,
+    })
+    await fireEvent.change(within(valInspector).getByLabelText('Kind'), {
+      target: { value: 'record' },
+    })
+
+    expect(within(valInspector).queryByLabelText('Field name label')).toBeNull()
+    expect(within(valInspector).queryByText('Checklist Item Fields')).toBeNull()
+
+    // FR-AUTO-252: field type selector uses concise technical nomenclature (string, int, float, bool, date, user, object)
+    const newFieldTypeSelect = within(valInspector).getByLabelText(
+      'New field type',
+    ) as HTMLSelectElement
+    expect([...newFieldTypeSelect.options].map((o) => o.textContent)).toEqual([
+      'string',
+      'int',
+      'float',
+      'bool',
+      'date',
+      'user',
+      'object',
+    ])
+
+    // Add `host` (string) via New field name + Enter
+    const newKeyInput = within(valInspector).getByLabelText('New field name')
+    await fireEvent.input(newKeyInput, { target: { value: 'host' } })
+    await fireEvent.keyDown(newKeyInput, { key: 'Enter' })
+
+    const hostVal = within(valInspector).getByLabelText('host value')
+    await fireEvent.input(hostVal, { target: { value: 'api.example.com' } })
+
+    // Add `port` (Whole number) via New field type + Add button
+    await fireEvent.change(
+      within(valInspector).getByLabelText('New field type'),
+      { target: { value: 'integer' } },
+    )
+    await fireEvent.input(newKeyInput, { target: { value: 'port' } })
+    await fireEvent.click(
+      within(valInspector).getByRole('button', { name: 'Add field' }),
+    )
+    const portVal = within(valInspector).getByLabelText('port value')
+    expect(portVal).toHaveAttribute('type', 'number')
+    expect(portVal).toHaveAttribute('step', '1')
+    await fireEvent.input(portVal, { target: { value: '443' } })
+
+    // Switch `port` type to Decimal number -> step updates to `any`
+    await fireEvent.change(
+      within(valInspector).getByLabelText('Type of port'),
+      {
+        target: { value: 'float' },
+      },
+    )
+    expect(within(valInspector).getByLabelText('port value')).toHaveAttribute(
+      'step',
+      'any',
+    )
+
+    // Add a nested Object field `meta` and add a field inside it
+    await fireEvent.change(
+      within(valInspector).getByLabelText('New field type'),
+      { target: { value: 'record' } },
+    )
+    await fireEvent.input(newKeyInput, { target: { value: 'meta' } })
+    await fireEvent.click(
+      within(valInspector).getByRole('button', { name: 'Add field' }),
+    )
+
+    const nestedGroup = within(valInspector).getByRole('group', {
+      name: 'Nested object fields',
+    })
+    const nestedKeyInput = within(nestedGroup).getByLabelText('New field name')
+    await fireEvent.input(nestedKeyInput, { target: { value: 'region' } })
+    await fireEvent.keyDown(nestedKeyInput, { key: 'Enter' })
+    expect(
+      within(nestedGroup).getByLabelText('region value'),
+    ).toBeInTheDocument()
+
+    // Canvas card renders wireable `host`, `port`, and `meta` ports and omits redundant header badge (FR-AUTO-252)
+    const objCard = container.querySelector<HTMLElement>(
+      '.flow-node[data-category="value_source"]',
+    )
+    if (!objCard) throw new Error('expected Object Value card')
+    expect(
+      objCard.querySelector('.flow-node-header .flow-type-badge'),
+    ).toBeNull()
+    expect(objCard.querySelector('[data-port-id="field:host"]')).not.toBeNull()
+    expect(objCard.querySelector('[data-port-id="field:port"]')).not.toBeNull()
+    expect(objCard.querySelector('[data-port-id="field:meta"]')).not.toBeNull()
+  })
+
+  // FR-AUTO-250: Save button preserves a single persistent <button> and updates
+  // explicit measured width across idle -> saved -> error -> idle transitions so
+  // CSS transitions both color and width smoothly over 1s.
+  it('FR-AUTO-250: preserves one Save button element and updates explicit measured width across state transitions', async () => {
+    const validDraft: RulesDraft = {
+      id: 'save-width-flow',
+      name: 'Width transition flow',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: '<expression v="1">&quot;Ready&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const onsave = vi.fn(() => true)
+    vi.useFakeTimers()
+    try {
+      render(AutomationFlowEditor, {
+        props: {
+          draft: validDraft,
+          page: DOC,
+          pageTitle: 'Launch',
+          canEdit: true,
+          analyze: analyzeDraft,
+          context: contextFor,
+          onsave,
+          oncancel: vi.fn(),
+        },
+      })
+
+      const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+      const labelEl = saveBtn.querySelector<HTMLElement>('.flow-save-btn-state')
+      if (!labelEl) throw new Error('expected .flow-save-btn-state')
+
+      // Simulate browser layout widths for Save (28px), Saved (58px), and Fix 1 issue (94px)
+      vi.spyOn(labelEl, 'getBoundingClientRect').mockImplementation(() => {
+        const text = labelEl.textContent?.trim() ?? ''
+        const width = text.includes('Fix')
+          ? 94
+          : text.includes('Saved')
+            ? 58
+            : 28
+        return {
+          width,
+          height: 16,
+          top: 0,
+          left: 0,
+          right: width,
+          bottom: 16,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }
+      })
+
+      // Idle -> Saved preserves exact DOM button & updates explicit width for 1s CSS transition
+      await fireEvent.click(saveBtn)
+      expect(screen.getByRole('button', { name: 'Save automation' })).toBe(
+        saveBtn,
+      )
+      expect(saveBtn).toHaveClass('saved')
+      expect(saveBtn).toHaveAttribute('data-save-state', 'saved')
+      const savedWidth = Number.parseInt(saveBtn.style.width, 10)
+      expect(savedWidth).toBeGreaterThanOrEqual(58)
+
+      // After hold period (2400ms), transitions back to idle width (clamped to min-width 64px)
+      await vi.advanceTimersByTimeAsync(2450)
+      expect(screen.getByRole('button', { name: 'Save automation' })).toBe(
+        saveBtn,
+      )
+      expect(saveBtn).toHaveAttribute('data-save-state', 'idle')
+      expect(Number.parseInt(saveBtn.style.width, 10)).toBe(64)
+
+      // Clear Name and Save -> transitions smoothly to wider red Fix 1 issue button on same DOM node
+      await fireEvent.input(screen.getByLabelText('Name'), {
+        target: { value: '' },
+      })
+      await fireEvent.click(saveBtn)
+      expect(screen.getByRole('button', { name: 'Save automation' })).toBe(
+        saveBtn,
+      )
+      expect(saveBtn).toHaveClass('save-error')
+      expect(saveBtn).toHaveAttribute('data-save-state', 'error')
+      expect(saveBtn.textContent).toContain('Fix 1 issue')
+      expect(Number.parseInt(saveBtn.style.width, 10)).toBeGreaterThanOrEqual(
+        94,
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // FR-AUTO-255: contextual node/port & inspector errors, single deduplicated
+  // list in Rhai & Diagnostics, no save-blocking banner, and activating Fix N issues
+  // selects/focuses the first affected node (or opens Rhai & Diagnostics when unanchored).
+  it('FR-AUTO-255: shows deduplicated contextual errors without a save banner and routes Fix N issues to the first affected node or diagnostics', async () => {
+    const mismatchDraft: RulesDraft = {
+      id: 'contextual-errors-flow',
+      name: 'Contextual errors',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: `<expression v="1"><value doc="${DOC}" block="${TABLE_EXPENSES}"/></expression>`,
+            },
+          ],
+        },
+      ],
+    }
+
+    const { container, unmount } = render(AutomationFlowEditor, {
+      props: {
+        draft: mismatchDraft,
+        page: DOC,
+        pageTitle: 'Launch',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    // Close inspector first so we verify clicking Save / Fix N issues selects & opens it on the offending Set node
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Close inspector' }),
+    )
+    expect(container.querySelector('.flow-inspector')).toBeNull()
+
+    const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(saveBtn)
+    expect(saveBtn).toHaveClass('save-error')
+    expect(saveBtn.textContent).toMatch(/Fix 1 issue/)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(container.textContent).not.toContain(
+      'keep this automation from being saved',
+    )
+
+    // First affected node (Set Value) is selected, highlighted, has port error, and inspector shows its issue
+    const actionCard = container.querySelector<HTMLElement>(
+      '[data-category="action"]',
+    )
+    expect(actionCard).toHaveAttribute('aria-selected', 'true')
+    expect(actionCard).toHaveClass('has-error')
+    expect(actionCard?.querySelector('.flow-port.port-error')).not.toBeNull()
+    const inspector = screen.getByRole('complementary', {
+      name: /Inspector: Set Value/,
+    })
+    expect(inspector.querySelectorAll('.flow-validation-item-btn').length).toBe(
+      1,
+    )
+
+    // Close inspector, then activate the red `Fix 1 issue` button -> re-selects & focuses the affected node!
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Close inspector' }),
+    )
+    expect(container.querySelector('.flow-inspector')).toBeNull()
+    await fireEvent.click(saveBtn)
+    expect(actionCard).toHaveAttribute('aria-selected', 'true')
+    expect(
+      screen.getByRole('complementary', { name: /Inspector: Set Value/ }),
+    ).toBeInTheDocument()
+
+    // Rhai & Diagnostics holds a single deduplicated list
+    const diagToggle = screen.getByRole('button', {
+      name: /Rhai & Diagnostics/,
+    })
+    await fireEvent.click(diagToggle)
+    const diagItems = container.querySelectorAll(
+      '.flow-diagnostics-body .flow-validation-item-btn',
+    )
+    expect(diagItems).toHaveLength(1)
+    unmount()
+
+    // Unanchored automation-level issue (no node owns it): activating Save / Fix N issues opens Rhai & Diagnostics!
+    const validShapeDraft: RulesDraft = {
+      id: 'global-error-flow',
+      name: 'Global error flow',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: '<expression v="1">&quot;Ok&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const analyzeWithUnanchoredDuplicate = (): AutomationReport => ({
+      analysis: null,
+      problems: [
+        {
+          part: 'definition',
+          message: 'Conflicts with another automation',
+        },
+        {
+          part: 'definition',
+          message: 'Conflicts with another automation',
+        },
+      ],
+      listing: '// conflict',
+    })
+
+    const { container: globalContainer } = render(AutomationFlowEditor, {
+      props: {
+        draft: validShapeDraft,
+        page: DOC,
+        pageTitle: 'Launch',
+        canEdit: true,
+        analyze: analyzeWithUnanchoredDuplicate,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    const globalDiagToggle = screen.getByRole('button', {
+      name: /Rhai & Diagnostics/,
+    })
+    expect(globalDiagToggle).toHaveAttribute('aria-expanded', 'false')
+
+    const globalSave = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(globalSave)
+    expect(globalSave).toHaveClass('save-error')
+    expect(globalSave.textContent).toContain('Fix 1 issue')
+    expect(globalDiagToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      globalContainer.querySelectorAll(
+        '.flow-diagnostics-body .flow-validation-item-btn',
+      ),
+    ).toHaveLength(1)
+  })
+
+  // FR-AUTO-256: Undo/Redo history toolbar buttons, keyboard shortcuts (Ctrl/Cmd+Z,
+  // Ctrl/Cmd+Shift+Z, Ctrl+Y), continuous node-drag coalescing, and text-input guard.
+  it('FR-AUTO-256: supports Undo/Redo controls and shortcuts, coalesces node drags, and does not hijack text inputs', async () => {
+    const initial: RulesDraft = {
+      id: 'undo-redo-flow',
+      name: 'History flow',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: SUMMARY_PROP },
+              value: '<expression v="1">&quot;Start&quot;</expression>',
+            },
+          ],
+        },
+      ],
+    }
+
+    const { container } = render(AutomationFlowEditor, {
+      props: {
+        draft: initial,
+        page: DOC,
+        pageTitle: 'Launch',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+
+    const undoBtn = screen.getByRole('button', { name: 'Undo' })
+    const redoBtn = screen.getByRole('button', { name: 'Redo' })
+    expect(undoBtn).toBeDisabled()
+    expect(redoBtn).toBeDisabled()
+
+    const countNodes = () => container.querySelectorAll('.flow-node').length
+    const initialCount = countNodes()
+
+    // 1. Add a Condition node -> Undo becomes enabled, Undo removes it, Redo restores it
+    await fireEvent.click(screen.getByRole('button', { name: 'Add Condition' }))
+    expect(countNodes()).toBe(initialCount + 1)
+    expect(undoBtn).not.toBeDisabled()
+    expect(redoBtn).toBeDisabled()
+
+    await fireEvent.click(undoBtn)
+    expect(countNodes()).toBe(initialCount)
+    expect(undoBtn).toBeDisabled()
+    expect(redoBtn).not.toBeDisabled()
+
+    await fireEvent.click(redoBtn)
+    expect(countNodes()).toBe(initialCount + 1)
+    expect(undoBtn).not.toBeDisabled()
+    expect(redoBtn).toBeDisabled()
+
+    // 2. Keyboard shortcuts: Ctrl+Z undoes, Ctrl+Shift+Z redoes, Cmd+Z undoes, Ctrl+Y redoes
+    await fireEvent.keyDown(document, { key: 'z', ctrlKey: true })
+    expect(countNodes()).toBe(initialCount)
+
+    await fireEvent.keyDown(document, {
+      key: 'z',
+      ctrlKey: true,
+      shiftKey: true,
+    })
+    expect(countNodes()).toBe(initialCount + 1)
+
+    await fireEvent.keyDown(document, { key: 'z', metaKey: true })
+    expect(countNodes()).toBe(initialCount)
+
+    await fireEvent.keyDown(document, { key: 'y', ctrlKey: true })
+    expect(countNodes()).toBe(initialCount + 1)
+
+    // 3. Text input focus guard: Ctrl+Z while focused inside Name <input> MUST NOT undo graph history!
+    const nameInput = screen.getByLabelText('Name')
+    nameInput.focus()
+    await fireEvent.keyDown(nameInput, { key: 'z', ctrlKey: true })
+    expect(countNodes()).toBe(initialCount + 1)
+
+    // 4. Continuous node drag coalesces multiple pointermoves into ONE undo entry
+    const actionCard = container.querySelector<HTMLElement>(
+      '[data-category="action"]',
+    )
+    const actionHeader =
+      actionCard?.querySelector<HTMLElement>('.flow-node-header')
+    const surface = screen.getByRole('grid', { name: 'Automation flow canvas' })
+    if (!actionCard || !actionHeader) throw new Error('expected action card')
+    const startLeft = actionCard.style.left
+    const startTop = actionCard.style.top
+
+    await fireEvent.pointerDown(actionHeader, {
+      button: 0,
+      buttons: 1,
+      pointerId: 31,
+      pointerType: 'mouse',
+      clientX: 200,
+      clientY: 200,
+    })
+    await fireEvent.pointerMove(surface, {
+      buttons: 1,
+      pointerId: 31,
+      pointerType: 'mouse',
+      clientX: 240,
+      clientY: 220,
+    })
+    await fireEvent.pointerMove(surface, {
+      buttons: 1,
+      pointerId: 31,
+      pointerType: 'mouse',
+      clientX: 280,
+      clientY: 260,
+    })
+    await fireEvent.pointerMove(surface, {
+      buttons: 1,
+      pointerId: 31,
+      pointerType: 'mouse',
+      clientX: 320,
+      clientY: 300,
+    })
+    await fireEvent.pointerUp(surface, {
+      button: 0,
+      buttons: 0,
+      pointerId: 31,
+      pointerType: 'mouse',
+      clientX: 320,
+      clientY: 300,
+    })
+
+    expect(actionCard.style.left).not.toBe(startLeft)
+    // ONE single Undo restores the exact pre-drag position (all 3 pointermoves coalesced!)
+    await fireEvent.click(undoBtn)
+    expect(actionCard.style.left).toBe(startLeft)
+    expect(actionCard.style.top).toBe(startTop)
+    // And the Condition node added before the drag is STILL there (previous undo entry)
+    expect(countNodes()).toBe(initialCount + 1)
+  })
+
+  // FR-AUTO-253, FR-AUTO-254: For Each anchored Loop Start/End (non-deletable,
+  // dynamic column outputs, inspector navigation) and Map List container with
+  // Map Start/Map End, identity wire + splice, item rename, and .map() compilation.
+  it('FR-AUTO-253, FR-AUTO-254: renders non-deletable Loop Start/End inside For Each and Map List with Map Start/End, + splice, and inspector editing', async () => {
+    const TAGS_PROP = '66666666-6666-4666-8666-666666666666'
+    const baseValues = MOCK_EXPRESSION_VALUES as unknown as ReturnType<
+      typeof pageExpressionValues
+    >
+    const valuesWithTags: ReturnType<typeof pageExpressionValues> = {
+      ...baseValues,
+      values: [
+        ...baseValues.values,
+        {
+          node: 'value',
+          key: 'prop:tags',
+          name: 'Tags',
+          path: ['Properties'],
+          type: 'list',
+          attrs: { doc: DOC, property: TAGS_PROP },
+        },
+      ],
+      variables: [
+        ...baseValues.variables,
+        {
+          key: 'prop:tags',
+          label: 'Tags',
+          description: 'Tags',
+          path: ['Properties'],
+          name: 'Tags',
+          handle: {
+            kind: 'property',
+            name: 'Tags',
+            type: 'list',
+            item_type: 'string',
+            source: { kind: 'property', label: 'Tags' },
+          },
+        },
+      ],
+    }
+
+    vi.mocked(pageExpressionValues).mockReturnValue(valuesWithTags)
+
+    try {
+      const baseDraft: RulesDraft = {
+        id: 'loop-map-ui-flow',
+        name: 'Loop & Map flow',
+        enabled: true,
+        rules: [
+          {
+            on: `<expression v="1"><value doc="${DOC}" property="${STATUS_PROP}"/>.changed</expression>`,
+            if: [],
+            actions: [
+              {
+                kind: 'for_each',
+                list: `<expression v="1"><value doc="${DOC}" block="${TABLE_EXPENSES}"/></expression>`,
+                item: 'row',
+                actions: [
+                  {
+                    kind: 'set',
+                    target: { doc: DOC, property: SUMMARY_PROP },
+                    value: '<expression v="1">"Updated"</expression>',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }
+
+      const onchange = vi.fn((_edited: RulesDraft) => {})
+      const { container } = render(AutomationFlowEditor, {
+        props: {
+          draft: baseDraft,
+          page: DOC,
+          pageTitle: 'Launch',
+          canEdit: true,
+          analyze: () => ({ analysis: null, problems: [], listing: '// ok' }),
+          context: contextFor,
+          onsave: vi.fn(() => true),
+          onchange,
+          oncancel: vi.fn(),
+        },
+      })
+
+      // 1. FR-AUTO-253: Hydrated For Each renders anchored non-deletable Loop Start & Loop End
+      const forEachEl = container.querySelector<HTMLElement>(
+        '.flow-loop-container[data-container-kind="for_each"]',
+      )
+      expect(forEachEl).not.toBeNull()
+      const loopStartCard = container.querySelector<HTMLElement>(
+        '.flow-node-anchor[data-anchor="start"]',
+      )
+      const loopEndCard = container.querySelector<HTMLElement>(
+        '.flow-node-anchor[data-anchor="end"]',
+      )
+      if (!loopStartCard || !loopEndCard) {
+        throw new Error('expected Loop Start and Loop End cards')
+      }
+      expect(loopStartCard.textContent).toContain('Loop Start')
+      expect(loopEndCard.textContent).toContain('Loop End')
+      // Dynamic #Amount column output port is exposed on Loop Start
+      expect(
+        loopStartCard.querySelector(
+          `[data-port-side="out"][data-port-id="col_out:${COL_AMOUNT}"]`,
+        ),
+      ).not.toBeNull()
+      // Neither Loop Start nor Loop End has a delete button or responds to Delete key
+      expect(
+        loopStartCard.querySelector('.flow-node-floating-delete'),
+      ).toBeNull()
+      expect(loopEndCard.querySelector('.flow-node-floating-delete')).toBeNull()
+      await fireEvent.click(loopStartCard)
+      const startInspector = screen.getByRole('complementary', {
+        name: /Inspector: Loop Start/,
+      })
+      expect(
+        within(startInspector).queryByRole('button', { name: /Delete/ }),
+      ).toBeNull()
+      expect(startInspector.textContent).toContain('Amount')
+      await fireEvent.keyDown(loopStartCard, { key: 'Delete' })
+      expect(
+        container.querySelector('.flow-node-anchor[data-anchor="start"]'),
+      ).not.toBeNull()
+      // Clicking Select For Each Loop jumps selection to the enclosing container
+      await fireEvent.click(
+        within(startInspector).getByRole('button', {
+          name: 'Select For Each Loop',
+        }),
+      )
+      expect(forEachEl).toHaveAttribute('aria-selected', 'true')
+
+      // 2. FR-AUTO-254: Add Map List from + Transform palette -> renders purple container with Map Start & Map End
+      await fireEvent.click(
+        screen.getByRole('button', { name: 'Add Transform' }),
+      )
+      const palette = screen.getByRole('dialog', { name: 'Add step' })
+      await fireEvent.click(
+        within(palette).getByRole('button', { name: /Map List/ }),
+      )
+
+      const mapEl = container.querySelector<HTMLElement>(
+        '.flow-loop-container.flow-map-container[data-container-kind="map_list"]',
+      )
+      if (!mapEl?.dataset.nodeId) throw new Error('expected Map List container')
+      const mapId = mapEl.dataset.nodeId
+      expect(mapEl).toHaveAttribute('data-category', 'transform')
+      expect(mapEl.textContent).toContain('Map List')
+      expect(mapEl.textContent).toContain('Result:')
+      expect(mapEl.textContent).not.toContain('Read-only items')
+
+      const mapInspector = screen.getByRole('complementary', {
+        name: /Inspector: Map List/,
+      })
+      // Connect #Tags list to Map List:list via inspector Connect a value
+      await fireEvent.click(
+        within(mapInspector).getByRole('button', { name: /Connect a value/ }),
+      )
+      const valueDialog = screen.getByRole('dialog', {
+        name: 'Connect a value',
+      })
+      const tagsOpt = within(valueDialog)
+        .getAllByRole('button', { name: /Tags/ })
+        .find((b) => b.getAttribute('aria-disabled') !== 'true')
+      if (!tagsOpt) throw new Error('expected Tags list option')
+      await fireEvent.click(tagsOpt)
+
+      // Rename item variable to `tag` and verify Map Start reflects it
+      const itemNameInput =
+        within(mapInspector).getByLabelText('Item variable name')
+      await fireEvent.input(itemNameInput, { target: { value: 'tag' } })
+      const mapStartCards = [
+        ...container.querySelectorAll<HTMLElement>(
+          '.flow-node-anchor[data-anchor="start"]',
+        ),
+      ]
+      const mapStart = mapStartCards.find((el) =>
+        el.textContent?.includes('Map Start'),
+      )
+      const mapEnd = [
+        ...container.querySelectorAll<HTMLElement>(
+          '.flow-node-anchor[data-anchor="end"]',
+        ),
+      ].find((el) => el.textContent?.includes('Map End'))
+      if (!mapStart || !mapEnd) {
+        throw new Error('expected Map Start and Map End cards')
+      }
+      expect(mapStart.textContent).toContain('tag')
+      expect(mapStart.querySelector('[data-port-id="run"]')).toBeNull()
+      expect(mapStart.querySelector('.flow-node-floating-delete')).toBeNull()
+      expect(mapEnd.querySelector('.flow-node-floating-delete')).toBeNull()
+
+      // Click `+` wire splice on `Map Start:item -> Map End:result` and insert Text Transform (Uppercase)
+      const spliceBtn = [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          'button.flow-edge-insert-btn',
+        ),
+      ].find((btn) =>
+        btn
+          .getAttribute('aria-label')
+          ?.includes('between Map Start and Map End'),
+      )
+      if (!spliceBtn) {
+        throw new Error(
+          'expected + splice button between Map Start and Map End',
+        )
+      }
+      await fireEvent.click(spliceBtn)
+      const splicePalette = screen.getByRole('dialog', {
+        name: 'Insert step on wire',
+      })
+      await fireEvent.click(
+        within(splicePalette).getByRole('button', { name: /Uppercase/ }),
+      )
+
+      // Map End inspector shows wired Output and Select Map List jump button
+      await fireEvent.click(mapEnd)
+      const endInspector = screen.getByRole('complementary', {
+        name: /Inspector: Map End/,
+      })
+      expect(endInspector.textContent).toContain('Output')
+      await fireEvent.click(
+        within(endInspector).getByRole('button', { name: 'Select Map List' }),
+      )
+      expect(
+        container.querySelector(`[data-node-id="${mapId}"]`),
+      ).toHaveAttribute('aria-selected', 'true')
+    } finally {
       vi.mocked(pageExpressionValues).mockReturnValue(baseValues)
     }
   })

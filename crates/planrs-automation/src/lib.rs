@@ -5608,6 +5608,216 @@ mod worked_examples {
         );
     }
 
+    // FR-AUTO-254: StoredFlowGraph accepts top-level `map_list` containers with
+    // `loop_start`, transform, and `loop_end` children referencing `parentLoopId`,
+    // round-trips cleanly through JSON, and rejects nested `map_list`/`for_each`
+    // containers as well as children pointing `parentLoopId` at a non-loop node.
+    #[test]
+    fn rules_flow_graph_accepts_map_list_and_rejects_nested_loop_containers() {
+        const DOC: &str = "0190a000-0000-7000-8000-000000000001";
+        const TAGS: &str = "0190a000-0000-7000-8000-000000000010";
+        const UPPER_TAGS: &str = "0190a000-0000-7000-8000-000000000011";
+
+        let lookup = |value: &planrs_richtext::expression::ValueNode| {
+            use planrs_richtext::expression::ValueAt;
+            if value.doc != DOC {
+                return Lookup::Gone;
+            }
+            match &value.at {
+                ValueAt::Property { property } if property == TAGS => {
+                    Lookup::Found(property_handle(
+                        "Tags",
+                        None,
+                        &json!({ "type": "list", "item_type": "string", "value": ["alpha", "beta"] }),
+                    ))
+                }
+                ValueAt::Property { property } if property == UPPER_TAGS => {
+                    Lookup::Found(property_handle(
+                        "UpperTags",
+                        None,
+                        &json!({ "type": "list", "item_type": "string", "value": [] }),
+                    ))
+                }
+                _ => Lookup::Gone,
+            }
+        };
+
+        let valid = json!({
+            "name": "Uppercase tags",
+            "rules": [{
+                "on": format!("<expression v=\"1\"><value doc=\"{DOC}\" property=\"{TAGS}\"/>.changed</expression>"),
+                "if": [],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": DOC, "property": UPPER_TAGS } },
+                    "value": format!("<expression v=\"1\"><value doc=\"{DOC}\" property=\"{TAGS}\"/>.map(|item| item.upper())</expression>"),
+                }],
+            }],
+            "flow": {
+                "v": 1,
+                "mode": "rules",
+                "nodes": [
+                    {
+                        "id": "n1",
+                        "kind": "trigger",
+                        "pos": { "x": 40, "y": 40 },
+                        "data": { "events": [{ "kind": "value", "attrs": { "doc": DOC, "property": TAGS }, "event": "changed" }] }
+                    },
+                    {
+                        "id": "n2",
+                        "kind": "value_source",
+                        "pos": { "x": 40, "y": 160 },
+                        "data": { "ref": { "kind": "page_value", "attrs": { "doc": DOC, "property": TAGS } } }
+                    },
+                    {
+                        "id": "m1",
+                        "kind": "map_list",
+                        "pos": { "x": 300, "y": 140 },
+                        "data": { "itemName": "item", "bodyNodeIds": ["m1_start", "m1_tx", "m1_end"] }
+                    },
+                    {
+                        "id": "m1_start",
+                        "kind": "loop_start",
+                        "pos": { "x": 320, "y": 180 },
+                        "parentLoopId": "m1",
+                        "data": {}
+                    },
+                    {
+                        "id": "m1_tx",
+                        "kind": "transform",
+                        "pos": { "x": 540, "y": 180 },
+                        "parentLoopId": "m1",
+                        "data": { "config": { "kind": "string_op", "op": "upper" } }
+                    },
+                    {
+                        "id": "m1_end",
+                        "kind": "loop_end",
+                        "pos": { "x": 760, "y": 180 },
+                        "parentLoopId": "m1",
+                        "data": {}
+                    },
+                    {
+                        "id": "n_set",
+                        "kind": "set",
+                        "pos": { "x": 1020, "y": 140 },
+                        "data": { "target": { "doc": DOC, "property": UPPER_TAGS } }
+                    }
+                ],
+                "edges": [
+                    { "id": "e1", "kind": "exec", "fromNodeId": "n1", "fromPortId": "exec", "toNodeId": "n_set", "toPortId": "exec" },
+                    { "id": "e2", "kind": "data", "fromNodeId": "n2", "fromPortId": "out", "toNodeId": "m1", "toPortId": "list" },
+                    { "id": "e3", "kind": "data", "fromNodeId": "m1_start", "fromPortId": "item", "toNodeId": "m1_tx", "toPortId": "input" },
+                    { "id": "e4", "kind": "data", "fromNodeId": "m1_tx", "fromPortId": "out", "toNodeId": "m1_end", "toPortId": "result" },
+                    { "id": "e5", "kind": "data", "fromNodeId": "m1", "fromPortId": "out", "toNodeId": "n_set", "toPortId": "value" }
+                ]
+            }
+        });
+
+        let parsed = parse_with(&valid, DOC, &lookup).unwrap();
+        let parsed_flow = parsed.flow.as_ref().expect("map_list flow parsed");
+        assert_eq!(parsed_flow.nodes.len(), 7);
+        assert_eq!(parsed_flow.nodes[2].kind, "map_list");
+        assert_eq!(parsed_flow.nodes[2].parent_loop_id, None);
+        assert_eq!(parsed_flow.nodes[3].kind, "loop_start");
+        assert_eq!(parsed_flow.nodes[3].parent_loop_id.as_deref(), Some("m1"));
+        assert_eq!(parsed_flow.nodes[4].kind, "transform");
+        assert_eq!(parsed_flow.nodes[4].parent_loop_id.as_deref(), Some("m1"));
+        assert_eq!(parsed_flow.nodes[5].kind, "loop_end");
+        assert_eq!(parsed_flow.nodes[5].parent_loop_id.as_deref(), Some("m1"));
+        analyze(&parsed).unwrap();
+
+        // JSON round-trip preserves map_list and child parentLoopId links identically.
+        let mut roundtrip = valid.clone();
+        roundtrip["flow"] = serde_json::to_value(parsed_flow).unwrap();
+        let reparsed = parse_with(&roundtrip, DOC, &lookup).unwrap();
+        assert_eq!(reparsed.flow.as_ref(), Some(parsed_flow));
+
+        // Nested map_list inside map_list fails validation.
+        let mut nested_map_in_map = valid.clone();
+        nested_map_in_map["flow"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "m_nested",
+                "kind": "map_list",
+                "pos": { "x": 540, "y": 260 },
+                "parentLoopId": "m1",
+                "data": {}
+            }));
+        assert_eq!(
+            unread(&nested_map_in_map).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        // Nested for_each inside map_list fails validation.
+        let mut nested_loop_in_map = valid.clone();
+        nested_loop_in_map["flow"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "l_nested",
+                "kind": "for_each",
+                "pos": { "x": 540, "y": 260 },
+                "parentLoopId": "m1",
+                "data": {}
+            }));
+        assert_eq!(
+            unread(&nested_loop_in_map).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        // Nested for_each and nested map_list inside a top-level for_each both fail validation.
+        let mut with_top_loop = valid.clone();
+        with_top_loop["flow"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "l1",
+                "kind": "for_each",
+                "pos": { "x": 300, "y": 420 },
+                "data": {}
+            }));
+        let mut nested_loop_in_loop = with_top_loop.clone();
+        nested_loop_in_loop["flow"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "l2",
+                "kind": "for_each",
+                "pos": { "x": 340, "y": 460 },
+                "parentLoopId": "l1",
+                "data": {}
+            }));
+        assert_eq!(
+            unread(&nested_loop_in_loop).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        let mut nested_map_in_loop = with_top_loop;
+        nested_map_in_loop["flow"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "m2",
+                "kind": "map_list",
+                "pos": { "x": 340, "y": 460 },
+                "parentLoopId": "l1",
+                "data": {}
+            }));
+        assert_eq!(
+            unread(&nested_map_in_loop).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+
+        // Child node pointing parentLoopId at a non-loop node fails validation.
+        let mut non_loop_parent = valid;
+        non_loop_parent["flow"]["nodes"][4]["parentLoopId"] = json!("n2");
+        assert_eq!(
+            unread(&non_loop_parent).unwrap().why,
+            planrs_richtext::expression::NotUnderstood::Damaged
+        );
+    }
+
     // FR-AUTO-131, FR-AUTO-132, FR-AUTO-133, FR-AUTO-021: shape-2 RuleAction::Call checks
     // plugin commands with call-action scope, binds its `as` answer only within the same rule,
     // refuses commands in non-Call actions / change-triggered rules / formulas, and tolerates

@@ -70,7 +70,9 @@
     incomingBoolEdges,
     insertBridgeConditionBetween,
     insertStepOnEdge,
+    isLoopContainerNode,
     type LogicGateOp,
+    type MapListNode,
     mapProblemsToNodes,
     moveActionNode,
     type NodePosition,
@@ -186,6 +188,12 @@
     }),
   )
 
+  const SAVE_FEEDBACK_MS = 2400
+  const MAX_HISTORY = 100
+  const isMacPlatform =
+    typeof navigator !== 'undefined' &&
+    /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent)
+
   let selectedNodeId = $state<string | null>(untrack(() => firstRootNodeId(graph)))
   let hoveredProblem = $state.raw<AutomationProblem | null>(null)
   let pinnedProblem = $state.raw<AutomationProblem | null>(null)
@@ -195,6 +203,12 @@
   let saveFeedbackSignature: string | null = null
   let diagnosticsOpen = $state(false)
   let expanded = $state(false)
+  // FR-AUTO-256: Undo/Redo history stack (up to 100 graph snapshots, drag moves coalesced).
+  let undoStack = $state.raw<FlowGraph[]>([])
+  let redoStack = $state.raw<FlowGraph[]>([])
+  let dragOriginGraph: FlowGraph | null = null
+  const canUndo = $derived(canEdit && undoStack.length > 0)
+  const canRedo = $derived(canEdit && redoStack.length > 0)
   // FR-AUTO-235: collaborator member key (`awarenessMemberKey`) currently being followed.
   let following = $state<string | null>(null)
 
@@ -244,7 +258,10 @@
       : (remoteViews.find((v) => memberKey(v) === following) ?? null),
   )
 
-  let summary = $state<HTMLElement | null>(null)
+  let diagnosticsBodyEl = $state<HTMLElement | null>(null)
+  let saveBtnEl = $state<HTMLButtonElement | null>(null)
+  let saveLabelEl = $state<HTMLSpanElement | null>(null)
+  let saveBtnWidth = $state<number | null>(null)
   let nameInput = $state<HTMLInputElement | null>(null)
   let headingEl = $state<HTMLElement | null>(null)
   let canvasRef = $state<FlowCanvas | null>(null)
@@ -272,6 +289,28 @@
   })
 
   const layout = $derived(computeFlowLayout(displayGraph, baseValues, catalog))
+
+  function resolveProblemNodeId(
+    targetGraph: FlowGraph,
+    p: FlowProblem,
+    ruleMap: typeof compiled.ruleNodeMap,
+    functionMap: typeof compiled.functionNodeMap,
+  ): string {
+    if (p.nodeId && targetGraph.nodes[p.nodeId]) return p.nodeId
+    if (p.function && functionMap[p.function]) {
+      const fnEntry = functionMap[p.function]
+      return p.part === 'action'
+        ? (fnEntry.actionIds[p.index] ?? fnEntry.entryNodeId)
+        : fnEntry.entryNodeId
+    }
+    const entry = p.rule !== undefined ? ruleMap[p.rule] : undefined
+    if (!entry) return ''
+    if (p.part === 'header') return entry.triggerIds[0] ?? ''
+    if (p.part === 'action') return entry.actionIds[p.index] ?? ''
+    if (p.part === 'condition') return entry.conditionIds[p.index] ?? ''
+    return entry.triggerIds[0] ?? ''
+  }
+
   function mergeUniqueProblems(
     targetGraph: FlowGraph,
     ruleMap: typeof compiled.ruleNodeMap,
@@ -281,29 +320,38 @@
   ): FlowProblem[] {
     const combined: FlowProblem[] = []
     const seen = new Set<string>()
-    const resolveTargetId = (p: FlowProblem): string => {
-      if (p.nodeId && targetGraph.nodes[p.nodeId]) return p.nodeId
-      if (p.function && functionMap[p.function]) {
-        const fnEntry = functionMap[p.function]
-        return p.part === 'action'
-          ? (fnEntry.actionIds[p.index] ?? fnEntry.entryNodeId)
-          : fnEntry.entryNodeId
-      }
-      const entry = p.rule !== undefined ? ruleMap[p.rule] : undefined
-      if (!entry) return ''
-      if (p.part === 'header') return entry.triggerIds[0] ?? ''
-      if (p.part === 'action') return entry.actionIds[p.index] ?? ''
-      if (p.part === 'condition') return entry.conditionIds[p.index] ?? ''
-      return entry.triggerIds[0] ?? ''
-    }
+    const resolveTargetId = (p: FlowProblem): string =>
+      resolveProblemNodeId(targetGraph, p, ruleMap, functionMap)
     const pushUnique = (p: FlowProblem) => {
       const key = `${resolveTargetId(p)}::${p.message.trim().toLowerCase()}`
       if (seen.has(key)) return
       seen.add(key)
       combined.push(p)
     }
-    for (const p of graphProbs) pushUnique(p)
+    const wasmSemanticTargets = new Set<string>()
     for (const p of wasmProbs) {
+      if (
+        p.positions !== undefined ||
+        !/^(needs a |pick a |write an? |connect |enter )/i.test(p.message.trim())
+      ) {
+        const tid = resolveTargetId(p)
+        if (tid) wasmSemanticTargets.add(tid)
+      }
+    }
+    for (const p of graphProbs) {
+      if (
+        p.message.startsWith('Type mismatch:') &&
+        wasmSemanticTargets.has(resolveTargetId(p))
+      ) {
+        continue
+      }
+      pushUnique(p)
+    }
+    for (const p of wasmProbs) {
+      // FR-AUTO-255: deduplicate missing-name error (tracked once via the Name field & diagnostics item).
+      if (p.part === 'definition' && /^needs a name$/i.test(p.message.trim())) {
+        continue
+      }
       // Suppress spurious `needs an action` on a trigger/rule whose action was only
       // omitted from `targeted(...)` because its target isn't wired yet.
       if (
@@ -453,8 +501,8 @@
     selectedNodeId ? (displayGraph.nodes[selectedNodeId] ?? null) : null,
   )
 
-  /** Traces the list block of an enclosing For-Each loop (including explicit data wires & Filter Rows). */
-  function forEachListBlock(loopNode: ForEachNode): string | null {
+  /** Traces the list block of an enclosing For-Each or Map-List container (including explicit data wires & Filter Rows). */
+  function forEachListBlock(loopNode: ForEachNode | MapListNode): string | null {
     const traceRef = (ref: ValueRef | null | undefined, seen = new Set<string>()): string | null => {
       if (!ref) return null
       if (ref.kind === 'page_value') {
@@ -491,7 +539,7 @@
   const selectedLoopBlock = $derived.by(() => {
     if (!selectedNode?.parentLoopId) return null
     const parent = graph.nodes[selectedNode.parentLoopId]
-    return parent?.kind === 'for_each' ? forEachListBlock(parent) : null
+    return isLoopContainerNode(parent) ? forEachListBlock(parent) : null
   })
 
   const inspectorValues = $derived(pageExpressionValues(selectedLoopBlock))
@@ -557,6 +605,75 @@
     }
   })
 
+  // FR-AUTO-250: measure intrinsic label width so the single persistent Save button
+  // smoothly transitions `width` over 1s between Save / Saved / Fix N issues in every browser.
+  function measureSaveButtonWidth(): void {
+    if (!saveBtnEl || !saveLabelEl) return
+    const labelWidth = saveLabelEl.getBoundingClientRect().width
+    if (labelWidth <= 0) return
+    const cs = getComputedStyle(saveBtnEl)
+    const chromeWidth =
+      (Number.parseFloat(cs.paddingLeft) || 0) +
+      (Number.parseFloat(cs.paddingRight) || 0) +
+      (Number.parseFloat(cs.borderLeftWidth) || 0) +
+      (Number.parseFloat(cs.borderRightWidth) || 0)
+    const minWidth = Number.parseFloat(cs.minWidth) || 64
+    const target = Math.max(minWidth, Math.ceil(labelWidth + chromeWidth))
+    if (saveBtnWidth !== target) saveBtnWidth = target
+  }
+
+  $effect(() => {
+    void saveFeedback
+    void totalSaveIssues
+    void canEdit
+    measureSaveButtonWidth()
+  })
+
+  $effect(() => {
+    const label = saveLabelEl
+    if (!label || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => measureSaveButtonWidth())
+    observer.observe(label)
+    return () => observer.disconnect()
+  })
+
+  // FR-AUTO-256: Undo/Redo shortcuts (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl+Y)
+  // guarded so editable text inputs keep native browser undo/redo.
+  function isEditableFocusTarget(target: EventTarget | null): boolean {
+    if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) {
+      return true
+    }
+    if (!(target instanceof HTMLElement)) return false
+    if (target.isContentEditable) return true
+    return Boolean(
+      target.closest(
+        'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="dialog"], [role="alertdialog"]',
+      ),
+    )
+  }
+
+  $effect(() => {
+    if (!canEdit) return
+    const onHistoryKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey) return
+      if (!(event.ctrlKey || event.metaKey)) return
+      if (isEditableFocusTarget(event.target)) return
+      const key = event.key.toLowerCase()
+      if (key === 'z' && !event.shiftKey) {
+        event.preventDefault()
+        handleUndo()
+      } else if (
+        (key === 'z' && event.shiftKey) ||
+        (key === 'y' && event.ctrlKey && !event.metaKey && !event.shiftKey)
+      ) {
+        event.preventDefault()
+        handleRedo()
+      }
+    }
+    document.addEventListener('keydown', onHistoryKeyDown)
+    return () => document.removeEventListener('keydown', onHistoryKeyDown)
+  })
+
   // FR-AUTO-134 / FR-AUTO-234: refresh plugin catalog; focus Name only when creating
   // a new automation, and focus the off-screen view heading on edit/read so canvas
   // shortcuts work immediately without stealing focus into the Name input.
@@ -583,9 +700,67 @@
     return () => document.removeEventListener('keydown', onKeyDown)
   })
 
+  function pushUndoSnapshot(snapshot: FlowGraph): void {
+    undoStack =
+      undoStack.length >= MAX_HISTORY
+        ? [...undoStack.slice(undoStack.length - MAX_HISTORY + 1), snapshot]
+        : [...undoStack, snapshot]
+    redoStack = []
+  }
+
+  function commitGraph(next: FlowGraph): boolean {
+    if (next === graph) return false
+    dragOriginGraph = null
+    pushUndoSnapshot(structuredClone($state.snapshot(graph)))
+    graph = next
+    return true
+  }
+
+  function handleUndo(): void {
+    if (!canUndo) return
+    const prev = undoStack[undoStack.length - 1]
+    if (!prev) return
+    dragOriginGraph = null
+    const current = structuredClone($state.snapshot(graph))
+    redoStack =
+      redoStack.length >= MAX_HISTORY
+        ? [...redoStack.slice(redoStack.length - MAX_HISTORY + 1), current]
+        : [...redoStack, current]
+    undoStack = undoStack.slice(0, -1)
+    graph = structuredClone(prev)
+    if (selectedNodeId && !graph.nodes[selectedNodeId]) {
+      selectedNodeId = null
+    }
+    announceStatus('Undone')
+  }
+
+  function handleRedo(): void {
+    if (!canRedo) return
+    const next = redoStack[redoStack.length - 1]
+    if (!next) return
+    dragOriginGraph = null
+    const current = structuredClone($state.snapshot(graph))
+    undoStack =
+      undoStack.length >= MAX_HISTORY
+        ? [...undoStack.slice(undoStack.length - MAX_HISTORY + 1), current]
+        : [...undoStack, current]
+    redoStack = redoStack.slice(0, -1)
+    graph = structuredClone(next)
+    if (selectedNodeId && !graph.nodes[selectedNodeId]) {
+      selectedNodeId = null
+    }
+    announceStatus('Redone')
+  }
+
+  function handleToggleEnabled(enabled: boolean): void {
+    if (!canEdit || graph.enabled === enabled) return
+    commitGraph({ ...$state.snapshot(graph), enabled })
+  }
+
   function handleUpdateNode(nodeId: string, updater: (node: FlowNode) => FlowNode): void {
     if (!canEdit) return
-    graph = updateNode(graph, nodeId, updater, baseValues, catalog)
+    const next = updateNode(graph, nodeId, updater, baseValues, catalog)
+    commitGraph(next)
   }
 
   function defaultValueSourceRef(): ValueRef {
@@ -627,7 +802,7 @@
       ...(kind === 'value_source' ? { ref: defaultValueSourceRef() } : {}),
     })
     if (!res) return
-    graph = res.graph
+    commitGraph(res.graph)
     selectedNodeId = res.nodeId
     announceStatus('Block added')
   }
@@ -636,7 +811,7 @@
     if (!canEdit) return
     const res = addNode(graph, 'trigger', { values: baseValues, catalog })
     if (!res) return
-    graph = res.graph
+    commitGraph(res.graph)
     selectedNodeId = res.nodeId
     announceStatus('Trigger added')
   }
@@ -667,7 +842,7 @@
         catalog,
       )
     }
-    graph = next
+    commitGraph(next)
     selectedNodeId = res.nodeId
     announceStatus('Converging trigger added')
   }
@@ -683,8 +858,7 @@
         next = disconnectEdge(next, edge.id)
       }
     }
-    if (next === graph) return
-    graph = next
+    if (!commitGraph(next)) return
     announceStatus('Trigger split into its own branch')
   }
 
@@ -707,7 +881,7 @@
       catalog,
     )
     if (!res) return
-    graph = res.graph
+    commitGraph(res.graph)
     selectedNodeId = res.nodeId
     announceStatus(`Created and connected ${step.title}`)
   }
@@ -729,7 +903,7 @@
       catalog,
     )
     if (!res) return false
-    graph = res.graph
+    commitGraph(res.graph)
     announceStatus('Value block connected')
     return true
   }
@@ -749,7 +923,7 @@
       catalog,
     })
     if (!res) return false
-    graph = res.graph
+    commitGraph(res.graph)
     selectedNodeId = res.nodeId
     announceStatus('Inline value block created and connected')
     return true
@@ -767,7 +941,7 @@
     if (!canEdit) return
     const res = insertStepOnEdge(graph, edgeId, step, baseValues, catalog)
     if (!res) return
-    graph = res.graph
+    commitGraph(res.graph)
     selectedNodeId = res.nodeId
     announceStatus(`Inserted ${step.label}`)
   }
@@ -793,7 +967,7 @@
       },
     )
     if (!res) return
-    graph = res.graph
+    commitGraph(res.graph)
     selectedNodeId = res.nodeId
     announceStatus('Condition bridge inserted')
   }
@@ -814,15 +988,13 @@
       baseValues,
       catalog,
     )
-    if (next === graph) return
-    graph = next
+    commitGraph(next)
   }
 
   function handleDisconnectEdge(edgeId: string): void {
     if (!canEdit) return
     const next = disconnectEdge(graph, edgeId, baseValues, catalog)
-    if (next === graph) return
-    graph = next
+    if (!commitGraph(next)) return
     announceStatus('Wire disconnected')
   }
 
@@ -830,18 +1002,20 @@
   // exact pos, and all existing outgoing wires remain intact!
   function handleRebindValueSource(nodeId: string, ref: ValueRef): void {
     if (!canEdit) return
-    graph = updateNode(
-      graph,
-      nodeId,
-      (n) => (n.kind === 'value_source' ? { ...n, ref } : n),
-      baseValues,
-      catalog,
+    commitGraph(
+      updateNode(
+        graph,
+        nodeId,
+        (n) => (n.kind === 'value_source' ? { ...n, ref } : n),
+        baseValues,
+        catalog,
+      ),
     )
   }
 
   function handleSetGateOp(nodeId: string, op: LogicGateOp): void {
     if (!canEdit) return
-    graph = setLogicGateOp(graph, nodeId, op, baseValues, catalog)
+    commitGraph(setLogicGateOp(graph, nodeId, op, baseValues, catalog))
     announceStatus(`Logic gate switched to ${op.toUpperCase()}`)
   }
 
@@ -871,14 +1045,16 @@
         }
       }
     }
-    graph = connectPorts(
-      created.graph,
-      created.nodeId,
-      'out',
-      gateNodeId,
-      targetPort,
-      baseValues,
-      catalog,
+    commitGraph(
+      connectPorts(
+        created.graph,
+        created.nodeId,
+        'out',
+        gateNodeId,
+        targetPort,
+        baseValues,
+        catalog,
+      ),
     )
     selectedNodeId = created.nodeId
     announceStatus('Condition added and connected')
@@ -887,8 +1063,7 @@
   function handleRemoveNode(nodeId: string): void {
     if (!canEdit) return
     const next = removeNode(graph, nodeId, baseValues, catalog)
-    if (next === graph) return
-    graph = next
+    if (!commitGraph(next)) return
     if (selectedNodeId === nodeId || (selectedNodeId && !graph.nodes[selectedNodeId])) {
       selectedNodeId = null
     }
@@ -898,45 +1073,72 @@
   function handleMoveAction(nodeId: string, direction: -1 | 1): void {
     if (!canEdit) return
     const next = moveActionNode(graph, nodeId, direction)
-    if (next === graph) return
-    graph = next
+    if (!commitGraph(next)) return
     announceStatus(direction < 0 ? 'Step moved earlier' : 'Step moved later')
+  }
+
+  function handleMoveNodeStart(): void {
+    if (!canEdit) return
+    dragOriginGraph = structuredClone($state.snapshot(graph))
   }
 
   function handleMoveNodePosition(nodeId: string, pos: NodePosition): void {
     if (!canEdit) return
-    graph = setNodePosition(graph, nodeId, pos)
+    const next = setNodePosition(graph, nodeId, pos)
+    if (next === graph) return
+    if (dragOriginGraph !== null) {
+      graph = next
+    } else {
+      commitGraph(next)
+    }
+  }
+
+  function handleMoveNodeEnd(nodeId: string): void {
+    if (dragOriginGraph === null) return
+    const origin = dragOriginGraph
+    dragOriginGraph = null
+    const prevNode = origin.nodes[nodeId]
+    const currNode = graph.nodes[nodeId]
+    if (
+      prevNode &&
+      currNode &&
+      (prevNode.pos.x !== currNode.pos.x || prevNode.pos.y !== currNode.pos.y)
+    ) {
+      pushUndoSnapshot(origin)
+    }
   }
 
   function handleRenamePort(nodeId: string, portId: string, nextName: string): void {
     if (!canEdit || !portId.startsWith('field:')) return
     const rowId = portId.slice('field:'.length)
-    graph = updateNode(
-      graph,
-      nodeId,
-      (node) => {
-        if (node.kind !== 'transform' || node.config.kind !== 'object_transform') {
-          return node
-        }
-        return {
-          ...node,
-          config: {
-            ...node.config,
-            fields: node.config.fields.map((f) =>
-              f.id === rowId ? { ...f, key: nextName } : f,
-            ),
-          },
-        }
-      },
-      baseValues,
-      catalog,
+    commitGraph(
+      updateNode(
+        graph,
+        nodeId,
+        (node) => {
+          if (node.kind !== 'transform' || node.config.kind !== 'object_transform') {
+            return node
+          }
+          return {
+            ...node,
+            config: {
+              ...node.config,
+              fields: node.config.fields.map((f) =>
+                f.id === rowId ? { ...f, key: nextName } : f,
+              ),
+            },
+          }
+        },
+        baseValues,
+        catalog,
+      ),
     )
   }
 
   function handleTidy(): void {
     if (!canEdit) return
     handleStopFollowing()
-    graph = tidyFlowLayout(graph, baseValues, catalog)
+    commitGraph(tidyFlowLayout(graph, baseValues, catalog))
   }
 
   function handlePickCollaborator(person: PresenceUser): void {
@@ -977,25 +1179,57 @@
 
   function handleConvertFormula(): void {
     if (!canEdit || graph.mode !== 'formula') return
-    graph = convertFormulaToRules(graph)
+    commitGraph(convertFormulaToRules(graph))
     selectedNodeId = firstRootNodeId(graph)
     announceStatus('Converted formula to triggered flow')
   }
 
-  function focusProblem(problem: AutomationProblem): void {
+  function focusProblem(problem: FlowProblem): void {
     pinnedProblem = problem
-    if (problem.nodeId && graph.nodes[problem.nodeId]) {
-      selectedNodeId = problem.nodeId
+    const tid = resolveProblemNodeId(
+      graph,
+      problem,
+      compiled.ruleNodeMap,
+      compiled.functionNodeMap,
+    )
+    if (tid && graph.nodes[tid]) {
+      selectedNodeId = tid
+      void tick().then(() => canvasRef?.focusNode(tid))
+    }
+  }
+
+  // FR-AUTO-255: jump directly to the first affected node (opening its inspector &
+  // panning it into view), or focus Name / open Rhai & Diagnostics when unanchored.
+  async function focusFirstIssue(
+    problems: readonly FlowProblem[],
+    ruleMap: typeof compiled.ruleNodeMap,
+    fnMap: typeof compiled.functionNodeMap,
+    missingName: boolean,
+  ): Promise<void> {
+    const anchored = problems.find((p) => {
+      const tid = resolveProblemNodeId(graph, p, ruleMap, fnMap)
+      return tid !== '' && Boolean(graph.nodes[tid])
+    })
+    if (anchored) {
+      const tid = resolveProblemNodeId(graph, anchored, ruleMap, fnMap)
+      pinnedProblem = anchored
+      selectedNodeId = tid
+      await tick()
+      canvasRef?.focusNode(tid)
       return
     }
-    const entry = problem.rule !== undefined ? compiled.ruleNodeMap[problem.rule] : undefined
-    if (!entry) return
-    if (problem.part === 'condition') {
-      selectedNodeId = entry.conditionIds[problem.index] ?? entry.conditionIds[0] ?? entry.triggerIds[0] ?? null
-    } else if (problem.part === 'action') {
-      selectedNodeId = entry.actionIds[problem.index] ?? entry.triggerIds[0] ?? null
-    } else {
-      selectedNodeId = entry.triggerIds[0] ?? null
+    if (missingName) {
+      await tick()
+      nameInput?.focus()
+      return
+    }
+    if (problems.length > 0) {
+      pinnedProblem = problems[0] ?? null
+      diagnosticsOpen = true
+      await tick()
+      diagnosticsBodyEl
+        ?.querySelector<HTMLButtonElement>('.flow-validation-item-btn')
+        ?.focus()
     }
   }
 
@@ -1050,14 +1284,23 @@
     )
     if (snapshot.name.trim() !== '' && snapshotProblems.length === 0 && onsave(snapshot)) {
       triedSave = false
-      setTemporarySaveFeedback('saved', 2000, snapshot)
+      setTemporarySaveFeedback('saved', SAVE_FEEDBACK_MS, snapshot)
       announceStatus('Automation saved')
       return
     }
-    setTemporarySaveFeedback('error', 2000, snapshot)
-    announceStatus('Fix highlighted issues before saving')
-    await tick()
-    summary?.focus()
+    setTemporarySaveFeedback('error', SAVE_FEEDBACK_MS, snapshot)
+    const issueCount = snapshotProblems.length + (snapshot.name.trim() === '' ? 1 : 0)
+    announceStatus(
+      issueCount === 1
+        ? '1 issue keeps this automation from being saved'
+        : `${issueCount} issues keep this automation from being saved`,
+    )
+    await focusFirstIssue(
+      snapshotProblems,
+      snapshotMap,
+      snapshotFnMap,
+      snapshot.name.trim() === '',
+    )
   }
 
   function handleNameKeyDown(event: KeyboardEvent): void {
@@ -1083,9 +1326,16 @@
     }
   }
 
+  const missingNameError = $derived(triedSave && graph.name.trim() === '')
   const activeSaveProblems = $derived(triedSave ? displayedProblems : [])
   const totalSaveIssues = $derived(
     activeSaveProblems.length + (graph.name.trim() === '' ? 1 : 0),
+  )
+  const diagnosticsErrorCount = $derived(
+    displayedProblems.length + (missingNameError ? 1 : 0),
+  )
+  const diagnosticsProblemList = $derived(
+    displayedProblems.length > 0 ? displayedProblems : liveProblems,
   )
 </script>
 
@@ -1134,11 +1384,15 @@
           autocomplete="off"
           placeholder="Name this automation…"
           disabled={!canEdit}
-          aria-invalid={triedSave && graph.name.trim() === '' ? 'true' : 'false'}
+          aria-invalid={missingNameError ? 'true' : 'false'}
+          aria-describedby={missingNameError ? `${uid}-name-error` : undefined}
           bind:this={nameInput}
           bind:value={graph.name}
           onkeydown={handleNameKeyDown}
         />
+        {#if missingNameError}
+          <span id={`${uid}-name-error`} class="flow-name-error">Give it a name</span>
+        {/if}
       </div>
 
       <label class="automation-check">
@@ -1146,7 +1400,8 @@
           type="checkbox"
           class="property-boolean"
           disabled={!canEdit}
-          bind:checked={graph.enabled}
+          checked={graph.enabled}
+          onchange={(event) => handleToggleEnabled(event.currentTarget.checked)}
         />
         <span>Enabled</span>
       </label>
@@ -1207,6 +1462,31 @@
         </div>
       {/if}
 
+      {#if canEdit}
+        <div class="flow-topbar-history" role="group" aria-label="History">
+          <button
+            type="button"
+            class="secondary small flow-topbar-icon-btn"
+            aria-label="Undo"
+            title={isMacPlatform ? 'Undo (⌘Z)' : 'Undo (Ctrl+Z)'}
+            disabled={!canUndo}
+            onclick={handleUndo}
+          >
+            <FlowIcon name="undo" size={14} />
+          </button>
+          <button
+            type="button"
+            class="secondary small flow-topbar-icon-btn"
+            aria-label="Redo"
+            title={isMacPlatform ? 'Redo (⌘⇧Z)' : 'Redo (Ctrl+Shift+Z / Ctrl+Y)'}
+            disabled={!canRedo}
+            onclick={handleRedo}
+          >
+            <FlowIcon name="redo" size={14} />
+          </button>
+        </div>
+      {/if}
+
       <button
         type="button"
         class="secondary small flow-topbar-icon-btn"
@@ -1228,75 +1508,32 @@
           class="small flow-save-btn"
           class:saved={saveFeedback === 'saved'}
           class:save-error={saveFeedback === 'error'}
+          data-save-state={saveFeedback}
           aria-label="Save automation"
+          bind:this={saveBtnEl}
+          style:width={saveBtnWidth !== null ? `${saveBtnWidth}px` : undefined}
         >
-          {#if saveFeedback === 'saved'}
-            <Icon name="check" size={13} />
-            <span>Saved</span>
-          {:else if saveFeedback === 'error'}
-            <Icon name="alert-circle" size={13} />
-            <span>
-              {totalSaveIssues === 1 ? 'Fix 1 issue' : `Fix ${totalSaveIssues} issues`}
-            </span>
-          {:else}
-            <span>Save automation</span>
-          {/if}
+          <span class="flow-save-btn-state" bind:this={saveLabelEl}>
+            {#key saveFeedback}
+              <span class="flow-save-btn-content">
+                {#if saveFeedback === 'saved'}
+                  <Icon name="check" size={13} />
+                  <span>Saved</span>
+                {:else if saveFeedback === 'error'}
+                  <Icon name="alert-circle" size={13} />
+                  <span>
+                    {totalSaveIssues === 1 ? 'Fix 1 issue' : `Fix ${totalSaveIssues} issues`}
+                  </span>
+                {:else}
+                  <span>Save</span>
+                {/if}
+              </span>
+            {/key}
+          </span>
         </button>
       {/if}
     </div>
   </header>
-
-  <!-- FR-AUTO-032: Clickable validation summary on failed Save -->
-  {#if triedSave && totalSaveIssues > 0}
-    <div
-      class="flow-validation-banner"
-      role="alert"
-      tabindex="-1"
-      bind:this={summary}
-    >
-      <strong>
-        <Icon name="alert-circle" size={14} />
-        <span>
-          {totalSaveIssues === 1
-            ? '1 thing keeps this automation from being saved:'
-            : `${totalSaveIssues} things keep this automation from being saved:`}
-        </span>
-      </strong>
-      <ul class="flow-validation-list">
-        {#if graph.name.trim() === ''}
-          <li>
-            <button
-              type="button"
-              class="flow-validation-item-btn"
-              onclick={() => nameInput?.focus()}
-            >
-              Name: give it a name
-            </button>
-          </li>
-        {/if}
-        {#each activeSaveProblems as entry, idx (idx)}
-          <li>
-            <button
-              type="button"
-              class="flow-validation-item-btn"
-              class:active={hoveredProblem === entry || pinnedProblem === entry}
-              onpointerenter={() => (hoveredProblem = entry)}
-              onpointerleave={() => {
-                if (hoveredProblem === entry) hoveredProblem = null
-              }}
-              onfocus={() => (hoveredProblem = entry)}
-              onblur={() => {
-                if (hoveredProblem === entry) hoveredProblem = null
-              }}
-              onclick={() => focusProblem(entry)}
-            >
-              {partLabel(entry)}: {entry.message}
-            </button>
-          </li>
-        {/each}
-      </ul>
-    </div>
-  {/if}
 
   <!-- Main Workspace: Full-bleed Canvas + Docked / Slide-Over Inspector -->
   <div class="flow-workspace">
@@ -1332,6 +1569,8 @@
       ondisconnectedge={handleDisconnectEdge}
       onremovenode={handleRemoveNode}
       onmovenode={handleMoveNodePosition}
+      onmovenodestart={handleMoveNodeStart}
+      onmovenodeend={handleMoveNodeEnd}
       onrenameport={handleRenamePort}
       ontidy={handleTidy}
       onpointer={handleCanvasPointer}
@@ -1358,6 +1597,8 @@
       onrebindvalue={handleRebindValueSource}
       onsetgateop={handleSetGateOp}
       onrequestvalue={handleRequestValueForPort}
+      onrequestaddstep={(parentLoopId, anchor) =>
+        canvasRef?.openAddStepPalette(parentLoopId, anchor ?? null)}
       ondisconnectedge={handleDisconnectEdge}
       onaddconditiontogate={handleAddConditionToGate}
       onaddsharedtrigger={handleAddSharedTrigger}
@@ -1380,13 +1621,13 @@
       <span class="flow-field-row">
         <FlowIcon name="code" size={14} />
         <span>Rhai &amp; Diagnostics</span>
-        {#if displayedProblems.length > 0}
+        {#if diagnosticsErrorCount > 0}
           <span class="flow-status-badge error">
             <Icon name="alert-circle" size={11} />
             <span>
-              {displayedProblems.length === 1
+              {diagnosticsErrorCount === 1
                 ? '1 issue'
-                : `${displayedProblems.length} issues`}
+                : `${diagnosticsErrorCount} issues`}
             </span>
           </span>
         {:else if liveProblems.length > 0}
@@ -1404,24 +1645,39 @@
     </button>
 
     {#if diagnosticsOpen}
-      <div id={`${uid}-diagnostics-body`} class="flow-diagnostics-body">
+      <div
+        id={`${uid}-diagnostics-body`}
+        class="flow-diagnostics-body"
+        bind:this={diagnosticsBodyEl}
+      >
         <div>
           <div class="flow-inspector-label" style="margin-bottom: 6px;">Generated Rhai</div>
           <pre class="flow-rhai-code"><code>{report.listing ?? '// No compiled listing yet'}</code></pre>
         </div>
         <div>
           <div class="flow-inspector-label" style="margin-bottom: 6px;">
-            Diagnostics ({displayedProblems.length})
+            {diagnosticsErrorCount > 0
+              ? `Diagnostics (${diagnosticsErrorCount})`
+              : liveProblems.length > 0
+                ? `Draft items remaining (${liveProblems.length})`
+                : 'Diagnostics (0)'}
           </div>
-          {#if displayedProblems.length === 0}
-            <p class="muted small" style="margin: 0;">
-              {liveProblems.length > 0
-                ? 'Pick a trigger and add an action to finish setting up this automation.'
-                : 'No validation problems.'}
-            </p>
+          {#if diagnosticsErrorCount === 0 && liveProblems.length === 0}
+            <p class="muted small" style="margin: 0;">No validation problems.</p>
           {:else}
             <ul class="flow-validation-list">
-              {#each displayedProblems as problem, idx (idx)}
+              {#if missingNameError}
+                <li>
+                  <button
+                    type="button"
+                    class="flow-validation-item-btn"
+                    onclick={() => nameInput?.focus()}
+                  >
+                    Name: give it a name
+                  </button>
+                </li>
+              {/if}
+              {#each diagnosticsProblemList as problem, idx (idx)}
                 <li>
                   <button
                     type="button"

@@ -19,7 +19,7 @@
   import { type ExpressionValues, valueNames } from '@/lib/components/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/forms/Select.svelte'
-  import { type DslType, typeLabel } from '@/lib/models/automations'
+  import type { DslType } from '@/lib/models/automations'
   import { compileFlowWithMap, compileSlotToXml } from '@/lib/models/flowCompile'
   import {
     type AppendNode,
@@ -31,9 +31,11 @@
     effectivePortSlot,
     type FlowGraph,
     type ForEachNode,
+    flowTypeLabel,
     incomingDataEdge,
     isLoopReadOnly,
     isTypeCompatible,
+    mapListDefaultLabel,
     resolvePortOutputType,
     resolveSlotValueType,
     type SetNode,
@@ -108,6 +110,8 @@
       label = valueSourceDisplayLabel(fromNode, values, graph)
     } else if (fromNode.kind === 'transform') {
       label = fromNode.label?.trim() || transformDefaultLabel(fromNode, values, graph)
+    } else if (fromNode.kind === 'map_list') {
+      label = mapListDefaultLabel(fromNode, values, graph)
     } else if (fromNode.kind === 'call') {
       label = fromNode.as.trim() || `${fromNode.pluginAlias}.${fromNode.functionName}`
     } else if (slot) {
@@ -199,7 +203,7 @@
       <div class="flow-inspector-section-head">
         <span class="flow-field-label">Target</span>
         {#if !wiredTarget && expected && expected.type !== 'any'}
-          <span class="flow-type-badge" title={typeLabel(expected)}>{compactTypeLabel(expected)}</span>
+          <span class="flow-type-badge" title={flowTypeLabel(expected)}>{compactTypeLabel(expected)}</span>
         {/if}
       </div>
 
@@ -212,7 +216,7 @@
           >
             <FlowRefText text={wiredTarget.label} />
             {#if wiredTarget.type.type !== 'any'}
-              <span class="flow-type-badge" title={typeLabel(wiredTarget.type)}>
+              <span class="flow-type-badge" title={flowTypeLabel(wiredTarget.type)}>
                 {compactTypeLabel(wiredTarget.type)}
               </span>
             {/if}
@@ -283,7 +287,7 @@
             Clear conditional
           </button>
         {:else if !wiredValue && expected && expected.type !== 'any'}
-          <span class="flow-type-badge" title={typeLabel(expected)}>{compactTypeLabel(expected)}</span>
+          <span class="flow-type-badge" title={flowTypeLabel(expected)}>{compactTypeLabel(expected)}</span>
         {/if}
       </div>
 
@@ -334,13 +338,13 @@
             type="button"
             class="flow-wire-target-btn"
             title={!compat && expected
-              ? `Type mismatch: ${wiredValue.label} is ${typeLabel(wiredValue.type)}, expected ${typeLabel(expected)}`
+              ? `Type mismatch: ${wiredValue.label} is ${flowTypeLabel(wiredValue.type)}, expected ${flowTypeLabel(expected)}`
               : 'Select connected value block to edit'}
             onclick={() => onselectnode?.(wiredValue.fromNodeId)}
           >
             <FlowRefText text={wiredValue.label} />
             {#if wiredValue.type.type !== 'any'}
-              <span class="flow-type-badge" title={typeLabel(wiredValue.type)}>
+              <span class="flow-type-badge" title={flowTypeLabel(wiredValue.type)}>
                 {compactTypeLabel(wiredValue.type)}
               </span>
             {/if}
@@ -386,7 +390,7 @@
       <div class="flow-inspector-section-head">
         <span class="flow-field-label">List</span>
         {#if !wiredTarget && expected && expected.type !== 'any'}
-          <span class="flow-type-badge" title={typeLabel(expected)}>
+          <span class="flow-type-badge" title={flowTypeLabel(expected)}>
             item: {compactTypeLabel(expected)}
           </span>
         {/if}
@@ -401,7 +405,7 @@
           >
             <FlowRefText text={wiredTarget.label} />
             {#if wiredTarget.type.type !== 'any'}
-              <span class="flow-type-badge" title={typeLabel(wiredTarget.type)}>
+              <span class="flow-type-badge" title={flowTypeLabel(wiredTarget.type)}>
                 {compactTypeLabel(wiredTarget.type)}
               </span>
             {/if}
@@ -472,7 +476,7 @@
             Clear conditional
           </button>
         {:else if !wiredValue && expected && expected.type !== 'any'}
-          <span class="flow-type-badge" title={typeLabel(expected)}>{compactTypeLabel(expected)}</span>
+          <span class="flow-type-badge" title={flowTypeLabel(expected)}>{compactTypeLabel(expected)}</span>
         {/if}
       </div>
 
@@ -520,13 +524,13 @@
             type="button"
             class="flow-wire-target-btn"
             title={!compat && expected
-              ? `Type mismatch: ${wiredValue.label} is ${typeLabel(wiredValue.type)}, expected ${typeLabel(expected)}`
+              ? `Type mismatch: ${wiredValue.label} is ${flowTypeLabel(wiredValue.type)}, expected ${flowTypeLabel(expected)}`
               : 'Select connected item block to edit'}
             onclick={() => onselectnode?.(wiredValue.fromNodeId)}
           >
             <FlowRefText text={wiredValue.label} />
             {#if wiredValue.type.type !== 'any'}
-              <span class="flow-type-badge" title={typeLabel(wiredValue.type)}>
+              <span class="flow-type-badge" title={flowTypeLabel(wiredValue.type)}>
                 {compactTypeLabel(wiredValue.type)}
               </span>
             {/if}
@@ -571,7 +575,7 @@
           >
             <FlowRefText text={wiredList.label} />
             {#if wiredList.type.type !== 'any'}
-              <span class="flow-type-badge" title={typeLabel(wiredList.type)}>
+              <span class="flow-type-badge" title={flowTypeLabel(wiredList.type)}>
                 {compactTypeLabel(wiredList.type)}
               </span>
             {/if}
@@ -746,7 +750,7 @@
                 >
                   <FlowRefText text={wiredArg.label} />
                   {#if wiredArg.type.type !== 'any'}
-                    <span class="flow-type-badge" title={typeLabel(wiredArg.type)}>
+                    <span class="flow-type-badge" title={flowTypeLabel(wiredArg.type)}>
                       {compactTypeLabel(wiredArg.type)}
                     </span>
                   {/if}
@@ -806,7 +810,7 @@
       />
       {#if activeFn && activeFn.returns.type !== 'nothing'}
         <span class="muted small">
-          Returns {typeLabel(activeFn.returns)} — later steps can wire this result by name.
+          Returns {flowTypeLabel(activeFn.returns)} — later steps can wire this result by name.
         </span>
       {/if}
     </div>

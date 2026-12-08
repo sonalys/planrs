@@ -15,7 +15,7 @@
   import { type ExpressionValues, valueNames } from '@/lib/components/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/forms/Select.svelte'
-  import { type DslType, typeLabel } from '@/lib/models/automations'
+  import type { DslType } from '@/lib/models/automations'
   import {
     type AggregateOp,
     aggregateOpSpec,
@@ -32,9 +32,11 @@
     type FlowGraph,
     type FlowNode,
     fieldTypeOnListOrRecord,
+    flowTypeLabel,
     incomingDataEdge,
     isTypeCompatible,
     type MathOp,
+    mapListDefaultLabel,
     mathOpSpec,
     mathOpsForType,
     type ObjectTransformField,
@@ -124,7 +126,9 @@
         ? valueSourceDisplayLabel(fromNode, values, graph)
         : fromNode.kind === 'transform'
           ? fromNode.label?.trim() || transformDefaultLabel(fromNode, values, graph)
-          : fromNode.kind === 'call'
+          : fromNode.kind === 'map_list'
+            ? mapListDefaultLabel(fromNode, values, graph)
+            : fromNode.kind === 'call'
             ? fromNode.as.trim() || `${fromNode.pluginAlias}.${fromNode.functionName}`
             : slot
               ? slotShortSummary(slot, values, graph)
@@ -339,7 +343,7 @@
   <div class="flow-field">
     <div class="flow-inspector-section-head">
       <label for={`${uid}-tx-kind`}>Kind</label>
-      <span class="flow-type-badge" title={typeLabel(resolvedOutputType)}>
+      <span class="flow-type-badge" title={flowTypeLabel(resolvedOutputType)}>
         {compactTypeLabel(resolvedOutputType)}
       </span>
     </div>
@@ -367,7 +371,7 @@
             onclick={() => onselectnode?.(wiredSrc.fromNodeId)}
           >
             <FlowRefText text={wiredSrc.label} />
-            <span class="flow-type-badge" title={typeLabel(wiredSrc.type)}>
+            <span class="flow-type-badge" title={flowTypeLabel(wiredSrc.type)}>
               {compactTypeLabel(wiredSrc.type)}
             </span>
           </button>
@@ -393,7 +397,7 @@
             { value: '', label: 'Pick a table, checklist, or list' },
             ...listPills.map((pill) => ({
               value: JSON.stringify(pill.ref),
-              label: `${pill.label} (${pill.typeLabel})`,
+              label: `${pill.label} (${compactTypeLabel(pill.type)})`,
             })),
           ]}
           onchange={(v) => {
@@ -454,7 +458,7 @@
             onclick={() => onselectnode?.(wiredSrc.fromNodeId)}
           >
             <FlowRefText text={wiredSrc.label} />
-            <span class="flow-type-badge" title={typeLabel(wiredSrc.type)}>
+            <span class="flow-type-badge" title={flowTypeLabel(wiredSrc.type)}>
               {compactTypeLabel(wiredSrc.type)}
             </span>
           </button>
@@ -480,7 +484,7 @@
             { value: '', label: 'Pick source list or table' },
             ...listPills.map((pill) => ({
               value: JSON.stringify(pill.ref),
-              label: `${pill.label} (${pill.typeLabel})`,
+              label: `${pill.label} (${compactTypeLabel(pill.type)})`,
             })),
           ]}
           onchange={(v) => {
@@ -627,7 +631,7 @@
             onclick={() => onselectnode?.(wiredLeft.fromNodeId)}
           >
             <FlowRefText text={wiredLeft.label} />
-            <span class="flow-type-badge" title={typeLabel(wiredLeft.type)}>
+            <span class="flow-type-badge" title={flowTypeLabel(wiredLeft.type)}>
               {compactTypeLabel(wiredLeft.type)}
             </span>
           </button>
@@ -669,7 +673,7 @@
               onclick={() => onselectnode?.(wiredRight.fromNodeId)}
             >
               <FlowRefText text={wiredRight.label} />
-              <span class="flow-type-badge" title={typeLabel(wiredRight.type)}>
+              <span class="flow-type-badge" title={flowTypeLabel(wiredRight.type)}>
                 {compactTypeLabel(wiredRight.type)}
               </span>
             </button>
@@ -711,7 +715,7 @@
               onclick={() => onselectnode?.(wiredMin.fromNodeId)}
             >
               <FlowRefText text={wiredMin.label} />
-              <span class="flow-type-badge" title={typeLabel(wiredMin.type)}>
+              <span class="flow-type-badge" title={flowTypeLabel(wiredMin.type)}>
                 {compactTypeLabel(wiredMin.type)}
               </span>
             </button>
@@ -752,7 +756,7 @@
               onclick={() => onselectnode?.(wiredMax.fromNodeId)}
             >
               <FlowRefText text={wiredMax.label} />
-              <span class="flow-type-badge" title={typeLabel(wiredMax.type)}>
+              <span class="flow-type-badge" title={flowTypeLabel(wiredMax.type)}>
                 {compactTypeLabel(wiredMax.type)}
               </span>
             </button>
@@ -798,7 +802,7 @@
             onclick={() => onselectnode?.(wiredSrc.fromNodeId)}
           >
             <FlowRefText text={wiredSrc.label} />
-            <span class="flow-type-badge" title={typeLabel(wiredSrc.type)}>
+            <span class="flow-type-badge" title={flowTypeLabel(wiredSrc.type)}>
               {compactTypeLabel(wiredSrc.type)}
             </span>
           </button>
@@ -857,7 +861,7 @@
               onclick={() => onselectnode?.(wiredIdx.fromNodeId)}
             >
               <FlowRefText text={wiredIdx.label} />
-              <span class="flow-type-badge" title={typeLabel(wiredIdx.type)}>
+              <span class="flow-type-badge" title={flowTypeLabel(wiredIdx.type)}>
                 {compactTypeLabel(wiredIdx.type)}
               </span>
             </button>
@@ -957,7 +961,7 @@
             onclick={() => onselectnode?.(wiredSrc.fromNodeId)}
           >
             <FlowRefText text={wiredSrc.label} />
-            <span class="flow-type-badge" title={typeLabel(wiredSrc.type)}>
+            <span class="flow-type-badge" title={flowTypeLabel(wiredSrc.type)}>
               {compactTypeLabel(wiredSrc.type)}
             </span>
           </button>
@@ -1121,7 +1125,7 @@
                 onclick={() => onselectnode?.(wiredFieldPort.fromNodeId)}
               >
                 <FlowRefText text={wiredFieldPort.label} />
-                <span class="flow-type-badge" title={typeLabel(wiredFieldPort.type)}>
+                <span class="flow-type-badge" title={flowTypeLabel(wiredFieldPort.type)}>
                   {compactTypeLabel(wiredFieldPort.type)}
                 </span>
               </button>
@@ -1233,7 +1237,7 @@
             onclick={() => onselectnode?.(wiredInput.fromNodeId)}
           >
             <FlowRefText text={wiredInput.label} />
-            <span class="flow-type-badge" title={typeLabel(wiredInput.type)}>
+            <span class="flow-type-badge" title={flowTypeLabel(wiredInput.type)}>
               {compactTypeLabel(wiredInput.type)}
             </span>
           </button>
@@ -1290,7 +1294,7 @@
             onclick={() => onselectnode?.(wiredBase.fromNodeId)}
           >
             <FlowRefText text={wiredBase.label} />
-            <span class="flow-type-badge" title={typeLabel(wiredBase.type)}>
+            <span class="flow-type-badge" title={flowTypeLabel(wiredBase.type)}>
               {compactTypeLabel(wiredBase.type)}
             </span>
           </button>
@@ -1332,7 +1336,7 @@
               onclick={() => onselectnode?.(wiredAmount.fromNodeId)}
             >
               <FlowRefText text={wiredAmount.label} />
-              <span class="flow-type-badge" title={typeLabel(wiredAmount.type)}>
+              <span class="flow-type-badge" title={flowTypeLabel(wiredAmount.type)}>
                 {compactTypeLabel(wiredAmount.type)}
               </span>
             </button>
@@ -1444,7 +1448,7 @@
                   onclick={() => onselectnode?.(wiredArg.fromNodeId)}
                 >
                   <FlowRefText text={wiredArg.label} />
-                  <span class="flow-type-badge" title={typeLabel(wiredArg.type)}>
+                  <span class="flow-type-badge" title={flowTypeLabel(wiredArg.type)}>
                     {compactTypeLabel(wiredArg.type)}
                   </span>
                 </button>
@@ -1515,7 +1519,7 @@
           </div>
         {/if}
 
-        <span class="flow-type-badge" style="align-self: flex-start;" title={typeLabel(resolvedOutputType)}>
+        <span class="flow-type-badge" style="align-self: flex-start;" title={flowTypeLabel(resolvedOutputType)}>
           returns {compactTypeLabel(resolvedOutputType)}
         </span>
       {/if}

@@ -6,7 +6,11 @@
 import { describe, expect, it } from 'vitest'
 import type { PluginCatalog } from '@/lib/api/plugins'
 import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
-import type { AutomationProblem, PageVariable } from './automations'
+import {
+  type AutomationProblem,
+  type PageVariable,
+  scheduleFromTrigger,
+} from './automations'
 import { compileFlowWithMap } from './flowCompile'
 import {
   addNode,
@@ -16,6 +20,8 @@ import {
   canConnectPorts,
   canMoveActionNode,
   changeOfsForParts,
+  compactTypeLabel,
+  compatibleDataPillsForPort,
   connectNodes,
   connectPorts,
   convertFormulaToRules,
@@ -24,17 +30,23 @@ import {
   deserializeFlowGraph,
   disconnectEdge,
   droppableStepsForPort,
+  effectiveActionTarget,
   errorHighlightsForGraph,
   type FlowGraph,
+  findLoopEndNode,
+  findLoopStartNode,
+  flowTypeLabel,
   graphProblems,
   insertableStepsBetween,
   insertableStepsForTypes,
   insertBridgeConditionBetween,
   insertStepOnEdge,
+  isLoopContainerNode,
   isLoopReadOnly,
   isSharedTriggerBranch,
   isTypeCompatible,
   logicGateInputIds,
+  loopItemFieldOutputs,
   mapProblemsToNodes,
   mathOpsForType,
   moveActionNode,
@@ -43,10 +55,14 @@ import {
   operatorsForType,
   precedingCallNodes,
   reachingTriggers,
+  recordShapeOf,
   removeNode,
+  resolveLoopItemType,
+  resolveMapListOutputType,
   serializeFlowGraph,
   setLogicGateOp,
   setNodePosition,
+  spawnConstantForPort,
   spawnValueForPort,
   stringOpsForType,
   tidyFlowLayout,
@@ -54,6 +70,7 @@ import {
   triggerScopeOf,
   updateNode,
   upstreamTriggerIds,
+  valueCreateOptionsForPort,
   valuePartsOf,
   visibleFlowProblems,
 } from './flowGraph'
@@ -63,6 +80,7 @@ import {
   cubicBezierPath,
   FLOW_GRID_SIZE,
   GATE_NODE_WIDTH,
+  LOOP_ANCHOR_WIDTH,
   NODE_HEIGHT,
   NODE_WIDTH,
   snapToFlowGrid,
@@ -628,6 +646,7 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
       'set',
       'append',
       'for_each',
+      'map_list',
     ] as const
 
     for (const kind of kinds) {
@@ -641,8 +660,17 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
       for (const id of beforeIds) {
         expect(g.nodes[id]?.pos).toEqual(beforePos[id])
       }
-      // Adding without `afterNodeId` creates 0 edges and alters 0 existing edges!
-      expect(g.edges).toEqual(beforeEdges)
+      // Adding without `afterNodeId` alters 0 existing edges and adds 0 external edges
+      // (`for_each`/`map_list` spawn only their own internal Start -> End wire).
+      if (kind === 'for_each' || kind === 'map_list') {
+        expect(g.edges.slice(0, beforeEdges.length)).toEqual(beforeEdges)
+        expect(g.edges).toHaveLength(beforeEdges.length + 1)
+        const internal = g.edges[g.edges.length - 1]
+        expect(g.nodes[internal.fromNodeId]?.parentLoopId).toBe(res.nodeId)
+        expect(g.nodes[internal.toNodeId]?.parentLoopId).toBe(res.nodeId)
+      } else {
+        expect(g.edges).toEqual(beforeEdges)
+      }
       // New node snapped cleanly to the 20px grid
       const newPos = g.nodes[res.nodeId].pos
       expect(newPos.x % FLOW_GRID_SIZE).toBe(0)
@@ -1749,19 +1777,20 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     const gateR = layout.nodes[gate.nodeId]
     const actR = layout.nodes[act.nodeId]
 
-    // Strict left-to-right column progression:
-    // Values sit in the column before their first use on the same row (`vStatus` row 0 = `c1` row 0),
-    // and Trigger sits FIRST on the exact line (`actR.y`) where it is used (FR-AUTO-247)!
+    // Strict left-to-right column progression (FR-AUTO-247):
+    // Trigger ALWAYS stays in the leftmost column (col 0) on the topmost row
+    // matching where it is used (`actR.y`), while data inputs sit in the column
+    // before their first use cleanly stacked below Trigger in col 0.
     expect(vStatusR.width).toBe(VALUE_NODE_WIDTH)
     expect(vStatusR.height).toBe(VALUE_NODE_HEIGHT)
     expect(gateR.width).toBe(GATE_NODE_WIDTH)
+    expect(trigR.x).toBe(vStatusR.x)
+    expect(trigR.y).toBe(actR.y)
+    expect(vStatusR.y).toBeGreaterThan(trigR.y)
     expect(vStatusR.x + vStatusR.width).toBeLessThan(c1R.x)
     expect(c1R.x + c1R.width).toBeLessThan(gateR.x)
     expect(gateR.x + gateR.width).toBeLessThan(actR.x)
-    expect(vStatusR.y).toBe(c1R.y)
-    expect(trigR.x).toBe(gateR.x)
-    expect(trigR.y).toBe(actR.y)
-    expect(gateR.y).toBeGreaterThan(trigR.y + trigR.height)
+    expect(gateR.y).toBe(actR.y)
 
     // Top-level action ALWAYS has `gate` port; Condition.left tints with connected `string` type; Condition.right exists!
     expect(actR.ports.some((p) => p.id === 'gate' && p.kind === 'bool')).toBe(
@@ -2961,6 +2990,70 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       ),
     ).toBe(false)
 
+    // FR-AUTO-246: unplugging a wire from Compose removes its empty dynamically-added input port,
+    // and removing the upstream block removes its empty Compose input port too; rows with an inline
+    // literal fallback are preserved on unplug.
+    const f1Edge = must(
+      gComp.edges.find(
+        (e) => e.toNodeId === comp.nodeId && e.toPortId === 'field:f1',
+      ),
+    )
+    const afterUnplugF1 = disconnectEdge(gComp, f1Edge.id, values)
+    expect(
+      computeNodePorts(afterUnplugF1.nodes[comp.nodeId], afterUnplugF1, values)
+        .filter((p) => p.side === 'in')
+        .map((p) => p.id),
+    ).toEqual(['field:__add__', 'field:f2'])
+
+    const afterRemoveUnpack = removeNode(afterUnplugF1, unpack.nodeId, values)
+    expect(
+      computeNodePorts(
+        afterRemoveUnpack.nodes[comp.nodeId],
+        afterRemoveUnpack,
+        values,
+      )
+        .filter((p) => p.side === 'in')
+        .map((p) => p.id),
+    ).toEqual(['field:__add__'])
+
+    // If a field already has an inline literal fallback, unplugging its wire keeps the field row.
+    const withInlineField = updateNode(
+      gComp,
+      comp.nodeId,
+      (n) =>
+        n.kind === 'transform' && n.config.kind === 'object_transform'
+          ? {
+              ...n,
+              config: {
+                ...n.config,
+                fields: n.config.fields.map((f) =>
+                  f.id === 'f1'
+                    ? {
+                        ...f,
+                        value: {
+                          kind: 'literal' as const,
+                          valueType: 'string' as const,
+                          value: 'fallback',
+                        },
+                      }
+                    : f,
+                ),
+              },
+            }
+          : n,
+      values,
+    )
+    const afterUnplugInline = disconnectEdge(withInlineField, f1Edge.id, values)
+    expect(
+      computeNodePorts(
+        afterUnplugInline.nodes[comp.nodeId],
+        afterUnplugInline,
+        values,
+      )
+        .filter((p) => p.side === 'in')
+        .map((p) => p.id),
+    ).toEqual(['field:__add__', 'field:f1', 'field:f2'])
+
     // 4. FR-AUTO-247: Branch-grouped Tidy puts Triggers first on their line,
     //    then exclusive branch inputs, then shared inputs, then the next logical branch!
     let tg = createEmptyFlowGraph('tidy-branches')
@@ -3017,5 +3110,1631 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(tidied.nodes[vExcl2.nodeId].pos.y).toBeGreaterThan(
       tidied.nodes[t2.nodeId].pos.y,
     )
+  })
+
+  // FR-AUTO-251, FR-AUTO-252: Dynamic schema compatibility, strictly type-filtered
+  // Connect-a-Value recommendations, type-accurate inline creation for any shape
+  // or primitive, and compact type labels without verbose record schemas.
+  it('strictly filters recommendations and dynamically seeds creation options for place, arbitrary records, dicts, lists, and primitives', () => {
+    const PLACE_PROP = '22222222-2222-4222-8222-222222222291'
+    const DICT_PROP = '22222222-2222-4222-8222-222222222292'
+    const BOOL_PROP = '22222222-2222-4222-8222-222222222293'
+    const DATE_PROP = '22222222-2222-4222-8222-222222222294'
+    const REF_PROP = '22222222-2222-4222-8222-222222222295'
+    const baseValues = sampleValues()
+    const richValues: ExpressionValues = {
+      ...baseValues,
+      values: [
+        ...baseValues.values,
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: PLACE_PROP },
+          name: 'Office',
+          path: ['Properties'],
+          type: 'coordinates',
+          key: 'prop:office',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: DICT_PROP },
+          name: 'Meta',
+          path: ['Properties'],
+          type: 'dict',
+          key: 'prop:meta',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: BOOL_PROP },
+          name: 'Active',
+          path: ['Properties'],
+          type: 'boolean',
+          key: 'prop:active',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: DATE_PROP },
+          name: 'Due',
+          path: ['Properties'],
+          type: 'date',
+          key: 'prop:due',
+        },
+        {
+          node: 'value',
+          attrs: { doc: DOC, property: REF_PROP },
+          name: 'ParentPage',
+          path: ['Properties'],
+          type: 'reference',
+          key: 'prop:parent',
+        },
+      ],
+      variables: [
+        ...baseValues.variables,
+        {
+          key: 'prop:office',
+          label: 'Office',
+          description: 'Office',
+          path: ['Properties'],
+          name: 'Office',
+          handle: { kind: 'property', name: 'Office', type: 'coordinates' },
+        },
+        {
+          key: 'prop:meta',
+          label: 'Meta',
+          description: 'Meta',
+          path: ['Properties'],
+          name: 'Meta',
+          handle: { kind: 'property', name: 'Meta', type: 'dict' },
+        },
+        {
+          key: 'prop:active',
+          label: 'Active',
+          description: 'Active',
+          path: ['Properties'],
+          name: 'Active',
+          handle: { kind: 'property', name: 'Active', type: 'boolean' },
+        },
+        {
+          key: 'prop:due',
+          label: 'Due',
+          description: 'Due',
+          path: ['Properties'],
+          name: 'Due',
+          handle: { kind: 'property', name: 'Due', type: 'date' },
+        },
+        {
+          key: 'prop:parent',
+          label: 'ParentPage',
+          description: 'ParentPage',
+          path: ['Properties'],
+          name: 'ParentPage',
+          handle: { kind: 'property', name: 'ParentPage', type: 'reference' },
+        },
+      ],
+    }
+
+    const customCatalog: PluginCatalog = {
+      plugins: [
+        {
+          alias: 'weather',
+          name: 'Weather',
+          functions: [
+            {
+              name: 'current',
+              wit_name: 'current',
+              kind: 'query',
+              about: 'Current weather',
+              params: [{ name: 'at', type: { type: 'coordinates' } }],
+              returns: {
+                type: 'record',
+                fields: {
+                  code: { type: 'integer' },
+                  temperature: { type: 'float' },
+                },
+              },
+            },
+            {
+              name: 'connect',
+              wit_name: 'connect',
+              kind: 'query',
+              about: 'Connect to arbitrary structured endpoint',
+              params: [
+                {
+                  name: 'endpoint',
+                  type: {
+                    type: 'record',
+                    fields: {
+                      host: { type: 'string' },
+                      port: { type: 'integer' },
+                      tls: { type: 'boolean' },
+                      location: { type: 'coordinates' },
+                    },
+                  },
+                },
+                { name: 'retries', type: { type: 'integer' } },
+                {
+                  name: 'tags',
+                  type: { type: 'list', item: { type: 'string' } },
+                },
+              ],
+              returns: { type: 'boolean' },
+            },
+          ],
+        },
+      ],
+    }
+
+    // 1. Structural compatibility via recordShapeOf (place & arbitrary records)
+    const placeShape = must(recordShapeOf({ type: 'coordinates' }))
+    expect(placeShape).toEqual({
+      type: 'record',
+      fields: { lat: { type: 'float' }, lng: { type: 'float' } },
+    })
+    expect(isTypeCompatible(placeShape, { type: 'coordinates' })).toBe(true)
+    expect(isTypeCompatible({ type: 'coordinates' }, placeShape)).toBe(true)
+    expect(isTypeCompatible({ type: 'dict' }, { type: 'coordinates' })).toBe(
+      true,
+    )
+    expect(
+      isTypeCompatible(
+        {
+          type: 'record',
+          fields: { checked: { type: 'boolean' }, label: { type: 'string' } },
+        },
+        { type: 'coordinates' },
+      ),
+    ).toBe(false)
+    expect(
+      isTypeCompatible({ type: 'record', fields: {} }, { type: 'coordinates' }),
+    ).toBe(false)
+    expect(isTypeCompatible({ type: 'string' }, { type: 'coordinates' })).toBe(
+      false,
+    )
+
+    // 2. Concise flow type labels (`flowTypeLabel` & `compactTypeLabel`, FR-AUTO-252)
+    expect(compactTypeLabel({ type: 'string' })).toBe('string')
+    expect(compactTypeLabel({ type: 'integer' })).toBe('int')
+    expect(compactTypeLabel({ type: 'float' })).toBe('float')
+    expect(compactTypeLabel({ type: 'boolean' })).toBe('bool')
+    expect(compactTypeLabel({ type: 'time' })).toBe('date')
+    expect(compactTypeLabel({ type: 'user' })).toBe('user')
+    expect(compactTypeLabel({ type: 'url' })).toBe('url')
+    expect(compactTypeLabel({ type: 'reference' })).toBe('page')
+    expect(compactTypeLabel({ type: 'color' })).toBe('color')
+    expect(compactTypeLabel({ type: 'dict' })).toBe('dict')
+    expect(compactTypeLabel({ type: 'any' })).toBe('any')
+    expect(compactTypeLabel({ type: 'nothing' })).toBe('null')
+    expect(compactTypeLabel({ type: 'list' })).toBe('[]any')
+    expect(compactTypeLabel({ type: 'list', item: { type: 'integer' } })).toBe(
+      '[]int',
+    )
+    expect(compactTypeLabel({ type: 'list', item: { type: 'boolean' } })).toBe(
+      '[]bool',
+    )
+    expect(compactTypeLabel(placeShape)).toBe('place')
+    expect(compactTypeLabel({ type: 'list', item: placeShape })).toBe('[]place')
+    expect(
+      compactTypeLabel({
+        type: 'record',
+        fields: { host: { type: 'string' }, port: { type: 'integer' } },
+      }),
+    ).toBe('object')
+    expect(
+      flowTypeLabel({
+        type: 'record',
+        fields: {
+          code: { type: 'integer' },
+          temp: { type: 'float' },
+          ok: { type: 'boolean' },
+          label: { type: 'string' },
+        },
+      }),
+    ).toBe('{ code: int, temp: float, ok: bool, label: string }')
+
+    // 3. Plugin Query `at place` (`coordinates`): strictly filters pills & offers `New place` (not text!)
+    let g = createEmptyFlowGraph('dynamic-shapes', 'rules')
+    g = updateNode(
+      g,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'schedule',
+                  schedule: scheduleFromTrigger({
+                    kind: 'schedule',
+                    every_minutes: 60,
+                  }),
+                },
+              ],
+            }
+          : n,
+      richValues,
+      customCatalog,
+    )
+    const weatherNode = must(
+      addNode(g, 'plugin_query', {
+        values: richValues,
+        catalog: customCatalog,
+      }),
+    )
+    g = weatherNode.graph
+
+    const placePills = compatibleDataPillsForPort(
+      g,
+      weatherNode.nodeId,
+      'arg:0',
+      richValues,
+      customCatalog,
+    )
+    const placePillNames = placePills.map((p) => p.label)
+    expect(placePillNames).toContain('#Office')
+    expect(placePillNames).toContain('#Meta')
+    expect(placePillNames).not.toContain('#Status')
+    expect(placePillNames).not.toContain('#Confidence')
+    expect(placePillNames).not.toContain('#Active')
+    expect(placePillNames).not.toContain('today')
+    expect(placePillNames).not.toContain('now')
+
+    const placeCreate = valueCreateOptionsForPort(
+      g,
+      weatherNode.nodeId,
+      'arg:0',
+      richValues,
+      customCatalog,
+    )
+    expect(placeCreate.map((o) => o.title)).toEqual(['New place'])
+    expect(placeCreate[0]?.typeLabel).toBe('place')
+    expect(placeCreate[0]?.action).toEqual({
+      kind: 'value',
+      slotValue: {
+        kind: 'record',
+        fields: {
+          lat: { kind: 'literal', valueType: 'float', value: 0 },
+          lng: { kind: 'literal', valueType: 'float', value: 0 },
+        },
+      },
+      recordType: placeShape,
+    })
+
+    // Spawning the place option connects cleanly and its `out` port uses compact label `Value`
+    const spawnedPlace = must(
+      spawnConstantForPort(
+        g,
+        weatherNode.nodeId,
+        'arg:0',
+        placeCreate[0].action.kind === 'value'
+          ? placeCreate[0].action.slotValue
+          : { kind: 'empty' },
+        {
+          recordType:
+            placeCreate[0].action.kind === 'value'
+              ? placeCreate[0].action.recordType
+              : undefined,
+          values: richValues,
+          catalog: customCatalog,
+        },
+      ),
+    )
+    const placePorts = computeNodePorts(
+      spawnedPlace.graph.nodes[spawnedPlace.nodeId],
+      spawnedPlace.graph,
+      richValues,
+      customCatalog,
+    )
+    expect(placePorts.find((p) => p.side === 'out')?.label).toBe('Value')
+    expect(
+      placePorts.filter((p) => p.side === 'in').map((p) => p.label),
+    ).toEqual(['lat', 'lng'])
+
+    // 4. Arbitrary plugin record schema (including nested `coordinates`) works dynamically without hardcoding!
+    const customPq = must(
+      addNode(g, 'plugin_query', {
+        values: richValues,
+        catalog: customCatalog,
+        transformConfig: {
+          kind: 'plugin_query',
+          pluginAlias: 'weather',
+          functionName: 'connect',
+          args: [{ kind: 'empty' }, { kind: 'empty' }, { kind: 'empty' }],
+        },
+      }),
+    )
+    const customObjCreate = valueCreateOptionsForPort(
+      customPq.graph,
+      customPq.nodeId,
+      'arg:0',
+      richValues,
+      customCatalog,
+    )
+    expect(customObjCreate.map((o) => o.title)).toEqual(['New object'])
+    expect(customObjCreate[0]?.typeLabel).toBe('object')
+    expect(customObjCreate[0]?.action).toMatchObject({
+      kind: 'value',
+      slotValue: {
+        kind: 'record',
+        fields: {
+          host: { kind: 'literal', valueType: 'string', value: '' },
+          port: { kind: 'literal', valueType: 'integer', value: 0 },
+          tls: { kind: 'literal', valueType: 'boolean', value: false },
+          location: {
+            kind: 'record',
+            fields: {
+              lat: { kind: 'literal', valueType: 'float', value: 0 },
+              lng: { kind: 'literal', valueType: 'float', value: 0 },
+            },
+          },
+        },
+      },
+    })
+
+    // 5. Primitive & list ports on the same node strictly filter pills and creation options
+    const intPills = compatibleDataPillsForPort(
+      customPq.graph,
+      customPq.nodeId,
+      'arg:1',
+      richValues,
+      customCatalog,
+    )
+    expect(intPills.map((p) => p.label)).toContain('#Confidence')
+    expect(intPills.map((p) => p.label)).not.toContain('#Status')
+    expect(intPills.map((p) => p.label)).not.toContain('#Office')
+    expect(intPills.map((p) => p.label)).not.toContain('today')
+    expect(
+      valueCreateOptionsForPort(
+        customPq.graph,
+        customPq.nodeId,
+        'arg:1',
+        richValues,
+        customCatalog,
+      ).map((o) => o.title),
+    ).toEqual(['New int value'])
+
+    // List port offers `New list` (Compose List) and `Map List` (FR-AUTO-254), never `New text value`
+    const listCreate = valueCreateOptionsForPort(
+      customPq.graph,
+      customPq.nodeId,
+      'arg:2',
+      richValues,
+      customCatalog,
+    )
+    expect(listCreate.map((o) => o.title)).toEqual(['New list', 'Map List'])
+    expect(listCreate[0]?.action.kind).toBe('drop')
+    expect(listCreate[1]?.action).toMatchObject({
+      kind: 'drop',
+      step: { kind: 'map_list', connectPortId: 'out' },
+    })
+
+    // 6. Dict & non-literal (`reference`) Set Value targets: dict offers unlocked New object (not text),
+    //    reference offers Clear only (never a broken `New text value` fallback)
+    const setDict = must(addNode(g, 'set', { values: richValues }))
+    const dictGraph = updateNode(
+      setDict.graph,
+      setDict.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? { ...n, target: { doc: DOC, property: DICT_PROP } }
+          : n,
+      richValues,
+    )
+    const dictCreate = valueCreateOptionsForPort(
+      dictGraph,
+      setDict.nodeId,
+      'value',
+      richValues,
+    )
+    expect(dictCreate.map((o) => o.title)).toEqual([
+      'New object',
+      'Clear value ()',
+    ])
+    expect(dictCreate[0]?.action).toEqual({
+      kind: 'value',
+      slotValue: { kind: 'record', fields: {} },
+    })
+
+    const refGraph = updateNode(
+      setDict.graph,
+      setDict.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? { ...n, target: { doc: DOC, property: REF_PROP } }
+          : n,
+      richValues,
+    )
+    const refPills = compatibleDataPillsForPort(
+      refGraph,
+      setDict.nodeId,
+      'value',
+      richValues,
+    )
+    expect(refPills.map((p) => p.label)).toEqual(['#ParentPage'])
+    expect(
+      valueCreateOptionsForPort(
+        refGraph,
+        setDict.nodeId,
+        'value',
+        richValues,
+      ).map((o) => o.title),
+    ).toEqual(['Clear value ()'])
+
+    // 7. Untyped port offers unlocked custom New object (NOT forced checklist shape)
+    const cond = must(addNode(g, 'condition', { values: richValues }))
+    const untypedObj = valueCreateOptionsForPort(
+      cond.graph,
+      cond.nodeId,
+      'left',
+      richValues,
+    ).find((o) => o.id === 'create:record:generic')
+    expect(untypedObj?.action).toEqual({
+      kind: 'value',
+      slotValue: { kind: 'record', fields: {} },
+    })
+
+    // 8. FR-AUTO-251: Primitive list (`[]string`) splice & wire-drop NEVER recommend
+    //    `Object Transform` / `Unpack Fields` / `Update Object`, and splicing `object_transform`
+    //    into an object-list wire initializes `fields: []` (zero phantom `label` field).
+    const stringListType = {
+      type: 'list' as const,
+      item: { type: 'string' as const },
+    }
+    const objListType = {
+      type: 'list' as const,
+      item: {
+        type: 'record' as const,
+        fields: { label: { type: 'string' as const } },
+      },
+    }
+    expect(
+      insertableStepsForTypes(stringListType, stringListType).some(
+        (s) => s.kind === 'object_transform',
+      ),
+    ).toBe(false)
+    const mapStep = insertableStepsForTypes(stringListType, objListType).find(
+      (s) => s.kind === 'object_transform',
+    )
+    expect(mapStep).toBeDefined()
+
+    const setTags = must(addNode(g, 'set', { values: richValues }))
+    let gList = updateNode(
+      setTags.graph,
+      setTags.nodeId,
+      (n) =>
+        n.kind === 'set'
+          ? { ...n, target: { doc: DOC, property: PROP_TAGS } }
+          : n,
+      richValues,
+    )
+    const vTags = must(
+      spawnValueForPort(
+        gList,
+        setTags.nodeId,
+        'value',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_TAGS } },
+        undefined,
+        richValues,
+      ),
+    )
+    gList = vTags.graph
+    const stringListDrops = droppableStepsForPort(
+      gList,
+      vTags.nodeId,
+      'out',
+      'out',
+      richValues,
+    )
+    expect(stringListDrops.some((d) => d.kind === 'object_transform')).toBe(
+      false,
+    )
+
+    // Splicing `object_transform` initializes `fields: []` (no phantom `label` field!)
+    const composeNode = must(
+      insertStepOnEdge(
+        gList,
+        `data:${vTags.nodeId}:out->${setTags.nodeId}:value`,
+        mapStep as NonNullable<typeof mapStep>,
+        richValues,
+      ),
+    )
+    const splicedTx = composeNode.graph.nodes[composeNode.nodeId]
+    expect(splicedTx.kind).toBe('transform')
+    if (
+      splicedTx.kind === 'transform' &&
+      splicedTx.config.kind === 'object_transform'
+    ) {
+      expect(splicedTx.config.fields).toEqual([])
+    }
+
+    // Live semantic data-edge type mismatch flags `[]object` -> `[]string` immediately
+    // even while the upstream `Compose Object` has empty fields (`FR-AUTO-251`)!
+    const wiredListGraph = connectPorts(
+      composeNode.graph,
+      'n1',
+      'out',
+      setTags.nodeId,
+      'gate',
+      richValues,
+    )
+    const liveEdgeProbs = visibleFlowProblems(
+      graphProblems(wiredListGraph, richValues),
+      { isNew: true, saveAttempted: false },
+    )
+    expect(
+      liveEdgeProbs.some(
+        (p) =>
+          p.nodeId === setTags.nodeId &&
+          /Type mismatch: Value expects \[\]string, got \[\]/.test(p.message),
+      ),
+    ).toBe(true)
+
+    // 9. FR-AUTO-247: Tidy ALWAYS keeps Triggers in the leftmost column (col 0)
+    //    even behind multi-column data chains (`Val -> Compose -> Set` + `Trigger -> Set`),
+    //    and aligns each Trigger to the topmost row matching where it is used.
+    const tidiedChain = tidyFlowLayout(wiredListGraph, richValues)
+    const minX = Math.min(
+      ...Object.values(tidiedChain.nodes).map((n) => n.pos.x),
+    )
+    expect(tidiedChain.nodes.n1.pos.x).toBe(minX)
+    expect(tidiedChain.nodes.n1.pos.y).toBe(
+      tidiedChain.nodes[setTags.nodeId].pos.y,
+    )
+    // FR-AUTO-247: Compose (col 1 data node) drops below Trigger's exclusive row!
+    expect(tidiedChain.nodes[composeNode.nodeId].pos.y).toBeGreaterThan(
+      tidiedChain.nodes.n1.pos.y,
+    )
+  })
+})
+
+describe('FR-AUTO-253, FR-AUTO-254, FR-AUTO-247, FR-AUTO-255: Anchored Loop Start/End, Map List container & Tidy trigger-row exclusivity', () => {
+  // FR-AUTO-253
+  it('spawns non-deletable Loop Start & Loop End inside For Each with dynamic schema ports, writable field targeting, legacy synthesis, and anchored inner layout', () => {
+    const values = sampleValues()
+    let g = createEmptyFlowGraph('for-each-anchors', 'rules')
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+
+    // 1. Adding `for_each` spawns anchored `loop_start` & `loop_end` (excluded from `bodyNodeIds`)
+    const loopRes = must(addNode(g, 'for_each', { afterNodeId: 'n1', values }))
+    g = loopRes.graph
+    const loopNode = g.nodes[loopRes.nodeId]
+    expect(isLoopContainerNode(loopNode)).toBe(true)
+    expect(loopNode?.kind).toBe('for_each')
+    if (loopNode?.kind !== 'for_each') return
+    expect(loopNode.bodyNodeIds).toEqual([])
+
+    const startNode = must(findLoopStartNode(g, loopNode.id))
+    const endNode = must(findLoopEndNode(g, loopNode.id))
+    expect(startNode.parentLoopId).toBe(loopNode.id)
+    expect(endNode.parentLoopId).toBe(loopNode.id)
+
+    // Initial execution wire `loop_start:run -> loop_end:done`
+    expect(
+      g.edges.some(
+        (e) =>
+          e.kind === 'bool' &&
+          e.fromNodeId === startNode.id &&
+          e.fromPortId === 'run' &&
+          e.toNodeId === endNode.id &&
+          e.toPortId === 'done',
+      ),
+    ).toBe(true)
+
+    // Non-deletable directly via `removeNode`
+    expect(
+      removeNode(g, startNode.id, values).nodes[startNode.id],
+    ).toBeDefined()
+    expect(removeNode(g, endNode.id, values).nodes[endNode.id]).toBeDefined()
+
+    // 2. Wire checklist `#Tasks` -> dynamic schema ports on `loop_start` (no hardcoded checklist assumption)
+    const tasksVal = must(
+      addNode(g, 'value_source', {
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, block: CHECKLIST_TASKS },
+        },
+        values,
+      }),
+    )
+    g = connectPorts(
+      tasksVal.graph,
+      tasksVal.nodeId,
+      'out',
+      loopNode.id,
+      'list',
+      values,
+    )
+    const taskLoop = g.nodes[loopNode.id]
+    expect(taskLoop?.kind).toBe('for_each')
+    if (taskLoop?.kind !== 'for_each') return
+
+    expect(resolveLoopItemType(taskLoop, g, values)).toEqual({
+      type: 'record',
+      fields: {
+        checked: { type: 'boolean' },
+        label: { type: 'string' },
+      },
+    })
+    const taskFieldOuts = loopItemFieldOutputs(taskLoop, g, values)
+    expect(taskFieldOuts.map((f) => [f.portId, f.label, f.type.type])).toEqual([
+      ['field_out:checked', 'checked', 'boolean'],
+      ['field_out:label', 'label', 'string'],
+    ])
+    const startPorts = computeNodePorts(startNode, g, values)
+    expect(startPorts.map((p) => p.id)).toEqual([
+      'run',
+      'item',
+      'field_out:checked',
+      'field_out:label',
+    ])
+    expect(computeNodePorts(endNode, g, values).map((p) => p.id)).toEqual([
+      'done',
+    ])
+
+    // 3. Splice `Set Value` onto `loop_start:run -> loop_end:done`, wire `loop_start:field_out:checked -> Set:target`
+    const initExecEdge = must(
+      g.edges.find(
+        (e) => e.fromNodeId === startNode.id && e.toNodeId === endNode.id,
+      ),
+    )
+    const setStep = must(
+      insertableStepsBetween(g, initExecEdge.id, values).find(
+        (s) => s.kind === 'set',
+      ),
+    )
+    const splicedSet = must(
+      insertStepOnEdge(g, initExecEdge.id, setStep, values),
+    )
+    g = splicedSet.graph
+    expect(
+      g.edges.some(
+        (e) =>
+          e.fromNodeId === startNode.id &&
+          e.fromPortId === 'run' &&
+          e.toNodeId === splicedSet.nodeId &&
+          e.toPortId === 'gate',
+      ),
+    ).toBe(true)
+    expect(
+      g.edges.some(
+        (e) =>
+          e.fromNodeId === splicedSet.nodeId &&
+          e.fromPortId === 'then' &&
+          e.toNodeId === endNode.id &&
+          e.toPortId === 'done',
+      ),
+    ).toBe(true)
+
+    expect(
+      canConnectPorts(
+        g,
+        startNode.id,
+        'field_out:checked',
+        splicedSet.nodeId,
+        'target',
+        values,
+      ).ok,
+    ).toBe(true)
+    g = connectPorts(
+      g,
+      startNode.id,
+      'field_out:checked',
+      splicedSet.nodeId,
+      'target',
+      values,
+    )
+    const setNode = g.nodes[splicedSet.nodeId]
+    expect(setNode?.kind).toBe('set')
+    if (setNode?.kind === 'set') {
+      expect(effectiveActionTarget(g, setNode, values)).toEqual({
+        item: { field: 'checked' },
+      })
+    }
+    const constTrue = must(
+      spawnConstantForPort(
+        g,
+        splicedSet.nodeId,
+        'value',
+        { kind: 'literal', valueType: 'boolean', value: true },
+        { values },
+      ),
+    )
+    g = constTrue.graph
+
+    // Scope rules: `loop_start` cannot escape the loop, outer nodes cannot wire to `loop_end`
+    const outsideSet = must(addNode(g, 'set', { values }))
+    expect(
+      canConnectPorts(
+        outsideSet.graph,
+        startNode.id,
+        'field_out:label',
+        outsideSet.nodeId,
+        'value',
+        values,
+      ).ok,
+    ).toBe(false)
+    expect(
+      canConnectPorts(
+        outsideSet.graph,
+        outsideSet.nodeId,
+        'then',
+        endNode.id,
+        'done',
+        values,
+      ).ok,
+    ).toBe(false)
+
+    // Compilation excludes `loop_start` & `loop_end` and emits exact action
+    const compiled = compileFlowWithMap(g, values)
+    expect(compiled.draft.rules).toHaveLength(1)
+    expect(compiled.draft.rules[0].actions).toEqual([
+      {
+        kind: 'for_each',
+        list: `<expression v="1"><value block="${CHECKLIST_TASKS}" doc="${DOC}"/></expression>`,
+        item: 'item',
+        actions: [
+          {
+            kind: 'set',
+            target: { item: { field: 'checked' } },
+            value: '<expression v="1">true</expression>',
+          },
+        ],
+      },
+    ])
+    // Zero bogus orphan/incomplete errors on `loop_start`/`loop_end`
+    expect(graphProblems(g, values)).toEqual([])
+
+    // Layout anchors `loop_start` left, middle nodes with >= 72px gap, `loop_end` rightmost
+    const layout = computeFlowLayout(g, values)
+    const loopR = layout.nodes[loopNode.id]
+    const startR = layout.nodes[startNode.id]
+    const setR = layout.nodes[splicedSet.nodeId]
+    const endR = layout.nodes[endNode.id]
+    expect(startR.width).toBe(LOOP_ANCHOR_WIDTH)
+    expect(endR.width).toBe(LOOP_ANCHOR_WIDTH)
+    expect(setR.x - (startR.x + startR.width)).toBeGreaterThanOrEqual(72)
+    expect(endR.x - (setR.x + setR.width)).toBeGreaterThanOrEqual(72)
+    expect(startR.x).toBeGreaterThanOrEqual(loopR.x)
+    expect(startR.y).toBeGreaterThanOrEqual(loopR.y + 84)
+    expect(endR.x + endR.width).toBeLessThanOrEqual(loopR.x + loopR.width)
+    expect(endR.y + endR.height).toBeLessThanOrEqual(loopR.y + loopR.height)
+
+    // 4. Table `#Expenses` -> dynamic `col_out:<uuid>` with human column labels, NEVER raw UUIDs!
+    let tg = createEmptyFlowGraph('for-each-table', 'rules')
+    const tLoop = must(addNode(tg, 'for_each', { afterNodeId: 'n1', values }))
+    const expVal = must(
+      addNode(tLoop.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
+        values,
+      }),
+    )
+    tg = connectPorts(
+      expVal.graph,
+      expVal.nodeId,
+      'out',
+      tLoop.nodeId,
+      'list',
+      values,
+    )
+    const tLoopNode = tg.nodes[tLoop.nodeId]
+    expect(tLoopNode?.kind).toBe('for_each')
+    if (tLoopNode?.kind === 'for_each') {
+      const colOuts = loopItemFieldOutputs(tLoopNode, tg, values)
+      expect(colOuts.map((c) => [c.portId, c.label, c.type.type])).toEqual([
+        [`col_out:${COL_AMOUNT}`, '#Amount', 'float'],
+        [`col_out:${COL_CATEGORY}`, '#Category', 'string'],
+      ])
+      for (const c of colOuts) {
+        expect(c.label).not.toContain('v_col_')
+        expect(c.label).not.toContain(COL_AMOUNT)
+      }
+    }
+
+    // Read-only `removed(#Tasks)` loop refuses wiring `loop_start:field_out:checked` to `Set:target`
+    let rog = createEmptyFlowGraph('for-each-ro', 'rules')
+    rog = updateNode(rog, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, block: CHECKLIST_TASKS },
+                event: 'removed',
+              },
+            ],
+          }
+        : n,
+    )
+    const roLoop = must(addNode(rog, 'for_each', { afterNodeId: 'n1', values }))
+    const roVal = must(
+      addNode(roLoop.graph, 'value_source', {
+        ref: {
+          kind: 'page_value',
+          attrs: { doc: DOC, block: CHECKLIST_TASKS },
+          of: 'removed',
+        },
+        values,
+      }),
+    )
+    rog = connectPorts(
+      roVal.graph,
+      roVal.nodeId,
+      'out',
+      roLoop.nodeId,
+      'list',
+      values,
+    )
+    const roSet = must(
+      addNode(rog, 'set', { parentLoopId: roLoop.nodeId, values }),
+    )
+    const roStart = must(findLoopStartNode(roSet.graph, roLoop.nodeId))
+    expect(
+      canConnectPorts(
+        roSet.graph,
+        roStart.id,
+        'field_out:checked',
+        roSet.nodeId,
+        'target',
+        values,
+      ).ok,
+    ).toBe(false)
+
+    // 5. Legacy `deserializeFlowGraph` auto-synthesizes `loop_start` & `loop_end` and wires action chain
+    const legacyStored = must(
+      sanitizeFlowGraph({
+        v: 1,
+        mode: 'rules',
+        nodes: [
+          {
+            id: 'n1',
+            kind: 'trigger',
+            pos: { x: 40, y: 40 },
+            data: { events: [] },
+          },
+          {
+            id: 'n2',
+            kind: 'for_each',
+            pos: { x: 360, y: 40 },
+            data: {
+              list: { kind: 'empty' },
+              item: 'task',
+              bodyNodeIds: ['n3', 'n4'],
+            },
+          },
+          {
+            id: 'n3',
+            kind: 'set',
+            pos: { x: 0, y: 0 },
+            parentLoopId: 'n2',
+            data: {
+              target: { item: { field: 'checked' } },
+              value: { kind: 'literal', valueType: 'boolean', value: true },
+            },
+          },
+          {
+            id: 'n4',
+            kind: 'set',
+            pos: { x: 0, y: 0 },
+            parentLoopId: 'n2',
+            data: {
+              target: { item: { field: 'label' } },
+              value: { kind: 'literal', valueType: 'string', value: 'Done' },
+            },
+          },
+        ],
+        edges: [
+          {
+            id: 'e1',
+            kind: 'bool',
+            fromNodeId: 'n1',
+            fromPortId: 'out',
+            toNodeId: 'n2',
+            toPortId: 'gate',
+          },
+          {
+            id: 'e2',
+            kind: 'bool',
+            fromNodeId: 'n3',
+            fromPortId: 'then',
+            toNodeId: 'n4',
+            toPortId: 'gate',
+          },
+        ],
+      }),
+    )
+    const hydratedLegacy = deserializeFlowGraph(
+      legacyStored,
+      'legacy-loop',
+      'Legacy Loop',
+      true,
+      [],
+      values,
+    )
+    const synStart = must(findLoopStartNode(hydratedLegacy, 'n2'))
+    const synEnd = must(findLoopEndNode(hydratedLegacy, 'n2'))
+    const synLoop = hydratedLegacy.nodes.n2
+    expect(synLoop?.kind === 'for_each' && synLoop.bodyNodeIds).toEqual([
+      'n3',
+      'n4',
+    ])
+    expect(
+      hydratedLegacy.edges.some(
+        (e) =>
+          e.fromNodeId === synStart.id &&
+          e.fromPortId === 'run' &&
+          e.toNodeId === 'n3' &&
+          e.toPortId === 'gate',
+      ),
+    ).toBe(true)
+    expect(
+      hydratedLegacy.edges.some(
+        (e) =>
+          e.fromNodeId === 'n4' &&
+          e.fromPortId === 'then' &&
+          e.toNodeId === synEnd.id &&
+          e.toPortId === 'done',
+      ),
+    ).toBe(true)
+
+    // Deleting `for_each` removes container, `loop_start`, `loop_end`, and all inner nodes
+    const afterRemove = removeNode(g, loopNode.id, values)
+    expect(afterRemove.nodes[loopNode.id]).toBeUndefined()
+    expect(afterRemove.nodes[startNode.id]).toBeUndefined()
+    expect(afterRemove.nodes[endNode.id]).toBeUndefined()
+    expect(afterRemove.nodes[splicedSet.nodeId]).toBeUndefined()
+  })
+
+  // FR-AUTO-254
+  it('supports first-class Map List container in rules & formula modes with identity wire, + splicing, []string -> []object mapping, table row mapping, dynamic typing, scope guards, and live type checks', () => {
+    const values = sampleValues()
+
+    // 1. Allowed at top level in BOTH rule and formula modes
+    const formula = createEmptyFlowGraph('formula-map', 'formula')
+    expect(canAddNodeKind(formula, 'map_list').allowed).toBe(true)
+    let g = createEmptyFlowGraph('rules-map', 'rules')
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+
+    // 2. Offered on wire-drop from ANY list output (`[]string` `#Tags`) and `+` splice on `[]string -> []string`
+    const tagsVal = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TAGS } },
+        values,
+      }),
+    )
+    const setTags = must(
+      addNode(tagsVal.graph, 'set', { afterNodeId: 'n1', values }),
+    )
+    g = connectPorts(
+      setTags.graph,
+      tagsVal.nodeId,
+      'out',
+      setTags.nodeId,
+      'target',
+      values,
+    )
+    g = connectPorts(g, tagsVal.nodeId, 'out', setTags.nodeId, 'value', values)
+
+    expect(
+      droppableStepsForPort(g, tagsVal.nodeId, 'out', 'out', values).some(
+        (s) => s.kind === 'map_list' && s.connectPortId === 'list',
+      ),
+    ).toBe(true)
+
+    const listWire = must(
+      g.edges.find(
+        (e) =>
+          e.fromNodeId === tagsVal.nodeId &&
+          e.toNodeId === setTags.nodeId &&
+          e.toPortId === 'value',
+      ),
+    )
+    const mapStep = must(
+      insertableStepsBetween(g, listWire.id, values).find(
+        (s) => s.kind === 'map_list',
+      ),
+    )
+    const splicedMap = must(insertStepOnEdge(g, listWire.id, mapStep, values))
+    g = splicedMap.graph
+
+    const mapNode = g.nodes[splicedMap.nodeId]
+    expect(mapNode?.kind).toBe('map_list')
+    if (mapNode?.kind !== 'map_list') return
+    expect(mapNode.bodyNodeIds).toEqual([])
+    expect(mapNode.outputType).toEqual({
+      type: 'list',
+      item: { type: 'string' },
+    })
+
+    const mapStart = must(findLoopStartNode(g, mapNode.id))
+    const mapEnd = must(findLoopEndNode(g, mapNode.id))
+    // `loop_start` in `map_list` has NO `run` port; has `item` (string)
+    const mapStartPorts = computeNodePorts(mapStart, g, values)
+    expect(mapStartPorts.map((p) => p.id)).toEqual(['item'])
+    expect(mapStartPorts[0]?.valueType).toEqual({ type: 'string' })
+    expect(computeNodePorts(mapEnd, g, values).map((p) => p.id)).toEqual([
+      'result',
+    ])
+
+    // Initial identity wire compiles to `#Tags.map(|item| item)`
+    const identityWire = must(
+      g.edges.find(
+        (e) =>
+          e.kind === 'data' &&
+          e.fromNodeId === mapStart.id &&
+          e.fromPortId === 'item' &&
+          e.toNodeId === mapEnd.id &&
+          e.toPortId === 'result',
+      ),
+    )
+    expect(compileFlowWithMap(g, values).draft.rules[0].actions[0]).toEqual({
+      kind: 'set',
+      target: { doc: DOC, property: PROP_TAGS },
+      value: `<expression v="1"><value doc="${DOC}" property="${PROP_TAGS}"/>.map(|item| item)</expression>`,
+    })
+
+    // Non-deletable `loop_start`/`loop_end` inside `map_list`
+    expect(removeNode(g, mapStart.id, values).nodes[mapStart.id]).toBeDefined()
+    expect(removeNode(g, mapEnd.id, values).nodes[mapEnd.id]).toBeDefined()
+
+    // Construction guards inside `map_list`
+    expect(
+      canAddNodeKind(g, 'string_op', { parentLoopId: mapNode.id }).allowed,
+    ).toBe(true)
+    expect(
+      canAddNodeKind(g, 'compose', { parentLoopId: mapNode.id }).allowed,
+    ).toBe(true)
+    expect(
+      canAddNodeKind(g, 'condition', { parentLoopId: mapNode.id }).allowed,
+    ).toBe(true)
+    expect(canAddNodeKind(g, 'set', { parentLoopId: mapNode.id }).allowed).toBe(
+      false,
+    )
+    expect(
+      canAddNodeKind(g, 'append', { parentLoopId: mapNode.id }).allowed,
+    ).toBe(false)
+    expect(
+      canAddNodeKind(g, 'for_each', { parentLoopId: mapNode.id }).allowed,
+    ).toBe(false)
+    expect(
+      canAddNodeKind(g, 'map_list', { parentLoopId: mapNode.id }).allowed,
+    ).toBe(false)
+    expect(
+      canAddNodeKind(g, 'call', { parentLoopId: mapNode.id }).allowed,
+    ).toBe(false)
+
+    // 3. `+` wire-splicing Text Transform (`Uppercase`) onto `loop_start:item -> loop_end:result`
+    const innerSteps = insertableStepsBetween(g, identityWire.id, values)
+    expect(innerSteps.some((s) => s.preset?.stringOp === 'upper')).toBe(true)
+    expect(innerSteps.some((s) => s.kind === 'compose')).toBe(true)
+    expect(innerSteps.some((s) => s.kind === 'math')).toBe(false)
+    const upperStep = must(
+      innerSteps.find((s) => s.preset?.stringOp === 'upper'),
+    )
+    const splicedUpper = must(
+      insertStepOnEdge(g, identityWire.id, upperStep, values),
+    )
+    g = splicedUpper.graph
+    expect(g.nodes[splicedUpper.nodeId]?.parentLoopId).toBe(mapNode.id)
+    expect(compileFlowWithMap(g, values).draft.rules[0].actions[0]).toEqual({
+      kind: 'set',
+      target: { doc: DOC, property: PROP_TAGS },
+      value: `<expression v="1"><value doc="${DOC}" property="${PROP_TAGS}"/>.map(|item| item.upper())</expression>`,
+    })
+    expect(graphProblems(g, values)).toEqual([])
+
+    // Scope rules: inner transform cannot wire outside; outer value cannot wire directly into `loop_end`;
+    // outer value CAN wire into inner non-anchor transform; container cycles rejected
+    expect(
+      canConnectPorts(
+        g,
+        splicedUpper.nodeId,
+        'out',
+        setTags.nodeId,
+        'value',
+        values,
+      ).ok,
+    ).toBe(false)
+    const outerStr = must(
+      addNode(g, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        values,
+      }),
+    )
+    expect(
+      canConnectPorts(
+        outerStr.graph,
+        outerStr.nodeId,
+        'out',
+        mapEnd.id,
+        'result',
+        values,
+      ).ok,
+    ).toBe(false)
+    expect(
+      canConnectPorts(
+        outerStr.graph,
+        outerStr.nodeId,
+        'out',
+        splicedUpper.nodeId,
+        'input',
+        values,
+      ).ok,
+    ).toBe(true)
+    expect(
+      canConnectPorts(
+        g,
+        mapNode.id,
+        'out',
+        splicedUpper.nodeId,
+        'input',
+        values,
+      ).ok,
+    ).toBe(false)
+
+    // 4. Mapping `[]string` -> `[]object` via Compose Object (`{ label: item.upper(), checked: false }`)
+    let objG = createEmptyFlowGraph('map-to-object', 'rules')
+    const objTags = must(
+      addNode(objG, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TAGS } },
+        values,
+      }),
+    )
+    const objMap = must(addNode(objTags.graph, 'map_list', { values }))
+    objG = connectPorts(
+      objMap.graph,
+      objTags.nodeId,
+      'out',
+      objMap.nodeId,
+      'list',
+      values,
+    )
+    const objStart = must(findLoopStartNode(objG, objMap.nodeId))
+    const objEnd = must(findLoopEndNode(objG, objMap.nodeId))
+    const objUpper = must(
+      addNode(objG, 'string_op', {
+        parentLoopId: objMap.nodeId,
+        transformConfig: {
+          kind: 'string_op',
+          op: 'upper',
+          input: { kind: 'empty' },
+        },
+        values,
+      }),
+    )
+    const objCompose = must(
+      addNode(objUpper.graph, 'compose', {
+        parentLoopId: objMap.nodeId,
+        transformConfig: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: 'object',
+          fields: [
+            { id: 'f1', key: 'label', value: { kind: 'empty' } },
+            {
+              id: 'f2',
+              key: 'checked',
+              value: { kind: 'literal', valueType: 'boolean', value: false },
+            },
+          ],
+        },
+        values,
+      }),
+    )
+    objG = connectPorts(
+      objCompose.graph,
+      objStart.id,
+      'item',
+      objUpper.nodeId,
+      'input',
+      values,
+    )
+    objG = connectPorts(
+      objG,
+      objUpper.nodeId,
+      'out',
+      objCompose.nodeId,
+      'field:f1',
+      values,
+    )
+    objG = connectPorts(
+      objG,
+      objCompose.nodeId,
+      'out',
+      objEnd.id,
+      'result',
+      values,
+    )
+    const objMapNode = objG.nodes[objMap.nodeId]
+    expect(objMapNode?.kind).toBe('map_list')
+    if (objMapNode?.kind === 'map_list') {
+      expect(resolveMapListOutputType(objMapNode, objG, values)).toEqual({
+        type: 'list',
+        item: {
+          type: 'record',
+          fields: {
+            label: { type: 'string' },
+            checked: { type: 'boolean' },
+          },
+        },
+      })
+    }
+    const setTasks = must(addNode(objG, 'set', { afterNodeId: 'n1', values }))
+    objG = updateNode(setTasks.graph, setTasks.nodeId, (n) =>
+      n.kind === 'set'
+        ? { ...n, target: { doc: DOC, block: CHECKLIST_TASKS } }
+        : n,
+    )
+    objG = connectPorts(
+      objG,
+      objMap.nodeId,
+      'out',
+      setTasks.nodeId,
+      'value',
+      values,
+    )
+    expect(compileFlowWithMap(objG, values).draft.rules[0].actions[0]).toEqual({
+      kind: 'set',
+      target: { doc: DOC, block: CHECKLIST_TASKS },
+      value: `<expression v="1"><value doc="${DOC}" property="${PROP_TAGS}"/>.map(|item| #{ label: item.upper(), checked: false })</expression>`,
+    })
+
+    // 5. Table row mapping (`#Expenses` -> `#Expenses.map(|row| (row.<column/> * 1.1))`) + dynamic layout & round-trip
+    let tblG = createEmptyFlowGraph('map-table', 'rules')
+    const expSrc = must(
+      addNode(tblG, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
+        values,
+      }),
+    )
+    const tblMap = must(
+      addNode(expSrc.graph, 'map_list', { itemName: 'row', values }),
+    )
+    tblG = connectPorts(
+      tblMap.graph,
+      expSrc.nodeId,
+      'out',
+      tblMap.nodeId,
+      'list',
+      values,
+    )
+    const tblStart = must(findLoopStartNode(tblG, tblMap.nodeId))
+    const tblEnd = must(findLoopEndNode(tblG, tblMap.nodeId))
+    // Record item type on `loop_start` offers record transforms, not string ops
+    const tblDrops = droppableStepsForPort(
+      tblG,
+      tblStart.id,
+      'item',
+      'out',
+      values,
+    )
+    expect(tblDrops.some((d) => d.kind === 'object_transform')).toBe(true)
+    expect(tblDrops.some((d) => d.kind === 'string_op')).toBe(false)
+    expect(tblDrops.some((d) => d.kind === 'map_list')).toBe(false)
+    expect(tblDrops.some((d) => d.kind === 'set')).toBe(false)
+
+    const mulTx = must(
+      addNode(tblG, 'math', {
+        parentLoopId: tblMap.nodeId,
+        transformConfig: {
+          kind: 'math',
+          op: 'mul',
+          left: { kind: 'empty' },
+          right: { kind: 'literal', valueType: 'float', value: 1.1 },
+        },
+        values,
+      }),
+    )
+    tblG = connectPorts(
+      mulTx.graph,
+      tblStart.id,
+      `col_out:${COL_AMOUNT}`,
+      mulTx.nodeId,
+      'left',
+      values,
+    )
+    tblG = connectPorts(tblG, mulTx.nodeId, 'out', tblEnd.id, 'result', values)
+    const tblMapNode = tblG.nodes[tblMap.nodeId]
+    expect(tblMapNode?.kind).toBe('map_list')
+    if (tblMapNode?.kind === 'map_list') {
+      expect(tblMapNode.outputType).toEqual({
+        type: 'list',
+        item: { type: 'float' },
+      })
+    }
+
+    // Wire into `Column Aggregate (sum)` -> `Set #Total`
+    const sumTx = must(
+      addNode(tblG, 'column_aggregate', {
+        transformConfig: { kind: 'column_aggregate', source: null, op: 'sum' },
+        values,
+      }),
+    )
+    const setTot = must(
+      addNode(sumTx.graph, 'set', { afterNodeId: 'n1', values }),
+    )
+    tblG = updateNode(setTot.graph, setTot.nodeId, (n) =>
+      n.kind === 'set'
+        ? { ...n, target: { doc: DOC, property: PROP_TOTAL } }
+        : n,
+    )
+    tblG = connectPorts(
+      tblG,
+      tblMap.nodeId,
+      'out',
+      sumTx.nodeId,
+      'source',
+      values,
+    )
+    tblG = connectPorts(
+      tblG,
+      sumTx.nodeId,
+      'out',
+      setTot.nodeId,
+      'value',
+      values,
+    )
+    expect(compileFlowWithMap(tblG, values).draft.rules[0].actions[0]).toEqual({
+      kind: 'set',
+      target: { doc: DOC, property: PROP_TOTAL },
+      value: `<expression v="1"><value block="${TABLE_EXPENSES}" doc="${DOC}"/>.map(|row| (row.<column id="${COL_AMOUNT}"/> * 1.1)).sum()</expression>`,
+    })
+
+    // StoredFlowGraph round-trip preserves `map_list`, `loop_start`, `loop_end`, and inner nodes
+    const storedMap = must(serializeFlowGraph(tblG))
+    const rehydrated = deserializeFlowGraph(
+      storedMap,
+      tblG.id,
+      tblG.name,
+      tblG.enabled,
+      [],
+      values,
+    )
+    expect(rehydrated.nodes).toEqual(tblG.nodes)
+    expect(rehydrated.edges).toEqual(tblG.edges)
+
+    // Layout anchors `loop_start` left, `mulTx` middle, `loop_end` right with >= 72px gaps
+    const tblLayout = computeFlowLayout(tblG, values)
+    const mR = tblLayout.nodes[tblMap.nodeId]
+    const msR = tblLayout.nodes[tblStart.id]
+    const txR = tblLayout.nodes[mulTx.nodeId]
+    const meR = tblLayout.nodes[tblEnd.id]
+    expect(txR.x - (msR.x + msR.width)).toBeGreaterThanOrEqual(72)
+    expect(meR.x - (txR.x + txR.width)).toBeGreaterThanOrEqual(72)
+    expect(meR.x + meR.width).toBeLessThanOrEqual(mR.x + mR.width)
+
+    // 6. Live type-mismatch check inside `map_list` & `graphProblems` deduplication (`FR-AUTO-254`, `FR-AUTO-255`)
+    // Force a live mismatch by switching `#Expenses` amount (`float`) into `string_op` inside an active `map_list`
+    let badG = createEmptyFlowGraph('map-mismatch', 'rules')
+    const badExp = must(
+      addNode(badG, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
+        values,
+      }),
+    )
+    const badMap = must(addNode(badExp.graph, 'map_list', { values }))
+    badG = connectPorts(
+      badMap.graph,
+      badExp.nodeId,
+      'out',
+      badMap.nodeId,
+      'list',
+      values,
+    )
+    const badStart = must(findLoopStartNode(badG, badMap.nodeId))
+    const badEnd = must(findLoopEndNode(badG, badMap.nodeId))
+    const badStr = must(
+      addNode(badG, 'string_op', { parentLoopId: badMap.nodeId, values }),
+    )
+    const badSet = must(
+      addNode(badStr.graph, 'set', { afterNodeId: 'n1', values }),
+    )
+    badG = updateNode(badSet.graph, badSet.nodeId, (n) =>
+      n.kind === 'set'
+        ? { ...n, target: { doc: DOC, property: PROP_TAGS } }
+        : n,
+    )
+    // Wire `badStr -> badEnd` and `badMap -> badSet`, and attach a mismatched float column -> string_op input
+    badG = connectPorts(badG, badStr.nodeId, 'out', badEnd.id, 'result', values)
+    badG = connectPorts(
+      badG,
+      badMap.nodeId,
+      'out',
+      badSet.nodeId,
+      'value',
+      values,
+    )
+    badG = {
+      ...badG,
+      edges: [
+        ...badG.edges,
+        {
+          id: 'data:mismatch',
+          kind: 'data',
+          fromNodeId: badStart.id,
+          fromPortId: `col_out:${COL_AMOUNT}`,
+          toNodeId: badStr.nodeId,
+          toPortId: 'input',
+        },
+      ],
+    }
+    const badProblems = graphProblems(badG, values)
+    expect(
+      badProblems.some(
+        (p) =>
+          p.nodeId === badStr.nodeId &&
+          p.live === true &&
+          /Type mismatch: Text expects string, got float/.test(p.message),
+      ),
+    ).toBe(true)
+    // No bogus errors on `loop_start` or `loop_end`
+    expect(badProblems.some((p) => p.nodeId === badStart.id)).toBe(false)
+    expect(badProblems.some((p) => p.nodeId === badEnd.id)).toBe(false)
+    // Deduplicated by `(nodeId, message)` (`FR-AUTO-255`)
+    const problemKeys = badProblems.map(
+      (p) => `${p.nodeId ?? ''}::${p.message}`,
+    )
+    expect(new Set(problemKeys).size).toBe(problemKeys.length)
+
+    // Removing `map_list` deletes all inner nodes (`loop_start`, `loop_end`, transforms) and incident edges
+    const removedMap = removeNode(tblG, tblMap.nodeId, values)
+    expect(removedMap.nodes[tblMap.nodeId]).toBeUndefined()
+    expect(removedMap.nodes[tblStart.id]).toBeUndefined()
+    expect(removedMap.nodes[tblEnd.id]).toBeUndefined()
+    expect(removedMap.nodes[mulTx.nodeId]).toBeUndefined()
+    expect(
+      removedMap.edges.some(
+        (e) =>
+          e.fromNodeId === tblMap.nodeId ||
+          e.toNodeId === tblMap.nodeId ||
+          e.fromNodeId === tblStart.id ||
+          e.toNodeId === tblEnd.id,
+      ),
+    ).toBe(false)
+  })
+
+  // FR-AUTO-247
+  it('Tidy keeps every trigger in column 0 on a row shared only with its connected control-flow counterpart(s), excluding other triggers and all data/transform/map_list nodes across every column', () => {
+    const values = sampleValues()
+
+    // 1. Single-trigger graph: `Trigger (col 0) -> Set Value (col 2)` with `Value (col 0) -> Text Transform (col 1) -> Set Value (col 2)`
+    let sg = createEmptyFlowGraph('tidy-single-trigger', 'rules')
+    const vTitle = must(
+      addNode(sg, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TITLE } },
+        values,
+      }),
+    )
+    const upper = must(addNode(vTitle.graph, 'string_op', { values }))
+    const setStatus = must(
+      addNode(upper.graph, 'set', { afterNodeId: 'n1', values }),
+    )
+    sg = connectPorts(
+      setStatus.graph,
+      vTitle.nodeId,
+      'out',
+      upper.nodeId,
+      'input',
+      values,
+    )
+    sg = connectPorts(
+      sg,
+      upper.nodeId,
+      'out',
+      setStatus.nodeId,
+      'value',
+      values,
+    )
+
+    const tidiedSingle = tidyFlowLayout(sg, values)
+    const singleMinX = Math.min(
+      ...Object.values(tidiedSingle.nodes).map((n) => n.pos.x),
+    )
+    // Trigger sits in leftmost column (col 0) and shares its row with connected `Set Value`
+    expect(tidiedSingle.nodes.n1.pos.x).toBe(singleMinX)
+    expect(tidiedSingle.nodes.n1.pos.y).toBe(
+      tidiedSingle.nodes[setStatus.nodeId].pos.y,
+    )
+    // Intermediate column 1 (`upper`) and col 0 (`vTitle`) MUST NOT share the trigger's row!
+    expect(tidiedSingle.nodes[upper.nodeId].pos.y).toBeGreaterThan(
+      tidiedSingle.nodes.n1.pos.y,
+    )
+    expect(tidiedSingle.nodes[vTitle.nodeId].pos.y).toBeGreaterThan(
+      tidiedSingle.nodes.n1.pos.y,
+    )
+
+    // 2. Multi-trigger graph with `Map List` + converging second trigger
+    let mg = createEmptyFlowGraph('tidy-multi-trigger', 'rules')
+    const t2 = must(addNode(mg, 'trigger', { values }))
+    const t3 = must(addNode(t2.graph, 'trigger', { values }))
+    const cond1 = must(addNode(t3.graph, 'condition', { values }))
+    const set1 = must(addNode(cond1.graph, 'set', { values }))
+    const set2 = must(addNode(set1.graph, 'set', { values }))
+    const vStatus = must(
+      addNode(set2.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        values,
+      }),
+    )
+    const vTags = must(
+      addNode(vStatus.graph, 'value_source', {
+        ref: { kind: 'page_value', attrs: { doc: DOC, property: PROP_TAGS } },
+        values,
+      }),
+    )
+    const mapTags = must(addNode(vTags.graph, 'map_list', { values }))
+    mg = mapTags.graph
+    // Branch 1: T1 -> Cond1 -> Set1, T3 -> Set1 (converging trigger), vStatus -> Cond1
+    mg = connectPorts(mg, 'n1', 'out', cond1.nodeId, 'gate', values)
+    mg = connectPorts(mg, cond1.nodeId, 'out', set1.nodeId, 'gate', values)
+    mg = connectPorts(mg, t3.nodeId, 'out', set1.nodeId, 'gate', values)
+    mg = connectPorts(mg, vStatus.nodeId, 'out', cond1.nodeId, 'left', values)
+    // Branch 2: T2 -> Set2, vTags -> MapList -> Set2
+    mg = connectPorts(mg, t2.nodeId, 'out', set2.nodeId, 'gate', values)
+    mg = connectPorts(mg, vTags.nodeId, 'out', mapTags.nodeId, 'list', values)
+    mg = connectPorts(mg, mapTags.nodeId, 'out', set2.nodeId, 'value', values)
+
+    const tidiedMulti = tidyFlowLayout(mg, values)
+    const topLevelNodes = Object.values(tidiedMulti.nodes).filter(
+      (n) => !n.parentLoopId,
+    )
+    const multiMinX = Math.min(...topLevelNodes.map((n) => n.pos.x))
+    const triggerNodes = topLevelNodes.filter((n) => n.kind === 'trigger')
+    expect(triggerNodes).toHaveLength(3)
+
+    // Every trigger is at col 0 on its own distinct row
+    const triggerYs = new Set<number>()
+    for (const trig of triggerNodes) {
+      expect(trig.pos.x).toBe(multiMinX)
+      expect(triggerYs.has(trig.pos.y)).toBe(false)
+      triggerYs.add(trig.pos.y)
+    }
+
+    // Connected control-flow counterparts share their trigger's row
+    expect(tidiedMulti.nodes[cond1.nodeId].pos.y).toBe(
+      tidiedMulti.nodes.n1.pos.y,
+    )
+    expect(tidiedMulti.nodes[set1.nodeId].pos.y).toBe(
+      tidiedMulti.nodes.n1.pos.y,
+    )
+    expect(tidiedMulti.nodes[set2.nodeId].pos.y).toBe(
+      tidiedMulti.nodes[t2.nodeId].pos.y,
+    )
+
+    // NO data/transform/map_list node in ANY column shares ANY trigger's row
+    for (const node of topLevelNodes) {
+      if (
+        node.kind === 'value_source' ||
+        node.kind === 'transform' ||
+        node.kind === 'map_list'
+      ) {
+        expect(triggerYs.has(node.pos.y)).toBe(false)
+      }
+    }
   })
 })

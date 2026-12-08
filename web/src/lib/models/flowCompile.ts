@@ -31,9 +31,13 @@ import {
   type FlowGraph,
   type FlowNode,
   type ForEachNode,
+  findLoopEndNode,
+  findLoopStartNode,
   type GuardInputRef,
   incomingDataEdge,
   logicGateInputEntries,
+  loopContainerItemName,
+  type MapListNode,
   nodeHasUpstreamTrigger,
   resolveSlotValueType,
   type SlotValue,
@@ -385,8 +389,10 @@ export function compileHeaderToXml(events: readonly TriggerEvent[]): string {
 interface CompileCtx {
   graph: FlowGraph
   visited: Set<string>
-  /** Active lambda parameter when compiling a `filter_rows` / `object_transform` lambda. */
+  /** Active lambda parameter when compiling a `filter_rows` / `object_transform` / `map_list` lambda. */
   lambdaItem?: string
+  /** Enclosing `map_list` node ID owning `lambdaItem` so inner transforms preserve lambda scope. */
+  lambdaLoopId?: string
   values?: ExpressionValues
   catalog?: PluginCatalog | null
 }
@@ -411,6 +417,7 @@ function inferRefIsList(
   if (ref.kind === 'transform_output' && !seen.has(ref.nodeId)) {
     seen.add(ref.nodeId)
     const tx = graph.nodes[ref.nodeId]
+    if (tx?.kind === 'map_list') return true
     if (tx?.kind !== 'transform') return false
     if (tx.outputType?.type === 'list') return true
     if (tx.config.kind === 'filter_rows') return true
@@ -467,13 +474,32 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
     case 'transform_output': {
       if (ctx.visited.has(ref.nodeId)) return ''
       const tx = ctx.graph.nodes[ref.nodeId]
+      if (tx?.kind === 'map_list') {
+        const nextVisited = new Set(ctx.visited)
+        nextVisited.add(ref.nodeId)
+        const base = compileMapListNodeInner(tx, {
+          ...ctx,
+          visited: nextVisited,
+          lambdaItem: undefined,
+          lambdaLoopId: undefined,
+        })
+        if (!base) return ''
+        if (!ref.column && !ref.field) return base
+        if (ref.column) return `${base}.${columnTag(ref.column)}`
+        const field = escapeXmlText(ref.field ?? '')
+        return `${base}.map(|entry| entry.${field})`
+      }
       if (tx?.kind !== 'transform') return ''
       const nextVisited = new Set(ctx.visited)
       nextVisited.add(ref.nodeId)
+      const keepLambda = Boolean(
+        tx.parentLoopId && tx.parentLoopId === ctx.lambdaLoopId,
+      )
       const innerCtx: CompileCtx = {
         ...ctx,
         visited: nextVisited,
-        lambdaItem: undefined,
+        lambdaItem: keepLambda ? ctx.lambdaItem : undefined,
+        lambdaLoopId: keepLambda ? ctx.lambdaLoopId : undefined,
       }
       if (
         (ref.column || ref.field) &&
@@ -508,6 +534,49 @@ function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
         : `${wrappedBase}.${field}`
     }
   }
+}
+
+/**
+ * Compiles a first-class `MapListNode` container (`FR-AUTO-254`) into canonical
+ * `<list>.map(|<item>| <body>)` Rhai/XML (`FR-AUTO-072`), compiling the inner
+ * `loop_end.result` graph under the map's lambda item binding.
+ */
+function compileMapListNodeInner(
+  mapNode: MapListNode,
+  ctx: CompileCtx,
+): string {
+  const listSlot = effectivePortSlot(
+    ctx.graph,
+    mapNode.id,
+    'list',
+    mapNode.list,
+  )
+  if (listSlot.kind === 'empty') return ''
+  const listXml = compileSlotInner(listSlot, {
+    ...ctx,
+    lambdaItem: undefined,
+    lambdaLoopId: undefined,
+  })
+  if (!listXml) return ''
+  const endNode = findLoopEndNode(ctx.graph, mapNode.id)
+  if (!endNode) return ''
+  const resultSlot = effectivePortSlot(
+    ctx.graph,
+    endNode.id,
+    'result',
+    endNode.result,
+  )
+  if (resultSlot.kind === 'empty') return ''
+  const rawItem = loopContainerItemName(mapNode)
+  const bodyCtx: CompileCtx = {
+    ...ctx,
+    lambdaItem: rawItem,
+    lambdaLoopId: mapNode.id,
+  }
+  const bodyXml = compileSlotInner(resultSlot, bodyCtx)
+  if (!bodyXml) return ''
+  const wrappedList = listXml.startsWith('if ') ? `(${listXml})` : listXml
+  return `${wrappedList}.map(|${escapeXmlText(rawItem)}| ${bodyXml})`
 }
 
 function compileTransformNodeInner(
@@ -1044,6 +1113,74 @@ export function compileSlotToXml(
   return wrapCodeXml(compileSlotInner(slot, ctx))
 }
 
+/**
+ * Resolves the compiled inner action order of a `ForEachNode` (`FR-AUTO-253`):
+ * follows the `bool` execution chain starting from `loop_start:run`, excludes
+ * anchored `loop_start`/`loop_end` nodes, and falls back to remaining inner
+ * action nodes in `bodyNodeIds` order.
+ */
+function orderedForEachActionIds(
+  loop: ForEachNode,
+  graph: FlowGraph,
+): string[] {
+  const ordered: string[] = []
+  const seen = new Set<string>()
+  const isInnerAction = (n: FlowNode | undefined): boolean =>
+    Boolean(
+      n &&
+        n.parentLoopId === loop.id &&
+        (n.kind === 'set' || n.kind === 'append' || n.kind === 'call'),
+    )
+
+  const startNode = findLoopStartNode(graph, loop.id)
+  if (startNode) {
+    const queue: string[] = []
+    const visitedWalk = new Set<string>([startNode.id])
+    for (const edge of graph.edges) {
+      if (
+        edge.kind === 'bool' &&
+        edge.fromNodeId === startNode.id &&
+        edge.fromPortId === 'run' &&
+        !visitedWalk.has(edge.toNodeId)
+      ) {
+        visitedWalk.add(edge.toNodeId)
+        queue.push(edge.toNodeId)
+      }
+    }
+    while (queue.length > 0) {
+      const cur = queue.shift()
+      if (cur === undefined) break
+      const cn = graph.nodes[cur]
+      if (!cn || cn.parentLoopId !== loop.id) continue
+      if (cn.kind === 'loop_start' || cn.kind === 'loop_end') continue
+      if (isInnerAction(cn) && !seen.has(cn.id)) {
+        seen.add(cn.id)
+        ordered.push(cn.id)
+      }
+      for (const edge of graph.edges) {
+        if (
+          edge.kind === 'bool' &&
+          edge.fromNodeId === cur &&
+          !visitedWalk.has(edge.toNodeId)
+        ) {
+          visitedWalk.add(edge.toNodeId)
+          queue.push(edge.toNodeId)
+        }
+      }
+    }
+  }
+
+  for (const bid of loop.bodyNodeIds) {
+    if (bid === loop.id || seen.has(bid)) continue
+    const bn = graph.nodes[bid]
+    if (isInnerAction(bn)) {
+      seen.add(bid)
+      ordered.push(bid)
+    }
+  }
+  return ordered
+}
+
 function compileActionNode(
   node: FlowNode,
   graph: FlowGraph,
@@ -1068,10 +1205,10 @@ function compileActionNode(
       const nextVisited = new Set(visited)
       nextVisited.add(loop.id)
       const listSlot = effectivePortSlot(graph, loop.id, 'list', loop.list)
-      const actions = loop.bodyNodeIds
-        .filter((bid) => bid !== loop.id && !nextVisited.has(bid))
+      const actions = orderedForEachActionIds(loop, graph)
+        .filter((bid) => !nextVisited.has(bid))
         .map((bid) => graph.nodes[bid])
-        .filter((n): n is FlowNode => Boolean(n && n.kind !== 'for_each'))
+        .filter((n): n is FlowNode => Boolean(n))
         .map((n) => compileActionNode(n, graph, values, catalog, nextVisited))
         .filter((a): a is RuleActionDraft => a !== null)
       return {
@@ -1276,7 +1413,7 @@ function collectActionWriteAndCallIds(
   } else if (node.kind === 'call') {
     callNodeIds.push(node.id)
   } else if (node.kind === 'for_each') {
-    for (const bid of node.bodyNodeIds) {
+    for (const bid of orderedForEachActionIds(node, graph)) {
       const bn = graph.nodes[bid]
       if (!bn) continue
       if (bn.kind === 'set' || bn.kind === 'append') writeNodeIds.push(bn.id)

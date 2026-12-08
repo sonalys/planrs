@@ -1,26 +1,35 @@
 <!--
   @component
-  For-Each loop container frame on the Visual Automation Flow Canvas v2 (DR-0076).
-  Renders a teal dashed sub-lane frame around inner action & loop-local value nodes
-  with explicit magnetic ports (`exec` at `LOOP_PORT_Y`, optional `gate` "When",
-  and `list` "List") positioned at exact `port.offsetY`.
+  Loop & Map container frame on the Visual Automation Flow Canvas v2 (DR-0076,
+  FR-AUTO-253, FR-AUTO-254).
+  Renders:
+  - `for_each`: teal dashed container with `When` (`gate`), `List` (`list`), and
+    `Then` (`then`) ports around anchored `Loop Start` -> inner actions -> `Loop End`.
+  - `map_list`: purple transform dashed container with `List` (`list`) and
+    `Result` (`out`) ports around anchored `Map Start` -> inner transforms -> `Map End`.
+  CRITICAL CSS INVARIANT: keeps `z-index: auto` so inner cards and SVG wires
+  always layer cleanly above the container backdrop while outer ports sit at `z: 6`.
 -->
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
-  import { typeLabel } from '@/lib/models/automations'
   import type { NodePort } from '@/lib/models/flowGraph'
   import { LOOP_HEADER_HEIGHT, LOOP_PORT_Y } from '@/lib/models/flowLayout'
   import FlowIcon from './FlowIcon.svelte'
   import type { FlowPortVisualState, FlowRemoteSelector } from './FlowNodeCard.svelte'
+  import FlowPort from './FlowPort.svelte'
   import FlowRefText from './FlowRefText.svelte'
 
   interface Props {
     id: string
+    kind?: 'for_each' | 'map_list'
     title: string
     summary: string
     itemName: string
     readOnlyItems?: boolean
+    outputTypeLabel?: string | null
+    outputTypeTitle?: string | null
+    hasAnchors?: boolean
     x: number
     y: number
     width: number
@@ -28,11 +37,13 @@
     portY?: number
     ports: readonly NodePort[]
     portStates?: Readonly<Record<string, FlowPortVisualState>>
+    errorPorts?: Readonly<Record<string, string>>
     selected: boolean
     focused: boolean
     canEdit: boolean
     touchDeleteOpen?: boolean
     errorCount?: number
+    errorSummary?: string | null
     errorRelated?: boolean
     errorFocused?: boolean
     innerCount: number
@@ -51,10 +62,14 @@
 
   let {
     id,
+    kind = 'for_each',
     title,
     summary,
     itemName,
     readOnlyItems = false,
+    outputTypeLabel = null,
+    outputTypeTitle = null,
+    hasAnchors = false,
     x,
     y,
     width,
@@ -62,11 +77,13 @@
     portY = LOOP_PORT_Y,
     ports,
     portStates = {},
+    errorPorts = {},
     selected,
     focused,
     canEdit,
     touchDeleteOpen = false,
     errorCount = 0,
+    errorSummary = null,
     errorRelated = false,
     errorFocused = false,
     innerCount,
@@ -83,19 +100,24 @@
     onkeydown,
   }: Props = $props()
 
+  const isMap = $derived(kind === 'map_list')
+  // Only draw body-area tags for left-edge ports positioned below the header bar (e.g. For Each `List`).
   const extraLeftPorts = $derived(
-    ports.filter((p) => p.side === 'in' && p.id !== 'gate'),
+    ports.filter((p) => p.side === 'in' && p.offsetY > LOOP_HEADER_HEIGHT),
   )
 
-  const accessibleName = $derived(
-    `For each loop: ${title}. ${summary}${readOnlyItems ? '. Loop items are read-only' : ''}${errorCount > 0 ? `. ${errorCount} issues` : ''}${remoteSelectors.length > 0 ? `. Selected by ${remoteSelectors.map((s) => s.name).join(', ')}` : ''}`,
-  )
-
-  function portAriaLabel(port: NodePort): string {
-    const dir = port.side === 'in' ? 'Input port' : 'Output port'
-    const typeText = port.valueType ? ` (${typeLabel(port.valueType)})` : ''
-    return `${title} ${dir}: ${port.label}${typeText}`
-  }
+  const accessibleName = $derived.by(() => {
+    const prefix = isMap ? 'Map list' : 'For each loop'
+    const parts = [`${prefix}: ${title}`]
+    if (summary && summary !== title) parts.push(summary)
+    if (isMap && outputTypeLabel) parts.push(`Output ${outputTypeLabel}`)
+    if (!isMap && readOnlyItems) parts.push('Loop items are read-only')
+    if (errorCount > 0) parts.push(`${errorCount} issues`)
+    if (remoteSelectors.length > 0) {
+      parts.push(`Selected by ${remoteSelectors.map((s) => s.name).join(', ')}`)
+    }
+    return parts.join('. ')
+  })
 
   const TOUCH_HOLD_MS = 450
   let touchHoldTimer: ReturnType<typeof setTimeout> | null = null
@@ -174,13 +196,15 @@
 
 <div
   class="flow-loop-container"
+  class:flow-map-container={isMap}
   class:selected
   class:touch-delete-open={touchDeleteOpen}
   class:has-error={errorCount > 0 || errorRelated}
   class:error-focused={errorFocused}
   class:remote-selected={remoteSelectors.length > 0}
   data-node-id={id}
-  data-category="loop"
+  data-category={isMap ? 'transform' : 'loop'}
+  data-container-kind={kind}
   role="gridcell"
   tabindex={focused ? 0 : -1}
   aria-selected={selected ? 'true' : 'false'}
@@ -257,36 +281,18 @@
   {/if}
 
   {#each ports as port (`${port.side}:${port.id}`)}
-    {@const state = portStates[`${port.side}:${port.id}`]}
-    <button
-      type="button"
-      class="flow-port"
-      class:flow-port-in={port.side === 'in'}
-      class:flow-port-out={port.side === 'out'}
-      class:flow-port-bool={port.kind === 'bool'}
-      class:flow-port-data={port.kind === 'data'}
-      class:port-compatible={state === 'compatible'}
-      class:port-incompatible={state === 'incompatible'}
-      class:port-active={state === 'active'}
-      data-port-node-id={id}
-      data-port-id={port.id}
-      data-port-side={port.side}
-      data-port-kind={port.kind}
-      data-port-type={port.valueType?.type ?? ''}
-      style:--flow-port-y={`${port.offsetY}px`}
-      aria-label={portAriaLabel(port)}
-      title={port.label}
-      tabindex={canEdit ? 0 : -1}
-      disabled={!canEdit}
-      onpointerdown={(event) => {
-        event.stopPropagation()
-        if (canEdit && onportpointerdown) onportpointerdown(id, port, event)
-      }}
-      onclick={(event) => {
-        event.stopPropagation()
-        if (canEdit && onportclick) onportclick(id, port, event)
-      }}
-    ></button>
+    {@const portKey = `${port.side}:${port.id}`}
+    <FlowPort
+      nodeId={id}
+      nodeTitle={title}
+      {port}
+      state={portStates[portKey]}
+      hasError={Boolean(errorPorts[portKey])}
+      errorText={errorPorts[portKey] ?? null}
+      {canEdit}
+      onpointerdown={onportpointerdown}
+      onclick={onportclick}
+    />
   {/each}
 
   <!-- Subtle left-edge labels for loop `When` / `List` input ports -->
@@ -312,27 +318,38 @@
   >
     <div class="flow-loop-header-left">
       <span class="flow-loop-badge">
-        <FlowIcon name="loop" size={12} />
-        <span>For Each</span>
+        <FlowIcon name={isMap ? 'transform' : 'loop'} size={12} />
+        <span>{isMap ? 'Map List' : 'For Each'}</span>
       </span>
       <span class="flow-node-title" title={summary || title}>
         <FlowRefText text={summary || title} />
       </span>
       <span class="flow-type-badge">as {itemName || 'item'}</span>
-      {#if readOnlyItems}
+      {#if !isMap && readOnlyItems}
         <span class="flow-status-badge warning" title="Removed items cannot be modified">
           <Icon name="lock" size={11} />
           <span>Read-only items</span>
         </span>
       {/if}
       {#if errorCount > 0}
-        <span class="flow-status-badge error">
+        <span
+          class="flow-status-badge error"
+          title={errorSummary || (errorCount === 1 ? '1 issue' : `${errorCount} issues`)}
+        >
           <Icon name="alert-circle" size={11} />
           <span>{errorCount === 1 ? '1 issue' : `${errorCount} issues`}</span>
         </span>
       {/if}
     </div>
     <div class="flow-node-actions">
+      {#if isMap && outputTypeLabel}
+        <span
+          class="flow-type-badge flow-map-result-badge"
+          title={`Result: ${outputTypeTitle || outputTypeLabel}`}
+        >
+          Result: {outputTypeLabel}
+        </span>
+      {/if}
       {#if canEdit && onaddinner}
         <button
           type="button"
@@ -344,13 +361,13 @@
           }}
         >
           <Icon name="plus" size={12} />
-          <span>Add inner step</span>
+          <span>Add step</span>
         </button>
       {/if}
     </div>
   </div>
 
-  {#if innerCount === 0}
+  {#if innerCount === 0 && !hasAnchors}
     <div class="flow-loop-body-hint">
       No inner actions yet — add a Set Value or Add to List step.
     </div>

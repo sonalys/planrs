@@ -19,19 +19,19 @@
   import ExpressionDocumentField from '@/lib/components/automations/ExpressionDocumentField.svelte'
   import { type ExpressionValues, valueNames } from '@/lib/components/automations/expressionValues'
   import ValueTreePicker from '@/lib/components/automations/ValueTreePicker.svelte'
-  import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/forms/Select.svelte'
-  import { type DslType, typeLabel } from '@/lib/models/automations'
+  import type { DslType } from '@/lib/models/automations'
   import { compileSlotToXml } from '@/lib/models/flowCompile'
   import {
-    CHECKLIST_ENTRY_TYPE,
     compactTypeLabel,
     type DataPill,
     edgeSourceSlot,
     effectiveValueSourceSlot,
     type FlowGraph,
+    flowTypeLabel,
     incomingDataEdge,
     type LiteralValueType,
+    recordShapeOf,
     resolvePortOutputType,
     resolveSlotValueType,
     resolveValueSourceType,
@@ -44,6 +44,7 @@
     valueSourceFieldKeys,
   } from '@/lib/models/flowGraph'
   import { memberDisplayName } from '@/lib/models/users'
+  import FlowObjectFieldsEditor from './FlowObjectFieldsEditor.svelte'
   import FlowRefText from './FlowRefText.svelte'
   import type { FlowExpressionContext } from './SlotValueField.svelte'
   import TemplatePillInput from './TemplatePillInput.svelte'
@@ -133,12 +134,9 @@
         ...node,
         value: {
           kind: 'record',
-          fields: {
-            label: { kind: 'literal', valueType: 'string', value: '' },
-            checked: { kind: 'literal', valueType: 'boolean', value: false },
-          },
+          fields: {},
         },
-        recordType: CHECKLIST_ENTRY_TYPE,
+        recordType: undefined,
       })
     } else if (mode === 'template') {
       emitNode({
@@ -176,79 +174,20 @@
     })
   }
 
-  function updateRecordField(key: string, nextVal: SlotValue): void {
+  function updateRecordFields(
+    nextFields: Record<string, SlotValue>,
+    unlockSchema = false,
+  ): void {
     if (node.value?.kind !== 'record') return
-    emitNode({
-      ...node,
-      value: {
-        kind: 'record',
-        fields: { ...node.value.fields, [key]: nextVal },
-      },
-    })
-  }
-
-  function addRecordField(): void {
-    if (node.value?.kind !== 'record') return
-    const existing = new Set(Object.keys(node.value.fields))
-    let idx = existing.size + 1
-    while (existing.has(`field_${idx}`)) idx += 1
-    emitNode({
-      ...node,
-      value: {
-        kind: 'record',
-        fields: {
-          ...node.value.fields,
-          [`field_${idx}`]: { kind: 'literal', valueType: 'string', value: '' },
-        },
-      },
-    })
-  }
-
-  function renameRecordField(oldKey: string, newKeyRaw: string): void {
-    if (node.value?.kind !== 'record') return
-    const newKey = newKeyRaw.trim()
-    if (!newKey || newKey === oldKey || newKey in node.value.fields) return
-    const nextFields: Record<string, SlotValue> = {}
-    for (const [k, v] of Object.entries(node.value.fields)) {
-      nextFields[k === oldKey ? newKey : k] = v
-    }
     emitNode({
       ...node,
       value: { kind: 'record', fields: nextFields },
-      recordType: undefined,
+      ...(unlockSchema ? { recordType: undefined } : {}),
     })
   }
 
-  function removeRecordField(key: string): void {
-    if (node.value?.kind !== 'record') return
-    const nextFields: Record<string, SlotValue> = {}
-    for (const [k, v] of Object.entries(node.value.fields)) {
-      if (k !== key) nextFields[k] = v
-    }
-    emitNode({
-      ...node,
-      value: { kind: 'record', fields: nextFields },
-      recordType: undefined,
-    })
-  }
-
-  function applyChecklistShape(): void {
-    const existingLabel =
-      node.value?.kind === 'record' && node.value.fields.label
-        ? node.value.fields.label
-        : ({ kind: 'literal', valueType: 'string', value: '' } as SlotValue)
-    const existingChecked =
-      node.value?.kind === 'record' && node.value.fields.checked
-        ? node.value.fields.checked
-        : ({ kind: 'literal', valueType: 'boolean', value: false } as SlotValue)
-    emitNode({
-      ...node,
-      value: {
-        kind: 'record',
-        fields: { label: existingLabel, checked: existingChecked },
-      },
-      recordType: CHECKLIST_ENTRY_TYPE,
-    })
+  function unlockRecordSchema(): void {
+    emitNode({ ...node, recordType: undefined })
   }
 
   function wiredField(key: string): {
@@ -296,21 +235,21 @@
     { value: '', label: 'Clock, trigger, or loop value' },
     ...specialPills.map((pill) => ({
       value: pill.id,
-      label: `${pill.label} (${pill.typeLabel})`,
+      label: `${pill.label} (${compactTypeLabel(pill.type)})`,
     })),
   ])
 
   const literalTypeOptions = [
-    { value: 'string', label: 'Text' },
-    { value: 'integer', label: 'Whole number' },
-    { value: 'float', label: 'Decimal number' },
-    { value: 'boolean', label: 'Yes / No (boolean)' },
-    { value: 'date', label: 'Date' },
-    { value: 'user', label: 'Person' },
+    { value: 'string', label: 'string' },
+    { value: 'integer', label: 'int' },
+    { value: 'float', label: 'float' },
+    { value: 'boolean', label: 'bool' },
+    { value: 'date', label: 'date' },
+    { value: 'user', label: 'user' },
   ]
 
   const personOptions = $derived([
-    { value: '', label: 'Choose a person' },
+    { value: '', label: 'Choose a user' },
     ...pagePropertiesState.propertyUserOptions.map((user) => ({
       value: user.id,
       label: memberDisplayName(user),
@@ -318,10 +257,9 @@
   ])
 
   const recordFieldKeys = $derived(valueSourceFieldKeys(graph, node))
-  const isChecklistRecord = $derived(
-    node.recordType?.type === 'record' &&
-      'label' in node.recordType.fields &&
-      'checked' in node.recordType.fields,
+  const recordSchema = $derived(recordShapeOf(node.recordType))
+  const lockedRecordKeys = $derived(
+    recordSchema ? new Set(Object.keys(recordSchema.fields)) : new Set<string>(),
   )
 </script>
 
@@ -330,7 +268,7 @@
     <div class="flow-field">
       <div class="flow-inspector-section-head">
         <label for={`${uid}-val-kind`}>Kind</label>
-        <span class="flow-type-badge" title={typeLabel(valueType)}>
+        <span class="flow-type-badge" title={flowTypeLabel(valueType)}>
           {compactTypeLabel(valueType)}
         </span>
       </div>
@@ -345,7 +283,7 @@
   {:else}
     <div class="flow-inspector-section-head">
       <span class="flow-inspector-label">Type</span>
-      <span class="flow-type-badge" title={typeLabel(valueType)}>
+      <span class="flow-type-badge" title={flowTypeLabel(valueType)}>
         {compactTypeLabel(valueType)}
       </span>
     </div>
@@ -417,6 +355,7 @@
             id={`${uid}-lit-val`}
             type="checkbox"
             class="property-boolean"
+            aria-label="bool value"
             {disabled}
             checked={Boolean(lit.value)}
             onchange={(e) =>
@@ -425,14 +364,15 @@
                 value: { kind: 'literal', valueType: 'boolean', value: e.currentTarget.checked },
               })}
           />
-          <label for={`${uid}-lit-val`}>Checked / True</label>
+          <label for={`${uid}-lit-val`}>{lit.value ? 'true' : 'false'}</label>
         </div>
       {:else if lit.valueType === 'integer' || lit.valueType === 'float'}
-        <label for={`${uid}-lit-val`}>Number value</label>
+        <label for={`${uid}-lit-val`}>{lit.valueType === 'integer' ? 'int value' : 'float value'}</label>
         <input
           id={`${uid}-lit-val`}
           type="number"
           step={lit.valueType === 'integer' ? '1' : 'any'}
+          inputmode={lit.valueType === 'integer' ? 'numeric' : 'decimal'}
           {disabled}
           value={String(lit.value)}
           oninput={(e) => {
@@ -450,7 +390,7 @@
           }}
         />
       {:else if lit.valueType === 'date'}
-        <label for={`${uid}-lit-val`}>Date</label>
+        <label for={`${uid}-lit-val`}>date value</label>
         <input
           id={`${uid}-lit-val`}
           type="date"
@@ -463,10 +403,10 @@
             })}
         />
       {:else if lit.valueType === 'user'}
-        <label for={`${uid}-lit-val`}>Person</label>
+        <label for={`${uid}-lit-val`}>user</label>
         <Select
           id={`${uid}-lit-val`}
-          ariaLabel="Person"
+          ariaLabel="user"
           {disabled}
           value={String(lit.value)}
           options={personOptions}
@@ -477,12 +417,12 @@
             })}
         />
       {:else}
-        <label for={`${uid}-lit-val`}>Text value</label>
+        <label for={`${uid}-lit-val`}>string value</label>
         <input
           id={`${uid}-lit-val`}
           type="text"
           {disabled}
-          placeholder="Enter text…"
+          placeholder="Enter string…"
           value={String(lit.value)}
           oninput={(e) =>
             emitNode({
@@ -494,153 +434,27 @@
     </div>
   {:else if activeMode === 'record' && node.value?.kind === 'record'}
     <div class="flow-inspector-section-head">
-      <span class="flow-field-label">
-        {isChecklistRecord ? 'Checklist Item Fields' : 'Object Fields'}
-      </span>
-      {#if !disabled && !isChecklistRecord}
-        <button type="button" class="secondary small" onclick={applyChecklistShape}>
-          Use checklist shape
+      <span class="flow-field-label">Object Fields</span>
+      {#if !disabled && lockedRecordKeys.size > 0}
+        <button type="button" class="secondary small" onclick={unlockRecordSchema}>
+          Customize fields
         </button>
       {/if}
     </div>
 
-    {#each recordFieldKeys as key (key)}
-      {@const wired = wiredField(key)}
-      {@const expectedField =
-        node.recordType?.type === 'record' ? node.recordType.fields[key] : undefined}
-      {@const slot = node.value.fields[key] ?? { kind: 'empty' }}
-      <div class="flow-object-field-card">
-        <div class="flow-object-field-head">
-          {#if isChecklistRecord && (key === 'label' || key === 'checked')}
-            <strong style="flex: 1 1 auto;">{key}</strong>
-          {:else}
-            <label for={`${uid}-rec-key-${key}`} class="visually-hidden">Field name</label>
-            <input
-              id={`${uid}-rec-key-${key}`}
-              type="text"
-              {disabled}
-              value={key}
-              aria-label={`Field name ${key}`}
-              onchange={(e) => renameRecordField(key, e.currentTarget.value)}
-            />
-          {/if}
-          {#if expectedField}
-            <span class="flow-type-badge">{typeLabel(expectedField)}</span>
-          {/if}
-          {#if !disabled && !(isChecklistRecord && (key === 'label' || key === 'checked'))}
-            <button
-              type="button"
-              class="flow-node-action-btn danger"
-              aria-label={`Remove field ${key}`}
-              title={`Remove field ${key}`}
-              onclick={() => removeRecordField(key)}
-            >
-              <Icon name="trash" size={12} />
-            </button>
-          {/if}
-        </div>
-
-        {#if wired}
-          <div class="flow-wired-pill-row">
-            <button
-              type="button"
-              class="flow-wire-target-btn"
-              onclick={() => onselectnode?.(wired.fromNodeId)}
-            >
-              <FlowRefText text={wired.label} />
-              {#if wired.type.type !== 'any'}
-                <span class="flow-type-badge" title={typeLabel(wired.type)}>
-                  {compactTypeLabel(wired.type)}
-                </span>
-              {/if}
-            </button>
-            {#if !disabled && ondisconnect}
-              <button
-                type="button"
-                class="flow-node-action-btn danger"
-                aria-label={`Disconnect ${wired.label} from ${key}`}
-                title="Disconnect"
-                onclick={() => ondisconnect(wired.edgeId)}
-              >
-                <Icon name="close" size={13} />
-              </button>
-            {/if}
-          </div>
-        {:else}
-          {#if expectedField?.type === 'boolean' || (slot.kind === 'literal' && slot.valueType === 'boolean')}
-            <div class="flow-checkbox-inline">
-              <input
-                id={`${uid}-rec-val-${key}`}
-                type="checkbox"
-                class="property-boolean"
-                {disabled}
-                checked={slot.kind === 'literal' ? Boolean(slot.value) : false}
-                onchange={(e) =>
-                  updateRecordField(key, {
-                    kind: 'literal',
-                    valueType: 'boolean',
-                    value: e.currentTarget.checked,
-                  })}
-              />
-              <label for={`${uid}-rec-val-${key}`}>
-                {key === 'checked' ? 'Checked' : `${key} is true`}
-              </label>
-            </div>
-          {:else}
-            <label for={`${uid}-rec-val-${key}`} class="visually-hidden">{key} value</label>
-            <input
-              id={`${uid}-rec-val-${key}`}
-              type={expectedField?.type === 'integer' || expectedField?.type === 'float'
-                ? 'number'
-                : 'text'}
-              {disabled}
-              placeholder={key === 'label' ? 'Checklist item label…' : `Value for ${key}…`}
-              value={slot.kind === 'literal' ? String(slot.value) : ''}
-              oninput={(e) => {
-                const raw = e.currentTarget.value
-                if (expectedField?.type === 'integer') {
-                  const n = Number.parseInt(raw, 10)
-                  updateRecordField(key, {
-                    kind: 'literal',
-                    valueType: 'integer',
-                    value: Number.isFinite(n) ? n : 0,
-                  })
-                } else if (expectedField?.type === 'float') {
-                  const n = Number.parseFloat(raw)
-                  updateRecordField(key, {
-                    kind: 'literal',
-                    valueType: 'float',
-                    value: Number.isFinite(n) ? n : 0,
-                  })
-                } else {
-                  updateRecordField(key, { kind: 'literal', valueType: 'string', value: raw })
-                }
-              }}
-            />
-          {/if}
-          {#if !disabled && onrequestvalue}
-            <div>
-              <button
-                type="button"
-                class="secondary small"
-                aria-label={`Connect a value to ${key}`}
-                onclick={(event) => onrequestvalue(`field:${key}`, event.currentTarget)}
-              >
-                <Icon name="plus" size={12} /> Connect a value
-              </button>
-            </div>
-          {/if}
-        {/if}
-      </div>
-    {/each}
-
-    {#if !disabled && !isChecklistRecord}
-      <div>
-        <button type="button" class="secondary small" onclick={addRecordField}>
-          <Icon name="plus" size={12} /> Add field
-        </button>
-      </div>
-    {/if}
+    <FlowObjectFieldsEditor
+      fields={node.value.fields}
+      fieldKeys={recordFieldKeys}
+      recordType={recordSchema ?? undefined}
+      lockedKeys={lockedRecordKeys}
+      {disabled}
+      {personOptions}
+      {wiredField}
+      onchange={updateRecordFields}
+      {onselectnode}
+      {ondisconnect}
+      {onrequestvalue}
+    />
   {:else if activeMode === 'template' && node.value?.kind === 'template'}
     <div class="flow-field">
       <span class="flow-field-label">Text template</span>

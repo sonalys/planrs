@@ -778,21 +778,21 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     const rightInput = within(condInspector).getByLabelText('Compare to')
     expect(rightInput).toHaveAttribute('type', 'number')
 
-    // Open Connect a value for Compare to (expects integer) -> #Status pill (text) must be marked incompatible!
+    // Open Connect a value for Compare to (expects integer) -> incompatible #Status (text) is omitted while compatible integer #Progress and New whole number value are offered (FR-AUTO-251)!
     await fireEvent.click(
       within(condInspector).getByRole('button', {
         name: /Connect a value to Compare to/,
       }),
     )
     const picker = screen.getByRole('dialog', { name: 'Connect a value' })
-    const statusPillInCond = within(picker).getAllByRole('button', {
-      name: /#Status text Incompatible:/,
-    })[0]
-    expect(statusPillInCond).toHaveAttribute('aria-disabled', 'true')
-    expect(statusPillInCond).toHaveClass('incompatible')
+    expect(within(picker).queryByRole('button', { name: /#Status/ })).toBeNull()
+    expect(within(picker).queryByRole('button', { name: /^today / })).toBeNull()
     expect(
-      `${statusPillInCond.getAttribute('aria-label') ?? ''} ${statusPillInCond.getAttribute('title') ?? ''}`,
-    ).toMatch(/incompatible|mismatch|cannot|expect/i)
+      within(picker).getByRole('button', { name: /#Progress/ }),
+    ).toBeInTheDocument()
+    expect(
+      within(picker).getByRole('button', { name: /New int value/ }),
+    ).toBeInTheDocument()
   })
 
   it('1a-ii. Type mismatches: bound incompatible pill must not falsely claim compatible/target-type, and picking an integer target after typing text must update widget to number', async () => {
@@ -851,9 +851,10 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     const numValInspector = screen.getByRole('complementary', {
       name: /Inspector:/,
     })
-    expect(
-      within(numValInspector).getByLabelText('Number value'),
-    ).toHaveAttribute('type', 'number')
+    expect(within(numValInspector).getByLabelText('int value')).toHaveAttribute(
+      'type',
+      'number',
+    )
 
     // Re-select Set Value, disconnect the Value wire, and open Connect or create value…
     await fireEvent.click(setCell)
@@ -871,14 +872,13 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       }),
     )
     const picker = screen.getByRole('dialog', { name: 'Connect a value' })
-    const incompatOpts = within(picker).getAllByRole('button', {
-      name: /^#Status text/,
-    })
-    expect(incompatOpts.length).toBeGreaterThan(0)
-    for (const opt of incompatOpts) {
-      expect(opt).toHaveAttribute('aria-disabled', 'true')
-      expect(opt).toHaveClass('incompatible')
-    }
+    // FR-AUTO-251: incompatible string #Status is omitted for integer target #Progress
+    expect(
+      within(picker).queryByRole('button', { name: /^#Status / }),
+    ).toBeNull()
+    expect(
+      within(picker).getByRole('button', { name: /New int value/ }),
+    ).toBeInTheDocument()
 
     // Wire compatible #Progress first, then jump to the wired Value block and rebind to incompatible string #Status
     await fireEvent.click(
@@ -912,11 +912,11 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     expect(setCell).toHaveClass('has-error')
 
     // Real WASM must block saving when string is wired into integer target
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Save automation' }),
-    )
+    const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(saveBtn)
     expect(onsave).not.toHaveBeenCalled()
-    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(saveBtn).toHaveClass('save-error')
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('1a-iv. Switching Set target to integer/boolean/date after typing a text literal updates the input widget instead of staying stuck as text', async () => {
@@ -983,15 +983,16 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     ).toBeNull()
     await fireEvent.click(
       within(intPicker).getByRole('button', {
-        name: /New whole number value/i,
+        name: /New int value/i,
       }),
     )
     const intValInspector = screen.getByRole('complementary', {
       name: /Inspector:/,
     })
-    expect(
-      within(intValInspector).getByLabelText('Number value'),
-    ).toHaveAttribute('type', 'number')
+    expect(within(intValInspector).getByLabelText('int value')).toHaveAttribute(
+      'type',
+      'number',
+    )
 
     // Switch Target to #Done (boolean) and create inline boolean Value block -> renders boolean checkbox!
     await fireEvent.click(setCard)
@@ -1026,14 +1027,14 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
         'button',
-        { name: /New boolean value/i },
+        { name: /New bool value/i },
       ),
     )
     const boolValInspector = screen.getByRole('complementary', {
       name: /Inspector:/,
     })
     expect(
-      within(boolValInspector).getByLabelText('Checked / True'),
+      within(boolValInspector).getByLabelText('bool value'),
     ).toHaveAttribute('type', 'checkbox')
   })
 
@@ -1087,17 +1088,16 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       }),
     )
     const picker = screen.getByRole('dialog', { name: 'Connect a value' })
-    const statusOpts = within(picker).getAllByRole('button', {
-      name: /^#Status text/,
-    })
-    expect(statusOpts.length).toBeGreaterThan(0)
-    for (const statusOpt of statusOpts) {
-      expect(
-        statusOpt,
-        'Incompatible options in Connect a value should be marked immediately for typed Set Value targets',
-      ).toHaveAttribute('aria-disabled', 'true')
-      expect(statusOpt).toHaveClass('incompatible')
-    }
+    // FR-AUTO-251: incompatible text #Status is omitted immediately for typed integer Set Value target
+    expect(
+      within(picker).queryByRole('button', { name: /^#Status / }),
+    ).toBeNull()
+    expect(
+      within(picker).getByRole('button', { name: /#Progress/ }),
+    ).toBeInTheDocument()
+    expect(
+      within(picker).getByRole('button', { name: /New int value/ }),
+    ).toBeInTheDocument()
   })
 
   it('1a-iii. Appending a number to a string list (#Tags) is rejected by WASM with node badge', async () => {
@@ -1154,23 +1154,25 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       }),
     )
     const appendPicker = screen.getByRole('dialog', { name: 'Connect a value' })
-    const progressOpt = within(appendPicker).getByRole('button', {
-      name: /#Progress/,
-    })
-    expect(progressOpt).toHaveAttribute('aria-disabled', 'true')
-    expect(progressOpt).toHaveClass('incompatible')
+    // FR-AUTO-251: incompatible integer #Progress is omitted for string list #Tags
+    expect(
+      within(appendPicker).queryByRole('button', { name: /#Progress/ }),
+    ).toBeNull()
+    expect(
+      within(appendPicker).getByRole('button', { name: /New string value/ }),
+    ).toBeInTheDocument()
 
     // Wire compatible #Status first, then jump to that Value block and rebind to integer #Progress -> real WASM rejects Save!
     await fireEvent.click(
       within(appendPicker).getByRole('button', {
-        name: /#Status text Triggered value/,
+        name: /#Status string Triggered value/,
       }),
     )
     await fireEvent.click(appendCell)
     await fireEvent.click(
       within(
         screen.getByRole('complementary', { name: /Inspector: Add to List/ }),
-      ).getByRole('button', { name: /^#Status text/ }),
+      ).getByRole('button', { name: /^#Status string/ }),
     )
     const valInspector = screen.getByRole('complementary', {
       name: /Inspector:/,
@@ -1231,11 +1233,11 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     )
     expect(setNode).toHaveClass('has-error')
 
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Save automation' }),
-    )
+    const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(saveBtn)
     expect(onsave).not.toHaveBeenCalled()
-    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(saveBtn).toHaveClass('save-error')
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('1c. Out-of-scope change functions (FR-AUTO-162..168): hides old() on multi-value trigger AND warns without losing work when scope invalidates', async () => {
@@ -1309,7 +1311,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
 
     // 1. Affected Set node shows error badge from live WASM without crashing or erasing `old(#Status)`!
     expect(setNode).toHaveClass('has-error')
-    expect(setNode.textContent ?? '').toMatch(/old\(#Status\)/)
+    expect(container.textContent ?? '').toMatch(/old\(#Status\)/)
 
     // 2. Selecting Set node again: inspector shows issue AND Connect a value hides `old(#Status)`!
     await fireEvent.click(setNode)
@@ -1439,11 +1441,11 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     expect(loopNode).toHaveTextContent('Read-only items')
     expect(loopNode).toHaveClass('has-error')
 
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Save automation' }),
-    )
+    const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(saveBtn)
     expect(onsave).not.toHaveBeenCalled()
-    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(saveBtn).toHaveClass('save-error')
+    expect(screen.queryByRole('alert')).toBeNull()
 
     await fireEvent.click(innerSet)
     const innerInspector = screen.getByRole('complementary', {
@@ -1629,11 +1631,11 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     expect(set0?.getAttribute('aria-label')).toMatch(/FR-AUTO-198|same target/i)
     expect(set1?.getAttribute('aria-label')).toMatch(/FR-AUTO-198|same target/i)
 
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Save automation' }),
-    )
+    const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(saveBtn)
     expect(onsave).not.toHaveBeenCalled()
-    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(saveBtn).toHaveClass('save-error')
+    expect(screen.queryByRole('alert')).toBeNull()
     unmount()
 
     const singleLaneIfElse: RulesDraft = {
@@ -1770,11 +1772,11 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       'has-error',
     )
 
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Save automation' }),
-    )
+    const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(saveBtn)
     expect(onsave).not.toHaveBeenCalled()
-    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(saveBtn).toHaveClass('save-error')
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('1h. Plugin Call rules (FR-AUTO-133): blocked under value trigger, allowed & saveable under schedule, and switching trigger is guarded', async () => {
@@ -1935,12 +1937,16 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       container.querySelectorAll('.flow-node.has-error').length,
     ).toBeGreaterThan(0)
 
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Save automation' }),
-    )
+    const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(saveBtn)
     expect(onsave).not.toHaveBeenCalled()
-    const alert = screen.getByRole('alert')
-    expect(alert.textContent ?? '').toMatch(/a schedule can use only/i)
+    expect(saveBtn).toHaveClass('save-error')
+    expect(screen.queryByRole('alert')).toBeNull()
+    await fireEvent.click(
+      screen.getByRole('button', { name: /Rhai & Diagnostics/ }),
+    )
+    const diagBody = container.querySelector('.flow-diagnostics-body')
+    expect(diagBody?.textContent ?? '').toMatch(/a schedule can use only/i)
   })
 
   it('1j. Untargeted actions, empty triggers, incomplete conditions, and empty Plugin Call params block Save with jump-to-node focus', async () => {
@@ -1975,12 +1981,19 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       },
     })
 
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Save automation' }),
-    )
+    const saveBtnA = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(saveBtnA)
     expect(onsaveA).not.toHaveBeenCalled()
-    const alert = screen.getByRole('alert')
-    const pickTargetErr = within(alert).getByRole('button', {
+    expect(saveBtnA).toHaveClass('save-error')
+    expect(screen.queryByRole('alert')).toBeNull()
+    await fireEvent.click(
+      screen.getByRole('button', { name: /Rhai & Diagnostics/ }),
+    )
+    const diagBodyA = container.querySelector<HTMLElement>(
+      '.flow-diagnostics-body',
+    )
+    if (!diagBodyA) throw new Error('expected diagnostics body')
+    const pickTargetErr = within(diagBodyA).getByRole('button', {
       name: /pick what it writes to/i,
     })
     await fireEvent.click(pickTargetErr)
@@ -2049,7 +2062,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     const picker = screen.getByRole('dialog', { name: 'Connect a value' })
     await fireEvent.click(
       within(picker).getByRole('button', {
-        name: /#Status text Triggered value/,
+        name: /#Status string Triggered value/,
       }),
     )
     await fireEvent.click(
@@ -2107,11 +2120,11 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     )
     await clickPort(callContainer, schedTrigId, 'out', 'out')
     await clickPort(callContainer, callNodeId, 'in', 'gate')
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Save automation' }),
-    )
+    const callSaveBtn = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(callSaveBtn)
     expect(onsave).not.toHaveBeenCalled()
-    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(callSaveBtn).toHaveClass('save-error')
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('1j-iii. Incomplete second atomic Condition or incomplete Filter Rows predicate must NOT be silently dropped on Save', async () => {
@@ -2176,17 +2189,15 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     await clickPort(container, nodeIdOf(cond2Node), 'out', 'out')
     await clickPort(container, nodeIdOf(gateCard), 'in', 'in:1')
 
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Save automation' }),
-    )
+    const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(saveBtn)
     expect(
       onsave,
       'Save must NOT succeed while Condition 2 is empty/incomplete and silently drop it!',
     ).not.toHaveBeenCalled()
-    // Clicking the Save error summary item jumps selection straight to the offending Condition node
-    const alert = screen.getByRole('alert')
-    const jumpBtn = within(alert).getAllByRole('button')[0]
-    await fireEvent.click(jumpBtn)
+    expect(saveBtn).toHaveClass('save-error')
+    expect(screen.queryByRole('alert')).toBeNull()
+    // Failed Save / Fix N issues jumps selection straight to the offending Condition node
     expect(cond2Node).toHaveAttribute('aria-selected', 'true')
   })
 
@@ -3262,10 +3273,12 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
         within(
           screen.getByRole('dialog', { name: 'Connect a value' }),
         ).getByRole('button', {
-          name: /#Status text Triggered value/,
+          name: /#Status string Triggered value/,
         }),
       )
-      expect(act0).toHaveTextContent('#Status')
+      // FR-AUTO-252: wired Set Value card displays its target (#Summary) cleanly without duplicating the wired value
+      expect(act0).toHaveTextContent('#Summary')
+      expect(container.textContent ?? '').toContain('#Status')
       expect(
         onchange.mock.calls.at(-1)?.[0]?.rules[0].actions[0],
       ).toMatchObject({
@@ -4846,13 +4859,13 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
         'button',
-        { name: /New text value/i },
+        { name: /New string value/i },
       ),
     )
     const revInspector = screen.getByRole('complementary', {
       name: /Inspector:/,
     })
-    await fireEvent.input(within(revInspector).getByLabelText('Text value'), {
+    await fireEvent.input(within(revInspector).getByLabelText('string value'), {
       target: { value: 'Reviewed' },
     })
     await clickPort(container, nodeIdOf(trigCard), 'out', 'out')
@@ -5371,7 +5384,7 @@ describe('Adversarial usability v2: Multiple Triggers, Shared-Branch Gating (FR-
     // 2. Live node error flags Set Value IMMEDIATELY without crashing or erasing old(#Status)!
     const setCardAfter = firstNodeEl(container, `[data-node-id="${setId}"]`)
     expect(setCardAfter).toHaveClass('has-error')
-    expect(setCardAfter.textContent ?? '').toContain('old(#Status)')
+    expect(container.textContent ?? '').toContain('old(#Status)')
 
     // Save MUST be blocked!
     await fireEvent.click(
@@ -5610,26 +5623,29 @@ describe('Adversarial usability v2: Calm New-Automation Onboarding (FR-AUTO-234)
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
         'button',
-        { name: /New text value/i },
+        { name: /New string value/i },
       ),
     )
     await fireEvent.input(
       within(
         screen.getByRole('complementary', { name: /Inspector:/ }),
-      ).getByLabelText('Text value'),
+      ).getByLabelText('string value'),
       { target: { value: 'Hi' } },
     )
 
     // 5. Click Save without picking a trigger -> completeness error MUST surface clearly and block Save!
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Save automation' }),
-    )
+    const saveBlankBtn = screen.getByRole('button', { name: 'Save automation' })
+    await fireEvent.click(saveBlankBtn)
     expect(
       onsaveBlank,
       'Clicking Save on a brand-new Triggered Flow without picking a trigger MUST NOT silently save!',
     ).not.toHaveBeenCalled()
-    const alert = screen.getByRole('alert')
-    expect(alert.textContent ?? '').toMatch(/trigger|event|schedule/i)
+    expect(saveBlankBtn).toHaveClass('save-error')
+    expect(screen.queryByRole('alert')).toBeNull()
+    const trigInspector = screen.getByRole('complementary', {
+      name: /Inspector: Trigger/,
+    })
+    expect(trigInspector.textContent ?? '').toMatch(/trigger|event|schedule/i)
     expect(container.querySelector('[data-category="trigger"]')).toHaveClass(
       'has-error',
     )
@@ -5692,7 +5708,7 @@ describe('Adversarial usability v2: Calm New-Automation Onboarding (FR-AUTO-234)
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(
         'button',
-        { name: /#Status text Triggered value/ },
+        { name: /#Status string Triggered value/ },
       ),
     )
     await fireEvent.click(setCard7b)
@@ -6004,7 +6020,7 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     await fireEvent.input(search, { target: { value: 'Status' } })
     await fireEvent.click(
       within(dialog).getByRole('button', {
-        name: /#Status text Triggered value/,
+        name: /#Status string Triggered value/,
       }),
     )
 

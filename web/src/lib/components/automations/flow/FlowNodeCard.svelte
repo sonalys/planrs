@@ -13,8 +13,7 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
-  import { typeLabel } from '@/lib/models/automations'
-  import { compactTypeLabel, type NodePort } from '@/lib/models/flowGraph'
+  import { compactTypeLabel, flowTypeLabel, type NodePort } from '@/lib/models/flowGraph'
   import {
     GATE_HEADER_HEIGHT,
     NODE_HEADER_HEIGHT,
@@ -23,6 +22,7 @@
     PORT_ROW_HEIGHT,
   } from '@/lib/models/flowLayout'
   import FlowIcon, { type FlowIconName } from './FlowIcon.svelte'
+  import FlowPort from './FlowPort.svelte'
   import FlowRefText from './FlowRefText.svelte'
 
   export interface FlowRemoteSelector {
@@ -40,6 +40,8 @@
     | 'logic_gate'
     | 'transform'
     | 'loop'
+    | 'loop_anchor'
+    | 'map_anchor'
     | 'action'
     | 'plugin'
 
@@ -49,6 +51,7 @@
     id: string
     category: FlowCardCategory
     variant?: 'standard' | 'value' | 'gate'
+    anchor?: 'start' | 'end' | null
     icon: FlowIconName
     kindLabel: string
     title: string
@@ -63,12 +66,14 @@
     portY?: number
     ports: readonly NodePort[]
     portStates?: Readonly<Record<string, FlowPortVisualState>>
+    errorPorts?: Readonly<Record<string, string>>
     selected: boolean
     focused: boolean
     canEdit: boolean
     deletable?: boolean
     touchDeleteOpen?: boolean
     errorCount?: number
+    errorSummary?: string | null
     errorRelated?: boolean
     errorFocused?: boolean
     warningText?: string | null
@@ -90,6 +95,7 @@
     id,
     category,
     variant = 'standard',
+    anchor = null,
     icon,
     kindLabel,
     title,
@@ -104,12 +110,14 @@
     portY = NODE_PORT_Y,
     ports,
     portStates = {},
+    errorPorts = {},
     selected,
     focused,
     canEdit,
     deletable = true,
     touchDeleteOpen = false,
     errorCount = 0,
+    errorSummary = null,
     errorRelated = false,
     errorFocused = false,
     warningText = null,
@@ -146,23 +154,6 @@
 
   function portStateKey(port: NodePort): string {
     return `${port.side}:${port.id}`
-  }
-
-  function portAriaLabel(port: NodePort): string {
-    const dir = port.side === 'in' ? 'Input port' : 'Output port'
-    const typeText = port.valueType ? ` (${typeLabel(port.valueType)})` : ''
-    return `${title} ${dir}: ${port.label}${typeText}`
-  }
-
-  function portTitle(port: NodePort): string {
-    const typeText = port.valueType ? ` (${typeLabel(port.valueType)})` : ''
-    const hint =
-      port.side === 'out'
-        ? ' — drag or click to connect'
-        : port.kind === 'data'
-          ? ' — drop, click, or drag left to connect a value'
-          : ' — drop or click to connect here'
-    return `${port.label}${typeText}${canEdit ? hint : ''}`
   }
 
   const TOUCH_HOLD_MS = 450
@@ -244,6 +235,7 @@
   class="flow-node flow-node-card"
   class:flow-node-value={variant === 'value'}
   class:flow-node-gate={variant === 'gate'}
+  class:flow-node-anchor={Boolean(anchor)}
   class:selected
   class:touch-delete-open={touchDeleteOpen}
   class:has-error={errorCount > 0 || errorRelated}
@@ -252,6 +244,7 @@
   class:remote-selected={remoteSelectors.length > 0}
   data-node-id={id}
   data-category={category}
+  data-anchor={anchor ?? undefined}
   data-value-type={valueTypeName ?? undefined}
   role="gridcell"
   tabindex={focused ? 0 : -1}
@@ -330,36 +323,18 @@
 
   <!-- Explicit magnetic input & output port dots positioned at exact port.offsetY -->
   {#each ports as port (`${port.side}:${port.id}`)}
-    {@const state = portStates[portStateKey(port)]}
-    <button
-      type="button"
-      class="flow-port"
-      class:flow-port-in={port.side === 'in'}
-      class:flow-port-out={port.side === 'out'}
-      class:flow-port-bool={port.kind === 'bool'}
-      class:flow-port-data={port.kind === 'data'}
-      class:port-compatible={state === 'compatible'}
-      class:port-incompatible={state === 'incompatible'}
-      class:port-active={state === 'active'}
-      data-port-node-id={id}
-      data-port-id={port.id}
-      data-port-side={port.side}
-      data-port-kind={port.kind}
-      data-port-type={port.valueType?.type ?? ''}
-      style:--flow-port-y={`${port.offsetY}px`}
-      aria-label={portAriaLabel(port)}
-      title={portTitle(port)}
-      tabindex={canEdit ? 0 : -1}
-      disabled={!canEdit}
-      onpointerdown={(event) => {
-        event.stopPropagation()
-        if (canEdit && onportpointerdown) onportpointerdown(id, port, event)
-      }}
-      onclick={(event) => {
-        event.stopPropagation()
-        if (canEdit && onportclick) onportclick(id, port, event)
-      }}
-    ></button>
+    {@const portKey = portStateKey(port)}
+    <FlowPort
+      nodeId={id}
+      nodeTitle={title}
+      {port}
+      state={portStates[portKey]}
+      hasError={Boolean(errorPorts[portKey])}
+      errorText={errorPorts[portKey] ?? null}
+      {canEdit}
+      onpointerdown={onportpointerdown}
+      onclick={onportclick}
+    />
   {/each}
 
   {#if variant === 'value'}
@@ -385,7 +360,10 @@
             </span>
           {/if}
           {#if errorCount > 0}
-            <span class="flow-status-badge error">
+            <span
+              class="flow-status-badge error"
+              title={errorSummary || (errorCount === 1 ? '1 issue' : `${errorCount} issues`)}
+            >
               <Icon name="alert-circle" size={10} />
               <span>{errorCount === 1 ? '1 issue' : `${errorCount} issues`}</span>
             </span>
@@ -411,7 +389,10 @@
       <span class="flow-gate-badge">{kindLabel}</span>
       <span class="flow-gate-title" title={title}>{title}</span>
       {#if errorCount > 0}
-        <span class="flow-status-badge error" title={errorCount === 1 ? '1 issue' : `${errorCount} issues`}>
+        <span
+          class="flow-status-badge error"
+          title={errorSummary || (errorCount === 1 ? '1 issue' : `${errorCount} issues`)}
+        >
           <Icon name="alert-circle" size={10} />
           <span>{errorCount}</span>
         </span>
@@ -464,7 +445,10 @@
             </span>
           {/if}
           {#if errorCount > 0}
-            <span class="flow-status-badge error">
+            <span
+              class="flow-status-badge error"
+              title={errorSummary || (errorCount === 1 ? '1 issue' : `${errorCount} issues`)}
+            >
               <Icon name="alert-circle" size={10} />
               <span>{errorCount === 1 ? '1 issue' : `${errorCount} issues`}</span>
             </span>
@@ -515,7 +499,7 @@
                     onrenameport(id, leftPort.id, event.currentTarget.value)}
                 />
                 {#if !rightPort && leftPort.kind === 'data' && leftPort.valueType && leftPort.valueType.type !== 'any'}
-                  <span class="flow-port-type" title={typeLabel(leftPort.valueType)}>{compactTypeLabel(leftPort.valueType)}</span>
+                  <span class="flow-port-type" title={flowTypeLabel(leftPort.valueType)}>{compactTypeLabel(leftPort.valueType)}</span>
                 {/if}
               </span>
             {:else}
@@ -526,7 +510,7 @@
               >
                 <span>{leftPort.label}</span>
                 {#if leftPort.kind === 'data' && leftPort.valueType && leftPort.valueType.type !== 'any'}
-                  <span class="flow-port-type" title={typeLabel(leftPort.valueType)}>{compactTypeLabel(leftPort.valueType)}</span>
+                  <span class="flow-port-type" title={flowTypeLabel(leftPort.valueType)}>{compactTypeLabel(leftPort.valueType)}</span>
                 {/if}
               </span>
             {/if}
@@ -534,9 +518,13 @@
             <span></span>
           {/if}
           {#if rightPort}
-            <span class="flow-port-label flow-port-label-out" data-port-kind={rightPort.kind}>
+            <span
+              class="flow-port-label flow-port-label-out"
+              class:solo={!leftPort}
+              data-port-kind={rightPort.kind}
+            >
               {#if rightPort.kind === 'data' && rightPort.valueType && rightPort.valueType.type !== 'any'}
-                <span class="flow-port-type" title={typeLabel(rightPort.valueType)}>{compactTypeLabel(rightPort.valueType)}</span>
+                <span class="flow-port-type" title={flowTypeLabel(rightPort.valueType)}>{compactTypeLabel(rightPort.valueType)}</span>
               {/if}
               <span>{rightPort.label}</span>
             </span>

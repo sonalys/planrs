@@ -15,11 +15,13 @@
   import { type ExpressionValues, valueNames } from '@/lib/components/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/forms/Select.svelte'
-  import { type DslType, typeLabel } from '@/lib/models/automations'
+  import type { DslType } from '@/lib/models/automations'
   import { compileSlotToXml } from '@/lib/models/flowCompile'
   import {
+    compactTypeLabel,
     type DataPill,
     type FlowGraph,
+    flowTypeLabel,
     isTypeCompatible,
     type LiteralValueType,
     resolveValueRefType,
@@ -248,7 +250,7 @@
   {:else if value.kind === 'ref'}
     {@const refType = resolveValueRefType(value.ref, graph, values, pluginCatalogState.catalog)}
     {@const refCompatible = isTypeCompatible(refType, expectedType)}
-    {@const refTypeText = typeLabel(refType)}
+    {@const refTypeText = flowTypeLabel(refType)}
     <div class="flow-field-row">
       <button
         type="button"
@@ -258,16 +260,16 @@
         class:incompatible={!refCompatible}
         {disabled}
         title={!refCompatible && expectedType
-          ? `Type mismatch: ${valueRefLabel(value.ref, values, graph)} is ${refTypeText}, expected ${typeLabel(expectedType)}`
+          ? `Type mismatch: ${valueRefLabel(value.ref, values, graph)} is ${refTypeText}, expected ${flowTypeLabel(expectedType)}`
           : undefined}
         aria-label={!refCompatible && expectedType
-          ? `${label}: bound to ${valueRefLabel(value.ref, values, graph)} (${refTypeText} — incompatible, expects ${typeLabel(expectedType)}).`
+          ? `${label}: bound to ${valueRefLabel(value.ref, values, graph)} (${refTypeText} — incompatible, expects ${flowTypeLabel(expectedType)}).`
           : `${label}: bound to ${valueRefLabel(value.ref, values, graph)} (${refTypeText}).`}
         onclick={(event) => onconnectvalue?.(event.currentTarget)}
       >
         <span>{valueRefLabel(value.ref, values, graph)}</span>
         {#if refType.type !== 'any'}
-          <span class="flow-data-pill-type">{refTypeText}</span>
+          <span class="flow-data-pill-type" title={refTypeText}>{compactTypeLabel(refType)}</span>
         {/if}
       </button>
       {#if !disabled}
@@ -291,8 +293,8 @@
         value={matchingLiteralValue('boolean')}
         options={[
           { value: '', label: 'Choose true or false' },
-          { value: 'true', label: 'True' },
-          { value: 'false', label: 'False' },
+          { value: 'true', label: 'true' },
+          { value: 'false', label: 'false' },
         ]}
         onchange={(v) => {
           if (v === '') onchange({ kind: 'empty' })
@@ -307,7 +309,7 @@
       {disabled}
       value={matchingLiteralValue('user')}
       options={[
-        { value: '', label: 'Pick a member' },
+        { value: '', label: 'Pick a user' },
         ...pagePropertiesState.propertyUserOptions.map((user) => ({
           value: user.id,
           label: `${memberDisplayName(user)} (@${user.username})`,

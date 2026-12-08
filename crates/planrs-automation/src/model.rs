@@ -561,7 +561,16 @@ fn validate_flow(mut flow: StoredFlowGraph) -> Result<StoredFlowGraph, Unread> {
                 message: format!("flow node '{}' has an invalid parentLoopId", node.id),
             });
         }
-        if node.kind == "for_each" && node.parent_loop_id.is_none() {
+        if matches!(node.kind.as_str(), "for_each" | "map_list") {
+            if node.parent_loop_id.is_some() {
+                return Err(Unread {
+                    why: NotUnderstood::Damaged,
+                    message: format!(
+                        "flow loop container '{}' cannot be nested inside another loop",
+                        node.id
+                    ),
+                });
+            }
             top_level_loops.insert(node.id.clone());
         }
         if !node.data.0.is_object() && !node.data.0.is_null() {

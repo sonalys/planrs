@@ -10,24 +10,37 @@
  */
 import type { PluginCatalog } from '@/lib/api/plugins'
 import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
-import { type DslType, typeLabel } from './automations'
+import type { DslType } from './automations'
 import type { Point, Rect } from './canvas'
 import {
   compareNodeIds,
   dateOpSpec,
+  dslTypeOfExpressionValue,
   edgeSourceSlot,
   effectiveActionTarget,
   effectivePortSlot,
   type FlowEdge,
   type FlowGraph,
   type FlowNode,
+  type ForEachNode,
+  fieldTypeOnListOrRecord,
+  findLoopEndNode,
+  findLoopStartNode,
+  flowTypeLabel,
   incomingDataEdge,
+  isLoopContainerNode,
+  loopContainerItemName,
+  loopItemFieldOutputs,
   MAX_UI_COORD,
+  type MapListNode,
   MIN_UI_COORD,
+  mapListDefaultLabel,
   mathOpSpec,
   type NodePort,
   type NodePosition,
   operatorSpec,
+  resolveLoopItemType,
+  resolveMapListOutputType,
   resolvePortOutputType,
   resolveSlotValueType,
   resolveTransformOutputType,
@@ -54,11 +67,14 @@ export const NODE_PORT_Y = NODE_HEADER_HEIGHT + PORT_ROW_HEIGHT / 2
 
 export const LOOP_HEADER_HEIGHT = 56
 export const LOOP_PORT_Y = LOOP_HEADER_HEIGHT / 2
+export const LOOP_ANCHOR_WIDTH = 176
+const LOOP_ANCHOR_HEIGHT = 96
 const LOOP_PAD_X = 24
 const LOOP_PAD_TOP = 16
+const LOOP_PAD_TOP_FOR_EACH = 32
 const LOOP_PAD_BOTTOM = 24
-const LOOP_BODY_GAP = 56
-const VALUE_ROW_GAP = 20
+const LOOP_INNER_COL_GAP = 80
+const LOOP_INNER_ROW_GAP = 20
 
 const TIDY_ORIGIN_X = 40
 const TIDY_ORIGIN_Y = 40
@@ -210,24 +226,42 @@ export function computeNodePorts(
       const ty = resolvePortOutputType(node, 'out', graph, values, catalog)
       if (node.value?.kind === 'record') {
         const keys = valueSourceFieldKeys(graph, node)
-        const leftPorts: NodePort[] = keys.map((key, idx) => ({
-          id: `field:${key}`,
-          side: 'in',
-          kind: 'data',
-          label: key,
-          valueType:
+        const leftPorts: NodePort[] = keys.map((key, idx) => {
+          let fieldType: DslType | null =
             node.recordType?.type === 'record'
               ? (node.recordType.fields[key] ?? null)
-              : null,
-          offsetY: portRowCenter(idx),
-        }))
+              : null
+          if (!fieldType && node.value?.kind === 'record') {
+            const wiredEdge = incomingDataEdge(graph, node.id, `field:${key}`)
+            const slot = wiredEdge
+              ? edgeSourceSlot(graph, wiredEdge)
+              : node.value.fields[key]
+            if (slot && slot.kind !== 'empty') {
+              const resolved = resolveSlotValueType(
+                slot,
+                graph,
+                values ?? { variables: [], values: [], columns: [] },
+                catalog,
+              )
+              if (resolved.type !== 'any') fieldType = resolved
+            }
+          }
+          return {
+            id: `field:${key}`,
+            side: 'in',
+            kind: 'data',
+            label: key,
+            valueType: fieldType,
+            offsetY: portRowCenter(idx),
+          }
+        })
         return [
           ...leftPorts,
           {
             id: 'out',
             side: 'out',
             kind: 'data',
-            label: ty ? typeLabel(ty) : 'Object',
+            label: 'Value',
             valueType: ty,
             offsetY: portRowCenter(0),
           },
@@ -238,7 +272,7 @@ export function computeNodePorts(
           id: 'out',
           side: 'out',
           kind: 'data',
-          label: ty ? typeLabel(ty) : 'Value',
+          label: ty ? flowTypeLabel(ty) : 'Value',
           valueType: ty,
           offsetY: r(VALUE_NODE_HEIGHT / 2),
         },
@@ -783,11 +817,165 @@ export function computeNodePorts(
       ]
       return ports
     }
+
+    case 'map_list': {
+      const outType = resolveMapListOutputType(node, graph, values, catalog)
+      return [
+        {
+          id: 'list',
+          side: 'in',
+          kind: 'data',
+          label: 'List',
+          valueType: { type: 'list' },
+          offsetY: LOOP_PORT_Y,
+        },
+        {
+          id: 'out',
+          side: 'out',
+          kind: 'data',
+          label: 'Result',
+          valueType: outType,
+          offsetY: LOOP_PORT_Y,
+        },
+      ]
+    }
+
+    case 'loop_start': {
+      const parent = graph.nodes[node.parentLoopId]
+      const container = isLoopContainerNode(parent) ? parent : undefined
+      const itemName = container ? loopContainerItemName(container) : 'item'
+      const itemType = container
+        ? resolveLoopItemType(container, graph, values, catalog)
+        : undefined
+      const ports: NodePort[] = []
+      if (!container || container.kind === 'for_each') {
+        ports.push({
+          id: 'run',
+          side: 'out',
+          kind: 'bool',
+          label: 'Run',
+          valueType: { type: 'boolean' },
+          offsetY: portRowCenter(ports.length),
+        })
+      }
+      ports.push({
+        id: 'item',
+        side: 'out',
+        kind: 'data',
+        label: itemName,
+        valueType: itemType ?? { type: 'any' },
+        offsetY: portRowCenter(ports.length),
+      })
+      const seenPortIds = new Set(ports.map((p) => p.id))
+      if (container) {
+        for (const fo of loopItemFieldOutputs(
+          container,
+          graph,
+          values,
+          catalog,
+        )) {
+          if (seenPortIds.has(fo.portId)) continue
+          seenPortIds.add(fo.portId)
+          ports.push({
+            id: fo.portId,
+            side: 'out',
+            kind: 'data',
+            label: fo.label,
+            valueType: fo.type,
+            offsetY: portRowCenter(ports.length),
+          })
+        }
+      }
+      // Preserve existing wired field_out/col_out ports when schema (`values`) is unavailable or untyped
+      if (!values || !itemType || itemType.type === 'any') {
+        for (const e of graph.edges) {
+          if (e.kind !== 'data' || e.fromNodeId !== node.id) continue
+          if (seenPortIds.has(e.fromPortId)) continue
+          if (e.fromPortId.startsWith('field_out:')) {
+            const field = e.fromPortId.slice('field_out:'.length)
+            seenPortIds.add(e.fromPortId)
+            ports.push({
+              id: e.fromPortId,
+              side: 'out',
+              kind: 'data',
+              label: field,
+              valueType: fieldTypeOnListOrRecord(
+                itemType ?? { type: 'any' },
+                values ?? { variables: [], values: [], columns: [] },
+                undefined,
+                field,
+              ),
+              offsetY: portRowCenter(ports.length),
+            })
+          } else if (e.fromPortId.startsWith('col_out:')) {
+            const colId = e.fromPortId.slice('col_out:'.length)
+            const col = values?.columns.find((c) => c.attrs.id === colId)
+            seenPortIds.add(e.fromPortId)
+            ports.push({
+              id: e.fromPortId,
+              side: 'out',
+              kind: 'data',
+              label: col ? `#${col.name}` : '#column',
+              valueType:
+                col && values
+                  ? dslTypeOfExpressionValue(col, values)
+                  : { type: 'any' },
+              offsetY: portRowCenter(ports.length),
+            })
+          }
+        }
+      }
+      return ports
+    }
+
+    case 'loop_end': {
+      const parent = graph.nodes[node.parentLoopId]
+      if (parent?.kind === 'map_list') {
+        let resultType: DslType | null = null
+        if (values) {
+          const resSlot = effectivePortSlot(
+            graph,
+            node.id,
+            'result',
+            node.result,
+          )
+          if (resSlot.kind !== 'empty') {
+            const resolved = resolveSlotValueType(
+              resSlot,
+              graph,
+              values,
+              catalog,
+            )
+            if (resolved.type !== 'any') resultType = resolved
+          }
+        }
+        return [
+          {
+            id: 'result',
+            side: 'in',
+            kind: 'data',
+            label: 'Output',
+            valueType: resultType,
+            offsetY: portRowCenter(0),
+          },
+        ]
+      }
+      return [
+        {
+          id: 'done',
+          side: 'in',
+          kind: 'bool',
+          label: 'Done',
+          valueType: { type: 'boolean' },
+          offsetY: portRowCenter(0),
+        },
+      ]
+    }
   }
 }
 
 function primaryPortY(node: FlowNode, ports: readonly NodePort[]): number {
-  if (node.kind === 'for_each') return LOOP_PORT_Y
+  if (node.kind === 'for_each' || node.kind === 'map_list') return LOOP_PORT_Y
   if (node.kind === 'value_source' && node.value?.kind !== 'record') {
     return r(VALUE_NODE_HEIGHT / 2)
   }
@@ -799,14 +987,206 @@ function primaryPortY(node: FlowNode, ports: readonly NodePort[]): number {
   return ports[0]?.offsetY ?? NODE_PORT_Y
 }
 
-function localLoopValueIds(graph: FlowGraph, loopId: string): string[] {
-  return Object.values(graph.nodes)
-    .filter((n) => n.kind === 'value_source' && n.parentLoopId === loopId)
+/**
+ * Computes anchored left-to-right inner layout for a `for_each` or `map_list`
+ * container (`FR-AUTO-253`, `FR-AUTO-254`):
+ * - Anchors `loop_start` on col 0 (leftmost).
+ * - Layers middle children left-to-right by topological depth from `loop_start`
+ *   with `LOOP_INNER_COL_GAP` (`80px >= 72px`) horizontal spacing for `+` buttons.
+ * - Anchors `loop_end` on the rightmost column.
+ * - Sizes the container cleanly around every inner child.
+ */
+function computeContainerInnerLayout(
+  container: ForEachNode | MapListNode,
+  containerPorts: readonly NodePort[],
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  visited: ReadonlySet<string> = new Set(),
+  precomputedSizes?: Readonly<
+    Record<string, { width: number; height: number }>
+  >,
+): {
+  width: number
+  height: number
+  relPositions: Record<string, NodePosition>
+} {
+  const nextVisited = new Set(visited)
+  nextVisited.add(container.id)
+
+  const startNode = findLoopStartNode(graph, container.id)
+  const endNode = findLoopEndNode(graph, container.id)
+
+  const middleOrder = new Map<string, number>()
+  const middleNodes: FlowNode[] = []
+  const seenMiddle = new Set<string>()
+  for (const bid of container.bodyNodeIds) {
+    if (bid === container.id || seenMiddle.has(bid) || nextVisited.has(bid)) {
+      continue
+    }
+    const bn = graph.nodes[bid]
+    if (
+      !bn ||
+      bn.parentLoopId !== container.id ||
+      isLoopContainerNode(bn) ||
+      bn.kind === 'loop_start' ||
+      bn.kind === 'loop_end'
+    ) {
+      continue
+    }
+    seenMiddle.add(bid)
+    middleOrder.set(bid, middleNodes.length)
+    middleNodes.push(bn)
+  }
+  const extraChildren = Object.values(graph.nodes)
+    .filter(
+      (n) =>
+        n.parentLoopId === container.id &&
+        n.id !== container.id &&
+        !isLoopContainerNode(n) &&
+        n.kind !== 'loop_start' &&
+        n.kind !== 'loop_end' &&
+        !seenMiddle.has(n.id) &&
+        !nextVisited.has(n.id),
+    )
     .sort((a, b) => compareNodeIds(a.id, b.id))
-    .map((n) => n.id)
+  for (const child of extraChildren) {
+    seenMiddle.add(child.id)
+    middleOrder.set(child.id, middleNodes.length)
+    middleNodes.push(child)
+  }
+
+  const allInner: FlowNode[] = []
+  if (startNode) allInner.push(startNode)
+  allInner.push(...middleNodes)
+  if (endNode) allInner.push(endNode)
+
+  const innerSize = new Map<string, { width: number; height: number }>()
+  for (const child of allInner) {
+    const cached = precomputedSizes?.[child.id]
+    if (cached) {
+      innerSize.set(child.id, cached)
+    } else {
+      const cPorts = computeNodePorts(child, graph, values, catalog)
+      innerSize.set(
+        child.id,
+        computeNodeSize(child, cPorts, graph, values, catalog, nextVisited),
+      )
+    }
+  }
+
+  // Build inner predecessor adjacency (ignoring edges into `loop_start` or out of `loop_end`)
+  const innerIds = new Set(allInner.map((n) => n.id))
+  const predsOf = new Map<string, string[]>()
+  for (const child of allInner) predsOf.set(child.id, [])
+  const addPred = (toId: string, fromId: string): void => {
+    if (toId === fromId) return
+    const list = predsOf.get(toId)
+    if (list && !list.includes(fromId)) list.push(fromId)
+  }
+  for (const edge of graph.edges) {
+    if (!innerIds.has(edge.fromNodeId) || !innerIds.has(edge.toNodeId)) continue
+    if (edge.toNodeId === startNode?.id || edge.fromNodeId === endNode?.id) {
+      continue
+    }
+    addPred(edge.toNodeId, edge.fromNodeId)
+  }
+  // Keep For-Each body actions ordered left-to-right even if an inner bool wire was detached
+  if (container.kind === 'for_each') {
+    const orderedActions = container.bodyNodeIds.filter((bid) =>
+      innerIds.has(bid),
+    )
+    for (let i = 1; i < orderedActions.length; i += 1) {
+      addPred(orderedActions[i], orderedActions[i - 1])
+    }
+  }
+
+  const colOf = new Map<string, number>()
+  const visitingCol = new Set<string>()
+  const computeCol = (id: string): number => {
+    if (id === startNode?.id) return 0
+    const cached = colOf.get(id)
+    if (cached !== undefined) return cached
+    if (visitingCol.has(id)) return 1
+    visitingCol.add(id)
+    let col = 1
+    for (const pred of predsOf.get(id) ?? []) {
+      col = Math.max(col, computeCol(pred) + 1)
+    }
+    visitingCol.delete(id)
+    colOf.set(id, col)
+    return col
+  }
+
+  if (startNode) colOf.set(startNode.id, 0)
+  let maxMiddleCol = 0
+  for (const child of middleNodes) {
+    const c = computeCol(child.id)
+    if (c > maxMiddleCol) maxMiddleCol = c
+  }
+  const endCol = middleNodes.length > 0 ? maxMiddleCol + 1 : 1
+  if (endNode) colOf.set(endNode.id, endCol)
+
+  const nodesByCol = new Map<number, FlowNode[]>()
+  for (const child of allInner) {
+    const c = colOf.get(child.id) ?? 1
+    const bucket = nodesByCol.get(c)
+    if (bucket) bucket.push(child)
+    else nodesByCol.set(c, [child])
+  }
+
+  const innerTop =
+    LOOP_HEADER_HEIGHT +
+    (container.kind === 'for_each' ? LOOP_PAD_TOP_FOR_EACH : LOOP_PAD_TOP)
+  const relPositions: Record<string, NodePosition> = {}
+  let curX = LOOP_PAD_X
+  let placedCols = 0
+  let maxColHeight = NODE_HEIGHT
+
+  const sortedCols = [...nodesByCol.keys()].sort((a, b) => a - b)
+  for (const c of sortedCols) {
+    const bucket = nodesByCol.get(c) ?? []
+    bucket.sort(
+      (a, b) =>
+        (middleOrder.get(a.id) ?? Number.POSITIVE_INFINITY) -
+          (middleOrder.get(b.id) ?? Number.POSITIVE_INFINITY) ||
+        compareNodeIds(a.id, b.id),
+    )
+    let colW = 0
+    let curY = innerTop
+    for (let i = 0; i < bucket.length; i += 1) {
+      const child = bucket[i]
+      const sz = innerSize.get(child.id) ?? {
+        width: NODE_WIDTH,
+        height: NODE_HEIGHT,
+      }
+      if (sz.width > colW) colW = sz.width
+      relPositions[child.id] = { x: r(curX), y: r(curY) }
+      curY += sz.height + LOOP_INNER_ROW_GAP
+    }
+    const colH =
+      bucket.length > 0 ? curY - LOOP_INNER_ROW_GAP - innerTop : NODE_HEIGHT
+    if (colH > maxColHeight) maxColHeight = colH
+    curX += colW + LOOP_INNER_COL_GAP
+    placedCols += 1
+  }
+
+  const contentRight =
+    placedCols > 0 ? curX - LOOP_INNER_COL_GAP : LOOP_PAD_X + NODE_WIDTH
+  const width = Math.max(NODE_WIDTH + LOOP_PAD_X * 2, contentRight + LOOP_PAD_X)
+  const minPortHeight =
+    LOOP_HEADER_HEIGHT +
+    containerPorts.filter((p) => p.side === 'in' && p.id !== 'gate').length *
+      PORT_ROW_HEIGHT +
+    LOOP_PAD_BOTTOM
+  const height = Math.max(
+    minPortHeight,
+    innerTop + maxColHeight + LOOP_PAD_BOTTOM,
+  )
+  return { width: r(width), height: r(height), relPositions }
 }
 
-/** Computes exact pixel dimensions of any `FlowNode` from its ports and (for loops) inner children. */
+/** Computes exact pixel dimensions of any `FlowNode` from its ports and (for loops/maps) inner children. */
 function computeNodeSize(
   node: FlowNode,
   ports: readonly NodePort[],
@@ -831,67 +1211,26 @@ function computeNodeSize(
     )
     return { width: GATE_NODE_WIDTH, height }
   }
-  if (node.kind === 'for_each') {
-    const nextVisited = new Set(visited)
-    nextVisited.add(node.id)
-    const localValIds = localLoopValueIds(graph, node.id)
-    const bodyIds = node.bodyNodeIds.filter((bid) => {
-      if (bid === node.id || nextVisited.has(bid)) return false
-      const bn = graph.nodes[bid]
-      return Boolean(bn && bn.kind !== 'for_each')
-    })
-    const bodyCount = Math.max(1, bodyIds.length)
-    let maxBodyHeight = NODE_HEIGHT
-    for (const bid of bodyIds) {
-      const bn = graph.nodes[bid]
-      if (!bn) continue
-      const bPorts = computeNodePorts(bn, graph, values, catalog)
-      const bSize = computeNodeSize(
-        bn,
-        bPorts,
-        graph,
-        values,
-        catalog,
-        nextVisited,
-      )
-      if (bSize.height > maxBodyHeight) maxBodyHeight = bSize.height
-    }
-    let localValHeight = 0
-    let localValMaxWidth = 0
-    for (let i = 0; i < localValIds.length; i += 1) {
-      const vn = graph.nodes[localValIds[i]]
-      if (!vn) continue
-      const vPorts = computeNodePorts(vn, graph, values, catalog)
-      const vSize = computeNodeSize(
-        vn,
-        vPorts,
-        graph,
-        values,
-        catalog,
-        nextVisited,
-      )
-      localValHeight += vSize.height + (i > 0 ? VALUE_ROW_GAP : 0)
-      if (vSize.width > localValMaxWidth) localValMaxWidth = vSize.width
-    }
-    const leftExtraWidth =
-      localValIds.length > 0 ? localValMaxWidth + LOOP_BODY_GAP : 0
-    const bodyWidth =
-      bodyCount * NODE_WIDTH + Math.max(0, bodyCount - 1) * LOOP_BODY_GAP
-    const width = Math.max(
-      NODE_WIDTH + LOOP_PAD_X * 2,
-      LOOP_PAD_X * 2 + leftExtraWidth + bodyWidth,
-    )
-    const minPortHeight =
-      LOOP_HEADER_HEIGHT +
-      ports.filter((p) => p.side === 'in' && p.id !== 'gate').length *
-        PORT_ROW_HEIGHT +
-      LOOP_PAD_BOTTOM
-    const innerHeight = Math.max(maxBodyHeight, localValHeight)
+  if (node.kind === 'loop_start' || node.kind === 'loop_end') {
+    const leftCount = ports.filter((p) => p.side === 'in').length
+    const rightCount = ports.filter((p) => p.side === 'out').length
+    const rows = Math.max(1, leftCount, rightCount)
     const height = Math.max(
-      minPortHeight,
-      LOOP_HEADER_HEIGHT + LOOP_PAD_TOP + innerHeight + LOOP_PAD_BOTTOM,
+      LOOP_ANCHOR_HEIGHT,
+      NODE_HEADER_HEIGHT + rows * PORT_ROW_HEIGHT + NODE_PAD_BOTTOM,
     )
-    return { width, height }
+    return { width: LOOP_ANCHOR_WIDTH, height }
+  }
+  if (isLoopContainerNode(node)) {
+    const inner = computeContainerInnerLayout(
+      node,
+      ports,
+      graph,
+      values,
+      catalog,
+      visited,
+    )
+    return { width: inner.width, height: inner.height }
   }
 
   const leftCount = ports.filter((p) => p.side === 'in').length
@@ -915,12 +1254,14 @@ function edgeDisplayMeta(
     const label =
       fromNode?.kind === 'condition' && edge.fromPortId === 'else'
         ? 'Not match'
-        : edge.toPortId === 'gate'
-          ? 'When'
-          : undefined
+        : fromNode?.kind === 'loop_start' && edge.fromPortId === 'run'
+          ? 'Run'
+          : edge.toPortId === 'gate'
+            ? 'When'
+            : undefined
     return {
       label,
-      dataType: 'boolean',
+      dataType: 'bool',
       valueType: { type: 'boolean' },
     }
   }
@@ -948,12 +1289,30 @@ function edgeDisplayMeta(
     } else {
       label = base
     }
+  } else if (fromNode.kind === 'map_list') {
+    label =
+      fromNode.label?.trim() || mapListDefaultLabel(fromNode, values, graph)
+  } else if (fromNode.kind === 'loop_start') {
+    const parent = graph.nodes[fromNode.parentLoopId]
+    const itemName = isLoopContainerNode(parent)
+      ? loopContainerItemName(parent)
+      : 'item'
+    if (edge.fromPortId === 'item') {
+      label = itemName
+    } else if (edge.fromPortId.startsWith('field_out:')) {
+      label = `${itemName}.${edge.fromPortId.slice('field_out:'.length)}`
+    } else if (edge.fromPortId.startsWith('col_out:')) {
+      const colId = edge.fromPortId.slice('col_out:'.length)
+      const colName =
+        values?.columns.find((c) => c.attrs.id === colId)?.name ?? 'column'
+      label = `${itemName}.#${colName}`
+    }
   } else if (fromNode.kind === 'call') {
     label = fromNode.as.trim() || undefined
   }
   return {
     label,
-    dataType: valueType ? typeLabel(valueType) : undefined,
+    dataType: valueType ? flowTypeLabel(valueType) : undefined,
     valueType,
   }
 }
@@ -998,56 +1357,38 @@ export function computeFlowLayout(
     }
   }
 
-  // 2. Place `ForEach` inner loop children cleanly relative to `loop.pos`
+  // 2. Place `for_each` and `map_list` inner children (anchored `loop_start`,
+  // layered middle nodes, anchored `loop_end`) relative to `container.pos`
   for (const node of Object.values(graph.nodes)) {
-    if (node.kind !== 'for_each') continue
+    if (!isLoopContainerNode(node)) continue
     const loopRect = rects[node.id]
     if (!loopRect) continue
-    const localValIds = localLoopValueIds(graph, node.id)
-    let innerX = loopRect.x + LOOP_PAD_X
-    const innerTop = loopRect.y + LOOP_HEADER_HEIGHT + LOOP_PAD_TOP
-
-    if (localValIds.length > 0) {
-      let valY = innerTop
-      let maxValW = VALUE_NODE_WIDTH
-      for (const vid of localValIds) {
-        const vn = graph.nodes[vid]
-        if (!vn) continue
-        const ports = portsByNode[vid] ?? []
-        const sz = sizeByNode[vid] ?? {
-          width: VALUE_NODE_WIDTH,
-          height: VALUE_NODE_HEIGHT,
-        }
-        if (sz.width > maxValW) maxValW = sz.width
-        rects[vid] = {
-          id: vid,
-          x: r(innerX),
-          y: r(valY),
-          width: sz.width,
-          height: sz.height,
-          portY: primaryPortY(vn, ports),
-          ports,
-        }
-        valY += sz.height + VALUE_ROW_GAP
+    const inner = computeContainerInnerLayout(
+      node,
+      portsByNode[node.id] ?? [],
+      graph,
+      values,
+      catalog,
+      new Set(),
+      sizeByNode,
+    )
+    for (const [childId, rel] of Object.entries(inner.relPositions)) {
+      const child = graph.nodes[childId]
+      if (!child) continue
+      const size = sizeByNode[childId] ?? {
+        width: NODE_WIDTH,
+        height: NODE_HEIGHT,
       }
-      innerX += maxValW + LOOP_BODY_GAP
-    }
-
-    for (const bid of node.bodyNodeIds) {
-      const bn = graph.nodes[bid]
-      if (!bn) continue
-      const size = sizeByNode[bid] ?? { width: NODE_WIDTH, height: NODE_HEIGHT }
-      const ports = portsByNode[bid] ?? []
-      rects[bid] = {
-        id: bid,
-        x: r(innerX),
-        y: r(innerTop),
+      const ports = portsByNode[childId] ?? []
+      rects[childId] = {
+        id: childId,
+        x: r(loopRect.x + rel.x),
+        y: r(loopRect.y + rel.y),
         width: size.width,
         height: size.height,
-        portY: primaryPortY(bn, ports),
+        portY: primaryPortY(child, ports),
         ports,
       }
-      innerX += size.width + LOOP_BODY_GAP
     }
   }
 
@@ -1325,9 +1666,6 @@ export function computeTidyPositions(
     return compareNodeIds(ia, ib)
   })
 
-  const isSourceKind = (k: FlowNode['kind']): boolean =>
-    k === 'trigger' || k === 'formula_source' || k === 'value_source'
-
   const portOrderOn = (nodeId: string, portId: string): number => {
     const ports = portsByNode[nodeId] ?? []
     const idx = ports.findIndex((p) => p.side === 'in' && p.id === portId)
@@ -1358,8 +1696,9 @@ export function computeTidyPositions(
 
     for (const id of comp) computeCol(id)
 
-    // 2. Pull every trigger & input (`trigger`, `formula_source`, `value_source`)
-    // forward to the column immediately before the first place it is used!
+    // 2. Pull pure data inputs (`value_source`) forward to the column
+    // immediately before the first place they are used. Triggers and formula
+    // roots ALWAYS remain in the leftmost column (col 0; FR-AUTO-247).
     // Process right-to-left (highest column first) so chained inputs (e.g. a
     // value feeding a record value feeding an action) pull forward together.
     const byColDesc = [...comp].sort(
@@ -1368,7 +1707,7 @@ export function computeTidyPositions(
     )
     for (const id of byColDesc) {
       const node = graph.nodes[id]
-      if (!node || !isSourceKind(node.kind)) continue
+      if (node?.kind !== 'value_source') continue
       const outs = outEdges.get(id) ?? []
       if (outs.length === 0) continue
       let minTargetCol = Number.POSITIVE_INFINITY
@@ -1417,7 +1756,7 @@ export function computeTidyPositions(
     const isTriggerKind = (k: FlowNode['kind']): boolean =>
       k === 'trigger' || k === 'formula_source'
     const isDataKind = (k: FlowNode['kind']): boolean =>
-      k === 'value_source' || k === 'transform'
+      k === 'value_source' || k === 'transform' || k === 'map_list'
 
     const boolOut = (id: string) =>
       (outEdges.get(id) ?? [])
@@ -1560,14 +1899,25 @@ export function computeTidyPositions(
 
     const rowOf = new Map<string, number>()
     const occupied = new Map<number, Set<number>>()
-    const claimRow = (col: number, preferredRow: number): number => {
+    // FR-AUTO-247: every row claimed by a trigger is exclusive to that trigger
+    // and its directly connected control-flow counterparts; no other trigger,
+    // unrelated branch, or pure data/transform/map_list node may share that row
+    // in ANY column (`0..maxCol`).
+    const triggerRows = new Set<number>()
+    const claimRow = (
+      col: number,
+      preferredRow: number,
+      forbidTriggerRows = false,
+    ): number => {
       let row = Math.max(0, preferredRow)
       let taken = occupied.get(col)
       if (!taken) {
         taken = new Set<number>()
         occupied.set(col, taken)
       }
-      while (taken.has(row)) row += 1
+      while (taken.has(row) || (forbidTriggerRows && triggerRows.has(row))) {
+        row += 1
+      }
       taken.add(row)
       return row
     }
@@ -1611,10 +1961,14 @@ export function computeTidyPositions(
         id: string,
         preferredRow: number,
         isExclusiveData = false,
+        forbidTriggerRows = false,
       ): number => {
         const col = colOf.get(id) ?? 0
-        const assigned = claimRow(col, preferredRow)
+        const assigned = claimRow(col, preferredRow, forbidTriggerRows)
         rowOf.set(id, assigned)
+        if (isTriggerKind(graph.nodes[id].kind)) {
+          triggerRows.add(assigned)
+        }
         if (assigned > maxPlacedInBranch) maxPlacedInBranch = assigned
         if (isExclusiveData && assigned > maxExclusiveDataRow) {
           maxExclusiveDataRow = assigned
@@ -1622,23 +1976,7 @@ export function computeTidyPositions(
         return assigned
       }
 
-      // 3a. Triggers whose first branch is `b` ALWAYS come first on `leadRow`.
-      const branchTriggers = comp
-        .filter(
-          (id) =>
-            !rowOf.has(id) &&
-            isTriggerKind(graph.nodes[id].kind) &&
-            minBranchOf(id) === b,
-        )
-        .sort(
-          (a, d) =>
-            (colOf.get(a) ?? 0) - (colOf.get(d) ?? 0) || compareNodeIds(a, d),
-        )
-      for (const tid of branchTriggers) {
-        placeNode(tid, leadRow)
-      }
-
-      // 3b. Control-flow pipeline nodes of branch `b` (exclusive first, then converged) left-to-right.
+      // 3a. Control-flow pipeline nodes of branch `b` (exclusive first, then converged) left-to-right.
       const branchPipe = comp
         .filter(
           (id) =>
@@ -1666,10 +2004,40 @@ export function computeTidyPositions(
           }
         }
         const preferred = Number.isFinite(minPredRow) ? minPredRow : leadRow
-        placeNode(pid, Math.max(leadRow, preferred))
+        placeNode(pid, Math.max(leadRow, preferred), false, true)
       }
 
-      // 3c. Inputs & pure transforms EXCLUSIVE to branch `b` come FIRST (right-to-left).
+      // 3b. Triggers stay in the leftmost column (col 0) and claim the topmost
+      // row matching where they are used (sharing that row only with their connected
+      // control-flow counterpart(s)), ahead of branch data inputs (`FR-AUTO-247`).
+      const readyTriggers: Array<{ id: string; preferredRow: number }> = []
+      for (const id of comp) {
+        if (rowOf.has(id) || !isTriggerKind(graph.nodes[id].kind)) continue
+        const outs = outEdges.get(id) ?? []
+        if (outs.length === 0) {
+          if (minBranchOf(id) === b) {
+            readyTriggers.push({ id, preferredRow: leadRow })
+          }
+          continue
+        }
+        let minConsumerRow = Number.POSITIVE_INFINITY
+        for (const e of outs) {
+          const tr = rowOf.get(e.to)
+          if (tr !== undefined && tr < minConsumerRow) minConsumerRow = tr
+        }
+        if (Number.isFinite(minConsumerRow)) {
+          readyTriggers.push({ id, preferredRow: minConsumerRow })
+        }
+      }
+      readyTriggers.sort(
+        (a, d) => a.preferredRow - d.preferredRow || compareNodeIds(a.id, d.id),
+      )
+      for (const trig of readyTriggers) {
+        placeNode(trig.id, trig.preferredRow, false, true)
+      }
+
+      // 3c. Inputs & pure transforms EXCLUSIVE to branch `b` come FIRST (right-to-left),
+      // strictly avoiding every trigger row across all columns (`FR-AUTO-247`).
       for (let c = maxCol; c >= 0; c -= 1) {
         const exclData = comp.filter(
           (id) =>
@@ -1689,7 +2057,7 @@ export function computeTidyPositions(
             a.row - d.row || a.port - d.port || compareNodeIds(a.id, d.id),
         )
         for (const item of ranked) {
-          placeNode(item.id, Math.max(leadRow, item.row), true)
+          placeNode(item.id, Math.max(leadRow, item.row), true, true)
         }
       }
 
@@ -1720,7 +2088,7 @@ export function computeTidyPositions(
             a.maxB - d.maxB || a.port - d.port || compareNodeIds(a.id, d.id),
         )
         for (const item of ranked) {
-          placeNode(item.id, sharedFloor)
+          placeNode(item.id, sharedFloor, false, true)
         }
       }
 
@@ -1735,7 +2103,7 @@ export function computeTidyPositions(
         .filter((id) => !rowOf.has(id) && colOf.get(id) === c)
         .sort(compareNodeIds)
       for (const id of rest) {
-        rowOf.set(id, claimRow(c, nextBranchRow))
+        rowOf.set(id, claimRow(c, nextBranchRow, true))
       }
     }
 

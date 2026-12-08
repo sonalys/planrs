@@ -13,8 +13,10 @@
   import {
     type AddableNodeKind,
     canAddNodeKind,
+    compactTypeLabel,
     type DroppableStep,
     type FlowGraph,
+    flowTypeLabel,
     type InsertableStep,
   } from '@/lib/models/flowGraph'
   import type { FlowIconName } from './FlowIcon.svelte'
@@ -51,7 +53,7 @@
       category: 'condition',
       icon: 'condition',
       title: 'Condition',
-      description: 'Atomic single comparison outputting a boolean.',
+      description: 'Atomic single comparison outputting a bool.',
     },
     {
       kind: 'logic_gate',
@@ -59,7 +61,15 @@
       category: 'logic_gate',
       icon: 'gate',
       title: 'Logic Gate (AND / OR / NOT)',
-      description: 'Combine or invert boolean checks with AND, OR, or NOT.',
+      description: 'Combine or invert bool checks with AND, OR, or NOT.',
+    },
+    {
+      kind: 'map_list',
+      group: 'Transforms',
+      category: 'transform',
+      icon: 'transform',
+      title: 'Map List',
+      description: 'Transform every item in a list with Map Start → steps → Map End.',
     },
     {
       kind: 'filter_rows',
@@ -203,10 +213,12 @@
         return 'text'
       case 'date_calc':
         return 'schedule'
+      case 'map_list':
       case 'filter_rows':
       case 'column_aggregate':
       case 'list_item':
       case 'object_transform':
+      case 'compose':
       case 'math':
         return 'transform'
       case 'for_each':
@@ -235,6 +247,7 @@
         return 'text'
       case 'date_calc':
         return 'schedule'
+      case 'map_list':
       case 'filter_rows':
       case 'column_aggregate':
       case 'list_item':
@@ -262,7 +275,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
-  import { typeLabel } from '@/lib/models/automations'
   import FlowIcon from './FlowIcon.svelte'
 
   interface Props {
@@ -502,6 +514,9 @@
             ? 'Search blocks to connect'
             : 'Search steps'}
         autocomplete="off"
+        autocorrect="off"
+        autocapitalize="none"
+        spellcheck="false"
         onkeydown={handleSearchKeydown}
       />
       <button
@@ -544,7 +559,9 @@
                       <span class="flow-palette-item-head">
                         <span class="flow-palette-item-title">{step.label}</span>
                         {#if step.outputType}
-                          <span class="flow-type-badge">→ {typeLabel(step.outputType)}</span>
+                          <span class="flow-type-badge" title={flowTypeLabel(step.outputType)}>
+                            → {compactTypeLabel(step.outputType)}
+                          </span>
                         {/if}
                       </span>
                       <span class="flow-palette-item-desc">{step.detail}</span>

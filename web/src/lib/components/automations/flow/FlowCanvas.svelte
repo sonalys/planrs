@@ -32,12 +32,12 @@
     type DslType,
     scheduleDescription,
     scheduleTrigger,
-    typeLabel,
   } from '@/lib/models/automations'
   import {
     followViewport,
     type Point,
     type Rect,
+    recenter,
     revealViewport,
     stepZoom,
     toCanvasPoint,
@@ -47,41 +47,50 @@
   } from '@/lib/models/canvas'
   import {
     type AddableNodeKind,
-    availableDataPills,
-    CHECKLIST_ENTRY_TYPE,
     type ConditionOperator,
     canAddNodeKind,
     canConnectPorts,
     compactTypeLabel,
     compareNodeIds,
+    compatibleDataPillsForPort,
     type DataPill,
     type DroppableStep,
     droppableStepsForPort,
+    effectiveActionTarget,
     type FlowGraph,
     type FlowNode,
+    type ForEachNode,
+    findLoopEndNode,
+    findLoopStartNode,
+    flowTypeLabel,
     type InsertableStep,
     incomingBoolEdges,
+    incomingDataEdge,
     insertableStepsBetween,
     insertableStepsForTypes,
+    isLoopContainerNode,
     isLoopReadOnly,
     isTriggerSpecificRef,
-    isTypeCompatible,
-    type LiteralValueType,
+    loopContainerItemName,
     MAX_FLOW_NODES,
+    type MapListNode,
+    mapListDefaultLabel,
     type NodePort,
     type NodePosition,
     nodeSummary,
     type PortConnectionCheck,
     type PortKind,
+    resolveMapListOutputType,
     resolvePortExpectedType,
-    resolveTransformOutputType,
     resolveValueRefType,
     resolveValueSourceType,
     type SlotValue,
+    targetDisplayName,
     triggerScopeOf,
     upstreamTriggerIds,
+    type ValuePortCreateOption,
     type ValueRef,
-    valueRefToRuleTarget,
+    valueCreateOptionsForPort,
     valueSourceDisplayLabel,
   } from '@/lib/models/flowGraph'
   import {
@@ -194,6 +203,8 @@
     ondisconnectedge: (edgeId: string) => void
     onremovenode: (nodeId: string) => void
     onmovenode: (nodeId: string, pos: NodePosition) => void
+    onmovenodestart?: (nodeId: string) => void
+    onmovenodeend?: (nodeId: string) => void
     onrenameport?: (nodeId: string, portId: string, name: string) => void
     ontidy: () => void
     onpointer?: (point: { x: number; y: number } | null) => void
@@ -229,6 +240,8 @@
     ondisconnectedge,
     onremovenode,
     onmovenode,
+    onmovenodestart,
+    onmovenodeend,
     onrenameport,
     ontidy,
     onpointer,
@@ -264,11 +277,19 @@
   })
   let panStart: {
     pointerId: number
+    button: 0 | 1
     clientX: number
     clientY: number
     x: number
     y: number
     moved: boolean
+  } | null = null
+  const touches = new Map<number, Point>()
+  let pinch: {
+    ids: [number, number]
+    origin: Viewport
+    mid: Point
+    distance: number
   } | null = null
   let suppressCanvasClick = false
 
@@ -365,10 +386,43 @@
       .sort((a, b) => compareNodeIds(a.id, b.id)),
   )
 
-  function loopLocalValueNodes(loopId: string): FlowNode[] {
-    return Object.values(graph.nodes)
-      .filter((n) => n.kind === 'value_source' && n.parentLoopId === loopId)
-      .sort((a, b) => compareNodeIds(a.id, b.id))
+  function containerInnerChildren(container: ForEachNode | MapListNode): FlowNode[] {
+    const ordered: FlowNode[] = []
+    const seen = new Set<string>()
+    const pushNode = (node: FlowNode | undefined) => {
+      if (!node || node.parentLoopId !== container.id || isLoopContainerNode(node)) return
+      if (seen.has(node.id)) return
+      seen.add(node.id)
+      ordered.push(node)
+    }
+
+    pushNode(findLoopStartNode(graph, container.id))
+    for (const node of Object.values(graph.nodes)
+      .filter(
+        (n) =>
+          n.parentLoopId === container.id &&
+          n.kind === 'value_source' &&
+          !container.bodyNodeIds.includes(n.id),
+      )
+      .sort((a, b) => compareNodeIds(a.id, b.id))) {
+      pushNode(node)
+    }
+    for (const bid of container.bodyNodeIds) {
+      pushNode(graph.nodes[bid])
+    }
+    for (const node of Object.values(graph.nodes)
+      .filter(
+        (n) =>
+          n.parentLoopId === container.id &&
+          n.kind !== 'loop_start' &&
+          n.kind !== 'loop_end' &&
+          !isLoopContainerNode(n),
+      )
+      .sort((a, b) => compareNodeIds(a.id, b.id))) {
+      pushNode(node)
+    }
+    pushNode(findLoopEndNode(graph, container.id))
+    return ordered
   }
 
   const remoteSelectorsByNode = $derived.by(() => {
@@ -433,6 +487,8 @@
     let srcRef: ValueRef | null = null
     if (fromNode.kind === 'value_source' && !fromNode.value && fromPortId === 'out') {
       srcRef = fromNode.ref
+    } else if (fromNode.kind === 'map_list' && fromPortId === 'out') {
+      srcRef = { kind: 'transform_output', nodeId: fromNode.id }
     } else if (fromNode.kind === 'transform') {
       if (fromPortId === 'out') {
         srcRef = { kind: 'transform_output', nodeId: fromNode.id }
@@ -614,226 +670,47 @@
     )
   })
 
-  const valuePickerPortLabel = $derived.by(() => {
-    if (!valuePicker) return 'port'
-    const rect = layout.nodes[valuePicker.nodeId]
-    return rect?.ports.find((p) => p.side === 'in' && p.id === valuePicker?.portId)?.label ?? valuePicker.portId
-  })
-
-  interface ValuePickerCreateOption {
-    id: string
-    title: string
-    detail: string
-    typeLabel: string
-    valueTypeName: string
-    slotValue: SlotValue
-    recordType?: DslType
-    keywords: string
-  }
-
-  function defaultLiteralForExpected(expected: DslType | null): {
-    slot: SlotValue
-    typeName: string
-    label: string
-  } {
-    switch (expected?.type) {
-      case 'integer':
-        return {
-          slot: { kind: 'literal', valueType: 'integer', value: 0 },
-          typeName: 'integer',
-          label: 'whole number',
-        }
-      case 'float':
-        return {
-          slot: { kind: 'literal', valueType: 'float', value: 0 },
-          typeName: 'float',
-          label: 'number',
-        }
-      case 'boolean':
-        return {
-          slot: { kind: 'literal', valueType: 'boolean', value: false },
-          typeName: 'boolean',
-          label: 'boolean',
-        }
-      case 'time':
-        return {
-          slot: { kind: 'literal', valueType: 'date', value: '' },
-          typeName: 'time',
-          label: 'date',
-        }
-      case 'user':
-        return {
-          slot: { kind: 'literal', valueType: 'user', value: '' },
-          typeName: 'user',
-          label: 'person',
-        }
-      default:
-        return {
-          slot: { kind: 'literal', valueType: 'string' as LiteralValueType, value: '' },
-          typeName: 'string',
-          label: 'text',
-        }
-    }
-  }
-
-  function seedRecordFields(recordType: Extract<DslType, { type: 'record' }>): Record<string, SlotValue> {
-    const fields: Record<string, SlotValue> = {}
-    for (const [k, fieldType] of Object.entries(recordType.fields)) {
-      fields[k] = defaultLiteralForExpected(fieldType).slot
-    }
-    return fields
-  }
-
-  const valuePickerCreateOptions = $derived.by((): ValuePickerCreateOption[] => {
+  const valuePickerCreateOptions = $derived.by((): ValuePortCreateOption[] => {
     if (!valuePicker || !valuePickerTargetNode || valuePickerIsTargetPort || !onspawnconstantforport) {
       return []
     }
-    const expected = valuePickerExpectedType
-    const options: ValuePickerCreateOption[] = []
-
-    if (expected?.type === 'record') {
-      const isChecklist = 'label' in expected.fields && 'checked' in expected.fields
-      options.push({
-        id: 'create:record:expected',
-        title: isChecklist ? 'New checklist item' : 'New object',
-        detail: isChecklist
-          ? 'Create a { label, checked } checklist entry block'
-          : `Create a ${typeLabel(expected)} block`,
-        typeLabel: typeLabel(expected),
-        valueTypeName: 'record',
-        slotValue: {
-          kind: 'record',
-          fields: isChecklist
-            ? {
-                label: { kind: 'literal', valueType: 'string', value: '' },
-                checked: { kind: 'literal', valueType: 'boolean', value: false },
-              }
-            : seedRecordFields(expected),
-        },
-        recordType: isChecklist ? CHECKLIST_ENTRY_TYPE : expected,
-        keywords: 'create new checklist entry item object record inline',
-      })
-    } else if (expected?.type !== 'list') {
-      const lit = defaultLiteralForExpected(expected)
-      options.push({
-        id: 'create:literal',
-        title:
-          expected && expected.type !== 'any'
-            ? `New ${lit.label} value`
-            : 'New constant value',
-        detail: `Create an inline ${lit.label} block and edit its value`,
-        typeLabel: lit.label,
-        valueTypeName: lit.typeName,
-        slotValue: lit.slot,
-        keywords: `create new constant literal inline value ${lit.label}`,
-      })
-    }
-
-    if (!expected || expected.type === 'any' || expected.type === 'string') {
-      options.push({
-        id: 'create:template',
-        title: 'New text template',
-        detail: 'Combine text and #values inside an inline template block',
-        typeLabel: 'text',
-        valueTypeName: 'string',
-        slotValue: { kind: 'template', segments: [{ kind: 'text', text: '' }] },
-        keywords: 'create new text template string interpolate inline',
-      })
-    }
-
-    if (!expected || expected.type === 'any' || expected.type === 'dict') {
-      options.push({
-        id: 'create:record:generic',
-        title: 'New checklist item / object',
-        detail: 'Create a structured { label, checked } or custom object block',
-        typeLabel: 'object',
-        valueTypeName: 'record',
-        slotValue: {
-          kind: 'record',
-          fields: {
-            label: { kind: 'literal', valueType: 'string', value: '' },
-            checked: { kind: 'literal', valueType: 'boolean', value: false },
-          },
-        },
-        recordType: CHECKLIST_ENTRY_TYPE,
-        keywords: 'create new object record checklist item inline',
-      })
-    }
-
-    if (valuePickerTargetNode.kind === 'set' && valuePicker.portId === 'value') {
-      options.push({
-        id: 'create:clear',
-        title: 'Clear value ()',
-        detail: 'Create a Clear block to empty this property or cell',
-        typeLabel: 'empty',
-        valueTypeName: 'nothing',
-        slotValue: { kind: 'clear' },
-        keywords: 'clear empty null unset nothing inline',
-      })
-    }
-
+    const options = valueCreateOptionsForPort(
+      graph,
+      valuePicker.nodeId,
+      valuePicker.portId,
+      values,
+      catalog,
+      { allowBlockDrop: Boolean(oncreatedropnode) },
+    )
     const q = valuePickerQuery.trim().toLowerCase()
     if (!q) return options
     return options.filter(
       (opt) =>
         opt.title.toLowerCase().includes(q) ||
         opt.detail.toLowerCase().includes(q) ||
+        opt.typeLabel.toLowerCase().includes(q) ||
         opt.keywords.includes(q),
     )
   })
 
-  const valuePickerPills = $derived.by(() => {
+  const valuePickerPills = $derived.by((): DataPill[] => {
     if (!valuePicker || !valuePickerTargetNode) return []
-    const all = availableDataPills(graph, valuePicker.nodeId, values, catalog)
-    const expected = valuePickerExpectedType
-    const isTargetPort = valuePickerIsTargetPort
-    const isActionNode =
-      valuePickerTargetNode.kind === 'set' || valuePickerTargetNode.kind === 'append'
-    const loopReadOnly = valuePickerTargetNode.parentLoopId
-      ? isLoopReadOnly(graph, valuePickerTargetNode.parentLoopId)
-      : false
-
-    const scoped = all.filter((pill) => {
-      if (isTargetPort) {
-        if (pill.group === 'time' || pill.group === 'upstream') return false
-        return (
-          valueRefToRuleTarget(
-            pill.ref,
-            valuePickerTargetNode.kind as 'set' | 'append',
-            values,
-            {
-              parentLoopId: valuePickerTargetNode.parentLoopId,
-              loopReadOnly,
-            },
-          ) !== null
-        )
-      }
-      // Never suggest `today` / `now` on Set Value or Add to List unless the target expects a date/time
-      if (isActionNode && pill.group === 'time' && expected?.type !== 'time') {
-        return false
-      }
-      return true
-    })
-
+    const compatible = compatibleDataPillsForPort(
+      graph,
+      valuePicker.nodeId,
+      valuePicker.portId,
+      values,
+      catalog,
+    )
     const q = valuePickerQuery.trim().toLowerCase()
-    const filtered = q
-      ? scoped.filter(
-          (pill) =>
-            pill.label.toLowerCase().includes(q) ||
-            pill.detail.toLowerCase().includes(q) ||
-            pill.typeLabel.toLowerCase().includes(q),
-        )
-      : scoped
-
-    return filtered.map((pill) => {
-      if (isTargetPort) return { pill, disabledReason: null }
-      const compatible = isTypeCompatible(pill.type, expected)
-      const disabledReason =
-        !compatible && expected
-          ? `Incompatible: ${pill.typeLabel} cannot connect to ${valuePickerPortLabel} (expects ${typeLabel(expected)})`
-          : null
-      return { pill, disabledReason }
-    })
+    if (!q) return compatible
+    return compatible.filter(
+      (pill) =>
+        pill.label.toLowerCase().includes(q) ||
+        pill.detail.toLowerCase().includes(q) ||
+        pill.typeLabel.toLowerCase().includes(q) ||
+        compactTypeLabel(pill.type).toLowerCase().includes(q),
+    )
   })
 
   const VALUE_PICKER_GROUPS: ReadonlyArray<{ id: DataPill['group']; title: string }> = [
@@ -847,7 +724,7 @@
   const valuePickerGrouped = $derived(
     VALUE_PICKER_GROUPS.map((g) => ({
       ...g,
-      items: valuePickerPills.filter((entry) => entry.pill.group === g.id),
+      items: valuePickerPills.filter((pill) => pill.group === g.id),
     })).filter((section) => section.items.length > 0),
   )
 
@@ -975,6 +852,41 @@
     }
     return byNode
   })
+
+  // FR-AUTO-255: highlight offending input ports directly on cards when an error edge terminates there.
+  const errorPortsByNode = $derived.by(() => {
+    const byNode: Record<string, Record<string, string>> = {}
+    if (errorEdgeIds.size === 0) return byNode
+    for (const laid of layout.edges) {
+      if (!errorEdgeIds.has(laid.edge.id)) continue
+      const targetId = laid.edge.toNodeId
+      const targetProblems = problemsByNode[targetId] ?? []
+      const msg =
+        targetProblems[0]?.message ??
+        (laid.dataType ? `Incompatible connection (${laid.dataType})` : 'Connection issue')
+      let map = byNode[targetId]
+      if (!map) {
+        map = {}
+        byNode[targetId] = map
+      }
+      map[`in:${laid.toPortId}`] = msg
+    }
+    return byNode
+  })
+
+  function problemSummary(problems: readonly AutomationProblem[]): string | null {
+    if (problems.length === 0) return null
+    const seen = new Set<string>()
+    const messages: string[] = []
+    for (const p of problems) {
+      const msg = p.message.trim()
+      const key = msg.toLowerCase()
+      if (!msg || seen.has(key)) continue
+      seen.add(key)
+      messages.push(msg)
+    }
+    return messages.length > 0 ? messages.join(' • ') : null
+  }
 
   const draftWire = $derived.by<FlowDraftWire | null>(() => {
     if (wireDrag?.moved) {
@@ -1154,10 +1066,19 @@
       if (!surface) return
       const rect = surface.getBoundingClientRect()
       if (rect.width > 0 && rect.height > 0) {
-        surfaceSize = { width: rect.width, height: rect.height }
+        const next = { width: rect.width, height: rect.height }
+        const prev = surfaceSize
+        surfaceSize = next
         if (!hasInitialFit) {
           hasInitialFit = true
           if (!followed) fitToView()
+        } else if (
+          !followed &&
+          prev.width > 0 &&
+          prev.height > 0 &&
+          (prev.width !== next.width || prev.height !== next.height)
+        ) {
+          viewport = recenter(viewport, prev, next)
         }
       }
     }
@@ -1212,7 +1133,21 @@
         return
       }
 
-      if (event.ctrlKey || event.metaKey || event.altKey) return
+      if (event.altKey) return
+      if (event.ctrlKey || event.metaKey) {
+        if (paletteOpen || valuePicker || isEditableTarget(event.target)) return
+        if (event.key === '+' || event.key === '=') {
+          event.preventDefault()
+          zoomStep(1)
+        } else if (event.key === '-') {
+          event.preventDefault()
+          zoomStep(-1)
+        } else if (event.key === '0') {
+          event.preventDefault()
+          resetZoom()
+        }
+        return
+      }
       if (paletteOpen || valuePicker) return
       if (isEditableTarget(event.target)) return
 
@@ -1304,6 +1239,7 @@
           openPalette(
             {
               filterKinds: [
+                'map_list',
                 'filter_rows',
                 'column_aggregate',
                 'list_item',
@@ -1526,10 +1462,9 @@
     }
   }
 
-  function chooseValuePickerPill(entry: { pill: DataPill; disabledReason: string | null }): void {
-    if (entry.disabledReason || !valuePicker) return
+  function chooseValuePickerPill(pill: DataPill): void {
+    if (!valuePicker) return
     const { nodeId, portId, dropPos } = valuePicker
-    const { pill } = entry
     closeValuePicker(false)
     if (pill.ref.kind === 'transform_output') {
       const fromPortId = pill.ref.column
@@ -1572,6 +1507,33 @@
       announceStatus(`Connected ${pill.label}`)
       return
     }
+    if (pill.ref.kind === 'item_field') {
+      const targetNode = graph.nodes[nodeId]
+      const startNode = targetNode?.parentLoopId
+        ? findLoopStartNode(graph, targetNode.parentLoopId)
+        : undefined
+      if (startNode) {
+        const fromPortId = pill.ref.column
+          ? `col_out:${pill.ref.column}`
+          : pill.ref.field
+            ? `field_out:${pill.ref.field}`
+            : 'item'
+        const check = canConnectPorts(
+          graph,
+          startNode.id,
+          fromPortId,
+          nodeId,
+          portId,
+          values,
+          catalog,
+        )
+        if (check.ok) {
+          onconnectports(startNode.id, fromPortId, nodeId, portId)
+          announceStatus(`Connected ${pill.label}`)
+          return
+        }
+      }
+    }
     if (onspawnvalueforport) {
       const ok = onspawnvalueforport(nodeId, portId, pill.ref, dropPos)
       if (ok === false) {
@@ -1580,15 +1542,25 @@
     }
   }
 
-  function chooseValuePickerCreate(opt: ValuePickerCreateOption): void {
-    if (!valuePicker || !onspawnconstantforport) return
-    const { nodeId, portId, dropPos } = valuePicker
+  function chooseValuePickerCreate(opt: ValuePortCreateOption): void {
+    if (!valuePicker) return
+    const { nodeId, portId, dropPos, ghostWire } = valuePicker
     closeValuePicker(false)
+    if (opt.action.kind === 'drop') {
+      if (!oncreatedropnode) return
+      const dropCanvas = ghostWire?.dropCanvas ?? {
+        x: dropPos.x + VALUE_NODE_WIDTH,
+        y: dropPos.y + VALUE_NODE_HEIGHT / 2,
+      }
+      oncreatedropnode(nodeId, portId, 'in', opt.action.step, dropCanvas)
+      return
+    }
+    if (!onspawnconstantforport) return
     const ok = onspawnconstantforport(
       nodeId,
       portId,
-      opt.slotValue,
-      opt.recordType,
+      opt.action.slotValue,
+      opt.action.recordType,
       dropPos,
     )
     if (ok === false) {
@@ -1598,10 +1570,10 @@
 
   function handleValuePickerSearchKeydown(event: KeyboardEvent): void {
     if (event.key === 'Enter') {
-      const firstEnabled = valuePickerPills.find((entry) => !entry.disabledReason)
-      if (firstEnabled) {
+      if (event.isComposing || event.keyCode === 229) return
+      if (valuePickerPills[0]) {
         event.preventDefault()
-        chooseValuePickerPill(firstEnabled)
+        chooseValuePickerPill(valuePickerPills[0])
       } else if (valuePickerCreateOptions[0]) {
         event.preventDefault()
         chooseValuePickerCreate(valuePickerCreateOptions[0])
@@ -1651,27 +1623,110 @@
     })
   }
 
-  function handleWheel(event: WheelEvent): void {
-    if (!surface) return
-    event.preventDefault()
-    if (event.ctrlKey || event.metaKey) {
-      const rect = surface.getBoundingClientRect()
-      const screen = { x: event.clientX - rect.left, y: event.clientY - rect.top }
-      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12
-      moveView(zoomAt(viewport, screen, viewport.zoom * factor))
-    } else {
-      moveView({
-        ...viewport,
-        x: viewport.x - event.deltaX,
-        y: viewport.y - event.deltaY,
-      })
+  function wheel(node: HTMLElement) {
+    const listener = (event: WheelEvent) => {
+      if (!surface) return
+      event.preventDefault()
+      const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1
+      const dx = event.deltaX * scale
+      const dy = event.deltaY * scale
+      if (event.ctrlKey || event.metaKey) {
+        const rect = surface.getBoundingClientRect()
+        const screen = { x: event.clientX - rect.left, y: event.clientY - rect.top }
+        const factor = Math.exp(-dy * 0.0015)
+        moveView(zoomAt(viewport, screen, viewport.zoom * factor))
+      } else {
+        const panX = event.shiftKey && dx === 0 ? dy : dx
+        const panY = event.shiftKey && dx === 0 ? 0 : dy
+        moveView({
+          ...viewport,
+          x: viewport.x - panX,
+          y: viewport.y - panY,
+        })
+      }
     }
+    node.addEventListener('wheel', listener, { passive: false })
+    return { destroy: () => node.removeEventListener('wheel', listener) }
+  }
+
+  function twoFingers(node: HTMLElement) {
+    const listener = (event: TouchEvent) => {
+      const onCanvas = Array.from(event.touches).filter(
+        (touch) => touch.target instanceof Node && node.contains(touch.target),
+      ).length
+      if (onCanvas >= 2 && event.cancelable) event.preventDefault()
+    }
+    node.addEventListener('touchstart', listener, { passive: false })
+    node.addEventListener('touchmove', listener, { passive: false })
+    return {
+      destroy: () => {
+        node.removeEventListener('touchstart', listener)
+        node.removeEventListener('touchmove', listener)
+      },
+    }
+  }
+
+  function screenPoint(event: PointerEvent): Point {
+    const rect = surface?.getBoundingClientRect()
+    return {
+      x: event.clientX - (rect?.left ?? 0),
+      y: event.clientY - (rect?.top ?? 0),
+    }
+  }
+
+  function startPinch(): void {
+    const [a, b] = Array.from(touches.entries())
+    if (!a || !b) return
+    if (draggingNode?.moved) onmovenodeend?.(draggingNode.nodeId)
+    draggingNode = null
+    wireDrag = null
+    panning = false
+    panStart = null
+    pinch = {
+      ids: [a[0], b[0]],
+      origin: viewport,
+      mid: { x: (a[1].x + b[1].x) / 2, y: (a[1].y + b[1].y) / 2 },
+      distance: Math.max(1, Math.hypot(b[1].x - a[1].x, b[1].y - a[1].y)),
+    }
+  }
+
+  function handleAuxClick(event: MouseEvent): void {
+    if (event.button !== 1) return
+    const target = event.target as HTMLElement | null
+    if (target?.closest('input, textarea, select, [contenteditable]')) return
+    event.preventDefault()
+    event.stopPropagation()
   }
 
   function handleSurfacePointerDown(event: PointerEvent): void {
     suppressCanvasClick = false
-    if (event.button !== 0) return
     const target = event.target as HTMLElement
+    if (event.pointerType === 'touch') {
+      if (event.isPrimary) touches.clear()
+      touches.set(event.pointerId, screenPoint(event))
+      if (touches.size >= 2) {
+        if (!pinch) startPinch()
+        return
+      }
+    }
+    if (event.button === 1) {
+      if (target.closest('.flow-canvas-bottom-bar, input, textarea, select')) return
+      event.preventDefault()
+      clearTextSelection()
+      panning = true
+      panStart = {
+        pointerId: event.pointerId,
+        button: 1,
+        clientX: event.clientX,
+        clientY: event.clientY,
+        x: viewport.x,
+        y: viewport.y,
+        moved: false,
+      }
+      capturePointer(event.pointerId)
+      return
+    }
+    if (event.button !== 0) return
     if (
       !spaceHeld &&
       target.closest(
@@ -1685,6 +1740,7 @@
     panning = true
     panStart = {
       pointerId: event.pointerId,
+      button: 0,
       clientX: event.clientX,
       clientY: event.clientY,
       x: viewport.x,
@@ -1950,21 +2006,47 @@
 
   function handlePointerMove(event: PointerEvent): void {
     reportPointer(event)
-    if (event.pointerType === 'mouse' && (event.buttons & 1) === 0) {
-      if (draggingNode?.pointerId === event.pointerId) {
+    if (event.pointerType === 'touch' && touches.has(event.pointerId)) {
+      touches.set(event.pointerId, screenPoint(event))
+      if (pinch?.ids.includes(event.pointerId)) {
+        const a = touches.get(pinch.ids[0])
+        const b = touches.get(pinch.ids[1])
+        if (a && b) {
+          const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+          const dist = Math.max(1, Math.hypot(b.x - a.x, b.y - a.y))
+          const shifted: Viewport = {
+            ...pinch.origin,
+            x: pinch.origin.x + (mid.x - pinch.mid.x),
+            y: pinch.origin.y + (mid.y - pinch.mid.y),
+          }
+          moveView(zoomAt(shifted, mid, pinch.origin.zoom * (dist / pinch.distance)))
+        }
+        return
+      }
+    }
+    if (event.pointerType === 'mouse') {
+      const primaryUp = (event.buttons & 1) === 0
+      const panButtonBit = panStart?.button === 1 ? 4 : 1
+      const panButtonUp = panStart ? (event.buttons & panButtonBit) === 0 : primaryUp
+      if (primaryUp && draggingNode?.pointerId === event.pointerId) {
+        const wasMoved = draggingNode.moved
+        const nodeId = draggingNode.nodeId
         releasePointer(event.pointerId)
         draggingNode = null
+        if (wasMoved) onmovenodeend?.(nodeId)
+        return
       }
-      if (wireDrag?.pointerId === event.pointerId) {
+      if (primaryUp && wireDrag?.pointerId === event.pointerId) {
         releasePointer(event.pointerId)
         wireDrag = null
+        return
       }
-      if (panning && panStart?.pointerId === event.pointerId) {
+      if (panButtonUp && panning && panStart?.pointerId === event.pointerId) {
         releasePointer(event.pointerId)
         panning = false
         panStart = null
+        return
       }
-      return
     }
     if (wireDrag && wireDrag.pointerId === event.pointerId && surface) {
       const dx = event.clientX - wireDrag.startClientX
@@ -2035,6 +2117,7 @@
       if (!draggingNode.moved) {
         if (Math.hypot(dx, dy) < 4) return
         draggingNode.moved = true
+        onmovenodestart?.(draggingNode.nodeId)
         clearTextSelection()
         capturePointer(event.pointerId)
       }
@@ -2062,6 +2145,14 @@
   }
 
   function handlePointerUp(event: PointerEvent): void {
+    if (event.pointerType === 'touch') {
+      touches.delete(event.pointerId)
+      if (pinch?.ids.includes(event.pointerId)) {
+        pinch = null
+        suppressCanvasClick = true
+        return
+      }
+    }
     if (wireDrag && wireDrag.pointerId === event.pointerId) {
       const drag = wireDrag
       wireDrag = null
@@ -2201,12 +2292,15 @@
       return
     }
     if (draggingNode && draggingNode.pointerId === event.pointerId) {
-      if (draggingNode.moved) {
+      const wasMoved = draggingNode.moved
+      const nodeId = draggingNode.nodeId
+      draggingNode = null
+      if (wasMoved) {
         suppressCanvasClick = true
+        onmovenodeend?.(nodeId)
         announceStatus('Node position updated')
         releasePointer(event.pointerId)
       }
-      draggingNode = null
       return
     }
     if (panning && panStart && panStart.pointerId === event.pointerId) {
@@ -2453,6 +2547,18 @@
     }
   }
 
+  export function focusNode(nodeId: string): void {
+    focusNodeById(nodeId)
+  }
+
+  export function openAddStepPalette(
+    parentLoopId: string,
+    anchorEl?: HTMLElement | null,
+  ): void {
+    if (!canEdit) return
+    openPalette({ parentLoopId }, anchorForButtonOrSurface(anchorEl ?? null))
+  }
+
   function focusNodeById(nodeId: string): void {
     focusedNodeId = nodeId
     const rect = layout.nodes[nodeId]
@@ -2465,7 +2571,13 @@
   }
 
   function isDeletable(node: FlowNode): boolean {
-    if (node.kind === 'formula_source') return false
+    if (
+      node.kind === 'formula_source' ||
+      node.kind === 'loop_start' ||
+      node.kind === 'loop_end'
+    ) {
+      return false
+    }
     if (node.kind === 'trigger') {
       const rootCount = Object.values(graph.nodes).filter(
         (n) => n.kind === 'trigger' || n.kind === 'formula_source',
@@ -2496,8 +2608,8 @@
         event.stopPropagation()
         openPalette(
           {
-            parentLoopId: node.kind === 'for_each' ? node.id : node.parentLoopId,
-            afterNodeId: node.kind === 'for_each' ? undefined : node.id,
+            parentLoopId: isLoopContainerNode(node) ? node.id : node.parentLoopId,
+            afterNodeId: isLoopContainerNode(node) ? undefined : node.id,
           },
           el,
         )
@@ -2530,8 +2642,15 @@
         return 'logic_gate'
       case 'transform':
         return node.config.kind === 'plugin_query' ? 'plugin' : 'transform'
+      case 'map_list':
+        return 'transform'
       case 'for_each':
         return 'loop'
+      case 'loop_start':
+      case 'loop_end':
+        return graph.nodes[node.parentLoopId]?.kind === 'map_list'
+          ? 'map_anchor'
+          : 'loop_anchor'
       case 'set':
       case 'append':
         return 'action'
@@ -2568,8 +2687,14 @@
             : node.config.kind === 'string_op'
               ? 'text'
               : 'transform'
+      case 'map_list':
+        return 'transform'
       case 'for_each':
         return 'loop'
+      case 'loop_start':
+        return 'play'
+      case 'loop_end':
+        return graph.nodes[node.parentLoopId]?.kind === 'map_list' ? 'transform' : 'loop'
       case 'set':
         return 'set'
       case 'append':
@@ -2615,8 +2740,14 @@
                       : node.config.kind === 'string_op'
                         ? 'Text'
                         : 'Expression'
+      case 'map_list':
+        return 'Map List'
       case 'for_each':
         return 'For Each'
+      case 'loop_start':
+        return graph.nodes[node.parentLoopId]?.kind === 'map_list' ? 'Map Start' : 'Loop Start'
+      case 'loop_end':
+        return graph.nodes[node.parentLoopId]?.kind === 'map_list' ? 'Map End' : 'Loop End'
       case 'set':
         return 'Set Value'
       case 'append':
@@ -2665,8 +2796,14 @@
           )
         }
         return node.label?.trim() || nodeKindLabel(node)
+      case 'map_list':
+        return mapListDefaultLabel(node, values, graph)
       case 'for_each':
         return `Each ${node.item || 'item'}`
+      case 'loop_start':
+        return graph.nodes[node.parentLoopId]?.kind === 'map_list' ? 'Map Start' : 'Loop Start'
+      case 'loop_end':
+        return graph.nodes[node.parentLoopId]?.kind === 'map_list' ? 'Map End' : 'Loop End'
       case 'set':
         return 'Set Value'
       case 'append':
@@ -2685,10 +2822,31 @@
         nodeTitle(node) === 'Trigger' ? nodeSummary(node, values, graph) : nodeTitle(node)
       return raw.replace(/^When\s+/, '')
     }
-    const raw = nodeSummary(node, values, graph)
-    if (node.kind === 'set') return raw.replace(/^Set\s+/, '')
-    if (node.kind === 'append') return raw.replace(/^Add\s+to\s+/, '')
-    return raw
+    if (node.kind === 'loop_start') {
+      const parent = graph.nodes[node.parentLoopId]
+      const itemName = isLoopContainerNode(parent) ? loopContainerItemName(parent) : 'item'
+      return `Each ${itemName}`
+    }
+    if (node.kind === 'loop_end') {
+      const parent = graph.nodes[node.parentLoopId]
+      return parent?.kind === 'map_list' ? 'Mapped item' : 'Done'
+    }
+    if (node.kind === 'set' || node.kind === 'append') {
+      const parentLoop = node.parentLoopId ? graph.nodes[node.parentLoopId] : undefined
+      const itemName = isLoopContainerNode(parentLoop) ? loopContainerItemName(parentLoop) : 'item'
+      const target = effectiveActionTarget(graph, node, values)
+      if (incomingDataEdge(graph, node.id, 'value')) {
+        return target
+          ? targetDisplayName(target, values, itemName)
+          : node.kind === 'append'
+            ? 'Pick list'
+            : 'Pick target'
+      }
+      const raw = nodeSummary(node, values, graph)
+      if (node.kind === 'set') return raw.replace(/^Set\s+/, '')
+      return raw.replace(/^Add\s+to\s+/, '')
+    }
+    return nodeSummary(node, values, graph)
   }
 
   function cardOutputTypeLabel(node: FlowNode): string | null {
@@ -2700,22 +2858,19 @@
       }
       return null
     }
-    if (node.kind === 'value_source') {
+    // FR-AUTO-252: multi-port cards (Transforms, Plugin Queries, and Record Value blocks)
+    // already display output types on their right-hand ports; keep compact type badges
+    // only on compact single-row Value cards.
+    if (node.kind === 'value_source' && node.value?.kind !== 'record') {
       return compactTypeLabel(resolveValueSourceType(node, graph, values, catalog))
-    }
-    if (node.kind === 'transform') {
-      return compactTypeLabel(resolveTransformOutputType(node, graph, values, catalog))
     }
     return null
   }
 
   function cardOutputTypeTitle(node: FlowNode): string | null {
     if (node.kind === 'trigger') return cardOutputTypeLabel(node)
-    if (node.kind === 'value_source') {
-      return typeLabel(resolveValueSourceType(node, graph, values, catalog))
-    }
-    if (node.kind === 'transform') {
-      return typeLabel(resolveTransformOutputType(node, graph, values, catalog))
+    if (node.kind === 'value_source' && node.value?.kind !== 'record') {
+      return flowTypeLabel(resolveValueSourceType(node, graph, values, catalog))
     }
     return null
   }
@@ -2790,7 +2945,9 @@
     style:--flow-grid-size={`${Math.max(10, FLOW_GRID_SIZE * viewport.zoom)}px`}
     style:--flow-grid-x={`${viewport.x}px`}
     style:--flow-grid-y={`${viewport.y}px`}
-    onwheel={handleWheel}
+    use:wheel
+    use:twoFingers
+    onauxclick={handleAuxClick}
     onpointerdown={handleSurfacePointerDown}
     onpointermove={handlePointerMove}
     onpointerup={handlePointerUp}
@@ -2841,13 +2998,24 @@
             ports: [],
           }}
           {@const problems = problemsByNode[node.id] ?? []}
-          {#if node.kind === 'for_each'}
+          {#if node.kind === 'for_each' || node.kind === 'map_list'}
+            {@const mapOutType =
+              node.kind === 'map_list'
+                ? resolveMapListOutputType(node, graph, values, catalog)
+                : null}
+            {@const hasAnchors = Boolean(
+              findLoopStartNode(graph, node.id) || findLoopEndNode(graph, node.id),
+            )}
             <FlowLoopContainer
               id={node.id}
+              kind={node.kind}
               title={nodeTitle(node)}
               summary={nodeSummary(node, values, graph)}
-              itemName={node.item}
-              readOnlyItems={isLoopReadOnly(graph, node.id)}
+              itemName={loopContainerItemName(node)}
+              readOnlyItems={node.kind === 'for_each' ? isLoopReadOnly(graph, node.id) : false}
+              outputTypeLabel={mapOutType ? compactTypeLabel(mapOutType) : null}
+              outputTypeTitle={mapOutType ? flowTypeLabel(mapOutType) : null}
+              {hasAnchors}
               x={rect.x}
               y={rect.y}
               width={rect.width}
@@ -2855,11 +3023,13 @@
               portY={rect.portY}
               ports={rect.ports}
               portStates={portStatesByNode[node.id] ?? {}}
+              errorPorts={errorPortsByNode[node.id] ?? {}}
               selected={selectedNodeId === node.id}
               focused={activeFocusId === node.id}
               {canEdit}
               touchDeleteOpen={touchDeleteNodeId === node.id}
               errorCount={problems.length}
+              errorSummary={problemSummary(problems)}
               errorRelated={errorNodeIds.has(node.id)}
               errorFocused={focusedErrorNodeIds.has(node.id)}
               innerCount={node.bodyNodeIds.length}
@@ -2879,64 +3049,28 @@
               onhover={(id) => (hoveredNodeId = id)}
               onkeydown={handleNodeKeyDown}
             />
-            {#each loopLocalValueNodes(node.id) as valNode (valNode.id)}
-              {@const valRect = layout.nodes[valNode.id]}
-              {#if valRect}
-                {@const valProblems = problemsByNode[valNode.id] ?? []}
-                <FlowNodeCard
-                  id={valNode.id}
-                  category="value_source"
-                  variant="value"
-                  icon="value"
-                  kindLabel="Value"
-                  title={nodeTitle(valNode)}
-                  summary={cardSummary(valNode)}
-                  outputTypeLabel={cardOutputTypeLabel(valNode)}
-                  outputTypeTitle={cardOutputTypeTitle(valNode)}
-                  valueTypeName={cardValueTypeName(valNode)}
-                  x={valRect.x}
-                  y={valRect.y}
-                  width={valRect.width}
-                  height={valRect.height}
-                  portY={valRect.portY}
-                  ports={valRect.ports}
-                  portStates={portStatesByNode[valNode.id] ?? {}}
-                  selected={selectedNodeId === valNode.id}
-                  focused={activeFocusId === valNode.id}
-                  {canEdit}
-                  deletable={true}
-                  touchDeleteOpen={touchDeleteNodeId === valNode.id}
-                  errorCount={valProblems.length}
-                  errorRelated={errorNodeIds.has(valNode.id)}
-                  errorFocused={focusedErrorNodeIds.has(valNode.id)}
-                  remoteSelectors={remoteSelectorsByNode.get(valNode.id) ?? []}
-                  {onselect}
-                  onfocus={(id) => (focusedNodeId = id)}
-                  ondelete={(id) => {
-                    if (touchDeleteNodeId === id) touchDeleteNodeId = null
-                    handleRemoveNode(id)
-                  }}
-                  ontouchdeleteopen={handleTouchDeleteOpen}
-                  onportpointerdown={handlePortPointerDown}
-                  onportclick={handlePortClick}
-                  onhover={(id) => (hoveredNodeId = id)}
-                  onkeydown={handleNodeKeyDown}
-                />
-              {/if}
-            {/each}
-            {#each node.bodyNodeIds as bodyId (bodyId)}
-              {@const child = graph.nodes[bodyId]}
-              {@const childRect = layout.nodes[bodyId]}
-              {#if child && childRect}
-                {@const childProblems = problemsByNode[bodyId] ?? []}
+            {#each containerInnerChildren(node) as child (child.id)}
+              {@const childRect = layout.nodes[child.id]}
+              {#if childRect}
+                {@const childProblems = problemsByNode[child.id] ?? []}
+                {@const childAnchor =
+                  child.kind === 'loop_start'
+                    ? 'start'
+                    : child.kind === 'loop_end'
+                      ? 'end'
+                      : null}
                 <FlowNodeCard
                   id={child.id}
                   category={cardCategory(child)}
                   variant={cardVariant(child)}
+                  anchor={childAnchor}
                   icon={cardIcon(child)}
                   kindLabel={nodeKindLabel(child)}
                   title={nodeTitle(child)}
                   summary={cardSummary(child)}
+                  outputTypeLabel={cardOutputTypeLabel(child)}
+                  outputTypeTitle={cardOutputTypeTitle(child)}
+                  valueTypeName={cardValueTypeName(child)}
                   x={childRect.x}
                   y={childRect.y}
                   width={childRect.width}
@@ -2944,11 +3078,14 @@
                   portY={childRect.portY}
                   ports={childRect.ports}
                   portStates={portStatesByNode[child.id] ?? {}}
+                  errorPorts={errorPortsByNode[child.id] ?? {}}
                   selected={selectedNodeId === child.id}
                   focused={activeFocusId === child.id}
                   {canEdit}
+                  deletable={isDeletable(child)}
                   touchDeleteOpen={touchDeleteNodeId === child.id}
                   errorCount={childProblems.length}
+                  errorSummary={problemSummary(childProblems)}
                   errorRelated={errorNodeIds.has(child.id)}
                   errorFocused={focusedErrorNodeIds.has(child.id)}
                   collisionText={collisionNodeIds.has(child.id)
@@ -2989,12 +3126,14 @@
               portY={rect.portY}
               ports={rect.ports}
               portStates={portStatesByNode[node.id] ?? {}}
+              errorPorts={errorPortsByNode[node.id] ?? {}}
               selected={selectedNodeId === node.id}
               focused={activeFocusId === node.id}
               {canEdit}
               deletable={isDeletable(node)}
               touchDeleteOpen={touchDeleteNodeId === node.id}
               errorCount={problems.length}
+              errorSummary={problemSummary(problems)}
               errorRelated={errorNodeIds.has(node.id)}
               errorFocused={focusedErrorNodeIds.has(node.id)}
               collisionText={collisionNodeIds.has(node.id)
@@ -3106,7 +3245,15 @@
           <FlowIcon name="zoom-out" size={15} />
           <span class="flow-tool-key" aria-hidden="true">-</span>
         </button>
-        <span class="flow-zoom-readout" aria-live="off">{Math.round(viewport.zoom * 100)}%</span>
+        <button
+          type="button"
+          class="flow-tool-btn flow-zoom-readout"
+          aria-label="Reset zoom"
+          title="Reset zoom (0)"
+          onclick={resetZoom}
+        >
+          <span>{Math.round(viewport.zoom * 100)}%</span>
+        </button>
         <button
           type="button"
           class="flow-tool-btn has-key"
@@ -3260,6 +3407,7 @@
               openPalette(
                 {
                   filterKinds: [
+                    'map_list',
                     'filter_rows',
                     'column_aggregate',
                     'list_item',
@@ -3380,9 +3528,14 @@
             ? valuePickerTargetNode?.kind === 'append'
               ? 'Search lists or checklists…'
               : 'Search writable targets…'
-            : 'Search values or create inline value…'}
+            : valuePickerExpectedType && valuePickerExpectedType.type !== 'any'
+              ? `Search ${compactTypeLabel(valuePickerExpectedType)} values or create…`
+              : 'Search values or create inline value…'}
           aria-label="Search values to connect"
           autocomplete="off"
+          autocorrect="off"
+          autocapitalize="none"
+          spellcheck="false"
           onkeydown={handleValuePickerSearchKeydown}
         />
         <button
@@ -3419,7 +3572,7 @@
                     <span class="flow-palette-item-body">
                       <span class="flow-palette-item-head">
                         <span class="flow-palette-item-title">{opt.title}</span>
-                        <span class="flow-type-badge">{opt.typeLabel}</span>
+                        <span class="flow-type-badge" title={opt.fullTypeLabel}>{opt.typeLabel}</span>
                       </span>
                       <span class="flow-palette-item-desc">{opt.detail}</span>
                     </span>
@@ -3435,23 +3588,24 @@
               ? valuePickerTargetNode?.kind === 'append'
                 ? 'No list properties or checklists available on this page.'
                 : 'No writable page values available.'
-              : 'No matching values available.'}
+              : valuePickerExpectedType && valuePickerExpectedType.type !== 'any'
+                ? `No matching ${compactTypeLabel(valuePickerExpectedType)} values available.`
+                : 'No matching values available.'}
           </p>
         {:else}
           {#each valuePickerGrouped as section (section.id)}
             <div>
               <div class="flow-palette-group-label">{section.title}</div>
               <ul class="flow-palette-items">
-                {#each section.items as entry (entry.pill.id)}
-                  {@const pillColors = dataTypeAccentVars(entry.pill.type.type)}
+                {#each section.items as pill (pill.id)}
+                  {@const pillColors = dataTypeAccentVars(pill.type.type)}
+                  {@const pillCompactType = compactTypeLabel(pill.type)}
                   <li>
                     <button
                       type="button"
                       class="flow-palette-item"
-                      class:incompatible={Boolean(entry.disabledReason)}
-                      aria-disabled={entry.disabledReason ? 'true' : undefined}
-                      title={entry.disabledReason ?? `${entry.pill.detail} (${entry.pill.typeLabel})`}
-                      onclick={() => chooseValuePickerPill(entry)}
+                      title={`${pill.detail} (${pill.typeLabel})`}
+                      onclick={() => chooseValuePickerPill(pill)}
                     >
                       <span
                         class="flow-node-icon"
@@ -3462,11 +3616,11 @@
                       </span>
                       <span class="flow-palette-item-body">
                         <span class="flow-palette-item-head">
-                          <span class="flow-palette-item-title">{entry.pill.label}</span>
-                          <span class="flow-type-badge">{entry.pill.typeLabel}</span>
+                          <span class="flow-palette-item-title">{pill.label}</span>
+                          <span class="flow-type-badge" title={pill.typeLabel}>{pillCompactType}</span>
                         </span>
                         <span class="flow-palette-item-desc">
-                          {entry.disabledReason ?? entry.pill.detail}
+                          {pill.detail}
                         </span>
                       </span>
                     </button>

@@ -36,6 +36,7 @@
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/forms/Select.svelte'
   import {
+    compactTypeLabel,
     type DataPill,
     type FlowGraph,
     type TemplateSegment as FlowTemplateSegment,
@@ -176,7 +177,7 @@
       { value: '', label: '+ Insert value into template' },
       ...pills.map((pill) => ({
         value: pill.id,
-        label: `${pill.label} (${pill.typeLabel})`,
+        label: `${pill.label} (${compactTypeLabel(pill.type)})`,
       })),
     ]}
     onchange={(v) => handleInsertSelect(v)}

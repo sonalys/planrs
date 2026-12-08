@@ -292,14 +292,16 @@ export function sanitizeFlowGraph(raw: unknown): StoredFlowGraph | undefined {
       data,
     })
   }
+  const isLoopContainerKind = (kind: string): boolean =>
+    kind === 'for_each' || kind === 'map_list'
   const topLevelLoopIds = new Set(
     nodes
-      .filter((n) => n.kind === 'for_each' && !n.parentLoopId)
+      .filter((n) => isLoopContainerKind(n.kind) && !n.parentLoopId)
       .map((n) => n.id),
   )
   const cleanNodes = nodes.map((n) => {
     if (!n.parentLoopId) return n
-    if (n.kind === 'for_each' || !topLevelLoopIds.has(n.parentLoopId)) {
+    if (isLoopContainerKind(n.kind) || !topLevelLoopIds.has(n.parentLoopId)) {
       const { parentLoopId: _drop, ...rest } = n
       return rest
     }

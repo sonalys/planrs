@@ -668,7 +668,7 @@ describe('FlowCanvas', () => {
     )
 
     // 2. Dragging left from Set #Confidence (integer) `value` port onto empty canvas opens Connect-a-Value
-    //    and marks incompatible string #Status as aria-disabled="true" while allowing integer #Confidence!
+    //    and strictly omits incompatible string #Status while offering integer #Confidence (FR-AUTO-251)!
     handlers.onspawnvalueforport.mockClear()
     const setValPort = container.querySelector<HTMLButtonElement>(
       `[data-port-node-id="${setNode.nodeId}"][data-port-id="value"]`,
@@ -693,17 +693,18 @@ describe('FlowCanvas', () => {
     })
 
     const dragPicker = screen.getByRole('dialog', { name: 'Connect a value' })
-    const statusOpt = within(dragPicker).getByRole('button', {
-      name: /#Status/,
-    })
-    expect(statusOpt).toHaveAttribute('aria-disabled', 'true')
-    await fireEvent.click(statusOpt)
-    expect(handlers.onspawnvalueforport).not.toHaveBeenCalled()
+    expect(
+      within(dragPicker).queryByRole('button', { name: /#Status/ }),
+    ).toBeNull()
+    expect(
+      within(dragPicker).queryByRole('button', {
+        name: /New (text|string) value/,
+      }),
+    ).toBeNull()
 
     const confOpt = within(dragPicker).getByRole('button', {
       name: /#Confidence/,
     })
-    expect(confOpt).not.toHaveAttribute('aria-disabled', 'true')
     await fireEvent.click(confOpt)
     expect(handlers.onspawnvalueforport).toHaveBeenCalledWith(
       setNode.nodeId,
@@ -1404,5 +1405,362 @@ describe('FlowCanvas', () => {
     } finally {
       matchMediaSpy.mockRestore()
     }
+  })
+
+  // FR-AUTO-251, FR-AUTO-252: Dragging from `at place` on weather.current(...) strictly filters
+  // recommendations, offers a `{ lat, lng }` place object (never `New text value`), and
+  // multi-port Transform / Plugin Query cards omit redundant header type chips.
+  it('filters recommendations and spawns a { lat, lng } place block from `at place` while omitting redundant card header chips', async () => {
+    const WEATHER_CATALOG: PluginCatalog = {
+      plugins: [
+        {
+          alias: 'weather',
+          name: 'Weather',
+          functions: [
+            {
+              name: 'current',
+              wit_name: 'current',
+              kind: 'query',
+              about: 'Current weather at a place',
+              params: [{ name: 'at', type: { type: 'coordinates' } }],
+              returns: {
+                type: 'record',
+                fields: {
+                  code: { type: 'integer' },
+                  feels_like: { type: 'float' },
+                  humidity: { type: 'integer' },
+                  summary: { type: 'string' },
+                  temperature: { type: 'float' },
+                },
+              },
+            },
+          ],
+        },
+      ],
+    }
+
+    let graph = createEmptyFlowGraph('weather-place-test', 'rules')
+    graph = updateNode(
+      graph,
+      'n1',
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'schedule',
+                  schedule: scheduleFromTrigger({
+                    kind: 'schedule',
+                    every_minutes: 60,
+                  }),
+                },
+              ],
+            }
+          : n,
+      VALUES,
+      WEATHER_CATALOG,
+    )
+    const pq = must(
+      addNode(graph, 'plugin_query', {
+        values: VALUES,
+        catalog: WEATHER_CATALOG,
+      }),
+    )
+    graph = pq.graph
+    const layout = computeFlowLayout(graph, VALUES, WEATHER_CATALOG)
+    const handlers = {
+      ...defaultHandlers(),
+      onspawnconstantforport: vi.fn(),
+    }
+
+    const { container } = render(FlowCanvas, {
+      graph,
+      layout,
+      values: VALUES,
+      catalog: WEATHER_CATALOG,
+      problemsByNode: {},
+      collisionNodeIds: new Set<string>(),
+      selectedNodeId: pq.nodeId,
+      canEdit: true,
+      ...handlers,
+    })
+
+    // FR-AUTO-252: Plugin Query header omits redundant `{ code: ... }` / `object` chip
+    const pqCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${pq.nodeId}"]`,
+    )
+    if (!pqCard) throw new Error('expected Plugin Query card')
+    expect(
+      pqCard.querySelector('.flow-node-header .flow-type-badge'),
+    ).toBeNull()
+    expect(pqCard.textContent).not.toContain('{ code:')
+
+    // FR-AUTO-251: Dragging left from `at place` opens Connect a value with `New place`, no text fallback, and no incompatible pills
+    const atPort = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${pq.nodeId}"][data-port-id="arg:0"]`,
+    )
+    const surface = screen.getByRole('grid', { name: 'Automation flow canvas' })
+    if (!atPort) throw new Error('expected at place port')
+    await fireEvent.pointerDown(atPort, {
+      button: 0,
+      pointerId: 11,
+      clientX: 300,
+      clientY: 200,
+    })
+    await fireEvent.pointerMove(surface, {
+      pointerId: 11,
+      clientX: 200,
+      clientY: 200,
+    })
+    await fireEvent.pointerUp(surface, {
+      pointerId: 11,
+      clientX: 200,
+      clientY: 200,
+    })
+
+    const picker = screen.getByRole('dialog', { name: 'Connect a value' })
+    expect(within(picker).queryByRole('button', { name: /#Status/ })).toBeNull()
+    expect(
+      within(picker).queryByRole('button', { name: /#Confidence/ }),
+    ).toBeNull()
+    expect(within(picker).queryByRole('button', { name: /^today / })).toBeNull()
+    expect(
+      within(picker).queryByRole('button', { name: /New (text|string) value/ }),
+    ).toBeNull()
+
+    const newPlaceBtn = within(picker).getByRole('button', {
+      name: /New place/,
+    })
+    expect(newPlaceBtn.textContent).toContain('place')
+    await fireEvent.click(newPlaceBtn)
+    expect(handlers.onspawnconstantforport).toHaveBeenCalledWith(
+      pq.nodeId,
+      'arg:0',
+      {
+        kind: 'record',
+        fields: {
+          lat: { kind: 'literal', valueType: 'float', value: 0 },
+          lng: { kind: 'literal', valueType: 'float', value: 0 },
+        },
+      },
+      {
+        type: 'record',
+        fields: {
+          lat: { type: 'float' },
+          lng: { type: 'float' },
+        },
+      },
+      expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }),
+    )
+  })
+
+  // FR-AUTO-255, FR-AUTO-256: workspace Canvas pan/zoom parity (middle-mouse pan,
+  // smooth Ctrl+wheel zoom, Shift+wheel horizontal pan, clickable Reset zoom button,
+  // Ctrl+/-/0 shortcuts) and contextual port error ring on offending input ports.
+  it('FR-AUTO-255, FR-AUTO-256: aligns pan/zoom gestures and reset-zoom control with Canvas and marks error ports', async () => {
+    let graph = createEmptyFlowGraph('Canvas UX parity')
+    const trigId = Object.keys(graph.nodes)[0]
+    const addedSet = addNode(graph, 'set', { values: VALUES })
+    if (!addedSet) throw new Error('expected Set node')
+    graph = addedSet.graph
+    const spawned = spawnValueForPort(
+      graph,
+      addedSet.nodeId,
+      'value',
+      { kind: 'page_value', attrs: { doc: DOC, property: STATUS_PROP } },
+      undefined,
+      VALUES,
+    )
+    if (!spawned) throw new Error('expected Value node')
+    graph = spawned.graph
+    const dataEdge = graph.edges.find(
+      (e) => e.toNodeId === addedSet.nodeId && e.toPortId === 'value',
+    )
+    if (!dataEdge) throw new Error('expected data edge')
+
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const { container } = render(FlowCanvas, {
+      graph,
+      layout,
+      values: VALUES,
+      catalog: CATALOG,
+      problemsByNode: {
+        [addedSet.nodeId]: [
+          {
+            part: 'action',
+            index: 0,
+            nodeId: addedSet.nodeId,
+            message: 'Type mismatch on Value input',
+          },
+        ],
+      },
+      errorNodeIds: new Set([addedSet.nodeId]),
+      errorEdgeIds: new Set([dataEdge.id]),
+      collisionNodeIds: new Set<string>(),
+      selectedNodeId: trigId,
+      canEdit: true,
+      onselect: vi.fn(),
+      onaddstep: vi.fn(),
+      onaddtrigger: vi.fn(),
+      oninsertstep: vi.fn(),
+      onconnectports: vi.fn(),
+      ondisconnectedge: vi.fn(),
+      onremovenode: vi.fn(),
+      onmovenode: vi.fn(),
+      ontidy: vi.fn(),
+    })
+
+    // FR-AUTO-255: offending input port gets .port-error with contextual tooltip
+    const errPort = container.querySelector<HTMLButtonElement>(
+      `[data-port-node-id="${addedSet.nodeId}"][data-port-side="in"][data-port-id="value"]`,
+    )
+    expect(errPort).toHaveClass('port-error')
+    expect(errPort?.getAttribute('title')).toContain(
+      'Type mismatch on Value input',
+    )
+
+    // FR-AUTO-256: clickable Reset zoom readout resets zoom to 100% (matching CanvasBlock)
+    const resetZoomBtn = screen.getByRole('button', { name: 'Reset zoom' })
+    await fireEvent.click(screen.getByRole('button', { name: 'Zoom in' }))
+    expect(resetZoomBtn.textContent?.trim()).not.toBe('100%')
+    await fireEvent.click(resetZoomBtn)
+    expect(resetZoomBtn.textContent?.trim()).toBe('100%')
+
+    // Ctrl+wheel smoothly zooms; Ctrl+0 resets back to 100%
+    const surface = screen.getByRole('grid', { name: 'Automation flow canvas' })
+    const world = container.querySelector<HTMLElement>('.flow-world')
+    if (!world) throw new Error('expected flow-world')
+
+    await fireEvent.wheel(surface, {
+      deltaY: -120,
+      ctrlKey: true,
+      clientX: 400,
+      clientY: 300,
+    })
+    expect(resetZoomBtn.textContent?.trim()).not.toBe('100%')
+
+    await fireEvent.keyDown(document, { key: '0', ctrlKey: true })
+    expect(resetZoomBtn.textContent?.trim()).toBe('100%')
+
+    // Shift+wheel pans horizontally when deltaX is 0
+    const beforeWheelTransform = world.style.transform
+    await fireEvent.wheel(surface, { deltaX: 0, deltaY: 60, shiftKey: true })
+    expect(world.style.transform).not.toBe(beforeWheelTransform)
+
+    // Middle-mouse drag pans even when started over a node card
+    const trigCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${trigId}"]`,
+    )
+    if (!trigCard) throw new Error('expected trigger card')
+    const beforeMidPan = world.style.transform
+    await fireEvent.pointerDown(trigCard, {
+      button: 1,
+      buttons: 4,
+      pointerId: 42,
+      pointerType: 'mouse',
+      clientX: 100,
+      clientY: 100,
+    })
+    await fireEvent.pointerMove(surface, {
+      buttons: 4,
+      pointerId: 42,
+      pointerType: 'mouse',
+      clientX: 180,
+      clientY: 150,
+    })
+    await fireEvent.pointerUp(surface, {
+      button: 1,
+      buttons: 0,
+      pointerId: 42,
+      pointerType: 'mouse',
+      clientX: 180,
+      clientY: 150,
+    })
+    expect(world.style.transform).not.toBe(beforeMidPan)
+  })
+
+  // FR-AUTO-253, FR-AUTO-254: FlowCanvas renders anchored Start/End cards inside
+  // For Each and Map List (non-deletable) and filters Map List's + Add step palette
+  // to pure transforms/values while disabling actions & nested loops.
+  it('FR-AUTO-253, FR-AUTO-254: renders Start/End anchors and filters Map List + Add step palette', async () => {
+    let graph = createEmptyFlowGraph('Loop and Map canvas')
+    const addedLoop = addNode(graph, 'for_each', { values: VALUES })
+    if (!addedLoop) throw new Error('expected for_each')
+    graph = addedLoop.graph
+    const wiredLoop = spawnValueForPort(
+      graph,
+      addedLoop.nodeId,
+      'list',
+      { kind: 'page_value', attrs: { doc: DOC, block: TABLE_BLOCK } },
+      undefined,
+      VALUES,
+    )
+    if (!wiredLoop) throw new Error('expected Expenses list value')
+    graph = wiredLoop.graph
+
+    const addedMap = addNode(graph, 'map_list', { values: VALUES })
+    if (!addedMap) throw new Error('expected map_list')
+    graph = addedMap.graph
+
+    const layout = computeFlowLayout(graph, VALUES, CATALOG)
+    const onremovenode = vi.fn()
+    const { container } = render(FlowCanvas, {
+      graph,
+      layout,
+      values: VALUES,
+      catalog: CATALOG,
+      problemsByNode: {},
+      collisionNodeIds: new Set<string>(),
+      selectedNodeId: addedMap.nodeId,
+      canEdit: true,
+      onselect: vi.fn(),
+      onaddstep: vi.fn(),
+      onaddtrigger: vi.fn(),
+      oninsertstep: vi.fn(),
+      onconnectports: vi.fn(),
+      ondisconnectedge: vi.fn(),
+      onremovenode,
+      onmovenode: vi.fn(),
+      ontidy: vi.fn(),
+    })
+
+    // Both containers render with Start and End anchors, all non-deletable
+    const anchors = container.querySelectorAll<HTMLElement>('.flow-node-anchor')
+    expect(anchors).toHaveLength(4)
+    for (const anchor of anchors) {
+      expect(anchor.querySelector('.flow-node-floating-delete')).toBeNull()
+      await fireEvent.keyDown(anchor, { key: 'Delete' })
+    }
+    expect(onremovenode).not.toHaveBeenCalled()
+
+    // For Each Loop Start exposes dynamic #Amount column output
+    expect(
+      container.querySelector(
+        `.flow-node-anchor[data-anchor="start"] [data-port-id="col_out:${AMOUNT_COL}"]`,
+      ),
+    ).not.toBeNull()
+
+    // Clicking `+ Add step` inside Map List enables pure transforms and disables actions/nested loops
+    const mapEl = container.querySelector<HTMLElement>(
+      `[data-node-id="${addedMap.nodeId}"]`,
+    )
+    if (!mapEl) throw new Error('expected Map List container')
+    await fireEvent.click(
+      within(mapEl).getByRole('button', { name: /Add step/ }),
+    )
+    const palette = screen.getByRole('dialog', { name: 'Add step' })
+    expect(
+      within(palette).getByRole('button', { name: /Text Transform/ }),
+    ).not.toHaveAttribute('aria-disabled', 'true')
+    expect(
+      within(palette).getByRole('button', { name: /Set Value/ }),
+    ).toHaveAttribute('aria-disabled', 'true')
+    expect(
+      within(palette).getByRole('button', { name: /For Each Loop/ }),
+    ).toHaveAttribute('aria-disabled', 'true')
+    expect(
+      within(palette).getByRole('button', { name: /^Map List/ }),
+    ).toHaveAttribute('aria-disabled', 'true')
   })
 })

@@ -13,6 +13,10 @@ import {
   addNode,
   connectPorts,
   createEmptyFlowGraph,
+  findLoopEndNode,
+  findLoopStartNode,
+  insertableStepsBetween,
+  insertStepOnEdge,
   spawnValueForPort,
   tidyFlowLayout,
   updateNode,
@@ -405,7 +409,9 @@ function createHost(width: number, height: number): HTMLElement {
   const host = document.createElement('div')
   host.style.width = `${width}px`
   host.style.height = `${height}px`
-  host.style.display = 'flex'
+  host.style.display = 'grid'
+  host.style.gridTemplateColumns = 'minmax(0, 1fr)'
+  host.style.gridTemplateRows = 'minmax(0, 1fr)'
   document.body.appendChild(host)
   hosts.push(host)
   return host
@@ -768,6 +774,63 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
         Math.abs(screenEnd.y - (toRect.top + toRect.height / 2)),
       ).toBeLessThanOrEqual(1.5)
     }
+
+    // Regression: hovering or focusing a For-Each loop container must NEVER create
+    // a stacking context above SVG wires or inner cards, while its own ports sit
+    // above SVG wires (`loop: auto < svg: 2 < node: 4 < port: 6`) so wires never
+    // leak inside hollow port rings and inner cards never disappear on hover.
+    const loopEl = container.querySelector<HTMLElement>(
+      `[data-node-id="${loop.nodeId}"]`,
+    )
+    const innerCard = container.querySelector<HTMLElement>(
+      `[data-node-id="${inner.nodeId}"]`,
+    )
+    const loopListPort = container.querySelector<HTMLElement>(
+      `[data-port-node-id="${loop.nodeId}"][data-port-side="in"][data-port-id="list"]`,
+    )
+    if (!loopEl || !innerCard || !loopListPort)
+      throw new Error('expected loop container, list port, and inner card')
+    loopEl.focus()
+    loopEl.classList.add('touch-delete-open')
+    await nextFrame()
+    expect(getComputedStyle(loopEl).zIndex).toBe('auto')
+    const svgZ = Number.parseInt(getComputedStyle(svg).zIndex || '0', 10)
+    const innerZ = Number.parseInt(
+      getComputedStyle(innerCard).zIndex || '0',
+      10,
+    )
+    const portZ = Number.parseInt(
+      getComputedStyle(loopListPort).zIndex || '0',
+      10,
+    )
+    expect(svgZ).toBeGreaterThan(0)
+    expect(svgZ).toBeLessThan(innerZ)
+    expect(svgZ).toBeLessThan(portZ)
+    // Fit to view and wait two frames so `innerCard` is inside the viewport, then hit-test
+    const fitBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Fit flow to view"]',
+    )
+    fitBtn?.click()
+    await nextFrame()
+    await nextFrame()
+    const innerBox = innerCard.getBoundingClientRect()
+    const hit = document.elementFromPoint(
+      innerBox.left + innerBox.width / 2,
+      innerBox.top + innerBox.height / 2,
+    )
+    expect(
+      innerCard.contains(hit),
+      `expected innerCard at (${innerBox.left + innerBox.width / 2}, ${innerBox.top + innerBox.height / 2}) but hit ${hit?.tagName}.${hit?.className}`,
+    ).toBe(true)
+    const portBox = loopListPort.getBoundingClientRect()
+    const portHit = document.elementFromPoint(
+      portBox.left + portBox.width / 2,
+      portBox.top + portBox.height / 2,
+    )
+    expect(
+      portHit === loopListPort,
+      `expected loopListPort on top of SVG wire but hit ${portHit?.tagName}.${portHit?.className}`,
+    ).toBe(true)
   })
 
   // User request: zero accidental text selection during canvas pan & node card drag,
@@ -1136,14 +1199,302 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       container.querySelector(`[data-node-id="${condId}"]`),
     ).toBeInTheDocument()
 
-    // 4. Clicking Save without completing trigger/name reveals validation summary & error badges
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Save automation' }),
-    )
+    // 4. Clicking Save without completing trigger/name reveals contextual error badges without a redundant banner
+    const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+    await userEvent.click(saveBtn)
     await nextFrame()
-    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(saveBtn).toHaveClass('save-error')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByLabelText('Name')).toHaveAttribute(
+      'aria-invalid',
+      'true',
+    )
     expect(
       container.querySelectorAll('.has-error').length,
     ).toBeGreaterThanOrEqual(1)
+  })
+
+  // FR-AUTO-253, FR-AUTO-254: Real Chromium pixel alignment (<= 1.5px), hover
+  // stacking invariance (`z-index: auto`), and hollow-port-above-wires verification
+  // for For Each (Loop Start -> inner action -> Loop End) and Map List (Map Start
+  // -> inner transform -> Map End).
+  it('FR-AUTO-253, FR-AUTO-254: aligns For Each & Map List Start/End wires within 1.5px, keeps inner cards visible on container hover, and keeps hollow ports above wires', async () => {
+    await page.viewport(1440, 900)
+
+    let graph = createEmptyFlowGraph('Start/End & Map List alignment')
+    const trigId = Object.keys(graph.nodes)[0]
+    graph = updateNode(
+      graph,
+      trigId,
+      (n) =>
+        n.kind === 'trigger'
+          ? {
+              ...n,
+              events: [
+                {
+                  kind: 'value_change' as const,
+                  attrs: { doc: DOC, property: STATUS_PROP },
+                  event: 'changed' as const,
+                },
+              ],
+            }
+          : n,
+      VALUES,
+      CATALOG,
+    )
+
+    // 1. For Each over Expenses with Loop Start (#Amount) -> inner Set Value -> Loop End
+    const loop = addNode(graph, 'for_each', {
+      afterNodeId: trigId,
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!loop) throw new Error('expected For Each')
+    const wiredLoop = spawnValueForPort(
+      loop.graph,
+      loop.nodeId,
+      'list',
+      { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
+      undefined,
+      VALUES,
+      CATALOG,
+    )
+    if (!wiredLoop) throw new Error('expected Expenses list value')
+    const innerSet = addNode(wiredLoop.graph, 'set', {
+      parentLoopId: loop.nodeId,
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!innerSet) throw new Error('expected inner Set Value')
+    const loopStart = findLoopStartNode(innerSet.graph, loop.nodeId)
+    const loopEnd = findLoopEndNode(innerSet.graph, loop.nodeId)
+    if (!loopStart || !loopEnd) {
+      throw new Error('expected Loop Start and Loop End')
+    }
+    graph = connectPorts(
+      innerSet.graph,
+      loopStart.id,
+      `col_out:${COL_AMOUNT}`,
+      innerSet.nodeId,
+      'value',
+      VALUES,
+      CATALOG,
+    )
+
+    // 2. Map List over Expenses with Map Start (#Amount) -> Math (+1) -> Map End
+    const mapRes = addNode(graph, 'map_list', {
+      values: VALUES,
+      catalog: CATALOG,
+    })
+    if (!mapRes) throw new Error('expected Map List')
+    const wiredMap = spawnValueForPort(
+      mapRes.graph,
+      mapRes.nodeId,
+      'list',
+      { kind: 'page_value', attrs: { doc: DOC, block: TABLE_EXPENSES } },
+      undefined,
+      VALUES,
+      CATALOG,
+    )
+    if (!wiredMap) throw new Error('expected wired Map List input')
+    const mapStart = findLoopStartNode(wiredMap.graph, mapRes.nodeId)
+    const mapEnd = findLoopEndNode(wiredMap.graph, mapRes.nodeId)
+    if (!mapStart || !mapEnd) {
+      throw new Error('expected Map Start and Map End')
+    }
+    let mapGraph = connectPorts(
+      wiredMap.graph,
+      mapStart.id,
+      `col_out:${COL_AMOUNT}`,
+      mapEnd.id,
+      'result',
+      VALUES,
+      CATALOG,
+    )
+    const mapInnerEdge = mapGraph.edges.find(
+      (e) => e.fromNodeId === mapStart.id && e.toNodeId === mapEnd.id,
+    )
+    if (!mapInnerEdge) throw new Error('expected Map Start -> Map End wire')
+    const spliceChoices = insertableStepsBetween(
+      mapGraph,
+      mapInnerEdge.id,
+      VALUES,
+      CATALOG,
+    )
+    const mathStep = spliceChoices.find((s) => s.kind === 'math')
+    if (!mathStep) throw new Error('expected Math splice step inside Map List')
+    const spliced = insertStepOnEdge(
+      mapGraph,
+      mapInnerEdge.id,
+      mathStep,
+      VALUES,
+      CATALOG,
+    )
+    if (!spliced) throw new Error('expected spliced Math node')
+    mapGraph = tidyFlowLayout(spliced.graph, VALUES, CATALOG)
+
+    const layout = computeFlowLayout(mapGraph, VALUES, CATALOG)
+    const host = createHost(1440, 860)
+    const { container } = render(FlowCanvas, {
+      target: host,
+      props: {
+        graph: mapGraph,
+        layout,
+        values: VALUES,
+        catalog: CATALOG,
+        problemsByNode: {},
+        collisionNodeIds: new Set<string>(),
+        selectedNodeId: null,
+        canEdit: true,
+        onselect: vi.fn(),
+        onaddstep: vi.fn(),
+        onaddtrigger: vi.fn(),
+        oninsertstep: vi.fn(),
+        onconnectports: vi.fn(),
+        ondisconnectedge: vi.fn(),
+        onremovenode: vi.fn(),
+        onmovenode: vi.fn(),
+        ontidy: vi.fn(),
+      },
+    })
+
+    await nextFrame()
+    const fitBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Fit flow to view"]',
+    )
+    fitBtn?.click()
+    await nextFrame()
+    await nextFrame()
+
+    const svg = container.querySelector<SVGSVGElement>('.flow-edges-svg')
+    if (!svg) throw new Error('expected .flow-edges-svg')
+
+    // Every single edge (outer + For Each Start/End + Map List Start/End) aligns <= 1.5px
+    expect(layout.edges.length).toBeGreaterThanOrEqual(8)
+    for (const laid of layout.edges) {
+      const path = container.querySelector<SVGPathElement>(
+        `path.flow-edge-path[data-edge-id="${CSS.escape(laid.edge.id)}"]`,
+      )
+      if (!path) throw new Error(`missing SVG path for ${laid.edge.id}`)
+      const total = path.getTotalLength()
+      const screenStart = svgPointToClient(svg, path.getPointAtLength(0))
+      const screenEnd = svgPointToClient(svg, path.getPointAtLength(total))
+      const fromPort = container.querySelector<HTMLElement>(
+        `[data-port-node-id="${CSS.escape(laid.edge.fromNodeId)}"][data-port-side="out"][data-port-id="${CSS.escape(laid.fromPortId)}"]`,
+      )
+      const toPort = container.querySelector<HTMLElement>(
+        `[data-port-node-id="${CSS.escape(laid.edge.toNodeId)}"][data-port-side="in"][data-port-id="${CSS.escape(laid.toPortId)}"]`,
+      )
+      if (!fromPort || !toPort) {
+        throw new Error(
+          `expected rendered ports for ${laid.edge.fromNodeId}:${laid.fromPortId} -> ${laid.edge.toNodeId}:${laid.toPortId}`,
+        )
+      }
+      const fromRect = fromPort.getBoundingClientRect()
+      const toRect = toPort.getBoundingClientRect()
+      expect(
+        Math.abs(screenStart.x - (fromRect.left + fromRect.width / 2)),
+      ).toBeLessThanOrEqual(1.5)
+      expect(
+        Math.abs(screenStart.y - (fromRect.top + fromRect.height / 2)),
+      ).toBeLessThanOrEqual(1.5)
+      expect(
+        Math.abs(screenEnd.x - (toRect.left + toRect.width / 2)),
+      ).toBeLessThanOrEqual(1.5)
+      expect(
+        Math.abs(screenEnd.y - (toRect.top + toRect.height / 2)),
+      ).toBeLessThanOrEqual(1.5)
+    }
+
+    // Hovering/focusing For Each and Map List NEVER creates a stacking context above inner cards or wires
+    const svgZ = Number.parseInt(getComputedStyle(svg).zIndex || '0', 10)
+    for (const [containerId, innerIds, hollowPortNodeId, hollowPortId] of [
+      [
+        loop.nodeId,
+        [loopStart.id, innerSet.nodeId, loopEnd.id],
+        loop.nodeId,
+        'list',
+      ],
+      [
+        mapRes.nodeId,
+        [mapStart.id, spliced.nodeId, mapEnd.id],
+        mapRes.nodeId,
+        'list',
+      ],
+    ] as const) {
+      const containerEl = container.querySelector<HTMLElement>(
+        `[data-node-id="${containerId}"]`,
+      )
+      const hollowPort = container.querySelector<HTMLElement>(
+        `[data-port-node-id="${hollowPortNodeId}"][data-port-side="in"][data-port-id="${hollowPortId}"]`,
+      )
+      if (!containerEl || !hollowPort) {
+        throw new Error(`expected container & hollow port for ${containerId}`)
+      }
+      await userEvent.hover(containerEl)
+      containerEl.focus()
+      await nextFrame()
+      expect(getComputedStyle(containerEl).zIndex).toBe('auto')
+
+      // Container header stays single-line within LOOP_HEADER_HEIGHT (56px) without wrapping/squeezing badges
+      const headerEl =
+        containerEl.querySelector<HTMLElement>('.flow-loop-header')
+      const badgeEl = containerEl.querySelector<HTMLElement>('.flow-loop-badge')
+      const itemBadgeEl = containerEl.querySelector<HTMLElement>(
+        '.flow-loop-header-left .flow-type-badge',
+      )
+      const addStepBtn = containerEl.querySelector<HTMLButtonElement>(
+        '.flow-loop-header .flow-tool-btn',
+      )
+      if (!headerEl || !badgeEl || !itemBadgeEl || !addStepBtn) {
+        throw new Error(`expected loop header controls for ${containerId}`)
+      }
+      expect(headerEl.offsetHeight).toBeLessThanOrEqual(56)
+      expect(getComputedStyle(badgeEl).whiteSpace).toBe('nowrap')
+      expect(badgeEl.offsetHeight).toBeLessThanOrEqual(24)
+      expect(itemBadgeEl.scrollWidth).toBeLessThanOrEqual(
+        itemBadgeEl.clientWidth + 1,
+      )
+      expect(addStepBtn.textContent?.trim()).toBe('Add step')
+      expect(getComputedStyle(addStepBtn).whiteSpace).toBe('nowrap')
+
+      // Every inner anchor/body card remains hit-testable on top of the container backdrop
+      for (const innerId of innerIds) {
+        const innerEl = container.querySelector<HTMLElement>(
+          `[data-node-id="${innerId}"]`,
+        )
+        if (!innerEl) throw new Error(`expected inner card ${innerId}`)
+        expect(
+          Number.parseInt(getComputedStyle(innerEl).zIndex || '0', 10),
+        ).toBeGreaterThan(svgZ)
+        const box = innerEl.getBoundingClientRect()
+        const hit = document.elementFromPoint(
+          box.left + box.width / 2,
+          box.top + box.height / 2,
+        )
+        expect(
+          innerEl.contains(hit),
+          `expected inner card ${innerId} visible on container hover, hit ${hit?.tagName}.${hit?.className}`,
+        ).toBe(true)
+      }
+
+      // Hollow data-input port sits strictly above SVG wires and keeps an opaque background fill
+      const portZ = Number.parseInt(
+        getComputedStyle(hollowPort).zIndex || '0',
+        10,
+      )
+      expect(portZ).toBeGreaterThan(svgZ)
+      const pBox = hollowPort.getBoundingClientRect()
+      const pHit = document.elementFromPoint(
+        pBox.left + pBox.width / 2,
+        pBox.top + pBox.height / 2,
+      )
+      expect(pHit).toBe(hollowPort)
+      await userEvent.hover(hollowPort)
+      await nextFrame()
+      expect(getComputedStyle(hollowPort).backgroundColor).not.toBe(
+        'rgba(0, 0, 0, 0)',
+      )
+    }
   })
 })

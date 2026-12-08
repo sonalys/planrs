@@ -105,6 +105,15 @@ access relations it installs.
 - **FR-SEED-023** Every shape and arrow dot on the gallery's seeded canvas
   (`FR-SEED-008`) shall be placed below the canvas toolbar's top band and
   above its bottom zoom controls so no seeded object is obscured at 100% zoom.
+- **FR-SEED-025** When seeding the gallery page (**All features**), the seed
+  shall include valid, non-conflicting shape-2 visual flow automations
+  exercising triggers, conditions, boolean logic gates, value, math, string,
+  template, and inline-object transforms, `Map List` with `Map Start` and
+  `Map End`, `For Each` with `Loop Start` and `Loop End`, and scheduled flows,
+  alongside supporting typed properties on that page (preserving all existing
+  blocks and properties), such that every seeded automation passes analysis
+  with zero problems and zero cross-automation watch/write overlaps and
+  executes cleanly.
 
 ### Checklists, tables, and views
 
@@ -232,6 +241,15 @@ stores each entry's label in the page's labels root instead of a field).
   non-empty, even-length `points` list), an ink name in every `fill` and
   `stroke`, and that every shape and arrow waypoint sits below the top toolbar
   band and above the bottom zoom controls inside the 420px canvas.
+- `FR-SEED-025` — `demoWorkspace.test.ts` decodes the gallery page's seeded
+  `map:automations` register and supporting typed properties (confirming all
+  existing blocks and properties remain intact), verifies that the seeded
+  shape-2 visual flow automations cover triggers, conditions, boolean logic
+  gates, value/math/string/template/inline-object transforms, `Map List` with
+  `Map Start` and `Map End`, `For Each` with `Loop Start` and `Loop End`, and
+  scheduled flows, analyzes every seeded automation through real WASM with
+  zero problems and zero cross-automation watch/write overlaps, and verifies
+  that they execute cleanly.
 - `FR-SEED-009`–`FR-SEED-011`, `FR-SEED-013` —
   `web/src/lib/components/page/EmptyWorkspace.test.ts` renders the empty state
   for an administrator and for a member, and the busy and failed states.

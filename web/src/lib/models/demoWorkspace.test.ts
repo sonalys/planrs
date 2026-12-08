@@ -1,29 +1,62 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import * as Y from 'yjs'
+import { writePageProperty } from '@/lib/api/pagePropertyWrites'
 import {
+  analyzeAutomation,
+  automationNextRun,
   declarePage,
+  expressionPmFromXml,
+  expressionXmlFromPm,
   initWasm,
   pagesById,
   parseSnapshot,
   projectPropertiesByName,
   propertiesById,
+  readBlocksInside,
+  runAutomation,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
+import {
+  entryLabelElement,
+  entryLabelReader,
+} from '@/lib/collab/entryLabels.svelte'
+import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
+import {
+  type AutomationHandle,
+  type AutomationReport,
+  automationLabels,
+  hasRules,
+  type PageVariable,
+  parseAutomationRuns,
+  parseAutomations,
+  variableDescription,
+  variableKey,
+} from './automations'
+import { CANVAS_INKS } from './canvas'
 import {
   addDemoContent,
   findDemoFolders,
   isWorkspaceEmpty,
   planDemoWorkspace,
 } from './demoWorkspace'
-import { CANVAS_INKS } from './canvas'
-import { linkHref, parseLinkValue } from './link'
 import { createDocumentAccessControl, documentMeta } from './documentAccess'
-import { folderKey, userId, WORKSPACE_FOLDER_KEY, type DocumentId } from './ids'
+import { compileFlowWithMap } from './flowCompile'
+import { hydrateFlowGraph } from './flowDecompile'
+import {
+  deserializeFlowGraph,
+  findLoopEndNode,
+  findLoopStartNode,
+  graphProblems,
+} from './flowGraph'
+import { computeFlowLayout } from './flowLayout'
+import { type DocumentId, folderKey, userId, WORKSPACE_FOLDER_KEY } from './ids'
 import { readIndexTree } from './indexTree'
+import { linkHref, parseLinkValue } from './link'
+import { propertyEntry } from './properties'
+import { type RulesDraft, rulesDraftFromAutomation } from './rulesDraft'
 import { tableFromBlocks } from './tableView'
 import type { AccessRelation, Snapshot } from './types'
-import * as Y from 'yjs'
-import { entryLabelElement, entryLabelReader } from '@/lib/collab/entryLabels.svelte'
 
 const OWNER = userId('0190a000-0000-7000-8000-0000000000aa')
 
@@ -228,7 +261,9 @@ describe('planDemoWorkspace', () => {
       try {
         if (part.update) copy.applyUpdate(part.update)
         expect(propertiesById(copy)).toEqual([])
-        expect(parseSnapshot(copy).properties.source).toEqual(expect.any(String))
+        expect(parseSnapshot(copy).properties.source).toEqual(
+          expect.any(String),
+        )
       } finally {
         copy.free()
       }
@@ -299,7 +334,7 @@ describe('planDemoWorkspace', () => {
 
   // FR-SEED-019 (DR-0068 5d-2): each entry's label lies in its page's
   // `text:labels` as the rich-text format, and in no field.
-  it('stores each checklist entry\'s label in its page\'s labels root, and in no field', () => {
+  it("stores each checklist entry's label in its page's labels root, and in no field", () => {
     const { documents } = plan()
     let labelled = 0
     for (const { operation, snapshot } of documents) {
@@ -851,6 +886,607 @@ describe('planDemoWorkspace links', () => {
       expect(linkHref(parseLinkValue(value?.value)?.href)).toMatch(
         /^http:\/\/localhost(:\d+)?\/#\/p\/[0-9a-f-]{36}$/,
       )
+    }
+  })
+})
+
+function assertCanonicalWasmXml(xml: string): void {
+  if (xml === '') return
+  const pm = expressionPmFromXml(xml)
+  expect(pm, `expected valid XML: ${xml}`).toHaveProperty('doc')
+  if (!('doc' in pm)) return
+  const round = expressionXmlFromPm(pm.doc)
+  expect(round, `expected canonical round-trip: ${xml}`).toHaveProperty('xml')
+  if ('xml' in round) {
+    expect(round.xml).toBe(xml)
+  }
+}
+
+function assertAllDraftXmlCanonical(draft: RulesDraft): void {
+  const walk = (actions: RulesDraft['rules'][number]['actions']): void => {
+    for (const act of actions) {
+      if (act.kind === 'for_each') {
+        assertCanonicalWasmXml(act.list)
+        walk(act.actions)
+      } else if (act.kind === 'if') {
+        assertCanonicalWasmXml(act.condition)
+        walk(act.actions)
+        if (act.elseActions) walk(act.elseActions)
+      } else if (act.kind === 'invoke') {
+        expect(act.function).toMatch(/^[A-Za-z_][A-Za-z0-9_]*$/)
+      } else {
+        assertCanonicalWasmXml(act.value)
+      }
+    }
+  }
+  for (const fn of draft.functions ?? []) walk(fn.actions)
+  for (const rule of draft.rules) {
+    assertCanonicalWasmXml(rule.on)
+    for (const cond of rule.if) assertCanonicalWasmXml(cond)
+    walk(rule.actions)
+  }
+}
+
+function galleryExpressionValuesFromDoc(
+  document: WasmCrdtDocument,
+  galleryId: DocumentId,
+  checklistId: string,
+): ExpressionValues {
+  const variables: PageVariable[] = []
+  const values: Array<ExpressionValues['values'][number]> = []
+  for (const prop of propertiesById(document)) {
+    const entry = propertyEntry(prop.value)
+    const handle: AutomationHandle = {
+      kind: 'property',
+      name: prop.name,
+      type: entry.type,
+      ...(entry.type === 'list' ? { item_type: entry.itemType } : {}),
+      source: { kind: 'property', label: prop.name },
+    }
+    const key = variableKey(handle)
+    variables.push({
+      key,
+      label: prop.name,
+      description: variableDescription(handle),
+      path: ['Properties'],
+      name: prop.name,
+      handle,
+    })
+    values.push({
+      node: 'value',
+      attrs: { doc: galleryId, property: prop.id },
+      name: prop.name,
+      path: ['Properties'],
+      type: entry.type,
+      key,
+    })
+  }
+  const checklistHandle: AutomationHandle = {
+    kind: 'list',
+    block: checklistId,
+    in_page: true,
+    fields: {
+      checked: { name: 'checked', type: 'boolean' },
+      label: { name: 'label', type: 'string' },
+    },
+    source: {
+      kind: 'checklist',
+      label: 'Local checklist',
+      block: checklistId,
+      fields: { checked: 'checked', label: 'label' },
+    },
+  }
+  const checklistKey = variableKey(checklistHandle)
+  variables.push({
+    key: checklistKey,
+    label: 'Local checklist',
+    description: variableDescription(checklistHandle),
+    path: [],
+    name: 'Checklist: Local checklist',
+    place: { block: checklistId },
+    handle: checklistHandle,
+  })
+  values.push({
+    node: 'value',
+    attrs: { doc: galleryId, block: checklistId },
+    name: 'Checklist: Local checklist',
+    path: [],
+    type: 'checklist',
+    key: checklistKey,
+  })
+  return { variables, values, columns: [] }
+}
+
+function openSeededGallery(pagesByIdOption?: boolean): {
+  document: WasmCrdtDocument
+  galleryId: DocumentId
+  checklistId: string
+  snapshot: Snapshot
+} {
+  const planned = planDemoWorkspace(
+    {
+      owner: { id: OWNER, username: 'admin' },
+      pageContentType: 'page',
+      pageShape: { checklist: 'array', scratch: 'string' },
+      ...(pagesByIdOption === undefined ? {} : { pagesById: pagesByIdOption }),
+    },
+    FOLDERS,
+  )
+  for (const operation of planned.operations) {
+    if (typeof operation.properties.folder !== 'string') continue
+    const document = new WasmCrdtDocument()
+    if (operation.update) document.applyUpdate(operation.update)
+    if (pagesByIdOption !== false) declarePage(document, operation.id)
+    const title =
+      pagesByIdOption === false
+        ? (parseSnapshot(document).properties.title as string)
+        : (projectPropertiesByName(document).title as string)
+    if (title === '🧪 All features') {
+      const snapshot = parseSnapshot(document)
+      const checklist = (
+        (snapshot.blocks ?? []) as unknown as Array<{
+          id: string
+          type: string
+        }>
+      ).find((block) => block.type === 'checklist')
+      if (!checklist) {
+        document.free()
+        throw new Error('missing local checklist on All features')
+      }
+      return {
+        document,
+        galleryId: operation.id,
+        checklistId: checklist.id,
+        snapshot,
+      }
+    }
+    document.free()
+  }
+  throw new Error('missing seeded All features page')
+}
+
+describe('FR-SEED-025 gallery automations', () => {
+  beforeAll(() => initWasm())
+
+  // FR-SEED-025, FR-SEED-022: complementary typed properties exist in both
+  // default (pagesById: true) and pagesById: false modes; shape-2 visual flow
+  // automations serialize, deserialize, layout cleanly, and have 0 graphProblems.
+  it('seeds complementary properties and 3 valid shape-2 visual flow automations on All features', () => {
+    // 1. Legacy pagesById: false mode writes all complementary properties cleanly by name.
+    const byName = openSeededGallery(false)
+    try {
+      const props = byName.snapshot.properties as StoredProperties
+      expect(props.Status).toEqual({ type: 'string', value: 'Showcase' })
+      expect(props.Score).toEqual({ type: 'integer', value: 85 })
+      expect(props.Multiplier).toEqual({ type: 'float', value: 1.5 })
+      expect(props.Approved).toEqual({ type: 'boolean', value: true })
+      expect(props.Summary).toEqual({ type: 'string', value: '' })
+      expect(props['Normalized tags']).toEqual({
+        type: 'list',
+        item_type: 'string',
+        value: [],
+      })
+      expect(props.Location).toEqual({
+        type: 'coordinates',
+        value: { lat: 52.37, lng: 4.9 },
+      })
+      expect(props.Meta).toEqual({ type: 'dict', value: {} })
+      expect(parseAutomations(byName.document.automations())).toEqual([])
+    } finally {
+      byName.document.free()
+    }
+
+    // 2. Both default (`pagesById` omitted -> `true`) and explicit `pagesById: true`
+    // seed all 3 shape-2 visual flow automations with actual DR-0068 property IDs.
+    for (const mode of [undefined, true] as const) {
+      const { document, galleryId, checklistId } = openSeededGallery(mode)
+      try {
+        const projected = projectPropertiesByName(document) as StoredProperties
+        expect(projected.Status).toEqual({ type: 'string', value: 'Showcase' })
+        expect(projected.Score).toEqual({ type: 'integer', value: 85 })
+        expect(projected.Multiplier).toEqual({ type: 'float', value: 1.5 })
+        expect(projected.Approved).toEqual({ type: 'boolean', value: true })
+        expect(projected.Summary).toEqual({ type: 'string', value: '' })
+        expect(projected['Normalized tags']).toEqual({
+          type: 'list',
+          item_type: 'string',
+          value: [],
+        })
+        expect(projected.Location).toEqual({
+          type: 'coordinates',
+          value: { lat: 52.37, lng: 4.9 },
+        })
+        expect(projected.Meta).toEqual({ type: 'dict', value: {} })
+
+        const values = galleryExpressionValuesFromDoc(
+          document,
+          galleryId,
+          checklistId,
+        )
+        const seeded = parseAutomations(document.automations())
+        expect(seeded).toHaveLength(3)
+
+        const byAutoName = new Map(
+          seeded.map(([id, automation]) => [
+            automation.name,
+            { id, automation },
+          ]),
+        )
+        expect([...byAutoName.keys()].toSorted()).toEqual([
+          'All features · Checklist For Each Loop',
+          'All features · Conditions, Gates & Transforms',
+          'All features · Map List & List Transforms',
+        ])
+
+        for (const [id, automation] of seeded) {
+          expect(hasRules(automation), automation.name).toBe(true)
+          const draft = rulesDraftFromAutomation(id, automation)
+          assertAllDraftXmlCanonical(draft)
+          expect(draft.flow, automation.name).toBeDefined()
+          expect(draft.flow?.v).toBe(1)
+          expect(draft.flow?.mode).toBe('rules')
+          if (!draft.flow) continue
+
+          const deserialized = deserializeFlowGraph(
+            draft.flow,
+            draft.id,
+            draft.name,
+            draft.enabled,
+            [],
+            values,
+          )
+          const hydrated = hydrateFlowGraph(draft, values)
+          expect(hydrated.nodes).toEqual(deserialized.nodes)
+          expect(hydrated.edges).toEqual(deserialized.edges)
+          expect(graphProblems(deserialized, values), automation.name).toEqual(
+            [],
+          )
+          expect(graphProblems(deserialized), automation.name).toEqual([])
+          expect(compileFlowWithMap(hydrated, values).draft.rules).toEqual(
+            draft.rules,
+          )
+
+          // Verify tidyFlowLayout produced non-overlapping top-level cards.
+          const layout = computeFlowLayout(hydrated, values)
+          const topRects = Object.values(hydrated.nodes)
+            .filter((node) => !node.parentLoopId)
+            .map((node) => layout.nodes[node.id])
+          for (let i = 0; i < topRects.length; i += 1) {
+            for (let j = i + 1; j < topRects.length; j += 1) {
+              const a = topRects[i]
+              const b = topRects[j]
+              const overlaps =
+                a.x < b.x + b.width &&
+                a.x + a.width > b.x &&
+                a.y < b.y + b.height &&
+                a.y + a.height > b.y
+              expect(
+                overlaps,
+                `${automation.name}: cards ${i} and ${j} overlap`,
+              ).toBe(false)
+            }
+          }
+        }
+
+        // Automation 1: trigger, conditions, AND gate, math (mul + round), template, compose object, 2 Set actions.
+        const auto1 = byAutoName.get(
+          'All features · Conditions, Gates & Transforms',
+        )
+        expect(auto1).toBeDefined()
+        if (auto1) {
+          const g1 = hydrateFlowGraph(
+            rulesDraftFromAutomation(auto1.id, auto1.automation),
+            values,
+          )
+          const nodes1 = Object.values(g1.nodes)
+          expect(nodes1.filter((n) => n.kind === 'condition')).toHaveLength(2)
+          expect(
+            nodes1.some((n) => n.kind === 'logic_gate' && n.op === 'and'),
+          ).toBe(true)
+          expect(
+            nodes1.some(
+              (n) =>
+                n.kind === 'transform' &&
+                n.config.kind === 'math' &&
+                n.config.op === 'mul',
+            ),
+          ).toBe(true)
+          expect(
+            nodes1.some(
+              (n) =>
+                n.kind === 'transform' &&
+                n.config.kind === 'math' &&
+                n.config.op === 'round',
+            ),
+          ).toBe(true)
+          expect(
+            nodes1.some(
+              (n) => n.kind === 'value_source' && n.value?.kind === 'template',
+            ),
+          ).toBe(true)
+          expect(
+            nodes1.some(
+              (n) =>
+                n.kind === 'transform' &&
+                n.config.kind === 'object_transform' &&
+                n.config.mode === 'object',
+            ),
+          ).toBe(true)
+          expect(nodes1.filter((n) => n.kind === 'set')).toHaveLength(2)
+        }
+
+        // Automation 2: scheduled trigger (0 9 * * *, Europe/Berlin), Map List + Map Start/End + Uppercase -> Set Normalized tags.
+        const auto2 = byAutoName.get(
+          'All features · Map List & List Transforms',
+        )
+        expect(auto2).toBeDefined()
+        if (auto2) {
+          const g2 = hydrateFlowGraph(
+            rulesDraftFromAutomation(auto2.id, auto2.automation),
+            values,
+          )
+          const mapNode = Object.values(g2.nodes).find(
+            (n) => n.kind === 'map_list',
+          )
+          expect(mapNode).toBeDefined()
+          if (mapNode?.kind === 'map_list') {
+            const mapStart = findLoopStartNode(g2, mapNode.id)
+            const mapEnd = findLoopEndNode(g2, mapNode.id)
+            expect(mapStart).toBeDefined()
+            expect(mapEnd).toBeDefined()
+            expect(mapNode.bodyNodeIds).not.toContain(mapStart?.id)
+            expect(mapNode.bodyNodeIds).not.toContain(mapEnd?.id)
+            expect(
+              mapNode.bodyNodeIds.some((bid) => {
+                const bn = g2.nodes[bid]
+                return (
+                  bn?.kind === 'transform' &&
+                  bn.config.kind === 'string_op' &&
+                  bn.config.op === 'upper'
+                )
+              }),
+            ).toBe(true)
+          }
+          const nextRun = JSON.parse(
+            automationNextRun(
+              JSON.stringify(auto2.automation),
+              undefined,
+              undefined,
+              Date.UTC(2026, 11, 8, 7, 0, 0),
+            ),
+          ) as { next?: number | null; error?: string | null }
+          expect(nextRun.error ?? null).toBeNull()
+          expect(nextRun.next).toBe(Date.UTC(2026, 11, 8, 8, 0, 0))
+        }
+
+        // Automation 3: #Status changed -> #Status == "Complete" -> For Each over local checklist + Loop Start/End -> item.checked = true.
+        const auto3 = byAutoName.get('All features · Checklist For Each Loop')
+        expect(auto3).toBeDefined()
+        if (auto3) {
+          const g3 = hydrateFlowGraph(
+            rulesDraftFromAutomation(auto3.id, auto3.automation),
+            values,
+          )
+          const forEach = Object.values(g3.nodes).find(
+            (n) => n.kind === 'for_each',
+          )
+          expect(forEach).toBeDefined()
+          if (forEach?.kind === 'for_each') {
+            const loopStart = findLoopStartNode(g3, forEach.id)
+            const loopEnd = findLoopEndNode(g3, forEach.id)
+            expect(loopStart).toBeDefined()
+            expect(loopEnd).toBeDefined()
+            expect(forEach.bodyNodeIds).not.toContain(loopStart?.id)
+            expect(forEach.bodyNodeIds).not.toContain(loopEnd?.id)
+            expect(
+              forEach.bodyNodeIds.some((bid) => g3.nodes[bid]?.kind === 'set'),
+            ).toBe(true)
+          }
+        }
+      } finally {
+        document.free()
+      }
+    }
+  })
+
+  // FR-SEED-025, FR-AUTO-064: every seeded automation passes real WASM
+  // analyzeAutomation with 0 problems/warnings and 0 cross-automation overlaps.
+  it('passes real WASM analyzeAutomation and FR-AUTO-064 conflict checks with zero problems', () => {
+    const { document, galleryId } = openSeededGallery()
+    try {
+      const seeded = parseAutomations(document.automations())
+      expect(seeded).toHaveLength(3)
+
+      const watchedKeys = new Set<string>()
+      const writtenKeys = new Set<string>()
+      const locKey = (loc: {
+        document?: string
+        block?: string
+        list?: string
+        property: string
+      }) =>
+        `${loc.document ?? ''}|${loc.block ?? ''}|${loc.list ?? ''}|${loc.property}`
+
+      for (const [id, automation] of seeded) {
+        const handles = JSON.parse(
+          document.automationHandles(
+            JSON.stringify(automation),
+            galleryId,
+            galleryId,
+          ),
+        ) as Record<string, AutomationHandle>
+        const labels = automationLabels(handles)
+        const report = JSON.parse(
+          analyzeAutomation(
+            JSON.stringify(automation),
+            galleryId,
+            JSON.stringify(handles),
+            JSON.stringify(labels),
+            '[]',
+          ),
+        ) as AutomationReport
+        expect(report.unread, automation.name).toBeUndefined()
+        expect(report.problems, automation.name).toEqual([])
+        expect(report.analysis, automation.name).not.toBeNull()
+
+        const conflicts = JSON.parse(
+          document.automationConflicts(id, JSON.stringify(automation)),
+        ) as unknown[]
+        expect(conflicts, automation.name).toEqual([])
+
+        for (const loc of report.analysis?.watches ?? []) {
+          watchedKeys.add(locKey(loc))
+        }
+        for (const loc of report.analysis?.writes ?? []) {
+          writtenKeys.add(locKey(loc))
+        }
+      }
+
+      // Zero watch/write overlap across the entire set of seeded automations.
+      for (const key of watchedKeys) {
+        expect(writtenKeys.has(key), `watch/write overlap on ${key}`).toBe(
+          false,
+        )
+      }
+    } finally {
+      document.free()
+    }
+  })
+
+  // FR-SEED-025: real end-to-end CRDT execution of all 3 seeded automations.
+  it('executes all 3 seeded gallery automations end-to-end in WasmCrdtDocument', () => {
+    const { document, galleryId, checklistId } = openSeededGallery()
+    try {
+      document.takeAutomationRuns()
+      document.takeLocalChanges()
+
+      // 1. Automation 1 (`#Score` changed -> `#Score >= 80 && #Approved` -> Summary & Meta)
+      writePageProperty(document, galleryId, 'Score', {
+        type: 'integer',
+        value: 50,
+      })
+      expect(projectPropertiesByName(document).Summary).toEqual({
+        type: 'string',
+        value: '',
+      })
+      expect(projectPropertiesByName(document).Meta).toEqual({
+        type: 'dict',
+        value: {},
+      })
+
+      document.takeAutomationRuns()
+      writePageProperty(document, galleryId, 'Score', {
+        type: 'integer',
+        value: 90,
+      })
+      const scoreRuns = parseAutomationRuns(document.takeAutomationRuns())
+      expect(
+        scoreRuns.some(
+          (run) =>
+            run.name === 'All features · Conditions, Gates & Transforms' &&
+            run.result === 'rules',
+        ),
+      ).toBe(true)
+      expect(projectPropertiesByName(document).Summary).toEqual({
+        type: 'string',
+        value: 'Score 135',
+      })
+      expect(projectPropertiesByName(document).Meta).toEqual({
+        type: 'dict',
+        value: { approved: true, score: 135 },
+      })
+
+      // 2. Automation 2 (Scheduled `Map List` over `#Tags` -> Uppercase -> `#Normalized tags`)
+      const auto2Entry = parseAutomations(document.automations()).find(
+        ([, auto]) => auto.name === 'All features · Map List & List Transforms',
+      )
+      expect(auto2Entry).toBeDefined()
+      if (auto2Entry) {
+        const [, auto2] = auto2Entry
+        const handles = JSON.parse(
+          document.automationHandles(
+            JSON.stringify(auto2),
+            galleryId,
+            galleryId,
+          ),
+        ) as Record<string, AutomationHandle>
+        const labels = automationLabels(handles)
+        const projected = projectPropertiesByName(document)
+        const stored = [
+          { property: 'Tags', value: projected.Tags ?? null },
+          {
+            property: 'Normalized tags',
+            value: projected['Normalized tags'] ?? null,
+          },
+        ]
+        const result = JSON.parse(
+          runAutomation(
+            JSON.stringify(auto2),
+            JSON.stringify(stored),
+            '{}',
+            '{}',
+            JSON.stringify({ kind: 'schedule' }),
+            Date.UTC(2026, 11, 8, 8, 0, 0),
+            galleryId,
+            JSON.stringify(handles),
+            JSON.stringify(labels),
+          ),
+        ) as {
+          outcome: string
+          writes?: Array<{ property: string; value: unknown }>
+        }
+        expect(result.outcome).toBe('rules')
+        expect(result.writes).toEqual([
+          {
+            property: 'Normalized tags',
+            value: {
+              type: 'list',
+              item_type: 'string',
+              value: ['VIEWS', 'TAGS', 'TABLES', 'CHECKLISTS', 'READ-ONLY'],
+            },
+          },
+        ])
+        document.applyAutomationWrites(JSON.stringify(result.writes))
+        expect(projectPropertiesByName(document)['Normalized tags']).toEqual({
+          type: 'list',
+          item_type: 'string',
+          value: ['VIEWS', 'TAGS', 'TABLES', 'CHECKLISTS', 'READ-ONLY'],
+        })
+      }
+
+      // 3. Automation 3 (`#Status` changed -> `#Status == "Complete"` -> For Each local checklist -> checked = true)
+      const beforeEntries = readBlocksInside(document, checklistId)
+      expect(beforeEntries).toHaveLength(3)
+      expect(beforeEntries.every((entry) => entry.checked === false)).toBe(true)
+
+      writePageProperty(document, galleryId, 'Status', {
+        type: 'string',
+        value: 'In review',
+      })
+      expect(
+        readBlocksInside(document, checklistId).every(
+          (entry) => entry.checked === false,
+        ),
+      ).toBe(true)
+
+      document.takeAutomationRuns()
+      writePageProperty(document, galleryId, 'Status', {
+        type: 'string',
+        value: 'Complete',
+      })
+      const statusRuns = parseAutomationRuns(document.takeAutomationRuns())
+      expect(
+        statusRuns.some(
+          (run) =>
+            run.name === 'All features · Checklist For Each Loop' &&
+            run.result === 'rules',
+        ),
+      ).toBe(true)
+      const afterEntries = readBlocksInside(document, checklistId)
+      expect(afterEntries).toHaveLength(3)
+      expect(afterEntries.every((entry) => entry.checked === true)).toBe(true)
+    } finally {
+      document.free()
     }
   })
 })

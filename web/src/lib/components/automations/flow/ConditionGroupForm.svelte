@@ -12,12 +12,13 @@
   import { type ExpressionValues, valueNames } from '@/lib/components/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/forms/Select.svelte'
-  import { type DslType, typeLabel } from '@/lib/models/automations'
+  import type { DslType } from '@/lib/models/automations'
   import { compileSlotToXml } from '@/lib/models/flowCompile'
   import {
     type ConditionGroup,
     type ConditionOperator,
     type ConditionRow,
+    compactTypeLabel,
     createEmptyConditionRow,
     type DataPill,
     type FlowGraph,
@@ -221,7 +222,7 @@
                 { value: '', label: 'Choose a field' },
                 ...rowFields.map((f) => ({
                   value: f.kind === 'column' ? `col:${f.id}` : `fld:${f.id}`,
-                  label: `${exprContext.item || 'row'}.${f.kind === 'column' ? `#${f.name}` : f.name} (${typeLabel(f.type)})`,
+                  label: `${exprContext.item || 'row'}.${f.kind === 'column' ? `#${f.name}` : f.name} (${compactTypeLabel(f.type)})`,
                 })),
               ]}
               onchange={(v) => {

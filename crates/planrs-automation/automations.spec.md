@@ -1791,11 +1791,9 @@ then they stand as written.
   (also reachable via each data slot's `Connect` button in the inspector) that
   lists page values before clock values, omits `today`/`now` on writable
   target/list ports and on non-date `Set Value`/`Add to List` value ports,
-  offers inline `Value` block creation (constant, object/checklist entry,
-  template, or Clear `()` matching the port's expected type) on non-target
-  data input ports across comparisons, assignments, and transforms, marks
-  type-incompatible values `aria-disabled="true"` with an explanation, and
-  spawns and wires a `Value` block on selection; `Set Value` and `Add to List`
+  offers only type-compatible existing values and type-compatible inline block
+  creation options (`FR-AUTO-251`), and spawns and wires the chosen block on
+  selection; `Set Value` and `Add to List`
   receive both their target/list and value/item strictly via left input ports
   (with writable target wires disallowing transform splicing); pulling a wire
   from any other output or input port and releasing it in empty canvas space
@@ -1952,8 +1950,11 @@ then they stand as written.
   `equals true`, `equals false`) on condition cards and pickers.
 - **FR-AUTO-245** When rendering ports and wires on the visual flow canvas, the
   system shall render every flow-control port circle filled, every data input
-  port circle unfilled (hollow), every data output port circle filled in its
-  data-type accent, and every connecting wire with a subtle progress-bar-style
+  port circle unfilled (hollow with an opaque interior rendered above incoming
+  wires across all cards and loop containers via a single shared port component
+  so wire strokes never leak inside hollow rings), every data output port circle
+  filled in its data-type accent, and every connecting wire with a subtle
+  progress-bar-style
   luminosity gradient moving continuously along the wire from source toward its
   arrowhead to indicate flow direction, with a keyboard-accessible canvas
   control to pause or resume wire motion and falling back to a static
@@ -1966,11 +1967,20 @@ then they stand as written.
   projection), and the compose transform block (supporting object, list, and
   object-update outputs) shall maintain a persistent topmost drop-in input port
   that creates a newly linked, inline-nameable input port below it whenever any
-  data output is connected while leaving the topmost input port unchanged.
+  data output is connected while leaving the topmost input port unchanged, and
+  removes any such input port whose field/item has no inline value or source
+  fallback when its wire is unplugged or its upstream block is deleted.
 - **FR-AUTO-247** When tidying a visual flow graph into columns and rows, the
-  system shall place each trigger first on the row where it is used and group
-  rows per logical branch so inputs exclusive to a branch appear before inputs
-  shared with later branches, followed by the next logical branch.
+  system shall keep every trigger in the leftmost column on its own row
+  shared only with its connected control-flow counterpart(s) (conditions,
+  logic gates, actions, or loop actions along its branch), reserving that row
+  exclusively so no other trigger, unrelated branch, or pure
+  data/value/transform node occupies any column on a trigger's row (even in an
+  empty intermediate column between a trigger and its downstream action,
+  placing data pipelines on rows below while pulling pure data inputs to the
+  column immediately before their first use), and group rows per logical branch
+  so inputs exclusive to a branch appear before inputs shared with later
+  branches, followed by the next logical branch.
 - **FR-AUTO-248** (DR-0079) When no cross-rule watch/write overlap,
   cross-automation conflict (`FR-AUTO-064`), helper-function recursion
   (`FR-AUTO-241`), or flow-graph cycle is created, the system shall allow a
@@ -1998,8 +2008,94 @@ then they stand as written.
   accessible names and tooltips; keep inspector panels concise by using the
   shared select control with its chevron indicator (including single pickers
   for 6+ mode choices) and omitting redundant canvas-wiring lists and filler
-  prose; and upon a successful Save, change the Save button to a green `Saved` confirmation state for 2 seconds (surviving post-save CRDT
-  snapshot refreshes without resetting prematurely) before reverting to idle.
+  prose; label the primary save button concisely as `Save`; and upon Save,
+  smoothly transition the Save button's background, border, text color, and
+  width over `1s` (respecting `prefers-reduced-motion`) to a green `Saved`
+  state on success (holding long enough to remain visible and surviving
+  post-save CRDT snapshot refreshes without resetting prematurely) or a red
+  `Fix N issues` state when validation blocks Save, before smoothly
+  transitioning back to idle.
+- **FR-AUTO-251** When a member opens `Connect a value` for a data input port
+  on the flow canvas (by dragging a wire into empty canvas space, clicking the
+  port, or clicking `Connect` in the inspector), the system shall filter
+  existing value recommendations strictly to values whose type fits that port
+  (structurally matching any typed record shape, including built-in `place`
+  (`coordinates`) shapes `{ lat, lng }` and dictionaries, and objects or lists
+  of objects for `Update Object` and `Unpack Fields` source ports) and offer
+  only inline block creation options whose output fits that port — dynamically
+  seeding a structured object block from the port's expected record shape
+  (including `{ lat, lng }` for `place`, checklist entries, or any plugin or
+  nested record schema, with matching typed inline inputs, wireable
+  `field:<key>` ports, and an unlockable `Customize fields` option), an
+  unlocked custom object block for open/dictionary/object-source ports (and
+  when switching a `Value` block to `Object` mode) modeled like the property
+  dictionary editor with add/rename/remove identifier-validated fields,
+  per-field type selection (`string`, `int`, `float`, `bool`, `date`, `user`,
+  and nested `object`), matching typed inputs, and wireable `field:<key>`
+  ports, a `Compose List` block for eligible list ports, and the matching typed
+  constant or template block for primitive ports (`string`, `int`, `float`,
+  `bool`, `date`, `user`), never falling back to a `string` constant for
+  non-string types; and when recommending wire-splice or wire-drop transforms
+  from a list output, the system shall offer `Object Transform` / `Unpack
+  Fields` / `Update Object` only when the source or downstream list type accepts
+  object/record items (never recommending an object transform for a primitive
+  list like `[]string`, and never seeding phantom hardcoded fields such as
+  `label`), while immediately surfacing wired data-edge type mismatches as live
+  diagnostics even when an upstream block is partially unfilled and listing
+  remaining draft items inside the open `Rhai & Diagnostics` drawer.
+- **FR-AUTO-252** When rendering visual flow cards, edge tooltips, wire-splice
+  palettes, `Connect a value` popovers, and inspector controls, the system
+  shall use concise technical type nomenclature (`string`, `int`, `float`,
+  `bool`, `date`, `duration`, `user`, `url`, `page`, `place`, `color`, `dict`,
+  `object`, `entry`, `checklist`, `[]<item>`, `any`, `null`) rather than
+  verbose English prose (`whole number`, `Decimal number`, `Yes / No`, `text`,
+  `anything`, `dictionary`, `colour`), omit redundant output-type chips from
+  multi-port card headers whose right-hand output ports already show their
+  types (retaining compact type badges only on compact single-row `Value` cards
+  and schedule triggers), display only the target name (never redundant/clipped
+  upstream transform summaries like `= Map → { … }`) on wired `Set Value` and
+  `Add to List` cards, maintain clear spacing between header type chips and `#`
+  reference chips, display compact type labels (`place`, `entry`, `checklist`,
+  `object`, `[]object`) in every remaining type chip and port label while
+  preserving full type schemas (using the same concise type names) in tooltips
+  and accessible names, and avoid mid-character clipping or script-side string
+  slicing so overflowing single-line labels truncate cleanly with an ellipsis.
+- **FR-AUTO-253** When rendering or editing a `For Each` loop container on the
+  visual flow canvas, the system shall display anchored, non-deletable
+  `Loop Start` (on the left: a `Run` boolean flow output, an `item` output,
+  and dynamically typed per-field or per-column outputs derived from the wired
+  list's item schema without hardcoded shapes) and `Loop End` (on the right: a
+  `Done` boolean flow input) nodes inside the container so authors connect
+  execution flow (`Loop Start` → inner actions → `Loop End`) and item fields
+  directly on the canvas; when opening or hydrating a legacy `For Each`
+  container that lacks start or end nodes, the system shall synthesize both
+  anchored nodes and wire the inner action chain between them.
+- **FR-AUTO-254** When authoring list transformations on the visual flow
+  canvas, the system shall provide a first-class `Map List` transform
+  container (`map_list`) with an outer `List` (`[]any`) input and a
+  dynamically typed outer `Result` (`[]T`) output containing anchored,
+  non-deletable `Map Start` (providing the current item and dynamically typed
+  per-field or per-column outputs derived from the wired list's item schema)
+  and `Map End` (providing an `Output` data input) nodes, supporting pure
+  values and transforms wired between `Map Start` and `Map End` (including an
+  initial direct `Map Start` → `Map End` identity wire and `+` wire splicing),
+  compiling to canonical `<list>.map(|<item>| <body>)` (`FR-AUTO-072`), and
+  persisting in `StoredFlowGraph` as a top-level loop container while
+  rejecting nested loop or map containers.
+- **FR-AUTO-255** When validation problems exist on the visual flow canvas,
+  the system shall show each problem in context on the offending node or port
+  and inside that node's inspector, keep a single deduplicated list inside
+  the `Rhai & Diagnostics` drawer, and render no separate save-blocking
+  banner repeating the issues; when a member activates `Fix N issues` on the
+  Save control, the system shall focus and select the first affected node
+  (or open `Rhai & Diagnostics` when no node owns the issue).
+- **FR-AUTO-256** When navigating or editing the visual flow canvas, the
+  system shall align viewport navigation and controls with the workspace
+  `Canvas` block (pan and zoom gestures, floating zoom and fit controls, and
+  consistent interaction polish) and provide Undo and Redo history for flow
+  graph edits via toolbar controls and keyboard shortcuts (`Ctrl/Cmd+Z`,
+  `Ctrl/Cmd+Shift+Z`, `Ctrl+Y`) without intercepting Undo or Redo while
+  focus is inside text inputs or editable fields.
 
 ### Plugins (DR-0073, proof of concept)
 
@@ -2706,9 +2802,9 @@ by their installation's alias.
   Follow/Stop following, and cleanup);
   `web/src/lib/components/automations/flow/AutomationFlowEditor.usability.test.ts`
   (56 end-to-end real-DOM + real-WASM adversarial usability scenarios
-  covering type-mismatch guardrails, wire-first `Connect a value` marking
-  incompatible choices `aria-disabled="true"` and omitting `Available Data` and
-  `If / Else` authoring on `Set Value` / `Add to List`, target-switch literal
+  covering type-mismatch guardrails, wire-first `Connect a value` strictly
+  filtering recommendations to compatible values and omitting `Available Data`
+  and `If / Else` authoring on `Set Value` / `Add to List`, target-switch literal
   reconciliation, `FR-AUTO-162`–`168` out-of-scope change functions,
   `FR-AUTO-169` read-only `removed()` loops, nested `For-Each` and in-loop
   Plugin Call refusals, `FR-AUTO-198` cross-rule target collisions,
@@ -2789,8 +2885,11 @@ by their installation's alias.
   and inline field-name editing on Compose cards), `web/src/lib/models/flowGraph.test.ts`
   (explicit condition operator labels, per-field Transform output ports,
   persistent topmost Compose drop-in port creating linked fields below, and
-  branch-grouped exclusive-then-shared Tidy row ordering with triggers first on
-  their line), and `web/src/lib/models/flowRoundTrip.test.ts` (real WASM
+  branch-grouped exclusive-then-shared Tidy row ordering with each trigger in
+  column 0 sharing its row only with its connected control-flow counterpart(s)
+  and keeping every column on a trigger's row clear of other triggers,
+  unrelated branches, and data/value/transform nodes across single- and
+  multi-trigger graphs), and `web/src/lib/models/flowRoundTrip.test.ts` (real WASM
   typechecking and compilation of multi-field Transform outputs and Compose
   Object / List blocks).
 - `FR-AUTO-248` (DR-0079) — Rust unit and CRDT execution tests in
@@ -2812,11 +2911,65 @@ by their installation's alias.
   a `rules` draft for the visual flow editor regardless of build mode, while
   existing legacy shape-1 automations open in `draft`).
 - `FR-AUTO-250` — `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
-  (Save button turns green with `Saved`, survives snapshot refresh without
-  premature reset, and reverts to idle after 2 seconds; inline `.flow-ref-chip`
-  reference rendering for `#` tokens and compact `checklist` badges on cards;
-  simplified inspector panels omit `Outgoing Wires` clutter and use the shared
-  `Select` control with `.select-chevron`).
+  (single persistent Save `<button>` smoothly transitioning background, border,
+  text color, and width over `1s` respecting `prefers-reduced-motion`, turning
+  green with `Saved`, surviving snapshot refresh without premature reset, and
+  reverting to idle; inline `.flow-ref-chip` reference rendering for `#` tokens
+  and compact `checklist` badges on cards; simplified inspector panels omit
+  `Outgoing Wires` clutter and use the shared `Select` control with
+  `.select-chevron`).
+- `FR-AUTO-251`, `FR-AUTO-252` — `web/src/lib/models/flowGraph.test.ts`
+  (`isTypeCompatible` accepting `{ lat, lng }` records and dictionaries for
+  `coordinates`/`place` while rejecting wrong shapes, `compatibleDataPillsForPort`
+  and `valueCreateOptionsForPort` strictly filtering recommendations and
+  creation options for `place`, `record`, `dict`, `list`, `object_transform`
+  source, primitive types, and non-literal types without falling back to
+  `string`, and `flowTypeLabel` / `compactTypeLabel` rendering concise
+  technical type names (`string`, `int`, `float`, `bool`, `date`, `user`,
+  `url`, `page`, `place`, `color`, `dict`, `object`, `entry`, `checklist`,
+  `[]<item>`, `any`, `null`));
+  `web/src/lib/models/flowRoundTrip.test.ts` (real WASM check passing for a
+  spawned `{ lat, lng }` Place block wired into a `weather.current(at: place)`
+  Plugin Query); `web/src/lib/components/automations/flow/FlowCanvas.test.ts`
+  and `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
+  (dragging from `at place` and primitive ports recommends only compatible
+  values and creates a `{ lat, lng }` Place block with `lat`/`lng` ports and
+  decimal inputs, multi-port Transform / Plugin Query / Record cards omit
+  redundant header type chips, and popovers/palettes use compact type chips
+  without verbose clipped `{ code: … }` labels); and
+  `web/src/lib/components/automations/flow/AutomationFlowEditor.usability.test.ts`
+  (type-filtered `Connect a value` scenarios excluding incompatible pills).
+- `FR-AUTO-253`, `FR-AUTO-254` — Rust unit tests in
+  `crates/planrs-automation/src/lib.rs`
+  (`rules_flow_graph_accepts_map_list_and_rejects_nested_loop_containers`,
+  validating `StoredFlowGraph` persistence and JSON round-trip for top-level
+  `map_list` containers with `loop_start`, transform, and `loop_end` child
+  nodes referencing `parentLoopId`, and rejecting nested `for_each`/`map_list`
+  containers and non-loop `parentLoopId` references in
+  `crates/planrs-automation/src/model.rs` `validate_flow` and
+  `web/src/lib/models/rulesDraft.ts` `sanitizeFlowGraph`); frontend graph and
+  WASM round-trip tests in `web/src/lib/models/flowGraph.test.ts` and
+  `web/src/lib/models/flowRoundTrip.test.ts` (anchored non-deletable
+  `Loop Start`/`Loop End` creation, legacy `For Each` hydration synthesis and
+  execution chain wiring, dynamic item field/column outputs derived from the
+  wired list schema without hardcoded shapes, `Map List` identity wire and `+`
+  wire splicing, dynamic `Result` typing, canonical `.map(|<item>| <body>)`
+  compilation, and real WASM analysis round-trip); and UI tests in
+  `web/src/lib/components/automations/flow/FlowCanvas.test.ts` and
+  `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`.
+- `FR-AUTO-255` — `web/src/lib/models/flowGraph.test.ts` (deduplicated
+  `graphProblems` per `(nodeId, message)`) and
+  `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
+  (no redundant save-blocking banner, contextual errors on offending nodes/ports
+  and their inspector, single deduplicated list in `Rhai & Diagnostics`, and
+  activating `Fix N issues` focusing/selecting the first affected node or
+  opening `Rhai & Diagnostics` when unanchored).
+- `FR-AUTO-256` —
+  `web/src/lib/components/automations/flow/FlowCanvas.test.ts` and
+  `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
+  (workspace-`Canvas`-aligned pan/zoom gestures and floating zoom/fit controls;
+  Undo/Redo toolbar controls and `Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`, `Ctrl+Y`
+  history over graph edits with drag-move coalescing and input-focus guards).
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration

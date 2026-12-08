@@ -17,7 +17,7 @@
   import { type ExpressionValues, valueNames } from '@/lib/components/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/forms/Select.svelte'
-  import { type DslType, typeLabel } from '@/lib/models/automations'
+  import type { DslType } from '@/lib/models/automations'
   import { compileSlotToXml } from '@/lib/models/flowCompile'
   import {
     type ConditionNode,
@@ -34,6 +34,7 @@
     type FlowGraph,
     type FlowNode,
     fieldTypeOnListOrRecord,
+    flowTypeLabel,
     incomingDataEdge,
     isTypeCompatible,
     operatorSpec,
@@ -247,7 +248,7 @@
       <div class="flow-inspector-section-head">
         <span class="flow-field-label">Input</span>
         {#if !leftWired && leftType.type !== 'any'}
-          <span class="flow-type-badge" title={typeLabel(leftType)}>{compactTypeLabel(leftType)}</span>
+          <span class="flow-type-badge" title={flowTypeLabel(leftType)}>{compactTypeLabel(leftType)}</span>
         {/if}
       </div>
 
@@ -260,7 +261,7 @@
           >
             <FlowRefText text={leftWired.label} />
             {#if leftType.type !== 'any'}
-              <span class="flow-type-badge" title={typeLabel(leftType)}>
+              <span class="flow-type-badge" title={flowTypeLabel(leftType)}>
                 {compactTypeLabel(leftType)}
               </span>
             {/if}
@@ -386,7 +387,7 @@
             >
               <FlowRefText text={rightWired.label} />
               {#if rightWired.type.type !== 'any'}
-                <span class="flow-type-badge" title={typeLabel(rightWired.type)}>
+                <span class="flow-type-badge" title={flowTypeLabel(rightWired.type)}>
                   {compactTypeLabel(rightWired.type)}
                 </span>
               {/if}
@@ -408,7 +409,7 @@
         <div class="flow-field">
           <div class="flow-inspector-section-head">
             <span class="flow-field-label">Compare to</span>
-            <span class="flow-type-badge" title={typeLabel(rightExpected)}>
+            <span class="flow-type-badge" title={flowTypeLabel(rightExpected)}>
               {compactTypeLabel(rightExpected)}
             </span>
           </div>
