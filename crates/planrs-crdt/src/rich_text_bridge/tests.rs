@@ -21,7 +21,7 @@ use super::{Unit, WriteError, read, write_edits, write_plain, write_tree};
 
 /// The frozen fixtures of the format, version 1.
 fn fixtures() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/rich-text/v1")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rich-text/v1")
 }
 
 /// A JSON value as Yrs holds it, written as the JSON spells it: an

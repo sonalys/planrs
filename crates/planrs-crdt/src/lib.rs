@@ -6,8 +6,8 @@ use std::sync::{
 
 use chrono::{DateTime, NaiveDate};
 
-use crate::update_skim;
-#[cfg(not(target_arch = "wasm32"))]
+pub mod update_skim;
+#[cfg(feature = "server")]
 use crate::update_skim::{MAX_TYPE_DEPTH, SkimError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -239,7 +239,7 @@ fn label_write(block_type: &str, fields: &mut Vec<FieldWrite>) -> Option<String>
 /// the field is read as stored without applying entry-field rules. An
 /// entry's label is read from [`LABELS_ROOT`] ([`label_plain_text`],
 /// DR-0068 (d)).
-fn automation_field_value(block_type: Option<&str>, name: &str, value: Value) -> Option<Value> {
+pub fn automation_field_value(block_type: Option<&str>, name: &str, value: Value) -> Option<Value> {
     if block_type == Some("row") {
         return Some(value);
     }
@@ -256,10 +256,10 @@ fn automation_field_value(block_type: Option<&str>, name: &str, value: Value) ->
 /// change (DR-0066). `stored` holds each label as a run reads it, the plain
 /// text of its label in the labels root. Row cells are never treated as
 /// entry labels.
-fn keep_changed_labels(
+pub fn keep_changed_labels<S: std::hash::BuildHasher>(
     stored: &BTreeMap<planrs_automation::Location, Value>,
     previous: &mut BTreeMap<planrs_automation::Location, Option<Value>>,
-    block_types: &std::collections::HashMap<String, String>,
+    block_types: &std::collections::HashMap<String, String, S>,
 ) {
     previous.retain(|location, before| {
         let Some(block) = location.block.as_deref() else {
@@ -353,7 +353,8 @@ impl ReferenceNeed {
         }
     }
 
-    fn parse(value: &str) -> Option<Self> {
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
         match value {
             "properties" => Some(Self::Properties),
             "all" => Some(Self::All),
@@ -1640,16 +1641,16 @@ pub struct CrdtDocument {
     fields: MapRef,
     references: MapRef,
     /// Set whenever the register of what the document depends on changes.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     references_changed: Arc<AtomicBool>,
     mentions: MapRef,
     /// Set whenever the register of the members the document tags changes.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     mentions_changed: Arc<AtomicBool>,
     automations: MapRef,
     /// Set whenever the document's automations change: the server projects
     /// the scheduled ones (DR-0062).
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     automations_changed: Arc<AtomicBool>,
     /// What the transactions since it was last read changed, as the
     /// observers of the properties, the blocks' fields, and the blocks saw
@@ -1692,7 +1693,7 @@ pub struct CrdtDocument {
     /// nested in a property included: the listing projection is rebuilt
     /// only then, on the server and in the browser's workspace core.
     properties_changed: Arc<AtomicBool>,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     section_changes: Arc<Mutex<BTreeSet<String>>>,
     /// Records local edits as the updates their transactions made. Off
     /// unless [`CrdtDocument::enable_update_recording`] turns it on, so the
@@ -1730,7 +1731,7 @@ impl UpdateRecorder {
     const KEY: &'static str = "update_recorder";
     /// The key of the recorder that lives for one server edit; it may run
     /// next to the long-lived one.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     const EDIT_KEY: &'static str = "edit_recorder";
 
     /// Records every transaction committed on `doc` from now on.
@@ -1749,7 +1750,7 @@ impl UpdateRecorder {
     }
 
     /// Stops the recording `subscribe_as` started under `key`.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     fn unsubscribe(doc: &Doc, key: &'static str) {
         // No transaction is open here (exclusive access is the contract),
         // so the document's observers can always be reached.
@@ -1793,7 +1794,7 @@ impl CrdtDocument {
     /// A document whose writes carry the client id `client`, which fixes
     /// the order Yjs gives its concurrent writes against another's.
     #[cfg(test)]
-    pub(crate) fn with_client_id(client: u64) -> Self {
+    pub fn with_client_id(client: u64) -> Self {
         Self::with_doc(Doc::with_client_id(client))
     }
 
@@ -1807,9 +1808,9 @@ impl CrdtDocument {
         let block_parents = doc.get_or_insert_map(BLOCK_PARENTS_ROOT);
         let fields = doc.get_or_insert_map(FIELDS_ROOT);
         let references = doc.get_or_insert_map(REFERENCES_ROOT);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(feature = "server")]
         let references_changed = Arc::new(AtomicBool::new(false));
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(feature = "server")]
         {
             let observed_references = references_changed.clone();
             references.observe_deep("references_changed", move |_txn, _events| {
@@ -1817,9 +1818,9 @@ impl CrdtDocument {
             });
         }
         let mentions = doc.get_or_insert_map(MENTIONS_ROOT);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(feature = "server")]
         let mentions_changed = Arc::new(AtomicBool::new(false));
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(feature = "server")]
         {
             let observed_mentions = mentions_changed.clone();
             mentions.observe_deep("mentions_changed", move |_txn, _events| {
@@ -1827,9 +1828,9 @@ impl CrdtDocument {
             });
         }
         let automations = doc.get_or_insert_map(AUTOMATIONS_ROOT);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(feature = "server")]
         let automations_changed = Arc::new(AtomicBool::new(false));
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(feature = "server")]
         {
             let observed_automations = automations_changed.clone();
             automations.observe_deep("automations_changed", move |_txn, _events| {
@@ -1940,11 +1941,11 @@ impl CrdtDocument {
                 lock(&observed).labels = true;
             },
         );
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(feature = "server")]
         let section_changes = Arc::new(Mutex::new(BTreeSet::new()));
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(feature = "server")]
         let observed_section_changes = section_changes.clone();
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(feature = "server")]
         sections.observe_deep("section_changes", move |txn, events| {
             let mut section_changes = lock(&observed_section_changes);
             for event in events.iter() {
@@ -1965,15 +1966,15 @@ impl CrdtDocument {
             (&property_names, "property_name_changes"),
         ] {
             let observed_properties = properties_changed.clone();
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(feature = "server")]
             let observed_property_changes = section_changes.clone();
             root.observe_deep(key, move |_txn, events| {
                 observed_properties.store(true, Ordering::Relaxed);
-                #[cfg(not(target_arch = "wasm32"))]
+                #[cfg(feature = "server")]
                 if events.iter().any(|event| matches!(event, Event::Map(_))) {
                     lock(&observed_property_changes).insert(PROPERTIES_SECTION.to_string());
                 }
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(not(feature = "server"))]
                 let _ = events;
             });
         }
@@ -1990,13 +1991,13 @@ impl CrdtDocument {
             block_parents,
             fields,
             references,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(feature = "server")]
             references_changed,
             mentions,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(feature = "server")]
             mentions_changed,
             automations,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(feature = "server")]
             automations_changed,
             tracked,
             local_changes: LocalChanges::default(),
@@ -2005,7 +2006,7 @@ impl CrdtDocument {
             shape_cache: Mutex::new(None),
             shape_stale,
             properties_changed,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(feature = "server")]
             section_changes,
             update_recorder: None,
             page: None,
@@ -2017,17 +2018,17 @@ impl CrdtDocument {
     /// A document holding `state`, applied without validation. `state` is a
     /// document's own encoded state, so it integrates as it did there,
     /// pending data included.
-    pub(crate) fn rebuild(state: &[u8]) -> Self {
+    pub fn rebuild(state: &[u8]) -> Self {
         let mut document = Self::new();
         let applied = document.apply_update_unchecked(state);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(feature = "server")]
         if let Err(error) = applied {
             tracing::error!(%error, "could not rebuild a document from its own state");
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(not(feature = "server"))]
         let _ = applied;
         document.structure_changed.store(false, Ordering::Relaxed);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(feature = "server")]
         document.take_section_changes();
         // Its state is no write of this copy's.
         document.forget_tracked();
@@ -2035,7 +2036,7 @@ impl CrdtDocument {
     }
 
     #[cfg_attr(
-        not(target_arch = "wasm32"),
+        feature = "server",
         tracing::instrument(
             name = "crdt.restore",
             skip_all,
@@ -2062,12 +2063,12 @@ impl CrdtDocument {
         // still hold some; drop it (NFR-RELIABILITY-017).
         if document.doc.transact().has_missing_updates() {
             let pruned = document.doc.transact_mut().prune_pending();
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(feature = "server")]
             tracing::warn!(
                 parked_from = ?pruned.map(|update| update.state_vector_lower()),
                 "restored document held updates with missing predecessors; dropped them"
             );
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(not(feature = "server"))]
             let _ = pruned;
         }
         // The stored updates are no write of this copy's (FR-AUTO-055).
@@ -2355,8 +2356,8 @@ impl CrdtDocument {
     ///
     /// An `Err` next to `Some` means the edit failed after changing the
     /// document: the caller must not keep this copy.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn edit_and_encode_delta<T>(
+    #[cfg(feature = "server")]
+    pub fn edit_and_encode_delta<T>(
         &mut self,
         edit: impl FnOnce(&mut Self) -> Result<T, CrdtError>,
     ) -> (Result<T, CrdtError>, Option<Vec<u8>>) {
@@ -2416,7 +2417,7 @@ impl CrdtDocument {
     }
 
     #[cfg_attr(
-        not(target_arch = "wasm32"),
+        feature = "server",
         tracing::instrument(
             name = "crdt.set_section",
             skip_all,
@@ -2635,7 +2636,7 @@ impl CrdtDocument {
     /// Returns the page's blocks: the shown blocks at the top, in order,
     /// each read whole (FR-COLLAB-036).
     #[cfg_attr(
-        not(target_arch = "wasm32"),
+        feature = "server",
         tracing::instrument(name = "crdt.get_page_blocks", skip_all)
     )]
     pub fn get_page_blocks(&self) -> Result<Vec<Value>, CrdtError> {
@@ -5477,7 +5478,7 @@ impl CrdtDocument {
     /// siblings (FR-COLLAB-036); every other block goes, with its fields.
     /// Used to seed a new page.
     #[cfg_attr(
-        not(target_arch = "wasm32"),
+        feature = "server",
         tracing::instrument(name = "crdt.set_page_blocks", skip_all)
     )]
     pub fn set_page_blocks(&mut self, blocks: &Value) -> Result<(), CrdtError> {
@@ -5595,7 +5596,7 @@ impl CrdtDocument {
     }
 
     #[cfg_attr(
-        not(target_arch = "wasm32"),
+        feature = "server",
         tracing::instrument(name = "crdt.snapshot", skip_all)
     )]
     pub fn snapshot(&self) -> Result<CrdtSnapshot, CrdtError> {
@@ -5758,7 +5759,7 @@ impl CrdtDocument {
     }
 
     #[cfg_attr(
-        not(target_arch = "wasm32"),
+        feature = "server",
         tracing::instrument(name = "crdt.validate", skip_all)
     )]
     pub fn validate(&self) -> Result<(), CrdtError> {
@@ -5766,7 +5767,7 @@ impl CrdtDocument {
     }
 
     #[cfg_attr(
-        not(target_arch = "wasm32"),
+        feature = "server",
         tracing::instrument(name = "crdt.encode_state", skip_all)
     )]
     pub fn encode_state(&self) -> Vec<u8> {
@@ -5777,8 +5778,8 @@ impl CrdtDocument {
 
     /// The clock the document's items of a client end at, zero when it
     /// holds none. The state vector is read on the first call only.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn held_clocks(&self) -> impl Fn(u64) -> u32 + '_ {
+    #[cfg(feature = "server")]
+    pub fn held_clocks(&self) -> impl Fn(u64) -> u32 + '_ {
         let held = std::cell::OnceCell::new();
         move |client| {
             held.get_or_init(|| self.doc.transact().state_vector())
@@ -5787,13 +5788,13 @@ impl CrdtDocument {
     }
 
     /// The CRDT client this copy's own edits are made under.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn client_id(&self) -> u64 {
+    #[cfg(feature = "server")]
+    pub fn client_id(&self) -> u64 {
         self.doc.client_id().get()
     }
 
     #[cfg_attr(
-        not(target_arch = "wasm32"),
+        feature = "server",
         tracing::instrument(name = "crdt.state_vector", skip_all)
     )]
     pub fn state_vector(&self) -> StateVector {
@@ -5801,7 +5802,7 @@ impl CrdtDocument {
     }
 
     #[cfg_attr(
-        not(target_arch = "wasm32"),
+        feature = "server",
         tracing::instrument(name = "crdt.encode_state_since", skip_all)
     )]
     pub fn encode_state_since(&self, state_vector: &StateVector) -> Vec<u8> {
@@ -5814,9 +5815,9 @@ impl CrdtDocument {
     /// is all of it, or it names clocks this document lacks, so the reader
     /// holds something that was never stored here and a difference would
     /// leave it there unnoticed.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[tracing::instrument(name = "crdt.encode_rest", skip_all)]
-    pub(crate) fn encode_rest(&self, known: &StateVector) -> Option<Vec<u8>> {
+    pub fn encode_rest(&self, known: &StateVector) -> Option<Vec<u8>> {
         let txn = self.doc.transact();
         let held = txn.state_vector();
         let mut shared = false;
@@ -5831,8 +5832,8 @@ impl CrdtDocument {
     }
 
     /// The sections changed since this was last asked.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn take_section_changes(&self) -> Vec<String> {
+    #[cfg(feature = "server")]
+    pub fn take_section_changes(&self) -> Vec<String> {
         std::mem::take(&mut *lock(&self.section_changes))
             .into_iter()
             .collect()
@@ -5840,38 +5841,31 @@ impl CrdtDocument {
 
     /// Whether the register of what the document depends on changed since
     /// this was last asked.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by the subscription controller once it follows registers (DR-0060)"
-        )
-    )]
-    pub(crate) fn take_references_changed(&self) -> bool {
+    #[cfg(feature = "server")]
+    pub fn take_references_changed(&self) -> bool {
         self.references_changed.swap(false, Ordering::Relaxed)
     }
 
     /// Whether the register of the members the document tags changed since
     /// this was last asked. The server projects the register when it did
     /// (FR-COLLAB-031, DR-0061).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn take_mentions_changed(&self) -> bool {
+    #[cfg(feature = "server")]
+    pub fn take_mentions_changed(&self) -> bool {
         self.mentions_changed.swap(false, Ordering::Relaxed)
     }
 
     /// Whether the document's automations changed since this was last
     /// asked. The server projects the scheduled ones when they did
     /// (FR-AUTO-021, DR-0062).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn take_automations_changed(&self) -> bool {
+    #[cfg(feature = "server")]
+    pub fn take_automations_changed(&self) -> bool {
         self.automations_changed.swap(false, Ordering::Relaxed)
     }
 
     /// Whether anything below the `properties` root changed since this was
     /// last asked, a value nested in a property included, or the names
     /// root (DR-0068 (l)).
-    pub(crate) fn take_properties_changed(&self) -> bool {
+    pub fn take_properties_changed(&self) -> bool {
         self.properties_changed.swap(false, Ordering::Relaxed)
     }
 
@@ -5880,8 +5874,8 @@ impl CrdtDocument {
     /// client's clock or leave a gap in it, or it deletes items beyond what
     /// the document and the update itself hold. An item whose origin is
     /// another client's missing item only shows once applied.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn check_update(&self, update: &ClientUpdate) -> Result<(), CrdtError> {
+    #[cfg(feature = "server")]
+    pub fn check_update(&self, update: &ClientUpdate) -> Result<(), CrdtError> {
         self.check_type_places(&update.type_anchors)?;
         let known = self.state_vector();
         // A client's clock once the update's items are integrated. Items
@@ -5916,7 +5910,7 @@ impl CrdtDocument {
     /// (NFR-RELIABILITY-025). Such an item names no root: only the document
     /// tells where the item beside it lies. Shared types lie in rich text
     /// only, so an item that lies in a type lies in rich text.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     fn check_type_places(&self, anchors: &[update_skim::Id]) -> Result<(), CrdtError> {
         if anchors.is_empty() {
             return Ok(());
@@ -5942,7 +5936,7 @@ impl CrdtDocument {
     }
 
     /// How many roots the document has.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     fn root_count(&self) -> usize {
         self.doc.transact().root_refs().count()
     }
@@ -5958,9 +5952,9 @@ impl CrdtDocument {
     /// the document does not have. Caught before applying when it skips
     /// clocks; after applying, leaving this document changed, when an item's
     /// origin is missing. Validation errors also leave it changed.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[tracing::instrument(name = "crdt.apply_update_delta", skip_all)]
-    pub(crate) fn apply_update_and_encode_delta(
+    pub fn apply_update_and_encode_delta(
         &mut self,
         update: ClientUpdate,
     ) -> Result<Option<Vec<u8>>, CrdtError> {
@@ -6061,7 +6055,7 @@ impl CrdtDocument {
     }
 
     #[cfg_attr(
-        not(target_arch = "wasm32"),
+        feature = "server",
         tracing::instrument(name = "crdt.apply_update", skip_all, fields(bytes = update_bytes.len()))
     )]
     pub fn apply_update(&mut self, update_bytes: &[u8]) -> Result<(), CrdtError> {
@@ -6088,7 +6082,7 @@ impl CrdtDocument {
             }
             Ok(())
         })();
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(feature = "server")]
         self.take_section_changes();
         if let Err(error) = result {
             // A refused update leaves the document as it was. The backup is
@@ -6151,7 +6145,7 @@ impl CrdtDocument {
     /// before the write. The caller reports the write refused: nothing of
     /// it is kept.
     fn discard_failed_write(&mut self, backup: (Vec<u8>, Option<usize>)) {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(feature = "server")]
         tracing::error!("an entry's label could not be written; the write is discarded");
         let (state, recorded_count) = backup;
         self.rebuild_keeping(&state, recorded_count, true);
@@ -6199,8 +6193,8 @@ impl CrdtDocument {
     /// it was validated when it was accepted. Merging one the document
     /// already holds changes nothing, and it runs no automation
     /// (FR-AUTO-055).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn merge_stored_update(&mut self, update_bytes: &[u8]) -> Result<(), CrdtError> {
+    #[cfg(feature = "server")]
+    pub fn merge_stored_update(&mut self, update_bytes: &[u8]) -> Result<(), CrdtError> {
         self.absorb_local_changes();
         let merged = self.apply_update_unchecked(update_bytes);
         self.forget_tracked();
@@ -6237,7 +6231,7 @@ impl CrdtDocument {
     fn merge_unchecked(&mut self, update_bytes: &[u8]) -> Result<bool, CrdtError> {
         self.structure_changed.store(false, Ordering::Relaxed);
         let merged = self.apply_update_unchecked(update_bytes);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(feature = "server")]
         self.take_section_changes();
         let changed = self.structure_changed.swap(false, Ordering::Relaxed);
         merged.map(|()| changed)
@@ -6333,8 +6327,8 @@ pub fn update_id(update: &[u8]) -> Result<String, CrdtError> {
 
 /// A client's update: read and bounded before the Yrs decoder saw it
 /// (NFR-RELIABILITY-022), then decoded.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) struct ClientUpdate {
+#[cfg(feature = "server")]
+pub struct ClientUpdate {
     update: Update,
     /// How deep the shared types it adds nest among themselves.
     new_type_depth: u32,
@@ -6347,16 +6341,16 @@ pub(crate) struct ClientUpdate {
     type_anchors: Vec<update_skim::Id>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "server")]
 impl ClientUpdate {
     /// The CRDT clients the update holds items of, each with the clock its
     /// items end at (`FR-COLLAB-024`). One that only deletes names none.
-    pub(crate) fn clients(&self) -> &[(u64, u32)] {
+    pub fn clients(&self) -> &[(u64, u32)] {
         &self.clients
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "server")]
 impl std::ops::Deref for ClientUpdate {
     type Target = Update;
 
@@ -6372,8 +6366,8 @@ impl std::ops::Deref for ClientUpdate {
 /// [`CrdtError::InvalidUpdate`] when the bytes are not a v1 update the
 /// product could have written, nest values or shared types too deep, or
 /// make Yrs panic.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn decode_update(update: &[u8]) -> Result<ClientUpdate, CrdtError> {
+#[cfg(feature = "server")]
+pub fn decode_update(update: &[u8]) -> Result<ClientUpdate, CrdtError> {
     let invalid = |reason: &dyn std::fmt::Display| CrdtError::InvalidUpdate(reason.to_string());
     let skim = update_skim::skim(update).map_err(|error| invalid(&error))?;
     let decoded = std::panic::catch_unwind(|| Update::decode_v1(update))
@@ -6408,13 +6402,13 @@ pub(crate) fn decode_update(update: &[u8]) -> Result<ClientUpdate, CrdtError> {
 
 /// The longest state vector a subscription may name: one entry for each of
 /// some thousands of editing sessions.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "server")]
 const MAX_STATE_VECTOR_BYTES: usize = 64 * 1024;
 
 /// A state vector a client sent, or `None` when it has none, or the bytes
 /// are not one: the caller then answers with the whole state.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn decode_state_vector(bytes: &[u8]) -> Option<StateVector> {
+#[cfg(feature = "server")]
+pub fn decode_state_vector(bytes: &[u8]) -> Option<StateVector> {
     if bytes.is_empty() || bytes.len() > MAX_STATE_VECTOR_BYTES {
         return None;
     }
@@ -6431,7 +6425,7 @@ fn decode_stored(update: &[u8]) -> Result<Update, CrdtError> {
 
 /// How deep the deepest of `changed` lies below its root. A commit lists
 /// each type it changed followed by its ancestors, up to the root.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(feature = "server")]
 fn deepest_changed_type(changed: &[yrs::branch::BranchPtr]) -> u32 {
     let mut deepest = 0u32;
     let mut below_root = 0u32;
@@ -6486,1568 +6480,6 @@ fn mentioned_in_value(value: &Any, members: &mut BTreeSet<String>) {
 
 fn any_to_json(value: Any) -> Result<Value, CrdtError> {
     serde_json::to_value(value).map_err(|error| CrdtError::Serialization(error.to_string()))
-}
-
-#[cfg(target_arch = "wasm32")]
-mod wasm {
-    use super::{CrdtDocument, SetSection, automation_field_value, keep_changed_labels};
-    use std::collections::{BTreeMap, HashMap};
-    use wasm_bindgen::prelude::*;
-
-    #[wasm_bindgen]
-    pub struct WasmCrdtDocument {
-        document: CrdtDocument,
-        /// The automation runs since `takeAutomationRuns` was last called.
-        automation_runs: Vec<super::AutomationRun>,
-        /// What this copy's own writes changed since `takeLocalChanges` was
-        /// last called, with the automations left to the device
-        /// (FR-AUTO-044, FR-AUTO-087).
-        local_changes: super::LocalChanges,
-    }
-
-    #[wasm_bindgen]
-    impl WasmCrdtDocument {
-        #[wasm_bindgen(constructor)]
-        pub fn new() -> Self {
-            let mut document = CrdtDocument::new();
-            document.enable_update_recording();
-            Self {
-                document,
-                automation_runs: Vec::new(),
-                local_changes: super::LocalChanges::default(),
-            }
-        }
-
-        /// The local edits since the last call: the items they added and
-        /// only the deletions they made (NFR-RELIABILITY-015), with what the
-        /// automations they triggered wrote, in the same update
-        /// (FR-AUTO-010, FR-AUTO-014).
-        fn take_update(&mut self) -> Result<Vec<u8>, JsValue> {
-            let mut changes = self.document.take_local_changes();
-            let runs = self
-                .document
-                .run_automations_for(&mut changes, chrono::Utc::now().timestamp_millis());
-            self.automation_runs.extend(runs);
-            self.local_changes.merge(changes);
-            // A writer that never asks keeps only the latest runs.
-            let excess = self
-                .automation_runs
-                .len()
-                .saturating_sub(super::MAX_AUTOMATIONS);
-            self.automation_runs.drain(..excess);
-            self.document.take_recorded_update().map_err(js_error)
-        }
-
-        /// The automations this document holds, as a JSON object from id to
-        /// definition (DR-0062).
-        #[wasm_bindgen(js_name = automations)]
-        pub fn automations(&self) -> Result<String, JsValue> {
-            let automations: serde_json::Map<String, serde_json::Value> =
-                self.document.automations().into_iter().collect();
-            serde_json::to_string(&automations).map_err(js_error)
-        }
-
-        /// Writes an automation under its id; one that cannot run is
-        /// refused (FR-AUTO-007).
-        #[wasm_bindgen(js_name = setAutomation)]
-        pub fn set_automation(&mut self, id: &str, value_json: &str) -> Result<Vec<u8>, JsValue> {
-            self.document
-                .set_automation(id, &serde_json::from_str(value_json).map_err(js_error)?)
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// Moves the ids its automations stored with rules name, as a
-        /// copy of its page holds them (`FR-AUTO-129`): `ids_json` maps
-        /// each original's id to its copy's. Returns the update.
-        #[wasm_bindgen(js_name = rewriteAutomationIds)]
-        pub fn rewrite_automation_ids(&mut self, ids_json: &str) -> Result<Vec<u8>, JsValue> {
-            let ids: BTreeMap<String, String> = serde_json::from_str(ids_json).map_err(js_error)?;
-            // Nothing moved writes nothing (NFR-RELIABILITY-021).
-            if !self
-                .document
-                .rewrite_automation_ids(&ids)
-                .map_err(js_error)?
-            {
-                return Ok(Vec::new());
-            }
-            self.take_update()
-        }
-
-        /// The names the app knows the values of its automations by, as
-        /// JSON `{ <generated name>: <current name> }`: every message of a
-        /// run names values so (DR-0074 decision 9).
-        #[wasm_bindgen(js_name = setAutomationLabels)]
-        pub fn set_automation_labels(&mut self, labels_json: &str) -> Result<(), JsValue> {
-            self.document
-                .set_automation_labels(serde_json::from_str(labels_json).map_err(js_error)?);
-            Ok(())
-        }
-
-        /// The handles this document, the page `this`, resolves for the
-        /// values an automation stored with rules of the page `page`
-        /// names, as JSON `{ <generated name>: <handle> }` (DR-0074
-        /// package E4a): what the device hands a run beside the write.
-        #[wasm_bindgen(js_name = automationHandles)]
-        pub fn automation_handles(
-            &self,
-            value_json: &str,
-            this: &str,
-            page: &str,
-        ) -> Result<String, JsValue> {
-            let value: serde_json::Value = serde_json::from_str(value_json).map_err(js_error)?;
-            let handles = self
-                .document
-                .automation_handles(&value, this, page)
-                .map_err(|error| JsValue::from_str(&error))?;
-            serde_json::to_string(&handles).map_err(js_error)
-        }
-
-        /// Tells the document which page it is, so its automations stored
-        /// with rules read their own page's values (DR-0074 package E4a).
-        #[wasm_bindgen(js_name = setPageId)]
-        pub fn set_page_id(&mut self, id: &str) {
-            self.document.set_page_id(id);
-        }
-
-        /// FR-AUTO-064: the problems `{ part, index?, message }` that keep
-        /// an automation from sitting beside the page's others, as JSON;
-        /// none for a value that is no automation (its own analysis says why).
-        #[wasm_bindgen(js_name = automationConflicts)]
-        pub fn automation_conflicts(&self, id: &str, value_json: &str) -> Result<String, JsValue> {
-            let value: serde_json::Value = serde_json::from_str(value_json).map_err(js_error)?;
-            let problems = self
-                .document
-                .parse_automation(&value)
-                .map_or_default(|automation| self.document.automation_conflicts(id, &automation));
-            serde_json::to_string(&problems).map_err(js_error)
-        }
-
-        /// Removes an automation.
-        #[wasm_bindgen(js_name = removeAutomation)]
-        pub fn remove_automation(&mut self, id: &str) -> Result<Vec<u8>, JsValue> {
-            self.document.remove_automation(id);
-            self.take_update()
-        }
-
-        /// The automation runs since the last call, as a JSON array of
-        /// `{ automation, name, result, ... }` (FR-AUTO-015).
-        #[wasm_bindgen(js_name = takeAutomationRuns)]
-        pub fn take_automation_runs(&mut self) -> Result<String, JsValue> {
-            serde_json::to_string(&std::mem::take(&mut self.automation_runs)).map_err(js_error)
-        }
-
-        /// What this copy's own writes changed since the last call, as JSON
-        /// (FR-AUTO-044, FR-AUTO-053, FR-AUTO-087): `{ properties?: { name:
-        /// before }, fields?: { block: { field: before } }, inside?: {
-        /// block: [{ id, page? }] }, automations?: [id] }`, each value before
-        /// the first change (`null`: none), `inside` the entries a block held
-        /// before its entries changed, `automations` those of this document
-        /// the changes may fire that use another document, left to the
-        /// device; `{}` when nothing changed. A value written back to what it
-        /// was is not there.
-        #[wasm_bindgen(js_name = takeLocalChanges)]
-        pub fn take_local_changes(&mut self) -> Result<String, JsValue> {
-            let mut changes = std::mem::take(&mut self.local_changes);
-            self.document.prune_local_changes(&mut changes);
-            serde_json::to_string(&changes).map_err(js_error)
-        }
-
-        /// Merges an update the page's editor made and already holds, its
-        /// undo and redo included, as this copy's own change (DR-0066): the
-        /// automations it fires run, and the update of what they wrote is
-        /// returned for the caller to send after the editor's (the empty
-        /// update when they wrote nothing). Their runs and the change are
-        /// taken with `takeAutomationRuns` and `takeLocalChanges`.
-        #[wasm_bindgen(js_name = mergeLocalUpdate)]
-        pub fn merge_local_update(&mut self, update: &[u8]) -> Result<Vec<u8>, JsValue> {
-            self.document.merge_local_update(update).map_err(js_error)?;
-            // The editor holds the update and sends it.
-            self.document.clear_recorded_updates();
-            self.take_update()
-        }
-
-        /// Writes what an automation run returned for this document
-        /// (`[{ property, value }]`, `null` removing it; `{ block, property,
-        /// value }` a field of a block of the page, DR-0066), all or
-        /// nothing, running no automation (FR-AUTO-013, FR-AUTO-041,
-        /// FR-AUTO-084).
-        #[wasm_bindgen(js_name = applyAutomationWrites)]
-        pub fn apply_automation_writes(&mut self, writes_json: &str) -> Result<Vec<u8>, JsValue> {
-            let writes: Vec<planrs_automation::Write> =
-                serde_json::from_str(writes_json).map_err(js_error)?;
-            self.document
-                .write_automation_properties(&writes, chrono::Utc::now().timestamp_millis())
-                .map_err(js_error)?;
-            self.document.take_recorded_update().map_err(js_error)
-        }
-
-        #[wasm_bindgen(js_name = defineShape)]
-        pub fn define_shape(
-            &mut self,
-            name: &str,
-            sections_json: &str,
-        ) -> Result<Vec<u8>, JsValue> {
-            let sections = serde_json::from_str(sections_json).map_err(js_error)?;
-            self.document
-                .define_shape(name.to_string(), sections)
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        #[wasm_bindgen(js_name = setSection)]
-        pub fn set_section(&mut self, section: &str, value_json: &str) -> Result<Vec<u8>, JsValue> {
-            let operation = SetSection {
-                section: section.to_string(),
-                value: serde_json::from_str(value_json).map_err(js_error)?,
-            };
-            self.document.set_section(&operation).map_err(js_error)?;
-            self.take_update()
-        }
-
-        #[wasm_bindgen(js_name = setProperty)]
-        pub fn set_property(&mut self, name: &str, value_json: &str) -> Result<Vec<u8>, JsValue> {
-            self.document
-                .set_property(name, &serde_json::from_str(value_json).map_err(js_error)?)
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        #[wasm_bindgen(js_name = removeProperty)]
-        pub fn remove_property(&mut self, name: &str) -> Result<Vec<u8>, JsValue> {
-            self.document.remove_property(name).map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// Declares this document the page `page_id` (DR-0068 (l)): while
-        /// it holds no `source`, its properties are read through the
-        /// projection and its user properties written by id. Writes
-        /// nothing.
-        #[wasm_bindgen(js_name = declarePage)]
-        pub fn declare_page(&mut self, page_id: &str) -> Result<(), JsValue> {
-            self.document.declare_page(page_id).map_err(js_error)?;
-            // The changes of properties told before, by stored key, are
-            // dropped, as the core drops its own.
-            self.local_changes.properties.clear();
-            Ok(())
-        }
-
-        /// Whether this document's properties are read and written by id
-        /// (DR-0068 (l)): it was declared a page and holds no `source`.
-        #[wasm_bindgen(js_name = readsPropertiesById)]
-        #[must_use]
-        pub fn reads_properties_by_id(&self) -> bool {
-            self.document.reads_properties_by_id()
-        }
-
-        /// Creates the property `name` on the page `page_id` (DR-0068 (l)):
-        /// its id and the update that writes it.
-        #[wasm_bindgen(js_name = createProperty)]
-        pub fn create_property(
-            &mut self,
-            page_id: &str,
-            name: &str,
-            value_json: &str,
-            now: f64,
-        ) -> Result<CreatedProperty, JsValue> {
-            // NaN, an infinity, or a negative stores no `created`.
-            let now = super::created_from_js_clock(now);
-            let id = self
-                .document
-                .create_property(
-                    page_id,
-                    name,
-                    &serde_json::from_str(value_json).map_err(js_error)?,
-                    now,
-                )
-                .map_err(js_error)?;
-            Ok(CreatedProperty {
-                id,
-                update: self.take_update()?,
-            })
-        }
-
-        /// Renames the property `id`, writing only its names entry
-        /// (DR-0068 (l)).
-        #[wasm_bindgen(js_name = renameProperty)]
-        pub fn rename_property(&mut self, id: &str, name: &str) -> Result<Vec<u8>, JsValue> {
-            self.document.rename_property(id, name).map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// Writes the value of the property `id` (DR-0068 (l)).
-        #[wasm_bindgen(js_name = setPropertyValue)]
-        pub fn set_property_value(
-            &mut self,
-            id: &str,
-            value_json: &str,
-        ) -> Result<Vec<u8>, JsValue> {
-            self.document
-                .set_property_value(id, &serde_json::from_str(value_json).map_err(js_error)?)
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// Removes the property `id`, leaving a tombstone (DR-0068 (l)).
-        #[wasm_bindgen(js_name = removePropertyById)]
-        pub fn remove_property_by_id(&mut self, id: &str) -> Result<Vec<u8>, JsValue> {
-            self.document.remove_property_by_id(id).map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// The page's properties by id, as a JSON array of `{ id, name,
-        /// created?, value }`, oldest first (DR-0068 (l)).
-        #[wasm_bindgen(js_name = propertiesById)]
-        pub fn properties_by_id(&self) -> Result<String, JsValue> {
-            serde_json::to_string(&self.document.properties_by_id().map_err(js_error)?)
-                .map_err(js_error)
-        }
-
-        /// The page's properties by name, as a JSON object: the system keys
-        /// and, for each name, the oldest property carrying it (DR-0068 (l)).
-        #[wasm_bindgen(js_name = projectPropertiesByName)]
-        pub fn project_properties_by_name(&self) -> Result<String, JsValue> {
-            serde_json::to_string(&self.document.project_by_name().map_err(js_error)?)
-                .map_err(js_error)
-        }
-
-        #[wasm_bindgen(js_name = setPageBlocks)]
-        pub fn set_page_blocks(&mut self, blocks_json: &str) -> Result<Vec<u8>, JsValue> {
-            self.document
-                .set_page_blocks(&serde_json::from_str(blocks_json).map_err(js_error)?)
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        #[wasm_bindgen(js_name = setPageBlock)]
-        pub fn set_page_block(&mut self, index: u32, value_json: &str) -> Result<Vec<u8>, JsValue> {
-            self.document
-                .set_page_block(index, &serde_json::from_str(value_json).map_err(js_error)?)
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        #[wasm_bindgen(js_name = insertPageBlock)]
-        pub fn insert_page_block(
-            &mut self,
-            index: u32,
-            value_json: &str,
-        ) -> Result<Vec<u8>, JsValue> {
-            self.document
-                .insert_page_block(index, &serde_json::from_str(value_json).map_err(js_error)?)
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        #[wasm_bindgen(js_name = removePageBlock)]
-        pub fn remove_page_block(&mut self, index: u32) -> Result<Vec<u8>, JsValue> {
-            self.document.remove_page_block(index).map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// Writes a block under its id; one the document does not show is
-        /// placed before the block `before`, or last (DR-0060).
-        #[wasm_bindgen(js_name = setBlock)]
-        #[expect(
-            clippy::needless_pass_by_value,
-            reason = "wasm-bindgen hands an optional string over by value"
-        )]
-        pub fn set_block(
-            &mut self,
-            value_json: &str,
-            before: Option<String>,
-        ) -> Result<Vec<u8>, JsValue> {
-            self.document
-                .set_block(
-                    &serde_json::from_str(value_json).map_err(js_error)?,
-                    before.as_deref(),
-                )
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// Adds a block inside the block `parent`, or at the top, before
-        /// the block `before` or last, in one update.
-        #[wasm_bindgen(js_name = addBlock)]
-        #[expect(
-            clippy::needless_pass_by_value,
-            reason = "wasm-bindgen hands an optional string over by value"
-        )]
-        pub fn add_block(
-            &mut self,
-            value_json: &str,
-            before: Option<String>,
-            parent: Option<String>,
-        ) -> Result<Vec<u8>, JsValue> {
-            self.document
-                .add_block(
-                    &serde_json::from_str(value_json).map_err(js_error)?,
-                    before.as_deref(),
-                    parent.as_deref(),
-                )
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// Adds the blocks `blocks_json` lists (`{ block, parent?, before? }`
-        /// each), in one update.
-        #[wasm_bindgen(js_name = addBlocks)]
-        pub fn add_blocks(&mut self, blocks_json: &str) -> Result<Vec<u8>, JsValue> {
-            let blocks: Vec<super::NewBlock> =
-                serde_json::from_str(blocks_json).map_err(js_error)?;
-            self.document.add_blocks(&blocks).map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// The entry `id`'s label in `text:labels` as its XML text form,
-        /// or `undefined` when the root holds none naming it: see
-        /// [`super::CrdtDocument::label_rich_text`].
-        #[wasm_bindgen(js_name = labelRichText)]
-        #[must_use]
-        pub fn label_rich_text(&self, id: &str) -> Option<String> {
-            self.document.label_rich_text(id)
-        }
-
-        /// Moves the shown blocks `ids_json` lists inside the block
-        /// `parent`, or to the top, before the block `before` or last, in
-        /// one update. Nothing moves into itself or into what lies in it.
-        #[wasm_bindgen(js_name = moveBlocks)]
-        #[expect(
-            clippy::needless_pass_by_value,
-            reason = "wasm-bindgen hands an optional string over by value"
-        )]
-        pub fn move_blocks(
-            &mut self,
-            ids_json: &str,
-            parent: Option<String>,
-            before: Option<String>,
-        ) -> Result<Vec<u8>, JsValue> {
-            let ids: Vec<String> = serde_json::from_str(ids_json).map_err(js_error)?;
-            self.document
-                .move_blocks(&ids, parent.as_deref(), before.as_deref())
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// Removes the blocks `ids_json` lists and every block inside
-        /// them, in one update.
-        #[wasm_bindgen(js_name = removeBlockTrees)]
-        pub fn remove_block_trees(&mut self, ids_json: &str) -> Result<Vec<u8>, JsValue> {
-            let ids: Vec<String> = serde_json::from_str(ids_json).map_err(js_error)?;
-            self.document.remove_block_trees(&ids).map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// Changes fields of a shown block (`null` removes a field); a
-        /// block that is not shown is left alone.
-        #[wasm_bindgen(js_name = patchBlock)]
-        pub fn patch_block(&mut self, id: &str, patch_json: &str) -> Result<Vec<u8>, JsValue> {
-            self.document
-                .patch_block(id, &serde_json::from_str(patch_json).map_err(js_error)?)
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// Sets fields of a shown block one by one, in one update
-        /// (FR-COLLAB-033): `fields_json` is an object from a field's name
-        /// to its value, `null` removing it. A block the document does not
-        /// show is left alone, and the update is empty.
-        #[wasm_bindgen(js_name = setBlockFields)]
-        pub fn set_block_fields(
-            &mut self,
-            id: &str,
-            fields_json: &str,
-        ) -> Result<Vec<u8>, JsValue> {
-            self.document
-                .set_block_fields(id, &serde_json::from_str(fields_json).map_err(js_error)?)
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// Sets fields across several shown blocks in one update
-        /// (FR-COLLAB-084): `updates_json` is a JSON array of
-        /// `{ id, fields }` objects (`null` removes a field). Every field
-        /// write is validated before anything is written; unshown blocks are
-        /// skipped.
-        #[wasm_bindgen(js_name = setBlocksFields)]
-        pub fn set_blocks_fields(&mut self, updates_json: &str) -> Result<Vec<u8>, JsValue> {
-            #[derive(serde::Deserialize)]
-            struct BlockFieldsUpdate {
-                id: String,
-                fields: BTreeMap<String, serde_json::Value>,
-            }
-            let updates: Vec<(String, BTreeMap<String, serde_json::Value>)> =
-                serde_json::from_str::<Vec<BlockFieldsUpdate>>(updates_json)
-                    .map_err(js_error)?
-                    .into_iter()
-                    .map(|update| (update.id, update.fields))
-                    .collect();
-            self.document
-                .set_blocks_fields(&updates)
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// The shown blocks inside the block `parent`, in display order,
-        /// each read whole, as a JSON array (FR-COLLAB-035).
-        #[wasm_bindgen(js_name = blocksInside)]
-        pub fn blocks_inside(&self, parent: &str) -> Result<String, JsValue> {
-            serde_json::to_string(&self.document.blocks_inside(parent).map_err(js_error)?)
-                .map_err(js_error)
-        }
-
-        /// The shown block `id` read whole as JSON, or `null` when the
-        /// document does not show it (FR-COLLAB-034).
-        #[wasm_bindgen(js_name = block)]
-        pub fn block(&self, id: &str) -> Result<String, JsValue> {
-            serde_json::to_string(&self.document.block(id).map_err(js_error)?).map_err(js_error)
-        }
-
-        /// Removes the blocks whose ids `ids_json` lists, in one update.
-        #[wasm_bindgen(js_name = removeBlocks)]
-        pub fn remove_blocks(&mut self, ids_json: &str) -> Result<Vec<u8>, JsValue> {
-            let ids: Vec<String> = serde_json::from_str(ids_json).map_err(js_error)?;
-            self.document.remove_blocks(&ids).map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// Puts the ids `ids_json` lists, in their order, in the list root
-        /// `list:<name>` before `before`, or last, in one update.
-        #[wasm_bindgen(js_name = placeInList)]
-        #[expect(
-            clippy::needless_pass_by_value,
-            reason = "wasm-bindgen hands an optional string over by value"
-        )]
-        pub fn place_in_list(
-            &mut self,
-            name: &str,
-            ids_json: &str,
-            before: Option<String>,
-        ) -> Result<Vec<u8>, JsValue> {
-            let ids: Vec<String> = serde_json::from_str(ids_json).map_err(js_error)?;
-            self.document
-                .place_in_list(name, &ids, before.as_deref())
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// Removes a block, its place, where it lay, and its fields.
-        #[wasm_bindgen(js_name = removeBlock)]
-        pub fn remove_block(&mut self, id: &str) -> Result<Vec<u8>, JsValue> {
-            self.document.remove_block(id).map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// Moves a shown block before the block `before`, or last.
-        #[wasm_bindgen(js_name = moveBlock)]
-        #[expect(
-            clippy::needless_pass_by_value,
-            reason = "wasm-bindgen hands an optional string over by value"
-        )]
-        pub fn move_block(&mut self, id: &str, before: Option<String>) -> Result<Vec<u8>, JsValue> {
-            self.document
-                .move_block(id, before.as_deref())
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// Puts a block inside another, or at the top.
-        #[wasm_bindgen(js_name = setBlockParent)]
-        #[expect(
-            clippy::needless_pass_by_value,
-            reason = "wasm-bindgen hands an optional string over by value"
-        )]
-        pub fn set_block_parent(
-            &mut self,
-            id: &str,
-            parent: Option<String>,
-        ) -> Result<Vec<u8>, JsValue> {
-            self.document
-                .set_block_parent(id, parent.as_deref())
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// The register of the documents this one depends on, as a JSON
-        /// object from the target's id to `all` or `properties`.
-        #[wasm_bindgen(js_name = references)]
-        pub fn references(&self) -> Result<String, JsValue> {
-            let references: BTreeMap<String, &'static str> = self
-                .document
-                .references()
-                .into_iter()
-                .map(|(id, need)| (id, need.as_str()))
-                .collect();
-            serde_json::to_string(&references).map_err(js_error)
-        }
-
-        /// Registers a document this one depends on, with `all` or
-        /// `properties`; `null` takes it out of the register.
-        #[wasm_bindgen(js_name = setReference)]
-        #[expect(
-            clippy::needless_pass_by_value,
-            reason = "wasm-bindgen hands an optional string over by value"
-        )]
-        pub fn set_reference(
-            &mut self,
-            id: &str,
-            need: Option<String>,
-        ) -> Result<Vec<u8>, JsValue> {
-            match need.as_deref() {
-                None => {
-                    self.document.remove_reference(id);
-                }
-                Some(need) => {
-                    let need = super::ReferenceNeed::parse(need)
-                        .ok_or_else(|| js_error(format!("'{need}' is no need of a reference")))?;
-                    self.document.set_reference(id, need).map_err(js_error)?;
-                }
-            }
-            self.take_update()
-        }
-
-        /// The ids of the members this document tags, as a JSON array.
-        #[wasm_bindgen(js_name = mentions)]
-        pub fn mentions(&self) -> Result<String, JsValue> {
-            serde_json::to_string(&self.document.mentions()).map_err(js_error)
-        }
-
-        /// Registers a member this document tags, or with `tagged` false
-        /// takes the member out of the register.
-        #[wasm_bindgen(js_name = setMention)]
-        pub fn set_mention(&mut self, id: &str, tagged: bool) -> Result<Vec<u8>, JsValue> {
-            if tagged {
-                self.document.set_mention(id).map_err(js_error)?;
-            } else {
-                self.document.remove_mention(id);
-            }
-            self.take_update()
-        }
-
-        /// Brings the register of the members this document tags in line
-        /// with the members it mentions (FR-COLLAB-032); the update is empty
-        /// when the register already was.
-        #[wasm_bindgen(js_name = reconcileMentions)]
-        pub fn reconcile_mentions(&mut self) -> Result<Vec<u8>, JsValue> {
-            self.document.reconcile_mentions();
-            self.take_update()
-        }
-
-        /// The ids the list root `list:<name>` holds, as a JSON array.
-        #[wasm_bindgen(js_name = listIds)]
-        pub fn list_ids(&self, name: &str) -> Result<String, JsValue> {
-            let ids = self.document.list_ids(name).map_err(js_error)?;
-            serde_json::to_string(&ids).map_err(js_error)
-        }
-
-        /// Moves an id in the list root `list:<name>` before `before`, or
-        /// last, adding it when the list does not hold it.
-        #[wasm_bindgen(js_name = moveInList)]
-        #[expect(
-            clippy::needless_pass_by_value,
-            reason = "wasm-bindgen hands an optional string over by value"
-        )]
-        pub fn move_in_list(
-            &mut self,
-            name: &str,
-            id: &str,
-            before: Option<String>,
-        ) -> Result<Vec<u8>, JsValue> {
-            self.document
-                .move_in_list(name, id, before.as_deref())
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
-        /// Removes an id from the list root `list:<name>`.
-        #[wasm_bindgen(js_name = removeFromList)]
-        pub fn remove_from_list(&mut self, name: &str, id: &str) -> Result<Vec<u8>, JsValue> {
-            self.document.remove_from_list(name, id).map_err(js_error)?;
-            self.take_update()
-        }
-
-        #[wasm_bindgen(js_name = applyUpdate)]
-        pub fn apply_update(&mut self, update: &[u8]) -> Result<(), JsValue> {
-            self.document.apply_update(update).map_err(js_error)?;
-            self.document.clear_recorded_updates();
-            Ok(())
-        }
-
-        /// Merges an update the server stored, or one the editor bound to
-        /// this copy already holds, without the copy of the whole document
-        /// `applyUpdate` keeps to fall back to. Returns whether anything
-        /// outside rich text changed.
-        #[wasm_bindgen(js_name = mergeTrustedUpdate)]
-        pub fn merge_trusted_update(&mut self, update: &[u8]) -> Result<bool, JsValue> {
-            let changed = self
-                .document
-                .merge_trusted_update(update)
-                .map_err(js_error)?;
-            self.document.clear_recorded_updates();
-            Ok(changed)
-        }
-
-        #[wasm_bindgen(js_name = loadSnapshot)]
-        pub fn load_snapshot(&mut self, snapshot: &[u8]) -> Result<(), JsValue> {
-            self.document.apply_update(snapshot).map_err(js_error)?;
-            self.document.clear_recorded_updates();
-            Ok(())
-        }
-
-        /// Encodes the complete merged CRDT state. The offline cache stores this
-        /// so a document can be reopened without the server.
-        #[wasm_bindgen(js_name = encodeState)]
-        pub fn encode_state(&self) -> Vec<u8> {
-            self.document.encode_state()
-        }
-
-        #[wasm_bindgen(js_name = getSection)]
-        pub fn get_section(&self, section: &str) -> Result<String, JsValue> {
-            serde_json::to_string(&self.document.get_section(section).map_err(js_error)?)
-                .map_err(js_error)
-        }
-
-        pub fn snapshot(&self) -> Result<String, JsValue> {
-            serde_json::to_string(&self.document.snapshot().map_err(js_error)?).map_err(js_error)
-        }
-    }
-
-    /// A property created through `createProperty`: its id, and the update
-    /// that writes it.
-    #[wasm_bindgen]
-    pub struct CreatedProperty {
-        id: String,
-        update: Vec<u8>,
-    }
-
-    #[wasm_bindgen]
-    impl CreatedProperty {
-        #[wasm_bindgen(getter)]
-        pub fn id(&self) -> String {
-            self.id.clone()
-        }
-
-        #[wasm_bindgen(getter)]
-        pub fn update(&self) -> Vec<u8> {
-            self.update.clone()
-        }
-    }
-
-    /// A property name trimmed as the core trims it (DR-0068 (l)): see
-    /// [`super::trim_property_name`].
-    #[wasm_bindgen(js_name = trimPropertyName)]
-    #[must_use]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn trim_property_name(name: &str) -> String {
-        super::trim_property_name(name).to_owned()
-    }
-
-    /// Whether the loaders declare a page's document the page it is
-    /// (DR-0068 6a-3b): [`super::PAGES_BY_ID`], so a page the browser
-    /// builds is declared as the server will read it.
-    #[wasm_bindgen(js_name = pagesById)]
-    #[must_use]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn pages_by_id() -> bool {
-        super::PAGES_BY_ID
-    }
-
-    /// The id a create of `name` on the page `page_id` derives (DR-0068
-    /// (l)): see [`super::derived_property_id`].
-    #[wasm_bindgen(js_name = derivedPropertyId)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn derived_property_id(page_id: &str, name: &str) -> Result<String, JsValue> {
-        super::derived_property_id(page_id, name).map_err(js_error)
-    }
-
-    /// The id of an update (FR-COLLAB-018): see [`super::update_id`]. Bytes
-    /// that are not an update are named by their hash, as the server does.
-    #[wasm_bindgen(js_name = updateId)]
-    #[must_use]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn update_id(update: &[u8]) -> String {
-        super::update_id(update).unwrap_or_else(|_| super::update_hash_id(update))
-    }
-
-    /// FR-AUTO-070 (DR-0064): the next `count` times a schedule trigger runs
-    /// after `now` (ms), as `{ next: [ms…] }`, or why it cannot as
-    /// `{ error }`: the same function the server runs it by, offline too.
-    #[wasm_bindgen(js_name = scheduleNextRuns)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn schedule_next_runs(trigger_json: &str, now: f64, count: u32) -> String {
-        #[allow(
-            clippy::cast_possible_truncation,
-            reason = "Date.now() is a whole number of ms"
-        )]
-        let now = now as i64;
-        let result = serde_json::from_str::<planrs_automation::Trigger>(trigger_json)
-            .map_err(|error| error.to_string())
-            .and_then(|trigger| match trigger {
-                planrs_automation::Trigger::Schedule(schedule) => {
-                    planrs_automation::schedule::next_runs(
-                        &schedule,
-                        now,
-                        count.clamp(1, 20) as usize,
-                    )
-                }
-                _ => Err("is not a schedule".to_owned()),
-            });
-        match result {
-            Ok(next) => serde_json::json!({ "next": next }),
-            Err(error) => serde_json::json!({ "error": error }),
-        }
-        .to_string()
-    }
-
-    /// FR-AUTO-025, FR-AUTO-071 (DR-0064): when the server runs an
-    /// automation next after `now`, its intervals counted from `anchor`,
-    /// when the server learnt it, after `due`, when it was last due (ms), by
-    /// the server's own function: `{ next: ms | null }`, or `{ error }`. The
-    /// list shows it once the time the server last said has passed, until
-    /// the server says again.
-    #[wasm_bindgen(js_name = automationNextRun)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn automation_next_run(
-        automation_json: &str,
-        anchor: Option<f64>,
-        due: Option<f64>,
-        now: f64,
-    ) -> String {
-        #[allow(clippy::cast_possible_truncation, reason = "times are whole ms")]
-        let ms = |value: f64| value as i64;
-        let result = serde_json::from_str::<serde_json::Value>(automation_json)
-            .map_err(|error| error.to_string())
-            .and_then(|value| planrs_automation::parse(&value))
-            .and_then(|automation| {
-                planrs_automation::schedule::next_run(
-                    &automation,
-                    anchor.map(ms),
-                    due.map(ms),
-                    ms(now),
-                )
-            });
-        match result {
-            Ok(next) => serde_json::json!({ "next": next }),
-            Err(error) => serde_json::json!({ "error": error }),
-        }
-        .to_string()
-    }
-
-    /// What an automation does and whether it can run, without a document
-    /// (FR-AUTO-004–FR-AUTO-008): `{ analysis, problems, listing }`, where
-    /// `analysis` is `null` when there are problems and `listing` is `null`
-    /// when the value is no automation at all.
-    #[wasm_bindgen(js_name = analyzeAutomation)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "wasm-bindgen hands an optional string over by value"
-    )]
-    pub fn analyze_automation(
-        value_json: &str,
-        page: &str,
-        handles_json: &str,
-        labels_json: &str,
-        checked_json: Option<String>,
-    ) -> Result<String, JsValue> {
-        let value: serde_json::Value = serde_json::from_str(value_json).map_err(js_error)?;
-        let labels: BTreeMap<String, String> =
-            serde_json::from_str(labels_json).map_err(js_error)?;
-        let checked: std::collections::BTreeSet<String> = match checked_json.as_deref() {
-            Some(json) if !json.is_empty() => serde_json::from_str(json).map_err(js_error)?,
-            _ => std::collections::BTreeSet::new(),
-        };
-        // FR-AUTO-208, FR-AUTO-215: one stored with rules not read is newer
-        // or damaged, kept as stored and never run.
-        if let Some(unread) = planrs_automation::unread(&value) {
-            let why = match unread.why {
-                planrs_richtext::expression::NotUnderstood::Newer => "newer",
-                planrs_richtext::expression::NotUnderstood::Damaged => "damaged",
-            };
-            let report = serde_json::json!({
-                "analysis": null,
-                "problems": [{ "part": "definition", "message": unread.message }],
-                "listing": null,
-                "unread": why,
-            });
-            return serde_json::to_string(&report).map_err(js_error);
-        }
-        let report = match handed_automation(&value, page, handles_json, Some(&checked)) {
-            Err(error) => serde_json::json!({
-                "analysis": null,
-                "problems": [{ "part": "definition", "message": error }],
-                "listing": null,
-            }),
-            Ok(automation) => {
-                let mut names = planrs_automation::labels_of(&automation);
-                names.extend(labels);
-                let labels = names;
-                let listing = planrs_automation::listing_with(&automation, &labels);
-                match planrs_automation::analyze(&automation) {
-                    Ok(analysis) => serde_json::json!({
-                        "analysis": analysis,
-                        "problems": [],
-                        "listing": listing,
-                    }),
-                    Err(problems) => serde_json::json!({
-                        "analysis": null,
-                        "problems": planrs_automation::labelled_problems(problems, &labels),
-                        "listing": listing,
-                    }),
-                }
-            }
-        };
-        serde_json::to_string(&report).map_err(js_error)
-    }
-
-    /// Runs an automation against values gathered from the documents it
-    /// names (FR-AUTO-044): `stored_json` is `[{ document?, block?, property,
-    /// value, changed?, old? }]` (`block` with `property` a field of a block
-    /// of the automation's document, DR-0066; `changed` with `old`, the value before the change
-    /// that fired it, `null` for none: FR-AUTO-053),
-    /// `members_json` the members of its lists by the list's name, each a
-    /// member's fields (`{ tasks: [{ checked: { name, document, type } }] }`,
-    /// DR-0065; `{}` for none), `members_before_json` the members each list
-    /// held before the change, which a list gets and loses members by and
-    /// `old` reads (DR-0066; a list it does not name held what it holds
-    /// now, `{}` for all),
-    /// `fired_json` `{ kind: "schedule" }` for a schedule; for a change
-    /// anything else, and the trigger it fires is told from the changed
-    /// values (FR-AUTO-056). An entry's label is the plain text of its
-    /// label in `text:labels`, as the core reads it (FR-AUTO-040). Returns `{ outcome: "ran", writes }`,
-    /// `{ outcome: "skipped", condition }`, `{ outcome: "failed", problems }`,
-    /// or `{ outcome: "idle" }` when the change fires none of its triggers;
-    /// nothing is written.
-    #[wasm_bindgen(js_name = runAutomation)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a WASM export takes each input as its own JSON string or number"
-    )]
-    pub fn run_automation(
-        definition_json: &str,
-        stored_json: &str,
-        members_json: &str,
-        members_before_json: &str,
-        fired_json: &str,
-        now: f64,
-        page: &str,
-        handles_json: &str,
-        labels_json: &str,
-    ) -> Result<String, JsValue> {
-        #[derive(serde::Deserialize)]
-        struct Stored {
-            #[serde(default)]
-            document: Option<String>,
-            /// A block of the automation's document whose field `property`
-            /// is (DR-0066).
-            #[serde(default)]
-            block: Option<String>,
-            property: String,
-            value: serde_json::Value,
-            #[serde(default)]
-            changed: bool,
-            #[serde(default)]
-            old: serde_json::Value,
-        }
-        let definition: serde_json::Value =
-            serde_json::from_str(definition_json).map_err(js_error)?;
-        let automation = handed_automation(&definition, page, handles_json, None)
-            .map_err(|error| JsValue::from_str(&error))?;
-        let labels: BTreeMap<String, String> =
-            serde_json::from_str(labels_json).map_err(js_error)?;
-        let members: planrs_automation::Members =
-            serde_json::from_str(members_json).map_err(js_error)?;
-        let before: planrs_automation::Members =
-            serde_json::from_str(members_before_json).map_err(js_error)?;
-        let mut block_types: HashMap<String, String> = HashMap::new();
-        for (handle_name, handle) in &automation.context {
-            match handle {
-                planrs_automation::Handle::Property {
-                    block: Some(id), ..
-                } if handle.source_kind() == Some("cell") => {
-                    block_types.insert(id.clone(), "row".to_owned());
-                }
-                planrs_automation::Handle::Object { fields, .. }
-                    if handle.source_kind() == Some("row") =>
-                {
-                    for slot in fields.values() {
-                        if let Some(id) = &slot.block {
-                            block_types.insert(id.clone(), "row".to_owned());
-                        }
-                    }
-                }
-                planrs_automation::Handle::List { .. } if handle.source_kind() == Some("table") => {
-                    for list in [members.get(handle_name), before.get(handle_name)]
-                        .into_iter()
-                        .flatten()
-                    {
-                        for row in list {
-                            for slot in row.values() {
-                                if let Some(id) = &slot.block {
-                                    block_types.insert(id.clone(), "row".to_owned());
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        let stored: Vec<Stored> = serde_json::from_str(stored_json).map_err(js_error)?;
-        let mut values = BTreeMap::new();
-        let mut previous = BTreeMap::new();
-        for entry in stored {
-            // A block's field as a run reads it: an entry's label as plain
-            // text from `whole_block`; a table row's typed cell untouched.
-            let block_type = entry
-                .block
-                .as_deref()
-                .and_then(|id| block_types.get(id).map(String::as_str));
-            let read = |value: serde_json::Value| match &entry.block {
-                Some(_) => automation_field_value(block_type, &entry.property, value)
-                    .unwrap_or(serde_json::Value::Null),
-                None => value,
-            };
-            let old = read(entry.old);
-            let value = read(entry.value);
-            let location = match entry.block {
-                Some(block) => planrs_automation::Location::field(block, entry.property),
-                None => planrs_automation::Location::property(entry.document, entry.property),
-            };
-            if entry.changed {
-                previous.insert(location.clone(), (!old.is_null()).then_some(old));
-            }
-            if !value.is_null() {
-                values.insert(location, value);
-            }
-        }
-        keep_changed_labels(&values, &mut previous, &block_types);
-        let fired: serde_json::Value = serde_json::from_str(fired_json).map_err(js_error)?;
-        let scheduled = fired.get("kind").and_then(serde_json::Value::as_str) == Some("schedule");
-        let fired = if scheduled {
-            planrs_automation::Fired::Schedule
-        } else if let Some(fired) =
-            planrs_automation::fired_in(&automation, &values, &previous, &members, &before)
-        {
-            fired
-        } else {
-            return Ok(r#"{"outcome":"idle"}"#.to_owned());
-        };
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "milliseconds since the epoch fit an i64 for millions of years"
-        )]
-        let now = now as i64;
-        let report = match planrs_automation::run_in(
-            &automation,
-            &values,
-            &previous,
-            &members,
-            &before,
-            &fired,
-            now,
-        ) {
-            Ok(outcome) => serde_json::to_value(outcome).map_err(js_error)?,
-            Err(failure) => {
-                let mut names = planrs_automation::labels_of(&automation);
-                names.extend(labels);
-                serde_json::json!({
-                    "outcome": "failed",
-                    "problems": planrs_automation::labelled_problems(failure.problems, &names),
-                })
-            }
-        };
-        serde_json::to_string(&report).map_err(js_error)
-    }
-
-    /// An automation read for a device's analysis or run (DR-0074 package
-    /// E4a, P2d): one stored with rules resolved against `handles_json`, the
-    /// handles the device found for its values by their generated names
-    /// (`automationHandles` of each document it holds), on the page `page`.
-    /// When `checked_other` is `Some`, an other-page property absent from
-    /// `handles_json` is missing (`Lookup::Gone`, `FR-AUTO-123`) once its
-    /// name was asked of that page (`checked_other`), and unloaded
-    /// (`Lookup::Unloaded`, `FR-AUTO-222`) until then; when `None` (a run),
-    /// every absent value is missing.
-    fn handed_automation(
-        value: &serde_json::Value,
-        page: &str,
-        handles_json: &str,
-        checked_other: Option<&std::collections::BTreeSet<String>>,
-    ) -> Result<planrs_automation::Automation, String> {
-        let handles: BTreeMap<String, planrs_automation::Handle> =
-            serde_json::from_str(handles_json).map_err(|error| error.to_string())?;
-        let mut automation = planrs_automation::parse(value)?;
-        planrs_automation::resolve(&mut automation, page, &|node| {
-            let name = planrs_automation::dsl::document::value_name(node);
-            if let Some(handle) = handles.get(&name) {
-                return planrs_automation::Lookup::Found(handle.clone());
-            }
-            if let Some(checked) = checked_other
-                && !page.is_empty()
-                && node.doc != page
-                && !node.doc.is_empty()
-                && matches!(
-                    node.at,
-                    planrs_richtext::expression::ValueAt::Property { .. }
-                )
-                && !checked.contains(&name)
-            {
-                planrs_automation::Lookup::Unloaded
-            } else {
-                planrs_automation::Lookup::Gone
-            }
-        });
-        Ok(automation)
-    }
-
-    /// An automation as a device's run gathers its values (DR-0074 package
-    /// E4a): its values (`context`) and WHEN, derived from its rules and
-    /// the handles the device found (`handles_json`), as JSON in the shape
-    /// of one stored with WHEN, IF, and THEN; one stored so as it is.
-    #[wasm_bindgen(js_name = resolveAutomation)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn resolve_automation(
-        definition_json: &str,
-        page: &str,
-        handles_json: &str,
-    ) -> Result<String, JsValue> {
-        let definition: serde_json::Value =
-            serde_json::from_str(definition_json).map_err(js_error)?;
-        let automation = handed_automation(&definition, page, handles_json, None)
-            .map_err(|error| JsValue::from_str(&error))?;
-        serde_json::to_string(&automation).map_err(js_error)
-    }
-
-    /// DR-0074 package P2d (`FR-AUTO-222`): the pages other than `page` an
-    /// automation's rules name values of, each with those values' generated
-    /// names, as JSON `{ <page>: [<name>, …] }`; the device resolves each
-    /// from that page's own document (`automationHandles`).
-    #[wasm_bindgen(js_name = automationOtherPages)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn automation_other_pages(definition_json: &str, page: &str) -> Result<String, JsValue> {
-        crate::expression::other_pages(definition_json, page)
-            .map(|pages| pages.to_string())
-            .map_err(|error| JsValue::from_str(&error))
-    }
-
-    /// DR-0070's name of a table row's field by its column's id
-    /// (`v_col_<id>`), which a row's stored handle keys its fields by.
-    #[wasm_bindgen(js_name = automationColumnName)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    #[must_use]
-    pub fn automation_column_name(id: &str) -> String {
-        planrs_automation::dsl::document::column_name(id)
-    }
-
-    /// The DSL's functions and operators, each `[types in] -> name ->
-    /// [type out]`, as a JSON array (FR-AUTO-046).
-    #[wasm_bindgen(js_name = automationFunctions)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn automation_functions() -> Result<String, JsValue> {
-        serde_json::to_string(planrs_automation::dsl::functions()).map_err(js_error)
-    }
-
-    fn dsl_env(env_json: &str) -> Result<planrs_automation::dsl::Env, JsValue> {
-        serde_json::from_str(env_json).map_err(js_error)
-    }
-
-    fn dsl_expected(expected_json: &str) -> Result<Option<planrs_automation::dsl::Type>, JsValue> {
-        if expected_json.is_empty() || expected_json == "null" {
-            return Ok(None);
-        }
-        serde_json::from_str(expected_json)
-            .map(Some)
-            .map_err(js_error)
-    }
-
-    /// Makes `catalog_json`, the plugins' catalog (`GET
-    /// /api/plugins/catalog`: `{ plugins: [{ alias, name, summary?,
-    /// functions }] }`), the one every check, completion, and analysis of
-    /// this page reads, offline too (DR-0073, FR-AUTO-134).
-    #[wasm_bindgen(js_name = setPluginCatalog)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn set_plugin_catalog(catalog_json: &str) -> Result<(), JsValue> {
-        let catalog: planrs_automation::plugins::PluginCatalog =
-            serde_json::from_str(catalog_json).map_err(js_error)?;
-        planrs_automation::plugins::set_catalog(catalog);
-        Ok(())
-    }
-
-    /// Checks an expression against the types of the names it may use
-    /// (`env_json`: name to type) and the type it must give (`expected_json`,
-    /// `null` for any): `{ type, type_name, understood, diagnostics }`,
-    /// positions in UTF-16 code units (FR-AUTO-047). With `call` true, it is
-    /// a Call action's value, one call of a plugin's command, and
-    /// `expected_json` is not read (FR-AUTO-131).
-    #[wasm_bindgen(js_name = checkExpression)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn check_expression(
-        expression: &str,
-        env_json: &str,
-        expected_json: &str,
-        call: Option<bool>,
-    ) -> Result<String, JsValue> {
-        let env = dsl_env(env_json)?;
-        let checked = if call == Some(true) {
-            planrs_automation::dsl::check_call(expression, &env)
-        } else {
-            planrs_automation::dsl::check(expression, &env, dsl_expected(expected_json)?.as_ref())
-        };
-        let type_name = checked.ty.name();
-        let mut report = serde_json::to_value(&checked).map_err(js_error)?;
-        if let Some(report) = report.as_object_mut() {
-            report.insert("type_name".to_owned(), type_name.into());
-        }
-        serde_json::to_string(&report).map_err(js_error)
-    }
-
-    /// What can be written at `cursor` (a UTF-16 offset) of an expression:
-    /// names, the fields of an object, and the functions that take the type
-    /// before a `.`, as a JSON array (FR-AUTO-048).
-    #[wasm_bindgen(js_name = completeExpression)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn complete_expression(
-        expression: &str,
-        cursor: usize,
-        env_json: &str,
-        expected_json: &str,
-    ) -> Result<String, JsValue> {
-        let completions = planrs_automation::dsl::complete(
-            expression,
-            cursor,
-            &dsl_env(env_json)?,
-            dsl_expected(expected_json)?.as_ref(),
-        );
-        serde_json::to_string(&completions).map_err(js_error)
-    }
-
-    /// DR-0074 decision 7: the expression field's `ProseMirror` JSON read
-    /// as a document, `{ xml, canonical }` (the canonical JSON when it
-    /// differs from the field's, `null` when not), or `{ error }`: see
-    /// [`crate::expression::from_pm`]. Input past 32 KiB is refused unread.
-    #[wasm_bindgen(js_name = expressionFromPm)]
-    #[must_use]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn expression_from_pm(pm_json: &str) -> String {
-        crate::expression::from_pm(pm_json).to_string()
-    }
-
-    /// DR-0074 decision 7: a stored expression's XML as the field's JSON,
-    /// `{ doc }`, or `{ error }` (`tooLarge`, `newer`, `damaged`): see
-    /// [`crate::expression::to_pm`]. Input past 32 KiB is refused unread.
-    #[wasm_bindgen(js_name = expressionToPm)]
-    #[must_use]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn expression_to_pm(xml: &str) -> String {
-        crate::expression::to_pm(xml).to_string()
-    }
-
-    /// DR-0074 decision 9: the field's document checked in the For each
-    /// whose item is named `item` (empty outside one) against the names'
-    /// types and the type expected, every problem in positions and each
-    /// message naming values by the labels handed (each generated name to
-    /// its current name): see [`crate::expression::check`]. A document
-    /// past 32 KiB is refused unread; types or labels that are not JSON of
-    /// the language's types or of names throw.
-    #[wasm_bindgen(js_name = checkExpressionDocument)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn check_expression_document(
-        pm_json: &str,
-        env_json: &str,
-        expected_json: &str,
-        item: &str,
-        labels_json: &str,
-    ) -> Result<String, JsValue> {
-        crate::expression::check(
-            pm_json,
-            env_json,
-            expected_json,
-            item_named(item),
-            labels_json,
-        )
-        .map(|answer| answer.to_string())
-        .map_err(js_error)
-    }
-
-    /// DR-0074 decision 7: what can be written at `position` of the
-    /// field's document, read in the For each whose item is named `item`
-    /// (empty outside one), and where the caret is, each completion's words
-    /// naming values by the labels handed: see
-    /// [`crate::expression::complete`].
-    #[wasm_bindgen(js_name = completeExpressionDocument)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn complete_expression_document(
-        pm_json: &str,
-        position: usize,
-        env_json: &str,
-        expected_json: &str,
-        item: &str,
-        labels_json: &str,
-    ) -> Result<String, JsValue> {
-        crate::expression::complete(
-            pm_json,
-            position,
-            env_json,
-            expected_json,
-            item_named(item),
-            labels_json,
-        )
-        .map(|answer| answer.to_string())
-        .map_err(js_error)
-    }
-
-    /// DR-0074 package P3: a field of a rule checked as its rule reads it
-    /// (`rule_json`: `{ header: true }` for the rule's header, `{ formula:
-    /// true }`, or `{ on }`, the header's stored XML, for the rest; each
-    /// with the automation's `page` and the clock `now`): see
-    /// [`crate::expression::check_rule`]. The same answer as
-    /// `checkExpressionDocument`'s.
-    #[wasm_bindgen(js_name = checkRuleExpressionDocument)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn check_rule_expression_document(
-        pm_json: &str,
-        env_json: &str,
-        expected_json: &str,
-        item: &str,
-        labels_json: &str,
-        rule_json: &str,
-    ) -> Result<String, JsValue> {
-        crate::expression::check_rule(
-            pm_json,
-            (env_json, expected_json),
-            item_named(item),
-            labels_json,
-            rule_json,
-        )
-        .map(|answer| answer.to_string())
-        .map_err(js_error)
-    }
-
-    /// DR-0074 package P3 (`FR-AUTO-170`): what can be written at
-    /// `position` of a rule's field, as `checkRuleExpressionDocument` reads
-    /// `rule_json`: see [`crate::expression::complete_rule`].
-    #[wasm_bindgen(js_name = completeRuleExpressionDocument)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn complete_rule_expression_document(
-        pm_json: &str,
-        position: usize,
-        env_json: &str,
-        expected_json: &str,
-        item: &str,
-        labels_json: &str,
-        rule_json: &str,
-    ) -> Result<String, JsValue> {
-        crate::expression::complete_rule(
-            pm_json,
-            position,
-            (env_json, expected_json),
-            item_named(item),
-            labels_json,
-            rule_json,
-        )
-        .map(|answer| answer.to_string())
-        .map_err(js_error)
-    }
-
-    /// DR-0074 decision 6: pasted Rhai read into a document, as code or,
-    /// with `template` true, as a text value; or why nothing is pasted:
-    /// see [`crate::expression::import`]. Text past 32 KiB is refused
-    /// unread.
-    #[wasm_bindgen(js_name = importExpression)]
-    #[must_use]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn import_expression(text: &str, item: &str, template: bool) -> String {
-        crate::expression::import(text, item_named(item), template).to_string()
-    }
-
-    /// DR-0074 decisions 4 and 7: the Rhai the field's document generates,
-    /// in the For each whose item is named `item` (empty outside one), what
-    /// copying writes as plain text: see [`crate::expression::rhai`].
-    #[wasm_bindgen(js_name = expressionRhai)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn expression_rhai(pm_json: &str, item: &str) -> String {
-        crate::expression::rhai(pm_json, item_named(item)).to_string()
-    }
-
-    /// A For each's item name as JavaScript hands it: empty outside one.
-    fn item_named(item: &str) -> Option<&str> {
-        (!item.is_empty()).then_some(item)
-    }
-
-    /// DR-0068 (b): what a string a writer hands reads as under the limits
-    /// `limits` (`root`, `body`, or `label`), as JSON: see
-    /// [`crate::rich_text::parse`]. Throws only for a name of no limits.
-    #[wasm_bindgen(js_name = richTextParse)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn rich_text_parse(input: &str, limits: &str) -> Result<String, JsValue> {
-        crate::rich_text::parse(input, limits)
-            .map(|answer| answer.to_string())
-            .map_err(js_error)
-    }
-
-    /// DR-0068 (b): a tree's XML text form, or why its JSON is not read,
-    /// as JSON: see [`crate::rich_text::serialize_tree`].
-    #[wasm_bindgen(js_name = richTextSerialize)]
-    #[must_use]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn rich_text_serialize(tree_json: &str) -> String {
-        crate::rich_text::serialize_tree(tree_json).to_string()
-    }
-
-    /// DR-0068 (b): what a tree reads as in the format, or why its JSON is
-    /// not read, as JSON: see [`crate::rich_text::conform`].
-    #[wasm_bindgen(js_name = richTextConform)]
-    #[must_use]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn rich_text_conform(tree_json: &str) -> String {
-        crate::rich_text::conform(tree_json).to_string()
-    }
-
-    /// DR-0068 (b): whether a tree lying where `scope` says (`value`,
-    /// `body`, or `labels`) is the format exactly: see
-    /// [`crate::rich_text::is_canonical_v1`]. Throws only for a name of no
-    /// scope.
-    #[wasm_bindgen(js_name = richTextIsCanonicalV1)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn rich_text_is_canonical_v1(tree_json: &str, scope: &str) -> Result<bool, JsValue> {
-        crate::rich_text::is_canonical_v1(tree_json, scope).map_err(js_error)
-    }
-
-    /// DR-0068 (b): a tree's plain text, or why its JSON is not read, as
-    /// JSON: see [`crate::rich_text::plain`].
-    #[wasm_bindgen(js_name = richTextPlain)]
-    #[must_use]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn rich_text_plain(tree_json: &str) -> String {
-        crate::rich_text::plain(tree_json).to_string()
-    }
-
-    /// DR-0068 (b), (c): a tree's `ProseMirror` JSON, or why its JSON is
-    /// not read, as JSON: see [`crate::rich_text::to_pm`].
-    #[wasm_bindgen(js_name = richTextToPmJson)]
-    #[must_use]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn rich_text_to_pm_json(tree_json: &str) -> String {
-        crate::rich_text::to_pm(tree_json).to_string()
-    }
-
-    /// DR-0068 (b), (c): `ProseMirror` JSON read as a tree under the limits
-    /// `limits`, or why it is not, as JSON: see
-    /// [`crate::rich_text::from_pm`]. Throws only for a name of no limits.
-    #[wasm_bindgen(js_name = richTextFromPmJson)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn rich_text_from_pm_json(json: &str, limits: &str) -> Result<String, JsValue> {
-        crate::rich_text::from_pm(json, limits)
-            .map(|answer| answer.to_string())
-            .map_err(js_error)
-    }
-
-    /// DR-0068 (i): the vocabulary, as `names.json` freezes it, as JSON.
-    #[wasm_bindgen(js_name = richTextNames)]
-    #[must_use]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn rich_text_names() -> String {
-        crate::rich_text::names().to_string()
-    }
-
-    fn js_error(error: impl std::fmt::Display) -> JsValue {
-        JsValue::from_str(&error.to_string())
-    }
 }
 
 #[cfg(test)]
@@ -8177,6 +6609,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "server")]
     #[test]
     fn section_changes_are_reported_without_scanning_the_document() {
         let mut document = note_document();
@@ -8236,6 +6669,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "server")]
     #[test]
     fn property_changes_are_reported_as_the_reserved_section() {
         let mut document = CrdtDocument::new();
@@ -8423,7 +6857,6 @@ mod tests {
     }
 
     /// A peer that writes Yrs directly, without the validating API.
-    #[cfg(not(target_arch = "wasm32"))]
     /// The text of a rich-text root of `peer`, made when there is none.
     fn body_text(peer: &Doc) -> yrs::XmlTextRef {
         use yrs::XmlFragment as _;
@@ -8447,7 +6880,7 @@ mod tests {
     // NFR-RELIABILITY-025: maps hold plain values. A shared type is refused
     // as an entry of one, whether the update names the map or puts the type
     // in the place of an entry the map already has.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[test]
     fn a_shared_type_is_never_an_entry_of_a_map() {
         let mut server = CrdtDocument::new();
@@ -8566,7 +6999,7 @@ mod tests {
     }
 
     // NFR-RELIABILITY-029
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[test]
     fn a_document_holds_a_bounded_number_of_roots() {
         let mut server = CrdtDocument::new();
@@ -8598,7 +7031,7 @@ mod tests {
     }
 
     /// Applies update bytes as the server does and returns the delta.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     fn apply_delta(server: &mut CrdtDocument, update: &[u8]) -> Result<Option<Vec<u8>>, CrdtError> {
         server.apply_update_and_encode_delta(decode_update(update)?)
     }
@@ -8635,7 +7068,7 @@ mod tests {
         (
             document.state_vector(),
             id_ranges(
-                decode_update(&document.encode_state())
+                Update::decode_v1(&document.encode_state())
                     .unwrap()
                     .delete_set(),
             ),
@@ -8646,7 +7079,7 @@ mod tests {
     // NFR-RELIABILITY-015: the stored delta is the update the client's
     // update made on the server: the items it added and only its own
     // deletions, however many deletions the document already holds.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[test]
     fn a_delta_carries_only_the_deletions_its_update_made() {
         use yrs::Text as _;
@@ -8701,7 +7134,7 @@ mod tests {
 
     // FR-COLLAB-020: an update that adds nothing the document lacks, a
     // replay or the empty update, is a no-op: there is nothing to store.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[test]
     fn an_update_that_adds_nothing_is_a_no_op() {
         use yrs::Text as _;
@@ -8727,7 +7160,7 @@ mod tests {
     // document does not have is refused before it is applied, leaving the
     // document untouched: items past a client's clock, or deletions of
     // items the document never received. Deleting its own items is no gap.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[test]
     fn an_update_that_skips_clocks_is_refused_without_changing_the_document() {
         use yrs::Text as _;
@@ -8777,7 +7210,7 @@ mod tests {
     // FR-COLLAB-021, NFR-RELIABILITY-016: an update whose items build on
     // another client's item the document lacks skips no clock of its own;
     // it is refused once applied.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[test]
     fn an_update_built_on_another_clients_missing_item_is_refused() {
         use yrs::Text as _;
@@ -8809,7 +7242,7 @@ mod tests {
     // NFR-RELIABILITY-017: a stored state may still carry data parked for
     // missing predecessors. Restoring drops it, so the document holds no
     // missing updates, and a later gapped update is still refused.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[test]
     fn restoring_drops_updates_parked_for_missing_predecessors() {
         use yrs::Text as _;
@@ -8860,7 +7293,7 @@ mod tests {
         source.remove_page_block(1).unwrap();
         source.remove_page_block(2).unwrap();
         assert!(
-            !decode_update(&source.encode_state())
+            !Update::decode_v1(&source.encode_state())
                 .unwrap()
                 .delete_set()
                 .is_empty()
@@ -8874,7 +7307,7 @@ mod tests {
             .unwrap();
         source.remove_page_block(1).unwrap();
         let taken = source.take_recorded_update().unwrap();
-        let decoded = decode_update(&taken).unwrap();
+        let decoded = Update::decode_v1(&taken).unwrap();
         let deleted = id_ranges(decoded.delete_set());
         assert!(!deleted.is_empty());
         assert_eq!(deleted, id_ranges(&decoded.insertions(true)));
@@ -8913,7 +7346,7 @@ mod tests {
 
         document.set_property("status", &json!("draft")).unwrap();
         let taken = document.take_recorded_update().unwrap();
-        let inserted = id_ranges(&decode_update(&taken).unwrap().insertions(true));
+        let inserted = id_ranges(&Update::decode_v1(&taken).unwrap().insertions(true));
         assert!(!inserted.contains_key(&writer.client_id().get()));
         peer.apply_update(&taken).unwrap();
         assert_eq!(held(&peer), held(&document));
@@ -8923,7 +7356,7 @@ mod tests {
     // FR-COLLAB-021: the server stores only updates it can integrate. An
     // update whose predecessors are missing would be parked by Yrs and
     // carried, unvalidated, in every later state.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[test]
     fn an_update_with_missing_predecessors_is_refused() {
         use yrs::Text as _;
@@ -9888,7 +8321,7 @@ mod tests {
 
     // FR-COLLAB-038: the server accepts fields within their limits and
     // refuses an update that leaves the document holding more.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[test]
     fn the_server_accepts_fields_within_their_limits() {
         let (document, _) = checklist_pair(&[entry("e1", "One", false)]);
@@ -10012,7 +8445,7 @@ mod tests {
 
     // FR-COLLAB-028: a document registers what it depends on by the
     // target's id, so two people registering one target leave one entry.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[test]
     fn a_document_registers_what_it_depends_on_once() {
         let (mut left, mut right) = synced_pair(&json!([]));
@@ -10069,7 +8502,7 @@ mod tests {
 
     // FR-COLLAB-030: a document registers the members it tags by the
     // member's id, and the server knows when an update changed who they are.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[test]
     fn a_document_registers_the_members_it_tags_once() {
         let (mut left, mut right) = synced_pair(&json!([]));
@@ -10118,7 +8551,7 @@ mod tests {
     // FR-COLLAB-032: the register follows the members a document mentions,
     // in rich text and in plain values at any depth, and a register already
     // in line writes nothing.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[test]
     fn the_register_follows_the_members_a_document_mentions() {
         use yrs::{Xml as _, XmlElementPrelim, XmlFragment as _};
@@ -10201,7 +8634,7 @@ mod tests {
     // FR-COLLAB-032, DR-0068 (h): of the rich-text roots, only the body and
     // the labels are read for mentions; a root stored before package 5, in
     // the editor's old names or the new, mentions nobody.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[test]
     fn mentions_are_read_only_from_the_body_and_the_labels() {
         use yrs::{Xml as _, XmlElementPrelim, XmlFragment as _};
@@ -10503,6 +8936,7 @@ mod tests {
     /// Adds `count` elements to `peer`'s rich text, each inside the one
     /// before, starting inside `top` (the root when there is none); returns
     /// the update and the innermost element.
+    #[cfg(feature = "server")]
     fn nest_elements(
         peer: &Doc,
         top: Option<&yrs::XmlElementRef>,
@@ -10525,6 +8959,7 @@ mod tests {
     }
 
     // NFR-RELIABILITY-022
+    #[cfg(feature = "server")]
     #[test]
     fn shared_types_nest_no_deeper_than_the_limit_across_updates() {
         let mut server = CrdtDocument::new();
@@ -10568,6 +9003,7 @@ mod tests {
     }
 
     // NFR-RELIABILITY-022
+    #[cfg(feature = "server")]
     #[test]
     fn updates_yrs_cannot_read_safely_are_refused_before_it_reads_them() {
         // A value of 100,000 nested lists: Yrs would decode it by recursion.
@@ -10610,6 +9046,7 @@ mod tests {
     }
 
     // NFR-RELIABILITY-023
+    #[cfg(feature = "server")]
     #[test]
     fn a_panic_inside_yrs_refuses_the_update_and_leaves_nothing_to_wait_on() {
         let mut server = note_document();
@@ -10725,6 +9162,7 @@ mod tests {
     }
 
     // NFR-RELIABILITY-018, NFR-RELIABILITY-015
+    #[cfg(feature = "server")]
     #[test]
     fn edits_made_on_one_copy_share_one_client_and_carry_only_their_change() {
         let mut document = note_document();
@@ -10803,7 +9241,7 @@ mod tests {
     // NFR-RELIABILITY-021: writing the value a key already holds, locally
     // or received from a peer, makes no update: nothing to record, store or
     // relay. A different value still does.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[test]
     fn writing_the_value_a_key_holds_makes_no_update() {
         let status = json!({ "stage": "draft", "tags": ["a", 1, 2.5], "done": false });
@@ -10847,7 +9285,7 @@ mod tests {
     // which a Yjs peer reads as a JavaScript `bigint`, is refused: written
     // locally (before anything is written) or carried by a peer's update.
     // Integers a float holds exactly, floats, `undefined` and NaN are not.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[test]
     fn integers_no_javascript_number_holds_are_refused() {
         const UNSAFE: i64 = 9_007_199_254_740_993; // 2^53 + 1
@@ -11020,7 +9458,7 @@ mod tests {
     // The shape is decoded once and read again only after the `shape` root
     // changes: a shape a peer defines is seen, a conflicting one is still
     // refused, and other updates leave the answers as they were.
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "server")]
     #[test]
     fn the_cached_shape_follows_updates_to_the_shape() {
         let author = note_document();
@@ -11100,6 +9538,7 @@ mod tests {
         device.set_section(&title("still a string")).unwrap();
     }
 
+    #[cfg(feature = "server")]
     fn title_number() -> SetSection {
         SetSection {
             section: "title".into(),
@@ -11663,14 +10102,14 @@ mod tests {
                 &catalog,
             )
             .unwrap();
-        let scheduled = crate::ports::repository::scheduled_automations(&document);
-        assert_eq!(
-            scheduled
-                .iter()
-                .map(|automation| automation.id.as_str())
-                .collect::<Vec<_>>(),
-            ["w"]
-        );
+        let (_, definition) = document
+            .automations()
+            .into_iter()
+            .find(|(id, _)| id == "w")
+            .unwrap();
+        let automation = document.parse_automation(&definition).unwrap();
+        let analysis = planrs_automation::analyze_stored(&automation).unwrap();
+        assert!(automation.enabled && analysis.needs_server);
         let call = PluginCall {
             alias: "weather".into(),
             function: "current".into(),
@@ -12273,12 +10712,14 @@ mod tests {
 
     /// A view, of id `id`, of the checklist `list` of the page `source`: a
     /// pointer to a block of another page.
+    #[cfg(feature = "server")]
     fn view_block(id: &str) -> Value {
         json!({ "id": id, "type": "view", "view": { "$ref": "source", "block": "list" } })
     }
 
     /// Sets Count to how many entries the checklist holds when Flag
     /// changes, or, `scheduled`, every hour.
+    #[cfg(feature = "server")]
     fn count_tasks(scheduled: bool) -> Value {
         json!({
             "name": "Count",
@@ -12296,6 +10737,7 @@ mod tests {
         })
     }
 
+    #[cfg(feature = "server")]
     fn flag(value: bool) -> Value {
         json!({ "type": "boolean", "value": value })
     }
@@ -12305,6 +10747,7 @@ mod tests {
     // into a view of the same id (an unlink undone) is no list an automation
     // reads, its entries still inside it or not: a run over it fails,
     // writing nothing and saying why, on a change and on a schedule.
+    #[cfg(feature = "server")]
     #[test]
     fn a_list_whose_checklist_became_a_view_fails_on_a_change_and_on_a_schedule() {
         let mut device = checklist_device(
@@ -12353,6 +10796,7 @@ mod tests {
 
     /// Sets Note when Flag changes, or, `scheduled`, every hour, naming the
     /// tick of the block `block` as the entry Task.
+    #[cfg(feature = "server")]
     fn note_with_entry(block: &str, scheduled: bool) -> Value {
         json!({
             "name": "Mark",
@@ -12380,6 +10824,7 @@ mod tests {
     // entry no longer inside a checklist (its checklist turned into a view),
     // is no entry of the page: the run fails, writing nothing and saying
     // why, on a change and on a schedule; an entry of a checklist runs.
+    #[cfg(feature = "server")]
     #[test]
     fn an_entry_naming_a_view_fails_the_run() {
         let mut device = checklist_device(
@@ -12520,6 +10965,7 @@ mod tests {
 
     /// An entry stored before FR-CHECK-091 that points at the page `page`,
     /// ticked as a field of its own block, with no label of its own.
+    #[cfg(feature = "server")]
     fn pointing_entry(id: &str, page: &str) -> Value {
         json!({
             "id": id,
@@ -12535,6 +10981,7 @@ mod tests {
     // over it counts the stored entry's own tick and writes this page only,
     // and a tick of another entry runs its automation inside the write,
     // handing nothing to the device. Nothing reads the page it pointed at.
+    #[cfg(feature = "server")]
     #[test]
     fn an_entry_that_pointed_at_a_page_runs_inside_the_write() {
         let mut scheduled = progress();
@@ -12570,6 +11017,7 @@ mod tests {
     // FR-AUTO-042, FR-AUTO-020 (DR-0066): a scheduled run reads and writes
     // the page's own checklist: it counts its ticks, and a For each unticks
     // them, each in one update.
+    #[cfg(feature = "server")]
     #[test]
     fn a_scheduled_run_over_the_pages_checklist_writes_one_update() {
         let mut hourly = progress();
@@ -12966,6 +11414,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "server")]
     #[test]
     fn a_field_of_another_kind_reads_as_its_zero_value() {
         let (document, _) = checklist_pair(&[entry("e1", "One", true)]);
@@ -13273,8 +11722,10 @@ mod tests {
     }
 
     /// A small seeded generator (xorshift), as `tests/robustness.rs` uses.
+    #[cfg(feature = "server")]
     struct Rng(u64);
 
+    #[cfg(feature = "server")]
     impl Rng {
         fn next(&mut self) -> u64 {
             self.0 ^= self.0 << 13;
@@ -13291,6 +11742,7 @@ mod tests {
     /// An arbitrary JSON value: texts that look like HTML, mentions, and
     /// ids, integers no JavaScript number holds, floats, lists, and objects
     /// with the names a block uses.
+    #[cfg(feature = "server")]
     fn random_json(rng: &mut Rng, depth: u32) -> Value {
         const TEXTS: [&str; 12] = [
             "",
@@ -13348,6 +11800,7 @@ mod tests {
     // read, a merge, encoding and restoring, a run inside the write or on a
     // schedule, or reading who is mentioned. `PLANRS_FUZZ_ITERATIONS` raises
     // the rounds.
+    #[cfg(feature = "server")]
     #[test]
     fn no_field_value_stops_a_read_or_a_merge() {
         let rounds = std::env::var("PLANRS_FUZZ_ITERATIONS")
@@ -14374,7 +12827,7 @@ mod tests {
         let fixture: Value = serde_json::from_str(
             &std::fs::read_to_string(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("fixtures/rich-text/v1/labels-label.stored.json"),
+                    .join("../../fixtures/rich-text/v1/labels-label.stored.json"),
             )
             .unwrap(),
         )

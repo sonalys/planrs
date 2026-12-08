@@ -1,6 +1,6 @@
 # Design records
 
-Status: maintained (2026-12-04)
+Status: maintained (2026-12-08)
 
 Design records explain **why** planrs works the way it does and what a change
 would cost. They are not requirement lists; behavior lives in the specs. Read
@@ -96,6 +96,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0078](0078-automation-dag-and-shared-functions.md) | Accepted: shape-2 automations support DAG-native control flow via structured `RuleAction::If { condition, then, else }` and acyclic top-level helper functions (`StoredRules::functions[]` + `RuleAction::Invoke`), compiled directly by walking yellow flow-control wires from each Trigger entry point (`on … { … }`); branches not sharing all triggers with sibling branches compile once as non-recursive `fn branch_N() { … }` helpers (cycles and recursion statically refused, bounded depth/count/expansion), executed at most once per snapshot so diamonds and multi-trigger shared branches never double-write or falsely collide under `FR-AUTO-198` (amends DR-0071, DR-0074, DR-0077) | `FR-AUTO` |
 | [DR-0079](0079-in-place-input-updates-and-checklist-set.md) | Accepted: a single triggered rule may modify and write back to a value its own trigger watches (running once per user edit under `FR-AUTO-013` with zero re-triggering, while cross-rule watch/write overlap, cross-automation conflicts `FR-AUTO-064`, helper-function recursion `FR-AUTO-241`, and flow-graph cycles remain refused), and `Set` (`Set Value`) accepts an own-page checklist block with a `[]{ checked: boolean, label: text }` list (updating existing entries in place, appending extras, and removing surplus entries atomically in both local CRDT and server scheduled execution; amends DR-0062, DR-0066, DR-0071, DR-0077) | `FR-AUTO` |
 | [DR-0080](0080-build-check-cache-and-merge-queue.md) | Accepted (2026-12-08): global `sccache` (main + worktrees, sibling `SCCACHE_DIR` off `/home`, 25 GiB cap), safe `--prune` and stale-artifact `--gc`, isolated-target no-touch builds and content-addressed cross-worktree WASM cache, lockfile-stamped `--prefer-offline` Bun installs and incremental TypeScript/Svelte typechecks, Docker manifest-layer + CI `actions/cache@v4` caching, content-addressed per-check cache with affected-path selection (`scripts/check-cache.sh`), and a local FIFO agent merge queue (`scripts/merge-queue.sh`) (amends DR-0041) | — |
+| [DR-0081](0081-workspace-crate-boundaries-and-wasm-facade.md) | Accepted (2026-12-08): split shared CRDT core (`crates/planrs-crdt`, explicit `server` feature), browser WASM facade (`crates/planrs-wasm`, `wasm-bindgen --out-name planrs`), pure-native root server (`planrs`), and `crates/planrs-net` SSRF leaf; decouple `planrs-plugins`, `planrs-api` (`graphql`/`server` features), and `planrs-auth` from `wasm32` stubs/deps; replace `src/` WASM blocklists with explicit lockstep WASM crate lists enforced by `script-test` (amends DR-0001, DR-0032, DR-0047, DR-0072, DR-0080) | `FR-SYNC`, `FR-COLLAB`, `NFR-COMPAT` |
 
 ## Conventions
 

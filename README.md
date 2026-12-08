@@ -342,7 +342,7 @@ The test suites remain the executable record of current behavior:
   ReBAC enforcement, trash, document mutations, and the WebSocket protocol.
 - [Repository tests](src/adapters/memory.rs) — update snapshots, property
   projection and filters, trash/purge, and update-log compaction.
-- [CRDT tests](tests/crdt_conflicts.rs) and [unit tests](src/crdt.rs) —
+- [CRDT tests](crates/planrs-crdt/tests/conflicts.rs) and [unit tests](crates/planrs-crdt/src/lib.rs) —
   concurrent merge behavior, section types, references, and structural rules.
 - [Authorization tests](crates/planrs-auth/tests/rebac.rs) — roles, folder and
   parent inheritance, direct-grant precedence, ownership, and public links.

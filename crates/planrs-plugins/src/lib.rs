@@ -15,9 +15,7 @@
 //! - [`runtime`] — the Wasmtime sandbox: loading an installation and calling
 //!   its functions.
 //!
-//! The server only: the crate is empty when built for the browser's WASM.
-
-#![cfg(not(target_arch = "wasm32"))]
+//! Server only (DR-0081).
 
 pub mod egress;
 pub mod index;

@@ -8,8 +8,7 @@ publish.workspace = true
 # WebAssembly plugins (DR-0072): the manifest and its custom section, reading
 # a component's WIT and typing its functions for automations, signed indexes,
 # encrypted secrets, the network guard, and the Wasmtime sandbox that runs a
-# call. Server only: no HTTP routes and no database. It builds as an empty
-# library for the browser's WASM target, which `make clippy` lints.
+# call. Server only: no HTTP routes and no database (DR-0081).
 [lib]
 
 # `pack`, `inspect`, `keygen`, and the index commands.
@@ -17,7 +16,7 @@ publish.workspace = true
 name = "planrs-plugin"
 path = "src/bin/planrs-plugin.rs"
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+[dependencies]
 # The catalog types the functions are given in, and the public-address rules.
 planrs-automation.workspace = true
 planrs-net.workspace = true
@@ -58,7 +57,7 @@ wasmtime-wasi = { version = "51.0.1", default-features = false, features = ["p2"
 wit-component = "0.263.0"
 wit-parser = "0.263.0"
 
-[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+[dev-dependencies]
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 # Components written as text, with several core instances, memories, and
 # tables; the version `wit-component`'s dummy modules already build with.

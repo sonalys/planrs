@@ -1,0 +1,44 @@
+[package]
+name = "planrs-crdt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+server = ["dep:tracing"]
+
+[dependencies]
+chrono.workspace = true
+# Property ids (DR-0068 (l)): a create derives a UUIDv5 from the page and the
+# name, or builds a UUIDv4 from bytes `getrandom` draws, failing rather than
+# panicking, in the browser as on the server.
+getrandom.workspace = true
+# Document automations (DR-0062): the core runs them on its own writes and
+# the server's schedules.
+planrs-automation.workspace = true
+# The rich-text format (DR-0068): its parser, serializer, readers, and
+# validator bridged to Yrs (`rich_text_bridge.rs`).
+planrs-richtext.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Update ids (DR-0051): an update that adds no items is named by its SHA-256,
+# the same way on the server and in the browser.
+sha2.workspace = true
+thiserror.workspace = true
+tracing = { workspace = true, optional = true }
+uuid = { workspace = true, features = ["v5"] }
+yrs.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# The browser's `crypto.getRandomValues` for property ids (DR-0068 (l)) and
+# `UUIDv7` generation in WASM.
+getrandom = { workspace = true, features = ["js"] }
+uuid = { workspace = true, features = ["js"] }
+
+[dev-dependencies]
+planrs-api.workspace = true
+
+[lints]
+workspace = true

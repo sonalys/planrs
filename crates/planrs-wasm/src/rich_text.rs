@@ -1,6 +1,6 @@
 //! The rich-text format's crate, `planrs-richtext`, as the browser reaches it
 //! through WASM (DR-0068 (b), package 3). Each function takes and gives JSON
-//! that `mod wasm` in `src/crdt.rs` hands across as text, one call per value.
+//! that [`wasm`] hands across as text, one call per value.
 //!
 //! What a member hands is never a reason to throw: a value that is not read
 //! is an answer (`{ "error": … }`, `{ "kind": "refused" }`, `false`), as
@@ -49,7 +49,7 @@ fn read_tree(tree: &str) -> Result<Vec<Node>, Value> {
 /// `{ kind: "literal", text, tree }` for anything else (its text, and the
 /// value a writer stores for it), or `{ kind: "refused" }` when it is past
 /// the size limit or the mark budget and nothing may be stored.
-pub(crate) fn parse(input: &str, limits_name: &str) -> Result<Value, String> {
+pub fn parse(input: &str, limits_name: &str) -> Result<Value, String> {
     Ok(match parse_text(input, limits(limits_name)?) {
         Ok(Parsed::RichText(nodes)) => json!({ "kind": "richText", "tree": tree_json(&nodes) }),
         Ok(Parsed::Literal(text)) => {
@@ -61,12 +61,12 @@ pub(crate) fn parse(input: &str, limits_name: &str) -> Result<Value, String> {
 }
 
 /// A tree's XML text form, `{ xml }`: canonical when the tree is.
-pub(crate) fn serialize_tree(tree: &str) -> Value {
+pub fn serialize_tree(tree: &str) -> Value {
     read_tree(tree).map_or_else(|error| error, |nodes| json!({ "xml": serialize(&nodes) }))
 }
 
 /// What a tree reads as in the format, `{ tree }`: canonical.
-pub(crate) fn conform(tree: &str) -> Value {
+pub fn conform(tree: &str) -> Value {
     read_tree(tree).map_or_else(
         |error| error,
         |nodes| json!({ "tree": tree_json(&planrs_richtext::conform(&nodes)) }),
@@ -76,7 +76,7 @@ pub(crate) fn conform(tree: &str) -> Value {
 /// Whether a tree, lying where the scope named `scope` says (`value`,
 /// `body`, or `labels`), is the format, version 1, exactly. A tree that is
 /// not read, or holds an embed, is not.
-pub(crate) fn is_canonical_v1(tree: &str, scope: &str) -> Result<bool, String> {
+pub fn is_canonical_v1(tree: &str, scope: &str) -> Result<bool, String> {
     let scope =
         Scope::named(scope).ok_or_else(|| format!("no rich-text scope is named {scope:?}"))?;
     Ok(from_stored_json_str(tree, Embeds::Refuse)
@@ -84,19 +84,19 @@ pub(crate) fn is_canonical_v1(tree: &str, scope: &str) -> Result<bool, String> {
 }
 
 /// A tree's plain text, `{ text }`.
-pub(crate) fn plain(tree: &str) -> Value {
+pub fn plain(tree: &str) -> Value {
     read_tree(tree).map_or_else(|error| error, |nodes| json!({ "text": plain_text(&nodes) }))
 }
 
 /// A tree's `ProseMirror` JSON, `{ doc }`: what it reads as, with the
 /// format's names.
-pub(crate) fn to_pm(tree: &str) -> Value {
+pub fn to_pm(tree: &str) -> Value {
     read_tree(tree).map_or_else(|error| error, |nodes| json!({ "doc": to_pm_json(&nodes) }))
 }
 
 /// `ProseMirror` JSON text read as a tree under the limits named `limits`,
 /// `{ tree }`, or why it is not: `malformed`, `tooDeep`, or `tooLarge`.
-pub(crate) fn from_pm(json: &str, limits_name: &str) -> Result<Value, String> {
+pub fn from_pm(json: &str, limits_name: &str) -> Result<Value, String> {
     Ok(match from_pm_json_str(json, limits(limits_name)?) {
         Ok(nodes) => json!({ "tree": tree_json(&nodes) }),
         Err(error) => json!({
@@ -110,8 +110,83 @@ pub(crate) fn from_pm(json: &str, limits_name: &str) -> Result<Value, String> {
 }
 
 /// The vocabulary, as `names.json` freezes it.
-pub(crate) fn names() -> Value {
+pub fn names() -> Value {
     names_json()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub mod wasm {
+    use wasm_bindgen::prelude::*;
+
+    use crate::js_error;
+
+    /// DR-0068 (b): what a string a writer hands reads as under the limits
+    /// `limits` (`root`, `body`, or `label`), as JSON: see
+    /// [`crate::rich_text::parse`]. Throws only for a name of no limits.
+    #[wasm_bindgen(js_name = richTextParse)]
+    pub fn rich_text_parse(input: &str, limits: &str) -> Result<String, JsValue> {
+        crate::rich_text::parse(input, limits)
+            .map(|answer| answer.to_string())
+            .map_err(js_error)
+    }
+
+    /// DR-0068 (b): a tree's XML text form, or why its JSON is not read,
+    /// as JSON: see [`crate::rich_text::serialize_tree`].
+    #[wasm_bindgen(js_name = richTextSerialize)]
+    #[must_use]
+    pub fn rich_text_serialize(tree_json: &str) -> String {
+        crate::rich_text::serialize_tree(tree_json).to_string()
+    }
+
+    /// DR-0068 (b): what a tree reads as in the format, or why its JSON is
+    /// not read, as JSON: see [`crate::rich_text::conform`].
+    #[wasm_bindgen(js_name = richTextConform)]
+    #[must_use]
+    pub fn rich_text_conform(tree_json: &str) -> String {
+        crate::rich_text::conform(tree_json).to_string()
+    }
+
+    /// DR-0068 (b): whether a tree lying where `scope` says (`value`,
+    /// `body`, or `labels`) is the format exactly: see
+    /// [`crate::rich_text::is_canonical_v1`]. Throws only for a name of no
+    /// scope.
+    #[wasm_bindgen(js_name = richTextIsCanonicalV1)]
+    pub fn rich_text_is_canonical_v1(tree_json: &str, scope: &str) -> Result<bool, JsValue> {
+        crate::rich_text::is_canonical_v1(tree_json, scope).map_err(js_error)
+    }
+
+    /// DR-0068 (b): a tree's plain text, or why its JSON is not read, as
+    /// JSON: see [`crate::rich_text::plain`].
+    #[wasm_bindgen(js_name = richTextPlain)]
+    #[must_use]
+    pub fn rich_text_plain(tree_json: &str) -> String {
+        crate::rich_text::plain(tree_json).to_string()
+    }
+
+    /// DR-0068 (b), (c): a tree's `ProseMirror` JSON, or why its JSON is
+    /// not read, as JSON: see [`crate::rich_text::to_pm`].
+    #[wasm_bindgen(js_name = richTextToPmJson)]
+    #[must_use]
+    pub fn rich_text_to_pm_json(tree_json: &str) -> String {
+        crate::rich_text::to_pm(tree_json).to_string()
+    }
+
+    /// DR-0068 (b), (c): `ProseMirror` JSON read as a tree under the limits
+    /// `limits`, or why it is not, as JSON: see
+    /// [`crate::rich_text::from_pm`]. Throws only for a name of no limits.
+    #[wasm_bindgen(js_name = richTextFromPmJson)]
+    pub fn rich_text_from_pm_json(json: &str, limits: &str) -> Result<String, JsValue> {
+        crate::rich_text::from_pm(json, limits)
+            .map(|answer| answer.to_string())
+            .map_err(js_error)
+    }
+
+    /// DR-0068 (i): the vocabulary, as `names.json` freezes it, as JSON.
+    #[wasm_bindgen(js_name = richTextNames)]
+    #[must_use]
+    pub fn rich_text_names() -> String {
+        crate::rich_text::names().to_string()
+    }
 }
 
 #[cfg(test)]

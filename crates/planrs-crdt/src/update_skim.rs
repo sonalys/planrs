@@ -18,7 +18,7 @@
 //!
 //! The reader mirrors `yrs` 0.28.2 (`Update::decode`, `ItemContent::decode`,
 //! `Any::decode`, and its variable-length integers) byte for byte; where
-//! the two disagree, [`crate::crdt`] refuses the update. It also yields the
+//! the two disagree, [`crate`] refuses the update. It also yields the
 //! update's id (FR-COLLAB-018), so bytes from a connection nobody is signed
 //! in on never reach the Yrs decoder.
 
