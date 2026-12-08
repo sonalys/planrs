@@ -21,8 +21,8 @@ use super::ws_session::{Persisted, publish_outcome};
 use crate::{
     auth::Role,
     crdt::{AutomationResult, AutomationRun},
-    plugins::CallContext,
     ports::repository::{DocumentId, DueAutomation, RepositoryResult, ScheduledRun, SubjectId},
+    services::plugins::CallContext,
 };
 use axum::{
     Json,

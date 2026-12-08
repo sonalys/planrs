@@ -15,11 +15,11 @@ use crate::{
         InMemoryInvitationRepository, InMemoryOnboardingRepository, InMemorySessionRepository,
         InMemoryUserRepository,
     },
-    oidc::{OidcConfig, OidcProvider},
     ports::repository::{
         AccessRepository, InvitationId, InvitationRepository, OnboardingRepository, SubjectId,
         User, UserRepository,
     },
+    services::oidc::{OidcConfig, OidcProvider},
 };
 use axum::{
     Form, Json, Router,
@@ -384,7 +384,9 @@ impl Harness {
         let access = Arc::new(InMemoryAccessRepository::sharing(&users));
         let onboarding = Arc::new(InMemoryOnboardingRepository::with_users(users.clone()));
         let invitations = Arc::new(InMemoryInvitationRepository::default());
-        crate::seed::seed_roles(users.as_ref()).await.unwrap();
+        crate::services::seed::seed_roles(users.as_ref())
+            .await
+            .unwrap();
         let state = Arc::new(AppState::new(Dependencies {
             user_repository: users.clone(),
             document_repository: documents.clone(),
@@ -420,12 +422,12 @@ impl Harness {
     /// Setup as the setup screen does it: the `root` administrator with a
     /// password, and the `admin` role grants.
     async fn finish_setup(&self) -> User {
-        crate::seed::grant_admin_access(self.access.as_ref())
+        crate::services::seed::grant_admin_access(self.access.as_ref())
             .await
             .unwrap();
         let root = User::new(
             "root".to_string(),
-            super::password::hash_blocking("root-password").unwrap(),
+            crate::services::password::hash_blocking("root-password").unwrap(),
         )
         .with_role("admin");
         assert!(self.onboarding.create_initial_admin(&root).await.unwrap());
@@ -773,7 +775,7 @@ async fn a_new_identity_gets_a_member_account_when_new_users_are_allowed() {
             .get_relation(
                 &SubjectId::user(ada.id),
                 "folder",
-                crate::seed::WORKSPACE_FOLDER
+                crate::services::seed::WORKSPACE_FOLDER
             )
             .await
             .unwrap()

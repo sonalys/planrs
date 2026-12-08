@@ -10,7 +10,7 @@ use crate::{
         self,
         repository::{UserProfile, UserSummary},
     },
-    seed::WORKSPACE_FOLDER,
+    services::seed::WORKSPACE_FOLDER,
 };
 use axum::{
     Json,
@@ -56,7 +56,9 @@ pub(super) async fn create_invitation(
     if super::oidc::password_login_disabled(&state) {
         return (StatusCode::FORBIDDEN, super::oidc::PASSWORD_LOGIN_DISABLED).into_response();
     }
-    if let Err(error) = crate::seed::seed_roles(state.dependencies.user_repository.as_ref()).await {
+    if let Err(error) =
+        crate::services::seed::seed_roles(state.dependencies.user_repository.as_ref()).await
+    {
         tracing::error!(
             error = &error as &dyn std::error::Error,
             "Failed to seed roles before creating an invitation"

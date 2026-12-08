@@ -162,7 +162,7 @@ fn publish_access_event(state: &AppState, key: &str, event: AccessEvent) {
     state.access.publish(&key.to_string(), event);
 }
 
-pub(super) async fn publish_subject_relations(
+pub(crate) async fn publish_subject_relations(
     state: &AppState,
     subject_id: &SubjectId,
 ) -> Result<(), HandlerError> {
@@ -232,7 +232,7 @@ pub(super) fn end_session_connections(state: &AppState, user_id: UserId, session
     );
 }
 
-pub(super) fn publish_document_access_change(state: &AppState, document_id: DocumentId) {
+pub(crate) fn publish_document_access_change(state: &AppState, document_id: DocumentId) {
     publish_access_event(
         state,
         &access_document_key(document_id),

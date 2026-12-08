@@ -53,7 +53,7 @@ pub struct Dependencies {
     pub document_batch_writer: Arc<dyn ports::repository::DocumentBatchWriter>,
     /// The single sign-on provider, when `PLANRS_OIDC_ISSUER` configures one
     /// (DR-0038).
-    pub oidc: Option<Arc<crate::oidc::OidcProvider>>,
+    pub oidc: Option<Arc<crate::services::oidc::OidcProvider>>,
     /// Where uploaded files' bytes are kept (DR-0042).
     pub blob_store: Arc<dyn ports::blob_store::BlobStore>,
     /// Fetches linked pages for their previews; `None` when
@@ -61,7 +61,7 @@ pub struct Dependencies {
     pub link_previews: Option<Arc<dyn ports::link_preview::LinkPreviewFetcher>>,
     /// The server's WebAssembly plugins; `None` when `PLANRS_PLUGINS` is not
     /// `on` (DR-0072, `FR-PLUGIN-001`).
-    pub plugins: Option<Arc<crate::plugins::Plugins>>,
+    pub plugins: Option<Arc<crate::services::plugins::Plugins>>,
 }
 
 pub fn router(dependencies: Dependencies) -> Router {
@@ -245,8 +245,8 @@ async fn static_cache_control(request: Request, next: Next) -> Response {
     response
 }
 
-pub(super) struct AppState {
-    pub(super) dependencies: Dependencies,
+pub(crate) struct AppState {
+    pub(crate) dependencies: Dependencies,
     pub(super) updates: Topics<DocumentId, Arc<PublishedUpdate>>,
     pub(super) awareness: Topics<DocumentId, AwarenessEvent>,
     /// Which connection publishes each awareness client (DR-0036).

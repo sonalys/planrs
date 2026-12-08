@@ -1,14 +1,18 @@
 //! The server side of the workspace contract the browser also implements
 //! locally: listings, relations, and their paging.
 
-use super::access::{
-    AccessPrincipal, can_manage_relations, can_manage_workspace, document_access_by_id,
-    effective_relations, filter_readable_documents, valid_folder_key, valid_object_type,
+use crate::{
+    controller::{
+        access::{
+            AccessPrincipal, can_manage_relations, can_manage_workspace, document_access_by_id,
+            effective_relations, filter_readable_documents, valid_folder_key, valid_object_type,
+        },
+        error::{HandlerError, client_message},
+        events::publish_subject_relations,
+        router::AppState,
+    },
+    ports::repository::{DocumentId, DocumentMention, DocumentSummary, UserId},
 };
-use super::error::{HandlerError, client_message};
-use super::events::publish_subject_relations;
-use super::router::AppState;
-use crate::ports::repository::{DocumentId, DocumentMention, DocumentSummary, UserId};
 use planrs_api::{
     AccessRelation as ApiAccessRelation, DeleteRelationInput,
     DocumentSummary as ApiDocumentSummary, DocumentsQuery, Page as ApiPage, SetRelationInput,
@@ -23,12 +27,12 @@ const DEFAULT_PAGE_SIZE: u32 = 50;
 const MAX_PAGE_SIZE: u32 = 100;
 
 #[derive(Serialize)]
-pub(super) struct ActivityPerson {
-    pub(super) id: String,
-    pub(super) username: Option<String>,
+pub(crate) struct ActivityPerson {
+    pub(crate) id: String,
+    pub(crate) username: Option<String>,
 }
 
-pub(super) async fn resolve_activity_person(
+pub(crate) async fn resolve_activity_person(
     state: &AppState,
     id: Option<UserId>,
 ) -> Option<ActivityPerson> {
@@ -88,7 +92,7 @@ fn workspace_invalid(message: &str) -> WorkspaceError {
 }
 
 /// How many batches one listing request may scan for readable rows.
-pub(super) const MAX_PAGE_SCANS: usize = 16;
+pub(crate) const MAX_PAGE_SCANS: usize = 16;
 
 /// Builds one page of the rows a principal may read, and the cursor after
 /// it.
@@ -101,17 +105,17 @@ pub(super) const MAX_PAGE_SCANS: usize = 16;
 /// `None`. A scan that reaches `MAX_PAGE_SCANS` ends with what it found and a
 /// cursor to resume from, so one request cannot walk a whole table of rows
 /// the principal cannot read.
-pub(super) struct PageScan<T, C> {
-    pub(super) limit: usize,
-    pub(super) batch: u32,
-    pub(super) page: Vec<T>,
-    pub(super) before: Option<C>,
-    pub(super) next: Option<C>,
-    pub(super) scans: usize,
+pub(crate) struct PageScan<T, C> {
+    pub(crate) limit: usize,
+    pub(crate) batch: u32,
+    pub(crate) page: Vec<T>,
+    pub(crate) before: Option<C>,
+    pub(crate) next: Option<C>,
+    pub(crate) scans: usize,
 }
 
 impl<T, C: Clone> PageScan<T, C> {
-    pub(super) fn new(limit: u32, before: Option<C>) -> Self {
+    pub(crate) fn new(limit: u32, before: Option<C>) -> Self {
         Self {
             limit: usize::try_from(limit).unwrap_or(usize::MAX),
             batch: limit.saturating_mul(4).saturating_add(1),
@@ -123,19 +127,19 @@ impl<T, C: Clone> PageScan<T, C> {
     }
 
     /// How many rows to fetch per batch.
-    pub(super) fn batch(&self) -> i64 {
+    pub(crate) fn batch(&self) -> i64 {
         i64::from(self.batch)
     }
 
     /// The cursor the next batch starts after.
-    pub(super) fn before(&self) -> Option<C> {
+    pub(crate) fn before(&self) -> Option<C> {
         self.before.clone()
     }
 
     /// Takes one batch: how many rows were fetched, the cursor of the last
     /// of them, and those the principal may read, in order. Returns whether
     /// the scan is over.
-    pub(super) fn absorb(
+    pub(crate) fn absorb(
         &mut self,
         fetched: usize,
         scanned_to: Option<C>,
@@ -165,16 +169,16 @@ impl<T, C: Clone> PageScan<T, C> {
         false
     }
 
-    pub(super) fn finish(self) -> (Vec<T>, Option<C>) {
+    pub(crate) fn finish(self) -> (Vec<T>, Option<C>) {
         (self.page, self.next)
     }
 }
 
 /// Postgres-backed implementation of the shared workspace contract. This is
 /// the server half of the same operation set the browser executes locally.
-pub(super) struct ServerWorkspaceBackend<'a> {
-    pub(super) state: &'a AppState,
-    pub(super) principal: &'a AccessPrincipal,
+pub(crate) struct ServerWorkspaceBackend<'a> {
+    pub(crate) state: &'a AppState,
+    pub(crate) principal: &'a AccessPrincipal,
 }
 
 #[async_trait::async_trait]
@@ -640,7 +644,7 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
     }
 }
 
-pub(super) fn page_size(requested: Option<u32>) -> u32 {
+pub(crate) fn page_size(requested: Option<u32>) -> u32 {
     requested
         .unwrap_or(DEFAULT_PAGE_SIZE)
         .clamp(1, MAX_PAGE_SIZE)

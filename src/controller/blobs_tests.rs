@@ -3,10 +3,6 @@
 
 use super::access::AccessPrincipal;
 use super::blobs::{BLOB_GRACE_PERIOD, BlobMaintenance, MAX_BLOB_BYTES, maintain_blobs};
-use super::documents::{
-    DocumentBatchOperation, apply_document_batch_service, clone_document_service,
-    create_document_service, delete_document_service, update_document_properties_service,
-};
 use super::error::ServiceError;
 use super::router::{AppState, Dependencies, app_with_state};
 use super::session::hash_session_token;
@@ -24,7 +20,13 @@ use crate::{
         blob_store::BlobStore,
         repository::{AccessRepository, DocumentId, DocumentSummary, SubjectId, User, UserId},
     },
-    seed::{PROJECTS_FOLDER, RESOURCES_FOLDER},
+    services::{
+        documents::{
+            DocumentBatchOperation, apply_document_batch_service, clone_document_service,
+            create_document_service, delete_document_service, update_document_properties_service,
+        },
+        seed::{PROJECTS_FOLDER, RESOURCES_FOLDER},
+    },
 };
 use axum::{
     Router,
@@ -147,7 +149,7 @@ impl Workspace {
             .await
             .unwrap();
         if role == "admin" {
-            crate::seed::grant_admin_access(self.access.as_ref())
+            crate::services::seed::grant_admin_access(self.access.as_ref())
                 .await
                 .unwrap();
         }
@@ -635,7 +637,7 @@ async fn an_upload_under_a_client_chosen_id_replays_safely() {
 // FR-BLOB-018, FR-BLOB-019, FR-BLOB-024, FR-BLOB-032
 #[tokio::test]
 async fn a_pending_blob_document_waits_for_its_upload() {
-    use super::documents::create_document_with_id_service;
+    use crate::services::documents::create_document_with_id_service;
     let workspace = Workspace::new();
     let alice = workspace.member("alice", "member").await;
     let bob = workspace.member("bob", "member").await;

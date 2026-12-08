@@ -11,7 +11,7 @@ use super::error::INTERNAL_ERROR_MESSAGE;
 use super::roles::administrator;
 use super::router::AppState;
 use super::session::AuthenticatedUser;
-use crate::plugins::{
+use crate::services::plugins::{
     AddIndexRequest, InspectRequest, InstallRequest, LogsRequest, PluginError, Plugins,
     UpdateRequest,
 };

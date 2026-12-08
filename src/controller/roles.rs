@@ -10,8 +10,8 @@ use super::events::publish_subject_relations;
 use super::router::AppState;
 use super::session::AuthenticatedUser;
 use crate::{
-    oidc::valid_role_name,
     ports::repository::{RepositoryError, RoleDeletion, RoleSummary, SubjectId},
+    services::oidc::valid_role_name,
 };
 use axum::{
     Json,

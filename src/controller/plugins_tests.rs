@@ -10,11 +10,11 @@ use crate::{
         InMemoryInvitationRepository, InMemoryOnboardingRepository, InMemorySessionRepository,
         InMemoryUserRepository, plugins::InMemoryPluginRepository,
     },
-    plugins::{
+    ports::repository::{SessionRepository, User, UserRepository},
+    services::plugins::{
         CallContext, Plugins,
         tests::{FIXTURE, FakeTransport, INDEX_URL, SECRET, index_bytes},
     },
-    ports::repository::{SessionRepository, User, UserRepository},
 };
 use axum::{
     Router,
@@ -97,7 +97,9 @@ impl Workspace {
             link_previews: None,
             plugins,
         }));
-        crate::seed::seed_roles(users.as_ref()).await.unwrap();
+        crate::services::seed::seed_roles(users.as_ref())
+            .await
+            .unwrap();
         let mut tokens = Vec::new();
         for (name, role) in [("root", "admin"), ("mia", "member")] {
             let user = User::new(name.to_owned(), "x".to_owned()).with_role(role);

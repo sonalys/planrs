@@ -3,9 +3,11 @@
 
 use super::error::{HandlerError, client_message};
 use super::events::end_session_connections;
-use super::password;
 use super::router::AppState;
-use crate::ports::repository::{User, UserId};
+use crate::{
+    ports::repository::{User, UserId},
+    services::password,
+};
 use axum::{
     Json,
     extract::{Query, Request, State},

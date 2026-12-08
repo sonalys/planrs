@@ -9,7 +9,7 @@ use crate::{
         self,
         repository::{UserProfile, UserSummary},
     },
-    seed::WORKSPACE_FOLDER,
+    services::seed::WORKSPACE_FOLDER,
 };
 use axum::{
     Json,
@@ -95,7 +95,9 @@ pub(super) async fn create_initial_admin(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     }
-    if let Err(error) = crate::seed::seed_roles(state.dependencies.user_repository.as_ref()).await {
+    if let Err(error) =
+        crate::services::seed::seed_roles(state.dependencies.user_repository.as_ref()).await
+    {
         tracing::error!(
             error = &error as &dyn std::error::Error,
             "Failed to seed roles during setup"
@@ -103,7 +105,8 @@ pub(super) async fn create_initial_admin(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     if let Err(error) =
-        crate::seed::grant_admin_access(state.dependencies.access_repository.as_ref()).await
+        crate::services::seed::grant_admin_access(state.dependencies.access_repository.as_ref())
+            .await
     {
         tracing::error!(
             error = &error as &dyn std::error::Error,
