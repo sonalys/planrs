@@ -2890,6 +2890,7 @@ name = "planrs-api"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "juniper",
  "serde",
  "serde_json",
  "uuid",
@@ -2928,6 +2929,7 @@ dependencies = [
  "encoding_rs",
  "html-escape",
  "lol_html",
+ "planrs-net",
  "url",
 ]
 
@@ -2938,10 +2940,15 @@ dependencies = [
  "getrandom 0.2.17",
  "gluesql",
  "juniper",
+ "planrs-api",
  "postcard",
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "planrs-net"
+version = "0.1.0"
 
 [[package]]
 name = "planrs-plugins"
@@ -2954,7 +2961,7 @@ dependencies = [
  "ed25519-dalek",
  "futures-util",
  "planrs-automation",
- "planrs-link-preview",
+ "planrs-net",
  "regex",
  "reqwest",
  "serde",
@@ -2963,6 +2970,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "toml",
+ "url",
  "wasmparser 0.263.0",
  "wasmtime",
  "wasmtime-wasi",

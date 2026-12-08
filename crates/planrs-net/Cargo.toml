@@ -1,0 +1,11 @@
+[package]
+name = "planrs-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Network address classification shared by server fetchers (DR-0047, DR-0072):
+# decides which IP addresses are public and safe for outbound connections.
+[lints]
+workspace = true

@@ -10,8 +10,8 @@ use std::task::{Context, Poll};
 use std::time::Instant;
 
 use bytes::Bytes;
-use planrs_link_preview::Url;
 use tokio::io::AsyncWrite;
+use url::Url;
 use wasmtime::component::ResourceTable;
 use wasmtime::{Error, ResourceLimiter};
 use wasmtime_wasi::cli::{IsTerminal, StdoutStream};

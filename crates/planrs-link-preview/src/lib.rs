@@ -8,18 +8,17 @@
 //! ([`sniff_image_media_type`]). It never opens a connection: the server's
 //! fetcher brings the bytes.
 
-mod address;
 mod image;
 mod link;
 mod media_type;
 mod metadata;
 mod text;
 
-pub use address::is_public_address;
 pub use image::sniff_image_media_type;
 pub use link::{LinkError, MAX_LINK_CHARS, PreviewableLink};
 pub use media_type::{charset, is_html_media_type};
 pub use metadata::{MetadataReader, PageMetadata, ReadProgress};
+pub use planrs_net::is_public_address;
 pub use text::{MAX_DESCRIPTION_CHARS, MAX_SITE_CHARS, MAX_TITLE_CHARS, clean_text};
 pub use url::Url;
 

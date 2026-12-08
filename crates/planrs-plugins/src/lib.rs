@@ -48,3 +48,4 @@ pub use transport::{
     GuardedTransport, HttpFailure, HttpMethod, HttpRequest, HttpResponse, Transport,
     TransportLimits,
 };
+pub use url::Url;

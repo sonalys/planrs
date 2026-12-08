@@ -8,9 +8,10 @@
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use planrs_link_preview::{Url, is_public_address};
+use planrs_net::is_public_address;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use url::Url;
 
 use crate::manifest::{SandboxRequest, origin_of};
 
