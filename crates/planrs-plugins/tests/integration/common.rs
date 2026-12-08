@@ -2,13 +2,6 @@
 //! from inline WIT, loading a plugin, and a transport that answers without
 //! a network.
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "test support code fails loudly"
-)]
-#![allow(dead_code, reason = "each test file uses some of these")]
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -21,7 +14,7 @@ use planrs_plugins::{
     CallContext, Grant, HttpFailure, HttpRequest, HttpResponse, Limits, LoadSpec, Loaded, LogLine,
     Runtime, Transport, TransportLimits,
 };
-use serde_json::{Map, Value};
+use serde_json::Map;
 use wit_component::{ComponentEncoder, StringEncoding, dummy_module, embed_component_metadata};
 use wit_parser::{ManglingAndAbi, Resolve};
 
@@ -222,9 +215,4 @@ pub(crate) fn quiet() -> CallContext {
 /// The messages of log lines.
 pub(crate) fn messages(logs: &[LogLine]) -> Vec<String> {
     logs.iter().map(|line| line.message.clone()).collect()
-}
-
-/// `value`'s JSON, for comparing.
-pub(crate) fn json(text: &str) -> Value {
-    serde_json::from_str(text).unwrap()
 }

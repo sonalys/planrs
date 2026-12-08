@@ -2,20 +2,13 @@
 //! refused for a type that does not map or an import the host does not
 //! provide (FR-PLUGIN-013, FR-PLUGIN-071).
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "test helpers fail the test on an unexpected value"
-)]
-
-mod common;
-
 use std::collections::BTreeMap;
 
-use common::{FIXTURE, MANIFEST, WEATHER, component, with_manifest};
 use planrs_automation::dsl::Type;
 use planrs_automation::plugins::{PluginFunction, PluginFunctionKind};
 use planrs_plugins::inspect;
+
+use super::common::{FIXTURE, MANIFEST, WEATHER, component, with_manifest};
 
 fn record(fields: &[(&str, Type)]) -> Type {
     Type::Record {

@@ -1,19 +1,12 @@
 //! Signed indexes: signatures, the example index, and where a version's
 //! file is (FR-PLUGIN-002, FR-PLUGIN-003, FR-PLUGIN-011).
 
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "test helpers fail the test on an unexpected value"
-)]
-
-mod common;
-
-use common::WEATHER;
 use planrs_plugins::index::{
     Index, generate_keypair, public_key_of, resolve_artifact_url, sign_index,
 };
 use planrs_plugins::{IndexError, sha256_hex, verify_index};
+
+use super::common::WEATHER;
 
 const INDEX: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
