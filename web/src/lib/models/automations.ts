@@ -19,7 +19,14 @@ export type ValueType = PropertyType
  * nothing (`()`), or anything (not known).
  */
 export type DslType =
-  | { type: Exclude<ValueType, 'list' | 'date'> | 'time' | 'duration' | 'any' | 'nothing' }
+  | {
+      type:
+        | Exclude<ValueType, 'list' | 'date'>
+        | 'time'
+        | 'duration'
+        | 'any'
+        | 'nothing'
+    }
   | { type: 'list'; item?: DslType }
   | { type: 'record'; fields: Record<string, DslType> }
 
@@ -101,9 +108,24 @@ export type ChangeKind = 'changed' | 'added' | 'removed'
  * (`YYYY-MM-DDTHH:MM`); the last two in an IANA time zone.
  */
 export type ScheduleTrigger = { kind: 'schedule' } & (
-  | { every_minutes: number; cron?: undefined; at?: undefined; time_zone?: undefined }
-  | { cron: string; time_zone: string; every_minutes?: undefined; at?: undefined }
-  | { at: string; time_zone: string; every_minutes?: undefined; cron?: undefined }
+  | {
+      every_minutes: number
+      cron?: undefined
+      at?: undefined
+      time_zone?: undefined
+    }
+  | {
+      cron: string
+      time_zone: string
+      every_minutes?: undefined
+      at?: undefined
+    }
+  | {
+      at: string
+      time_zone: string
+      every_minutes?: undefined
+      cron?: undefined
+    }
 )
 
 type AutomationTrigger = { kind: ChangeKind; handle: string } | ScheduleTrigger
@@ -154,6 +176,8 @@ export interface Automation {
    * until DR-0074's package P4; the core derives its values and WHEN.
    */
   rules?: unknown[]
+  /** Optional named acyclic helper functions for shape 2 (DR-0078). */
+  functions?: unknown[]
 }
 
 /** Whether `automation` is stored with rules (stored shape 2). */
@@ -168,16 +192,21 @@ export function hasRules(automation: Automation): boolean {
  * list, row, cell, or entry by its label, and a table's column by its
  * current display name (never its column id).
  */
-export function automationLabels(handles: Record<string, AutomationHandle>): Record<string, string> {
+export function automationLabels(
+  handles: Record<string, AutomationHandle>,
+): Record<string, string> {
   const labels: Record<string, string> = {}
   for (const [name, handle] of Object.entries(handles)) {
     if (handle.kind === 'property') {
       if (handle.source?.kind === 'cell' || handle.typed) {
         const base = handle.source?.label?.trim() || 'Column'
-        labels[name] = handle.path?.length ? [base, ...handle.path].join(' › ') : base
+        labels[name] = handle.path?.length
+          ? [base, ...handle.path].join(' › ')
+          : base
       } else {
         labels[name] =
-          handle.source?.label?.trim() || [handle.name, ...(handle.path ?? [])].join(' › ')
+          handle.source?.label?.trim() ||
+          [handle.name, ...(handle.path ?? [])].join(' › ')
       }
       continue
     }
@@ -231,6 +260,8 @@ export type AutomationProblem = AutomationPart & {
   message: string
   /** The rule it is in, of an automation stored with rules (DR-0071). */
   rule?: number
+  /** The helper function it is in, when stored with functions (DR-0078). */
+  function?: string
   /** Where in the part's document a run's failure comes from (FR-AUTO-174). */
   positions?: { start: number; end: number }
   /**
@@ -325,7 +356,12 @@ function slotType(slot: Slot): DslType {
     ? {
         type: 'list',
         ...(slot.item_type
-          ? { item: slot.item_type === 'list' ? { type: 'list' } : valueDslType(slot.item_type) }
+          ? {
+              item:
+                slot.item_type === 'list'
+                  ? { type: 'list' }
+                  : valueDslType(slot.item_type),
+            }
           : {}),
       }
     : valueDslType(slot.type)
@@ -340,7 +376,8 @@ function valueDslType(type: Exclude<ValueType, 'list'>): DslType {
 export function handleType(handle: AutomationHandle): DslType {
   if (handle.kind === 'property') return slotType(handle)
   const fields: Record<string, DslType> = {}
-  for (const [name, slot] of Object.entries(handle.fields)) fields[name] = slotType(slot)
+  for (const [name, slot] of Object.entries(handle.fields))
+    fields[name] = slotType(slot)
   const record: DslType = { type: 'record', fields }
   return handle.kind === 'list' ? { type: 'list', item: record } : record
 }
@@ -374,7 +411,9 @@ export function typeLabel(type: DslType): string {
  * Every value a variable holds, with the field it is; none for a list,
  * whose values are its members', looked up when it runs.
  */
-export function handleSlots(handle: AutomationHandle): Array<{ field: string | null; slot: Slot }> {
+export function handleSlots(
+  handle: AutomationHandle,
+): Array<{ field: string | null; slot: Slot }> {
   if (handle.kind === 'list') return []
   if (handle.kind === 'property') {
     const { name, document, block, type, item_type, path, typed } = handle
@@ -405,7 +444,10 @@ function splitPath(path: string): { name: string; field: string | null } {
 }
 
 /** The values a path names in `context`: every field for an object whole. */
-export function slotsAt(context: Record<string, AutomationHandle>, path: string): Slot[] {
+export function slotsAt(
+  context: Record<string, AutomationHandle>,
+  path: string,
+): Slot[] {
   const { name, field } = splitPath(path)
   const handle = context[name]
   if (!handle) return []
@@ -420,9 +462,10 @@ export function slotsAt(context: Record<string, AutomationHandle>, path: string)
  * DR-0066; one of its entries may still point at a page when it runs).
  */
 export function usesOtherDocuments(automation: Automation): boolean {
-  return Object.values(automation.context ?? {}).some((handle) =>
-    (handle.kind === 'list' && !handle.in_page) ||
-    handleSlots(handle).some(({ slot }) => !!slot.document),
+  return Object.values(automation.context ?? {}).some(
+    (handle) =>
+      (handle.kind === 'list' && !handle.in_page) ||
+      handleSlots(handle).some(({ slot }) => !!slot.document),
   )
 }
 
@@ -565,16 +608,71 @@ export interface DslFunction {
 // ---------------------------------------------------------------------------
 
 const RESERVED = new Set([
-  'now', 'today', 'trigger', 'old', 'time', 'true', 'false', 'if', 'else', 'in', 'fn', 'let', 'const',
-  'for', 'while', 'loop', 'do', 'until', 'switch', 'return', 'throw', 'try', 'catch',
-  'break', 'continue', 'default', 'match', 'case', 'null', 'is', 'new', 'module',
-  'package', 'public', 'private', 'static', 'use', 'with', 'this', 'global', 'import',
-  'export', 'as', 'go', 'var', 'void', 'nil', 'shared', 'sync', 'async', 'await', 'yield',
-  'goto', 'exit', 'spawn', 'thread', 'super', 'protected',
+  'now',
+  'today',
+  'trigger',
+  'old',
+  'time',
+  'true',
+  'false',
+  'if',
+  'else',
+  'in',
+  'fn',
+  'let',
+  'const',
+  'for',
+  'while',
+  'loop',
+  'do',
+  'until',
+  'switch',
+  'return',
+  'throw',
+  'try',
+  'catch',
+  'break',
+  'continue',
+  'default',
+  'match',
+  'case',
+  'null',
+  'is',
+  'new',
+  'module',
+  'package',
+  'public',
+  'private',
+  'static',
+  'use',
+  'with',
+  'this',
+  'global',
+  'import',
+  'export',
+  'as',
+  'go',
+  'var',
+  'void',
+  'nil',
+  'shared',
+  'sync',
+  'async',
+  'await',
+  'yield',
+  'goto',
+  'exit',
+  'spawn',
+  'thread',
+  'super',
+  'protected',
 ])
 
 /** A name an expression can use, made of `label`, not among `taken`. */
-export function identifierFor(label: string, taken: readonly string[] = []): string {
+export function identifierFor(
+  label: string,
+  taken: readonly string[] = [],
+): string {
   const base =
     label
       .normalize('NFKD')
@@ -587,7 +685,8 @@ export function identifierFor(label: string, taken: readonly string[] = []): str
       .replace(/_+$/, '') || 'value'
   const safe = RESERVED.has(base) ? `${base}_value` : base
   let name = safe
-  for (let suffix = 2; taken.includes(name); suffix += 1) name = `${safe}_${suffix}`
+  for (let suffix = 2; taken.includes(name); suffix += 1)
+    name = `${safe}_${suffix}`
   return name
 }
 
@@ -602,10 +701,20 @@ export function handleNameFor(label: string, taken: readonly string[]): string {
 
 export type ScheduleUnit = 'minutes' | 'hours' | 'days'
 
-const UNIT_MINUTES: Record<ScheduleUnit, number> = { minutes: 1, hours: 60, days: 1440 }
+const UNIT_MINUTES: Record<ScheduleUnit, number> = {
+  minutes: 1,
+  hours: 60,
+  days: 1440,
+}
 
 /** How the editor builds a schedule (FR-AUTO-070). */
-export type ScheduleMode = 'interval' | 'daily' | 'weekly' | 'monthly' | 'once' | 'cron'
+export type ScheduleMode =
+  | 'interval'
+  | 'daily'
+  | 'weekly'
+  | 'monthly'
+  | 'once'
+  | 'cron'
 
 /**
  * A schedule as the editor holds it: one way of building it, with that
@@ -673,15 +782,28 @@ export interface AutomationDraft {
 }
 
 export function newAutomationDraft(id: string): AutomationDraft {
-  return { id, name: '', enabled: true, variables: [], when: [], conditions: [], actions: [] }
+  return {
+    id,
+    name: '',
+    enabled: true,
+    variables: [],
+    when: [],
+    conditions: [],
+    actions: [],
+  }
 }
 
 /**
  * Adds a page variable to the draft, unless it is there, and returns the
  * name the draft calls it by.
  */
-export function addVariable(draft: AutomationDraft, variable: PageVariable): string {
-  const found = draft.variables.find((entry) => variableKey(entry.handle) === variable.key)
+export function addVariable(
+  draft: AutomationDraft,
+  variable: PageVariable,
+): string {
+  const found = draft.variables.find(
+    (entry) => variableKey(entry.handle) === variable.key,
+  )
   if (found) return found.name
   const name = handleNameFor(
     variable.label,
@@ -699,7 +821,11 @@ const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/
  * `.`, or a function called by that name; inside a template string, only
  * what is in `${…}`.
  */
-export function renameInExpression(expression: string, from: string, to: string): string {
+export function renameInExpression(
+  expression: string,
+  from: string,
+  to: string,
+): string {
   let out = ''
   let index = 0
   const length = expression.length
@@ -757,11 +883,13 @@ export function renameInExpression(expression: string, from: string, to: string)
       out += expression.slice(index, end < 0 ? length : end + 2)
       index = end < 0 ? length : end + 2
     } else if (/[0-9]/.test(char)) {
-      const word = /^[0-9][0-9A-Za-z_]*/.exec(expression.slice(index))?.[0] ?? char
+      const word =
+        /^[0-9][0-9A-Za-z_]*/.exec(expression.slice(index))?.[0] ?? char
       out += word
       index += word.length
     } else if (/[A-Za-z_]/.test(char)) {
-      const word = /^[A-Za-z_][A-Za-z0-9_]*/.exec(expression.slice(index))?.[0] ?? char
+      const word =
+        /^[A-Za-z_][A-Za-z0-9_]*/.exec(expression.slice(index))?.[0] ?? char
       index += word.length
       const before = out.trimEnd()
       const field = before.endsWith('.') && !before.endsWith('..')
@@ -780,28 +908,47 @@ export function renameInExpression(expression: string, from: string, to: string)
  * conditions, and actions too (FR-AUTO-052). A name that cannot be used
  * changes nothing and is answered with why.
  */
-export function renameVariable(draft: AutomationDraft, index: number, next: string): string | null {
+export function renameVariable(
+  draft: AutomationDraft,
+  index: number,
+  next: string,
+): string | null {
   const variable = draft.variables[index]
   const name = next.trim()
   if (!variable || name === variable.name) return null
   if (!IDENTIFIER.test(name))
     return `‘${name}’ is no name: letters, digits, and _, not first a digit`
-  if (RESERVED.has(name)) return `‘${name}’ is a word the language keeps for itself`
-  if (draft.variables.some((entry, other) => other !== index && entry.name.trim() === name))
+  if (RESERVED.has(name))
+    return `‘${name}’ is a word the language keeps for itself`
+  if (
+    draft.variables.some(
+      (entry, other) => other !== index && entry.name.trim() === name,
+    )
+  )
     return `‘${name}’ already names another value`
   const old = variable.name
   variable.name = name
   if (!IDENTIFIER.test(old)) return null
   const path = (target: string): string =>
-    target === old ? name : target.startsWith(`${old}.`) ? name + target.slice(old.length) : target
-  for (const trigger of draft.when) if (trigger.kind !== 'schedule') trigger.target = path(trigger.target)
-  draft.conditions = draft.conditions.map((condition) => renameInExpression(condition, old, name))
+    target === old
+      ? name
+      : target.startsWith(`${old}.`)
+        ? name + target.slice(old.length)
+        : target
+  for (const trigger of draft.when)
+    if (trigger.kind !== 'schedule') trigger.target = path(trigger.target)
+  draft.conditions = draft.conditions.map((condition) =>
+    renameInExpression(condition, old, name),
+  )
   for (const action of draft.actions) {
     if (action.kind === 'for_each') {
       action.list = renameInExpression(action.list, old, name)
       // The item's own fields keep its name.
       for (const write of action.writes) {
-        if (write.target !== action.item && !write.target.startsWith(`${action.item}.`))
+        if (
+          write.target !== action.item &&
+          !write.target.startsWith(`${action.item}.`)
+        )
           write.target = path(write.target)
         write.value = renameInExpression(write.value, old, name)
       }
@@ -818,7 +965,10 @@ export function renameVariable(draft: AutomationDraft, index: number, next: stri
 }
 
 /** The list variable a For each's list starts from, when it names one. */
-function eachList(draft: AutomationDraft, each: ForEachBlock): Extract<AutomationHandle, { kind: 'list' }> | null {
+function eachList(
+  draft: AutomationDraft,
+  each: ForEachBlock,
+): Extract<AutomationHandle, { kind: 'list' }> | null {
   // As the core reads it: the name a `filter` chain starts from.
   const root = /^[\s(]*([A-Za-z_][A-Za-z0-9_]*)/.exec(each.list)?.[1]
   const handle = root ? draftContext(draft)[root] : undefined
@@ -829,7 +979,10 @@ function eachList(draft: AutomationDraft, each: ForEachBlock): Extract<Automatio
  * The names a For each's writes may use (FR-AUTO-083): the draft's, and
  * the item, an object of the list's fields.
  */
-export function forEachEnv(draft: AutomationDraft, each: ForEachBlock): Record<string, DslType> {
+export function forEachEnv(
+  draft: AutomationDraft,
+  each: ForEachBlock,
+): Record<string, DslType> {
   const env = draftEnv(draft)
   const list = eachList(draft, each)
   const item = each.item.trim()
@@ -844,7 +997,10 @@ export function forEachEnv(draft: AutomationDraft, each: ForEachBlock): Record<s
  * What a For each's writes may write (FR-AUTO-083): the item's fields,
  * then each single value of the draft.
  */
-export function forEachPaths(draft: AutomationDraft, each: ForEachBlock): PathOption[] {
+export function forEachPaths(
+  draft: AutomationDraft,
+  each: ForEachBlock,
+): PathOption[] {
   const list = eachList(draft, each)
   const item = each.item.trim()
   const fields: PathOption[] =
@@ -860,7 +1016,9 @@ export function forEachPaths(draft: AutomationDraft, each: ForEachBlock): PathOp
 }
 
 /** The context a draft's variables make, by name; a later name wins. */
-function draftContext(draft: AutomationDraft): Record<string, AutomationHandle> {
+function draftContext(
+  draft: AutomationDraft,
+): Record<string, AutomationHandle> {
   const context: Record<string, AutomationHandle> = {}
   for (const { name, handle } of draft.variables) context[name.trim()] = handle
   return context
@@ -869,7 +1027,8 @@ function draftContext(draft: AutomationDraft): Record<string, AutomationHandle> 
 /** The names a draft's expressions may use, with their types. */
 export function draftEnv(draft: AutomationDraft): Record<string, DslType> {
   const env: Record<string, DslType> = {}
-  for (const [name, handle] of Object.entries(draftContext(draft))) env[name] = handleType(handle)
+  for (const [name, handle] of Object.entries(draftContext(draft)))
+    env[name] = handleType(handle)
   // FR-AUTO-053: each value as it was before the change that runs it.
   env.old = { type: 'record', fields: { ...env } }
   return env
@@ -889,7 +1048,12 @@ export function draftPaths(draft: AutomationDraft): PathOption[] {
   const paths: PathOption[] = []
   for (const { name, handle } of draft.variables) {
     const label = handle.source?.label ?? name
-    paths.push({ path: name, label, type: handleType(handle), single: handle.kind === 'property' })
+    paths.push({
+      path: name,
+      label,
+      type: handleType(handle),
+      single: handle.kind === 'property',
+    })
     if (handle.kind === 'property') continue
     // A list's field is its field in every member: watched, never written
     // whole (DR-0065).
@@ -913,12 +1077,22 @@ export function changeKinds(
   draft: AutomationDraft,
   path: string,
 ): Array<{ value: ChangeKind; label: string }> {
-  const type = draftPaths(draft).find((entry) => entry.path === path && entry.single)?.type.type
-  const kinds: Array<{ value: ChangeKind; label: string }> = [{ value: 'changed', label: 'changes' }]
+  const type = draftPaths(draft).find(
+    (entry) => entry.path === path && entry.single,
+  )?.type.type
+  const kinds: Array<{ value: ChangeKind; label: string }> = [
+    { value: 'changed', label: 'changes' },
+  ]
   if (type === 'list')
-    kinds.push({ value: 'added', label: 'gets an item' }, { value: 'removed', label: 'loses an item' })
+    kinds.push(
+      { value: 'added', label: 'gets an item' },
+      { value: 'removed', label: 'loses an item' },
+    )
   if (type === 'dict')
-    kinds.push({ value: 'added', label: 'gets a key' }, { value: 'removed', label: 'loses a key' })
+    kinds.push(
+      { value: 'added', label: 'gets a key' },
+      { value: 'removed', label: 'loses a key' },
+    )
   return kinds
 }
 
@@ -932,7 +1106,9 @@ export function actionExpectedType(
   // value is a command's call, whatever it gives (FR-AUTO-131).
   if (action.kind === 'for_each' || action.kind === 'call') return null
   const paths = each ? forEachPaths(draft, each) : draftPaths(draft)
-  const target = paths.find((entry) => entry.path === action.target && entry.single)
+  const target = paths.find(
+    (entry) => entry.path === action.target && entry.single,
+  )
   if (!target || target.type.type === 'any') return null
   if (action.kind === 'set') {
     // Links, colours, pages, members, places, and dictionaries are written
@@ -940,7 +1116,11 @@ export function actionExpectedType(
     const loose = ['url', 'color', 'reference', 'user', 'coordinates', 'dict']
     return loose.includes(target.type.type) ? null : target.type
   }
-  if (target.type.type === 'list' && target.type.item && target.type.item.type !== 'list')
+  if (
+    target.type.type === 'list' &&
+    target.type.item &&
+    target.type.item.type !== 'list'
+  )
     return target.type.item
   return null
 }
@@ -948,16 +1128,36 @@ export function actionExpectedType(
 /** Reads an interval back in the largest unit it fills. */
 function intervalBlock(minutes: number): ScheduleBlock {
   if (minutes > 0 && minutes % UNIT_MINUTES.days === 0)
-    return { kind: 'schedule', mode: 'interval', every: String(minutes / UNIT_MINUTES.days), unit: 'days' }
+    return {
+      kind: 'schedule',
+      mode: 'interval',
+      every: String(minutes / UNIT_MINUTES.days),
+      unit: 'days',
+    }
   if (minutes > 0 && minutes % UNIT_MINUTES.hours === 0)
-    return { kind: 'schedule', mode: 'interval', every: String(minutes / UNIT_MINUTES.hours), unit: 'hours' }
-  return { kind: 'schedule', mode: 'interval', every: String(minutes), unit: 'minutes' }
+    return {
+      kind: 'schedule',
+      mode: 'interval',
+      every: String(minutes / UNIT_MINUTES.hours),
+      unit: 'hours',
+    }
+  return {
+    kind: 'schedule',
+    mode: 'interval',
+    every: String(minutes),
+    unit: 'minutes',
+  }
 }
 
 /** The minutes an interval runs every; 0 when it says none. */
-export function scheduleMinutes(block: { every: string; unit: ScheduleUnit }): number {
+export function scheduleMinutes(block: {
+  every: string
+  unit: ScheduleUnit
+}): number {
   const every = Number(block.every)
-  return Number.isInteger(every) && every > 0 ? every * UNIT_MINUTES[block.unit] : 0
+  return Number.isInteger(every) && every > 0
+    ? every * UNIT_MINUTES[block.unit]
+    : 0
 }
 
 /** The writer's time zone, which a new schedule starts in (FR-AUTO-070). */
@@ -970,7 +1170,9 @@ function localTimeZone(): string {
 }
 
 /** A new schedule: every day at 09:00, in the writer's time zone. */
-export function newScheduleBlock(timeZone: string = localTimeZone()): ScheduleBlock {
+export function newScheduleBlock(
+  timeZone: string = localTimeZone(),
+): ScheduleBlock {
   return { kind: 'schedule', mode: 'daily', time: '09:00', time_zone: timeZone }
 }
 
@@ -991,7 +1193,8 @@ function dayList(days: readonly number[]): string {
   const parts: string[] = []
   for (let start = 0; start < sorted.length; ) {
     let end = start
-    while (end + 1 < sorted.length && sorted[end + 1] === sorted[end] + 1) end += 1
+    while (end + 1 < sorted.length && sorted[end + 1] === sorted[end] + 1)
+      end += 1
     if (end - start >= 2) parts.push(`${sorted[start]}-${sorted[end]}`)
     else for (let at = start; at <= end; at += 1) parts.push(String(sorted[at]))
     start = end + 1
@@ -1013,7 +1216,10 @@ function readDayList(field: string): number[] | null {
   return [...days].sort((left, right) => left - right)
 }
 
-type PresetBlock = Extract<ScheduleBlock, { mode: 'daily' | 'weekly' | 'monthly' }>
+type PresetBlock = Extract<
+  ScheduleBlock,
+  { mode: 'daily' | 'weekly' | 'monthly' }
+>
 
 /** The cron pattern a preset is stored as; empty without a time. */
 function presetCron(block: PresetBlock): string {
@@ -1040,7 +1246,12 @@ function presetFromCron(pattern: string, timeZone: string): PresetBlock | null {
   const fields = pattern.split(' ')
   if (fields.length !== 5) return null
   const [minute, hour, day, month, weekday] = fields
-  if (!/^([1-5]?\d)$/.test(minute) || !/^(1?\d|2[0-3])$/.test(hour) || month !== '*') return null
+  if (
+    !/^([1-5]?\d)$/.test(minute) ||
+    !/^(1?\d|2[0-3])$/.test(hour) ||
+    month !== '*'
+  )
+    return null
   const time = `${pad(hour)}:${pad(minute)}`
   let block: PresetBlock | null = null
   if (day === '*' && weekday === '*')
@@ -1048,15 +1259,28 @@ function presetFromCron(pattern: string, timeZone: string): PresetBlock | null {
   else if (day === '*') {
     const days = readDayList(weekday)
     if (days && days.length > 0)
-      block = { kind: 'schedule', mode: 'weekly', days, time, time_zone: timeZone }
+      block = {
+        kind: 'schedule',
+        mode: 'weekly',
+        days,
+        time,
+        time_zone: timeZone,
+      }
   } else if (weekday === '*' && /^([1-9]|[12]\d|3[01]|L)$/.test(day))
-    block = { kind: 'schedule', mode: 'monthly', day, time, time_zone: timeZone }
+    block = {
+      kind: 'schedule',
+      mode: 'monthly',
+      day,
+      time,
+      time_zone: timeZone,
+    }
   return block && presetCron(block) === pattern ? block : null
 }
 
 /** How the editor shows a stored schedule (FR-AUTO-070). */
 export function scheduleFromTrigger(trigger: ScheduleTrigger): ScheduleBlock {
-  if (typeof trigger.every_minutes === 'number') return intervalBlock(trigger.every_minutes)
+  if (typeof trigger.every_minutes === 'number')
+    return intervalBlock(trigger.every_minutes)
   const zone = trigger.time_zone ?? ''
   if (typeof trigger.cron === 'string')
     return (
@@ -1086,11 +1310,23 @@ export function scheduleTrigger(block: ScheduleBlock): ScheduleTrigger {
     case 'interval':
       return { kind: 'schedule', every_minutes: scheduleMinutes(block) }
     case 'once':
-      return { kind: 'schedule', at: `${block.date}T${block.time}`, time_zone: block.time_zone }
+      return {
+        kind: 'schedule',
+        at: `${block.date}T${block.time}`,
+        time_zone: block.time_zone,
+      }
     case 'cron':
-      return { kind: 'schedule', cron: block.cron.trim(), time_zone: block.time_zone }
+      return {
+        kind: 'schedule',
+        cron: block.cron.trim(),
+        time_zone: block.time_zone,
+      }
     default:
-      return { kind: 'schedule', cron: presetCron(block), time_zone: block.time_zone }
+      return {
+        kind: 'schedule',
+        cron: presetCron(block),
+        time_zone: block.time_zone,
+      }
   }
 }
 
@@ -1120,10 +1356,15 @@ export function scheduleInMode(
   now: number = Date.now(),
 ): ScheduleBlock {
   if (block.mode === mode) return block
-  const read = block.mode === 'cron' ? presetFromCron(block.cron.trim(), block.time_zone) : null
+  const read =
+    block.mode === 'cron'
+      ? presetFromCron(block.cron.trim(), block.time_zone)
+      : null
   if (read?.mode === mode) return read
   const timeZone = block.mode === 'interval' ? localTimeZone() : block.time_zone
-  const time = read?.time ?? ('time' in block && timeParts(block.time) ? block.time : '09:00')
+  const time =
+    read?.time ??
+    ('time' in block && timeParts(block.time) ? block.time : '09:00')
   switch (mode) {
     case 'interval':
       return { kind: 'schedule', mode, every: '1', unit: 'hours' }
@@ -1134,13 +1375,26 @@ export function scheduleInMode(
     case 'monthly':
       return { kind: 'schedule', mode, day: '1', time, time_zone: timeZone }
     case 'once':
-      return { kind: 'schedule', mode, date: tomorrowIn(timeZone, now), time, time_zone: timeZone }
+      return {
+        kind: 'schedule',
+        mode,
+        date: tomorrowIn(timeZone, now),
+        time,
+        time_zone: timeZone,
+      }
     case 'cron': {
       const preset: PresetBlock =
-        block.mode === 'daily' || block.mode === 'weekly' || block.mode === 'monthly'
+        block.mode === 'daily' ||
+        block.mode === 'weekly' ||
+        block.mode === 'monthly'
           ? block
           : { kind: 'schedule', mode: 'daily', time, time_zone: timeZone }
-      return { kind: 'schedule', mode, cron: presetCron(preset), time_zone: timeZone }
+      return {
+        kind: 'schedule',
+        mode,
+        cron: presetCron(preset),
+        time_zone: timeZone,
+      }
     }
   }
 }
@@ -1151,7 +1405,20 @@ const WEEKDAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 export const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0] as const
 /** Monday to Friday. */
 export const WORKING_DAYS = [1, 2, 3, 4, 5] as const
-const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const MONTH_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+]
 
 /** The short name of a day of the week: `Mon`. */
 export function weekdayName(day: number): string {
@@ -1162,9 +1429,14 @@ function daysLabel(days: readonly number[]): string {
   const held = new Set(days.map((day) => day % 7))
   if (held.size === 0) return 'on no day'
   if (held.size === 7) return 'every day'
-  if (held.size === WORKING_DAYS.length && WORKING_DAYS.every((day) => held.has(day)))
+  if (
+    held.size === WORKING_DAYS.length &&
+    WORKING_DAYS.every((day) => held.has(day))
+  )
     return 'weekdays'
-  return WEEK_ORDER.filter((day) => held.has(day)).map(weekdayName).join(', ')
+  return WEEK_ORDER.filter((day) => held.has(day))
+    .map(weekdayName)
+    .join(', ')
 }
 
 /** A `YYYY-MM-DD` date as people read it: `15 Jan 2027`, wherever they are. */
@@ -1175,7 +1447,9 @@ function dateLabel(date: string): string {
 }
 
 /** When a schedule runs, in words (FR-AUTO-030, FR-AUTO-070). */
-export function scheduleDescription(schedule: ScheduleTrigger | ScheduleBlock): string {
+export function scheduleDescription(
+  schedule: ScheduleTrigger | ScheduleBlock,
+): string {
   const block = 'mode' in schedule ? schedule : scheduleFromTrigger(schedule)
   if (block.mode === 'interval') {
     const minutes = scheduleMinutes(block)
@@ -1217,7 +1491,9 @@ export function formatRunTime(
   }
   const format = (zone?: string) => {
     const year = (value: number) =>
-      new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: zone }).format(value)
+      new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: zone }).format(
+        value,
+      )
     return new Intl.DateTimeFormat(undefined, {
       ...options,
       ...(year(at.getTime()) === year(now) ? {} : { year: 'numeric' }),
@@ -1236,24 +1512,32 @@ export function formatRunTime(
 export function scheduleProblem(block: ScheduleBlock): string | null {
   switch (block.mode) {
     case 'interval':
-      return scheduleMinutes(block) === 0 ? 'needs how often, in whole units' : null
+      return scheduleMinutes(block) === 0
+        ? 'needs how often, in whole units'
+        : null
     case 'cron':
       return null
     default:
       if (!timeParts(block.time)) return 'needs a time'
-      if (block.mode === 'weekly' && block.days.length === 0) return 'needs a day of the week'
+      if (block.mode === 'weekly' && block.days.length === 0)
+        return 'needs a day of the week'
       if (block.mode === 'once' && !DATE.test(block.date)) return 'needs a date'
       return null
   }
 }
 
 /** The draft of a stored automation. */
-export function draftFromAutomation(id: string, automation: Automation): AutomationDraft {
+export function draftFromAutomation(
+  id: string,
+  automation: Automation,
+): AutomationDraft {
   return {
     id,
     name: automation.name,
     enabled: automation.enabled !== false,
-    variables: Object.entries(automation.context ?? {}).map(([name, handle]) => ({ name, handle })),
+    variables: Object.entries(automation.context ?? {}).map(
+      ([name, handle]) => ({ name, handle }),
+    ),
     when: (automation.when ?? []).map((trigger) =>
       trigger.kind === 'schedule'
         ? scheduleFromTrigger(trigger)
@@ -1265,17 +1549,17 @@ export function draftFromAutomation(id: string, automation: Automation): Automat
         action.kind === 'call'
           ? { kind: 'call', value: action.value, as: action.as ?? '' }
           : action.kind === 'for_each'
-          ? {
-              kind: 'for_each',
-              list: action.list,
-              item: action.item,
-              writes: action.then.map((write) => ({
-                kind: write.kind,
-                target: write.handle,
-                value: write.value,
-              })),
-            }
-          : { kind: action.kind, target: action.handle, value: action.value },
+            ? {
+                kind: 'for_each',
+                list: action.list,
+                item: action.item,
+                writes: action.then.map((write) => ({
+                  kind: write.kind,
+                  target: write.handle,
+                  value: write.value,
+                })),
+              }
+            : { kind: action.kind, target: action.handle, value: action.value },
     ),
   }
 }
@@ -1302,18 +1586,22 @@ export function automationFromDraft(draft: AutomationDraft): Automation {
               ...(action.as.trim() === '' ? {} : { as: action.as.trim() }),
             }
           : action.kind === 'for_each'
-          ? {
-              kind: 'for_each',
-              list: action.list.trim(),
-              item: action.item.trim(),
-              // biome-ignore lint/suspicious/noThenProperty: a For each's stored THEN list (DR-0065); an array is no thenable.
-              then: action.writes.map((write) => ({
-                kind: write.kind,
-                handle: write.target,
-                value: write.value.trim(),
-              })),
-            }
-          : { kind: action.kind, handle: action.target, value: action.value.trim() },
+            ? {
+                kind: 'for_each',
+                list: action.list.trim(),
+                item: action.item.trim(),
+                // biome-ignore lint/suspicious/noThenProperty: a For each's stored THEN list (DR-0065); an array is no thenable.
+                then: action.writes.map((write) => ({
+                  kind: write.kind,
+                  handle: write.target,
+                  value: write.value.trim(),
+                })),
+              }
+            : {
+                kind: action.kind,
+                handle: action.target,
+                value: action.value.trim(),
+              },
     ),
   }
 }
@@ -1344,17 +1632,25 @@ export function locationLabels(
 ): string[] {
   const fieldLabel = (handle: AutomationHandle, field: string): string =>
     handle.source?.fields?.[field]?.trim() ||
-    (field.startsWith('v_col_') || handle.source?.kind === 'table' || handle.source?.kind === 'row'
+    (field.startsWith('v_col_') ||
+    handle.source?.kind === 'table' ||
+    handle.source?.kind === 'row'
       ? 'Column'
       : field)
   return locations.map((location) => {
     for (const handle of Object.values(values ?? automation.context ?? {})) {
       if (handle.kind === 'list') {
-        if (location.list === undefined || handle.block.trim() !== location.list) continue
+        if (
+          location.list === undefined ||
+          handle.block.trim() !== location.list
+        )
+          continue
         const label = handle.source?.label ?? handle.block
         // What the list holds: the entries or rows it gets and loses (DR-0066, DR-0060).
         if (location.property === '') return label
-        const field = Object.entries(handle.fields).find(([, slot]) => slot.name === location.property)?.[0]
+        const field = Object.entries(handle.fields).find(
+          ([, slot]) => slot.name === location.property,
+        )?.[0]
         if (field) return `${label} › ${fieldLabel(handle, field)}`
         continue
       }
@@ -1364,12 +1660,15 @@ export function locationLabels(
           slot.name !== location.property ||
           (slot.document ?? undefined) !== location.document ||
           (slot.block?.trim() || undefined) !== location.block ||
-          JSON.stringify(slot.path ?? []) !== JSON.stringify(location.path ?? [])
+          JSON.stringify(slot.path ?? []) !==
+            JSON.stringify(location.path ?? [])
         )
           continue
         const label =
           handle.source?.label?.trim() ||
-          (handle.source?.kind === 'cell' || slot.typed ? 'Column' : location.property)
+          (handle.source?.kind === 'cell' || slot.typed
+            ? 'Column'
+            : location.property)
         return field ? `${label} › ${fieldLabel(handle, field)}` : label
       }
     }
@@ -1417,7 +1716,9 @@ export function parseAutomationRuns(json: string): AutomationRun[] {
         !!run &&
         typeof run === 'object' &&
         typeof (run as { automation?: unknown }).automation === 'string' &&
-        ['ran', 'skipped', 'failed', 'rules'].includes((run as { result?: unknown }).result as string),
+        ['ran', 'skipped', 'failed', 'rules'].includes(
+          (run as { result?: unknown }).result as string,
+        ),
     )
   } catch {
     return []
@@ -1430,11 +1731,18 @@ export function parseAutomationRuns(json: string): AutomationRun[] {
  * row. A name two variables share is a problem of the second (the stored
  * automation keeps one variable a name).
  */
-export function draftReport(draft: AutomationDraft, report: AutomationReport): AutomationReport {
-  const names = [...new Set(draft.variables.map((entry) => entry.name.trim()))].sort()
+export function draftReport(
+  draft: AutomationDraft,
+  report: AutomationReport,
+): AutomationReport {
+  const names = [
+    ...new Set(draft.variables.map((entry) => entry.name.trim())),
+  ].sort()
   const problems: AutomationProblem[] = report.problems.map((problem) => {
     if (problem.part !== 'context') return problem
-    const row = draft.variables.findIndex((entry) => entry.name.trim() === names[problem.index])
+    const row = draft.variables.findIndex(
+      (entry) => entry.name.trim() === names[problem.index],
+    )
     return { ...problem, index: row < 0 ? problem.index : row }
   })
   const seen = new Map<string, number>()
@@ -1454,12 +1762,17 @@ export function draftReport(draft: AutomationDraft, report: AutomationReport): A
     if (message) {
       for (let at = problems.length - 1; at >= 0; at -= 1) {
         const other = problems[at]
-        if (other.part === 'trigger' && other.index === index) problems.splice(at, 1)
+        if (other.part === 'trigger' && other.index === index)
+          problems.splice(at, 1)
       }
       problems.push({ part: 'trigger', index, message })
     }
   })
-  return { ...report, analysis: problems.length > 0 ? null : report.analysis, problems }
+  return {
+    ...report,
+    analysis: problems.length > 0 ? null : report.analysis,
+    problems,
+  }
 }
 
 /** Where a problem is, in words, for the summary of a failed save. */
@@ -1467,7 +1780,9 @@ export function partLabel(problem: AutomationProblem): string {
   const rule = problem.rule === undefined ? '' : `Rule ${problem.rule + 1} · `
   switch (problem.part) {
     case 'definition':
-      return problem.rule === undefined ? 'Automation' : `Rule ${problem.rule + 1}`
+      return problem.rule === undefined
+        ? 'Automation'
+        : `Rule ${problem.rule + 1}`
     case 'header':
       return `${rule}On`
     case 'context':
@@ -1492,7 +1807,8 @@ export function problemsOf(
     .filter(
       (problem) =>
         problem.part === part &&
-        (index === undefined || ('index' in problem && problem.index === index)),
+        (index === undefined ||
+          ('index' in problem && problem.index === index)),
     )
     .map((problem) => problem.message)
 }

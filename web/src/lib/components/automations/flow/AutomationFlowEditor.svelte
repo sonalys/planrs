@@ -276,6 +276,7 @@
   function mergeUniqueProblems(
     targetGraph: FlowGraph,
     ruleMap: typeof compiled.ruleNodeMap,
+    functionMap: typeof compiled.functionNodeMap,
     graphProbs: readonly FlowProblem[],
     wasmProbs: readonly AutomationProblem[],
   ): FlowProblem[] {
@@ -283,6 +284,12 @@
     const seen = new Set<string>()
     const resolveTargetId = (p: FlowProblem): string => {
       if (p.nodeId && targetGraph.nodes[p.nodeId]) return p.nodeId
+      if (p.function && functionMap[p.function]) {
+        const fnEntry = functionMap[p.function]
+        return p.part === 'action'
+          ? (fnEntry.actionIds[p.index] ?? fnEntry.entryNodeId)
+          : fnEntry.entryNodeId
+      }
       const entry = p.rule !== undefined ? ruleMap[p.rule] : undefined
       if (!entry) return ''
       if (p.part === 'header') return entry.triggerIds[0] ?? ''
@@ -317,6 +324,7 @@
     mergeUniqueProblems(
       displayGraph,
       compiled.ruleNodeMap,
+      compiled.functionNodeMap,
       graphProblems(displayGraph, baseValues, catalog),
       report.problems,
     ),
@@ -325,7 +333,12 @@
     visibleFlowProblems(liveProblems, { isNew, saveAttempted: triedSave }),
   )
   const mappedProblems = $derived(
-    mapProblemsToNodes(displayGraph, displayedProblems, compiled.ruleNodeMap),
+    mapProblemsToNodes(
+      displayGraph,
+      displayedProblems,
+      compiled.ruleNodeMap,
+      compiled.functionNodeMap,
+    ),
   )
 
   const errorHighlights = $derived(
@@ -335,6 +348,7 @@
       compiled.ruleNodeMap,
       baseValues,
       catalog,
+      compiled.functionNodeMap,
     ),
   )
 
@@ -347,6 +361,7 @@
         compiled.ruleNodeMap,
         baseValues,
         catalog,
+        compiled.functionNodeMap,
       )
     }
     if (selectedNodeId) {
@@ -361,6 +376,7 @@
             compiled.ruleNodeMap,
             baseValues,
             catalog,
+            compiled.functionNodeMap,
           )
           for (const id of scope.nodeIds) nodeIds.add(id)
           for (const id of scope.edgeIds) edgeIds.add(id)
@@ -384,47 +400,51 @@
     ),
   )
 
-  // FR-AUTO-198: live detection of cross-rule Set nodes targeting the same page value.
+  // FR-AUTO-198 & FR-AUTO-242: live detection of cross-rule Set nodes targeting the
+  // same page value, excluding identical shared helper-function writers (which run once).
   const collisionNodeIds = $derived.by(() => {
-    const byTarget = new Map<string, Array<{ nodeId: string; ruleIndex: number }>>()
-    const recordSet = (
-      nodeId: string,
-      ruleIndex: number,
-      visited: ReadonlySet<string> = new Set(),
-    ): void => {
-      if (visited.has(nodeId)) return
-      const node = graph.nodes[nodeId]
-      if (!node) return
-      if (node.kind === 'for_each') {
-        const nextVisited = new Set(visited)
-        nextVisited.add(nodeId)
-        for (const bid of node.bodyNodeIds) {
-          if (bid !== nodeId && graph.nodes[bid]?.kind !== 'for_each') {
-            recordSet(bid, ruleIndex, nextVisited)
-          }
-        }
-        return
-      }
-      if (node.kind !== 'set') return
-      const effTarget = effectiveActionTarget(graph, node, baseValues)
-      if (!effTarget || 'item' in effTarget) return
-      const key = JSON.stringify(
-        Object.entries(effTarget)
-          .filter(([k, v]) => k !== 'of' && v !== '')
-          .sort(([a], [b]) => a.localeCompare(b)),
-      )
-      const list = byTarget.get(key) ?? []
-      list.push({ nodeId: node.id, ruleIndex })
-      byTarget.set(key, list)
-    }
+    const byTarget = new Map<
+      string,
+      Array<{ nodeId: string; ruleIndex: number; originFn?: string }>
+    >()
     compiled.ruleNodeMap.forEach((entry, ruleIndex) => {
-      for (const aid of entry.actionIds) recordSet(aid, ruleIndex)
+      const sites =
+        entry.writeSites ??
+        entry.actionIds.map((aid, idx) => ({ nodeId: aid, actionIndex: idx }))
+      for (const site of sites) {
+        const node = graph.nodes[site.nodeId]
+        if (node?.kind !== 'set') continue
+        const effTarget = effectiveActionTarget(graph, node, baseValues)
+        if (!effTarget || 'item' in effTarget) continue
+        const key = JSON.stringify(
+          Object.entries(effTarget)
+            .filter(([k, v]) => k !== 'of' && v !== '')
+            .sort(([a], [b]) => a.localeCompare(b)),
+        )
+        const list = byTarget.get(key) ?? []
+        const originFn =
+          'originFn' in site && typeof site.originFn === 'string'
+            ? site.originFn
+            : undefined
+        list.push({
+          nodeId: node.id,
+          ruleIndex,
+          ...(originFn ? { originFn } : {}),
+        })
+        byTarget.set(key, list)
+      }
     })
     const collided = new Set<string>()
     for (const entries of byTarget.values()) {
-      const distinctRules = new Set(entries.map((e) => e.ruleIndex))
-      if (distinctRules.size > 1) {
-        for (const e of entries) collided.add(e.nodeId)
+      for (let i = 0; i < entries.length; i += 1) {
+        for (let j = i + 1; j < entries.length; j += 1) {
+          const a = entries[i]
+          const b = entries[j]
+          if (a.ruleIndex === b.ruleIndex) continue
+          if (a.originFn && a.originFn === b.originFn) continue
+          collided.add(a.nodeId)
+          collided.add(b.nodeId)
+        }
       }
     }
     return collided
@@ -989,14 +1009,15 @@
     if (!canEdit) return
     triedSave = true
     const graphSnapshot = $state.snapshot(graph)
-    const { draft: snapshot, ruleNodeMap: snapshotMap } = compileFlowWithMap(
-      graphSnapshot,
-      baseValues,
-      catalog,
-    )
+    const {
+      draft: snapshot,
+      ruleNodeMap: snapshotMap,
+      functionNodeMap: snapshotFnMap,
+    } = compileFlowWithMap(graphSnapshot, baseValues, catalog)
     savedProblems = mergeUniqueProblems(
       graphSnapshot,
       snapshotMap,
+      snapshotFnMap,
       graphProblems(graphSnapshot, baseValues, catalog),
       analyze(snapshot).problems,
     )

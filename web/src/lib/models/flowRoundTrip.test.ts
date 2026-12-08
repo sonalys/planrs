@@ -57,6 +57,7 @@ import {
   graphProblems,
   insertableStepsBetween,
   insertStepOnEdge,
+  mapProblemsToNodes,
   nodeSummary,
   reachingTriggers,
   setNodePosition,
@@ -117,19 +118,28 @@ function assertCanonicalWasmXml(xml: string): void {
 }
 
 function assertAllDraftXmlCanonical(draft: RulesDraft): void {
+  const walk = (actions: RulesDraft['rules'][number]['actions']): void => {
+    for (const act of actions) {
+      if (act.kind === 'for_each') {
+        assertCanonicalWasmXml(act.list)
+        walk(act.actions)
+      } else if (act.kind === 'if') {
+        assertCanonicalWasmXml(act.condition)
+        walk(act.actions)
+        if (act.elseActions) walk(act.elseActions)
+      } else if (act.kind === 'invoke') {
+        expect(act.function).toMatch(/^[A-Za-z_][A-Za-z0-9_]*$/)
+      } else {
+        assertCanonicalWasmXml(act.value)
+      }
+    }
+  }
+  for (const fn of draft.functions ?? []) {
+    walk(fn.actions)
+  }
   for (const rule of draft.rules) {
     assertCanonicalWasmXml(rule.on)
     for (const cond of rule.if) assertCanonicalWasmXml(cond)
-    const walk = (actions: RulesDraft['rules'][number]['actions']): void => {
-      for (const act of actions) {
-        if (act.kind === 'for_each') {
-          assertCanonicalWasmXml(act.list)
-          walk(act.actions)
-        } else {
-          assertCanonicalWasmXml(act.value)
-        }
-      }
-    }
     walk(rule.actions)
   }
 }
@@ -379,26 +389,44 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
         : n,
     )
 
-    // Compiles to:
-    // Rule 1: on #Status.changed { #Progress = 1 } (unguarded!)
-    // Rule 2: on #Status.changed, #Confidence.changed { if #Status == "Ready", #Confidence >= 50 { #Total = 99 } }
-    const { draft, ruleNodeMap } = compileFlowWithMap(g, values)
+    // Under DR-0078 (`FR-AUTO-241`–`FR-AUTO-243`), each trigger has its own single `on` block,
+    // and the shared converged branch `setB` (reached by both triggers while `spliced` is only
+    // under T1) is extracted into a reusable non-recursive helper `fn branch_1()`:
+    // fn branch_1() { if #Status == "Ready" && #Confidence >= 50 { #Total = 99; } }
+    // on #Status.changed { #Progress = 1; branch_1(); }
+    // on #Confidence.changed { branch_1(); }
+    const { draft, ruleNodeMap, functionNodeMap } = compileFlowWithMap(
+      g,
+      values,
+    )
     assertAllDraftXmlCanonical(draft)
+    expect(draft.functions).toHaveLength(1)
+    expect(draft.functions?.[0].name).toBe('branch_1')
+    expect(functionNodeMap.branch_1.entryNodeId).toBe(setB.nodeId)
+
     expect(draft.rules).toHaveLength(2)
     expect(draft.rules[0].if).toEqual([])
-    expect(draft.rules[0].actions).toHaveLength(1)
+    expect(draft.rules[0].actions).toHaveLength(2)
+    expect(draft.rules[0].actions[1]).toEqual({
+      kind: 'invoke',
+      function: 'branch_1',
+    })
     expect(ruleNodeMap[0].triggerIds).toEqual(['n1'])
-    expect(ruleNodeMap[0].actionIds).toEqual([spliced.nodeId])
+    expect(ruleNodeMap[0].actionIds).toEqual([spliced.nodeId, setB.nodeId])
 
-    expect(draft.rules[1].if).toHaveLength(2)
-    expect(draft.rules[1].actions).toHaveLength(1)
-    expect(ruleNodeMap[1].triggerIds).toEqual(['n1', t2.nodeId])
+    expect(draft.rules[1].if).toEqual([])
+    expect(draft.rules[1].actions).toEqual([
+      { kind: 'invoke', function: 'branch_1' },
+    ])
+    expect(ruleNodeMap[1].triggerIds).toEqual([t2.nodeId])
     expect(ruleNodeMap[1].actionIds).toEqual([setB.nodeId])
 
-    // Passes real Rust WASM analysis with 0 problems!
+    // Passes real Rust WASM analysis with 0 problems (and 0 false FR-AUTO-198 conflicts)!
     const report = analyzeWithPageHandles(draft)
     expect(report.unread).toBeUndefined()
     expect(report.problems).toEqual([])
+    expect(report.listing).toContain('fn branch_1() {')
+    expect(report.listing).toContain('branch_1();')
     expect(graphProblems(g, values)).toEqual([])
   })
 
@@ -520,12 +548,14 @@ describe('DR-0077 (FR-AUTO-237) Graph-First one-way compilation & lossless Store
 
     const compiled = compileFlowToRules(g)
     assertAllDraftXmlCanonical(compiled)
-    // Per-action guard chain compiles cleanly to 2 rules:
-    // Rule 0: if [C1] { Set Total = 100 }
-    // Rule 1: if [C1, C2] { Set Progress = 100 }
-    expect(compiled.rules).toHaveLength(2)
+    // Under DR-0078 (`FR-AUTO-240`), per-action guard chain from ONE trigger compiles
+    // cleanly into ONE single `on #Status.changed` rule with nested `if`:
+    // on #Status.changed { if C1 { Set Total = 100; if C2 { Set Progress = 100; } } }
+    expect(compiled.rules).toHaveLength(1)
     expect(compiled.rules[0].if).toHaveLength(1)
-    expect(compiled.rules[1].if).toHaveLength(2)
+    expect(compiled.rules[0].actions).toHaveLength(2)
+    expect(compiled.rules[0].actions[0].kind).toBe('set')
+    expect(compiled.rules[0].actions[1].kind).toBe('if')
     expect(compiled.flow?.v).toBe(1)
     expect(compiled.flow?.nodes).toHaveLength(Object.keys(g.nodes).length)
 
@@ -2421,12 +2451,19 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
 
     const compiledFork = compileFlowToRules(fork, values)
     assertAllDraftXmlCanonical(compiledFork)
-    // Strictly ONE schedule rule (not 2 duplicate schedules!) with ORed branch guards and `.any(|entry| ...)`!
+    // Strictly ONE schedule rule (DR-0078, FR-AUTO-240–243) with shared converged
+    // action extracted to `fn branch_1()` called from both `if` branches (and runs once)!
     expect(compiledFork.rules).toHaveLength(1)
-    expect(compiledFork.rules[0].if).toHaveLength(1)
-    expect(compiledFork.rules[0].if[0]).toContain('||')
-    expect(compiledFork.rules[0].if[0]).toContain('.any(|entry|')
-    expect(analyzeWithPageHandles(compiledFork).problems).toEqual([])
+    expect(compiledFork.functions).toHaveLength(1)
+    expect(compiledFork.functions?.[0].name).toBe('branch_1')
+    expect(compiledFork.rules[0].actions).toHaveLength(2)
+    expect(compiledFork.rules[0].actions[0].kind).toBe('if')
+    expect(compiledFork.rules[0].actions[1].kind).toBe('if')
+    const forkReport = analyzeWithPageHandles(compiledFork)
+    expect(forkReport.problems).toEqual([])
+    expect(forkReport.listing?.match(/on schedule\(/g)?.length).toBe(1)
+    expect(forkReport.listing).toContain('fn branch_1() {')
+    expect(forkReport.listing).toContain('.any(|entry|')
 
     // Part B: 2-output Condition (`Match` -> Set #Progress = 100, `Not match` -> Set #Progress = 0)
     // merges into 1 rule `if (C) { 100 } else { 0 }` (zero FR-AUTO-198 conflict!)
@@ -2556,13 +2593,458 @@ describe('flowCompile + flowDecompile rich round-trips with real Rust WASM (FR-A
 
     const compiledBranch = compileFlowToRules(branch, values)
     assertAllDraftXmlCanonical(compiledBranch)
+    // Under DR-0078 (`FR-AUTO-240`), 2-output Condition compiles directly into structured
+    // `if <cond> { #Progress = 100; } else { #Progress = 0; }` inside ONE `on` block!
     expect(compiledBranch.rules).toHaveLength(1)
+    expect(compiledBranch.rules[0].actions).toHaveLength(1)
     const branchAct = compiledBranch.rules[0].actions[0]
-    expect(branchAct.kind).toBe('set')
-    if (branchAct.kind === 'set') {
-      expect(branchAct.value).toContain('.all(|entry|')
-      expect(branchAct.value).toContain('else')
+    expect(branchAct.kind).toBe('if')
+    if (branchAct.kind === 'if') {
+      expect(branchAct.condition).toContain('.all(|entry|')
+      expect(branchAct.actions).toHaveLength(1)
+      expect(branchAct.elseActions).toHaveLength(1)
     }
-    expect(analyzeWithPageHandles(compiledBranch).problems).toEqual([])
+    const branchReport = analyzeWithPageHandles(compiledBranch)
+    expect(branchReport.problems).toEqual([])
+    expect(branchReport.listing).toContain('} else {')
+  })
+
+  // FR-AUTO-240, FR-AUTO-241, FR-AUTO-242, FR-AUTO-243 (DR-0078):
+  // 1) Forked paths from one schedule trigger compile under ONE `on schedule(...)` block with structured `if`s.
+  // 2) Two triggers with partial sharing extract the converged branch into `fn branch_1()`, pass FR-AUTO-198,
+  //    execute ONCE per snapshot in real `WasmCrdtDocument` (no duplicate append!), and round-trip via legacy import.
+  // 3) Recursive/cyclic functions are statically refused by real Rust WASM `analyzeAutomation`.
+  // 4) `mapProblemsToNodes` routes function-scoped diagnostics directly onto the shared canvas node.
+  it('compiles DAG-native single-on forks, shared-branch non-recursive functions running once per snapshot in WasmCrdtDocument, legacy import, and cycle refusal (FR-AUTO-240–FR-AUTO-243)', () => {
+    const page = new WasmCrdtDocument()
+    declarePage(page, DOC)
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Open' })
+    writePageProperty(page, DOC, 'Progress', { type: 'integer', value: 0 })
+    writePageProperty(page, DOC, 'Total', { type: 'float', value: 0 })
+    writePageProperty(page, DOC, 'Tags', {
+      type: 'list',
+      item_type: 'string',
+      value: [],
+    })
+
+    const props = propertiesById(page)
+    const statusId = must(props.find((p) => p.name === 'Status')?.id)
+    const progressId = must(props.find((p) => p.name === 'Progress')?.id)
+    const totalId = must(props.find((p) => p.name === 'Total')?.id)
+    const tagsId = must(props.find((p) => p.name === 'Tags')?.id)
+
+    const liveValues = pageExpressionValues()
+    // Build a graph matching real page property IDs:
+    // T1 (#Status.changed) -> Set #Total = 1  AND  T1 -> Cond 1 (#Status == "Done") -> SharedAppend (#Tags.push("hit")) -> SharedSet (#Progress = 100)
+    // T2 (#Total.changed)  -> Cond 2 (#Total > 0) -> SharedAppend (#Tags.push("hit")) -> SharedSet (#Progress = 100)
+    //Wait: T1 writes #Total so use T2 on a separate property (or diamond on T1!) so FR-AUTO-063 (self-watch) isn't triggered!
+    // Let's add a separate `TriggerB` property on `page` for T2!
+    writePageProperty(page, DOC, 'Confidence', { type: 'integer', value: 0 })
+    const props2 = propertiesById(page)
+    const confId = must(props2.find((p) => p.name === 'Confidence')?.id)
+
+    let g = createEmptyFlowGraph('dag-shared-fn', 'rules')
+    g.name = 'Shared branch DAG'
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: statusId },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const t2 = must(
+      addNode(g, 'trigger', {
+        events: [
+          {
+            kind: 'value_change',
+            attrs: { doc: DOC, property: confId },
+            event: 'changed',
+          },
+        ],
+      }),
+    )
+    const setOnlyT1 = must(addNode(t2.graph, 'set'))
+    g = updateNode(setOnlyT1.graph, setOnlyT1.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: totalId },
+            value: { kind: 'literal', valueType: 'float', value: 5 },
+          }
+        : n,
+    )
+    const c1 = must(addNode(g, 'condition'))
+    g = updateNode(c1.graph, c1.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 'r1',
+              kind: 'compare',
+              left: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: statusId },
+                },
+              },
+              operator: 'eq',
+              right: { kind: 'literal', valueType: 'string', value: 'Done' },
+            },
+          }
+        : n,
+    )
+    const c2 = must(addNode(g, 'condition'))
+    g = updateNode(c2.graph, c2.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 'r2',
+              kind: 'compare',
+              left: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: confId },
+                },
+              },
+              operator: 'gte',
+              right: { kind: 'literal', valueType: 'integer', value: 50 },
+            },
+          }
+        : n,
+    )
+    const sharedAppend = must(addNode(g, 'append'))
+    g = updateNode(sharedAppend.graph, sharedAppend.nodeId, (n) =>
+      n.kind === 'append'
+        ? {
+            ...n,
+            target: { doc: DOC, property: tagsId },
+            value: { kind: 'literal', valueType: 'string', value: 'hit' },
+          }
+        : n,
+    )
+    const sharedSet = must(addNode(g, 'set'))
+    g = updateNode(sharedSet.graph, sharedSet.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: progressId },
+            value: { kind: 'literal', valueType: 'integer', value: 100 },
+          }
+        : n,
+    )
+
+    // Wire yellow control flow:
+    // T1 -> setOnlyT1, T1 -> c1 -> sharedAppend -> sharedSet
+    // T2 -> c2 -> sharedAppend -> sharedSet
+    g = connectPorts(g, 'n1', 'out', setOnlyT1.nodeId, 'gate')
+    g = connectPorts(g, 'n1', 'out', c1.nodeId, 'gate')
+    g = connectPorts(g, c1.nodeId, 'out', sharedAppend.nodeId, 'gate')
+    g = connectPorts(g, t2.nodeId, 'out', c2.nodeId, 'gate')
+    g = connectPorts(g, c2.nodeId, 'out', sharedAppend.nodeId, 'gate')
+    g = connectPorts(g, sharedAppend.nodeId, 'then', sharedSet.nodeId, 'gate')
+
+    const { draft, ruleNodeMap, functionNodeMap } = compileFlowWithMap(g)
+    assertAllDraftXmlCanonical(draft)
+    expect(draft.functions).toHaveLength(1)
+    expect(draft.functions?.[0].name).toBe('branch_1')
+    expect(draft.functions?.[0].actions).toHaveLength(2)
+    expect(draft.rules).toHaveLength(2)
+    expect(graphProblems(g)).toEqual([])
+
+    // Verify in real Rust WASM analyzer & real WasmCrdtDocument!
+    const stored = automationFromRulesDraft(draft)
+    const handles = JSON.parse(
+      page.automationHandles(JSON.stringify(stored), DOC, DOC),
+    ) as Record<string, AutomationHandle>
+    const labels = automationLabels(handles)
+    const report = JSON.parse(
+      analyzeAutomation(
+        JSON.stringify(stored),
+        DOC,
+        JSON.stringify(handles),
+        JSON.stringify(labels),
+        '[]',
+      ),
+    ) as AutomationReport
+    expect(report.problems).toEqual([])
+    expect(report.listing).toContain('fn branch_1() {')
+    expect(report.listing).toContain('on #Status.changed {')
+    expect(report.listing).toContain('on #Confidence.changed {')
+    expect(report.listing?.match(/branch_1\(\);/g)?.length).toBe(2)
+
+    // Execute inside real WasmCrdtDocument!
+    // 1) Fire T1 (`#Status.changed` -> Status = "Done"): runs `#Total = 5` AND `branch_1()` once!
+    page.setAutomation('dag-shared-fn', JSON.stringify(stored))
+    page.takeAutomationRuns()
+    writePageProperty(page, DOC, 'Status', { type: 'string', value: 'Done' })
+    const runs1 = parseAutomationRuns(page.takeAutomationRuns())
+    expect(runs1).toHaveLength(1)
+    expect(runs1[0].result).toBe('rules')
+    const snap1 = parseSnapshot(page)
+    expect(snap1.properties.Total).toEqual({ type: 'float', value: 5 })
+    expect(snap1.properties.Progress).toEqual({ type: 'integer', value: 100 })
+    expect(snap1.properties.Tags).toEqual({
+      type: 'list',
+      item_type: 'string',
+      value: ['hit'],
+    })
+
+    // 2) Diamond inside ONE trigger (`T1 -> Cond A -> fn branch_1()` AND `T1 -> Cond B -> fn branch_1()`):
+    // when BOTH conditions hold on the same snapshot, `branch_1()` MUST append ONLY ONCE (`FR-AUTO-242`)!
+    let diamond = createEmptyFlowGraph('dag-diamond-once', 'rules')
+    diamond.name = 'Diamond run-once'
+    diamond = updateNode(diamond, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: confId },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const dC1 = must(addNode(diamond, 'condition'))
+    diamond = updateNode(dC1.graph, dC1.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 'dc1',
+              kind: 'compare',
+              left: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: confId },
+                },
+              },
+              operator: 'gte',
+              right: { kind: 'literal', valueType: 'integer', value: 50 },
+            },
+          }
+        : n,
+    )
+    const dC2 = must(addNode(diamond, 'condition'))
+    diamond = updateNode(dC2.graph, dC2.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 'dc2',
+              kind: 'compare',
+              left: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: confId },
+                },
+              },
+              operator: 'lte',
+              right: { kind: 'literal', valueType: 'integer', value: 100 },
+            },
+          }
+        : n,
+    )
+    const dAppend = must(addNode(diamond, 'append'))
+    diamond = updateNode(dAppend.graph, dAppend.nodeId, (n) =>
+      n.kind === 'append'
+        ? {
+            ...n,
+            target: { doc: DOC, property: tagsId },
+            value: { kind: 'literal', valueType: 'string', value: 'diamond' },
+          }
+        : n,
+    )
+    diamond = connectPorts(diamond, 'n1', 'out', dC1.nodeId, 'gate')
+    diamond = connectPorts(diamond, 'n1', 'out', dC2.nodeId, 'gate')
+    diamond = connectPorts(diamond, dC1.nodeId, 'out', dAppend.nodeId, 'gate')
+    diamond = connectPorts(diamond, dC2.nodeId, 'out', dAppend.nodeId, 'gate')
+    const diamondDraft = compileFlowToRules(diamond)
+    expect(diamondDraft.rules).toHaveLength(1)
+    expect(diamondDraft.functions).toHaveLength(1)
+    page.removeAutomation('dag-shared-fn')
+    page.setAutomation(
+      'dag-diamond-once',
+      JSON.stringify(automationFromRulesDraft(diamondDraft)),
+    )
+    page.takeAutomationRuns()
+    writePageProperty(page, DOC, 'Confidence', { type: 'integer', value: 80 })
+    expect(parseAutomationRuns(page.takeAutomationRuns())).toHaveLength(1)
+    expect(parseSnapshot(page).properties.Tags).toEqual({
+      type: 'list',
+      item_type: 'string',
+      value: ['hit', 'diamond'],
+    })
+
+    // Legacy import without `flow` reconstructs the converged DAG cleanly!
+    const legacy = hydrateFlowGraph({ ...draft, flow: undefined })
+    const recompiled = compileFlowToRules(legacy)
+    expect(recompiled.functions).toHaveLength(1)
+    expect(recompiled.rules).toHaveLength(2)
+
+    // Function-scoped diagnostic maps directly to `sharedSet` via `functionNodeMap`!
+    const fnMapped = mapProblemsToNodes(
+      g,
+      [
+        {
+          part: 'action',
+          index: 1,
+          function: 'branch_1',
+          message: 'Simulated error in shared branch',
+        },
+      ],
+      ruleNodeMap,
+      functionNodeMap,
+    )
+    expect(fnMapped.byNode[sharedSet.nodeId]).toHaveLength(1)
+
+    // Recursive/cyclic functions are refused statically by real Rust WASM (`FR-AUTO-241`).
+    const cyclicDraft: RulesDraft = {
+      id: 'cyclic',
+      name: 'Cyclic fn',
+      enabled: true,
+      functions: [
+        { name: 'a', actions: [{ kind: 'invoke', function: 'b' }] },
+        { name: 'b', actions: [{ kind: 'invoke', function: 'a' }] },
+      ],
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [{ kind: 'invoke', function: 'a' }],
+        },
+      ],
+    }
+    const cyclicReport = analyzeWithPageHandles(cyclicDraft)
+    expect(
+      cyclicReport.problems.some((p) => /recursive/i.test(p.message)),
+    ).toBe(true)
+
+    // Single schedule trigger with two separate condition branches stays under ONE `on schedule(...)` block!
+    let sched = createEmptyFlowGraph('single-sched-fork', 'rules')
+    sched.name = 'Single schedule fork'
+    sched = updateNode(sched, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'schedule',
+                schedule: scheduleFromTrigger({
+                  kind: 'schedule',
+                  cron: '0 9 * * *',
+                  time_zone: 'Europe/Berlin',
+                }),
+              },
+            ],
+          }
+        : n,
+    )
+    const sc1 = must(addNode(sched, 'condition', { values: liveValues }))
+    sched = updateNode(sc1.graph, sc1.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 's1',
+              kind: 'compare',
+              left: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: PROP_STATUS },
+                },
+              },
+              operator: 'eq',
+              right: { kind: 'literal', valueType: 'string', value: 'Open' },
+            },
+          }
+        : n,
+    )
+    const sc2 = must(addNode(sched, 'condition', { values: liveValues }))
+    sched = updateNode(sc2.graph, sc2.nodeId, (n) =>
+      n.kind === 'condition'
+        ? {
+            ...n,
+            row: {
+              id: 's2',
+              kind: 'compare',
+              left: {
+                kind: 'ref',
+                ref: {
+                  kind: 'page_value',
+                  attrs: { doc: DOC, property: PROP_CONFIDENCE },
+                },
+              },
+              operator: 'gt',
+              right: { kind: 'literal', valueType: 'integer', value: 10 },
+            },
+          }
+        : n,
+    )
+    const sSet1 = must(addNode(sched, 'set', { values: liveValues }))
+    sched = updateNode(sSet1.graph, sSet1.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_PROGRESS },
+            value: { kind: 'literal', valueType: 'integer', value: 10 },
+          }
+        : n,
+    )
+    const sSet2 = must(addNode(sched, 'set', { values: liveValues }))
+    sched = updateNode(sSet2.graph, sSet2.nodeId, (n) =>
+      n.kind === 'set'
+        ? {
+            ...n,
+            target: { doc: DOC, property: PROP_TOTAL },
+            value: { kind: 'literal', valueType: 'float', value: 20 },
+          }
+        : n,
+    )
+    sched = connectPorts(sched, 'n1', 'out', sc1.nodeId, 'gate', liveValues)
+    sched = connectPorts(sched, 'n1', 'out', sc2.nodeId, 'gate', liveValues)
+    sched = connectPorts(
+      sched,
+      sc1.nodeId,
+      'out',
+      sSet1.nodeId,
+      'gate',
+      liveValues,
+    )
+    sched = connectPorts(
+      sched,
+      sc2.nodeId,
+      'out',
+      sSet2.nodeId,
+      'gate',
+      liveValues,
+    )
+    const schedDraft = compileFlowToRules(sched, liveValues)
+    assertAllDraftXmlCanonical(schedDraft)
+    expect(schedDraft.rules).toHaveLength(1)
+    expect(schedDraft.functions).toBeUndefined()
+    expect(schedDraft.rules[0].actions).toHaveLength(2)
+    const schedReport = analyzeWithPageHandles(schedDraft)
+    expect(schedReport.problems).toEqual([])
+    expect(
+      schedReport.listing?.match(
+        /on schedule\("0 9 \* \* \*", "Europe\/Berlin"\) \{/g,
+      )?.length,
+    ).toBe(1)
   })
 })

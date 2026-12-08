@@ -42,6 +42,10 @@ pub struct Automation {
     /// `conditions` and `then` are empty.
     #[serde(skip)]
     pub rules: Vec<Rule>,
+    /// Named non-recursive helper functions called from rule bodies via
+    /// [`RuleAction::Invoke`] (DR-0078, `FR-AUTO-241`); empty when unused.
+    #[serde(skip)]
+    pub functions: Vec<RuleFunction>,
     /// The id of its page, for one stored with rules once resolved
     /// (`crate::resolve`): a header names its values only (`FR-AUTO-155`).
     #[serde(skip)]
@@ -73,6 +77,16 @@ const fn enabled() -> bool {
 
 /// The key of stored shape 2 that holds the rules.
 pub const RULES_FIELD: &str = "rules";
+
+/// The key of stored shape 2 that holds optional shared helper functions
+/// ([`Automation::functions`], DR-0078, `FR-AUTO-241`).
+pub const FUNCTIONS_FIELD: &str = "functions";
+
+/// Bounds on structured rule actions and helper functions (`FR-AUTO-240`,
+/// `FR-AUTO-241`, `NFR-AUTO-002`).
+pub const MAX_FUNCTIONS: usize = 16;
+pub const MAX_ACTION_DEPTH: usize = 16;
+pub const MAX_EXPANDED_ACTIONS: usize = 256;
 
 /// The key of stored shape 2 that holds optional visual canvas layout
 /// metadata ([`Automation::ui`], DR-0076).
@@ -215,8 +229,18 @@ pub enum Target {
     Item(ItemField),
 }
 
-/// THEN of a rule: one write, a For each, or a plugin's command, as
-/// [`Action`], each expression a document.
+/// One named non-recursive helper function in an automation stored with
+/// rules (DR-0078, `FR-AUTO-241`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleFunction {
+    /// Unique valid identifier (`^[A-Za-z_][A-Za-z0-9_]{0,63}$`, not reserved).
+    pub name: String,
+    /// Actions run in order when invoked.
+    pub then: Vec<RuleAction>,
+}
+
+/// THEN of a rule: one write, a For each, a plugin's command, a conditional
+/// branch, or a helper function invocation, each expression a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuleAction {
     Set {
@@ -236,9 +260,21 @@ pub enum RuleAction {
         value: Expression,
         name: Option<String>,
     },
+    /// Conditional branch inside a rule, helper function, or For each
+    /// (DR-0078, `FR-AUTO-240`).
+    If {
+        condition: Expression,
+        then: Vec<Self>,
+        else_then: Vec<Self>,
+    },
+    /// Invokes a named helper function in [`Automation::functions`]
+    /// (DR-0078, `FR-AUTO-241`).
+    Invoke {
+        function: String,
+    },
 }
 
-/// Stored shape 2, as stored (DR-0074 decision 8, DR-0076).
+/// Stored shape 2, as stored (DR-0074 decision 8, DR-0076, DR-0078).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredRules {
@@ -246,6 +282,8 @@ struct StoredRules {
     #[serde(default = "enabled")]
     enabled: bool,
     rules: Vec<StoredRule>,
+    #[serde(default)]
+    functions: Vec<StoredFunction>,
     /// Legacy sidecar stored before DR-0060 stage 3: tolerated and ignored so
     /// previously stored automations still parse cleanly (`FR-AUTO-223`).
     #[serde(default, rename = "tables")]
@@ -254,6 +292,14 @@ struct StoredRules {
     ui: Option<FlowUi>,
     #[serde(default)]
     flow: Option<StoredFlowGraph>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredFunction {
+    name: String,
+    #[serde(default)]
+    then: Vec<StoredAction>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -287,6 +333,16 @@ enum StoredAction {
         value: String,
         #[serde(default, rename = "as")]
         name: Option<String>,
+    },
+    If {
+        condition: String,
+        #[serde(default)]
+        then: Vec<Self>,
+        #[serde(default, rename = "else")]
+        else_then: Vec<Self>,
+    },
+    Invoke {
+        function: String,
     },
 }
 
@@ -344,8 +400,15 @@ fn target(stored: &serde_json::Value, at: impl Fn() -> String) -> Result<Target,
 
 fn rule_actions(
     stored: &[StoredAction],
+    depth: usize,
     at: &dyn Fn(usize) -> String,
 ) -> Result<Vec<RuleAction>, Unread> {
+    if depth > MAX_ACTION_DEPTH {
+        return Err(Unread {
+            why: NotUnderstood::Damaged,
+            message: format!("nested actions exceed maximum depth of {MAX_ACTION_DEPTH}"),
+        });
+    }
     stored
         .iter()
         .enumerate()
@@ -363,11 +426,29 @@ fn rule_actions(
                 StoredAction::ForEach { list, item, then } => RuleAction::ForEach {
                     list: document(list, || format!("{}'s list", at()))?,
                     item: item.clone(),
-                    then: rule_actions(then, &|inner| format!("{}'s action {}", at(), inner + 1))?,
+                    then: rule_actions(then, depth + 1, &|inner| {
+                        format!("{}'s action {}", at(), inner + 1)
+                    })?,
                 },
                 StoredAction::Call { value, name } => RuleAction::Call {
                     value: document(value, || format!("{}'s value", at()))?,
                     name: name.clone(),
+                },
+                StoredAction::If {
+                    condition,
+                    then,
+                    else_then,
+                } => RuleAction::If {
+                    condition: document(condition, || format!("{}'s condition", at()))?,
+                    then: rule_actions(then, depth + 1, &|inner| {
+                        format!("{}'s then action {}", at(), inner + 1)
+                    })?,
+                    else_then: rule_actions(else_then, depth + 1, &|inner| {
+                        format!("{}'s else action {}", at(), inner + 1)
+                    })?,
+                },
+                StoredAction::Invoke { function } => RuleAction::Invoke {
+                    function: function.clone(),
                 },
             })
         })
@@ -592,10 +673,28 @@ pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread
                         })
                     })
                     .collect::<Result<_, _>>()?,
-                then: rule_actions(&rule.then, &|index| {
+                then: rule_actions(&rule.then, 1, &|index| {
                     where_in(number, &format!("action {}", index + 1))
                 })?,
                 triggers: Vec::new(),
+            })
+        })
+        .collect::<Result<_, Unread>>()?;
+    let functions = stored
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(number, func)| {
+            let label = if func.name.trim().is_empty() {
+                format!("function {}", number + 1)
+            } else {
+                format!("function '{}'", func.name.trim())
+            };
+            Ok(RuleFunction {
+                name: func.name.clone(),
+                then: rule_actions(&func.then, 1, &|index| {
+                    format!("{label}'s action {}", index + 1)
+                })?,
             })
         })
         .collect::<Result<_, Unread>>()?;
@@ -607,6 +706,7 @@ pub(crate) fn read_rules(value: &serde_json::Value) -> Result<Automation, Unread
         conditions: Vec::new(),
         then: Vec::new(),
         rules,
+        functions,
         page: String::new(),
         other_page_values: BTreeMap::new(),
         ui,
@@ -1189,7 +1289,9 @@ impl Automation {
             (Handle::Object { fields, .. }, None) => Some(fields.values().cloned().collect()),
             // A value inside a dictionary, by its keys after the chip
             // (DR-0071 decision 2, `#Meta.owner.changed`).
-            (Handle::Property { .. }, Some(keys)) if !self.rules.is_empty() => {
+            (Handle::Property { .. }, Some(keys))
+                if !self.rules.is_empty() || !self.functions.is_empty() =>
+            {
                 handle.slot(None).map(|mut slot| {
                     slot.path.extend(keys.split('.').map(str::to_owned));
                     vec![slot]

@@ -25,10 +25,11 @@ pub use analysis::{
 pub use engine::{MAX_OPERATIONS, MAX_RUN_OPERATIONS};
 pub use listing::{listing, listing_with};
 pub use model::{
-    Action, Automation, BLOCK_KEYS, ENTRY_FIELDS, FLOW_FIELD, FLOW_SCHEMA_VERSION, FlowNodeData,
-    FlowUi, Handle, Location, MAX_FLOW_EDGES, MAX_FLOW_JSON_BYTES, MAX_FLOW_NODES, MAX_MEMBERS,
-    MAX_UI_COORD, MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES, MIN_UI_COORD, Members, NodePosition, Part,
-    RULES_FIELD, Rule, RuleAction, Slot, StoredFlowEdge, StoredFlowGraph, StoredFlowNode, Target,
+    Action, Automation, BLOCK_KEYS, ENTRY_FIELDS, FLOW_FIELD, FLOW_SCHEMA_VERSION, FUNCTIONS_FIELD,
+    FlowNodeData, FlowUi, Handle, Location, MAX_ACTION_DEPTH, MAX_EXPANDED_ACTIONS, MAX_FLOW_EDGES,
+    MAX_FLOW_JSON_BYTES, MAX_FLOW_NODES, MAX_FUNCTIONS, MAX_MEMBERS, MAX_UI_COORD,
+    MAX_UI_NODE_KEY_BYTES, MAX_UI_NODES, MIN_UI_COORD, Members, NodePosition, Part, RULES_FIELD,
+    Rule, RuleAction, RuleFunction, Slot, StoredFlowEdge, StoredFlowGraph, StoredFlowNode, Target,
     Trigger, UI_FIELD, Unread, ValueType, has_rules, split_path,
 };
 pub use rules::{
@@ -3089,6 +3090,7 @@ mod plugin_tests {
             part,
             message: message.to_owned(),
             rule: None,
+            function: None,
             positions: None,
         }
     }
@@ -6079,6 +6081,7 @@ mod worked_examples {
             ],
             page: String::new(),
             rules: Vec::new(),
+            functions: Vec::new(),
             other_page_values: BTreeMap::new(),
             ui: None,
             flow: None,
@@ -6346,5 +6349,665 @@ mod worked_examples {
         );
         assert!(text.contains("  if today == today {\n    #Status = \"A\";\n  }\n"));
         assert!(text.contains("  if true {\n    #Completed = today;\n  }\n"));
+    }
+
+    // FR-AUTO-240, FR-AUTO-243: structured If/else inside rules and ForEach, formula refusal, depth cap.
+    #[test]
+    fn structured_if_else_checks_runs_lists_and_enforces_bounds() {
+        const PAGE: &str = "0190a000-0000-7000-8000-00000000b000";
+        const PROP_SCORE: &str = "0190a000-0000-7000-8000-00000000b001";
+        const PROP_GRADE: &str = "0190a000-0000-7000-8000-00000000b002";
+        const CHECKLIST: &str = "0190a000-0000-7000-8000-00000000b003";
+
+        let lookup = |value: &planrs_richtext::expression::ValueNode| match &value.at {
+            planrs_richtext::expression::ValueAt::Property { property }
+                if property == PROP_SCORE =>
+            {
+                Lookup::Found(property_handle(
+                    "Score",
+                    None,
+                    &json!({ "type": "integer", "value": 0 }),
+                ))
+            }
+            planrs_richtext::expression::ValueAt::Property { property }
+                if property == PROP_GRADE =>
+            {
+                Lookup::Found(property_handle(
+                    "Grade",
+                    None,
+                    &json!({ "type": "string", "value": "" }),
+                ))
+            }
+            planrs_richtext::expression::ValueAt::Block { block } if block == CHECKLIST => {
+                Lookup::Found(checklist_handle(CHECKLIST))
+            }
+            _ => Lookup::Gone,
+        };
+
+        let score_chip = format!("<value doc=\"{PAGE}\" property=\"{PROP_SCORE}\"/>");
+        let grade_target = json!({ "value": { "doc": PAGE, "property": PROP_GRADE } });
+        let stored = json!({
+            "name": "Grade bands",
+            "rules": [{
+                "on": format!("<expression v=\"1\">{score_chip}.changed</expression>"),
+                "if": [],
+                "then": [{
+                    "kind": "if",
+                    "condition": format!("<expression v=\"1\">{score_chip} &gt;= 90</expression>"),
+                    "then": [{
+                        "kind": "set",
+                        "target": grade_target,
+                        "value": "<expression v=\"1\">&quot;A&quot;</expression>"
+                    }],
+                    "else": [{
+                        "kind": "if",
+                        "condition": format!("<expression v=\"1\">{score_chip} &gt;= 70</expression>"),
+                        "then": [{
+                            "kind": "set",
+                            "target": grade_target,
+                            "value": "<expression v=\"1\">&quot;B&quot;</expression>"
+                        }],
+                        "else": [{
+                            "kind": "set",
+                            "target": grade_target,
+                            "value": "<expression v=\"1\">&quot;C&quot;</expression>"
+                        }]
+                    }]
+                }]
+            }]
+        });
+        let auto = parse_with(&stored, PAGE, &lookup).unwrap();
+        assert!(analyze(&auto).is_ok(), "{:?}", analyze(&auto));
+
+        // Listing prints clean `if ... else if ... else ...` under one `on` block.
+        let listed = listing_with(&auto, &labels_of(&auto));
+        assert!(
+            listed.contains(
+                "on #Score.changed {\n  if #Score >= 90 {\n    #Grade = \"A\";\n  } else if #Score >= 70 {\n    #Grade = \"B\";\n  } else {\n    #Grade = \"C\";\n  }\n}\n"
+            ),
+            "unexpected listing:\n{listed}"
+        );
+
+        // Runs `then`, `else if`, and `else` accurately.
+        for (score, expected) in [(95, "A"), (75, "B"), (40, "C")] {
+            let stored_vals = BTreeMap::from([
+                (
+                    Location::property(None, "Score".into()),
+                    json!({ "type": "integer", "value": score }),
+                ),
+                (
+                    Location::property(None, "Grade".into()),
+                    json!({ "type": "string", "value": "" }),
+                ),
+            ]);
+            let Outcome::Rules { writes, .. } = run_in(
+                &auto,
+                &stored_vals,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &Fired::Rules { rules: vec![0] },
+                0,
+            )
+            .unwrap() else {
+                panic!("expected Outcome::Rules");
+            };
+            assert_eq!(writes.len(), 1);
+            assert_eq!(
+                writes[0].value,
+                Some(json!({ "type": "string", "value": expected }))
+            );
+        }
+
+        // If inside ForEach runs selectively per checklist item.
+        let loop_stored = json!({
+            "name": "Conditional loop",
+            "rules": [{
+                "on": format!("<expression v=\"1\">{score_chip}.changed</expression>"),
+                "if": [],
+                "then": [{
+                    "kind": "for_each",
+                    "list": format!("<expression v=\"1\"><value doc=\"{PAGE}\" block=\"{CHECKLIST}\"/></expression>"),
+                    "item": "entry",
+                    "then": [{
+                        "kind": "if",
+                        "condition": "<expression v=\"1\"><item field=\"label\"/> == &quot;Ship&quot;</expression>",
+                        "then": [{
+                            "kind": "set",
+                            "target": { "item": { "field": "checked" } },
+                            "value": "<expression v=\"1\">true</expression>"
+                        }]
+                    }]
+                }]
+            }]
+        });
+        let loop_auto = parse_with(&loop_stored, PAGE, &lookup).unwrap();
+        assert!(analyze(&loop_auto).is_ok(), "{:?}", analyze(&loop_auto));
+        let checklist_name = loop_auto
+            .context
+            .iter()
+            .find_map(|(k, h)| matches!(h, Handle::List { .. }).then(|| k.clone()))
+            .unwrap();
+        let entry_slot = |block: &str, field: &str, value_type: ValueType| Slot {
+            name: field.into(),
+            document: None,
+            block: Some(block.into()),
+            value_type: Some(value_type),
+            item_type: None,
+            path: Vec::new(),
+            typed: false,
+        };
+        let members = BTreeMap::from([(
+            checklist_name,
+            vec![
+                BTreeMap::from([
+                    ("label".into(), entry_slot("e1", "label", ValueType::String)),
+                    (
+                        "checked".into(),
+                        entry_slot("e1", "checked", ValueType::Boolean),
+                    ),
+                ]),
+                BTreeMap::from([
+                    ("label".into(), entry_slot("e2", "label", ValueType::String)),
+                    (
+                        "checked".into(),
+                        entry_slot("e2", "checked", ValueType::Boolean),
+                    ),
+                ]),
+            ],
+        )]);
+        let loop_vals = BTreeMap::from([
+            (Location::field("e1".into(), "label".into()), json!("Ship")),
+            (Location::field("e1".into(), "checked".into()), json!(false)),
+            (Location::field("e2".into(), "label".into()), json!("Keep")),
+            (Location::field("e2".into(), "checked".into()), json!(false)),
+        ]);
+        let Outcome::Rules { writes, .. } = run_in(
+            &loop_auto,
+            &loop_vals,
+            &BTreeMap::new(),
+            &members,
+            &BTreeMap::new(),
+            &Fired::Rules { rules: vec![0] },
+            0,
+        )
+        .unwrap() else {
+            panic!("expected Outcome::Rules");
+        };
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].block.as_deref(), Some("e1"));
+        assert_eq!(writes[0].property, "checked");
+        assert_eq!(writes[0].value, Some(json!(true)));
+
+        // If inside a formula is refused.
+        let formula_if = parse_with(
+            &json!({
+                "name": "Bad formula",
+                "rules": [{
+                    "if": [],
+                    "then": [{
+                        "kind": "if",
+                        "condition": "<expression v=\"1\">true</expression>",
+                        "then": [{
+                            "kind": "set",
+                            "target": grade_target,
+                            "value": "<expression v=\"1\">&quot;A&quot;</expression>"
+                        }]
+                    }]
+                }]
+            }),
+            PAGE,
+            &lookup,
+        )
+        .unwrap();
+        assert!(analyze(&formula_if).is_err());
+
+        // Nesting beyond MAX_ACTION_DEPTH is refused at parse time (NFR-AUTO-002).
+        let mut deep = json!({
+            "kind": "set",
+            "target": grade_target,
+            "value": "<expression v=\"1\">&quot;Deep&quot;</expression>"
+        });
+        for _ in 0..=MAX_ACTION_DEPTH {
+            deep = json!({
+                "kind": "if",
+                "condition": "<expression v=\"1\">true</expression>",
+                "then": [deep]
+            });
+        }
+        let deep_stored = json!({
+            "name": "Too deep",
+            "rules": [{
+                "on": format!("<expression v=\"1\">{score_chip}.changed</expression>"),
+                "if": [],
+                "then": [deep]
+            }]
+        });
+        assert!(parse(&deep_stored).is_err());
+    }
+
+    // FR-AUTO-241, FR-AUTO-242, FR-AUTO-243: acyclic shared functions, run-once memoization,
+    // refined FR-AUTO-198, transitive scopes, recursion/cycle refusal, and rewrite_ids.
+    #[test]
+    fn shared_functions_run_once_enforce_acyclic_bounds_and_transitive_scopes() {
+        const PAGE: &str = "0190a000-0000-7000-8000-00000000c000";
+        const COPIED_PAGE: &str = "0190a000-0000-7000-8000-00000000d000";
+        const OTHER_PAGE: &str = "0190a000-0000-7000-8000-00000000c999";
+        const PROP_A: &str = "0190a000-0000-7000-8000-00000000c001";
+        const PROP_B: &str = "0190a000-0000-7000-8000-00000000c002";
+        const PROP_OUT: &str = "0190a000-0000-7000-8000-00000000c003";
+        const PROP_LOG: &str = "0190a000-0000-7000-8000-00000000c004";
+        const PROP_EXT: &str = "0190a000-0000-7000-8000-00000000c005";
+
+        let lookup = |value: &planrs_richtext::expression::ValueNode| match &value.at {
+            planrs_richtext::expression::ValueAt::Property { property } if property == PROP_A => {
+                Lookup::Found(property_handle(
+                    "Alpha",
+                    None,
+                    &json!({ "type": "integer", "value": 0 }),
+                ))
+            }
+            planrs_richtext::expression::ValueAt::Property { property } if property == PROP_B => {
+                Lookup::Found(property_handle(
+                    "Beta",
+                    None,
+                    &json!({ "type": "integer", "value": 0 }),
+                ))
+            }
+            planrs_richtext::expression::ValueAt::Property { property } if property == PROP_OUT => {
+                Lookup::Found(property_handle(
+                    "Out",
+                    None,
+                    &json!({ "type": "string", "value": "" }),
+                ))
+            }
+            planrs_richtext::expression::ValueAt::Property { property } if property == PROP_LOG => {
+                Lookup::Found(property_handle(
+                    "Log",
+                    None,
+                    &json!({ "type": "list", "item_type": "string", "value": [] }),
+                ))
+            }
+            planrs_richtext::expression::ValueAt::Property { property }
+                if property == PROP_EXT && value.doc == OTHER_PAGE =>
+            {
+                Lookup::Found(property_handle(
+                    "Remote",
+                    Some(OTHER_PAGE),
+                    &json!({ "type": "string", "value": "" }),
+                ))
+            }
+            _ => Lookup::Gone,
+        };
+
+        let a_chip = format!("<value doc=\"{PAGE}\" property=\"{PROP_A}\"/>");
+        let b_chip = format!("<value doc=\"{PAGE}\" property=\"{PROP_B}\"/>");
+        let out_target = json!({ "value": { "doc": PAGE, "property": PROP_OUT } });
+        let log_target = json!({ "value": { "doc": PAGE, "property": PROP_LOG } });
+
+        // 1. Two triggers sharing `branch_1` pass FR-AUTO-198 and execute `branch_1` ONCE per snapshot!
+        let shared_stored = json!({
+            "name": "Shared branch",
+            "functions": [
+                {
+                    "name": "branch_outer",
+                    "then": [{ "kind": "invoke", "function": "branch_1" }]
+                },
+                {
+                    "name": "branch_1",
+                    "then": [
+                        {
+                            "kind": "set",
+                            "target": out_target,
+                            "value": "<expression v=\"1\">&quot;Shared&quot;</expression>"
+                        },
+                        {
+                            "kind": "append",
+                            "target": log_target,
+                            "value": "<expression v=\"1\">&quot;hit&quot;</expression>"
+                        }
+                    ]
+                }
+            ],
+            "rules": [
+                {
+                    "on": format!("<expression v=\"1\">{a_chip}.changed</expression>"),
+                    "if": [],
+                    "then": [{
+                        "kind": "if",
+                        "condition": format!("<expression v=\"1\">{a_chip} &gt; 0</expression>"),
+                        "then": [{ "kind": "invoke", "function": "branch_outer" }]
+                    }]
+                },
+                {
+                    "on": format!("<expression v=\"1\">{b_chip}.changed</expression>"),
+                    "if": [],
+                    "then": [{
+                        "kind": "if",
+                        "condition": format!("<expression v=\"1\">{b_chip} &gt; 0</expression>"),
+                        "then": [{ "kind": "invoke", "function": "branch_1" }]
+                    }]
+                }
+            ]
+        });
+        let shared = parse_with(&shared_stored, PAGE, &lookup).unwrap();
+        let analysis = analyze(&shared).unwrap();
+        assert!(
+            analysis
+                .writes
+                .contains(&Location::property(None, "Out".into()))
+        );
+        assert!(
+            analysis
+                .writes
+                .contains(&Location::property(None, "Log".into()))
+        );
+
+        // Callee-first topological ordering in listing: `branch_1` appears BEFORE `branch_outer`.
+        let listed = listing_with(&shared, &labels_of(&shared));
+        let pos_inner = listed.find("fn branch_1() {").expect("fn branch_1");
+        let pos_outer = listed.find("fn branch_outer() {").expect("fn branch_outer");
+        let pos_on = listed
+            .find("on #Alpha.changed {")
+            .expect("on #Alpha.changed");
+        assert!(
+            pos_inner < pos_outer && pos_outer < pos_on,
+            "listing:\n{listed}"
+        );
+        assert!(listed.contains("branch_outer();"), "listing:\n{listed}");
+        assert!(listed.contains("branch_1();"), "listing:\n{listed}");
+
+        // Both rules fire in one update -> `branch_1` runs ONCE, so Log gets only one `"hit"`.
+        let vals = BTreeMap::from([
+            (
+                Location::property(None, "Alpha".into()),
+                json!({ "type": "integer", "value": 5 }),
+            ),
+            (
+                Location::property(None, "Beta".into()),
+                json!({ "type": "integer", "value": 9 }),
+            ),
+            (
+                Location::property(None, "Out".into()),
+                json!({ "type": "string", "value": "" }),
+            ),
+            (
+                Location::property(None, "Log".into()),
+                json!({ "type": "list", "item_type": "string", "value": [] }),
+            ),
+        ]);
+        let Outcome::Rules { writes, .. } = run_in(
+            &shared,
+            &vals,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &Fired::Rules { rules: vec![0, 1] },
+            0,
+        )
+        .unwrap() else {
+            panic!("expected Outcome::Rules");
+        };
+        let log_write = writes.iter().find(|w| w.property == "Log").unwrap();
+        assert_eq!(
+            log_write.value,
+            Some(json!({ "type": "list", "item_type": "string", "value": ["hit"] }))
+        );
+
+        // 2. Distinct writers across rules STILL collide under FR-AUTO-198.
+        let conflict_stored = json!({
+            "name": "Conflicting writers",
+            "functions": [{
+                "name": "branch_1",
+                "then": [{
+                    "kind": "set",
+                    "target": out_target,
+                    "value": "<expression v=\"1\">&quot;One&quot;</expression>"
+                }]
+            }],
+            "rules": [
+                {
+                    "on": format!("<expression v=\"1\">{a_chip}.changed</expression>"),
+                    "if": [],
+                    "then": [{ "kind": "invoke", "function": "branch_1" }]
+                },
+                {
+                    "on": format!("<expression v=\"1\">{b_chip}.changed</expression>"),
+                    "if": [],
+                    "then": [{
+                        "kind": "set",
+                        "target": out_target,
+                        "value": "<expression v=\"1\">&quot;Two&quot;</expression>"
+                    }]
+                }
+            ]
+        });
+        let conflict = parse_with(&conflict_stored, PAGE, &lookup).unwrap();
+        let problems = analyze(&conflict).unwrap_err();
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.rule == Some(1) && p.message.contains("which rule 1 writes too")),
+            "expected FR-AUTO-198 refusal: {problems:?}"
+        );
+
+        // 3. Direct self-recursion & mutual recursion are refused (FR-AUTO-241).
+        let self_rec = parse_with(
+            &json!({
+                "name": "Self rec",
+                "functions": [{
+                    "name": "loop_me",
+                    "then": [{ "kind": "invoke", "function": "loop_me" }]
+                }],
+                "rules": [{
+                    "on": format!("<expression v=\"1\">{a_chip}.changed</expression>"),
+                    "if": [],
+                    "then": [{ "kind": "invoke", "function": "loop_me" }]
+                }]
+            }),
+            PAGE,
+            &lookup,
+        )
+        .unwrap();
+        assert!(
+            analyze(&self_rec)
+                .unwrap_err()
+                .iter()
+                .any(|p| p.message.contains("recursive")),
+            "expected direct recursion refusal"
+        );
+
+        let mutual_rec = parse_with(
+            &json!({
+                "name": "Mutual rec",
+                "functions": [
+                    { "name": "f1", "then": [{ "kind": "invoke", "function": "f2" }] },
+                    { "name": "f2", "then": [{ "kind": "invoke", "function": "f1" }] }
+                ],
+                "rules": [{
+                    "on": format!("<expression v=\"1\">{a_chip}.changed</expression>"),
+                    "if": [],
+                    "then": [{ "kind": "invoke", "function": "f1" }]
+                }]
+            }),
+            PAGE,
+            &lookup,
+        )
+        .unwrap();
+        assert!(
+            analyze(&mutual_rec)
+                .unwrap_err()
+                .iter()
+                .any(|p| p.message.contains("recursive")),
+            "expected mutual recursion refusal"
+        );
+
+        // 4. Unknown function & exponential DAG expansion > MAX_EXPANDED_ACTIONS are refused.
+        let unknown_fn = parse_with(
+            &json!({
+                "name": "Unknown callee",
+                "rules": [{
+                    "on": format!("<expression v=\"1\">{a_chip}.changed</expression>"),
+                    "if": [],
+                    "then": [{ "kind": "invoke", "function": "missing_fn" }]
+                }]
+            }),
+            PAGE,
+            &lookup,
+        )
+        .unwrap();
+        assert!(
+            analyze(&unknown_fn)
+                .unwrap_err()
+                .iter()
+                .any(|p| p.message.contains("unknown function")),
+            "expected unknown function refusal"
+        );
+
+        let mut exp_fns = Vec::new();
+        for i in 0..9 {
+            exp_fns.push(json!({
+                "name": format!("f{i}"),
+                "then": [
+                    { "kind": "invoke", "function": format!("f{}", i + 1) },
+                    { "kind": "invoke", "function": format!("f{}", i + 1) }
+                ]
+            }));
+        }
+        exp_fns.push(json!({
+            "name": "f9",
+            "then": [{
+                "kind": "set",
+                "target": out_target,
+                "value": "<expression v=\"1\">&quot;x&quot;</expression>"
+            }]
+        }));
+        let exp_dag = parse_with(
+            &json!({
+                "name": "Exponential DAG",
+                "functions": exp_fns,
+                "rules": [{
+                    "on": format!("<expression v=\"1\">{a_chip}.changed</expression>"),
+                    "if": [],
+                    "then": [{ "kind": "invoke", "function": "f0" }]
+                }]
+            }),
+            PAGE,
+            &lookup,
+        )
+        .unwrap();
+        assert!(
+            analyze(&exp_dag)
+                .unwrap_err()
+                .iter()
+                .any(|p| p.message.contains("expanded actions")),
+            "expected MAX_EXPANDED_ACTIONS refusal"
+        );
+
+        // 5. Transitive single-value scope (old(#Alpha)) & transitive FR-AUTO-042 (schedule own-page).
+        let old_chip = format!("<value doc=\"{PAGE}\" of=\"old\" property=\"{PROP_A}\"/>");
+        let single_caller_old = parse_with(
+            &json!({
+                "name": "Single caller old",
+                "functions": [{
+                    "name": "branch_old",
+                    "then": [{
+                        "kind": "set",
+                        "target": out_target,
+                        "value": format!("<expression v=\"1\">`was ${{{old_chip}}}`</expression>")
+                    }]
+                }],
+                "rules": [{
+                    "on": format!("<expression v=\"1\">{a_chip}.changed</expression>"),
+                    "if": [],
+                    "then": [{ "kind": "invoke", "function": "branch_old" }]
+                }]
+            }),
+            PAGE,
+            &lookup,
+        )
+        .unwrap();
+        assert!(
+            analyze(&single_caller_old).is_ok(),
+            "{:?}",
+            analyze(&single_caller_old)
+        );
+
+        let multi_caller_old = parse_with(
+            &json!({
+                "name": "Multi caller old",
+                "functions": [{
+                    "name": "branch_old",
+                    "then": [{
+                        "kind": "set",
+                        "target": out_target,
+                        "value": format!("<expression v=\"1\">`was ${{{old_chip}}}`</expression>")
+                    }]
+                }],
+                "rules": [
+                    {
+                        "on": format!("<expression v=\"1\">{a_chip}.changed</expression>"),
+                        "if": [],
+                        "then": [{ "kind": "invoke", "function": "branch_old" }]
+                    },
+                    {
+                        "on": format!("<expression v=\"1\">{b_chip}.changed</expression>"),
+                        "if": [],
+                        "then": [{ "kind": "invoke", "function": "branch_old" }]
+                    }
+                ]
+            }),
+            PAGE,
+            &lookup,
+        )
+        .unwrap();
+        assert!(
+            analyze(&multi_caller_old).is_err(),
+            "old(#Alpha) in function called by both #Alpha and #Beta must be refused"
+        );
+
+        let schedule_remote = parse_with(
+            &json!({
+                "name": "Schedule remote fn",
+                "functions": [{
+                    "name": "branch_remote",
+                    "then": [{
+                        "kind": "set",
+                        "target": out_target,
+                        "value": format!("<expression v=\"1\"><value doc=\"{OTHER_PAGE}\" property=\"{PROP_EXT}\"/></expression>")
+                    }]
+                }],
+                "rules": [{
+                    "on": "<expression v=\"1\">schedule(&quot;0 9 * * *&quot;, &quot;UTC&quot;)</expression>",
+                    "if": [],
+                    "then": [{ "kind": "invoke", "function": "branch_remote" }]
+                }]
+            }),
+            PAGE,
+            &lookup,
+        )
+        .unwrap();
+        assert!(
+            analyze(&schedule_remote)
+                .unwrap_err()
+                .iter()
+                .any(|p| p.message.contains("own values")),
+            "scheduled rule invoking function reading another page must be refused (FR-AUTO-042)"
+        );
+
+        // 6. rewrite_ids rewrites doc IDs inside functions[] and If condition/then/else (FR-AUTO-129).
+        let rewritten = rewrite_ids(
+            &shared_stored,
+            &BTreeMap::from([(PAGE.to_owned(), COPIED_PAGE.to_owned())]),
+        );
+        let rewritten_text = rewritten.to_string();
+        assert!(
+            !rewritten_text.contains(PAGE),
+            "old page ID leaked after rewrite_ids:\n{rewritten_text}"
+        );
+        assert!(
+            rewritten_text.contains(COPIED_PAGE),
+            "copied page ID missing after rewrite_ids"
+        );
     }
 }

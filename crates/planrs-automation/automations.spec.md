@@ -1897,6 +1897,40 @@ then they stand as written.
   building a new object, updating/merging fields onto an object, and picking a
   field from an object (automatically mapping over every element with
   `list.map(|entry| …)` when wired from a list).
+- **FR-AUTO-240** (DR-0078) Shape-2 automation rules shall support structured
+  conditional control-flow actions (`if <condition> { <then> } else { <else> }`,
+  bounded to nesting depth 16) inside triggered rules, helper functions, and
+  `For-Each` loops (disallowed in formulas), so every path following yellow
+  flow-control wires from the same trigger compiles under one `on … { … }`
+  block with mutually exclusive `then` and `else` branches permitted to write
+  the same target.
+- **FR-AUTO-241** (DR-0078) Shape-2 automations shall support optional bounded
+  top-level helper functions (`functions[]`, at most 16 functions per
+  automation, unique valid identifier names) invoked via structured `invoke`
+  actions from triggered rules or other helper functions, statically refusing
+  direct self-recursion, indirect/mutual call cycles, unknown function names,
+  invocations inside `For-Each` loops or formulas, and call graphs whose total
+  expanded action count exceeds 256 (`NFR-AUTO-002`).
+- **FR-AUTO-242** (DR-0078) The checker, analyzer, and executor shall derive
+  each helper function's effective trigger scope from all rules that
+  transitively invoke it (enforcing `FR-AUTO-042` own-page limits when any
+  caller is scheduled, `FR-AUTO-133` schedule-only plugin limits when any
+  caller is a change trigger, `FR-AUTO-175` cycle checks, and `FR-AUTO-236`
+  shared-trigger gating on `old`/`added`/`removed`/`edited`), execute each
+  invoked helper function at most once per snapshot during a run so converged
+  diamonds and multi-trigger shared branches neither duplicate writes nor
+  falsely collide under `FR-AUTO-198`, and rewrite all page/block/row/column
+  UUIDs inside helper functions and `if` actions during page duplication
+  (`FR-AUTO-129`).
+- **FR-AUTO-243** (DR-0078) When compiling a visual flow graph into shape-2
+  rules and rendering its Rhai listing, the system shall walk yellow
+  flow-control wires directly from each Trigger entry point into one `on … { … }`
+  block, compile `Condition` `Match`/`Not match` branches into structured
+  `if`/`else` actions, extract any downstream branch reached by differing
+  trigger sets or converged multi-step paths into a non-recursive `fn <name>() { … }`
+  helper reused via `<name>();` calls, and preserve lossless import of `if`
+  actions and helper functions when opening a legacy shape-2 automation without
+  persisted `flow`.
 
 ### Plugins (DR-0073, proof of concept)
 
@@ -2662,6 +2696,21 @@ by their installation's alias.
   `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
   (Save confirmation feedback, hover-only wire data tooltips, and red
   error-specific block & arrow focus).
+- `FR-AUTO-240`–`FR-AUTO-243` (DR-0078) — Rust unit tests in
+  `crates/planrs-automation/src/lib.rs` (structured `If`/`else` actions,
+  acyclic `RuleFunction` + `Invoke`, static refusal of direct & mutual
+  recursion, unknown functions, excess expansion, and `Invoke` in formulas or
+  `For-Each`, transitive schedule/plugin/shared-trigger scope enforcement,
+  run-once-per-snapshot execution on diamonds & multi-trigger calls, refined
+  `FR-AUTO-198` conflict checks, `rewrite_ids` inside `functions` & `If`, and
+  Rhai `listing_with` emitting `fn` + `on` + `if`/`else`); end-to-end Graph-First
+  flow compilation, real WASM analysis, and `WasmCrdtDocument` execution in
+  `web/src/lib/models/flowRoundTrip.test.ts` (single trigger forked into two
+  conditions & two actions under ONE `on` rule, 2-out `Condition` `Match`/`Not
+  match` writing different targets as `if`/`else`, two triggers with differing
+  conditions converging on one shared `Set`/`Append` branch extracted as
+  `fn branch_1()` passing `FR-AUTO-198` and running once per snapshot, and
+  legacy decompilation of `If` & `functions`).
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration
