@@ -6,7 +6,7 @@ import { setClipboardAccess } from '@/lib/editor/clipboardCommands'
 import { documentId } from '@/lib/models/ids'
 import type { LinkBlockConfig } from '@/lib/models/types'
 import LinkBlock from './LinkBlock.svelte'
-import { LONG_PRESS_MS } from './longPress'
+import { LONG_PRESS_MS } from '@/lib/utils/longPress'
 
 /*
  * Requirements: in the side layout the image is at the start of the line,

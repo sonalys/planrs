@@ -13,18 +13,15 @@
     roleMemberCounts,
     setRoleLevel,
   } from '@/lib/app/members.svelte'
-  import {
-    setThemePreference,
-    themeState,
-    type ThemePreference,
-  } from '@/lib/app/theme.svelte'
+  import { setThemePreference, themeState } from '@/lib/app/theme.svelte'
   import { avatarColor } from '@/lib/utils/avatar'
   import { formatBytes, formatTime } from '@/lib/utils/format'
   import {
     OFFLINE_DOCUMENT_LIMIT_OPTIONS,
     type OfflineDocumentUsage,
     type OfflinePagePolicy,
-  } from '@/lib/api/offline'
+    type ThemePreference,
+  } from '@/lib/storage/jsonCache'
   import type { SettingsTab } from '@/lib/navigation/router'
   import type {
     CreatedInvitation,

@@ -5,7 +5,7 @@ import {
   Node,
 } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
-import { nonEmptyString, withoutForbidden } from '@/lib/editor/formatConstraints'
+import { nonEmptyString, withoutForbidden } from './formatConstraints'
 import {
   atomLabel,
   FormatBold,
@@ -25,18 +25,18 @@ import {
   FormatRule,
   FormatStrike,
   FormatUnderline,
-} from '@/lib/editor/formatExtensions'
-import { formatWriteCheck } from '@/lib/editor/formatWriteCheck'
+} from './formatExtensions'
+import { formatWriteCheck } from './formatWriteCheck'
 import {
   REF_DOC_ATTR,
   REF_NODE,
   REF_PATH_ATTR,
   REF_PROPERTY_ATTR,
   REF_SECTION_ATTR,
-} from '@/lib/editor/storedNames'
-import { TextAlign } from '@/lib/editor/textAlign'
-import { UserMentionNode } from '@/lib/editor/userMentionNode'
-import { FlowSectionNode, SectionWidgetNode } from '@/lib/editor/virtualSections'
+} from './storedNames'
+import { TextAlign } from './textAlign'
+import { UserMentionNode } from './userMentionNode'
+import { FlowSectionNode, SectionWidgetNode } from './virtualSections'
 
 /**
  * The extensions that define the rich-text editor's document schema: every

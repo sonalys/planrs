@@ -7,8 +7,51 @@ import type {
   TableRowKey,
   UserId,
 } from './ids'
-import type { LinkValue } from './link'
-import type { PropertyType } from './properties'
+
+export const PROPERTY_TYPES = [
+  'string',
+  'url',
+  'reference',
+  'user',
+  'integer',
+  'float',
+  'boolean',
+  'date',
+  'list',
+  'dict',
+  'coordinates',
+  'color',
+] as const
+export type PropertyType = (typeof PROPERTY_TYPES)[number]
+
+/**
+ * A link with an optional preview (DR-0047). The same value is a `url`
+ * property's value (FR-PROP-064) and, without `display`, a link block's value
+ * (FR-LINK). The member who adds the link stores its preview; readers only
+ * show it.
+ */
+export interface LinkValue {
+  /** An absolute `http` or `https` URL. */
+  href: string
+  /** How a property or table cell shows the link; `compact` when absent. */
+  display?: LinkDisplay
+  preview?: LinkPreview
+}
+
+export type LinkDisplay = 'compact' | 'preview'
+
+/** What the linked page says about itself (FR-UNFURL-021). */
+export interface LinkPreview {
+  title: string
+  description?: string
+  site?: string
+  image?: LinkPreviewImage
+}
+
+/** The thumbnail, a blob the document refers to (FR-UNFURL-031). */
+interface LinkPreviewImage {
+  blob: DocumentId
+}
 
 type SimpleSectionType =
   | 'string'

@@ -1,8 +1,38 @@
 import * as Y from 'yjs'
 import { isDocumentId, type DocumentId } from '@/lib/models/ids'
 import type { Snapshot } from '@/lib/models/types'
+import {
+  areDeviceWritesStopped,
+  cacheJson,
+  clampOfflineDocumentLimit,
+  JSON_PREFIX,
+  jsonStorageKey,
+  listJsonKeys,
+  markDeviceWritesStopped,
+  normalizeOfflinePagePolicy,
+  type OfflineDocumentUsage,
+  type OfflinePagePolicy,
+  readJson,
+  readJsonArray,
+  readOfflineDocumentLimit,
+  removeJson,
+} from '@/lib/storage/jsonCache'
 import { loadedCopy } from './pageDeclaration'
 import { WasmCrdtDocument, initWasm, normalizeSnapshot } from './wasm'
+
+export {
+  cacheJson,
+  clampOfflineDocumentLimit,
+  jsonStorageKey,
+  listJsonKeys,
+  normalizeOfflinePagePolicy,
+  type OfflineDocumentUsage,
+  type OfflinePagePolicy,
+  readJson,
+  readJsonArray,
+  readOfflineDocumentLimit,
+  removeJson,
+}
 
 /**
  * Local-first storage for the document CRDTs.
@@ -32,7 +62,6 @@ const BLOBS = 'blobs'
  */
 const BLOBS_BY_KIND = 'kindBlob'
 const PROPERTY_PATCHES_KEY = 'propertyPatches'
-const JSON_PREFIX = 'planrs:offline:'
 
 /**
  * Pages opened on this device rotate through a fixed-size offline cache.
@@ -43,26 +72,12 @@ const JSON_PREFIX = 'planrs:offline:'
 const OFFLINE_RECENT_KEY = 'offlineRecent'
 const OFFLINE_DOCUMENTS_KEY = 'offlineDocuments'
 const OFFLINE_POLICIES_KEY = 'offlinePolicies'
-const OFFLINE_LIMIT_KEY = 'offlineLimit'
 const OFFLINE_DEPENDENCIES_KEY = 'offlineDependencies'
 const OFFLINE_DEPENDENCY_LIMIT = 2_000
-
-const DEFAULT_OFFLINE_DOCUMENT_LIMIT = 30
-export const OFFLINE_DOCUMENT_LIMIT_OPTIONS = [10, 25, 30, 50, 100] as const
-
-export type OfflinePagePolicy = 'auto' | 'pinned' | 'excluded'
 
 export interface RecentOfflineDocument {
   id: DocumentId
   accessedAt: number
-}
-
-export interface OfflineDocumentUsage {
-  id: string
-  stateBytes: number
-  pendingCount: number
-  pendingBytes: number
-  updatedAt: number
 }
 
 export interface PendingUpdate {
@@ -110,14 +125,6 @@ interface MentionsRecord {
 let database: Promise<IDBDatabase> | null = null
 let keySequence = 0
 const locks = new Map<string, Promise<unknown>>()
-
-/**
- * Set once the device data is cleared, or is about to be by a reload
- * (FR-SESSION-004, FR-SESSION-007): nothing is written to the device again,
- * and the deleted database is not created anew. In memory only, so the next
- * page load starts writing again.
- */
-let deviceWritesStopped = false
 
 function writesStoppedError(): Error {
   return new Error('Offline storage is closed: the device data was cleared')
@@ -215,7 +222,7 @@ function staleStorageError(): Error {
 }
 
 function openDatabase(): Promise<IDBDatabase> {
-  if (deviceWritesStopped) return Promise.reject(writesStoppedError())
+  if (areDeviceWritesStopped()) return Promise.reject(writesStoppedError())
   if (storageStale) return Promise.reject(staleStorageError())
   if (database) return database
   const opened = new Promise<IDBDatabase>((resolve, reject) => {
@@ -592,7 +599,7 @@ async function writeUnlessMarked(
 }
 
 async function flushState(id: string): Promise<void> {
-  if (deviceWritesStopped) return
+  if (areDeviceWritesStopped()) return
   try {
     await withLock(id, async () => {
       const state = stateCache.get(id)
@@ -609,7 +616,7 @@ async function flushState(id: string): Promise<void> {
 
 /** Flush every buffered document state, for page hide/unload. */
 async function flushCachedStates(): Promise<void> {
-  if (deviceWritesStopped) return
+  if (areDeviceWritesStopped()) return
   await Promise.all([...stateCache.keys()].map((id) => flushState(id)))
 }
 
@@ -673,7 +680,9 @@ export function newUpdateKey(): string {
   const at = Math.max(Date.now(), previousKeyAt() + 1)
   lastKeyAt = at
   try {
-    if (!deviceWritesStopped) localStorage.setItem(LAST_UPDATE_KEY_AT, String(at))
+    if (!areDeviceWritesStopped()) {
+      localStorage.setItem(LAST_UPDATE_KEY_AT, String(at))
+    }
   } catch {
     // Without storage the clock alone orders this page's keys.
   }
@@ -978,7 +987,7 @@ export function cacheLocalUpdate(
   update: Uint8Array,
   requires?: readonly string[],
 ): Promise<Uint8Array | null> {
-  if (deviceWritesStopped) return Promise.reject(writesStoppedError())
+  if (areDeviceWritesStopped()) return Promise.reject(writesStoppedError())
   const write = withLock(id, async () => {
     const marked = (await rollbackMarker(id)) !== null
     const base = marked ? null : await loadState(id)
@@ -1227,89 +1236,6 @@ export async function snapshotFromState(
   } finally {
     document.free()
   }
-}
-
-/** The local-storage key a JSON cache is stored under. */
-export function jsonStorageKey(key: string): string {
-  return `${JSON_PREFIX}${key}`
-}
-
-export function cacheJson(key: string, value: unknown): void {
-  if (deviceWritesStopped) return
-  try {
-    localStorage.setItem(`${JSON_PREFIX}${key}`, JSON.stringify(value))
-  } catch {
-    // A full quota or private browsing should not break the app.
-  }
-}
-
-/**
- * Reads and parses a JSON cache. The generic return value is an unchecked cast:
- * use `readJsonArray` for array-shaped caches or validate the shape before
- * trusting it.
- */
-export function readJson<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(`${JSON_PREFIX}${key}`)
-    return raw === null ? fallback : (JSON.parse(raw) as T)
-  } catch {
-    return fallback
-  }
-}
-
-/**
- * Reads an array-shaped cache. Versioned/local caches can hold data from an
- * older build or a different browser profile, so the generic `readJson` cast
- * must not be trusted until the value is confirmed to be an array.
- */
-export function readJsonArray<T>(key: string, fallback: T[] = []): T[] {
-  const value = readJson<unknown>(key, fallback)
-  return Array.isArray(value) ? (value as T[]) : fallback
-}
-
-export function removeJson(key: string): void {
-  if (typeof localStorage === 'undefined') return
-  try {
-    localStorage.removeItem(`${JSON_PREFIX}${key}`)
-  } catch {
-    // A full quota or private browsing should not break the app.
-  }
-}
-
-/** Logical (unprefixed) localStorage keys that start with `prefix`. */
-export function listJsonKeys(prefix = ''): string[] {
-  if (typeof localStorage === 'undefined') return []
-  const fullPrefix = `${JSON_PREFIX}${prefix}`
-  const keys: string[] = []
-  try {
-    for (let index = 0; index < localStorage.length; index += 1) {
-      const key = localStorage.key(index)
-      if (key?.startsWith(fullPrefix)) {
-        keys.push(key.slice(JSON_PREFIX.length))
-      }
-    }
-  } catch {
-    return []
-  }
-  return keys
-}
-
-export function clampOfflineDocumentLimit(value: unknown): number {
-  const numeric = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(numeric)) return DEFAULT_OFFLINE_DOCUMENT_LIMIT
-  return Math.max(1, Math.min(500, Math.floor(numeric)))
-}
-
-export function readOfflineDocumentLimit(): number {
-  return clampOfflineDocumentLimit(
-    readJson<unknown>(OFFLINE_LIMIT_KEY, DEFAULT_OFFLINE_DOCUMENT_LIMIT),
-  )
-}
-
-export function normalizeOfflinePagePolicy(
-  value: unknown,
-): OfflinePagePolicy {
-  return value === 'pinned' || value === 'excluded' ? value : 'auto'
 }
 
 /**
@@ -2003,8 +1929,7 @@ export function onDeviceDataClear(listener: () => void): void {
  * not created again. Buffered writes are dropped.
  */
 export function stopDeviceWrites(): void {
-  if (deviceWritesStopped) return
-  deviceWritesStopped = true
+  if (!markDeviceWritesStopped()) return
   for (const listener of deviceDataClearListeners) listener()
   for (const timer of stateWriteTimers.values()) clearTimeout(timer)
   stateWriteTimers.clear()

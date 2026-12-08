@@ -20,7 +20,7 @@ import { documentId, newSectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import PageStructureHarness from '@/test/PageStructureHarness.svelte'
-import { LONG_PRESS_MS } from './longPress'
+import { LONG_PRESS_MS } from '@/lib/utils/longPress'
 
 /*
  * Requirements: a lone link pasted into an empty paragraph of a page becomes

@@ -1,4 +1,5 @@
 import type {
+  ActivityPerson,
   InvitationSummary,
   MemberProfile,
   UserDirectoryEntry,
@@ -211,4 +212,22 @@ export function invitationStatus(invitation: InvitationSummary): string {
 
 export function validUsername(value: string): boolean {
   return /^[A-Za-z0-9_-]+$/.test(value)
+}
+
+/**
+ * The name page activity shows for a person: their shown name when the
+ * directory has them (FR-PROFILE-060), else the activity's username.
+ */
+export function activityName(
+  person: ActivityPerson | null | undefined,
+  directory: readonly UserDirectoryEntry[] = [],
+): string {
+  if (!person) return 'Unknown'
+  if (person.id === '*') return 'Guest'
+  const known = directory.find((user) => user.id === person.id)
+  return (
+    (known ? memberDisplayName(known) : '') ||
+    person.username?.trim() ||
+    `User ${person.id.slice(0, 6)}`
+  )
 }

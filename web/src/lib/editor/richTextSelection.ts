@@ -4,8 +4,8 @@
  * The handle only serializes and deletes the part of a DOM range that falls
  * inside its own editor, which keeps references and mentions exact.
  */
-import type { ClipboardData } from '@/lib/editor/clipboardCommands'
-import type { PageRangeSection } from '@/lib/editor/virtualSections'
+import type { ClipboardData } from './clipboardCommands'
+import type { PageRangeSection } from './virtualSections'
 
 export interface SelectionLineRect {
   readonly left: number

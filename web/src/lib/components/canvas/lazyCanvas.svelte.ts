@@ -5,7 +5,7 @@ export const lazyCanvasBlock = createLazyComponent(
 )
 
 export const lazyCanvasEmbed = createLazyComponent(
-  () => import('./embeds/CanvasEmbed.svelte'),
+  () => import('@/lib/components/canvas/embeds/CanvasEmbed.svelte'),
 )
 
 export const lazyCanvasLinkPanel = createLazyComponent(

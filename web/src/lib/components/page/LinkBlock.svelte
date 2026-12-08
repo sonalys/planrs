@@ -18,7 +18,7 @@
   import LinkActionSheet from './LinkActionSheet.svelte'
   import LinkLayoutChoice from './LinkLayoutChoice.svelte'
   import LinkPreviewCard from './LinkPreviewCard.svelte'
-  import { watchLongPress } from './longPress'
+  import { watchLongPress } from '@/lib/utils/longPress'
 
   interface Props {
     /** The block's link, stored preview, and card layout (DR-0047, DR-0048). */

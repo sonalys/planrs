@@ -5,7 +5,8 @@
   import PageTitle from '@/lib/components/page/PageTitle.svelte'
   import PageToc from '@/lib/components/page/PageToc.svelte'
   import type { DocumentId } from '@/lib/models/ids'
-  import { activityName, displayValue } from '@/lib/utils/format'
+  import { activityName } from '@/lib/models/users'
+  import { displayValue } from '@/lib/utils/format'
   import {
     accessState,
     canWriteReference,

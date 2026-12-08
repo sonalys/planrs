@@ -1,4 +1,3 @@
-import type { ResolvedFolder } from './folders'
 import {
   isDocumentId,
   isUuidFolderPath,
@@ -9,6 +8,23 @@ import {
   WORKSPACE_FOLDER_KEY,
 } from './ids'
 import { normalizeFolderIcon } from './pageModel'
+import type { DocumentSummary } from './types'
+
+export interface ResolvedFolder {
+  /** The folder's dotted tree path (`0.1`): routing, collapse, selection. */
+  id: string
+  /**
+   * The id of the folder's block in the index document, which writes name
+   * it by (FR-INDEX-019).
+   */
+  blockId: string
+  name: string
+  icon: string
+  depth: number
+  filter: Record<string, string>
+  pages: DocumentSummary[]
+  children: ResolvedFolder[]
+}
 
 export interface IndexNode {
   /** The id of the folder's block in the index document (DR-0060). */

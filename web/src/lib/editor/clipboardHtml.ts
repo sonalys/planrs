@@ -1,9 +1,9 @@
 import { getSchema, type Extensions } from '@tiptap/core'
 import { generateJSON } from '@tiptap/html'
 import { DOMSerializer, type Node as ProseMirrorNode } from '@tiptap/pm/model'
-import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
-import type { PageClipboardBlock } from '@/lib/editor/pageClipboard'
-import { inertHtml } from '@/lib/editor/richText'
+import type { ChecklistClipboardEntry } from './checklistClipboard'
+import type { PageClipboardBlock } from './pageClipboard'
+import { inertHtml } from './richText'
 import { linkHref } from '@/lib/models/link'
 
 /**

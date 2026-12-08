@@ -1,20 +1,7 @@
 import { linkHref, linkText, parseLinkValue, type LinkValue } from './link'
+import { PROPERTY_TYPES, type PropertyType } from './types'
 
-const PROPERTY_TYPES = [
-  'string',
-  'url',
-  'reference',
-  'user',
-  'integer',
-  'float',
-  'boolean',
-  'date',
-  'list',
-  'dict',
-  'coordinates',
-  'color',
-] as const
-export type PropertyType = (typeof PROPERTY_TYPES)[number]
+export type { PropertyType }
 
 export const PROPERTY_TYPE_OPTIONS = PROPERTY_TYPES.map((type) => ({
   value: type,

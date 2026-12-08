@@ -1,5 +1,6 @@
-export type ThemePreference = 'system' | 'light' | 'dark'
-export type ResolvedTheme = 'light' | 'dark'
+import type { ResolvedTheme, ThemePreference } from '@/lib/storage/jsonCache'
+
+export type { ResolvedTheme, ThemePreference }
 
 export const STORAGE_KEY = 'color-scheme'
 export const SIGN_OUT_THEME_PARAM = 'color_scheme'

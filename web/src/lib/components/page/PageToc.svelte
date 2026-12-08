@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
-  import { cacheJson, readJson } from '@/lib/api/offline'
+  import { cacheJson, readJson } from '@/lib/storage/jsonCache'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
     captureFocus,

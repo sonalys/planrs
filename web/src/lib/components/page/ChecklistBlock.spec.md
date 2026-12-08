@@ -8,7 +8,8 @@ Scope: reading, selecting, copying, cutting, and pasting checklist entry labels;
 adding, ticking, relabelling, indenting, reordering, and removing entries, and
 how changes made at once by several people merge.
 
-Implemented by: `ChecklistBlock.svelte`, the selection handle exposed by
+Implemented by: `ChecklistBlock.svelte` (`web/src/lib/utils/reconcileChildren.ts`),
+the selection handle exposed by
 `RichTextEditor.svelte`, `checklistClipboard.ts`, `richTextSelection.ts`, the
 checklist paste handler in `web/src/lib/app/checklistPaste.ts`,
 `web/src/lib/app/checklistEntries.svelte.ts`, `web/src/lib/editor/entryLabelXml.ts`
@@ -835,7 +836,7 @@ A checklist stored in a list document before is reset, not converted
 - `FR-CHECK-031` — verified in the running app: Enter in an untouched plain-text
   label adds no undo step and starts no reload (`writeChecklistLabel` compares
   the value it would store).
-- `FR-CHECK-032` — `reconcileChildren.test.ts` inserts a row without detaching
+- `FR-CHECK-032` — `web/src/lib/utils/reconcileChildren.test.ts` inserts a row without detaching
   the rows that stay and keeps focus on a focused row; `loadBlockChecklist` in
   `blockChecklists.svelte.ts` keeps resolved entries rendered during a reload.
 - `FR-CHECK-033` — verified in the running app on the "All features" page:

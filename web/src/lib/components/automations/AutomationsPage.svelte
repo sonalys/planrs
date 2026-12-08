@@ -21,7 +21,7 @@
   } from '@/lib/models/automations'
   import type { RulesDraft } from '@/lib/models/rulesDraft'
   import AutomationEditor from './AutomationEditor.svelte'
-  import AutomationFlowEditor from './flow/AutomationFlowEditor.svelte'
+  import AutomationFlowEditor from '@/lib/components/automations/flow/AutomationFlowEditor.svelte'
 
   interface Props {
     pageTitle: string

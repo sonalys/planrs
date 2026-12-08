@@ -3,9 +3,9 @@ import {
   parseChecklistClipboard,
   serializeChecklistClipboard,
   type ChecklistClipboardEntry,
-} from '@/lib/editor/checklistClipboard'
-import { clipboardEntryNewBlocks } from '@/lib/editor/entryLabelXml'
-import { inertHtml } from '@/lib/editor/richText'
+} from './checklistClipboard'
+import { clipboardEntryNewBlocks } from './entryLabelXml'
+import { inertHtml } from './richText'
 import { parseImageConfig } from '@/lib/models/image'
 import {
   linkBlockAlign,
