@@ -192,16 +192,32 @@ pub struct Completion {
     pub to: usize,
 }
 
-mod service;
+mod catalog;
+mod check;
+mod complete;
+pub mod document;
+mod functions;
+pub mod header;
+mod lists;
+mod numbers;
+mod parser;
+mod places;
+pub mod reads;
+mod rhai_own;
+mod scan;
+pub mod scope;
+#[cfg(test)]
+mod testing;
+mod times;
+mod tokens;
 
-pub use service::document;
-pub use service::{
-    Address, At, Found, Function, What, check, check_call, check_call_with, check_with,
-    column_chip, complete, complete_with, filtered_list, from_script, functions, register, scan,
-    time_package, time_value, to_run, to_run_with, to_script, value_chip,
-};
-pub(crate) use service::{
-    PluginUse, Plugins, Rewrite, from_plugin, read, rewrite, rewrite_in, to_plugin, truthy,
-    typed_with,
-};
-pub use service::{header, reads, scope};
+pub use catalog::{Function, functions};
+pub(crate) use check::{PluginUse, Plugins, Rewrite, read, rewrite, rewrite_in, typed_with};
+pub use check::{check, check_call, check_call_with, check_with, to_run, to_run_with};
+pub use complete::{complete, complete_with};
+pub use functions::register;
+pub(crate) use functions::truthy;
+pub use parser::filtered_list;
+pub use scan::{Address, At, Found, What, column_chip, scan, value_chip};
+pub(crate) use times::{from_plugin, to_plugin};
+pub use times::{from_script, time_package, time_value, to_script};

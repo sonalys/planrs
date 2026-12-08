@@ -736,7 +736,7 @@ mod tests {
     #[test]
     fn chips_are_found_where_code_is() {
         let vectors: Value =
-            serde_json::from_str(include_str!("../../../tests/scan-vectors.json")).unwrap();
+            serde_json::from_str(include_str!("../../tests/scan-vectors.json")).unwrap();
         let cases = vectors["cases"].as_array().unwrap();
         assert!(cases.len() > 50);
         for case in cases {

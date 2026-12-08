@@ -825,7 +825,7 @@ mod tests {
             format!("{tasks}.any(|t| t.__old.checked)"),
         ] {
             let (message, _) = refused(&written, &on(tasks), false, &p);
-            assert_eq!(message, crate::dsl::service::check::OWN_NAME, "{written}");
+            assert_eq!(message, crate::dsl::check::OWN_NAME, "{written}");
         }
         // A lambda's item read as it was spells no node; the For each's
         // item written so as text does (FR-AUTO-213).

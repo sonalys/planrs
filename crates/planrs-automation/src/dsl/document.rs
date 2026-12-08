@@ -2179,7 +2179,7 @@ mod tests {
     use serde_json::{Value as Json, json};
 
     use super::*;
-    use crate::dsl::service::check::{Rewrite, check, rewrite};
+    use crate::dsl::check::{Rewrite, check, rewrite};
     use crate::dsl::{Env, Severity, Type};
     use crate::engine::{self, Bindings};
 
