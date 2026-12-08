@@ -1,36 +1,22 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import AppOverlays from './lib/components/app/AppOverlays.svelte'
-  import AppSidebar from './lib/components/app/AppSidebar.svelte'
-  import AppTopbar from './lib/components/app/AppTopbar.svelte'
-  import PageView from './lib/components/app/PageView.svelte'
-  import WindowEvents from './lib/components/app/WindowEvents.svelte'
-  import {
-    lazyAutomationsPage,
-    lazyEmptyWorkspace,
-    lazyFolderView,
-    lazyInvitationScreen,
-    lazyOtherAccountScreen,
-    lazySettingsPage,
-    lazySetupScreen,
-    lazyUserProfile,
-  } from './lib/components/app/lazyRoutes.svelte'
-  import SignInScreen from './lib/components/auth/SignInScreen.svelte'
-  import NoticeStack from './lib/components/common/NoticeStack.svelte'
-  import {
-    handleFolderDocumentKeydown,
-  } from './lib/navigation/folderNavigation'
-  import { avatarColor } from './lib/utils/avatar'
   import {
     canCreateFolderKey,
     resetReferenceAccessOnChange,
   } from './lib/app/access.svelte'
   import {
-    appUpdateState,
     applyAppUpdate,
+    appUpdateState,
     dismissAppUpdate,
   } from './lib/app/appUpdate.svelte'
   import { keepArrangeModeValid } from './lib/app/arrange.svelte'
+  import {
+    authState,
+    joinWithInvitation,
+    leaveInvitation,
+    login,
+    submitSetup,
+  } from './lib/app/auth.svelte'
   import {
     automationsShown,
     automationsState,
@@ -42,34 +28,25 @@
     editAutomation,
     hasUnsavedChanges,
     keepUnsaved,
+    keepUnsavedRules,
     keptDraft,
-    newAutomation,
-    pageAutomations,
-    nextRunAfter,
     loadServerStatus,
+    newAutomation,
+    nextRunAfter,
+    pageAutomations,
     previewSchedule,
     removeAutomation,
     reportForDraft,
-    saveDraft,
-    saveRules,
-    keepUnsavedRules,
     reportForRules,
     rulesContext,
-    rulesEditorOffered,
-    rulesEditorOn,
-    setRulesEditor,
+    saveDraft,
+    saveRules,
     setAutomationEnabled,
     showAutomationList,
   } from './lib/app/automations.svelte'
   import { pageVariables } from './lib/app/automationValues.svelte'
-  import {
-    authState,
-    joinWithInvitation,
-    leaveInvitation,
-    login,
-    submitSetup,
-  } from './lib/app/auth.svelte'
   import { installPageLifecycle, startApp } from './lib/app/boot'
+  import { unbindDeletedCanvasLinks } from './lib/app/canvas.svelte'
   import { focusChecklistDraft } from './lib/app/checklistEntries.svelte'
   import { watchClipboardPaste } from './lib/app/checklistPaste'
   import {
@@ -126,19 +103,18 @@
     pageDragActive,
   } from './lib/app/sectionDrag.svelte'
   import {
-    closeSettings,
-    setSettingsTab,
-    settingsState,
-  } from './lib/app/settings.svelte'
-  import {
     discardOtherAccountChanges,
     endedSignInNotice,
     requestSignOut,
     sessionState,
     signOutKeepingDeviceData,
   } from './lib/app/session.svelte'
+  import {
+    closeSettings,
+    setSettingsTab,
+    settingsState,
+  } from './lib/app/settings.svelte'
   import { openFolder } from './lib/app/sidebarSelection.svelte'
-  import { unbindDeletedCanvasLinks } from './lib/app/canvas.svelte'
   import { startSso } from './lib/app/sso'
   import { closeStaleTableColumnMenu } from './lib/app/tableColumns.svelte'
   import {
@@ -156,6 +132,27 @@
     focusFirstFolderDocument,
     workspaceTreeState,
   } from './lib/app/workspaceTree.svelte'
+  import AppOverlays from './lib/components/app/AppOverlays.svelte'
+  import AppSidebar from './lib/components/app/AppSidebar.svelte'
+  import AppTopbar from './lib/components/app/AppTopbar.svelte'
+  import {
+    lazyAutomationsPage,
+    lazyEmptyWorkspace,
+    lazyFolderView,
+    lazyInvitationScreen,
+    lazyOtherAccountScreen,
+    lazySettingsPage,
+    lazySetupScreen,
+    lazyUserProfile,
+  } from './lib/components/app/lazyRoutes.svelte'
+  import PageView from './lib/components/app/PageView.svelte'
+  import WindowEvents from './lib/components/app/WindowEvents.svelte'
+  import SignInScreen from './lib/components/auth/SignInScreen.svelte'
+  import NoticeStack from './lib/components/common/NoticeStack.svelte'
+  import {
+    handleFolderDocumentKeydown,
+  } from './lib/navigation/folderNavigation'
+  import { avatarColor } from './lib/utils/avatar'
 
   $effect(syncTransportWithNetwork)
   $effect(syncTabTitle)
@@ -404,11 +401,6 @@
           {rulesContext}
           onsaverules={saveRules}
           onchangerules={keepUnsavedRules}
-          rulesEditor={{
-            offered: rulesEditorOffered(),
-            on: rulesEditorOn(),
-            set: setRulesEditor,
-          }}
           restored={keptDraft()}
           unsaved={hasUnsavedChanges}
           creating={automationsState.creating}

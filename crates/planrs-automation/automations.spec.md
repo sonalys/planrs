@@ -1975,6 +1975,12 @@ then they stand as written.
   both local CRDT execution and server scheduled execution by updating existing
   entries in place (preserving block IDs and indent), appending additional
   entries, and removing surplus entries.
+- **FR-AUTO-249** When a member creates a new automation in any build
+  (development or production), the system shall open the visual flow editor
+  by default with no preview opt-in toggle, always offer Edit/View for every
+  readable shape-2/flow automation in the automations list, and continue
+  opening existing legacy shape-1 (WHEN-IF-THEN) automations cleanly in the
+  legacy editor.
 
 ### Plugins (DR-0073, proof of concept)
 
@@ -2778,6 +2784,12 @@ by their installation's alias.
   (checking all checklist entries via `#Checklist -> Update Object (checked:
   true) -> Set Value (#Checklist)` and via `For Each`, plus cross-rule conflict
   blocking Save).
+- `FR-AUTO-249` — `web/src/lib/components/automations/AutomationsPage.test.ts`
+  (Edit/View button always rendered for shape-2 flow automations and no
+  dev-only preview toggle rendered) and
+  `web/src/lib/app/automations.svelte.test.ts` (new automations always create
+  a `rules` draft for the visual flow editor regardless of build mode, while
+  existing legacy shape-1 automations open in `draft`).
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration

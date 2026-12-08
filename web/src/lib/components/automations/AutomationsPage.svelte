@@ -13,7 +13,6 @@
     type Completion,
     type DslType,
     formatRunTime,
-    hasRules,
     locationLabels,
     type PageVariable,
     type SchedulePreview,
@@ -40,8 +39,6 @@
     onsaverules?: (draft: RulesDraft) => boolean
     /** The rules editor tells what it holds after each change (FR-AUTO-035). */
     onchangerules?: (edited: RulesDraft) => void
-    /** Whether the rules editor's switch is offered (development builds), and its state. */
-    rulesEditor?: { offered: boolean; on: boolean; set: (on: boolean) => void }
     /** The draft as it was left with unsaved changes (FR-AUTO-035). */
     restored?: AutomationDraft | null
     /** Whether an automation of the list has changes that are not saved. */
@@ -99,7 +96,6 @@
     rulesContext,
     onsaverules,
     onchangerules,
-    rulesEditor,
     restored = null,
     unsaved,
     creating,
@@ -375,9 +371,9 @@
                   />
                   <label for={`${uid}-enabled-${entry.id}`}>Enabled</label>
                 </span>
-                <!-- An automation stored with rules opens in the rules editor
-                     (DR-0074 package P3) where it is offered; one not read, in none. -->
-                {#if !unread && (!hasRules(entry.automation) || rulesEditor?.offered)}
+                <!-- FR-AUTO-249: every readable automation (flow or legacy) can be opened;
+                     one not read by this version can only be removed. -->
+                {#if !unread}
                   <button
                     type="button"
                     class="secondary small"
@@ -409,18 +405,6 @@
       <span class="muted small">
         {canEdit ? 'Automations are part of this page.' : 'You can view these automations.'}
       </span>
-      {#if canEdit && rulesEditor?.offered}
-        <!-- DR-0074 package P3: a developer's preview, development builds only. -->
-        <label class="automation-check">
-          <input
-            type="checkbox"
-            class="property-boolean"
-            checked={rulesEditor.on}
-            onchange={(event) => rulesEditor.set(event.currentTarget.checked)}
-          />
-          New automations use the visual flow editor (preview)
-        </label>
-      {/if}
       {#if canEdit}
         <button type="button" onclick={onnew}>
           {unsaved?.('new') ? 'Continue the new automation' : 'New automation'}
