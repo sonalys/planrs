@@ -1,0 +1,1240 @@
+/**
+ * Bidirectional type-constrained wire splicing and bridge condition insertion
+ * (`FR-AUTO-236`, `DR-0077`).
+ */
+
+import type { ExpressionValues } from './expressionValues'
+import type { DslType, PluginCatalog } from './automations'
+import {
+  aggregateOpsForType,
+  aggregateOpSpec,
+  compactTypeLabel,
+  type ConditionOperator,
+  type ConditionRow,
+  createEmptyConditionGroup,
+  dateOpsForType,
+  edgeSourceValueRef,
+  fieldTypeOnListOrRecord,
+  type FlowGraph,
+  type FlowNode,
+  type FlowNodeCategory,
+  type InsertableStep,
+  isTypeCompatible,
+  listBlockFromRef,
+  type LogicGateOp,
+  makeEdgeId,
+  mathOpsForType,
+  mathOpSpec,
+  nodeHasUpstreamTrigger,
+  type NodePosition,
+  operatorsForType,
+  operatorSpec,
+  resolvePortExpectedType,
+  resolvePortOutputType,
+  resolveValueRefType,
+  type SlotValue,
+  stringOpsForType,
+  type TransformConfig,
+  type TriggerNode,
+  triggerScopeOf,
+  upstreamTriggerIds,
+  type ValueRef,
+} from './flowCatalog'
+import { computeNodePorts, snapToFlowGrid } from './flowLayout'
+import {
+  addNode,
+  canAddNodeKind,
+  canConnectPorts,
+  canReachNode,
+  connectPorts,
+  refreshTransformTypes,
+  upstreamTriggerSpecificRefs,
+} from './flowGraphMutations'
+
+// ---------------------------------------------------------------------------
+// Bidirectional Type-Constrained Insertion (`FR-AUTO-236`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Pure catalog-backed bidirectional filter: returns ONLY functions, operators,
+ * transforms, or gates whose input accepts `sourceType` (per `catalog.rs`) AND
+ * whose resulting output satisfies `isTypeCompatible(outputType, targetExpected)`.
+ */
+export function insertableStepsForTypes(
+  sourceType: DslType,
+  targetExpected: DslType | null,
+  options?: {
+    laneIsFormula?: boolean
+    inLoop?: boolean
+    inMapList?: boolean
+    targetPortKind?: 'data' | 'bool'
+    sourcePortKind?: 'data' | 'bool'
+    values?: ExpressionValues
+    sourceRef?: ValueRef | null
+    graph?: FlowGraph
+    targetNode?: FlowNode
+    targetPortId?: string
+    catalog?: PluginCatalog | null
+    isScheduled?: boolean
+  },
+): InsertableStep[] {
+  const steps: InsertableStep[] = []
+  const targetPortKind =
+    options?.targetPortKind ??
+    (targetExpected?.type === 'boolean' ? 'bool' : 'data')
+
+  const fitsRight = (outType: DslType): boolean => {
+    if (!isTypeCompatible(outType, targetExpected)) return false
+    if (
+      options?.targetNode?.kind === 'condition' &&
+      options.targetPortId === 'left' &&
+      options.targetNode.row.kind === 'compare'
+    ) {
+      const op = options.targetNode.row.operator
+      if (!operatorsForType(outType).some((spec) => spec.id === op)) {
+        return false
+      }
+    }
+    return true
+  }
+
+  // 1. Boolean -> Boolean: Logic Gates (AND / OR / NOT) ONLY
+  if (options?.sourcePortKind === 'bool' && targetPortKind === 'bool') {
+    if (options.laneIsFormula || options.inLoop) return []
+    const gateDefs: Array<{ op: LogicGateOp; label: string; detail: string }> =
+      [
+        {
+          op: 'and',
+          label: 'Match All (AND)',
+          detail: 'Pass only when all connected conditions match',
+        },
+        {
+          op: 'or',
+          label: 'Match Any (OR)',
+          detail: 'Pass when at least one connected condition matches',
+        },
+        {
+          op: 'not',
+          label: 'NOT (Invert)',
+          detail: 'Invert the boolean condition result',
+        },
+      ]
+    for (const def of gateDefs) {
+      steps.push({
+        id: `gate:${def.op}`,
+        category: 'logic_gate',
+        kind: 'logic_gate',
+        label: def.label,
+        detail: def.detail,
+        inputType: { type: 'boolean' },
+        outputType: { type: 'boolean' },
+        preset: { gateOp: def.op },
+      })
+    }
+    return steps
+  }
+
+  // 2. Data -> Boolean (`bool` port): atomic Condition operators valid for `sourceType`
+  if (
+    targetPortKind === 'bool' &&
+    !options?.laneIsFormula &&
+    !options?.inLoop &&
+    fitsRight({ type: 'boolean' })
+  ) {
+    for (const opSpec of operatorsForType(sourceType)) {
+      steps.push({
+        id: `cond:${opSpec.id}`,
+        category: 'condition',
+        kind: 'condition',
+        label: `Condition: ${opSpec.label}`,
+        detail: `Compare ${compactTypeLabel(sourceType)} (${opSpec.symbol}) → bool`,
+        inputType: sourceType,
+        outputType: { type: 'boolean' },
+        preset: { operator: opSpec.id },
+      })
+    }
+    return steps
+  }
+
+  // 3. Data -> Data transforms (disallowed inside For-Each loop bodies; allowed inside Map List)
+  if (options?.inLoop && !options?.inMapList) return []
+
+  // 3a. String operations (`trim`, `lower`, `upper`, `length`)
+  if (
+    sourceType.type === 'string' ||
+    sourceType.type === 'url' ||
+    sourceType.type === 'color'
+  ) {
+    for (const spec of stringOpsForType(sourceType)) {
+      if (fitsRight(spec.resultType)) {
+        steps.push({
+          id: `str:${spec.id}`,
+          category: 'transform',
+          kind: 'string_op',
+          label: spec.label,
+          detail: spec.about,
+          inputType: sourceType,
+          outputType: spec.resultType,
+          preset: { stringOp: spec.id },
+        })
+      }
+    }
+  }
+
+  // 3b. Math operations (`add`, `sub`, `mul`, `div`, `round`, `floor`, `ceil`, `abs`, `clamp`)
+  if (
+    sourceType.type === 'integer' ||
+    sourceType.type === 'float' ||
+    sourceType.type === 'duration'
+  ) {
+    for (const spec of mathOpsForType(sourceType)) {
+      const outType = spec.resultType(sourceType)
+      if (fitsRight(outType)) {
+        steps.push({
+          id: `math:${spec.id}`,
+          category: 'transform',
+          kind: 'math',
+          label: `Math: ${spec.label}`,
+          detail: spec.about,
+          inputType: sourceType,
+          outputType: outType,
+          preset: { mathOp: spec.id },
+        })
+      }
+    }
+  }
+
+  // 3c. Date operations (`add_days`, `sub_days`, `add_hours`, `since_now`, `format`)
+  if (sourceType.type === 'time') {
+    for (const spec of dateOpsForType(sourceType)) {
+      if (fitsRight(spec.resultType)) {
+        steps.push({
+          id: `date:${spec.id}`,
+          category: 'transform',
+          kind: 'date_calc',
+          label: `Date: ${spec.label}`,
+          detail: spec.about,
+          inputType: sourceType,
+          outputType: spec.resultType,
+          preset: { dateOp: spec.id },
+        })
+      }
+    }
+  }
+
+  // 3d. List / Table / Checklist operations (`map_list`, `filter_rows`, `list_item`, `object_transform`, `column_aggregate`)
+  if (sourceType.type === 'list') {
+    const itemType = sourceType.item ?? ({ type: 'any' } as DslType)
+    if (
+      !options?.inLoop &&
+      !options?.inMapList &&
+      fitsRight({ type: 'list', item: { type: 'any' } })
+    ) {
+      steps.push({
+        id: 'tx:map_list',
+        category: 'transform',
+        kind: 'map_list',
+        label: 'Map List',
+        detail: 'Transform every item in the list into a new value (list.map)',
+        inputType: sourceType,
+        outputType: { type: 'list', item: itemType },
+      })
+    }
+    if (fitsRight(itemType)) {
+      steps.push(
+        {
+          id: 'list_item:first',
+          category: 'transform',
+          kind: 'list_item',
+          label: 'Get First Item',
+          detail: 'Read the first item or object in the list (.first())',
+          inputType: sourceType,
+          outputType: itemType,
+          preset: { listItemMode: 'first' },
+        },
+        {
+          id: 'list_item:last',
+          category: 'transform',
+          kind: 'list_item',
+          label: 'Get Last Item',
+          detail: 'Read the last item or object in the list (.last())',
+          inputType: sourceType,
+          outputType: itemType,
+          preset: { listItemMode: 'last' },
+        },
+        {
+          id: 'list_item:index',
+          category: 'transform',
+          kind: 'list_item',
+          label: 'Get Item at Index',
+          detail: 'Read item at 0-based index (.nth(index))',
+          inputType: sourceType,
+          outputType: itemType,
+          preset: { listItemMode: 'index' },
+        },
+      )
+    }
+    const targetAcceptsObjectList =
+      !targetExpected ||
+      targetExpected.type === 'any' ||
+      (targetExpected.type === 'list' &&
+        (!targetExpected.item ||
+          targetExpected.item.type === 'any' ||
+          targetExpected.item.type === 'record' ||
+          targetExpected.item.type === 'dict' ||
+          targetExpected.item.type === 'coordinates'))
+    if (targetAcceptsObjectList) {
+      steps.push({
+        id: 'tx:object_transform:map',
+        category: 'transform',
+        kind: 'object_transform',
+        label: 'Object Transform (list.map)',
+        detail: 'Transform every item in the list into a new or updated object',
+        inputType: sourceType,
+        outputType: { type: 'list', item: { type: 'record', fields: {} } },
+        preset: { objectTransformMode: 'object' },
+      })
+    }
+    if (itemType.type === 'record') {
+      if (fitsRight(sourceType)) {
+        steps.push({
+          id: 'tx:filter_rows',
+          category: 'transform',
+          kind: 'filter_rows',
+          label: 'Filter Rows',
+          detail: 'Keep only rows/entries matching a predicate',
+          inputType: sourceType,
+          outputType: sourceType,
+        })
+      }
+      for (const opSpec of aggregateOpsForType(itemType)) {
+        const outType = opSpec.resultType(itemType)
+        if (fitsRight(outType)) {
+          steps.push({
+            id: `agg:${opSpec.id}`,
+            category: 'transform',
+            kind: 'column_aggregate',
+            label: `${opSpec.label} (rows)`,
+            detail: opSpec.about,
+            inputType: sourceType,
+            outputType: outType,
+            preset: { aggregateOp: opSpec.id },
+          })
+        }
+      }
+      const listBlock =
+        options?.sourceRef && options.graph
+          ? listBlockFromRef(options.sourceRef, options.graph)
+          : options?.sourceRef?.kind === 'page_value'
+            ? (options.sourceRef.attrs.block ?? null)
+            : null
+      const listVar =
+        listBlock && options?.values
+          ? options.values.variables.find(
+              (v) => v.handle.kind === 'list' && v.handle.block === listBlock,
+            )
+          : undefined
+      if (listVar?.handle.kind === 'list' && options?.values) {
+        const { fields, source } = listVar.handle
+        for (const fieldKey of Object.keys(fields)) {
+          const colId = source?.columns?.[fieldKey]
+          const fieldName = source?.fields?.[fieldKey] ?? fieldKey
+          const colType = fieldTypeOnListOrRecord(
+            sourceType,
+            options.values,
+            colId,
+            colId ? undefined : fieldKey,
+          )
+          for (const opSpec of aggregateOpsForType(colType)) {
+            if (opSpec.id === 'count') continue
+            const outType = opSpec.resultType(colType)
+            if (fitsRight(outType)) {
+              const displayField = colId ? `#${fieldName}` : fieldName
+              steps.push({
+                id: `agg:${opSpec.id}:${colId ?? fieldKey}`,
+                category: 'transform',
+                kind: 'column_aggregate',
+                label: `${opSpec.label} of ${displayField}`,
+                detail: `${opSpec.about} (${displayField})`,
+                inputType: sourceType,
+                outputType: outType,
+                preset: {
+                  aggregateOp: opSpec.id,
+                  ...(colId ? { column: colId } : { field: fieldKey }),
+                },
+              })
+            }
+          }
+        }
+      }
+    } else {
+      for (const opSpec of aggregateOpsForType(itemType)) {
+        const outType = opSpec.resultType(itemType)
+        if (fitsRight(outType)) {
+          steps.push({
+            id: `agg:${opSpec.id}`,
+            category: 'transform',
+            kind: 'column_aggregate',
+            label: opSpec.label,
+            detail: opSpec.about,
+            inputType: sourceType,
+            outputType: outType,
+            preset: { aggregateOp: opSpec.id },
+          })
+        }
+      }
+    }
+  }
+
+  // 3d-ii. Record / Object operations (`object_transform`, and `compose` inside Map List for primitive -> object mapping)
+  if (sourceType.type === 'record' || sourceType.type === 'dict') {
+    if (
+      !targetExpected ||
+      targetExpected.type === 'any' ||
+      targetExpected.type === 'record' ||
+      targetExpected.type === 'dict'
+    ) {
+      steps.push({
+        id: 'tx:object_transform:obj',
+        category: 'transform',
+        kind: 'object_transform',
+        label: 'Object Transform',
+        detail: 'Build, update, or extract a field from this object',
+        inputType: sourceType,
+        outputType: { type: 'record', fields: {} },
+        preset: { objectTransformMode: 'merge' },
+      })
+    }
+  } else if (options?.inMapList && fitsRight({ type: 'record', fields: {} })) {
+    steps.push({
+      id: 'tx:compose:object',
+      category: 'transform',
+      kind: 'compose',
+      label: 'Compose Object',
+      detail: 'Wrap each item into a named object field',
+      inputType: sourceType,
+      outputType: { type: 'record', fields: {} },
+      preset: { objectTransformMode: 'object' },
+    })
+  }
+
+  // 3e. Compatible 1-parameter Plugin Queries on scheduled branches (`FR-AUTO-130`–`133`, `FR-AUTO-236`)
+  if (
+    options?.isScheduled &&
+    options.catalog &&
+    !options.laneIsFormula &&
+    (!options.inLoop || options.inMapList)
+  ) {
+    for (const plugin of options.catalog.plugins) {
+      for (const fn of plugin.functions) {
+        if (fn.kind !== 'query' || fn.params.length !== 1) continue
+        if (!isTypeCompatible(sourceType, fn.params[0].type)) continue
+        if (fitsRight(fn.returns)) {
+          steps.push({
+            id: `plugin_query:${plugin.alias}.${fn.name}`,
+            category: 'plugin',
+            kind: 'plugin_query',
+            label: `${plugin.name}: ${fn.name}`,
+            detail: fn.about ?? `${plugin.alias}.${fn.name}`,
+            inputType: fn.params[0].type,
+            outputType: fn.returns,
+            preset: { pluginAlias: plugin.alias, functionName: fn.name },
+          })
+        }
+        if (fn.returns.type === 'record') {
+          for (const [fieldName, fieldType] of Object.entries(
+            fn.returns.fields,
+          )) {
+            if (fitsRight(fieldType)) {
+              steps.push({
+                id: `plugin_query:${plugin.alias}.${fn.name}.${fieldName}`,
+                category: 'plugin',
+                kind: 'plugin_query',
+                label: `${plugin.name}: ${fn.name}.${fieldName}`,
+                detail:
+                  fn.fields?.[fieldName] ??
+                  fn.about ??
+                  `${plugin.alias}.${fn.name}.${fieldName}`,
+                inputType: fn.params[0].type,
+                outputType: fieldType,
+                preset: {
+                  pluginAlias: plugin.alias,
+                  functionName: fn.name,
+                  field: fieldName,
+                },
+              })
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return steps
+}
+
+/**
+ * Returns every valid step that can be spliced onto `edgeId` (respecting left
+ * output type, right expected type, loop scope, formula mode, and `catalog.rs`;
+ * `FR-AUTO-236`).
+ */
+export function insertableStepsBetween(
+  graph: FlowGraph,
+  edgeId: string,
+  values: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): InsertableStep[] {
+  const edge = graph.edges.find((e) => e.id === edgeId)
+  if (!edge) return []
+  const fromNode = graph.nodes[edge.fromNodeId]
+  const toNode = graph.nodes[edge.toNodeId]
+  if (!fromNode || !toNode) return []
+
+  if (edge.kind === 'bool') {
+    const parentLoopId =
+      fromNode.parentLoopId && fromNode.parentLoopId === toNode.parentLoopId
+        ? fromNode.parentLoopId
+        : undefined
+    const isActionNode = (n: FlowNode): boolean =>
+      n.kind === 'set' ||
+      n.kind === 'append' ||
+      n.kind === 'for_each' ||
+      n.kind === 'call'
+    const fromCarriesFlow =
+      fromNode.kind === 'trigger' ||
+      fromNode.kind === 'formula_source' ||
+      fromNode.kind === 'loop_start' ||
+      isActionNode(fromNode) ||
+      nodeHasUpstreamTrigger(graph, fromNode.id)
+
+    const steps: InsertableStep[] = []
+
+    if (!parentLoopId && graph.mode === 'rules') {
+      if (fromCarriesFlow && toNode.kind !== 'logic_gate') {
+        if (canAddNodeKind(graph, 'condition', { catalog }).allowed) {
+          steps.push({
+            id: 'bool:condition',
+            category: 'condition',
+            kind: 'condition',
+            label: 'Condition',
+            detail: 'Check a value comparison on this branch',
+            inputType: { type: 'boolean' },
+            outputType: { type: 'boolean' },
+          })
+        }
+      }
+      const gateSteps = insertableStepsForTypes(
+        { type: 'boolean' },
+        { type: 'boolean' },
+        {
+          laneIsFormula: false,
+          inLoop: false,
+          sourcePortKind: 'bool',
+          targetPortKind: 'bool',
+        },
+      )
+      const allowedNotSource =
+        fromNode.kind === 'condition' ||
+        (fromNode.kind === 'logic_gate' &&
+          !nodeHasUpstreamTrigger(graph, fromNode.id))
+      for (const gs of gateSteps) {
+        if (gs.preset?.gateOp === 'not' && !allowedNotSource) continue
+        steps.push(gs)
+      }
+    }
+
+    if (parentLoopId || fromCarriesFlow) {
+      const candidates: Array<{
+        kind: 'set' | 'append' | 'for_each' | 'call'
+        category: FlowNodeCategory
+        label: string
+        detail: string
+      }> = [
+        {
+          kind: 'set',
+          category: 'action',
+          label: 'Set Value',
+          detail: 'Assign a property, cell, or item field',
+        },
+        {
+          kind: 'append',
+          category: 'action',
+          label: 'Add to List',
+          detail: 'Append an item to a list property or cell',
+        },
+        {
+          kind: 'for_each',
+          category: 'for_each',
+          label: 'For-Each Loop',
+          detail: 'Repeat actions for every row or entry',
+        },
+        {
+          kind: 'call',
+          category: 'plugin',
+          label: 'Plugin Call',
+          detail: 'Run a scheduled plugin command',
+        },
+      ]
+      for (const c of candidates) {
+        if (
+          canAddNodeKind(graph, c.kind, {
+            parentLoopId,
+            afterNodeId: fromNode.id,
+            catalog,
+          }).allowed
+        ) {
+          steps.push({
+            id: `action:${c.kind}`,
+            category: c.category,
+            kind: c.kind,
+            label: c.label,
+            detail: c.detail,
+            inputType: null,
+            outputType: null,
+          })
+        }
+      }
+    }
+
+    return steps
+  }
+
+  // Writable target / list l-value wires carry an assignable location reference
+  // and cannot have value transforms spliced onto them.
+  if (
+    (toNode.kind === 'set' || toNode.kind === 'append') &&
+    edge.toPortId === 'target'
+  ) {
+    return []
+  }
+
+  // Data edge: bidirectional type-constrained Transform catalog
+  const sourceRef = edgeSourceValueRef(graph, edge)
+  const sourceType = sourceRef
+    ? resolveValueRefType(sourceRef, graph, values, catalog)
+    : resolvePortOutputType(fromNode, edge.fromPortId, graph, values, catalog)
+  if (!sourceType) return []
+  const targetExpected = resolvePortExpectedType(
+    toNode,
+    edge.toPortId,
+    graph,
+    values,
+    catalog,
+  )
+  const toTriggers = upstreamTriggerIds(graph, toNode.id)
+    .map((tid) => graph.nodes[tid])
+    .filter((n): n is TriggerNode => n?.kind === 'trigger')
+  const isScheduled =
+    toTriggers.length > 0 &&
+    toTriggers.some((t) => t.events.some((e) => e.kind === 'schedule')) &&
+    !toTriggers.some((t) => t.events.some((e) => e.kind === 'value_change'))
+  const parentContainer = toNode.parentLoopId
+    ? graph.nodes[toNode.parentLoopId]
+    : undefined
+
+  return insertableStepsForTypes(sourceType, targetExpected, {
+    laneIsFormula: graph.mode === 'formula',
+    inLoop: parentContainer?.kind === 'for_each',
+    inMapList: parentContainer?.kind === 'map_list',
+    sourcePortKind: 'data',
+    targetPortKind: 'data',
+    values,
+    sourceRef,
+    graph,
+    targetNode: toNode,
+    targetPortId: edge.toPortId,
+    catalog,
+    isScheduled,
+  })
+}
+
+function buildSplicedTransformConfig(
+  step: InsertableStep,
+): { config: TransformConfig; primaryInPortId: string } | null {
+  switch (step.kind) {
+    case 'filter_rows':
+      return {
+        primaryInPortId: 'source',
+        config: {
+          kind: 'filter_rows',
+          source: null,
+          itemName: 'row',
+          predicate: createEmptyConditionGroup(),
+        },
+      }
+    case 'column_aggregate': {
+      const op = step.preset?.aggregateOp ?? 'count'
+      const spec = aggregateOpSpec(op)
+      return {
+        primaryInPortId: 'source',
+        config: {
+          kind: 'column_aggregate',
+          source: null,
+          ...(step.preset?.column ? { column: step.preset.column } : {}),
+          ...(step.preset?.field ? { field: step.preset.field } : {}),
+          op,
+          ...(spec.param ? { param: spec.param.defaultValue } : {}),
+        },
+      }
+    }
+    case 'list_item':
+      return {
+        primaryInPortId: 'source',
+        config: {
+          kind: 'list_item',
+          source: null,
+          mode: step.preset?.listItemMode ?? 'first',
+          index: { kind: 'literal', valueType: 'integer', value: 0 },
+        },
+      }
+    case 'object_transform':
+      return {
+        primaryInPortId: 'source',
+        config: {
+          kind: 'object_transform',
+          source: null,
+          itemName: 'entry',
+          mode: step.preset?.objectTransformMode ?? 'object',
+          fields: [],
+        },
+      }
+    case 'math': {
+      const op = step.preset?.mathOp ?? 'add'
+      const spec = mathOpSpec(op)
+      if (spec.arity === 'unary') {
+        return {
+          primaryInPortId: 'left',
+          config: { kind: 'math', op, left: { kind: 'empty' } },
+        }
+      }
+      if (spec.arity === 'ternary') {
+        return {
+          primaryInPortId: 'left',
+          config: {
+            kind: 'math',
+            op: 'clamp',
+            left: { kind: 'empty' },
+            min: { kind: 'literal', valueType: 'integer', value: 0 },
+            max: { kind: 'literal', valueType: 'integer', value: 100 },
+          },
+        }
+      }
+      return {
+        primaryInPortId: 'left',
+        config: {
+          kind: 'math',
+          op,
+          left: { kind: 'empty' },
+          right: { kind: 'literal', valueType: 'integer', value: 1 },
+        },
+      }
+    }
+    case 'date_calc': {
+      const op = step.preset?.dateOp ?? 'add_days'
+      if (op === 'since_now') {
+        return {
+          primaryInPortId: 'base',
+          config: { kind: 'date_calc', op, base: { kind: 'empty' } },
+        }
+      }
+      if (op === 'format') {
+        return {
+          primaryInPortId: 'base',
+          config: {
+            kind: 'date_calc',
+            op,
+            base: { kind: 'empty' },
+            format: '2006-01-02',
+          },
+        }
+      }
+      return {
+        primaryInPortId: 'base',
+        config: {
+          kind: 'date_calc',
+          op,
+          base: { kind: 'empty' },
+          amount: { kind: 'literal', valueType: 'integer', value: 1 },
+        },
+      }
+    }
+    case 'string_op':
+      return {
+        primaryInPortId: 'input',
+        config: {
+          kind: 'string_op',
+          op: step.preset?.stringOp ?? 'trim',
+          input: { kind: 'empty' },
+        },
+      }
+    case 'plugin_query':
+      return {
+        primaryInPortId: 'arg:0',
+        config: {
+          kind: 'plugin_query',
+          pluginAlias: step.preset?.pluginAlias ?? '',
+          functionName: step.preset?.functionName ?? '',
+          args: [{ kind: 'empty' }],
+          ...(step.preset?.field ? { field: step.preset.field } : {}),
+        },
+      }
+    default:
+      return null
+  }
+}
+
+function midpointBetween(a: FlowNode, b: FlowNode): NodePosition {
+  return snapToFlowGrid({
+    x: (a.pos.x + b.pos.x) / 2,
+    y: (a.pos.y + b.pos.y) / 2,
+  })
+}
+
+/**
+ * Strictly localized wire splice (`DR-0077`, `FR-AUTO-236`, `FR-AUTO-237`):
+ * replaces ONLY `edgeId` (`A.p1 -> B.p2`) with `A.p1 -> New.<in>` and
+ * `New.<out> -> B.p2`, placing `New` at a non-overlapping 20px-grid spot near
+ * the wire midpoint. ZERO existing nodes move and ZERO unrelated edges change!
+ */
+export function insertStepOnEdge(
+  graph: FlowGraph,
+  edgeId: string,
+  step: InsertableStep,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): { graph: FlowGraph; nodeId: string } | null {
+  const edge = graph.edges.find((e) => e.id === edgeId)
+  if (!edge) return null
+  const fromNode = graph.nodes[edge.fromNodeId]
+  const toNode = graph.nodes[edge.toNodeId]
+  if (!fromNode || !toNode) return null
+
+  const mid = midpointBetween(fromNode, toNode)
+
+  // 1. Unified `bool` (`When`) edge splice: Condition, LogicGate, or Action between `from` and `to`
+  if (edge.kind === 'bool') {
+    if (
+      step.kind === 'set' ||
+      step.kind === 'append' ||
+      step.kind === 'for_each' ||
+      step.kind === 'call'
+    ) {
+      const parentLoopId =
+        fromNode.parentLoopId && fromNode.parentLoopId === toNode.parentLoopId
+          ? fromNode.parentLoopId
+          : undefined
+      if (parentLoopId) {
+        return addNode(graph, step.kind, {
+          parentLoopId,
+          afterNodeId: fromNode.id,
+          values,
+          catalog,
+        })
+      }
+      const actGuard = canAddNodeKind(graph, step.kind, {
+        parentLoopId,
+        afterNodeId: fromNode.id,
+        catalog,
+      })
+      if (!actGuard.allowed) return null
+      const added = addNode(graph, step.kind, {
+        pos: mid,
+        afterNodeId: undefined,
+        values,
+        catalog,
+      })
+      if (!added) return null
+      const nextEdges = added.graph.edges.filter((e) => e.id !== edgeId)
+      nextEdges.push({
+        id: makeEdgeId(
+          'bool',
+          edge.fromNodeId,
+          edge.fromPortId,
+          added.nodeId,
+          'gate',
+          nextEdges,
+        ),
+        kind: 'bool',
+        fromNodeId: edge.fromNodeId,
+        fromPortId: edge.fromPortId,
+        toNodeId: added.nodeId,
+        toPortId: 'gate',
+      })
+      nextEdges.push({
+        id: makeEdgeId(
+          'bool',
+          added.nodeId,
+          'then',
+          edge.toNodeId,
+          edge.toPortId,
+          nextEdges,
+        ),
+        kind: 'bool',
+        fromNodeId: added.nodeId,
+        fromPortId: 'then',
+        toNodeId: edge.toNodeId,
+        toPortId: edge.toPortId,
+      })
+      return {
+        graph: { ...added.graph, edges: nextEdges },
+        nodeId: added.nodeId,
+      }
+    }
+
+    if (step.kind === 'condition') {
+      const added = addNode(graph, 'condition', {
+        pos: mid,
+        values,
+        catalog,
+      })
+      if (!added) return null
+      const nextEdges = added.graph.edges.filter((e) => e.id !== edgeId)
+      nextEdges.push({
+        id: makeEdgeId(
+          'bool',
+          edge.fromNodeId,
+          edge.fromPortId,
+          added.nodeId,
+          'gate',
+          nextEdges,
+        ),
+        kind: 'bool',
+        fromNodeId: edge.fromNodeId,
+        fromPortId: edge.fromPortId,
+        toNodeId: added.nodeId,
+        toPortId: 'gate',
+      })
+      nextEdges.push({
+        id: makeEdgeId(
+          'bool',
+          added.nodeId,
+          'out',
+          edge.toNodeId,
+          edge.toPortId,
+          nextEdges,
+        ),
+        kind: 'bool',
+        fromNodeId: added.nodeId,
+        fromPortId: 'out',
+        toNodeId: edge.toNodeId,
+        toPortId: edge.toPortId,
+      })
+      return {
+        graph: { ...added.graph, edges: nextEdges },
+        nodeId: added.nodeId,
+      }
+    }
+
+    if (step.kind !== 'logic_gate') return null
+    const gateOp = step.preset?.gateOp ?? 'and'
+    const added = addNode(graph, 'logic_gate', {
+      pos: mid,
+      gateOp,
+      values,
+      catalog,
+    })
+    if (!added) return null
+    const nextEdges = added.graph.edges.filter((e) => e.id !== edgeId)
+    nextEdges.push({
+      id: makeEdgeId(
+        'bool',
+        edge.fromNodeId,
+        edge.fromPortId,
+        added.nodeId,
+        'in:0',
+        nextEdges,
+      ),
+      kind: 'bool',
+      fromNodeId: edge.fromNodeId,
+      fromPortId: edge.fromPortId,
+      toNodeId: added.nodeId,
+      toPortId: 'in:0',
+    })
+    nextEdges.push({
+      id: makeEdgeId(
+        'bool',
+        added.nodeId,
+        'out',
+        edge.toNodeId,
+        edge.toPortId,
+        nextEdges,
+      ),
+      kind: 'bool',
+      fromNodeId: added.nodeId,
+      fromPortId: 'out',
+      toNodeId: edge.toNodeId,
+      toPortId: edge.toPortId,
+    })
+    return {
+      graph: { ...added.graph, edges: nextEdges },
+      nodeId: added.nodeId,
+    }
+  }
+
+  // 3. Data edge splice: insert Map List, Compose Object, or Transform between `from` and `to`
+  const spliceParentLoopId =
+    toNode.parentLoopId && graph.nodes[toNode.parentLoopId]?.kind === 'map_list'
+      ? toNode.parentLoopId
+      : undefined
+
+  if (step.kind === 'map_list') {
+    if (spliceParentLoopId) return null
+    const added = addNode(graph, 'map_list', {
+      pos: mid,
+      values,
+      catalog,
+    })
+    if (!added) return null
+    const nextEdges = added.graph.edges.filter((e) => e.id !== edgeId)
+    nextEdges.push({
+      id: makeEdgeId(
+        'data',
+        edge.fromNodeId,
+        edge.fromPortId,
+        added.nodeId,
+        'list',
+        nextEdges,
+      ),
+      kind: 'data',
+      fromNodeId: edge.fromNodeId,
+      fromPortId: edge.fromPortId,
+      toNodeId: added.nodeId,
+      toPortId: 'list',
+    })
+    nextEdges.push({
+      id: makeEdgeId(
+        'data',
+        added.nodeId,
+        'out',
+        edge.toNodeId,
+        edge.toPortId,
+        nextEdges,
+      ),
+      kind: 'data',
+      fromNodeId: added.nodeId,
+      fromPortId: 'out',
+      toNodeId: edge.toNodeId,
+      toPortId: edge.toPortId,
+    })
+    const wired = refreshTransformTypes(
+      { ...added.graph, edges: nextEdges },
+      values,
+      catalog,
+    )
+    return { graph: wired, nodeId: added.nodeId }
+  }
+
+  if (step.kind === 'compose') {
+    const added = addNode(graph, 'compose', {
+      pos: mid,
+      parentLoopId: spliceParentLoopId,
+      transformConfig: {
+        kind: 'object_transform',
+        source: null,
+        itemName: 'entry',
+        mode: step.preset?.objectTransformMode ?? 'object',
+        fields: [],
+      },
+      values,
+      catalog,
+    })
+    if (!added) return null
+    const withoutOld: FlowGraph = {
+      ...added.graph,
+      edges: added.graph.edges.filter((e) => e.id !== edgeId),
+    }
+    const wiredIn = connectPorts(
+      withoutOld,
+      edge.fromNodeId,
+      edge.fromPortId,
+      added.nodeId,
+      'field:__add__',
+      values,
+      catalog,
+    )
+    const wiredBoth = connectPorts(
+      wiredIn,
+      added.nodeId,
+      'out',
+      edge.toNodeId,
+      edge.toPortId,
+      values,
+      catalog,
+    )
+    return { graph: wiredBoth, nodeId: added.nodeId }
+  }
+
+  const built = buildSplicedTransformConfig(step)
+  if (!built) return null
+  const added = addNode(
+    graph,
+    step.kind as
+      | 'filter_rows'
+      | 'column_aggregate'
+      | 'list_item'
+      | 'object_transform'
+      | 'math'
+      | 'date_calc'
+      | 'string_op'
+      | 'plugin_query',
+    {
+      pos: mid,
+      parentLoopId: spliceParentLoopId,
+      transformConfig: built.config,
+      values,
+      catalog,
+    },
+  )
+  if (!added) return null
+
+  const nextEdges = added.graph.edges.filter((e) => e.id !== edgeId)
+  nextEdges.push({
+    id: makeEdgeId(
+      'data',
+      edge.fromNodeId,
+      edge.fromPortId,
+      added.nodeId,
+      built.primaryInPortId,
+      nextEdges,
+    ),
+    kind: 'data',
+    fromNodeId: edge.fromNodeId,
+    fromPortId: edge.fromPortId,
+    toNodeId: added.nodeId,
+    toPortId: built.primaryInPortId,
+  })
+  nextEdges.push({
+    id: makeEdgeId(
+      'data',
+      added.nodeId,
+      'out',
+      edge.toNodeId,
+      edge.toPortId,
+      nextEdges,
+    ),
+    kind: 'data',
+    fromNodeId: added.nodeId,
+    fromPortId: 'out',
+    toNodeId: edge.toNodeId,
+    toPortId: edge.toPortId,
+  })
+
+  const wired = refreshTransformTypes(
+    { ...added.graph, edges: nextEdges },
+    values,
+    catalog,
+  )
+  return { graph: wired, nodeId: added.nodeId }
+}
+
+/**
+ * Splices 1 atomic `ConditionNode` between a `data` output port and a `bool`
+ * input port (`LogicGate.in:*` or `Action.gate`), validating operator type
+ * safety and shared-trigger scope without touching any other node or edge!
+ */
+export function insertBridgeConditionBetween(
+  graph: FlowGraph,
+  fromNodeId: string,
+  fromPortId: string,
+  toNodeId: string,
+  toPortId: string,
+  operator: ConditionOperator,
+  opts?: {
+    right?: SlotValue
+    values?: ExpressionValues
+    catalog?: PluginCatalog | null
+  },
+): { graph: FlowGraph; nodeId: string } | null {
+  if (graph.mode === 'formula') return null
+  const fromNode = graph.nodes[fromNodeId]
+  const toNode = graph.nodes[toNodeId]
+  if (!fromNode || !toNode) return null
+  if (fromNode.parentLoopId || toNode.parentLoopId) return null
+  if (canReachNode(graph.edges, toNodeId, fromNodeId)) return null
+
+  const fromPort = computeNodePorts(
+    fromNode,
+    graph,
+    opts?.values,
+    opts?.catalog,
+  ).find((p) => p.side === 'out' && p.id === fromPortId && p.kind === 'data')
+  if (!fromPort) return null
+
+  // Validate operator against source type when schema is known
+  const srcType = opts?.values
+    ? resolvePortOutputType(
+        fromNode,
+        fromPortId,
+        graph,
+        opts.values,
+        opts.catalog,
+      )
+    : null
+  if (
+    srcType &&
+    srcType.type !== 'any' &&
+    !operatorsForType(srcType).some((spec) => spec.id === operator)
+  ) {
+    return null
+  }
+
+  // FR-AUTO-236: refuse bridging trigger-specific data onto a branch without a single watched value scope
+  const triggerSpecRefs = upstreamTriggerSpecificRefs(graph, fromNodeId)
+  if (
+    triggerSpecRefs.length > 0 &&
+    upstreamTriggerIds(graph, toNodeId).length > 0 &&
+    !triggerScopeOf(graph, toNodeId, opts?.values)
+  ) {
+    return null
+  }
+
+  const spec = operatorSpec(operator, srcType ?? { type: 'any' })
+  const row: ConditionRow = {
+    kind: 'compare',
+    id: 'row-0',
+    left: { kind: 'empty' },
+    operator,
+    right: spec.takesRight
+      ? (opts?.right ?? { kind: 'empty' })
+      : { kind: 'empty' },
+  }
+
+  const added = addNode(graph, 'condition', {
+    pos: midpointBetween(fromNode, toNode),
+    row,
+    values: opts?.values,
+    catalog: opts?.catalog,
+  })
+  if (!added) return null
+
+  const wiredData = connectPorts(
+    added.graph,
+    fromNodeId,
+    fromPortId,
+    added.nodeId,
+    'left',
+    opts?.values,
+    opts?.catalog,
+  )
+  const boolCheck = canConnectPorts(
+    wiredData,
+    added.nodeId,
+    'out',
+    toNodeId,
+    toPortId,
+    opts?.values,
+    opts?.catalog,
+  )
+  if (!boolCheck.ok) return null
+
+  const wiredBoth = connectPorts(
+    wiredData,
+    added.nodeId,
+    'out',
+    toNodeId,
+    toPortId,
+    opts?.values,
+    opts?.catalog,
+  )
+  return { graph: wiredBoth, nodeId: added.nodeId }
+}

@@ -1,0 +1,1090 @@
+/**
+ * Canonical DR-0074 `<expression v="1">` XML encoder for automation flow
+ * headers/triggers, value references, transforms, conditions, logic gates,
+ * templates, and slots (`DR-0077`, `FR-AUTO-231`, `FR-AUTO-232`).
+ */
+
+import type { ExpressionValues } from './expressionValues'
+import {
+  type PluginCatalog,
+  type ScheduleBlock,
+  scheduleTrigger,
+} from './automations'
+import {
+  type ConditionGroup,
+  type ConditionRow,
+  edgeSourceSlot,
+  effectiveObjectSourceSlot,
+  effectivePortSlot,
+  effectiveTransformSource,
+  findLoopEndNode,
+  type FlowGraph,
+  incomingDataEdge,
+  logicGateInputEntries,
+  loopContainerItemName,
+  type MapListNode,
+  resolveSlotValueType,
+  type SlotValue,
+  type TemplateSegment,
+  type TransformNode,
+  type TriggerEvent,
+  type ValueRef,
+} from './flowCatalog'
+
+// ---------------------------------------------------------------------------
+// Canonical `<expression v="1">` XML helpers (matching xml.rs)
+// ---------------------------------------------------------------------------
+
+/** Strips XML 1.0 forbidden control characters, matching `xml_layer::without_forbidden`. */
+function stripForbiddenXml(text: string): string {
+  let out = ''
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0
+    const allowed =
+      cp === 0x09 ||
+      cp === 0x0a ||
+      cp === 0x0d ||
+      (cp >= 0x20 && cp <= 0xd7ff) ||
+      (cp >= 0xe000 && cp <= 0xfffd) ||
+      (cp >= 0x10000 && cp <= 0x10ffff)
+    if (allowed) out += ch
+  }
+  return out
+}
+
+export function escapeXmlText(text: string): string {
+  return stripForbiddenXml(text)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('\r', '&#xD;')
+}
+
+function escapeXmlAttr(text: string): string {
+  return escapeXmlText(text).replaceAll('\t', '&#x9;').replaceAll('\n', '&#xA;')
+}
+
+function leafTag(
+  name: string,
+  attrs: Readonly<Record<string, string | undefined>>,
+): string {
+  const entries = Object.entries(attrs)
+    .filter(
+      (entry): entry is [string, string] =>
+        typeof entry[1] === 'string' && entry[1] !== '',
+    )
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  const rendered = entries
+    .map(([k, v]) => ` ${k}="${escapeXmlAttr(v)}"`)
+    .join('')
+  return `<${name}${rendered}/>`
+}
+
+function valueTag(
+  attrs: Readonly<Record<string, string>>,
+  of?: string,
+): string {
+  return leafTag('value', { ...attrs, ...(of ? { of } : {}) })
+}
+
+function columnTag(id: string): string {
+  return leafTag('column', { id })
+}
+
+function userTag(id: string): string {
+  return leafTag('user', { id })
+}
+
+function itemTag(opts: {
+  column?: string
+  field?: string
+  old?: boolean
+}): string {
+  return leafTag('item', {
+    ...(opts.column ? { column: opts.column } : {}),
+    ...(opts.field ? { field: opts.field } : {}),
+    ...(opts.old ? { of: 'old' } : {}),
+  })
+}
+
+export function wrapCodeXml(inner: string): string {
+  return inner.trim() === '' ? '' : `<expression v="1">${inner}</expression>`
+}
+
+function decodeXmlEntities(raw: string): string {
+  return raw.replace(
+    /&(amp|lt|gt|quot|apos|#x[0-9a-fA-F]+|#[0-9]+);/g,
+    (_, entity: string) => {
+      switch (entity) {
+        case 'amp':
+          return '&'
+        case 'lt':
+          return '<'
+        case 'gt':
+          return '>'
+        case 'quot':
+          return '"'
+        case 'apos':
+          return "'"
+        default:
+          if (entity.startsWith('#x')) {
+            return String.fromCodePoint(Number.parseInt(entity.slice(2), 16))
+          }
+          return String.fromCodePoint(Number.parseInt(entity.slice(1), 10))
+      }
+    },
+  )
+}
+
+/**
+ * Escapes literal text inside a Rhai backtick template string, matching
+ * `crates/planrs-automation/src/dsl/service/document.rs:template_text`
+ * byte-for-byte.
+ */
+function escapeRhaiTemplateText(
+  text: string,
+  atStart: boolean,
+  interpolationAfter: boolean,
+): string {
+  type Tok =
+    | { kind: 'char'; value: string }
+    | { kind: 'backslash' }
+    | { kind: 'escape'; rhai: string; interpolation: boolean }
+  const chars = [...text]
+  const tokens: Tok[] = []
+  for (let i = 0; i < chars.length; i += 1) {
+    const c = chars[i]
+    const next = chars[i + 1]
+    if (c === '`') {
+      tokens.push({ kind: 'escape', rhai: '``', interpolation: false })
+    } else if (c === '$' && next === '{') {
+      i += 1
+      tokens.push({ kind: 'escape', rhai: '\\${', interpolation: false })
+    } else if (c === '\r') {
+      tokens.push({
+        kind: 'escape',
+        rhai: `${'$'}{"\\r"}`,
+        interpolation: true,
+      })
+    } else if (c === '\n' && atStart && i === 0) {
+      tokens.push({
+        kind: 'escape',
+        rhai: `${'$'}{"\\n"}`,
+        interpolation: true,
+      })
+    } else if (c === '\\') {
+      tokens.push({ kind: 'backslash' })
+    } else {
+      tokens.push({ kind: 'char', value: c })
+    }
+  }
+  const escapedBackslash: boolean[] = Array.from(
+    { length: tokens.length },
+    () => false,
+  )
+  let before = interpolationAfter
+  for (let i = tokens.length - 1; i >= 0; i -= 1) {
+    const tok = tokens[i]
+    if (tok.kind === 'backslash') {
+      escapedBackslash[i] = before
+    } else if (tok.kind === 'escape') {
+      before = tok.interpolation
+    } else {
+      before = false
+    }
+  }
+  let out = ''
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i]
+    if (tok.kind === 'char') out += tok.value
+    else if (tok.kind === 'backslash') {
+      out += escapedBackslash[i] ? `${'$'}{"\\\\"}` : '\\'
+    } else {
+      out += tok.rhai
+    }
+  }
+  return out
+}
+
+function templateInnerXmlToCode(body: string): string {
+  type Part = { kind: 'text'; text: string } | { kind: 'code'; inner: string }
+  const rawParts: Part[] = []
+  let i = 0
+  while (i < body.length) {
+    const lt = body.indexOf('<', i)
+    if (lt < 0) {
+      rawParts.push({ kind: 'text', text: decodeXmlEntities(body.slice(i)) })
+      break
+    }
+    if (lt > i) {
+      rawParts.push({
+        kind: 'text',
+        text: decodeXmlEntities(body.slice(i, lt)),
+      })
+    }
+    if (body.startsWith('<code>', lt)) {
+      const close = body.indexOf('</code>', lt + 6)
+      if (close < 0) break
+      rawParts.push({ kind: 'code', inner: body.slice(lt + 6, close) })
+      i = close + 7
+      continue
+    }
+    const gt = body.indexOf('/>', lt)
+    if (gt < 0) break
+    rawParts.push({ kind: 'code', inner: body.slice(lt, gt + 2) })
+    i = gt + 2
+  }
+  const merged: Part[] = []
+  for (const part of rawParts) {
+    const prev = merged[merged.length - 1]
+    if (part.kind === 'text' && prev?.kind === 'text') {
+      prev.text += part.text
+    } else if (part.kind !== 'text' || part.text !== '') {
+      merged.push(part)
+    }
+  }
+  const rendered = merged
+    .map((part, idx) => {
+      if (part.kind === 'text') {
+        const interpAfter =
+          idx + 1 < merged.length && merged[idx + 1].kind !== 'text'
+        return escapeXmlText(
+          escapeRhaiTemplateText(part.text, idx === 0, interpAfter),
+        )
+      }
+      return `\${${part.inner}}`
+    })
+    .join('')
+  return `\`${rendered}\``
+}
+
+function unwrapExpressionInner(xml: string): string {
+  const trimmed = xml.trim()
+  if (trimmed === '' || trimmed === '<expression v="1"/>') return ''
+  const match = /^<expression\s+v="1">([\s\S]*)<\/expression>$/.exec(trimmed)
+  if (!match) return escapeXmlText(trimmed)
+  const inner = match[1]
+  if (inner === '<template/>') return '``'
+  const tpl = /^<template>([\s\S]*)<\/template>$/.exec(inner)
+  if (tpl) return templateInnerXmlToCode(tpl[1])
+  return inner
+}
+
+function rhaiStringText(raw: string): string {
+  const escaped = raw
+    .replaceAll('\\', '\\\\')
+    .replaceAll('"', '\\"')
+    .replaceAll('\n', '\\n')
+    .replaceAll('\r', '\\r')
+    .replaceAll('\t', '\\t')
+  return escapeXmlText(`"${escaped}"`)
+}
+
+function rhaiDateLiteral(isoDate: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoDate.trim())
+  if (!match) return rhaiStringText(isoDate)
+  const y = Number.parseInt(match[1], 10)
+  const m = Number.parseInt(match[2], 10)
+  const d = Number.parseInt(match[3], 10)
+  return escapeXmlText(`time.date(${y}, ${m}, ${d})`)
+}
+
+// ---------------------------------------------------------------------------
+// Header / Trigger compilation
+// ---------------------------------------------------------------------------
+
+function compileScheduleEvent(schedule: ScheduleBlock): string {
+  const trigger = scheduleTrigger(schedule)
+  if (trigger.every_minutes !== undefined) {
+    const mins = Math.max(1, Math.round(trigger.every_minutes))
+    if (mins % 10080 === 0) {
+      const weeks = mins / 10080
+      return escapeXmlText(
+        weeks === 1 ? 'every(time.week)' : `every(${weeks} * time.week)`,
+      )
+    }
+    if (mins % 1440 === 0) {
+      const days = mins / 1440
+      return escapeXmlText(
+        days === 1 ? 'every(time.day)' : `every(${days} * time.day)`,
+      )
+    }
+    if (mins % 60 === 0) {
+      const hours = mins / 60
+      return escapeXmlText(
+        hours === 1 ? 'every(time.hour)' : `every(${hours} * time.hour)`,
+      )
+    }
+    return escapeXmlText(
+      mins === 1 ? 'every(time.minute)' : `every(${mins} * time.minute)`,
+    )
+  }
+  if (trigger.cron !== undefined) {
+    const tz =
+      trigger.time_zone && trigger.time_zone !== 'UTC'
+        ? `, ${rhaiStringText(trigger.time_zone)}`
+        : ''
+    return `schedule(${rhaiStringText(trigger.cron)}${tz})`
+  }
+  if (trigger.at !== undefined) {
+    const display = trigger.at.replace('T', ' ')
+    const tz =
+      trigger.time_zone && trigger.time_zone !== 'UTC'
+        ? `, ${rhaiStringText(trigger.time_zone)}`
+        : ''
+    return `at(${rhaiStringText(display)}${tz})`
+  }
+  return ''
+}
+
+function compileTriggerEvent(event: TriggerEvent): string {
+  if (event.kind === 'expr') return unwrapExpressionInner(event.xml)
+  if (event.kind === 'schedule') return compileScheduleEvent(event.schedule)
+  let out = valueTag(event.attrs)
+  if (event.column) out += `.${columnTag(event.column)}`
+  else if (event.field) out += `.${escapeXmlText(event.field)}`
+  else if (event.keys && event.keys.length > 0) {
+    out += `.${event.keys.map((k) => escapeXmlText(k)).join('.')}`
+  }
+  out += `.${event.event}`
+  return out
+}
+
+/** Compiles Trigger event(s) into a canonical rule header XML document. */
+export function compileHeaderToXml(events: readonly TriggerEvent[]): string {
+  const parts = events.map(compileTriggerEvent).filter((part) => part !== '')
+  return wrapCodeXml(parts.join(', '))
+}
+
+// ---------------------------------------------------------------------------
+// ValueRef, Transform, Condition, Logic Gate, Template, and SlotValue compilation
+// ---------------------------------------------------------------------------
+
+export interface CompileCtx {
+  graph: FlowGraph
+  visited: Set<string>
+  /** Active lambda parameter when compiling a `filter_rows` / `object_transform` / `map_list` lambda. */
+  lambdaItem?: string
+  /** Enclosing `map_list` node ID owning `lambdaItem` so inner transforms preserve lambda scope. */
+  lambdaLoopId?: string
+  values?: ExpressionValues
+  catalog?: PluginCatalog | null
+}
+
+function inferRefIsList(
+  ref: ValueRef,
+  graph: FlowGraph,
+  seen: Set<string> = new Set(),
+): boolean {
+  if (ref.kind === 'page_value') {
+    if (ref.column || ref.field) return true
+    if (ref.of === 'added' || ref.of === 'removed' || ref.of === 'edited') {
+      return true
+    }
+    return Boolean(
+      ref.attrs.block &&
+        !ref.attrs.row &&
+        !ref.attrs.column &&
+        !ref.attrs.field,
+    )
+  }
+  if (ref.kind === 'transform_output' && !seen.has(ref.nodeId)) {
+    seen.add(ref.nodeId)
+    const tx = graph.nodes[ref.nodeId]
+    if (tx?.kind === 'map_list') return true
+    if (tx?.kind !== 'transform') return false
+    if (tx.outputType?.type === 'list') return true
+    if (tx.config.kind === 'filter_rows') return true
+    if (tx.config.kind === 'column_aggregate') {
+      return (
+        tx.config.op === 'unique' ||
+        tx.config.op === 'sort' ||
+        tx.config.op === 'reverse' ||
+        tx.config.op === 'take'
+      )
+    }
+    if (tx.config.kind === 'object_transform') {
+      return tx.config.mode === 'list' || Boolean(tx.config.sourceIsList)
+    }
+  }
+  return false
+}
+
+function compileValueRefInner(ref: ValueRef, ctx: CompileCtx): string {
+  switch (ref.kind) {
+    case 'clock':
+      return ref.which
+    case 'page_value': {
+      let out = valueTag(ref.attrs, ref.of)
+      if (ref.path && ref.path.length > 0) {
+        out += `.${ref.path.map((k) => escapeXmlText(k)).join('.')}`
+      }
+      if (ref.column) out += `.${columnTag(ref.column)}`
+      else if (ref.field) out += `.${escapeXmlText(ref.field)}`
+      return out
+    }
+    case 'item_field': {
+      if (!ref.column && !ref.field) {
+        const name = escapeXmlText(ctx.lambdaItem ?? (ref.item || 'item'))
+        return ref.old ? `old(${name})` : name
+      }
+      if (ctx.lambdaItem) {
+        const member = ref.column
+          ? columnTag(ref.column)
+          : escapeXmlText(ref.field ?? '')
+        const access = `${escapeXmlText(ctx.lambdaItem)}.${member}`
+        return ref.old ? `old(${access})` : access
+      }
+      return itemTag({
+        column: ref.column,
+        field: ref.field,
+        old: ref.old,
+      })
+    }
+    case 'call_result': {
+      const alias = escapeXmlText(ref.alias.trim())
+      return ref.field ? `${alias}.${escapeXmlText(ref.field)}` : alias
+    }
+    case 'transform_output': {
+      if (ctx.visited.has(ref.nodeId)) return ''
+      const tx = ctx.graph.nodes[ref.nodeId]
+      if (tx?.kind === 'map_list') {
+        const nextVisited = new Set(ctx.visited)
+        nextVisited.add(ref.nodeId)
+        const base = compileMapListNodeInner(tx, {
+          ...ctx,
+          visited: nextVisited,
+          lambdaItem: undefined,
+          lambdaLoopId: undefined,
+        })
+        if (!base) return ''
+        if (!ref.column && !ref.field) return base
+        if (ref.column) return `${base}.${columnTag(ref.column)}`
+        const field = escapeXmlText(ref.field ?? '')
+        return `${base}.map(|entry| entry.${field})`
+      }
+      if (tx?.kind !== 'transform') return ''
+      const nextVisited = new Set(ctx.visited)
+      nextVisited.add(ref.nodeId)
+      const keepLambda = Boolean(
+        tx.parentLoopId && tx.parentLoopId === ctx.lambdaLoopId,
+      )
+      const innerCtx: CompileCtx = {
+        ...ctx,
+        visited: nextVisited,
+        lambdaItem: keepLambda ? ctx.lambdaItem : undefined,
+        lambdaLoopId: keepLambda ? ctx.lambdaLoopId : undefined,
+      }
+      if (
+        (ref.column || ref.field) &&
+        tx.config.kind === 'object_transform' &&
+        tx.config.mode === 'extract'
+      ) {
+        const srcSlot = effectiveObjectSourceSlot(ctx.graph, tx)
+        if (srcSlot.kind === 'empty') return ''
+        const src = compileSlotInner(srcSlot, innerCtx)
+        if (!src) return ''
+        const isList = ctx.values
+          ? resolveSlotValueType(srcSlot, ctx.graph, ctx.values, ctx.catalog)
+              .type === 'list'
+          : Boolean(tx.config.sourceIsList) ||
+            (srcSlot.kind === 'ref' && inferRefIsList(srcSlot.ref, ctx.graph))
+        if (ref.column) return `${src}.${columnTag(ref.column)}`
+        const field = escapeXmlText(ref.field ?? '')
+        return isList ? `${src}.map(|entry| entry.${field})` : `${src}.${field}`
+      }
+      const base = compileTransformNodeInner(tx, innerCtx)
+      if (!base) return ''
+      if (!ref.column && !ref.field) return base
+      const wrappedBase = base.startsWith('#{') ? `(${base})` : base
+      if (ref.column) return `${wrappedBase}.${columnTag(ref.column)}`
+      const field = escapeXmlText(ref.field ?? '')
+      const baseIsList = inferRefIsList(
+        { kind: 'transform_output', nodeId: ref.nodeId },
+        ctx.graph,
+      )
+      return baseIsList
+        ? `${wrappedBase}.map(|entry| entry.${field})`
+        : `${wrappedBase}.${field}`
+    }
+  }
+}
+
+/**
+ * Compiles a first-class `MapListNode` container (`FR-AUTO-254`) into canonical
+ * `<list>.map(|<item>| <body>)` Rhai/XML (`FR-AUTO-072`), compiling the inner
+ * `loop_end.result` graph under the map's lambda item binding.
+ */
+function compileMapListNodeInner(
+  mapNode: MapListNode,
+  ctx: CompileCtx,
+): string {
+  const listSlot = effectivePortSlot(
+    ctx.graph,
+    mapNode.id,
+    'list',
+    mapNode.list,
+  )
+  if (listSlot.kind === 'empty') return ''
+  const listXml = compileSlotInner(listSlot, {
+    ...ctx,
+    lambdaItem: undefined,
+    lambdaLoopId: undefined,
+  })
+  if (!listXml) return ''
+  const endNode = findLoopEndNode(ctx.graph, mapNode.id)
+  if (!endNode) return ''
+  const resultSlot = effectivePortSlot(
+    ctx.graph,
+    endNode.id,
+    'result',
+    endNode.result,
+  )
+  if (resultSlot.kind === 'empty') return ''
+  const rawItem = loopContainerItemName(mapNode)
+  const bodyCtx: CompileCtx = {
+    ...ctx,
+    lambdaItem: rawItem,
+    lambdaLoopId: mapNode.id,
+  }
+  const bodyXml = compileSlotInner(resultSlot, bodyCtx)
+  if (!bodyXml) return ''
+  const wrappedList = listXml.startsWith('if ') ? `(${listXml})` : listXml
+  return `${wrappedList}.map(|${escapeXmlText(rawItem)}| ${bodyXml})`
+}
+
+function compileTransformNodeInner(
+  node: TransformNode,
+  ctx: CompileCtx,
+): string {
+  const config = node.config
+  const portSlot = (portId: string, fallback: SlotValue | undefined) =>
+    effectivePortSlot(ctx.graph, node.id, portId, fallback)
+
+  switch (config.kind) {
+    case 'expr':
+      return unwrapExpressionInner(config.xml)
+    case 'filter_rows': {
+      const srcRef = effectiveTransformSource(ctx.graph, node)
+      if (!srcRef) return ''
+      const src = compileValueRefInner(srcRef, ctx)
+      if (!src) return ''
+      const itemName = config.itemName.trim() || 'row'
+      const pred = compileConditionGroupStrict(config.predicate, {
+        ...ctx,
+        lambdaItem: itemName,
+      })
+      if (!pred) return ''
+      return `${src}.filter(|${escapeXmlText(itemName)}| ${pred})`
+    }
+    case 'column_aggregate': {
+      const srcRef = effectiveTransformSource(ctx.graph, node)
+      if (!srcRef) return ''
+      const src = compileValueRefInner(srcRef, ctx)
+      if (!src) return ''
+      if (config.op === 'all' || config.op === 'any') {
+        if (config.column) {
+          return `${src}.${config.op}(|row| row.${columnTag(config.column)})`
+        }
+        if (config.field) {
+          return `${src}.${config.op}(|entry| entry.${escapeXmlText(config.field)})`
+        }
+        return `${src}.${config.op}(|item| item)`
+      }
+      let base = src
+      if (config.column) base += `.${columnTag(config.column)}`
+      else if (config.field) {
+        base += `.map(|entry| entry.${escapeXmlText(config.field)})`
+      }
+      if (config.op === 'percentile') {
+        const p =
+          typeof config.param === 'number' && Number.isFinite(config.param)
+            ? config.param
+            : Number.parseFloat(String(config.param ?? 90)) || 90
+        return `${base}.percentile(${p})`
+      }
+      if (config.op === 'join') {
+        const sep = String(config.param ?? ', ')
+        return `${base}.join(${rhaiStringText(sep)})`
+      }
+      if (config.op === 'take') {
+        const n =
+          typeof config.param === 'number' && Number.isFinite(config.param)
+            ? Math.max(0, Math.round(config.param))
+            : Math.max(0, Number.parseInt(String(config.param ?? 5), 10) || 5)
+        return `${base}.take(${n})`
+      }
+      return `${base}.${config.op}()`
+    }
+    case 'list_item': {
+      const srcRef = effectiveTransformSource(ctx.graph, node)
+      if (!srcRef) return ''
+      const src = compileValueRefInner(srcRef, ctx)
+      if (!src) return ''
+      if (config.mode === 'first') return `${src}.first()`
+      if (config.mode === 'last') return `${src}.last()`
+      const idx = compileSlotInner(portSlot('index', config.index), ctx)
+      if (!idx) return ''
+      return `${src}.nth(${idx})`
+    }
+    case 'object_transform': {
+      const srcSlot = effectiveObjectSourceSlot(ctx.graph, node)
+      const hasSource = srcSlot.kind !== 'empty'
+      const src = hasSource ? compileSlotInner(srcSlot, ctx) : ''
+      if (hasSource && !src) return ''
+      const isList = hasSource
+        ? ctx.values
+          ? resolveSlotValueType(srcSlot, ctx.graph, ctx.values, ctx.catalog)
+              .type === 'list'
+          : Boolean(config.sourceIsList) ||
+            (srcSlot.kind === 'ref' && inferRefIsList(srcSlot.ref, ctx.graph))
+        : false
+      const rawItem = config.itemName.trim() || 'entry'
+      const itemName = escapeXmlText(rawItem)
+      const targetExpr = isList ? itemName : src
+      const bodyCtx: CompileCtx = isList ? { ...ctx, lambdaItem: rawItem } : ctx
+
+      if (config.mode === 'extract') {
+        if (!hasSource) return ''
+        if (!config.extractColumn && !config.extractField) {
+          return src
+        }
+        const member = config.extractColumn
+          ? columnTag(config.extractColumn)
+          : escapeXmlText(config.extractField ?? '')
+        const extracted = `${targetExpr}.${member}`
+        return isList ? `${src}.map(|${itemName}| ${extracted})` : extracted
+      }
+
+      if (config.mode === 'list') {
+        const items: string[] = []
+        for (const row of config.fields) {
+          const wiredEdge = incomingDataEdge(
+            ctx.graph,
+            node.id,
+            `field:${row.id}`,
+          )
+          let rendered = ''
+          if (wiredEdge) {
+            const wiredSlot = edgeSourceSlot(ctx.graph, wiredEdge)
+            rendered = wiredSlot ? compileSlotInner(wiredSlot, bodyCtx) : ''
+          } else if (row.fromColumn && hasSource) {
+            rendered = `${targetExpr}.${columnTag(row.fromColumn)}`
+          } else if (row.fromField === '$self' && hasSource) {
+            rendered = targetExpr
+          } else if (row.fromField && hasSource) {
+            rendered = `${targetExpr}.${escapeXmlText(row.fromField)}`
+          } else {
+            rendered = compileSlotInner(row.value, bodyCtx)
+          }
+          if (!rendered) return ''
+          items.push(rendered)
+        }
+        const listLiteral = `[${items.join(', ')}]`
+        return isList ? `${src}.map(|${itemName}| ${listLiteral})` : listLiteral
+      }
+
+      const entries: string[] = []
+      for (const row of config.fields) {
+        const key = row.key.trim()
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue
+        const wiredEdge = incomingDataEdge(
+          ctx.graph,
+          node.id,
+          `field:${row.id}`,
+        )
+        let rendered = ''
+        if (wiredEdge) {
+          const wiredSlot = edgeSourceSlot(ctx.graph, wiredEdge)
+          rendered = wiredSlot ? compileSlotInner(wiredSlot, bodyCtx) : ''
+        } else if (row.fromColumn && hasSource) {
+          rendered = `${targetExpr}.${columnTag(row.fromColumn)}`
+        } else if (row.fromField === '$self' && hasSource) {
+          rendered = targetExpr
+        } else if (row.fromField && hasSource) {
+          rendered = `${targetExpr}.${escapeXmlText(row.fromField)}`
+        } else {
+          rendered = compileSlotInner(row.value, bodyCtx)
+        }
+        if (!rendered) return ''
+        entries.push(`${escapeXmlText(key)}: ${rendered}`)
+      }
+      if (entries.length === 0) return ''
+      const mapLiteral = `#{ ${entries.join(', ')} }`
+      if (config.mode === 'merge') {
+        if (!hasSource) return ''
+        const merged = `(${targetExpr} + ${mapLiteral})`
+        return isList ? `${src}.map(|${itemName}| ${merged})` : merged
+      }
+      return isList ? `${src}.map(|${itemName}| ${mapLiteral})` : mapLiteral
+    }
+    case 'math': {
+      const left = compileSlotInner(portSlot('left', config.left), ctx)
+      if (!left) return ''
+      if (
+        config.op === 'round' ||
+        config.op === 'floor' ||
+        config.op === 'ceil' ||
+        config.op === 'abs'
+      ) {
+        return `${left}.${config.op}()`
+      }
+      if (config.op === 'clamp') {
+        const min = compileSlotInner(portSlot('min', config.min), ctx)
+        const max = compileSlotInner(portSlot('max', config.max), ctx)
+        if (!min || !max) return ''
+        return `clamp(${left}, ${min}, ${max})`
+      }
+      const right = compileSlotInner(portSlot('right', config.right), ctx)
+      if (!right) return ''
+      const op =
+        config.op === 'add'
+          ? '+'
+          : config.op === 'sub'
+            ? '-'
+            : config.op === 'mul'
+              ? '*'
+              : '/'
+      return `(${left} ${op} ${right})`
+    }
+    case 'date_calc': {
+      const base = compileSlotInner(portSlot('base', config.base), ctx)
+      if (!base) return ''
+      if (config.op === 'since_now') return `time.since(${base})`
+      if (config.op === 'format') {
+        return `${base}.format(${rhaiStringText(config.format ?? '2006-01-02')})`
+      }
+      const amt = compileSlotInner(portSlot('amount', config.amount), ctx)
+      if (!amt) return ''
+      if (config.op === 'add_days') return `(${base} + ${amt} * time.day)`
+      if (config.op === 'sub_days') return `(${base} - ${amt} * time.day)`
+      return `(${base} + ${amt} * time.hour)`
+    }
+    case 'string_op': {
+      const input = compileSlotInner(portSlot('input', config.input), ctx)
+      if (!input) return ''
+      return `${input}.${config.op}()`
+    }
+    case 'plugin_query': {
+      if (!config.pluginAlias || !config.functionName) return ''
+      const plugin = ctx.catalog?.plugins.find(
+        (p) => p.alias === config.pluginAlias,
+      )
+      const fn = plugin?.functions.find(
+        (f) => f.name === config.functionName && f.kind === 'query',
+      )
+      let maxWiredArg = -1
+      for (const e of ctx.graph.edges) {
+        if (e.kind !== 'data' || e.toNodeId !== node.id) continue
+        const m = /^arg:(\d+)$/.exec(e.toPortId)
+        if (m) maxWiredArg = Math.max(maxWiredArg, Number.parseInt(m[1], 10))
+      }
+      const argCount = fn
+        ? fn.params.length
+        : Math.max(config.args.length, maxWiredArg + 1)
+      const renderedArgs: string[] = []
+      for (let i = 0; i < argCount; i += 1) {
+        const slot = portSlot(`arg:${i}`, config.args[i])
+        const compiled = compileSlotInner(slot, ctx)
+        if (!compiled) return ''
+        renderedArgs.push(compiled)
+      }
+      const call = `${escapeXmlText(config.pluginAlias)}.${escapeXmlText(config.functionName)}(${renderedArgs.join(', ')})`
+      return config.field ? `${call}.${escapeXmlText(config.field)}` : call
+    }
+  }
+}
+
+function compileConditionRowInner(
+  row: ConditionRow,
+  ctx: CompileCtx,
+  nodeId?: string,
+): string {
+  if (row.kind === 'expr') return unwrapExpressionInner(row.xml)
+  const leftSlot = nodeId
+    ? effectivePortSlot(ctx.graph, nodeId, 'left', row.left)
+    : row.left
+  const rightSlot = nodeId
+    ? effectivePortSlot(ctx.graph, nodeId, 'right', row.right)
+    : row.right
+  const left = compileSlotInner(leftSlot, ctx)
+  if (!left) return ''
+  switch (row.operator) {
+    case 'is_empty':
+      return `${left}.is_empty()`
+    case 'is_set':
+      return `${left}.is_set()`
+    case 'is_true':
+      return `${left} == true`
+    case 'is_false':
+      return `${left} == false`
+    case 'contains':
+    case 'list_contains': {
+      const right = compileSlotInner(rightSlot, ctx)
+      return right ? `${left}.contains(${right})` : ''
+    }
+    case 'list_any':
+    case 'list_all': {
+      const itemName = row.itemName?.trim() || 'entry'
+      const pred = row.itemPredicate
+        ? compileConditionGroupStrict(row.itemPredicate, {
+            ...ctx,
+            lambdaItem: itemName,
+          })
+        : ''
+      if (!pred) return ''
+      const method = row.operator === 'list_any' ? 'any' : 'all'
+      return `${left}.${method}(|${escapeXmlText(itemName)}| ${pred})`
+    }
+    case 'starts_with': {
+      const right = compileSlotInner(rightSlot, ctx)
+      return right ? `${left}.starts_with(${right})` : ''
+    }
+    case 'ends_with': {
+      const right = compileSlotInner(rightSlot, ctx)
+      return right ? `${left}.ends_with(${right})` : ''
+    }
+    default: {
+      const right = compileSlotInner(rightSlot, ctx)
+      if (!right) return ''
+      const sym =
+        row.operator === 'eq'
+          ? '=='
+          : row.operator === 'neq'
+            ? '!='
+            : row.operator === 'gt'
+              ? '&gt;'
+              : row.operator === 'gte'
+                ? '&gt;='
+                : row.operator === 'lt'
+                  ? '&lt;'
+                  : '&lt;='
+      return `${left} ${sym} ${right}`
+    }
+  }
+}
+
+function compileConditionGroupStrict(
+  group: ConditionGroup,
+  ctx: CompileCtx,
+): string {
+  if (group.rows.length === 0) return ''
+  const parts: string[] = []
+  for (const row of group.rows) {
+    const compiled = compileConditionRowInner(row, ctx)
+    if (!compiled) return ''
+    parts.push(compiled)
+  }
+  if (parts.length === 1) return parts[0]
+  const joiner = group.combinator === 'or' ? ' || ' : ' &amp;&amp; '
+  return parts.join(joiner)
+}
+
+/**
+ * Compiles an atomic `ConditionNode` or nested `LogicGateNode` (`AND`/`OR`/`NOT`)
+ * boolean tree (following explicit `bool` edges, including `Condition.else` negation)
+ * into minimal-parentheses XML.
+ */
+
+export function compileBoolNodeInner(
+  nodeId: string,
+  ctx: CompileCtx,
+  parentOp: 'and' | 'or' | 'not' | null,
+  visited: Set<string>,
+  negated = false,
+): string {
+  if (visited.has(nodeId)) return ''
+  const node = ctx.graph.nodes[nodeId]
+  if (!node) return ''
+
+  if (node.kind === 'condition') {
+    const compiled = compileConditionRowInner(node.row, ctx, node.id)
+    if (!compiled) return ''
+    if (negated) return `!(${compiled})`
+    if (
+      node.row.kind === 'expr' &&
+      parentOp !== null &&
+      parentOp !== 'not' &&
+      (compiled.includes('&amp;&amp;') || compiled.includes('||'))
+    ) {
+      return `(${compiled})`
+    }
+    return compiled
+  }
+
+  if (node.kind === 'logic_gate') {
+    const nextVisited = new Set(visited)
+    nextVisited.add(nodeId)
+    const inputs = logicGateInputEntries(ctx.graph, node.id)
+    if (node.op === 'not') {
+      const child = inputs[0]
+      if (!child) return ''
+      if (child.negated) {
+        const inner = compileBoolNodeInner(
+          child.nodeId,
+          ctx,
+          negated ? 'not' : parentOp,
+          nextVisited,
+          false,
+        )
+        if (!inner) return ''
+        return negated ? `!(${inner})` : inner
+      }
+      const inner = compileBoolNodeInner(
+        child.nodeId,
+        ctx,
+        'not',
+        nextVisited,
+        false,
+      )
+      if (!inner) return ''
+      return negated ? inner : `!(${inner})`
+    }
+    const parts = inputs
+      .map((child) =>
+        compileBoolNodeInner(
+          child.nodeId,
+          ctx,
+          node.op,
+          nextVisited,
+          child.negated,
+        ),
+      )
+      .filter((p) => p !== '')
+    if (parts.length === 0) return ''
+    if (parts.length === 1) {
+      return negated ? `!(${parts[0]})` : parts[0]
+    }
+    if (node.op === 'and') {
+      const joined = parts.join(' &amp;&amp; ')
+      if (negated) return `!(${joined})`
+      return parentOp === 'or' ? `(${joined})` : joined
+    }
+    const joined = parts.join(' || ')
+    if (negated) return `!(${joined})`
+    return parentOp === 'and' ? `(${joined})` : joined
+  }
+
+  return ''
+}
+
+function compileTemplateSegment(seg: TemplateSegment, ctx: CompileCtx): string {
+  if (seg.kind === 'text') return escapeXmlText(seg.text)
+  if (seg.kind === 'expr') {
+    const inner = unwrapExpressionInner(seg.xml)
+    return inner ? `<code>${inner}</code>` : ''
+  }
+  const ref = seg.ref
+  if (
+    ref.kind === 'page_value' &&
+    !ref.path?.length &&
+    !ref.column &&
+    !ref.field
+  ) {
+    return valueTag(ref.attrs, ref.of)
+  }
+  if (
+    ref.kind === 'item_field' &&
+    !ctx.lambdaItem &&
+    (ref.column || ref.field)
+  ) {
+    return itemTag({ column: ref.column, field: ref.field, old: ref.old })
+  }
+  const inner = compileValueRefInner(ref, ctx)
+  return inner ? `<code>${inner}</code>` : ''
+}
+
+export function compileSlotInner(slot: SlotValue, ctx: CompileCtx): string {
+  switch (slot.kind) {
+    case 'empty':
+      return ''
+    case 'clear':
+      return '()'
+    case 'literal':
+      switch (slot.valueType) {
+        case 'string':
+          return rhaiStringText(String(slot.value))
+        case 'integer':
+        case 'float':
+          return escapeXmlText(String(slot.value))
+        case 'boolean':
+          return slot.value ? 'true' : 'false'
+        case 'date':
+          return rhaiDateLiteral(String(slot.value))
+        case 'user':
+          return String(slot.value) ? userTag(String(slot.value)) : ''
+      }
+      return ''
+    case 'ref':
+      return compileValueRefInner(slot.ref, ctx)
+    case 'template': {
+      const merged: TemplateSegment[] = []
+      for (const seg of slot.segments) {
+        const prev = merged[merged.length - 1]
+        if (seg.kind === 'text' && prev?.kind === 'text') {
+          prev.text += seg.text
+        } else if (seg.kind !== 'text' || seg.text !== '') {
+          merged.push(seg.kind === 'text' ? { ...seg } : seg)
+        }
+      }
+      const pieces = merged
+        .map((seg, idx) => {
+          if (seg.kind === 'text') {
+            const interpAfter =
+              idx + 1 < merged.length && merged[idx + 1].kind !== 'text'
+            return escapeXmlText(
+              escapeRhaiTemplateText(seg.text, idx === 0, interpAfter),
+            )
+          }
+          if (seg.kind === 'expr') {
+            return `\${${unwrapExpressionInner(seg.xml)}}`
+          }
+          return `\${${compileValueRefInner(seg.ref, ctx)}}`
+        })
+        .join('')
+      return `\`${pieces}\``
+    }
+    case 'record': {
+      const entries: string[] = []
+      for (const key of Object.keys(slot.fields).sort()) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) return ''
+        const v = slot.fields[key]
+        if (!v || v.kind === 'empty') continue
+        const compiled = compileSlotInner(v, ctx)
+        if (!compiled) return ''
+        entries.push(`${escapeXmlText(key)}: ${compiled}`)
+      }
+      return entries.length > 0 ? `#{ ${entries.join(', ')} }` : ''
+    }
+    case 'conditional': {
+      const cond = compileConditionGroupStrict(slot.condition, ctx)
+      const t = compileSlotInner(slot.whenTrue, ctx)
+      const f = compileSlotInner(slot.whenFalse, ctx)
+      if (!cond || !t || !f) return ''
+      return `if ${cond} { ${t} } else { ${f} }`
+    }
+    case 'expr':
+      return unwrapExpressionInner(slot.xml)
+  }
+}
+
+/** Compiles any `SlotValue` into a standalone `<expression v="1">` XML string. */
+export function compileSlotToXml(
+  slot: SlotValue,
+  graph: FlowGraph,
+  catalog?: PluginCatalog | null,
+  values?: ExpressionValues,
+): string {
+  const ctx: CompileCtx = { graph, visited: new Set(), values, catalog }
+  if (slot.kind === 'expr') return slot.xml
+  if (slot.kind === 'template') {
+    const inner = slot.segments
+      .map((seg) => compileTemplateSegment(seg, ctx))
+      .join('')
+    return inner === ''
+      ? '<expression v="1"><template/></expression>'
+      : `<expression v="1"><template>${inner}</template></expression>`
+  }
+  return wrapCodeXml(compileSlotInner(slot, ctx))
+}
