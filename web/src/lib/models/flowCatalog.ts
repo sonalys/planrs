@@ -646,13 +646,41 @@ export type FlowProblem = AutomationProblem & {
   incomplete?: boolean
 }
 
+/** One write site executed by a rule or helper function (DR-0078, FR-AUTO-198). */
+export interface CompiledWriteSite {
+  nodeId: string
+  actionIndex: number
+  /** Helper function name owning this write site when invoked via `Invoke`. */
+  originFn?: string
+}
+
+/** One plugin Call site executed by a rule or helper function (FR-AUTO-133). */
+export interface CompiledCallSite {
+  nodeId: string
+  actionIndex: number
+}
+
+/** Maps a compiled helper function back to its originating canvas nodes (DR-0078). */
+export interface CompiledFunctionNodeMap {
+  name: string
+  entryNodeId: string
+  actionIds: string[]
+  extraActiveIds: string[]
+  writeSites: CompiledWriteSite[]
+  callSites: CompiledCallSite[]
+}
+
 /** Maps a compiled shape-2 rule index back to its originating canvas nodes. */
 export interface CompiledRuleNodeMap {
   triggerIds: string[]
   conditionIds: string[]
   actionIds: string[]
-  /** Additional canvas nodes (e.g. merged `Not match` branch actions) active in this rule. */
+  /** Additional canvas nodes (e.g. nested `If`/`else` & invoked function nodes) active in this rule. */
   extraActiveIds?: string[]
+  /** All write sites executed by this rule (direct, inside `If`/`else`, or via `Invoke`). */
+  writeSites?: CompiledWriteSite[]
+  /** All plugin Call sites executed by this rule (direct, inside `If`/`else`, or via `Invoke`). */
+  callSites?: CompiledCallSite[]
 }
 
 // ---------------------------------------------------------------------------
@@ -1480,9 +1508,7 @@ export function isItemTarget(
 }
 
 /** True when `handle` is an own-page checklist (`FR-AUTO-238`). */
-function isChecklistHandle(
-  handle: AutomationHandle | undefined,
-): boolean {
+function isChecklistHandle(handle: AutomationHandle | undefined): boolean {
   if (handle?.kind !== 'list' || !handle.in_page) return false
   if (handle.source?.kind === 'checklist') return true
   if (handle.source?.kind === 'table') return false

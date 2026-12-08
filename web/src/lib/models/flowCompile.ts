@@ -15,7 +15,10 @@ import type { ExpressionValues } from '@/lib/components/automations/expressionVa
 import { type ScheduleBlock, scheduleTrigger } from './automations'
 import {
   type CallNode,
+  type CompiledCallSite,
+  type CompiledFunctionNodeMap,
   type CompiledRuleNodeMap,
+  type CompiledWriteSite,
   type ConditionGroup,
   type ConditionRow,
   compareNodeIds,
@@ -30,22 +33,24 @@ import {
   type ForEachNode,
   type GuardInputRef,
   incomingDataEdge,
-  isItemTarget,
   logicGateInputEntries,
   nodeHasUpstreamTrigger,
-  type RuleTarget,
   resolveSlotValueType,
-  type SetNode,
   type SlotValue,
   serializeFlowGraph,
   type TemplateSegment,
   type TransformNode,
   type TriggerEvent,
   type TriggerNode,
-  upstreamTriggerIds,
   type ValueRef,
 } from './flowCatalog'
-import type { RuleActionDraft, RuleDraft, RulesDraft } from './rulesDraft'
+import {
+  MAX_FUNCTIONS,
+  type RuleActionDraft,
+  type RuleDraft,
+  type RuleFunctionDraft,
+  type RulesDraft,
+} from './rulesDraft'
 
 // ---------------------------------------------------------------------------
 // Canonical `<expression v="1">` XML helpers (matching xml.rs)
@@ -1056,7 +1061,7 @@ function compileActionNode(
 }
 
 // ---------------------------------------------------------------------------
-// Execution DAG traversal & guard-bucket compilation (DR-0077)
+// DAG-native yellow-line traversal & shared-branch function compiler (DR-0078)
 // ---------------------------------------------------------------------------
 
 function isTopLevelAction(node: FlowNode | undefined): boolean {
@@ -1071,12 +1076,6 @@ function isTopLevelAction(node: FlowNode | undefined): boolean {
 
 function guardRefKey(g: GuardInputRef): string {
   return g.negated ? `!${g.nodeId}` : g.nodeId
-}
-
-function compareGuardRefs(a: GuardInputRef, b: GuardInputRef): number {
-  const cmp = compareNodeIds(a.nodeId, b.nodeId)
-  if (cmp !== 0) return cmp
-  return Number(a.negated) - Number(b.negated)
 }
 
 /**
@@ -1112,26 +1111,27 @@ function expandGuardRootsToEntries(
   return out
 }
 
-function topoSortActions(
-  actionIds: readonly string[],
+function topoSortNodeIds(
+  nodeIds: readonly string[],
   graph: FlowGraph,
 ): string[] {
-  const set = new Set(actionIds)
+  if (nodeIds.length <= 1) return [...nodeIds]
+  const set = new Set(nodeIds)
   const orderIndex = new Map<string, number>()
-  actionIds.forEach((id, idx) => {
+  nodeIds.forEach((id, idx) => {
     orderIndex.set(id, idx)
   })
 
   const inDeg = new Map<string, number>()
   const nextOf = new Map<string, string[]>()
-  for (const id of actionIds) {
+  for (const id of nodeIds) {
     inDeg.set(id, 0)
     nextOf.set(id, [])
   }
 
-  // Record ordering constraint `a -> b` when action `a` reaches action `b` along `bool`
-  // or `data` edges (e.g. `A1.then -> A2.gate`, `A1.then -> Cond -> A2.gate`, or `Call.result -> Set.value`).
-  for (const fromId of actionIds) {
+  // Record ordering constraint `a -> b` when node `a` reaches node `b` along `bool`
+  // or `data` edges (e.g. `A1.then -> A2.gate` or `Call.result -> Set.value`).
+  for (const fromId of nodeIds) {
     const visited = new Set<string>([fromId])
     const queue = [fromId]
     while (queue.length > 0) {
@@ -1154,7 +1154,7 @@ function topoSortActions(
     }
   }
 
-  const ready = actionIds.filter((id) => (inDeg.get(id) ?? 0) === 0)
+  const ready = nodeIds.filter((id) => (inDeg.get(id) ?? 0) === 0)
   const result: string[] = []
   const emitted = new Set<string>()
 
@@ -1170,303 +1170,731 @@ function topoSortActions(
       if (deg === 0) ready.push(nxt)
     }
   }
-  // Cycle fallback: append any remaining nodes in original discovery order
-  for (const id of actionIds) {
+  for (const id of nodeIds) {
     if (!emitted.has(id)) result.push(id)
   }
   return result
 }
 
-interface CompiledBucket {
+type IrAction =
+  | {
+      kind: 'action'
+      action: RuleActionDraft
+      nodeId: string
+      extraActiveIds: string[]
+      writeNodeIds: string[]
+      callNodeIds: string[]
+    }
+  | {
+      kind: 'if'
+      guardEntries: GuardInputRef[]
+      conditionXml: string
+      nodeId: string
+      whenTrue: IrAction[]
+      whenFalse: IrAction[]
+      extraActiveIds: string[]
+    }
+  | {
+      kind: 'invoke'
+      function: string
+      entryNodeId: string
+    }
+
+interface EntryGroup {
   triggerIds: string[]
-  /** Disjunction (`||`) of conjunctions (`&&`) of guard refs reaching `actionIds`. */
-  guardDisjuncts: GuardInputRef[][]
-  actionIds: string[]
+  rootTargets: string[]
 }
 
-function mergeUniqueGuardRefs(
-  base: readonly GuardInputRef[],
-  extra: readonly GuardInputRef[],
-): GuardInputRef[] {
-  const seen = new Set<string>()
-  const out: GuardInputRef[] = []
-  for (const g of [...base, ...extra]) {
-    const key = guardRefKey(g)
-    if (!seen.has(key)) {
-      seen.add(key)
-      out.push(g)
+function collectActionWriteAndCallIds(
+  node: FlowNode,
+  graph: FlowGraph,
+): { writeNodeIds: string[]; callNodeIds: string[] } {
+  const writeNodeIds: string[] = []
+  const callNodeIds: string[] = []
+  if (node.kind === 'set' || node.kind === 'append') {
+    writeNodeIds.push(node.id)
+  } else if (node.kind === 'call') {
+    callNodeIds.push(node.id)
+  } else if (node.kind === 'for_each') {
+    for (const bid of node.bodyNodeIds) {
+      const bn = graph.nodes[bid]
+      if (!bn) continue
+      if (bn.kind === 'set' || bn.kind === 'append') writeNodeIds.push(bn.id)
+      else if (bn.kind === 'call') callNodeIds.push(bn.id)
     }
   }
-  out.sort(compareGuardRefs)
+  return { writeNodeIds, callNodeIds }
+}
+
+function compileGuardEntriesToXmlList(
+  entries: readonly GuardInputRef[],
+  ctx: CompileCtx,
+): { conditions: string[]; conditionIds: string[] } {
+  const conditions: string[] = []
+  const conditionIds: string[] = []
+  for (const entry of entries) {
+    const node = ctx.graph.nodes[entry.nodeId]
+    if (!node) continue
+    const xml =
+      !entry.negated && node.kind === 'condition' && node.row.kind === 'expr'
+        ? node.row.xml
+        : wrapCodeXml(
+            compileBoolNodeInner(
+              entry.nodeId,
+              ctx,
+              null,
+              new Set(),
+              entry.negated,
+            ),
+          )
+    if (xml !== '') {
+      conditions.push(xml)
+      conditionIds.push(entry.nodeId)
+    }
+  }
+  return { conditions, conditionIds }
+}
+
+function compileGuardEntriesAsSingleXml(
+  entries: readonly GuardInputRef[],
+  ctx: CompileCtx,
+): string {
+  if (entries.length === 0) return ''
+  if (entries.length === 1) {
+    const entry = entries[0]
+    const node = ctx.graph.nodes[entry.nodeId]
+    if (!node) return ''
+    return !entry.negated &&
+      node.kind === 'condition' &&
+      node.row.kind === 'expr'
+      ? node.row.xml
+      : wrapCodeXml(
+          compileBoolNodeInner(
+            entry.nodeId,
+            ctx,
+            null,
+            new Set(),
+            entry.negated,
+          ),
+        )
+  }
+  const parts: string[] = []
+  for (const entry of entries) {
+    const inner = compileBoolNodeInner(
+      entry.nodeId,
+      ctx,
+      'and',
+      new Set(),
+      entry.negated,
+    )
+    if (inner !== '') parts.push(inner)
+  }
+  return parts.length > 0 ? wrapCodeXml(parts.join(' &amp;&amp; ')) : ''
+}
+
+function dedupeSiblingIr(items: readonly IrAction[]): IrAction[] {
+  const out: IrAction[] = []
+  const seenInvokes = new Set<string>()
+  for (const item of items) {
+    if (item.kind === 'invoke') {
+      if (seenInvokes.has(item.function)) continue
+      seenInvokes.add(item.function)
+    }
+    out.push(item)
+  }
   return out
 }
 
-function simplifyGuardDisjuncts(
-  disjuncts: readonly GuardInputRef[][],
-): GuardInputRef[][] {
-  if (disjuncts.some((d) => d.length === 0)) return [[]]
-  const seen = new Set<string>()
-  const unique: GuardInputRef[][] = []
-  for (const d of disjuncts) {
-    const sorted = [...d].sort(compareGuardRefs)
-    const key = sorted.map(guardRefKey).join('&')
-    if (!seen.has(key)) {
-      seen.add(key)
-      unique.push(sorted)
+function appendExtraActive(
+  items: IrAction[],
+  extraIds: readonly string[],
+): IrAction[] {
+  if (extraIds.length === 0 || items.length === 0) return items
+  const first = items[0]
+  if (first.kind === 'action' || first.kind === 'if') {
+    const merged = [...first.extraActiveIds]
+    for (const id of extraIds) {
+      if (!merged.includes(id)) merged.push(id)
     }
+    return [{ ...first, extraActiveIds: merged }, ...items.slice(1)]
   }
-  // Tautology: `C || !C` simplifies to unconditional `true`
-  for (let i = 0; i < unique.length; i += 1) {
-    if (unique[i].length !== 1) continue
-    const a = unique[i][0]
-    for (let j = i + 1; j < unique.length; j += 1) {
-      if (unique[j].length !== 1) continue
-      const b = unique[j][0]
-      if (a.nodeId === b.nodeId && a.negated !== b.negated) {
-        return [[]]
-      }
-    }
-  }
-  return unique
+  return items
 }
 
-function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
+interface LoweredBlock {
+  actions: RuleActionDraft[]
+  actionIds: string[]
+  extraActiveIds: string[]
+  writeSites: CompiledWriteSite[]
+  callSites: CompiledCallSite[]
+}
+
+function lowerIrActions(
+  items: readonly IrAction[],
+  fnMapInfo: Readonly<Record<string, CompiledFunctionNodeMap>>,
+  ownerFn?: string,
+): LoweredBlock {
+  const actions: RuleActionDraft[] = []
+  const actionIds: string[] = []
+  const extraActiveSet = new Set<string>()
+  const writeSites: CompiledWriteSite[] = []
+  const callSites: CompiledCallSite[] = []
+
+  const addExtra = (id: string): void => {
+    if (id) extraActiveSet.add(id)
+  }
+
+  const lowerSingle = (
+    item: IrAction,
+    topActionIndex: number,
+  ): RuleActionDraft | null => {
+    if (item.kind === 'action') {
+      addExtra(item.nodeId)
+      for (const id of item.extraActiveIds) addExtra(id)
+      for (const wid of item.writeNodeIds) {
+        writeSites.push({
+          nodeId: wid,
+          actionIndex: topActionIndex,
+          ...(ownerFn ? { originFn: ownerFn } : {}),
+        })
+      }
+      for (const cid of item.callNodeIds) {
+        callSites.push({ nodeId: cid, actionIndex: topActionIndex })
+      }
+      return item.action
+    }
+    if (item.kind === 'invoke') {
+      addExtra(item.entryNodeId)
+      const callee = fnMapInfo[item.function]
+      if (callee) {
+        for (const id of callee.extraActiveIds) addExtra(id)
+        for (const ws of callee.writeSites) {
+          writeSites.push({
+            nodeId: ws.nodeId,
+            actionIndex: topActionIndex,
+            originFn: ws.originFn ?? item.function,
+          })
+        }
+        for (const cs of callee.callSites) {
+          callSites.push({ nodeId: cs.nodeId, actionIndex: topActionIndex })
+        }
+      }
+      return { kind: 'invoke', function: item.function }
+    }
+    addExtra(item.nodeId)
+    for (const id of item.extraActiveIds) addExtra(id)
+    for (const g of item.guardEntries) addExtra(g.nodeId)
+    const loweredThen = item.whenTrue
+      .map((child) => lowerSingle(child, topActionIndex))
+      .filter((a): a is RuleActionDraft => a !== null)
+    const loweredElse = item.whenFalse
+      .map((child) => lowerSingle(child, topActionIndex))
+      .filter((a): a is RuleActionDraft => a !== null)
+    if (loweredThen.length === 0 && loweredElse.length === 0) return null
+    return {
+      kind: 'if',
+      condition: item.conditionXml,
+      actions: loweredThen,
+      ...(loweredElse.length > 0 ? { elseActions: loweredElse } : {}),
+    }
+  }
+
+  for (const item of items) {
+    const idx = actions.length
+    const lowered = lowerSingle(item, idx)
+    if (!lowered) continue
+    actions.push(lowered)
+    actionIds.push(item.kind === 'invoke' ? item.entryNodeId : item.nodeId)
+  }
+
+  return {
+    actions,
+    actionIds,
+    extraActiveIds: [...extraActiveSet],
+    writeSites,
+    callSites,
+  }
+}
+
+function compileRulesModeDag(
+  graph: FlowGraph,
+  ctx: CompileCtx,
+): {
+  rules: RuleDraft[]
+  functions: RuleFunctionDraft[]
+  ruleNodeMap: CompiledRuleNodeMap[]
+  functionNodeMap: Record<string, CompiledFunctionNodeMap>
+} {
   const triggers = Object.values(graph.nodes)
     .filter((n): n is TriggerNode => n.kind === 'trigger' && !n.parentLoopId)
     .sort((a, b) => compareNodeIds(a.id, b.id))
 
-  // Precompute top-level `bool` (`When`) adjacency preserving `fromPortId` (`out` vs `else`)
+  // Top-level yellow (`bool`) adjacency preserving `fromPortId` (`out`, `else`, `then`)
   const boolOut = new Map<
     string,
     Array<{ toNodeId: string; fromPortId: string }>
+  >()
+  const boolIn = new Map<
+    string,
+    Array<{ fromNodeId: string; fromPortId: string }>
   >()
   for (const edge of graph.edges) {
     if (edge.kind !== 'bool') continue
     const fromN = graph.nodes[edge.fromNodeId]
     const toN = graph.nodes[edge.toNodeId]
     if (!fromN || !toN || fromN.parentLoopId || toN.parentLoopId) continue
-    const list = boolOut.get(edge.fromNodeId)
-    if (list) {
-      if (
-        !list.some(
-          (item) =>
-            item.toNodeId === edge.toNodeId &&
-            item.fromPortId === edge.fromPortId,
-        )
-      ) {
-        list.push({ toNodeId: edge.toNodeId, fromPortId: edge.fromPortId })
-      }
-    } else {
-      boolOut.set(edge.fromNodeId, [
-        { toNodeId: edge.toNodeId, fromPortId: edge.fromPortId },
-      ])
+    const outList = boolOut.get(edge.fromNodeId) ?? []
+    if (
+      !outList.some(
+        (e) => e.toNodeId === edge.toNodeId && e.fromPortId === edge.fromPortId,
+      )
+    ) {
+      outList.push({ toNodeId: edge.toNodeId, fromPortId: edge.fromPortId })
+      boolOut.set(edge.fromNodeId, outList)
+    }
+    const inList = boolIn.get(edge.toNodeId) ?? []
+    if (
+      !inList.some(
+        (e) =>
+          e.fromNodeId === edge.fromNodeId && e.fromPortId === edge.fromPortId,
+      )
+    ) {
+      inList.push({ fromNodeId: edge.fromNodeId, fromPortId: edge.fromPortId })
+      boolIn.set(edge.toNodeId, inList)
     }
   }
 
-  // Precompute upstream trigger key for every reachable top-level action so
-  // spliced actions before a merged action cleanly split from the merged rule.
-  const triggerKeyCache = new Map<string, string>()
-  const triggerKeyOf = (actionId: string): string => {
-    const cached = triggerKeyCache.get(actionId)
-    if (cached !== undefined) return cached
-    const key = upstreamTriggerIds(graph, actionId).join(',')
-    triggerKeyCache.set(actionId, key)
-    return key
+  // Detect single-input `NOT` gates directly after a `ConditionNode` so `Cond -> NOT -> X`
+  // compiles directly into `Cond`'s `Not match` (`else`) branch (and `Cond.else -> NOT -> X` into `Match`).
+  const isSingleInputNotFrom = (gateId: string, condId: string): boolean => {
+    const gate = graph.nodes[gateId]
+    if (gate?.kind !== 'logic_gate' || gate.op !== 'not') return false
+    const incoming = boolIn.get(gateId) ?? []
+    return incoming.length === 1 && incoming[0].fromNodeId === condId
   }
 
-  const perTriggerBuckets: CompiledBucket[] = []
-
-  for (const trigger of triggers) {
-    const firstTargets = boolOut.get(trigger.id) ?? []
-    if (firstTargets.length === 0) continue
-
-    // DFS over `(nodeId, accumulatedGuardRoots)` along unified `bool` (`When`) paths
-    const bucketMap = new Map<
-      string,
-      { guardRoots: GuardInputRef[]; actionIds: string[] }
-    >()
-    const bucketOrder: string[] = []
-    const visitedStates = new Set<string>()
-
-    const walk = (
-      nodeId: string,
-      prevNodeId: string,
-      inheritedGuards: readonly GuardInputRef[],
-      pathNodes: Set<string>,
-    ): void => {
-      if (pathNodes.has(nodeId)) return
-      const node = graph.nodes[nodeId]
-      if (!node || node.parentLoopId) return
-
-      let nextGuards: GuardInputRef[]
-      if (node.kind === 'condition') {
-        const ownPure = directPureGuardEntries(graph, node.id)
-        nextGuards = mergeUniqueGuardRefs(inheritedGuards, ownPure)
-      } else if (node.kind === 'logic_gate') {
-        if (node.op === 'not') {
-          const prevNode = graph.nodes[prevNodeId]
-          if (prevNode?.kind !== 'condition') return
-          nextGuards = mergeUniqueGuardRefs(
-            inheritedGuards.filter((g) => g.nodeId !== prevNodeId),
-            [{ nodeId: node.id, negated: false }],
-          )
-        } else if (node.op === 'and') {
-          const pureInputs = logicGateInputEntries(graph, node.id).filter(
-            (entry) => !nodeHasUpstreamTrigger(graph, entry.nodeId),
-          )
-          nextGuards = mergeUniqueGuardRefs(inheritedGuards, pureInputs)
-        } else {
-          // `or` gate passes the trigger path through without adding sibling branches as guards
-          nextGuards = mergeUniqueGuardRefs(inheritedGuards, [])
+  const resolveConditionOutgoing = (
+    condId: string,
+  ): {
+    matchTargets: string[]
+    elseTargets: string[]
+    bypassedNotIds: string[]
+  } => {
+    const matchTargets: string[] = []
+    const elseTargets: string[] = []
+    const bypassedNotIds: string[] = []
+    const pushUnique = (list: string[], id: string): void => {
+      if (!list.includes(id)) list.push(id)
+    }
+    for (const edge of boolOut.get(condId) ?? []) {
+      const isElse = edge.fromPortId === 'else'
+      if (isSingleInputNotFrom(edge.toNodeId, condId)) {
+        bypassedNotIds.push(edge.toNodeId)
+        for (const afterNot of boolOut.get(edge.toNodeId) ?? []) {
+          pushUnique(isElse ? matchTargets : elseTargets, afterNot.toNodeId)
         }
-      } else if (isTopLevelAction(node)) {
-        const ownPure = directPureGuardEntries(graph, node.id)
-        nextGuards = mergeUniqueGuardRefs(inheritedGuards, ownPure)
       } else {
-        return
-      }
-
-      const guardKey = nextGuards.map(guardRefKey).join(',')
-      const stateKey = `${nodeId}::${guardKey}`
-      if (visitedStates.has(stateKey)) return
-      visitedStates.add(stateKey)
-
-      if (isTopLevelAction(node)) {
-        const bucketKey = `${guardKey}||${triggerKeyOf(nodeId)}`
-        let bucket = bucketMap.get(bucketKey)
-        if (!bucket) {
-          bucket = { guardRoots: nextGuards, actionIds: [] }
-          bucketMap.set(bucketKey, bucket)
-          bucketOrder.push(bucketKey)
-        }
-        if (!bucket.actionIds.includes(nodeId)) {
-          bucket.actionIds.push(nodeId)
-        }
-      }
-
-      const nextPath = new Set(pathNodes)
-      nextPath.add(nodeId)
-      for (const nextEdge of boolOut.get(nodeId) ?? []) {
-        const outgoingGuards =
-          node.kind === 'condition'
-            ? mergeUniqueGuardRefs(nextGuards, [
-                { nodeId: node.id, negated: nextEdge.fromPortId === 'else' },
-              ])
-            : nextGuards
-        walk(nextEdge.toNodeId, nodeId, outgoingGuards, nextPath)
+        pushUnique(isElse ? elseTargets : matchTargets, edge.toNodeId)
       }
     }
-
-    for (const target of firstTargets) {
-      walk(target.toNodeId, trigger.id, [], new Set([trigger.id]))
-    }
-
-    for (const key of bucketOrder) {
-      const b = bucketMap.get(key)
-      if (!b || b.actionIds.length === 0) continue
-      perTriggerBuckets.push({
-        triggerIds: [trigger.id],
-        guardDisjuncts: [expandGuardRootsToEntries(graph, b.guardRoots)],
-        actionIds: topoSortActions(b.actionIds, graph),
-      })
-    }
+    return { matchTargets, elseTargets, bypassedNotIds }
   }
 
-  // Pass 1: Merge buckets from converging triggers that share identical guards & action sequences!
-  const afterTriggerMerge: CompiledBucket[] = []
-  const bySignature = new Map<string, CompiledBucket>()
-  for (const bucket of perTriggerBuckets) {
-    const guardSig = bucket.guardDisjuncts
-      .map((d) => [...d].sort(compareGuardRefs).map(guardRefKey).join('&'))
-      .join('|')
-    const sig = `${guardSig}==>${bucket.actionIds.join(',')}`
-    const existing = bySignature.get(sig)
+  const flowChildrenOf = (
+    nodeId: string,
+  ): Array<{ toNodeId: string; branch: string }> => {
+    const node = graph.nodes[nodeId]
+    if (!node || node.parentLoopId) return []
+    if (node.kind === 'condition') {
+      const { matchTargets, elseTargets } = resolveConditionOutgoing(nodeId)
+      return [
+        ...matchTargets.map((toNodeId) => ({ toNodeId, branch: 'out' })),
+        ...elseTargets.map((toNodeId) => ({ toNodeId, branch: 'else' })),
+      ]
+    }
+    if (node.kind === 'logic_gate' || isTopLevelAction(node)) {
+      return (boolOut.get(nodeId) ?? []).map((e) => ({
+        toNodeId: e.toNodeId,
+        branch: e.fromPortId,
+      }))
+    }
+    return []
+  }
+
+  // Step 1: Group triggers with identical non-empty direct target sets into one `on` entry point.
+  // Two triggers sharing 100% of their outgoing roots (e.g. `T1 -> OR -> Set`, `T2 -> OR -> Set`)
+  // emit one `on T1, T2 { ... }` block; triggers with any distinct branches keep separate `on` blocks
+  // and share converged downstream branches via non-recursive `fn branch_N()` helpers.
+  const entryGroups: EntryGroup[] = []
+  const groupByTargetSig = new Map<string, EntryGroup>()
+  for (const trigger of triggers) {
+    const direct = [
+      ...new Set((boolOut.get(trigger.id) ?? []).map((e) => e.toNodeId)),
+    ].sort(compareNodeIds)
+    if (direct.length === 0) continue
+    const sig = direct.join(',')
+    const existing = groupByTargetSig.get(sig)
     if (existing) {
-      for (const tid of bucket.triggerIds) {
-        if (!existing.triggerIds.includes(tid)) existing.triggerIds.push(tid)
-      }
-      existing.triggerIds.sort(compareNodeIds)
+      existing.triggerIds.push(trigger.id)
     } else {
-      const copy: CompiledBucket = {
-        triggerIds: [...bucket.triggerIds],
-        guardDisjuncts: bucket.guardDisjuncts.map((d) => [...d]),
-        actionIds: [...bucket.actionIds],
-      }
-      bySignature.set(sig, copy)
-      afterTriggerMerge.push(copy)
-    }
-  }
-
-  // Pass 2: Merge forked condition branches from the SAME trigger(s) that reconverge
-  // on the EXACT SAME action sequence into ONE rule with ORed branch guards (`C1 || C2`).
-  const merged: CompiledBucket[] = []
-  const byTriggerAction = new Map<string, CompiledBucket>()
-  for (const bucket of afterTriggerMerge) {
-    const sig = `${bucket.triggerIds.join(',')}==>${bucket.actionIds.join(',')}`
-    const existing = byTriggerAction.get(sig)
-    if (existing && bucket.actionIds.length > 0) {
-      existing.guardDisjuncts = simplifyGuardDisjuncts([
-        ...existing.guardDisjuncts,
-        ...bucket.guardDisjuncts,
-      ])
-    } else {
-      const copy: CompiledBucket = {
-        triggerIds: [...bucket.triggerIds],
-        guardDisjuncts: simplifyGuardDisjuncts(bucket.guardDisjuncts),
-        actionIds: [...bucket.actionIds],
-      }
-      byTriggerAction.set(sig, copy)
-      merged.push(copy)
-    }
-  }
-
-  // When NO trigger is connected to an action yet, emit empty-action trigger
-  // rules so Rust WASM validates cron/headers and reports missing actions live.
-  if (merged.length === 0) {
-    for (const trigger of triggers) {
-      merged.push({
+      const group: EntryGroup = {
         triggerIds: [trigger.id],
-        guardDisjuncts: [[]],
+        rootTargets: direct,
+      }
+      groupByTargetSig.set(sig, group)
+      entryGroups.push(group)
+    }
+  }
+
+  // Step 2: Reachability, `hasReachableAction`, and control-flow incoming branch count (`entryEdgeCount`).
+  const reachable = new Set<string>()
+  const discoveryOrder: string[] = []
+  const entryEdgeCount = new Map<string, number>()
+  const countedEdges = new Set<string>()
+
+  const incEdge = (edgeKey: string, toId: string): void => {
+    if (countedEdges.has(edgeKey)) return
+    countedEdges.add(edgeKey)
+    entryEdgeCount.set(toId, (entryEdgeCount.get(toId) ?? 0) + 1)
+  }
+
+  const visitReachable = (nodeId: string): void => {
+    const node = graph.nodes[nodeId]
+    if (!node || node.parentLoopId || node.kind === 'trigger') return
+    if (reachable.has(nodeId)) return
+    reachable.add(nodeId)
+    discoveryOrder.push(nodeId)
+    for (const child of flowChildrenOf(nodeId)) {
+      incEdge(`${nodeId}:${child.branch}->${child.toNodeId}`, child.toNodeId)
+      visitReachable(child.toNodeId)
+    }
+  }
+
+  entryGroups.forEach((group, gIdx) => {
+    for (const rootId of group.rootTargets) {
+      incEdge(`group:${gIdx}->${rootId}`, rootId)
+      visitReachable(rootId)
+    }
+  })
+
+  const hasActionCache = new Map<string, boolean>()
+  const hasReachableAction = (
+    nodeId: string,
+    visiting: Set<string> = new Set(),
+  ): boolean => {
+    const cached = hasActionCache.get(nodeId)
+    if (cached !== undefined) return cached
+    if (visiting.has(nodeId)) return false
+    const node = graph.nodes[nodeId]
+    if (!node || node.parentLoopId) return false
+    if (isTopLevelAction(node)) {
+      hasActionCache.set(nodeId, true)
+      return true
+    }
+    const next = new Set(visiting)
+    next.add(nodeId)
+    const found = flowChildrenOf(nodeId).some((c) =>
+      hasReachableAction(c.toNodeId, next),
+    )
+    hasActionCache.set(nodeId, found)
+    return found
+  }
+
+  // Step 3: Identify convergence nodes (`entryEdgeCount > 1` with reachable actions) to extract as
+  // non-recursive helper functions (`fn branch_1()`, ...), ordered callee-first topologically.
+  const candidateEntries = discoveryOrder.filter(
+    (id) => (entryEdgeCount.get(id) ?? 0) > 1 && hasReachableAction(id),
+  )
+
+  // Post-order DFS over reachable nodes to order extracted functions callee-first.
+  const calleeFirstEntries: string[] = []
+  const candidateSet = new Set(candidateEntries)
+  const topoSeen = new Set<string>()
+  const visitTopo = (nodeId: string): void => {
+    if (topoSeen.has(nodeId)) return
+    topoSeen.add(nodeId)
+    for (const child of flowChildrenOf(nodeId)) {
+      visitTopo(child.toNodeId)
+    }
+    if (candidateSet.has(nodeId)) {
+      calleeFirstEntries.push(nodeId)
+    }
+  }
+  for (const id of candidateEntries) visitTopo(id)
+
+  const extractedFnByNodeId = new Map<string, string>()
+  const extractedEntries = calleeFirstEntries.slice(0, MAX_FUNCTIONS)
+  extractedEntries.forEach((entryId, idx) => {
+    extractedFnByNodeId.set(entryId, `branch_${idx + 1}`)
+  })
+
+  // Step 4: Recursive yellow-line DAG compiler into structured `IrAction[]`.
+  const wrapPureGuards = (
+    pureGuards: readonly GuardInputRef[],
+    body: IrAction[],
+    anchorNodeId: string,
+    extraActive: readonly string[],
+  ): IrAction[] => {
+    if (body.length === 0) return []
+    if (pureGuards.length === 0) return appendExtraActive(body, extraActive)
+    const expanded = expandGuardRootsToEntries(graph, pureGuards)
+    const conditionXml = compileGuardEntriesAsSingleXml(expanded, ctx)
+    const guardIds = expanded.map((g) => g.nodeId)
+    if (conditionXml === '') {
+      return appendExtraActive(body, [...extraActive, ...guardIds])
+    }
+    return [
+      {
+        kind: 'if',
+        guardEntries: expanded,
+        conditionXml,
+        nodeId: expanded[0]?.nodeId ?? anchorNodeId,
+        whenTrue: body,
+        whenFalse: [],
+        extraActiveIds: [...extraActive, ...guardIds],
+      },
+    ]
+  }
+
+  const compileTargets = (
+    targetIds: readonly string[],
+    pathStack: ReadonlySet<string>,
+  ): IrAction[] => {
+    const ordered = topoSortNodeIds(
+      [...new Set(targetIds)].sort(compareNodeIds),
+      graph,
+    )
+    const out: IrAction[] = []
+    for (const tid of ordered) {
+      out.push(...compileFlowNode(tid, true, pathStack))
+    }
+    return dedupeSiblingIr(out)
+  }
+
+  const compileFlowNode = (
+    nodeId: string,
+    allowFnCall: boolean,
+    pathStack: ReadonlySet<string>,
+  ): IrAction[] => {
+    if (pathStack.has(nodeId)) return []
+    const fnName = extractedFnByNodeId.get(nodeId)
+    if (allowFnCall && fnName) {
+      return [{ kind: 'invoke', function: fnName, entryNodeId: nodeId }]
+    }
+    const node = graph.nodes[nodeId]
+    if (!node || node.parentLoopId) return []
+
+    const nextPath = new Set(pathStack)
+    nextPath.add(nodeId)
+
+    if (node.kind === 'condition') {
+      const { matchTargets, elseTargets, bypassedNotIds } =
+        resolveConditionOutgoing(node.id)
+      const ownPure = directPureGuardEntries(graph, node.id)
+      const thenIr = compileTargets(matchTargets, nextPath)
+      const elseIr = compileTargets(elseTargets, nextPath)
+      if (thenIr.length === 0 && elseIr.length === 0) return []
+
+      const condXml =
+        node.row.kind === 'expr'
+          ? node.row.xml
+          : wrapCodeXml(
+              compileBoolNodeInner(node.id, ctx, null, new Set(), false),
+            )
+      const extraBase = [node.id, ...bypassedNotIds]
+
+      let branchIr: IrAction[]
+      if (condXml === '') {
+        if (elseIr.length === 0) {
+          branchIr = appendExtraActive(thenIr, extraBase)
+        } else {
+          branchIr = [
+            {
+              kind: 'if',
+              guardEntries: [{ nodeId: node.id, negated: false }],
+              conditionXml: '',
+              nodeId: node.id,
+              whenTrue: thenIr,
+              whenFalse: elseIr,
+              extraActiveIds: extraBase,
+            },
+          ]
+        }
+      } else if (thenIr.length === 0 && elseIr.length > 0) {
+        const negXml = wrapCodeXml(
+          compileBoolNodeInner(node.id, ctx, null, new Set(), true),
+        )
+        branchIr = [
+          {
+            kind: 'if',
+            guardEntries: [{ nodeId: node.id, negated: true }],
+            conditionXml: negXml,
+            nodeId: node.id,
+            whenTrue: elseIr,
+            whenFalse: [],
+            extraActiveIds: extraBase,
+          },
+        ]
+      } else {
+        branchIr = [
+          {
+            kind: 'if',
+            guardEntries: [{ nodeId: node.id, negated: false }],
+            conditionXml: condXml,
+            nodeId: node.id,
+            whenTrue: thenIr,
+            whenFalse: elseIr,
+            extraActiveIds: extraBase,
+          },
+        ]
+      }
+      return wrapPureGuards(ownPure, branchIr, node.id, extraBase)
+    }
+
+    if (node.kind === 'logic_gate') {
+      const nextIds = (boolOut.get(node.id) ?? []).map((e) => e.toNodeId)
+      const body = compileTargets(nextIds, nextPath)
+      if (body.length === 0) return []
+      if (node.op === 'and') {
+        const pureInputs = logicGateInputEntries(graph, node.id).filter(
+          (entry) => !nodeHasUpstreamTrigger(graph, entry.nodeId),
+        )
+        return wrapPureGuards(pureInputs, body, node.id, [node.id])
+      }
+      return appendExtraActive(body, [node.id])
+    }
+
+    if (isTopLevelAction(node)) {
+      const ownPure = directPureGuardEntries(graph, node.id)
+      const compiled = compileActionNode(node, graph, ctx.values, ctx.catalog)
+      const nextIds = (boolOut.get(node.id) ?? []).map((e) => e.toNodeId)
+      const tail = compileTargets(nextIds, nextPath)
+      const seq: IrAction[] = []
+      if (compiled) {
+        const { writeNodeIds, callNodeIds } = collectActionWriteAndCallIds(
+          node,
+          graph,
+        )
+        seq.push({
+          kind: 'action',
+          action: compiled,
+          nodeId: node.id,
+          extraActiveIds: [node.id],
+          writeNodeIds,
+          callNodeIds,
+        })
+      }
+      seq.push(...tail)
+      return wrapPureGuards(ownPure, dedupeSiblingIr(seq), node.id, [node.id])
+    }
+
+    return []
+  }
+
+  // Step 5: Emit helper functions in callee-first topological order.
+  const functions: RuleFunctionDraft[] = []
+  const functionNodeMap: Record<string, CompiledFunctionNodeMap> = {}
+  for (const entryId of extractedEntries) {
+    const fnName = extractedFnByNodeId.get(entryId)
+    if (!fnName) continue
+    const bodyIr = compileFlowNode(entryId, false, new Set())
+    const lowered = lowerIrActions(bodyIr, functionNodeMap, fnName)
+    if (lowered.actions.length === 0) {
+      extractedFnByNodeId.delete(entryId)
+      continue
+    }
+    functions.push({ name: fnName, actions: lowered.actions })
+    functionNodeMap[fnName] = {
+      name: fnName,
+      entryNodeId: entryId,
+      actionIds: lowered.actionIds,
+      extraActiveIds: [
+        entryId,
+        ...lowered.extraActiveIds.filter((id) => id !== entryId),
+      ],
+      writeSites: lowered.writeSites,
+      callSites: lowered.callSites,
+    }
+  }
+
+  // Step 6: Emit one `RuleDraft` (`on … { … }`) per Trigger EntryGroup.
+  const rules: RuleDraft[] = []
+  const ruleNodeMap: CompiledRuleNodeMap[] = []
+  for (const group of entryGroups) {
+    let bodyIr = compileTargets(group.rootTargets, new Set(group.triggerIds))
+    if (bodyIr.length === 0) continue
+
+    // Lift an unambiguous outermost single-branch guard (`if C { ... }` with no `else`)
+    // into `rule.if` so simple 1-path rules preserve shape-2 `rule.if` and identical Rhai.
+    const liftedGuards: GuardInputRef[] = []
+    const liftedExtraActive: string[] = []
+    while (
+      bodyIr.length === 1 &&
+      bodyIr[0].kind === 'if' &&
+      bodyIr[0].whenFalse.length === 0 &&
+      bodyIr[0].conditionXml !== '' &&
+      bodyIr[0].guardEntries.length > 0
+    ) {
+      const topIf = bodyIr[0]
+      liftedGuards.push(...topIf.guardEntries)
+      liftedExtraActive.push(topIf.nodeId, ...topIf.extraActiveIds)
+      bodyIr = topIf.whenTrue
+    }
+
+    const { conditions, conditionIds } = compileGuardEntriesToXmlList(
+      liftedGuards,
+      ctx,
+    )
+    const lowered = lowerIrActions(bodyIr, functionNodeMap)
+    if (lowered.actions.length === 0) continue
+
+    const allEvents: TriggerEvent[] = []
+    for (const tid of group.triggerIds) {
+      const tn = graph.nodes[tid]
+      if (tn?.kind === 'trigger') allEvents.push(...tn.events)
+    }
+    const on = compileHeaderToXml(allEvents)
+    const extraActive = [
+      ...new Set([...liftedExtraActive, ...lowered.extraActiveIds]),
+    ]
+    rules.push({ on, if: conditions, actions: lowered.actions })
+    ruleNodeMap.push({
+      triggerIds: [...group.triggerIds],
+      conditionIds,
+      actionIds: lowered.actionIds,
+      ...(extraActive.length > 0 ? { extraActiveIds: extraActive } : {}),
+      writeSites: lowered.writeSites,
+      callSites: lowered.callSites,
+    })
+  }
+
+  // When NO trigger is connected to any action yet, emit empty-action trigger
+  // rules so Rust WASM validates cron/headers and reports missing actions live.
+  if (rules.length === 0) {
+    for (const trigger of triggers) {
+      rules.push({
+        on: compileHeaderToXml(trigger.events),
+        if: [],
+        actions: [],
+      })
+      ruleNodeMap.push({
+        triggerIds: [trigger.id],
+        conditionIds: [],
         actionIds: [],
+        writeSites: [],
+        callSites: [],
       })
     }
   }
 
-  return merged
-}
-
-function ruleTargetKey(target: RuleTarget | null): string | null {
-  if (!target || isItemTarget(target)) return null
-  const entries = Object.entries(target)
-    .filter(([k, v]) => k !== 'of' && v !== '')
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-  return entries.length > 0
-    ? entries.map(([k, v]) => `${k}=${v}`).join('&')
-    : null
-}
-
-function collectBucketSetTargets(
-  bucket: CompiledBucket,
-  graph: FlowGraph,
-  values?: ExpressionValues,
-): Map<string, { node: SetNode; target: RuleTarget }> | null {
-  if (bucket.actionIds.length === 0) return null
-  const byKey = new Map<string, { node: SetNode; target: RuleTarget }>()
-  for (const aid of bucket.actionIds) {
-    const node = graph.nodes[aid]
-    if (node?.kind !== 'set') return null
-    const target = effectiveActionTarget(graph, node, values)
-    const key = ruleTargetKey(target)
-    if (!target || !key || byKey.has(key)) return null
-    byKey.set(key, { node, target })
-  }
-  return byKey
+  return { rules, functions, ruleNodeMap, functionNodeMap }
 }
 
 /**
  * Compiles a Graph-First `FlowGraph` one-way into canonical shape-2 `RulesDraft`
- * (including persisted `flow: serializeFlowGraph(graph)`) PLUS a 1:1
- * `ruleNodeMap` for routing Rust WASM diagnostics back to exact canvas nodes.
+ * (including optional acyclic `functions[]` and persisted `flow: serializeFlowGraph(graph)`)
+ * PLUS `ruleNodeMap` and `functionNodeMap` for routing Rust WASM diagnostics back to exact
+ * canvas nodes (DR-0077, DR-0078, FR-AUTO-240–FR-AUTO-243).
  */
 export function compileFlowWithMap(
   graph: FlowGraph,
@@ -1475,9 +1903,12 @@ export function compileFlowWithMap(
 ): {
   draft: RulesDraft
   ruleNodeMap: CompiledRuleNodeMap[]
+  functionNodeMap: Record<string, CompiledFunctionNodeMap>
 } {
-  const rules: RuleDraft[] = []
-  const ruleNodeMap: CompiledRuleNodeMap[] = []
+  let rules: RuleDraft[] = []
+  let functions: RuleFunctionDraft[] = []
+  let ruleNodeMap: CompiledRuleNodeMap[] = []
+  let functionNodeMap: Record<string, CompiledFunctionNodeMap> = {}
   const ctx: CompileCtx = { graph, visited: new Set(), values, catalog }
 
   if (graph.mode === 'formula') {
@@ -1507,16 +1938,21 @@ export function compileFlowWithMap(
       }
     }
 
-    const orderedIds = topoSortActions(reachable, graph)
+    const orderedIds = topoSortNodeIds(reachable, graph)
     const actions: RuleActionDraft[] = []
     const actionIds: string[] = []
+    const writeSites: CompiledWriteSite[] = []
     for (const aid of orderedIds) {
       const node = graph.nodes[aid]
       if (!node) continue
       const compiled = compileActionNode(node, graph, values, catalog)
       if (compiled) {
+        const idx = actions.length
         actions.push(compiled)
         actionIds.push(aid)
+        if (node.kind === 'set' || node.kind === 'append') {
+          writeSites.push({ nodeId: aid, actionIndex: idx })
+        }
       }
     }
     rules.push({ on: '', if: [], actions })
@@ -1524,248 +1960,15 @@ export function compileFlowWithMap(
       triggerIds: rootId ? [rootId] : [],
       conditionIds: [],
       actionIds,
+      writeSites,
+      callSites: [],
     })
   } else {
-    const buckets = compileRulesModeBuckets(graph)
-    const consumed = new Set<number>()
-
-    const compileGuardList = (
-      entries: readonly GuardInputRef[],
-    ): { conditions: string[]; conditionIds: string[] } => {
-      const conditions: string[] = []
-      const conditionIds: string[] = []
-      for (const entry of entries) {
-        const node = graph.nodes[entry.nodeId]
-        if (!node) continue
-        const xml =
-          !entry.negated &&
-          node.kind === 'condition' &&
-          node.row.kind === 'expr'
-            ? node.row.xml
-            : wrapCodeXml(
-                compileBoolNodeInner(
-                  entry.nodeId,
-                  ctx,
-                  null,
-                  new Set(),
-                  entry.negated,
-                ),
-              )
-        if (xml !== '') {
-          conditions.push(xml)
-          conditionIds.push(entry.nodeId)
-        }
-      }
-      return { conditions, conditionIds }
-    }
-
-    const compileGuardDisjuncts = (
-      disjuncts: readonly GuardInputRef[][],
-    ): {
-      conditions: string[]
-      conditionIds: string[]
-      extraConditionIds: string[]
-    } => {
-      const simplified = simplifyGuardDisjuncts(disjuncts)
-      if (simplified.length === 0 || simplified.some((d) => d.length === 0)) {
-        return { conditions: [], conditionIds: [], extraConditionIds: [] }
-      }
-      if (simplified.length === 1) {
-        const res = compileGuardList(simplified[0])
-        return { ...res, extraConditionIds: [] }
-      }
-      const renderedDisjuncts: string[] = []
-      const allCondIds: string[] = []
-      for (const conj of simplified) {
-        const parts: string[] = []
-        for (const entry of conj) {
-          const node = graph.nodes[entry.nodeId]
-          if (!node) continue
-          if (!allCondIds.includes(entry.nodeId)) allCondIds.push(entry.nodeId)
-          const inner = compileBoolNodeInner(
-            entry.nodeId,
-            ctx,
-            conj.length > 1 ? 'and' : 'or',
-            new Set(),
-            entry.negated,
-          )
-          if (inner !== '') parts.push(inner)
-        }
-        if (parts.length === 1) {
-          renderedDisjuncts.push(parts[0])
-        } else if (parts.length > 1) {
-          renderedDisjuncts.push(`(${parts.join(' &amp;&amp; ')})`)
-        }
-      }
-      if (renderedDisjuncts.length === 0) {
-        return {
-          conditions: [],
-          conditionIds: [],
-          extraConditionIds: allCondIds,
-        }
-      }
-      return {
-        conditions: [wrapCodeXml(renderedDisjuncts.join(' || '))],
-        conditionIds: allCondIds.length > 0 ? [allCondIds[0]] : [],
-        extraConditionIds: allCondIds.slice(1),
-      }
-    }
-
-    for (let i = 0; i < buckets.length; i += 1) {
-      if (consumed.has(i)) continue
-      const bucket = buckets[i]
-      const expA =
-        bucket.guardDisjuncts.length === 1 ? bucket.guardDisjuncts[0] : []
-
-      // Pass 3: Merge complementary `Match` / `Not match` Set branches targeting the exact
-      // same value(s) into ONE rule `if (cond) { a } else { b }` so Rust `FR-AUTO-198`
-      // accepts 2-branch Condition assignments to the same target cleanly!
-      let mergedPartner: {
-        partnerIdx: number
-        pivotId: string
-        sharedGuards: GuardInputRef[]
-        posMap: Map<string, { node: SetNode; target: RuleTarget }>
-        negMap: Map<string, { node: SetNode; target: RuleTarget }>
-      } | null = null
-
-      const setMapA =
-        bucket.guardDisjuncts.length === 1 && expA.length > 0
-          ? collectBucketSetTargets(bucket, graph, values)
-          : null
-      if (setMapA) {
-        const trigSigA = bucket.triggerIds.join(',')
-        const keysA = new Set(expA.map(guardRefKey))
-        for (let j = i + 1; j < buckets.length; j += 1) {
-          if (consumed.has(j)) continue
-          const other = buckets[j]
-          if (other.triggerIds.join(',') !== trigSigA) continue
-          if (other.guardDisjuncts.length !== 1) continue
-          const expB = other.guardDisjuncts[0]
-          if (expB.length !== expA.length) continue
-          const keysB = new Set(expB.map(guardRefKey))
-          const onlyA = expA.filter((g) => !keysB.has(guardRefKey(g)))
-          const onlyB = expB.filter((g) => !keysA.has(guardRefKey(g)))
-          if (
-            onlyA.length !== 1 ||
-            onlyB.length !== 1 ||
-            onlyA[0].nodeId !== onlyB[0].nodeId ||
-            onlyA[0].negated === onlyB[0].negated
-          ) {
-            continue
-          }
-          const setMapB = collectBucketSetTargets(other, graph, values)
-          if (!setMapB || setMapB.size !== setMapA.size) continue
-          let sameTargets = true
-          for (const k of setMapA.keys()) {
-            if (!setMapB.has(k)) {
-              sameTargets = false
-              break
-            }
-          }
-          if (!sameTargets) continue
-          const pivotId = onlyA[0].nodeId
-          const sharedGuards = expA.filter((g) => g.nodeId !== pivotId)
-          mergedPartner = {
-            partnerIdx: j,
-            pivotId,
-            sharedGuards,
-            posMap: !onlyA[0].negated ? setMapA : setMapB,
-            negMap: !onlyA[0].negated ? setMapB : setMapA,
-          }
-          break
-        }
-      }
-
-      const allEvents: TriggerEvent[] = []
-      for (const tid of bucket.triggerIds) {
-        const tn = graph.nodes[tid]
-        if (tn?.kind === 'trigger') {
-          allEvents.push(...tn.events)
-        }
-      }
-      const on = compileHeaderToXml(allEvents)
-
-      if (mergedPartner) {
-        consumed.add(i)
-        consumed.add(mergedPartner.partnerIdx)
-        const { conditions, conditionIds } = compileGuardList(
-          mergedPartner.sharedGuards,
-        )
-        const pivotInner = compileBoolNodeInner(
-          mergedPartner.pivotId,
-          ctx,
-          null,
-          new Set(),
-          false,
-        )
-        const actions: RuleActionDraft[] = []
-        const actionIds: string[] = []
-        const extraActiveIds: string[] = [mergedPartner.pivotId]
-        for (const [key, posEntry] of mergedPartner.posMap.entries()) {
-          const negEntry = mergedPartner.negMap.get(key)
-          if (!negEntry) continue
-          const posSlot = effectivePortSlot(
-            graph,
-            posEntry.node.id,
-            'value',
-            posEntry.node.value,
-          )
-          const negSlot = effectivePortSlot(
-            graph,
-            negEntry.node.id,
-            'value',
-            negEntry.node.value,
-          )
-          const posInner = compileSlotInner(posSlot, ctx)
-          const negInner = compileSlotInner(negSlot, ctx)
-          const mergedVal =
-            pivotInner && posInner && negInner
-              ? wrapCodeXml(
-                  `if (${pivotInner}) { ${posInner} } else { ${negInner} }`,
-                )
-              : ''
-          actions.push({
-            kind: 'set',
-            target: posEntry.target,
-            value: mergedVal,
-          })
-          actionIds.push(posEntry.node.id)
-          extraActiveIds.push(negEntry.node.id)
-        }
-        rules.push({ on, if: conditions, actions })
-        ruleNodeMap.push({
-          triggerIds: bucket.triggerIds,
-          conditionIds,
-          actionIds,
-          extraActiveIds,
-        })
-        continue
-      }
-
-      const { conditions, conditionIds, extraConditionIds } =
-        compileGuardDisjuncts(bucket.guardDisjuncts)
-      const actions: RuleActionDraft[] = []
-      const actionIds: string[] = []
-      for (const aid of bucket.actionIds) {
-        const node = graph.nodes[aid]
-        if (!node) continue
-        const compiled = compileActionNode(node, graph, values, catalog)
-        if (compiled) {
-          actions.push(compiled)
-          actionIds.push(aid)
-        }
-      }
-
-      rules.push({ on, if: conditions, actions })
-      ruleNodeMap.push({
-        triggerIds: bucket.triggerIds,
-        conditionIds,
-        actionIds,
-        ...(extraConditionIds.length > 0
-          ? { extraActiveIds: extraConditionIds }
-          : {}),
-      })
-    }
+    const dag = compileRulesModeDag(graph, ctx)
+    rules = dag.rules
+    functions = dag.functions
+    ruleNodeMap = dag.ruleNodeMap
+    functionNodeMap = dag.functionNodeMap
   }
 
   const flow = serializeFlowGraph(graph)
@@ -1775,9 +1978,11 @@ export function compileFlowWithMap(
       name: graph.name,
       enabled: graph.enabled,
       rules,
+      ...(functions.length > 0 ? { functions } : {}),
       ...(flow ? { flow } : {}),
     },
     ruleNodeMap,
+    functionNodeMap,
   }
 }
 

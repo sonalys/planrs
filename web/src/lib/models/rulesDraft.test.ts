@@ -114,4 +114,52 @@ describe('rulesDraft (DR-0074 package P3)', () => {
       { kind: 'for_each', list: '', item: 't', actions: [] },
     ])
   })
+
+  // FR-AUTO-240, FR-AUTO-241: round-trip structured `if`/`else`, `invoke`, and `functions[]`
+  // plus `withTargetsOnly` / `untargeted` filtering across nested branches and helper functions.
+  it('stores, reads back, and filters targets inside structured if/else actions and helper functions', () => {
+    const cond = `<expression v="1"><value doc="${DOC}" property="${STATUS}"/> == &quot;Open&quot;</expression>`
+    const draft = newRulesDraft('dag')
+    draft.name = 'DAG helpers'
+    draft.functions = [
+      {
+        name: 'branch_ok',
+        actions: [
+          { kind: 'set', target: { doc: DOC, property: STATUS }, value },
+        ],
+      },
+      {
+        name: 'branch_missing',
+        actions: [{ kind: 'set', target: null, value }],
+      },
+    ]
+    draft.rules = [
+      {
+        on: header,
+        if: [],
+        actions: [
+          {
+            kind: 'if',
+            condition: cond,
+            actions: [{ kind: 'invoke', function: 'branch_ok' }],
+            elseActions: [{ kind: 'invoke', function: 'branch_missing' }],
+          },
+        ],
+      },
+    ]
+
+    const stored = automationFromRulesDraft(draft)
+    expect(rulesDraftFromAutomation('dag', stored)).toEqual(draft)
+    expect(untargeted(draft)).toEqual([{ rule: 0, index: 0 }])
+
+    const filtered = withTargetsOnly(draft)
+    expect(filtered.functions?.map((f) => f.name)).toEqual(['branch_ok'])
+    expect(filtered.rules[0]?.actions).toEqual([
+      {
+        kind: 'if',
+        condition: cond,
+        actions: [{ kind: 'invoke', function: 'branch_ok' }],
+      },
+    ])
+  })
 })

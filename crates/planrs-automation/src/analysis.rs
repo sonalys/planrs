@@ -27,7 +27,7 @@ const STRUCTURAL_PROPERTIES: [&str; 4] = ["content_type", "folder", "parent", "s
 
 /// Words a handle may not be named: Rhai's keywords and the names every
 /// expression already has.
-const RESERVED_NAMES: [&str; 35] = [
+pub(crate) const RESERVED_NAMES: [&str; 35] = [
     "time", "old", "true", "false", "let", "const", "if", "else", "switch", "do", "while", "loop",
     "until", "for", "in", "continue", "break", "return", "throw", "try", "catch", "fn", "private",
     "import", "export", "as", "global", "this", "Fn", "call", "curry", "eval", "now", "today",
@@ -75,6 +75,10 @@ pub struct Problem {
     /// decision 5); none for one stored with WHEN, IF, and THEN.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule: Option<usize>,
+    /// The helper function it is in, when stored with functions (DR-0078,
+    /// `FR-AUTO-241`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
     /// Where in the part's document a run's failure comes from, in its
     /// positions (DR-0074 decision 9, `FR-AUTO-174`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,6 +91,7 @@ impl Problem {
             part,
             message: message.into(),
             rule: None,
+            function: None,
             positions: None,
         }
     }
@@ -98,15 +103,43 @@ impl Problem {
             ..Self::new(part, message)
         }
     }
+
+    /// A problem of `part` of the helper function named `function` (DR-0078).
+    pub(crate) fn in_function(
+        function: impl Into<String>,
+        part: Part,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            function: Some(function.into()),
+            ..Self::new(part, message)
+        }
+    }
 }
 
-fn is_identifier(name: &str) -> bool {
+pub(crate) fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
         .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
         && name.len() <= 64
+}
+
+fn rule_actions_hold_nul(actions: &[crate::model::RuleAction]) -> bool {
+    actions.iter().any(|action| match action {
+        crate::model::RuleAction::Set { .. } | crate::model::RuleAction::Append { .. } => false,
+        crate::model::RuleAction::ForEach { item, then, .. } => {
+            item.contains('\0') || rule_actions_hold_nul(then)
+        }
+        crate::model::RuleAction::Call { name, .. } => {
+            name.as_deref().is_some_and(|text| text.contains('\0'))
+        }
+        crate::model::RuleAction::If {
+            then, else_then, ..
+        } => rule_actions_hold_nul(then) || rule_actions_hold_nul(else_then),
+        crate::model::RuleAction::Invoke { function } => function.contains('\0'),
+    })
 }
 
 /// Whether any text of `automation` holds a NUL character.
@@ -147,6 +180,14 @@ fn holds_nul(automation: &Automation) -> bool {
             .then
             .iter()
             .any(|action| action.texts().into_iter().any(nul))
+        || automation
+            .rules
+            .iter()
+            .any(|rule| rule_actions_hold_nul(&rule.then))
+        || automation
+            .functions
+            .iter()
+            .any(|func| nul(&func.name) || rule_actions_hold_nul(&func.then))
 }
 
 /// The list variable a For each goes through (DR-0065): its name and its
@@ -594,7 +635,7 @@ pub(crate) fn analyze_in(
             format!("a name holds at most {MAX_NAME_BYTES} bytes"),
         ));
     }
-    let rules = !automation.rules.is_empty();
+    let rules = !automation.rules.is_empty() || !automation.functions.is_empty();
     for (count, limit, what) in [
         (
             automation.context.len() + automation.other_page_values.len(),

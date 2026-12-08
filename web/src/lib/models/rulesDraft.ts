@@ -13,6 +13,9 @@ const EMPTY_EXPRESSION = '<expression v="1"/>'
 /** How many rules an automation holds at most (FR-AUTO-151's limit). */
 export const MAX_RULES = 16
 
+/** How many helper functions an automation holds at most (FR-AUTO-241's limit). */
+export const MAX_FUNCTIONS = 16
+
 /** How many events one rule's header holds at most (FR-AUTO-152's limit). */
 export const MAX_EVENTS = 8
 
@@ -82,11 +85,28 @@ export type RuleTarget =
   | { item: { field: string } }
   | { item: { column: string } }
 
-/** One action of a rule: a write, a For each holding actions of its own, or a plugin Call (DR-0073). */
+/**
+ * One action of a rule or helper function: a write, a For each holding actions
+ * of its own, a plugin Call (DR-0073), a conditional branch (`if`/`else`,
+ * DR-0078), or a non-recursive helper function call (`invoke`, DR-0078).
+ */
 export type RuleActionDraft =
   | { kind: 'set' | 'append'; target: RuleTarget | null; value: string }
   | { kind: 'for_each'; list: string; item: string; actions: RuleActionDraft[] }
   | { kind: 'call'; value: string; as: string }
+  | {
+      kind: 'if'
+      condition: string
+      actions: RuleActionDraft[]
+      elseActions?: RuleActionDraft[]
+    }
+  | { kind: 'invoke'; function: string }
+
+/** One named acyclic helper function in a shape-2 automation (DR-0078, FR-AUTO-241). */
+export interface RuleFunctionDraft {
+  name: string
+  actions: RuleActionDraft[]
+}
 
 /** One rule: when its header names a change or a time, if every condition holds, its actions run. */
 export interface RuleDraft {
@@ -103,6 +123,8 @@ export interface RulesDraft {
   name: string
   enabled: boolean
   rules: RuleDraft[]
+  /** Optional named acyclic helper functions shared across branches (DR-0078, FR-AUTO-241). */
+  functions?: RuleFunctionDraft[]
   /** Optional persisted visual flow canvas node positions (`FR-AUTO-043`, DR-0076). */
   ui?: FlowUi
   /** Optional persisted Graph-First visual flow document (`FR-AUTO-237`, DR-0077). */
@@ -120,6 +142,8 @@ export function newRulesDraft(id: string): RulesDraft {
 export function newAction(kind: RuleActionDraft['kind']): RuleActionDraft {
   if (kind === 'for_each') return { kind, list: '', item: 'item', actions: [] }
   if (kind === 'call') return { kind, value: '', as: '' }
+  if (kind === 'if') return { kind, condition: '', actions: [] }
+  if (kind === 'invoke') return { kind, function: '' }
   return { kind, target: null, value: '' }
 }
 
@@ -183,6 +207,21 @@ function actionOf(stored: unknown): RuleActionDraft | null {
       kind: 'call',
       value: fieldXml(stored.value),
       as: typeof stored.as === 'string' ? stored.as : '',
+    }
+  }
+  if (stored.kind === 'if') {
+    const elseActions = actionsOf(stored.else)
+    return {
+      kind: 'if',
+      condition: fieldXml(stored.condition),
+      actions: actionsOf(stored.then),
+      ...(elseActions.length > 0 ? { elseActions } : {}),
+    }
+  }
+  if (stored.kind === 'invoke' && typeof stored.function === 'string') {
+    return {
+      kind: 'invoke',
+      function: stored.function,
     }
   }
   return null
@@ -353,6 +392,19 @@ export function rulesDraftFromAutomation(
   automation: Automation,
 ): RulesDraft {
   const rules = Array.isArray(automation.rules) ? automation.rules : []
+  const rawFunctions = Array.isArray(automation.functions)
+    ? automation.functions
+    : []
+  const functions: RuleFunctionDraft[] = rawFunctions
+    .filter(isRecord)
+    .filter(
+      (fn): fn is Record<string, unknown> & { name: string } =>
+        typeof fn.name === 'string',
+    )
+    .map((fn) => ({
+      name: fn.name,
+      actions: actionsOf(fn.then),
+    }))
   const ui = sanitizeFlowUi((automation as { ui?: unknown }).ui)
   const flow = sanitizeFlowGraph((automation as { flow?: unknown }).flow)
   return {
@@ -364,6 +416,7 @@ export function rulesDraftFromAutomation(
       if: Array.isArray(rule.if) ? rule.if.map(fieldXml) : [],
       actions: actionsOf(rule.then),
     })),
+    ...(functions.length > 0 ? { functions } : {}),
     ...(ui ? { ui } : {}),
     ...(flow ? { flow } : {}),
   }
@@ -387,6 +440,25 @@ function storedAction(action: RuleActionDraft): Record<string, unknown> {
       ...(as === '' ? {} : { as }),
     }
   }
+  if (action.kind === 'if') {
+    const elseStored =
+      action.elseActions && action.elseActions.length > 0
+        ? action.elseActions.map(storedAction)
+        : undefined
+    return {
+      kind: 'if',
+      condition: storedXml(action.condition),
+      // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0078); a stored action is no thenable.
+      then: action.actions.map(storedAction),
+      ...(elseStored ? { else: elseStored } : {}),
+    }
+  }
+  if (action.kind === 'invoke') {
+    return {
+      kind: 'invoke',
+      function: action.function,
+    }
+  }
   return {
     kind: action.kind,
     target: storedTarget(action.target),
@@ -395,15 +467,23 @@ function storedAction(action: RuleActionDraft): Record<string, unknown> {
 }
 
 /**
- * The draft as it is stored (DR-0074 decision 8, DR-0076): only shape 2's own
- * keys (`name`, `enabled`, `rules`, optional `ui`), as the core refuses any
- * other. A rule with no header is stored with none; an empty condition is left
- * out. A target not yet picked is stored as `null`, which the core refuses
- * with why, by rule.
+ * The draft as it is stored (DR-0074 decision 8, DR-0076, DR-0078): only shape
+ * 2's own keys (`name`, `enabled`, `rules`, optional `functions`, `ui`, `flow`),
+ * as the core refuses any other. A rule with no header is stored with none; an
+ * empty condition is left out. A target not yet picked is stored as `null`,
+ * which the core refuses with why, by rule.
  */
 export function automationFromRulesDraft(draft: RulesDraft): Automation {
   const ui = sanitizeFlowUi(draft.ui)
   const flow = sanitizeFlowGraph(draft.flow)
+  const functions =
+    draft.functions && draft.functions.length > 0
+      ? draft.functions.map((fn) => ({
+          name: fn.name,
+          // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0078); a stored function is no thenable.
+          then: fn.actions.map(storedAction),
+        }))
+      : undefined
   const stored = {
     name: draft.name,
     enabled: draft.enabled,
@@ -413,6 +493,7 @@ export function automationFromRulesDraft(draft: RulesDraft): Automation {
       // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0071); a stored rule is no thenable.
       then: rule.actions.map(storedAction),
     })),
+    ...(functions ? { functions } : {}),
     ...(ui ? { ui } : {}),
     ...(flow ? { flow } : {}),
   }
@@ -420,11 +501,34 @@ export function automationFromRulesDraft(draft: RulesDraft): Automation {
   return stored as unknown as Automation
 }
 
-function targeted(actions: readonly RuleActionDraft[]): RuleActionDraft[] {
+function targeted(
+  actions: readonly RuleActionDraft[],
+  keptFunctions?: ReadonlySet<string>,
+): RuleActionDraft[] {
   return actions.flatMap((action): RuleActionDraft[] => {
     if (action.kind === 'for_each')
-      return [{ ...action, actions: targeted(action.actions) }]
+      return [{ ...action, actions: targeted(action.actions, keptFunctions) }]
     if (action.kind === 'call') return [action]
+    if (action.kind === 'invoke') {
+      return !keptFunctions || keptFunctions.has(action.function)
+        ? [action]
+        : []
+    }
+    if (action.kind === 'if') {
+      const nextThen = targeted(action.actions, keptFunctions)
+      const nextElse = action.elseActions
+        ? targeted(action.elseActions, keptFunctions)
+        : []
+      if (nextThen.length === 0 && nextElse.length === 0) return []
+      return [
+        {
+          kind: 'if',
+          condition: action.condition,
+          actions: nextThen,
+          ...(nextElse.length > 0 ? { elseActions: nextElse } : {}),
+        },
+      ]
+    }
     return action.target ? [action] : []
   })
 }
@@ -436,12 +540,32 @@ function targeted(actions: readonly RuleActionDraft[]): RuleActionDraft[] {
  * where the left-out ones are).
  */
 export function withTargetsOnly(draft: RulesDraft): RulesDraft {
+  let functions = draft.functions ? [...draft.functions] : []
+  const kept = new Set(functions.map((f) => f.name))
+  // Iterate to fixpoint so dropping a function whose writes were all untargeted
+  // also drops calls to it and any caller that consequently becomes empty.
+  let changed = true
+  while (changed && functions.length > 0) {
+    changed = false
+    const nextFns: RuleFunctionDraft[] = []
+    for (const fn of functions) {
+      const nextActions = targeted(fn.actions, kept)
+      if (nextActions.length === 0) {
+        kept.delete(fn.name)
+        changed = true
+      } else {
+        nextFns.push({ ...fn, actions: nextActions })
+      }
+    }
+    functions = nextFns
+  }
   return {
     ...draft,
     rules: draft.rules.map((rule) => ({
       ...rule,
-      actions: targeted(rule.actions),
+      actions: targeted(rule.actions, kept),
     })),
+    ...(functions.length > 0 ? { functions } : { functions: undefined }),
   }
 }
 
@@ -449,9 +573,30 @@ export function withTargetsOnly(draft: RulesDraft): RulesDraft {
 export function untargeted(
   draft: RulesDraft,
 ): Array<{ rule: number; index: number }> {
-  const missing = (action: RuleActionDraft): boolean => {
-    if (action.kind === 'for_each') return action.actions.some(missing)
+  const fnByName = new Map(
+    (draft.functions ?? []).map((fn) => [fn.name, fn] as const),
+  )
+  const missing = (
+    action: RuleActionDraft,
+    visitedFns: ReadonlySet<string> = new Set(),
+  ): boolean => {
+    if (action.kind === 'for_each')
+      return action.actions.some((a) => missing(a, visitedFns))
     if (action.kind === 'call') return false
+    if (action.kind === 'if') {
+      return (
+        action.actions.some((a) => missing(a, visitedFns)) ||
+        (action.elseActions?.some((a) => missing(a, visitedFns)) ?? false)
+      )
+    }
+    if (action.kind === 'invoke') {
+      if (visitedFns.has(action.function)) return false
+      const fn = fnByName.get(action.function)
+      if (!fn) return false
+      const next = new Set(visitedFns)
+      next.add(action.function)
+      return fn.actions.some((a) => missing(a, next))
+    }
     return action.target === null
   }
   return draft.rules.flatMap((rule, ruleIndex) =>

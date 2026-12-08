@@ -3,13 +3,13 @@
 //! automation and what it writes. It is a view of the stored automation; the
 //! stored automation, not the listing, is what runs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use planrs_richtext::expression::{Expression, ItemField, ItemNode, Part, Piece, ValueNode};
 
 use crate::dsl::document::{column_name, value_name};
-use crate::model::{Action, Automation, Rule, RuleAction, Target, Trigger};
+use crate::model::{Action, Automation, Rule, RuleAction, RuleFunction, Target, Trigger};
 
 /// A value's or a column's current name, `#` before it.
 fn chip(name: &str, labels: &BTreeMap<String, String>) -> String {
@@ -111,6 +111,100 @@ fn write_rule_body(out: &mut String, indent: &str, rule: &Rule, labels: &BTreeMa
     }
 }
 
+/// Writes an `if` / `else if` / `else` chain at `indent`.
+fn write_if_action(
+    out: &mut String,
+    (indent, prefix): (&str, &str),
+    (condition, then, else_then): (&Expression, &[RuleAction], &[RuleAction]),
+    item: &str,
+    labels: &BTreeMap<String, String>,
+) {
+    let _ = writeln!(
+        out,
+        "{indent}{prefix} {} {{",
+        document_text(condition, item, labels)
+    );
+    let inner = format!("{indent}  ");
+    for action in then {
+        write_rule_action(out, &inner, action, item, labels);
+    }
+    match else_then {
+        [] => {
+            let _ = writeln!(out, "{indent}}}");
+        }
+        [
+            RuleAction::If {
+                condition: next_cond,
+                then: next_then,
+                else_then: next_else,
+            },
+        ] => {
+            write_if_action(
+                out,
+                (indent, "} else if"),
+                (next_cond, next_then, next_else),
+                item,
+                labels,
+            );
+        }
+        _ => {
+            let _ = writeln!(out, "{indent}}} else {{");
+            for action in else_then {
+                write_rule_action(out, &inner, action, item, labels);
+            }
+            let _ = writeln!(out, "{indent}}}");
+        }
+    }
+}
+
+/// Orders helper functions callee-first for readable top-down Rhai listings
+/// (DR-0078, `FR-AUTO-243`); cycles fall back cleanly to declaration order.
+fn ordered_functions(functions: &[RuleFunction]) -> Vec<&RuleFunction> {
+    fn collect_calls<'a>(actions: &'a [RuleAction], out: &mut Vec<&'a str>) {
+        for action in actions {
+            match action {
+                RuleAction::Invoke { function } => out.push(function.as_str()),
+                RuleAction::ForEach { then, .. } => collect_calls(then, out),
+                RuleAction::If {
+                    then, else_then, ..
+                } => {
+                    collect_calls(then, out);
+                    collect_calls(else_then, out);
+                }
+                RuleAction::Set { .. } | RuleAction::Append { .. } | RuleAction::Call { .. } => {}
+            }
+        }
+    }
+    fn visit<'a>(
+        name: &'a str,
+        by_name: &BTreeMap<&'a str, &'a RuleFunction>,
+        visited: &mut BTreeSet<&'a str>,
+        out: &mut Vec<&'a RuleFunction>,
+    ) {
+        if !visited.insert(name) {
+            return;
+        }
+        if let Some(func) = by_name.get(name) {
+            let mut calls = Vec::new();
+            collect_calls(&func.then, &mut calls);
+            for callee in calls {
+                visit(callee, by_name, visited, out);
+            }
+            out.push(func);
+        }
+    }
+    let mut by_name: BTreeMap<&str, &RuleFunction> = BTreeMap::new();
+    for func in functions {
+        by_name.entry(func.name.as_str()).or_insert(func);
+    }
+    let mut visited = BTreeSet::new();
+    let mut out = Vec::with_capacity(functions.len());
+    for func in functions {
+        visit(func.name.as_str(), &by_name, &mut visited, &mut out);
+    }
+    out
+}
+
 /// One action of a rule, at `indent`, in the For each whose item is
 /// `item` (empty outside one).
 fn write_rule_action(
@@ -170,6 +264,21 @@ fn write_rule_action(
             ),
             None => writeln!(out, "{indent}{};", document_text(value, item, labels)),
         },
+        RuleAction::If {
+            condition,
+            then,
+            else_then,
+        } => {
+            write_if_action(
+                out,
+                (indent, "if"),
+                (condition, then, else_then),
+                item,
+                labels,
+            );
+            Ok(())
+        }
+        RuleAction::Invoke { function } => writeln!(out, "{indent}{}();", function.trim()),
     };
 }
 
@@ -193,7 +302,18 @@ pub fn listing_with(automation: &Automation, labels: &BTreeMap<String, String>) 
     if !automation.enabled {
         out.push_str("// disabled: never runs\n");
     }
-    if !automation.rules.is_empty() {
+    if !automation.rules.is_empty() || !automation.functions.is_empty() {
+        let ordered = ordered_functions(&automation.functions);
+        for func in &ordered {
+            let _ = writeln!(out, "fn {}() {{", func.name.trim());
+            for action in &func.then {
+                write_rule_action(&mut out, "  ", action, "", labels);
+            }
+            out.push_str("}\n");
+        }
+        if !ordered.is_empty() && !automation.rules.is_empty() {
+            out.push('\n');
+        }
         let mut groups: Vec<(Option<String>, Vec<&Rule>)> = Vec::new();
         for rule in &automation.rules {
             let header = rule.on.as_ref().map(|on| document_text(on, "", labels));

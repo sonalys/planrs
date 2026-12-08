@@ -24,6 +24,7 @@ import {
   type AddableNodeKind,
   aggregateOpSpec,
   aggregateOpsForType,
+  type CompiledFunctionNodeMap,
   type CompiledRuleNodeMap,
   type ConditionGroup,
   type ConditionOperator,
@@ -4743,7 +4744,7 @@ export function graphProblems(
     })
   }
 
-  // Per-rule checks (events limit, FR-AUTO-133, FR-AUTO-198)
+  // Per-rule checks (events limit, FR-AUTO-133, FR-AUTO-198 & FR-AUTO-242)
   type RuleWrite = {
     ruleIndex: number
     actionIndex: number
@@ -4751,6 +4752,7 @@ export function graphProblems(
     kind: 'set' | 'append'
     key: string
     target: RuleTarget
+    originFn?: string
   }
   const writesByRule: RuleWrite[][] = []
 
@@ -4776,55 +4778,67 @@ export function graphProblems(
       }
     }
 
+    const seenCallNodes = new Set<string>()
+    const callSites =
+      entry.callSites ??
+      entry.actionIds.flatMap((aid, actIdx) => {
+        const an = graph.nodes[aid]
+        if (an?.kind === 'call') return [{ nodeId: an.id, actionIndex: actIdx }]
+        if (an?.kind === 'for_each') {
+          return an.bodyNodeIds
+            .filter((bid) => graph.nodes[bid]?.kind === 'call')
+            .map((bid) => ({ nodeId: bid, actionIndex: actIdx }))
+        }
+        return []
+      })
+    for (const site of callSites) {
+      if (!hasValueTrigger || seenCallNodes.has(site.nodeId)) continue
+      seenCallNodes.add(site.nodeId)
+      problems.push({
+        part: 'action',
+        index: site.actionIndex,
+        rule: ruleIndex,
+        nodeId: site.nodeId,
+        live: true,
+        incomplete: false,
+        message: 'Plugin calls can only run on scheduled triggers',
+      })
+    }
+
     const ruleWrites: RuleWrite[] = []
-    entry.actionIds.forEach((aid, actIdx) => {
-      const an = graph.nodes[aid]
-      if (!an) return
-      if (an.kind === 'call' && hasValueTrigger) {
-        problems.push({
-          part: 'action',
-          index: actIdx,
-          rule: ruleIndex,
+    const writeSites =
+      entry.writeSites ??
+      entry.actionIds.map((aid, actIdx) => ({
+        nodeId: aid,
+        actionIndex: actIdx,
+      }))
+    for (const site of writeSites) {
+      const an = graph.nodes[site.nodeId]
+      if (!an || (an.kind !== 'set' && an.kind !== 'append')) continue
+      const target = effectiveActionTarget(graph, an, values)
+      const key = targetCollisionKey(target)
+      if (key && target) {
+        const originFn =
+          'originFn' in site && typeof site.originFn === 'string'
+            ? site.originFn
+            : undefined
+        ruleWrites.push({
+          ruleIndex,
+          actionIndex: site.actionIndex,
           nodeId: an.id,
-          live: true,
-          incomplete: false,
-          message: 'Plugin calls can only run on scheduled triggers',
+          kind: an.kind,
+          key,
+          target,
+          ...(originFn ? { originFn } : {}),
         })
       }
-      if (an.kind === 'set' || an.kind === 'append') {
-        const target = effectiveActionTarget(graph, an, values)
-        const key = targetCollisionKey(target)
-        if (key && target) {
-          ruleWrites.push({
-            ruleIndex,
-            actionIndex: actIdx,
-            nodeId: an.id,
-            kind: an.kind,
-            key,
-            target,
-          })
-        }
-      } else if (an.kind === 'for_each') {
-        for (const bid of an.bodyNodeIds) {
-          const bn = graph.nodes[bid]
-          if (bn?.kind === 'call' && hasValueTrigger) {
-            problems.push({
-              part: 'action',
-              index: actIdx,
-              rule: ruleIndex,
-              nodeId: bn.id,
-              live: true,
-              incomplete: false,
-              message: 'Plugin calls can only run on scheduled triggers',
-            })
-          }
-        }
-      }
-    })
+    }
     writesByRule.push(ruleWrites)
   })
 
-  // FR-AUTO-198: two distinct rules cannot both write the same target when either is `set`
+  // FR-AUTO-198 & FR-AUTO-242: two distinct rules cannot both write the same target
+  // when either is `set`, unless both invoke the exact same shared helper function
+  // (which runs at most once per snapshot).
   const flaggedCollisionNodes = new Set<string>()
   for (let later = 1; later < writesByRule.length; later += 1) {
     for (let earlier = 0; earlier < later; earlier += 1) {
@@ -4832,7 +4846,9 @@ export function graphProblems(
         if (flaggedCollisionNodes.has(w.nodeId)) continue
         const clashes = writesByRule[earlier].some(
           (other) =>
-            (w.kind === 'set' || other.kind === 'set') && w.key === other.key,
+            !(w.originFn && w.originFn === other.originFn) &&
+            (w.kind === 'set' || other.kind === 'set') &&
+            w.key === other.key,
         )
         if (clashes) {
           flaggedCollisionNodes.add(w.nodeId)
@@ -5371,11 +5387,12 @@ export function visibleFlowProblems(
   return problems.filter((p) => !isIncompleteProblem(p))
 }
 
-/** Maps Rust `AutomationProblem[]` (by `nodeId`, or `rule`, `part`, `index` via `ruleMap`) to canvas `nodeId`s. */
+/** Maps Rust `AutomationProblem[]` (by `nodeId`, `function`, or `rule`, `part`, `index` via `ruleMap`) to canvas `nodeId`s. */
 export function mapProblemsToNodes(
   graph: FlowGraph,
   problems: readonly AutomationProblem[],
   ruleMap?: readonly CompiledRuleNodeMap[],
+  functionMap?: Readonly<Record<string, CompiledFunctionNodeMap>>,
 ): {
   byNode: Record<string, AutomationProblem[]>
   global: AutomationProblem[]
@@ -5388,15 +5405,34 @@ export function mapProblemsToNodes(
     else byNode[id] = [problem]
   }
 
-  const resolvedMap = ruleMap ?? compileFlowWithMap(graph).ruleNodeMap
+  let resolvedRuleMap = ruleMap
+  let resolvedFnMap = functionMap
+  if (!resolvedRuleMap || !resolvedFnMap) {
+    const compiled = compileFlowWithMap(graph)
+    resolvedRuleMap = resolvedRuleMap ?? compiled.ruleNodeMap
+    resolvedFnMap = resolvedFnMap ?? compiled.functionNodeMap
+  }
 
   for (const problem of problems) {
     if (problem.nodeId && graph.nodes[problem.nodeId]) {
       push(problem.nodeId, problem)
       continue
     }
+    if (problem.function) {
+      const fnEntry = resolvedFnMap[problem.function]
+      if (fnEntry) {
+        const targetId =
+          problem.part === 'action'
+            ? (fnEntry.actionIds[problem.index] ?? fnEntry.entryNodeId)
+            : fnEntry.entryNodeId
+        if (targetId && graph.nodes[targetId]) {
+          push(targetId, problem)
+          continue
+        }
+      }
+    }
     const entry =
-      problem.rule !== undefined ? resolvedMap[problem.rule] : undefined
+      problem.rule !== undefined ? resolvedRuleMap[problem.rule] : undefined
     if (!entry) {
       global.push(problem)
       continue
@@ -5592,6 +5628,7 @@ export function errorScopeForProblem(
   ruleMap: readonly CompiledRuleNodeMap[],
   values: ExpressionValues,
   catalog?: PluginCatalog | null,
+  functionMap?: Readonly<Record<string, CompiledFunctionNodeMap>>,
 ): ErrorScope {
   const nodeIds = new Set<string>()
   const edgeIds = new Set<string>()
@@ -5600,6 +5637,12 @@ export function errorScopeForProblem(
   let primaryId: string | undefined
   if (problem.nodeId && graph.nodes[problem.nodeId]) {
     primaryId = problem.nodeId
+  } else if (problem.function && functionMap?.[problem.function]) {
+    const fnEntry = functionMap[problem.function]
+    primaryId =
+      problem.part === 'action'
+        ? (fnEntry.actionIds[problem.index] ?? fnEntry.entryNodeId)
+        : fnEntry.entryNodeId
   } else if (entry) {
     const fallbackRoot = entry.triggerIds[0]
     if (problem.part === 'header' || problem.part === 'definition') {
@@ -5848,6 +5891,7 @@ export function errorHighlightsForGraph(
   ruleMap: readonly CompiledRuleNodeMap[],
   values: ExpressionValues,
   catalog?: PluginCatalog | null,
+  functionMap?: Readonly<Record<string, CompiledFunctionNodeMap>>,
 ): {
   nodeIds: ReadonlySet<string>
   edgeIds: ReadonlySet<string>
@@ -5858,7 +5902,14 @@ export function errorHighlightsForGraph(
   const byProblem: ErrorScope[] = []
 
   for (const problem of problems) {
-    const scope = errorScopeForProblem(graph, problem, ruleMap, values, catalog)
+    const scope = errorScopeForProblem(
+      graph,
+      problem,
+      ruleMap,
+      values,
+      catalog,
+      functionMap,
+    )
     byProblem.push(scope)
     for (const id of scope.nodeIds) nodeIds.add(id)
     for (const id of scope.edgeIds) edgeIds.add(id)
