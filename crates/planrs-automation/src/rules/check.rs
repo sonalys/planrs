@@ -1,0 +1,1144 @@
+//! Static checking for automations stored with rules (`DR-0071`, `DR-0074`,
+//! `DR-0078`): rule headers, helper function DAG and cycle/depth checks,
+//! transitive scopes, formula constraints, and cross-rule write conflicts.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use planrs_richtext::expression::{Expression, ItemField, ValueNode};
+
+use crate::analysis::{
+    Analysis, Problem, RESERVED_NAMES, answer_name_problem, block_append, expected_value,
+    is_identifier,
+};
+use crate::dsl::document::{
+    check_rule_document_in, column_name, generate, is_item_name, value_name, values, within_limits,
+};
+use crate::dsl::header::{Event, HeaderContext, When, check_header};
+use crate::dsl::scope::{Rule as ScopeRule, origin_of};
+use crate::dsl::{Env, PluginUse, Plugins, Severity, Type};
+use crate::engine;
+use crate::model::{
+    Automation, ENTRY_FIELDS, Handle, Location, MAX_ACTION_DEPTH, MAX_EXPANDED_ACTIONS,
+    MAX_FUNCTIONS, Part, Rule, RuleAction, RuleFunction, Slot, Target, Trigger,
+};
+
+use super::{action_documents, documents, env_of, targets, trigger};
+
+/// The most rules an automation holds (`FR-AUTO-152`).
+pub const MAX_RULES: usize = 16;
+
+/// The most distinct schedules over an automation's headers until
+/// DR-0071's package T3 runs several (question 12, `FR-AUTO-152`).
+const MAX_SCHEDULES_UNTIL_T3: usize = 1;
+
+/// Who owns a checked action list: either a top-level rule or a named helper
+/// function (DR-0078).
+#[derive(Clone, Copy)]
+enum CheckOwner<'a> {
+    Rule(usize),
+    Function(&'a str),
+}
+
+impl CheckOwner<'_> {
+    fn problem(self, part: Part, message: impl Into<String>) -> Problem {
+        match self {
+            Self::Rule(rule) => Problem::in_rule(rule, part, message),
+            Self::Function(name) => Problem::in_function(name, part, message),
+        }
+    }
+
+    fn origin_fn(self) -> Option<String> {
+        match self {
+            Self::Rule(_) => None,
+            Self::Function(name) => Some(name.to_owned()),
+        }
+    }
+}
+
+/// Where a rule's checks report: the rule, and the plugin calls found.
+struct Checking<'a> {
+    automation: &'a Automation,
+    env: Env,
+    plugins: Plugins<'a>,
+    problems: Vec<Problem>,
+    calls: Vec<PluginUse>,
+}
+
+/// One write of a rule or helper function: where, whether it sets (rather than
+/// adds), whether its target resolved to a known property name (rather than an
+/// unloaded other-page placeholder id), the top-level action index, and the
+/// helper function that owns the write site when invoked via `Invoke`
+/// (`FR-AUTO-242`).
+#[derive(Clone)]
+struct Written {
+    action: usize,
+    location: Location,
+    sets: bool,
+    resolved: bool,
+    name: String,
+    origin_fn: Option<String>,
+}
+
+/// Whether `name` is a valid helper function identifier (`FR-AUTO-241`).
+fn is_valid_function_name(name: &str) -> bool {
+    is_identifier(name)
+        && !RESERVED_NAMES.contains(&name)
+        && !matches!(name, "on" | "null")
+        && !name.starts_with("__")
+        && engine::usable_name(name)
+}
+
+/// Collects every `Invoke` call in `actions`, tagging each with its top-level
+/// action index.
+fn action_invokes(actions: &[RuleAction], outer: Option<usize>, out: &mut Vec<(usize, String)>) {
+    for (index, action) in actions.iter().enumerate() {
+        let at = outer.unwrap_or(index);
+        match action {
+            RuleAction::Invoke { function } => out.push((at, function.clone())),
+            RuleAction::ForEach { then, .. } => action_invokes(then, Some(at), out),
+            RuleAction::If {
+                then, else_then, ..
+            } => {
+                action_invokes(then, Some(at), out);
+                action_invokes(else_then, Some(at), out);
+            }
+            RuleAction::Set { .. } | RuleAction::Append { .. } | RuleAction::Call { .. } => {}
+        }
+    }
+}
+
+/// Maximum syntactic nesting depth of `actions` (bounded by `MAX_ACTION_DEPTH`).
+fn max_action_depth(actions: &[RuleAction]) -> usize {
+    actions
+        .iter()
+        .map(|action| match action {
+            RuleAction::Set { .. }
+            | RuleAction::Append { .. }
+            | RuleAction::Call { .. }
+            | RuleAction::Invoke { .. } => 1,
+            RuleAction::ForEach { then, .. } => 1 + max_action_depth(then),
+            RuleAction::If {
+                then, else_then, ..
+            } => 1 + max_action_depth(then).max(max_action_depth(else_then)),
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Collects every helper function transitively reachable from `actions`.
+/// Terminates even on cyclic call graphs via `visited`.
+fn collect_reachable_functions<'a>(
+    actions: &[RuleAction],
+    fn_map: &BTreeMap<&'a str, &'a RuleFunction>,
+    visited: &mut BTreeSet<&'a str>,
+) {
+    let mut invokes = Vec::new();
+    action_invokes(actions, None, &mut invokes);
+    for (_, callee) in invokes {
+        if let Some((&key, func)) = fn_map.get_key_value(callee.as_str())
+            && visited.insert(key)
+        {
+            collect_reachable_functions(&func.then, fn_map, visited);
+        }
+    }
+}
+
+/// Derives each helper function's effective trigger scope as the intersection
+/// of all rules that transitively invoke it (`FR-AUTO-242`).
+pub(super) fn derive_function_scopes(
+    automation: &Automation,
+    rule_scopes: &[Option<ScopeRule>],
+) -> BTreeMap<String, ScopeRule> {
+    let mut fn_map: BTreeMap<&str, &RuleFunction> = BTreeMap::new();
+    for func in &automation.functions {
+        fn_map.entry(func.name.as_str()).or_insert(func);
+    }
+    let mut callers: BTreeMap<&str, Vec<&ScopeRule>> = BTreeMap::new();
+    for (index, rule) in automation.rules.iter().enumerate() {
+        let Some(Some(scope)) = rule_scopes.get(index) else {
+            continue;
+        };
+        let mut reachable = BTreeSet::new();
+        collect_reachable_functions(&rule.then, &fn_map, &mut reachable);
+        for name in reachable {
+            callers.entry(name).or_default().push(scope);
+        }
+    }
+    let mut out = BTreeMap::new();
+    for func in &automation.functions {
+        let scope = match callers.get(func.name.as_str()) {
+            None => ScopeRule::default(),
+            Some(list) if list.is_empty() => ScopeRule::default(),
+            Some(list) => {
+                let first_scope = list[0].scope.as_deref();
+                let shared_scope = first_scope
+                    .filter(|target| list.iter().all(|s| s.scope.as_deref() == Some(*target)))
+                    .map(str::to_owned);
+                ScopeRule {
+                    scope: shared_scope,
+                    schedule: list.iter().any(|s| s.schedule),
+                    zoned: list.iter().any(|s| s.zoned),
+                    item: None,
+                    formula: false,
+                }
+            }
+        };
+        out.insert(func.name.clone(), scope);
+    }
+    out
+}
+
+/// Computes static expanded action count and call-chain depth of `actions`
+/// against already-computed acyclic function costs (`FR-AUTO-241`).
+fn expanded_stats(
+    actions: &[RuleAction],
+    fn_stats: &BTreeMap<&str, (usize, usize)>,
+) -> (usize, usize) {
+    let mut total_cost: usize = 0;
+    let mut max_depth: usize = 0;
+    for action in actions {
+        let (cost, depth) = match action {
+            RuleAction::Set { .. } | RuleAction::Append { .. } | RuleAction::Call { .. } => (1, 1),
+            RuleAction::ForEach { then, .. } => {
+                let (c, d) = expanded_stats(then, fn_stats);
+                (1_usize.saturating_add(c), 1_usize.saturating_add(d))
+            }
+            RuleAction::If {
+                then, else_then, ..
+            } => {
+                let (c1, d1) = expanded_stats(then, fn_stats);
+                let (c2, d2) = expanded_stats(else_then, fn_stats);
+                (
+                    1_usize.saturating_add(c1).saturating_add(c2),
+                    1_usize.saturating_add(d1.max(d2)),
+                )
+            }
+            RuleAction::Invoke { function } => match fn_stats.get(function.as_str()) {
+                Some(&(fc, fd)) => (1_usize.saturating_add(fc), 1_usize.saturating_add(fd)),
+                None => (1, 1),
+            },
+        };
+        total_cost = total_cost.saturating_add(cost);
+        max_depth = max_depth.max(depth);
+    }
+    (total_cost, max_depth)
+}
+
+/// Collects every `ValueNode` referenced by `rule` and every helper function
+/// transitively invoked by `rule` (for `FR-AUTO-042` own-page schedule checks).
+fn rule_and_invoked_values(rule: &Rule, fn_map: &BTreeMap<&str, &RuleFunction>) -> Vec<ValueNode> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut push_all = |named: Vec<ValueNode>| {
+        for value in named {
+            if seen.insert(value_name(&value)) {
+                out.push(value);
+            }
+        }
+    };
+    let mut named: Vec<ValueNode> = documents(rule).into_iter().flat_map(values).collect();
+    targets(&rule.then, &mut named);
+    push_all(named);
+    let mut reachable = BTreeSet::new();
+    collect_reachable_functions(&rule.then, fn_map, &mut reachable);
+    for fn_name in reachable {
+        if let Some(func) = fn_map.get(fn_name) {
+            let mut docs = Vec::new();
+            action_documents(&func.then, &mut docs);
+            let mut fn_named: Vec<ValueNode> = docs.into_iter().flat_map(values).collect();
+            targets(&func.then, &mut fn_named);
+            push_all(fn_named);
+        }
+    }
+    out
+}
+
+impl Checking<'_> {
+    /// The errors of a document of `owner`'s `part`, read in `scope`,
+    /// in the For each whose item is `item`, giving `expected`; its plugin
+    /// calls noted.
+    fn document(
+        &mut self,
+        (owner, part): (CheckOwner<'_>, Part),
+        document: &Expression,
+        (scope, item, env): (&ScopeRule, Option<&str>, &Env),
+        expected: Option<&Type>,
+        call: bool,
+    ) {
+        let checked =
+            check_rule_document_in(document, item, env, expected, self.plugins, call, scope);
+        self.problems.extend(
+            checked
+                .diagnostics
+                .into_iter()
+                .filter(|diagnostic| diagnostic.severity == Severity::Error)
+                .map(|diagnostic| owner.problem(part, diagnostic.message)),
+        );
+        if within_limits(document).is_ok() {
+            let generated = generate(document, item);
+            if generated.problems_in(true).is_empty() {
+                let read = crate::dsl::read(&generated.rhai, env, expected, self.plugins, call);
+                self.calls.extend(read.calls);
+            }
+        }
+    }
+
+    /// The single value a target names, and whether it resolved to a known
+    /// handle (rather than an unloaded other-page property, `FR-AUTO-222`),
+    /// or why it names none.
+    fn target(&self, value: &ValueNode) -> Result<(String, Slot, bool), String> {
+        let name = value_name(value);
+        match self.automation.context.get(&name) {
+            None => match self.automation.other_page_values.get(&name) {
+                Some(location) => Ok((
+                    name,
+                    Slot {
+                        name: location.property.clone(),
+                        document: location.document.clone(),
+                        block: None,
+                        value_type: None,
+                        item_type: None,
+                        path: Vec::new(),
+                        typed: false,
+                    },
+                    false,
+                )),
+                None => Err(format!("writes {name}, a missing value")),
+            },
+            Some(Handle::Property { .. }) => self
+                .automation
+                .slot_at(&name)
+                .map(|slot| (name.clone(), slot, true))
+                .ok_or_else(|| format!("writes {name}, which holds no value")),
+            Some(_) => Err(format!(
+                "writes {name}, which holds several values: write one of its values"
+            )),
+        }
+    }
+
+    /// Checks the actions `then` of `owner` (rule or helper function), in
+    /// `scope`, in the For each over `list`'s items named `item` when given;
+    /// notes their writes.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "each kind of action and target, as analysis.rs checks shape 1's"
+    )]
+    fn actions(
+        &mut self,
+        owner: CheckOwner<'_>,
+        then: &[RuleAction],
+        (scope, each, outer_action, rule_env): (
+            &ScopeRule,
+            Option<(&str, &Handle)>,
+            Option<usize>,
+            &mut Env,
+        ),
+        (fn_map, fn_writes): (
+            &BTreeMap<&str, &RuleFunction>,
+            &BTreeMap<String, Vec<Written>>,
+        ),
+        written: &mut Vec<Written>,
+        depth: usize,
+    ) {
+        if depth > MAX_ACTION_DEPTH {
+            return;
+        }
+        let formula = scope.formula;
+        for (index, action) in then.iter().enumerate() {
+            let at = outer_action.unwrap_or(index);
+            let part = Part::Action(at);
+            let env = match each {
+                Some((item, list)) => {
+                    let mut env = rule_env.clone();
+                    if let Type::List { item: Some(ty) } = list.ty() {
+                        env.insert(item.to_owned(), *ty);
+                    }
+                    env
+                }
+                None => rule_env.clone(),
+            };
+            let item = each.map(|(item, _)| item);
+            match action {
+                RuleAction::Set { target, value } | RuleAction::Append { target, value } => {
+                    let append = matches!(action, RuleAction::Append { .. });
+                    if formula && append {
+                        self.problems.push(owner.problem(
+                            part,
+                            "A formula holds assignments only: adding to a list is a rule's \
+                             (on … { … })",
+                        ));
+                    }
+                    let (name, location, ty, entry_field, resolved) = match target {
+                        Target::Value(target) => {
+                            let target_name = value_name(target);
+                            if let Some(list) = self.automation.context.get(&target_name)
+                                && list.is_checklist_in_page()
+                                && let Some(members_loc) = list.members_location()
+                            {
+                                // FR-AUTO-238 (append) and FR-AUTO-248 (whole-checklist set):
+                                // setting a checklist writes every entry field and membership.
+                                let locations = if append {
+                                    vec![members_loc]
+                                } else {
+                                    let mut locs = list.list_locations(None).unwrap_or_default();
+                                    locs.push(members_loc);
+                                    locs
+                                };
+                                (target_name, locations, list.ty(), false, true)
+                            } else {
+                                match self.target(target) {
+                                    Ok((name, slot, resolved)) => {
+                                        let ty = slot.ty();
+                                        (
+                                            name,
+                                            vec![slot.location()],
+                                            ty,
+                                            slot.is_entry_field(),
+                                            resolved,
+                                        )
+                                    }
+                                    Err(why) => {
+                                        self.problems.push(owner.problem(part, why));
+                                        self.document(
+                                            (owner, part),
+                                            value,
+                                            (scope, item, &env),
+                                            None,
+                                            false,
+                                        );
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                        Target::Item(field) => {
+                            let Some((item_name, list)) = each else {
+                                self.problems.push(owner.problem(
+                                    part,
+                                    "An item's field is written only in a For each",
+                                ));
+                                continue;
+                            };
+                            if let Some(why) = scope.item_write() {
+                                self.problems.push(owner.problem(part, why));
+                            }
+                            let key = match field {
+                                ItemField::Field(field) => field.clone(),
+                                ItemField::Column(column) => column_name(column),
+                            };
+                            let Some(locations) = list.list_locations(Some(&key)) else {
+                                continue;
+                            };
+                            if locations.is_empty() {
+                                self.problems.push(owner.problem(
+                                    part,
+                                    format!(
+                                        "writes {item_name}.{key}, which its items do not have"
+                                    ),
+                                ));
+                                continue;
+                            }
+                            let ty = match list.ty() {
+                                Type::List { item: Some(record) } => match *record {
+                                    Type::Record { fields } => {
+                                        fields.get(&key).cloned().unwrap_or(Type::Any)
+                                    }
+                                    _ => Type::Any,
+                                },
+                                _ => Type::Any,
+                            };
+                            let is_entry = matches!(
+                                list,
+                                Handle::List {
+                                    in_page: true,
+                                    fields,
+                                    ..
+                                } if fields
+                                    .get(&key)
+                                    .is_some_and(|slot| {
+                                        !slot.typed && ENTRY_FIELDS.contains(&slot.name.trim())
+                                    })
+                            );
+                            (format!("{item_name}.{key}"), locations, ty, is_entry, true)
+                        }
+                    };
+                    if append && entry_field {
+                        self.problems.push(owner.problem(part, block_append(&name)));
+                    }
+                    let expected = expected_value(append, &name, ty).unwrap_or_else(|why| {
+                        self.problems.push(owner.problem(part, why));
+                        None
+                    });
+                    self.document(
+                        (owner, part),
+                        value,
+                        (scope, item, &env),
+                        expected.as_ref(),
+                        false,
+                    );
+                    let origin_fn = owner.origin_fn();
+                    for location in location {
+                        written.push(Written {
+                            action: at,
+                            location,
+                            sets: !append,
+                            resolved,
+                            name: name.clone(),
+                            origin_fn: origin_fn.clone(),
+                        });
+                    }
+                }
+                RuleAction::ForEach {
+                    list,
+                    item: name,
+                    then,
+                } => {
+                    if formula {
+                        self.problems.push(owner.problem(
+                            part,
+                            "A formula holds assignments only: a For each is a rule's",
+                        ));
+                    }
+                    if each.is_some() {
+                        self.problems
+                            .push(owner.problem(part, "A For each is never inside another"));
+                        continue;
+                    }
+                    if !is_item_name(name) {
+                        self.problems.push(owner.problem(
+                            part,
+                            format!("'{name}' is no name for an item: letters, digits, and _"),
+                        ));
+                        continue;
+                    }
+                    self.document((owner, part), list, (scope, None, &env), None, false);
+                    let origin = (within_limits(list).is_ok())
+                        .then(|| generate(list, None))
+                        .filter(|generated| generated.problems_in(true).is_empty())
+                        .and_then(|generated| origin_of(&generated.rhai));
+                    let Some(origin) = origin else {
+                        self.problems.push(owner.problem(
+                            part,
+                            "goes through no list: start it with a checklist or a table",
+                        ));
+                        continue;
+                    };
+                    let Some(handle @ Handle::List { .. }) =
+                        self.automation.context.get(&origin.value)
+                    else {
+                        self.problems.push(owner.problem(
+                            part,
+                            format!("goes through {}, which is no list", origin.value),
+                        ));
+                        continue;
+                    };
+                    let inner = ScopeRule {
+                        item: Some(origin.clone()),
+                        ..scope.clone()
+                    };
+                    let mut loop_env = rule_env.clone();
+                    self.actions(
+                        owner,
+                        then,
+                        (&inner, Some((name, handle)), Some(at), &mut loop_env),
+                        (fn_map, fn_writes),
+                        written,
+                        depth + 1,
+                    );
+                }
+                RuleAction::Call { value, name } => {
+                    if formula {
+                        self.problems.push(owner.problem(
+                            part,
+                            "A formula holds assignments only: calling a plugin is a rule's",
+                        ));
+                        continue;
+                    }
+                    if each.is_some() {
+                        self.problems.push(owner.problem(
+                            part,
+                            "A Call is never inside a For each: a plugin's command is not made in each item yet",
+                        ));
+                        continue;
+                    }
+                    self.document((owner, part), value, (scope, item, &env), None, true);
+                    if let Some(name) = name {
+                        if let Some(why) = answer_name_problem(name, rule_env, self.plugins) {
+                            self.problems.push(owner.problem(part, why));
+                        } else if within_limits(value).is_ok() {
+                            let rhai = generate(value, None).rhai;
+                            let ty = crate::dsl::typed_with(&rhai, rule_env, self.plugins.catalog);
+                            rule_env.insert(name.clone(), ty);
+                        }
+                    }
+                }
+                RuleAction::If {
+                    condition,
+                    then,
+                    else_then,
+                } => {
+                    if formula {
+                        self.problems.push(owner.problem(
+                            part,
+                            "A formula holds assignments only: conditional branches belong in a \
+                             rule (on … { … })",
+                        ));
+                        continue;
+                    }
+                    self.document((owner, part), condition, (scope, item, &env), None, false);
+                    let mut then_env = rule_env.clone();
+                    self.actions(
+                        owner,
+                        then,
+                        (scope, each, Some(at), &mut then_env),
+                        (fn_map, fn_writes),
+                        written,
+                        depth + 1,
+                    );
+                    let mut else_env = rule_env.clone();
+                    self.actions(
+                        owner,
+                        else_then,
+                        (scope, each, Some(at), &mut else_env),
+                        (fn_map, fn_writes),
+                        written,
+                        depth + 1,
+                    );
+                }
+                RuleAction::Invoke { function } => {
+                    if formula {
+                        self.problems.push(owner.problem(
+                            part,
+                            "A formula holds assignments only: helper functions belong in a rule \
+                             (on … { … })",
+                        ));
+                        continue;
+                    }
+                    if each.is_some() {
+                        self.problems.push(
+                            owner.problem(
+                                part,
+                                "A helper function cannot be called inside a For each",
+                            ),
+                        );
+                        continue;
+                    }
+                    if !fn_map.contains_key(function.as_str()) {
+                        self.problems.push(
+                            owner.problem(part, format!("calls unknown function '{function}'")),
+                        );
+                        continue;
+                    }
+                    if let Some(callee_writes) = fn_writes.get(function.as_str()) {
+                        for write in callee_writes {
+                            written.push(Written {
+                                action: at,
+                                ..write.clone()
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The page values a formula's assignment reads that another assignment
+/// writes (DR-0071 question 11, `FR-AUTO-182`): each refused at the
+/// assignment that reads it, the other's expression written as the hint.
+fn formula_reads(rule: &Rule, problems: &mut Vec<Problem>) {
+    let assignments: Vec<(usize, String, &Expression)> = rule
+        .then
+        .iter()
+        .enumerate()
+        .filter_map(|(index, action)| match action {
+            RuleAction::Set {
+                target: Target::Value(target),
+                value,
+            } => Some((index, value_name(target), value)),
+            _ => None,
+        })
+        .collect();
+    for (index, _, value) in &assignments {
+        let read: BTreeSet<String> = values(value).iter().map(value_name).collect();
+        for (other, target, written) in &assignments {
+            if other == index || !read.contains(target) {
+                continue;
+            }
+            let hint = if within_limits(written).is_ok() {
+                generate(written, None).rhai
+            } else {
+                String::new()
+            };
+            problems.push(Problem::in_rule(
+                0,
+                Part::Action(*index),
+                format!(
+                    "reads {target}, which another assignment writes: every assignment reads \
+                     the values as they were before the run, so write ({hint}) in its place"
+                ),
+            ));
+        }
+    }
+}
+
+/// DFS cycle detection and callee-first topological sort over helper functions (`FR-AUTO-241`).
+fn dfs_fn<'a>(
+    name: &'a str,
+    fn_map: &BTreeMap<&'a str, &'a RuleFunction>,
+    visit_state: &mut BTreeMap<&'a str, u8>,
+    topo_order: &mut Vec<&'a str>,
+    problems: &mut Vec<Problem>,
+    has_cycle: &mut bool,
+) {
+    visit_state.insert(name, 1);
+    if let Some(func) = fn_map.get(name) {
+        let mut invokes = Vec::new();
+        action_invokes(&func.then, None, &mut invokes);
+        for (at, callee) in invokes {
+            let Some((&callee_key, _)) = fn_map.get_key_value(callee.as_str()) else {
+                continue;
+            };
+            match visit_state.get(callee_key).copied().unwrap_or(0) {
+                1 => {
+                    *has_cycle = true;
+                    problems.push(Problem::in_function(
+                        name,
+                        Part::Action(at),
+                        format!("recursive function call to '{callee_key}' is not allowed"),
+                    ));
+                }
+                0 => dfs_fn(
+                    callee_key,
+                    fn_map,
+                    visit_state,
+                    topo_order,
+                    problems,
+                    has_cycle,
+                ),
+                _ => {}
+            }
+        }
+    }
+    visit_state.insert(name, 2);
+    topo_order.push(name);
+}
+
+/// Checks an automation stored with rules (DR-0071, DR-0074 package
+/// E4a), into `analysis` and `problems`: its mode (`FR-AUTO-151`), its
+/// limits (`FR-AUTO-152`, one schedule until T3, question 12), each
+/// rule's header, conditions, and actions read in its scope, the values
+/// they write, two rules setting one value (question 3, `FR-AUTO-198`),
+/// a formula's refusals (`FR-AUTO-182`), and a table's value with no
+/// stored handle.
+#[expect(
+    clippy::too_many_lines,
+    reason = "checks rules, helper function DAG invariants, transitive scopes, and FR-AUTO-198 conflicts"
+)]
+pub(crate) fn check_rules(
+    automation: &Automation,
+    plugins: Plugins<'_>,
+    analysis: &mut Analysis,
+    problems: &mut Vec<Problem>,
+) {
+    let rules = &automation.rules;
+    let functions = &automation.functions;
+    if rules.is_empty() && !functions.is_empty() {
+        problems.push(Problem::new(Part::Definition, "needs at least one rule"));
+    }
+    if rules.len() > MAX_RULES {
+        problems.push(Problem::new(
+            Part::Definition,
+            format!("holds at most {MAX_RULES} rules"),
+        ));
+    }
+    if functions.len() > MAX_FUNCTIONS {
+        problems.push(Problem::new(
+            Part::Definition,
+            format!("holds at most {MAX_FUNCTIONS} functions"),
+        ));
+    }
+    let formula = !rules.is_empty() && rules.iter().all(|rule| rule.on.is_none());
+    if formula && !functions.is_empty() {
+        problems.push(Problem::new(
+            Part::Definition,
+            "A formula holds assignments only: helper functions belong in rules (on … { … })",
+        ));
+    }
+    for (index, rule) in rules.iter().enumerate() {
+        if formula && index > 0 {
+            problems.push(Problem::in_rule(
+                index,
+                Part::Definition,
+                "A formula is one rule of assignments: give this rule a header (on …), or \
+                 move its assignments into the first",
+            ));
+        } else if !formula && rule.on.is_none() {
+            problems.push(Problem::in_rule(
+                index,
+                Part::Definition,
+                "This rule has no header beside rules with one: write the events it starts \
+                 on (on …)",
+            ));
+        }
+    }
+    let mut env = env_of(&automation.context);
+    // Another page's property this caller has not loaded is of a type not
+    // known here (FR-AUTO-222): the device that reads it checks it.
+    for name in automation.other_page_values.keys() {
+        env.entry(name.clone()).or_insert(Type::Any);
+    }
+    let mut checking = Checking {
+        automation,
+        env,
+        plugins,
+        problems: Vec::new(),
+        calls: Vec::new(),
+    };
+
+    // Pass 1: validate helper function names and uniqueness, and build lookup map.
+    let mut fn_map: BTreeMap<&str, &RuleFunction> = BTreeMap::new();
+    for func in functions {
+        if !is_valid_function_name(&func.name) {
+            checking.problems.push(Problem::in_function(
+                &func.name,
+                Part::Definition,
+                format!(
+                    "'{}' is no name for a function: letters, digits, and _, not first a digit or \
+                     reserved word",
+                    func.name
+                ),
+            ));
+        } else if !plugins.lenient && plugins.catalog.is_alias(&func.name) {
+            checking.problems.push(Problem::in_function(
+                &func.name,
+                Part::Definition,
+                format!(
+                    "'{}' is the name of a plugin; call the function something else",
+                    func.name
+                ),
+            ));
+        }
+        if fn_map.contains_key(func.name.as_str()) {
+            checking.problems.push(Problem::in_function(
+                &func.name,
+                Part::Definition,
+                format!("duplicate function '{}'", func.name),
+            ));
+        } else {
+            fn_map.insert(func.name.as_str(), func);
+        }
+        if max_action_depth(&func.then) > MAX_ACTION_DEPTH {
+            checking.problems.push(Problem::in_function(
+                &func.name,
+                Part::Definition,
+                format!("nested actions exceed maximum depth of {MAX_ACTION_DEPTH}"),
+            ));
+        }
+    }
+    for (index, rule) in rules.iter().enumerate() {
+        if max_action_depth(&rule.then) > MAX_ACTION_DEPTH {
+            checking.problems.push(Problem::in_rule(
+                index,
+                Part::Definition,
+                format!("nested actions exceed maximum depth of {MAX_ACTION_DEPTH}"),
+            ));
+        }
+    }
+
+    // Pass 2: DFS cycle detection over helper functions + callee-first topological order (`FR-AUTO-241`).
+    let mut visit_state: BTreeMap<&str, u8> = BTreeMap::new(); // 1 = visiting, 2 = visited
+    let mut topo_order: Vec<&str> = Vec::new();
+    let mut has_cycle = false;
+    for func in functions {
+        let key = func.name.as_str();
+        if fn_map
+            .get(key)
+            .is_some_and(|first| std::ptr::eq(*first, func))
+            && visit_state.get(key).copied().unwrap_or(0) == 0
+        {
+            dfs_fn(
+                key,
+                &fn_map,
+                &mut visit_state,
+                &mut topo_order,
+                &mut checking.problems,
+                &mut has_cycle,
+            );
+        }
+    }
+
+    // Pass 3: static call-chain depth & expanded action cap (`FR-AUTO-241`, `NFR-AUTO-002`).
+    if !has_cycle {
+        let mut fn_stats: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        for &name in &topo_order {
+            if let Some(func) = fn_map.get(name) {
+                let metrics = expanded_stats(&func.then, &fn_stats);
+                if metrics.1 > MAX_ACTION_DEPTH {
+                    checking.problems.push(Problem::in_function(
+                        name,
+                        Part::Definition,
+                        format!(
+                            "nested actions and function calls exceed maximum depth of {MAX_ACTION_DEPTH}"
+                        ),
+                    ));
+                }
+                fn_stats.insert(name, metrics);
+            }
+        }
+        let mut total_expanded: usize = 0;
+        let mut called_fns: BTreeSet<&str> = BTreeSet::new();
+        for (index, rule) in rules.iter().enumerate() {
+            let (cost, depth) = expanded_stats(&rule.then, &fn_stats);
+            if depth > MAX_ACTION_DEPTH {
+                checking.problems.push(Problem::in_rule(
+                    index,
+                    Part::Definition,
+                    format!(
+                        "nested actions and function calls exceed maximum depth of {MAX_ACTION_DEPTH}"
+                    ),
+                ));
+            }
+            total_expanded = total_expanded.saturating_add(cost);
+            collect_reachable_functions(&rule.then, &fn_map, &mut called_fns);
+        }
+        for &name in &topo_order {
+            if !called_fns.contains(name)
+                && let Some(&(cost, _)) = fn_stats.get(name)
+            {
+                total_expanded = total_expanded.saturating_add(cost);
+            }
+        }
+        if total_expanded > MAX_EXPANDED_ACTIONS {
+            checking.problems.push(Problem::new(
+                Part::Definition,
+                format!("expanded actions exceed limit of {MAX_EXPANDED_ACTIONS}"),
+            ));
+        }
+    }
+
+    // Pass 4: check every rule header to derive scopes & schedules.
+    let mut schedules: Vec<Trigger> = Vec::new();
+    let mut rule_scopes: Vec<Option<ScopeRule>> = Vec::with_capacity(rules.len());
+    for (index, rule) in rules.iter().enumerate() {
+        let scope = match &rule.on {
+            None => Some(crate::dsl::scope::FORMULA),
+            Some(on) => {
+                let header = check_header(
+                    on,
+                    HeaderContext {
+                        env: &checking.env,
+                        page: &automation.page,
+                        now: 0,
+                    },
+                );
+                checking.problems.extend(
+                    header
+                        .diagnostics
+                        .iter()
+                        .filter(|diagnostic| diagnostic.severity == Severity::Error)
+                        .map(|diagnostic| {
+                            Problem::in_rule(index, Part::Header, diagnostic.message.clone())
+                        }),
+                );
+                if let Some(header) = header.header {
+                    for event in &header.events {
+                        let Event::Schedule(timing) = event else {
+                            continue;
+                        };
+                        if matches!(timing.when, When::Every(_)) && timing.zone.is_some() {
+                            checking.problems.push(Problem::in_rule(
+                                index,
+                                Part::Header,
+                                "every(…) runs from the time it was saved until several schedules \
+                                 are supported: leave out its zone, or write schedule(\"<pattern>\", \
+                                 \"<zone>\")",
+                            ));
+                        }
+                        let schedule = trigger(event);
+                        if !schedules.contains(&schedule) {
+                            schedules.push(schedule);
+                            if schedules.len() > MAX_SCHEDULES_UNTIL_T3 {
+                                checking.problems.push(Problem::in_rule(
+                                    index,
+                                    Part::Header,
+                                    "An automation's rules share one schedule until several are \
+                                     supported: use the same schedule, or another automation",
+                                ));
+                            }
+                        }
+                    }
+                    Some(header.rule())
+                } else {
+                    None
+                }
+            }
+        };
+        rule_scopes.push(scope);
+    }
+
+    // Pass 5: derive transitive scopes for helper functions and check them callee-first (`FR-AUTO-242`).
+    let fn_scopes = derive_function_scopes(automation, &rule_scopes);
+    let mut fn_writes: BTreeMap<String, Vec<Written>> = BTreeMap::new();
+    for &name in &topo_order {
+        let Some(func) = fn_map.get(name) else {
+            continue;
+        };
+        if func.then.is_empty() {
+            checking.problems.push(Problem::in_function(
+                name,
+                Part::Definition,
+                "needs an action",
+            ));
+        }
+        let scope = fn_scopes.get(name).cloned().unwrap_or_default();
+        let mut func_env = checking.env.clone();
+        let mut written = Vec::new();
+        checking.actions(
+            CheckOwner::Function(name),
+            &func.then,
+            (&scope, None, None, &mut func_env),
+            (&fn_map, &fn_writes),
+            &mut written,
+            1,
+        );
+        fn_writes.insert(name.to_owned(), written);
+    }
+
+    // Pass 6: check every rule's conditions, actions, formula constraints, and schedule own-page rule.
+    let mut writes: Vec<(usize, Vec<Written>)> = Vec::new();
+    for (index, rule) in rules.iter().enumerate() {
+        let Some(scope) = rule_scopes[index].as_ref() else {
+            analysis.rule_writes.push(BTreeSet::new());
+            continue;
+        };
+        let mut env = checking.env.clone();
+        for (number, condition) in rule.conditions.iter().enumerate() {
+            let part = Part::Condition(number);
+            if scope.formula {
+                checking.problems.push(Problem::in_rule(
+                    index,
+                    part,
+                    "A formula holds assignments only: write the condition inside the value \
+                     (if … { … } else { … })",
+                ));
+            }
+            checking.document(
+                (CheckOwner::Rule(index), part),
+                condition,
+                (scope, None, &env),
+                None,
+                false,
+            );
+        }
+        let mut written = Vec::new();
+        checking.actions(
+            CheckOwner::Rule(index),
+            &rule.then,
+            (scope, None, None, &mut env),
+            (&fn_map, &fn_writes),
+            &mut written,
+            1,
+        );
+        if rule.then.is_empty() {
+            checking
+                .problems
+                .push(Problem::in_rule(index, Part::Definition, "needs an action"));
+        }
+        if scope.formula {
+            formula_reads(rule, &mut checking.problems);
+        }
+        // FR-AUTO-042 & FR-AUTO-242: a rule the server runs on a schedule reads
+        // and writes this page's values only, including inside invoked functions.
+        if scope.schedule
+            && rule_and_invoked_values(rule, &fn_map).iter().any(|value| {
+                let name = value_name(value);
+                (!automation.page.is_empty() && value.doc != automation.page)
+                    || automation.other_page_values.contains_key(&name)
+                    || automation.context.get(&name).is_some_and(|handle| {
+                        matches!(handle, Handle::List { in_page: false, .. })
+                            || handle
+                                .slots()
+                                .iter()
+                                .any(|(_, slot)| slot.location().document.is_some())
+                    })
+            })
+        {
+            checking.problems.push(Problem::in_rule(
+                index,
+                Part::Header,
+                "a schedule can use only this page's own values, not another page's",
+            ));
+        }
+        let rule_written: BTreeSet<Location> = written
+            .iter()
+            .filter(|write| write.resolved)
+            .map(|write| write.location.clone())
+            .collect();
+        analysis.writes.extend(rule_written.iter().cloned());
+        analysis.rule_writes.push(rule_written);
+        writes.push((index, written));
+    }
+
+    // Question 3 (FR-AUTO-198) & FR-AUTO-242: with one snapshot, a later set
+    // would replace an earlier rule's write — except when both rules invoke the
+    // exact same helper function (which executes at most once per snapshot).
+    for (pos, (later, theirs)) in writes.iter().enumerate() {
+        for (earlier, ours) in writes.iter().take(pos) {
+            if let Some(write) = theirs.iter().find(|write| {
+                ours.iter().any(|other| {
+                    let same_function =
+                        write.origin_fn.is_some() && write.origin_fn == other.origin_fn;
+                    !same_function
+                        && (write.sets || other.sets)
+                        && write.location.overlaps(&other.location)
+                })
+            }) {
+                checking.problems.push(Problem::in_rule(
+                    *later,
+                    Part::Action(write.action),
+                    format!(
+                        "writes {}, which rule {} writes too: rules read one snapshot, so the \
+                         later would replace the earlier; write it in one rule",
+                        write.name,
+                        earlier + 1
+                    ),
+                ));
+            }
+        }
+    }
+    analysis.plugins.extend(
+        checking
+            .calls
+            .iter()
+            .map(|call| (call.alias.clone(), call.function.clone())),
+    );
+    problems.extend(checking.problems);
+}
+
+/// The rule a problem of `part` about the derived WHEN's trigger
+/// `trigger` is in: the first whose header holds it, its header the part.
+pub(crate) fn trigger_problem(automation: &Automation, problem: Problem) -> Problem {
+    if automation.rules.is_empty() && automation.functions.is_empty() {
+        return problem;
+    }
+    match problem.part {
+        Part::Trigger(trigger) => automation
+            .rules
+            .iter()
+            .position(|rule| rule.triggers.contains(&trigger))
+            .map_or_else(
+                || Problem {
+                    part: Part::Definition,
+                    ..problem.clone()
+                },
+                |rule| Problem::in_rule(rule, Part::Header, problem.message.clone()),
+            ),
+        // A derived value is no part of what is stored.
+        Part::Context(_) => Problem {
+            part: Part::Definition,
+            ..problem
+        },
+        _ => problem,
+    }
+}
