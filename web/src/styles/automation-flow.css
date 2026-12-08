@@ -16,8 +16,8 @@
   --flow-cat-trigger-bg: #eef0fa;
   --flow-cat-condition: #a66314;
   --flow-cat-condition-bg: #fbf3e4;
-  --flow-cat-logic_gate: #b34a3c;
-  --flow-cat-logic_gate-bg: #fcece9;
+  --flow-cat-logic_gate: #8e3c78;
+  --flow-cat-logic_gate-bg: #f8ecf5;
   --flow-cat-transform: #7c49a8;
   --flow-cat-transform-bg: #f4eefb;
   --flow-cat-loop: #14756f;
@@ -36,8 +36,8 @@
   --flow-type-number-bg: #e7f6f3;
   --flow-type-boolean: #a66314;
   --flow-type-boolean-bg: #fbf3e4;
-  --flow-type-time: #b84b39;
-  --flow-type-time-bg: #fcedea;
+  --flow-type-time: #0d7490;
+  --flow-type-time-bg: #e6f5fa;
   --flow-type-list: #7c49a8;
   --flow-type-list-bg: #f4eefb;
   --flow-type-object: #9e3f72;
@@ -48,8 +48,8 @@
   --flow-cat-value_source: var(--flow-type-default);
   --flow-cat-value_source-bg: var(--flow-type-default-bg);
 
-  --flow-edge-bool: var(--flow-cat-condition);
-  --flow-edge-bool-active: #8a4f0a;
+  --flow-edge-bool: #633300;
+  --flow-edge-bool-active: #3c1e00;
   --flow-edge-data: var(--flow-type-default);
   --flow-edge-data-active: var(--accent);
 }
@@ -66,8 +66,8 @@
     --flow-cat-trigger-bg: #222742;
     --flow-cat-condition: #e0a958;
     --flow-cat-condition-bg: #382d1d;
-    --flow-cat-logic_gate: #e5887b;
-    --flow-cat-logic_gate-bg: #3b2421;
+    --flow-cat-logic_gate: #d98ac3;
+    --flow-cat-logic_gate-bg: #362131;
     --flow-cat-transform: #be93eb;
     --flow-cat-transform-bg: #31263d;
     --flow-cat-loop: #5ec4bc;
@@ -85,15 +85,16 @@
     --flow-type-number-bg: #1b3431;
     --flow-type-boolean: #e0a958;
     --flow-type-boolean-bg: #382d1d;
-    --flow-type-time: #eb8a78;
-    --flow-type-time-bg: #3b2521;
+    --flow-type-time: #5ec5e0;
+    --flow-type-time-bg: #18313a;
     --flow-type-list: #be93eb;
     --flow-type-list-bg: #31263d;
     --flow-type-object: #df8ab7;
     --flow-type-object-bg: #392330;
     --flow-type-default: #9aa3b2;
     --flow-type-default-bg: #2e3138;
-    --flow-edge-bool-active: #f3c26f;
+    --flow-edge-bool: #fbc458;
+    --flow-edge-bool-active: #ffe4a3;
   }
 }
 
@@ -116,8 +117,8 @@
     --flow-cat-trigger-bg: light-dark(#eef0fa, #222742);
     --flow-cat-condition: light-dark(#a66314, #e0a958);
     --flow-cat-condition-bg: light-dark(#fbf3e4, #382d1d);
-    --flow-cat-logic_gate: light-dark(#b34a3c, #e5887b);
-    --flow-cat-logic_gate-bg: light-dark(#fcece9, #3b2421);
+    --flow-cat-logic_gate: light-dark(#8e3c78, #d98ac3);
+    --flow-cat-logic_gate-bg: light-dark(#f8ecf5, #362131);
     --flow-cat-transform: light-dark(#7c49a8, #be93eb);
     --flow-cat-transform-bg: light-dark(#f4eefb, #31263d);
     --flow-cat-loop: light-dark(#14756f, #5ec4bc);
@@ -135,15 +136,16 @@
     --flow-type-number-bg: light-dark(#e7f6f3, #1b3431);
     --flow-type-boolean: light-dark(#a66314, #e0a958);
     --flow-type-boolean-bg: light-dark(#fbf3e4, #382d1d);
-    --flow-type-time: light-dark(#b84b39, #eb8a78);
-    --flow-type-time-bg: light-dark(#fcedea, #3b2521);
+    --flow-type-time: light-dark(#0d7490, #5ec5e0);
+    --flow-type-time-bg: light-dark(#e6f5fa, #18313a);
     --flow-type-list: light-dark(#7c49a8, #be93eb);
     --flow-type-list-bg: light-dark(#f4eefb, #31263d);
     --flow-type-object: light-dark(#9e3f72, #df8ab7);
     --flow-type-object-bg: light-dark(#faedf4, #392330);
     --flow-type-default: light-dark(#5c6470, #9aa3b2);
     --flow-type-default-bg: light-dark(#f1f2f5, #2e3138);
-    --flow-edge-bool-active: light-dark(#8a4f0a, #f3c26f);
+    --flow-edge-bool: light-dark(#633300, #fbc458);
+    --flow-edge-bool-active: light-dark(#3c1e00, #ffe4a3);
   }
 }
 
@@ -159,8 +161,8 @@
     --flow-cat-trigger-bg: #222742;
     --flow-cat-condition: #e0a958;
     --flow-cat-condition-bg: #382d1d;
-    --flow-cat-logic_gate: #e5887b;
-    --flow-cat-logic_gate-bg: #3b2421;
+    --flow-cat-logic_gate: #d98ac3;
+    --flow-cat-logic_gate-bg: #362131;
     --flow-cat-transform: #be93eb;
     --flow-cat-transform-bg: #31263d;
     --flow-cat-loop: #5ec4bc;
@@ -178,15 +180,16 @@
     --flow-type-number-bg: #1b3431;
     --flow-type-boolean: #e0a958;
     --flow-type-boolean-bg: #382d1d;
-    --flow-type-time: #eb8a78;
-    --flow-type-time-bg: #3b2521;
+    --flow-type-time: #5ec5e0;
+    --flow-type-time-bg: #18313a;
     --flow-type-list: #be93eb;
     --flow-type-list-bg: #31263d;
     --flow-type-object: #df8ab7;
     --flow-type-object-bg: #392330;
     --flow-type-default: #9aa3b2;
     --flow-type-default-bg: #2e3138;
-    --flow-edge-bool-active: #f3c26f;
+    --flow-edge-bool: #fbc458;
+    --flow-edge-bool-active: #ffe4a3;
   }
 
   :root:has(> head > meta[name="color-scheme"][content="light"]) {
@@ -200,8 +203,8 @@
     --flow-cat-trigger-bg: #eef0fa;
     --flow-cat-condition: #a66314;
     --flow-cat-condition-bg: #fbf3e4;
-    --flow-cat-logic_gate: #b34a3c;
-    --flow-cat-logic_gate-bg: #fcece9;
+    --flow-cat-logic_gate: #8e3c78;
+    --flow-cat-logic_gate-bg: #f8ecf5;
     --flow-cat-transform: #7c49a8;
     --flow-cat-transform-bg: #f4eefb;
     --flow-cat-loop: #14756f;
@@ -219,15 +222,16 @@
     --flow-type-number-bg: #e7f6f3;
     --flow-type-boolean: #a66314;
     --flow-type-boolean-bg: #fbf3e4;
-    --flow-type-time: #b84b39;
-    --flow-type-time-bg: #fcedea;
+    --flow-type-time: #0d7490;
+    --flow-type-time-bg: #e6f5fa;
     --flow-type-list: #7c49a8;
     --flow-type-list-bg: #f4eefb;
     --flow-type-object: #9e3f72;
     --flow-type-object-bg: #faedf4;
     --flow-type-default: #5c6470;
     --flow-type-default-bg: #f1f2f5;
-    --flow-edge-bool-active: #8a4f0a;
+    --flow-edge-bool: #7c4200;
+    --flow-edge-bool-active: #4f2800;
   }
 }
 
@@ -344,6 +348,55 @@
 .flow-topbar .flow-topbar-icon-btn {
   min-inline-size: 28px;
   padding-inline: 6px;
+}
+
+.flow-save-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.flow-save-btn.saved {
+  background: var(--good);
+  border-color: var(--good);
+  color: #fff;
+}
+
+.flow-save-btn.save-error {
+  border-color: var(--bad);
+}
+
+.flow-object-field-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.flow-object-field-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.flow-object-field-head input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.flow-checkbox-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  cursor: pointer;
 }
 
 .flow-topbar-left,
@@ -490,7 +543,20 @@
   color: var(--bad);
   font: inherit;
   font-size: var(--text-xs);
+  text-align: left;
   cursor: pointer;
+}
+
+.flow-validation-item-btn:hover,
+.flow-validation-item-btn.active {
+  background: color-mix(in oklab, var(--bad) 12%, var(--page));
+  border-color: var(--bad);
+}
+
+.flow-inspector .flow-validation-list {
+  flex-direction: column;
+  align-items: stretch;
+  padding-inline-start: 0;
 }
 
 .flow-validation-item-btn:focus-visible {
@@ -601,19 +667,20 @@
 
 .flow-edge-bool {
   stroke: var(--flow-edge-bool);
-  stroke-width: 2;
+  stroke-width: 2.75;
+  opacity: 1;
 }
 
 .flow-edge-bool.highlighted {
   stroke: var(--flow-edge-bool-active);
-  stroke-width: 2.5;
+  stroke-width: 3.4;
 }
 
 .flow-edge-data {
   stroke: var(--edge-data-color, var(--flow-edge-data));
-  stroke-width: 1.85;
-  stroke-dasharray: 6 3.5;
-  opacity: 0.82;
+  stroke-width: 1.55;
+  stroke-dasharray: 5 3.5;
+  opacity: 0.58;
 }
 
 .flow-edge-data[data-value-type="string"],
@@ -649,8 +716,21 @@
 }
 
 .flow-edge-data.highlighted {
+  opacity: 0.96;
+  stroke-width: 2.25;
+}
+
+.flow-edge-path.has-error {
+  stroke: var(--bad);
+  stroke-width: 2.85;
   opacity: 1;
-  stroke-width: 2.5;
+}
+
+.flow-edge-path.error-focused {
+  stroke: var(--bad);
+  stroke-width: 3.6;
+  opacity: 1;
+  filter: drop-shadow(0 0 4px color-mix(in oklab, var(--bad) 55%, transparent));
 }
 
 .flow-edge-draft {
@@ -675,17 +755,23 @@
   cursor: pointer;
 }
 
-.flow-edge-type-pill {
+/* Hovered wire data-shape / branch tooltip: revealed ONLY on arrow hover/touch/focus, strictly above cards */
+.flow-edge-type-tooltip {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  z-index: 18;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--edge-data-color, var(--flow-edge-data));
+  background: var(--page);
+  color: var(--edge-data-color, var(--flow-edge-data));
   font-family: var(--mono);
   font-size: 11px;
   font-weight: 600;
-  fill: var(--edge-data-color, var(--flow-edge-data));
-}
-
-.flow-edge-type-bg {
-  fill: var(--page);
-  stroke: var(--edge-data-color, var(--flow-edge-data));
-  stroke-width: 1;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: var(--flow-card-shadow);
 }
 
 /* Inline '+' splice and '×' disconnect controls: revealed only when hovering, touching, or focusing that wire */
@@ -697,7 +783,7 @@
   gap: 4px;
   padding: 6px;
   transform: translate(-50%, -50%);
-  z-index: 4;
+  z-index: 19;
   opacity: 0;
   pointer-events: none;
   -webkit-user-select: none;
@@ -937,10 +1023,25 @@
 
 .flow-node.has-error {
   border-color: var(--bad);
+  background: color-mix(in oklab, var(--bad) 9%, var(--flow-card-bg));
+  box-shadow: var(--flow-card-shadow);
+}
+
+.flow-node.has-error .flow-node-header {
+  border-bottom-color: color-mix(in oklab, var(--bad) 36%, var(--border));
+}
+
+.flow-node.error-focused {
+  border-color: var(--bad);
+  background: color-mix(in oklab, var(--bad) 13%, var(--flow-card-bg));
+  box-shadow:
+    0 0 0 2px color-mix(in oklab, var(--bad) 45%, transparent),
+    var(--flow-card-shadow-hover);
+  z-index: 6;
 }
 
 .flow-node.collision {
-  border-color: var(--warn);
+  border-color: var(--bad);
 }
 
 .flow-node:focus-visible {
@@ -1145,7 +1246,13 @@
   font-weight: 650;
 }
 
+.flow-port-label-in {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 .flow-port-label-out {
+  flex: 0 0 auto;
   margin-inline-start: auto;
   text-align: right;
 }
@@ -1155,6 +1262,9 @@
   font-size: 10px;
   font-weight: 500;
   opacity: 0.78;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .flow-type-badge {
@@ -1263,10 +1373,13 @@
 
 .flow-port-bool {
   border-color: var(--flow-edge-bool);
+  border-width: 2.5px;
+  background: var(--flow-port-bg);
 }
 
 .flow-port-data {
   border-color: var(--flow-edge-data);
+  opacity: 0.82;
 }
 
 .flow-port-data[data-port-type="string"],
@@ -1366,6 +1479,22 @@
 
 .flow-loop-container.has-error {
   border-color: var(--bad);
+  box-shadow:
+    0 0 0 1.5px color-mix(in oklab, var(--bad) 36%, transparent),
+    var(--flow-card-shadow);
+}
+
+.flow-loop-container.has-error .flow-loop-header {
+  background: color-mix(in oklab, var(--bad) 12%, var(--page));
+  border-bottom-color: color-mix(in oklab, var(--bad) 40%, var(--border));
+}
+
+.flow-loop-container.error-focused {
+  border-color: var(--bad);
+  border-style: solid;
+  box-shadow:
+    0 0 0 3px color-mix(in oklab, var(--bad) 48%, transparent),
+    var(--flow-card-shadow-hover);
 }
 
 .flow-loop-header {

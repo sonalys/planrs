@@ -1549,6 +1549,7 @@ fn property_write(name: &str, value: Option<Value>) -> planrs_automation::Write 
         block: None,
         property: name.to_owned(),
         value,
+        append_entry: false,
     }
 }
 

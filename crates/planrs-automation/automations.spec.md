@@ -1702,13 +1702,17 @@ then they stand as written.
   creates one in the visual Flow or Formula editor), the system shall present
   it on a unified left-to-right pan-and-zoom flow canvas (without numbered
   rule-lane chrome) of typed blocks with explicit named left input ports and
-  right output ports — Trigger or Formula Source, far-left Value Source
-  blocks (deduplicated per branch or enclosing loop), atomic single-predicate
-  Condition blocks, explicit Logic Gate blocks (`Match All / AND`,
-  `Match Any / OR`, `NOT`), Data Transform / Column Operation blocks
-  (Filter Rows, Column Aggregate, Math including `clamp`, Date, and Text
-  operations), For-Each Loop containers, Set Value, Add to List, and Plugin
-  Call — connected by unified `When` (`bool`) flow wires and typed data-flow
+  right output ports — Trigger or Formula Source, Value Source blocks (page
+  values, constants, structured objects / checklist entries with wireable
+  `field:<key>` ports, templates, Clear `()`, and expressions), 2-output
+  atomic Condition blocks (`Match` and `Not match`, supporting list/checklist
+  `contains`, `any`, and `all` predicates), explicit Logic Gate blocks
+  (`Match All / AND`, `Match Any / OR`, `NOT`), Data Transform / Column
+  Operation blocks (Filter Rows, Column Aggregate, Get List Item, Object
+  Transform, Math including `clamp`, Date, and Text operations), For-Each
+  Loop containers, strictly left-wired `Set Value` (`When`, `Target`, `Value`)
+  and `Add to List` (`When`, `List`, `Item`) action blocks, and Plugin Call —
+  connected by unified `When` (`bool`) flow-control wires and typed data-flow
   wires (with no separate `Run`/`exec` arrow type; any legacy persisted `exec`
   edges are migrated seamlessly to `bool` on load), replacing the card-list
   rules editor.
@@ -1744,35 +1748,54 @@ then they stand as written.
   port coordinates) for unpositioned nodes, preserve every existing block's
   canvas coordinates when adding blocks or connecting, disconnecting, or
   splicing wires (placing newly added blocks cleanly without overlapping
-  existing cards), and provide a Tidy action that re-applies deterministic
-  20px-grid auto-layout on demand.
+  existing cards), route steep and shallow wires with a horizontal lead-in
+  stub so arrowheads always seat cleanly on target port dots without lines
+  bleeding through port rings, and provide a Tidy action that re-applies
+  deterministic 20px-grid auto-layout placing each trigger and input in the
+  column immediately before its first use on the exact row of its first use
+  (or the next unoccupied row when taken).
 - **FR-AUTO-232** (DR-0076, DR-0077) When saving or opening a shape-2
   automation on the flow canvas, the system shall compile the explicit visual
   flow graph one-way into canonical `<expression v="1">` shape-2 rules
   (covering exclusive and converging multi-trigger headers, fan-out branches,
-  spliced actions, far-left Value Source blocks, atomic Conditions, nested
-  `AND`/`OR`/`NOT` Logic Gate trees, Filter Rows, column aggregations,
-  math/clamp, date and text transforms, Plugin Query data blocks with typed
-  argument ports and record field extraction per `FR-AUTO-130`–`138`,
-  For-Each loops, Set/Template/If-Else/Clear/Append writes, Plugin Call
-  commands, and Formulas) and perform a one-time import into explicit nodes
-  and edges when opening a legacy shape-2 automation that has no persisted
-  `flow` graph, preserving any unrecognized hand-written Rhai losslessly in
+  converging fork-join branches from the same trigger through distinct
+  conditions to the same action merged into one rule with ORed branch guards,
+  complementary `Match`/`Not match` branches writing the same target merged
+  into one rule with conditional value selection, spliced actions, Value
+  Source blocks including constants and structured objects, 2-output atomic
+  Conditions including list/checklist `contains`/`any`/`all`, nested
+  `AND`/`OR`/`NOT` Logic Gate trees, Filter Rows, Column Aggregates, Get List
+  Item, Object Transform, math/clamp, date and text transforms, Plugin Query
+  data blocks with typed argument ports and record field extraction per
+  `FR-AUTO-130`–`138`, For-Each loops, Set/Template/If-Else/Clear/Append
+  writes including own-page checklists, Plugin Call commands, and Formulas)
+  and perform a one-time import into explicit nodes and edges when opening a
+  legacy shape-2 automation that has no persisted `flow` graph (materializing
+  wired `Target`/`List` and `Value`/`Item` `Value` blocks for `Set Value` and
+  `Add to List`), preserving any unrecognized hand-written Rhai losslessly in
   Expression mode.
 - **FR-AUTO-233** (DR-0076, DR-0077) When a member selects a node on the flow
   canvas, the system shall open a slide-over inspector showing that node's
   structured configuration without an `Available Data` pill wall; every data
   input port on the canvas (whether unwired or already wired) shall open a
   searchable, type-filtered `Connect a value` popover on click or pull-to-empty-space
-  (also reachable via each data slot's `Connect a value…` button in the
-  inspector) that marks type-incompatible values `aria-disabled="true"` with an
-  explanation and spawns and wires a `Value` block on selection, while pulling
-  a wire from any other output or input port and releasing it in empty canvas
-  space opens a contextual type-filtered block creation menu that spawns and
-  wires the chosen block at the drop point; `Value` blocks shall rebind via the
-  page value tree picker and a compact built-in clock/trigger/loop selector,
-  `Filter Rows` shall pick row fields directly from a compact selector, and
-  `Template` fields shall offer an inline value-insert selector.
+  (also reachable via each data slot's `Connect` button in the inspector) that
+  lists page values before clock values, omits `today`/`now` on writable
+  target/list ports and on non-date `Set Value`/`Add to List` value ports,
+  offers inline `Value` block creation (constant, object/checklist entry,
+  template, or Clear `()` matching the port's expected type) on non-target
+  data input ports across comparisons, assignments, and transforms, marks
+  type-incompatible values `aria-disabled="true"` with an explanation, and
+  spawns and wires a `Value` block on selection; `Set Value` and `Add to List`
+  receive both their target/list and value/item strictly via left input ports
+  (with writable target wires disallowing transform splicing); pulling a wire
+  from any other output or input port and releasing it in empty canvas space
+  opens a contextual type-filtered block creation menu that spawns and wires
+  the chosen block at the drop point; `Value` blocks shall support switching
+  between Page value, Constant, Object/Checklist entry (with wireable field
+  ports), Template, Clear `()`, and Expression modes; `Filter Rows` shall pick
+  row fields directly from a compact selector, and `Template` fields shall
+  offer an inline value-insert selector.
 - **FR-AUTO-234** (DR-0076, DR-0077) The flow canvas shall remain fully
   operable by keyboard and assistive technology with no drag-only controls
   (roving focus in topological order, Canvas-aligned single-key keyboard
@@ -1780,26 +1803,36 @@ then they stand as written.
   blocks `1`–`8`, Fit `F`, Tidy `T`, Zoom `+`/`-`/`0`, `Space`-pan, and
   `Delete`/`Backspace` removal when focus is outside text inputs, keyboard
   action reordering, keyboard-accessible port wiring, input-port Value block
-  spawning, and wire splicing, per-wire `+` insert and `×` disconnect controls
-  hidden at rest and while dragging a wire and revealed only when hovering that
-  wire, touching it—dismissed on outside tap or `Escape`—or focusing it by
-  keyboard, calm new-flow onboarding opening the Trigger inspector with the
-  Name input focused only on creation (opening an existing automation focuses
-  the view heading rather than the Name input so canvas shortcuts work
-  immediately), incomplete notices deferred until Save is attempted (pressing
-  `Enter` in the automation Name input or other editor text inputs
-  renames/commits the draft calmly without submitting or surfacing premature
-  errors), omitting floating trailing `+ Add step` canvas buttons since
-  wire-pull block creation and the bottom Block Add Bar replace them (while
-  `For-Each` containers retain their inner `Add step` header control), live
-  semantic errors surfacing immediately with per-node validation badges,
-  distinct WCAG-verified color-coding per wire and data type paired with
-  explicit type labels across Value cards, ports, wires, and arrowheads
-  (keeping `Condition` / `When` boolean wires and arrowheads warm amber/yellow
-  both at rest and when active/highlighted), uniform vertical alignment across
-  topbar and toolbar icons/labels, read-only inspection per `FR-AUTO-033`,
-  unsaved draft retention per `FR-AUTO-035`, and light, dark, forced-colors,
-  and reduced-motion styling).
+  spawning, and wire splicing, per-wire `+` insert, `×` disconnect controls,
+  and elevated data-shape tooltips (`z-index` above cards) hidden at rest and
+  while dragging a wire and revealed only when hovering that wire, touching
+  it—dismissed on outside tap or `Escape`—or focusing it by keyboard, calm
+  new-flow onboarding opening the Trigger inspector with the Name input
+  focused only on creation (opening an existing automation focuses the view
+  heading rather than the Name input so canvas shortcuts work immediately),
+  incomplete notices deferred until Save is attempted (pressing `Enter` in the
+  automation Name input or other editor text inputs renames/commits the draft
+  calmly without submitting or surfacing premature errors), keeping the flow
+  editor open after a successful Save (transitioning a newly created
+  automation into edit mode) while showing clear non-color-only Save button
+  confirmation feedback (`Saved` with check icon, resetting immediately on
+  edit, or `Fix N issues` with alert icon on validation failure while
+  preserving its stable accessible name), omitting floating trailing `+ Add
+  step` canvas buttons since wire-pull block creation and the bottom Block Add
+  Bar replace them (while `For-Each` containers retain their inner `Add step`
+  header control), live semantic errors surfacing immediately with per-node
+  validation badges, reserving red color strictly for errors (using non-red
+  accents for `time` values and `Logic Gate` blocks), turning the blocks and
+  arrows related to each active error red (and highlighting a specific error's
+  exact blocks and arrows when hovered, focused, or selected in the validation
+  banner, diagnostics drawer, or inspector), distinct WCAG-verified
+  color-coding per wire and data type paired with explicit type labels across
+  Value cards, ports, wires, and arrowheads with flow-control arrows (`When`,
+  `Match`, `Not match`, `Then`) rendered at higher visual contrast and solid
+  weight than secondary dashed data input/output arrows, uniform vertical
+  alignment across topbar and toolbar icons/labels, read-only inspection per
+  `FR-AUTO-033`, unsaved draft retention per `FR-AUTO-035`, and light, dark,
+  forced-colors, and reduced-motion styling).
 - **FR-AUTO-235** (DR-0076) While a member views or edits an automation on
   the flow canvas, the system shall publish their flow pointer in flow
   coordinates (cleared on leave), selected node ids, and viewport centre
@@ -1849,6 +1882,21 @@ then they stand as written.
   and preserve unconnected draft blocks and custom graph topologies
   losslessly across save and reload without mutating unrelated cards or
   edges during editing.
+- **FR-AUTO-238** When an `append` (`Add to List`) action targets an own-page
+  checklist block, the system shall require the appended item expression to
+  have the exact checklist entry record shape `{ checked: boolean, label:
+  string }` (refusing plain text, missing fields, extra fields, wrong field
+  types, views of another page's checklist, and self-watching checklist write
+  cycles during checking and analysis), create a new `checklist_entry` block
+  inside that checklist with the evaluated `checked` and `label` values in
+  both local CRDT execution and server scheduled execution, and record the
+  append in the automation's write summary.
+- **FR-AUTO-239** The expression language and flow canvas shall provide
+  zero-based `nth(list, index)` alongside `first(list)` and `last(list)` via a
+  `Get List Item` transform block, and an `Object Transform` block supporting
+  building a new object, updating/merging fields onto an object, and picking a
+  field from an object (automatically mapping over every element with
+  `list.map(|entry| …)` when wired from a list).
 
 ### Plugins (DR-0073, proof of concept)
 
@@ -1906,8 +1954,8 @@ by their installation's alias.
 
 ## Out of scope
 
-- Adding rows to a table and entries to a checklist (an action), and a
-  variable for "the row that changed".
+- Adding rows to a table (an action), and a variable for "the row that
+  changed".
 - Running an automation that uses other documents on a device that does
   not have its page open, online-only actions other than plugin calls
   on a schedule (`FR-AUTO-130`–`FR-AUTO-138`; web requests,
@@ -2595,6 +2643,25 @@ by their installation's alias.
   `web/src/lib/app/presence.svelte.test.ts` (`FR-AUTO-235` flow pointer,
   selection, and viewport awareness validation, deduplication, throttling,
   and automation-scoped cleanup).
+- `FR-AUTO-238`, `FR-AUTO-239` — checklist entry append checking, cycle
+  detection, and execution in `crates/planrs-automation/src/lib.rs` and
+  `src/crdt/property_ids/tests.rs` (`automation_appends_entry_to_page_checklist`),
+  `nth(list, index)` catalog & runtime tests in
+  `crates/planrs-automation/src/dsl/service/catalog.rs`,
+  `crates/planrs-automation/src/dsl/service/functions.rs`, and
+  `crates/planrs-automation/src/dsl/service/check.rs`; end-to-end flow graph
+  compilation, real Rust WASM analysis, and live `WasmCrdtDocument` execution
+  in `web/src/lib/models/flowRoundTrip.test.ts` (`FR-AUTO-238` checklist
+  append with `{ label, checked }` record block & wrong-shape rejection,
+  `FR-AUTO-239` `Get List Item` `nth(0)` + `Object Transform` `list.map` &
+  `extract`, 2-output Condition `Match`/`Not match` merge, converging
+  trigger-fork diamond OR merge in 1 schedule, and list/checklist
+  `contains`/`any`/`all`); `web/src/lib/models/flowGraph.test.ts` (first-use
+  Tidy column/row placement, steep-wire 18px horizontal lead-in stub, and
+  `errorHighlightsForGraph` red block/arrow targeting); and
+  `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
+  (Save confirmation feedback, hover-only wire data tooltips, and red
+  error-specific block & arrow focus).
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration

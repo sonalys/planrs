@@ -42,10 +42,7 @@ import { accessState, requireLocalWrite } from './access.svelte'
 // FR-AUTO-044: automations that use other documents run beside the writes
 // that trigger them.
 import './automationRunner'
-import {
-  automationValuesFor,
-  tellAutomationValues,
-} from './automationHandles'
+import { automationValuesFor, tellAutomationValues } from './automationHandles'
 import { connectionState } from './connection.svelte'
 import { noticesState } from './notices.svelte'
 import {
@@ -631,10 +628,15 @@ export function saveRules(draft: RulesDraft): boolean {
     crdt.setAutomation(draft.id, JSON.stringify(automation)),
   )
   if (saved) {
+    const wasCreating = automationsState.creating
     unsavedRules.delete(
-      rulesKey(automationsState.pageId, automationsState.creating, draft.id),
+      rulesKey(automationsState.pageId, wasCreating, draft.id),
     )
-    go({ view: 'list' })
+    automationsState.rules = draft
+    automationsState.creating = false
+    if (wasCreating) {
+      go({ view: 'edit', id: draft.id })
+    }
     void loadServerStatus()
   }
   return saved

@@ -24,6 +24,7 @@ import {
   deserializeFlowGraph,
   disconnectEdge,
   droppableStepsForPort,
+  errorHighlightsForGraph,
   type FlowGraph,
   graphProblems,
   insertableStepsBetween,
@@ -1748,14 +1749,18 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     const gateR = layout.nodes[gate.nodeId]
     const actR = layout.nodes[act.nodeId]
 
-    // Strict left-to-right column progression
+    // Strict left-to-right column progression:
+    // Values sit in the column before their first use on the same row (`vStatus` row 0 = `c1` row 0),
+    // and Trigger sits in the column immediately before `act` (same column as `gate`, next free row)!
     expect(vStatusR.width).toBe(VALUE_NODE_WIDTH)
     expect(vStatusR.height).toBe(VALUE_NODE_HEIGHT)
     expect(gateR.width).toBe(GATE_NODE_WIDTH)
     expect(vStatusR.x + vStatusR.width).toBeLessThan(c1R.x)
     expect(c1R.x + c1R.width).toBeLessThan(gateR.x)
     expect(gateR.x + gateR.width).toBeLessThan(actR.x)
-    expect(vStatusR.y).toBeGreaterThan(trigR.y + trigR.height)
+    expect(vStatusR.y).toBe(c1R.y)
+    expect(trigR.x).toBe(gateR.x)
+    expect(trigR.y).toBeGreaterThan(gateR.y + gateR.height)
 
     // Top-level action ALWAYS has `gate` port; Condition.left tints with connected `string` type; Condition.right exists!
     expect(actR.ports.some((p) => p.id === 'gate' && p.kind === 'bool')).toBe(
@@ -1843,8 +1848,8 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(removeNode(a2.graph, a2.nodeId).nodes[a2.nodeId]).toBeUndefined()
 
     const curve = cubicBezierPath({ x: 0, y: 50 }, { x: 200, y: 150 })
-    expect(curve.d).toMatch(/^M 0 50 C /)
-    expect(curve.mid).toEqual({ x: 100, y: 100 })
+    expect(curve.d).toMatch(/^M 0 50 C .* 182 150 L 200 150$/)
+    expect(curve.mid).toEqual({ x: 91, y: 100 })
   })
 
   it('graphProblems ignores unconnected draft cards, detects FR-AUTO-198 target collisions, cycles, and maps compiled rule diagnostics cleanly', () => {
@@ -2689,5 +2694,125 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
           e.toPortId === 'gate',
       ),
     ).toBe(true)
+  })
+
+  // FR-AUTO-231, FR-AUTO-234:
+  // 1) Tidy places triggers & inputs in the column immediately before their first use,
+  //    on the exact row of their first use (or the next free row if taken).
+  // 2) Steep cubicBezierPath wires always end with an 18px horizontal lead-in stub.
+  // 3) errorHighlightsForGraph marks ONLY the blocks & arrows participating in each error.
+  it('enforces first-use Tidy column/row placement, steep arrowhead lead-in stub, and targeted error block/arrow highlights', () => {
+    const values = sampleValues()
+
+    // 1. Tidy: Trigger -> Cond (col 1, row 0) -> Set (col 2, row 0), with
+    //    `#Status` feeding Cond (first used col 1 -> placed col 0, row 1 because Trigger took row 0),
+    //    and `#Title` feeding Set:target (first used col 2 -> placed col 1, row 1 because Cond took row 0)!
+    let g = createEmptyFlowGraph('tidy-first-use', 'rules')
+    g = updateNode(g, 'n1', (n) =>
+      n.kind === 'trigger'
+        ? {
+            ...n,
+            events: [
+              {
+                kind: 'value_change',
+                attrs: { doc: DOC, property: PROP_STATUS },
+                event: 'changed',
+              },
+            ],
+          }
+        : n,
+    )
+    const cond = must(addNode(g, 'condition', { values }))
+    const set = must(addNode(cond.graph, 'set', { values }))
+    g = connectPorts(set.graph, 'n1', 'out', cond.nodeId, 'gate', values)
+    g = connectPorts(g, cond.nodeId, 'out', set.nodeId, 'gate', values)
+    const vStatus = must(
+      spawnValueForPort(
+        g,
+        cond.nodeId,
+        'left',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_STATUS } },
+        undefined,
+        values,
+      ),
+    )
+    g = vStatus.graph
+    const vTitle = must(
+      spawnValueForPort(
+        g,
+        set.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_TITLE } },
+        undefined,
+        values,
+      ),
+    )
+    g = vTitle.graph
+
+    const tidied = tidyFlowLayout(g, values)
+    // Col 0: Trigger (row 0 = same row as Cond!), #Status (row 1 = next row since row 0 taken)
+    expect(tidied.nodes.n1.pos.y).toBe(tidied.nodes[cond.nodeId].pos.y)
+    expect(tidied.nodes[vStatus.nodeId].pos.x).toBe(tidied.nodes.n1.pos.x)
+    expect(tidied.nodes[vStatus.nodeId].pos.y).toBeGreaterThan(
+      tidied.nodes.n1.pos.y,
+    )
+    // Col 1: Cond (row 0 = same row as Set!), #Title (col 1 right before Set!, row 1 since Cond took row 0)
+    expect(tidied.nodes[cond.nodeId].pos.y).toBe(tidied.nodes[set.nodeId].pos.y)
+    expect(tidied.nodes[vTitle.nodeId].pos.x).toBe(
+      tidied.nodes[cond.nodeId].pos.x,
+    )
+    expect(tidied.nodes[vTitle.nodeId].pos.y).toBeGreaterThan(
+      tidied.nodes[cond.nodeId].pos.y,
+    )
+
+    // 2. Steep wire lead-in stub (`dy = 500, dx = 20`) ends horizontally at `to`
+    const steep = cubicBezierPath({ x: 100, y: 0 }, { x: 120, y: 500 })
+    expect(steep.d).toMatch(/ 102 500 L 120 500$/)
+
+    // 3. Targeted red highlights on incompatible data wire (`#Status` text -> `Set #Total` float)
+    const vTotal = must(
+      spawnValueForPort(
+        g,
+        set.nodeId,
+        'target',
+        { kind: 'page_value', attrs: { doc: DOC, property: PROP_TOTAL } },
+        undefined,
+        values,
+      ),
+    )
+    const badGraph: FlowGraph = {
+      ...vTotal.graph,
+      edges: [
+        ...vTotal.graph.edges,
+        {
+          id: `data:${vStatus.nodeId}:out->${set.nodeId}:value`,
+          kind: 'data',
+          fromNodeId: vStatus.nodeId,
+          fromPortId: 'out',
+          toNodeId: set.nodeId,
+          toPortId: 'value',
+        },
+      ],
+    }
+    const { ruleNodeMap } = compileFlowWithMap(badGraph, values)
+    const probs: AutomationProblem[] = [
+      ...graphProblems(badGraph, values),
+      {
+        rule: 0,
+        part: 'action',
+        index: 0,
+        message: 'Cannot assign text to number',
+      },
+    ]
+    const hl = errorHighlightsForGraph(badGraph, probs, ruleNodeMap, values)
+    expect(hl.nodeIds.has(set.nodeId)).toBe(true)
+    expect(hl.nodeIds.has(vStatus.nodeId)).toBe(true)
+    expect(
+      hl.edgeIds.has(`data:${vStatus.nodeId}:out->${set.nodeId}:value`),
+    ).toBe(true)
+    // Unrelated healthy target wire (`#Total -> Set:target`) must NOT turn red!
+    expect(
+      hl.edgeIds.has(`data:${vTotal.nodeId}:out->${set.nodeId}:target`),
+    ).toBe(false)
   })
 })

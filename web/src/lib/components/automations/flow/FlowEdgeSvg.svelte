@@ -24,6 +24,10 @@
     midY: number
     label?: string
     valueTypeName?: string
+    /** Whether this wire is directly involved in an active validation error (turns red). */
+    error?: boolean
+    /** Whether this wire belongs to the currently hovered/focused specific error. */
+    errorFocused?: boolean
     /** Whether clicking '+' opens the bidirectional wire-splice palette. */
     insertable?: boolean
     insertAriaLabel?: string
@@ -145,6 +149,15 @@
     )
   }
 
+  function isTypeTooltipVisible(edge: FlowEdgeRenderItem): boolean {
+    if (draftWire) return false
+    return (
+      hoveredEdgeId === edge.id ||
+      touchedEdgeId === edge.id ||
+      focusedEdgeId === edge.id
+    )
+  }
+
   function isHighlighted(edge: FlowEdgeRenderItem): boolean {
     if (
       hoveredEdgeId === edge.id ||
@@ -215,6 +228,9 @@
   }
 
   function markerFor(edge: FlowEdgeRenderItem, active: boolean): string {
+    if (edge.error || edge.errorFocused) {
+      return `url(#${uid}-arrow-error)`
+    }
     if (edge.kind === 'bool') {
       return `url(#${uid}-${active ? 'arrow-bool-active' : 'arrow-bool'})`
     }
@@ -235,7 +251,7 @@
       markerUnits="userSpaceOnUse"
       orient="auto"
     >
-      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--flow-edge-bool)" />
+      <path d="M 0.5 1 L 9.5 5 L 0.5 9 z" fill="var(--flow-edge-bool)" />
     </marker>
     <marker
       id={`${uid}-arrow-bool-active`}
@@ -247,7 +263,19 @@
       markerUnits="userSpaceOnUse"
       orient="auto"
     >
-      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--flow-edge-bool-active)" />
+      <path d="M 0.5 1 L 9.5 5 L 0.5 9 z" fill="var(--flow-edge-bool-active)" />
+    </marker>
+    <marker
+      id={`${uid}-arrow-error`}
+      viewBox="0 0 16 10"
+      refX="15"
+      refY="5"
+      markerWidth="16"
+      markerHeight="10"
+      markerUnits="userSpaceOnUse"
+      orient="auto"
+    >
+      <path d="M 0.5 1 L 9.5 5 L 0.5 9 z" fill="var(--bad)" />
     </marker>
     {#each DATA_MARKERS as item (item.bucket)}
       <marker
@@ -288,6 +316,8 @@
         class:flow-edge-bool={edge.kind === 'bool'}
         class:flow-edge-data={edge.kind === 'data'}
         class:highlighted={active}
+        class:has-error={Boolean(edge.error)}
+        class:error-focused={Boolean(edge.errorFocused)}
         data-edge-id={edge.id}
         data-edge-kind={edge.kind}
         data-from-node={edge.fromId}
@@ -298,28 +328,6 @@
         d={edge.path}
         marker-end={markerFor(edge, active)}
       />
-      {#if edge.kind === 'data' && edge.label && active}
-        {@const pillW = Math.max(46, edge.label.length * 7 + 16)}
-        {@const edgeColor = dataColorVar(edge.valueTypeName)}
-        <rect
-          class="flow-edge-type-bg"
-          style:--edge-data-color={edgeColor}
-          x={edge.midX - pillW / 2}
-          y={edge.midY - 30}
-          width={pillW}
-          height="20"
-          rx="10"
-        />
-        <text
-          class="flow-edge-type-pill"
-          style:--edge-data-color={edgeColor}
-          x={edge.midX}
-          y={edge.midY - 16}
-          text-anchor="middle"
-        >
-          {edge.label}
-        </text>
-      {/if}
     </g>
   {/each}
 
@@ -334,6 +342,28 @@
     />
   {/if}
 </svg>
+
+<!-- Hovered arrow data-shape / branch tooltip rendered above all node cards (z-index 18) -->
+{#each edges as edge (edge.id)}
+  {#if edge.label && isTypeTooltipVisible(edge) && (edge.kind === 'data' || edge.fromPortId === 'else')}
+    {@const edgeColor =
+      edge.error || edge.errorFocused
+        ? 'var(--bad)'
+        : edge.kind === 'data'
+          ? dataColorVar(edge.valueTypeName)
+          : 'var(--flow-edge-bool)'}
+    <div
+      class="flow-edge-type-tooltip"
+      data-edge-tooltip-id={edge.id}
+      style:--edge-data-color={edgeColor}
+      style:left={`${edge.midX}px`}
+      style:top={`${edge.midY - 22}px`}
+      aria-hidden="true"
+    >
+      {edge.label}
+    </div>
+  {/if}
+{/each}
 
 {#if draftWire?.feedback}
   <div

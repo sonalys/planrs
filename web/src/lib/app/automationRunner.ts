@@ -23,10 +23,19 @@ import {
 import { isEntryBlock } from '@/lib/models/blockFields'
 import type { DocumentId } from '@/lib/models/ids'
 import { accessState, canReadReference, canWriteLocally } from './access.svelte'
-import { automationValuesFor, otherPagesOf, readOtherPages, resolvedForRun } from './automationHandles'
+import {
+  automationValuesFor,
+  otherPagesOf,
+  readOtherPages,
+  resolvedForRun,
+} from './automationHandles'
 import { entryMember, listMembers } from './automationValues.svelte'
 import { showError, showNotice } from './notices.svelte'
-import { pageDocumentState, refreshSnapshot, sendPageUpdate } from './pageDocument.svelte'
+import {
+  pageDocumentState,
+  refreshSnapshot,
+  sendPageUpdate,
+} from './pageDocument.svelte'
 import { routingState } from './routing.svelte'
 import { tableDataState } from './tableData.svelte'
 
@@ -44,10 +53,12 @@ import { tableDataState } from './tableData.svelte'
 
 interface Write {
   document?: string
-  /** A block of the page whose field `property` is (DR-0066). */
+  /** A block of the page whose field `property` is (DR-0066), or checklist when `append_entry` is true. */
   block?: string
   property: string
   value: unknown
+  /** When true, appends a new entry object (`{ label, checked }`) to the checklist `block` (`FR-AUTO-238`). */
+  append_entry?: boolean
 }
 
 type Report =
@@ -95,16 +106,22 @@ function misnamedBlock(automation: Automation): string | undefined {
     const list = handle.source?.label ?? name
     const expected = handle.source?.kind === 'table' ? 'table' : 'checklist'
     const type = shownType(handle.block.trim())
-    if (type === undefined) return `its list ‘${list}’ is no longer on this page`
-    if (type !== expected) return `its list ‘${list}’ names no ${expected} of this page`
+    if (type === undefined)
+      return `its list ‘${list}’ is no longer on this page`
+    if (type !== expected)
+      return `its list ‘${list}’ names no ${expected} of this page`
   }
   const crdt = pageDocumentState.crdt
   for (const [name, handle] of context) {
-    const rowHandle = handle.source?.kind === 'row' || handle.source?.kind === 'cell'
+    const rowHandle =
+      handle.source?.kind === 'row' || handle.source?.kind === 'cell'
     for (const { slot } of handleSlots(handle)) {
       const id = slot.block?.trim()
       if (!id) continue
-      const isRow = rowHandle || slot.typed === true || !ENTRY_FIELD_NAMES.has(slot.name.trim())
+      const isRow =
+        rowHandle ||
+        slot.typed === true ||
+        !ENTRY_FIELD_NAMES.has(slot.name.trim())
       const label = handle.source?.label ?? name
       const block = crdt ? readBlock(crdt, id) : null
       if (!block) {
@@ -116,7 +133,11 @@ function misnamedBlock(automation: Automation): string | undefined {
       if (isRow) {
         if (block.type !== 'row' || !parent || shownType(parent) !== 'table')
           return `its row ‘${label}’ names no row of a table of this page`
-      } else if (block.type !== 'entry' || !parent || shownType(parent) !== 'checklist') {
+      } else if (
+        block.type !== 'entry' ||
+        !parent ||
+        shownType(parent) !== 'checklist'
+      ) {
         return `its entry ‘${label}’ names no entry of a checklist of this page`
       }
     }
@@ -147,12 +168,16 @@ function membersOf(
     const label = handle.source?.label ?? name
     if (handle.in_page) {
       const block = handle.block.trim()
-      const expectedParent = handle.source?.kind === 'table' ? 'table' : 'checklist'
+      const expectedParent =
+        handle.source?.kind === 'table' ? 'table' : 'checklist'
       const expectedMember = expectedParent === 'table' ? 'row' : 'entry'
       // A view, or a block of another type, holds none (FR-AUTO-090); a block
       // inside that is not an entry/row (including table column blocks) is no
       // member (FR-AUTO-091, FR-CHECK-074, FR-AUTO-223).
-      const lying = crdt && shownType(block) === expectedParent ? readBlocksInside(crdt, block) : []
+      const lying =
+        crdt && shownType(block) === expectedParent
+          ? readBlocksInside(crdt, block)
+          : []
       const held = lying.filter((child) =>
         expectedMember === 'entry' ? isEntryBlock(child) : child.type === 'row',
       )
@@ -162,14 +187,18 @@ function membersOf(
         (entry) => (entry as { type?: unknown }).type === expectedMember,
       )
       members[name] = held.map((entry) => entryMember(handle.fields, entry))
-      before[name] = (was ?? held).map((entry) => entryMember(handle.fields, entry))
-      if (held.length > MAX_MEMBERS) problem ??= `its list ${label} holds more than ${MAX_MEMBERS} items`
+      before[name] = (was ?? held).map((entry) =>
+        entryMember(handle.fields, entry),
+      )
+      if (held.length > MAX_MEMBERS)
+        problem ??= `its list ${label} holds more than ${MAX_MEMBERS} items`
       continue
     }
     const list = listMembers(handle)
     members[name] = list ?? []
     if (!list) problem ??= `its list ${label} is no longer on this page`
-    else if (list.length > MAX_MEMBERS) problem ??= `its list ${label} holds more than ${MAX_MEMBERS} items`
+    else if (list.length > MAX_MEMBERS)
+      problem ??= `its list ${label} holds more than ${MAX_MEMBERS} items`
   }
   return { members, before, problem }
 }
@@ -180,9 +209,14 @@ function forEachRoot(list: string): string {
 }
 
 /** The values a path names: a list's field in each of its members. */
-function slotsWatched(automation: Automation, members: Members, path: string): Slot[] {
+function slotsWatched(
+  automation: Automation,
+  members: Members,
+  path: string,
+): Slot[] {
   const [name, field] = path.split('.', 2).map((part) => part.trim())
-  if (automation.context?.[name]?.kind !== 'list') return slotsAt(automation.context ?? {}, path)
+  if (automation.context?.[name]?.kind !== 'list')
+    return slotsAt(automation.context ?? {}, path)
   return (members[name] ?? []).flatMap((member) =>
     Object.entries(member)
       .filter(([key]) => field === undefined || key === field)
@@ -221,7 +255,8 @@ function watching(document: string, properties: readonly string[]): Fired[] {
       (trigger) =>
         trigger.kind !== 'schedule' &&
         slotsWatched(automation, members, trigger.handle).some(
-          (slot) => slot.document === document && properties.includes(slot.name),
+          (slot) =>
+            slot.document === document && properties.includes(slot.name),
         ),
     )
     if (watched) fired.push({ id, automation: stored })
@@ -240,7 +275,9 @@ function leftToDevice(ids: readonly string[]): Fired[] {
   return parseAutomations(crdt.automations()).flatMap(([id, automation]) => {
     if (!ids.includes(id) || automation.enabled === false) return []
     const resolved = resolvedOrNone(automation)
-    return resolved?.when?.some((entry) => entry.kind !== 'schedule') ? [{ id, automation }] : []
+    return resolved?.when?.some((entry) => entry.kind !== 'schedule')
+      ? [{ id, automation }]
+      : []
   })
 }
 
@@ -263,8 +300,9 @@ async function readProperties(
 function storedAt(copy: WasmCrdtDocument, writes: readonly Write[]): string[] {
   const properties = parseSnapshot(copy).properties
   const blocks = new Map<string, Record<string, unknown> | null>()
-  return writes.map(({ block, property }) => {
+  return writes.map(({ block, property, append_entry }) => {
     if (!block) return JSON.stringify(properties[property] ?? null)
+    if (append_entry) return String(readBlocksInside(copy, block).length)
     if (!blocks.has(block)) blocks.set(block, readBlock(copy, block))
     return JSON.stringify(blocks.get(block)?.[property] ?? null)
   })
@@ -275,16 +313,30 @@ function storedAt(copy: WasmCrdtDocument, writes: readonly Write[]): string[] {
  * the writes that changed a value (FR-AUTO-034: a value already as
  * written, or an entry's label already showing the text, is not told).
  */
-async function writeDocument(pageId: string, document: string, writes: Write[]): Promise<Write[]> {
+async function writeDocument(
+  pageId: string,
+  document: string,
+  writes: Write[],
+): Promise<Write[]> {
   const json = JSON.stringify(
-    writes.map(({ block, property, value }) => ({ ...(block ? { block } : {}), property, value })),
+    writes.map(({ block, property, value, append_entry }) => ({
+      ...(block ? { block } : {}),
+      property,
+      value,
+      ...(append_entry ? { append_entry } : {}),
+    })),
   )
-  const apply = (copy: WasmCrdtDocument): { update: Uint8Array; changed: Write[] } => {
+  const apply = (
+    copy: WasmCrdtDocument,
+  ): { update: Uint8Array; changed: Write[] } => {
     const before = storedAt(copy, writes)
     const update = copy.applyAutomationWrites(json)
     if (addsNothing(update)) return { update, changed: [] }
     const after = storedAt(copy, writes)
-    return { update, changed: writes.filter((_, index) => after[index] !== before[index]) }
+    return {
+      update,
+      changed: writes.filter((_, index) => after[index] !== before[index]),
+    }
   }
   const crdt = pageDocumentState.crdt
   if (document === pageId) {
@@ -322,9 +374,13 @@ async function writeDocument(pageId: string, document: string, writes: Write[]):
 /** Every value an automation reads: its variables', and its lists' members' now and before. */
 function slotsRead(automation: Automation, ...lists: Members[]): Slot[] {
   return [
-    ...Object.values(automation.context ?? {}).flatMap((handle) => handleSlots(handle).map(({ slot }) => slot)),
+    ...Object.values(automation.context ?? {}).flatMap((handle) =>
+      handleSlots(handle).map(({ slot }) => slot),
+    ),
     ...lists.flatMap((members) =>
-      Object.values(members).flatMap((list) => list.flatMap((member) => Object.values(member))),
+      Object.values(members).flatMap((list) =>
+        list.flatMap((member) => Object.values(member)),
+      ),
     ),
   ]
 }
@@ -365,7 +421,10 @@ function ruleActionsWritable(
       continue
     }
     if (isRecord(target.item)) {
-      if (typeof target.item.field === 'string' || typeof target.item.column === 'string') {
+      if (
+        typeof target.item.field === 'string' ||
+        typeof target.item.column === 'string'
+      ) {
         if (!pageWritable) return false
       }
     }
@@ -374,7 +433,11 @@ function ruleActionsWritable(
 }
 
 function isPageWritable(): boolean {
-  return accessState.pageCanWrite && !accessState.pageSchemaBlocked && !!pageDocumentState.socket
+  return (
+    accessState.pageCanWrite &&
+    !accessState.pageSchemaBlocked &&
+    !!pageDocumentState.socket
+  )
 }
 
 /**
@@ -396,11 +459,15 @@ function mayRun(
     if (!canReadReference(other as DocumentId)) return false
   }
   for (const slot of slotsRead(automation, members, before)) {
-    if (slot.document && !canReadReference(slot.document as DocumentId)) return false
+    if (slot.document && !canReadReference(slot.document as DocumentId))
+      return false
   }
   if (hasRules(definition)) {
     for (const rule of definition.rules ?? []) {
-      if (isRecord(rule) && !ruleActionsWritable(rule.then, pageId, pageWritable))
+      if (
+        isRecord(rule) &&
+        !ruleActionsWritable(rule.then, pageId, pageWritable)
+      )
         return false
     }
   }
@@ -415,14 +482,25 @@ function mayRun(
     // FR-AUTO-083: a For each may write in any item of its list.
     const list = forEachRoot(action.list)
     for (const write of action.then) {
-      const [name, field] = write.handle.split('.', 2).map((part) => part.trim())
+      const [name, field] = write.handle
+        .split('.', 2)
+        .map((part) => part.trim())
       if (name === action.item.trim() && field !== undefined)
-        written.push(...(members[list] ?? []).flatMap((member) => (member[field] ? [member[field]] : [])))
+        written.push(
+          ...(members[list] ?? []).flatMap((member) =>
+            member[field] ? [member[field]] : [],
+          ),
+        )
       else written.push(...slotsAt(context, write.handle))
     }
   }
   for (const slot of written) {
-    if (!slot.document ? !pageWritable : !canWriteLocally(slot.document as DocumentId)) return false
+    if (
+      !slot.document
+        ? !pageWritable
+        : !canWriteLocally(slot.document as DocumentId)
+    )
+      return false
   }
   return true
 }
@@ -433,20 +511,28 @@ function mayRun(
  * (`Tasks › Entry 2 › checked`, a field of an entry block of the page
  * included; FR-AUTO-054: by place, never by what it holds).
  */
-function writeLabel(automation: Automation, members: Members, write: Write): string {
+function writeLabel(
+  automation: Automation,
+  members: Members,
+  write: Write,
+): string {
   for (const [name, list] of Object.entries(members)) {
     const handle = automation.context?.[name]
     if (handle?.kind !== 'list') continue
     for (const [index, member] of list.entries()) {
       const field = Object.entries(member).find(
         ([, slot]) =>
-          slot.document === write.document && slot.block === write.block && slot.name === write.property,
+          slot.document === write.document &&
+          slot.block === write.block &&
+          slot.name === write.property,
       )?.[0]
       if (field === undefined) continue
       const place = handle.source?.kind === 'table' ? 'Row' : 'Entry'
       const fieldLabel =
         handle.source?.fields?.[field]?.trim() ||
-        (field.startsWith('v_col_') || handle.source?.kind === 'table' ? 'Column' : field)
+        (field.startsWith('v_col_') || handle.source?.kind === 'table'
+          ? 'Column'
+          : field)
       return `${handle.source?.label ?? name} › ${place} ${index + 1} › ${fieldLabel}`
     }
   }
@@ -460,7 +546,11 @@ function writeLabel(automation: Automation, members: Members, write: Write): str
 function resolvedOrNone(automation: Automation): Automation | null {
   const page = routingState.selectedId ?? ''
   try {
-    return resolvedForRun(automation, page, automationValuesFor(automation, page, false).handles)
+    return resolvedForRun(
+      automation,
+      page,
+      automationValuesFor(automation, page, false).handles,
+    )
   } catch {
     return null
   }
@@ -484,7 +574,11 @@ async function run(
   if (hasRules(definition)) {
     const pageWritable = isPageWritable()
     for (const rule of definition.rules ?? []) {
-      if (isRecord(rule) && !ruleActionsWritable(rule.then, pageId, pageWritable)) return
+      if (
+        isRecord(rule) &&
+        !ruleActionsWritable(rule.then, pageId, pageWritable)
+      )
+        return
     }
   }
   let readError: unknown = null
@@ -506,10 +600,11 @@ async function run(
   const onPage = changed.document === pageId
   // DR-0065, DR-0066: a list's members are the block's as it is when it
   // runs, and, for a change of the page, as they were before it.
-  const { members, before: membersBefore, problem } = membersOf(
-    automation,
-    onPage ? changed.changes.inside : {},
-  )
+  const {
+    members,
+    before: membersBefore,
+    problem,
+  } = membersOf(automation, onPage ? changed.changes.inside : {})
   if (problem) {
     showError(`Automation “${name}” failed: ${problem}`)
     return
@@ -520,7 +615,9 @@ async function run(
     const slots = [
       ...new Map(
         slotsRead(automation, members, membersBefore).map((slot) => [
-          slot.block ? `#${slot.block}|${slot.name}` : `${slot.document ?? ''}|${slot.name}`,
+          slot.block
+            ? `#${slot.block}|${slot.name}`
+            : `${slot.document ?? ''}|${slot.name}`,
           slot,
         ]),
       ).values(),
@@ -530,14 +627,18 @@ async function run(
     const read = new Map<string, Record<string, unknown>>()
     for (let start = 0; start < documents.length; start += READS_AT_ONCE) {
       const batch = documents.slice(start, start + READS_AT_ONCE)
-      const properties = await Promise.all(batch.map((document) => readProperties(pageId, document)))
-      for (const [index, document] of batch.entries()) read.set(document, properties[index])
+      const properties = await Promise.all(
+        batch.map((document) => readProperties(pageId, document)),
+      )
+      for (const [index, document] of batch.entries())
+        read.set(document, properties[index])
     }
     const { properties: before, fields: fieldsBefore } = changed.changes
     const crdt = pageDocumentState.crdt
     const blocks = new Map<string, Record<string, unknown> | null>()
     const field = (block: string, name: string): unknown => {
-      if (!blocks.has(block)) blocks.set(block, crdt ? readBlock(crdt, block) : null)
+      if (!blocks.has(block))
+        blocks.set(block, crdt ? readBlock(crdt, block) : null)
       return blocks.get(block)?.[name] ?? null
     }
     const stored = slots.map((slot) =>
@@ -549,8 +650,12 @@ async function run(
             block: slot.block,
             property: slot.name,
             value: field(slot.block, slot.name),
-            ...(onPage && Object.hasOwn(fieldsBefore[slot.block] ?? {}, slot.name)
-              ? { changed: true, old: fieldsBefore[slot.block]?.[slot.name] ?? null }
+            ...(onPage &&
+            Object.hasOwn(fieldsBefore[slot.block] ?? {}, slot.name)
+              ? {
+                  changed: true,
+                  old: fieldsBefore[slot.block]?.[slot.name] ?? null,
+                }
               : {}),
           }
         : {
@@ -558,7 +663,8 @@ async function run(
             property: slot.name,
             value: read.get(slot.document ?? pageId)?.[slot.name] ?? null,
             // FR-AUTO-053: what the change that fired it replaced.
-            ...((slot.document ?? pageId) === changed.document && Object.hasOwn(before, slot.name)
+            ...((slot.document ?? pageId) === changed.document &&
+            Object.hasOwn(before, slot.name)
               ? { changed: true, old: before[slot.name] ?? null }
               : {}),
           },
@@ -609,7 +715,8 @@ async function run(
         return
       }
     }
-    if (written.length > 0) showNotice(`Automation “${name}” changed ${changedLabels()}`)
+    if (written.length > 0)
+      showNotice(`Automation “${name}” changed ${changedLabels()}`)
   } catch (error) {
     showError(`Automation “${name}” failed: ${errorText(error)}`)
   }
@@ -624,7 +731,10 @@ async function run(
  * awaited by the writer: a document the automation reads may be the one
  * that writer still holds.
  */
-export function runAutomationsWatching(document: string, changes: LocalChanges): void {
+export function runAutomationsWatching(
+  document: string,
+  changes: LocalChanges,
+): void {
   const pageId = routingState.selectedId
   if (!pageId) return
   const fired =
@@ -636,7 +746,8 @@ export function runAutomationsWatching(document: string, changes: LocalChanges):
   // it wrote (FR-AUTO-010), and after every run a change before this one
   // started: two changes in a row never read the same values.
   queue = queue.then(async () => {
-    for (const { automation } of fired) await run(pageId, automation, { document, changes })
+    for (const { automation } of fired)
+      await run(pageId, automation, { document, changes })
   })
 }
 

@@ -78,6 +78,22 @@
       description: 'Sum, average, min, max, median, percentile, count, unique, or join.',
     },
     {
+      kind: 'list_item',
+      group: 'Transforms',
+      category: 'transform',
+      icon: 'transform',
+      title: 'Get List Item',
+      description: 'Read the first, last, or 0-based indexed item/object from any list.',
+    },
+    {
+      kind: 'object_transform',
+      group: 'Transforms',
+      category: 'transform',
+      icon: 'transform',
+      title: 'Object Transform',
+      description: 'Build, update, or pick fields from an object — auto list.map() on lists.',
+    },
+    {
       kind: 'math',
       group: 'Transforms',
       category: 'transform',
@@ -107,7 +123,7 @@
       category: 'action',
       icon: 'set',
       title: 'Set Value',
-      description: 'Write a literal, wired value, text template, or clear.',
+      description: 'Write a wired Value block into a wired Target block.',
     },
     {
       kind: 'append',
@@ -115,7 +131,7 @@
       category: 'action',
       icon: 'append',
       title: 'Add to List',
-      description: 'Append a typed item to a list property or list cell.',
+      description: 'Append a wired Item block onto a wired list property, cell, or checklist.',
     },
     {
       kind: 'for_each',
@@ -181,6 +197,8 @@
         return 'schedule'
       case 'filter_rows':
       case 'column_aggregate':
+      case 'list_item':
+      case 'object_transform':
       case 'math':
         return 'transform'
       case 'for_each':
@@ -211,6 +229,8 @@
         return 'schedule'
       case 'filter_rows':
       case 'column_aggregate':
+      case 'list_item':
+      case 'object_transform':
       case 'math':
         return 'transform'
       case 'for_each':

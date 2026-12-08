@@ -315,7 +315,17 @@ fn read_expression(
 /// context does not name.
 fn watched(automation: &Automation, trigger: &Trigger) -> Vec<Location> {
     match trigger {
-        Trigger::Changed { handle } => automation.locations_at(handle).unwrap_or_default(),
+        Trigger::Changed { handle } => {
+            let mut locations = automation.locations_at(handle).unwrap_or_default();
+            let (name, field) = split_path(handle);
+            if field.is_none()
+                && let Some(list @ crate::Handle::List { in_page: true, .. }) =
+                    automation.context.get(name)
+            {
+                locations.extend(list.members_location());
+            }
+            locations
+        }
         // A list of the page's blocks gets and loses members, which no
         // write reaches (DR-0066).
         Trigger::Added { handle } | Trigger::Removed { handle } => automation
@@ -776,7 +786,16 @@ pub(crate) fn analyze_in(
             Trigger::Changed { handle } => {
                 on_device += 1;
                 match automation.locations_at(handle) {
-                    Some(locations) => analysis.watches.extend(locations),
+                    Some(locations) => {
+                        analysis.watches.extend(locations);
+                        let (name, field) = split_path(handle);
+                        if field.is_none()
+                            && let Some(list @ crate::Handle::List { in_page: true, .. }) =
+                                automation.context.get(name)
+                        {
+                            analysis.watches.extend(list.members_location());
+                        }
+                    }
                     None => problems.push(Problem::new(
                         part,
                         format!("watches '{handle}', which the context does not name"),

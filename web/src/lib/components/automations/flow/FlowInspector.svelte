@@ -34,7 +34,7 @@
     triggerScopeOf,
     upstreamTriggerIds,
     type ValueRef,
-    valueRefLabel,
+    valueSourceDisplayLabel,
   } from '@/lib/models/flowGraph'
   import ActionNodeForm from './ActionNodeForm.svelte'
   import ConditionNodeForm from './ConditionNodeForm.svelte'
@@ -55,6 +55,7 @@
     headerRule: ExpressionRule
     bodyRule: ExpressionRule
     problems: readonly AutomationProblem[]
+    onhoverproblem?: (problem: AutomationProblem | null) => void
     canEdit: boolean
     preview?: (trigger: ScheduleTrigger) => SchedulePreview
     onupdate: (nodeId: string, updater: (node: FlowNode) => FlowNode) => void
@@ -92,6 +93,7 @@
     headerRule,
     bodyRule,
     problems,
+    onhoverproblem,
     canEdit,
     preview,
     onupdate,
@@ -324,7 +326,7 @@
       case 'formula_source':
         return 'Formula Inputs'
       case 'value_source':
-        return valueRefLabel(n.ref, values, graph)
+        return valueSourceDisplayLabel(n, values, graph)
       case 'condition':
         return 'Condition'
       case 'logic_gate':
@@ -429,9 +431,21 @@
             <Icon name="alert-circle" size={14} />
             <span>{problems.length === 1 ? '1 issue on this step' : `${problems.length} issues on this step`}</span>
           </strong>
-          <ul style="margin: 0; padding-inline-start: 18px;">
+          <ul class="flow-validation-list" style="margin: 0;">
             {#each problems as problem, idx (idx)}
-              <li>{problem.message}</li>
+              <li>
+                <button
+                  type="button"
+                  class="flow-validation-item-btn"
+                  onpointerenter={() => onhoverproblem?.(problem)}
+                  onpointerleave={() => onhoverproblem?.(null)}
+                  onfocus={() => onhoverproblem?.(problem)}
+                  onblur={() => onhoverproblem?.(null)}
+                  onclick={() => onhoverproblem?.(problem)}
+                >
+                  {problem.message}
+                </button>
+              </li>
             {/each}
           </ul>
         </div>
@@ -495,17 +509,23 @@
           {values}
           {pills}
           {catalog}
+          {exprContext}
           disabled={!canEdit}
           onrebind={(ref) => onrebindvalue(node.id, ref)}
+          onchange={(next) => onupdate(node.id, () => next)}
           onconnect={(toNodeId, toPortId) => onconnectports(node.id, 'out', toNodeId, toPortId)}
           ondisconnect={ondisconnectedge}
           {onselectnode}
+          onrequestvalue={onrequestvalue
+            ? (portId, anchor) => onrequestvalue(node.id, portId, anchor)
+            : undefined}
         />
       {:else if node.kind === 'condition'}
         <ConditionNodeForm
           {node}
           {graph}
           {values}
+          {pills}
           {catalog}
           {exprContext}
           disabled={!canEdit}

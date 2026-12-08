@@ -278,6 +278,7 @@ const VALUE: &[Param] = &[param("value", Class::Any)];
 const TEXT_PART: &[Param] = &[param("text", Class::Text), param("part", Class::Text)];
 const PARSE: &[Param] = &[param("text", Class::Text)];
 const LIST: &[Param] = &[param("list", Class::List)];
+const LIST_INT: &[Param] = &[param("list", Class::List), param("index", Class::Integer)];
 const LIST_ITEM: &[Param] = &[param("list", Class::List), param("item", Class::Item)];
 const CHOICE: &[Param] = &[
     param("condition", Class::Condition),
@@ -1222,6 +1223,15 @@ static FUNCTIONS: &[Function] = &[
         "last item",
         "The list's last item; nothing when the list is empty.",
         LIST,
+        Returns::Item,
+    ),
+    entry(
+        "nth",
+        "nth",
+        Form::Call,
+        "item at index",
+        "The item at a 0-based index; nothing when out of range: tasks.nth(0).",
+        LIST_INT,
         Returns::Item,
     ),
     entry(

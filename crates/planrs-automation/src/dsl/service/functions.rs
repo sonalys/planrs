@@ -132,6 +132,42 @@ pub fn register(engine: &mut Engine) {
         list.into_iter().last().unwrap_or_default()
     });
     engine.register_fn("last", |(): ()| Dynamic::UNIT);
+    engine.register_fn(
+        "nth",
+        |list: Array, index: Dynamic| -> Result<Dynamic, Box<EvalAltResult>> {
+            if index.is_unit() {
+                return Ok(Dynamic::UNIT);
+            }
+            let Ok(idx) = index.as_int() else {
+                return Err(format!(
+                    "‘nth’ takes a whole number, not {}",
+                    super::times::kind(&index)
+                )
+                .into());
+            };
+            if idx < 0 {
+                return Ok(Dynamic::UNIT);
+            }
+            Ok(usize::try_from(idx)
+                .ok()
+                .and_then(|i| list.get(i).cloned())
+                .unwrap_or(Dynamic::UNIT))
+        },
+    );
+    engine.register_fn(
+        "nth",
+        |(): (), index: Dynamic| -> Result<Dynamic, Box<EvalAltResult>> {
+            if index.is_unit() || index.as_int().is_ok() {
+                Ok(Dynamic::UNIT)
+            } else {
+                Err(format!(
+                    "‘nth’ takes a whole number, not {}",
+                    super::times::kind(&index)
+                )
+                .into())
+            }
+        },
+    );
 
     // Two values that do not compare (two lists, two objects) are in no
     // order, rather than an error.
@@ -530,5 +566,28 @@ mod tests {
         ] {
             assert_eq!(value(expression), expected, "{expression}");
         }
+    }
+
+    // FR-AUTO-239: `nth(list, index)` returns the 0-based item or nothing when
+    // empty, negative, or out of range, and works on mapped object lists.
+    #[test]
+    fn nth_reads_list_item_by_index() {
+        for (expression, expected) in [
+            ("[\"a\", \"b\", \"c\"].nth(0)", json!("a")),
+            ("[\"a\", \"b\", \"c\"].nth(2)", json!("c")),
+            ("nth([10, 20], 1)", json!(20)),
+            ("[\"a\", \"b\"].nth(5)", Value::Null),
+            ("[\"a\", \"b\"].nth(-1)", Value::Null),
+            ("[\"a\", \"b\"].nth(())", Value::Null),
+            ("[].nth(0)", Value::Null),
+            ("().nth(0)", Value::Null),
+            (
+                "[\"Ship\", \"Test\"].map(|e| #{ label: e, checked: false }).nth(1).label",
+                json!("Test"),
+            ),
+        ] {
+            assert_eq!(value(expression), expected, "{expression}");
+        }
+        assert!(fails("[\"a\"].nth(\"0\")"));
     }
 }

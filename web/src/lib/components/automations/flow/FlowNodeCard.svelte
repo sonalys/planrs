@@ -66,6 +66,8 @@
     canEdit: boolean
     deletable?: boolean
     errorCount?: number
+    errorRelated?: boolean
+    errorFocused?: boolean
     warningText?: string | null
     collisionText?: string | null
     remoteSelectors?: readonly FlowRemoteSelector[]
@@ -101,6 +103,8 @@
     canEdit,
     deletable = true,
     errorCount = 0,
+    errorRelated = false,
+    errorFocused = false,
     warningText = null,
     collisionText = null,
     remoteSelectors = [],
@@ -180,7 +184,8 @@
   class:flow-node-value={variant === 'value'}
   class:flow-node-gate={variant === 'gate'}
   class:selected
-  class:has-error={errorCount > 0}
+  class:has-error={errorCount > 0 || errorRelated}
+  class:error-focused={errorFocused}
   class:collision={Boolean(collisionText)}
   class:remote-selected={remoteSelectors.length > 0}
   data-node-id={id}

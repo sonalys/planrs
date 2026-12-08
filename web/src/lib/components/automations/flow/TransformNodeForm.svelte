@@ -24,7 +24,8 @@
     type DateOp,
     dateOpSpec,
     dateOpsForType,
-    edgeSourceValueRef,
+    edgeSourceSlot,
+    effectiveObjectSourceSlot,
     effectiveTransformSource,
     type FlowGraph,
     type FlowNode,
@@ -34,15 +35,20 @@
     type MathOp,
     mathOpSpec,
     mathOpsForType,
+    type ObjectTransformField,
+    resolvePortOutputType,
+    resolveSlotValueType,
     resolveTransformOutputType,
     resolveValueRefType,
     type StringOp,
+    slotShortSummary,
     stringOpsForType,
     type TransformConfig,
     type TransformNode,
     transformDefaultLabel,
     type ValueRef,
     valueRefLabel,
+    valueSourceDisplayLabel,
   } from '@/lib/models/flowGraph'
   import ConditionGroupForm from './ConditionGroupForm.svelte'
   import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
@@ -100,20 +106,32 @@
   function wiredPort(portId: string): {
     edgeId: string
     fromNodeId: string
-    ref: ValueRef
     label: string
     type: DslType
   } | null {
     const edge = incomingDataEdge(graph, node.id, portId)
     if (!edge) return null
-    const ref = edgeSourceValueRef(graph, edge)
-    if (!ref) return null
+    const fromNode = graph.nodes[edge.fromNodeId]
+    if (!fromNode) return null
+    const slot = edgeSourceSlot(graph, edge)
+    const outType =
+      resolvePortOutputType(fromNode, edge.fromPortId, graph, values, catalog) ??
+      (slot ? resolveSlotValueType(slot, graph, values, catalog) : { type: 'any' as const })
+    const label =
+      fromNode.kind === 'value_source'
+        ? valueSourceDisplayLabel(fromNode, values, graph)
+        : fromNode.kind === 'transform'
+          ? fromNode.label?.trim() || transformDefaultLabel(fromNode, values, graph)
+          : fromNode.kind === 'call'
+            ? fromNode.as.trim() || `${fromNode.pluginAlias}.${fromNode.functionName}`
+            : slot
+              ? slotShortSummary(slot, values, graph)
+              : edge.fromNodeId
     return {
       edgeId: edge.id,
       fromNodeId: edge.fromNodeId,
-      ref,
-      label: valueRefLabel(ref, values, graph),
-      type: resolveValueRefType(ref, graph, values, catalog),
+      label,
+      type: outType,
     }
   }
 
@@ -128,6 +146,21 @@
       })
     } else if (kind === 'column_aggregate') {
       setConfig({ kind: 'column_aggregate', source: null, op: 'sum' })
+    } else if (kind === 'list_item') {
+      setConfig({
+        kind: 'list_item',
+        source: null,
+        mode: 'first',
+        index: { kind: 'literal', valueType: 'integer', value: 0 },
+      })
+    } else if (kind === 'object_transform') {
+      setConfig({
+        kind: 'object_transform',
+        source: null,
+        itemName: 'entry',
+        mode: 'object',
+        fields: [{ id: 'f1', key: 'label', value: { kind: 'empty' } }],
+      })
     } else if (kind === 'math') {
       setConfig({
         kind: 'math',
@@ -237,7 +270,42 @@
         type,
       }))
     }
+    if (resolved.type === 'record') {
+      return Object.entries(resolved.fields).map(([field, type]) => ({
+        kind: 'field' as const,
+        id: field,
+        name: field,
+        type,
+      }))
+    }
     return []
+  }
+
+  function fieldsOfObjectSlot(
+    srcType: DslType,
+    srcRef: ValueRef | null,
+  ): Array<{ kind: 'column' | 'field'; id: string; name: string; type: DslType }> {
+    if (srcRef) {
+      const fromRef = fieldsOfSource(srcRef)
+      if (fromRef.length > 0) return fromRef
+    }
+    const rec = srcType.type === 'list' ? srcType.item : srcType
+    if (rec?.type === 'record') {
+      return Object.entries(rec.fields).map(([field, type]) => ({
+        kind: 'field' as const,
+        id: field,
+        name: field,
+        type,
+      }))
+    }
+    return []
+  }
+
+  function nextObjectFieldId(fields: readonly ObjectTransformField[]): string {
+    const taken = new Set(fields.map((f) => f.id))
+    let i = fields.length + 1
+    while (taken.has(`f${i}`)) i += 1
+    return `f${i}`
   }
 
   function pillValueKey(ref: ValueRef | null): string {
@@ -289,6 +357,24 @@
       onclick={() => switchKind('column_aggregate')}
     >
       Aggregate
+    </button>
+    <button
+      type="button"
+      class="flow-mode-tab"
+      aria-pressed={node.config.kind === 'list_item' ? 'true' : 'false'}
+      {disabled}
+      onclick={() => switchKind('list_item')}
+    >
+      List Item
+    </button>
+    <button
+      type="button"
+      class="flow-mode-tab"
+      aria-pressed={node.config.kind === 'object_transform' ? 'true' : 'false'}
+      {disabled}
+      onclick={() => switchKind('object_transform')}
+    >
+      Object
     </button>
     <button
       type="button"
@@ -788,6 +874,429 @@
           onconnectvalue={onrequestvalue ? (anchor) => onrequestvalue('max', anchor) : undefined}
           onchange={(max) => setConfig({ ...cfg, max })}
         />
+      {/if}
+    {/if}
+  {:else if node.config.kind === 'list_item'}
+    {@const cfg = node.config}
+    {@const wiredSrc = wiredPort('source')}
+    {@const wiredIdx = wiredPort('index')}
+    <div class="flow-field">
+      <span class="flow-field-label">List, table, or checklist</span>
+      {#if wiredSrc}
+        <div class="flow-wired-pill-row">
+          <button
+            type="button"
+            class="flow-wire-target-btn"
+            onclick={() => onselectnode?.(wiredSrc.fromNodeId)}
+          >
+            <span>{wiredSrc.label}</span>
+            <span class="flow-type-badge">{typeLabel(wiredSrc.type)}</span>
+          </button>
+          {#if !disabled && ondisconnect}
+            <button
+              type="button"
+              class="flow-node-action-btn danger"
+              aria-label={`Disconnect ${wiredSrc.label} from List`}
+              title="Disconnect"
+              onclick={() => ondisconnect(wiredSrc.edgeId)}
+            >
+              <Icon name="close" size={13} />
+            </button>
+          {/if}
+        </div>
+      {:else}
+        <div class="flow-wired-guidance">
+          <p class="muted small">
+            Connect a list, table, or checklist block into <strong>List</strong> on the left.
+          </p>
+          {#if !disabled && onrequestvalue}
+            <div>
+              <button
+                type="button"
+                class="secondary small"
+                onclick={(event) => onrequestvalue('source', event.currentTarget)}
+              >
+                <Icon name="plus" size={12} /> Connect a list…
+              </button>
+            </div>
+          {/if}
+        </div>
+      {/if}
+    </div>
+
+    <div class="flow-field">
+      <label for={`${uid}-tx-list-item-mode`}>Item to get</label>
+      <select
+        id={`${uid}-tx-list-item-mode`}
+        {disabled}
+        value={cfg.mode}
+        onchange={(e) => {
+          const mode = e.currentTarget.value as 'first' | 'last' | 'index'
+          setConfig({ ...cfg, mode })
+        }}
+      >
+        <option value="first">First item (.first())</option>
+        <option value="last">Last item (.last())</option>
+        <option value="index">Item at index (.nth(index))</option>
+      </select>
+    </div>
+
+    {#if cfg.mode === 'index'}
+      {#if wiredIdx}
+        <div class="flow-field">
+          <span class="flow-field-label">Index (0 = first)</span>
+          <div class="flow-wired-pill-row">
+            <button
+              type="button"
+              class="flow-wire-target-btn"
+              onclick={() => onselectnode?.(wiredIdx.fromNodeId)}
+            >
+              <span>{wiredIdx.label}</span>
+              <span class="flow-type-badge">{typeLabel(wiredIdx.type)}</span>
+            </button>
+            {#if !disabled && ondisconnect}
+              <button
+                type="button"
+                class="flow-node-action-btn danger"
+                aria-label={`Disconnect ${wiredIdx.label} from Index`}
+                title="Disconnect"
+                onclick={() => ondisconnect(wiredIdx.edgeId)}
+              >
+                <Icon name="close" size={13} />
+              </button>
+            {/if}
+          </div>
+        </div>
+      {:else}
+        <SlotValueField
+          value={cfg.index}
+          label="Index (0 = first)"
+          expectedType={{ type: 'integer' }}
+          {values}
+          {graph}
+          {pills}
+          {exprContext}
+          {disabled}
+          onconnectvalue={onrequestvalue ? (anchor) => onrequestvalue('index', anchor) : undefined}
+          onchange={(index) => setConfig({ ...cfg, index })}
+        />
+      {/if}
+    {/if}
+  {:else if node.config.kind === 'object_transform'}
+    {@const cfg = node.config}
+    {@const wiredSrc = wiredPort('source')}
+    {@const srcSlot = effectiveObjectSourceSlot(graph, node)}
+    {@const hasSource = srcSlot.kind !== 'empty'}
+    {@const srcType = hasSource
+      ? resolveSlotValueType(srcSlot, graph, values, catalog)
+      : ({ type: 'any' } as DslType)}
+    {@const isListInput = hasSource && srcType.type === 'list'}
+    {@const srcFields = fieldsOfObjectSlot(
+      srcType,
+      srcSlot.kind === 'ref' ? srcSlot.ref : null,
+    )}
+
+    <div class="flow-field">
+      <div class="flow-inspector-section-head">
+        <span class="flow-field-label">Input object or list</span>
+        {#if isListInput}
+          <span class="flow-type-badge">list.map({cfg.itemName || 'entry'})</span>
+        {/if}
+      </div>
+      {#if wiredSrc}
+        <div class="flow-wired-pill-row">
+          <button
+            type="button"
+            class="flow-wire-target-btn"
+            onclick={() => onselectnode?.(wiredSrc.fromNodeId)}
+          >
+            <span>{wiredSrc.label}</span>
+            <span class="flow-type-badge">{typeLabel(wiredSrc.type)}</span>
+          </button>
+          {#if !disabled && ondisconnect}
+            <button
+              type="button"
+              class="flow-node-action-btn danger"
+              aria-label={`Disconnect ${wiredSrc.label} from Input`}
+              title="Disconnect"
+              onclick={() => ondisconnect(wiredSrc.edgeId)}
+            >
+              <Icon name="close" size={13} />
+            </button>
+          {/if}
+        </div>
+      {:else}
+        <div class="flow-wired-guidance">
+          <p class="muted small">
+            Optional for Build object; required for Update or Pick field. Connecting a list
+            automatically maps every item with <code>list.map(entry =&gt; …)</code>.
+          </p>
+          {#if !disabled && onrequestvalue}
+            <div>
+              <button
+                type="button"
+                class="secondary small"
+                onclick={(event) => onrequestvalue('source', event.currentTarget)}
+              >
+                <Icon name="plus" size={12} /> Connect input…
+              </button>
+            </div>
+          {/if}
+        </div>
+      {/if}
+    </div>
+
+    {#if isListInput}
+      <div class="flow-field">
+        <label for={`${uid}-tx-obj-item`}>Map item variable name</label>
+        <input
+          id={`${uid}-tx-obj-item`}
+          type="text"
+          {disabled}
+          value={cfg.itemName}
+          oninput={(e) => setConfig({ ...cfg, itemName: e.currentTarget.value.trim() || 'entry' })}
+        />
+      </div>
+    {/if}
+
+    <div class="flow-mode-tabs" role="group" aria-label="Object transform mode">
+      <button
+        type="button"
+        class="flow-mode-tab"
+        aria-pressed={cfg.mode === 'object' ? 'true' : 'false'}
+        {disabled}
+        onclick={() => setConfig({ ...cfg, mode: 'object' })}
+      >
+        Build object
+      </button>
+      <button
+        type="button"
+        class="flow-mode-tab"
+        aria-pressed={cfg.mode === 'merge' ? 'true' : 'false'}
+        {disabled}
+        onclick={() => setConfig({ ...cfg, mode: 'merge' })}
+      >
+        Update object
+      </button>
+      <button
+        type="button"
+        class="flow-mode-tab"
+        aria-pressed={cfg.mode === 'extract' ? 'true' : 'false'}
+        {disabled}
+        onclick={() => setConfig({ ...cfg, mode: 'extract' })}
+      >
+        Pick field
+      </button>
+    </div>
+
+    {#if cfg.mode === 'extract'}
+      <div class="flow-field">
+        <label for={`${uid}-tx-obj-extract`}>Field or column to pick</label>
+        {#if srcFields.length > 0}
+          <select
+            id={`${uid}-tx-obj-extract`}
+            {disabled}
+            value={cfg.extractColumn ? `col:${cfg.extractColumn}` : cfg.extractField ? `fld:${cfg.extractField}` : ''}
+            onchange={(e) => {
+              const v = e.currentTarget.value
+              if (v.startsWith('col:')) {
+                setConfig({ ...cfg, extractColumn: v.slice(4), extractField: undefined })
+              } else if (v.startsWith('fld:')) {
+                setConfig({ ...cfg, extractField: v.slice(4), extractColumn: undefined })
+              } else {
+                setConfig({ ...cfg, extractField: undefined, extractColumn: undefined })
+              }
+            }}
+          >
+            <option value="">Choose a field…</option>
+            {#each srcFields as f (`${f.kind}:${f.id}`)}
+              <option value={`${f.kind === 'column' ? 'col' : 'fld'}:${f.id}`}>
+                {f.kind === 'column' ? `#${f.name}` : f.name} ({typeLabel(f.type)})
+              </option>
+            {/each}
+          </select>
+        {:else}
+          <input
+            id={`${uid}-tx-obj-extract`}
+            type="text"
+            {disabled}
+            placeholder="e.g. label"
+            value={cfg.extractField ?? ''}
+            oninput={(e) =>
+              setConfig({ ...cfg, extractField: e.currentTarget.value.trim() || undefined, extractColumn: undefined })}
+          />
+        {/if}
+      </div>
+    {:else}
+      <div class="flow-inspector-section-head">
+        <span class="flow-field-label">
+          {cfg.mode === 'merge' ? 'Fields to update / add' : 'Output object fields'}
+        </span>
+        {#if !disabled}
+          <button
+            type="button"
+            class="secondary small"
+            onclick={() =>
+              setConfig({
+                ...cfg,
+                fields: [
+                  {
+                    id: 'f1',
+                    key: 'label',
+                    ...(srcFields.some((f) => f.kind === 'field' && f.id === 'label')
+                      ? { fromField: 'label', value: { kind: 'empty' as const } }
+                      : { value: { kind: 'literal' as const, valueType: 'string' as const, value: '' } }),
+                  },
+                  {
+                    id: 'f2',
+                    key: 'checked',
+                    value: { kind: 'literal' as const, valueType: 'boolean' as const, value: false },
+                  },
+                ],
+              })}
+          >
+            Checklist shape
+          </button>
+        {/if}
+      </div>
+
+      {#each cfg.fields as row, rowIdx (row.id)}
+        {@const wiredFieldPort = wiredPort(`field:${row.id}`)}
+        {@const sourceSelectVal = row.fromColumn
+          ? `col:${row.fromColumn}`
+          : row.fromField
+            ? `fld:${row.fromField}`
+            : ''}
+        <div class="flow-object-field-card">
+          <div class="flow-object-field-head">
+            <label for={`${uid}-obj-key-${row.id}`} class="visually-hidden">Output field key</label>
+            <input
+              id={`${uid}-obj-key-${row.id}`}
+              type="text"
+              {disabled}
+              placeholder="field_name"
+              value={row.key}
+              aria-label={`Field ${rowIdx + 1} key`}
+              oninput={(e) => {
+                const next = cfg.fields.map((f) =>
+                  f.id === row.id ? { ...f, key: e.currentTarget.value } : f,
+                )
+                setConfig({ ...cfg, fields: next })
+              }}
+            />
+            {#if !disabled && cfg.fields.length > 1}
+              <button
+                type="button"
+                class="flow-node-action-btn danger"
+                aria-label={`Remove field ${row.key || rowIdx + 1}`}
+                title="Remove field"
+                onclick={() => {
+                  const next = cfg.fields.filter((f) => f.id !== row.id)
+                  setConfig({ ...cfg, fields: next })
+                }}
+              >
+                <Icon name="trash" size={12} />
+              </button>
+            {/if}
+          </div>
+
+          {#if hasSource && !wiredFieldPort}
+            <div class="flow-field">
+              <label for={`${uid}-obj-src-${row.id}`}>Value source</label>
+              <select
+                id={`${uid}-obj-src-${row.id}`}
+                {disabled}
+                value={sourceSelectVal}
+                onchange={(e) => {
+                  const v = e.currentTarget.value
+                  const next = cfg.fields.map((f) => {
+                    if (f.id !== row.id) return f
+                    if (v.startsWith('col:')) {
+                      return { ...f, fromColumn: v.slice(4), fromField: undefined, value: { kind: 'empty' as const } }
+                    }
+                    if (v.startsWith('fld:')) {
+                      return { ...f, fromField: v.slice(4), fromColumn: undefined, value: { kind: 'empty' as const } }
+                    }
+                    return { ...f, fromField: undefined, fromColumn: undefined }
+                  })
+                  setConfig({ ...cfg, fields: next })
+                }}
+              >
+                <option value="">Custom or wired value</option>
+                <option value="fld:$self">
+                  {isListInput ? `Whole item (${cfg.itemName || 'entry'})` : 'Whole input'}
+                </option>
+                {#each srcFields as sf (`${sf.kind}:${sf.id}`)}
+                  <option value={`${sf.kind === 'column' ? 'col' : 'fld'}:${sf.id}`}>
+                    Copy {sf.kind === 'column' ? `#${sf.name}` : sf.name} ({typeLabel(sf.type)})
+                  </option>
+                {/each}
+              </select>
+            </div>
+          {/if}
+
+          {#if wiredFieldPort}
+            <div class="flow-wired-pill-row">
+              <button
+                type="button"
+                class="flow-wire-target-btn"
+                onclick={() => onselectnode?.(wiredFieldPort.fromNodeId)}
+              >
+                <span>{wiredFieldPort.label}</span>
+                <span class="flow-type-badge">{typeLabel(wiredFieldPort.type)}</span>
+              </button>
+              {#if !disabled && ondisconnect}
+                <button
+                  type="button"
+                  class="flow-node-action-btn danger"
+                  aria-label={`Disconnect ${wiredFieldPort.label} from ${row.key || 'field'}`}
+                  title="Disconnect"
+                  onclick={() => ondisconnect(wiredFieldPort.edgeId)}
+                >
+                  <Icon name="close" size={13} />
+                </button>
+              {/if}
+            </div>
+          {:else if !row.fromField && !row.fromColumn}
+            <SlotValueField
+              value={row.value}
+              label={`Value for ${row.key || 'field'}`}
+              expectedType={null}
+              {values}
+              {graph}
+              {pills}
+              exprContext={isListInput ? { ...exprContext, item: cfg.itemName || 'entry' } : exprContext}
+              {disabled}
+              allowTemplate={true}
+              onconnectvalue={onrequestvalue
+                ? (anchor) => onrequestvalue(`field:${row.id}`, anchor)
+                : undefined}
+              onchange={(val) => {
+                const next = cfg.fields.map((f) => (f.id === row.id ? { ...f, value: val } : f))
+                setConfig({ ...cfg, fields: next })
+              }}
+            />
+          {/if}
+        </div>
+      {/each}
+
+      {#if !disabled}
+        <div>
+          <button
+            type="button"
+            class="secondary small"
+            onclick={() =>
+              setConfig({
+                ...cfg,
+                fields: [
+                  ...cfg.fields,
+                  { id: nextObjectFieldId(cfg.fields), key: '', value: { kind: 'empty' } },
+                ],
+              })}
+          >
+            <Icon name="plus" size={12} /> Add field
+          </button>
+        </div>
       {/if}
     {/if}
   {:else if node.config.kind === 'string_op'}

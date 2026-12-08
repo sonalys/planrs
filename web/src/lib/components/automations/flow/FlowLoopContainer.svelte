@@ -31,6 +31,8 @@
     focused: boolean
     canEdit: boolean
     errorCount?: number
+    errorRelated?: boolean
+    errorFocused?: boolean
     innerCount: number
     remoteSelectors?: readonly FlowRemoteSelector[]
     onselect: (id: string) => void
@@ -61,6 +63,8 @@
     focused,
     canEdit,
     errorCount = 0,
+    errorRelated = false,
+    errorFocused = false,
     innerCount,
     remoteSelectors = [],
     onselect,
@@ -114,7 +118,8 @@
 <div
   class="flow-loop-container"
   class:selected
-  class:has-error={errorCount > 0}
+  class:has-error={errorCount > 0 || errorRelated}
+  class:error-focused={errorFocused}
   class:remote-selected={remoteSelectors.length > 0}
   data-node-id={id}
   data-category="loop"

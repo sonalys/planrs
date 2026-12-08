@@ -1,12 +1,13 @@
 <!--
   @component
   Atomic single-predicate Condition Node Inspector form (DR-0077, FR-AUTO-229,
-  FR-AUTO-230, FR-AUTO-236): shows the wired `Input` value pill + Disconnect
-  when connected (or calm guidance + keyboard-accessible `Connect a value…`
-  button when unconnected — no redundant Available Data drawer), strictly
-  type-filtered Operator from `operatorsForType(leftType)`, and `Compare to`
-  (wired pill + Disconnect if `right` port is wired, else literal `SlotValueField`),
-  with a per-block Expression escape hatch.
+  FR-AUTO-230, FR-AUTO-236):
+  - Shows wired `Input` value pill + Disconnect (supporting both page refs and
+    constant/record Value blocks), type-filtered Operator from
+    `operatorsForType(leftType)` (including `contains item`, `any item matches`,
+    and `every item matches` for lists, tables, and checklists!), and `Compare to`
+    or item predicate builder.
+  - Exposes 2 canvas outputs: `Match` (true) and `Not match` (false).
 -->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
@@ -21,24 +22,36 @@
     type ConditionNode,
     type ConditionOperator,
     type ConditionRow,
+    createEmptyConditionGroup,
     createEmptyConditionRow,
+    type DataPill,
+    edgeSourceSlot,
     edgeSourceValueRef,
     effectivePortSlot,
+    effectiveTransformSource,
     type FlowGraph,
+    type FlowNode,
+    fieldTypeOnListOrRecord,
     incomingDataEdge,
     isTypeCompatible,
     operatorSpec,
     operatorsForType,
+    resolvePortOutputType,
     resolveSlotValueType,
     resolveValueRefType,
-    valueRefLabel,
+    slotShortSummary,
+    transformDefaultLabel,
+    type ValueRef,
+    valueSourceDisplayLabel,
   } from '@/lib/models/flowGraph'
+  import ConditionGroupForm from './ConditionGroupForm.svelte'
   import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
 
   interface Props {
     node: ConditionNode
     graph: FlowGraph
     values: ExpressionValues
+    pills?: readonly DataPill[]
     catalog: PluginCatalog | null
     exprContext: FlowExpressionContext
     disabled?: boolean
@@ -52,6 +65,7 @@
     node,
     graph,
     values,
+    pills = [],
     catalog,
     exprContext,
     disabled = false,
@@ -65,10 +79,80 @@
   const names = $derived(valueNames(values))
   const row = $derived(node.row)
 
-  const leftEdge = $derived(incomingDataEdge(graph, node.id, 'left'))
-  const rightEdge = $derived(incomingDataEdge(graph, node.id, 'right'))
-  const leftWiredRef = $derived(leftEdge ? edgeSourceValueRef(graph, leftEdge) : null)
-  const rightWiredRef = $derived(rightEdge ? edgeSourceValueRef(graph, rightEdge) : null)
+  function wiredPort(portId: 'left' | 'right'): {
+    edgeId: string
+    fromNodeId: string
+    label: string
+    type: DslType
+    ref: ValueRef | null
+  } | null {
+    const edge = incomingDataEdge(graph, node.id, portId)
+    if (!edge) return null
+    const fromNode = graph.nodes[edge.fromNodeId]
+    if (!fromNode) return null
+    const slot = edgeSourceSlot(graph, edge)
+    const ref = edgeSourceValueRef(graph, edge)
+    const outType =
+      resolvePortOutputType(fromNode, edge.fromPortId, graph, values, catalog) ??
+      (slot ? resolveSlotValueType(slot, graph, values, catalog) : { type: 'any' as const })
+    const label =
+      fromNode.kind === 'value_source'
+        ? valueSourceDisplayLabel(fromNode, values, graph)
+        : fromNode.kind === 'transform'
+          ? fromNode.label?.trim() || transformDefaultLabel(fromNode, values, graph)
+          : fromNode.kind === 'call'
+            ? fromNode.as.trim() || `${fromNode.pluginAlias}.${fromNode.functionName}`
+            : slot
+              ? slotShortSummary(slot, values, graph)
+              : edge.fromNodeId
+    return { edgeId: edge.id, fromNodeId: edge.fromNodeId, label, type: outType, ref }
+  }
+
+  const leftWired = $derived(wiredPort('left'))
+  const rightWired = $derived(wiredPort('right'))
+
+  function itemFieldsForListSource(
+    ref: ValueRef | null,
+    listType: DslType,
+  ): Array<{ kind: 'column' | 'field'; id: string; name: string; type: DslType }> {
+    if (ref) {
+      let rootRef: ValueRef | null = ref
+      const seen = new Set<string>()
+      while (rootRef?.kind === 'transform_output' && !seen.has(rootRef.nodeId)) {
+        seen.add(rootRef.nodeId)
+        const upstream: FlowNode | undefined = graph.nodes[rootRef.nodeId]
+        rootRef =
+          upstream?.kind === 'transform' && upstream.config.kind === 'filter_rows'
+            ? effectiveTransformSource(graph, upstream)
+            : null
+      }
+      if (rootRef?.kind === 'page_value' && rootRef.attrs.block) {
+        const cols = values.columns.filter((c) => c.table === rootRef?.attrs.block)
+        if (cols.length > 0) {
+          return cols.map((c) => ({
+            kind: 'column' as const,
+            id: c.attrs.id,
+            name: c.name,
+            type: fieldTypeOnListOrRecord(
+              resolveValueRefType(ref, graph, values, catalog),
+              values,
+              c.attrs.id,
+              undefined,
+            ),
+          }))
+        }
+      }
+    }
+    if (listType.type === 'list' && listType.item?.type === 'record') {
+      return Object.entries(listType.item.fields).map(([field, type]) => ({
+        kind: 'field' as const,
+        id: field,
+        name: field,
+        type,
+      }))
+    }
+    return []
+  }
 
   function seedConditionRowXml(compareRow: Extract<ConditionRow, { kind: 'compare' }>): string {
     const leftSlot = effectivePortSlot(graph, node.id, 'left', compareRow.left)
@@ -86,6 +170,7 @@
       },
       graph,
       catalog,
+      values,
     ).replace(
       /^<expression v="1">if (.+) \{ true \} else \{ false \}<\/expression>$/,
       '<expression v="1">$1</expression>',
@@ -156,6 +241,7 @@
     {@const effectiveOp = ops.some((o) => o.id === row.operator) ? row.operator : (ops[0]?.id ?? 'eq')}
     {@const spec = operatorSpec(effectiveOp, leftType)}
     {@const rightExpected = rightExpectedType(leftType, effectiveOp)}
+    {@const isListPredicate = effectiveOp === 'list_any' || effectiveOp === 'list_all'}
 
     <div class="flow-field">
       <div class="flow-inspector-section-head">
@@ -165,15 +251,14 @@
         {/if}
       </div>
 
-      {#if leftEdge && leftWiredRef}
-        {@const leftLabel = valueRefLabel(leftWiredRef, values, graph)}
+      {#if leftWired}
         <div class="flow-wired-pill-row">
           <button
             type="button"
             class="flow-wire-target-btn"
-            onclick={() => onselectnode?.(leftEdge.fromNodeId)}
+            onclick={() => onselectnode?.(leftWired.fromNodeId)}
           >
-            <span>{leftLabel}</span>
+            <span>{leftWired.label}</span>
             {#if leftType.type !== 'any'}
               <span class="flow-type-badge">{typeLabel(leftType)}</span>
             {/if}
@@ -182,9 +267,9 @@
             <button
               type="button"
               class="flow-node-action-btn danger"
-              aria-label={`Disconnect ${leftLabel} from Input`}
+              aria-label={`Disconnect ${leftWired.label} from Input`}
               title="Disconnect"
-              onclick={() => ondisconnect(leftEdge.id)}
+              onclick={() => ondisconnect(leftWired.edgeId)}
             >
               <Icon name="close" size={13} />
             </button>
@@ -218,7 +303,7 @@
       {:else}
         <div class="flow-wired-guidance">
           <p class="muted small">
-            Plug a Value block into Input on the canvas, or drag left from Input to pick one.
+            Plug a Value block into Input on the canvas, or drag left from Input to pick or create one.
           </p>
           {#if !disabled && onrequestvalue}
             <div>
@@ -244,13 +329,20 @@
         onchange={(e) => {
           const nextOp = e.currentTarget.value as ConditionOperator
           const nextSpec = operatorSpec(nextOp, leftType)
-          if (!nextSpec.takesRight && rightEdge && ondisconnect) {
-            ondisconnect(rightEdge.id)
+          if (!nextSpec.takesRight && rightWired && ondisconnect) {
+            ondisconnect(rightWired.edgeId)
           }
+          const needsPred = nextOp === 'list_any' || nextOp === 'list_all'
           onchange({
             ...row,
             operator: nextOp,
             right: nextSpec.takesRight ? row.right : { kind: 'empty' },
+            ...(needsPred
+              ? {
+                  itemName: row.itemName || 'entry',
+                  itemPredicate: row.itemPredicate ?? createEmptyConditionGroup(),
+                }
+              : { itemPredicate: undefined }),
           })
         }}
       >
@@ -260,34 +352,81 @@
       </select>
     </div>
 
-    {#if spec.takesRight || rightEdge}
-      {#if rightEdge && rightWiredRef}
-        {@const rightType = resolveValueRefType(rightWiredRef, graph, values, catalog)}
-        {@const rightLabel = valueRefLabel(rightWiredRef, values, graph)}
-        {@const rightCompat = isTypeCompatible(rightType, rightExpected)}
+    {#if isListPredicate}
+      {@const itemName = row.itemName || 'entry'}
+      {@const itemFields = itemFieldsForListSource(leftWired?.ref ?? (row.left.kind === 'ref' ? row.left.ref : null), leftType)}
+      <div class="flow-field">
+        <label for={`${uid}-cond-item-name`}>Item variable name</label>
+        <input
+          id={`${uid}-cond-item-name`}
+          type="text"
+          {disabled}
+          value={itemName}
+          oninput={(e) =>
+            onchange({ ...row, itemName: e.currentTarget.value.trim() || 'entry' })}
+        />
+      </div>
+      <ConditionGroupForm
+        group={row.itemPredicate ?? createEmptyConditionGroup()}
+        {graph}
+        {values}
+        {pills}
+        rowFields={itemFields}
+        {catalog}
+        exprContext={{ ...exprContext, item: itemName }}
+        {disabled}
+        heading={effectiveOp === 'list_any'
+          ? 'At least one item matches'
+          : 'Every item matches'}
+        onchange={(itemPredicate) => onchange({ ...row, itemName, itemPredicate })}
+      />
+    {:else if spec.takesRight || rightWired}
+      {#if rightWired}
+        {@const rightCompat = isTypeCompatible(rightWired.type, rightExpected)}
         <div class="flow-field">
           <span class="flow-field-label">Compare to</span>
           <div class="flow-wired-pill-row" class:incompatible={!rightCompat}>
             <button
               type="button"
               class="flow-wire-target-btn"
-              onclick={() => onselectnode?.(rightEdge.fromNodeId)}
+              onclick={() => onselectnode?.(rightWired.fromNodeId)}
             >
-              <span>{rightLabel}</span>
-              {#if rightType.type !== 'any'}
-                <span class="flow-type-badge">{typeLabel(rightType)}</span>
+              <span>{rightWired.label}</span>
+              {#if rightWired.type.type !== 'any'}
+                <span class="flow-type-badge">{typeLabel(rightWired.type)}</span>
               {/if}
             </button>
             {#if !disabled && ondisconnect}
               <button
                 type="button"
                 class="flow-node-action-btn danger"
-                aria-label={`Disconnect ${rightLabel} from Compare to`}
+                aria-label={`Disconnect ${rightWired.label} from Compare to`}
                 title="Disconnect"
-                onclick={() => ondisconnect(rightEdge.id)}
+                onclick={() => ondisconnect(rightWired.edgeId)}
               >
                 <Icon name="close" size={13} />
               </button>
+            {/if}
+          </div>
+        </div>
+      {:else if rightExpected?.type === 'record'}
+        <div class="flow-field">
+          <span class="flow-field-label">Compare to ({typeLabel(rightExpected)})</span>
+          <div class="flow-wired-guidance">
+            <p class="muted small">
+              Connect or create an item matching <strong>{typeLabel(rightExpected)}</strong>.
+            </p>
+            {#if !disabled && onrequestvalue}
+              <div>
+                <button
+                  type="button"
+                  class="secondary small"
+                  aria-label="Connect a value to Compare to"
+                  onclick={(event) => onrequestvalue('right', event.currentTarget)}
+                >
+                  <Icon name="plus" size={12} /> Connect or create item…
+                </button>
+              </div>
             {/if}
           </div>
         </div>
@@ -295,7 +434,7 @@
         <SlotValueField
           value={row.right}
           label="Compare to"
-          placeholder="Enter a value or connect one below…"
+          placeholder="Enter a value or connect a block below…"
           expectedType={rightExpected}
           {values}
           {graph}
@@ -311,7 +450,7 @@
               aria-label="Connect a value to Compare to"
               onclick={(event) => onrequestvalue('right', event.currentTarget)}
             >
-              <Icon name="plus" size={12} /> Connect a value…
+              <Icon name="plus" size={12} /> Connect or create value block…
             </button>
           </div>
         {/if}
@@ -319,8 +458,8 @@
     {/if}
 
     <p class="muted small" style="margin: 0;">
-      Outputs <strong>boolean</strong>. Combine multiple conditions with an
-      <strong>AND</strong>, <strong>OR</strong>, or <strong>NOT</strong> Logic Gate block.
+      Wire <strong>Match</strong> for when the condition holds and <strong>Not match</strong> for
+      the opposite branch.
     </p>
   {/if}
 </div>

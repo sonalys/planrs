@@ -15,7 +15,8 @@ import type { Point, Rect } from './canvas'
 import {
   compareNodeIds,
   dateOpSpec,
-  edgeSourceValueRef,
+  edgeSourceSlot,
+  effectiveActionTarget,
   effectivePortSlot,
   type FlowEdge,
   type FlowGraph,
@@ -30,10 +31,10 @@ import {
   resolvePortOutputType,
   resolveSlotValueType,
   resolveTransformOutputType,
-  resolveValueRefType,
   targetExpectedType,
   transformDefaultLabel,
-  valueRefLabel,
+  valueSourceDisplayLabel,
+  valueSourceFieldKeys,
 } from './flowCatalog'
 
 export const FLOW_GRID_SIZE = 20
@@ -132,20 +133,36 @@ function gateRowCenter(rowIndex: number): number {
   )
 }
 
-/** Smooth horizontal cubic bezier curve between two ports (`from` -> `to`) plus midpoint at `t = 0.5`. */
+/**
+ * Smooth horizontal cubic bezier curve between two ports (`from` -> `to`) plus
+ * midpoint at `t = 0.5`.
+ *
+ * Finishes with an 18px horizontal lead-in segment (`L to.x to.y`) whose C1
+ * tangent matches the Bezier entry control point `c2 = (entryX - curve, to.y)`.
+ * Because the SVG arrowhead marker spans `15px` back from `to.x` along the
+ * horizontal end tangent, ending on a true horizontal stub guarantees the wire
+ * enters the dead center of the arrowhead's base even on arbitrarily steep or
+ * backward-looping wires.
+ */
 export function cubicBezierPath(
   from: Point,
   to: Point,
 ): { d: string; mid: Point } {
-  const dx = to.x - from.x
-  const curve = Math.max(48, Math.min(220, Math.abs(dx) * 0.5 + 24))
+  const leadIn = 18
+  const entryX = to.x - leadIn
+  const dx = entryX - from.x
+  const dy = to.y - from.y
+  const curve = Math.max(
+    36,
+    Math.min(180, Math.abs(dx) * 0.48 + Math.min(72, Math.abs(dy) * 0.16) + 20),
+  )
   const c1x = from.x + curve
   const c1y = from.y
-  const c2x = to.x - curve
+  const c2x = entryX - curve
   const c2y = to.y
-  const d = `M ${r(from.x)} ${r(from.y)} C ${r(c1x)} ${r(c1y)}, ${r(c2x)} ${r(c2y)}, ${r(to.x)} ${r(to.y)}`
+  const d = `M ${r(from.x)} ${r(from.y)} C ${r(c1x)} ${r(c1y)}, ${r(c2x)} ${r(c2y)}, ${r(entryX)} ${r(to.y)} L ${r(to.x)} ${r(to.y)}`
   const mid: Point = {
-    x: r((from.x + 3 * c1x + 3 * c2x + to.x) / 8),
+    x: r((from.x + 3 * c1x + 3 * c2x + entryX) / 8),
     y: r((from.y + 3 * c1y + 3 * c2y + to.y) / 8),
   }
   return { d, mid }
@@ -189,9 +206,32 @@ export function computeNodePorts(
       ]
 
     case 'value_source': {
-      const ty: DslType | null = values
-        ? resolveValueRefType(node.ref, graph, values, catalog)
-        : null
+      const ty = resolvePortOutputType(node, 'out', graph, values, catalog)
+      if (node.value?.kind === 'record') {
+        const keys = valueSourceFieldKeys(graph, node)
+        const leftPorts: NodePort[] = keys.map((key, idx) => ({
+          id: `field:${key}`,
+          side: 'in',
+          kind: 'data',
+          label: key,
+          valueType:
+            node.recordType?.type === 'record'
+              ? (node.recordType.fields[key] ?? null)
+              : null,
+          offsetY: portRowCenter(idx),
+        }))
+        return [
+          ...leftPorts,
+          {
+            id: 'out',
+            side: 'out',
+            kind: 'data',
+            label: ty ? typeLabel(ty) : 'Object',
+            valueType: ty,
+            offsetY: portRowCenter(0),
+          },
+        ]
+      }
       return [
         {
           id: 'out',
@@ -252,9 +292,9 @@ export function computeNodePorts(
           let rightType: DslType | null = null
           if (values) {
             if (rightEdge) {
-              const rRef = edgeSourceValueRef(graph, rightEdge)
-              if (rRef) {
-                const rt = resolveValueRefType(rRef, graph, values, catalog)
+              const rSlot = edgeSourceSlot(graph, rightEdge)
+              if (rSlot) {
+                const rt = resolveSlotValueType(rSlot, graph, values, catalog)
                 if (rt.type !== 'any') rightType = rt
               }
             }
@@ -278,14 +318,24 @@ export function computeNodePorts(
           })
         }
       }
-      ports.push({
-        id: 'out',
-        side: 'out',
-        kind: 'bool',
-        label: 'Match',
-        valueType: { type: 'boolean' },
-        offsetY: portRowCenter(0),
-      })
+      ports.push(
+        {
+          id: 'out',
+          side: 'out',
+          kind: 'bool',
+          label: 'Match',
+          valueType: { type: 'boolean' },
+          offsetY: portRowCenter(0),
+        },
+        {
+          id: 'else',
+          side: 'out',
+          kind: 'bool',
+          label: 'Not match',
+          valueType: { type: 'boolean' },
+          offsetY: portRowCenter(1),
+        },
+      )
       return ports
     }
 
@@ -364,6 +414,50 @@ export function computeNodePorts(
           valueType: { type: 'list' },
           offsetY: portRowCenter(0),
         })
+      } else if (cfg.kind === 'list_item') {
+        leftPorts.push({
+          id: 'source',
+          side: 'in',
+          kind: 'data',
+          label: 'List',
+          valueType: { type: 'list' },
+          offsetY: portRowCenter(0),
+        })
+        if (cfg.mode === 'index') {
+          leftPorts.push({
+            id: 'index',
+            side: 'in',
+            kind: 'data',
+            label: 'Index',
+            valueType: { type: 'integer' },
+            offsetY: portRowCenter(1),
+          })
+        }
+      } else if (cfg.kind === 'object_transform') {
+        leftPorts.push({
+          id: 'source',
+          side: 'in',
+          kind: 'data',
+          label: 'Input',
+          valueType: null,
+          offsetY: portRowCenter(0),
+        })
+        if (cfg.mode === 'object' || cfg.mode === 'merge') {
+          for (const row of cfg.fields) {
+            const portId = `field:${row.id}`
+            const wired = Boolean(incomingDataEdge(graph, node.id, portId))
+            if ((!row.fromField && !row.fromColumn) || wired) {
+              leftPorts.push({
+                id: portId,
+                side: 'in',
+                kind: 'data',
+                label: row.key.trim() || 'Field',
+                valueType: null,
+                offsetY: portRowCenter(leftPorts.length),
+              })
+            }
+          }
+        }
       } else if (cfg.kind === 'math') {
         leftPorts.push({
           id: 'left',
@@ -473,7 +567,7 @@ export function computeNodePorts(
           id: 'out',
           side: 'out',
           kind: 'data',
-          label: 'Result',
+          label: cfg.kind === 'list_item' ? 'Item' : 'Result',
           valueType: outType,
           offsetY: portRowCenter(0),
         },
@@ -482,6 +576,7 @@ export function computeNodePorts(
 
     case 'set':
     case 'append': {
+      const effTarget = effectiveActionTarget(graph, node, values)
       const leftPorts: NodePort[] = [
         {
           id: 'gate',
@@ -492,14 +587,22 @@ export function computeNodePorts(
           offsetY: portRowCenter(0),
         },
         {
+          id: 'target',
+          side: 'in',
+          kind: 'data',
+          label: node.kind === 'append' ? 'List' : 'Target',
+          valueType: node.kind === 'append' ? { type: 'list' } : null,
+          offsetY: portRowCenter(1),
+        },
+        {
           id: 'value',
           side: 'in',
           kind: 'data',
-          label: 'Value',
+          label: node.kind === 'append' ? 'Item' : 'Value',
           valueType: values
-            ? targetExpectedType(node.target, node.kind, values)
+            ? targetExpectedType(effTarget, node.kind, values)
             : null,
-          offsetY: portRowCenter(1),
+          offsetY: portRowCenter(2),
         },
       ]
       return [
@@ -605,7 +708,9 @@ export function computeNodePorts(
 
 function primaryPortY(node: FlowNode, ports: readonly NodePort[]): number {
   if (node.kind === 'for_each') return LOOP_PORT_Y
-  if (node.kind === 'value_source') return r(VALUE_NODE_HEIGHT / 2)
+  if (node.kind === 'value_source' && node.value?.kind !== 'record') {
+    return r(VALUE_NODE_HEIGHT / 2)
+  }
   if (node.kind === 'logic_gate') {
     return (
       ports.find((p) => p.side === 'out')?.offsetY ?? r(GATE_NODE_HEIGHT / 2)
@@ -633,7 +738,7 @@ function computeNodeSize(
   if (visited.has(node.id)) {
     return { width: NODE_WIDTH, height: NODE_HEIGHT }
   }
-  if (node.kind === 'value_source') {
+  if (node.kind === 'value_source' && node.value?.kind !== 'record') {
     return { width: VALUE_NODE_WIDTH, height: VALUE_NODE_HEIGHT }
   }
   if (node.kind === 'logic_gate') {
@@ -671,13 +776,25 @@ function computeNodeSize(
       )
       if (bSize.height > maxBodyHeight) maxBodyHeight = bSize.height
     }
-    const localValHeight =
-      localValIds.length > 0
-        ? localValIds.length * VALUE_NODE_HEIGHT +
-          Math.max(0, localValIds.length - 1) * VALUE_ROW_GAP
-        : 0
+    let localValHeight = 0
+    let localValMaxWidth = 0
+    for (let i = 0; i < localValIds.length; i += 1) {
+      const vn = graph.nodes[localValIds[i]]
+      if (!vn) continue
+      const vPorts = computeNodePorts(vn, graph, values, catalog)
+      const vSize = computeNodeSize(
+        vn,
+        vPorts,
+        graph,
+        values,
+        catalog,
+        nextVisited,
+      )
+      localValHeight += vSize.height + (i > 0 ? VALUE_ROW_GAP : 0)
+      if (vSize.width > localValMaxWidth) localValMaxWidth = vSize.width
+    }
     const leftExtraWidth =
-      localValIds.length > 0 ? VALUE_NODE_WIDTH + LOOP_BODY_GAP : 0
+      localValIds.length > 0 ? localValMaxWidth + LOOP_BODY_GAP : 0
     const bodyWidth =
       bodyCount * NODE_WIDTH + Math.max(0, bodyCount - 1) * LOOP_BODY_GAP
     const width = Math.max(
@@ -713,14 +830,20 @@ function edgeDisplayMeta(
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
 ): { label?: string; dataType?: string; valueType?: DslType | null } {
+  const fromNode = graph.nodes[edge.fromNodeId]
   if (edge.kind === 'bool') {
+    const label =
+      fromNode?.kind === 'condition' && edge.fromPortId === 'else'
+        ? 'Not match'
+        : edge.toPortId === 'gate'
+          ? 'When'
+          : undefined
     return {
-      label: edge.toPortId === 'gate' ? 'When' : undefined,
+      label,
       dataType: 'boolean',
       valueType: { type: 'boolean' },
     }
   }
-  const fromNode = graph.nodes[edge.fromNodeId]
   if (!fromNode) return {}
   const valueType = resolvePortOutputType(
     fromNode,
@@ -731,7 +854,7 @@ function edgeDisplayMeta(
   )
   let label: string | undefined
   if (fromNode.kind === 'value_source') {
-    label = valueRefLabel(fromNode.ref, values, graph)
+    label = valueSourceDisplayLabel(fromNode, values, graph)
   } else if (fromNode.kind === 'transform') {
     label =
       fromNode.label?.trim() || transformDefaultLabel(fromNode, values, graph)
@@ -796,22 +919,28 @@ export function computeFlowLayout(
 
     if (localValIds.length > 0) {
       let valY = innerTop
+      let maxValW = VALUE_NODE_WIDTH
       for (const vid of localValIds) {
         const vn = graph.nodes[vid]
         if (!vn) continue
         const ports = portsByNode[vid] ?? []
+        const sz = sizeByNode[vid] ?? {
+          width: VALUE_NODE_WIDTH,
+          height: VALUE_NODE_HEIGHT,
+        }
+        if (sz.width > maxValW) maxValW = sz.width
         rects[vid] = {
           id: vid,
           x: r(innerX),
           y: r(valY),
-          width: VALUE_NODE_WIDTH,
-          height: VALUE_NODE_HEIGHT,
+          width: sz.width,
+          height: sz.height,
           portY: primaryPortY(vn, ports),
           ports,
         }
-        valY += VALUE_NODE_HEIGHT + VALUE_ROW_GAP
+        valY += sz.height + VALUE_ROW_GAP
       }
-      innerX += VALUE_NODE_WIDTH + LOOP_BODY_GAP
+      innerX += maxValW + LOOP_BODY_GAP
     }
 
     for (const bid of node.bodyNodeIds) {
@@ -1106,8 +1235,14 @@ export function computeTidyPositions(
     return compareNodeIds(ia, ib)
   })
 
-  const isActionKind = (k: FlowNode['kind']): boolean =>
-    k === 'set' || k === 'append' || k === 'for_each' || k === 'call'
+  const isSourceKind = (k: FlowNode['kind']): boolean =>
+    k === 'trigger' || k === 'formula_source' || k === 'value_source'
+
+  const portOrderOn = (nodeId: string, portId: string): number => {
+    const ports = portsByNode[nodeId] ?? []
+    const idx = ports.findIndex((p) => p.side === 'in' && p.id === portId)
+    return idx >= 0 ? idx : 999
+  }
 
   let cursorY = TIDY_ORIGIN_Y
 
@@ -1116,26 +1251,13 @@ export function computeTidyPositions(
     const colOf = new Map<string, number>()
     const visiting = new Set<string>()
 
-    // 1. Compute longest-path left-to-right column index per node
+    // 1. Longest-path left-to-right column index per node
     const computeCol = (id: string): number => {
       const cached = colOf.get(id)
       if (cached !== undefined) return cached
       if (visiting.has(id)) return 1
       visiting.add(id)
-      const node = graph.nodes[id]
       let col = 0
-      if (node.kind === 'trigger' || node.kind === 'formula_source') {
-        col = 0
-      } else if (node.kind === 'value_source') {
-        col = 0
-      } else if (node.kind === 'condition' || node.kind === 'transform') {
-        col = 1
-      } else if (node.kind === 'logic_gate') {
-        col = 2
-      } else {
-        col = 1
-      }
-
       for (const e of inEdges.get(id) ?? []) {
         col = Math.max(col, computeCol(e.from) + 1)
       }
@@ -1146,19 +1268,167 @@ export function computeTidyPositions(
 
     for (const id of comp) computeCol(id)
 
-    // Ensure actions sit to the right of all non-action nodes in this component when there are gates/conditions
+    // 2. Pull every trigger & input (`trigger`, `formula_source`, `value_source`)
+    // forward to the column immediately before the first place it is used!
+    // Process right-to-left (highest column first) so chained inputs (e.g. a
+    // value feeding a record value feeding an action) pull forward together.
+    const byColDesc = [...comp].sort(
+      (a, b) =>
+        (colOf.get(b) ?? 0) - (colOf.get(a) ?? 0) || compareNodeIds(a, b),
+    )
+    for (const id of byColDesc) {
+      const node = graph.nodes[id]
+      if (!node || !isSourceKind(node.kind)) continue
+      const outs = outEdges.get(id) ?? []
+      if (outs.length === 0) continue
+      let minTargetCol = Number.POSITIVE_INFINITY
+      for (const e of outs) {
+        const tc = colOf.get(e.to)
+        if (tc !== undefined && tc < minTargetCol) minTargetCol = tc
+      }
+      if (Number.isFinite(minTargetCol)) {
+        const desiredCol = minTargetCol - 1
+        let minAllowedCol = 0
+        for (const e of inEdges.get(id) ?? []) {
+          minAllowedCol = Math.max(minAllowedCol, (colOf.get(e.from) ?? 0) + 1)
+        }
+        colOf.set(id, Math.max(minAllowedCol, desiredCol))
+      }
+    }
+
+    // Normalize columns so the leftmost column in this component starts at 0
+    let minCol = Number.POSITIVE_INFINITY
     let maxCol = 0
+    for (const c of colOf.values()) {
+      if (c < minCol) minCol = c
+    }
+    if (Number.isFinite(minCol) && minCol !== 0) {
+      for (const id of comp) {
+        colOf.set(id, (colOf.get(id) ?? 0) - minCol)
+      }
+    }
     for (const c of colOf.values()) {
       if (c > maxCol) maxCol = c
     }
 
-    // 2. Compute column X coordinates snapped to 20px grid
+    // 3. Assign discrete grid rows (`row = 0, 1, 2, ...`) per column:
+    //    - Core pipeline nodes first, left-to-right (`Match` above `Not match`)
+    //    - Triggers & inputs next, right-to-left, on the exact row of their
+    //      first use (or the next free row if already taken).
+    const rowOf = new Map<string, number>()
+    const occupied = new Map<number, Set<number>>()
+    const claimRow = (col: number, preferredRow: number): number => {
+      let row = Math.max(0, preferredRow)
+      let taken = occupied.get(col)
+      if (!taken) {
+        taken = new Set<number>()
+        occupied.set(col, taken)
+      }
+      while (taken.has(row)) row += 1
+      taken.add(row)
+      return row
+    }
+
+    // 3a. Pipeline nodes left-to-right
+    for (let c = 0; c <= maxCol; c += 1) {
+      const pipeIds = comp.filter(
+        (id) => colOf.get(id) === c && !isSourceKind(graph.nodes[id].kind),
+      )
+      if (pipeIds.length === 0) continue
+
+      const ranked = pipeIds.map((id) => {
+        const inc = inEdges.get(id) ?? []
+        let minPredRow = Number.POSITIVE_INFINITY
+        let hasElseIn = false
+        let hasMatchIn = false
+        for (const e of inc) {
+          if (e.kind === 'bool' && e.fromPortId === 'else') hasElseIn = true
+          if (e.kind === 'bool' && e.fromPortId === 'out') hasMatchIn = true
+          const pr = rowOf.get(e.from)
+          if (pr !== undefined && pr < minPredRow) minPredRow = pr
+        }
+        const preferredRow = Number.isFinite(minPredRow)
+          ? minPredRow + (hasElseIn && !hasMatchIn ? 1 : 0)
+          : 0
+        const branchRank = hasElseIn && !hasMatchIn ? 1 : 0
+        return { id, preferredRow, branchRank }
+      })
+
+      ranked.sort(
+        (a, b) =>
+          a.preferredRow - b.preferredRow ||
+          a.branchRank - b.branchRank ||
+          compareNodeIds(a.id, b.id),
+      )
+
+      for (const item of ranked) {
+        rowOf.set(item.id, claimRow(c, item.preferredRow))
+      }
+    }
+
+    // 3b. Triggers & inputs right-to-left: column before first use, same row as
+    // first use (or next free row if already taken).
+    for (let c = maxCol; c >= 0; c -= 1) {
+      const sourceIds = comp.filter(
+        (id) => colOf.get(id) === c && isSourceKind(graph.nodes[id].kind),
+      )
+      if (sourceIds.length === 0) continue
+
+      const ranked = sourceIds.map((id) => {
+        const node = graph.nodes[id]
+        const outs = outEdges.get(id) ?? []
+        let bestCol = Number.POSITIVE_INFINITY
+        let bestRow = Number.POSITIVE_INFINITY
+        let bestPort = Number.POSITIVE_INFINITY
+
+        for (const e of outs) {
+          const tc = colOf.get(e.to)
+          const tr = rowOf.get(e.to)
+          if (tc === undefined || tr === undefined) continue
+          const tp = portOrderOn(e.to, e.toPortId)
+          if (
+            tc < bestCol ||
+            (tc === bestCol && tr < bestRow) ||
+            (tc === bestCol && tr === bestRow && tp < bestPort)
+          ) {
+            bestCol = tc
+            bestRow = tr
+            bestPort = tp
+          }
+        }
+
+        const firstUseRow = Number.isFinite(bestRow) ? bestRow : 0
+        const kindRank =
+          node.kind === 'trigger' || node.kind === 'formula_source' ? 0 : 1
+        return { id, firstUseRow, kindRank, bestPort }
+      })
+
+      ranked.sort(
+        (a, b) =>
+          a.firstUseRow - b.firstUseRow ||
+          a.kindRank - b.kindRank ||
+          a.bestPort - b.bestPort ||
+          compareNodeIds(a.id, b.id),
+      )
+
+      for (const item of ranked) {
+        rowOf.set(item.id, claimRow(c, item.firstUseRow))
+      }
+    }
+
+    // 4. Compute grid column X and row Y coordinates snapped to 20px grid
     const colWidths = new Map<number, number>()
+    const rowHeights = new Map<number, number>()
+    let maxRow = 0
     for (const id of comp) {
       const c = colOf.get(id) ?? 0
-      const w = sizeByNode[id]?.width ?? NODE_WIDTH
-      colWidths.set(c, Math.max(colWidths.get(c) ?? 0, w))
+      const row = rowOf.get(id) ?? 0
+      if (row > maxRow) maxRow = row
+      const sz = sizeByNode[id] ?? { width: NODE_WIDTH, height: NODE_HEIGHT }
+      colWidths.set(c, Math.max(colWidths.get(c) ?? 0, sz.width))
+      rowHeights.set(row, Math.max(rowHeights.get(row) ?? 0, sz.height))
     }
+
     const colX = new Map<number, number>()
     let curX = TIDY_ORIGIN_X
     for (let c = 0; c <= maxCol; c += 1) {
@@ -1167,153 +1437,25 @@ export function computeTidyPositions(
       if (w !== undefined) curX = snapUpGrid(curX + w + TIDY_COL_GAP)
     }
 
-    const colBottom = new Map<number, number>()
+    const rowY = new Map<number, number>()
+    let curY = compTop
+    for (let row = 0; row <= maxRow; row += 1) {
+      rowY.set(row, curY)
+      const h = rowHeights.get(row)
+      if (h !== undefined) curY = snapUpGrid(curY + h + TIDY_ROW_GAP)
+    }
+
     let compBottom = compTop + NODE_HEIGHT
-
-    const assign = (id: string, x: number, y: number): void => {
-      const pos = snapToFlowGrid({ x, y })
-      positions[id] = pos
+    for (const id of comp) {
       const c = colOf.get(id) ?? 0
+      const row = rowOf.get(id) ?? 0
+      const pos = snapToFlowGrid({
+        x: colX.get(c) ?? TIDY_ORIGIN_X,
+        y: rowY.get(row) ?? compTop,
+      })
+      positions[id] = pos
       const h = sizeByNode[id]?.height ?? NODE_HEIGHT
-      const bottom = pos.y + h
-      colBottom.set(c, Math.max(colBottom.get(c) ?? compTop, bottom))
-      if (bottom > compBottom) compBottom = bottom
-    }
-
-    // 3. Place Triggers / FormulaSource stacked at top of Col 0
-    const triggerIds = comp.filter((id) => {
-      const k = graph.nodes[id]?.kind
-      return k === 'trigger' || k === 'formula_source'
-    })
-    let trigY = compTop
-    for (const tid of triggerIds) {
-      assign(tid, colX.get(0) ?? TIDY_ORIGIN_X, trigY)
-      const h = sizeByNode[tid]?.height ?? NODE_HEIGHT
-      trigY = snapUpGrid(trigY + h + TIDY_ROW_GAP)
-    }
-    const triggersBottom =
-      triggerIds.length > 0
-        ? Math.max(compTop + NODE_HEIGHT, trigY - TIDY_ROW_GAP)
-        : compTop
-    const dataStartY =
-      triggerIds.length > 0 ? snapUpGrid(triggersBottom + 40) : compTop
-
-    // 4. Place Actions along top corridor left-to-right (aligned with trigger exec corridor!)
-    for (let c = 0; c <= maxCol; c += 1) {
-      const actionsInCol = comp.filter(
-        (id) => colOf.get(id) === c && isActionKind(graph.nodes[id].kind),
-      )
-      if (actionsInCol.length === 0) continue
-      let actY = compTop
-      for (const aid of actionsInCol) {
-        const node = graph.nodes[aid]
-        const h = sizeByNode[aid]?.height ?? NODE_HEIGHT
-        const idealY =
-          actY === compTop && node.kind === 'for_each'
-            ? snapUpGrid(compTop + (NODE_PORT_Y - LOOP_PORT_Y))
-            : actY
-        assign(aid, colX.get(c) ?? TIDY_ORIGIN_X, idealY)
-        actY = snapUpGrid(positions[aid].y + h + TIDY_ROW_GAP)
-      }
-    }
-
-    // 5. Place middle data/bool nodes (Conditions, Transforms, Logic Gates) left-to-right
-    for (let c = 1; c <= maxCol; c += 1) {
-      const midIds = comp.filter((id) => {
-        const k = graph.nodes[id].kind
-        return (
-          colOf.get(id) === c &&
-          (k === 'condition' || k === 'transform' || k === 'logic_gate')
-        )
-      })
-      if (midIds.length === 0) continue
-      const x = colX.get(c) ?? TIDY_ORIGIN_X
-      const existingBottom = colBottom.get(c)
-      const hasInlineWhenNode = midIds.some((id) =>
-        (inEdges.get(id) ?? []).some((e) => {
-          const fk = graph.nodes[e.from]?.kind
-          return (
-            e.kind === 'bool' &&
-            (fk === 'trigger' ||
-              fk === 'formula_source' ||
-              (fk !== undefined && isActionKind(fk)))
-          )
-        }),
-      )
-      const baseLaneY = hasInlineWhenNode ? compTop : dataStartY
-      let minNextY =
-        existingBottom !== undefined
-          ? Math.max(baseLaneY, snapUpGrid(existingBottom + TIDY_ROW_GAP))
-          : baseLaneY
-
-      const desired = midIds.map((id) => {
-        const h = sizeByNode[id]?.height ?? NODE_HEIGHT
-        const upYs: number[] = []
-        for (const e of inEdges.get(id) ?? []) {
-          const upPos = positions[e.from]
-          if (!upPos) continue
-          const upPort = portsByNode[e.from]?.find(
-            (p) => p.side === 'out' && p.id === e.fromPortId,
-          )
-          upYs.push(
-            upPos.y +
-              (upPort?.offsetY ??
-                (sizeByNode[e.from]?.height ?? NODE_HEIGHT) / 2),
-          )
-        }
-        const avgY =
-          upYs.length > 0
-            ? upYs.reduce((a, b) => a + b, 0) / upYs.length
-            : minNextY + h / 2
-        const idealY = Math.max(minNextY, avgY - h / 2)
-        return { id, idealY, height: h }
-      })
-      desired.sort((a, b) => a.idealY - b.idealY || compareNodeIds(a.id, b.id))
-
-      for (const item of desired) {
-        const placedY = snapUpGrid(Math.max(minNextY, item.idealY))
-        assign(item.id, x, placedY)
-        minNextY = snapUpGrid(positions[item.id].y + item.height + TIDY_ROW_GAP)
-      }
-    }
-
-    // 6. Place Col 0 `value_source` blocks aligned horizontally to their downstream target ports
-    const valIds = comp.filter((id) => graph.nodes[id].kind === 'value_source')
-    if (valIds.length > 0) {
-      const x = colX.get(0) ?? TIDY_ORIGIN_X
-      let minNextY = dataStartY
-      const desiredVals = valIds.map((vid) => {
-        const targetYs: number[] = []
-        for (const e of outEdges.get(vid) ?? []) {
-          if (e.kind !== 'data') continue
-          const targetPos = positions[e.to]
-          if (!targetPos) continue
-          const toPort = portsByNode[e.to]?.find(
-            (p) => p.side === 'in' && p.id === e.toPortId,
-          )
-          targetYs.push(
-            targetPos.y +
-              (toPort?.offsetY ??
-                (sizeByNode[e.to]?.height ?? NODE_HEIGHT) / 2),
-          )
-        }
-        const avgY =
-          targetYs.length > 0
-            ? targetYs.reduce((a, b) => a + b, 0) / targetYs.length
-            : minNextY + VALUE_NODE_HEIGHT / 2
-        const idealY = Math.max(minNextY, avgY - VALUE_NODE_HEIGHT / 2)
-        return { id: vid, idealY }
-      })
-      desiredVals.sort(
-        (a, b) => a.idealY - b.idealY || compareNodeIds(a.id, b.id),
-      )
-      for (const item of desiredVals) {
-        const placedY = snapUpGrid(Math.max(minNextY, item.idealY))
-        assign(item.id, x, placedY)
-        minNextY = snapUpGrid(
-          positions[item.id].y + VALUE_NODE_HEIGHT + VALUE_ROW_GAP,
-        )
-      }
+      if (pos.y + h > compBottom) compBottom = pos.y + h
     }
 
     cursorY = snapUpGrid(compBottom + TIDY_COMPONENT_GAP)

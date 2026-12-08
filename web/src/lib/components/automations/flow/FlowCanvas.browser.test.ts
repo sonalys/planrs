@@ -369,19 +369,19 @@ function buildPostmanMultiPortGraph() {
   }
 }
 
-/** Parses start `(x0, y0)` and end `(x1, y1)` points from an SVG cubic bezier `d` path. */
+/** Parses start `(x0, y0)` and end `(x1, y1)` points from an SVG cubic bezier `d` path (with optional horizontal lead-in `L` stub). */
 function parseCubicEndpoints(d: string): {
   start: { x: number; y: number }
   end: { x: number; y: number }
 } {
   const m =
-    /^M\s*(-?[\d.]+)\s+(-?[\d.]+)\s+C\s*-?[\d.]+\s+-?[\d.]+,\s*-?[\d.]+\s+-?[\d.]+,\s*(-?[\d.]+)\s+(-?[\d.]+)$/.exec(
+    /^M\s*(-?[\d.]+)\s+(-?[\d.]+)\s+C\s*-?[\d.]+\s+-?[\d.]+,\s*-?[\d.]+\s+-?[\d.]+,\s*(-?[\d.]+)\s+(-?[\d.]+)(?:\s+L\s*(-?[\d.]+)\s+(-?[\d.]+))?$/.exec(
       d.trim(),
     )
   if (!m) throw new Error(`unexpected cubic path: ${d}`)
   return {
     start: { x: Number(m[1]), y: Number(m[2]) },
-    end: { x: Number(m[3]), y: Number(m[4]) },
+    end: { x: Number(m[5] ?? m[3]), y: Number(m[6] ?? m[4]) },
   }
 }
 
