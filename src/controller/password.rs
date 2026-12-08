@@ -13,13 +13,13 @@ use tokio::sync::Semaphore;
 /// appends, so this is the longest password it hashes in full. A longer one
 /// is refused instead of being silently cut, so two different long passwords
 /// never open the same account.
-pub const MAX_PASSWORD_BYTES: usize = 71;
+const MAX_PASSWORD_BYTES: usize = 71;
 
 /// Tests hash constantly and gain nothing from a production work factor.
 const COST: u32 = if cfg!(test) { 4 } else { bcrypt::DEFAULT_COST };
 
 #[derive(Debug, thiserror::Error)]
-pub enum PasswordError {
+pub(super) enum PasswordError {
     #[error("Password must not be empty")]
     Empty,
     #[error("Password must be at most {MAX_PASSWORD_BYTES} bytes")]
@@ -34,7 +34,7 @@ pub enum PasswordError {
 impl PasswordError {
     /// True when the password itself is unacceptable and the message is meant
     /// for the person who chose it.
-    pub fn is_caller_error(&self) -> bool {
+    pub(super) fn is_caller_error(&self) -> bool {
         matches!(self, Self::Empty | Self::TooLong)
     }
 }
@@ -51,7 +51,7 @@ fn check(password: &str) -> Result<(), PasswordError> {
 
 /// Hashes on the calling thread. For callers that are already off the async
 /// runtime; request handlers use [`hash`].
-pub fn hash_blocking(password: &str) -> Result<String, PasswordError> {
+pub(super) fn hash_blocking(password: &str) -> Result<String, PasswordError> {
     check(password)?;
     bcrypt::non_truncating_hash(password, COST).map_err(PasswordError::Hash)
 }
@@ -79,7 +79,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// Hashes a new password off the async runtime.
-pub async fn hash(password: String) -> Result<String, PasswordError> {
+pub(super) async fn hash(password: String) -> Result<String, PasswordError> {
     // Refuse an unacceptable password before queueing for a slot.
     check(&password)?;
     blocking(move || hash_blocking(&password)).await?
@@ -92,7 +92,7 @@ const UNUSABLE_PREFIX: &str = "!no-password!";
 /// A stored password hash that no password matches, for an account made by
 /// single sign-on (`FR-OIDC-024`). It is random, so sessions bound to it end
 /// when the owner later sets a password, as for any password change.
-pub fn unusable_hash() -> String {
+pub(super) fn unusable_hash() -> String {
     use rand::distr::{Alphanumeric, SampleString};
     format!(
         "{UNUSABLE_PREFIX}{}",
@@ -104,7 +104,7 @@ pub fn unusable_hash() -> String {
 /// not exist, and an account without a password counts as one: the answer is
 /// always `false`, after the same work, so neither can be told from a wrong
 /// password by the response time.
-pub async fn verify(password: String, hash: Option<String>) -> bool {
+pub(super) async fn verify(password: String, hash: Option<String>) -> bool {
     let hash = hash.filter(|hash| !hash.starts_with(UNUSABLE_PREFIX));
     blocking(move || {
         let known = hash.is_some();

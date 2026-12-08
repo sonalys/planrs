@@ -18,7 +18,7 @@ use planrs_plugins::{
 use serde_json::{Value, json};
 
 use super::*;
-use crate::adapters::memory_plugins::InMemoryPluginRepository;
+use crate::adapters::memory::plugins::InMemoryPluginRepository;
 
 /// The test plugin, packed (`make plugins`).
 pub(crate) const FIXTURE: &[u8] = include_bytes!(concat!(

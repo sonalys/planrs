@@ -1,3 +1,6 @@
+mod copy;
+mod plugins;
+
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     str::FromStr,
@@ -14,12 +17,10 @@ use sqlx::{
 };
 use uuid::Uuid;
 
-use super::{
-    document_cache::{
-        self, Append, Appended, DocumentCache, DocumentStore, Flushed, StoredDocument, WriteBack,
-        WroteBack,
-    },
-    postgres_copy::{BinaryCopy, CopyError},
+use self::copy::{BinaryCopy, CopyError};
+use super::document_cache::{
+    self, Append, Appended, DocumentCache, DocumentStore, Flushed, StoredDocument, WriteBack,
+    WroteBack,
 };
 use crate::{
     crdt::{CrdtDocument, PAGES_BY_ID},
@@ -291,7 +292,7 @@ fn document_insert_error(
 /// A column of a row this adapter's own query selected. A failure means the
 /// query and the schema disagree or the stored value does not decode; the
 /// source names the column.
-pub(super) fn column<'r, T>(row: &'r PgRow, name: &str) -> RepositoryResult<T>
+fn column<'r, T>(row: &'r PgRow, name: &str) -> RepositoryResult<T>
 where
     T: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
 {
@@ -707,7 +708,7 @@ impl DocumentStore for PgDocumentStore {
 
 #[derive(Clone)]
 pub struct PostgresRepository {
-    pub(super) pool: PgPool,
+    pool: PgPool,
     /// Hot documents, decoded (DR-0050).
     documents: DocumentCache<PgDocumentStore>,
     /// Whether a batch declares a page's document the page it is
@@ -3696,8 +3697,8 @@ mod tests {
     use chrono::TimeZone;
     use serde_json::json;
 
+    use super::copy::decode;
     use super::*;
-    use crate::adapters::postgres_copy::decode;
 
     fn entry(relations: &[(&SubjectId, &str)]) -> DocumentBatchEntry {
         DocumentBatchEntry {
