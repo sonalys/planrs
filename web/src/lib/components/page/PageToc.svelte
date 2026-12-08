@@ -9,10 +9,7 @@
     listKeyTarget,
     restoreFocus,
   } from '@/lib/navigation/keyboardPanels'
-  import {
-    type PageHeading as TocHeading,
-    pageHeadings,
-  } from '@/lib/navigation/pageHeadings'
+  import { createTocScanner, type TocHeading } from './tocScanner'
 
   interface Props {
     pageId?: string | null
@@ -43,6 +40,20 @@
   // opened the panel, to go back to when it collapses.
   let returnFocus: FocusReturn | null = null
 
+  const scanner = createTocScanner({
+    getHeadings: () => headings,
+    setHeadings: (next) => {
+      headings = next
+    },
+    getActiveIndex: () => activeIndex,
+    setActiveIndex: (next) => {
+      activeIndex = next
+    },
+    setScrollbarWidth: (next) => {
+      scrollbarWidth = next
+    },
+  })
+
   /** Focus where the member was, or else the tab. */
   function returnFromPanel(): void {
     const saved = returnFocus
@@ -52,44 +63,18 @@
 
   /** Focus the entry marked for the current section, or the first entry. */
   async function focusMarkedEntry(): Promise<void> {
-    markCurrent()
+    scanner.markCurrent()
     await tick()
     const entries = list?.querySelectorAll<HTMLButtonElement>('button')
     if (!entries || entries.length === 0) return
     ;(entries[activeIndex] ?? entries[0])?.focus({ preventScroll: true })
   }
 
-  /** The selection's focus as a node in the page: an element's child at the
-   * offset, or the text node. */
-  function selectionPlace(selection: Selection | null): Node | null {
-    const node = selection?.focusNode ?? null
-    const page = document.querySelector<HTMLElement>('.page')
-    if (!selection || !node || !page?.contains(node)) return null
-    // A caret between two elements points at the child after it.
-    return node.nodeType === Node.ELEMENT_NODE
-      ? (node.childNodes[selection.focusOffset] ?? node.lastChild ?? node)
-      : node
-  }
-
-  /** The caret's place in the page when it is on screen under the top bar. */
-  function caretPlaceInView(): Node | null {
-    const caret = selectionPlace(document.getSelection())
-    const host = document.querySelector<HTMLElement>('.main')
-    if (!caret || !host) return null
-    const element =
-      caret instanceof Element ? caret : (caret.parentElement ?? null)
-    if (!element) return null
-    const rect = element.getBoundingClientRect()
-    const view = host.getBoundingClientRect()
-    return rect.bottom > view.top + 44 && rect.top < view.bottom ? caret : null
-  }
-
   function toggleFromKeyboard(): void {
     if (!open) {
       // FR-SECTION-106: the section that holds the caret while it is in
       // view; otherwise the section at the reading line.
-      const caret = caretPlaceInView()
-      if (caret) place = caret
+      scanner.captureCaretPlaceInView()
       returnFocus = captureFocus(root)
       setOpen(true)
       void focusMarkedEntry()
@@ -187,6 +172,15 @@
     if (!isMobileToc()) cacheJson('tocOpen', value)
   }
 
+  function goTo(index: number): void {
+    if (!headings[index]) return
+    // Once the member jumps to a heading, closing the contents panel must not
+    // teleport focus/caret back to where it was before the panel opened.
+    returnFocus = null
+    if (!scanner.goTo(index, onopen)) return
+    if (isMobileToc()) open = false
+  }
+
   $effect(() => {
     if (typeof window === 'undefined') return
     const query = window.matchMedia('(max-width: 860px)')
@@ -201,291 +195,16 @@
     onstatechange?.({ open, available: headings.length > 0 })
   })
 
-  let observer: MutationObserver | null = null
-  let focusTarget: HTMLElement | null = null
-  let focusHandler: ((event: FocusEvent) => void) | null = null
-  let scanTimer: ReturnType<typeof setTimeout> | null = null
-  let frame = 0
-  // FR-SECTION-101: the caret or focused control the mark follows until the
-  // page scrolls; while it is null the mark follows the reading line.
-  let place: Node | null = null
-  // While the page scrolls to a chosen entry, that entry stays marked, also
-  // where the page cannot bring its heading up to the reading line.
-  let choosing = false
-  let choosingTimer: ReturnType<typeof setTimeout> | null = null
-
-  function endChoosing(): void {
-    choosing = false
-    if (choosingTimer !== null) clearTimeout(choosingTimer)
-    choosingTimer = null
-  }
-
-  function measureScrollbar(): void {
-    const host = document.querySelector<HTMLElement>('.main')
-    if (!host) return
-    // Fixed positioning is relative to the viewport, so dock the contents
-    // rail to the main column's content edge instead of covering its scrollbar.
-    const next = Math.max(0, host.offsetWidth - host.clientWidth)
-    if (next !== scrollbarWidth) scrollbarWidth = next
-  }
-
-  function scan(): void {
-    measureScrollbar()
-    const page = document.querySelector<HTMLElement>('.page')
-    if (!page) {
-      headings = []
-      activeIndex = -1
-      return
-    }
-    // FR-SECTION-013, FR-SECTION-100: the headings of the page document, read
-    // from the page editor's text and heading blocks.
-    const next = pageHeadings(page)
-    const previous = headings
-    const unchanged =
-      previous.length === next.length &&
-      next.every(
-        (heading, index) =>
-          previous[index]?.element === heading.element &&
-          previous[index]?.text === heading.text &&
-          previous[index]?.level === heading.level &&
-          previous[index]?.focusKey === heading.focusKey,
-      )
-    if (!unchanged) headings = next
-    if (next.length === 0) {
-      activeIndex = -1
-    } else if (place?.isConnected) {
-      // Typing rescans the page; keep the mark on the caret instead of
-      // moving it back to the reading line on every keystroke.
-      updateActiveFromNode(place)
-    } else {
-      requestAnimationFrame(updateActive)
-    }
-  }
-  function scheduleScan(): void {
-    if (scanTimer !== null) return
-    scanTimer = setTimeout(() => {
-      scanTimer = null
-      scan()
-    }, 120)
-  }
-
-  /** Mark the entry for the current section now (FR-SECTION-101). */
-  function markCurrent(): void {
-    if (place?.isConnected) {
-      updateActiveFromNode(place)
-      return
-    }
-    const host = document.querySelector<HTMLElement>('.main')
-    if (!host) return
-    const list = headings
-    if (list.length === 0) {
-      activeIndex = -1
-      return
-    }
-    // The reading line, below the top bar over the scroller (FR-NAV-005):
-    // a little below where `scrollToTarget` puts a chosen heading.
-    const threshold = host.getBoundingClientRect().top + 90
-    const atBottom = host.scrollTop + host.clientHeight >= host.scrollHeight - 2
-    let next = -1
-    for (let index = 0; index < list.length; index += 1) {
-      const heading = list[index]
-      if (!heading?.element.isConnected) continue
-      if (heading.element.getBoundingClientRect().top <= threshold) {
-        next = index
-      } else {
-        break
-      }
-    }
-    // Before the first heading reaches the reading line, or when the page
-    // cannot scroll any further, keep a nearby entry marked so the contents
-    // still shows where the reader is.
-    if (next === -1) next = 0
-    if (atBottom) next = list.length - 1
-    if (next !== activeIndex) activeIndex = next
-  }
-
-  /** Mark the current entry on the next frame, once per frame. */
-  function updateActive(): void {
-    if (frame !== 0) return
-    frame = requestAnimationFrame(() => {
-      frame = 0
-      markCurrent()
-    })
-  }
-
-  /**
-   * FR-SECTION-101: mark the last heading at or before a place on the page:
-   * the caret in the page text, or a focused control in a block. A place
-   * that contains the headings, such as the page editor itself, marks none.
-   */
-  function updateActiveFromNode(target: Node | null): void {
-    if (!target) return
-    const list = headings
-    let next = -1
-    for (let index = 0; index < list.length; index += 1) {
-      const heading = list[index]
-      if (!heading?.element.isConnected) continue
-      if (
-        heading.element === target ||
-        target.compareDocumentPosition(heading.element) &
-          Node.DOCUMENT_POSITION_PRECEDING
-      ) {
-        next = index
-      } else {
-        break
-      }
-    }
-    if (next !== -1 && next !== activeIndex) activeIndex = next
-  }
-
-  function goTo(index: number): void {
-    const heading = headings[index]
-    if (!heading) return
-    // Once the member jumps to a heading, closing the contents panel must not
-    // teleport focus/caret back to where it was before the panel opened.
-    returnFocus = null
-    place = heading.element
-    choosing = true
-    if (choosingTimer !== null) clearTimeout(choosingTimer)
-    // Without a scroll end (no scroll needed, or no `scrollend` support),
-    // follow the page again after a smooth scroll's usual length.
-    choosingTimer = setTimeout(endChoosing, 1000)
-    const mobile = window.matchMedia('(max-width: 860px)').matches
-    if (onopen && heading.focusKey !== '') {
-      onopen(heading.focusKey)
-      activeIndex = index
-      if (mobile) open = false
-      return
-    }
-    const host = document.querySelector<HTMLElement>('.main')
-    if (!host) return
-    const top =
-      heading.element.getBoundingClientRect().top -
-      host.getBoundingClientRect().top +
-      host.scrollTop -
-      72
-    host.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
-    activeIndex = index
-    if (mobile) open = false
-  }
-
   $effect(() => {
-    pageId
-    let disposed = false
-    void tick().then(() => {
-      // The panel may be gone before the page has rendered.
-      if (disposed) return
-      scan()
-      const page = document.querySelector<HTMLElement>('.page')
-      observer?.disconnect()
-      observer = null
-      if (!page) return
-      observer = new MutationObserver(scheduleScan)
-      observer.observe(page, {
-        childList: true,
-        subtree: true,
-        characterData: true,
-        attributes: true,
-        attributeFilter: ['data-heading-level'],
-      })
-      const onFocusIn = (event: FocusEvent) => {
-        if (!(event.target instanceof Node)) return
-        place = event.target
-        updateActiveFromNode(place)
-      }
-      page.addEventListener('focusin', onFocusIn)
-      focusTarget = page
-      focusHandler = onFocusIn
-    })
-    return () => {
-      disposed = true
-      if (focusTarget && focusHandler) {
-        focusTarget.removeEventListener('focusin', focusHandler)
-      }
-      focusTarget = null
-      focusHandler = null
-      observer?.disconnect()
-      observer = null
-      if (scanTimer !== null) {
-        clearTimeout(scanTimer)
-        scanTimer = null
-      }
-      if (frame !== 0) {
-        cancelAnimationFrame(frame)
-        frame = 0
-      }
-    }
+    void pageId
+    return scanner.observePage(tick)
   })
 
   // The page text is one editor, so moving the caret from block to block
   // fires no focus event: follow the caret through the selection instead.
-  $effect(() => {
-    const onSelectionChange = () => {
-      const caret = selectionPlace(document.getSelection())
-      if (!caret) return
-      place = caret
-      updateActiveFromNode(place)
-    }
-    document.addEventListener('selectionchange', onSelectionChange)
-    return () =>
-      document.removeEventListener('selectionchange', onSelectionChange)
-  })
+  $effect(() => scanner.observeSelection())
 
-  $effect(() => {
-    const host = document.querySelector<HTMLElement>('.main')
-    const onScroll = () => {
-      if (choosing) {
-        // The scroll to a chosen entry is still running; it has ended once
-        // no scroll follows for a moment (where `scrollend` is missing).
-        if (choosingTimer !== null) clearTimeout(choosingTimer)
-        choosingTimer = setTimeout(endChoosing, 250)
-        return
-      }
-      place = null
-      updateActive()
-    }
-    // A wheel or a touch is the member scrolling, not the chosen entry's
-    // scroll: the mark follows the page again.
-    const onUserScroll = () => {
-      if (choosing) endChoosing()
-    }
-    const onResize = () => measureScrollbar()
-    measureScrollbar()
-    host?.addEventListener('scroll', onScroll, { passive: true })
-    host?.addEventListener('scrollend', endChoosing)
-    host?.addEventListener('wheel', onUserScroll, { passive: true })
-    host?.addEventListener('touchstart', onUserScroll, { passive: true })
-    window.addEventListener('resize', onResize)
-    let resizeFrame = 0
-    const scheduleMeasure = () => {
-      if (resizeFrame !== 0) return
-      if (typeof requestAnimationFrame === 'function') {
-        resizeFrame = requestAnimationFrame(() => {
-          resizeFrame = 0
-          measureScrollbar()
-        })
-      } else {
-        measureScrollbar()
-      }
-    }
-    const resize =
-      typeof ResizeObserver === 'function' && host
-        ? new ResizeObserver(scheduleMeasure)
-        : null
-    if (host) resize?.observe(host)
-    return () => {
-      host?.removeEventListener('scroll', onScroll)
-      host?.removeEventListener('scrollend', endChoosing)
-      host?.removeEventListener('wheel', onUserScroll)
-      host?.removeEventListener('touchstart', onUserScroll)
-      window.removeEventListener('resize', onResize)
-      if (resizeFrame !== 0 && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(resizeFrame)
-      }
-      resize?.disconnect()
-      endChoosing()
-    }
-  })
+  $effect(() => scanner.observeScrollAndResize())
 </script>
 
 <svelte:window
