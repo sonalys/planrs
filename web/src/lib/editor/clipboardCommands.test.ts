@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { noticesState } from '@/lib/app/core/notices.svelte'
+import { noticesState, showWarning } from '@/lib/app/core/notices.svelte'
 import {
   COPY_FAILED_WARNING,
   ClipboardContent,
@@ -8,6 +8,7 @@ import {
   pngImage,
   registerClipboardOwner,
   setClipboardAccess,
+  setClipboardWarningHandler,
   unpackClipboardHtml,
   writeSystemClipboard,
 } from './clipboardCommands'
@@ -161,6 +162,7 @@ describe('a copy that could not be written', () => {
 
   it('shows one warning when the copy shortcut cannot write the clipboard', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
+    setClipboardWarningHandler(showWarning)
     setClipboardAccess({
       canWrite: () => true,
       write: () => Promise.reject(new Error('denied')),
@@ -190,6 +192,7 @@ describe('a copy that could not be written', () => {
       )
       expect(noticesState.noticeTone).toBe('warning')
     } finally {
+      setClipboardWarningHandler(null)
       release()
       owner.remove()
     }
@@ -262,6 +265,7 @@ describe('a browser that refuses to let the page write the clipboard', () => {
         [PAGE]: '{"version":1}',
       })
     } finally {
+      setClipboardWarningHandler(null)
       release()
       owner.remove()
     }

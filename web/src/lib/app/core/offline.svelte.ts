@@ -38,15 +38,10 @@ import { authState } from './auth.svelte'
 import { connectionState } from './connection.svelte'
 import { requestConfirm } from './dialogs.svelte'
 import { documentsState, documentSummary, pageTitle } from './documents.svelte'
+import { coreLifecycle } from './lifecycle'
 import { showNotice } from './notices.svelte'
-import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
-import { pageSectionsState } from '@/lib/app/page/pageSections.svelte'
-import { referencesState } from '@/lib/app/page/references.svelte'
 import { routingState } from './routing.svelte'
 import { replayAllowed } from './session.svelte'
-import { settingsState } from '@/lib/app/workspace/settings.svelte'
-import { tableDataState } from '@/lib/app/page/tableData.svelte'
-import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
 
 class OfflineState {
   // Pages rotate through the offline cache by access time. Per-page policies
@@ -132,15 +127,16 @@ class OfflineState {
         updatedAt: 0,
       })
     }
+    const indexId = coreLifecycle.getIndexId()
     return [...usage.values()]
       .map((entry) => ({
         ...entry,
         accessedAt: access.get(entry.id) ?? entry.updatedAt,
         inRotation: access.has(entry.id),
-        isIndex: entry.id === workspaceIndexState.indexId,
+        isIndex: entry.id === indexId,
         policy: normalizeOfflinePagePolicy(this.offlinePolicies[entry.id]),
         title:
-          entry.id === workspaceIndexState.indexId
+          entry.id === indexId
             ? 'Workspace index'
             : isDocumentId(entry.id)
               ? pageTitle(entry.id)
@@ -149,7 +145,7 @@ class OfflineState {
       .sort((left, right) => right.accessedAt - left.accessedAt)
   })
   offlineStoragePageCount = $derived(
-    offlineStorage.filter((entry) => entry.id !== workspaceIndexState.indexId)
+    offlineStorage.filter((entry) => entry.id !== coreLifecycle.getIndexId())
       .length,
   )
   offlineStorageBytes = $derived(
@@ -174,20 +170,12 @@ let selectedOfflinePolicy = $derived<OfflinePagePolicy>(
     : 'auto',
 )
 
-// The documents the page's blocks name: a view's source, so it stays
-// available offline. The view objects of its canvases name them as blocks
-// do (DR-0057); tables' rows come with the table configs. A checklist's
-// entries are blocks of the page (FR-CHECK-089).
-let blockLinks = $derived(
-  pageSectionsState.pageAndCanvasSections.flatMap((section) => {
-    // A view's source page, named by a bare reference: the block it shows
-    // is not a section of that page.
-    if (section.type === 'view' && section.view) {
-      return [{ $ref: section.view.$ref }]
-    }
-    return []
-  }),
-)
+function offlineSettingsVisible(): boolean {
+  return (
+    coreLifecycle.isSettingsOpen() &&
+    coreLifecycle.getSettingsTab() === 'offline'
+  )
+}
 
 interface OfflineAccessSnapshot {
   userId: string
@@ -330,12 +318,9 @@ function rememberOfflineDependencies(
 ): void {
   const known = new Set(offlineState.offlineDependencyIds)
   const added: DocumentId[] = []
+  const indexId = coreLifecycle.getIndexId()
   for (const id of ids) {
-    if (
-      id === routingState.selectedId ||
-      id === workspaceIndexState.indexId ||
-      known.has(id)
-    )
+    if (id === routingState.selectedId || id === indexId || known.has(id))
       continue
     if (offlinePolicyFor(id) === 'excluded') continue
     known.add(id)
@@ -354,12 +339,14 @@ function rememberOfflineDependencies(
 
 function currentPageDependencies(): DocumentId[] {
   if (!routingState.selectedId) return []
+  const inputs = coreLifecycle.getOfflinePageInputs()
+  if (!inputs) return []
   return linkedDocumentIds(
-    pageDocumentState.snapshot,
-    Object.values(referencesState.richTextReferences),
-    blockLinks,
-    tableDataState.tableConfigs,
-    tableDataState.viewTableConfigs,
+    inputs.snapshot,
+    inputs.richTextReferences,
+    inputs.blockLinks,
+    inputs.tableConfigs,
+    inputs.viewTableConfigs,
   )
 }
 
@@ -367,11 +354,7 @@ let offlineDependencyTimer: ReturnType<typeof setTimeout> | null = null
 
 export function trackOfflineDependencies() {
   // Track every input that can reveal a new linked document.
-  void pageDocumentState.snapshot
-  void referencesState.richTextReferences
-  void blockLinks
-  void tableDataState.tableConfigs
-  void tableDataState.viewTableConfigs
+  void coreLifecycle.getOfflinePageInputs()
   void routingState.selectedId
   if (offlineDependencyTimer) clearTimeout(offlineDependencyTimer)
   offlineDependencyTimer = setTimeout(() => {
@@ -411,7 +394,7 @@ export function recordOfflineAccess(id: DocumentId): void {
 }
 
 export function setOfflinePolicy(pageId: string, value: string): void {
-  if (!isDocumentId(pageId) || pageId === workspaceIndexState.indexId) return
+  if (!isDocumentId(pageId) || pageId === coreLifecycle.getIndexId()) return
   const policy = normalizeOfflinePagePolicy(value)
   const next = { ...offlineState.offlinePolicies }
   if (policy === 'auto') delete next[pageId]
@@ -437,10 +420,7 @@ export function setOfflinePolicy(pageId: string, value: string): void {
             'This page has unsynced edits; its offline copy stays until they sync.',
           )
         }
-        if (
-          settingsState.settingsOpen &&
-          settingsState.settingsTab === 'offline'
-        ) {
+        if (offlineSettingsVisible()) {
           void loadOfflineStorage()
         }
       })
@@ -458,10 +438,7 @@ export function setOfflinePolicy(pageId: string, value: string): void {
   if (policy !== 'excluded') {
     if (connectionState.networkOnline) {
       void prefetchOfflineDocuments([pageId]).then(() => {
-        if (
-          settingsState.settingsOpen &&
-          settingsState.settingsTab === 'offline'
-        ) {
+        if (offlineSettingsVisible()) {
           void loadOfflineStorage()
         }
       })
@@ -469,7 +446,7 @@ export function setOfflinePolicy(pageId: string, value: string): void {
       showNotice('Pinned page will download when you reconnect.')
     }
   }
-  if (settingsState.settingsOpen && settingsState.settingsTab === 'offline') {
+  if (offlineSettingsVisible()) {
     void loadOfflineStorage()
   }
 }
@@ -497,7 +474,7 @@ export async function cleanupExcludedOfflinePages(): Promise<void> {
   }
   if (!removed) return
   persistOfflineAccess()
-  if (settingsState.settingsOpen && settingsState.settingsTab === 'offline') {
+  if (offlineSettingsVisible()) {
     void loadOfflineStorage()
   }
 }
@@ -524,7 +501,7 @@ async function trimOfflineRotation(): Promise<void> {
       if (remaining <= offlineState.offlineLimit) break
       if (
         entry.id === routingState.selectedId ||
-        entry.id === workspaceIndexState.indexId
+        entry.id === coreLifecycle.getIndexId()
       )
         continue
       // A page referenced by a kept page must stay cached for offline links.
@@ -556,7 +533,7 @@ async function trimOfflineRotation(): Promise<void> {
     for (const id of evictedIds) delete nextStatus[id]
     offlineStatus = nextStatus
     persistOfflineAccess()
-    if (settingsState.settingsOpen && settingsState.settingsTab === 'offline') {
+    if (offlineSettingsVisible()) {
       void loadOfflineStorage()
     }
   })().finally(() => {
@@ -767,7 +744,7 @@ export async function loadOfflineStorage(): Promise<void> {
 }
 
 export async function removeOfflinePage(id: string): Promise<void> {
-  if (!isDocumentId(id) || id === workspaceIndexState.indexId) return
+  if (!isDocumentId(id) || id === coreLifecycle.getIndexId()) return
   offlineState.offlineStorageBusy = id
   offlineState.offlineStorageNotice = ''
   offlineState.offlineStorageError = ''
@@ -810,7 +787,8 @@ export async function pruneUnusedOfflinePages(): Promise<void> {
   try {
     const keep = new Set<string>(offlineState.offlineDocumentIds)
     for (const id of offlineState.offlineDependencyIds) keep.add(id)
-    if (workspaceIndexState.indexId) keep.add(workspaceIndexState.indexId)
+    const indexId = coreLifecycle.getIndexId()
+    if (indexId) keep.add(indexId)
     const removed = await pruneSyncedOfflineDocuments(keep)
     await loadOfflineStorage()
     offlineState.offlineStorageNotice =
@@ -833,7 +811,8 @@ async function clearOfflinePages(): Promise<void> {
   try {
     const keep = new Set<string>()
     // The workspace index is not a page; keep its state for offline boot.
-    if (workspaceIndexState.indexId) keep.add(workspaceIndexState.indexId)
+    const indexId = coreLifecycle.getIndexId()
+    if (indexId) keep.add(indexId)
     // Unsynced documents are retained by the safe prune.
     await pruneSyncedOfflineDocuments(keep)
     const cached = new Set(await listCachedDocumentIds())
@@ -848,9 +827,8 @@ async function clearOfflinePages(): Promise<void> {
     offlineStatus = {}
     persistOfflineAccess()
     await loadOfflineStorage()
-    const keptPages = [...cached].filter(
-      (id) => id !== workspaceIndexState.indexId,
-    ).length
+    const currentIndexId = coreLifecycle.getIndexId()
+    const keptPages = [...cached].filter((id) => id !== currentIndexId).length
     offlineState.offlineStorageNotice =
       keptPages > 0
         ? `Cleared offline pages; kept ${keptPages} with unsynced edits.`

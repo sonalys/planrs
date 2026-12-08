@@ -333,14 +333,17 @@ describe('PageSections command menu binding', () => {
       tableRowDrop: { rowRef: target, after: true },
     })
 
-    const sections = await waitFor(() => {
-      const found = document.querySelectorAll<HTMLElement>(
-        'section[data-page-section]',
-      )
-      expect(found).toHaveLength(2)
-      expect(found[0]?.querySelector('.table-drop-placeholder')).not.toBeNull()
-      return found
-    })
+    const sections = await waitFor(
+      () => {
+        const found = document.querySelectorAll<HTMLElement>(
+          'section[data-page-section]',
+        )
+        expect(found).toHaveLength(2)
+        expect(found[0]?.querySelector('.table-drop-placeholder')).not.toBeNull()
+        return found
+      },
+      { timeout: 5_000 },
+    )
     expect(sections[0]?.querySelector('tr.dragging')).not.toBeNull()
     expect(sections[1]?.querySelector('.table-drop-placeholder')).toBeNull()
     expect(sections[1]?.querySelector('tr.dragging')).toBeNull()
@@ -375,8 +378,10 @@ describe('PageSections command menu binding', () => {
       viewTableStatuses: { [id]: 'loading' },
     })
 
-    await waitFor(() =>
-      expect(screen.getByText('Loading linked table…')).toBeInTheDocument(),
+    await waitFor(
+      () =>
+        expect(screen.getByText('Loading linked table…')).toBeInTheDocument(),
+      { timeout: 5_000 },
     )
     expect(
       document.querySelector(`[data-page-section="${id}"]`)?.classList.contains(

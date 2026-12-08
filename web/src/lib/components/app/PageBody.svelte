@@ -10,6 +10,13 @@
   import ViewCanvas from './ViewCanvas.svelte'
   import PageViewTableCell from './PageViewTableCell.svelte'
   import PageSections from '@/lib/components/page/PageSections.svelte'
+  import {
+    queuedImageStatus,
+    readQueuedImage,
+    watchBlobQueue,
+  } from '@/lib/api/blobQueue'
+  import { blobUrl } from '@/lib/api/client'
+  import { showError } from '@/lib/app/core/notices.svelte'
   import type {
     PageSectionEntry,
     TableRowConfig,
@@ -238,6 +245,11 @@
   imageUploads={imageUploadState.uploading}
   {linkPreviewPending}
   networkOnline={connectionState.networkOnline}
+  {blobUrl}
+  {readQueuedImage}
+  {queuedImageStatus}
+  {watchBlobQueue}
+  onError={showError}
   {requestLinkBlockPreview}
   {showLinkBlockAsLink}
   {setLinkBlockLayout}

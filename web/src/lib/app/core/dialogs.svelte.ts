@@ -4,8 +4,8 @@ import { findFolderById } from '@/lib/models/workspace/folders'
 import type { ContextTarget } from '@/lib/models/workspace/contextTarget'
 import type { ConfirmOptions } from '@/lib/utils/confirm'
 import { authState } from './auth.svelte'
+import { coreLifecycle } from './lifecycle'
 import { noticesState } from './notices.svelte'
-import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
 
 class DialogsState {
   contextMenu = $state<{
@@ -28,10 +28,10 @@ export function openContextMenu(
   event.preventDefault()
   event.stopPropagation()
   if (authState.isGuest) return
-  if (target.kind === 'root' && !workspaceIndexState.indexReady) return
+  if (target.kind === 'root' && !coreLifecycle.isIndexReady()) return
   if (
     target.kind === 'folder' &&
-    !findFolderById(workspaceIndexState.pageTree, target.folderId)
+    !findFolderById(coreLifecycle.getPageTree(), target.folderId)
   ) {
     return
   }

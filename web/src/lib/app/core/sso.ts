@@ -1,6 +1,6 @@
 import { pendingWritesSettled } from '@/lib/api/offline'
 import type { AuthMethods } from '@/lib/models/types'
-import { flushCollabUpdates } from '@/lib/app/page/pageDocument.svelte'
+import { coreLifecycle } from './lifecycle'
 
 /*
  * Single sign-on on the signed-out screens: the start URL, the error codes the
@@ -166,7 +166,7 @@ function settleOrTimeout(work: Promise<void>, ms: number): Promise<void> {
  * start by at most `PENDING_WRITES_WAIT_MS`.
  */
 export async function startSso(automatic = false): Promise<void> {
-  flushCollabUpdates()
+  coreLifecycle.flushCollabUpdates()
   await settleOrTimeout(pendingWritesSettled(), PENDING_WRITES_WAIT_MS)
   const url = ssoLoginUrl(location.hash)
   if (automatic) location.replace(url)

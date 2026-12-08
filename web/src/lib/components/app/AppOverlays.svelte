@@ -9,7 +9,6 @@
   import {
     canCreateFolderKey,
     canCreateInPageFolder,
-    canDuplicateSelection,
     canWriteReference,
   } from '@/lib/app/core/access.svelte'
   import { authState } from '@/lib/app/core/auth.svelte'
@@ -21,6 +20,7 @@
     runConfirm,
   } from '@/lib/app/core/dialogs.svelte'
   import {
+    canDuplicateSelection,
     duplicateFolders,
     duplicatePages,
     duplicateSelection,

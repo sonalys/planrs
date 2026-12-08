@@ -93,6 +93,11 @@
     onLinkBlockAdded?: ComponentProps<typeof PageSections>['linkBlockAdded']
     /** FR-IMAGE-044, FR-IMAGE-046: store an image's layout; none unless given. */
     onSetImageLayout?: ComponentProps<typeof PageSections>['setImageLayout']
+    networkOnline?: ComponentProps<typeof PageSections>['networkOnline']
+    blobUrl?: ComponentProps<typeof PageSections>['blobUrl']
+    readQueuedImage?: ComponentProps<typeof PageSections>['readQueuedImage']
+    queuedImageStatus?: ComponentProps<typeof PageSections>['queuedImageStatus']
+    watchBlobQueue?: ComponentProps<typeof PageSections>['watchBlobQueue']
   }
 
   let {
@@ -144,6 +149,11 @@
     onSetLinkBlockAlign,
     onLinkBlockAdded,
     onSetImageLayout,
+    networkOnline,
+    blobUrl,
+    readQueuedImage,
+    queuedImageStatus,
+    watchBlobQueue,
   }: Props = $props()
 
   // DR-0068 5d-2: a checklist's rows bind their labels in the page's
@@ -372,6 +382,11 @@
   {viewTableStatuses}
   {resolveView}
   {imageUploads}
+  {networkOnline}
+  {blobUrl}
+  {readQueuedImage}
+  {queuedImageStatus}
+  {watchBlobQueue}
   bind:newSectionMenuIndex
   {dropzone}
   {tableColumnEditor}

@@ -1,4 +1,5 @@
 import { type DocumentId, isDocumentId } from '@/lib/models/ids'
+import type { BlobQueueEvent, QueuedImageStatus } from '@/lib/models/page/image'
 import {
   addBlobReference,
   ApiError,
@@ -28,10 +29,7 @@ import { isSessionEndedError, reportSessionEnded } from './sessionEnd'
  */
 
 /** What an image queued on this device is doing (FR-IMAGE-038). */
-export type QueuedImageStatus = 'waiting' | 'uploading'
-
-/** A change to one queued image, for the blocks that show it. */
-type BlobQueueEvent = 'uploading' | 'waiting' | 'sent' | 'dropped'
+export type { QueuedImageStatus }
 
 const BLOB_QUEUE_EVENTS: ReadonlySet<string> = new Set<BlobQueueEvent>([
   'uploading',

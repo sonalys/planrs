@@ -35,3 +35,11 @@ export const lazyEmptyWorkspace = createLazyComponent(
 export const lazyShareDialog = createLazyComponent(
   () => import('@/lib/components/auth/ShareDialog.svelte'),
 )
+
+/**
+ * Warm the lazy emoji picker chunk while idle so the first open is instant
+ * and the service worker has it cached for offline use.
+ */
+export function prefetchEmojiPicker(): void {
+  void import('@/lib/components/common/EmojiPicker.svelte').catch(() => {})
+}

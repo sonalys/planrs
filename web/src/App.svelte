@@ -85,7 +85,10 @@
     trackOfflineDependencies,
   } from '@/lib/app/core/offline.svelte'
   import { newPage, pageCreateState } from '@/lib/app/workspace/pageCreate.svelte'
-  import { displayUsername } from '@/lib/app/page/pageDocument.svelte'
+  import {
+    displayUsername,
+    watchOpenPageRow,
+  } from '@/lib/app/page/pageDocument.svelte'
   import { ensureMinimumPageSection } from '@/lib/app/page/pageSections.svelte'
   import { paintRemoteSectionFocus } from '@/lib/app/page/presence'
   import { trackPagePropertyReferences } from '@/lib/app/page/references.svelte'
@@ -144,6 +147,7 @@
     lazySettingsPage,
     lazySetupScreen,
     lazyUserProfile,
+    prefetchEmojiPicker,
   } from '@/lib/components/app/lazyRoutes'
   import PageView from '@/lib/components/app/PageView.svelte'
   import WindowEvents from '@/lib/components/app/WindowEvents.svelte'
@@ -166,7 +170,8 @@
   $effect(keepArrangeModeValid)
   $effect(scheduleWorkspaceCache)
   $effect(paintRemoteSectionFocus)
-  installPageLifecycle()
+  $effect(watchOpenPageRow)
+  installPageLifecycle(prefetchEmojiPicker)
   $effect(focusChecklistDraft)
   $effect(syncTableData)
   $effect(stopTableDataOnPageChange)

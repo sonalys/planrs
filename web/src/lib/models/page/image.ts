@@ -1,6 +1,17 @@
-import { tryDocumentId } from '@/lib/models/ids'
+import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
 import type { ImageAlign, ImageBlockConfig } from '@/lib/models/types'
 import type { LinkBlockEditor } from './link'
+
+/** What an image queued on this device is doing (FR-IMAGE-038). */
+export type QueuedImageStatus = 'waiting' | 'uploading'
+
+/** A change to one queued image, for the blocks that show it. */
+export type BlobQueueEvent = 'uploading' | 'waiting' | 'sent' | 'dropped'
+
+/** Fallback blob download URL when no custom resolver is injected. */
+export function defaultBlobUrl(id: DocumentId): string {
+  return `/api/blobs/${encodeURIComponent(id)}`
+}
 
 /** A change of an image's layout; a field left out keeps its value. */
 export interface ImageLayout {

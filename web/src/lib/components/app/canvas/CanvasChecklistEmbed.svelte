@@ -2,6 +2,7 @@
   import ChecklistBlock from '@/lib/components/checklist/ChecklistBlock.svelte'
   import { accessState, checklistItemCanWrite } from '@/lib/app/core/access.svelte'
   import { authState } from '@/lib/app/core/auth.svelte'
+  import { showError } from '@/lib/app/core/notices.svelte'
   import {
     blockChecklistItems,
     linkedChecklistPage,
@@ -127,6 +128,7 @@
     {openDocumentReference}
     openUser={openUserProfile}
     {loadReferenceTarget}
+    onError={showError}
     onToggle={(item) => void toggleChecklist(item, id)}
     onRemove={(item) => void removeChecklistItem(item, id)}
     onCutSelection={(removed) => cutChecklistSelection(removed, id)}

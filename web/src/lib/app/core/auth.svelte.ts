@@ -22,11 +22,9 @@ import {
   refreshAccessRelations,
 } from './access.svelte'
 import { connectionState } from './connection.svelte'
-import { saveProfileName, saveProfilePassword } from '@/lib/app/workspace/members.svelte'
+import { coreLifecycle } from './lifecycle'
 import { showError } from './notices.svelte'
 import { applyOfflineAccessContext } from './offline.svelte'
-import { refreshCollaborationIdentity } from '@/lib/app/page/pageDocument.svelte'
-import { flushQueuedProperties } from '@/lib/app/page/pageProperties.svelte'
 import { routingState } from './routing.svelte'
 import {
   confirmSignedInAccount,
@@ -41,7 +39,6 @@ import {
   shouldAutoRedirect,
   startSso,
 } from './sso'
-import { finishSignIn, loadWorkspace } from '@/lib/app/workspace/workspaceLoad'
 
 /** The offline sign-in identity; the name and picture are optional extras. */
 export interface LocalAuth extends MemberProfile {
@@ -114,8 +111,9 @@ class AuthState {
       ? {
           role: this.session.role ?? 'member',
           online: connectionState.networkOnline,
-          onSaveUsername: saveProfileName,
-          onSavePassword: saveProfilePassword,
+          onSaveUsername: (username) => coreLifecycle.saveProfileName(username),
+          onSavePassword: (password) =>
+            coreLifecycle.saveProfilePassword(password),
         }
       : null,
   )
@@ -311,10 +309,10 @@ async function loginOffline(): Promise<boolean> {
   authState.loginError = ''
   authState.loginPassword = ''
   cacheJson('session', authState.session)
-  refreshCollaborationIdentity()
+  coreLifecycle.refreshCollaborationIdentity()
   applyOfflineAccessContext()
   rebuildAccessControl()
-  await loadWorkspace()
+  await coreLifecycle.loadWorkspace()
   return true
 }
 
@@ -355,7 +353,7 @@ export async function submitSetup(): Promise<void> {
     authState.setupRequired = false
     window.history.replaceState(null, '', '#/')
     routingState.lastAppliedHash = '#/'
-    await finishSignIn(
+    await coreLifecycle.finishSignIn(
       {
         user_id: user.id,
         username: user.username,
@@ -439,7 +437,7 @@ export async function joinWithInvitation(): Promise<void> {
     authState.invitationPasswordConfirmError = ''
     window.history.replaceState(null, '', '#/')
     routingState.lastAppliedHash = '#/'
-    await finishSignIn(
+    await coreLifecycle.finishSignIn(
       {
         user_id: user.id,
         username: user.username,
@@ -502,10 +500,10 @@ export async function login(): Promise<void> {
     // Used; the sign-in screen shown after the session ends must not hold it.
     authState.loginPassword = ''
     updateLocalAuthIdentity()
-    refreshCollaborationIdentity()
+    coreLifecycle.refreshCollaborationIdentity()
     await refreshAccessRelations(true)
-    await flushQueuedProperties()
-    await loadWorkspace()
+    await coreLifecycle.flushQueuedProperties()
+    await coreLifecycle.loadWorkspace()
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
       authState.loginError = 'Invalid username or password'

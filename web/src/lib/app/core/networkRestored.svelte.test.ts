@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { newDocumentId } from '@/lib/models/ids'
+import { registerCoreLifecycle } from './lifecycle'
 
 /*
  * Requirements: FR-ACCESS-015. A reference shown as not available offline
@@ -25,7 +26,22 @@ const { pageDocumentState } = await import('@/lib/app/page/pageDocument.svelte')
 const settle = () => Promise.resolve()
 
 describe('the connection coming back', () => {
+  let restoreLifecycle: (() => void) | null = null
+
+  beforeEach(() => {
+    restoreLifecycle = registerCoreLifecycle({
+      syncReferenceTargets: () => {
+        if (pageDocumentState.snapshot.shape) {
+          syncReferenceValueSubscriptions()
+          syncReferences()
+        }
+      },
+    })
+  })
+
   afterEach(() => {
+    restoreLifecycle?.()
+    restoreLifecycle = null
     connectionState.networkOnline = true
     pageDocumentState.snapshot = {
       shape: null,

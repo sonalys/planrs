@@ -1,5 +1,5 @@
 import { tick } from 'svelte'
-import { cacheJson, readCachedState } from '@/lib/api/offline'
+import { readCachedState } from '@/lib/api/offline'
 import {
   findFolderByFilterKey,
   findFolderById,
@@ -26,29 +26,13 @@ import {
   enterPublicMode,
 } from './access.svelte'
 import { authState, handleUnauthorized, loadInvitation } from './auth.svelte'
-import { automationsRoute, showAutomations } from '@/lib/app/automations/automations.svelte'
-import { checklistEntriesState } from '@/lib/app/page/checklistEntries.svelte'
 import { connectionState, workspace } from './connection.svelte'
 import { documentsState, pageTitle, userLabel } from './documents.svelte'
 import { layoutState } from './layout.svelte'
+import { coreLifecycle } from './lifecycle'
 import { noticesState, showNotice, showWarning } from './notices.svelte'
 import { offlinePolicyFor } from './offline.svelte'
-import {
-  closeSelectedPage,
-  connectDocument,
-  pageDocumentState,
-} from '@/lib/app/page/pageDocument.svelte'
-import { pagePropertiesState, pagePropertyKey } from '@/lib/app/page/pageProperties.svelte'
-import { isFocusKeyAllowed } from '@/lib/app/page/pageSections.svelte'
-import { restoreFocusKey } from '@/lib/app/page/presence'
-import { openSettings, settingsState } from '@/lib/app/workspace/settings.svelte'
 import { sessionState } from './session.svelte'
-import { tableCellsState } from '@/lib/app/page/tableCells.svelte'
-import { tableColumnsState } from '@/lib/app/page/tableColumns.svelte'
-import { pageSectionFocusKey } from '@/lib/app/page/viewSource.svelte'
-import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
-import { leavePublicModeWithoutReturn } from '@/lib/app/workspace/workspaceLoad'
-import { folderDocuments, workspaceTreeState } from '@/lib/app/workspace/workspaceTree.svelte'
 
 const cachedRouteHash = readCachedRoute()
 
@@ -77,7 +61,7 @@ class RoutingState {
       icon?: string
       documents?: Array<{ id: DocumentId; label: string }>
     }> = []
-    if (settingsState.settingsOpen) {
+    if (coreLifecycle.isSettingsOpen()) {
       items.push({
         id: 'settings',
         label: 'Settings',
@@ -94,20 +78,21 @@ class RoutingState {
     }
     const pageId = documentsState.selectedDocument?.id ?? null
     const folderId = pageId
-      ? (workspaceIndexState.pageFolderMap[pageId] ?? null)
-      : (workspaceTreeState.selectedFolder?.id ?? null)
-    for (const folder of folderTrail(workspaceIndexState.pageTree, folderId)) {
+      ? (coreLifecycle.getPageFolderMap()[pageId] ?? null)
+      : (coreLifecycle.getSelectedFolder()?.id ?? null)
+    for (const folder of folderTrail(coreLifecycle.getPageTree(), folderId)) {
       items.push({
         id: `folder:${folder.id}`,
         label: folder.name,
         icon: folder.icon,
-        documents: folderDocuments(folder),
+        documents: coreLifecycle.getFolderDocuments(folder),
       })
     }
     if (pageId) {
       items.push({ id: `page:${pageId}`, label: pageTitle(pageId) })
       // FR-AUTO-060: the automations page is a place under its page.
-      if (automationsRoute()) items.push({ id: 'automations', label: 'Automations' })
+      if (coreLifecycle.getAutomationsRoute())
+        items.push({ id: 'automations', label: 'Automations' })
     } else if (items.length === 0) {
       items.push({ id: 'pages', label: 'Pages' })
     }
@@ -118,6 +103,11 @@ class RoutingState {
 export const routingState = new RoutingState()
 
 let routeApplying = $state(false)
+
+function closeOpenPage(): void {
+  coreLifecycle.closeSelectedPage()
+  routingState.selectedId = null
+}
 
 export function syncTabTitle() {
   // FR-NAV-004
@@ -162,7 +152,7 @@ export function copyPageLink(): void {
     document.activeElement.blur()
   }
   const folder = findFolderById(
-    workspaceIndexState.pageTree,
+    coreLifecycle.getPageTree(),
     routingState.selectedFolderId,
   )
   const hash = routeHash(folderRouteKey(folder), routingState.selectedId)
@@ -179,33 +169,33 @@ export function openPageFocus(focusKey: string, focusEditor = true): void {
   if (!routingState.selectedId || focusKey === '') return
   pushRoute(routingState.selectedId, routingState.selectedFolderId, focusKey)
   routingState.focusedSectionKey = focusKey
-  restoreFocusKey(focusKey, 0, focusEditor)
+  coreLifecycle.restoreFocusKey(focusKey, 0, focusEditor)
 }
 
 function findFolderByRouteKey(key: string): ResolvedFolder | null {
   if (key.startsWith('node~')) {
     return findFolderById(
-      workspaceIndexState.pageTree,
+      coreLifecycle.getPageTree(),
       key.slice('node~'.length),
     )
   }
-  return findFolderByFilterKey(workspaceIndexState.pageTree, key)
+  return findFolderByFilterKey(coreLifecycle.getPageTree(), key)
 }
 
 export function currentRouteHash(): string {
-  if (settingsState.settingsOpen)
-    return settingsRouteHash(settingsState.settingsTab)
+  if (coreLifecycle.isSettingsOpen())
+    return settingsRouteHash(coreLifecycle.getSettingsTab())
   if (routingState.profileUserId)
     return profileRouteHash(routingState.profileUserId)
   const folder = findFolderById(
-    workspaceIndexState.pageTree,
+    coreLifecycle.getPageTree(),
     routingState.selectedFolderId,
   )
   return routeHash(
     folderRouteKey(folder),
     routingState.selectedId,
     routingState.selectedId ? routingState.focusedSectionKey : null,
-    automationsRoute(),
+    coreLifecycle.getAutomationsRoute(),
   )
 }
 
@@ -225,10 +215,10 @@ export function pushRoute(
   folderId: string | null,
   focus: string | null = null,
 ): void {
-  settingsState.settingsOpen = false
+  coreLifecycle.closeSettings()
   routingState.profileUserId = null
-  showAutomations(null)
-  const folder = findFolderById(workspaceIndexState.pageTree, folderId)
+  coreLifecycle.showAutomations(null)
+  const folder = findFolderById(coreLifecycle.getPageTree(), folderId)
   const hash = routeHash(folderRouteKey(folder), pageId, focus)
   if (hash !== location.hash) window.history.pushState(null, '', hash)
   routingState.lastAppliedHash = hash
@@ -238,8 +228,8 @@ export function pushRoute(
 export function openUserProfile(userId: UserId | null | undefined): void {
   if (!userId || userId === '*') return
   if (authState.publicMode && !authState.session) return
-  settingsState.settingsOpen = false
-  if (routingState.selectedId) closeSelectedPage()
+  coreLifecycle.closeSettings()
+  if (routingState.selectedId) closeOpenPage()
   routingState.profileUserId = userId
   routingState.focusedSectionKey = null
   routingState.selectedFolderId = null
@@ -252,22 +242,22 @@ export function openUserProfile(userId: UserId | null | undefined): void {
 
 export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   if (!route) return false
-  tableCellsState.tableCellClipboardSnapshot = null
+  coreLifecycle.onRouteApplyStart()
   if (route.settingsTab) {
     if (!authState.session) return false
-    openSettings(route.settingsTab)
+    coreLifecycle.openSettings(route.settingsTab)
     return true
   }
-  settingsState.settingsOpen = false
-  if (!route.automations) showAutomations(null)
+  coreLifecycle.closeSettings()
+  if (!route.automations) coreLifecycle.showAutomations(null)
   if (authState.publicMode && !authState.session) {
     if (route.profileId) {
-      leavePublicModeWithoutReturn()
+      coreLifecycle.leavePublicModeWithoutReturn()
       authState.loginError = LINK_UNAVAILABLE
       return false
     }
     if (route.pageId && !canReadReference(route.pageId)) {
-      leavePublicModeWithoutReturn()
+      coreLifecycle.leavePublicModeWithoutReturn()
       authState.loginError = LINK_UNAVAILABLE
       return false
     }
@@ -278,14 +268,14 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
     ) {
       const control = createAccessControl()
       if (!control?.canReadFolder(route.folderKey)) {
-        leavePublicModeWithoutReturn()
+        coreLifecycle.leavePublicModeWithoutReturn()
         authState.loginError = LINK_UNAVAILABLE
         return false
       }
     }
   }
   if (route.profileId) {
-    if (routingState.selectedId) closeSelectedPage()
+    if (routingState.selectedId) closeOpenPage()
     routingState.profileUserId = route.profileId
     routingState.selectedFolderId = null
     routingState.focusedSectionKey = null
@@ -293,7 +283,7 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   }
   routingState.profileUserId = null
   if (!route.folderKey && !route.pageId) {
-    if (routingState.selectedId) closeSelectedPage()
+    if (routingState.selectedId) closeOpenPage()
     routingState.selectedFolderId = null
     routingState.focusedSectionKey = null
     return true
@@ -319,7 +309,7 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   }
 
   if (!route.pageId) {
-    if (routingState.selectedId) closeSelectedPage()
+    if (routingState.selectedId) closeOpenPage()
     routingState.focusedSectionKey = null
     return folderId !== null
   }
@@ -357,12 +347,12 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
   if (route.pageId !== routingState.selectedId) {
     await selectPage(route.pageId)
   }
-  if (!pageDocumentState.initialLoaded) return false
+  if (!coreLifecycle.isPageInitialLoaded()) return false
+  const pageFolderMap = coreLifecycle.getPageFolderMap()
   if (folderId) {
     routingState.selectedFolderId = folderId
-  } else if (workspaceIndexState.pageFolderMap[route.pageId]) {
-    routingState.selectedFolderId =
-      workspaceIndexState.pageFolderMap[route.pageId]
+  } else if (pageFolderMap[route.pageId]) {
+    routingState.selectedFolderId = pageFolderMap[route.pageId]
   }
   routingState.focusedSectionKey = route.focus
   // FR-NAV-007: a member's link to the page's automations opens them; an
@@ -374,11 +364,11 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
     // Another page may have been opened while this one loaded.
     routingState.selectedId === route.pageId
   ) {
-    showAutomations(route.automations)
+    coreLifecycle.showAutomations(route.automations)
     return true
   }
-  showAutomations(null)
-  restoreFocusKey(route.focus)
+  coreLifecycle.showAutomations(null)
+  coreLifecycle.restoreFocusKey(route.focus)
   return true
 }
 
@@ -405,7 +395,7 @@ export async function returnToPublicMode(): Promise<boolean> {
     routingState.initialRouteDone = false
     const entered = await enterPublicMode()
     if (!entered) {
-      if (routingState.selectedId) closeSelectedPage()
+      if (routingState.selectedId) closeOpenPage()
       routingState.selectedFolderId = null
       routingState.initialRouteDone = false
     }
@@ -463,7 +453,7 @@ export async function handleHashChange(): Promise<void> {
       authState.loginError = ''
       const entered = await enterPublicMode()
       if (!entered) {
-        if (routingState.selectedId) closeSelectedPage()
+        if (routingState.selectedId) closeOpenPage()
         routingState.selectedFolderId = null
         routingState.initialRouteDone = false
       }
@@ -479,7 +469,7 @@ export async function handleHashChange(): Promise<void> {
     const fallback = currentRouteHash()
     window.history.replaceState(null, '', fallback)
     routingState.lastAppliedHash = fallback
-    if (!settingsState.settingsOpen) cacheRoute(fallback)
+    if (!coreLifecycle.isSettingsOpen()) cacheRoute(fallback)
     return
   }
   routeApplying = true
@@ -494,7 +484,7 @@ export async function handleHashChange(): Promise<void> {
       window.history.replaceState(null, '', nextHash)
     }
     routingState.lastAppliedHash = nextHash
-    if (!settingsState.settingsOpen) cacheRoute(nextHash)
+    if (!coreLifecycle.isSettingsOpen()) cacheRoute(nextHash)
   } finally {
     routeApplying = false
   }
@@ -508,14 +498,14 @@ export function syncRouteHash() {
     authState.authMode ||
     authState.invitationCode ||
     authState.setupRequired ||
-    settingsState.settingsOpen
+    coreLifecycle.isSettingsOpen()
   )
     return
   const focus = routingState.focusedSectionKey
   if (
     focus &&
-    Array.isArray(pageDocumentState.snapshot.blocks) &&
-    !isFocusKeyAllowed(focus)
+    coreLifecycle.hasPageBlocks() &&
+    !coreLifecycle.isFocusKeyAllowed(focus)
   ) {
     routingState.focusedSectionKey = null
     return
@@ -531,13 +521,10 @@ export function syncRouteHash() {
 }
 
 export async function selectPage(id: DocumentId): Promise<void> {
-  const folderId = workspaceIndexState.pageFolderMap[id]
+  const folderId = coreLifecycle.getPageFolderMap()[id]
   if (folderId) routingState.selectedFolderId = folderId
-  checklistEntriesState.checklistDraft = null
-  tableCellsState.tableCellEdit = null
-  tableColumnsState.tableColumnEditor = null
-  tableColumnsState.tableColumnMenu = null
-  await connectDocument(id)
+  coreLifecycle.onBeforeSelectPage()
+  await coreLifecycle.connectDocument(id)
 }
 
 export async function openDocumentReference(
@@ -554,8 +541,8 @@ export async function openDocumentReference(
     if (property !== null) await focusPropertyReference(property)
     return
   }
-  const folderId = workspaceIndexState.pageFolderMap[id] ?? null
-  const focus = section ? pageSectionFocusKey(section) : null
+  const folderId = coreLifecycle.getPageFolderMap()[id] ?? null
+  const focus = section ? coreLifecycle.pageSectionFocusKey(section) : null
   // Push the new location before changing selection: the route effect would
   // otherwise replace the current entry when selectedId updates.
   pushRoute(id, folderId, focus)
@@ -567,14 +554,11 @@ export async function openDocumentReference(
 async function focusPropertyReference(path: string): Promise<void> {
   const name = path.split('.')[0]
   if (!name) return
-  if (!pagePropertiesState.propertiesOpen) {
-    pagePropertiesState.propertiesOpen = true
-    cacheJson('propertiesOpen', pagePropertiesState.propertiesOpen)
-  }
+  coreLifecycle.openPageProperties()
   await tick()
   // DR-0068 (l): a row is keyed by its property's id on a page read by id.
   const row = document.querySelector<HTMLElement>(
-    `[data-property-row="${CSS.escape(pagePropertyKey(name))}"]`,
+    `[data-property-row="${CSS.escape(coreLifecycle.getPagePropertyKey(name))}"]`,
   )
   if (!row) return
   row.scrollIntoView({ block: 'center', behavior: 'smooth' })

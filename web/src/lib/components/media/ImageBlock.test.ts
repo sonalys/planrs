@@ -3,9 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   drainBlobQueue,
   queueBlobUpload,
+  queuedImageStatus,
+  readQueuedImage,
+  watchBlobQueue,
 } from '@/lib/api/blobQueue'
+import { blobUrl } from '@/lib/api/client'
 import { readQueuedBlobKeys, removeQueuedBlob } from '@/lib/api/offline'
-import { connectionState } from '@/lib/app/core/connection.svelte'
 import { documentId, type DocumentId } from '@/lib/models/ids'
 import { REDACTED_REFERENCE } from '@/lib/models/page/references'
 import ImageBlock from './ImageBlock.svelte'
@@ -66,8 +69,14 @@ function downloads(): string[] {
     .map(([url]) => String(url))
 }
 
+const blobHelpers = {
+  blobUrl,
+  readQueuedImage,
+  queuedImageStatus,
+  watchBlobQueue,
+}
+
 beforeEach(async () => {
-  connectionState.networkOnline = true
   fetchMock = vi.fn(async () => bytes())
   vi.stubGlobal('fetch', fetchMock)
   created = []
@@ -87,7 +96,6 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
-  connectionState.networkOnline = true
 })
 
 describe('showing the image', () => {
@@ -405,19 +413,25 @@ describe('an image not shown', () => {
   // FR-IMAGE-039: the app and the browser both say the connection is back;
   // the image is asked once, and that request is not cut off.
   it('asks once when the app and the browser both come back online', async () => {
-    connectionState.networkOnline = false
     const signals: AbortSignal[] = []
     fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
       if (init.signal) signals.push(init.signal)
       return bytes()
     })
-    const { container } = render(ImageBlock, {
+    const { container, rerender } = render(ImageBlock, {
       image: { blob, alt: 'Plan' },
       eager: true,
+      networkOnline: false,
+      ...blobHelpers,
     })
     await until(() => expect(stateOf(container)).toBe('offline'))
 
-    connectionState.networkOnline = true
+    await rerender({
+      image: { blob, alt: 'Plan' },
+      eager: true,
+      networkOnline: true,
+      ...blobHelpers,
+    })
     window.dispatchEvent(new Event('online'))
     await until(() => expect(stateOf(container)).toBe('shown'))
     expect(downloads()).toHaveLength(1)
@@ -513,17 +527,23 @@ describe('an image not shown', () => {
 
   // FR-IMAGE-039: offline, nothing is asked; it loads when back online.
   it('says an image is not available offline and loads it back online', async () => {
-    connectionState.networkOnline = false
-    const { container } = render(ImageBlock, {
+    const { container, rerender } = render(ImageBlock, {
       image: { blob, alt: 'Plan' },
       eager: true,
+      networkOnline: false,
+      ...blobHelpers,
     })
     await until(() => expect(stateOf(container)).toBe('offline'))
     expect(fetchMock).not.toHaveBeenCalled()
     expect(screen.getByRole('img', { name: 'Plan' })).toHaveAccessibleDescription(
       'This image is not available offline.',
     )
-    connectionState.networkOnline = true
+    await rerender({
+      image: { blob, alt: 'Plan' },
+      eager: true,
+      networkOnline: true,
+      ...blobHelpers,
+    })
     await until(() => expect(stateOf(container)).toBe('shown'))
   })
 
@@ -559,17 +579,23 @@ describe('an image queued on this device', () => {
   // follows the upload and goes once the server has the image.
   it('shows the image from the device with a label until it is uploaded', async () => {
     await queue()
-    connectionState.networkOnline = false
-    const { container } = render(ImageBlock, {
+    const { container, rerender } = render(ImageBlock, {
       image: { blob, alt: 'Plan' },
       eager: true,
+      networkOnline: false,
+      ...blobHelpers,
     })
     await until(() => expect(stateOf(container)).toBe('shown'))
     expect(fetchMock).not.toHaveBeenCalled()
     expect(screen.getByRole('img', { name: 'Plan' }).getAttribute('src')).toBe('blob:test/1')
     expect(screen.getByText('Waiting to upload')).toBeTruthy()
 
-    connectionState.networkOnline = true
+    await rerender({
+      image: { blob, alt: 'Plan' },
+      eager: true,
+      networkOnline: true,
+      ...blobHelpers,
+    })
     let answer: (response: Response) => void = () => {}
     fetchMock.mockImplementation(
       (_url: string, init: RequestInit) =>
@@ -597,14 +623,20 @@ describe('an image queued on this device', () => {
   // device; the block shows what the server has, not the bytes it lacks.
   it('asks the server again once the device drops its copy', async () => {
     await queue()
-    connectionState.networkOnline = false
-    const { container } = render(ImageBlock, {
+    const { container, rerender } = render(ImageBlock, {
       image: { blob, alt: 'Plan' },
       eager: true,
+      networkOnline: false,
+      ...blobHelpers,
     })
     await until(() => expect(stateOf(container)).toBe('shown'))
 
-    connectionState.networkOnline = true
+    await rerender({
+      image: { blob, alt: 'Plan' },
+      eager: true,
+      networkOnline: true,
+      ...blobHelpers,
+    })
     fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
       init.method === 'POST'
         ? new Response(JSON.stringify({ error: 'refused' }), {
@@ -694,10 +726,11 @@ describe('downloading the image shown', () => {
       new File([new Uint8Array([1, 2, 3])], 'Plan.png', { type: 'image/png' }),
       { blob, page: PAGE, owner: null, create: async () => {} },
     )
-    connectionState.networkOnline = false
     const { container } = render(ImageBlock, {
       image: { blob, alt: 'Plan' },
       eager: true,
+      networkOnline: false,
+      ...blobHelpers,
     })
     await until(() => expect(stateOf(container)).toBe('shown'))
     expect(link()?.getAttribute('href')).toBe('blob:test/1')

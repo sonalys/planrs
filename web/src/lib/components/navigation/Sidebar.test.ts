@@ -11,6 +11,7 @@ import {
   setThemePreference,
   syncThemeFromStorage,
   themeState,
+  toggleThemePreference,
 } from '@/lib/app/core/theme.svelte'
 
 /*
@@ -399,14 +400,27 @@ describe('Sidebar', () => {
     setThemePreference('system')
     syncThemeFromStorage()
     try {
-      const { unmount } = render(
+      const { rerender, unmount } = render(
         Sidebar,
-        props({ session: null, publicMode: true }),
+        props({
+          session: null,
+          publicMode: true,
+          resolvedTheme: themeState.resolved,
+          onToggleTheme: toggleThemePreference,
+        }),
       )
       const toggle = screen.getByRole('button', { name: 'Dark theme' })
       await userEvent.click(toggle)
       expect(themeState.preference).toBe('dark')
       expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe('dark')
+      await rerender(
+        props({
+          session: null,
+          publicMode: true,
+          resolvedTheme: themeState.resolved,
+          onToggleTheme: toggleThemePreference,
+        }),
+      )
       expect(screen.getByRole('button', { name: 'Light theme' })).toBeVisible()
 
       await userEvent.click(

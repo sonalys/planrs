@@ -947,28 +947,18 @@ function declareOpenPageFromRow(): void {
 }
 
 /**
- * Watches the open page's row from the first snapshot shown, never while
- * the modules load: the app's modules import one another, so one read at
- * load may still be unset.
+ * DR-0068 6a-3c: watch the open page's row, as it arrives, and each copy
+ * installed for it, declaring the open copy once the row says it is a page.
+ * Registered as a named effect in `App.svelte` (DR-0028).
  */
-let watchingOpenPageRow = false
-
-function watchOpenPageRow(): void {
-  if (watchingOpenPageRow) return
-  watchingOpenPageRow = true
-  $effect.root(() => {
-    $effect(() => {
-      // The open page's row, as it arrives, and each copy installed for it.
-      const id = routingState.selectedId
-      void (id ? documentSummary(id)?.properties.content_type : undefined)
-      void pageDocumentState.initialLoaded
-      untrack(declareOpenPageFromRow)
-    })
-  })
+export function watchOpenPageRow(): void {
+  const id = routingState.selectedId
+  void (id ? documentSummary(id)?.properties.content_type : undefined)
+  void pageDocumentState.initialLoaded
+  untrack(declareOpenPageFromRow)
 }
 
 export function refreshSnapshot(): void {
-  watchOpenPageRow()
   if (snapshotRefreshFrame !== null) {
     cancelAnimationFrame(snapshotRefreshFrame)
     snapshotRefreshFrame = null

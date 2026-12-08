@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { DocumentId } from '@/lib/models/ids'
   import {
     linkBlockAlign,
     linkBlockLayout,
@@ -40,6 +41,8 @@
      * column. Only a link block in a page has one, so only it passes this.
      */
     onAlignChange?: (align: LinkCardAlign) => unknown
+    /** Resolve a thumbnail blob id to its download URL. */
+    blobUrl?: (id: DocumentId) => string
   }
 
   let {
@@ -51,6 +54,7 @@
     onLoadPreview,
     onLayoutChange,
     onAlignChange,
+    blobUrl,
   }: Props = $props()
 
   /**
@@ -299,6 +303,7 @@
       {loading}
       {layout}
       {actions}
+      {blobUrl}
     />
   {:else}
     <p class="link-section-unavailable">Link unavailable</p>

@@ -31,7 +31,7 @@ import {
   type ThemePreference,
   themeState,
 } from './theme.svelte'
-import { clearTrashState } from '@/lib/app/workspace/trash.svelte'
+import { coreLifecycle } from './lifecycle'
 
 /*
  * What the app does with the device data when a session ends: signing out,
@@ -434,7 +434,7 @@ export function handleSessionEnded(clearCookie = true): Promise<void> {
   if (member) {
     sessionState.ended = true
     sessionState.endedUsername = member.username ?? ''
-    clearTrashState()
+    coreLifecycle.onSessionClear()
     showSignInScreen(member.username ?? '')
     sessionEndWork = refreshUnsentCount()
     return sessionEndWork

@@ -12,7 +12,10 @@ import {
 import { type DocumentId, newDocumentId } from '@/lib/models/ids'
 import { newFolderBlock } from '@/lib/models/workspace/indexTree'
 import { tableInsideCellValues } from '@/lib/models/page/tableView'
-import { canCreateFolderKey } from '@/lib/app/core/access.svelte'
+import {
+  canCreateFolderKey,
+  canCreateInPageFolder,
+} from '@/lib/app/core/access.svelte'
 import { authState } from '@/lib/app/core/auth.svelte'
 import { workspace } from '@/lib/app/core/connection.svelte'
 import { documentsState } from '@/lib/app/core/documents.svelte'
@@ -27,6 +30,19 @@ import {
   workspaceIndexState,
   writeIndex,
 } from './workspaceIndex.svelte'
+
+export function canDuplicateSelection(): boolean {
+  const folders = topLevelFolderIds(sidebarSelectionState.selectedFolderIds)
+  if (folders.length > 0 && !authState.isAdmin) return false
+  const pages = sidebarSelectionState.selectedPageIds.filter((id) => {
+    const folderPath = workspaceIndexState.pageFolderMap[id]
+    if (!folderPath) return true
+    return !folders.some(
+      (folder) => folderPath === folder || folderPath.startsWith(`${folder}.`),
+    )
+  })
+  return pages.every(canCreateInPageFolder)
+}
 
 /**
  * Duplicate one page. Resolves to whether the copy's readers can read every

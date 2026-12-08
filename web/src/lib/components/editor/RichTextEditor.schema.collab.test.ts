@@ -3,7 +3,11 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
-import { clearNotices, noticesState } from '@/lib/app/core/notices.svelte'
+import {
+  clearNotices,
+  noticesState,
+  showError,
+} from '@/lib/app/core/notices.svelte'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import RichTextEditor from './RichTextEditor.svelte'
 
@@ -78,6 +82,7 @@ function mountPage(doc: Y.Doc) {
     onFlowBlur: () => {
       reported.blurs += 1
     },
+    onError: showError,
     onchange: () => {},
   })
 }

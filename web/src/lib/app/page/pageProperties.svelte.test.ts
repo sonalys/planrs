@@ -66,7 +66,7 @@ const {
 const { dialogsState } = await import('@/lib/app/core/dialogs.svelte')
 const { documentsState } = await import('@/lib/app/core/documents.svelte')
 const { noticesState } = await import('@/lib/app/core/notices.svelte')
-const { pageDocumentState, refreshSnapshot } = await import(
+const { pageDocumentState, refreshSnapshot, watchOpenPageRow } = await import(
   './pageDocument.svelte'
 )
 const { routingState } = await import('@/lib/app/core/routing.svelte')
@@ -478,25 +478,32 @@ describe('the properties of a page read by id', () => {
     pageDocumentState.socket = {
       sendUpdate: (update: Uint8Array) => sent.push(update),
     } as unknown as DocumentSocket
-    refreshSnapshot()
-    expect(pageDocumentState.readsById).toBe(false)
+    const stopWatch = $effect.root(() => {
+      $effect(watchOpenPageRow)
+    })
+    try {
+      refreshSnapshot()
+      expect(pageDocumentState.readsById).toBe(false)
 
-    documentsState.documentMetadata = {
-      [page]: {
-        id: page,
-        created_at: '2026-12-05T00:00:00Z',
-        updated_at: '2026-12-05T00:00:00Z',
-        deleted_at: null,
-        properties: { content_type: 'page', title: 'Plan' },
-      },
-    } as never
-    await vi.waitFor(() => expect(pageDocumentState.readsById).toBe(true))
+      documentsState.documentMetadata = {
+        [page]: {
+          id: page,
+          created_at: '2026-12-05T00:00:00Z',
+          updated_at: '2026-12-05T00:00:00Z',
+          deleted_at: null,
+          properties: { content_type: 'page', title: 'Plan' },
+        },
+      } as never
+      await vi.waitFor(() => expect(pageDocumentState.readsById).toBe(true))
 
-    await add('Status', 'Open')
-    expect(rows().map(({ key, name }) => ({ key, name }))).toEqual([
-      { key: derivedPropertyId(page, 'Status'), name: 'Status' },
-    ])
-    documentsState.documentMetadata = {}
+      await add('Status', 'Open')
+      expect(rows().map(({ key, name }) => ({ key, name }))).toEqual([
+        { key: derivedPropertyId(page, 'Status'), name: 'Status' },
+      ])
+    } finally {
+      stopWatch()
+      documentsState.documentMetadata = {}
+    }
   })
 
   // FR-COLLAB-067, FR-PROP-103: an entry with no name is labelled

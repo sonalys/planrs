@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte'
+  import { blobUrl } from '@/lib/api/client'
   import {
     canvasLinkAddress,
     canvasLinkAwaitingPreview,
@@ -169,6 +170,7 @@
       {loading}
       {canWrite}
       {online}
+      {blobUrl}
       onLoadPreview={canWrite ? loadPreview : undefined}
       onLayoutChange={canWrite ? chooseLayout : undefined}
     />

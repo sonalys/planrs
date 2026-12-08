@@ -1,17 +1,6 @@
-<script lang="ts" module>
-  export type ColumnMenuAction =
-    | 'edit'
-    | 'insert-left'
-    | 'insert-right'
-    | 'move-left'
-    | 'move-right'
-    | 'reset-width'
-    | 'reset-all-widths'
-    | 'delete'
-</script>
-
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
+  import type { ColumnMenuAction } from '@/lib/table/tableEditors'
 
   interface Props {
     /** Selector of the column header that opened the menu. */
