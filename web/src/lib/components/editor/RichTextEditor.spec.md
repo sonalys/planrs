@@ -12,9 +12,13 @@ their own behavior is specified by `FR-CHECK`, `FR-TABLE`, and `FR-SECTION`.
 This spec covers only those behaviors; the rest of the editor content contract
 remains the `FR-EDITOR` gap.
 
-Implemented by: `RichTextEditor.svelte`, `richTextBubbleMenus.ts`,
-`textAlign.ts` (paragraph and heading alignment, DR-0049),
-`virtualSections.ts`, `formatExtensions.ts`, `formatConstraints.ts`,
+Implemented by: `RichTextEditor.svelte`, `LinkHoverPopup.svelte`,
+`AlignmentMenu.svelte`, `SlashCommandMenu.svelte`, `MentionPicker.svelte`,
+`flowSync.ts`, `editorClipboard.ts`, `pickerTriggers.ts`,
+`editorCollaboration.ts`, `editorReferences.ts`, `editorBubbleMenu.ts`,
+`richTextBubbleMenus.ts`, `textAlign.ts` (paragraph and heading alignment,
+DR-0049), `virtualSections.ts` (`virtualSectionNodes.ts`,
+`virtualSectionRange.ts`), `formatExtensions.ts`, `formatConstraints.ts`,
 `formatWriteCheck.ts`, `storedNames.ts`, `PageSections.svelte`,
 `web/src/lib/app/page/pageSections.svelte.ts`, `PageBody.svelte`.
 Related specs: [`PageSections.spec.md`](../page/PageSections.spec.md),
@@ -390,7 +394,8 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   selected by triple click, one word of it, and a heading dragged over from
   the end of the block above, each pasted on an empty line, at the end of a
   paragraph, and inside one; copies of part of a paragraph and of list items
-  paste as before (`sliceWithinSection` in `virtualSections.ts`).
+  paste as before (`sliceWithinSection` in `virtualSectionRange.ts`,
+  re-exported by `virtualSections.ts`).
 - `FR-EDITOR-044` — `virtualSections.test.ts` pastes the copied part of a
   heading at the end of a heading and asserts one heading with both texts;
   `RichTextEditor.flow.browser.test.ts` does the same through the editor
@@ -424,7 +429,7 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 - `FR-EDITOR-041` — `RichTextEditor.browser.test.ts` holds Shift and extends a
   selection with the arrow keys and with a click, asserting no toolbar is shown
   until Shift is released, and presses Shift over a visible toolbar, asserting
-  it hides and returns on release (`bubbleShiftDown` in `RichTextEditor.svelte`).
+  it hides and returns on release (`bubbleShiftDown` in `editorBubbleMenu.ts`).
 - `FR-EDITOR-060` — `RichTextEditor.browser.test.ts` clicks an inline document
   reference and a user mention inside an editable flow editor (including when
   ProseMirror creates an atom `NodeSelection` before `click`) and asserts each
@@ -522,7 +527,7 @@ None beyond the page write gate already owned by `FR-ACCESS`.
 - `FR-EDITOR-030` — verified in the running app with real clicks in Firefox
   and Chromium: a click in the middle of an unfocused checklist label leaves
   the caret at the clicked offset 400 ms later (`adoptNativeSelection` in
-  `RichTextEditor.svelte`). Firefox is not part of the checked-in browser
+  `flowSync.ts`). Firefox is not part of the checked-in browser
   suite.
 - `FR-EDITOR-031` — verified in the running app with real clicks in Firefox
   and Chromium: from a focused checklist label, a click in a heading and in a
