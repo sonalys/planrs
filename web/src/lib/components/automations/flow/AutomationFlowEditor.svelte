@@ -455,10 +455,12 @@
     untrack(() => onchange?.(held))
   })
 
-  // FR-AUTO-134: refresh plugin catalog; focus Name for writers, heading for readers.
+  // FR-AUTO-134 / FR-AUTO-234: refresh plugin catalog; focus Name only when creating
+  // a new automation, and focus the off-screen view heading on edit/read so canvas
+  // shortcuts work immediately without stealing focus into the Name input.
   onMount(() => {
     void refreshPluginCatalog()
-    if (canEdit) nameInput?.focus()
+    if (canEdit && creating) nameInput?.focus()
     else headingEl?.focus()
   })
 
@@ -904,7 +906,7 @@
   onkeydown={handleFormKeyDown}
   onsubmit={(event) => void submit(event)}
 >
-  <h1 id={resolvedTitleId} tabindex="-1" class="visually-hidden" bind:this={headingEl}>
+  <h1 id={resolvedTitleId} tabindex="-1" class="flow-sr-heading" bind:this={headingEl}>
     {#if creating}
       New automation
     {:else}

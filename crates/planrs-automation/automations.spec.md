@@ -1773,10 +1773,13 @@ then they stand as written.
   `Delete`/`Backspace` removal when focus is outside text inputs, keyboard
   action reordering, click-to-insert data pills, keyboard-accessible port
   wiring, input-port Value block spawning, and wire splicing, calm new-flow
-  onboarding opening the Trigger inspector with incomplete notices deferred
-  until Save is attempted (pressing `Enter` in the automation Name input or
-  other editor text inputs renames/commits the draft calmly without submitting
-  or surfacing premature errors) and omitting the trailing Add step control while a
+  onboarding opening the Trigger inspector with the Name input focused only on
+  creation (opening an existing automation focuses the view heading rather than
+  the Name input so canvas shortcuts work immediately), incomplete notices
+  deferred until Save is attempted (pressing `Enter` in the automation Name
+  input or other editor text inputs renames/commits the draft calmly without
+  submitting or surfacing premature errors) and omitting the trailing Add step
+  control while a
   branch contains only an empty unconfigured Trigger card while live semantic
   errors surface immediately, live per-node validation badges, distinct
   WCAG-verified color-coding per data type paired with explicit type labels

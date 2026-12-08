@@ -6164,7 +6164,7 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     }
     const onsave = vi.fn(() => true)
     const onchange = vi.fn()
-    const { container } = render(AutomationFlowEditor, {
+    const { container, unmount } = render(AutomationFlowEditor, {
       props: {
         draft: initial,
         creating: true,
@@ -6207,6 +6207,45 @@ describe('DR-0077 Graph-First UX: non-moving canvas, pull-to-spawn, grid snap, s
     await fireEvent.keyDown(nameInput, { key: 'Enter', isComposing: true })
     expect(document.activeElement).toBe(nameInput)
     expect(onsave).not.toHaveBeenCalled()
+
+    // Opening an EXISTING automation (creating: false) MUST NOT focus the Name input!
+    unmount()
+    const existing: RulesDraft = {
+      id: 'dr0077-existing-focus',
+      name: 'Existing flow',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_PROGRESS },
+              value: '<expression v="1">50</expression>',
+            },
+          ],
+        },
+      ],
+    }
+    const existingView = render(AutomationFlowEditor, {
+      props: {
+        draft: existing,
+        creating: false,
+        page: DOC,
+        pageTitle: 'QA',
+        canEdit: true,
+        analyze: analyzeDraft,
+        context: contextFor,
+        onsave: vi.fn(() => true),
+        oncancel: vi.fn(),
+      },
+    })
+    const existingNameInput = existingView.getByLabelText('Name')
+    expect(document.activeElement).not.toBe(existingNameInput)
+    expect(document.activeElement).toBe(
+      existingView.getByRole('heading', { level: 1 }),
+    )
   })
 
   it('8l. Trigger blocks hold strictly one trigger event (switching replaces in-place; converging trigger spawns a 2nd Trigger card) (FR-AUTO-236)', async () => {
