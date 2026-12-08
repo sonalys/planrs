@@ -1,0 +1,390 @@
+//! Folder, workspace-index, parent-chain, and pending-blob placement rules
+//! shared by document creation, cloning, batches, and structural updates.
+
+use crate::{
+    auth::{BLOB_CONTENT_TYPE, BLOB_PENDING, MAX_BLOB_REFERRERS},
+    controller::{
+        access::{
+            AccessPrincipal, can_create_in_folder, can_manage_workspace, document_access_by_id,
+            effective_relations, valid_folder_key,
+        },
+        blobs::{blob_name, media_type_essence},
+        error::{ServiceError, service_backend},
+        router::AppState,
+    },
+    ports::repository::DocumentId,
+};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+/// The properties a client may give a pending blob document (`FR-BLOB-019`).
+const PENDING_BLOB_KEYS: [&str; 4] = ["content_type", "referrers", "name", "media_type"];
+
+/// What a document made earlier in the same request is as a parent for a
+/// later one. It is not stored yet, so its access is derived from how it is
+/// made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PendingParent {
+    /// The principal will be able to write it, so anything may go under it.
+    Writable,
+    /// A copy of a document the principal can only read.
+    ReadOnlyCopy,
+    /// A pending blob document: never writable, so never a parent or a
+    /// referrer (`FR-BLOB-019`, `FR-BLOB-020`).
+    Blob,
+}
+
+/// Validate that the principal may place a new document at the requested
+/// folder, parent, or workspace root. Shared by creation and cloning.
+pub(super) async fn validate_document_placement(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    properties: &Value,
+) -> Result<(), ServiceError> {
+    validate_document_placement_among(state, principal, properties, &HashMap::new(), false).await
+}
+
+/// Checks a pending blob document a client creates before its upload
+/// (`FR-BLOB-019`): only the properties it may name, and only referrers the
+/// principal writes, among them documents made earlier in the same batch.
+async fn validate_pending_blob(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    object: &serde_json::Map<String, Value>,
+    pending: &HashMap<DocumentId, PendingParent>,
+) -> Result<(), ServiceError> {
+    let bad = |message: &str| ServiceError::BadRequest(message.to_string());
+    if object
+        .keys()
+        .any(|key| !PENDING_BLOB_KEYS.contains(&key.as_str()))
+    {
+        return Err(bad(
+            "A pending blob document may only name its referrers, name, and media type",
+        ));
+    }
+    if let Some(name) = object.get("name") {
+        let name = name
+            .as_str()
+            .ok_or_else(|| bad("A file name must be text"))?;
+        blob_name(Some(name)).map_err(bad)?;
+    }
+    if let Some(media_type) = object.get("media_type") {
+        media_type
+            .as_str()
+            .and_then(media_type_essence)
+            .ok_or_else(|| bad("Invalid media type"))?;
+    }
+    let referrers = object
+        .get("referrers")
+        .and_then(Value::as_array)
+        .filter(|referrers| (1..=MAX_BLOB_REFERRERS).contains(&referrers.len()))
+        .ok_or_else(|| bad("A pending blob document needs one to 64 referrers"))?;
+    let mut seen = HashSet::new();
+    for referrer in referrers {
+        let referrer = referrer
+            .as_str()
+            .and_then(|id| DocumentId::parse(id).ok())
+            .filter(|id| seen.insert(*id))
+            .ok_or_else(|| bad("Invalid referrer"))?;
+        match pending.get(&referrer) {
+            Some(PendingParent::Writable) => continue,
+            Some(PendingParent::ReadOnlyCopy | PendingParent::Blob) => {
+                return Err(ServiceError::Forbidden);
+            }
+            None => {}
+        }
+        match document_access_by_id(state, principal, referrer).await {
+            Ok(Some(access)) if access.can_write() => {}
+            Ok(Some(access)) if access.can_read() => return Err(ServiceError::Forbidden),
+            Ok(Some(_) | None) => return Err(ServiceError::NotFound),
+            Err(error) => return Err(service_backend(error)),
+        }
+    }
+    Ok(())
+}
+
+/// What a creation stores: the requested properties, and for a pending blob
+/// document the normalized ones with `state: "pending"`, which only the
+/// server sets (`FR-BLOB-019`). Call after the properties were validated.
+pub(super) fn stored_creation_properties(properties: Value) -> Value {
+    if properties.get("content_type").and_then(Value::as_str) != Some(BLOB_CONTENT_TYPE) {
+        return properties;
+    }
+    let mut stored = serde_json::Map::new();
+    stored.insert("content_type".to_string(), Value::from(BLOB_CONTENT_TYPE));
+    stored.insert("state".to_string(), Value::from(BLOB_PENDING));
+    // Stored in the one spelling every reader of `referrers` (the purge SQL
+    // among them) understands.
+    let referrers = properties
+        .get("referrers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|id| DocumentId::parse(id).ok())
+        .map(|id| Value::from(id.to_string()))
+        .collect::<Vec<_>>();
+    stored.insert("referrers".to_string(), Value::Array(referrers));
+    if let Some(Ok(Some(name))) = properties
+        .get("name")
+        .and_then(Value::as_str)
+        .map(|name| blob_name(Some(name)))
+    {
+        stored.insert("name".to_string(), Value::from(name));
+    }
+    if let Some(media_type) = properties
+        .get("media_type")
+        .and_then(Value::as_str)
+        .and_then(media_type_essence)
+    {
+        stored.insert("media_type".to_string(), Value::from(media_type));
+    }
+    Value::Object(stored)
+}
+
+/// A blob document is never copied, not even into another content type: a
+/// copy would carry the blob's path and referrers into a document its
+/// cloner writes (`FR-BLOB-021`, DR-0042).
+pub(super) fn refuse_blob_source(source_properties: &Value) -> Result<(), ServiceError> {
+    if source_properties
+        .get("content_type")
+        .and_then(Value::as_str)
+        == Some(BLOB_CONTENT_TYPE)
+    {
+        Err(ServiceError::BadRequest(
+            "Blob documents are created by uploading a file".to_string(),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// `validate_document_placement` for a document that is made together with
+/// others. `pending` holds the documents made earlier in the same request,
+/// which are valid parents although they are not stored yet; `cloning` says
+/// whether the document being placed is itself a copy.
+pub(super) async fn validate_document_placement_among(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    properties: &Value,
+    pending: &HashMap<DocumentId, PendingParent>,
+    cloning: bool,
+) -> Result<(), ServiceError> {
+    let object = properties
+        .as_object()
+        .ok_or_else(|| ServiceError::BadRequest("Properties must be an object".to_string()))?;
+    if object.keys().any(|key| key.trim().is_empty()) {
+        return Err(ServiceError::BadRequest(
+            "Property names must not be empty".to_string(),
+        ));
+    }
+    let content_type = properties
+        .get("content_type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    // A blob document's properties describe stored bytes: only an upload
+    // makes a stored one, and a client may only make one waiting for its
+    // upload (`FR-BLOB-019`, `FR-BLOB-021`, DR-0045).
+    if content_type == BLOB_CONTENT_TYPE {
+        if cloning {
+            return Err(ServiceError::BadRequest(
+                "Blob documents are created by uploading a file".to_string(),
+            ));
+        }
+        return validate_pending_blob(state, principal, object, pending).await;
+    }
+    if matches!(content_type, "workspace-index" | "access-index") {
+        if !can_manage_workspace(state, principal)
+            .await
+            .map_err(service_backend)?
+        {
+            return Err(ServiceError::Forbidden);
+        }
+    } else if let Some(folder) = properties.get("folder").and_then(Value::as_str) {
+        if !valid_folder_key(folder) {
+            return Err(ServiceError::BadRequest("Invalid folder key".to_string()));
+        }
+        let relations = effective_relations(state, principal)
+            .await
+            .map_err(service_backend)?;
+        if !can_create_in_folder(principal, &relations, folder) {
+            return Err(ServiceError::Forbidden);
+        }
+    } else if let Some(parent) = properties.get("parent").and_then(Value::as_str) {
+        // Checklist items and table rows are child documents created under a
+        // writable parent page instead of a folder, so write access to the
+        // parent is the creation grant for that path.
+        let parent_id = DocumentId::parse(parent)
+            .map_err(|_| ServiceError::BadRequest("Invalid parent".to_string()))?;
+        if let Some(parent) = pending.get(&parent_id) {
+            return match parent {
+                PendingParent::Writable => Ok(()),
+                // A page is copied together with the documents that are part
+                // of it, also by someone who can only read it (DR-0016):
+                // each copy mirrors its own source's grants, so placing one
+                // copy under another gives the principal nothing they did
+                // not have. A new document under the copy would be theirs,
+                // inside a page they cannot write, so that stays refused.
+                PendingParent::ReadOnlyCopy if cloning => Ok(()),
+                PendingParent::ReadOnlyCopy | PendingParent::Blob => Err(ServiceError::Forbidden),
+            };
+        }
+        match document_access_by_id(state, principal, parent_id).await {
+            Ok(Some(access)) if access.can_write() => {}
+            Ok(Some(access)) if access.can_read() => return Err(ServiceError::Forbidden),
+            Ok(Some(_) | None) => return Err(ServiceError::NotFound),
+            Err(error) => return Err(service_backend(error)),
+        }
+    } else if !can_manage_workspace(state, principal)
+        .await
+        .map_err(service_backend)?
+    {
+        return Err(ServiceError::Forbidden);
+    }
+    Ok(())
+}
+
+/// A client-chosen document id must be a `UUIDv7`, like the ids the server
+/// allocates: listings page by id order, which is creation order for v7.
+pub(super) fn validate_requested_document_id(id: DocumentId) -> Result<(), ServiceError> {
+    if id.as_uuid().get_version_num() == 7 {
+        Ok(())
+    } else {
+        Err(ServiceError::BadRequest(
+            "Document id must be a version 7 UUID".to_string(),
+        ))
+    }
+}
+
+/// Whether `candidate` is `start` or one of its ancestors, following `parent`
+/// links as far as access is resolved (`MAX_ANCESTORS`). Giving `candidate`
+/// the parent `start` would then close a loop.
+async fn is_ancestor_or_self(
+    state: &AppState,
+    candidate: DocumentId,
+    start: DocumentId,
+) -> Result<bool, ServiceError> {
+    let mut current = Some(start);
+    for _ in 0..=crate::auth::MAX_ANCESTORS {
+        let Some(id) = current else {
+            return Ok(false);
+        };
+        if id == candidate {
+            return Ok(true);
+        }
+        current = state
+            .dependencies
+            .document_repository
+            .get_document_summary(id)
+            .await
+            .map_err(service_backend)?
+            .and_then(|document| {
+                document
+                    .properties
+                    .get("parent")
+                    .and_then(Value::as_str)
+                    .and_then(|parent| DocumentId::parse(parent).ok())
+            });
+    }
+    // A chain longer than access resolves; the document is not inside it as
+    // far as anyone can inherit from it.
+    Ok(false)
+}
+
+/// Content types whose documents every member reads, or that hold workspace
+/// structure. Only an administrator makes one or turns one into something
+/// else.
+fn is_system_content_type(content_type: &str) -> bool {
+    matches!(content_type, "workspace-index" | "access-index")
+}
+
+/// Access is derived from a document's content type, folder, and parent, so
+/// writing a document is not enough to change them: an update must not move
+/// the document to a placement the principal could not have created it at.
+/// The `folder` itself is checked by the caller.
+pub(super) async fn validate_structural_update(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    document_id: DocumentId,
+    patch: &serde_json::Map<String, Value>,
+) -> Result<(), ServiceError> {
+    if !crate::crdt::STRUCTURAL_PROPERTY_KEYS
+        .iter()
+        .any(|key| patch.contains_key(*key))
+    {
+        return Ok(());
+    }
+    let current = state
+        .dependencies
+        .document_repository
+        .get_document_summary(document_id)
+        .await
+        .map_err(service_backend)?
+        .ok_or(ServiceError::NotFound)?;
+    let text = |properties: &Value, key: &str| {
+        properties
+            .get(key)
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+    };
+    // A patch value replaces the stored one, and `null` removes it.
+    let next = |key: &str| match patch.get(key) {
+        Some(value) => value.as_str().map(ToString::to_string),
+        None => text(&current.properties, key),
+    };
+    let mut needs_admin = false;
+
+    if patch.contains_key("content_type") {
+        let before = text(&current.properties, "content_type").unwrap_or_default();
+        let after = next("content_type").unwrap_or_default();
+        // Only an upload makes a blob document, and its metadata never
+        // changes (`FR-BLOB-020`, `FR-BLOB-021`).
+        if before != after && (before == BLOB_CONTENT_TYPE || after == BLOB_CONTENT_TYPE) {
+            return Err(ServiceError::BadRequest(
+                "A document's content type cannot change to or from blob".to_string(),
+            ));
+        }
+        needs_admin |=
+            before != after && (is_system_content_type(&before) || is_system_content_type(&after));
+    }
+
+    if let Some(parent) = patch.get("parent").filter(|parent| !parent.is_null()) {
+        let parent_id = parent
+            .as_str()
+            .and_then(|parent| DocumentId::parse(parent).ok())
+            .filter(|parent_id| *parent_id != document_id)
+            .ok_or_else(|| ServiceError::BadRequest("Invalid parent".to_string()))?;
+        // A document inherits from its parent, so only someone who may
+        // write the parent may put a document under it.
+        match document_access_by_id(state, principal, parent_id).await {
+            Ok(Some(access)) if access.can_write() => {}
+            Ok(Some(access)) if access.can_read() => return Err(ServiceError::Forbidden),
+            Ok(Some(_) | None) => return Err(ServiceError::NotFound),
+            Err(error) => return Err(service_backend(error)),
+        }
+        if is_ancestor_or_self(state, document_id, parent_id).await? {
+            return Err(ServiceError::BadRequest(
+                "A document cannot be placed under itself or a document inside it".to_string(),
+            ));
+        }
+    }
+
+    // Losing both placements makes a root document, which only an
+    // administrator creates.
+    let placed =
+        |folder: Option<String>, parent: Option<String>| folder.is_some() || parent.is_some();
+    let was_placed = placed(
+        text(&current.properties, "folder"),
+        text(&current.properties, "parent"),
+    );
+    needs_admin |= was_placed && !placed(next("folder"), next("parent"));
+
+    if needs_admin
+        && !can_manage_workspace(state, principal)
+            .await
+            .map_err(service_backend)?
+    {
+        return Err(ServiceError::Forbidden);
+    }
+    Ok(())
+}
