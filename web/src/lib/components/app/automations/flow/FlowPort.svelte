@@ -12,7 +12,7 @@
 -->
 <script lang="ts">
   import { flowTypeLabel, type NodePort } from '@/lib/models/automations/flowGraph'
-  import type { FlowPortVisualState } from './FlowNodeCard.svelte'
+  import type { FlowPortVisualState } from './flowCardTypes'
 
   interface Props {
     nodeId: string

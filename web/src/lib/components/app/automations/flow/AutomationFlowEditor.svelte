@@ -19,7 +19,6 @@
   import type { ExpressionLabels, ExpressionRule } from '@/lib/api/wasm'
   import { pageExpressionValues } from '@/lib/app/automations/automationValues'
   import { announceStatus } from '@/lib/app/core/notices.svelte'
-  import { pluginCatalogState, refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
   import {
     clearFlowAwareness,
     clearFlowPointer,
@@ -28,8 +27,8 @@
     publishFlowSelection,
     publishFlowView,
   } from '@/lib/app/page/presence'
+  import { pluginCatalogState, refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
   import { awarenessMemberKey } from '@/lib/collab/awareness'
-  import { forEachListBlock as forEachListBlockXml } from '@/lib/models/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import PresenceAvatars, {
     type PresenceUser,
@@ -46,59 +45,33 @@
   import { compileFlowWithMap, compileHeaderToXml } from '@/lib/models/automations/flowCompile'
   import { hydrateFlowGraph } from '@/lib/models/automations/flowDecompile'
   import {
-    type AddableNodeKind,
-    addNode,
-    type ConditionOperator,
-    compareNodeIds,
-    connectPorts,
-    convertFormulaToRules,
-    createNodeFromWireDrop,
-    type DroppableStep,
-    disconnectEdge,
     type ErrorScope,
-    effectiveActionTarget,
-    effectivePortSlot,
-    effectiveTransformSource,
     errorHighlightsForGraph,
     errorScopeForProblem,
     type FlowGraph,
     type FlowNode,
     type FlowProblem,
-    type ForEachNode,
     graphProblems,
-    type InsertableStep,
-    incomingBoolEdges,
-    insertBridgeConditionBetween,
-    insertStepOnEdge,
     isLoopContainerNode,
-    type LogicGateOp,
-    type MapListNode,
     mapProblemsToNodes,
-    moveActionNode,
-    type NodePosition,
-    removeNode,
-    type SlotValue,
-    setLogicGateOp,
-    setNodePosition,
-    spawnConstantForPort,
-    spawnValueForPort,
     type TriggerNode,
-    tidyFlowLayout,
-    updateNode,
     upstreamTriggerIds,
-    type ValueRef,
-    valueRefCanonicalKey,
     visibleFlowProblems,
   } from '@/lib/models/automations/flowGraph'
-  import {
-    computeFlowLayout,
-    NODE_WIDTH,
-    snapToFlowGrid,
-  } from '@/lib/models/automations/flowLayout'
+  import { computeFlowLayout } from '@/lib/models/automations/flowLayout'
   import { automationFromRulesDraft, type RulesDraft } from '@/lib/models/automations/rulesDraft'
   import FlowCanvas from './FlowCanvas.svelte'
   import FlowIcon from './FlowIcon.svelte'
   import FlowInspector from './FlowInspector.svelte'
+  import {
+    createFlowGraphActions,
+    detectCollisionNodeIds,
+    firstRootNodeId,
+    forEachListBlock,
+    mergeUniqueProblems,
+    resolveProblemNodeId,
+  } from './flowGraphActions'
+  import { createFlowUndoHistory, isEditableFocusTarget } from './flowUndoHistory.svelte'
 
   interface Props {
     draft: RulesDraft
@@ -148,15 +121,6 @@
   const baseValues = $derived(pageExpressionValues(null))
   const catalog = $derived(pluginCatalogState.catalog)
 
-  function firstRootNodeId(g: FlowGraph): string | null {
-    const roots = Object.values(g.nodes)
-      .filter((n) => n.kind === 'trigger' || n.kind === 'formula_source')
-      .sort((a, b) => compareNodeIds(a.id, b.id))
-    if (roots[0]) return roots[0].id
-    const all = Object.keys(g.nodes).sort(compareNodeIds)
-    return all[0] ?? null
-  }
-
   // Calm new-automation onboarding: brand-new empty drafts or explicit `creating` suppress
   // incomplete notices until Save is attempted while live semantic errors still appear at once.
   const isNew = untrack(() => {
@@ -189,7 +153,6 @@
   )
 
   const SAVE_FEEDBACK_MS = 2400
-  const MAX_HISTORY = 100
   const isMacPlatform =
     typeof navigator !== 'undefined' &&
     /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent)
@@ -203,14 +166,22 @@
   let saveFeedbackSignature: string | null = null
   let diagnosticsOpen = $state(false)
   let expanded = $state(false)
-  // FR-AUTO-256: Undo/Redo history stack (up to 100 graph snapshots, drag moves coalesced).
-  let undoStack = $state.raw<FlowGraph[]>([])
-  let redoStack = $state.raw<FlowGraph[]>([])
-  let dragOriginGraph: FlowGraph | null = null
-  const canUndo = $derived(canEdit && undoStack.length > 0)
-  const canRedo = $derived(canEdit && redoStack.length > 0)
   // FR-AUTO-235: collaborator member key (`awarenessMemberKey`) currently being followed.
   let following = $state<string | null>(null)
+
+  const history = createFlowUndoHistory({
+    getGraph: () => graph,
+    setGraph: (next) => {
+      graph = next
+    },
+    canEdit: () => canEdit,
+    onRestore: (restored) => {
+      if (selectedNodeId && !restored.nodes[selectedNodeId]) {
+        selectedNodeId = null
+      }
+    },
+    onAnnounce: announceStatus,
+  })
 
   const automationId = $derived(draft.id)
   const remotePointers = $derived(presenceState.flowPointers[automationId] ?? [])
@@ -289,83 +260,6 @@
   })
 
   const layout = $derived(computeFlowLayout(displayGraph, baseValues, catalog))
-
-  function resolveProblemNodeId(
-    targetGraph: FlowGraph,
-    p: FlowProblem,
-    ruleMap: typeof compiled.ruleNodeMap,
-    functionMap: typeof compiled.functionNodeMap,
-  ): string {
-    if (p.nodeId && targetGraph.nodes[p.nodeId]) return p.nodeId
-    if (p.function && functionMap[p.function]) {
-      const fnEntry = functionMap[p.function]
-      return p.part === 'action'
-        ? (fnEntry.actionIds[p.index] ?? fnEntry.entryNodeId)
-        : fnEntry.entryNodeId
-    }
-    const entry = p.rule !== undefined ? ruleMap[p.rule] : undefined
-    if (!entry) return ''
-    if (p.part === 'header') return entry.triggerIds[0] ?? ''
-    if (p.part === 'action') return entry.actionIds[p.index] ?? ''
-    if (p.part === 'condition') return entry.conditionIds[p.index] ?? ''
-    return entry.triggerIds[0] ?? ''
-  }
-
-  function mergeUniqueProblems(
-    targetGraph: FlowGraph,
-    ruleMap: typeof compiled.ruleNodeMap,
-    functionMap: typeof compiled.functionNodeMap,
-    graphProbs: readonly FlowProblem[],
-    wasmProbs: readonly AutomationProblem[],
-  ): FlowProblem[] {
-    const combined: FlowProblem[] = []
-    const seen = new Set<string>()
-    const resolveTargetId = (p: FlowProblem): string =>
-      resolveProblemNodeId(targetGraph, p, ruleMap, functionMap)
-    const pushUnique = (p: FlowProblem) => {
-      const key = `${resolveTargetId(p)}::${p.message.trim().toLowerCase()}`
-      if (seen.has(key)) return
-      seen.add(key)
-      combined.push(p)
-    }
-    const wasmSemanticTargets = new Set<string>()
-    for (const p of wasmProbs) {
-      if (
-        p.positions !== undefined ||
-        !/^(needs a |pick a |write an? |connect |enter )/i.test(p.message.trim())
-      ) {
-        const tid = resolveTargetId(p)
-        if (tid) wasmSemanticTargets.add(tid)
-      }
-    }
-    for (const p of graphProbs) {
-      if (
-        p.message.startsWith('Type mismatch:') &&
-        wasmSemanticTargets.has(resolveTargetId(p))
-      ) {
-        continue
-      }
-      pushUnique(p)
-    }
-    for (const p of wasmProbs) {
-      // FR-AUTO-255: deduplicate missing-name error (tracked once via the Name field & diagnostics item).
-      if (p.part === 'definition' && /^needs a name$/i.test(p.message.trim())) {
-        continue
-      }
-      // Suppress spurious `needs an action` on a trigger/rule whose action was only
-      // omitted from `targeted(...)` because its target isn't wired yet.
-      if (
-        (p.part === 'definition' || p.part === 'header') &&
-        p.rule !== undefined &&
-        /needs an action/i.test(p.message) &&
-        (ruleMap[p.rule]?.actionIds.length ?? 0) > 0
-      ) {
-        continue
-      }
-      pushUnique(p)
-    }
-    return combined
-  }
 
   const liveProblems = $derived(
     mergeUniqueProblems(
@@ -447,99 +341,18 @@
     ),
   )
 
-  // FR-AUTO-198 & FR-AUTO-242: live detection of cross-rule Set nodes targeting the
-  // same page value, excluding identical shared helper-function writers (which run once).
-  const collisionNodeIds = $derived.by(() => {
-    const byTarget = new Map<
-      string,
-      Array<{ nodeId: string; ruleIndex: number; originFn?: string }>
-    >()
-    compiled.ruleNodeMap.forEach((entry, ruleIndex) => {
-      const sites =
-        entry.writeSites ??
-        entry.actionIds.map((aid, idx) => ({ nodeId: aid, actionIndex: idx }))
-      for (const site of sites) {
-        const node = graph.nodes[site.nodeId]
-        if (node?.kind !== 'set') continue
-        const effTarget = effectiveActionTarget(graph, node, baseValues)
-        if (!effTarget || 'item' in effTarget) continue
-        const key = JSON.stringify(
-          Object.entries(effTarget)
-            .filter(([k, v]) => k !== 'of' && v !== '')
-            .sort(([a], [b]) => a.localeCompare(b)),
-        )
-        const list = byTarget.get(key) ?? []
-        const originFn =
-          'originFn' in site && typeof site.originFn === 'string'
-            ? site.originFn
-            : undefined
-        list.push({
-          nodeId: node.id,
-          ruleIndex,
-          ...(originFn ? { originFn } : {}),
-        })
-        byTarget.set(key, list)
-      }
-    })
-    const collided = new Set<string>()
-    for (const entries of byTarget.values()) {
-      for (let i = 0; i < entries.length; i += 1) {
-        for (let j = i + 1; j < entries.length; j += 1) {
-          const a = entries[i]
-          const b = entries[j]
-          if (a.ruleIndex === b.ruleIndex) continue
-          if (a.originFn && a.originFn === b.originFn) continue
-          collided.add(a.nodeId)
-          collided.add(b.nodeId)
-        }
-      }
-    }
-    return collided
-  })
+  const collisionNodeIds = $derived(
+    detectCollisionNodeIds(graph, compiled.ruleNodeMap, baseValues),
+  )
 
   const selectedNode = $derived<FlowNode | null>(
     selectedNodeId ? (displayGraph.nodes[selectedNodeId] ?? null) : null,
   )
 
-  /** Traces the list block of an enclosing For-Each or Map-List container (including explicit data wires & Filter Rows). */
-  function forEachListBlock(loopNode: ForEachNode | MapListNode): string | null {
-    const traceRef = (ref: ValueRef | null | undefined, seen = new Set<string>()): string | null => {
-      if (!ref) return null
-      if (ref.kind === 'page_value') {
-        if (
-          ref.column ||
-          ref.field ||
-          (ref.path && ref.path.length > 0) ||
-          ref.attrs.row ||
-          ref.attrs.column ||
-          ref.attrs.field ||
-          ref.attrs.property
-        ) {
-          return null
-        }
-        return ref.attrs.block ?? null
-      }
-      if (ref.kind === 'transform_output' && !seen.has(ref.nodeId)) {
-        seen.add(ref.nodeId)
-        const tx = graph.nodes[ref.nodeId]
-        if (tx?.kind === 'transform' && tx.config.kind === 'filter_rows') {
-          return traceRef(effectiveTransformSource(graph, tx), seen)
-        }
-      }
-      return null
-    }
-    const listSlot = effectivePortSlot(graph, loopNode.id, 'list', loopNode.list)
-    if (listSlot.kind === 'ref') return traceRef(listSlot.ref)
-    if (listSlot.kind === 'expr') {
-      return forEachListBlockXml(listSlot.xml)
-    }
-    return null
-  }
-
   const selectedLoopBlock = $derived.by(() => {
     if (!selectedNode?.parentLoopId) return null
     const parent = graph.nodes[selectedNode.parentLoopId]
-    return isLoopContainerNode(parent) ? forEachListBlock(parent) : null
+    return isLoopContainerNode(parent) ? forEachListBlock(graph, parent) : null
   })
 
   const inspectorValues = $derived(pageExpressionValues(selectedLoopBlock))
@@ -560,6 +373,28 @@
       return trig?.kind === 'trigger' ? trig.events : []
     })
     return { on: compileHeaderToXml(allEvents), page, now }
+  })
+
+  function handleStopFollowing(): void {
+    if (following === null) return
+    const name = followed?.name
+    following = null
+    if (name) announceStatus(`Stopped following ${name}`)
+  }
+
+  const actions = createFlowGraphActions({
+    getGraph: () => graph,
+    getGraphSnapshot: () => $state.snapshot(graph),
+    getValues: () => baseValues,
+    getCatalog: () => catalog,
+    canEdit: () => canEdit,
+    getSelectedNodeId: () => selectedNodeId,
+    setSelectedNodeId: (id) => {
+      selectedNodeId = id
+    },
+    history,
+    announce: announceStatus,
+    stopFollowing: handleStopFollowing,
   })
 
   // FR-AUTO-235: clear local awareness & reset follow when leaving or switching automations.
@@ -639,19 +474,6 @@
 
   // FR-AUTO-256: Undo/Redo shortcuts (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl+Y)
   // guarded so editable text inputs keep native browser undo/redo.
-  function isEditableFocusTarget(target: EventTarget | null): boolean {
-    if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) {
-      return true
-    }
-    if (!(target instanceof HTMLElement)) return false
-    if (target.isContentEditable) return true
-    return Boolean(
-      target.closest(
-        'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="dialog"], [role="alertdialog"]',
-      ),
-    )
-  }
-
   $effect(() => {
     if (!canEdit) return
     const onHistoryKeyDown = (event: KeyboardEvent) => {
@@ -661,13 +483,13 @@
       const key = event.key.toLowerCase()
       if (key === 'z' && !event.shiftKey) {
         event.preventDefault()
-        handleUndo()
+        history.undo()
       } else if (
         (key === 'z' && event.shiftKey) ||
         (key === 'y' && event.ctrlKey && !event.metaKey && !event.shiftKey)
       ) {
         event.preventDefault()
-        handleRedo()
+        history.redo()
       }
     }
     document.addEventListener('keydown', onHistoryKeyDown)
@@ -700,445 +522,12 @@
     return () => document.removeEventListener('keydown', onKeyDown)
   })
 
-  function pushUndoSnapshot(snapshot: FlowGraph): void {
-    undoStack =
-      undoStack.length >= MAX_HISTORY
-        ? [...undoStack.slice(undoStack.length - MAX_HISTORY + 1), snapshot]
-        : [...undoStack, snapshot]
-    redoStack = []
-  }
-
-  function commitGraph(next: FlowGraph): boolean {
-    if (next === graph) return false
-    dragOriginGraph = null
-    pushUndoSnapshot(structuredClone($state.snapshot(graph)))
-    graph = next
-    return true
-  }
-
-  function handleUndo(): void {
-    if (!canUndo) return
-    const prev = undoStack[undoStack.length - 1]
-    if (!prev) return
-    dragOriginGraph = null
-    const current = structuredClone($state.snapshot(graph))
-    redoStack =
-      redoStack.length >= MAX_HISTORY
-        ? [...redoStack.slice(redoStack.length - MAX_HISTORY + 1), current]
-        : [...redoStack, current]
-    undoStack = undoStack.slice(0, -1)
-    graph = structuredClone(prev)
-    if (selectedNodeId && !graph.nodes[selectedNodeId]) {
-      selectedNodeId = null
-    }
-    announceStatus('Undone')
-  }
-
-  function handleRedo(): void {
-    if (!canRedo) return
-    const next = redoStack[redoStack.length - 1]
-    if (!next) return
-    dragOriginGraph = null
-    const current = structuredClone($state.snapshot(graph))
-    undoStack =
-      undoStack.length >= MAX_HISTORY
-        ? [...undoStack.slice(undoStack.length - MAX_HISTORY + 1), current]
-        : [...undoStack, current]
-    redoStack = redoStack.slice(0, -1)
-    graph = structuredClone(next)
-    if (selectedNodeId && !graph.nodes[selectedNodeId]) {
-      selectedNodeId = null
-    }
-    announceStatus('Redone')
-  }
-
-  function handleToggleEnabled(enabled: boolean): void {
-    if (!canEdit || graph.enabled === enabled) return
-    commitGraph({ ...$state.snapshot(graph), enabled })
-  }
-
-  function handleUpdateNode(nodeId: string, updater: (node: FlowNode) => FlowNode): void {
-    if (!canEdit) return
-    const next = updateNode(graph, nodeId, updater, baseValues, catalog)
-    commitGraph(next)
-  }
-
-  function defaultValueSourceRef(): ValueRef {
-    const used = new Set<string>()
-    for (const node of Object.values(graph.nodes)) {
-      if (node.kind === 'value_source' && !node.parentLoopId) {
-        used.add(valueRefCanonicalKey(node.ref))
-      }
-    }
-    const pageValues = baseValues.values.filter((v) => v.node === 'value')
-    for (const pv of pageValues) {
-      const candidate: ValueRef = { kind: 'page_value', attrs: { ...pv.attrs } }
-      if (!used.has(valueRefCanonicalKey(candidate))) return candidate
-    }
-    const clocks: ValueRef[] = [
-      { kind: 'clock', which: 'today' },
-      { kind: 'clock', which: 'now' },
-    ]
-    for (const clk of clocks) {
-      if (!used.has(valueRefCanonicalKey(clk))) return clk
-    }
-    if (pageValues[0]) {
-      return { kind: 'page_value', attrs: { ...pageValues[0].attrs } }
-    }
-    return { kind: 'clock', which: 'today' }
-  }
-
-  function handleAddStep(
-    target: { parentLoopId?: string; afterNodeId?: string; pos?: NodePosition },
-    kind: AddableNodeKind,
-  ): void {
-    if (!canEdit) return
-    const res = addNode(graph, kind, {
-      parentLoopId: target.parentLoopId,
-      afterNodeId: target.afterNodeId,
-      pos: target.pos,
-      values: baseValues,
-      catalog,
-      ...(kind === 'value_source' ? { ref: defaultValueSourceRef() } : {}),
-    })
-    if (!res) return
-    commitGraph(res.graph)
-    selectedNodeId = res.nodeId
-    announceStatus('Block added')
-  }
-
-  function handleAddTrigger(): void {
-    if (!canEdit) return
-    const res = addNode(graph, 'trigger', { values: baseValues, catalog })
-    if (!res) return
-    commitGraph(res.graph)
-    selectedNodeId = res.nodeId
-    announceStatus('Trigger added')
-  }
-
-  function handleAddSharedTrigger(existingTriggerId: string): void {
-    if (!canEdit) return
-    const existing = graph.nodes[existingTriggerId]
-    if (existing?.kind !== 'trigger') return
-    const preferred = snapToFlowGrid({ x: existing.pos.x, y: existing.pos.y + 140 })
-    const res = addNode(graph, 'trigger', {
-      pos: preferred,
-      values: baseValues,
-      catalog,
-    })
-    if (!res) return
-    let next = res.graph
-    const outgoingWhen = graph.edges.filter(
-      (e) => e.kind === 'bool' && e.fromNodeId === existingTriggerId,
-    )
-    for (const edge of outgoingWhen) {
-      next = connectPorts(
-        next,
-        res.nodeId,
-        'out',
-        edge.toNodeId,
-        edge.toPortId,
-        baseValues,
-        catalog,
-      )
-    }
-    commitGraph(next)
-    selectedNodeId = res.nodeId
-    announceStatus('Converging trigger added')
-  }
-
-  function handleSplitTrigger(triggerNodeId: string): void {
-    if (!canEdit) return
-    const outgoingWhen = graph.edges.filter(
-      (e) => e.kind === 'bool' && e.fromNodeId === triggerNodeId,
-    )
-    let next = graph
-    for (const edge of outgoingWhen) {
-      if (upstreamTriggerIds(next, edge.toNodeId).length > 1) {
-        next = disconnectEdge(next, edge.id)
-      }
-    }
-    if (!commitGraph(next)) return
-    announceStatus('Trigger split into its own branch')
-  }
-
-  function handleCreateDropNode(
-    anchorNodeId: string,
-    anchorPortId: string,
-    direction: 'out' | 'in',
-    step: DroppableStep,
-    dropPos: NodePosition,
-  ): void {
-    if (!canEdit) return
-    const res = createNodeFromWireDrop(
-      graph,
-      anchorNodeId,
-      anchorPortId,
-      direction,
-      step,
-      dropPos,
-      baseValues,
-      catalog,
-    )
-    if (!res) return
-    commitGraph(res.graph)
-    selectedNodeId = res.nodeId
-    announceStatus(`Created and connected ${step.title}`)
-  }
-
-  function handleSpawnValueForPort(
-    targetNodeId: string,
-    targetPortId: string,
-    ref: ValueRef,
-    dropPos?: NodePosition,
-  ): boolean {
-    if (!canEdit) return false
-    const res = spawnValueForPort(
-      graph,
-      targetNodeId,
-      targetPortId,
-      ref,
-      dropPos,
-      baseValues,
-      catalog,
-    )
-    if (!res) return false
-    commitGraph(res.graph)
-    announceStatus('Value block connected')
-    return true
-  }
-
-  function handleSpawnConstantForPort(
-    targetNodeId: string,
-    targetPortId: string,
-    slotValue: SlotValue,
-    recordType?: DslType,
-    dropPos?: NodePosition,
-  ): boolean {
-    if (!canEdit) return false
-    const res = spawnConstantForPort(graph, targetNodeId, targetPortId, slotValue, {
-      dropPos,
-      recordType,
-      values: baseValues,
-      catalog,
-    })
-    if (!res) return false
-    commitGraph(res.graph)
-    selectedNodeId = res.nodeId
-    announceStatus('Inline value block created and connected')
-    return true
-  }
-
   function handleRequestValueForPort(
     targetNodeId: string,
     targetPortId: string,
     anchor?: HTMLElement,
   ): void {
     canvasRef?.openValuePickerForPort(targetNodeId, targetPortId, anchor ?? null)
-  }
-
-  function handleInsertStep(edgeId: string, step: InsertableStep): void {
-    if (!canEdit) return
-    const res = insertStepOnEdge(graph, edgeId, step, baseValues, catalog)
-    if (!res) return
-    commitGraph(res.graph)
-    selectedNodeId = res.nodeId
-    announceStatus(`Inserted ${step.label}`)
-  }
-
-  function handleInsertBridge(
-    fromNodeId: string,
-    fromPortId: string,
-    toNodeId: string,
-    toPortId: string,
-    operator: ConditionOperator,
-  ): void {
-    if (!canEdit) return
-    const res = insertBridgeConditionBetween(
-      graph,
-      fromNodeId,
-      fromPortId,
-      toNodeId,
-      toPortId,
-      operator,
-      {
-        values: baseValues,
-        catalog,
-      },
-    )
-    if (!res) return
-    commitGraph(res.graph)
-    selectedNodeId = res.nodeId
-    announceStatus('Condition bridge inserted')
-  }
-
-  function handleConnectPorts(
-    fromNodeId: string,
-    fromPortId: string,
-    toNodeId: string,
-    toPortId: string,
-  ): void {
-    if (!canEdit) return
-    const next = connectPorts(
-      graph,
-      fromNodeId,
-      fromPortId,
-      toNodeId,
-      toPortId,
-      baseValues,
-      catalog,
-    )
-    commitGraph(next)
-  }
-
-  function handleDisconnectEdge(edgeId: string): void {
-    if (!canEdit) return
-    const next = disconnectEdge(graph, edgeId, baseValues, catalog)
-    if (!commitGraph(next)) return
-    announceStatus('Wire disconnected')
-  }
-
-  // DR-0077: rebinding a ValueSourceNode updates its ref in-place — immutable ID,
-  // exact pos, and all existing outgoing wires remain intact!
-  function handleRebindValueSource(nodeId: string, ref: ValueRef): void {
-    if (!canEdit) return
-    commitGraph(
-      updateNode(
-        graph,
-        nodeId,
-        (n) => (n.kind === 'value_source' ? { ...n, ref } : n),
-        baseValues,
-        catalog,
-      ),
-    )
-  }
-
-  function handleSetGateOp(nodeId: string, op: LogicGateOp): void {
-    if (!canEdit) return
-    commitGraph(setLogicGateOp(graph, nodeId, op, baseValues, catalog))
-    announceStatus(`Logic gate switched to ${op.toUpperCase()}`)
-  }
-
-  function handleAddConditionToGate(gateNodeId: string): void {
-    if (!canEdit) return
-    const gate = graph.nodes[gateNodeId]
-    if (gate?.kind !== 'logic_gate') return
-    const preferred = snapToFlowGrid({
-      x: gate.pos.x - NODE_WIDTH - 80,
-      y: gate.pos.y,
-    })
-    const created = addNode(graph, 'condition', {
-      pos: preferred,
-      values: baseValues,
-      catalog,
-    })
-    if (!created) return
-    const occupied = new Set(incomingBoolEdges(created.graph, gateNodeId).map((e) => e.toPortId))
-    let targetPort = 'in:add'
-    if (gate.op === 'not') {
-      targetPort = 'in:0'
-    } else {
-      for (let i = 0; i < Math.max(2, gate.inputCount); i += 1) {
-        if (!occupied.has(`in:${i}`)) {
-          targetPort = `in:${i}`
-          break
-        }
-      }
-    }
-    commitGraph(
-      connectPorts(
-        created.graph,
-        created.nodeId,
-        'out',
-        gateNodeId,
-        targetPort,
-        baseValues,
-        catalog,
-      ),
-    )
-    selectedNodeId = created.nodeId
-    announceStatus('Condition added and connected')
-  }
-
-  function handleRemoveNode(nodeId: string): void {
-    if (!canEdit) return
-    const next = removeNode(graph, nodeId, baseValues, catalog)
-    if (!commitGraph(next)) return
-    if (selectedNodeId === nodeId || (selectedNodeId && !graph.nodes[selectedNodeId])) {
-      selectedNodeId = null
-    }
-    announceStatus('Block removed')
-  }
-
-  function handleMoveAction(nodeId: string, direction: -1 | 1): void {
-    if (!canEdit) return
-    const next = moveActionNode(graph, nodeId, direction)
-    if (!commitGraph(next)) return
-    announceStatus(direction < 0 ? 'Step moved earlier' : 'Step moved later')
-  }
-
-  function handleMoveNodeStart(): void {
-    if (!canEdit) return
-    dragOriginGraph = structuredClone($state.snapshot(graph))
-  }
-
-  function handleMoveNodePosition(nodeId: string, pos: NodePosition): void {
-    if (!canEdit) return
-    const next = setNodePosition(graph, nodeId, pos)
-    if (next === graph) return
-    if (dragOriginGraph !== null) {
-      graph = next
-    } else {
-      commitGraph(next)
-    }
-  }
-
-  function handleMoveNodeEnd(nodeId: string): void {
-    if (dragOriginGraph === null) return
-    const origin = dragOriginGraph
-    dragOriginGraph = null
-    const prevNode = origin.nodes[nodeId]
-    const currNode = graph.nodes[nodeId]
-    if (
-      prevNode &&
-      currNode &&
-      (prevNode.pos.x !== currNode.pos.x || prevNode.pos.y !== currNode.pos.y)
-    ) {
-      pushUndoSnapshot(origin)
-    }
-  }
-
-  function handleRenamePort(nodeId: string, portId: string, nextName: string): void {
-    if (!canEdit || !portId.startsWith('field:')) return
-    const rowId = portId.slice('field:'.length)
-    commitGraph(
-      updateNode(
-        graph,
-        nodeId,
-        (node) => {
-          if (node.kind !== 'transform' || node.config.kind !== 'object_transform') {
-            return node
-          }
-          return {
-            ...node,
-            config: {
-              ...node.config,
-              fields: node.config.fields.map((f) =>
-                f.id === rowId ? { ...f, key: nextName } : f,
-              ),
-            },
-          }
-        },
-        baseValues,
-        catalog,
-      ),
-    )
-  }
-
-  function handleTidy(): void {
-    if (!canEdit) return
-    handleStopFollowing()
-    commitGraph(tidyFlowLayout(graph, baseValues, catalog))
   }
 
   function handlePickCollaborator(person: PresenceUser): void {
@@ -1151,13 +540,6 @@
     if (!remoteViews.some((v) => memberKey(v) === key)) return
     following = key
     announceStatus(`Following ${person.name}`)
-  }
-
-  function handleStopFollowing(): void {
-    if (following === null) return
-    const name = followed?.name
-    following = null
-    if (name) announceStatus(`Stopped following ${name}`)
   }
 
   function handleCanvasPointer(point: { x: number; y: number } | null): void {
@@ -1175,13 +557,6 @@
     following = null
     clearFlowAwareness(automationId)
     oncancel()
-  }
-
-  function handleConvertFormula(): void {
-    if (!canEdit || graph.mode !== 'formula') return
-    commitGraph(convertFormulaToRules(graph))
-    selectedNodeId = firstRootNodeId(graph)
-    announceStatus('Converted formula to triggered flow')
   }
 
   function focusProblem(problem: FlowProblem): void {
@@ -1401,7 +776,7 @@
           class="property-boolean"
           disabled={!canEdit}
           checked={graph.enabled}
-          onchange={(event) => handleToggleEnabled(event.currentTarget.checked)}
+          onchange={(event) => actions.handleToggleEnabled(event.currentTarget.checked)}
         />
         <span>Enabled</span>
       </label>
@@ -1417,7 +792,7 @@
         <button
           type="button"
           class="secondary small"
-          onclick={handleConvertFormula}
+          onclick={actions.handleConvertFormula}
         >
           <span>Convert to Triggered Flow</span>
         </button>
@@ -1469,8 +844,8 @@
             class="secondary small flow-topbar-icon-btn"
             aria-label="Undo"
             title={isMacPlatform ? 'Undo (⌘Z)' : 'Undo (Ctrl+Z)'}
-            disabled={!canUndo}
-            onclick={handleUndo}
+            disabled={!history.canUndo}
+            onclick={history.undo}
           >
             <FlowIcon name="undo" size={14} />
           </button>
@@ -1479,8 +854,8 @@
             class="secondary small flow-topbar-icon-btn"
             aria-label="Redo"
             title={isMacPlatform ? 'Redo (⌘⇧Z)' : 'Redo (Ctrl+Shift+Z / Ctrl+Y)'}
-            disabled={!canRedo}
-            onclick={handleRedo}
+            disabled={!history.canRedo}
+            onclick={history.redo}
           >
             <FlowIcon name="redo" size={14} />
           </button>
@@ -1558,21 +933,21 @@
         pinnedProblem = null
         selectedNodeId = id
       }}
-      onaddstep={handleAddStep}
-      onaddtrigger={handleAddTrigger}
-      oncreatedropnode={handleCreateDropNode}
-      onspawnvalueforport={handleSpawnValueForPort}
-      onspawnconstantforport={handleSpawnConstantForPort}
-      oninsertstep={handleInsertStep}
-      oninsertbridge={handleInsertBridge}
-      onconnectports={handleConnectPorts}
-      ondisconnectedge={handleDisconnectEdge}
-      onremovenode={handleRemoveNode}
-      onmovenode={handleMoveNodePosition}
-      onmovenodestart={handleMoveNodeStart}
-      onmovenodeend={handleMoveNodeEnd}
-      onrenameport={handleRenamePort}
-      ontidy={handleTidy}
+      onaddstep={actions.handleAddStep}
+      onaddtrigger={actions.handleAddTrigger}
+      oncreatedropnode={actions.handleCreateDropNode}
+      onspawnvalueforport={actions.handleSpawnValueForPort}
+      onspawnconstantforport={actions.handleSpawnConstantForPort}
+      oninsertstep={actions.handleInsertStep}
+      oninsertbridge={actions.handleInsertBridge}
+      onconnectports={actions.handleConnectPorts}
+      ondisconnectedge={actions.handleDisconnectEdge}
+      onremovenode={actions.handleRemoveNode}
+      onmovenode={actions.handleMoveNodePosition}
+      onmovenodestart={actions.handleMoveNodeStart}
+      onmovenodeend={actions.handleMoveNodeEnd}
+      onrenameport={actions.handleRenamePort}
+      ontidy={actions.handleTidy}
       onpointer={handleCanvasPointer}
       onview={(view) => publishFlowView(automationId, view)}
       onstopfollow={handleStopFollowing}
@@ -1591,20 +966,20 @@
       onhoverproblem={(p) => (hoveredProblem = p)}
       {canEdit}
       {preview}
-      onupdate={handleUpdateNode}
-      onremove={handleRemoveNode}
-      onmoveaction={handleMoveAction}
-      onrebindvalue={handleRebindValueSource}
-      onsetgateop={handleSetGateOp}
+      onupdate={actions.handleUpdateNode}
+      onremove={actions.handleRemoveNode}
+      onmoveaction={actions.handleMoveAction}
+      onrebindvalue={actions.handleRebindValueSource}
+      onsetgateop={actions.handleSetGateOp}
       onrequestvalue={handleRequestValueForPort}
       onrequestaddstep={(parentLoopId, anchor) =>
         canvasRef?.openAddStepPalette(parentLoopId, anchor ?? null)}
-      ondisconnectedge={handleDisconnectEdge}
-      onaddconditiontogate={handleAddConditionToGate}
-      onaddsharedtrigger={handleAddSharedTrigger}
-      onsplittrigger={handleSplitTrigger}
+      ondisconnectedge={actions.handleDisconnectEdge}
+      onaddconditiontogate={actions.handleAddConditionToGate}
+      onaddsharedtrigger={actions.handleAddSharedTrigger}
+      onsplittrigger={actions.handleSplitTrigger}
       onselectnode={(id) => (selectedNodeId = id)}
-      onconvertformula={graph.mode === 'formula' ? handleConvertFormula : undefined}
+      onconvertformula={graph.mode === 'formula' ? actions.handleConvertFormula : undefined}
       onclose={() => (selectedNodeId = null)}
     />
   </div>
