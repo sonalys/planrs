@@ -11,14 +11,15 @@ automations call plugins is in
 [`automations.spec.md`](../../crates/planrs-automation/automations.spec.md)
 (`FR-AUTO-130`–`FR-AUTO-138`, DR-0073). A proof of concept.
 
-Implemented by: `wit/planrs-plugin/host.wit`, `crates/planrs-plugins/`,
-`crates/planrs-automation/src/plugins.rs`, `src/plugins.rs`,
+Implemented by: `wit/planrs-plugin/host.wit`, `crates/planrs-net/src/lib.rs`,
+`crates/planrs-plugins/`, `crates/planrs-automation/src/plugins.rs`,
+`src/services/plugins.rs` (`src/services/plugins/{dto,store}.rs`),
 `src/controller/plugins.rs`, `src/ports/plugins.rs`,
-`src/adapters/postgres_plugins.rs`, `src/adapters/memory_plugins.rs` (the
+`src/adapters/postgres/plugins.rs`, `src/adapters/memory/plugins.rs` (the
 test fake), `migrations/202612050001_plugins.sql`, `src/main.rs`,
-`web/src/lib/api/plugins.ts`, `web/src/lib/app/plugins.svelte.ts`,
-`web/src/lib/app/pluginCatalog.svelte.ts` (the catalog kept on the device),
-`web/src/lib/components/plugins/`, `web/src/lib/components/auth/SettingsPage.svelte`,
+`web/src/lib/api/plugins.ts`, `web/src/lib/app/plugins/plugins.svelte.ts`,
+`web/src/lib/app/plugins/pluginCatalog.svelte.ts` (the catalog kept on the device),
+`web/src/lib/components/app/plugins/`, `web/src/lib/components/app/SettingsPage.svelte`,
 `web/src/lib/navigation/router.ts` (`#/settings/plugins`);
 the example `plugins/weather/` and `plugins/index/`. Related specs:
 [`product.spec.md`](../../docs/specs/product.spec.md) (`FR-ACCESS`,
@@ -233,21 +234,21 @@ the document, is [DR-0073](../../docs/design/0073-automations-call-plugins.md).
 ## Acceptance criteria
 
 - `FR-PLUGIN-002`–`005`, `010`–`018`, `020`–`024`, `030`–`034`, `058`,
-  `060`–`064`, `070`, `NFR-PLUGIN-002` — `src/plugins/tests.rs` (the
+  `060`–`064`, `070`, `NFR-PLUGIN-002` — `src/services/plugins/tests.rs` (the
   service: a signed fake index of the test plugin and the example index read
   from disk, signatures, digests, aliases and settings, state, revisions,
   secrets, calls with storage and logs, the catalog),
   `src/controller/plugins_tests.rs` (the endpoints: 404 while off,
   administrators only, problems by field, secrets never answered, log
-  paging), `tests/postgres_repository.rs` (storage quota, log trimming;
+  paging), `tests/postgres_repository.rs` (`tests/postgres_repository/plugins.rs`: storage quota, log trimming;
   PostgreSQL only), `src/main.rs` (the switches and the secret key).
 - `FR-PLUGIN-011`, `013`, `015`, `034`, `040`–`057`, `061`, `071`,
-  `NFR-PLUGIN-001` — `crates/planrs-plugins/tests/` (`manifest.rs`,
-  `types.rs`, `index.rs`, `egress.rs`, `runtime.rs`, `storage.rs`,
-  `secrets.rs`), with the test plugin `plugins/fixture/` (every type, a
+  `NFR-PLUGIN-001` — `crates/planrs-plugins/tests/integration.rs`
+  (`crates/planrs-plugins/tests/integration/{manifest,types,index,egress,runtime,storage,secrets,common}.rs`),
+  with the test plugin `plugins/fixture/` (every type, a
   loop, a memory hog, a forbidden import, requests, storage, a command).
-- `FR-PLUGIN-023`, `030`, `031`, `058`, `064` — `web/src/lib/components/plugins/*.test.ts`,
-  `web/src/lib/app/plugins.svelte.test.ts`; running-app check: install the
+- `FR-PLUGIN-023`, `030`, `031`, `058`, `064` — `web/src/lib/components/app/plugins/*.test.ts`,
+  `web/src/lib/app/plugins/plugins.svelte.test.ts`; running-app check: install the
   weather plugin from `plugins/index/`, set its settings, run a scheduled
   automation that writes the weather to a page, read its log.
 
@@ -296,8 +297,8 @@ the document, is [DR-0073](../../docs/design/0073-automations-call-plugins.md).
   key whose secret half is kept outside every repository; the README installs
   it over `https://` from the repository's raw GitHub URL with its public
   key. `make plugins-publish` signs it again;
-  `crates/planrs-plugins/tests/index.rs`
-  (`the_published_index_verifies_and_names_the_weather_file_over_https`)
+  `crates/planrs-plugins/tests/integration/index.rs`
+  (`crates/planrs-plugins/tests/integration.rs`: `the_published_index_verifies_and_names_the_weather_file_over_https`)
   fails when it is not signed or no longer names the file.
 
 ## Running-app check (2026-12-04)

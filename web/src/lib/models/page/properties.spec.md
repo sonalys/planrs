@@ -720,7 +720,7 @@ by id (`FR-PROP-102`–`FR-PROP-104`).
   and asks for no new preview; `linkPreviews.test.ts` adds each reference once
   and reports one that fails.
 - `FR-PROP-080`–`FR-PROP-084`, `FR-PROP-086` (proposed, DR-0068) — tests to come with the
-  record's package 6: in `src/crdt.rs`, two copies that add, change, and
+  record's package 6: in `crates/planrs-crdt/src/lib.rs`, two copies that add, change, and
   remove different items of one list and of one dictionary, and that move
   an item while the other changes it, hold every change once merged
   (`FR-PROP-080`–`081`); a key renamed in one update at its place
@@ -752,13 +752,13 @@ by id (`FR-PROP-102`–`FR-PROP-104`).
   (`FR-PROP-094`), `a_value_written_for_a_removed_property_never_lands_in_its_successor`
   (`FR-PROP-098`), and `a_declared_table_row_stays_by_name_across_devices`
   (`FR-PROP-101`); the server's listing and loads by id in
-  `src/workspace_core.rs`
+  `crates/planrs-wasm/src/workspace_core/tests.rs`
   (`a_page_read_by_id_holds_the_projection_in_its_row_as_the_server_lists_it`,
   `a_page_is_declared_from_its_row_and_its_row_holds_the_projection`),
-  `src/adapters/memory.rs`
+  `src/adapters/memory/tests.rs`
   (`a_page_read_by_id_lists_the_projection_as_postgres_does`), and the
   PostgreSQL suites (`a_page_read_by_id_lists_the_projection_of_its_properties`
-  in `tests/postgres_repository.rs`, the batch's copy keeping ids in
+  in `tests/postgres_repository.rs` (`tests/postgres_repository/documents_cache.rs`), the batch's copy keeping ids in
   `tests/postgres_document_batch.rs`) (`FR-PROP-092`, `FR-PROP-094`,
   `FR-PROP-101`); the reset in
   `the_reset_leaves_a_pages_listing_only_its_system_keys`
@@ -782,19 +782,19 @@ by id (`FR-PROP-102`–`FR-PROP-104`).
   confirms a composition to the input method": the new name, value, and
   checkbox and the rename ignore an Enter with `isComposing` or key code
   229, `FR-PROP-104`); the core's order in `the_listing_is_oldest_first`
-  (`src/crdt/property_ids/tests.rs`, `FR-PROP-102`).
+  (`crates/planrs-crdt/src/property_ids/tests.rs`, `FR-PROP-102`).
 - `FR-PROP-093`, `FR-PROP-096` (proposed, DR-0068) — tests to come with
   package 6a-4: a reference by id and path read through a rename
   (`FR-PROP-093`) and read as missing after a removal and at a key the
   value lacks (`FR-PROP-096`).
   Package 6a-2 landed the core these rest on, which nothing calls until
   the flip (6a-3), so the requirements stay proposed:
-  `src/crdt/property_ids.rs` (`create_property`, `rename_property`,
+  `crates/planrs-crdt/src/property_ids.rs` (`create_property`, `rename_property`,
   `set_property_value`, `remove_property_by_id`, `properties_by_id`,
   `project_by_name`, `trim_property_name`, `derived_property_id`;
-  `SYSTEM_PROPERTY_KEYS`), exported through `mod wasm` in `src/crdt.rs`
+  `SYSTEM_PROPERTY_KEYS`), exported through `crates/planrs-wasm/src/crdt.rs`
   without a TypeScript wrapper. Its tests, in
-  `src/crdt/property_ids/tests.rs`:
+  `crates/planrs-crdt/src/property_ids/tests.rs`:
   `a_rename_writes_only_its_names_entry_and_keeps_created` (`FR-PROP-088`),
   `concurrent_creates_of_one_name_merge_in_client_order` (`FR-PROP-089`),
   `a_create_under_a_renamed_propertys_first_name_makes_another_property`
@@ -809,7 +809,7 @@ by id (`FR-PROP-102`–`FR-PROP-104`).
   `a_property_named_like_a_system_key_is_left_out_of_the_projection`
   (`FR-PROP-099`), and
   `a_create_and_a_rename_refuse_an_empty_a_reserved_and_a_shown_name`
-  (`FR-PROP-100`); in `tests/crdt_conflicts.rs`, across two devices:
+  (`FR-PROP-100`); in `crates/planrs-crdt/tests/conflicts.rs`, across two devices:
   `a_rename_and_a_concurrent_value_edit_both_stay` (`FR-PROP-088`),
   `two_devices_creating_one_name_at_once_hold_one_property`
   (`FR-PROP-089`), `a_rename_onto_a_name_another_device_creates_keeps_both_properties`
@@ -820,19 +820,19 @@ by id (`FR-PROP-102`–`FR-PROP-104`).
   a page (6a-3b, 6a-3c), so the requirements stay proposed. A document is
   read by id once `declare_page` names it a page and while its `source` is
   no non-empty string (`reads_properties_by_id` in
-  `src/crdt/property_ids.rs`); `get_properties`, the `properties` section,
+  `crates/planrs-crdt/src/property_ids.rs`); `get_properties`, the `properties` section,
   and the snapshot then read the projection, the snapshot also listing
   `properties_by_id`; `set_property` and `remove_property` accept only
   `PAGE_KEYS_BY_NAME` (`title`, `source`, `path`) and refuse a user
   property by name (`PropertyById`); `write_automation_properties`
   resolves a name to its oldest id (`plan_write_by_id`, `write_by_id`);
   the local changes are told by name from the projection
-  (`property_view`, `changed_names` in `src/crdt.rs`). The browser reaches
+  (`property_view`, `changed_names` in `crates/planrs-crdt/src/automations.rs`). The browser reaches
   it through `declarePage`, `createProperty`, `renameProperty`,
   `setPropertyValue`, `removePropertyById`, `propertiesById`,
   `projectPropertiesByName`, `trimPropertyName`, and `derivedPropertyId`
   in `web/src/lib/api/wasm.ts`. Its tests, in
-  `src/crdt/property_ids/tests.rs`:
+  `crates/planrs-crdt/src/property_ids/tests.rs`:
   `a_declared_page_reads_its_properties_through_the_projection` (a
   property stored by name before not read, the system keys read as
   before, a table row and an undeclared document by name: `FR-PROP-095`,
@@ -850,13 +850,13 @@ by id (`FR-PROP-102`–`FR-PROP-104`).
   (`FR-PROP-091`), and
   `a_declared_page_keeps_its_view_only_when_recording_and_through_a_refused_update`
   (the changes told before the declaration dropped); in
-  `tests/crdt_conflicts.rs`:
+  `crates/planrs-crdt/tests/conflicts.rs`:
   `declared_pages_read_a_rename_and_a_concurrent_value_edit_by_name`
   (`FR-PROP-088`, `FR-PROP-097`),
   `automations_creating_one_name_on_two_declared_devices_hold_one_property`
   (`FR-PROP-089`), `an_automation_write_and_a_concurrent_rename_both_stay`
   (`FR-PROP-088`), and `a_declared_table_row_stays_by_name_across_devices`
-  (`FR-PROP-101`); in `src/workspace_core.rs`:
+  (`FR-PROP-101`); in `crates/planrs-wasm/src/workspace_core/tests.rs`:
   `a_page_is_declared_from_its_row_and_its_row_holds_the_projection`
   (behind `pages_by_id`, off until 6a-3c: `FR-PROP-094`, `FR-PROP-101`);
   in `web/src/lib/api/propertiesById.test.ts`, the wrappers through WASM
@@ -865,12 +865,12 @@ by id (`FR-PROP-102`–`FR-PROP-104`).
   Package 6a-3b landed the adapters, dark behind `PAGES_BY_ID` (off until
   6a-3c), so the requirements stay proposed. The server declares a page's
   document from its row's content type when it loads it
-  (`stored_document` in `src/adapters/postgres.rs`, `declared` in
-  `src/adapters/memory.rs`, through `declare_from_row` in
-  `src/crdt/property_ids.rs`), a `LoadedDocument` rebuilt from its state
-  is declared as its copy was (`src/ports/repository.rs`), and a batch
+  (`stored_document` in `src/adapters/postgres/rows.rs`, `declared` in
+  `src/adapters/memory/documents.rs`, through `declare_from_row` in
+  `crates/planrs-crdt/src/property_ids.rs`), a `LoadedDocument` rebuilt from its state
+  is declared as its copy was (`src/ports/repository/documents.rs`), and a batch
   declares a page it creates or copies from the properties it is created
-  with (`plan_batch_document`); `WorkspaceCore` starts from the same
+  with (`plan_batch_document` in `src/services/planning.rs`); `WorkspaceCore` starts from the same
   constant. Every browser writer of a page's property by name goes
   through `writePageProperty` and `removePageProperty` in
   `web/src/lib/api/pagePropertyWrites.ts`: by name until the page is
@@ -885,9 +885,9 @@ by id (`FR-PROP-102`–`FR-PROP-104`).
   `a_batch_lists_a_page_read_by_id_as_its_projection` (a copy keeps its
   ids: `FR-PROP-092`, `FR-PROP-094`); for parity,
   `a_page_read_by_id_holds_the_projection_in_its_row_as_the_server_lists_it`
-  in `src/workspace_core.rs` and
+  in `crates/planrs-wasm/src/workspace_core/tests.rs` and
   `a_page_read_by_id_lists_the_projection_as_postgres_does` in
-  `src/adapters/memory.rs`; in
+  `src/adapters/memory/tests.rs`; in
   `web/src/lib/api/pagePropertyWrites.test.ts`, the helper by name and by
   id, a name removed and written again, and a new table row writing
   `source` before an integer-like column (`FR-PROP-091`, `FR-PROP-094`,
@@ -896,12 +896,12 @@ by id (`FR-PROP-102`–`FR-PROP-104`).
   (`a_content_type_changed_while_cached_declares_the_document_again` in
   `tests/postgres_repository.rs`,
   `an_import_that_changes_a_content_type_declares_the_document_again` in
-  `src/workspace_core.rs`); documents loaded at once after a restart are
+  `crates/planrs-wasm/src/workspace_core/tests.rs`); documents loaded at once after a restart are
   declared from their rows
   (`documents_loaded_at_once_after_a_restart_are_declared_from_their_rows`);
   a loaded document is declared as its copy was
   (`a_loaded_document_is_declared_as_its_copy_was` in
-  `src/ports/repository.rs`); and the demo writes a page by id when pages
+  `src/ports/repository/documents.rs`); and the demo writes a page by id when pages
   are read by id (`pagesById`, `demoWorkspace.test.ts`).
 - `FR-PROP-105` — `Select.browser.test.ts` opens a `<Select>` inside a
   keydown container, presses Escape once to dismiss only the dropdown without

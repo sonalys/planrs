@@ -9,7 +9,8 @@ its title, description, site name, and image, stores the image as a blob, and
 answers the preview; which links and addresses it may fetch; its limits; and
 the switch that turns it off.
 
-Implemented by: `crates/planrs-link-preview/` (link rules, address rules,
+Implemented by: `crates/planrs-net/src/lib.rs` (public-address SSRF rules),
+`crates/planrs-link-preview/` (link rules, re-exported address check,
 metadata reader, image sniffing), `src/ports/link_preview.rs` (fetcher port),
 `src/adapters/http_link_preview.rs` (guarded HTTP fetcher),
 `src/controller/link_previews.rs` (endpoint and thumbnail blob),
@@ -174,9 +175,9 @@ anything but the public web.
   in-memory repositories, and a temporary blob store.
 - `FR-UNFURL-005` (link rules), `FR-UNFURL-011` (address rules),
   `FR-UNFURL-020`–`FR-UNFURL-023`, `FR-UNFURL-030` (sniffing) —
-  `crates/planrs-link-preview` unit tests.
+  `crates/planrs-net` and `crates/planrs-link-preview` unit tests.
 - `FR-UNFURL-010`–`FR-UNFURL-013`, `NFR-UNFURL-001`, `NFR-UNFURL-004` —
-  `src/adapters/http_link_preview.rs` tests: the resolver refuses non-public
+  `src/adapters/http_link_preview/tests.rs`: the resolver refuses non-public
   addresses, redirects are checked and counted, bodies are capped, and a
   local test server stands in for a site.
 - `FR-UNFURL-040` — `src/main.rs` unit test for the setting.

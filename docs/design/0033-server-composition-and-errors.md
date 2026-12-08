@@ -1,6 +1,6 @@
 # DR-0033: The server is modules by concern, with typed repository errors
 
-Status: accepted (2026-12-01)
+Status: accepted (2026-12-01); amended by [DR-0082](0082-server-service-layer-and-module-conventions.md) (2026-12-08): introduces `src/services/` between `src/controller/` and aggregate-split `src/ports/repository/`, standardizes Rust 2024 `foo.rs` + `foo/` modules (no `mod.rs`), and splits `src/controller/tests.rs`
 
 ## Context
 

@@ -1015,7 +1015,7 @@ A checklist stored in a list document before is reset, not converted
   only a label the editor cannot represent, never the page").
 - `FR-CHECK-079`–`FR-CHECK-080`, `FR-CHECK-082`, `FR-CHECK-085`–`FR-CHECK-088`,
   `FR-CHECK-099`–`FR-CHECK-100` (DR-0068, accepted with package 5 step
-  5d-2): `src/crdt.rs` reads an entry's label only from `text:labels`
+  5d-2): `crates/planrs-crdt/src/labels.rs` (`crates/planrs-crdt/src/tests/labels.rs`) reads an entry's label only from `text:labels`
   (`a_label_is_read_from_the_labels_root_only`, `FR-CHECK-079`,
   `FR-CHECK-086`), adds an entry with its label in the same update
   (`an_added_entry_holds_its_label_in_the_same_update`,
@@ -1084,7 +1084,7 @@ A checklist stored in a list document before is reset, not converted
   Remove and no "Edit entry" (`ChecklistRowContent.svelte`); the entry
   editor and its panel are deleted with package 6a-1b, so nothing can point
   an entry at a page.
-- `FR-CHECK-092` — in `src/crdt.rs`, `an_entrys_page_is_never_read` reads
+- `FR-CHECK-092` — in `crates/planrs-crdt/src/tests/blocks.rs` (`crates/planrs-crdt/src/blocks.rs`), `an_entrys_page_is_never_read` reads
   a stored `page`, in an entry's record (whatever it holds) or as a field,
   in none of `block`, `blocks_inside`, and the entries an automation reads,
   and the entry with its own tick and label or empty;

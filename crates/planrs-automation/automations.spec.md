@@ -11,9 +11,9 @@ tables' cells and rows, its checklists' entries), the typed expression
 language of its conditions and values, and the page and editor where
 members build them. A proof of concept.
 
-Implemented by: `crates/planrs-automation/`, `src/crdt.rs` (the register,
-the device's runs, the scheduled run), the server's projection, scheduler,
-and status endpoint (`src/controller/automations.rs`,
+Implemented by: `crates/planrs-automation/` (`src/dsl/`, `src/dsl/{check,document,times}/`, `src/rules.rs`, `src/rules/{check,exec,rewrite}.rs`, `src/model.rs`, `src/model/{flow,rules_storage}.rs`), `crates/planrs-crdt/src/automations.rs` (the register,
+the device's runs, the scheduled run), `crates/planrs-wasm/src/{automations,expression}.rs`, the server's projection, scheduler,
+and status endpoint (`src/controller/automations.rs`, `src/services/planning.rs`,
 `migrations/202612030003_document_automations.sql`), and
 `web/src/lib/models/automations/` (`automations.ts`, `automationTypes.ts`,
 `automationDraft.ts`, `automationSchedule.ts`, `valueTree.ts`, `flowCatalog.ts`,
@@ -2174,9 +2174,9 @@ by their installation's alias.
 ## Acceptance criteria
 
 - `FR-AUTO-130`–`FR-AUTO-138` (DR-0073) — the plugin tests of
-  `crates/planrs-automation` (`src/lib.rs`, `src/dsl/service/check.rs`,
-  `src/dsl/service/complete.rs`), `a_scheduled_run_stops_at_a_plugin_call_then_writes_with_its_answer`
-  in `src/crdt.rs`, the scheduled-run rounds in
+  `crates/planrs-automation` (`src/lib.rs`, `src/dsl/check.rs`,
+  `src/dsl/complete.rs`), `a_scheduled_run_stops_at_a_plugin_call_then_writes_with_its_answer`
+  in `crates/planrs-crdt/src/tests/automations.rs`, the scheduled-run rounds in
   `src/controller/automations_tests.rs`, `pluginCatalog.svelte.test.ts`,
   `plugins.svelte.test.ts`, and `AutomationsPage.test.ts` (the catalog fetched
   and kept for offline editing, `FR-AUTO-134`), and
@@ -2197,7 +2197,7 @@ by their installation's alias.
   types kept or inferred, the title text only, strict dates, appends of the
   list's item type, unsafe integers refused; the listing.
 - `FR-AUTO-001`, `FR-AUTO-007`, `FR-AUTO-010`, `FR-AUTO-012`–`FR-AUTO-014`,
-  `FR-AUTO-016`, `FR-AUTO-020` — the automation tests of `src/crdt.rs`:
+  `FR-AUTO-016`, `FR-AUTO-020` — the automation tests of `crates/planrs-crdt/src/tests/automations.rs`:
   `a_change_the_device_makes_runs_the_automations_that_watch_it`,
   `only_a_change_that_meets_the_conditions_writes`,
   `an_update_from_elsewhere_runs_no_automation`,
@@ -2228,9 +2228,9 @@ by their installation's alias.
   `no_automation_watches_what_another_writes`,
   `an_automation_that_would_run_another_is_refused` and
   `a_stored_automation_that_watches_what_it_writes_still_runs` in
-  `src/crdt.rs`, and `says at once what would make one automation run
+  `crates/planrs-crdt/src/tests/automations.rs`, and `says at once what would make one automation run
   another` in `AutomationsPage.test.ts`; the
-  fixture of `src/crdt.rs` saves two such automations on two devices, so
+  fixture of `crates/planrs-crdt/src/tests/automations.rs` saves two such automations on two devices, so
   what they merge still runs no automation from another's write
   (`FR-AUTO-013`). Running app: a trigger on Title, which another writes,
   and an action on Status, which another watches, are each named in place.
@@ -2259,7 +2259,7 @@ by their installation's alias.
   within its line, on text and on a user chip, never hiding a neighbouring
   line).
 - `FR-AUTO-107` — `users_are_written_by_their_id` in
-  `src/dsl/service/check.rs` (a user's type and value, where a user and a
+  `src/dsl/check.rs` (a user's type and value, where a user and a
   list of users are needed, a value named `user` beside the function; an
   id that is no UUID, one in upper case, a name, nothing, and text built
   there each refused at the argument; no argument and a number refused at
@@ -2267,17 +2267,17 @@ by their installation's alias.
   `every_entry_gives_what_the_catalog_says` and
   `every_entry_takes_a_value_that_is_not_there` (refused, and nothing at
   run time); `a_user_is_offered_by_their_id_first_where_one_is_expected`
-  in `src/dsl/service/complete.rs` (`user(` first where a user is
+  in `src/dsl/complete.rs` (`user(` first where a user is
   expected, never after a `.`).
 - `FR-AUTO-108` — `users_compare_by_id_and_lists_contain_them` in
-  `src/dsl/service/check.rs` (`==`, `!=`, `has`, and `contains` on users,
+  `src/dsl/check.rs` (`==`, `!=`, `has`, and `contains` on users,
   on text, times (one of the list and one parsed), numbers (a whole
   number and the same as a decimal, both ways), and a mapped list, `!`, nothing containing
   nothing, typed and run; a list given an item of another type refused);
   `a_call_nothing_fits_is_an_error_on_the_call` (both forms of `contains`
   named); `after_a_chain_its_type` and
   `a_user_is_offered_by_their_id_first_where_one_is_expected` in
-  `src/dsl/service/complete.rs` (`contains` after a list).
+  `src/dsl/complete.rs` (`contains` after a list).
 - `FR-AUTO-107`, `FR-AUTO-108` — through WASM, "names a user by their id
   and finds them in a list" in `web/src/lib/models/automations/automations.test.ts`
   (both catalog entries, a user's type named `a user`, the comparisons and
@@ -2319,26 +2319,26 @@ by their installation's alias.
   loads its editor once enabled.
 - `FR-AUTO-119`, `FR-AUTO-125`, `FR-AUTO-126` (DR-0070) —
   `templates_are_text_and_their_parts_are_checked` and
-  `an_interpolation_writes_what_text_writes` in `src/dsl/service/check.rs`
+  `an_interpolation_writes_what_text_writes` in `src/dsl/check.rs`
   (each scalar type written as `text()` writes it, `()` as no text, a
   template where text is and is not needed, a problem inside at its place
   past emoji; a user's and a page's warning; a list's, a dictionary's, an
   object's, and a place's error at its `${…}`), with a `sum` inside a
   `${…}` given its zero in `a_typed_sum_of_nothing_is_the_zero_of_its_type`;
-  `reads_templates_with_their_parts` in `src/dsl/service/parser.rs`; and,
+  `reads_templates_with_their_parts` in `src/dsl/parser.rs`; and,
   through WASM, "reads a template as text and the code in it as code" in
   `web/src/lib/models/automations/automations.test.ts`.
 - `FR-AUTO-127` (DR-0070) — `reads_templates` and
-  `template_positions_are_utf16` in `src/dsl/service/tokens.rs`
+  `template_positions_are_utf16` in `src/dsl/tokens.rs`
   (```` `` ````, `\${`, a lone `$`, a line break after the opening
   backtick, nested templates and braces, too deep, offsets past emoji
   across interpolations), and a `${` inside a string literal kept text in
   `templates_are_text_and_their_parts_are_checked`.
 - `FR-AUTO-128` (DR-0070) — `inside_an_interpolation_code_is_completed`
   and `inside_a_string_nothing` (nothing in a template's text, a
-  character, or a comment) in `src/dsl/service/complete.rs`, with
+  character, or a comment) in `src/dsl/complete.rs`, with
   `the_end_is_in_code_in_text_or_in_a_templates_code` in
-  `src/dsl/service/scan.rs`, and the completion in "reads a template as
+  `src/dsl/scan.rs`, and the completion in "reads a template as
   text and the code in it as code" in `automations.test.ts`.
 - `FR-AUTO-124` (DR-0070) — `a_chip_counts_as_written` in the crate's
   `src/lib.rs` (a chip counted as written, one byte past the limit refused,
@@ -2347,9 +2347,9 @@ by their installation's alias.
 - `FR-AUTO-112`–`FR-AUTO-118`, `FR-AUTO-120`–`FR-AUTO-123`, `FR-AUTO-129`
   (proposed, DR-0070) — tests to come with the record's packages. The
   language (package 1): `chips_name_their_ids` in
-  `src/dsl/service/scan.rs` (every form of the grammar read back into its
+  `src/dsl/scan.rs` (every form of the grammar read back into its
   ids; a near miss of the prefix naming nothing);
-  `values_are_typed_from_the_document` in `src/dsl/service/check.rs` (a
+  `values_are_typed_from_the_document` in `src/dsl/check.rs` (a
   property's, a block's, and a table's chips and a row's column chip typed
   from the documents, `old(<chip>)` alike, where each fits; a chip and a
   column the documents lack told missing; a chip of another document
@@ -2364,11 +2364,11 @@ by their installation's alias.
   off until package 3; neither `old` nor a chip offered after a `.` or by
   its ids, nor a row's column after a `.` or as a key; `old.<name>` still
   completed) and `after_a_chip_its_type` in
-  `src/dsl/service/complete.rs` (`FR-AUTO-112`, `FR-AUTO-113`,
+  `src/dsl/complete.rs` (`FR-AUTO-112`, `FR-AUTO-113`,
   `FR-AUTO-123`); `chips_are_found_where_code_is` (the cases of
   `crates/planrs-automation/tests/scan-vectors.json`, which the field's
   scanner will read, package 3) and `the_scanner_never_panics` in
-  `src/dsl/service/scan.rs`, `the_scanner_reads_chips_as_rhai_does` in
+  `src/dsl/scan.rs`, `the_scanner_reads_chips_as_rhai_does` in
   `tests/robustness.rs` (the chips and calls of `old` the scanner finds,
   each line's, are those Rhai's own syntax tree holds, over the shared
   cases and fuzzed Rhai), and `values_in_place_are_refused_until_they_are_derived`
@@ -2387,12 +2387,12 @@ by their installation's alias.
   a chip, what is written as the text field writes it), the checkbox in
   `ExpressionField.test.ts`, and typing `"`, `` ` ``, and `${` in Chromium
   (package 5: `FR-AUTO-120`, `FR-AUTO-121`); an automation stored with a
-  list of named values never run and listed to redo in `src/crdt.rs`,
+  list of named values never run and listed to redo in `crates/planrs-crdt/src/tests/automations.rs`,
   `AutomationsPage.test.ts`, and `tests/postgres_repository.rs`, and a
   duplicated page's automations naming the copy (package 6: `FR-AUTO-115`,
   `FR-AUTO-129`).
 - `FR-AUTO-189`–`FR-AUTO-191` (DR-0071, package L1) —
-  `every_value_is_true_but_its_zero` in `src/dsl/service/check.rs` (each
+  `every_value_is_true_but_its_zero` in `src/dsl/check.rs` (each
   zero value and each other kind as `truthy` reads it, and through the
   checker, `to_run`, and the engine as the condition of `if` and of
   `choose`, an operand of `!`, `&&`, and `||`, and `truthy(…)` itself; a
@@ -2410,9 +2410,9 @@ by their installation's alias.
   `truthy` in `every_entry_gives_what_the_catalog_says` and
   `every_entry_takes_a_value_that_is_not_there` (each entry run as `to_run`
   writes it; `&&` and `||` given nothing); `conditional_values` in
-  `src/dsl/service/functions.rs` (`choose` of any value);
+  `src/dsl/functions.rs` (`choose` of any value);
   `after_a_record_its_fields_then_the_functions_that_take_it` in
-  `src/dsl/service/complete.rs` (`choose` and `truthy` offered after any
+  `src/dsl/complete.rs` (`choose` and `truthy` offered after any
   value); `a_condition_is_any_value_and_one_that_fails_fails_the_run`
   (a duration and the `time` package at a condition's root too),
   `a_condition_the_checker_cannot_read_is_read_by_its_value`, and
@@ -2428,7 +2428,7 @@ by their installation's alias.
   expressions are checked as documents, `check_header` and
   `check_rule_document`, each problem in the document's positions, and
   nothing stores a rule until package P2) — in
-  `src/dsl/service/header.rs`: `headers_read_their_events` (`FR-AUTO-153`:
+  `src/dsl/header.rs`: `headers_read_their_events` (`FR-AUTO-153`:
   every form with chips, a field by its name and by a column chip, a value
   inside a dictionary by its keys, a table's `.added` and `.removed`,
   schedules with and without zones and durations of each form; anything
@@ -2449,7 +2449,7 @@ by their installation's alias.
   `36 * time.hour` refused at the interval with `schedule("<pattern>")`
   offered; a zone no tz database knows refused), and
   `an_at_already_past_is_warned` (`FR-AUTO-180`: against the clock handed
-  to the checker, in the `at`'s zone); in `src/dsl/service/scope.rs`:
+  to the checker, in the `at`'s zone); in `src/dsl/scope.rs`:
   `the_change_is_read_only_in_its_scope` (`FR-AUTO-162`: in scope clean;
   out of it refused at the call naming the header that allows it, in a
   rule on another value, a formula, a schedule's rule, and a rule on two
@@ -2480,7 +2480,7 @@ by their installation's alias.
   tells), and `the_change_is_offered_only_in_scope` (`FR-AUTO-170`: the
   completer's offers by scope and part, none in a formula, a schedule's
   rule, or outside a rule). `reads_are_told_at_the_grain_of_fields` in
-  `src/dsl/service/reads.rs` (reads of entries, fields, and keys, for T2's
+  `src/dsl/reads.rs` (reads of entries, fields, and keys, for T2's
   `FR-AUTO-183`). Shared cases: `tests/document-vectors.json` (a lambda's
   item read as it was spelling no node, the For each's item spelled in
   text, a header). Never a panic (`NFR-AUTO-002`):
@@ -2499,12 +2499,12 @@ by their installation's alias.
   item compared with `==`, found with `has`, made unique, and written as
   text by their fields alone;
   `past_the_most_items_that_carry_what_they_were_one_was_nothing` in
-  `src/dsl/service/scope.rs`: 32,767 items carry what they were, on the
+  `src/dsl/scope.rs`: 32,767 items carry what they were, on the
   server as in the browser, one more reads it as nothing, and unbinding
   frees their room), `FR-AUTO-171`–`FR-AUTO-173`, `FR-AUTO-197`, and `FR-AUTO-202`
   (the same table test: matching rules once, in order, one snapshot, all
   or nothing, two additions to one list, reports by rule;
-  `rules_run_on_a_change_and_on_a_schedule` in `src/crdt.rs`),
+  `rules_run_on_a_change_and_on_a_schedule` in `crates/planrs-crdt/src/tests/automations.rs`),
   `FR-AUTO-198` (`rules_are_refused_by_rule_and_part`), `FR-AUTO-218`
   (`values_and_when_are_derived_from_the_nodes_each_once`,
   `a_tables_values_come_from_the_stored_handles_or_ask_for_a_save`), and,
@@ -2515,11 +2515,11 @@ by their installation's alias.
   limit, `FR-AUTO-198` duplicate-write refusal, other-page blocks refused,
   and missing properties reported once checked per `FR-AUTO-123`;
   `an_automations_other_pages_are_listed_with_their_values` in
-  `src/expression.rs`;
+  `crates/planrs-wasm/src/expression/tests.rs`;
   `a_rule_reading_another_pages_value_is_left_to_the_device`,
   `a_rule_writing_another_pages_property_is_saved_and_left_to_the_device`,
   and `automation_handles_for_another_page_returns_only_its_properties` in
-  `src/crdt.rs`; in
+  `crates/planrs-crdt/src/tests/automations.rs`; in
   [`automationRunner.test.ts`](../../web/src/lib/app/automations/automationRunner.test.ts):
   `runs a rule reading another page’s value from that page`,
   `runs a rule writing another page’s property to that page`,
@@ -2569,7 +2569,7 @@ by their installation's alias.
   the problems and warnings told), carried over from branch
   `planrs-poc-scopes` (T2). A time as text (L2, `FR-AUTO-017`, `FR-AUTO-058`,
   `FR-AUTO-119`): `times_are_written_as_dates_at_midnight_else_rfc_3339`
-  in `src/dsl/service/times.rs`, renamed `times_are_written_with_their_time`
+  in `src/dsl/times.rs`, renamed `times_are_written_with_their_time`
   (`now` at midnight written `2026-12-05T00:00:00Z`; a time written to a
   date keeping its day; and, as open question 14 decides, `today`, a date
   read with `time.parse`, a date moved by whole days, and a date moved by
@@ -2610,7 +2610,7 @@ by their installation's alias.
   scope), and
   `a_merge_leaves_a_formula_as_each_device_wrote_it` (two devices ticking
   one task each offline; the merge on a device runs nothing,
-  `FR-AUTO-016`) in `src/crdt.rs`; through WASM, `automations.test.ts`
+  `FR-AUTO-016`) in `crates/planrs-crdt/src/tests/automations.rs`; through WASM, `automations.test.ts`
   and `automationRunner.test.ts`, the latter with `a_run_beside_the_write_reads_an_update_merged_before_it`
   (an update from elsewhere merged between a change and its run beside the
   write is read by the run, `FR-AUTO-172`, `FR-AUTO-199`). Schedules (T3:
@@ -2660,7 +2660,7 @@ by their installation's alias.
   in `planrs-richtext`, the expression format's fixtures
   (`fixtures/expression/v1/`: each input read as a document, newer, or
   damaged, its tree, its canonical XML, and its ProseMirror JSON) in
-  `tests/expression_fixtures.rs`, and in `tests/expression.rs` input past
+  `crates/planrs-richtext/tests/expression_fixtures.rs`, and in `crates/planrs-richtext/tests/expression.rs` input past
   32 KiB refused unread, deep input on a 64 KiB stack, linear reading,
   never-panic, and the field's JSON read as the canonical document; in
   `crates/planrs-automation`, the shared vectors
@@ -2691,11 +2691,11 @@ by their installation's alias.
   `rhai_places_past_its_quirks`; in `tests/robustness.rs`,
   `rhai_places_characters_as_its_tokenizer_does` (Rhai's syntax tree)
   and `import_and_the_check_cost_a_bounded_multiple_of_their_text`; in
-  `planrs-richtext`'s `tests/expression.rs`,
+  `planrs-richtext`'s `crates/planrs-richtext/tests/expression.rs`,
   `many_attributes_cost_their_bytes`,
   `the_fields_json_is_bounded_before_it_is_read`, and
   `a_code_of_a_characters_escape_is_the_character`; the WASM exports in
-  `src/expression.rs`'s tests (the canonical document returned when it
+  `crates/planrs-wasm/src/expression/tests.rs` (the canonical document returned when it
   differs) and `web/src/lib/api/expressionDocuments.test.ts` (each
   export called once). Package E3a (evidence for `FR-AUTO-209`,
   `FR-AUTO-210`, `FR-AUTO-214`, `FR-AUTO-219`, `FR-AUTO-220`, which stay
@@ -2709,7 +2709,7 @@ by their installation's alias.
   `a_completion_counts_the_limits_first`; `places.rs`'s
   `rhai_line_column_inverts_rhai_index`; in `tests/robustness.rs`,
   `rhai_places_characters_as_its_tokenizer_does` with every quirk case
-  compiled; `src/expression.rs`'s tests (labels, limits, canonical,
+  compiled; `crates/planrs-wasm/src/expression/tests.rs` (labels, limits, canonical,
   `expressionRhai`); in `web/src/lib/components/app/automations/`,
   `expressionSchema.test.ts` (every vector's document held at the core's
   positions, each paste's import), `expressionDocumentEditor.test.ts` (one
@@ -2729,7 +2729,7 @@ by their installation's alias.
   T2): shape 2 stored, derived, and run, targets by ids, a document not
   understood kept and never run as newer or damaged, the limits on the
   document, a node in text and text spelling a node refused, in the
-  crate's `src/lib.rs`, `src/crdt.rs`, and `automations.test.ts` through
+  crate's `src/lib.rs`, `crates/planrs-crdt/src/tests/automations.rs`, and `automations.test.ts` through
   WASM. DR-0070's package 5 (`FR-AUTO-216`): a text value stored as a
   template, in `ExpressionField.test.ts` and the crate's `src/lib.rs`.
   The spike's evidence, before E1: a Rust spike (a document generated,
@@ -2737,7 +2737,7 @@ by their installation's alias.
   after a `truthy(…)`, mapped to positions; a node in a string found;
   import giving the document back), which E1 deleted, its cases taken
   over by `document.rs`'s tests, and
-  `web/src/lib/components/automations/expressionDocument.spike.test.ts`
+  `expressionDocument.spike.test.ts`
   (the field's ProseMirror JSON to the document and back, through a
   Tiptap editor, with the positions the Rust spike computes), which E3
   deletes.
@@ -2854,11 +2854,11 @@ by their installation's alias.
   and automation-scoped cleanup).
 - `FR-AUTO-238`, `FR-AUTO-239` — checklist entry append checking, cycle
   detection, and execution in `crates/planrs-automation/src/lib.rs` and
-  `src/crdt/property_ids/tests.rs` (`automation_appends_entry_to_page_checklist`),
+  `crates/planrs-crdt/src/tests/automations.rs` (`automation_appends_entry_to_page_checklist`),
   `nth(list, index)` catalog & runtime tests in
-  `crates/planrs-automation/src/dsl/service/catalog.rs`,
-  `crates/planrs-automation/src/dsl/service/functions.rs`, and
-  `crates/planrs-automation/src/dsl/service/check.rs`; end-to-end flow graph
+  `crates/planrs-automation/src/dsl/catalog.rs`,
+  `crates/planrs-automation/src/dsl/functions.rs`, and
+  `crates/planrs-automation/src/dsl/check.rs`; end-to-end flow graph
   compilation, real Rust WASM analysis, and live `WasmCrdtDocument` execution
   in `web/src/lib/models/automations/flowRoundTrip.test.ts` (`FR-AUTO-238` checklist
   append with `{ label, checked }` record block & wrong-shape rejection,
@@ -2903,7 +2903,7 @@ by their installation's alias.
   typechecking and compilation of multi-field Transform outputs and Compose
   Object / List blocks).
 - `FR-AUTO-248` (DR-0079) — Rust unit and CRDT execution tests in
-  `crates/planrs-automation/src/lib.rs` and `src/crdt.rs` (allowing same-rule
+  `crates/planrs-automation/src/lib.rs` and `crates/planrs-crdt/src/tests/automations.rs` (allowing same-rule
   in-place updates on properties and checklists without re-triggering under
   `FR-AUTO-013`, refusing cross-rule watch/write cycles inside one automation
   and cross-automation conflicts `FR-AUTO-064`, and whole-checklist `Set`
@@ -2982,7 +2982,7 @@ by their installation's alias.
   history over graph edits with drag-move coalescing and input-focus guards).
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
-  `crates/planrs-automation/src/dsl/service/` (every time and duration
+  `crates/planrs-automation/src/dsl/` (every time and duration
   method and layout token, `??`, `if`, `choose`, object literals and
   partial fits, and each catalog entry's declared types against what the
   engine gives).
@@ -3038,7 +3038,7 @@ by their installation's alias.
   drawn above its table with the cell marked in it, all inert; "This page"
   and Properties draw no value).
 - `FR-AUTO-100` — `a_lists_type_reads_brackets_and_its_item` in
-  `crates/planrs-automation/src/dsl/service/check.rs` (names, nested
+  `crates/planrs-automation/src/dsl/check.rs` (names, nested
   lists, lists of objects, `[]anything`, and the checker's messages) and
   in `complete.rs` (a list's detail, what a list function takes and
   gives), `a_blocks_field_keeps_its_kind` and
@@ -3049,10 +3049,10 @@ by their installation's alias.
   message); the picker's type in `valueTree.test.ts`,
   `automationValues.svelte.test.ts`, and `ValueTreePicker.browser.test.ts`.
 - `FR-AUTO-055` — `replaying_the_updates_gives_what_the_automation_wrote_then`
-  in `src/crdt.rs` (the stored updates read back a year later, in another
+  in `crates/planrs-crdt/src/tests/automations.rs` (the stored updates read back a year later, in another
   order, and twice), with `an_update_from_elsewhere_runs_no_automation`.
 - `FR-AUTO-053` — `expressions_read_the_value_before_the_change` in the
-  crate, `the_core_hands_on_the_value_before_a_change` in `src/crdt.rs`,
+  crate, `the_core_hands_on_the_value_before_a_change` in `crates/planrs-crdt/src/tests/automations.rs`,
   and the `old` cases of `automations.test.ts`.
 - `FR-AUTO-054` — `AutomationsPage.test.ts` (a select names a value by
   its path).
@@ -3108,14 +3108,14 @@ by their installation's alias.
   and a zone saved as a pattern with the next runs shown; why a schedule
   cannot run; a pattern described in the list).
 - `FR-AUTO-072` — `list_functions_take_typed_lambdas` in
-  `src/dsl/service/check.rs` (each list function's lambda typed from the
+  `src/dsl/check.rs` (each list function's lambda typed from the
   list's items, what each call gives, and what it gives when run), with a
   test's body of any value in `every_value_is_true_but_its_zero`;
-  `reads_lambdas` in `src/dsl/service/parser.rs`; a list's item type sent
+  `reads_lambdas` in `src/dsl/parser.rs`; a list's item type sent
   whole (`tells what an action must give by what it writes` in
   `web/src/lib/models/automations/automations.test.ts`).
 - `FR-AUTO-073` — `a_lambda_is_only_what_a_list_function_is_given` in
-  `src/dsl/service/check.rs`: a lambda in a list, an object, or returned by
+  `src/dsl/check.rs`: a lambda in a list, an object, or returned by
   another; a function passed by name; reading the list iterated, or what it
   is read from through fields and earlier calls; one given to a function
   that is no list function; one in an expression the checker cannot
@@ -3132,36 +3132,36 @@ by their installation's alias.
   expression with lambdas over two lists at its own 100,000, and either
   writes nothing).
 - `FR-AUTO-075` — `inside_a_lambda_its_parameters_and_their_fields` in
-  `src/dsl/service/complete.rs` (a parameter and its fields, `reduce`'s
+  `src/dsl/complete.rs` (a parameter and its fields, `reduce`'s
   two, nested lambdas, none once the lambda is closed).
 - `FR-AUTO-101`, `FR-AUTO-105` — through WASM, "offers the list functions
   with their types" in `web/src/lib/models/automations/automations.test.ts` (a list's
   `sum` and `take` offered with their types, `max` of mixed numbers typed
   as a number, `sum` of text refused).
-- `FR-AUTO-101` — `sums_means_and_extremes` in `src/dsl/service/lists.rs`
+- `FR-AUTO-101` — `sums_means_and_extremes` in `src/dsl/lists.rs`
   (each over numbers, times, and durations, directly and by a lambda,
   whole numbers kept whole, the two-number `min` and `max`);
   `list_aggregates_are_typed_from_the_items_or_the_lambda` in
-  `src/dsl/service/check.rs` (types, values through the automation's own,
+  `src/dsl/check.rs` (types, values through the automation's own,
   a list or a body of another kind refused with what is needed);
   `list_aggregates_are_offered_with_their_types` in
-  `src/dsl/service/complete.rs`; `numbers_compare_exactly` in
-  `src/dsl/service/numbers.rs`; and each catalog entry's declared types
+  `src/dsl/complete.rs`; `numbers_compare_exactly` in
+  `src/dsl/numbers.rs`; and each catalog entry's declared types
   against what the engine gives (`every_entry_gives_what_the_catalog_says`,
   `every_entry_takes_a_value_that_is_not_there`).
 - `FR-AUTO-102` — `items_of_another_kind_are_skipped` in
-  `src/dsl/service/lists.rs` (nothing, text, other kinds, and a float that
+  `src/dsl/lists.rs` (nothing, text, other kinds, and a float that
   is no number skipped; empty lists and lists that are not there; whole,
   number, and too-large results);
   `a_typed_sum_of_nothing_is_the_zero_of_its_type` in
-  `src/dsl/service/check.rs` (what a run compiles: each `sum` typed a
+  `src/dsl/check.rs` (what a run compiles: each `sum` typed a
   duration or a number given that zero, directly, by a lambda, nested, and
   after wide characters; empty and non-empty lists, the `.hours()` chain,
   and the whole number 0 as written failing it);
   `an_empty_sum_of_durations_is_no_time_in_a_run` in `src/lib.rs` (a
   condition and a value over an empty checklist and over one entry).
 - `FR-AUTO-047` — `overloads_of_a_value_not_known_give_a_type_not_known`
-  in `src/dsl/service/check.rs` (`abs`, `clamp`, `mod`, and `round` of a
+  in `src/dsl/check.rs` (`abs`, `clamp`, `mod`, and `round` of a
   dictionary's value, compared and run; one form, known arguments, and
   nothing keeping the catalog's type).
 - `FR-AUTO-074` — `native_list_work_is_charged_by_the_lists_length` in
@@ -3171,46 +3171,46 @@ by their installation's alias.
   `max`, each stopped with too many operations within seconds; the same
   work within the limit runs; sorting past the cap fails at once).
 - `FR-AUTO-102`, `FR-AUTO-103` — `aggregates_of_nothing_agree_with_their_types`
-  in `src/dsl/service/check.rs` (avg, min, max, median, and percentile of
+  in `src/dsl/check.rs` (avg, min, max, median, and percentile of
   empty and all-skipped lists: the checker's type, and nothing at run
   time).
 - `FR-AUTO-103` — `percentiles_are_exact_and_durations_round_toward_zero`
-  in `src/dsl/service/lists.rs` (the 7th and 29th percentile of 0 to 100
+  in `src/dsl/lists.rs` (the 7th and 29th percentile of 0 to 100
   exactly; negative durations toward zero, as `avg`).
 - `FR-AUTO-105`, `FR-AUTO-106` — `characters_are_text_to_sort_and_unique`
-  in `src/dsl/service/lists.rs`.
-- `FR-AUTO-103` — `medians_and_percentiles` in `src/dsl/service/lists.rs`
+  in `src/dsl/lists.rs`.
+- `FR-AUTO-103` — `medians_and_percentiles` in `src/dsl/lists.rs`
   (odd and even counts, numbers and durations, interpolation, `p` clamped,
   not there, and not finite, by a lambda, items skipped, empty lists);
-  `medians_and_percentiles_are_typed` in `src/dsl/service/check.rs`;
+  `medians_and_percentiles_are_typed` in `src/dsl/check.rs`;
   `medians_and_percentiles_are_offered_with_their_types` in
-  `src/dsl/service/complete.rs`.
-- `FR-AUTO-104` — `number_helpers` in `src/dsl/service/numbers.rs` (each
+  `src/dsl/complete.rs`.
+- `FR-AUTO-104` — `number_helpers` in `src/dsl/numbers.rs` (each
   helper, whole and fraction, nothing, extremes, the halves and the
   decimals as written, digits held, Rhai's own `floor` and `abs` shadowed,
   the duration's `abs` and the one-number `round` kept);
-  `number_helpers_are_typed` in `src/dsl/service/check.rs`;
+  `number_helpers_are_typed` in `src/dsl/check.rs`;
   `number_helpers_are_offered_after_a_number` in
-  `src/dsl/service/complete.rs`.
+  `src/dsl/complete.rs`.
 - `FR-AUTO-105` — `lists_are_shaped_into_new_lists` in
-  `src/dsl/service/lists.rs` (each function, nothing, counts negative, past
+  `src/dsl/lists.rs` (each function, nothing, counts negative, past
   the end, and not whole, equality by kind, a bound list unchanged, Rhai's
   in-place `sort`, `sort_by`, and `reverse` unreachable);
-  `list_shaping_keeps_the_lists_type` in `src/dsl/service/check.rs`;
-  `list_shaping_is_offered_after_a_list` in `src/dsl/service/complete.rs`.
+  `list_shaping_keeps_the_lists_type` in `src/dsl/check.rs`;
+  `list_shaping_is_offered_after_a_list` in `src/dsl/complete.rs`.
 - `FR-AUTO-106` — `sorting_orders_one_kind_and_keeps_the_rest_last` in
-  `src/dsl/service/lists.rs` (numbers exactly, text by code point beyond
+  `src/dsl/lists.rs` (numbers exactly, text by code point beyond
   UTF-16's order, booleans, times, durations, mixed kinds, keys of mixed
   kinds, a number that is no number).
 - `FR-AUTO-139` — `lists_are_appended_and_joined` in
-  `src/dsl/service/lists.rs` (one and several items, a list given as one
+  `src/dsl/lists.rs` (one and several items, a list given as one
   item, a list that is not there, a bound list and a row's list unchanged,
   the engine's own `append` reached for a list given, appending past the
   engine's array size failing, appending inside a lambda to the list it
   goes through failing at once, which `appending_and_joining_are_typed`
   shows refused as `FR-AUTO-073` says); `append_takes_one_to_four_items` in
-  `src/dsl/service/catalog.rs`; `appending_and_joining_are_offered_after_a_list`
-  in `src/dsl/service/complete.rs`; through WASM, "offers append,
+  `src/dsl/catalog.rs`; `appending_and_joining_are_offered_after_a_list`
+  in `src/dsl/complete.rs`; through WASM, "offers append,
   append_all, and join with their types" in
   `web/src/lib/models/automations/automations.test.ts`.
 - `FR-AUTO-140` — the same tests: `append_all` of lists, of lists that are
@@ -3219,7 +3219,7 @@ by their installation's alias.
   that are not there, nothing as the separator, a joined text past the
   engine's string size failing.
 - `FR-AUTO-142` — `appending_and_joining_are_typed` in
-  `src/dsl/service/check.rs` (the list's type kept, a whole number and a
+  `src/dsl/check.rs` (the list's type kept, a whole number and a
   number giving numbers both ways, values held as text giving text, a list
   whose items are not known yet taking the added ones', a list not known
   giving one not known, an item or a list of another type refused, and
@@ -3231,7 +3231,7 @@ by their installation's alias.
 - `FR-AUTO-144` — `appending_and_joining_are_typed` (no item and too many
   refused); `append_takes_one_to_four_items`;
   `appending_is_charged_its_items_and_lookups` in
-  `src/dsl/service/lists.rs` (each call charged its items and Rhai's 2^n
+  `src/dsl/lists.rs` (each call charged its items and Rhai's 2^n
   lookups, exactly).
 - `FR-AUTO-145` — `appending_and_joining_are_typed` (`join` of numbers,
   objects, and times refused with the hint; of text given another
@@ -3294,7 +3294,7 @@ by their installation's alias.
   property of that name fires nothing; the write names its block and
   stores the bare value; the listing) and
   `a_blocks_field_is_named_by_its_block_alone` (each refusal at its
-  variable) in `src/lib.rs`. In `src/crdt.rs`:
+  variable) in `src/lib.rs`. In `crates/planrs-crdt/src/tests/automations.rs`:
   `a_field_of_another_kind_is_not_read` (`automation_field_value` filters
   declared entry fields of wrong kind while reading row/other fields as
   stored); `a_root_label_is_read_as_its_text_and_its_changes_are_tracked`
@@ -3330,7 +3330,7 @@ by their installation's alias.
 - `FR-AUTO-084` — `a_write_to_a_blocks_field_keeps_its_kind` in
   `src/lib.rs` (`()`, another kind, the editor's kind before the stored
   one, nothing of the run written; an addition refused, also in each item)
-  and `a_blocks_field_keeps_its_kind` in `src/values.rs`; in `src/crdt.rs`,
+  and `a_blocks_field_keeps_its_kind` in `src/values.rs`; in `crates/planrs-crdt/src/tests/automations.rs`,
   `a_write_to_an_entry_the_page_no_longer_shows_fails_the_run` and
   `an_automation_write_keeps_the_declared_kind_of_a_field` (a tick holding
   text is written as a boolean, never as text; the document accepts
@@ -3345,7 +3345,7 @@ by their installation's alias.
   removed from one and added to the other, a list of other documents
   refused).
 - `FR-AUTO-010`, `FR-AUTO-044`, `FR-AUTO-081`–`FR-AUTO-083` for the page's
-  blocks, `FR-AUTO-084`, `FR-AUTO-087` — in `src/crdt.rs`:
+  blocks, `FR-AUTO-084`, `FR-AUTO-087` — in `crates/planrs-crdt/src/tests/automations.rs`:
   `a_tick_and_what_its_automation_writes_are_one_update`;
   `for_each_writes_the_pages_entries_in_the_changes_update`;
   `a_write_to_an_entry_the_page_no_longer_shows_fails_the_run`;
@@ -3379,7 +3379,7 @@ by their installation's alias.
   pointing at a page included and that page left alone, `FR-CHECK-092`,
   the notice naming `Tasks › Entry 1 › checked` and only what changed).
 - `FR-AUTO-087` (DR-0067) — `undoing_an_automations_write_fires_what_watches_it`
-  in `src/crdt.rs` (an automation's write undone by the device runs what
+  in `crates/planrs-crdt/src/tests/automations.rs` (an automation's write undone by the device runs what
   watches the field it restores);
   `the_cores_own_write_echoed_runs_nothing` (the core's own update merged
   back as local changes nothing, runs nothing, and keeps what was
@@ -3390,16 +3390,16 @@ by their installation's alias.
   `src/lib.rs` (a block's field and a member's value of another type read
   as false for a tick and nothing otherwise, the run over the list going
   on); `a_malformed_entry_does_not_fail_a_run_over_its_list` in
-  `src/crdt.rs` (a tick holding text in one entry, read inside the write
+  `crates/planrs-crdt/src/tests/automations.rs` (a tick holding text in one entry, read inside the write
   and on a schedule); arbitrary JSON in members' fields in
   `tests/robustness.rs` (typed values and arbitrary JSON in members'
   fields and in the pages pointing members name);
   `a_block_inside_a_checklist_that_is_no_entry_is_no_member` in
-  `src/crdt.rs` (the entries a list held before carry each block's type,
+  `crates/planrs-crdt/src/tests/automations.rs` (the entries a list held before carry each block's type,
   adding or removing a block that is no entry fires nothing, and an entry's
   place counts entries only); `an_entry_whose_id_has_spaces_is_read_by_that_id`
-  in `src/crdt.rs`; `a_mention_in_a_root_label_is_found` and
-  `mentions_are_read_only_from_the_body_and_the_labels` in `src/crdt.rs`
+  in `crates/planrs-crdt/src/tests/automations.rs`; `a_mention_in_a_root_label_is_found` and
+  `mentions_are_read_only_from_the_body_and_the_labels` in `crates/planrs-crdt/src/tests/automations.rs`
   beside `plain_text_breaks_lines_between_blocks_and_at_br` and
   `mentions_are_member_ids_never_labels` in
   `crates/planrs-richtext/tests/read.rs` (a label read from the tree breaks
@@ -3410,9 +3410,9 @@ by their installation's alias.
   `web/src/lib/app/automations/automationRunner.test.ts`.
 - `FR-AUTO-092` (DR-0067) — `a_list_above_the_cap_fails_without_comparing_members`
   in `src/lib.rs` (`fired_in` with more than 1,000 members now or before
-  fails with the run's reason) and in `src/crdt.rs` (through
+  fails with the run's reason) and in `crates/planrs-crdt/src/tests/automations.rs` (through
   `run_automations_for`, with an added and a removed trigger).
-- `FR-AUTO-090` (DR-0066) — in `src/crdt.rs`:
+- `FR-AUTO-090` (DR-0066) — in `crates/planrs-crdt/src/tests/automations.rs`:
   `a_list_whose_checklist_became_a_view_fails_on_a_change_and_on_a_schedule`
   (the checklist turned back into a view of the same id fails the run with
   why, its entries still inside it on a change and none on a schedule,
@@ -3444,25 +3444,25 @@ by their installation's alias.
   templates, raw strings, and comments (DR-0070), are among the tokens
   and the sound expressions, every expression is also scanned for its
   chips, and
-  `random_arguments_never_panic_and_end` in `src/dsl/service/lists.rs`
+  `random_arguments_never_panic_and_end` in `src/dsl/lists.rs`
   runs each with seeded extreme, mixed, missing, and wrong arguments and
   lambdas (a 999-item list sorted, by a key, and without repeats among
   them), each ending within two seconds without a panic.
   `a_panic_is_contained_as_an_error` in the crate;
   the server reads and runs automations through `contained`
-  (`src/ports/repository.rs`, `run_automation` in `src/crdt.rs`).
+  (`src/services/planning.rs`, `run_automation` in `crates/planrs-crdt/src/automations.rs`).
 - `NFR-AUTO-001` —
   `the_automation_tick_comes_from_the_environment_or_the_default` in
   `src/main.rs`; `a_panicking_run_leaves_the_others_of_the_tick` (recorded
   as failed, the others still run) and `a_stopped_scheduler_ends` in
   `src/controller/automations_tests.rs`.
 - `FR-AUTO-223`–`FR-AUTO-228` (DR-0060 stage 3) — Stage A Rust evidence:
-  - `FR-AUTO-223`: `native_table_automations_resolve_run_in_write_and_on_schedule` in `src/crdt.rs`; `a_tables_values_resolve_natively_and_legacy_tables_field_is_tolerated` and `a_copy_names_the_copy_and_its_rows` in `crates/planrs-automation/src/lib.rs` (plus updated `FR-AUTO-042` schedule refusal message).
-  - `FR-AUTO-224`: `table_row_cells_read_write_clear_append_typed_and_validate_table_membership` and `table_row_with_entry_named_columns_triggers_and_reads_untouched` in `src/crdt.rs`; `table_cell_value_wrapping_clearing_and_list_appending` in `crates/planrs-automation/src/lib.rs`.
-  - `FR-AUTO-225`: `table_added_removed_and_row_labels_never_leak_column_uuids` in `src/crdt.rs`; PoC `8`, `8-all`, and `R11-allowed` in `the_worked_examples_come_to_what_the_design_says` and `R8` in `the_proof_of_concepts_refusals_are_refused` in `crates/planrs-automation/src/lib.rs`.
-  - `FR-AUTO-226`: `table_column_changed_trigger_fires_only_for_its_column` in `src/crdt.rs`; `header_dot_completion_offers_columns_and_column_changed` in `src/expression.rs`.
-  - `FR-AUTO-227`: `column_projection_rewrites_evaluates_all_aggregations_and_maps_spans` in `crates/planrs-automation/src/dsl/service/check.rs` (also covering `FR-AUTO-074` `__column` operation charging); `hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_growth` in `src/crdt.rs`.
-  - `FR-AUTO-228`: `column_projections_watch_entries_and_projected_fields` in `crates/planrs-automation/src/dsl/service/reads.rs`; `formula_watching_column_projections_and_aggregations` in `crates/planrs-automation/src/lib.rs`; `expression_dot_completion_offers_table_columns_and_type_matched_aggregations` in `src/expression.rs`.
+  - `FR-AUTO-223`: `native_table_automations_resolve_run_in_write_and_on_schedule` in `crates/planrs-crdt/src/tests/automations.rs`; `a_tables_values_resolve_natively_and_legacy_tables_field_is_tolerated` and `a_copy_names_the_copy_and_its_rows` in `crates/planrs-automation/src/lib.rs` (plus updated `FR-AUTO-042` schedule refusal message).
+  - `FR-AUTO-224`: `table_row_cells_read_write_clear_append_typed_and_validate_table_membership` and `table_row_with_entry_named_columns_triggers_and_reads_untouched` in `crates/planrs-crdt/src/tests/automations.rs`; `table_cell_value_wrapping_clearing_and_list_appending` in `crates/planrs-automation/src/lib.rs`.
+  - `FR-AUTO-225`: `table_added_removed_and_row_labels_never_leak_column_uuids` in `crates/planrs-crdt/src/tests/automations.rs`; PoC `8`, `8-all`, and `R11-allowed` in `the_worked_examples_come_to_what_the_design_says` and `R8` in `the_proof_of_concepts_refusals_are_refused` in `crates/planrs-automation/src/lib.rs`.
+  - `FR-AUTO-226`: `table_column_changed_trigger_fires_only_for_its_column` in `crates/planrs-crdt/src/tests/automations.rs`; `header_dot_completion_offers_columns_and_column_changed` in `crates/planrs-wasm/src/expression/tests.rs`.
+  - `FR-AUTO-227`: `column_projection_rewrites_evaluates_all_aggregations_and_maps_spans` in `crates/planrs-automation/src/dsl/check.rs` (also covering `FR-AUTO-074` `__column` operation charging); `hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_growth` in `crates/planrs-crdt/src/tests/tables.rs`.
+  - `FR-AUTO-228`: `column_projections_watch_entries_and_projected_fields` in `crates/planrs-automation/src/dsl/reads.rs`; `formula_watching_column_projections_and_aggregations` in `crates/planrs-automation/src/lib.rs`; `expression_dot_completion_offers_table_columns_and_type_matched_aggregations` in `crates/planrs-wasm/src/expression/tests.rs`.
   - Stage B web evidence:
     - `web/src/lib/models/automations/automations.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`): `maps v_col_ fields and table cells to display names, never column UUIDs`.
     - `web/src/lib/app/automations/automationValues.svelte.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`, `FR-AUTO-228`, `FR-TABLE-106`): `offers a row whole above its cells, and what lies inside a cell`, `offers a 0-row table with columns whole and exposes its columns to ExpressionValues`, `ignores legacy block.table when inside holds no column blocks`.
@@ -3523,7 +3523,7 @@ by their installation's alias.
   holds to too. In `planrs-richtext`, `expression::from_pm_json` reads
   the field's JSON as text, bounded (`PmError`), and the canonical form
   makes a `code` of a character's escape the character. The browser
-  reaches them through `src/expression.rs` and `mod wasm`'s
+  reaches them through `crates/planrs-wasm/src/expression.rs` (`web/src/lib/api/wasmExpressions.ts`):
   `expressionFromPm`, `expressionToPm`, `checkExpressionDocument`,
   `completeExpressionDocument`, and `importExpression`; nothing in the
   app calls them until E3. Shape 1's text is still checked and run as
@@ -3559,7 +3559,7 @@ by their installation's alias.
   to a caller who may not read the document. `PLANRS_AUTOMATION_TICK_SECS`
   takes 1 to 86,400.
 - A run compiles each expression through `dsl::to_run`
-  (`src/dsl/service/check.rs`): every `sum` the checker types as a duration
+  (`src/dsl/check.rs`): every `sum` the checker types as a duration
   or a number is given a last, hidden argument naming that type's zero
   (`"duration"`, `"number"`), which `sum` gives for an empty list
   (`FR-AUTO-102`); at run time an empty list does not say what it would
@@ -3567,7 +3567,7 @@ by their installation's alias.
   written.
 - Rhai's array package has an `append(list, other)` that adds the other's
   items to the list in place. The engine registers its own `append`
-  (`src/dsl/service/lists.rs`) for a list or nothing followed by one to
+  (`src/dsl/lists.rs`) for a list or nothing followed by one to
   four values of any type, and for exactly two lists, which Rhai finds
   before the package's, so a script never reaches the in-place one by that
   name (`FR-AUTO-139`; `lists_are_appended_and_joined`), and a list given
@@ -3604,7 +3604,7 @@ by their installation's alias.
   `()` for missing cells.
 
 - Values in place (DR-0070), until package 2 derives an automation's
-  values from its chips: `scan` (`src/dsl/service/scan.rs`) finds the
+  values from its chips: `scan` (`src/dsl/scan.rs`) finds the
   chips (`value_chip`, `column_chip`, the grammar of DR-0070) and the calls
   of `old` in an expression's code; the checker types a chip from the env
   its caller hands it, as it types a variable, and tells one the env lacks

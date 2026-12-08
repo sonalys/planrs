@@ -9,14 +9,14 @@ to 50 MiB, the document that holds each blob's metadata, who may read a blob
 (the documents that reference it), how identical bytes are stored once, and
 how blobs and bytes nobody refers to are removed.
 
-Implemented by: `src/controller/blobs.rs` (endpoints, headers, retention),
+Implemented by: `src/controller/blobs.rs` (`src/controller/blobs/headers.rs`: endpoints, headers, retention),
 `src/controller/router.rs` (routes), `src/controller/access.rs` (loading a
-blob's referrers for access checks), `src/controller/documents.rs` (reserved
+blob's referrers for access checks), `src/services/documents.rs` (reserved
 content type), `crates/planrs-auth/src/lib.rs` (the `referrer` relation and
 read-only blob documents), `src/ports/blob_store.rs` (storage port),
 `src/adapters/filesystem_blobs.rs` (filesystem storage),
-`src/ports/repository.rs`, `src/adapters/postgres.rs`, and
-`src/adapters/memory.rs` (referrers, blob paths, unreferenced blobs),
+`src/ports/repository.rs` (`src/ports/repository/documents.rs`), `src/adapters/postgres.rs` (`src/adapters/postgres/documents.rs`), and
+`src/adapters/memory.rs` (`src/adapters/memory/documents.rs`: referrers, blob paths, unreferenced blobs),
 `src/telemetry.rs` (blob names kept out of traces), and `src/main.rs`
 (configuration, maintenance).
 
@@ -258,7 +258,7 @@ access rule are built this way is recorded in DR-0042.
   read, and sweep files in a temporary directory.
 - `FR-BLOB-007`, `FR-BLOB-015`, `FR-BLOB-016`, `FR-BLOB-030`, `FR-BLOB-031`
   (storage) —
-  `tests/postgres_repository.rs` when `PLANRS_TEST_DATABASE_URL` is set.
+  `tests/postgres_repository.rs` (`tests/postgres_repository/blobs_trash.rs`) when `PLANRS_TEST_DATABASE_URL` is set.
 - `FR-BLOB-040` — `src/main.rs` unit test for the directory setting.
 - `NFR-BLOB-002` — `src/telemetry.rs` unit test redacts the `name` query
   parameter.

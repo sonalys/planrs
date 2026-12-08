@@ -104,17 +104,19 @@ changing Rust code:
 bun run build:wasm
 ```
 
-It runs `../scripts/session-build.sh wasm`: `cargo build --target
-wasm32-unknown-unknown --release` and `wasm-bindgen --target web --typescript`
-on the Cargo target directory Cargo reports, under a lock shared by every
-worktree on the machine. The service worker precaches the
+It runs `../scripts/session-build.sh wasm`: `cargo build -p planrs-wasm --target
+wasm32-unknown-unknown --lib --profile wasm-release` and `wasm-bindgen --target
+web --typescript --out-name planrs` on the Cargo target directory Cargo reports,
+reusing the shared content-addressed WASM cache across worktrees when inputs
+match. The service worker precaches the
 binary for offline use. The installed `wasm-bindgen` must match the crate
 version in `Cargo.lock` (currently 0.2.130).
 
 The tests do this themselves: the Vitest global setup
 (`src/test/global-setup.ts`) runs `bun run build:wasm --if-stale`, which
-builds the package only when `src/wasm/planrs_bg.wasm` is missing or older
-than a Rust source or manifest, and returns at once otherwise. `bun run
+restores or builds the generated `planrs_bg.wasm` bundle in `src/wasm` only
+when it is missing or older than a WASM crate source or manifest, and returns
+at once otherwise. `bun run
 test`, `test:watch`, and `test:browser` also run `bun install` first when
 `node_modules` is missing.
 

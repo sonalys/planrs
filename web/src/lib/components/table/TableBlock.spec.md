@@ -1060,7 +1060,7 @@ page history step (`FR-TABLE-105`).
   reachability intact, and the `@supports not (content-visibility: auto)`
   fallback defines `contain: layout style`.
 - `FR-TABLE-100`–`FR-TABLE-109` (DR-0060 stage 3) — Stage A core CRDT tests in
-  `src/crdt.rs` (`table_column_blocks_declare_name_and_column_type_and_merge_concurrent_edits`,
+  `crates/planrs-crdt/src/tests/tables.rs` (`table_column_blocks_declare_name_and_column_type_and_merge_concurrent_edits`,
   `table_row_blocks_keep_cells_solely_in_fields`,
   `retyping_a_row_block_drops_all_existing_fields`,
   `removing_a_column_block_cleans_sibling_row_cells_and_mentions_atomically`,
