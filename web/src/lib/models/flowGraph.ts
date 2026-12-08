@@ -12,7 +12,7 @@
  *   unrelated edges.
  */
 import type { PluginCatalog } from '@/lib/api/plugins'
-import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
+import type { ExpressionValues } from './expressionValues'
 import {
   type AutomationProblem,
   type DslType,

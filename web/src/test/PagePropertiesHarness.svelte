@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
-  import PageProperties from '@/lib/components/page/PageProperties.svelte'
+  import PageProperties from '@/lib/components/properties/PageProperties.svelte'
   import { parsePropertyValue, type PropertyType } from '@/lib/models/properties'
 
   /*

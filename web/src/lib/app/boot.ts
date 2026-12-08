@@ -74,7 +74,7 @@ import {
   publishActiveTextAwareness,
   refreshCollabSelection,
   syncFlowSectionFocus,
-} from './presence.svelte'
+} from './presence'
 import {
   stopReferenceResolvers,
   stopReferenceValueSubscriptions,

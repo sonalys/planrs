@@ -40,7 +40,7 @@ import {
 } from './pageDocument.svelte'
 import { pagePropertiesState, pagePropertyKey } from './pageProperties.svelte'
 import { isFocusKeyAllowed } from './pageSections.svelte'
-import { restoreFocusKey } from './presence.svelte'
+import { restoreFocusKey } from './presence'
 import { openSettings, settingsState } from './settings.svelte'
 import { sessionState } from './session.svelte'
 import { tableCellsState } from './tableCells.svelte'

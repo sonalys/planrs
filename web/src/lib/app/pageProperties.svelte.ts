@@ -23,7 +23,7 @@ import {
   trimPropertyName,
   type WasmCrdtDocument,
 } from '@/lib/api/wasm'
-import { createDraft, sameRecord } from '@/lib/forms/draft.svelte'
+import { createDraft, sameRecord } from '@/lib/components/forms/draft.svelte'
 import { type DocumentId, tryDocumentId, tryUserId } from '@/lib/models/ids'
 import { linkText, parseLinkValue } from '@/lib/models/link'
 import {
@@ -53,7 +53,7 @@ import {
   linkPreviewKey,
   newLinkHref,
   storeLinkPreview,
-} from './linkPreviews.svelte'
+} from './linkPreviews'
 import { requestConfirm } from './dialogs.svelte'
 import {
   documentsState,

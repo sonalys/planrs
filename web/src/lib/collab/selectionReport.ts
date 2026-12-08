@@ -8,7 +8,7 @@ import {
   MAX_SELECTION_TEXT,
 } from './awareness'
 import { tryDocumentId, tryUserId } from '@/lib/models/ids'
-import { isBlockCaret } from '@/lib/navigation/blockCaret'
+import { isBlockCaret } from '@/lib/editor/blockCaret'
 import {
   OPAQUE_ATOM_SELECTOR,
   opaqueAtomElements,

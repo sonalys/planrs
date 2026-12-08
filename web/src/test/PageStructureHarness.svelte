@@ -24,7 +24,7 @@
     ViewBlockConfig,
   } from '@/lib/models/types'
   import type { ViewTarget } from '@/lib/app/viewSource.svelte'
-  import { imageWithLayout } from '@/lib/app/imageBlocks.svelte'
+  import { imageWithLayout } from '@/lib/app/imageBlocks'
   import PageSectionsHarness from './PageSectionsHarness.svelte'
   import { labelItems } from './checklistLabels'
 

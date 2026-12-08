@@ -8,7 +8,7 @@ import {
 } from '@/lib/api/wasm'
 import type { RelationMutation } from '@/lib/api/workspaceQueue'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
-import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
+import type { ExpressionValues } from './expressionValues'
 import {
   type AutomationHandle,
   type PageVariable,

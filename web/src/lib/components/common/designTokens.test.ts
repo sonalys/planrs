@@ -20,14 +20,14 @@ const styleFiles = readdirSync(resolve('src/styles'))
   }))
 const indexHtml = readFileSync(resolve('index.html'), 'utf8')
 const fieldDropdown = readFileSync(
-  resolve('src/lib/forms/FieldDropdown.svelte'),
+  resolve('src/lib/components/forms/FieldDropdown.svelte'),
   'utf8',
 )
 const pluginFiles = [
-  'src/lib/components/plugins/PluginsTab.svelte',
-  'src/lib/components/plugins/PluginSettingsFields.svelte',
-  'src/lib/components/plugins/PluginLogPanel.svelte',
-  'src/lib/components/plugins/PluginConfigDialog.svelte',
+  'src/lib/components/app/plugins/PluginsTab.svelte',
+  'src/lib/components/app/plugins/PluginSettingsFields.svelte',
+  'src/lib/components/app/plugins/PluginLogPanel.svelte',
+  'src/lib/components/app/plugins/PluginConfigDialog.svelte',
 ].map((path) => ({ path, source: readFileSync(resolve(path), 'utf8') }))
 
 function expandHex(raw: string): string {

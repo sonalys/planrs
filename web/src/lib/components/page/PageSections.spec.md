@@ -18,7 +18,7 @@ overlay in `web/src/lib/drag/dragPreview.ts`, the page root in
 `RichTextEditor.svelte`, and `web/src/lib/editor/virtualSections.ts`. The
 contents panel is `PageToc.svelte`, which reads the page headings through
 `web/src/lib/navigation/pageHeadings.ts`; `restoreFocusKey` in
-`web/src/lib/app/presence.svelte.ts` scrolls to the heading an entry names;
+`web/src/lib/app/presence.ts` scrolls to the heading an entry names;
 `noteContentsState` in `web/src/lib/app/layout.svelte.ts` closes the sidebar
 drawer when the contents opens, and `.main:has(.page-toc.open)` in
 `web/src/app.css` holds the page still under the open drawer on a narrow
@@ -33,7 +33,7 @@ in `web/src/lib/models/blockFields.ts`, and stored rich text through
 
 Related specs: [`touchDrag.spec.md`](../../drag/touchDrag.spec.md) (`FR-DRAG`)
 for the shared touch path, [`TableBlock.spec.md`](../table/TableBlock.spec.md)
-(`FR-TABLE`) for row drags, [`ChecklistBlock.spec.md`](ChecklistBlock.spec.md)
+(`FR-TABLE`) for row drags, [`ChecklistBlock.spec.md`](../checklist/ChecklistBlock.spec.md)
 (`FR-CHECK`) for checklist editing and cross-section selection, and
 [`RichTextEditor.spec.md`](../editor/RichTextEditor.spec.md) (`FR-EDITOR`) for
 the editor-side section nodes. Design: DR-0013; DR-0025 for copy, cut, and
@@ -41,7 +41,7 @@ paste, with DR-0027 for a paste without a paste event; DR-0026 for how an
 action that changes text and blocks is recorded; DR-0037 for views, which name
 one block of another page and are resolved live by
 `web/src/lib/app/viewSources.svelte.ts` and `viewSource.svelte.ts`, with the
-source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view/`;
+source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/app/view/` (with `web/src/lib/app/viewPreviews.ts` and `web/src/lib/components/page/ViewTextContent.svelte`);
 DR-0067 for how a block is read whatever its fields hold, and what one block
 that cannot be drawn costs.
 
@@ -769,7 +769,7 @@ block's text and labels as `FR-SECTION-124` says.
   `toc:<block>:<index>` focus of its heading, the second heading of a block
   included, without focusing the page editor; `PageToc.browser.test.ts`
   finds the editor's heading again from that key (`pageHeadingForFocusKey`
-  in `pageHeadings.ts`, which `restoreFocusKey` in `presence.svelte.ts`
+  in `pageHeadings.ts`, which `restoreFocusKey` in `presence.ts`
   scrolls to). Running app: choosing the last entry of "Feature tour"
   scrolls its heading into view with the caret left unchanged.
 - `FR-SECTION-100` — `PageToc.test.ts` leaves out a properties-panel heading,
@@ -1201,7 +1201,7 @@ block's text and labels as `FR-SECTION-124` says.
   no awareness selection is reported for it, and that typed text is not
   inserted and no selection stays behind when focus leaves
   (`showBlockCaret`, `hideBlockCaret`, `refuseBlockCaretInput` in
-  `web/src/lib/navigation/blockCaret.ts`; `isBlockCaret` keeps the caret out
+  `web/src/lib/editor/blockCaret.ts`; `isBlockCaret` keeps the caret out
   of `isTextEntryTarget`, `takesTextPaste`, the page editor's
   `ownsDOMPosition`, `buildSelectionReport`, and the reconnect focus
   restore). The caret's browser-drawn height was checked in headless

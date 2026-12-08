@@ -109,7 +109,7 @@ key to the containing `[data-page-section]` for the URL.
 
 A canvas selection's key is `canvas:<block>|<object>,<object>…`
 (`canvasFocusKey.ts`): `PageCanvas.svelte` sets it as the selection changes,
-the focus handlers in `presence.svelte.ts` keep it while the canvas has the
+the focus handlers in `presence.ts` keep it while the canvas has the
 focus, and `restoreFocusKey` asks the canvas to reveal and select the objects
 it still lists (`FR-CANVAS-193`, `FR-CANVAS-194`).
 

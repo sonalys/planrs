@@ -1,6 +1,6 @@
 import { errorText } from '@/lib/api/wasm'
 import type { RelationMutation } from '@/lib/api/workspaceQueue'
-import { createDraft, sameRecord } from '@/lib/forms/draft.svelte'
+import { createDraft, sameRecord } from '@/lib/components/forms/draft.svelte'
 import {
   findFolderByFilterKey,
   folderShareChain,

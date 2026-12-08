@@ -1,5 +1,5 @@
 <script lang="ts">
-  import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
+  import PropertyValueEditor from '@/lib/components/properties/PropertyValueEditor.svelte'
 
   let values = $state([
     { type: 'date', value: '2026-11-26' },

@@ -1,5 +1,5 @@
 import { updateFolder } from '@/lib/collab/indexDocument'
-import { createDraft } from '@/lib/forms/draft.svelte'
+import { createDraft } from '@/lib/components/forms/draft.svelte'
 import { findFolderById } from '@/lib/models/folders'
 import type { DocumentId } from '@/lib/models/ids'
 import { pageNameWithIcon } from '@/lib/models/pageModel'

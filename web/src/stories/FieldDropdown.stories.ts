@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/svelte-vite'
 import { expect, fn, userEvent, within } from 'storybook/test'
-import FieldDropdown from '@/lib/forms/FieldDropdown.svelte'
+import FieldDropdown from '@/lib/components/forms/FieldDropdown.svelte'
 
 const meta = {
   title: 'Menus/Field dropdown',

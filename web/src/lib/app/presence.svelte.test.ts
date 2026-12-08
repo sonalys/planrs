@@ -17,7 +17,7 @@ import {
   publishFlowView,
   resetFlowAwarenessTimers,
   restoreFocusKey,
-} from './presence.svelte'
+} from './presence'
 import { routingState } from './routing.svelte'
 
 /*

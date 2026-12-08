@@ -55,7 +55,7 @@ import {
   newLinkHref,
   shareLinkImagesWith,
   storeLinkPreview,
-} from './linkPreviews.svelte'
+} from './linkPreviews'
 import { noticesState, showError } from './notices.svelte'
 import { handlePageHistoryShortcut } from './pageHistory'
 import { pagePropertiesState } from './pageProperties.svelte'

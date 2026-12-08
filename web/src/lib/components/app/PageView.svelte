@@ -1,7 +1,7 @@
 <script lang="ts">
   import PageBody from './PageBody.svelte'
   import PageMeta from '@/lib/components/page/PageMeta.svelte'
-  import PageProperties from '@/lib/components/page/PageProperties.svelte'
+  import PageProperties from '@/lib/components/properties/PageProperties.svelte'
   import PageTitle from '@/lib/components/page/PageTitle.svelte'
   import PageToc from '@/lib/components/page/PageToc.svelte'
   import type { DocumentId } from '@/lib/models/ids'
@@ -25,7 +25,7 @@
   import {
     linkPreviewKey,
     linkPreviewPending,
-  } from '@/lib/app/linkPreviews.svelte'
+  } from '@/lib/app/linkPreviews'
   import { membersState } from '@/lib/app/members.svelte'
   import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
   import {

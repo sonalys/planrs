@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { DocumentId } from '@/lib/models/ids'
 import type { ImageBlockConfig } from '@/lib/models/types'
-import { imageWithLayout } from './imageBlocks.svelte'
+import { imageWithLayout } from './imageBlocks'
 
 const image: ImageBlockConfig = {
   blob: '0194f3a2-7c1e-7b3a-9d2e-5f6a7b8c9d0e' as DocumentId,

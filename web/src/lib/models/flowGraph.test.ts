@@ -5,7 +5,7 @@
 // pure reachability-based multi-trigger scope gating, and diagnostic mapping.
 import { describe, expect, it } from 'vitest'
 import type { PluginCatalog } from '@/lib/api/plugins'
-import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
+import type { ExpressionValues } from './expressionValues'
 import {
   type AutomationProblem,
   type PageVariable,

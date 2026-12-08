@@ -1,7 +1,7 @@
 <script lang="ts">
   import { arrangeMoveOffset, arrangeSelectionOffset } from '@/lib/drag/arrange'
   import { isTextEntryTarget } from '@/lib/navigation/focusNavigation'
-  import { handleTextSelectAll } from '@/lib/navigation/selectAll'
+  import { handleTextSelectAll } from '@/lib/editor/selectAll'
   import {
     arrangeShortcutsBlocked,
     arrangeState,

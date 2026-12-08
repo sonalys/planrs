@@ -33,7 +33,7 @@ never its kind. The readers did not follow:
 
 The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
 (`FR-COLLAB-038`, `FR-COLLAB-040`–`FR-COLLAB-042`, `NFR-RELIABILITY-030`),
-[`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md)
+[`ChecklistBlock.spec.md`](../../web/src/lib/components/checklist/ChecklistBlock.spec.md)
 (`FR-CHECK-073`–`FR-CHECK-078`),
 [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md)
 (`FR-SECTION-118`–`FR-SECTION-121`), and

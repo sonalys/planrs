@@ -11,7 +11,7 @@
  * byte-for-byte identical to `planrs_richtext::expression::write`.
  */
 import type { PluginCatalog } from '@/lib/api/plugins'
-import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
+import type { ExpressionValues } from './expressionValues'
 import { type ScheduleBlock, scheduleTrigger } from './automations'
 import {
   type CallNode,

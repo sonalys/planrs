@@ -16,7 +16,7 @@ const made = vi.hoisted(() => ({
 vi.mock('./canvas.svelte', () => ({
   createCanvasBlockObject: vi.fn(async () => 'object'),
 }))
-vi.mock('./canvasMediaObjects.svelte', () => ({
+vi.mock('./canvasMediaObjects', () => ({
   insertCanvasImages: vi.fn(async () => undefined),
   insertCanvasLink: vi.fn(async () => undefined),
   pickCanvasImages: vi.fn(),
@@ -29,10 +29,10 @@ vi.mock('./canvasViewObjects.svelte', () => ({
 }))
 
 const { insertCanvasBlock, pasteCanvasImages, pasteCanvasLink } = await import(
-  './canvasBlocks.svelte'
+  './canvasBlocks'
 )
 const { createCanvasBlockObject } = await import('./canvas.svelte')
-const media = await import('./canvasMediaObjects.svelte')
+const media = await import('./canvasMediaObjects')
 
 const at = { x: 400, y: 300 }
 

@@ -14,7 +14,7 @@ import {
 } from '@/lib/models/automations'
 import type { DocumentId } from '@/lib/models/ids'
 import { canReadReference } from './access.svelte'
-import { pageExpressionValues } from './automationValues.svelte'
+import { pageExpressionValues } from './automationValues'
 import { pageDocumentState } from './pageDocument.svelte'
 
 /**

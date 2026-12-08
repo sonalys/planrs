@@ -29,7 +29,7 @@ import {
   readOtherPages,
   resolvedForRun,
 } from './automationHandles'
-import { entryMember, listMembers } from './automationValues.svelte'
+import { entryMember, listMembers } from './automationValues'
 import { showError, showNotice } from './notices.svelte'
 import {
   pageDocumentState,

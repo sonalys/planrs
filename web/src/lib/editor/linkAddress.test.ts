@@ -3,7 +3,7 @@ import Collaboration from '@tiptap/extension-collaboration'
 import { render, screen, waitFor } from '@testing-library/svelte'
 import { afterEach, describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
-import ViewTextContent from '@/lib/components/view/ViewTextContent.svelte'
+import ViewTextContent from '@/lib/components/page/ViewTextContent.svelte'
 import { editorSchemaExtensions } from './editorSchema'
 
 /*

@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { lazyShareDialog } from './lazyRoutes.svelte'
-  import AppContextMenu from '@/lib/components/common/AppContextMenu.svelte'
+  import { lazyShareDialog } from './lazyRoutes'
+  import AppContextMenu from './AppContextMenu.svelte'
   import ConfirmDialog from '@/lib/components/common/ConfirmDialog.svelte'
   import EmojiPickerHost from '@/lib/components/common/EmojiPickerHost.svelte'
   import SelectionToolbar from '@/lib/components/editor/SelectionToolbar.svelte'
   import { roleSubject } from '@/lib/models/ids'
-  import { contextMenuTitle } from '@/lib/navigation/contextTarget'
+  import { contextMenuTitle } from '@/lib/models/contextTarget'
   import {
     canCreateFolderKey,
     canCreateInPageFolder,

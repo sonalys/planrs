@@ -9,11 +9,11 @@ table cells, including how a boolean value is chosen, stored, displayed, and
 edited, and how a list or a dictionary value is edited.
 
 Implemented by: `web/src/lib/models/properties.ts`,
-`web/src/lib/components/page/PageProperties.svelte`,
+`web/src/lib/components/properties/PageProperties.svelte`,
 `PropertyValueEditor.svelte`, `ListValueEditor.svelte`,
 `DictValueEditor.svelte`, `web/src/lib/models/compoundValues.ts`,
 `PropertyValueDisplay.svelte`, `ReferenceValuePicker.svelte`,
-`ReferencePicker.svelte`, `web/src/lib/forms/ColorPicker.svelte`,
+`ReferencePicker.svelte`, `web/src/lib/components/forms/ColorPicker.svelte`,
 `ColorField.svelte`, `web/src/lib/models/colorSpace.ts`, the arrow-key
 stops of the table in `web/src/lib/navigation/pageHeaderFocus.ts` and
 `moveFromPageHeader` in `pageSectionFocus.ts`, the
@@ -22,12 +22,12 @@ stops of the table in `web/src/lib/navigation/pageHeaderFocus.ts` and
 `web/src/lib/table/tableCells.ts`, and the table
 cell components `PageTableCell.svelte` and `PageViewTableCell.svelte` in
 `web/src/lib/components/app/`. Link values: `web/src/lib/models/link.ts`,
-`web/src/lib/components/page/LinkPreviewCard.svelte`, and
-`web/src/lib/app/linkPreviews.svelte.ts`.
+`web/src/lib/components/media/LinkPreviewCard.svelte`, and
+`web/src/lib/app/linkPreviews.ts`.
 
 Related specs: [product.spec.md](../../../../docs/specs/product.spec.md)
 (`FR-DOC`), [TableBlock.spec.md](../components/table/TableBlock.spec.md)
-(`FR-TABLE`), [LinkBlock.spec.md](../components/page/LinkBlock.spec.md)
+(`FR-TABLE`), [LinkBlock.spec.md](../components/media/LinkBlock.spec.md)
 (`FR-LINK`), [link_previews.spec.md](../../../../src/controller/link_previews.spec.md)
 (`FR-UNFURL`), [DR-0002](../../../../docs/design/0002-crdt-document-model.md)
 for how typed properties persist in the CRDT document model, and

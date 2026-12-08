@@ -44,7 +44,7 @@
   import { isRichTextEmpty } from '@/lib/editor/richText'
   import { shownImage } from '@/lib/editor/shownImages'
   import type { FlowSectionInput, SerializedFlowSection } from '@/lib/editor/virtualSections'
-  import type { Draft } from '@/lib/forms/draft.svelte'
+  import type { Draft } from '@/lib/components/forms/draft.svelte'
   import type { ChecklistItemState } from '@/lib/models/checklist'
   import type { ColumnId, SectionId, TableRowKey } from '@/lib/models/ids'
   import type { PageReference } from '@/lib/models/references'
@@ -54,8 +54,8 @@
     isBlockCaret,
     refuseBlockCaretInput,
     showBlockCaret,
-  } from '@/lib/navigation/blockCaret'
-  import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
+  } from '@/lib/editor/blockCaret'
+  import { caretRangeAtPoint } from '@/lib/editor/caretColumn'
   import { focusSectionTarget } from '@/lib/navigation/focusNavigation'
   import {
     lineEndOnItsLine,
@@ -65,7 +65,7 @@
     selectionStops,
     stepSelectionPoint,
     type SelectionPoint,
-  } from '@/lib/navigation/selectionStops'
+  } from '@/lib/editor/selectionStops'
   import type { SectionCommand, SectionCommandId } from '@/lib/models/sectionCommands'
   import { EMPTY_TABLE_CONFIG } from '@/lib/models/tableView'
   import type {
@@ -77,7 +77,7 @@
   import type {
     LinkBlockEditor,
     LinkBlockEditorSource,
-  } from '@/lib/app/linkBlocks.svelte'
+  } from '@/lib/app/linkBlocks'
   import type { ViewTarget } from '@/lib/app/viewSource.svelte'
   import {
     linkBlockAlign,
@@ -87,7 +87,7 @@
   import type {
     ImageBlockEditorSource,
     ImageLayout,
-  } from '@/lib/app/imageBlocks.svelte'
+  } from '@/lib/app/imageBlocks'
   import Icon from '@/lib/components/common/Icon.svelte'
   import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
   import type LinkedTableView from '@/lib/components/table/LinkedTableView.svelte'
@@ -96,17 +96,17 @@
   import {
     lazyLinkedTableView,
     lazyLocalTableView,
-  } from '@/lib/components/table/lazyTables.svelte'
-  import ViewTextContent from '@/lib/components/view/ViewTextContent.svelte'
+  } from '@/lib/components/table/lazyTables'
+  import ViewTextContent from './ViewTextContent.svelte'
   import {
     carriesFiles,
     draggedImageCount,
     transferImageFiles,
   } from '@/lib/editor/imageFiles'
   import BlockPlaceholder, { reportBlockError } from './BlockPlaceholder.svelte'
-  import ChecklistBlock from './ChecklistBlock.svelte'
-  import ImageBlock from './ImageBlock.svelte'
-  import LinkBlock from './LinkBlock.svelte'
+  import ChecklistBlock from '@/lib/components/checklist/ChecklistBlock.svelte'
+  import ImageBlock from '@/lib/components/media/ImageBlock.svelte'
+  import LinkBlock from '@/lib/components/media/LinkBlock.svelte'
 
   type PageSectionKey = string
 

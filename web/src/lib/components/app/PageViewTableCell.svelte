@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { CellContext } from '@tanstack/svelte-table'
   import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
-  import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
+  import PropertyValueDisplay from '@/lib/components/properties/PropertyValueDisplay.svelte'
   import ViewTableCell from '@/lib/components/table/ViewTableCell.svelte'
   import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
   import {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import ViewSourceEditorPanel from '@/lib/components/table/ViewSourceEditorPanel.svelte'
+  import ViewSourceEditorPanel from '@/lib/components/app/view/ViewSourceEditorPanel.svelte'
   import {
     canvasViewPickerState,
     canvasViewPickerUnpublished,

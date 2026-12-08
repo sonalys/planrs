@@ -5,11 +5,11 @@ import {
   type TableCellPosition,
   tableCellKey,
 } from '@/lib/table/tableCells'
-import { isBlockCaret } from './blockCaret'
+import { isBlockCaret } from '@/lib/editor/blockCaret'
 import {
   fieldOffsetForColumn,
   setContentEditableCaretAtColumn,
-} from './caretColumn'
+} from '@/lib/editor/caretColumn'
 
 /**
  * Move the caret into a focusable section target. When `columnX` is known the

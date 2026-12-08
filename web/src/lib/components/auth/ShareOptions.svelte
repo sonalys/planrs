@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Select from '@/lib/forms/Select.svelte'
+  import Select from '@/lib/components/forms/Select.svelte'
   import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
   import { isRoleSubject, roleSubject, tryUserId } from '@/lib/models/ids'
   import type { UserId } from '@/lib/models/ids'

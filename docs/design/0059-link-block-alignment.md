@@ -8,7 +8,7 @@ A link block's card is narrower than the page column (at most 40rem, 26rem
 when stacked with an image) and always sat at the left. Writers can already
 put an image block at the left, in the middle, or at the right of the column
 (DR-0049, `FR-IMAGE-046`) and asked for the same on link cards
-([`LinkBlock.spec.md`](../../web/src/lib/components/page/LinkBlock.spec.md),
+([`LinkBlock.spec.md`](../../web/src/lib/components/media/LinkBlock.spec.md),
 `FR-LINK-056`–`FR-LINK-060`). Every reader of the page should see the
 alignment its writer chose, offline too.
 

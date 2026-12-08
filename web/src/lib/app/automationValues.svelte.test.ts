@@ -8,7 +8,7 @@ import {
   pageBlock,
   pageExpressionValues,
   pageVariables,
-} from './automationValues.svelte'
+} from './automationValues'
 import { pageDocumentState } from './pageDocument.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
 import { pageSectionsState } from './pageSections.svelte'

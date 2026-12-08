@@ -11,7 +11,7 @@
  *   positions, and migrates any legacy `draft.ui.nodes` coordinates.
  */
 import type { PluginCatalog } from '@/lib/api/plugins'
-import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
+import type { ExpressionValues } from './expressionValues'
 import { handleType, scheduleFromTrigger } from './automations'
 import {
   type AggregateOp,

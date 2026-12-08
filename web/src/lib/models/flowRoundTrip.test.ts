@@ -29,7 +29,7 @@ import {
   setPluginCatalog,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
-import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
+import type { ExpressionValues } from './expressionValues'
 import {
   type AutomationHandle,
   type AutomationReport,

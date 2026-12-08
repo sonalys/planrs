@@ -44,7 +44,7 @@
     setAutomationEnabled,
     showAutomationList,
   } from '@/lib/app/automations.svelte'
-  import { pageVariables } from '@/lib/app/automationValues.svelte'
+  import { pageVariables } from '@/lib/app/automationValues'
   import { installPageLifecycle, startApp } from '@/lib/app/boot'
   import { unbindDeletedCanvasLinks } from '@/lib/app/canvas.svelte'
   import { focusChecklistDraft } from '@/lib/app/checklistEntries.svelte'
@@ -87,7 +87,7 @@
   import { newPage, pageCreateState } from '@/lib/app/pageCreate.svelte'
   import { displayUsername } from '@/lib/app/pageDocument.svelte'
   import { ensureMinimumPageSection } from '@/lib/app/pageSections.svelte'
-  import { paintRemoteSectionFocus } from '@/lib/app/presence.svelte'
+  import { paintRemoteSectionFocus } from '@/lib/app/presence'
   import { trackPagePropertyReferences } from '@/lib/app/references.svelte'
   import {
     openDocumentReference,
@@ -144,11 +144,11 @@
     lazySettingsPage,
     lazySetupScreen,
     lazyUserProfile,
-  } from '@/lib/components/app/lazyRoutes.svelte'
+  } from '@/lib/components/app/lazyRoutes'
   import PageView from '@/lib/components/app/PageView.svelte'
   import WindowEvents from '@/lib/components/app/WindowEvents.svelte'
   import SignInScreen from '@/lib/components/auth/SignInScreen.svelte'
-  import NoticeStack from '@/lib/components/common/NoticeStack.svelte'
+  import NoticeStack from '@/lib/components/app/NoticeStack.svelte'
   import {
     handleFolderDocumentKeydown,
   } from '@/lib/navigation/folderNavigation'

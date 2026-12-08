@@ -53,7 +53,7 @@ import { UpdateBatcher } from '@/lib/collab/updateBatcher'
 import type { DocumentId } from '@/lib/models/ids'
 import type { Snapshot } from '@/lib/models/types'
 import { memberDisplayName } from '@/lib/models/users'
-import { BLOCK_CARET_SELECTOR } from '@/lib/navigation/blockCaret'
+import { BLOCK_CARET_SELECTOR } from '@/lib/editor/blockCaret'
 import {
   cellFocusKeyFromTarget,
   focusKeyFromTarget,
@@ -94,7 +94,7 @@ import {
   presenceState,
   refreshCollabSelection,
   resetFlowAwarenessTimers,
-} from './presence.svelte'
+} from './presence'
 import {
   referencesState,
   stopReferenceResolvers,

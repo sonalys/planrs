@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte'
-  import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
-  import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
+  import PropertyValueDisplay from '@/lib/components/properties/PropertyValueDisplay.svelte'
+  import PropertyValueEditor from '@/lib/components/properties/PropertyValueEditor.svelte'
   import { propertyEntry } from '@/lib/models/properties'
   import {
     cellEditorMinWidth,

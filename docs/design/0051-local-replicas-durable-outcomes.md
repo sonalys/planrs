@@ -36,7 +36,7 @@ and the session ending (`FR-SESSION-011`): the device has to reach the same
 outcome later, without the member's help. The behavior is specified in
 [`product.spec.md`](../specs/product.spec.md) (`FR-COLLAB-018`,
 `FR-SYNC-035`–`FR-SYNC-039`) and
-[`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md)
+[`ChecklistBlock.spec.md`](../../web/src/lib/components/checklist/ChecklistBlock.spec.md)
 (`FR-CHECK-056`, `FR-CHECK-057`).
 
 ## Decision

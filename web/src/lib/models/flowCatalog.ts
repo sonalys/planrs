@@ -11,7 +11,7 @@ import type { PluginCatalog } from '@/lib/api/plugins'
 import type {
   ExpressionValue,
   ExpressionValues,
-} from '@/lib/components/automations/expressionValues'
+} from './expressionValues'
 import {
   type AutomationHandle,
   type AutomationProblem,

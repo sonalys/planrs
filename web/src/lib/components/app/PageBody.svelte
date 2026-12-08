@@ -62,9 +62,9 @@
     setLinkBlockAlign,
     setLinkBlockLayout,
     showLinkBlockAsLink,
-  } from '@/lib/app/linkBlocks.svelte'
-  import { linkPreviewPending } from '@/lib/app/linkPreviews.svelte'
-  import { setImageLayout } from '@/lib/app/imageBlocks.svelte'
+  } from '@/lib/app/linkBlocks'
+  import { linkPreviewPending } from '@/lib/app/linkPreviews'
+  import { setImageLayout } from '@/lib/app/imageBlocks'
   import { membersState } from '@/lib/app/members.svelte'
   import {
     collaborationFor,
