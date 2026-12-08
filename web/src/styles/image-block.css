@@ -1,0 +1,654 @@
+/* FR-IMAGE-010: natural size, scaled down to the page width, aspect kept.
+   The block is only as wide as the image is shown, so its highlight, focus
+   border, and the caret after it follow the image's box. */
+.image-section.page-block {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+}
+
+.image-block {
+  position: relative;
+  margin: 0;
+  padding: 4px 0;
+}
+
+/* FR-SECTION-050, FR-SECTION-089: the carets beside an image are as tall as
+   the image. */
+.image-section > :is(.block-end-caret, .block-start-caret) {
+  top: 4px;
+  bottom: 4px;
+}
+
+.image-block img {
+  display: block;
+  max-inline-size: 100%;
+  block-size: auto;
+  border-radius: 4px;
+}
+
+/* FR-IMAGE-012: until the image is shown, the block takes its box: the
+   natural size when known (set on the element), else a default box. The
+   loading states draw the skeleton surface; the others a dashed frame. */
+.image-block-placeholder {
+  display: block;
+  box-sizing: border-box;
+  inline-size: 320px;
+  max-inline-size: 100%;
+  aspect-ratio: 4 / 3;
+  border: 1px dashed var(--border-strong);
+  border-radius: 4px;
+}
+
+.image-block-placeholder.skeleton {
+  border-color: transparent;
+}
+
+/* What the box says, laid over it; presses go through to the box, which
+   takes focus and selection (FR-IMAGE-024), except on the Retry button. */
+.image-block-status {
+  position: absolute;
+  inset: 4px 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 6px;
+  padding: 8px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-md);
+  line-height: 1.35;
+  text-align: center;
+  pointer-events: none;
+}
+
+.image-block-redacted {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* FR-IMAGE-036: how much has arrived, as the platform draws it. */
+progress.image-block-progress {
+  inline-size: min(160px, 80%);
+  accent-color: var(--accent);
+}
+
+/* FR-IMAGE-040 */
+.image-block-retry {
+  min-block-size: 24px;
+  min-inline-size: 24px;
+  pointer-events: auto;
+}
+
+/* FR-IMAGE-038: a queued image's upload, in a corner of the image. */
+.image-block-badge {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-start: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--page);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: var(--text-sm);
+  pointer-events: none;
+}
+
+/* FR-IMAGE-041: Download, over the image's top-right corner. A solid
+   surface with a border in the text color inside a halo in the surface
+   color: the two are about 12:1 apart, so one of them stands out (3:1 or
+   more) from any image behind. Hidden by opacity, not removed, so keyboard
+   focus and assistive technology still reach it; it shows on hover and
+   focus, and stays clear of presses while hidden. */
+.image-block-download {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-end: 6px;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  border: 1px solid var(--text);
+  border-radius: 6px;
+  background: var(--page);
+  box-shadow: 0 0 0 1px var(--page);
+  color: var(--text);
+  opacity: 0;
+  pointer-events: none;
+  /* Above the selection tint (FR-IMAGE-042). */
+  z-index: 1;
+}
+
+.image-block:hover .image-block-download,
+.image-block:focus-within .image-block-download {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Without hover, it shows while the block is selected or focused. */
+@media (hover: none) {
+  .image-block[data-selected] .image-block-download {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.image-block-download:hover {
+  background: var(--bg);
+  color: var(--accent);
+}
+
+.image-block-download:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow:
+    0 0 0 1px var(--page),
+    0 0 0 6px var(--page);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .image-block-download {
+    transition:
+      opacity 120ms ease-out,
+      scale 120ms ease-out;
+  }
+
+  .image-block-download:active {
+    scale: 0.94;
+  }
+}
+
+@media (forced-colors: active) {
+  .image-block-download {
+    border-color: ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+
+  .image-block-download:focus-visible {
+    outline-color: Highlight;
+  }
+}
+
+/* FR-IMAGE-024, FR-IMAGE-028: a focused image block shows a border around
+   the image, and only while it has focus: a click focuses it, so the border
+   is not limited to :focus-visible. A larger selection never shows it
+   (FR-IMAGE-042). */
+img.image-block-focus:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* One border at a time: on a placeholder, focus turns the box's own dashed
+   border into the focus border, at the same place and size (border-box),
+   instead of drawing a second one around it. */
+.image-block-placeholder:focus {
+  border: 2px solid var(--accent);
+  outline: none;
+}
+
+@media (forced-colors: active) {
+  img.image-block-focus:focus {
+    outline-color: Highlight;
+  }
+
+  .image-block-placeholder:focus {
+    border-color: Highlight;
+  }
+}
+
+/* FR-IMAGE-042: the block is not text. The browser paints neither its image
+   (Chromium tints a selected image) nor the words of its placeholder, badge,
+   and controls as selected. `user-select` keeps them out of a selection where
+   the page is not being edited; `::selection` keeps them unpainted while a
+   drag across blocks makes the page editable for a moment, where
+   `user-select` does not apply. The range itself, which copy and cut read
+   (FR-SECTION-057), is unchanged. */
+.image-block {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.image-block::selection,
+.image-block *::selection {
+  background-color: transparent;
+}
+
+/* FR-IMAGE-042: one tint over the whole box of a block a larger selection
+   covers, in every state, in the color the browser selects text with
+   (`Highlight`, the default of `::selection`), see-through so the image
+   stays visible. Forced colors keep it: it is `Highlight` there too. */
+.image-block[data-in-selection]::after {
+  content: "";
+  position: absolute;
+  inset: 4px 0;
+  border-radius: 4px;
+  background: color-mix(in srgb, Highlight 60%, transparent);
+  forced-color-adjust: none;
+  pointer-events: none;
+}
+
+/* FR-IMAGE-046: an image block sits at the left (the default), in the middle,
+   or at the right of the page column; the carets beside it follow. */
+.image-section.page-block[data-align="center"] {
+  margin-inline: auto;
+}
+
+.image-section.page-block[data-align="right"] {
+  margin-inline-start: auto;
+}
+
+/* FR-IMAGE-050–FR-IMAGE-052: the drop preview of dragged image files. One
+   box per image, where the drop adds it, spaced as image blocks are: the
+   default box of an image whose size is not known yet (FR-IMAGE-012), at
+   the left. The spacing is padding, not margin, so a pointer anywhere over
+   the room the preview makes is over the preview (FR-IMAGE-054). */
+.image-drop-preview {
+  display: flow-root;
+  white-space: normal;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Dividing a text block, the preview starts a block of its own below the
+   text before the drop point. */
+.image-drop-preview-split {
+  padding-block-start: var(--section-gap);
+}
+
+.image-drop-preview-block {
+  padding-block: 4px calc(4px + var(--section-gap));
+}
+
+.image-drop-preview-box {
+  box-sizing: border-box;
+  inline-size: 320px;
+  max-inline-size: 100%;
+  aspect-ratio: 4 / 3;
+  border: 2px dashed var(--drop-preview-color, var(--accent));
+  border-radius: 4px;
+  background: var(--drop-preview-fill, var(--accent-soft));
+}
+
+@media (forced-colors: active) {
+  .image-drop-preview-box {
+    border-color: Highlight;
+  }
+}
+
+/* FR-IMAGE-052: the empty text block the dropped images will replace. */
+.flow-section[data-image-drop-replaced] {
+  display: none;
+}
+
+/* FR-IMAGE-057: the preview replaces the text drop caret. */
+body.image-drop-previewing .prosemirror-dropcursor-block,
+body.image-drop-previewing .prosemirror-dropcursor-inline {
+  display: none;
+}
+
+/* FR-IMAGE-043: the resize handle, a knob on the image's bottom corner away
+   from its alignment. Shown like Download (FR-IMAGE-041): on hover and while
+   focus is in the block, and while a resize is under way. The figure's 4px
+   padding puts the image's corner 4px above the figure's bottom. */
+.image-block-resize {
+  position: absolute;
+  inset-block-end: calc(4px - 8px);
+  inset-inline-end: -8px;
+  z-index: 2;
+  box-sizing: border-box;
+  inline-size: 16px;
+  block-size: 16px;
+  border: 2px solid var(--page);
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow:
+    0 0 0 1px var(--accent),
+    var(--shadow);
+  cursor: nwse-resize;
+  opacity: 0;
+  pointer-events: none;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.image-block-resize[data-side="start"] {
+  inset-inline-start: -8px;
+  inset-inline-end: auto;
+  cursor: nesw-resize;
+}
+
+.image-block:hover .image-block-resize,
+.image-block:focus-within .image-block-resize,
+.image-block[data-resizing] .image-block-resize {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .image-block[data-selected] .image-block-resize {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* A finger needs a larger target; the knob stays centred on the corner. */
+@media (pointer: coarse) {
+  .image-block-resize {
+    inset-block-end: calc(4px - 12px);
+    inset-inline-end: -12px;
+    inline-size: 24px;
+    block-size: 24px;
+  }
+
+  .image-block-resize[data-side="start"] {
+    inset-inline-start: -12px;
+  }
+}
+
+@media (forced-colors: active) {
+  .image-block-resize {
+    forced-color-adjust: none;
+    border-color: Canvas;
+    background: Highlight;
+    box-shadow: 0 0 0 1px CanvasText;
+  }
+}
+
+/* The image follows the handle without easing while it is dragged. */
+.image-block[data-resizing] {
+  cursor: nwse-resize;
+}
+
+/* FR-IMAGE-045: the Layout button, over the image's top-right corner next
+   to Download, drawn and shown as Download is (FR-IMAGE-041): on hover and
+   while focus is in the block. It draws the alignment in force. The top-left
+   corner is the upload badge's (FR-IMAGE-038). */
+.image-block-layout-toggle {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-end: calc(6px + 28px + 6px);
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--text);
+  border-radius: 6px;
+  background: var(--page);
+  box-shadow: 0 0 0 1px var(--page);
+  color: var(--text);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.image-block:hover .image-block-layout-toggle,
+.image-block:focus-within .image-block-layout-toggle,
+.image-block[data-layout-open] .image-block-layout-toggle {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .image-block[data-selected] .image-block-layout-toggle {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.image-block-layout-toggle:hover,
+.image-block-layout-toggle[aria-expanded="true"] {
+  background: var(--bg);
+  color: var(--accent);
+}
+
+.image-block-layout-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow:
+    0 0 0 1px var(--page),
+    0 0 0 6px var(--page);
+}
+
+@media (forced-colors: active) {
+  .image-block-layout-toggle {
+    border-color: ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+}
+
+/* FR-IMAGE-045: the layout panel the button opens, laid out as the canvas
+   property editor (FR-CANVAS), one named row per property, under the
+   buttons. It covers nothing until it is asked for. It starts at the side
+   the image is aligned to, so beside a narrow image it grows into the blank
+   space of the column, not out of it. */
+.image-block-layout {
+  position: absolute;
+  inset-block-start: calc(10px + 28px + 6px);
+  inset-inline-start: 6px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  inline-size: max-content;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  color: var(--text);
+  font-size: var(--text-md);
+}
+
+.image-block[data-align="right"] .image-block-layout {
+  inset-inline-start: auto;
+  inset-inline-end: 6px;
+}
+
+.image-block-layout[hidden] {
+  display: none;
+}
+
+.image-block-layout-field {
+  display: grid;
+  grid-template-columns: 52px auto;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 28px;
+}
+
+.image-block-layout-name,
+.link-align-name {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.image-block-layout-choices,
+.link-align-choices {
+  display: flex;
+  gap: 4px;
+}
+
+.image-block-choice,
+.link-align-choice,
+.image-block-layout-reset {
+  display: grid;
+  place-items: center;
+  min-inline-size: 32px;
+  min-block-size: 26px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: var(--hover);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.image-block-layout-reset {
+  justify-self: start;
+  padding-inline: 10px;
+  font-size: var(--text-sm);
+}
+
+/* The pressed choice: a tint and an accent ring, so it does not rest on the
+   tint's contrast alone. */
+.image-block-choice[aria-pressed="true"],
+.link-align-choice[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+@media (hover: hover) {
+  .image-block-choice:hover,
+  .link-align-choice:hover,
+  .image-block-layout-reset:hover {
+    background: var(--accent-soft);
+  }
+}
+
+.image-block-choice:focus-visible,
+.link-align-choice:focus-visible,
+.image-block-layout-reset:focus-visible,
+.image-block-width:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.image-block-width {
+  inline-size: 140px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+@media (pointer: coarse) {
+  .image-block-choice,
+  .link-align-choice,
+  .image-block-layout-reset {
+    min-inline-size: 40px;
+    min-block-size: 36px;
+  }
+}
+
+@media (forced-colors: active) {
+  .image-block-layout {
+    border-color: CanvasText;
+  }
+
+  .image-block-choice,
+  .link-align-choice,
+  .image-block-layout-reset {
+    border-color: ButtonText;
+  }
+
+  .image-block-choice[aria-pressed="true"],
+  .link-align-choice[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+}
+
+/* Three bars of text pushed to one side or the middle, as the canvas draws
+   its text alignment choices (FR-CANVAS-083): images (FR-IMAGE-046), link
+   cards (FR-LINK-057, FR-LINK-060), and page text (FR-EDITOR-045). Drawn in
+   the button's text color, also in forced colors. */
+.align-glyph {
+  display: block;
+  inline-size: 14px;
+  block-size: 10px;
+  background:
+    linear-gradient(currentColor, currentColor) 0 0 / 100% 2px no-repeat,
+    linear-gradient(currentColor, currentColor) var(--at, 0) 4px / 60% 2px
+    no-repeat,
+    linear-gradient(currentColor, currentColor) var(--at, 0) 8px / 80% 2px
+    no-repeat;
+  forced-color-adjust: none;
+}
+
+.align-glyph[data-align="center"] {
+  --at: 50%;
+}
+
+.align-glyph[data-align="right"] {
+  --at: 100%;
+}
+
+/* FR-IMAGE-008: images are uploading. */
+.image-upload-status {
+  position: fixed;
+  inset-block-end: 16px;
+  inset-inline-end: 16px;
+  z-index: var(--z-menu);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--page);
+  box-shadow: var(--shadow);
+  color: var(--muted);
+  font-size: var(--text-md);
+}
+
+/* An indeterminate <progress> drawn as a small spinner. */
+progress.image-upload-spinner:indeterminate {
+  --spinner-color: var(--accent);
+  --track-color: var(--border);
+  --thickness: 2px;
+  --spinner-duration: 1s;
+  inline-size: 14px;
+  block-size: 14px;
+  border: 0;
+  border-radius: 50%;
+  appearance: none;
+  background: conic-gradient(var(--spinner-color) 0 120deg, transparent 0)
+    var(--track-color);
+  mask-image: radial-gradient(
+    farthest-side,
+    transparent calc(100% - var(--thickness)),
+    black calc(100% - var(--thickness))
+  );
+  animation: image-upload-spin var(--spinner-duration) linear infinite;
+}
+
+progress.image-upload-spinner:indeterminate::-webkit-progress-bar,
+progress.image-upload-spinner:indeterminate::-webkit-progress-value {
+  display: none;
+  background: none;
+}
+
+progress.image-upload-spinner:indeterminate::-moz-progress-bar {
+  display: none;
+  background: none;
+}
+
+@media (forced-colors: active) {
+  progress.image-upload-spinner:indeterminate {
+    forced-color-adjust: none;
+    --spinner-color: CanvasText;
+    --track-color: Canvas;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Slower, not stopped: the upload is still running. */
+  progress.image-upload-spinner:indeterminate {
+    --spinner-duration: 6s;
+  }
+}
+
+@keyframes image-upload-spin {
+  to {
+    rotate: 1turn;
+  }
+}
