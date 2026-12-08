@@ -254,9 +254,9 @@ describe('AutomationFlowEditor', () => {
     const valInspector = screen.getByRole('complementary', {
       name: /Inspector:/,
     })
-    await fireEvent.click(
-      within(valInspector).getByRole('button', { name: 'Template' }),
-    )
+    await fireEvent.change(within(valInspector).getByLabelText('Kind'), {
+      target: { value: 'template' },
+    })
     const insertSelect = within(valInspector).getByLabelText(
       'Insert value into Text template',
     ) as HTMLSelectElement
@@ -670,9 +670,9 @@ describe('AutomationFlowEditor', () => {
     const valInspector = screen.getByRole('complementary', {
       name: /Inspector:/,
     })
-    await fireEvent.click(
-      within(valInspector).getByRole('button', { name: 'Expr' }),
-    )
+    await fireEvent.change(within(valInspector).getByLabelText('Kind'), {
+      target: { value: 'expr' },
+    })
     const afterSlotToggle = onchange.mock.calls.at(-1)?.[0]
     const movedAct = afterSlotToggle?.rules[0].actions[1]
     expect(movedAct?.kind).toBe('set')
@@ -1269,7 +1269,7 @@ describe('AutomationFlowEditor', () => {
     })
     expect(within(valInspector).queryByText('Available Data')).toBeNull()
     const specialSelect = within(valInspector).getByLabelText(
-      'Or pick a clock / trigger / loop value',
+      'Context value',
     ) as HTMLSelectElement
     const oldOpt = [...specialSelect.options].find((o) =>
       o.textContent?.includes('old(#Status)'),
@@ -1287,15 +1287,13 @@ describe('AutomationFlowEditor', () => {
     const statusSpecialOpt = [
       ...(
         within(screen.getByRole('complementary')).getByLabelText(
-          'Or pick a clock / trigger / loop value',
+          'Context value',
         ) as HTMLSelectElement
       ).options,
     ].find((o) => o.textContent?.startsWith('#Status '))
     if (!statusSpecialOpt) throw new Error('expected #Status trigger option')
     await fireEvent.change(
-      within(screen.getByRole('complementary')).getByLabelText(
-        'Or pick a clock / trigger / loop value',
-      ),
+      within(screen.getByRole('complementary')).getByLabelText('Context value'),
       { target: { value: statusSpecialOpt.value } },
     )
 
@@ -1340,7 +1338,7 @@ describe('AutomationFlowEditor', () => {
     ).toBeNull()
     expect(within(condInspector).queryByText('Available Data')).toBeNull()
     await fireEvent.click(
-      within(condInspector).getByRole('button', { name: 'Connect a value…' }),
+      within(condInspector).getByRole('button', { name: 'Connect a value' }),
     )
     const picker1 = screen.getByRole('dialog', { name: 'Connect a value' })
     await fireEvent.click(
@@ -1365,7 +1363,7 @@ describe('AutomationFlowEditor', () => {
       name: /Inspector: Condition/,
     })
     await fireEvent.click(
-      within(cond2Inspector).getByRole('button', { name: 'Connect a value…' }),
+      within(cond2Inspector).getByRole('button', { name: 'Connect a value' }),
     )
     const picker2 = screen.getByRole('dialog', { name: 'Connect a value' })
     await fireEvent.click(
@@ -1748,5 +1746,177 @@ describe('AutomationFlowEditor', () => {
     expect(
       errContainer.querySelectorAll('path.flow-edge-path.error-focused').length,
     ).toBeGreaterThan(0)
+  })
+
+  it('FR-AUTO-250: renders # references as inline chips with compact type badges, keeps green Saved feedback for 2s across post-save prop refreshes, and simplifies inspector panels', async () => {
+    const CHECKLIST_BLOCK = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const baseValues = MOCK_EXPRESSION_VALUES as unknown as ReturnType<
+      typeof pageExpressionValues
+    >
+    const valuesWithChecklist: ReturnType<typeof pageExpressionValues> = {
+      ...baseValues,
+      values: [
+        ...baseValues.values,
+        {
+          node: 'value',
+          key: `list:${CHECKLIST_BLOCK}`,
+          name: 'Checklist: Checklist 1',
+          path: [],
+          type: 'checklist',
+          attrs: { doc: DOC, block: CHECKLIST_BLOCK },
+        },
+      ],
+      variables: [
+        ...baseValues.variables,
+        {
+          key: `list:${CHECKLIST_BLOCK}`,
+          label: 'Checklist 1',
+          description: 'Checklist 1',
+          path: [],
+          name: 'Checklist: Checklist 1',
+          handle: {
+            kind: 'list',
+            block: CHECKLIST_BLOCK,
+            in_page: true,
+            fields: {
+              checked: { name: 'checked', type: 'boolean' },
+              label: { name: 'label', type: 'string' },
+            },
+            source: {
+              kind: 'checklist',
+              label: 'Checklist 1',
+              block: CHECKLIST_BLOCK,
+              fields: { checked: 'checked', label: 'label' },
+            },
+          },
+        },
+      ],
+    }
+
+    vi.mocked(pageExpressionValues).mockReturnValue(valuesWithChecklist)
+
+    const draft: RulesDraft = {
+      id: 'check-all-flow',
+      name: 'Check all entries',
+      enabled: true,
+      rules: [
+        {
+          on: '<expression v="1"><schedule v="1" kind="every" every="1" unit="minute"/></expression>',
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, block: CHECKLIST_BLOCK },
+              value: `<expression v="1"><value doc="${DOC}" block="${CHECKLIST_BLOCK}"/>.map(|entry| (entry + #{ checked: true }))</expression>`,
+            },
+          ],
+        },
+      ],
+    }
+
+    const okReport = (): AutomationReport => ({
+      analysis: null,
+      problems: [],
+      listing: '// ok',
+    })
+
+    const onsave = vi.fn(() => true)
+    vi.useFakeTimers()
+    try {
+      const { container, rerender } = render(AutomationFlowEditor, {
+        props: {
+          draft,
+          page: DOC,
+          pageTitle: 'Launch',
+          canEdit: true,
+          analyze: okReport,
+          context: contextFor,
+          onsave,
+          oncancel: vi.fn(),
+        },
+      })
+
+      // 1. Canvas cards render #Checklist: Checklist 1 as inline reference chips and compact `checklist` badges
+      const chips = container.querySelectorAll<HTMLElement>(
+        '.flow-ref-chip[data-ref-kind="checklist"]',
+      )
+      expect(chips.length).toBeGreaterThanOrEqual(2)
+      expect(
+        [...chips].every((c) => c.textContent?.includes('Checklist 1')),
+      ).toBe(true)
+
+      const badges = [
+        ...container.querySelectorAll<HTMLElement>(
+          '.flow-node .flow-type-badge',
+        ),
+      ]
+      expect(badges.some((b) => b.textContent?.trim() === 'checklist')).toBe(
+        true,
+      )
+      expect(badges.some((b) => b.textContent?.includes('[]{ checked:'))).toBe(
+        false,
+      )
+      expect(
+        badges.some(
+          (b) =>
+            b.getAttribute('title') ===
+            'Type: []{ checked: boolean, label: text }',
+        ),
+      ).toBe(true)
+
+      // 2. Inspector panels are simplified (Kind <select>, no Outgoing Wires wall)
+      const checklistCard = [
+        ...container.querySelectorAll<HTMLElement>(
+          '.flow-node[data-category="value_source"]',
+        ),
+      ].find((el) => el.textContent?.includes('Checklist 1'))
+      if (!checklistCard) throw new Error('expected checklist value card')
+      await fireEvent.click(checklistCard)
+      const valInspector = screen.getByRole('complementary', {
+        name: /Inspector: #Checklist: Checklist 1/,
+      })
+      expect(within(valInspector).getByLabelText('Kind')).toHaveValue('ref')
+      expect(
+        valInspector.querySelectorAll('.select-control .select-chevron').length,
+      ).toBeGreaterThanOrEqual(1)
+      expect(within(valInspector).queryByText(/Outgoing Wires/i)).toBeNull()
+      expect(within(valInspector).queryByText(/Connect output to/i)).toBeNull()
+      expect(
+        valInspector.querySelectorAll(
+          '.flow-ref-chip[data-ref-kind="checklist"]',
+        ).length,
+      ).toBeGreaterThanOrEqual(1)
+
+      // 3. Save button turns green "Saved", survives a post-save prop refresh, and reverts after 2000ms
+      const saveBtn = screen.getByRole('button', { name: 'Save automation' })
+      await fireEvent.click(saveBtn)
+      expect(onsave).toHaveBeenCalledOnce()
+      expect(saveBtn).toHaveClass('saved')
+      expect(saveBtn.textContent).toContain('Saved')
+
+      // Simulate CRDT refreshSnapshot() updating props with equivalent content right after save
+      await rerender({
+        draft: { ...draft, rules: [...draft.rules] },
+        page: DOC,
+        pageTitle: 'Launch',
+        canEdit: true,
+        analyze: okReport,
+        context: contextFor,
+        onsave,
+        oncancel: vi.fn(),
+      })
+      expect(saveBtn).toHaveClass('saved')
+      expect(saveBtn.textContent).toContain('Saved')
+
+      await vi.advanceTimersByTimeAsync(1900)
+      expect(saveBtn).toHaveClass('saved')
+
+      await vi.advanceTimersByTimeAsync(200)
+      expect(saveBtn).not.toHaveClass('saved')
+      expect(saveBtn.textContent).toContain('Save automation')
+    } finally {
+      vi.useRealTimers()
+      vi.mocked(pageExpressionValues).mockReturnValue(baseValues)
+    }
   })
 })

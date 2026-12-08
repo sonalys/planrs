@@ -2044,7 +2044,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
       name: /Inspector: Condition/,
     })
     await fireEvent.click(
-      within(condInspector).getByRole('button', { name: 'Connect a value…' }),
+      within(condInspector).getByRole('button', { name: 'Connect a value' }),
     )
     const picker = screen.getByRole('dialog', { name: 'Connect a value' })
     await fireEvent.click(
@@ -4989,7 +4989,7 @@ describe('Adversarial usability v2: Value blocks, atomic Conditions & boolean ga
       name: /Inspector: Condition/,
     })
     await fireEvent.click(
-      within(c3Inspector).getByRole('button', { name: 'Connect a value…' }),
+      within(c3Inspector).getByRole('button', { name: 'Connect a value' }),
     )
     await fireEvent.click(
       within(screen.getByRole('dialog', { name: 'Connect a value' })).getByRole(

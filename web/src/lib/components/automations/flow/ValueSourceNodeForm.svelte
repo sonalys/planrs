@@ -20,19 +20,18 @@
   import { type ExpressionValues, valueNames } from '@/lib/components/automations/expressionValues'
   import ValueTreePicker from '@/lib/components/automations/ValueTreePicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import Select from '@/lib/forms/Select.svelte'
   import { type DslType, typeLabel } from '@/lib/models/automations'
   import { compileSlotToXml } from '@/lib/models/flowCompile'
   import {
     CHECKLIST_ENTRY_TYPE,
-    canConnectPorts,
+    compactTypeLabel,
     type DataPill,
     edgeSourceSlot,
     effectiveValueSourceSlot,
-    type FlowEdge,
     type FlowGraph,
     incomingDataEdge,
     type LiteralValueType,
-    nodeSummary,
     resolvePortOutputType,
     resolveSlotValueType,
     resolveValueSourceType,
@@ -44,8 +43,8 @@
     valueSourceDisplayLabel,
     valueSourceFieldKeys,
   } from '@/lib/models/flowGraph'
-  import { computeNodePorts } from '@/lib/models/flowLayout'
   import { memberDisplayName } from '@/lib/models/users'
+  import FlowRefText from './FlowRefText.svelte'
   import type { FlowExpressionContext } from './SlotValueField.svelte'
   import TemplatePillInput from './TemplatePillInput.svelte'
 
@@ -59,7 +58,6 @@
     disabled?: boolean
     onrebind: (ref: ValueRef) => void
     onchange?: (next: ValueSourceNode) => void
-    onconnect?: (toNodeId: string, toPortId: string) => void
     ondisconnect?: (edgeId: string) => void
     onselectnode?: (nodeId: string) => void
     onrequestvalue?: (portId: string, anchor?: HTMLElement) => void
@@ -75,7 +73,6 @@
     disabled = false,
     onrebind,
     onchange,
-    onconnect,
     ondisconnect,
     onselectnode,
     onrequestvalue,
@@ -83,7 +80,6 @@
 
   const uid = $props.id()
   let picker = $state<ValueTreePicker | null>(null)
-  let connectChoice = $state('')
   let specialChoice = $state('')
 
   const names = $derived(valueNames(values))
@@ -280,43 +276,6 @@
     return { edgeId: edge.id, fromNodeId: edge.fromNodeId, label, type: ty }
   }
 
-  const outgoingEdges = $derived<FlowEdge[]>(
-    graph.edges.filter((e) => e.kind === 'data' && e.fromNodeId === node.id),
-  )
-
-  const compatibleTargets = $derived.by(() => {
-    const targets: Array<{ key: string; nodeId: string; portId: string; label: string }> = []
-    for (const candidate of Object.values(graph.nodes)) {
-      if (candidate.id === node.id) continue
-      const ports = computeNodePorts(candidate, graph, values, catalog).filter(
-        (p) => p.side === 'in' && p.kind === 'data',
-      )
-      for (const port of ports) {
-        const check = canConnectPorts(
-          graph,
-          node.id,
-          'out',
-          candidate.id,
-          port.id,
-          values,
-          catalog,
-        )
-        if (!check.ok) continue
-        const alreadyWired = outgoingEdges.some(
-          (e) => e.toNodeId === candidate.id && e.toPortId === port.id,
-        )
-        if (alreadyWired) continue
-        targets.push({
-          key: `${candidate.id}::${port.id}`,
-          nodeId: candidate.id,
-          portId: port.id,
-          label: `${nodeSummary(candidate, values, graph)} → ${port.label}`,
-        })
-      }
-    }
-    return targets
-  })
-
   function handleTreePick(key: string): void {
     const found = values.values.find((v) => v.node === 'value' && v.key === key)
     if (!found) return
@@ -324,13 +283,39 @@
     emitNode({ ...rest, ref: { kind: 'page_value', attrs: { ...found.attrs } } })
   }
 
-  function handleConnectSubmit(): void {
-    if (!connectChoice || !onconnect) return
-    const hit = compatibleTargets.find((t) => t.key === connectChoice)
-    if (!hit) return
-    onconnect(hit.nodeId, hit.portId)
-    connectChoice = ''
-  }
+  const kindOptions = $derived([
+    { value: 'ref', label: 'Page value' },
+    { value: 'literal', label: 'Constant' },
+    { value: 'record', label: 'Object' },
+    { value: 'template', label: 'Text template' },
+    { value: 'clear', label: 'Clear ()' },
+    ...(exprContext ? [{ value: 'expr', label: 'Expression' }] : []),
+  ])
+
+  const specialOptions = $derived([
+    { value: '', label: 'Clock, trigger, or loop value' },
+    ...specialPills.map((pill) => ({
+      value: pill.id,
+      label: `${pill.label} (${pill.typeLabel})`,
+    })),
+  ])
+
+  const literalTypeOptions = [
+    { value: 'string', label: 'Text' },
+    { value: 'integer', label: 'Whole number' },
+    { value: 'float', label: 'Decimal number' },
+    { value: 'boolean', label: 'Yes / No (boolean)' },
+    { value: 'date', label: 'Date' },
+    { value: 'user', label: 'Person' },
+  ]
+
+  const personOptions = $derived([
+    { value: '', label: 'Choose a person' },
+    ...pagePropertiesState.propertyUserOptions.map((user) => ({
+      value: user.id,
+      label: memberDisplayName(user),
+    })),
+  ])
 
   const recordFieldKeys = $derived(valueSourceFieldKeys(graph, node))
   const isChecklistRecord = $derived(
@@ -341,106 +326,65 @@
 </script>
 
 <div class="flow-inspector-section">
-  <div class="flow-inspector-section-head">
-    <span class="flow-inspector-label">Value Block</span>
-    <span class="flow-type-badge">{typeLabel(valueType)}</span>
-  </div>
-
   {#if !disabled && onchange}
-    <div class="flow-mode-tabs" role="group" aria-label="Value kind">
-      <button
-        type="button"
-        class="flow-mode-tab"
-        aria-pressed={activeMode === 'ref' ? 'true' : 'false'}
-        onclick={() => switchMode('ref')}
-      >
-        Page value
-      </button>
-      <button
-        type="button"
-        class="flow-mode-tab"
-        aria-pressed={activeMode === 'literal' ? 'true' : 'false'}
-        onclick={() => switchMode('literal')}
-      >
-        Constant
-      </button>
-      <button
-        type="button"
-        class="flow-mode-tab"
-        aria-pressed={activeMode === 'record' ? 'true' : 'false'}
-        onclick={() => switchMode('record')}
-      >
-        Object
-      </button>
-      <button
-        type="button"
-        class="flow-mode-tab"
-        aria-pressed={activeMode === 'template' ? 'true' : 'false'}
-        onclick={() => switchMode('template')}
-      >
-        Template
-      </button>
-      <button
-        type="button"
-        class="flow-mode-tab"
-        aria-pressed={activeMode === 'clear' ? 'true' : 'false'}
-        onclick={() => switchMode('clear')}
-      >
-        Clear
-      </button>
-      {#if exprContext}
-        <button
-          type="button"
-          class="flow-mode-tab"
-          aria-pressed={activeMode === 'expr' ? 'true' : 'false'}
-          onclick={() => switchMode('expr')}
-        >
-          Expr
-        </button>
-      {/if}
+    <div class="flow-field">
+      <div class="flow-inspector-section-head">
+        <label for={`${uid}-val-kind`}>Kind</label>
+        <span class="flow-type-badge" title={typeLabel(valueType)}>
+          {compactTypeLabel(valueType)}
+        </span>
+      </div>
+      <Select
+        id={`${uid}-val-kind`}
+        ariaLabel="Kind"
+        value={activeMode}
+        options={kindOptions}
+        onchange={(v) => switchMode(v as ValueMode)}
+      />
+    </div>
+  {:else}
+    <div class="flow-inspector-section-head">
+      <span class="flow-inspector-label">Type</span>
+      <span class="flow-type-badge" title={typeLabel(valueType)}>
+        {compactTypeLabel(valueType)}
+      </span>
     </div>
   {/if}
 
   {#if activeMode === 'ref'}
-    <div class="flow-clause-card">
-      <div class="flow-clause-head">
-        <strong>{displayLabel}</strong>
-        {#if !disabled}
-          <button
-            type="button"
-            class="secondary small"
-            onclick={() => void picker?.show()}
-          >
-            Change value…
-          </button>
-        {/if}
+    <div class="flow-wired-pill-row">
+      <div class="flow-ref-summary">
+        <FlowRefText text={displayLabel} />
       </div>
-      <p class="muted small" style="margin: 0;">
-        Browse the page value tree to rebind this block, then wire its output to any compatible input.
-      </p>
-      {#if !disabled && specialPills.length > 0}
-        <div class="flow-field">
-          <label for={`${uid}-val-special`}>Or pick a clock / trigger / loop value</label>
-          <select
-            id={`${uid}-val-special`}
-            value={specialChoice}
-            onchange={(e) => {
-              const hit = specialPills.find((p) => p.id === e.currentTarget.value)
-              specialChoice = ''
-              if (hit) {
-                const { value: _v, recordType: _rt, ...rest } = node
-                emitNode({ ...rest, ref: hit.ref })
-              }
-            }}
-          >
-            <option value="">Choose a built-in or context value…</option>
-            {#each specialPills as pill (pill.id)}
-              <option value={pill.id}>{pill.label} ({pill.typeLabel})</option>
-            {/each}
-          </select>
-        </div>
+      {#if !disabled}
+        <button
+          type="button"
+          class="secondary small"
+          onclick={() => void picker?.show()}
+        >
+          Change value
+        </button>
       {/if}
     </div>
+    {#if !disabled && specialPills.length > 0}
+      <div class="flow-field">
+        <label for={`${uid}-val-special`}>Context value</label>
+        <Select
+          id={`${uid}-val-special`}
+          ariaLabel="Context value"
+          value={specialChoice}
+          options={specialOptions}
+          onchange={(v) => {
+            const hit = specialPills.find((p) => p.id === v)
+            specialChoice = ''
+            if (hit) {
+              const { value: _v, recordType: _rt, ...rest } = node
+              emitNode({ ...rest, ref: hit.ref })
+            }
+          }}
+        />
+      </div>
+    {/if}
 
     {#if !disabled && values.variables.length > 0}
       <ValueTreePicker
@@ -456,19 +400,14 @@
     {@const lit = node.value}
     <div class="flow-field">
       <label for={`${uid}-lit-type`}>Constant type</label>
-      <select
+      <Select
         id={`${uid}-lit-type`}
+        ariaLabel="Constant type"
         {disabled}
         value={lit.valueType}
-        onchange={(e) => setLiteralType(e.currentTarget.value as LiteralValueType)}
-      >
-        <option value="string">Text</option>
-        <option value="integer">Whole number</option>
-        <option value="float">Decimal number</option>
-        <option value="boolean">Yes / No (boolean)</option>
-        <option value="date">Date</option>
-        <option value="user">Person</option>
-      </select>
+        options={literalTypeOptions}
+        onchange={(v) => setLiteralType(v as LiteralValueType)}
+      />
     </div>
 
     <div class="flow-field">
@@ -525,21 +464,18 @@
         />
       {:else if lit.valueType === 'user'}
         <label for={`${uid}-lit-val`}>Person</label>
-        <select
+        <Select
           id={`${uid}-lit-val`}
+          ariaLabel="Person"
           {disabled}
           value={String(lit.value)}
-          onchange={(e) =>
+          options={personOptions}
+          onchange={(v) =>
             emitNode({
               ...node,
-              value: { kind: 'literal', valueType: 'user', value: e.currentTarget.value },
+              value: { kind: 'literal', valueType: 'user', value: v },
             })}
-        >
-          <option value="">Choose a person…</option>
-          {#each pagePropertiesState.propertyUserOptions as user (user.id)}
-            <option value={user.id}>{memberDisplayName(user)}</option>
-          {/each}
-        </select>
+        />
       {:else}
         <label for={`${uid}-lit-val`}>Text value</label>
         <input
@@ -611,9 +547,11 @@
               class="flow-wire-target-btn"
               onclick={() => onselectnode?.(wired.fromNodeId)}
             >
-              <span>{wired.label}</span>
+              <FlowRefText text={wired.label} />
               {#if wired.type.type !== 'any'}
-                <span class="flow-type-badge">{typeLabel(wired.type)}</span>
+                <span class="flow-type-badge" title={typeLabel(wired.type)}>
+                  {compactTypeLabel(wired.type)}
+                </span>
               {/if}
             </button>
             {#if !disabled && ondisconnect}
@@ -688,7 +626,7 @@
                 aria-label={`Connect a value to ${key}`}
                 onclick={(event) => onrequestvalue(`field:${key}`, event.currentTarget)}
               >
-                <Icon name="plus" size={12} /> Connect a value…
+                <Icon name="plus" size={12} /> Connect a value
               </button>
             </div>
           {/if}
@@ -741,66 +679,4 @@
       />
     </div>
   {/if}
-
-  <div class="flow-inspector-section">
-    <span class="flow-inspector-label">Outgoing Wires ({outgoingEdges.length})</span>
-    {#if outgoingEdges.length === 0}
-      <p class="muted small" style="margin: 0;">
-        Not wired yet. Drag from the right port dot on the canvas or pick a target below.
-      </p>
-    {:else}
-      <ul class="flow-wire-list" aria-label="Outgoing data wires">
-        {#each outgoingEdges as edge (edge.id)}
-          {@const target = graph.nodes[edge.toNodeId]}
-          <li class="flow-wire-item">
-            <button
-              type="button"
-              class="flow-wire-target-btn"
-              onclick={() => onselectnode?.(edge.toNodeId)}
-            >
-              <span>{target ? nodeSummary(target, values, graph) : edge.toNodeId}</span>
-              <span class="flow-type-badge">{edge.toPortId}</span>
-            </button>
-            {#if !disabled && ondisconnect}
-              <button
-                type="button"
-                class="flow-node-action-btn danger"
-                aria-label={`Disconnect wire to ${target ? nodeSummary(target, values, graph) : edge.toNodeId}`}
-                title="Disconnect wire"
-                onclick={() => ondisconnect(edge.id)}
-              >
-                <Icon name="close" size={13} />
-              </button>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-    {/if}
-
-    {#if !disabled && onconnect && compatibleTargets.length > 0}
-      <div class="flow-field">
-        <label for={`${uid}-val-connect`}>Connect output to</label>
-        <div class="flow-field-row">
-          <select
-            id={`${uid}-val-connect`}
-            style="flex: 1 1 auto;"
-            bind:value={connectChoice}
-          >
-            <option value="">Choose a compatible port…</option>
-            {#each compatibleTargets as target (target.key)}
-              <option value={target.key}>{target.label}</option>
-            {/each}
-          </select>
-          <button
-            type="button"
-            class="secondary small"
-            disabled={!connectChoice}
-            onclick={handleConnectSubmit}
-          >
-            Connect
-          </button>
-        </div>
-      </div>
-    {/if}
-  </div>
 </div>

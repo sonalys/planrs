@@ -39,6 +39,7 @@
   import ActionNodeForm from './ActionNodeForm.svelte'
   import ConditionNodeForm from './ConditionNodeForm.svelte'
   import FlowIcon, { type FlowIconName } from './FlowIcon.svelte'
+  import FlowRefText from './FlowRefText.svelte'
   import LogicGateNodeForm from './LogicGateNodeForm.svelte'
   import type { FlowExpressionContext } from './SlotValueField.svelte'
   import TransformNodeForm from './TransformNodeForm.svelte'
@@ -63,12 +64,6 @@
     onmoveaction: (nodeId: string, direction: -1 | 1) => void
     onrebindvalue: (nodeId: string, ref: ValueRef) => void
     onsetgateop: (nodeId: string, op: LogicGateOp) => void
-    onconnectports: (
-      fromNodeId: string,
-      fromPortId: string,
-      toNodeId: string,
-      toPortId: string,
-    ) => void
     onrequestvalue?: (
       targetNodeId: string,
       targetPortId: string,
@@ -101,7 +96,6 @@
     onmoveaction,
     onrebindvalue,
     onsetgateop,
-    onconnectports,
     onrequestvalue,
     ondisconnectedge,
     onaddconditiontogate,
@@ -376,7 +370,7 @@
     <header class="flow-inspector-header">
       <div class="flow-inspector-header-title">
         <FlowIcon name={iconFor(node)} size={16} />
-        <h2>{titleFor(node)}</h2>
+        <h2><FlowRefText text={titleFor(node)} /></h2>
       </div>
       <div class="flow-node-actions">
         {#if moveState.movable}
@@ -490,7 +484,7 @@
           {#if node.watches.length > 0}
             <ul class="flow-event-chips" aria-label="Auto-watched values">
               {#each node.watches as watched (watched)}
-                <li class="flow-event-chip">{watched}</li>
+                <li class="flow-event-chip"><FlowRefText text={watched} /></li>
               {/each}
             </ul>
           {/if}
@@ -513,7 +507,6 @@
           disabled={!canEdit}
           onrebind={(ref) => onrebindvalue(node.id, ref)}
           onchange={(next) => onupdate(node.id, () => next)}
-          onconnect={(toNodeId, toPortId) => onconnectports(node.id, 'out', toNodeId, toPortId)}
           ondisconnect={ondisconnectedge}
           {onselectnode}
           onrequestvalue={onrequestvalue
@@ -541,11 +534,8 @@
           {node}
           {graph}
           {values}
-          {catalog}
           disabled={!canEdit}
           onsetop={(op) => onsetgateop(node.id, op)}
-          onconnectinput={(fromNodeId, toPortId) =>
-            onconnectports(fromNodeId, 'out', node.id, toPortId)}
           ondisconnect={ondisconnectedge}
           onaddcondition={() => onaddconditiontogate(node.id)}
           {onselectnode}

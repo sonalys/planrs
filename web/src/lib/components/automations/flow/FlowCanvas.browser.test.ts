@@ -531,7 +531,17 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
       if (!m) throw new Error(`unexpected rgb color: ${color}`)
       return [Number(m[1]), Number(m[2]), Number(m[3])]
     }
-    const [restR, restG, restB] = parseRgb(getComputedStyle(boolEdge).stroke)
+    const resolveEdgeColor = (edge: SVGPathElement): string => {
+      const stroke = getComputedStyle(edge).stroke
+      const grad = /^url\(["']?#([^"')]+)["']?\)$/.exec(stroke)
+      if (!grad) return stroke
+      const stop = container.querySelector<SVGStopElement>(
+        `#${CSS.escape(grad[1])} stop[offset="55%"], #${CSS.escape(grad[1])} stop[offset="100%"]`,
+      )
+      if (!stop) throw new Error(`expected gradient stop for ${stroke}`)
+      return getComputedStyle(stop).stopColor
+    }
+    const [restR, restG, restB] = parseRgb(resolveEdgeColor(boolEdge))
     expect(restR).toBeGreaterThan(restG)
     expect(restR).toBeGreaterThan(restB)
 
@@ -562,7 +572,7 @@ describe('FlowCanvas v3 real Chromium geometry, color tokens & UX (DR-0077)', ()
     )
     await nextFrame()
     expect(boolEdge.classList.contains('highlighted')).toBe(true)
-    const [hiR, hiG, hiB] = parseRgb(getComputedStyle(boolEdge).stroke)
+    const [hiR, hiG, hiB] = parseRgb(resolveEdgeColor(boolEdge))
     expect(hiR).toBeGreaterThan(hiG)
     expect(hiR).toBeGreaterThan(hiB)
     expect(targetActions.classList.contains('visible')).toBe(true)

@@ -187,12 +187,12 @@
   )
 
   let selectedNodeId = $state<string | null>(untrack(() => firstRootNodeId(graph)))
-  let hoveredProblem = $state<AutomationProblem | null>(null)
-  let pinnedProblem = $state<AutomationProblem | null>(null)
+  let hoveredProblem = $state.raw<AutomationProblem | null>(null)
+  let pinnedProblem = $state.raw<AutomationProblem | null>(null)
   let triedSave = $state(false)
   let saveFeedback = $state<'idle' | 'saved' | 'error'>('idle')
   let saveFeedbackTimer: ReturnType<typeof setTimeout> | null = null
-  let saveFeedbackDraft: RulesDraft | null = null
+  let saveFeedbackSignature: string | null = null
   let diagnosticsOpen = $state(false)
   let expanded = $state(false)
   // FR-AUTO-235: collaborator member key (`awarenessMemberKey`) currently being followed.
@@ -547,13 +547,6 @@
     const held = compiledDraft
     if (!canEdit) return
     untrack(() => {
-      if (saveFeedback === 'saved') {
-        saveFeedback = 'idle'
-        if (saveFeedbackTimer) {
-          clearTimeout(saveFeedbackTimer)
-          saveFeedbackTimer = null
-        }
-      }
       onchange?.(held)
     })
   })
@@ -1006,26 +999,36 @@
     }
   }
 
-  function setTemporarySaveFeedback(state: 'saved' | 'error', durationMs: number): void {
+  function setTemporarySaveFeedback(
+    state: 'saved' | 'error',
+    durationMs: number,
+    snapshot: RulesDraft,
+  ): void {
     saveFeedback = state
-    saveFeedbackDraft = compiledDraft
+    saveFeedbackSignature = JSON.stringify(snapshot)
     if (saveFeedbackTimer) clearTimeout(saveFeedbackTimer)
     saveFeedbackTimer = setTimeout(() => {
       saveFeedbackTimer = null
+      saveFeedbackSignature = null
       if (saveFeedback === state) saveFeedback = 'idle'
     }, durationMs)
   }
 
+  // FR-AUTO-250: only reset temporary Save feedback when the serialized draft actually changes
+  // (ignoring identical `compiledDraft` recomputations triggered by post-save CRDT snapshot refreshes).
   $effect(() => {
     const current = compiledDraft
-    if (saveFeedback !== 'idle' && saveFeedbackDraft && current !== saveFeedbackDraft) {
-      saveFeedback = 'idle'
-      saveFeedbackDraft = null
-      if (saveFeedbackTimer) {
-        clearTimeout(saveFeedbackTimer)
-        saveFeedbackTimer = null
+    untrack(() => {
+      if (saveFeedback === 'idle' || saveFeedbackSignature === null) return
+      if (JSON.stringify(current) !== saveFeedbackSignature) {
+        saveFeedback = 'idle'
+        saveFeedbackSignature = null
+        if (saveFeedbackTimer) {
+          clearTimeout(saveFeedbackTimer)
+          saveFeedbackTimer = null
+        }
       }
-    }
+    })
   })
 
   async function submit(event: SubmitEvent): Promise<void> {
@@ -1047,11 +1050,11 @@
     )
     if (snapshot.name.trim() !== '' && snapshotProblems.length === 0 && onsave(snapshot)) {
       triedSave = false
-      setTemporarySaveFeedback('saved', 2500)
+      setTemporarySaveFeedback('saved', 2000, snapshot)
       announceStatus('Automation saved')
       return
     }
-    setTemporarySaveFeedback('error', 2000)
+    setTemporarySaveFeedback('error', 2000, snapshot)
     announceStatus('Fix highlighted issues before saving')
     await tick()
     summary?.focus()
@@ -1354,7 +1357,6 @@
       onmoveaction={handleMoveAction}
       onrebindvalue={handleRebindValueSource}
       onsetgateop={handleSetGateOp}
-      onconnectports={handleConnectPorts}
       onrequestvalue={handleRequestValueForPort}
       ondisconnectedge={handleDisconnectEdge}
       onaddconditiontogate={handleAddConditionToGate}

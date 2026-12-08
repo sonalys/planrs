@@ -6129,7 +6129,7 @@ export function nodeSummary(
 ): string {
   switch (node.kind) {
     case 'trigger': {
-      if (node.events.length === 0) return 'Pick an event or schedule…'
+      if (node.events.length === 0) return 'Pick an event or schedule'
       return node.events
         .map((e) => {
           if (e.kind === 'schedule') return scheduleDescription(e.schedule)
@@ -6159,7 +6159,7 @@ export function nodeSummary(
       const row = node.row
       if (row.kind === 'expr') {
         return isXmlEmpty(row.xml)
-          ? 'Write condition expression…'
+          ? 'Write condition expression'
           : 'Custom expression'
       }
       const leftEdge = graph
@@ -6168,7 +6168,7 @@ export function nodeSummary(
       const leftSlot = graph
         ? effectivePortSlot(graph, node.id, 'left', row.left)
         : row.left
-      if (leftSlot.kind === 'empty') return 'Pick input & condition…'
+      if (leftSlot.kind === 'empty') return 'Pick input & condition'
       const rightSlot = graph
         ? effectivePortSlot(graph, node.id, 'right', row.right)
         : row.right
@@ -6227,7 +6227,7 @@ export function nodeSummary(
     }
     case 'call':
       if (!node.pluginAlias || !node.functionName) {
-        return 'Pick a plugin command…'
+        return 'Pick a plugin command'
       }
       return `${node.pluginAlias}.${node.functionName}(…)${node.as ? ` → ${node.as}` : ''}`
   }

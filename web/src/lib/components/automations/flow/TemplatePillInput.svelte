@@ -34,6 +34,7 @@
 <script lang="ts">
   import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import Select from '@/lib/forms/Select.svelte'
   import {
     type DataPill,
     type FlowGraph,
@@ -168,14 +169,16 @@
 </div>
 
 {#if !disabled && pills.length > 0}
-  <select
-    aria-label={`Insert value into ${ariaLabel}`}
+  <Select
+    ariaLabel={`Insert value into ${ariaLabel}`}
     value={insertChoice}
-    onchange={(e) => handleInsertSelect(e.currentTarget.value)}
-  >
-    <option value="">+ Insert value into template…</option>
-    {#each pills as pill (pill.id)}
-      <option value={pill.id}>{pill.label} ({pill.typeLabel})</option>
-    {/each}
-  </select>
+    options={[
+      { value: '', label: '+ Insert value into template' },
+      ...pills.map((pill) => ({
+        value: pill.id,
+        label: `${pill.label} (${pill.typeLabel})`,
+      })),
+    ]}
+    onchange={(v) => handleInsertSelect(v)}
+  />
 {/if}

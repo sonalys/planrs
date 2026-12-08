@@ -19,6 +19,7 @@ import {
   handleType,
   type PageVariable,
   type ScheduleBlock,
+  typeLabel,
 } from './automations'
 import {
   FLOW_SCHEMA_VERSION,
@@ -125,6 +126,36 @@ export const CHECKLIST_ENTRY_TYPE: DslType = {
     checked: { type: 'boolean' },
     label: { type: 'string' },
   },
+}
+
+/**
+ * Compact display label for card headers, port rows, and inspector badges
+ * (`FR-AUTO-250`); full `typeLabel(t)` stays in tooltips and accessible names.
+ */
+export function compactTypeLabel(t: DslType): string {
+  if (t.type === 'record') {
+    const keys = Object.keys(t.fields)
+    if (
+      keys.length === 2 &&
+      t.fields.checked?.type === 'boolean' &&
+      t.fields.label?.type === 'string'
+    ) {
+      return 'entry'
+    }
+    return 'object'
+  }
+  if (t.type === 'list' && t.item?.type === 'record') {
+    const keys = Object.keys(t.item.fields)
+    if (
+      keys.length === 2 &&
+      t.item.fields.checked?.type === 'boolean' &&
+      t.item.fields.label?.type === 'string'
+    ) {
+      return 'checklist'
+    }
+    return '[]object'
+  }
+  return typeLabel(t)
 }
 
 /** Any typed input slot on a condition, transform, action, or plugin call. */
@@ -3213,7 +3244,7 @@ export function valueRefLabel(
   graph?: FlowGraph,
   visited: ReadonlySet<string> = new Set(),
 ): string {
-  if (!ref) return 'Pick data…'
+  if (!ref) return 'Pick data'
   switch (ref.kind) {
     case 'clock':
       return ref.which
@@ -3272,7 +3303,7 @@ export function targetDisplayName(
   values?: ExpressionValues,
   item = 'item',
 ): string {
-  if (!target) return 'Pick target…'
+  if (!target) return 'Pick target'
   if (isItemTarget(target)) {
     const itemTarget = target.item
     if ('column' in itemTarget) {

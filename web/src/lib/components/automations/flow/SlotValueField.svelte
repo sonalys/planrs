@@ -14,6 +14,7 @@
   import ExpressionDocumentField from '@/lib/components/automations/ExpressionDocumentField.svelte'
   import { type ExpressionValues, valueNames } from '@/lib/components/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import Select from '@/lib/forms/Select.svelte'
   import { type DslType, typeLabel } from '@/lib/models/automations'
   import { compileSlotToXml } from '@/lib/models/flowCompile'
   import {
@@ -283,35 +284,37 @@
     </div>
   {:else if literalType === 'boolean'}
     <div class="flow-field-row">
-      <select
+      <Select
         id={`${uid}-input`}
-        aria-label={label}
+        ariaLabel={label}
         {disabled}
         value={matchingLiteralValue('boolean')}
-        onchange={(event) => {
-          const v = event.currentTarget.value
+        options={[
+          { value: '', label: 'Choose true or false' },
+          { value: 'true', label: 'True' },
+          { value: 'false', label: 'False' },
+        ]}
+        onchange={(v) => {
           if (v === '') onchange({ kind: 'empty' })
           else handleLiteralChange(v === 'true')
         }}
-      >
-        <option value="">Choose true or false…</option>
-        <option value="true">True</option>
-        <option value="false">False</option>
-      </select>
+      />
     </div>
   {:else if literalType === 'user'}
-    <select
+    <Select
       id={`${uid}-input`}
-      aria-label={label}
+      ariaLabel={label}
       {disabled}
       value={matchingLiteralValue('user')}
-      onchange={(event) => handleLiteralChange(event.currentTarget.value)}
-    >
-      <option value="">Pick a member…</option>
-      {#each pagePropertiesState.propertyUserOptions as user (user.id)}
-        <option value={user.id}>{memberDisplayName(user)} (@{user.username})</option>
-      {/each}
-    </select>
+      options={[
+        { value: '', label: 'Pick a member' },
+        ...pagePropertiesState.propertyUserOptions.map((user) => ({
+          value: user.id,
+          label: `${memberDisplayName(user)} (@${user.username})`,
+        })),
+      ]}
+      onchange={(v) => handleLiteralChange(v)}
+    />
   {:else if literalType === 'date'}
     <input
       id={`${uid}-input`}
@@ -351,7 +354,7 @@
         class="secondary small"
         onclick={(event) => onconnectvalue(event.currentTarget)}
       >
-        <Icon name="plus" size={12} /> Connect a value…
+        <Icon name="plus" size={12} /> Connect a value
       </button>
     </div>
   {/if}
