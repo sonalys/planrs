@@ -695,8 +695,8 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
 
     const pinnedPositions = snapshotPositions(g)
 
-    // Wire everything explicitly via `connectPorts`
-    g = connectPorts(g, 'n1', 'exec', act.nodeId, 'exec', values)
+    // Wire everything explicitly via `connectPorts` (unified `When` / `bool` wiring)
+    g = connectPorts(g, 'n1', 'out', act.nodeId, 'gate', values)
     g = connectPorts(g, vStatus.nodeId, 'out', c1.nodeId, 'left', values)
     g = connectPorts(g, vConf.nodeId, 'out', c2.nodeId, 'left', values)
     g = connectPorts(g, c1.nodeId, 'out', gate.nodeId, 'in:0', values)
@@ -820,15 +820,15 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
     const setAct = must(
       addNode(gate.graph, 'set', { pos: { x: 760, y: 40 }, values }),
     )
-    g = connectPorts(setAct.graph, 'n1', 'exec', setAct.nodeId, 'exec', values)
-    g = connectPorts(g, t2.nodeId, 'exec', setAct.nodeId, 'exec', values)
+    g = connectPorts(setAct.graph, 'n1', 'out', setAct.nodeId, 'gate', values)
+    g = connectPorts(g, t2.nodeId, 'out', setAct.nodeId, 'gate', values)
     g = connectPorts(g, gate.nodeId, 'out', setAct.nodeId, 'gate', values)
 
     const beforePos = snapshotPositions(g)
     const t1Edge = must(
       g.edges.find(
         (e) =>
-          e.kind === 'exec' &&
+          e.kind === 'bool' &&
           e.fromNodeId === 'n1' &&
           e.toNodeId === setAct.nodeId,
       ),
@@ -836,7 +836,7 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
     const t2Edge = must(
       g.edges.find(
         (e) =>
-          e.kind === 'exec' &&
+          e.kind === 'bool' &&
           e.fromNodeId === t2.nodeId &&
           e.toNodeId === setAct.nodeId,
       ),
@@ -865,7 +865,7 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
     expect(
       g.edges.some(
         (e) =>
-          e.kind === 'exec' &&
+          e.kind === 'bool' &&
           e.fromNodeId === 'n1' &&
           e.toNodeId === spliced.nodeId,
       ),
@@ -873,7 +873,7 @@ describe('DR-0077 (FR-AUTO-237) Graph-First strictly localized mutations — zer
     expect(
       g.edges.some(
         (e) =>
-          e.kind === 'exec' &&
+          e.kind === 'bool' &&
           e.fromNodeId === spliced.nodeId &&
           e.toNodeId === setAct.nodeId,
       ),
@@ -1542,7 +1542,7 @@ describe('flowGraph pure reachability scope, shared triggers & loop safety (FR-A
         values,
       }),
     )
-    g = connectPorts(t3.graph, t3.nodeId, 'exec', act2.nodeId, 'exec', values)
+    g = connectPorts(t3.graph, t3.nodeId, 'out', act2.nodeId, 'gate', values)
     expect(upstreamTriggerIds(g, act2.nodeId)).toEqual([t2.nodeId, t3.nodeId])
     expect(isSharedTriggerBranch(g, act2.nodeId)).toBe(true)
     expect(triggerScopeOf(g, act2.nodeId, values)).toBeNull()
@@ -1583,7 +1583,7 @@ describe('flowGraph pure reachability scope, shared triggers & loop safety (FR-A
 
     // Disconnecting `t3 -> act2` restores exclusive single-trigger scope & clears the live error!
     const t3Edge = must(
-      g.edges.find((e) => e.kind === 'exec' && e.fromNodeId === t3.nodeId),
+      g.edges.find((e) => e.kind === 'bool' && e.fromNodeId === t3.nodeId),
     )
     g = disconnectEdge(g, t3Edge.id)
     expect(isSharedTriggerBranch(g, act2.nodeId)).toBe(false)
@@ -1942,11 +1942,11 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
         ...g.edges,
         {
           id: 'bad-cycle',
-          kind: 'exec',
+          kind: 'bool',
           fromNodeId: setOk.nodeId,
-          fromPortId: 'exec',
+          fromPortId: 'then',
           toNodeId: 'n1',
-          toPortId: 'exec',
+          toPortId: 'out',
         },
       ],
     }
@@ -2528,23 +2528,25 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
       expect(t.events).toHaveLength(1)
     }
     expect(reachingTriggers(legacyMulti, 'n2')).toHaveLength(2)
+    expect(legacyMulti.edges.every((e) => e.kind === 'bool')).toBe(true)
 
-    // 2. Wire-drop from Trigger `exec` output -> Set Value at grid-snapped dropPos with 0px shift on Trigger
+    // 2. Wire-drop from Trigger `When` (`out`) -> Set Value at grid-snapped dropPos with 0px shift on Trigger
     const trigPosBefore = { ...g.nodes.n1.pos }
-    const execDrops = droppableStepsForPort(
+    const whenDrops = droppableStepsForPort(
       g,
       'n1',
-      'exec',
+      'out',
       'out',
       values,
       SAMPLE_CATALOG,
     )
-    const setDrop = must(execDrops.find((s) => s.kind === 'set'))
+    expect(whenDrops.some((s) => s.kind === 'condition')).toBe(true)
+    const setDrop = must(whenDrops.find((s) => s.kind === 'set'))
     const createdSet = must(
       createNodeFromWireDrop(
         g,
         'n1',
-        'exec',
+        'out',
         'out',
         setDrop,
         { x: 423, y: 112 },
@@ -2559,9 +2561,11 @@ describe('flowLayout 20px grid, ports, non-moving layout, Tidy DAG, diagnostics 
     expect(
       g.edges.some(
         (e) =>
-          e.kind === 'exec' &&
+          e.kind === 'bool' &&
           e.fromNodeId === 'n1' &&
-          e.toNodeId === createdSet.nodeId,
+          e.fromPortId === 'out' &&
+          e.toNodeId === createdSet.nodeId &&
+          e.toPortId === 'gate',
       ),
     ).toBe(true)
 

@@ -2,8 +2,8 @@
   @component
   Far-left `ValueSourceNode` Inspector form (DR-0076 v2, FR-AUTO-229, FR-AUTO-233,
   FR-AUTO-234): shows the bound value & resolved type, lets the user rebind it via
-  Available Data pills or `ValueTreePicker`, inspect/disconnect outgoing data wires,
-  and wire it by keyboard to any compatible downstream block port.
+  `ValueTreePicker` or the built-in context value selector, inspect/disconnect outgoing
+  data wires, and wire it by keyboard to any compatible downstream block port.
 -->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
@@ -17,6 +17,7 @@
   import { typeLabel } from '@/lib/models/automations'
   import {
     canConnectPorts,
+    type DataPill,
     type FlowEdge,
     type FlowGraph,
     nodeSummary,
@@ -31,6 +32,7 @@
     node: ValueSourceNode
     graph: FlowGraph
     values: ExpressionValues
+    pills?: readonly DataPill[]
     catalog: PluginCatalog | null
     disabled?: boolean
     onrebind: (ref: ValueRef) => void
@@ -43,6 +45,7 @@
     node,
     graph,
     values,
+    pills = [],
     catalog,
     disabled = false,
     onrebind,
@@ -54,6 +57,11 @@
   const uid = $props.id()
   let picker = $state<ValueTreePicker | null>(null)
   let connectChoice = $state('')
+  let specialChoice = $state('')
+
+  const specialPills = $derived(
+    pills.filter((p) => p.group === 'trigger' || p.group === 'loop' || p.group === 'time'),
+  )
 
   const valueLook = $derived({
     documents: pagePropertiesState.propertyDocumentOptions,
@@ -137,9 +145,27 @@
       {/if}
     </div>
     <p class="muted small" style="margin: 0;">
-      Click any pill in <strong>Available Data</strong> above or browse the value tree to rebind
-      this input block.
+      Browse the page value tree to rebind this block, then wire its output to any compatible input.
     </p>
+    {#if !disabled && specialPills.length > 0}
+      <div class="flow-field">
+        <label for={`${uid}-val-special`}>Or pick a clock / trigger / loop value</label>
+        <select
+          id={`${uid}-val-special`}
+          value={specialChoice}
+          onchange={(e) => {
+            const hit = specialPills.find((p) => p.id === e.currentTarget.value)
+            specialChoice = ''
+            if (hit) onrebind(hit.ref)
+          }}
+        >
+          <option value="">Choose a built-in or context value…</option>
+          {#each specialPills as pill (pill.id)}
+            <option value={pill.id}>{pill.label} ({pill.typeLabel})</option>
+          {/each}
+        </select>
+      </div>
+    {/if}
   </div>
 
   {#if !disabled && values.variables.length > 0}

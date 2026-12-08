@@ -238,7 +238,6 @@
       class="flow-port"
       class:flow-port-in={port.side === 'in'}
       class:flow-port-out={port.side === 'out'}
-      class:flow-port-exec={port.kind === 'exec'}
       class:flow-port-bool={port.kind === 'bool'}
       class:flow-port-data={port.kind === 'data'}
       class:port-compatible={state === 'compatible'}

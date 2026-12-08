@@ -4,8 +4,7 @@
   FR-AUTO-229–FR-AUTO-237):
   - Explicit non-moving node coordinates on a 20px dot grid (`FLOW_GRID_SIZE`,
     `Alt` bypasses snap) and explicit port-to-port edges (zero `lanes[]`, zero
-    "Rule 1 / Rule 2 / + Add rule" chrome)
-  - Hides trailing `+ Add step` on empty unconfigured Trigger cards
+    "Rule 1 / Rule 2 / + Add rule" chrome, zero floating `+ Add step` button)
   - Distinct WCAG-verified category & data-type accents across Value cards,
     magnetic ports, wires, and per-type SVG arrowheads
   - Bidirectional drag-to-connect (`out -> in` AND pull-out `in -> out` or empty
@@ -60,7 +59,6 @@
     type FlowNode,
     type InsertableStep,
     incomingBoolEdges,
-    incomingDataEdge,
     insertableStepsBetween,
     insertableStepsForTypes,
     isLoopReadOnly,
@@ -128,13 +126,6 @@
       dropCanvas: Point
       valueTypeName?: string
     }
-  }
-
-  interface TrailingAnchor {
-    nodeId: string
-    label: string
-    x: number
-    y: number
   }
 
   interface Props {
@@ -341,37 +332,6 @@
       .filter((n) => n.kind === 'value_source' && n.parentLoopId === loopId)
       .sort((a, b) => compareNodeIds(a.id, b.id))
   }
-
-  // DR-0077: render trailing `+ Add step` next to configured Triggers (events.length > 0, no
-  // outgoing exec), Formula Sources (no outgoing exec), and tail Actions of exec chains.
-  // NEVER render `+ Add step` next to an empty unconfigured Trigger!
-  const trailingAddAnchors = $derived.by((): TrailingAnchor[] => {
-    if (!canEdit) return []
-    const outExecFrom = new Set(
-      graph.edges.filter((e) => e.kind === 'exec').map((e) => e.fromNodeId),
-    )
-    const anchors: TrailingAnchor[] = []
-    for (const node of topLevelNodes) {
-      if (outExecFrom.has(node.id)) continue
-      const eligible =
-        (node.kind === 'trigger' && node.events.length > 0) ||
-        node.kind === 'formula_source' ||
-        node.kind === 'set' ||
-        node.kind === 'append' ||
-        node.kind === 'for_each' ||
-        node.kind === 'call'
-      if (!eligible) continue
-      const rect = layout.nodes[node.id]
-      if (!rect) continue
-      anchors.push({
-        nodeId: node.id,
-        label: nodeTitle(node),
-        x: rect.x + rect.width + 36,
-        y: rect.y + rect.portY - 18,
-      })
-    }
-    return anchors
-  })
 
   const remoteSelectorsByNode = $derived.by(() => {
     const map = new Map<string, FlowRemoteSelector[]>()
@@ -816,8 +776,8 @@
         : []
       const fromName = edgeEndLabel(fromNode)
       const toName = edgeEndLabel(toNode)
-      const isInnerLoopExec =
-        laid.edge.kind === 'exec' &&
+      const isInnerLoopChain =
+        laid.edge.kind === 'bool' &&
         Boolean(fromNode?.parentLoopId && fromNode.parentLoopId === toNode?.parentLoopId)
       return {
         id: laid.edge.id,
@@ -833,7 +793,7 @@
         valueTypeName: laid.valueType?.type,
         insertable: steps.length > 0,
         insertAriaLabel: `Insert step between ${fromName} and ${toName}`,
-        disconnectable: !isInnerLoopExec,
+        disconnectable: !isInnerLoopChain,
         disconnectAriaLabel: `Disconnect ${fromName} from ${toName}`,
       }
     }),
@@ -1195,16 +1155,13 @@
     return rect.height > 0 ? Math.ceil(rect.height) + 28 : 76
   }
 
-  /** Bounding box covering all nodes plus ONLY rendered trailing `+ Add step` controls. */
+  /** Bounding box covering all laid-out flow blocks. */
   function canvasContentBounds(): Rect {
     const base = layout.bounds
     const minX = base.x
     const minY = base.y - 16
-    let maxX = base.x + base.width
+    const maxX = base.x + base.width
     const maxY = base.y + base.height
-    for (const anchor of trailingAddAnchors) {
-      maxX = Math.max(maxX, anchor.x + 120)
-    }
     return {
       x: minX,
       y: minY,
@@ -1597,8 +1554,8 @@
       return
     }
 
-    // DR-0077: clicking/Enter on any unconnected data input port opens Connect-a-Value popover
-    if (port.kind === 'data' && !incomingDataEdge(graph, nodeId, port.id)) {
+    // DR-0077: clicking/Enter on any data input port (when not completing a wire) opens Connect-a-Value popover
+    if (port.kind === 'data') {
       onselect(nodeId)
       openValuePickerForPort(nodeId, port.id, event.currentTarget as HTMLElement)
       return
@@ -2649,27 +2606,6 @@
               onkeydown={handleNodeKeyDown}
             />
           {/if}
-        {/each}
-
-        {#each trailingAddAnchors as anchor (anchor.nodeId)}
-          <button
-            type="button"
-            class="flow-add-step-btn"
-            data-after-node-id={anchor.nodeId}
-            style:left={`${anchor.x}px`}
-            style:top={`${anchor.y}px`}
-            aria-label={trailingAddAnchors.length > 1
-              ? `Add step after ${anchor.label}`
-              : 'Add step'}
-            onpointerdown={(event) => event.stopPropagation()}
-            onclick={(event) => {
-              event.stopPropagation()
-              openPalette({ afterNodeId: anchor.nodeId }, event.currentTarget)
-            }}
-          >
-            <Icon name="plus" size={13} />
-            <span>Add step</span>
-          </button>
         {/each}
       </div>
 

@@ -2,7 +2,7 @@
  * One-way Graph-First compiler (`Graph -> Rules -> Rhai`, `DR-0077`,
  * `FR-AUTO-231`, `FR-AUTO-232`, `FR-AUTO-236`, `FR-AUTO-237`).
  *
- * Traverses explicit `exec`, `bool`, and `data` edges to emit canonical
+ * Traverses explicit `bool` (`When`) and `data` edges to emit canonical
  * shape-2 `<expression v="1">` `rules[]` alongside the lossless persisted
  * `flow: serializeFlowGraph(graph)` document.
  *
@@ -19,13 +19,14 @@ import {
   type ConditionGroup,
   type ConditionRow,
   compareNodeIds,
-  directGateNodeIds,
+  directPureGuardNodeIds,
   effectivePortSlot,
   effectiveTransformSource,
   type FlowGraph,
   type FlowNode,
   type ForEachNode,
   logicGateInputIds,
+  nodeHasUpstreamTrigger,
   type SlotValue,
   serializeFlowGraph,
   type TemplateSegment,
@@ -925,12 +926,30 @@ function topoSortActions(
     inDeg.set(id, 0)
     nextOf.set(id, [])
   }
-  for (const edge of graph.edges) {
-    if (edge.kind !== 'exec') continue
-    if (!set.has(edge.fromNodeId) || !set.has(edge.toNodeId)) continue
-    if (edge.fromNodeId === edge.toNodeId) continue
-    nextOf.get(edge.fromNodeId)?.push(edge.toNodeId)
-    inDeg.set(edge.toNodeId, (inDeg.get(edge.toNodeId) ?? 0) + 1)
+
+  // Record ordering constraint `a -> b` when action `a` reaches action `b` along `bool`
+  // or `data` edges (e.g. `A1.then -> A2.gate`, `A1.then -> Cond -> A2.gate`, or `Call.result -> Set.value`).
+  for (const fromId of actionIds) {
+    const visited = new Set<string>([fromId])
+    const queue = [fromId]
+    while (queue.length > 0) {
+      const cur = queue.shift()
+      if (cur === undefined) break
+      for (const edge of graph.edges) {
+        if (edge.fromNodeId !== cur) continue
+        if (visited.has(edge.toNodeId)) continue
+        visited.add(edge.toNodeId)
+        if (set.has(edge.toNodeId)) {
+          const list = nextOf.get(fromId)
+          if (list && !list.includes(edge.toNodeId)) {
+            list.push(edge.toNodeId)
+            inDeg.set(edge.toNodeId, (inDeg.get(edge.toNodeId) ?? 0) + 1)
+          }
+        } else {
+          queue.push(edge.toNodeId)
+        }
+      }
+    }
   }
 
   const ready = actionIds.filter((id) => (inDeg.get(id) ?? 0) === 0)
@@ -962,21 +981,35 @@ interface CompiledBucket {
   actionIds: string[]
 }
 
+function mergeUniqueGuards(
+  base: readonly string[],
+  extra: readonly string[],
+): string[] {
+  const out = [...base]
+  for (const g of extra) {
+    if (!out.includes(g)) out.push(g)
+  }
+  out.sort(compareNodeIds)
+  return out
+}
+
 function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
   const triggers = Object.values(graph.nodes)
     .filter((n): n is TriggerNode => n.kind === 'trigger' && !n.parentLoopId)
     .sort((a, b) => compareNodeIds(a.id, b.id))
 
-  // Precompute exec adjacency for top-level nodes
-  const execOut = new Map<string, string[]>()
+  // Precompute top-level `bool` (`When`) adjacency across triggers, conditions, logic gates, and actions
+  const boolOut = new Map<string, string[]>()
   for (const edge of graph.edges) {
-    if (edge.kind !== 'exec') continue
-    if (!isTopLevelAction(graph.nodes[edge.toNodeId])) continue
-    const list = execOut.get(edge.fromNodeId)
+    if (edge.kind !== 'bool') continue
+    const fromN = graph.nodes[edge.fromNodeId]
+    const toN = graph.nodes[edge.toNodeId]
+    if (!fromN || !toN || fromN.parentLoopId || toN.parentLoopId) continue
+    const list = boolOut.get(edge.fromNodeId)
     if (list) {
       if (!list.includes(edge.toNodeId)) list.push(edge.toNodeId)
     } else {
-      execOut.set(edge.fromNodeId, [edge.toNodeId])
+      boolOut.set(edge.fromNodeId, [edge.toNodeId])
     }
   }
 
@@ -994,10 +1027,10 @@ function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
   const perTriggerBuckets: CompiledBucket[] = []
 
   for (const trigger of triggers) {
-    const firstActions = execOut.get(trigger.id) ?? []
-    if (firstActions.length === 0) continue
+    const firstTargets = boolOut.get(trigger.id) ?? []
+    if (firstTargets.length === 0) continue
 
-    // DFS/BFS over `(actionId, accumulatedGuardRoots)` to collect every guarded execution path
+    // DFS over `(nodeId, accumulatedGuardRoots)` along unified `bool` (`When`) paths
     const bucketMap = new Map<
       string,
       { guardRootIds: string[]; actionIds: string[] }
@@ -1006,42 +1039,70 @@ function compileRulesModeBuckets(graph: FlowGraph): CompiledBucket[] {
     const visitedStates = new Set<string>()
 
     const walk = (
-      actionId: string,
+      nodeId: string,
+      prevNodeId: string,
       inheritedGuards: readonly string[],
       pathNodes: Set<string>,
     ): void => {
-      if (pathNodes.has(actionId)) return
-      const ownGuards = directGateNodeIds(graph, actionId)
-      const mergedGuards = [...inheritedGuards]
-      for (const g of ownGuards) {
-        if (!mergedGuards.includes(g)) mergedGuards.push(g)
+      if (pathNodes.has(nodeId)) return
+      const node = graph.nodes[nodeId]
+      if (!node || node.parentLoopId) return
+
+      let nextGuards: string[]
+      if (node.kind === 'condition') {
+        const ownPure = directPureGuardNodeIds(graph, node.id)
+        nextGuards = mergeUniqueGuards(inheritedGuards, [node.id, ...ownPure])
+      } else if (node.kind === 'logic_gate') {
+        if (node.op === 'not') {
+          const prevNode = graph.nodes[prevNodeId]
+          if (prevNode?.kind !== 'condition') return
+          nextGuards = mergeUniqueGuards(
+            inheritedGuards.filter((id) => id !== prevNodeId),
+            [node.id],
+          )
+        } else if (node.op === 'and') {
+          const pureInputs = logicGateInputIds(graph, node.id).filter(
+            (id) => !nodeHasUpstreamTrigger(graph, id),
+          )
+          nextGuards = mergeUniqueGuards(inheritedGuards, pureInputs)
+        } else {
+          // `or` gate passes the trigger path through without adding sibling branches as guards
+          nextGuards = mergeUniqueGuards(inheritedGuards, [])
+        }
+      } else if (isTopLevelAction(node)) {
+        const ownPure = directPureGuardNodeIds(graph, node.id)
+        nextGuards = mergeUniqueGuards(inheritedGuards, ownPure)
+      } else {
+        return
       }
-      mergedGuards.sort(compareNodeIds)
-      const guardKey = mergedGuards.join(',')
-      const stateKey = `${actionId}::${guardKey}`
+
+      const guardKey = nextGuards.join(',')
+      const stateKey = `${nodeId}::${guardKey}`
       if (visitedStates.has(stateKey)) return
       visitedStates.add(stateKey)
 
-      const bucketKey = `${guardKey}||${triggerKeyOf(actionId)}`
-      let bucket = bucketMap.get(bucketKey)
-      if (!bucket) {
-        bucket = { guardRootIds: mergedGuards, actionIds: [] }
-        bucketMap.set(bucketKey, bucket)
-        bucketOrder.push(bucketKey)
-      }
-      if (!bucket.actionIds.includes(actionId)) {
-        bucket.actionIds.push(actionId)
+      if (isTopLevelAction(node)) {
+        const bucketKey = `${guardKey}||${triggerKeyOf(nodeId)}`
+        let bucket = bucketMap.get(bucketKey)
+        if (!bucket) {
+          bucket = { guardRootIds: nextGuards, actionIds: [] }
+          bucketMap.set(bucketKey, bucket)
+          bucketOrder.push(bucketKey)
+        }
+        if (!bucket.actionIds.includes(nodeId)) {
+          bucket.actionIds.push(nodeId)
+        }
       }
 
       const nextPath = new Set(pathNodes)
-      nextPath.add(actionId)
-      for (const nextId of execOut.get(actionId) ?? []) {
-        walk(nextId, mergedGuards, nextPath)
+      nextPath.add(nodeId)
+      for (const nextId of boolOut.get(nodeId) ?? []) {
+        walk(nextId, nodeId, nextGuards, nextPath)
       }
     }
 
-    for (const aid of firstActions) {
-      walk(aid, [], new Set())
+    for (const targetId of firstTargets) {
+      walk(targetId, trigger.id, [], new Set([trigger.id]))
     }
 
     for (const key of bucketOrder) {
@@ -1124,7 +1185,7 @@ export function compileFlowWithMap(
         const cur = queue.shift()
         if (cur === undefined) break
         for (const edge of graph.edges) {
-          if (edge.kind !== 'exec' || edge.fromNodeId !== cur) continue
+          if (edge.kind !== 'bool' || edge.fromNodeId !== cur) continue
           if (visited.has(edge.toNodeId)) continue
           const target = graph.nodes[edge.toNodeId]
           if (!target || target.parentLoopId) continue

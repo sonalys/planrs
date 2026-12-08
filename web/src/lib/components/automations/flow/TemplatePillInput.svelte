@@ -3,8 +3,8 @@
   Visual pill-interpolating text input editing `TemplateSegment[]` (DR-0076,
   FR-AUTO-230), which `flowCompile.ts` compiles into canonical
   `<expression v="1"><template>…</template></expression>` XML. Supports typing
-  text segments, click-inserting or drag-dropping `DataPill` refs, and removing
-  pills via button or Backspace.
+  text segments, inserting dynamic value chips via inline selector, and removing
+  chips via button or Backspace.
 -->
 <script module lang="ts">
   import type { TemplateSegment } from '@/lib/models/flowGraph'
@@ -35,6 +35,7 @@
   import type { ExpressionValues } from '@/lib/components/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
+    type DataPill,
     type FlowGraph,
     type TemplateSegment as FlowTemplateSegment,
     type ValueRef,
@@ -45,30 +46,28 @@
     segments: readonly FlowTemplateSegment[]
     values: ExpressionValues
     graph: FlowGraph
+    pills?: readonly DataPill[]
     id?: string
     ariaLabel: string
     placeholder?: string
     disabled?: boolean
     onchange: (next: FlowTemplateSegment[]) => void
-    onfocusfield?: () => void
-    ondropref?: (raw: string) => ValueRef | null
   }
 
   let {
     segments,
     values,
     graph,
+    pills = [],
     id,
     ariaLabel,
-    placeholder = 'Type text or click/drop a Data Pill…',
+    placeholder = 'Type text or insert a value…',
     disabled = false,
     onchange,
-    onfocusfield,
-    ondropref,
   }: Props = $props()
 
-  let dragOver = $state(false)
   let activeTextIndex = $state<number | null>(null)
+  let insertChoice = $state('')
 
   const normalized = $derived(normalizeTemplateSegments(segments))
 
@@ -76,7 +75,7 @@
     onchange(normalizeTemplateSegments(next))
   }
 
-  /** Imperative insert helper called when a Data Pill is clicked while this template field is focused. */
+  /** Inserts a value reference chip at the active template caret slot. */
   export function insertRef(ref: ValueRef): void {
     if (disabled) return
     const copy = normalized.map((seg) => ({ ...seg }))
@@ -123,35 +122,14 @@
     }
   }
 
-  function handleDragOver(event: DragEvent): void {
-    if (disabled || !ondropref) return
-    event.preventDefault()
-    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
-    dragOver = true
-  }
-
-  function handleDrop(event: DragEvent): void {
-    dragOver = false
-    if (disabled || !ondropref) return
-    const raw =
-      event.dataTransfer?.getData('application/x-planrs-pill') ||
-      event.dataTransfer?.getData('text/plain') ||
-      ''
-    const ref = ondropref(raw)
-    if (!ref) return
-    event.preventDefault()
-    insertRef(ref)
+  function handleInsertSelect(pillId: string): void {
+    const hit = pills.find((p) => p.id === pillId)
+    insertChoice = ''
+    if (hit) insertRef(hit.ref)
   }
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<div
-  class="flow-template-input flow-drop-target"
-  class:drag-over={dragOver}
-  ondragover={handleDragOver}
-  ondragleave={() => (dragOver = false)}
-  ondrop={handleDrop}
->
+<div class="flow-template-input">
   {#each normalized as segment, index (index)}
     {#if segment.kind === 'text'}
       <input
@@ -166,7 +144,6 @@
           : `${ariaLabel} (text ${Math.floor(index / 2) + 1})`}
         onfocus={() => {
           activeTextIndex = index
-          onfocusfield?.()
         }}
         oninput={(event) => updateText(index, event.currentTarget.value)}
         onkeydown={(event) => handleTextKeydown(index, event)}
@@ -189,3 +166,16 @@
     {/if}
   {/each}
 </div>
+
+{#if !disabled && pills.length > 0}
+  <select
+    aria-label={`Insert value into ${ariaLabel}`}
+    value={insertChoice}
+    onchange={(e) => handleInsertSelect(e.currentTarget.value)}
+  >
+    <option value="">+ Insert value into template…</option>
+    {#each pills as pill (pill.id)}
+      <option value={pill.id}>{pill.label} ({pill.typeLabel})</option>
+    {/each}
+  </select>
+{/if}

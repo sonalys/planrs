@@ -11,43 +11,53 @@
   import ExpressionDocumentField from '@/lib/components/automations/ExpressionDocumentField.svelte'
   import { type ExpressionValues, valueNames } from '@/lib/components/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
-  import type { DslType } from '@/lib/models/automations'
+  import { type DslType, typeLabel } from '@/lib/models/automations'
   import { compileSlotToXml } from '@/lib/models/flowCompile'
   import {
     type ConditionGroup,
     type ConditionOperator,
     type ConditionRow,
     createEmptyConditionRow,
+    type DataPill,
     type FlowGraph,
     operatorSpec,
     operatorsForType,
     resolveSlotValueType,
-    type ValueRef,
+    type SlotValue,
   } from '@/lib/models/flowGraph'
   import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
+
+  export interface RowFieldOption {
+    kind: 'column' | 'field'
+    id: string
+    name: string
+    type: DslType
+  }
 
   interface Props {
     group: ConditionGroup
     graph: FlowGraph
     values: ExpressionValues
+    pills?: readonly DataPill[]
+    rowFields?: readonly RowFieldOption[]
     catalog: PluginCatalog | null
     exprContext: FlowExpressionContext
     disabled?: boolean
     heading?: string
     onchange: (next: ConditionGroup) => void
-    onactivate?: (insert: (ref: ValueRef) => void, expected: DslType | null, label: string) => void
   }
 
   let {
     group,
     graph,
     values,
+    pills = [],
+    rowFields = [],
     catalog,
     exprContext,
     disabled = false,
     heading = 'Conditions',
     onchange,
-    onactivate,
   }: Props = $props()
 
   const uid = $props.id()
@@ -190,25 +200,77 @@
         {@const ops = operatorsForType(leftType)}
         {@const effectiveOp = ops.some((o) => o.id === row.operator) ? row.operator : (ops[0]?.id ?? 'eq')}
         {@const spec = operatorSpec(effectiveOp, leftType)}
-        <SlotValueField
-          value={row.left}
-          label="Left value"
-          expectedType={null}
-          {values}
-          {graph}
-          {exprContext}
-          {disabled}
-          placeholder="Click a Data Pill…"
-          onchange={(left) => {
-            const nextLeftType = resolveSlotValueType(left, graph, values, catalog)
-            const nextOps = operatorsForType(nextLeftType)
-            const nextOp = nextOps.some((o) => o.id === row.operator)
-              ? row.operator
-              : (nextOps[0]?.id ?? 'eq')
-            patchRow(index, { ...row, left, operator: nextOp })
-          }}
-          {onactivate}
-        />
+        {#if rowFields.length > 0}
+          {@const selectedRowFieldKey =
+            row.left.kind === 'ref' && row.left.ref.kind === 'item_field'
+              ? row.left.ref.column
+                ? `col:${row.left.ref.column}`
+                : row.left.ref.field
+                  ? `fld:${row.left.ref.field}`
+                  : ''
+              : ''}
+          <div class="flow-field">
+            <label for={`${uid}-row-field-${row.id}`}>Row field</label>
+            <select
+              id={`${uid}-row-field-${row.id}`}
+              {disabled}
+              value={selectedRowFieldKey}
+              onchange={(e) => {
+                const v = e.currentTarget.value
+                const hit = rowFields.find((f) =>
+                  v.startsWith('col:')
+                    ? f.kind === 'column' && f.id === v.slice(4)
+                    : v.startsWith('fld:')
+                      ? f.kind === 'field' && f.id === v.slice(4)
+                      : false,
+                )
+                const left: SlotValue = hit
+                  ? {
+                      kind: 'ref',
+                      ref: {
+                        kind: 'item_field',
+                        item: exprContext.item || 'row',
+                        ...(hit.kind === 'column' ? { column: hit.id } : { field: hit.id }),
+                      },
+                    }
+                  : { kind: 'empty' }
+                const nextLeftType = resolveSlotValueType(left, graph, values, catalog)
+                const nextOps = operatorsForType(nextLeftType)
+                const nextOp = nextOps.some((o) => o.id === row.operator)
+                  ? row.operator
+                  : (nextOps[0]?.id ?? 'eq')
+                patchRow(index, { ...row, left, operator: nextOp })
+              }}
+            >
+              <option value="">Choose a field…</option>
+              {#each rowFields as f (f.id)}
+                <option value={f.kind === 'column' ? `col:${f.id}` : `fld:${f.id}`}>
+                  {exprContext.item || 'row'}.{f.kind === 'column' ? `#${f.name}` : f.name} ({typeLabel(f.type)})
+                </option>
+              {/each}
+            </select>
+          </div>
+        {:else}
+          <SlotValueField
+            value={row.left}
+            label="Left value"
+            expectedType={null}
+            {values}
+            {graph}
+            {pills}
+            {exprContext}
+            {disabled}
+            placeholder="Enter value or expression…"
+            onchange={(left) => {
+              const nextLeftType = resolveSlotValueType(left, graph, values, catalog)
+              const nextOps = operatorsForType(nextLeftType)
+              const nextOp = nextOps.some((o) => o.id === row.operator)
+                ? row.operator
+                : (nextOps[0]?.id ?? 'eq')
+              patchRow(index, { ...row, left, operator: nextOp })
+            }}
+          />
+        {/if}
 
         <div class="flow-field">
           <label for={`${uid}-cond-op-${row.id}`}>Operator</label>
@@ -232,10 +294,10 @@
             expectedType={rightExpectedType(leftType, effectiveOp)}
             {values}
             {graph}
+            {pills}
             {exprContext}
             {disabled}
             onchange={(right) => patchRow(index, { ...row, right })}
-            {onactivate}
           />
         {/if}
       {/if}

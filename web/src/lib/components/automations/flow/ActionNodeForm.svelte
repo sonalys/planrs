@@ -3,10 +3,10 @@
   Action Node Inspector forms for `set`, `append`, `for_each`, and `call`
   (DR-0076, FR-AUTO-229, FR-AUTO-230, FR-AUTO-198):
   - Set Value: ValueTreePicker or loop-item field selector (locked read-only on
-    `removed` loops), typed literal / TemplatePillInput / If-Else Value builder /
-    Clear / Expression escape hatch.
-  - Add to List (`append`): list-filtered target picker + item-typed input.
-  - For-Each (`for_each`): list source + item name + read-only indicator.
+    `removed` loops), singular value slot (wired Value block, literal, template,
+    Clear, or Expression; lossless fallback only for pre-existing conditionals).
+  - Add to List (`append`): list-property target picker + singular item slot.
+  - For-Each (`for_each`): wired list/table/checklist input + item name + read-only indicator.
   - Plugin Call (`call`): catalog plugin + command picker, auto-generated typed
     param slots from `PluginParam`, `Save result as` identifier, and Expression
     fallback.
@@ -27,7 +27,7 @@
   import {
     type AppendNode,
     type CallNode,
-    createEmptyConditionGroup,
+    type DataPill,
     edgeSourceValueRef,
     effectivePortSlot,
     type FlowGraph,
@@ -35,8 +35,8 @@
     incomingDataEdge,
     isLoopReadOnly,
     isTypeCompatible,
-    resolveValueRefType,
     type RuleTarget,
+    resolveValueRefType,
     type SetNode,
     type SlotValue,
     targetDisplayName,
@@ -53,26 +53,28 @@
     node: ActionFlowNode
     graph: FlowGraph
     values: ExpressionValues
+    pills?: readonly DataPill[]
     catalog: PluginCatalog | null
     exprContext: FlowExpressionContext
     disabled?: boolean
     onchange: (next: ActionFlowNode) => void
     ondisconnect?: (edgeId: string) => void
     onselectnode?: (nodeId: string) => void
-    onactivate?: (insert: (ref: ValueRef) => void, expected: DslType | null, label: string) => void
+    onrequestvalue?: (portId: string, anchor?: HTMLElement) => void
   }
 
   let {
     node,
     graph,
     values,
+    pills = [],
     catalog,
     exprContext,
     disabled = false,
     onchange,
     ondisconnect,
     onselectnode,
-    onactivate,
+    onrequestvalue,
   }: Props = $props()
 
   const uid = $props.id()
@@ -209,28 +211,9 @@
     return idx >= 0 ? String(idx) : ''
   }
 
-  function toggleConditionalMode(targetNode: SetNode | AppendNode, on: boolean): void {
-    if (disabled) return
-    if (on) {
-      const wiredVal = wiredPort('value')
-      if (wiredVal && ondisconnect) ondisconnect(wiredVal.edgeId)
-      const seedTrue: SlotValue = wiredVal
-        ? { kind: 'ref', ref: wiredVal.ref }
-        : targetNode.value.kind === 'conditional'
-          ? targetNode.value.whenTrue
-          : targetNode.value
-      onchange({
-        ...targetNode,
-        value: {
-          kind: 'conditional',
-          condition: createEmptyConditionGroup(),
-          whenTrue: seedTrue,
-          whenFalse: { kind: 'empty' },
-        },
-      })
-    } else if (targetNode.value.kind === 'conditional') {
-      onchange({ ...targetNode, value: targetNode.value.whenTrue })
-    }
+  function simplifyConditionalValue(targetNode: SetNode | AppendNode): void {
+    if (disabled || targetNode.value.kind !== 'conditional') return
+    onchange({ ...targetNode, value: targetNode.value.whenTrue })
   }
 
   function selectPlugin(callNode: CallNode, alias: string): void {
@@ -309,33 +292,33 @@
 
     <div class="flow-inspector-section-head">
       <span class="flow-inspector-label">Value to Write</span>
-      <button
-        type="button"
-        class="secondary small"
-        aria-pressed={node.value.kind === 'conditional' ? 'true' : 'false'}
-        {disabled}
-        onclick={() => toggleConditionalMode(node, node.value.kind !== 'conditional')}
-      >
-        {node.value.kind === 'conditional' ? 'Simple value' : 'If / Else value'}
-      </button>
+      {#if node.value.kind === 'conditional'}
+        <button
+          type="button"
+          class="secondary small"
+          {disabled}
+          onclick={() => simplifyConditionalValue(node)}
+        >
+          Simplify to single value
+        </button>
+      {/if}
     </div>
 
     {#if node.value.kind === 'conditional'}
       {@const cond = node.value}
       <p class="muted small" style="margin: 0;">
-        Write one value when the condition holds and another otherwise — avoids writing the same
-        target from two branches.
+        Loaded conditional value expression. You can edit it below or simplify it to a single value.
       </p>
       <ConditionGroupForm
         group={cond.condition}
         {graph}
         {values}
+        {pills}
         {catalog}
         {exprContext}
         {disabled}
         heading="If condition"
         onchange={(condition) => onchange({ ...node, value: { ...cond, condition } })}
-        {onactivate}
       />
       <SlotValueField
         value={cond.whenTrue}
@@ -343,12 +326,12 @@
         expectedType={expected}
         {values}
         {graph}
+        {pills}
         {exprContext}
         {disabled}
         allowTemplate={expected?.type === 'string' || !expected || expected.type === 'any'}
         allowClear={true}
         onchange={(whenTrue) => onchange({ ...node, value: { ...cond, whenTrue } })}
-        {onactivate}
       />
       <SlotValueField
         value={cond.whenFalse}
@@ -356,12 +339,12 @@
         expectedType={expected}
         {values}
         {graph}
+        {pills}
         {exprContext}
         {disabled}
         allowTemplate={expected?.type === 'string' || !expected || expected.type === 'any'}
         allowClear={true}
         onchange={(whenFalse) => onchange({ ...node, value: { ...cond, whenFalse } })}
-        {onactivate}
       />
     {:else}
       {@const wiredValue = wiredPort('value')}
@@ -403,12 +386,13 @@
           expectedType={expected}
           {values}
           {graph}
+          {pills}
           {exprContext}
           {disabled}
           allowTemplate={expected?.type === 'string' || !expected || expected.type === 'any'}
           allowClear={true}
+          onconnectvalue={onrequestvalue ? (anchor) => onrequestvalue('value', anchor) : undefined}
           onchange={(value) => onchange({ ...node, value })}
-          {onactivate}
         />
       {/if}
     {/if}
@@ -462,29 +446,33 @@
 
     <div class="flow-inspector-section-head">
       <span class="flow-inspector-label">Item to Add</span>
-      <button
-        type="button"
-        class="secondary small"
-        aria-pressed={node.value.kind === 'conditional' ? 'true' : 'false'}
-        {disabled}
-        onclick={() => toggleConditionalMode(node, node.value.kind !== 'conditional')}
-      >
-        {node.value.kind === 'conditional' ? 'Simple value' : 'If / Else value'}
-      </button>
+      {#if node.value.kind === 'conditional'}
+        <button
+          type="button"
+          class="secondary small"
+          {disabled}
+          onclick={() => simplifyConditionalValue(node)}
+        >
+          Simplify to single value
+        </button>
+      {/if}
     </div>
 
     {#if node.value.kind === 'conditional'}
       {@const cond = node.value}
+      <p class="muted small" style="margin: 0;">
+        Loaded conditional item expression. You can edit it below or simplify it to a single value.
+      </p>
       <ConditionGroupForm
         group={cond.condition}
         {graph}
         {values}
+        {pills}
         {catalog}
         {exprContext}
         {disabled}
         heading="If condition"
         onchange={(condition) => onchange({ ...node, value: { ...cond, condition } })}
-        {onactivate}
       />
       <SlotValueField
         value={cond.whenTrue}
@@ -492,11 +480,11 @@
         expectedType={expected}
         {values}
         {graph}
+        {pills}
         {exprContext}
         {disabled}
         allowTemplate={expected?.type === 'string' || !expected || expected.type === 'any'}
         onchange={(whenTrue) => onchange({ ...node, value: { ...cond, whenTrue } })}
-        {onactivate}
       />
       <SlotValueField
         value={cond.whenFalse}
@@ -504,11 +492,11 @@
         expectedType={expected}
         {values}
         {graph}
+        {pills}
         {exprContext}
         {disabled}
         allowTemplate={expected?.type === 'string' || !expected || expected.type === 'any'}
         onchange={(whenFalse) => onchange({ ...node, value: { ...cond, whenFalse } })}
-        {onactivate}
       />
     {:else}
       {@const wiredValue = wiredPort('value')}
@@ -547,11 +535,12 @@
           expectedType={expected}
           {values}
           {graph}
+          {pills}
           {exprContext}
           {disabled}
           allowTemplate={expected?.type === 'string' || !expected || expected.type === 'any'}
+          onconnectvalue={onrequestvalue ? (anchor) => onrequestvalue('value', anchor) : undefined}
           onchange={(value) => onchange({ ...node, value })}
-          {onactivate}
         />
       {/if}
     {/if}
@@ -588,19 +577,40 @@
           {/if}
         </div>
       </div>
-    {:else}
+    {:else if node.list.kind !== 'empty'}
       <SlotValueField
         value={node.list}
         label="List, table, or filtered rows"
         expectedType={{ type: 'list', item: { type: 'record', fields: {} } }}
         {values}
         {graph}
+        {pills}
         {exprContext}
         {disabled}
-        placeholder="Click a table, checklist, or Filter Rows Data Pill…"
+        onconnectvalue={onrequestvalue ? (anchor) => onrequestvalue('list', anchor) : undefined}
         onchange={(list) => onchange({ ...node, list })}
-        {onactivate}
       />
+    {:else}
+      <div class="flow-field">
+        <span class="flow-field-label">List, table, or filtered rows</span>
+        <div class="flow-wired-guidance">
+          <p class="muted small">
+            Plug a table, checklist, or Filter Rows block into List on the canvas, or drag left from
+            List to pick one.
+          </p>
+          {#if !disabled && onrequestvalue}
+            <div>
+              <button
+                type="button"
+                class="secondary small"
+                onclick={(event) => onrequestvalue('list', event.currentTarget)}
+              >
+                <Icon name="plus" size={12} /> Connect a value…
+              </button>
+            </div>
+          {/if}
+        </div>
+      </div>
     {/if}
 
     <div class="flow-field">
@@ -742,15 +752,18 @@
               expectedType={param.type}
               {values}
               {graph}
+              {pills}
               {exprContext}
               {disabled}
               allowTemplate={param.type.type === 'string'}
+              onconnectvalue={onrequestvalue
+                ? (anchor) => onrequestvalue(`arg:${paramIdx}`, anchor)
+                : undefined}
               onchange={(slot) => {
                 const args = activeFn.params.map((_, i) => node.args[i] ?? { kind: 'empty' as const })
                 args[paramIdx] = slot
                 onchange({ ...node, args })
               }}
-              {onactivate}
             />
           {/if}
         {/each}
@@ -774,7 +787,7 @@
         oninput={(e) => onchange({ ...node, as: e.currentTarget.value })}
       />
       <span class="muted small">
-        Exposes the command's typed result as a Data Pill for downstream steps.
+        Exposes the command's typed result as an output port for downstream blocks.
       </span>
     </div>
   </div>

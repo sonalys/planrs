@@ -155,9 +155,10 @@ export function cubicBezierPath(
  * Computes the exact Postman Flows-style named ports and vertical pixel
  * `offsetY` positions for any `FlowNode` (`DR-0077`).
  *
- * - Top-level actions (`set`, `append`, `for_each`, `call`) ALWAYS expose the
- *   `gate` (`When`, `bool`) port in rules mode so any Condition or Logic Gate
- *   can plug in at any time.
+ * - Unified `When` (`bool`) flow replaces the separate `Run` (`exec`) arrow:
+ *   Triggers and Formula Sources emit `When` (`out`), Conditions optionally
+ *   accept `When` (`gate`) and emit `Match` (`out`), Logic Gates combine `bool`
+ *   inputs (`in:0..N`), and Actions accept `When` (`gate`) and emit `Then` (`then`).
  * - `condition.left` resolves its live `valueType` from its incoming `data`
  *   edge (or inline ref) so the port dot tints with the connected type accent.
  * - `condition.right` (`Compare to`) appears whenever `operatorSpec.takesRight`
@@ -171,17 +172,18 @@ export function computeNodePorts(
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
 ): NodePort[] {
-  const showGatePort = !node.parentLoopId && graph.mode !== 'formula'
+  const showConditionGate = !node.parentLoopId && graph.mode !== 'formula'
 
   switch (node.kind) {
     case 'trigger':
     case 'formula_source':
       return [
         {
-          id: 'exec',
+          id: 'out',
           side: 'out',
-          kind: 'exec',
-          label: 'Run',
+          kind: 'bool',
+          label: 'When',
+          valueType: { type: 'boolean' },
           offsetY: portRowCenter(0),
         },
       ]
@@ -221,16 +223,25 @@ export function computeNodePorts(
           if (resolved.type !== 'any') leftType = resolved
         }
       }
-      const ports: NodePort[] = [
-        {
-          id: 'left',
+      const ports: NodePort[] = []
+      if (showConditionGate) {
+        ports.push({
+          id: 'gate',
           side: 'in',
-          kind: 'data',
-          label: 'Input',
-          valueType: leftType,
-          offsetY: portRowCenter(0),
-        },
-      ]
+          kind: 'bool',
+          label: 'When',
+          valueType: { type: 'boolean' },
+          offsetY: portRowCenter(ports.length),
+        })
+      }
+      ports.push({
+        id: 'left',
+        side: 'in',
+        kind: 'data',
+        label: 'Input',
+        valueType: leftType,
+        offsetY: portRowCenter(ports.length),
+      })
       if (node.row.kind === 'compare') {
         const spec = operatorSpec(
           node.row.operator,
@@ -263,7 +274,7 @@ export function computeNodePorts(
             kind: 'data',
             label: 'Compare to',
             valueType: rightType,
-            offsetY: portRowCenter(1),
+            offsetY: portRowCenter(ports.length),
           })
         }
       }
@@ -473,40 +484,32 @@ export function computeNodePorts(
     case 'append': {
       const leftPorts: NodePort[] = [
         {
-          id: 'exec',
-          side: 'in',
-          kind: 'exec',
-          label: 'Run',
-          offsetY: portRowCenter(0),
-        },
-      ]
-      if (showGatePort) {
-        leftPorts.push({
           id: 'gate',
           side: 'in',
           kind: 'bool',
           label: 'When',
           valueType: { type: 'boolean' },
-          offsetY: portRowCenter(leftPorts.length),
-        })
-      }
-      leftPorts.push({
-        id: 'value',
-        side: 'in',
-        kind: 'data',
-        label: 'Value',
-        valueType: values
-          ? targetExpectedType(node.target, node.kind, values)
-          : null,
-        offsetY: portRowCenter(leftPorts.length),
-      })
+          offsetY: portRowCenter(0),
+        },
+        {
+          id: 'value',
+          side: 'in',
+          kind: 'data',
+          label: 'Value',
+          valueType: values
+            ? targetExpectedType(node.target, node.kind, values)
+            : null,
+          offsetY: portRowCenter(1),
+        },
+      ]
       return [
         ...leftPorts,
         {
-          id: 'exec',
+          id: 'then',
           side: 'out',
-          kind: 'exec',
-          label: 'Next',
+          kind: 'bool',
+          label: 'Then',
+          valueType: { type: 'boolean' },
           offsetY: portRowCenter(0),
         },
       ]
@@ -515,23 +518,14 @@ export function computeNodePorts(
     case 'call': {
       const leftPorts: NodePort[] = [
         {
-          id: 'exec',
-          side: 'in',
-          kind: 'exec',
-          label: 'Run',
-          offsetY: portRowCenter(0),
-        },
-      ]
-      if (showGatePort) {
-        leftPorts.push({
           id: 'gate',
           side: 'in',
           kind: 'bool',
           label: 'When',
           valueType: { type: 'boolean' },
-          offsetY: portRowCenter(leftPorts.length),
-        })
-      }
+          offsetY: portRowCenter(0),
+        },
+      ]
       const plugin = catalog?.plugins.find((p) => p.alias === node.pluginAlias)
       const fn = plugin?.functions.find((f) => f.name === node.functionName)
       let maxWiredArg = -1
@@ -556,10 +550,11 @@ export function computeNodePorts(
       }
       const rightPorts: NodePort[] = [
         {
-          id: 'exec',
+          id: 'then',
           side: 'out',
-          kind: 'exec',
-          label: 'Next',
+          kind: 'bool',
+          label: 'Then',
+          valueType: { type: 'boolean' },
           offsetY: portRowCenter(0),
         },
       ]
@@ -579,46 +574,30 @@ export function computeNodePorts(
     case 'for_each': {
       const ports: NodePort[] = [
         {
-          id: 'exec',
-          side: 'in',
-          kind: 'exec',
-          label: 'Run',
-          offsetY: LOOP_PORT_Y,
-        },
-      ]
-      let nextRow = 0
-      if (showGatePort) {
-        ports.push({
           id: 'gate',
           side: 'in',
           kind: 'bool',
           label: 'When',
           valueType: { type: 'boolean' },
-          offsetY: r(
-            LOOP_HEADER_HEIGHT +
-              nextRow * PORT_ROW_HEIGHT +
-              PORT_ROW_HEIGHT / 2,
-          ),
-        })
-        nextRow += 1
-      }
-      ports.push({
-        id: 'list',
-        side: 'in',
-        kind: 'data',
-        label: 'List',
-        valueType: { type: 'list', item: { type: 'record', fields: {} } },
-        offsetY: r(
-          LOOP_HEADER_HEIGHT + nextRow * PORT_ROW_HEIGHT + PORT_ROW_HEIGHT / 2,
-        ),
-      })
-      ports.push({
-        id: 'exec',
-        side: 'out',
-        kind: 'exec',
-        label: 'Next',
-        offsetY: LOOP_PORT_Y,
-      })
+          offsetY: LOOP_PORT_Y,
+        },
+        {
+          id: 'list',
+          side: 'in',
+          kind: 'data',
+          label: 'List',
+          valueType: { type: 'list', item: { type: 'record', fields: {} } },
+          offsetY: r(LOOP_HEADER_HEIGHT + PORT_ROW_HEIGHT / 2),
+        },
+        {
+          id: 'then',
+          side: 'out',
+          kind: 'bool',
+          label: 'Then',
+          valueType: { type: 'boolean' },
+          offsetY: LOOP_PORT_Y,
+        },
+      ]
       return ports
     }
   }
@@ -707,7 +686,7 @@ function computeNodeSize(
     )
     const minPortHeight =
       LOOP_HEADER_HEIGHT +
-      ports.filter((p) => p.side === 'in' && p.id !== 'exec').length *
+      ports.filter((p) => p.side === 'in' && p.id !== 'gate').length *
         PORT_ROW_HEIGHT +
       LOOP_PAD_BOTTOM
     const innerHeight = Math.max(maxBodyHeight, localValHeight)
@@ -734,10 +713,9 @@ function edgeDisplayMeta(
   values?: ExpressionValues,
   catalog?: PluginCatalog | null,
 ): { label?: string; dataType?: string; valueType?: DslType | null } {
-  if (edge.kind === 'exec') return {}
   if (edge.kind === 'bool') {
     return {
-      label: edge.toPortId === 'gate' ? 'Pass' : undefined,
+      label: edge.toPortId === 'gate' ? 'When' : undefined,
       dataType: 'boolean',
       valueType: { type: 'boolean' },
     }
@@ -1251,16 +1229,27 @@ export function computeTidyPositions(
       if (midIds.length === 0) continue
       const x = colX.get(c) ?? TIDY_ORIGIN_X
       const existingBottom = colBottom.get(c)
+      const hasInlineWhenNode = midIds.some((id) =>
+        (inEdges.get(id) ?? []).some((e) => {
+          const fk = graph.nodes[e.from]?.kind
+          return (
+            e.kind === 'bool' &&
+            (fk === 'trigger' ||
+              fk === 'formula_source' ||
+              (fk !== undefined && isActionKind(fk)))
+          )
+        }),
+      )
+      const baseLaneY = hasInlineWhenNode ? compTop : dataStartY
       let minNextY =
         existingBottom !== undefined
-          ? Math.max(dataStartY, snapUpGrid(existingBottom + TIDY_ROW_GAP))
-          : dataStartY
+          ? Math.max(baseLaneY, snapUpGrid(existingBottom + TIDY_ROW_GAP))
+          : baseLaneY
 
       const desired = midIds.map((id) => {
         const h = sizeByNode[id]?.height ?? NODE_HEIGHT
         const upYs: number[] = []
         for (const e of inEdges.get(id) ?? []) {
-          if (e.kind === 'exec') continue
           const upPos = positions[e.from]
           if (!upPos) continue
           const upPort = portsByNode[e.from]?.find(
