@@ -12,11 +12,24 @@ summary. The page has no separate block map, order index, or section-arrangement
 mode. Block content editing, slash commands, and the per-kind editors
 (checklist, table, view) are out of scope here and stay in their own specs.
 
-Implemented by: `PageSections.svelte`, the page section drag handlers in
+Implemented by: `PageSections.svelte` (shell, flow editor wiring, and preserved
+prop surface), `PageBlockRenderer.svelte` (opaque widget block dispatch and
+chrome), `PageArrangeTextBlock.svelte` (arrange-mode heading and text blocks),
+`web/src/lib/editor/pageSelectionBridge.ts` (cross-block selection bridge,
+pointer-drag extension, and bridged input guard),
+`web/src/lib/editor/pageBlockCaretNav.ts` (block-edge caret keyboard navigation
+and whole-block removal), `web/src/lib/editor/pageBlockClipboard.ts`
+(multi-block copy/cut/paste and rendered-text extraction),
+`web/src/lib/editor/pageFileDrop.ts` (page-level image file drag/drop preview
+and guard), `web/src/lib/app/page/pageSections.svelte.ts` (reactive section
+state, queries, focus helpers, save scheduling, and facade re-exports),
+`web/src/lib/app/page/pageSectionMutations.ts` (block mutations: insert, move,
+paste, remove, and confirm), the page section drag handlers in
 `web/src/lib/app/page/sectionDrag.svelte.ts`, the preview helper in `web/src/lib/drag/dragImage.ts`, the shared
 overlay in `web/src/lib/drag/dragPreview.ts`, the page root in
 `RichTextEditor.svelte`, and `web/src/lib/editor/virtualSections.ts`. The
-contents panel is `PageToc.svelte`, which reads the page headings through
+contents panel is `PageToc.svelte` with its heading scanner and active-section
+tracker in `tocScanner.ts`, which reads the page headings through
 `web/src/lib/navigation/pageHeadings.ts`; `restoreFocusKey` in
 `web/src/lib/app/page/presence.ts` scrolls to the heading an entry names;
 `noteContentsState` in `web/src/lib/app/core/layout.svelte.ts` closes the sidebar
@@ -27,7 +40,7 @@ and the first block are `PageTitle.svelte`, `focusAdjacentPageSection` and
 `moveFromPageHeader` in `web/src/lib/navigation/pageSectionFocus.ts`, and
 `web/src/lib/navigation/pageHeaderFocus.ts`. A block the page cannot draw
 is `BlockPlaceholder.svelte`, inside a `<svelte:boundary>` in each block's
-frame in `PageSections.svelte`; a block is read through `normalizePageBlock`
+frame in `PageBlockRenderer.svelte`; a block is read through `normalizePageBlock`
 in `web/src/lib/models/page/blockFields.ts`, and stored rich text through
 `inertHtml` in `web/src/lib/editor/richText.ts`.
 
@@ -842,7 +855,7 @@ block's text and labels as `FR-SECTION-124` says.
   beside the pointer. Verified in the running app at 1200px: in either margin
   the selection grows line by line where it used to freeze, and it grows
   while the page scrolls under a pointer held at the top
-  (`extendSelectionBesideContent` in `PageSections.svelte`,
+  (`extendSelectionBesideContent` in `pageSelectionBridge.ts`,
   `selectionPointNear` in `selectionStops.ts`).
 - `FR-SECTION-069` — `PageSections.selection.browser.test.ts` puts a fixed
   bar over the first paragraph, drags with a real mouse from a checklist
@@ -867,7 +880,7 @@ block's text and labels as `FR-SECTION-124` says.
   margins and on the strip between the checkbox and the label the caret is
   in the entry or in the paragraph, where the selection used to rest in the
   row's checkbox label; the checkbox and the row's buttons still take their
-  own presses (`placeCaretBesideContent` in `PageSections.svelte`,
+  own presses (`placeCaretBesideContent` in `pageSelectionBridge.ts`,
   `PLACE_CARET_EVENT` in `richTextSelection.ts`).
 - `FR-SECTION-116` — `PageSections.selection.browser.test.ts` ("caret at the
   end of a wrapped line") wraps a paragraph in a narrow column and presses
@@ -877,7 +890,7 @@ block's text and labels as `FR-SECTION-124` says.
   pressed line, and that a typed key goes on that word. Without the change
   the caret was after the space, also the start of the next line, where
   Chromium 152 drew it (`lineEndOnItsLine` in `selectionStops.ts`,
-  `placeCaretBesideContent` in `PageSections.svelte`).
+  `placeCaretBesideContent` in `pageSelectionBridge.ts`).
 - `FR-SECTION-072` — `PageSections.selection.browser.test.ts` presses the
   strip between the checkbox and the label of a row whose editor last had
   its caret at its end, and asserts the entry has focus and a typed key
@@ -903,7 +916,7 @@ block's text and labels as `FR-SECTION-124` says.
   of the image and spans the image's height, and that the browser's caret
   there takes the page's text color in the light and dark schemes and
   `CanvasText` under forced colors, still 2px wide (`placeCaretBesideBlock` in
-  `PageSections.svelte`, `.block-end-caret` in `app.css`). Running-app
+  `pageSelectionBridge.ts`, `.block-end-caret` in `app.css`). Running-app
   check: the undo shortcut after that Backspace restores the block.
 - `FR-SECTION-115` — `PageSections.selection.browser.test.ts` ("shows the
   caret after a block from the press itself") widens the right margin to
@@ -916,7 +929,7 @@ block's text and labels as `FR-SECTION-124` says.
   puts a cleared selection back before the button is let go and so hid the
   defect; Chromium 152 in the OpenCode desktop app does not, and showed no
   caret after any press beside a block but one on the caret's own bar
-  (`placeCaretBesideBlock` in `PageSections.svelte`, `showBlockCaret` in
+  (`placeCaretBesideBlock` in `pageSelectionBridge.ts`, `showBlockCaret` in
   `blockCaret.ts`). Running-app check (that Chromium, 1306px wide, All
   features page): presses far right of the link, the views, the table, and
   the canvas each focus the caret after the block with the selection in it.
@@ -945,10 +958,10 @@ block's text and labels as `FR-SECTION-124` says.
   `ImageBlock.browser.test.ts` presses ArrowLeft, Home, and End on a focused
   image (`FR-SECTION-091`). Running-app check (Chromium, 1280px): a press
   left of a centred image, End, Home, ArrowRight, ArrowLeft, Enter (a line
-  above, caret in it), Delete and its undo (`placeCaretBesideBlock`,
-  `blockStartKeydown` in `PageSections.svelte`, `focusBlockStartAfter` in
-  `RichTextEditor.svelte`, `addSectionBefore` in `pageSections.svelte.ts`,
-  `.block-start-caret` in `app.css`).
+  above, caret in it), Delete and its undo (`placeCaretBesideBlock` in
+  `pageSelectionBridge.ts`, `blockStartKeydown` in `pageBlockCaretNav.ts`,
+  `focusBlockStartAfter` in `RichTextEditor.svelte`, `addSectionBefore` in
+  `pageSectionMutations.ts`, `.block-start-caret` in `app.css`).
 - `FR-SECTION-071` — `PageSections.selection.browser.test.ts` drags down the
   left margin from beside a paragraph to beside the second checklist entry
   and asserts the selection holds the paragraph and the first entry and
@@ -993,7 +1006,7 @@ block's text and labels as `FR-SECTION-124` says.
   never enters the checklist row, where it used to rest in front of the
   first checkbox until release, and a key typed after release lands at the
   end of the paragraph; confirmed by the reporter in their own Firefox
-  (`activatePageSelectionBridge` in `PageSections.svelte`).
+  (`activatePageSelectionBridge` in `pageSelectionBridge.ts`).
 - `FR-SECTION-020` — `PageSections.view.browser.test.ts` renders a checklist
   view, asserts the source control is a chain icon with no label text, and
   checks its right edge stays outside the block content; it also finds the
@@ -1134,13 +1147,13 @@ block's text and labels as `FR-SECTION-124` says.
   after it and expects the canvas to keep the focus, then ArrowUp and expects
   the title; `CanvasBlock.test.ts` expects ArrowLeft to ask for a sideways
   exit; an image's ArrowLeft and the caret after a block pass `blocksOnly`
-  in `PageSections.svelte`.
+  in `pageBlockCaretNav.ts`.
 - `FR-SECTION-110` — `PageSections.selection.browser.test.ts` presses Delete
   before the page's only block with a title on the page and expects the
   block removed and the title not focused;
   `pageSectionFocus.browser.test.ts` asks for the block
   above the first one with `blocksOnly` and expects nothing focused above the
-  blocks; the removal paths in `PageSections.svelte` (`removeWholeBlock`,
+  blocks; the removal paths in `pageBlockCaretNav.ts` (`removeWholeBlock`,
   `deleteAfterBlockStart`, Backspace or Delete after a block) and
   `removeEmptyChecklistBlock` in `checklistEntries.svelte.ts` pass it.
 - `FR-SECTION-024` — verified in the running app: after `/table` the active
@@ -1177,12 +1190,12 @@ block's text and labels as `FR-SECTION-124` says.
   ArrowLeft and Backspace at the start of the paragraph below focus the caret
   target of the block, and Backspace on an empty line below removes the line
   and focuses it (`focusBlockEndBefore` in `RichTextEditor.svelte`,
-  `handleBackspaceEmptySection` in `PageSections.svelte`).
+  `handleBackspaceEmptySection` in `pageBlockCaretNav.ts`).
 - `FR-SECTION-028` — `PageSections.test.ts` presses the arrow keys on the caret
   target and expects them handled without removing the block; the live app
   steps to the next block with ArrowRight, removes
   a table with Backspace, then restores, removes, and restores it with
-  `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Z` (`removeBlockAtEnd` in `pageSections.svelte.ts`).
+  `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Z` (`removeBlockAtEnd` in `pageSectionMutations.ts`).
 - `FR-SECTION-029` — `PageSections.test.ts` presses Enter on the caret target
   and expects a new block after it; verified in the running app: ArrowDown past
   a table's last row and past a checklist's last entry leaves the row and entry
@@ -1250,7 +1263,7 @@ block's text and labels as `FR-SECTION-124` says.
   the page returns to its fourteen blocks with the same content, and does the
   same for a cut followed by one undo: a checklist the cut wholly covers goes
   as one block and its entries are not also cut one by one
-  (`cutBridgedSelection` in `PageSections.svelte`). The same file, on a page
+  (`cutBridgedSelection` in `pageBlockClipboard.ts`). The same file, on a page
   document as the app holds one, presses Backspace, types into the emptied
   block, and asserts two undos bring the fourteen blocks back. The page
   editor removes the text, the block nodes, and their entries in the block
@@ -1269,7 +1282,7 @@ block's text and labels as `FR-SECTION-124` says.
   entry, cuts, and asserts that the checklist block is gone, that the
   clipboard holds its three entries, and that one undo restores the
   structure; the same drag ending at the second entry leaves the block with
-  its third entry (`widenOverCoveredChecklists` in `PageSections.svelte`, answered
+  its third entry (`widenOverCoveredChecklists` in `pageBlockClipboard.ts`, answered
   by `handlePageCovers` in `ChecklistBlock.svelte`). Verified against the
   running app on the seeded "Welcome to planrs" page: cutting everything
   after the "Sharing model" heading leaves the heading as the last block,
@@ -1327,7 +1340,7 @@ block's text and labels as `FR-SECTION-124` says.
   them; `insertPageSections` in `RichTextEditor.svelte`). Verified in the running app on the seeded "All
   features" page with real `Ctrl+A`, `Ctrl+X`, `Ctrl+V`: same structure, table
   rows, and checked states, before and after a reload (`pastePageBlocks` in
-  `pageSections.svelte.ts`).
+  `pageSectionMutations.ts`).
 - `FR-SECTION-063` — `clipboardHtml.test.ts` passes hostile HTML (event
   handler attributes, `script`, `img` with `onerror`, `iframe`, inline style,
   a forged widget section) through `sanitizeRichTextHtml` and
@@ -1378,7 +1391,7 @@ block's text and labels as `FR-SECTION-124` says.
   `Ctrl+X` and one `Ctrl+Z` in Chromium and Firefox: text into a checklist, a
   checklist into text, across a whole checklist, and several entries inside
   one checklist (`cutChecklistSelection` and `registerPageCutUndo` in
-  `checklistItems.svelte.ts`, `cutBridgedSelection` in `PageSections.svelte`).
+  `checklistItems.svelte.ts`, `cutBridgedSelection` in `pageBlockClipboard.ts`).
 - `FR-SECTION-035` — `PageSections.touchScroll.browser.test.ts` selects text,
   sends a real touch swipe through the browser's input pipeline, and asserts
   the selection range is unchanged: once with the selection in a checklist
