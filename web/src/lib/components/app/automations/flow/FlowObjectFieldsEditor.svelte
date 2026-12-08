@@ -14,13 +14,13 @@
   import { tick } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
-  import type { DslType } from '@/lib/models/automations'
+  import type { DslType } from '@/lib/models/automations/automations'
   import {
     compactTypeLabel,
     flowTypeLabel,
     recordShapeOf,
     type SlotValue,
-  } from '@/lib/models/flowGraph'
+  } from '@/lib/models/automations/flowGraph'
   import { isImeEnter } from '@/lib/utils/keyboard'
   import FlowObjectFieldsEditor from './FlowObjectFieldsEditor.svelte'
   import FlowRefText from './FlowRefText.svelte'

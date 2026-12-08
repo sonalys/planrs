@@ -3,7 +3,7 @@
   import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
   import FieldDropdown from '@/lib/components/forms/FieldDropdown.svelte'
   import PopupForm from '@/lib/components/forms/PopupForm.svelte'
-  import { CANVAS_PROPERTY_LABELS, type CanvasProperty } from '@/lib/models/canvas'
+  import { CANVAS_PROPERTY_LABELS, type CanvasProperty } from '@/lib/models/canvas/canvas'
   import type { DocumentId } from '@/lib/models/ids'
   import { floatAnchoredPanel } from '@/lib/utils/actions'
 

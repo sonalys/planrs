@@ -57,7 +57,7 @@ shows:
 
 The behavior is proposed in [`product.spec.md`](../specs/product.spec.md)
 (`FR-COLLAB-043`–`FR-COLLAB-079`, `NFR-RELIABILITY-031`–`041`),
-[`properties.spec.md`](../../web/src/lib/models/properties.spec.md)
+[`properties.spec.md`](../../web/src/lib/models/page/properties.spec.md)
 (`FR-PROP-080`–`101`),
 [`ChecklistBlock.spec.md`](../../web/src/lib/components/checklist/ChecklistBlock.spec.md)
 (`FR-CHECK-079`–`092`, `FR-CHECK-099`–`100`),
@@ -66,7 +66,7 @@ The behavior is proposed in [`product.spec.md`](../specs/product.spec.md)
 [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md)
 (`FR-EDITOR-052`–`059`, `FR-EDITOR-069`–`070`),
 [`websocket.spec.md`](../../src/controller/websocket.spec.md) (`FR-WS-017`),
-and [`workspaceSeed.spec.md`](../../web/src/lib/app/workspaceSeed.spec.md)
+and [`workspaceSeed.spec.md`](../../web/src/lib/app/workspace/workspaceSeed.spec.md)
 (`FR-SEED-019`–`021`). No automation requirement is added now: in
 [`automations.spec.md`](../../crates/planrs-automation/automations.spec.md),
 `FR-AUTO-040`'s reading and writing of a label changes with the labels

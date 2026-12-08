@@ -9,10 +9,10 @@ vi.mock('@/lib/api/plugins', async (importOriginal) => {
     pluginsApi: { ...actual.pluginsApi, update: vi.fn(), logs: vi.fn(), store: vi.fn() },
   }
 })
-vi.mock('@/lib/app/pluginCatalog.svelte', () => ({ refreshPluginCatalog: vi.fn(async () => {}) }))
+vi.mock('@/lib/app/plugins/pluginCatalog.svelte', () => ({ refreshPluginCatalog: vi.fn(async () => {}) }))
 
 import { type Installation, pluginsApi } from '@/lib/api/plugins'
-import { LOG_POLL_MS, pluginsState } from '@/lib/app/plugins.svelte'
+import { LOG_POLL_MS, pluginsState } from '@/lib/app/plugins/plugins.svelte'
 import PluginsTab from './PluginsTab.svelte'
 
 /*

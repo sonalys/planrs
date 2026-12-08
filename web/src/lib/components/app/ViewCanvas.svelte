@@ -2,28 +2,28 @@
   import {
     lazyCanvasBlock,
     lazyCanvasEmbed,
-  } from '@/lib/components/canvas/lazyCanvas'
-  import { CANVAS_DEFAULT_HEIGHT } from '@/lib/models/canvas'
-  import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
+  } from '@/lib/components/app/canvas/lazyCanvas'
+  import { CANVAS_DEFAULT_HEIGHT } from '@/lib/models/canvas/canvas'
+  import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
   import type { DocumentId } from '@/lib/models/ids'
-  import { propertyLabel } from '@/lib/models/properties'
+  import { propertyLabel } from '@/lib/models/page/properties'
   import type { PageSectionEntry } from '@/lib/models/types'
   import {
     accessState,
     referenceDisplayAccess,
-  } from '@/lib/app/access.svelte'
-  import { canvasLoading, canvasObjects } from '@/lib/app/canvas.svelte'
-  import { pageTitle } from '@/lib/app/documents.svelte'
-  import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
+  } from '@/lib/app/core/access.svelte'
+  import { canvasLoading, canvasObjects } from '@/lib/app/canvas/canvas.svelte'
+  import { pageTitle } from '@/lib/app/core/documents.svelte'
+  import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
   import {
     addSectionAfter,
     focusAdjacentPageSection,
-  } from '@/lib/app/pageSections.svelte'
+  } from '@/lib/app/page/pageSections.svelte'
   import { focusBlockEnd } from '@/lib/navigation/focusNavigation'
   import {
     loadReferenceTarget,
     referencesState,
-  } from '@/lib/app/references.svelte'
+  } from '@/lib/app/page/references.svelte'
 
   /**
    * FR-CANVAS-141: the canvas of another page that a view shows. Every

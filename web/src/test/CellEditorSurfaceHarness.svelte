@@ -2,7 +2,7 @@
   import { untrack } from 'svelte'
   import PropertyValueDisplay from '@/lib/components/properties/PropertyValueDisplay.svelte'
   import PropertyValueEditor from '@/lib/components/properties/PropertyValueEditor.svelte'
-  import { propertyEntry } from '@/lib/models/properties'
+  import { propertyEntry } from '@/lib/models/page/properties'
   import {
     cellEditorMinWidth,
     floatCellEditor,

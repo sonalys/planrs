@@ -358,5 +358,5 @@ feature specs are co-located: [GraphQL relations](src/controller/relations.spec.
 [share dialog](web/src/lib/components/auth/ShareDialog.spec.md),
 [sidebar](web/src/lib/components/navigation/Sidebar.spec.md),
 [relation transport](web/src/lib/api/workspaceSocket.spec.md), and
-[workspace index ordering](web/src/lib/models/indexTree.spec.md). Run
+[workspace index ordering](web/src/lib/models/workspace/indexTree.spec.md). Run
 `make spec-check` to validate requirement IDs, index coverage, and links.

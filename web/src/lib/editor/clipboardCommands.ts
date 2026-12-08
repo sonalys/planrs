@@ -22,7 +22,7 @@
  * event clipboard and the asynchronous one in every browser.
  */
 
-import { showWarning } from '@/lib/app/notices.svelte'
+import { showWarning } from '@/lib/app/core/notices.svelte'
 
 /** Shown when a copy or cut could not write the clipboard at all. */
 export const COPY_FAILED_WARNING = 'Could not copy to the clipboard.'

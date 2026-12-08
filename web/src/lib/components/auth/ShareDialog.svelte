@@ -7,7 +7,7 @@
   import type { UserId } from '@/lib/models/ids'
   import type { UserSummary } from '@/lib/models/types'
   import type { InheritedAccess } from '@/lib/models/types'
-  import { memberDisplayName, memberSearchOption } from '@/lib/models/users'
+  import { memberDisplayName, memberSearchOption } from '@/lib/models/workspace/users'
 
   interface ShareTarget {
     kind: 'document' | 'folder'

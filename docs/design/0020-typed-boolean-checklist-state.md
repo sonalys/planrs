@@ -12,7 +12,7 @@ page properties and table columns use the typed value shape
 property read as unchecked.
 
 [`ChecklistBlock.spec.md`](../../web/src/lib/components/checklist/ChecklistBlock.spec.md)
-(`FR-CHECK`) and [`properties.spec.md`](../../web/src/lib/models/properties.spec.md)
+(`FR-CHECK`) and [`properties.spec.md`](../../web/src/lib/models/page/properties.spec.md)
 (`FR-PROP`) both describe surfaces over the same document property map.
 
 ## Decision

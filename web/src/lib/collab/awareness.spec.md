@@ -9,7 +9,7 @@ exchange while viewing a page, including how touch input decides whether a
 gesture is a text activation or a scroll.
 
 Implemented by: `awareness.ts`, `selectionReport.ts`, `caretActivation.ts`,
-`textSelectionState.ts`, `textSelection.ts`, `web/src/lib/app/presence.ts`,
+`textSelectionState.ts`, `textSelection.ts`, `web/src/lib/app/page/presence.ts`,
 `pageDocument.svelte.ts`, and
 `web/src/lib/components/editor/RichTextEditor.svelte`. Related specs:
 [`product.spec.md`](../../../../docs/specs/product.spec.md) (`FR-COLLAB`) and

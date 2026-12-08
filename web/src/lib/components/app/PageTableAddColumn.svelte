@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { accessState } from '@/lib/app/access.svelte'
-  import { openNewTableColumn } from '@/lib/app/tableColumns.svelte'
+  import { accessState } from '@/lib/app/core/access.svelte'
+  import { openNewTableColumn } from '@/lib/app/page/tableColumns.svelte'
 
   let { sectionId }: { sectionId: string } = $props()
 </script>

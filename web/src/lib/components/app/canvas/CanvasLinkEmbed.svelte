@@ -7,12 +7,12 @@
     requestCanvasLinkPreview,
     setCanvasLinkAddress,
     setCanvasLinkLayout,
-  } from '@/lib/app/canvasMediaObjects'
-  import { connectionState } from '@/lib/app/connection.svelte'
+  } from '@/lib/app/canvas/canvasMediaObjects'
+  import { connectionState } from '@/lib/app/core/connection.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import LinkBlock from '@/lib/components/media/LinkBlock.svelte'
-  import { type CanvasEmbedContext, canvasLinkLayout } from '@/lib/models/canvasBlock'
-  import { type LinkCardLayout, linkHref } from '@/lib/models/link'
+  import { type CanvasEmbedContext, canvasLinkLayout } from '@/lib/models/canvas/canvasBlock'
+  import { type LinkCardLayout, linkHref } from '@/lib/models/page/link'
   import type { LinkBlockConfig } from '@/lib/models/types'
 
   /**

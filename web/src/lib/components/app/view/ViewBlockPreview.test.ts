@@ -12,7 +12,7 @@ import {
   loadTablePreview,
   type PreviewMark,
   textPreviewLines,
-} from '@/lib/app/viewPreviews'
+} from '@/lib/app/page/viewPreviews'
 
 const contents = vi.hoisted(() => new Map<string, SectionContent>())
 /** The entries of each checklist of the source page, by block; reactive. */
@@ -20,7 +20,7 @@ const inside = vi.hoisted(() => ({
   blocks: null as Map<string, readonly CoreBlock[]> | null,
 }))
 
-vi.mock('@/lib/app/viewSources.svelte', async () => {
+vi.mock('@/lib/app/page/viewSources.svelte', async () => {
   const { SvelteMap } = await import('svelte/reactivity')
   const blocks = new SvelteMap<string, readonly CoreBlock[]>()
   inside.blocks = blocks
@@ -32,8 +32,8 @@ vi.mock('@/lib/app/viewSources.svelte', async () => {
   }
 })
 
-vi.mock('@/lib/app/viewPreviews', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/app/viewPreviews')>()),
+vi.mock('@/lib/app/page/viewPreviews', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/app/page/viewPreviews')>()),
   loadEntryChecklistPreview: vi.fn(),
   loadTablePreview: vi.fn(),
   loadCanvasPreview: vi.fn(),
@@ -409,7 +409,7 @@ describe('ViewBlockPreview', () => {
   // FR-AUTO-098, FR-SECTION-133: a table drawn from `inside` follows a change
   // to its child blocks: no placeholder, nothing read from the network.
   it('redraws a table cell when its row block changes, reading nothing', async () => {
-    const actual = await vi.importActual<typeof import('@/lib/app/viewPreviews')>('@/lib/app/viewPreviews')
+    const actual = await vi.importActual<typeof import('@/lib/app/page/viewPreviews')>('@/lib/app/page/viewPreviews')
     vi.mocked(loadTablePreview).mockImplementation(actual.loadTablePreview)
     const row = id(60)
     const tableInside = (owner: string): CoreBlock[] => [

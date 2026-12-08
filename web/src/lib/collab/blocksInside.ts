@@ -1,5 +1,5 @@
 import * as Y from 'yjs'
-import { APP_BLOCK_KEYS } from '@/lib/models/blockFields'
+import { APP_BLOCK_KEYS } from '@/lib/models/page/blockFields'
 import type { CoreBlock } from '@/lib/models/types'
 import {
   type PageBlock,

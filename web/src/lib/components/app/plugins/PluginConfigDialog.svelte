@@ -39,8 +39,8 @@
     sameGrant,
     saveInstallation,
     settingsPayload,
-  } from '@/lib/app/plugins.svelte'
-  import { typeLabel } from '@/lib/models/automations'
+  } from '@/lib/app/plugins/plugins.svelte'
+  import { typeLabel } from '@/lib/models/automations/automations'
 
   interface Props {
     target: ConfigTarget

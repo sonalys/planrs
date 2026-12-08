@@ -3,10 +3,10 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/svelt
 import { tick } from 'svelte'
 import { userEvent } from 'vitest/browser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Checked, Completion, Diagnostic, DslType } from '@/lib/models/automations'
-import { userCall } from '@/lib/models/expressionDocument'
+import type { Checked, Completion, Diagnostic, DslType } from '@/lib/models/automations/automations'
+import { userCall } from '@/lib/models/automations/expressionDocument'
 import { userId } from '@/lib/models/ids'
-import type { MentionUser } from '@/lib/models/users'
+import type { MentionUser } from '@/lib/models/workspace/users'
 import ExpressionField from './ExpressionField.svelte'
 
 /*

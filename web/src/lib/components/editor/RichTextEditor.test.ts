@@ -10,7 +10,7 @@ import {
   OFFLINE_REFERENCE,
   REDACTED_REASON,
   REDACTED_REFERENCE,
-} from '@/lib/models/references'
+} from '@/lib/models/page/references'
 import RichTextEditor from './RichTextEditor.svelte'
 
 /*

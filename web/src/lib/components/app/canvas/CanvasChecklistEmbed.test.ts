@@ -1,9 +1,9 @@
 import { render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { checklistEntriesState } from '@/lib/app/checklistEntries.svelte'
-import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
-import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
+import { checklistEntriesState } from '@/lib/app/page/checklistEntries.svelte'
+import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
+import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
 import { newDocumentId } from '@/lib/models/ids'
 import CanvasChecklistEmbed from './CanvasChecklistEmbed.svelte'
 
@@ -13,7 +13,7 @@ import CanvasChecklistEmbed from './CanvasChecklistEmbed.svelte'
  * it adds nothing (FR-CANVAS-188).
  */
 
-vi.mock('@/lib/app/canvas.svelte', () => ({
+vi.mock('@/lib/app/canvas/canvas.svelte', () => ({
   canvasBlockObjects: () => [],
   saveCanvasBlock: async () => true,
   canvasDocumentIds: () => [],

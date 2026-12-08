@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
+import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
 import { type DocumentId, newDocumentId } from '@/lib/models/ids'
 import CanvasValueEmbed from './CanvasValueEmbed.svelte'
 
@@ -19,19 +19,19 @@ const fake = vi.hoisted(() => ({
   writable: new Set<string>(),
 }))
 
-vi.mock('@/lib/app/canvas.svelte', () => ({
+vi.mock('@/lib/app/canvas/canvas.svelte', () => ({
   setCanvasTextValue: async (objectId: string, value: unknown) => {
     fake.stored.push({ objectId, value })
   },
 }))
-vi.mock('@/lib/app/tableData.svelte', () => ({
+vi.mock('@/lib/app/page/tableData.svelte', () => ({
   tableDataState: {
     get tableDocValues() {
       return fake.docValues
     },
   },
 }))
-vi.mock('@/lib/app/access.svelte', () => ({
+vi.mock('@/lib/app/core/access.svelte', () => ({
   canWriteReference: (id: string) => fake.writable.has(id),
   referenceDisplayAccess: () => 'readable',
 }))

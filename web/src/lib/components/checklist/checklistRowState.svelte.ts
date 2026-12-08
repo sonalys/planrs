@@ -1,7 +1,7 @@
 import type { ComponentProps } from 'svelte'
 import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
 import type RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
-import type { ChecklistItemState } from '@/lib/models/checklist'
+import type { ChecklistItemState } from '@/lib/models/page/checklist'
 
 type RichTextEditorProps = ComponentProps<typeof RichTextEditor>
 

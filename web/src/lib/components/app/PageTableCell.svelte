@@ -8,7 +8,7 @@
     defaultTablePropertyValue,
     propertyEntry,
     tableColumnType,
-  } from '@/lib/models/properties'
+  } from '@/lib/models/page/properties'
   import type { TableRowConfig, TableSectionConfig } from '@/lib/models/types'
   import { focusTableCellEditorOnMount } from '@/lib/navigation/focusNavigation'
   import {
@@ -22,22 +22,22 @@
     tableCellSelectionText,
     tableCellValueForColumn,
   } from '@/lib/table/tableCells'
-  import { accessState, referenceDisplayAccess } from '@/lib/app/access.svelte'
+  import { accessState, referenceDisplayAccess } from '@/lib/app/core/access.svelte'
   import {
     linkPreviewKey,
     linkPreviewPending,
-  } from '@/lib/app/linkPreviews'
-  import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
-  import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
+  } from '@/lib/app/page/linkPreviews'
+  import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
+  import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
   import {
     loadReferenceTarget,
     referencesState,
-  } from '@/lib/app/references.svelte'
+  } from '@/lib/app/page/references.svelte'
   import {
     openDocumentReference,
     openUserProfile,
     routingState,
-  } from '@/lib/app/routing.svelte'
+  } from '@/lib/app/core/routing.svelte'
   import {
     finishTableCellEdit,
     focusAdjacentTableCell,
@@ -55,7 +55,7 @@
     tableCellValueFrom,
     tableCellsState,
     tableFeatureSet,
-  } from '@/lib/app/tableCells.svelte'
+  } from '@/lib/app/page/tableCells.svelte'
 
   let {
     sectionId,

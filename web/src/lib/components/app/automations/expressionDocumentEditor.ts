@@ -28,8 +28,8 @@ import {
   expressionXmlFromPm,
   importExpressionText,
 } from '@/lib/api/wasm'
-import type { Completion, Diagnostic } from '@/lib/models/automations'
-import { blockOf, type ExpressionNames, expressionExtensions } from '@/lib/models/expressionSchema'
+import type { Completion, Diagnostic } from '@/lib/models/automations/automations'
+import { blockOf, type ExpressionNames, expressionExtensions } from '@/lib/models/automations/expressionSchema'
 
 export interface ExpressionDocumentEditorOptions {
   element: HTMLElement

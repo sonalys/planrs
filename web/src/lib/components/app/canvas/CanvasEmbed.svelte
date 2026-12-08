@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
+  import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
   import CanvasChecklistEmbed from './CanvasChecklistEmbed.svelte'
   import CanvasImageEmbed from './CanvasImageEmbed.svelte'
   import CanvasLinkEmbed from './CanvasLinkEmbed.svelte'

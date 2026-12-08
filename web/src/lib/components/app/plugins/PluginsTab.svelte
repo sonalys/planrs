@@ -19,7 +19,7 @@
     removeIndex,
     removeInstallation,
     setEnabled,
-  } from '@/lib/app/plugins.svelte'
+  } from '@/lib/app/plugins/plugins.svelte'
   import { formatBytes } from '@/lib/utils/format'
 
   interface Props {

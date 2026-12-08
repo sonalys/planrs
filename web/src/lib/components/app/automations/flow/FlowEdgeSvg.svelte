@@ -10,7 +10,7 @@
 -->
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
-  import type { PortKind } from '@/lib/models/flowGraph'
+  import type { PortKind } from '@/lib/models/automations/flowGraph'
 
   export interface FlowEdgeRenderItem {
     id: string

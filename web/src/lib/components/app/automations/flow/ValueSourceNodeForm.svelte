@@ -11,17 +11,17 @@
 -->
 <script lang="ts">
   import type { PluginCatalog } from '@/lib/api/plugins'
-  import { referenceDisplayAccess } from '@/lib/app/access.svelte'
-  import { authState } from '@/lib/app/auth.svelte'
-  import { pageBlock } from '@/lib/app/automationValues'
-  import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
-  import { referencesState } from '@/lib/app/references.svelte'
+  import { referenceDisplayAccess } from '@/lib/app/core/access.svelte'
+  import { authState } from '@/lib/app/core/auth.svelte'
+  import { pageBlock } from '@/lib/app/automations/automationValues'
+  import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
+  import { referencesState } from '@/lib/app/page/references.svelte'
   import ExpressionDocumentField from '@/lib/components/app/automations/ExpressionDocumentField.svelte'
-  import { type ExpressionValues, valueNames } from '@/lib/models/expressionValues'
+  import { type ExpressionValues, valueNames } from '@/lib/models/automations/expressionValues'
   import ValueTreePicker from '@/lib/components/app/automations/ValueTreePicker.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
-  import type { DslType } from '@/lib/models/automations'
-  import { compileSlotToXml } from '@/lib/models/flowCompile'
+  import type { DslType } from '@/lib/models/automations/automations'
+  import { compileSlotToXml } from '@/lib/models/automations/flowCompile'
   import {
     compactTypeLabel,
     type DataPill,
@@ -42,8 +42,8 @@
     type ValueSourceNode,
     valueSourceDisplayLabel,
     valueSourceFieldKeys,
-  } from '@/lib/models/flowGraph'
-  import { memberDisplayName } from '@/lib/models/users'
+  } from '@/lib/models/automations/flowGraph'
+  import { memberDisplayName } from '@/lib/models/workspace/users'
   import FlowObjectFieldsEditor from './FlowObjectFieldsEditor.svelte'
   import FlowRefText from './FlowRefText.svelte'
   import type { FlowExpressionContext } from './SlotValueField.svelte'

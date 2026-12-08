@@ -152,28 +152,28 @@ web test suite is the acceptance evidence. Start at
 registry and [the share dialog](src/lib/components/auth/ShareDialog.spec.md),
 [sidebar](src/lib/components/navigation/Sidebar.spec.md),
 [relation transport](src/lib/api/workspaceSocket.spec.md), and
-[workspace index ordering](src/lib/models/indexTree.spec.md) specs. The
+[workspace index ordering](src/lib/models/workspace/indexTree.spec.md) specs. The
 repository-wide workflow is in [`../AGENTS.md`](../AGENTS.md).
 
 The test suites cover:
 
-- [Folders and the index tree](src/lib/models/folders.test.ts),
-  [tree parsing](src/lib/models/indexTree.test.ts), and
+- [Folders and the index tree](src/lib/models/workspace/folders.test.ts),
+  [tree parsing](src/lib/models/workspace/indexTree.test.ts), and
   [folder navigation](src/lib/navigation/folderNavigation.test.ts) — folder filters,
   rename/move/nest/delete, orphan handling, selection, and drag rules.
 - [Breadcrumb](src/lib/components/navigation/Breadcrumb.test.ts) and
   [browser breadcrumb](src/lib/components/navigation/Breadcrumb.browser.test.ts) — folder pages,
   crumb menus, and collapsed paths.
-- [Sidebar menus](src/lib/components/navigation/sidebarMenus.test.ts),
+- [Sidebar menus](src/lib/models/workspace/sidebarMenus.test.ts),
   [row menus](src/lib/components/navigation/SidebarMenuButton.test.ts), and
   [touch sidebar menu](src/lib/components/navigation/SidebarMenu.browser.test.ts) — context-menu
   availability, inline rename, and the mobile drawer.
 - [Page title](src/lib/components/page/PageTitle.test.ts) and
-  [title helpers](src/lib/models/titleHelpers.test.ts) — emoji icons and inline
+  [title helpers](src/lib/models/page/titleHelpers.test.ts) — emoji icons and inline
   renaming.
 - [Page contents](src/lib/components/page/PageToc.test.ts) — headings, docking, and focus links.
 - [Checklist](src/lib/components/checklist/ChecklistBlock.test.ts) and
-  [checklist helpers](src/lib/models/checklist.test.ts) — draft rows, entry editing,
+  [checklist helpers](src/lib/models/page/checklist.test.ts) — draft rows, entry editing,
   reordering, and view sources.
 - [Table](src/lib/components/table/TableBlock.test.ts),
   [table cells](src/lib/table/tableCells.test.ts), and
@@ -181,9 +181,9 @@ The test suites cover:
   links, navigation, and read-only rendering.
 - [Rich text](src/lib/components/editor/RichTextEditor.test.ts),
   [rich-text model](src/lib/editor/richText.test.ts), and
-  [section commands](src/lib/models/sectionCommands.test.ts) — slash commands, Enters,
+  [section commands](src/lib/models/page/sectionCommands.test.ts) — slash commands, Enters,
   block actions, and collaboration.
-- [Properties](src/lib/models/properties.test.ts) and
+- [Properties](src/lib/models/page/properties.test.ts) and
   [property editor](src/lib/components/properties/PropertyValueEditor.test.ts) — typed values,
   references, users, dates, lists, and dictionaries.
 - [Awareness](src/lib/collab/awareness.test.ts) and [sockets](src/lib/api/socket.test.ts) —

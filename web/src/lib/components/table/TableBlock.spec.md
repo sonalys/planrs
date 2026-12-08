@@ -13,7 +13,7 @@ synchronously across rows, and preserving reference targets in `reference`
 table cells and linked table views.
 
 Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`,
-`TableColumnEditorPanel.svelte`, `web/src/lib/models/tableView.ts`, and the
+`TableColumnEditorPanel.svelte`, `web/src/lib/models/page/tableView.ts`, and the
 table block store, row drag, cell editing, and column handlers in
 `web/src/lib/app/` (`blockTables.svelte.ts`, `tableRows.svelte.ts`,
 `tableCells.svelte.ts`, `tableColumns.svelte.ts`). `cellEditorSurface.ts` sizes and places the
@@ -1067,7 +1067,7 @@ page history step (`FR-TABLE-105`).
   `set_blocks_fields_updates_multiple_blocks_atomically_and_rejects_invalid_writes`,
   `hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_growth`;
   `FR-COLLAB-080`–`084`, `NFR-RELIABILITY-042`) and Stage B web tests in
-  `web/src/lib/app/tableBlocks.test.ts`:
+  `web/src/lib/app/page/tableBlocks.test.ts`:
   - `FR-TABLE-100`: `stores columns and plain rows inside the table block with zero row documents and inserts new tables atomically` (plus `tableData.svelte.test.ts`, `tableCells.svelte.test.ts`);
   - `FR-TABLE-101`: `merges concurrent cell, row, and column edits across two devices`;
   - `FR-TABLE-102`: `keeps deleted rows and columns deleted under concurrent edits, cleans sibling row cells atomically, and restores both on undo`;

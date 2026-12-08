@@ -1,11 +1,11 @@
 <script lang="ts">
   import ContextMenu from '@/lib/components/common/ContextMenu.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
-  import type { ContextTarget } from '@/lib/models/contextTarget'
-  import type { EmojiTarget } from '@/lib/app/emojiDrawer.svelte'
-  import { findFolderById, type ResolvedFolder } from '@/lib/models/folders'
+  import type { ContextTarget } from '@/lib/models/workspace/contextTarget'
+  import type { EmojiTarget } from '@/lib/app/core/emojiDrawer.svelte'
+  import { findFolderById, type ResolvedFolder } from '@/lib/models/workspace/folders'
   import type { DocumentId } from '@/lib/models/ids'
-  import type { IndexTree } from '@/lib/models/indexTree'
+  import type { IndexTree } from '@/lib/models/workspace/indexTree'
   import type { OfflinePagePolicy } from '@/lib/storage/jsonCache'
   import type { SettingsTab } from '@/lib/navigation/router'
 

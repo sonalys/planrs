@@ -7,9 +7,9 @@ import {
 } from '@testing-library/svelte'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@/lib/app/pluginCatalog.svelte', async (importOriginal) => {
+vi.mock('@/lib/app/plugins/pluginCatalog.svelte', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('@/lib/app/pluginCatalog.svelte')>()
+    await importOriginal<typeof import('@/lib/app/plugins/pluginCatalog.svelte')>()
   return { ...actual, refreshPluginCatalog: vi.fn(async () => {}) }
 })
 
@@ -20,8 +20,8 @@ import {
   completeExpression,
   initWasm,
 } from '@/lib/api/wasm'
-import type { PageAutomation } from '@/lib/app/automations.svelte'
-import { refreshPluginCatalog } from '@/lib/app/pluginCatalog.svelte'
+import type { PageAutomation } from '@/lib/app/automations/automations.svelte'
+import { refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
 import {
   type Automation,
   type AutomationDraft,
@@ -38,7 +38,7 @@ import {
   type PageVariable,
   variableDescription,
   variableKey,
-} from '@/lib/models/automations'
+} from '@/lib/models/automations/automations'
 import {
   expressionFieldText,
   loadedExpressionField,

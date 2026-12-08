@@ -1,6 +1,6 @@
 <script lang="ts">
   import { loadedRichTextEditor } from '@/lib/components/editor/lazyRichTextEditor.svelte'
-  import type { ChecklistDraft } from '@/lib/models/checklist'
+  import type { ChecklistDraft } from '@/lib/models/page/checklist'
   import type { ChecklistRowConfig } from './checklistRowState.svelte'
 
   interface Props {

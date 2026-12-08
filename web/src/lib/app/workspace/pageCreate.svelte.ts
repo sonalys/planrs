@@ -1,0 +1,150 @@
+import { tick } from 'svelte'
+import {
+  withPageSocket,
+  writeTemplatePageBlocks,
+  writeTemplateProperties,
+} from '@/lib/api/documentSockets'
+import { declareFromRow } from '@/lib/api/pageDeclaration'
+import type { DocumentSocket } from '@/lib/api/socket'
+import {
+  errorText,
+  readsPropertiesById,
+  type WasmCrdtDocument,
+} from '@/lib/api/wasm'
+import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
+import {
+  firstFolderWithFilter,
+  type ResolvedFolder,
+} from '@/lib/models/workspace/folders'
+import { newSectionId } from '@/lib/models/ids'
+import { pageNameWithIcon } from '@/lib/models/page/pageModel'
+import type {
+  DocumentSummary,
+  PageSectionEntry,
+  PageTemplateOptions,
+} from '@/lib/models/types'
+import { canCreateFolderKey } from '@/lib/app/core/access.svelte'
+import { workspace } from '@/lib/app/core/connection.svelte'
+import { documentsState, PAGE_CONTENT_TYPE } from '@/lib/app/core/documents.svelte'
+import { layoutState } from '@/lib/app/core/layout.svelte'
+import { noticesState, showNotice } from '@/lib/app/core/notices.svelte'
+import { selectPageTitleText } from '@/lib/app/page/pageSections.svelte'
+import { pushRoute, routingState, selectPage } from '@/lib/app/core/routing.svelte'
+import { resolvePageTree, workspaceIndexState } from './workspaceIndex.svelte'
+import {
+  expandSidebarFolderPath,
+  workspaceTreeState,
+} from './workspaceTree.svelte'
+
+class PageCreateState {
+  creatingPage = $state(false)
+}
+
+export const pageCreateState = new PageCreateState()
+
+function definePageTemplate(
+  document: WasmCrdtDocument,
+  pageSocket: DocumentSocket,
+): void {
+  const update = document.defineShape(
+    'page',
+    JSON.stringify(PAGE_TEMPLATE_SECTIONS),
+  )
+  if (update.length > 0) pageSocket.sendUpdate(update)
+}
+
+async function createTemplatePage(
+  options: PageTemplateOptions,
+): Promise<DocumentSummary> {
+  const page = await workspace.createDocument({
+    ...(options.properties ?? {}),
+    content_type: PAGE_CONTENT_TYPE,
+  })
+  const name = pageNameWithIcon(options.title, options.icon)
+  const pageSections: PageSectionEntry[] = []
+  if (options.introHeading) {
+    const level = options.introHeadingLevel ?? 2
+    pageSections.push({
+      id: newSectionId(),
+      type: 'text',
+      value: `<h${level}>${options.introHeading}</h${level}>`,
+    })
+  }
+  pageSections.push({
+    id: newSectionId(),
+    type: 'text',
+    value: options.intro,
+  })
+  for (const section of options.extraText ?? []) {
+    if (section.heading) {
+      const level = section.level ?? 2
+      pageSections.push({
+        id: newSectionId(),
+        type: 'text',
+        value: `<h${level}>${section.heading}</h${level}>`,
+      })
+    }
+    pageSections.push({
+      id: newSectionId(),
+      type: 'text',
+      value: section.value,
+    })
+  }
+  await withPageSocket(page.id, (document, pageSocket) => {
+    // DR-0068 6a-3c: the new page's row may not be in the tab's list yet,
+    // so its copy is declared from the content type it was created with.
+    if (!readsPropertiesById(document)) {
+      declareFromRow(document, page.id, PAGE_CONTENT_TYPE)
+    }
+    definePageTemplate(document, pageSocket)
+    writeTemplateProperties(document, pageSocket, page.id, {
+      title: name,
+      ...(options.userProperties ?? {}),
+    })
+    writeTemplatePageBlocks(document, pageSocket, pageSections)
+  })
+  documentsState.pageTitles = {
+    ...documentsState.pageTitles,
+    [page.id]: name || '📄 Untitled',
+  }
+  return page
+}
+
+export async function newPage(targetFolder?: ResolvedFolder): Promise<void> {
+  if (pageCreateState.creatingPage) return
+  const folder =
+    targetFolder ??
+    workspaceTreeState.selectedFolder ??
+    firstFolderWithFilter(workspaceIndexState.pageTree)
+  if (!folder) {
+    noticesState.editorError = 'The page index has no folder with a filter'
+    return
+  }
+  if (!canCreateFolderKey(folder.filter.folder)) {
+    noticesState.editorError = `You do not have permission to create pages in ${folder.name}.`
+    return
+  }
+  expandSidebarFolderPath(folder.id)
+  pageCreateState.creatingPage = true
+  noticesState.editorError = ''
+  try {
+    const page = await createTemplatePage({
+      title: 'Untitled',
+      icon: '📄',
+      intro: '',
+      properties: { ...folder.filter },
+    })
+    await resolvePageTree(true)
+    routingState.selectedFolderId = folder.id
+    await selectPage(page.id)
+    pushRoute(page.id, folder.id)
+    layoutState.mobileSidebarOpen = false
+    showNotice(`Page created in ${folder.name}.`)
+    await tick()
+    selectPageTitleText()
+  } catch (error) {
+    noticesState.editorError = errorText(error)
+  } finally {
+    pageCreateState.creatingPage = false
+  }
+}

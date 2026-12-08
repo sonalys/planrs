@@ -32,15 +32,15 @@ import {
   type DemoFolders,
   type DemoSeedPort,
   findDemoFolders,
-} from '@/lib/models/demoWorkspace'
+} from '@/lib/app/workspace/demoWorkspace'
 import {
   INDEX_CONTENT_TYPE,
   PAGE_CONTENT_TYPE,
   PAGE_TEMPLATE_SECTIONS,
 } from '@/lib/models/documentShapes'
 import { newDocumentId, tryUserId } from '@/lib/models/ids'
-import type { IndexTree } from '@/lib/models/indexTree'
-import { splitPageName } from '@/lib/models/pageModel'
+import type { IndexTree } from '@/lib/models/workspace/indexTree'
+import { splitPageName } from '@/lib/models/page/pageModel'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { initSync } from '@/wasm/planrs.js'
 

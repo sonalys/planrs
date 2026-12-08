@@ -2,10 +2,13 @@ import { render, screen, waitFor } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
 import { cdp, page, userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
-import type { ChecklistItemState } from '@/lib/models/checklist'
-import type { ViewTarget } from '@/lib/app/viewSource.svelte'
+import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import { documentId, trySectionId } from '@/lib/models/ids'
-import type { PageSectionEntry, ViewBlockConfig } from '@/lib/models/types'
+import type {
+  PageSectionEntry,
+  ViewBlockConfig,
+  ViewTarget,
+} from '@/lib/models/types'
 
 /*
  * Requirements: a view presents another page's content and is read-only for

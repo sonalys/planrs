@@ -11,13 +11,13 @@ how changes made at once by several people merge.
 Implemented by: `ChecklistBlock.svelte` (`web/src/lib/utils/reconcileChildren.ts`),
 the selection handle exposed by
 `RichTextEditor.svelte`, `checklistClipboard.ts`, `richTextSelection.ts`, the
-checklist paste handler in `web/src/lib/app/checklistPaste.ts`,
-`web/src/lib/app/checklistEntries.svelte.ts`, `web/src/lib/editor/entryLabelXml.ts`
+checklist paste handler in `web/src/lib/app/page/checklistPaste.ts`,
+`web/src/lib/app/page/checklistEntries.svelte.ts`, `web/src/lib/editor/entryLabelXml.ts`
 (`entryLabelPayload`, `clipboardEntryNewBlocks`), the checklist store and its
-writers in `web/src/lib/app/blockChecklists.svelte.ts`,
+writers in `web/src/lib/app/page/blockChecklists.svelte.ts`,
 `web/src/lib/collab/entryLabels.svelte.ts` (`entryLabelReader`,
 `writeEntryLabelContent`), `web/src/lib/collab/pageBlocks.ts` (`addPageBlocks`),
-`web/src/lib/models/blockFields.ts` for how an entry block's fields are read,
+`web/src/lib/models/page/blockFields.ts` for how an entry block's fields are read,
 and `deepClone.ts` for which entries a duplicated page copies.
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
@@ -923,7 +923,7 @@ A checklist stored in a list document before is reset, not converted
   `pasteChecklist` and `unlinkChecklistBlock` in `checklistPaste.ts`; the demo
   planner writes each seeded entry as an entry block inside its own checklist
   block (the planner's functions `checklistBlock` and `entryBlock` in
-  `web/src/lib/models/demoWorkspace.ts`, FR-CHECK-070); verified in the
+  `web/src/lib/app/workspace/demoWorkspace.ts`, FR-CHECK-070); verified in the
   running app: duplicating a page with a
   checklist and an unlinked one sends one `ApplyDocumentBatch` holding the
   page, the list, and every entry, and unticking an entry of the copy leaves

@@ -7,7 +7,7 @@
     type LinkCardAlign,
     type LinkCardLayout,
     type LinkShownAs,
-  } from '@/lib/models/link'
+  } from '@/lib/models/page/link'
   import type { LinkBlockConfig } from '@/lib/models/types'
   import {
     PAGE_CLIPBOARD_MIME,

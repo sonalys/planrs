@@ -5,10 +5,10 @@ import { resetWorkspaceCaches } from '@/lib/api/offline'
 import { initWasm } from '@/lib/api/wasm'
 import type { UserId } from '@/lib/models/ids'
 import type { WhoAmI } from '@/lib/models/types'
-import { rebuildAccessControl, refreshAccessRelations } from './access.svelte'
-import { authState } from './auth.svelte'
+import { rebuildAccessControl, refreshAccessRelations } from '@/lib/app/core/access.svelte'
+import { authState } from '@/lib/app/core/auth.svelte'
 import { startApp } from './boot'
-import { loadWorkspace, resetDeviceStateForSetup } from './workspaceLoad'
+import { loadWorkspace, resetDeviceStateForSetup } from '@/lib/app/workspace/workspaceLoad'
 
 vi.mock('@/lib/api/wasm', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/wasm')>()),
@@ -27,21 +27,21 @@ vi.mock('@/lib/api/offline', async (importOriginal) => ({
   queuedBlobCount: vi.fn(async () => 0),
 }))
 
-vi.mock('./access.svelte', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./access.svelte')>()),
+vi.mock('@/lib/app/core/access.svelte', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/app/core/access.svelte')>()),
   enterPublicMode: vi.fn(async () => false),
   rebuildAccessControl: vi.fn(),
   refreshAccessRelations: vi.fn(async () => {}),
 }))
 
-vi.mock('./workspaceLoad', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./workspaceLoad')>()),
+vi.mock('@/lib/app/workspace/workspaceLoad', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/app/workspace/workspaceLoad')>()),
   loadWorkspace: vi.fn(async () => {}),
   resetDeviceStateForSetup: vi.fn(),
 }))
 
-vi.mock('./pageProperties.svelte', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./pageProperties.svelte')>()),
+vi.mock('@/lib/app/page/pageProperties.svelte', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/app/page/pageProperties.svelte')>()),
   flushQueuedProperties: vi.fn(async () => true),
 }))
 

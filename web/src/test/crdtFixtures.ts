@@ -5,7 +5,7 @@ import {
   seedIndex,
   updateFolder,
 } from '@/lib/collab/indexDocument'
-import { type IndexTree, workspaceFolderOf } from '@/lib/models/indexTree'
+import { type IndexTree, workspaceFolderOf } from '@/lib/models/workspace/indexTree'
 import type { Snapshot } from '@/lib/models/types'
 
 /**

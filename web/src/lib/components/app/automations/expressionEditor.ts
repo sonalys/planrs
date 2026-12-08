@@ -15,7 +15,7 @@ import { type EditorState, Plugin, PluginKey, TextSelection } from '@tiptap/pm/s
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { MENTION_NODE, MENTION_USER_ATTR } from '@/lib/editor/storedNames'
 import { UserMentionNode } from '@/lib/editor/userMentionNode'
-import type { Diagnostic } from '@/lib/models/automations'
+import type { Diagnostic } from '@/lib/models/automations/automations'
 import {
   type ExpressionNodeJson,
   type OffsetPiece,
@@ -28,8 +28,8 @@ import {
   textToDoc,
   docToText,
   userCall,
-} from '@/lib/models/expressionDocument'
-import type { MentionUser } from '@/lib/models/users'
+} from '@/lib/models/automations/expressionDocument'
+import type { MentionUser } from '@/lib/models/workspace/users'
 
 export interface ExpressionEditorOptions {
   element: HTMLElement

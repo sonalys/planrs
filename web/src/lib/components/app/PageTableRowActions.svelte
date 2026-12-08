@@ -2,17 +2,17 @@
   import type { CellContext } from '@tanstack/svelte-table'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { TableRowConfig } from '@/lib/models/types'
-  import { accessState } from '@/lib/app/access.svelte'
-  import { blockTableConfig } from '@/lib/app/blockTables.svelte'
+  import { accessState } from '@/lib/app/core/access.svelte'
+  import { blockTableConfig } from '@/lib/app/page/blockTables.svelte'
   import {
     tableCellsState,
     tableFeatureSet,
     tableRowLabel,
-  } from '@/lib/app/tableCells.svelte'
+  } from '@/lib/app/page/tableCells.svelte'
   import {
     handleTableRowReorderKeydown,
     removeTableRow,
-  } from '@/lib/app/tableRows.svelte'
+  } from '@/lib/app/page/tableRows.svelte'
 
   let {
     sectionId,

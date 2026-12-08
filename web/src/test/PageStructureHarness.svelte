@@ -14,17 +14,17 @@
     shownPageBlocks,
   } from '@/lib/collab/pageBlocks'
   import { pageSectionsFromClipboard } from '@/lib/editor/pageClipboard'
-  import type { ChecklistItemState } from '@/lib/models/checklist'
+  import type { ChecklistItemState } from '@/lib/models/page/checklist'
   import { type DocumentId, newSectionId } from '@/lib/models/ids'
-  import { EMPTY_TABLE_CONFIG, tableFromBlocks } from '@/lib/models/tableView'
+  import { EMPTY_TABLE_CONFIG, tableFromBlocks } from '@/lib/models/page/tableView'
   import type {
     CoreBlock,
     PageSectionEntry,
     TableSectionConfig,
     ViewBlockConfig,
+    ViewTarget,
   } from '@/lib/models/types'
-  import type { ViewTarget } from '@/lib/app/viewSource.svelte'
-  import { imageWithLayout } from '@/lib/app/imageBlocks'
+  import { imageWithLayout } from '@/lib/app/page/imageBlocks'
   import PageSectionsHarness from './PageSectionsHarness.svelte'
   import { labelItems } from './checklistLabels'
 

@@ -18,13 +18,13 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import type { PluginCatalog } from '@/lib/api/plugins'
-  import { announceStatus } from '@/lib/app/notices.svelte'
+  import { announceStatus } from '@/lib/app/core/notices.svelte'
   import type {
     AwarenessFlowPointer,
     AwarenessFlowSelection,
     AwarenessFlowView,
   } from '@/lib/collab/awareness'
-  import type { ExpressionValues } from '@/lib/models/expressionValues'
+  import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import {
@@ -32,7 +32,7 @@
     type DslType,
     scheduleDescription,
     scheduleTrigger,
-  } from '@/lib/models/automations'
+  } from '@/lib/models/automations/automations'
   import {
     followViewport,
     type Point,
@@ -44,7 +44,7 @@
     type Viewport,
     viewOf,
     zoomAt,
-  } from '@/lib/models/canvas'
+  } from '@/lib/models/canvas/canvas'
   import {
     type AddableNodeKind,
     type ConditionOperator,
@@ -92,7 +92,7 @@
     type ValueRef,
     valueCreateOptionsForPort,
     valueSourceDisplayLabel,
-  } from '@/lib/models/flowGraph'
+  } from '@/lib/models/automations/flowGraph'
   import {
     cubicBezierPath,
     FLOW_GRID_SIZE,
@@ -103,7 +103,7 @@
     snapToFlowGrid,
     VALUE_NODE_HEIGHT,
     VALUE_NODE_WIDTH,
-  } from '@/lib/models/flowLayout'
+  } from '@/lib/models/automations/flowLayout'
   import FlowEdgeSvg, {
     type FlowDraftWire,
     type FlowEdgeRenderItem,

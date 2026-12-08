@@ -4,7 +4,7 @@ import { DOMSerializer, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { ChecklistClipboardEntry } from './checklistClipboard'
 import type { PageClipboardBlock } from './pageClipboard'
 import { inertHtml } from './richText'
-import { linkHref } from '@/lib/models/link'
+import { linkHref } from '@/lib/models/page/link'
 
 /**
  * Clipboard content is untrusted: any page can put HTML under this app's

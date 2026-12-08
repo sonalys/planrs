@@ -2,20 +2,20 @@ import { render, screen, within } from '@testing-library/svelte'
 import { SvelteMap } from 'svelte/reactivity'
 import { page, userEvent } from 'vitest/browser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { type PageBlock, pageVariables } from '@/lib/app/automationValues'
-import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
-import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
-import { pageSectionsState } from '@/lib/app/pageSections.svelte'
-import { routingState } from '@/lib/app/routing.svelte'
-import { loadEntryChecklistPreview, loadTablePreview } from '@/lib/app/viewPreviews'
-import { type AutomationHandle, type PageVariable, variableDescription, variableKey } from '@/lib/models/automations'
+import { type PageBlock, pageVariables } from '@/lib/app/automations/automationValues'
+import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
+import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
+import { pageSectionsState } from '@/lib/app/page/pageSections.svelte'
+import { routingState } from '@/lib/app/core/routing.svelte'
+import { loadEntryChecklistPreview, loadTablePreview } from '@/lib/app/page/viewPreviews'
+import { type AutomationHandle, type PageVariable, variableDescription, variableKey } from '@/lib/models/automations/automations'
 import { newDocumentId, newSectionId } from '@/lib/models/ids'
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import ValueTreePicker from './ValueTreePicker.svelte'
 
 // Both checklist entries and table columns/rows are read synchronously from `inside`.
-vi.mock('@/lib/app/viewPreviews', async (importOriginal) => {
-  const original = await importOriginal<typeof import('@/lib/app/viewPreviews')>()
+vi.mock('@/lib/app/page/viewPreviews', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/lib/app/page/viewPreviews')>()
   return {
     ...original,
     loadEntryChecklistPreview: vi.fn(original.loadEntryChecklistPreview),

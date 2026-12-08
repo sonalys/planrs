@@ -7,7 +7,7 @@
   } from '@/lib/collab/entryLabels.svelte'
   import { PARAGRAPH_NODE } from '@/lib/editor/storedNames'
   import { remoteSelectionRects } from '@/lib/collab/textSelection'
-  import type { ChecklistItemState } from '@/lib/models/checklist'
+  import type { ChecklistItemState } from '@/lib/models/page/checklist'
   import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
   import Icon from '@/lib/components/common/Icon.svelte'

@@ -9,12 +9,12 @@
     dictKeyProblem,
     parseDictLines,
     renameDictKey,
-  } from '@/lib/models/compoundValues'
+  } from '@/lib/models/page/compoundValues'
   import {
     PROPERTY_TYPE_OPTIONS,
     propertyEntry,
     type PropertyType,
-  } from '@/lib/models/properties'
+  } from '@/lib/models/page/properties'
   import { isImeEnter } from '@/lib/utils/keyboard'
 
   type EditorProps = ComponentProps<typeof PropertyValueEditor>

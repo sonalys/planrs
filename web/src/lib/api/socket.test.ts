@@ -34,7 +34,7 @@ import {
   updateOutcome,
 } from './socket'
 import { initWasm, parseSnapshot, updateId, WasmCrdtDocument } from './wasm'
-import { referenceSection, type PageReference } from '@/lib/models/references'
+import { referenceSection, type PageReference } from '@/lib/models/page/references'
 import {
   cacheDocumentInitial,
   cacheLocalUpdate,
@@ -49,8 +49,8 @@ import {
   snapshotFromState as snapshotOfDocument,
 } from './offline'
 import { indexTreeOf, indexStateWithFolder } from '@/test/crdtFixtures'
-import { renameResolvedFolders, treeStructureKey } from '@/lib/models/indexTree'
-import { resolveFolderTree } from '@/lib/models/folders'
+import { renameResolvedFolders, treeStructureKey } from '@/lib/models/workspace/indexTree'
+import { resolveFolderTree } from '@/lib/models/workspace/folders'
 
 /*
  * Requirements: the client opens one physical WebSocket at `/api/ws` and

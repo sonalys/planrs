@@ -1,5 +1,5 @@
-import type { ColumnId, DocumentId } from '@/lib/models/ids'
-import type { PropertyType } from '@/lib/models/properties'
+import type { ColumnId } from '@/lib/models/ids'
+import type { PropertyType } from '@/lib/models/page/properties'
 import type { TableColumnTypeChange } from './tableCells'
 
 export interface TableColumnEditorState {
@@ -15,18 +15,5 @@ export interface TableColumnEditorState {
    */
   change: TableColumnTypeChange | null
   insertIndex: number | null
-  error: string
-}
-
-export interface ViewSourceEditorState {
-  anchor: string
-  /** The view block being edited. */
-  sectionId: string
-  /** The chosen source page. */
-  docId: DocumentId | null
-  /** The chosen block id on that page. */
-  block: string | null
-  /** Saving. */
-  loading: boolean
   error: string
 }

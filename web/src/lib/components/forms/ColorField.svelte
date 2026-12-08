@@ -7,7 +7,7 @@
     isColorValue,
     normalizeColor,
     parsePropertyValue,
-  } from '@/lib/models/properties'
+  } from '@/lib/models/page/properties'
   import { positionFloatingPanel } from '@/lib/utils/floatingPanel'
   import { isImeEnter } from '@/lib/utils/keyboard'
 

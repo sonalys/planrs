@@ -21,7 +21,7 @@ subscriptions (DR-0053): `src/controller/access.rs`,
 `web/src/lib/app/offline.svelte.ts`. Related specs:
 [`product.spec.md`](../../docs/specs/product.spec.md) (`FR-COLLAB`,
 `FR-SYNC`), [`awareness.spec.md`](../../web/src/lib/collab/awareness.spec.md)
-(`FR-PRESENCE`), [`session.spec.md`](../../web/src/lib/app/session.spec.md)
+(`FR-PRESENCE`), [`session.spec.md`](../../web/src/lib/app/core/session.spec.md)
 (`FR-SESSION`).
 
 ## Context

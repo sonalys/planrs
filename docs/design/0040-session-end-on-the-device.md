@@ -23,7 +23,7 @@ property patches). Two ways for a session to end were not designed:
   record no author, so had another account signed in instead, they would have
   been sent under that account.
 
-The requirements are in [`session.spec.md`](../../web/src/lib/app/session.spec.md)
+The requirements are in [`session.spec.md`](../../web/src/lib/app/core/session.spec.md)
 (`FR-SESSION`) and `FR-AUTH-015`–`FR-AUTH-018` in the product spec.
 
 ## Decision

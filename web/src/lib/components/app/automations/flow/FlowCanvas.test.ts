@@ -1,8 +1,8 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import type { PluginCatalog } from '@/lib/api/plugins'
-import type { ExpressionValues } from '@/lib/models/expressionValues'
-import { scheduleFromTrigger } from '@/lib/models/automations'
+import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
+import { scheduleFromTrigger } from '@/lib/models/automations/automations'
 import {
   addNode,
   connectPorts,
@@ -10,13 +10,13 @@ import {
   spawnValueForPort,
   tidyFlowLayout,
   updateNode,
-} from '@/lib/models/flowGraph'
+} from '@/lib/models/automations/flowGraph'
 import {
   computeFlowLayout,
   FLOW_GRID_SIZE,
   LOOP_PORT_Y,
   NODE_PORT_Y,
-} from '@/lib/models/flowLayout'
+} from '@/lib/models/automations/flowLayout'
 import FlowCanvas from './FlowCanvas.svelte'
 
 const DOC = '11111111-1111-4111-8111-111111111111'

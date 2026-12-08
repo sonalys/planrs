@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { OFFLINE_REFERENCE } from '@/lib/models/references'
+import { OFFLINE_REFERENCE } from '@/lib/models/page/references'
 import {
   OFFLINE_PLACEHOLDER_ATTRIBUTE,
   offlinePlaceholdersIn,

@@ -28,8 +28,8 @@ import {
   enterPublicMode,
   rebuildAccessControl,
   refreshAccessRelations,
-} from './access.svelte'
-import { startAppUpdateWatcher } from './appUpdate.svelte'
+} from '@/lib/app/core/access.svelte'
+import { startAppUpdateWatcher } from '@/lib/app/core/appUpdate.svelte'
 import {
   authState,
   autoRedirectToSso,
@@ -37,34 +37,34 @@ import {
   loadInvitation,
   showSignInScreen,
   updateLocalAuthIdentity,
-} from './auth.svelte'
+} from '@/lib/app/core/auth.svelte'
 import {
   connectionState,
   handleBrowserOffline,
   handleBrowserOnline,
   refreshPendingSyncCount,
   workspace,
-} from './connection.svelte'
-import { documentsState, metadataSockets } from './documents.svelte'
-import { handleWindowResize } from './layout.svelte'
-import { clearNotices } from './notices.svelte'
+} from '@/lib/app/core/connection.svelte'
+import { documentsState, metadataSockets } from '@/lib/app/core/documents.svelte'
+import { handleWindowResize } from '@/lib/app/core/layout.svelte'
+import { clearNotices } from '@/lib/app/core/notices.svelte'
 import {
   applyOfflineAccessContext,
   offlineState,
   persistOfflineSet,
-} from './offline.svelte'
+} from '@/lib/app/core/offline.svelte'
 import {
   closeSelectedPage,
   destroyCollaboration,
   flushCollabUpdates,
   pageDocumentState,
   refreshCollaborationIdentity,
-} from './pageDocument.svelte'
+} from '@/lib/app/page/pageDocument.svelte'
 import {
   flushQueuedProperties,
   handlePropertyPointerDown,
-} from './pageProperties.svelte'
-import { pageTitleState } from './pageTitle.svelte'
+} from '@/lib/app/page/pageProperties.svelte'
+import { pageTitleState } from '@/lib/app/page/pageTitle.svelte'
 import {
   containEscapedSelectAll,
   handleSectionFocusIn,
@@ -74,12 +74,12 @@ import {
   publishActiveTextAwareness,
   refreshCollabSelection,
   syncFlowSectionFocus,
-} from './presence'
+} from '@/lib/app/page/presence'
 import {
   stopReferenceResolvers,
   stopReferenceValueSubscriptions,
-} from './references.svelte'
-import { handleHashChange, routingState } from './routing.svelte'
+} from '@/lib/app/page/references.svelte'
+import { handleHashChange, routingState } from '@/lib/app/core/routing.svelte'
 import {
   adoptSignOutFromAddress,
   clearEndedSession,
@@ -87,14 +87,14 @@ import {
   handleSessionEnded,
   sessionState,
   watchSignOutInOtherTabs,
-} from './session.svelte'
-import { closeSettings } from './settings.svelte'
-import { dropSsoErrorFromAddress, readSsoError, ssoErrorMessage } from './sso'
-import { stopTableSubscriptions } from './tableData.svelte'
-import { clearTrashState } from './trash.svelte'
-import { workspaceIndexState } from './workspaceIndex.svelte'
-import { loadWorkspace, resetDeviceStateForSetup } from './workspaceLoad'
-import { refreshPluginCatalog } from './pluginCatalog.svelte'
+} from '@/lib/app/core/session.svelte'
+import { closeSettings } from '@/lib/app/workspace/settings.svelte'
+import { dropSsoErrorFromAddress, readSsoError, ssoErrorMessage } from '@/lib/app/core/sso'
+import { stopTableSubscriptions } from '@/lib/app/page/tableData.svelte'
+import { clearTrashState } from '@/lib/app/workspace/trash.svelte'
+import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
+import { loadWorkspace, resetDeviceStateForSetup } from '@/lib/app/workspace/workspaceLoad'
+import { refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
 
 export function installPageLifecycle(): void {
   if (typeof window !== 'undefined') {

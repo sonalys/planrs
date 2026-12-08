@@ -3,12 +3,12 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import type { PluginCatalog } from '@/lib/api/plugins'
 import { analyzeAutomation, initWasm } from '@/lib/api/wasm'
-import type { ExpressionValues } from '@/lib/models/expressionValues'
+import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
 import {
   type AutomationReport,
   type DslType,
   scheduleFromTrigger,
-} from '@/lib/models/automations'
+} from '@/lib/models/automations/automations'
 import {
   addNode,
   connectPorts,
@@ -20,15 +20,15 @@ import {
   spawnValueForPort,
   tidyFlowLayout,
   updateNode,
-} from '@/lib/models/flowGraph'
-import { computeFlowLayout } from '@/lib/models/flowLayout'
+} from '@/lib/models/automations/flowGraph'
+import { computeFlowLayout } from '@/lib/models/automations/flowLayout'
 import {
   automationFromRulesDraft,
   newRulesDraft,
   type RulesDraft,
   untargeted,
   withTargetsOnly,
-} from '@/lib/models/rulesDraft'
+} from '@/lib/models/automations/rulesDraft'
 import AutomationFlowEditor from './AutomationFlowEditor.svelte'
 import FlowCanvas from './FlowCanvas.svelte'
 

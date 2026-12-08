@@ -6,7 +6,7 @@
     UserActivityEntry,
     UserMentionEntry,
   } from '@/lib/models/types'
-  import type { AccountControls } from '@/lib/models/users'
+  import type { AccountControls } from '@/lib/models/workspace/users'
   import type { WorkspaceSocket } from '@/lib/api/workspaceSocket'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import AccountSettings from './AccountSettings.svelte'

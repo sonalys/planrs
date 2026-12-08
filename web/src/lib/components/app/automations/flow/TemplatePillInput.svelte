@@ -7,7 +7,7 @@
   chips via button or Backspace.
 -->
 <script module lang="ts">
-  import type { TemplateSegment } from '@/lib/models/flowGraph'
+  import type { TemplateSegment } from '@/lib/models/automations/flowGraph'
 
   /** Normalizes segments so adjacent text slots merge and a text slot borders every pill. */
   export function normalizeTemplateSegments(segments: readonly TemplateSegment[]): TemplateSegment[] {
@@ -32,7 +32,7 @@
 </script>
 
 <script lang="ts">
-  import type { ExpressionValues } from '@/lib/models/expressionValues'
+  import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/components/forms/Select.svelte'
   import {
@@ -42,7 +42,7 @@
     type TemplateSegment as FlowTemplateSegment,
     type ValueRef,
     valueRefLabel,
-  } from '@/lib/models/flowGraph'
+  } from '@/lib/models/automations/flowGraph'
 
   interface Props {
     segments: readonly FlowTemplateSegment[]

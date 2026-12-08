@@ -1,8 +1,8 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { imageUploadState, pasteImageFiles } from '@/lib/app/imageUpload.svelte'
-import { routingState } from '@/lib/app/routing.svelte'
+import { imageUploadState, pasteImageFiles } from '@/lib/app/page/imageUpload.svelte'
+import { routingState } from '@/lib/app/core/routing.svelte'
 import {
   CHECKLIST_CLIPBOARD_MIME,
   serializeChecklistClipboard,
@@ -12,7 +12,7 @@ import {
   PAGE_CLIPBOARD_MIME,
   serializePageClipboard,
 } from '@/lib/editor/pageClipboard'
-import type { ChecklistItemState } from '@/lib/models/checklist'
+import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import {
   documentId,
   newDocumentId,

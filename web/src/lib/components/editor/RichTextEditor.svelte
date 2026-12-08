@@ -195,7 +195,7 @@
     UNDERLINE_MARK,
     WIDGET_NODE,
   } from '@/lib/editor/storedNames'
-  import { showError } from '@/lib/app/notices.svelte'
+  import { showError } from '@/lib/app/core/notices.svelte'
   import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHostContext'
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import {
@@ -203,7 +203,7 @@
     type MentionUser,
     memberDisplayName,
     userMentionOptions,
-  } from '@/lib/models/users'
+  } from '@/lib/models/workspace/users'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
 import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   import {
@@ -212,13 +212,13 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     linkHost,
     linkHref,
     loneLink,
-  } from '@/lib/models/link'
+  } from '@/lib/models/page/link'
   import {
     type ReferenceDocumentOption,
     type ReferencePickerRow,
     type ReferenceTargetDetails,
     referencePickerRows,
-  } from '@/lib/models/referencePicker'
+  } from '@/lib/models/page/referencePicker'
   import { OFFLINE_PLACEHOLDER_ATTRIBUTE } from '@/lib/editor/offlinePlaceholder'
   import {
     CIRCULAR_REFERENCE,
@@ -226,13 +226,13 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     OFFLINE_REFERENCE,
     REDACTED_REASON,
     REDACTED_REFERENCE,
-  } from '@/lib/models/references'
+  } from '@/lib/models/page/references'
   import {
     filterSectionCommands,
     SECTION_COMMANDS,
     type SectionCommand,
     type SectionCommandId,
-  } from '@/lib/models/sectionCommands'
+  } from '@/lib/models/page/sectionCommands'
   import { isBlockCaret } from '@/lib/editor/blockCaret'
   import { caretRangeAtPoint } from '@/lib/editor/caretColumn'
   import { iconMarkup } from '@/lib/components/common/icons'

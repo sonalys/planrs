@@ -1,0 +1,547 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CanvasBlockValue } from '@/lib/models/canvas/canvasBlock'
+import { documentId } from '@/lib/models/ids'
+
+/*
+ * Requirements: image objects (FR-CANVAS-179) are made from picked, pasted,
+ * or dropped image files, uploaded for the page, sized from the image and
+ * cascaded around the point; link objects (FR-CANVAS-180) are made empty or
+ * from a pasted link, take a writer's address, and store their preview,
+ * asked for with the object document, when it arrives or once back online.
+ */
+
+const PAGE = documentId('0190a000-0000-7000-8000-0000000000a1')
+const OBJECT = documentId('0190a000-0000-7000-8000-0000000000b1')
+const BLOB_A = documentId('0190a000-0000-7000-8000-0000000000c1')
+const BLOB_B = documentId('0190a000-0000-7000-8000-0000000000c2')
+
+const fake = vi.hoisted(() => ({
+  writable: true,
+  selectedId: null as string | null,
+  online: true,
+  unsynced: new Set<string>(),
+  /** What the upload answers, per file name. */
+  uploads: {} as Record<
+    string,
+    { blob: string; width?: number; height?: number; queued?: boolean }
+  >,
+  uploadCalls: [] as Array<{ files: File[]; page: string }>,
+  /** The page changes to this while the upload runs. */
+  leaveDuringUpload: null as string | null,
+  errors: [] as string[],
+  dropped: [] as string[],
+  flushes: 0,
+  saves: [] as Array<{ id: string; value: unknown }>,
+  objects: [] as Array<{ sectionId: string; objectId: string; block: unknown }>,
+  previews: [] as Array<{ href: string; document: string }>,
+  preview: null as unknown,
+  /** The next preview request waits for this before it answers. */
+  gate: null as Promise<void> | null,
+  picked: null as ((files: File[]) => void) | null,
+}))
+
+vi.mock('@/lib/app/core/access.svelte', () => ({
+  accessState: {
+    get pageCanWrite() {
+      return fake.writable
+    },
+  },
+  requirePageWrite: () => fake.writable,
+}))
+vi.mock('@/lib/app/core/routing.svelte', () => ({
+  routingState: {
+    get selectedId() {
+      return fake.selectedId
+    },
+  },
+}))
+vi.mock('@/lib/app/core/connection.svelte', () => ({
+  connectionState: {
+    get networkOnline() {
+      return fake.online
+    },
+  },
+  workspace: {
+    flushDocumentMutations: async () => {
+      fake.flushes += 1
+      return true
+    },
+  },
+}))
+vi.mock('@/lib/app/core/notices.svelte', () => ({
+  showError: (message: string) => fake.errors.push(message),
+}))
+vi.mock('@/lib/api/blobQueue', () => ({
+  dropQueuedUpload: async (blob: string) => {
+    fake.dropped.push(blob)
+  },
+}))
+vi.mock('@/lib/api/offline', () => ({
+  isUnsyncedDocument: (id: string) => fake.unsynced.has(id),
+}))
+vi.mock('@/lib/editor/imageFiles', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/editor/imageFiles')>()),
+  pickImageFiles: (onFiles: (files: File[]) => void) => {
+    fake.picked = onFiles
+  },
+}))
+vi.mock('@/lib/app/page/imageUpload.svelte', async () => {
+  const { imageFilesOf } = await import('@/lib/editor/imageFiles')
+  return {
+    uploadImageFiles: async (files: File[], page: string) => {
+      fake.uploadCalls.push({ files, page })
+      if (fake.leaveDuringUpload !== null) fake.selectedId = fake.leaveDuringUpload
+      return {
+        uploaded: imageFilesOf(files).map((file) => {
+          const { blob, queued = false, ...size } = fake.uploads[file.name] ?? {
+            blob: BLOB_A,
+          }
+          return { file, queued, image: { blob, ...size, alt: file.name } }
+        }),
+        errors: [],
+      }
+    },
+    imagesNotAddedError: (files: File[], reason: string) =>
+      `${files.map((file) => file.name).join(', ')}: ${reason}`,
+  }
+})
+vi.mock('./canvas.svelte', () => ({
+  saveCanvasBlock: async (id: string, value: unknown) => {
+    fake.saves.push({ id, value })
+  },
+  canvasBlockObjects: () => fake.objects,
+}))
+vi.mock('@/lib/app/page/linkPreviews', () => ({
+  fetchLinkPreview: async (href: string, document: string) => {
+    fake.previews.push({ href, document })
+    const gate = fake.gate
+    fake.gate = null
+    if (gate) await gate
+    return fake.preview
+  },
+}))
+
+const {
+  CANVAS_LINK_ADDRESS_ERROR,
+  canvasImageSize,
+  canvasLinkAddress,
+  canvasLinkAwaitingPreview,
+  canvasLinkLoading,
+  cascadeRect,
+  insertCanvasImages,
+  insertCanvasLink,
+  pickCanvasImages,
+  requestCanvasLinkPreview,
+  setCanvasImageFit,
+  setCanvasLinkAddress,
+  setCanvasLinkLayout,
+} = await import('./canvasMediaObjects')
+
+const preview = { title: 'Example article', site: 'Example' }
+
+function png(name: string): File {
+  return new File(['png'], name, { type: 'image/png' })
+}
+
+function creator(answer: (index: number) => string | null = () => OBJECT) {
+  const calls: Array<{ value: CanvasBlockValue; rect: unknown }> = []
+  const create = vi.fn(async (value: CanvasBlockValue, rect: unknown) => {
+    calls.push({ value, rect })
+    return answer(calls.length - 1) as ReturnType<typeof documentId> | null
+  })
+  return { create, calls }
+}
+
+/** Let the requests started without being awaited settle. */
+async function settle(): Promise<void> {
+  for (let index = 0; index < 10; index += 1) await Promise.resolve()
+}
+
+beforeEach(() => {
+  fake.writable = true
+  fake.selectedId = PAGE
+  fake.online = true
+  fake.unsynced = new Set()
+  fake.uploads = {}
+  fake.uploadCalls = []
+  fake.leaveDuringUpload = null
+  fake.errors = []
+  fake.dropped = []
+  fake.flushes = 0
+  fake.saves = []
+  fake.objects = []
+  fake.previews = []
+  fake.preview = null
+  fake.gate = null
+  fake.picked = null
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('image object size and place', () => {
+  // FR-CANVAS-179
+  it('scales the natural size to fit 480 by 360 and adds the top bar', () => {
+    expect(canvasImageSize({ width: 960, height: 720 })).toEqual({
+      width: 480,
+      height: 388,
+    })
+    expect(canvasImageSize({ width: 400, height: 2000 })).toEqual({
+      width: 120,
+      height: 388,
+    })
+    // A small image keeps its size, never below the smallest object.
+    expect(canvasImageSize({ width: 200, height: 30 })).toEqual({
+      width: 200,
+      height: 72,
+    })
+  })
+
+  // FR-CANVAS-179
+  it('uses the default image size while the natural size is unknown', () => {
+    expect(canvasImageSize(null)).toEqual({ width: 320, height: 240 })
+    expect(canvasImageSize({ width: 300 })).toEqual({ width: 320, height: 240 })
+  })
+
+  // FR-CANVAS-179
+  it('centres one object on the point and cascades several around it', () => {
+    const size = { width: 100, height: 60 }
+    expect(cascadeRect({ x: 500, y: 300 }, size)).toEqual({
+      x: 450,
+      y: 270,
+      width: 100,
+      height: 60,
+    })
+    const rects = [0, 1, 2].map((index) =>
+      cascadeRect({ x: 500, y: 300 }, size, index, 3),
+    )
+    expect(rects.map((rect) => [rect.x, rect.y])).toEqual([
+      [418, 238],
+      [450, 270],
+      [482, 302],
+    ])
+  })
+})
+
+describe('adding image objects', () => {
+  // FR-CANVAS-179
+  it('makes one image object per image, uploaded for the open page, in order', async () => {
+    fake.uploads = {
+      'a.png': { blob: BLOB_A, width: 960, height: 720 },
+      'b.png': { blob: BLOB_B },
+    }
+    const { create, calls } = creator()
+    await insertCanvasImages('canvas', [png('a.png'), png('b.png')], { x: 0, y: 0 }, create)
+    expect(fake.uploadCalls).toHaveLength(1)
+    expect(fake.uploadCalls[0]?.page).toBe(PAGE)
+    expect(calls.map((call) => call.value)).toEqual([
+      { type: 'image', image: { blob: BLOB_A, width: 960, height: 720, alt: 'a.png' } },
+      { type: 'image', image: { blob: BLOB_B, alt: 'b.png' } },
+    ])
+    expect(calls.map((call) => call.rect)).toEqual([
+      cascadeRect({ x: 0, y: 0 }, { width: 480, height: 388 }, 0, 2),
+      cascadeRect({ x: 0, y: 0 }, { width: 320, height: 240 }, 1, 2),
+    ])
+    expect(fake.errors).toEqual([])
+  })
+
+  // FR-CANVAS-179, FR-IMAGE-004
+  it('ignores files that are not images', async () => {
+    const { create } = creator()
+    const text = new File(['hi'], 'notes.txt', { type: 'text/plain' })
+    await insertCanvasImages('canvas', [text], { x: 0, y: 0 }, create)
+    expect(fake.uploadCalls).toEqual([])
+    expect(create).not.toHaveBeenCalled()
+    await insertCanvasImages('canvas', [text, png('a.png')], { x: 0, y: 0 }, create)
+    expect(create).toHaveBeenCalledTimes(1)
+  })
+
+  // FR-CANVAS-179, FR-CANVAS-188
+  it('adds nothing for a member who cannot write the page', async () => {
+    fake.writable = false
+    const { create } = creator()
+    await insertCanvasImages('canvas', [png('a.png')], { x: 0, y: 0 }, create)
+    expect(fake.uploadCalls).toEqual([])
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-179, FR-IMAGE-009, FR-IMAGE-030
+  it('names the images the canvas did not take and drops their queued bytes', async () => {
+    fake.online = false
+    fake.uploads = {
+      'a.png': { blob: BLOB_A, queued: true },
+      'b.png': { blob: BLOB_B, queued: true },
+    }
+    const { create } = creator((index) => (index === 0 ? OBJECT : null))
+    await insertCanvasImages('canvas', [png('a.png'), png('b.png')], { x: 0, y: 0 }, create)
+    expect(fake.errors).toEqual(['b.png: refused'])
+    expect(fake.dropped).toEqual([BLOB_B])
+    // Offline, the kept image waits for the connection.
+    expect(fake.flushes).toBe(0)
+  })
+
+  // FR-CANVAS-179, FR-IMAGE-030
+  it('sends a queued image at once when only its upload failed', async () => {
+    fake.uploads = { 'a.png': { blob: BLOB_A, queued: true } }
+    const { create } = creator()
+    await insertCanvasImages('canvas', [png('a.png')], { x: 0, y: 0 }, create)
+    expect(fake.flushes).toBe(1)
+  })
+
+  // FR-CANVAS-179, FR-IMAGE-009
+  it('adds nothing on another page left to while uploading', async () => {
+    fake.leaveDuringUpload = documentId('0190a000-0000-7000-8000-0000000000a2')
+    fake.uploads = { 'a.png': { blob: BLOB_A, queued: true } }
+    const { create } = creator()
+    await insertCanvasImages('canvas', [png('a.png')], { x: 0, y: 0 }, create)
+    expect(create).not.toHaveBeenCalled()
+    expect(fake.errors).toEqual(['a.png: left'])
+    expect(fake.dropped).toEqual([BLOB_A])
+  })
+
+  // FR-CANVAS-179, FR-IMAGE-001
+  it('opens the image picker for a writer and adds the chosen images', async () => {
+    const { create } = creator()
+    pickCanvasImages('canvas', { x: 10, y: 20 }, create)
+    expect(fake.picked).not.toBeNull()
+    fake.picked?.([png('a.png')])
+    await settle()
+    expect(create).toHaveBeenCalledTimes(1)
+
+    fake.picked = null
+    fake.writable = false
+    pickCanvasImages('canvas', { x: 10, y: 20 }, create)
+    expect(fake.picked).toBeNull()
+  })
+})
+
+describe('link objects', () => {
+  // FR-CANVAS-180
+  it('reads an http or https address, or a bare host as https', () => {
+    expect(canvasLinkAddress(' https://example.com/a ')).toBe('https://example.com/a')
+    expect(canvasLinkAddress('http://example.com')).toBe('http://example.com/')
+    expect(canvasLinkAddress('example.com/docs?q=1')).toBe(
+      'https://example.com/docs?q=1',
+    )
+    for (const text of ['', 'example', 'javascript:alert(1)', 'ftp://example.com', 'a b.com']) {
+      expect(canvasLinkAddress(text)).toBeNull()
+    }
+  })
+
+  // FR-CANVAS-180
+  it('makes an empty link object from Insert → Link', async () => {
+    const { create, calls } = creator()
+    await insertCanvasLink('canvas', null, { x: 180, y: 84 }, create)
+    expect(calls).toEqual([
+      {
+        value: { type: 'link', link: null },
+        rect: { x: 0, y: 0, width: 360, height: 168 },
+      },
+    ])
+    expect(fake.previews).toEqual([])
+  })
+
+  // FR-CANVAS-180, FR-LINK-003
+  it('makes a pasted link an object and stores its preview, asked with the object document', async () => {
+    fake.preview = preview
+    fake.objects = [
+      {
+        sectionId: 'canvas',
+        objectId: OBJECT,
+        block: { type: 'link', link: { href: 'https://example.com/a' } },
+      },
+    ]
+    const { create, calls } = creator()
+    await insertCanvasLink('canvas', 'https://example.com/a', { x: 0, y: 0 }, create)
+    await settle()
+    expect(calls[0]?.value).toEqual({
+      type: 'link',
+      link: { href: 'https://example.com/a' },
+    })
+    expect(fake.previews).toEqual([
+      { href: 'https://example.com/a', document: OBJECT },
+    ])
+    expect(fake.saves).toEqual([
+      {
+        id: OBJECT,
+        value: { type: 'link', link: { href: 'https://example.com/a', preview } },
+      },
+    ])
+  })
+
+  // FR-CANVAS-180
+  it('adds nothing for pasted text that is not a link', async () => {
+    const { create } = creator()
+    await insertCanvasLink('canvas', 'not a link', { x: 0, y: 0 }, create)
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-180
+  it('keeps the field for an address that is not a link, and stores one that is', async () => {
+    expect(await setCanvasLinkAddress(OBJECT, 'nonsense')).toBe(
+      CANVAS_LINK_ADDRESS_ERROR,
+    )
+    expect(fake.saves).toEqual([])
+    expect(await setCanvasLinkAddress(OBJECT, 'example.com')).toBeNull()
+    expect(fake.saves).toEqual([
+      { id: OBJECT, value: { type: 'link', link: { href: 'https://example.com/' } } },
+    ])
+    await settle()
+    expect(fake.previews).toEqual([
+      { href: 'https://example.com/', document: OBJECT },
+    ])
+  })
+
+  // FR-CANVAS-192
+  it('replaces the link and its preview with a new address, keeping the layout; the same address changes nothing', async () => {
+    fake.objects = [
+      {
+        sectionId: 'canvas',
+        objectId: OBJECT,
+        block: {
+          type: 'link',
+          link: { href: 'https://example.com/a', preview, layout: 'stacked' },
+        },
+      },
+    ]
+    expect(await setCanvasLinkAddress(OBJECT, ' https://example.com/a ')).toBeNull()
+    expect(fake.saves).toEqual([])
+    expect(await setCanvasLinkAddress(OBJECT, 'example.com/b')).toBeNull()
+    expect(fake.saves).toEqual([
+      {
+        id: OBJECT,
+        value: {
+          type: 'link',
+          link: { href: 'https://example.com/b', layout: 'stacked' },
+        },
+      },
+    ])
+    await settle()
+    expect(fake.previews).toEqual([
+      { href: 'https://example.com/b', document: OBJECT },
+    ])
+  })
+
+  // FR-CANVAS-192, FR-LINK-004
+  it("asks for a new address's preview while the old one's is still loading, and stores only the new one", async () => {
+    const holding = (href: string) => [
+      { sectionId: 'canvas', objectId: OBJECT, block: { type: 'link', link: { href } } },
+    ]
+    fake.preview = preview
+    let release = () => {}
+    fake.gate = new Promise((resolve) => {
+      release = resolve
+    })
+    fake.objects = holding('https://old.example/')
+    const first = requestCanvasLinkPreview(OBJECT, 'https://old.example/')
+    await settle()
+    expect(canvasLinkLoading(OBJECT)).toBe(true)
+    fake.objects = holding('https://example.com/b')
+    expect(await requestCanvasLinkPreview(OBJECT, 'https://example.com/b')).toBe(true)
+    release()
+    expect(await first).toBe(false)
+    expect(fake.previews.map((asked) => asked.href)).toEqual([
+      'https://old.example/',
+      'https://example.com/b',
+    ])
+    expect(fake.saves).toEqual([
+      {
+        id: OBJECT,
+        value: { type: 'link', link: { href: 'https://example.com/b', preview } },
+      },
+    ])
+    expect(canvasLinkLoading(OBJECT)).toBe(false)
+  })
+
+  // FR-CANVAS-180, FR-LINK-004
+  it('stores no preview for a link the object no longer holds', async () => {
+    fake.preview = preview
+    fake.objects = [
+      {
+        sectionId: 'canvas',
+        objectId: OBJECT,
+        block: { type: 'link', link: { href: 'https://other.example/' } },
+      },
+    ]
+    expect(await requestCanvasLinkPreview(OBJECT, 'https://example.com/a')).toBe(false)
+    expect(fake.saves).toEqual([])
+  })
+
+  // FR-CANVAS-180
+  it('asks for the preview of a link added offline once back online', async () => {
+    fake.online = false
+    fake.preview = preview
+    fake.objects = [
+      {
+        sectionId: 'canvas',
+        objectId: OBJECT,
+        block: { type: 'link', link: { href: 'https://example.com/a' } },
+      },
+    ]
+    expect(await requestCanvasLinkPreview(OBJECT, 'https://example.com/a')).toBe(false)
+    expect(fake.previews).toEqual([])
+    expect(canvasLinkAwaitingPreview(OBJECT)).toBe(true)
+
+    fake.online = true
+    // Not on the server yet: the queued documents go first.
+    fake.unsynced.add(OBJECT)
+    expect(await requestCanvasLinkPreview(OBJECT, 'https://example.com/a')).toBe(false)
+    expect(fake.flushes).toBe(1)
+    expect(fake.previews).toEqual([])
+    expect(canvasLinkAwaitingPreview(OBJECT)).toBe(true)
+
+    fake.unsynced.clear()
+    expect(await requestCanvasLinkPreview(OBJECT, 'https://example.com/a')).toBe(true)
+    expect(canvasLinkAwaitingPreview(OBJECT)).toBe(false)
+    expect(fake.saves).toHaveLength(1)
+  })
+
+  // FR-CANVAS-180, FR-LINK-040, FR-CANVAS-188
+  it('stores a chosen layout, side included, only for a writer', async () => {
+    await setCanvasLinkLayout(OBJECT, { href: 'https://example.com/' }, 'side')
+    expect(fake.saves).toEqual([
+      {
+        id: OBJECT,
+        value: { type: 'link', link: { href: 'https://example.com/', layout: 'side' } },
+      },
+    ])
+    fake.writable = false
+    await setCanvasLinkLayout(OBJECT, { href: 'https://example.com/' }, 'stacked')
+    expect(fake.saves).toHaveLength(1)
+  })
+})
+
+describe('the fit of an image object', () => {
+  const image = { blob: BLOB_A, width: 640, height: 480 }
+  const holding = (block: CanvasBlockValue) => {
+    fake.objects = [{ sectionId: 'canvas', objectId: OBJECT, block }]
+  }
+
+  // FR-CANVAS-196
+  it('stores fill in one write, and fit as no fit', async () => {
+    holding({ type: 'image', image })
+    await setCanvasImageFit(OBJECT, 'fill')
+    expect(fake.saves).toEqual([
+      { id: OBJECT, value: { type: 'image', image, fit: 'fill' } },
+    ])
+    holding({ type: 'image', image, fit: 'fill' })
+    await setCanvasImageFit(OBJECT, 'fit')
+    expect(fake.saves).toHaveLength(2)
+    expect(fake.saves[1]).toEqual({ id: OBJECT, value: { type: 'image', image } })
+  })
+
+  // FR-CANVAS-196
+  it('writes nothing for the fit it has, for a reader, or for another kind', async () => {
+    holding({ type: 'image', image })
+    await setCanvasImageFit(OBJECT, 'fit')
+    holding({ type: 'image', image, fit: 'fill' })
+    await setCanvasImageFit(OBJECT, 'fill')
+    holding({ type: 'link', link: null })
+    await setCanvasImageFit(OBJECT, 'fill')
+    holding({ type: 'image', image })
+    fake.writable = false
+    await setCanvasImageFit(OBJECT, 'fill')
+    expect(fake.saves).toEqual([])
+  })
+})

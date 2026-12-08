@@ -15,11 +15,11 @@
     TableRowConfig,
     TableSectionConfig,
   } from '@/lib/models/types'
-  import { accessState, checklistItemCanWrite } from '@/lib/app/access.svelte'
-  import { arrangeState, togglePageReorderMode } from '@/lib/app/arrange.svelte'
-  import { authState } from '@/lib/app/auth.svelte'
-  import { blockChecklistItems } from '@/lib/app/blockChecklists.svelte'
-  import { blockTableConfig } from '@/lib/app/blockTables.svelte'
+  import { accessState, checklistItemCanWrite } from '@/lib/app/core/access.svelte'
+  import { arrangeState, togglePageReorderMode } from '@/lib/app/page/arrange.svelte'
+  import { authState } from '@/lib/app/core/auth.svelte'
+  import { blockChecklistItems } from '@/lib/app/page/blockChecklists.svelte'
+  import { blockTableConfig } from '@/lib/app/page/blockTables.svelte'
   import {
     backspaceEmptyChecklistEntry,
     checklistEntriesState,
@@ -29,7 +29,7 @@
     indentChecklistDraft,
     navigateChecklistDraft,
     setChecklistDraftLabel,
-  } from '@/lib/app/checklistEntries.svelte'
+  } from '@/lib/app/page/checklistEntries.svelte'
   import {
     addChecklistItemAfter,
     checklistItemsState,
@@ -37,11 +37,11 @@
     registerPageCutUndo,
     removeChecklistItem,
     toggleChecklist,
-  } from '@/lib/app/checklistItems.svelte'
+  } from '@/lib/app/page/checklistItems.svelte'
   import {
     pasteChecklistEntries,
     pasteChecklistSection,
-  } from '@/lib/app/checklistPaste'
+  } from '@/lib/app/page/checklistPaste'
   import {
     beginChecklistDrag,
     checklistReorderState,
@@ -50,26 +50,26 @@
     endChecklistDrag,
     handleChecklistReorderKeydown,
     indentChecklistItem,
-  } from '@/lib/app/checklistReorder.svelte'
+  } from '@/lib/app/page/checklistReorder.svelte'
   import {
     imageUploadState,
     pasteImageFiles,
-  } from '@/lib/app/imageUpload.svelte'
-  import { connectionState } from '@/lib/app/connection.svelte'
+  } from '@/lib/app/page/imageUpload.svelte'
+  import { connectionState } from '@/lib/app/core/connection.svelte'
   import {
     linkBlockAdded,
     requestLinkBlockPreview,
     setLinkBlockAlign,
     setLinkBlockLayout,
     showLinkBlockAsLink,
-  } from '@/lib/app/linkBlocks'
-  import { linkPreviewPending } from '@/lib/app/linkPreviews'
-  import { setImageLayout } from '@/lib/app/imageBlocks'
-  import { membersState } from '@/lib/app/members.svelte'
+  } from '@/lib/app/page/linkBlocks'
+  import { linkPreviewPending } from '@/lib/app/page/linkPreviews'
+  import { setImageLayout } from '@/lib/app/page/imageBlocks'
+  import { membersState } from '@/lib/app/workspace/members.svelte'
   import {
     collaborationFor,
     pageDocumentState,
-  } from '@/lib/app/pageDocument.svelte'
+  } from '@/lib/app/page/pageDocument.svelte'
   import {
     addSectionAfter,
     addSectionBefore,
@@ -86,18 +86,18 @@
     scheduleHeadingSave,
     scheduleSectionSave,
     setHeadingLevel,
-  } from '@/lib/app/pageSections.svelte'
+  } from '@/lib/app/page/pageSections.svelte'
   import {
     loadReferenceTarget,
     referencesState,
     resolveReferencePropertyValue,
     resolveReferenceValue,
     updateRichTextReferences,
-  } from '@/lib/app/references.svelte'
+  } from '@/lib/app/page/references.svelte'
   import {
     openDocumentReference,
     openUserProfile,
-  } from '@/lib/app/routing.svelte'
+  } from '@/lib/app/core/routing.svelte'
   import {
     applyTextSectionCommand,
     availableNewSectionCommands,
@@ -105,7 +105,7 @@
     commitNewSection,
     handleNewSectionKeydown,
     sectionCommandsState,
-  } from '@/lib/app/sectionCommands.svelte'
+  } from '@/lib/app/page/sectionCommands.svelte'
   import {
     beginPageSectionDrag,
     dragOverPageSection,
@@ -114,20 +114,20 @@
     dropPageSectionBody,
     endPageSectionDrag,
     sectionDragState,
-  } from '@/lib/app/sectionDrag.svelte'
+  } from '@/lib/app/page/sectionDrag.svelte'
   import {
     activateTableSection,
     tableCellsState,
     tableFeatureSet,
-  } from '@/lib/app/tableCells.svelte'
+  } from '@/lib/app/page/tableCells.svelte'
   import {
     beginTableColumnDrag,
     dragOverTableColumn,
     dropTableColumn,
     endTableColumnDrag,
     tableColumnsState,
-  } from '@/lib/app/tableColumns.svelte'
-  import { tableDataState } from '@/lib/app/tableData.svelte'
+  } from '@/lib/app/page/tableColumns.svelte'
+  import { tableDataState } from '@/lib/app/page/tableData.svelte'
   import {
     addTableRow,
     beginTableRowDrag,
@@ -135,12 +135,12 @@
     dropTableRow,
     endTableRowDrag,
     tableRowsState,
-  } from '@/lib/app/tableRows.svelte'
+  } from '@/lib/app/page/tableRows.svelte'
   import {
     discardViewDraft,
     openViewSourceEditor,
     resolveViewTarget,
-  } from '@/lib/app/viewSource.svelte'
+  } from '@/lib/app/page/viewSource.svelte'
 </script>
 
 {#snippet tableHeaderSnippet(args: {

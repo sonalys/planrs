@@ -8,7 +8,7 @@
     hasFullName,
     memberDisplayName,
     memberSearchOption,
-  } from '@/lib/models/users'
+  } from '@/lib/models/workspace/users'
 
   const PUBLIC_OPTIONS = [
     { value: '', label: 'Restricted' },

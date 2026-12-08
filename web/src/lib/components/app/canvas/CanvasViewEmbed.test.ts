@@ -1,10 +1,9 @@
 import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ViewTarget } from '@/lib/app/viewSource.svelte'
-import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
+import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
 import { newDocumentId, newSectionId } from '@/lib/models/ids'
-import type { ViewBlockConfig } from '@/lib/models/types'
+import type { ViewBlockConfig, ViewTarget } from '@/lib/models/types'
 import CanvasViewEmbed from './CanvasViewEmbed.svelte'
 
 /*
@@ -21,11 +20,11 @@ const fake = vi.hoisted(() => ({
   closed: [] as Array<string | undefined>,
 }))
 
-vi.mock('@/lib/app/viewSource.svelte', () => ({
+vi.mock('@/lib/app/page/viewSource.svelte', () => ({
   resolveViewTarget: (view: ViewBlockConfig) =>
     fake.targets[view.block] ?? { status: 'loading' },
 }))
-vi.mock('@/lib/app/viewSources.svelte', () => ({
+vi.mock('@/lib/app/page/viewSources.svelte', () => ({
   retainViewSource: (pageId: string) => {
     fake.held[pageId] = (fake.held[pageId] ?? 0) + 1
     return () => {
@@ -35,7 +34,7 @@ vi.mock('@/lib/app/viewSources.svelte', () => ({
   viewSourceSectionContent: () => null,
   viewSourceBlocksInside: () => [],
 }))
-vi.mock('@/lib/app/canvasViewObjects.svelte', () => ({
+vi.mock('@/lib/app/canvas/canvasViewObjects.svelte', () => ({
   openCanvasViewPicker: (objectId: string, view: unknown) => {
     fake.opened.push({ objectId, view })
   },
@@ -43,11 +42,11 @@ vi.mock('@/lib/app/canvasViewObjects.svelte', () => ({
     fake.closed.push(objectId)
   },
 }))
-vi.mock('@/lib/app/blockChecklists.svelte', () => ({
+vi.mock('@/lib/app/page/blockChecklists.svelte', () => ({
   blockChecklistForSection: () => null,
   blockChecklistItems: () => [],
 }))
-vi.mock('@/lib/app/tableData.svelte', () => ({
+vi.mock('@/lib/app/page/tableData.svelte', () => ({
   tableDataState: {
     viewTableConfigs: {},
     viewTableStatuses: {},
@@ -55,9 +54,9 @@ vi.mock('@/lib/app/tableData.svelte', () => ({
     tableDocValues: {},
   },
 }))
-vi.mock('@/lib/app/viewPreviews', async (importOriginal) => ({
+vi.mock('@/lib/app/page/viewPreviews', async (importOriginal) => ({
   ...(await importOriginal<
-    typeof import('@/lib/app/viewPreviews')
+    typeof import('@/lib/app/page/viewPreviews')
   >()),
   loadCanvasPreview: async () => ({ shapes: [], bounds: null }),
   loadChecklistPreview: async () => ({ entries: [], total: 0 }),

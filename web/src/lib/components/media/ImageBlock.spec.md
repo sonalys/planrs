@@ -18,7 +18,7 @@ queued uploads and references), `offline.ts` (the `blobs` store),
 through the document queue; `flushBlobQueue` sends the queue after it),
 `connection.svelte.ts` (queued records among the unsent changes, the device
 owner), `imageFiles.ts` (picking and
-filtering image files), `models/image.ts` (the block value), `client.ts`
+filtering image files), `models/page/image.ts` (the block value), `client.ts`
 (`uploadBlob`, `addBlobReference`, `blobUrl`), `shownImages.ts` (the bytes
 the page shows, by blob, which a copy takes), `sectionCommands.ts` and
 `sectionCommands.svelte.ts` (the **Image** command), `RichTextEditor.svelte`
@@ -45,7 +45,7 @@ kind), `pageClipboard.ts` (image blocks on the clipboard,
 `.image-block-resize`, `.image-block-layout-toggle`, `.image-block-layout`,
 `.align-glyph`, and `.image-drop-preview` in `app.css`.
 
-Related specs: [`session.spec.md`](../../app/session.spec.md) (`FR-SESSION`,
+Related specs: [`session.spec.md`](../../app/core/session.spec.md) (`FR-SESSION`,
 unsent changes), [`blobs.spec.md`](../../../../../src/controller/blobs.spec.md)
 (`FR-BLOB`, the upload and download endpoints),
 [`PageSections.spec.md`](../page/PageSections.spec.md) (`FR-SECTION`, block
@@ -422,16 +422,16 @@ the left of the page column.
   tab is still preparing is left, and the other tabs' labels follow the
   sending tab; whether an upload is queued is answered without reading its
   bytes, and a device that cannot keep the bytes fails with its own error;
-  `web/src/lib/app/imageUpload.test.ts` queues an image offline or when its
+  `web/src/lib/app/page/imageUpload.test.ts` queues an image offline or when its
   upload gets no answer, refuses one the device cannot keep, says a pending
   blob document that was not made as an upload failure rather than full
   storage, keeps the bytes of the images the page took when the block list
   reports a failure, and queues references;
-  `web/src/lib/app/pageSections.svelte.test.ts` reads those images from the
+  `web/src/lib/app/page/pageSections.svelte.test.ts` reads those images from the
   block list; `web/src/lib/api/offline.test.ts` opens the
   new store, indexes it by kind, and keeps version 3 and 4 databases, and
   reports a database a newer version upgraded or an older tab holds open,
-  which `web/src/lib/app/connection.svelte.test.ts` shows as the notice to
+  which `web/src/lib/app/core/connection.svelte.test.ts` shows as the notice to
   reload; `session.svelte.test.ts` counts and
   keeps them through an ended session;
   `web/src/lib/components/media/ImageBlock.offline.browser.test.ts` inserts an image
@@ -440,7 +440,7 @@ the left of the page column.
   document queue; `web/src/lib/api/workspaceSocket.test.ts` sees the
   pending blob document's creation, then the page change held for it
   (`FR-SYNC-011`), then the upload.
-- `FR-IMAGE-005`–`FR-IMAGE-008` — `web/src/lib/app/imageUpload.test.ts`
+- `FR-IMAGE-005`–`FR-IMAGE-008` — `web/src/lib/app/page/imageUpload.test.ts`
   checks the size limit, the request to `/api/blobs` with the page as parent,
   failures, and the uploading status.
 - `FR-IMAGE-010` (block width) — `web/src/lib/components/media/ImageBlock.browser.test.ts`
@@ -502,12 +502,12 @@ the left of the page column.
   with focus kept on the image and the panel open.
   `web/src/lib/components/media/ImageBlock.test.ts` renders no handle, button,
   or panel for a reader, and for a writer the stored width and the handle on
-  the side away from a right alignment. `web/src/lib/app/imageBlocks.test.ts`
+  the side away from a right alignment. `web/src/lib/app/page/imageBlocks.test.ts`
   rounds, removes, and checks widths and alignments (`imageWithLayout`).
   Running-app check (Chromium, 1280px, light and dark): centre and right
   alignment, a drag of the handle on a right-aligned and a centred image
   (both sides move), undo, the slider from the keyboard, and Original size.
-- `FR-IMAGE-048` — `web/src/lib/models/image.test.ts` keeps a valid display
+- `FR-IMAGE-048` — `web/src/lib/models/page/image.test.ts` keeps a valid display
   width and alignment of a pasted block and drops invalid ones;
   `web/src/lib/editor/pageClipboard.test.ts` copies and pastes an image
   block and finds its width and alignment kept, and invalid ones dropped.
@@ -527,11 +527,11 @@ the left of the page column.
   representation, and pastes that copy as the same blob without an upload;
   `web/src/lib/editor/clipboardCommands.test.ts` writes the image part, the
   write without it, and the warning when nothing could be written.
-- `FR-IMAGE-022`, `FR-IMAGE-023` — `web/src/lib/app/imageUpload.test.ts`
-  adds each valid blob reference once; `web/src/lib/app/imageReferences.test.ts`
+- `FR-IMAGE-022`, `FR-IMAGE-023` — `web/src/lib/app/page/imageUpload.test.ts`
+  adds each valid blob reference once; `web/src/lib/app/page/imageReferences.test.ts`
   runs the paste and duplication code, which add references for pasted and
   duplicated image blocks and warn once on failure, after the success notice.
-- `FR-IMAGE-014` — `web/src/lib/app/viewSource.test.ts` leaves image blocks
+- `FR-IMAGE-014` — `web/src/lib/app/page/viewSource.test.ts` leaves image blocks
   out of the view source candidates and refuses them as a view target.
 - `FR-IMAGE-001`–`FR-IMAGE-004`, `FR-IMAGE-009`, `FR-IMAGE-020` — `web/src/lib/components/media/ImageBlock.browser.test.ts`
   inserts image blocks by slash command, paste, and drop with a stubbed

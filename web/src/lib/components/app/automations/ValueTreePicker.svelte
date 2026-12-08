@@ -1,12 +1,12 @@
 <script lang="ts">
   import { type ComponentProps, tick, type Snippet } from 'svelte'
-  import type { PageBlock } from '@/lib/app/automationValues'
+  import type { PageBlock } from '@/lib/app/automations/automationValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import { modalDialog } from '@/lib/components/common/modalDialog'
   import PropertyValueDisplay from '@/lib/components/properties/PropertyValueDisplay.svelte'
   import ViewBlockPreview from '@/lib/components/app/view/ViewBlockPreview.svelte'
-  import type { PreviewLimits, PreviewMark } from '@/lib/app/viewPreviews'
-  import type { PageVariable } from '@/lib/models/automations'
+  import type { PreviewLimits, PreviewMark } from '@/lib/app/page/viewPreviews'
+  import type { PageVariable } from '@/lib/models/automations/automations'
   import {
     nodeLook,
     pathTo,
@@ -16,7 +16,7 @@
     typeAhead,
     type ValueNode,
     valueTree,
-  } from '@/lib/models/valueTree'
+  } from '@/lib/models/automations/valueTree'
 
   /*
    * FR-AUTO-051, FR-AUTO-080, FR-AUTO-093–FR-AUTO-097: a value of the page

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { connectionState } from '@/lib/app/connection.svelte'
-import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
+import { connectionState } from '@/lib/app/core/connection.svelte'
+import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
 import { documentId } from '@/lib/models/ids'
 import CanvasImageEmbed from './CanvasImageEmbed.svelte'
 
@@ -16,7 +16,7 @@ const fake = vi.hoisted(() => ({
   fits: [] as Array<{ id: string; fit: string }>,
 }))
 
-vi.mock('@/lib/app/canvasMediaObjects', () => ({
+vi.mock('@/lib/app/canvas/canvasMediaObjects', () => ({
   setCanvasImageFit: async (id: string, fit: string) => {
     fake.fits.push({ id, fit })
   },

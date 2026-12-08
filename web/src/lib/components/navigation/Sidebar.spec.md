@@ -19,7 +19,7 @@ rename or a new folder: `InlineForm.svelte` and `.inline-input` in
 notice in `offline.ts` / `workspaceQueue.ts`, and `.connection-dot` in
 `web/src/app.css`.
 
-Related specs: [indexTree.spec.md](../../models/indexTree.spec.md) (persisted
+Related specs: [indexTree.spec.md](../../models/workspace/indexTree.spec.md) (persisted
 page order), [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-ACCESS`), and [ShareDialog.spec.md](../auth/ShareDialog.spec.md)
 for the folder dialog actions.
@@ -231,9 +231,9 @@ the server has not stored yet.
 
 ## Acceptance criteria
 
-- `web/src/lib/models/indexTree.test.ts` covers `order` parsing, validation, and
+- `web/src/lib/models/workspace/indexTree.test.ts` covers `order` parsing, validation, and
   structural comparison.
-- `web/src/lib/models/folders.test.ts` covers manual page ordering before
+- `web/src/lib/models/workspace/folders.test.ts` covers manual page ordering before
   recency and appending unlisted pages. It also covers `FR-SIDEBAR-062`: a
   synthetic unfiltered public folder omits checklist items and table-owned rows.
 - `FR-SIDEBAR-005` and `FR-SIDEBAR-009` — `sidebarDrag.test.ts` covers the drag
@@ -314,7 +314,7 @@ the server has not stored yet.
 ## Out of scope
 
 - Folder access and share-dialog behavior: [ShareDialog.spec.md](../auth/ShareDialog.spec.md).
-- Index document persistence format: [indexTree.spec.md](../../models/indexTree.spec.md).
+- Index document persistence format: [indexTree.spec.md](../../models/workspace/indexTree.spec.md).
 - Page content and editor behavior: product spec (`FR-DOC`).
 
 ## Open questions

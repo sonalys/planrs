@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { beginInternalDrag, endInternalDrag } from '@/lib/drag/internalDrag'
 import { userId as toUserId } from '@/lib/models/ids'
-import { SECTION_COMMANDS } from '@/lib/models/sectionCommands'
+import { SECTION_COMMANDS } from '@/lib/models/page/sectionCommands'
 import RichTextEditor from './RichTextEditor.svelte'
 
 /*

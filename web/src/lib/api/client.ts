@@ -1,6 +1,6 @@
 import { tryDocumentId, userId } from '@/lib/models/ids'
 import type { DocumentId, UserId } from '@/lib/models/ids'
-import { linkPreviewFromAnswer, type LinkPreview } from '@/lib/models/link'
+import { linkPreviewFromAnswer, type LinkPreview } from '@/lib/models/page/link'
 import type {
   AuthMethods,
   CreatedInvitation,

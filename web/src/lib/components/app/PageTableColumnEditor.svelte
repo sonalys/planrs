@@ -10,8 +10,8 @@
     tableColumnEditorUnpublished,
     tableColumnTypeChangeChoicesFor,
     tableColumnsState,
-  } from '@/lib/app/tableColumns.svelte'
-  import { tableDataState } from '@/lib/app/tableData.svelte'
+  } from '@/lib/app/page/tableColumns.svelte'
+  import { tableDataState } from '@/lib/app/page/tableData.svelte'
 </script>
 
 {#if tableColumnsState.tableColumnEditor}

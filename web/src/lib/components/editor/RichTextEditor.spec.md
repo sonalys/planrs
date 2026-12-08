@@ -16,7 +16,7 @@ Implemented by: `RichTextEditor.svelte`, `richTextBubbleMenus.ts`,
 `textAlign.ts` (paragraph and heading alignment, DR-0049),
 `virtualSections.ts`, `formatExtensions.ts`, `formatConstraints.ts`,
 `formatWriteCheck.ts`, `storedNames.ts`, `PageSections.svelte`,
-`web/src/lib/app/pageSections.svelte.ts`, `PageBody.svelte`.
+`web/src/lib/app/page/pageSections.svelte.ts`, `PageBody.svelte`.
 Related specs: [`PageSections.spec.md`](../page/PageSections.spec.md),
 [`product.spec.md`](../../../../../docs/specs/product.spec.md).
 

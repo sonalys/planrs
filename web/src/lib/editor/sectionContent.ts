@@ -1,7 +1,7 @@
 import type { JSONContent } from '@tiptap/core'
 import { yXmlFragmentToProsemirrorJSON } from '@tiptap/y-tiptap'
 import * as Y from 'yjs'
-import type { PageSectionEntry } from '@/lib/models/types'
+import type { PageSectionEntry, SectionContent } from '@/lib/models/types'
 import { headingLevel as storedHeadingLevel } from './formatConstraints'
 import { normalizeRichText } from './richText'
 import {
@@ -14,21 +14,7 @@ import {
 /** A heading's level: 1 to 6, the format's (DR-0068 (a)). */
 type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6
 
-/**
- * What one text or heading block of a page holds, read from the page's text
- * so it can be shown elsewhere (FR-SECTION-077).
- */
-export type SectionContent =
-  | {
-      kind: 'text'
-      /**
-       * A ProseMirror document whose blocks are the section's own blocks.
-       * A string is the block's stored HTML instead: the page's text has
-       * never been opened in an editor, so only `page_blocks` holds it.
-       */
-      doc: JSONContent | string
-    }
-  | { kind: 'heading'; level: HeadingLevel; text: string }
+export type { SectionContent }
 
 /** A heading block's record level, 1 to 6, or null for anything else. */
 function recordHeadingLevel(value: unknown): HeadingLevel | null {

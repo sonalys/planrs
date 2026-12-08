@@ -8,7 +8,7 @@ import {
 import { describe, expect, it, vi } from 'vitest'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import { documentId, newColumnId, newRowId, trySectionId } from '@/lib/models/ids'
-import { SECTION_COMMANDS } from '@/lib/models/sectionCommands'
+import { SECTION_COMMANDS } from '@/lib/models/page/sectionCommands'
 import type { PageSectionEntry, TableSectionConfig } from '@/lib/models/types'
 
 /*

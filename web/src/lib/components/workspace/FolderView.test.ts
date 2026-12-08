@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import FolderView from './FolderView.svelte'
-import type { ResolvedFolder } from '@/lib/models/folders'
+import type { ResolvedFolder } from '@/lib/models/workspace/folders'
 import { documentId, type DocumentId } from '@/lib/models/ids'
 
 /*

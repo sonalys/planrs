@@ -1,0 +1,540 @@
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
+import type { DocumentSocket } from '@/lib/api/socket'
+import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
+import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
+import {
+  newColumnId,
+  newDocumentId,
+  newRowId,
+  newSectionId,
+  type RowId,
+} from '@/lib/models/ids'
+import type { LinkPreview } from '@/lib/models/page/link'
+import type { TableColumnConfig } from '@/lib/models/types'
+import {
+  serializeTableCellClipboard,
+  TABLE_CELL_CLIPBOARD_MIME,
+  tableCellKey,
+  tableCellValue,
+} from '@/lib/table/tableCells'
+
+/*
+ * Requirements (DR-0060 stage 3): a table cell saved with a `url` value whose
+ * `href` is new is stored without a preview at once; its preview is asked for
+ * with the page's document id and stored on the plain `row` block only while
+ * the cell still holds that `href`; saving the same `href` keeps the stored
+ * preview and asks for nothing (FR-PROP-068). A link pasted into a cell keeps
+ * its display and preview, and the page becomes a referrer of the preview's
+ * image (FR-PROP-070). Keyboard & click interactions satisfy FR-TABLE-088,
+ * FR-TABLE-092, FR-TABLE-093, FR-TABLE-098.
+ */
+
+const server = vi.hoisted(() => ({
+  requestLinkPreview: vi.fn(),
+  addBlobReference: vi.fn(),
+  clipboard: null as {
+    text: string
+    html: string
+    custom: Record<string, string>
+  } | null,
+}))
+
+vi.mock('@/lib/api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/client')>()),
+  requestLinkPreview: server.requestLinkPreview,
+  addBlobReference: server.addBlobReference,
+}))
+
+vi.mock('@/lib/utils/clipboard', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/utils/clipboard')>()),
+  readClipboardContents: vi.fn(async () => server.clipboard),
+}))
+
+const { accessState } = await import('@/lib/app/core/access.svelte')
+const { blockTableConfig } = await import('./blockTables.svelte')
+const { linkPreviewKey, linkPreviewPending } = await import(
+  './linkPreviews'
+)
+const { pageDocumentState, refreshSnapshot } = await import(
+  './pageDocument.svelte'
+)
+const { pushPageHistory } = await import('./pageHistory')
+const { pageSectionsState } = await import('./pageSections.svelte')
+const { routingState } = await import('@/lib/app/core/routing.svelte')
+const {
+  handleTableCellClick,
+  handleTableCellClickCapture,
+  handleTableCellEditorKeydown,
+  handleTableCellKeydown,
+  handleTableCellPointerDown,
+  saveTableCell,
+  tableCellsState,
+} = await import('./tableCells.svelte')
+const { tableDataState } = await import('./tableData.svelte')
+const { pageUndoTimeline } = await import('@/lib/editor/undoTimeline')
+
+const PAGE_ID = newDocumentId()
+const SECTION = newSectionId()
+const HREF = 'https://example.com/'
+const PREVIEW: LinkPreview = { title: 'Example Domain' }
+
+let crdt: WasmCrdtDocument | null = null
+let sent: Uint8Array[] = []
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+function openTablePage(
+  columns: readonly TableColumnConfig[],
+  rows: ReadonlyArray<{ id: RowId; cells: Record<string, unknown> }>,
+): void {
+  crdt?.free()
+  crdt = new WasmCrdtDocument()
+  sent = []
+  crdt.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
+  crdt.insertPageBlock(0, JSON.stringify({ id: SECTION, type: 'table' }))
+  crdt.addBlocks(
+    JSON.stringify([
+      ...columns.map((column) => ({
+        block: {
+          id: column.id,
+          type: 'column',
+          name: column.name,
+          columnType: column.type,
+        },
+        parent: SECTION,
+      })),
+      ...rows.map((row) => ({
+        block: { id: row.id, type: 'row', ...row.cells },
+        parent: SECTION,
+      })),
+    ]),
+  )
+  routingState.selectedId = PAGE_ID
+  pageDocumentState.crdt = crdt
+  pageDocumentState.socket = {
+    sendUpdate: (update: Uint8Array) => sent.push(update),
+  } as unknown as DocumentSocket
+  refreshSnapshot()
+  pageSectionsState.pageSections = pageDocumentState.snapshot.blocks ?? []
+  tableDataState.activeTableSectionId = SECTION
+}
+
+function cellStored(rowId: RowId, column: TableColumnConfig): unknown {
+  return tableCellValue(blockTableConfig(SECTION), rowId, column.id)
+}
+
+describe('saving a link in a table cell', () => {
+  beforeAll(() => initWasm())
+
+  beforeEach(() => {
+    pageUndoTimeline.clear()
+    accessState.pageCanWrite = true
+    tableCellsState.tableCellEdit = null
+    server.requestLinkPreview.mockReset()
+    server.addBlobReference.mockReset()
+    server.clipboard = null
+  })
+
+  afterEach(() => {
+    crdt?.free()
+    crdt = null
+    pageDocumentState.crdt = null
+    pageDocumentState.socket = null
+  })
+
+  function linkTable(initial?: unknown) {
+    const column: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Docs',
+      type: 'url',
+    }
+    const row = newRowId()
+    openTablePage(
+      [column],
+      [
+        {
+          id: row,
+          cells: initial === undefined ? {} : { [column.id]: initial },
+        },
+      ],
+    )
+    return { column, row, previewKey: linkPreviewKey(PAGE_ID, tableCellKey(row, column.id)) }
+  }
+
+  // FR-PROP-068, FR-TABLE-100
+  it('stores a new href at once and its preview on the page document when the server answers', async () => {
+    const answer = deferred<LinkPreview | null>()
+    server.requestLinkPreview.mockReturnValue(answer.promise)
+    const { column, row, previewKey } = linkTable({ type: 'url', value: null })
+    const saved = { type: 'url', value: { href: HREF, display: 'preview' } }
+
+    saveTableCell(row, column, saved, SECTION)
+
+    expect(cellStored(row, column)).toEqual(saved)
+    expect(server.requestLinkPreview).toHaveBeenCalledWith(HREF, {
+      document: PAGE_ID,
+    })
+    expect(linkPreviewPending(previewKey)).toBe(true)
+
+    answer.resolve(PREVIEW)
+    const withPreview = {
+      type: 'url',
+      value: { href: HREF, display: 'preview', preview: PREVIEW },
+    }
+    await vi.waitFor(() => expect(cellStored(row, column)).toEqual(withPreview))
+    expect(linkPreviewPending(previewKey)).toBe(false)
+  })
+
+  // FR-PROP-068
+  it('keeps the stored preview and asks for nothing when the href is the same', () => {
+    const compact = {
+      type: 'url',
+      value: { href: HREF, display: 'compact', preview: PREVIEW },
+    }
+    const { column, row } = linkTable(compact)
+    const preview = {
+      type: 'url',
+      value: { ...compact.value, display: 'preview' },
+    }
+
+    saveTableCell(row, column, preview, SECTION)
+
+    expect(cellStored(row, column)).toEqual(preview)
+    expect(server.requestLinkPreview).not.toHaveBeenCalled()
+  })
+
+  // FR-PROP-068
+  it('stores no preview once the cell holds another href', async () => {
+    const answer = deferred<LinkPreview | null>()
+    server.requestLinkPreview.mockReturnValue(answer.promise)
+    const { column, row, previewKey } = linkTable()
+
+    saveTableCell(row, column, { type: 'url', value: { href: HREF } }, SECTION)
+    const other = { type: 'url', value: { href: 'https://other.test/' } }
+    const secondAnswer = deferred<LinkPreview | null>()
+    server.requestLinkPreview.mockReturnValueOnce(secondAnswer.promise)
+    saveTableCell(row, column, other, SECTION)
+    const writesAfterOther = sent.length
+
+    answer.resolve(PREVIEW)
+    secondAnswer.resolve(null)
+
+    await vi.waitFor(() => expect(linkPreviewPending(previewKey)).toBe(false))
+    expect(cellStored(row, column)).toEqual(other)
+    expect(sent.length).toBe(writesAfterOther)
+  })
+
+  // FR-PROP-068, FR-LINK-004
+  it('keeps the link without a preview when the server has none', async () => {
+    server.requestLinkPreview.mockResolvedValue(null)
+    const { column, row, previewKey } = linkTable()
+
+    const before = sent.length
+    saveTableCell(row, column, { type: 'url', value: { href: HREF } }, SECTION)
+
+    await vi.waitFor(() => expect(linkPreviewPending(previewKey)).toBe(false))
+    expect(cellStored(row, column)).toEqual({ type: 'url', value: { href: HREF } })
+    expect(sent.length).toBe(before + 1)
+  })
+
+  // FR-PROP-070
+  it('pastes a copied link with its preview and shares its image with the page document', async () => {
+    server.addBlobReference.mockResolvedValue(undefined)
+    const image = newDocumentId()
+    const copied = {
+      type: 'url',
+      value: {
+        href: HREF,
+        display: 'preview',
+        preview: { ...PREVIEW, image: { blob: image } },
+      },
+    }
+    server.clipboard = {
+      text: HREF,
+      html: `<a href="${HREF}">Example Domain</a>`,
+      custom: {
+        [TABLE_CELL_CLIPBOARD_MIME]: serializeTableCellClipboard(copied),
+      },
+    }
+    const { column, row } = linkTable({ type: 'url', value: null })
+
+    const target = document.createElement('div')
+    target.addEventListener('keydown', (event) =>
+      handleTableCellKeydown(event, row, column, SECTION),
+    )
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'v', ctrlKey: true }),
+    )
+
+    await vi.waitFor(() => expect(cellStored(row, column)).toEqual(copied))
+    expect(server.addBlobReference).toHaveBeenCalledWith(image, PAGE_ID)
+    expect(server.requestLinkPreview).not.toHaveBeenCalled()
+  })
+})
+
+describe('the arrow keys, clicks, and shortcuts on a cell', () => {
+  beforeAll(() => initWasm())
+
+  function firstRow(withHeaders: boolean) {
+    const column: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Status',
+      type: 'string',
+    }
+    const row = newRowId()
+    openTablePage([column], [{ id: row, cells: {} }])
+    const block = document.createElement('div')
+    block.dataset.pageSection = SECTION
+    const header = document.createElement('button')
+    header.dataset.tableColumn = column.id
+    if (withHeaders) block.append(header)
+    const cell = document.createElement('div')
+    cell.tabIndex = -1
+    cell.dataset.tableCell = tableCellKey(row, column.id)
+    cell.addEventListener('keydown', (event) =>
+      handleTableCellKeydown(event, row, column, SECTION),
+    )
+    block.append(cell)
+    document.body.append(block)
+    return { header, cell }
+  }
+
+  beforeEach(() => {
+    accessState.pageCanWrite = true
+    tableCellsState.tableCellEdit = null
+    document.body.replaceChildren()
+  })
+
+  afterEach(() => {
+    crdt?.free()
+    crdt = null
+    pageDocumentState.crdt = null
+    pageDocumentState.socket = null
+  })
+
+  // FR-TABLE-088
+  it('goes up from the first row to the column header', () => {
+    const { header, cell } = firstRow(true)
+    cell.focus()
+    cell.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }),
+    )
+    expect(document.activeElement).toBe(header)
+  })
+
+  // FR-TABLE-088, FR-TABLE-055
+  it('leaves the block from the first row for a reader, whose header is no control', () => {
+    accessState.pageCanWrite = false
+    const { header, cell } = firstRow(true)
+    cell.focus()
+    cell.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }),
+    )
+    expect(document.activeElement).not.toBe(header)
+  })
+
+  // FR-TABLE-093
+  it('forwards Ctrl+Z and Ctrl+Shift+Z on a focused table cell to page undo/redo', async () => {
+    pageUndoTimeline.clear()
+    const undo = vi.fn()
+    const redo = vi.fn()
+    pushPageHistory({ undo, redo })
+
+    const { cell } = firstRow(true)
+    cell.focus()
+
+    const undoEvent = new KeyboardEvent('keydown', {
+      key: 'z',
+      ctrlKey: true,
+      cancelable: true,
+    })
+    cell.dispatchEvent(undoEvent)
+    expect(undoEvent.defaultPrevented).toBe(true)
+    await vi.waitFor(() => expect(undo).toHaveBeenCalledTimes(1))
+
+    const redoEvent = new KeyboardEvent('keydown', {
+      key: 'Z',
+      ctrlKey: true,
+      shiftKey: true,
+      cancelable: true,
+    })
+    cell.dispatchEvent(redoEvent)
+    expect(redoEvent.defaultPrevented).toBe(true)
+    await vi.waitFor(() => expect(redo).toHaveBeenCalledTimes(1))
+    pageUndoTimeline.clear()
+  })
+
+  // FR-TABLE-092
+  it('focuses on first click of a local table link and follows it on the second click', () => {
+    const column: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Related',
+      type: 'reference',
+    }
+    const row = newRowId()
+    const targetDoc = newDocumentId()
+    openTablePage(
+      [column],
+      [
+        {
+          id: row,
+          cells: {
+            [column.id]: { type: 'reference', value: { $ref: targetDoc } },
+          },
+        },
+      ],
+    )
+    tableCellsState.tableCellEdit = null
+
+    const cell = document.createElement('div')
+    cell.tabIndex = 0
+    cell.dataset.tableCell = tableCellKey(row, column.id)
+    const link = document.createElement('a')
+    link.href = `#/p/${targetDoc}`
+    link.textContent = 'Target page'
+    const followed = vi.fn((event: MouseEvent) => event.preventDefault())
+    link.addEventListener('click', followed)
+    cell.append(link)
+    cell.addEventListener('pointerdown', (event) =>
+      handleTableCellPointerDown(event),
+    )
+    cell.addEventListener(
+      'click',
+      (event) => handleTableCellClickCapture(event, row, column, false, SECTION),
+      true,
+    )
+    cell.addEventListener('click', (event) =>
+      handleTableCellClick(event, row, column, false, false, SECTION),
+    )
+    cell.addEventListener('keydown', (event) =>
+      handleTableCellKeydown(event, row, column, SECTION),
+    )
+    document.body.append(cell)
+
+    // 1st click on the link: focuses the cell without following the link.
+    link.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerType: 'mouse',
+      }),
+    )
+    link.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+    )
+    expect(document.activeElement).toBe(cell)
+    expect(followed).not.toHaveBeenCalled()
+    expect(tableCellsState.tableCellEdit).toBeNull()
+
+    // 2nd click on the link while focused: follows the link, does not edit.
+    link.dispatchEvent(
+      new PointerEvent('pointerdown', {
+        bubbles: true,
+        button: 0,
+        pointerType: 'mouse',
+      }),
+    )
+    link.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+    )
+    expect(followed).toHaveBeenCalledTimes(1)
+    expect(tableCellsState.tableCellEdit).toBeNull()
+
+    // Pressing F2 on the focused cell opens inline editing.
+    cell.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'F2', cancelable: true }),
+    )
+    expect(tableCellsState.tableCellEdit).toEqual({
+      sectionId: SECTION,
+      rowRef: row,
+      columnId: column.id,
+    })
+    tableCellsState.tableCellEdit = null
+  })
+
+  // FR-TABLE-098
+  it('advances out of a list cell editor in one Tab or Shift+Tab press', () => {
+    const colA: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Name',
+      type: 'string',
+    }
+    const colTags: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Tags',
+      type: 'list',
+    }
+    const colNext: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Notes',
+      type: 'string',
+    }
+    const row = newRowId()
+    openTablePage([colA, colTags, colNext], [{ id: row, cells: {} }])
+    tableCellsState.tableCellEdit = {
+      sectionId: SECTION,
+      rowRef: row,
+      columnId: colTags.id,
+    }
+
+    const block = document.createElement('div')
+    block.dataset.pageSection = SECTION
+    const cellA = document.createElement('div')
+    cellA.tabIndex = 0
+    cellA.dataset.tableCell = tableCellKey(row, colA.id)
+    const cellNext = document.createElement('div')
+    cellNext.tabIndex = 0
+    cellNext.dataset.tableCell = tableCellKey(row, colNext.id)
+    const editor = document.createElement('div')
+    editor.className = 'table-cell-editor'
+    const listEditor = document.createElement('div')
+    listEditor.className = 'list-editor'
+    const chipInput = document.createElement('input')
+    const addBtn = document.createElement('button')
+    const typeSelect = document.createElement('select')
+    listEditor.append(chipInput, addBtn, typeSelect)
+    editor.append(listEditor)
+    block.append(cellA, editor, cellNext)
+    document.body.append(block)
+
+    chipInput.focus()
+    const tabForward = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      cancelable: true,
+    })
+    Object.defineProperty(tabForward, 'currentTarget', { value: editor })
+    handleTableCellEditorKeydown(tabForward, row, colTags, SECTION)
+    expect(tabForward.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(cellNext)
+
+    tableCellsState.tableCellEdit = {
+      sectionId: SECTION,
+      rowRef: row,
+      columnId: colTags.id,
+    }
+    chipInput.focus()
+    const tabBackward = new KeyboardEvent('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      cancelable: true,
+    })
+    Object.defineProperty(tabBackward, 'currentTarget', { value: editor })
+    handleTableCellEditorKeydown(tabBackward, row, colTags, SECTION)
+    expect(tabBackward.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(cellA)
+  })
+})

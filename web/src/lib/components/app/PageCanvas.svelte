@@ -3,22 +3,22 @@
     lazyCanvasBlock,
     lazyCanvasEmbed,
     lazyCanvasLinkPanel,
-  } from '@/lib/components/canvas/lazyCanvas'
-  import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
+  } from '@/lib/components/app/canvas/lazyCanvas'
+  import type { CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
   import {
     insertCanvasBlock,
     pasteCanvasImages,
     pasteCanvasLink,
-  } from '@/lib/app/canvasBlocks'
+  } from '@/lib/app/canvas/canvasBlocks'
   import {
     setCanvasImageFit,
     setCanvasLinkLayout,
-  } from '@/lib/app/canvasMediaObjects'
-  import { CANVAS_DEFAULT_HEIGHT } from '@/lib/models/canvas'
-  import { propertyLabel } from '@/lib/models/properties'
+  } from '@/lib/app/canvas/canvasMediaObjects'
+  import { CANVAS_DEFAULT_HEIGHT } from '@/lib/models/canvas/canvas'
+  import { propertyLabel } from '@/lib/models/page/properties'
   import type { DocumentId } from '@/lib/models/ids'
   import type { PageSectionEntry } from '@/lib/models/types'
-  import { accessState } from '@/lib/app/access.svelte'
+  import { accessState } from '@/lib/app/core/access.svelte'
   import {
     applyCanvasChanges,
     canvasLinkEditorLinked,
@@ -39,26 +39,26 @@
     setLinkedCanvasText,
     setCanvasHeight,
     unlinkCanvasProperty,
-  } from '@/lib/app/canvas.svelte'
-  import { referenceDisplayAccess } from '@/lib/app/access.svelte'
-  import { pageTitle } from '@/lib/app/documents.svelte'
-  import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
+  } from '@/lib/app/canvas/canvas.svelte'
+  import { referenceDisplayAccess } from '@/lib/app/core/access.svelte'
+  import { pageTitle } from '@/lib/app/core/documents.svelte'
+  import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
   import {
     loadReferenceTarget,
     referencesState,
-  } from '@/lib/app/references.svelte'
+  } from '@/lib/app/page/references.svelte'
   import {
     pageDocumentState,
     reportCanvasPointer,
     reportCanvasSelection,
     reportCanvasView,
-  } from '@/lib/app/pageDocument.svelte'
-  import { reportCanvasRouteSelection } from '@/lib/app/presence'
-  import { openUserProfile } from '@/lib/app/routing.svelte'
+  } from '@/lib/app/page/pageDocument.svelte'
+  import { reportCanvasRouteSelection } from '@/lib/app/page/presence'
+  import { openUserProfile } from '@/lib/app/core/routing.svelte'
   import {
     addSectionAfter,
     focusAdjacentPageSection,
-  } from '@/lib/app/pageSections.svelte'
+  } from '@/lib/app/page/pageSections.svelte'
   import { focusBlockEnd } from '@/lib/navigation/focusNavigation'
 
   /** Binds a canvas block of the open page to the canvas module (DR-0028). */

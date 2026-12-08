@@ -12,10 +12,10 @@ vi.mock('@/lib/api/client', async (importOriginal) => {
 
 import SettingsPage from './SettingsPage.svelte'
 import { ApiError, api } from '@/lib/api/client'
-import { authState } from '@/lib/app/auth.svelte'
-import { connectionState } from '@/lib/app/connection.svelte'
-import { membersState } from '@/lib/app/members.svelte'
-import { STORAGE_KEY, syncThemeFromStorage } from '@/lib/app/theme.svelte'
+import { authState } from '@/lib/app/core/auth.svelte'
+import { connectionState } from '@/lib/app/core/connection.svelte'
+import { membersState } from '@/lib/app/workspace/members.svelte'
+import { STORAGE_KEY, syncThemeFromStorage } from '@/lib/app/core/theme.svelte'
 import { userId } from '@/lib/models/ids'
 import type { UserSummary } from '@/lib/models/types'
 

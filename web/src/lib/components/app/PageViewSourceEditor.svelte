@@ -7,7 +7,7 @@
     chooseCanvasViewPage,
     closeCanvasViewPicker,
     saveCanvasViewPicker,
-  } from '@/lib/app/canvasViewObjects.svelte'
+  } from '@/lib/app/canvas/canvasViewObjects.svelte'
   import {
     chooseViewSourceBlock,
     chooseViewSourcePage,
@@ -18,8 +18,8 @@
     viewSourceCanUnlink,
     viewSourceEditorUnpublished,
     viewSourceState,
-  } from '@/lib/app/viewSource.svelte'
-  import { viewSourceState as sourceOf } from '@/lib/app/viewSources.svelte'
+  } from '@/lib/app/page/viewSource.svelte'
+  import { viewSourceState as sourceOf } from '@/lib/app/page/viewSources.svelte'
 </script>
 
 {#if viewSourceState.viewSourceEditor}

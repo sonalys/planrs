@@ -1,35 +1,35 @@
 <script lang="ts">
   import Topbar from '@/lib/components/navigation/Topbar.svelte'
-  import { accessState } from '@/lib/app/access.svelte'
-  import { authState } from '@/lib/app/auth.svelte'
-  import { openAutomations } from '@/lib/app/automations.svelte'
-  import { dialogsState, openContextMenu } from '@/lib/app/dialogs.svelte'
-  import { documentsState } from '@/lib/app/documents.svelte'
-  import { layoutState } from '@/lib/app/layout.svelte'
-  import { offlineState } from '@/lib/app/offline.svelte'
-  import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
+  import { accessState } from '@/lib/app/core/access.svelte'
+  import { authState } from '@/lib/app/core/auth.svelte'
+  import { openAutomations } from '@/lib/app/automations/automations.svelte'
+  import { dialogsState, openContextMenu } from '@/lib/app/core/dialogs.svelte'
+  import { documentsState } from '@/lib/app/core/documents.svelte'
+  import { layoutState } from '@/lib/app/core/layout.svelte'
+  import { offlineState } from '@/lib/app/core/offline.svelte'
+  import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
   import {
     copyFolderLink,
     copyPageLink,
     openUserProfile,
     routingState,
-  } from '@/lib/app/routing.svelte'
-  import { settingsState } from '@/lib/app/settings.svelte'
+  } from '@/lib/app/core/routing.svelte'
+  import { settingsState } from '@/lib/app/workspace/settings.svelte'
   import {
     canSharePage,
     shareCurrentPage,
     shareFolder,
-  } from '@/lib/app/share.svelte'
+  } from '@/lib/app/workspace/share.svelte'
   import {
     confirmDeleteFolder,
     sidebarActionsState,
-  } from '@/lib/app/sidebarActions.svelte'
+  } from '@/lib/app/workspace/sidebarActions.svelte'
   import {
     navigateBreadcrumb,
     openBreadcrumbPage,
-  } from '@/lib/app/sidebarSelection.svelte'
-  import { trashCurrentPage } from '@/lib/app/trash.svelte'
-  import { workspaceTreeState } from '@/lib/app/workspaceTree.svelte'
+  } from '@/lib/app/workspace/sidebarSelection.svelte'
+  import { trashCurrentPage } from '@/lib/app/workspace/trash.svelte'
+  import { workspaceTreeState } from '@/lib/app/workspace/workspaceTree.svelte'
 </script>
 
 <Topbar

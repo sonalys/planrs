@@ -4,12 +4,12 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import { tick } from 'svelte'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { expressionXmlFromPm, initWasm } from '@/lib/api/wasm'
-import { noticesState } from '@/lib/app/notices.svelte'
+import { noticesState } from '@/lib/app/core/notices.svelte'
 import { userId } from '@/lib/models/ids'
-import type { MentionUser } from '@/lib/models/users'
+import type { MentionUser } from '@/lib/models/workspace/users'
 import type { LoadedExpressionField } from '@/test/expressionField'
 import ExpressionDocumentField from './ExpressionDocumentField.svelte'
-import type { ExpressionValue, ExpressionValues } from '@/lib/models/expressionValues'
+import type { ExpressionValue, ExpressionValues } from '@/lib/models/automations/expressionValues'
 
 /*
  * DR-0074 decision 7 (package E3): the field bound to the expression's

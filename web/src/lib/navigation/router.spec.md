@@ -9,7 +9,7 @@ works in a page, the browser tab title, and where the top bar sits. Breadcrumb a
 the gap register); this spec covers the route itself.
 
 Implemented by: `router.ts`, `focusNavigation.ts`, `canvasFocusKey.ts`, and the route-sync effect
-(`syncRouteHash` in `web/src/lib/app/routing.svelte.ts`); the top bar's place
+(`syncRouteHash` in `web/src/lib/app/core/routing.svelte.ts`); the top bar's place
 in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
 `web/src/app.css`.
 
@@ -99,7 +99,7 @@ the page starts below the bar. A classic scrollbar's top arrow lies under the
 bar, and so does the top of the scrollbar's thumb while the page is at its
 top: on a page so long that the thumb is 44 pixels or shorter, the thumb can
 be grabbed once the page has scrolled. `.app-shell.page-dragging` (from
-`pageDragActive` in `web/src/lib/app/sectionDrag.svelte.ts`) turns off the
+`pageDragActive` in `web/src/lib/app/page/sectionDrag.svelte.ts`) turns off the
 bar's pointer events during a page drag (`FR-NAV-006`).
 
 `syncRouteHash` only writes the hash when it differs from `location.hash`, so a

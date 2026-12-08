@@ -5,7 +5,7 @@ import type {
   AwarenessTextSelectionPart,
 } from '@/lib/collab/awareness'
 import { activeSelectionReport } from '@/lib/collab/textSelectionState'
-import type { ChecklistItemState } from '@/lib/models/checklist'
+import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import { documentId } from '@/lib/models/ids'
 import ChecklistBlock from './ChecklistBlock.svelte'
 

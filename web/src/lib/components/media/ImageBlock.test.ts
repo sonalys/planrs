@@ -5,9 +5,9 @@ import {
   queueBlobUpload,
 } from '@/lib/api/blobQueue'
 import { readQueuedBlobKeys, removeQueuedBlob } from '@/lib/api/offline'
-import { connectionState } from '@/lib/app/connection.svelte'
+import { connectionState } from '@/lib/app/core/connection.svelte'
 import { documentId, type DocumentId } from '@/lib/models/ids'
-import { REDACTED_REFERENCE } from '@/lib/models/references'
+import { REDACTED_REFERENCE } from '@/lib/models/page/references'
 import ImageBlock from './ImageBlock.svelte'
 
 /*

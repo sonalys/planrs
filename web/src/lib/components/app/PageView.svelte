@@ -5,29 +5,29 @@
   import PageTitle from '@/lib/components/page/PageTitle.svelte'
   import PageToc from '@/lib/components/page/PageToc.svelte'
   import type { DocumentId } from '@/lib/models/ids'
-  import { activityName } from '@/lib/models/users'
+  import { activityName } from '@/lib/models/workspace/users'
   import { displayValue } from '@/lib/utils/format'
   import {
     accessState,
     canWriteReference,
     referenceDisplayAccess,
-  } from '@/lib/app/access.svelte'
+  } from '@/lib/app/core/access.svelte'
   import {
     arrangeState,
     handleArrangePointerDown,
     handleArrangePointerUp,
     noteArrangeTarget,
-  } from '@/lib/app/arrange.svelte'
-  import { authState } from '@/lib/app/auth.svelte'
-  import { connectionState } from '@/lib/app/connection.svelte'
-  import { documentsState, pageTitle } from '@/lib/app/documents.svelte'
-  import { layoutState, noteContentsState } from '@/lib/app/layout.svelte'
+  } from '@/lib/app/page/arrange.svelte'
+  import { authState } from '@/lib/app/core/auth.svelte'
+  import { connectionState } from '@/lib/app/core/connection.svelte'
+  import { documentsState, pageTitle } from '@/lib/app/core/documents.svelte'
+  import { layoutState, noteContentsState } from '@/lib/app/core/layout.svelte'
   import {
     linkPreviewKey,
     linkPreviewPending,
-  } from '@/lib/app/linkPreviews'
-  import { membersState } from '@/lib/app/members.svelte'
-  import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
+  } from '@/lib/app/page/linkPreviews'
+  import { membersState } from '@/lib/app/workspace/members.svelte'
+  import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
   import {
     addPageProperty,
     beginPropertyRowEdit,
@@ -40,28 +40,28 @@
     savePropertyValue,
     startPropertyEdit,
     toggleProperties,
-  } from '@/lib/app/pageProperties.svelte'
+  } from '@/lib/app/page/pageProperties.svelte'
   import {
     focusFirstPageSection,
     moveFromPageHeader,
     pageSectionsState,
-  } from '@/lib/app/pageSections.svelte'
+  } from '@/lib/app/page/pageSections.svelte'
   import {
     handleTitleValue,
     openPageIconPicker,
     pageTitleState,
     saveTitle,
-  } from '@/lib/app/pageTitle.svelte'
+  } from '@/lib/app/page/pageTitle.svelte'
   import {
     loadReferenceTarget,
     referencesState,
-  } from '@/lib/app/references.svelte'
+  } from '@/lib/app/page/references.svelte'
   import {
     openDocumentReference,
     openPageFocus,
     openUserProfile,
-  } from '@/lib/app/routing.svelte'
-  import { restoreTrashedPage } from '@/lib/app/trash.svelte'
+  } from '@/lib/app/core/routing.svelte'
+  import { restoreTrashedPage } from '@/lib/app/workspace/trash.svelte'
 
   // The page on screen. The shell renders this view only while one is open.
   let { pageId }: { pageId: DocumentId } = $props()

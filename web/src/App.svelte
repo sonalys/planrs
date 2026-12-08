@@ -3,20 +3,20 @@
   import {
     canCreateFolderKey,
     resetReferenceAccessOnChange,
-  } from '@/lib/app/access.svelte'
+  } from '@/lib/app/core/access.svelte'
   import {
     applyAppUpdate,
     appUpdateState,
     dismissAppUpdate,
-  } from '@/lib/app/appUpdate.svelte'
-  import { keepArrangeModeValid } from '@/lib/app/arrange.svelte'
+  } from '@/lib/app/core/appUpdate.svelte'
+  import { keepArrangeModeValid } from '@/lib/app/page/arrange.svelte'
   import {
     authState,
     joinWithInvitation,
     leaveInvitation,
     login,
     submitSetup,
-  } from '@/lib/app/auth.svelte'
+  } from '@/lib/app/core/auth.svelte'
   import {
     automationsShown,
     automationsState,
@@ -43,26 +43,26 @@
     saveRules,
     setAutomationEnabled,
     showAutomationList,
-  } from '@/lib/app/automations.svelte'
-  import { pageVariables } from '@/lib/app/automationValues'
+  } from '@/lib/app/automations/automations.svelte'
+  import { pageVariables } from '@/lib/app/automations/automationValues'
   import { installPageLifecycle, startApp } from '@/lib/app/boot'
-  import { unbindDeletedCanvasLinks } from '@/lib/app/canvas.svelte'
-  import { focusChecklistDraft } from '@/lib/app/checklistEntries.svelte'
-  import { watchClipboardPaste } from '@/lib/app/checklistPaste'
+  import { unbindDeletedCanvasLinks } from '@/lib/app/canvas/canvas.svelte'
+  import { focusChecklistDraft } from '@/lib/app/page/checklistEntries.svelte'
+  import { watchClipboardPaste } from '@/lib/app/page/checklistPaste'
   import {
     connectionState,
     scheduleWorkspaceCache,
     syncTransportWithNetwork,
     watchSyncProgress,
     workspace,
-  } from '@/lib/app/connection.svelte'
+  } from '@/lib/app/core/connection.svelte'
   import {
     directoryUser,
     pageTitle,
     userLabel,
     userUsername,
-  } from '@/lib/app/documents.svelte'
-  import { layoutState } from '@/lib/app/layout.svelte'
+  } from '@/lib/app/core/documents.svelte'
+  import { layoutState } from '@/lib/app/core/layout.svelte'
   import {
     archiveInvitation,
     cancelInvitation,
@@ -73,7 +73,7 @@
     removeUser,
     saveUserEdit,
     startUserEdit,
-  } from '@/lib/app/members.svelte'
+  } from '@/lib/app/workspace/members.svelte'
   import {
     confirmClearOfflinePages,
     loadOfflineStorage,
@@ -83,12 +83,12 @@
     setOfflineLimit,
     setOfflinePolicy,
     trackOfflineDependencies,
-  } from '@/lib/app/offline.svelte'
-  import { newPage, pageCreateState } from '@/lib/app/pageCreate.svelte'
-  import { displayUsername } from '@/lib/app/pageDocument.svelte'
-  import { ensureMinimumPageSection } from '@/lib/app/pageSections.svelte'
-  import { paintRemoteSectionFocus } from '@/lib/app/presence'
-  import { trackPagePropertyReferences } from '@/lib/app/references.svelte'
+  } from '@/lib/app/core/offline.svelte'
+  import { newPage, pageCreateState } from '@/lib/app/workspace/pageCreate.svelte'
+  import { displayUsername } from '@/lib/app/page/pageDocument.svelte'
+  import { ensureMinimumPageSection } from '@/lib/app/page/pageSections.svelte'
+  import { paintRemoteSectionFocus } from '@/lib/app/page/presence'
+  import { trackPagePropertyReferences } from '@/lib/app/page/references.svelte'
   import {
     openDocumentReference,
     openUserProfile,
@@ -96,42 +96,42 @@
     routingState,
     syncRouteHash,
     syncTabTitle,
-  } from '@/lib/app/routing.svelte'
+  } from '@/lib/app/core/routing.svelte'
   import {
     handlePageDragOver,
     handlePageDrop,
     pageDragActive,
-  } from '@/lib/app/sectionDrag.svelte'
+  } from '@/lib/app/page/sectionDrag.svelte'
   import {
     discardOtherAccountChanges,
     endedSignInNotice,
     requestSignOut,
     sessionState,
     signOutKeepingDeviceData,
-  } from '@/lib/app/session.svelte'
+  } from '@/lib/app/core/session.svelte'
   import {
     closeSettings,
     setSettingsTab,
     settingsState,
-  } from '@/lib/app/settings.svelte'
-  import { openFolder } from '@/lib/app/sidebarSelection.svelte'
-  import { startSso } from '@/lib/app/sso'
-  import { closeStaleTableColumnMenu } from '@/lib/app/tableColumns.svelte'
+  } from '@/lib/app/workspace/settings.svelte'
+  import { openFolder } from '@/lib/app/workspace/sidebarSelection.svelte'
+  import { startSso } from '@/lib/app/core/sso'
+  import { closeStaleTableColumnMenu } from '@/lib/app/page/tableColumns.svelte'
   import {
     stopTableDataOnPageChange,
     syncTableData,
-  } from '@/lib/app/tableData.svelte'
-  import { syncPageViews } from '@/lib/app/viewSource.svelte'
-  import { workspaceIndexState } from '@/lib/app/workspaceIndex.svelte'
+  } from '@/lib/app/page/tableData.svelte'
+  import { syncPageViews } from '@/lib/app/page/viewSource.svelte'
+  import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
   import {
     retryMissingWorkspaceIndex,
     seedDemoWorkspace,
     workspaceSeedState,
-  } from '@/lib/app/workspaceSeed.svelte'
+  } from '@/lib/app/workspace/workspaceSeed.svelte'
   import {
     focusFirstFolderDocument,
     workspaceTreeState,
-  } from '@/lib/app/workspaceTree.svelte'
+  } from '@/lib/app/workspace/workspaceTree.svelte'
   import AppOverlays from '@/lib/components/app/AppOverlays.svelte'
   import AppSidebar from '@/lib/components/app/AppSidebar.svelte'
   import AppTopbar from '@/lib/components/app/AppTopbar.svelte'

@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import type { ExpressionLabels } from '@/lib/api/wasm'
-  import type { PageAutomation } from '@/lib/app/automations.svelte'
-  import { refreshPluginCatalog } from '@/lib/app/pluginCatalog.svelte'
+  import type { PageAutomation } from '@/lib/app/automations/automations.svelte'
+  import { refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
     type Automation,
@@ -18,8 +18,8 @@
     type SchedulePreview,
     type ScheduleTrigger,
     scheduleDescription,
-  } from '@/lib/models/automations'
-  import type { RulesDraft } from '@/lib/models/rulesDraft'
+  } from '@/lib/models/automations/automations'
+  import type { RulesDraft } from '@/lib/models/automations/rulesDraft'
   import AutomationEditor from './AutomationEditor.svelte'
   import AutomationFlowEditor from '@/lib/components/app/automations/flow/AutomationFlowEditor.svelte'
 

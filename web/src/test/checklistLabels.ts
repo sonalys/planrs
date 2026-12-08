@@ -8,7 +8,7 @@ import { LABELS_ROOT } from '@/lib/collab/entryLabels.svelte'
 import { REMOTE_ORIGIN } from '@/lib/collab/pageBlocks'
 import { editorSchemaExtensions } from '@/lib/editor/editorSchema'
 import { PARAGRAPH_NODE } from '@/lib/editor/storedNames'
-import type { ChecklistItemState } from '@/lib/models/checklist'
+import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import type { DocumentId } from '@/lib/models/ids'
 
 /*

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { CanvasBlockValue, CanvasEmbedContext } from '@/lib/models/canvasBlock'
+import type { CanvasBlockValue, CanvasEmbedContext } from '@/lib/models/canvas/canvasBlock'
 import { documentId } from '@/lib/models/ids'
 
 /*
@@ -25,14 +25,14 @@ const fake = vi.hoisted(() => ({
   requests: [] as Array<{ id: string; href: string }>,
 }))
 
-vi.mock('@/lib/app/connection.svelte', () => ({
+vi.mock('@/lib/app/core/connection.svelte', () => ({
   connectionState: {
     get networkOnline() {
       return fake.online
     },
   },
 }))
-vi.mock('@/lib/app/canvasMediaObjects', () => ({
+vi.mock('@/lib/app/canvas/canvasMediaObjects', () => ({
   canvasLinkAddress: (text: string) =>
     text.startsWith('https://') ? text : null,
   canvasLinkAwaitingPreview: () => fake.awaiting,

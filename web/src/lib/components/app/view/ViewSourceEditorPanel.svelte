@@ -1,13 +1,15 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte'
-  import type { ViewSourceState } from '@/lib/app/viewSources.svelte'
   import SearchPicker from '@/lib/components/common/SearchPicker.svelte'
   import ViewBlockPreview from './ViewBlockPreview.svelte'
   import PopupForm from '@/lib/components/forms/PopupForm.svelte'
   import type { DocumentId } from '@/lib/models/ids'
-  import type { PageSectionEntry } from '@/lib/models/types'
+  import type {
+    PageSectionEntry,
+    ViewSourceEditorState,
+    ViewSourceState,
+  } from '@/lib/models/types'
   import { routeHash } from '@/lib/navigation/router'
-  import type { ViewSourceEditorState } from '@/lib/table/tableEditors'
   import { floatAnchoredPanel } from '@/lib/utils/actions'
 
   /**

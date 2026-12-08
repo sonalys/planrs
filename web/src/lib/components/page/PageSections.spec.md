@@ -13,13 +13,13 @@ mode. Block content editing, slash commands, and the per-kind editors
 (checklist, table, view) are out of scope here and stay in their own specs.
 
 Implemented by: `PageSections.svelte`, the page section drag handlers in
-`web/src/lib/app/sectionDrag.svelte.ts`, the preview helper in `web/src/lib/drag/dragImage.ts`, the shared
+`web/src/lib/app/page/sectionDrag.svelte.ts`, the preview helper in `web/src/lib/drag/dragImage.ts`, the shared
 overlay in `web/src/lib/drag/dragPreview.ts`, the page root in
 `RichTextEditor.svelte`, and `web/src/lib/editor/virtualSections.ts`. The
 contents panel is `PageToc.svelte`, which reads the page headings through
 `web/src/lib/navigation/pageHeadings.ts`; `restoreFocusKey` in
-`web/src/lib/app/presence.ts` scrolls to the heading an entry names;
-`noteContentsState` in `web/src/lib/app/layout.svelte.ts` closes the sidebar
+`web/src/lib/app/page/presence.ts` scrolls to the heading an entry names;
+`noteContentsState` in `web/src/lib/app/core/layout.svelte.ts` closes the sidebar
 drawer when the contents opens, and `.main:has(.page-toc.open)` in
 `web/src/app.css` holds the page still under the open drawer on a narrow
 screen. The arrow keys between the page title, the page properties table,
@@ -28,7 +28,7 @@ and the first block are `PageTitle.svelte`, `focusAdjacentPageSection` and
 `web/src/lib/navigation/pageHeaderFocus.ts`. A block the page cannot draw
 is `BlockPlaceholder.svelte`, inside a `<svelte:boundary>` in each block's
 frame in `PageSections.svelte`; a block is read through `normalizePageBlock`
-in `web/src/lib/models/blockFields.ts`, and stored rich text through
+in `web/src/lib/models/page/blockFields.ts`, and stored rich text through
 `inertHtml` in `web/src/lib/editor/richText.ts`.
 
 Related specs: [`touchDrag.spec.md`](../../drag/touchDrag.spec.md) (`FR-DRAG`)
@@ -40,8 +40,8 @@ the editor-side section nodes. Design: DR-0013; DR-0025 for copy, cut, and
 paste, with DR-0027 for a paste without a paste event; DR-0026 for how an
 action that changes text and blocks is recorded; DR-0037 for views, which name
 one block of another page and are resolved live by
-`web/src/lib/app/viewSources.svelte.ts` and `viewSource.svelte.ts`, with the
-source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/app/view/` (with `web/src/lib/app/viewPreviews.ts` and `web/src/lib/components/page/ViewTextContent.svelte`);
+`web/src/lib/app/page/viewSources.svelte.ts` and `viewSource.svelte.ts`, with the
+source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/app/view/` (with `web/src/lib/app/page/viewPreviews.ts` and `web/src/lib/components/page/ViewTextContent.svelte`);
 DR-0067 for how a block is read whatever its fields hold, and what one block
 that cannot be drawn costs.
 

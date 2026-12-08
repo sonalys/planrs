@@ -17,9 +17,9 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
   import type { ExpressionLabels, ExpressionRule } from '@/lib/api/wasm'
-  import { pageExpressionValues } from '@/lib/app/automationValues'
-  import { announceStatus } from '@/lib/app/notices.svelte'
-  import { pluginCatalogState, refreshPluginCatalog } from '@/lib/app/pluginCatalog.svelte'
+  import { pageExpressionValues } from '@/lib/app/automations/automationValues'
+  import { announceStatus } from '@/lib/app/core/notices.svelte'
+  import { pluginCatalogState, refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
   import {
     clearFlowAwareness,
     clearFlowPointer,
@@ -27,9 +27,9 @@
     publishFlowPointer,
     publishFlowSelection,
     publishFlowView,
-  } from '@/lib/app/presence'
+  } from '@/lib/app/page/presence'
   import { awarenessMemberKey } from '@/lib/collab/awareness'
-  import { forEachListBlock as forEachListBlockXml } from '@/lib/models/expressionValues'
+  import { forEachListBlock as forEachListBlockXml } from '@/lib/models/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
   import PresenceAvatars, {
     type PresenceUser,
@@ -42,9 +42,9 @@
     partLabel,
     type SchedulePreview,
     type ScheduleTrigger,
-  } from '@/lib/models/automations'
-  import { compileFlowWithMap, compileHeaderToXml } from '@/lib/models/flowCompile'
-  import { hydrateFlowGraph } from '@/lib/models/flowDecompile'
+  } from '@/lib/models/automations/automations'
+  import { compileFlowWithMap, compileHeaderToXml } from '@/lib/models/automations/flowCompile'
+  import { hydrateFlowGraph } from '@/lib/models/automations/flowDecompile'
   import {
     type AddableNodeKind,
     addNode,
@@ -89,13 +89,13 @@
     type ValueRef,
     valueRefCanonicalKey,
     visibleFlowProblems,
-  } from '@/lib/models/flowGraph'
+  } from '@/lib/models/automations/flowGraph'
   import {
     computeFlowLayout,
     NODE_WIDTH,
     snapToFlowGrid,
-  } from '@/lib/models/flowLayout'
-  import { automationFromRulesDraft, type RulesDraft } from '@/lib/models/rulesDraft'
+  } from '@/lib/models/automations/flowLayout'
+  import { automationFromRulesDraft, type RulesDraft } from '@/lib/models/automations/rulesDraft'
   import FlowCanvas from './FlowCanvas.svelte'
   import FlowIcon from './FlowIcon.svelte'
   import FlowInspector from './FlowInspector.svelte'

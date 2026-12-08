@@ -14,7 +14,7 @@ import {
   serializePageClipboard,
 } from '@/lib/editor/pageClipboard'
 import { ClipboardContent } from '@/lib/editor/clipboardCommands'
-import type { ChecklistItemState } from '@/lib/models/checklist'
+import type { ChecklistItemState } from '@/lib/models/page/checklist'
 import {
   documentId,
   newRowId,

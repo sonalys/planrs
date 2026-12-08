@@ -9,20 +9,20 @@
     tableCellKey,
     tableCellSelectionText,
   } from '@/lib/table/tableCells'
-  import { referenceDisplayAccess } from '@/lib/app/access.svelte'
-  import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
-  import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
-  import { referencesState } from '@/lib/app/references.svelte'
+  import { referenceDisplayAccess } from '@/lib/app/core/access.svelte'
+  import { pageDocumentState } from '@/lib/app/page/pageDocument.svelte'
+  import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
+  import { referencesState } from '@/lib/app/page/references.svelte'
   import {
     openDocumentReference,
     openUserProfile,
-  } from '@/lib/app/routing.svelte'
+  } from '@/lib/app/core/routing.svelte'
   import {
     tableCellRedactedValue,
     tableCellValueFrom,
     tableFeatureSet,
-  } from '@/lib/app/tableCells.svelte'
-  import { moveViewTableCellFocus } from '@/lib/app/tableRows.svelte'
+  } from '@/lib/app/page/tableCells.svelte'
+  import { moveViewTableCellFocus } from '@/lib/app/page/tableRows.svelte'
 
   let {
     config,

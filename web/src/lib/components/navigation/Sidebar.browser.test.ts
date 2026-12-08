@@ -3,7 +3,7 @@ import type { ComponentProps } from 'svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { page } from 'vitest/browser'
 import Sidebar from './Sidebar.svelte'
-import type { ResolvedFolder, SidebarRow } from '@/lib/models/folders'
+import type { ResolvedFolder, SidebarRow } from '@/lib/models/workspace/folders'
 import { type DocumentId, documentId, userId } from '@/lib/models/ids'
 
 /*

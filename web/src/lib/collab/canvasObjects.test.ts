@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
-import { canvasOrders, ordersForMove } from '@/lib/models/canvas'
+import { canvasOrders, ordersForMove } from '@/lib/models/canvas/canvas'
 import { readCanvasOverlays, writeCanvasOverlay } from './canvasObjects'
 
 /*

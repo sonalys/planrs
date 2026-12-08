@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { setCanvasImageFit } from '@/lib/app/canvasMediaObjects'
+  import { setCanvasImageFit } from '@/lib/app/canvas/canvasMediaObjects'
   import Icon from '@/lib/components/common/Icon.svelte'
   import ImageBlock from '@/lib/components/media/ImageBlock.svelte'
   import {
@@ -7,7 +7,7 @@
     type CanvasEmbedContext,
     type CanvasImageFit,
     canvasImageFit,
-  } from '@/lib/models/canvasBlock'
+  } from '@/lib/models/canvas/canvasBlock'
   import type { ImageBlockConfig } from '@/lib/models/types'
 
   /**

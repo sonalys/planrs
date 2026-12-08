@@ -7,13 +7,13 @@
   when opening a pre-existing unrecognized hand-written header expression).
 -->
 <script lang="ts">
-  import { referenceDisplayAccess } from '@/lib/app/access.svelte'
-  import { authState } from '@/lib/app/auth.svelte'
-  import { pageBlock } from '@/lib/app/automationValues'
-  import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
-  import { referencesState } from '@/lib/app/references.svelte'
+  import { referenceDisplayAccess } from '@/lib/app/core/access.svelte'
+  import { authState } from '@/lib/app/core/auth.svelte'
+  import { pageBlock } from '@/lib/app/automations/automationValues'
+  import { pagePropertiesState } from '@/lib/app/page/pageProperties.svelte'
+  import { referencesState } from '@/lib/app/page/references.svelte'
   import ExpressionDocumentField from '@/lib/components/app/automations/ExpressionDocumentField.svelte'
-  import { type ExpressionValues, valueNames } from '@/lib/models/expressionValues'
+  import { type ExpressionValues, valueNames } from '@/lib/models/automations/expressionValues'
   import ScheduleField from '@/lib/components/app/automations/ScheduleField.svelte'
   import ValueTreePicker from '@/lib/components/app/automations/ValueTreePicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
@@ -24,7 +24,7 @@
     newScheduleBlock,
     type SchedulePreview,
     type ScheduleTrigger,
-  } from '@/lib/models/automations'
+  } from '@/lib/models/automations/automations'
   import {
     findVariableByAttrs,
     MAX_EVENTS,
@@ -32,7 +32,7 @@
     type TriggerNode,
     triggerEventsForParts,
     valuePartsOf,
-  } from '@/lib/models/flowGraph'
+  } from '@/lib/models/automations/flowGraph'
   import FlowRefText from './FlowRefText.svelte'
   import type { FlowExpressionContext } from './SlotValueField.svelte'
 

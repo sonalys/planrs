@@ -7,41 +7,41 @@
     arrangeState,
     exitArrangeMode,
     moveArrangeSelection,
-  } from '@/lib/app/arrange.svelte'
-  import { checklistPasteState } from '@/lib/app/checklistPaste'
-  import { checklistReorderState } from '@/lib/app/checklistReorder.svelte'
-  import { connectionState } from '@/lib/app/connection.svelte'
+  } from '@/lib/app/page/arrange.svelte'
+  import { checklistPasteState } from '@/lib/app/page/checklistPaste'
+  import { checklistReorderState } from '@/lib/app/page/checklistReorder.svelte'
+  import { connectionState } from '@/lib/app/core/connection.svelte'
   import {
     closeConfirm,
     closeContextMenu,
     dialogsState,
     emojiDrawer,
-  } from '@/lib/app/dialogs.svelte'
-  import { layoutState } from '@/lib/app/layout.svelte'
+  } from '@/lib/app/core/dialogs.svelte'
+  import { layoutState } from '@/lib/app/core/layout.svelte'
   import {
     handlePageHistoryShortcut,
     stepPageHistory,
-  } from '@/lib/app/pageHistory'
-  import { movePageSection } from '@/lib/app/pageSections.svelte'
-  import { sectionCommandsState } from '@/lib/app/sectionCommands.svelte'
-  import { closeSettings, settingsState } from '@/lib/app/settings.svelte'
-  import { shareState } from '@/lib/app/share.svelte'
-  import { endDrag } from '@/lib/app/sidebarDrag.svelte'
+  } from '@/lib/app/page/pageHistory'
+  import { movePageSection } from '@/lib/app/page/pageSections.svelte'
+  import { sectionCommandsState } from '@/lib/app/page/sectionCommands.svelte'
+  import { closeSettings, settingsState } from '@/lib/app/workspace/settings.svelte'
+  import { shareState } from '@/lib/app/workspace/share.svelte'
+  import { endDrag } from '@/lib/app/workspace/sidebarDrag.svelte'
   import {
     clearSelection,
     handleSidebarKeydown,
     sidebarSelectionState,
-  } from '@/lib/app/sidebarSelection.svelte'
+  } from '@/lib/app/workspace/sidebarSelection.svelte'
   import {
     finishTableCellEdit,
     tableCellsState,
-  } from '@/lib/app/tableCells.svelte'
+  } from '@/lib/app/page/tableCells.svelte'
   import {
     closeTableColumnEditor,
     closeTableColumnMenu,
     tableColumnsState,
-  } from '@/lib/app/tableColumns.svelte'
-  import { trashState } from '@/lib/app/trash.svelte'
+  } from '@/lib/app/page/tableColumns.svelte'
+  import { trashState } from '@/lib/app/workspace/trash.svelte'
 </script>
 
 <svelte:window

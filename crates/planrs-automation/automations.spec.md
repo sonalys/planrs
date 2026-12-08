@@ -31,7 +31,7 @@ view's block preview (`web/src/lib/components/view/ViewBlockPreview.svelte`,
 `viewPreviews.ts`) and the property table's value display
 (`web/src/lib/components/page/PropertyValueDisplay.svelte`). Related specs:
 [`product.spec.md`](../../docs/specs/product.spec.md) (`FR-ACCESS`,
-`FR-COLLAB`, `FR-SYNC`), [`properties.spec.md`](../../web/src/lib/models/properties.spec.md)
+`FR-COLLAB`, `FR-SYNC`), [`properties.spec.md`](../../web/src/lib/models/page/properties.spec.md)
 (typed property values).
 
 ## Context
@@ -663,7 +663,7 @@ to run is generated with a map of where each part came from, is
   of the page, a table cell, or a value inside a dictionary, the system
   shall also show in the preview, under what `FR-AUTO-093` shows, its
   value as the page's property table draws values
-  ([`properties.spec.md`](../../web/src/lib/models/properties.spec.md)): a
+  ([`properties.spec.md`](../../web/src/lib/models/page/properties.spec.md)): a
   list as its items, a dictionary as its keys and values, a reference as
   the page it names, a member, a link, a date, a place, or a colour; for a
   value inside a dictionary, the dictionary holding it with that value's
@@ -2510,7 +2510,7 @@ by their installation's alias.
   `a_rule_writing_another_pages_property_is_saved_and_left_to_the_device`,
   and `automation_handles_for_another_page_returns_only_its_properties` in
   `src/crdt.rs`; in
-  [`automationRunner.test.ts`](../../web/src/lib/app/automationRunner.test.ts):
+  [`automationRunner.test.ts`](../../web/src/lib/app/automations/automationRunner.test.ts):
   `runs a rule reading another page’s value from that page`,
   `runs a rule writing another page’s property to that page`,
   `leaves a rule naming an unreadable or unwritable page alone without a word`,
@@ -2521,7 +2521,7 @@ by their installation's alias.
   `retries a failed other-page read on the next explicit request`,
   `serializes concurrent reads of the same page without duplicate fetches`,
   and `drops the page read longest ago past the most it keeps`; and in
-  [`automationHandles.svelte.test.ts`](../../web/src/lib/app/automationHandles.svelte.test.ts):
+  [`automationHandles.svelte.test.ts`](../../web/src/lib/app/automations/automationHandles.svelte.test.ts):
   `resolves reactively inside $derived without unsafe state mutation or no-op churn`,
   `resolves sibling properties from two rules reading the same other page inside $derived`,
   `does not enter an LRU thrashing loop when a page references more than OTHER_PAGES_KEPT pages`,
@@ -3352,13 +3352,13 @@ by their installation's alias.
   (the editor's update merged as the device's own, and its undo);
   `entries_changed_offline_on_two_devices_converge_and_replay`
   (`FR-AUTO-016`, `FR-AUTO-055`). In the browser,
-  [`automations.test.ts`](../../web/src/lib/models/automations.test.ts)
+  [`automations.test.ts`](../../web/src/lib/models/automations/automations.test.ts)
   (a tick, the editor's removal of an entry merged as the device's own,
   the same update from elsewhere running nothing; a checklist of the page
   run through `runAutomation` with its members before) and
   [`automationReports.test.ts`](../../web/src/lib/api/automationReports.test.ts)
   (the changes' shape read). The device's runs, `FR-AUTO-044`, in
-  [`automationRunner.test.ts`](../../web/src/lib/app/automationRunner.test.ts)
+  [`automationRunner.test.ts`](../../web/src/lib/app/automations/automationRunner.test.ts)
   over a page copy of the core: `never runs again an automation the core
   ran inside the write` (the core's run inside the tick, the one writing
   another document run once on the device, a change firing nothing left
