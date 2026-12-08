@@ -1,6 +1,6 @@
 # Image Block Specification
 
-Status: implemented (2026-12-03)
+Status: implemented (2026-12-08)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -9,8 +9,10 @@ image files, and by dropping image files; uploading the image, also while
 offline; showing it; and how image blocks behave as blocks (removal, undo,
 copy and paste).
 
-Implemented by: `ImageBlock.svelte` (downloading, the image states, the
-focus target, the selected state, and retries), `imageUpload.svelte.ts`
+Implemented by: `ImageBlock.svelte` (shell, layout panel, focus target, and
+selected state), `imageLoader.ts` (downloading, the image states, queued-blob
+reading, and retries), `imageResize.ts` (drag handle pointer tracking, width
+clamping, and slider layout helpers), `imageUpload.svelte.ts`
 (upload state, validation, references, the offline path, and the notice
 for refused queued images), `blobQueue.ts` (keeping, showing, and sending
 queued uploads and references), `offline.ts` (the `blobs` store),
