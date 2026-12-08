@@ -254,8 +254,8 @@
     {:else}
       <div class="flow-wired-guidance">
         <p class="muted small">
-          Connect a writable page property, table cell, or loop item field into <strong>Target</strong>
-          on the left.
+          Connect a writable page property, own-page checklist, table cell, or loop item field into
+          <strong>Target</strong> on the left.
         </p>
         {#if !disabled && onrequestvalue}
           <div>

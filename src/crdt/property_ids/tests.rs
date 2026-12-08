@@ -1550,6 +1550,7 @@ fn property_write(name: &str, value: Option<Value>) -> planrs_automation::Write 
         property: name.to_owned(),
         value,
         append_entry: false,
+        replace_checklist: false,
     }
 }
 

@@ -1673,14 +1673,72 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     expect(onsaveClean).toHaveBeenCalledOnce()
   })
 
-  it('1g. Circular watch/write self-loop (FR-AUTO-175): surfaces diagnostics on Trigger via crdt.automationConflicts AND blocks Save', async () => {
-    const selfLoop: RulesDraft = {
-      id: 'self-loop',
-      name: 'Infinite status loop',
+  it('1g. Same-rule in-place update is allowed (FR-AUTO-248), while cross-rule watch/write cycle (FR-AUTO-175) surfaces diagnostics on Trigger AND blocks Save', async () => {
+    // Part A (FR-AUTO-248): single rule modifying and saving back to its own watched input is allowed.
+    const selfUpdate: RulesDraft = {
+      id: 'self-update',
+      name: 'Trim status in place',
       enabled: true,
       rules: [
         {
           on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_STATUS },
+              value: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.trim()</expression>`,
+            },
+          ],
+        },
+      ],
+    }
+
+    const onsaveAllowed = vi.fn(() => true)
+    const { container: allowedContainer, unmount: unmountAllowed } = render(
+      AutomationFlowEditor,
+      {
+        props: {
+          draft: selfUpdate,
+          page: DOC,
+          pageTitle: 'QA',
+          canEdit: true,
+          analyze: (d) => analyzeDraft(d, { includeConflicts: true }),
+          context: contextFor,
+          onsave: onsaveAllowed,
+          oncancel: vi.fn(),
+        },
+      },
+    )
+
+    expect(
+      allowedContainer.querySelector('[data-category="trigger"]'),
+    ).not.toHaveClass('has-error')
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Save automation' }),
+    )
+    expect(onsaveAllowed).toHaveBeenCalledTimes(1)
+    unmountAllowed()
+
+    // Part B (FR-AUTO-175): cross-rule watch/write cycle between two rules is still refused!
+    const crossRuleCycle: RulesDraft = {
+      id: 'cross-rule-cycle',
+      name: 'Cross-rule status progress cycle',
+      enabled: true,
+      rules: [
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_STATUS}"/>.changed</expression>`,
+          if: [],
+          actions: [
+            {
+              kind: 'set',
+              target: { doc: DOC, property: PROP_PROGRESS },
+              value: '<expression v="1">1</expression>',
+            },
+          ],
+        },
+        {
+          on: `<expression v="1"><value doc="${DOC}" property="${PROP_PROGRESS}"/>.changed</expression>`,
           if: [],
           actions: [
             {
@@ -1697,7 +1755,7 @@ describe('Adversarial usability: invalid automations & guardrails', () => {
     const onsave = vi.fn(() => true)
     const { container } = render(AutomationFlowEditor, {
       props: {
-        draft: selfLoop,
+        draft: crossRuleCycle,
         page: DOC,
         pageTitle: 'QA',
         canEdit: true,
@@ -2974,11 +3032,11 @@ describe('Adversarial usability: complex valid workflows & edge cases', () => {
       'Formula auto-watched source card must update live when a new input (#Progress) is read!',
     ).toMatch(/Progress/)
 
-    // Convert to Triggered Flow -> preserves both Set actions!
+    // Convert to Triggered Flow -> preserves both Set actions and removes Formula pill (FR-AUTO-244 omits `Flow` chip)!
     await fireEvent.click(
       screen.getAllByRole('button', { name: 'Convert to Triggered Flow' })[0],
     )
-    expect(screen.getByText('Flow')).toBeInTheDocument()
+    expect(screen.queryByText('Flow')).toBeNull()
     expect(container.querySelectorAll('[data-category="action"]')).toHaveLength(
       2,
     )

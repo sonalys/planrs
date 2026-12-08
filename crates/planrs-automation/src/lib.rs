@@ -194,6 +194,7 @@ mod tests {
                         property: "Status".into(),
                         value: Some(json!({ "type": "string", "value": "Done" })),
                         append_entry: false,
+                        replace_checklist: false,
                     },
                     Write {
                         document: None,
@@ -205,6 +206,7 @@ mod tests {
                             "value": ["2026-12-03", "done at 100%"]
                         })),
                         append_entry: false,
+                        replace_checklist: false,
                     },
                 ]
             }
@@ -733,6 +735,7 @@ mod tests {
                         property: "Done".into(),
                         value: Some(json!({ "type": "boolean", "value": true })),
                         append_entry: false,
+                        replace_checklist: false,
                     },
                     Write {
                         document: None,
@@ -740,6 +743,7 @@ mod tests {
                         property: "Done rows".into(),
                         value: Some(json!({ "type": "integer", "value": 1 })),
                         append_entry: false,
+                        replace_checklist: false,
                     },
                 ]
             }
@@ -784,29 +788,24 @@ mod tests {
         }))
     }
 
-    // FR-AUTO-063: an automation that watches a value it writes is refused
-    // on the trigger when it is saved, whether it names the value or the
-    // object holding it; one stored before still runs, and a disabled one
-    // is kept.
+    // FR-AUTO-063, FR-AUTO-248 (DR-0079): a single rule modifying and writing
+    // back to a value it watches is allowed (running once per user edit under
+    // FR-AUTO-013 with zero re-triggering), while cross-rule watch/write
+    // overlaps inside one automation and cross-automation conflicts remain refused.
     #[test]
     fn an_automation_never_watches_what_it_writes() {
         let mut itself = mark_done();
         itself.when.push(Trigger::Changed {
             handle: "status".into(),
         });
-        let problems = conflicts("a1", &itself, &[]);
-        assert_eq!(problems.len(), 1);
-        assert_eq!(problems[0].part, Part::Trigger(2));
-        assert!(problems[0].message.contains("it would run itself"));
-        assert!(analyze(&itself).is_ok());
-        itself.enabled = false;
         assert!(conflicts("a1", &itself, &[]).is_empty());
+        assert!(analyze(&itself).is_ok());
 
         let mut entry = entry_done();
         entry.when = vec![Trigger::Changed {
             handle: "task".into(),
         }];
-        assert_eq!(conflicts("a1", &entry, &[])[0].part, Part::Trigger(0));
+        assert!(conflicts("a1", &entry, &[]).is_empty());
         // Reading what it writes is no loop.
         assert!(conflicts("a1", &mark_done(), &[]).is_empty());
     }
@@ -986,13 +985,15 @@ mod tests {
         }))
     }
 
-    // FR-AUTO-079: a value inside a property overlaps the property and
-    // whatever lies inside it, not the property's other entries.
+    // FR-AUTO-079, FR-AUTO-248: a value inside a property overlaps the property
+    // and whatever lies inside it, not the property's other entries. Single-rule
+    // in-place updates are allowed, while another automation writing the whole
+    // dictionary still conflicts with the watcher (FR-AUTO-064).
     #[test]
     fn a_value_inside_a_property_overlaps_the_property() {
         // Watching the owner's email and writing the stage is no loop.
         assert!(conflicts("a1", &owner_watcher(), &[]).is_empty());
-        // Watching the whole dictionary and writing inside it is.
+        // Single-rule in-place update on the watched dictionary is allowed (FR-AUTO-248).
         let mut itself = owner_watcher();
         itself.context.insert(
             "meta".into(),
@@ -1001,11 +1002,7 @@ mod tests {
         itself.when = vec![Trigger::Changed {
             handle: "meta".into(),
         }];
-        assert!(
-            conflicts("a1", &itself, &[])[0]
-                .message
-                .contains("it would run itself")
-        );
+        assert!(conflicts("a1", &itself, &[]).is_empty());
         // Another automation writing the whole dictionary meets the watcher.
         let writer = automation(json!({
             "name": "Reset",
@@ -1674,15 +1671,12 @@ mod tests {
             "writes nothing in each item"
         );
 
+        // Single-rule in-place checklist update watching `tasks.checked` is allowed (FR-AUTO-248).
         let mut itself = close_open_tasks();
         itself.when = vec![Trigger::Changed {
             handle: "tasks.checked".into(),
         }];
-        let problems = conflicts("a1", &itself, &[]);
-        assert!(
-            problems[0].message.contains("it would run itself"),
-            "{problems:?}"
-        );
+        assert!(conflicts("a1", &itself, &[]).is_empty());
     }
 
     // FR-AUTO-045: a variable may be an object; expressions navigate its
@@ -1733,6 +1727,7 @@ mod tests {
                         property: "Ticked".into(),
                         value: Some(json!({ "type": "integer", "value": 1 })),
                         append_entry: false,
+                        replace_checklist: false,
                     },
                     Write {
                         document: Some("e1".into()),
@@ -1740,6 +1735,7 @@ mod tests {
                         property: "title".into(),
                         value: Some(json!("Write spec (done)")),
                         append_entry: false,
+                        replace_checklist: false,
                     },
                 ]
             }
@@ -1751,9 +1747,8 @@ mod tests {
         whole.when = vec![Trigger::Changed {
             handle: "task".into(),
         }];
-        // Watching the whole entry watches the label it writes, which it may
-        // not be saved with (FR-AUTO-063); it still runs.
-        assert_eq!(conflicts("a1", &whole, &[])[0].part, Part::Trigger(0));
+        // Watching the whole entry and updating its label in the same rule is allowed (FR-AUTO-248).
+        assert!(conflicts("a1", &whole, &[]).is_empty());
         whole.then.truncate(1);
         assert!(conflicts("a1", &whole, &[]).is_empty());
         assert_eq!(
@@ -1804,6 +1799,7 @@ mod tests {
                     property: "Note".into(),
                     value: Some(json!({ "type": "string", "value": "Draft → Ready" })),
                     append_entry: false,
+                    replace_checklist: false,
                 }]
             }
         );
@@ -2323,6 +2319,7 @@ mod tests {
                         property: "Ticked".into(),
                         value: Some(json!({ "type": "integer", "value": 1 })),
                         append_entry: false,
+                        replace_checklist: false,
                     },
                     Write {
                         document: None,
@@ -2330,6 +2327,7 @@ mod tests {
                         property: "label".into(),
                         value: Some(json!("Plan (done)")),
                         append_entry: false,
+                        replace_checklist: false,
                     },
                 ]
             }
@@ -2395,6 +2393,7 @@ mod tests {
                 property: "indent".into(),
                 value: Some(json!(3)),
                 append_entry: false,
+                replace_checklist: false,
             }
         );
         // An addition is refused when saved, also in each item of a list
@@ -3254,6 +3253,7 @@ mod plugin_tests {
                             "value": "7 Sunny 2026-12-03T12:00:00Z"
                         })),
                         append_entry: false,
+                        replace_checklist: false,
                     }]
                 },
                 made: vec![add()],
@@ -3781,17 +3781,36 @@ mod rules_tests {
                 .iter()
                 .any(|(rule, _, message)| *rule == Some(0) && message.contains("a missing value"))
         );
-        // A header on a value its own rules write starts it again.
-        let looping = rules(&json!([rule(
+        // FR-AUTO-248 (DR-0079): same-rule in-place update is allowed (runs once
+        // under FR-AUTO-013), while a cross-rule watch/write cycle between two
+        // rules in the same automation is refused at each conflicting header.
+        let same_rule = rules(&json!([rule(
             Some(&format!("{}.changed", property(STATUS))),
             &json!([set(STATUS, "<template>a</template>")])
         )]));
-        let conflicts = conflicts("a", &looping, &[]);
-        assert_eq!(conflicts.len(), 1);
+        assert!(conflicts("a", &same_rule, &[]).is_empty());
+        let cross_rule_cycle = rules(&json!([
+            rule(
+                Some(&format!("{}.changed", property(STATUS))),
+                &json!([set(PROGRESS, "1")])
+            ),
+            rule(
+                Some(&format!("{}.changed", property(PROGRESS))),
+                &json!([set(STATUS, "<template>Done</template>")])
+            )
+        ]));
+        let cross_conflicts = conflicts("a", &cross_rule_cycle, &[]);
+        assert_eq!(cross_conflicts.len(), 2, "{cross_conflicts:?}");
         assert_eq!(
-            (conflicts[0].rule, conflicts[0].part),
+            (cross_conflicts[0].rule, cross_conflicts[0].part),
             (Some(0), Part::Header)
         );
+        assert!(cross_conflicts[0].message.contains("rule 2 writes"));
+        assert_eq!(
+            (cross_conflicts[1].rule, cross_conflicts[1].part),
+            (Some(1), Part::Header)
+        );
+        assert!(cross_conflicts[1].message.contains("rule 1 writes"));
         // A header on another page's value is refused at the event.
         let other = "0190a000-0000-7000-8000-00000000d0c2";
         let elsewhere = rules(&json!([rule(
@@ -6234,6 +6253,7 @@ mod worked_examples {
                 property: String::new(),
                 value: Some(json!({ "label": "Follow up", "checked": false })),
                 append_entry: true,
+                replace_checklist: false,
             }]
         );
 
@@ -6293,6 +6313,138 @@ mod worked_examples {
         .unwrap();
         resolve(&mut copy_auto, PAGE, &lookup);
         assert!(analyze(&copy_auto).is_ok(), "{:?}", analyze(&copy_auto));
+
+        // 5. FR-AUTO-248: `Set` targeting an own-page checklist accepts a list of
+        // `{ label, checked }` records (e.g., `#Checklist.map(|e| (e + #{ checked: true }))`),
+        // allows same-rule self-modification without conflict, emits `replace_checklist`,
+        // accepts `[]` / `()`, and refuses wrong shapes & foreign checklists.
+        let mut check_all = model::read_rules(&json!({
+            "name": "Check all entries",
+            "rules": [{
+                "on": format!("<expression v=\"1\"><value doc=\"{PAGE}\" block=\"{LIST}\"/>.changed</expression>"),
+                "if": [],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE, "block": LIST } },
+                    "value": format!("<expression v=\"1\"><value doc=\"{PAGE}\" block=\"{LIST}\"/>.map(|entry| (entry + #{{ checked: true }}))</expression>")
+                }]
+            }]
+        }))
+        .unwrap();
+        resolve(&mut check_all, PAGE, &lookup);
+        let set_analysis = analyze(&check_all).unwrap();
+        assert!(set_analysis.writes.contains(&members_loc));
+        assert!(conflicts("check-all", &check_all, &[]).is_empty());
+
+        let list_name = check_all
+            .context
+            .iter()
+            .find_map(|(k, h)| (h.checklist_block() == Some(LIST)).then(|| k.clone()))
+            .unwrap();
+        let entry_slot = |entry_id: &str, field: &str| Slot {
+            name: field.to_owned(),
+            document: None,
+            block: Some(entry_id.to_owned()),
+            path: Vec::new(),
+            value_type: if field == "checked" {
+                Some(ValueType::Boolean)
+            } else {
+                Some(ValueType::String)
+            },
+            item_type: None,
+            typed: false,
+        };
+        let members = Members::from([(
+            list_name,
+            vec![
+                BTreeMap::from([
+                    ("checked".into(), entry_slot("e1", "checked")),
+                    ("label".into(), entry_slot("e1", "label")),
+                ]),
+                BTreeMap::from([
+                    ("checked".into(), entry_slot("e2", "checked")),
+                    ("label".into(), entry_slot("e2", "label")),
+                ]),
+            ],
+        )]);
+        let checklist_stored = BTreeMap::from([
+            (entry_slot("e1", "checked").location(), json!(false)),
+            (entry_slot("e1", "label").location(), json!("First")),
+            (entry_slot("e2", "checked").location(), json!(true)),
+            (entry_slot("e2", "label").location(), json!("Second")),
+        ]);
+        let Outcome::Rules { writes, .. } = run_in(
+            &check_all,
+            &checklist_stored,
+            &BTreeMap::new(),
+            &members,
+            &members,
+            &Fired::Rules { rules: vec![0] },
+            0,
+        )
+        .unwrap() else {
+            panic!("expected Outcome::Rules");
+        };
+        assert_eq!(
+            writes,
+            vec![Write {
+                document: None,
+                block: Some(LIST.into()),
+                property: String::new(),
+                value: Some(json!([
+                    { "label": "First", "checked": true },
+                    { "label": "Second", "checked": true },
+                ])),
+                append_entry: false,
+                replace_checklist: true,
+            }]
+        );
+
+        // Wrong element shape or non-list value is refused when setting a checklist.
+        let mut bad_set = model::read_rules(&json!({
+            "name": "Bad checklist set",
+            "rules": [{
+                "on": format!("<expression v=\"1\"><value doc=\"{PAGE}\" property=\"{PROP_STATUS}\"/>.changed</expression>"),
+                "if": [],
+                "then": [{
+                    "kind": "set",
+                    "target": { "value": { "doc": PAGE, "block": LIST } },
+                    "value": "<expression v=\"1\">[&quot;plain text&quot;]</expression>"
+                }]
+            }]
+        }))
+        .unwrap();
+        resolve(&mut bad_set, PAGE, &lookup);
+        assert!(analyze(&bad_set).is_err());
+
+        // Cross-rule conflict: Rule 1 sets `#Checklist`, Rule 2 watches `#Checklist.changed`.
+        let mut cross_checklist = model::read_rules(&json!({
+            "name": "Cross-rule checklist conflict",
+            "rules": [
+                {
+                    "on": format!("<expression v=\"1\"><value doc=\"{PAGE}\" property=\"{PROP_STATUS}\"/>.changed</expression>"),
+                    "if": [],
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": PAGE, "block": LIST } },
+                        "value": "<expression v=\"1\">[]</expression>"
+                    }]
+                },
+                {
+                    "on": format!("<expression v=\"1\"><value doc=\"{PAGE}\" block=\"{LIST}\"/>.changed</expression>"),
+                    "if": [],
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": PAGE, "property": PROP_STATUS } },
+                        "value": "<expression v=\"1\">&quot;Done&quot;</expression>"
+                    }]
+                }
+            ]
+        }))
+        .unwrap();
+        resolve(&mut cross_checklist, PAGE, &lookup);
+        let cross_problems = conflicts("cross", &cross_checklist, &[]);
+        assert_eq!(cross_problems.len(), 2, "{cross_problems:?}");
     }
 
     #[test]

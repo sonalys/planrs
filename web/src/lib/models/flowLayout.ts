@@ -33,6 +33,7 @@ import {
   resolveTransformOutputType,
   targetExpectedType,
   transformDefaultLabel,
+  transformFieldOutputs,
   valueSourceDisplayLabel,
   valueSourceFieldKeys,
 } from './flowCatalog'
@@ -434,28 +435,86 @@ export function computeNodePorts(
           })
         }
       } else if (cfg.kind === 'object_transform') {
-        leftPorts.push({
-          id: 'source',
-          side: 'in',
-          kind: 'data',
-          label: 'Input',
-          valueType: null,
-          offsetY: portRowCenter(0),
-        })
-        if (cfg.mode === 'object' || cfg.mode === 'merge') {
-          for (const row of cfg.fields) {
+        if (cfg.mode === 'extract') {
+          leftPorts.push({
+            id: 'source',
+            side: 'in',
+            kind: 'data',
+            label: 'Input',
+            valueType: null,
+            offsetY: portRowCenter(0),
+          })
+        } else {
+          if (cfg.mode === 'merge') {
+            leftPorts.push({
+              id: 'source',
+              side: 'in',
+              kind: 'data',
+              label: 'Base',
+              valueType: null,
+              offsetY: portRowCenter(leftPorts.length),
+            })
+          }
+          // Persistent topmost drop-in input: connecting any wire spawns a new field/item port below while leaving this port unchanged (FR-AUTO-246).
+          leftPorts.push({
+            id: 'field:__add__',
+            side: 'in',
+            kind: 'data',
+            label: cfg.mode === 'list' ? '+ Drop item' : '+ Drop field',
+            valueType: null,
+            offsetY: portRowCenter(leftPorts.length),
+          })
+          cfg.fields.forEach((row, idx) => {
             const portId = `field:${row.id}`
-            const wired = Boolean(incomingDataEdge(graph, node.id, portId))
-            if ((!row.fromField && !row.fromColumn) || wired) {
+            const wiredEdge = incomingDataEdge(graph, node.id, portId)
+            if ((!row.fromField && !row.fromColumn) || wiredEdge) {
+              let portType: DslType | null = null
+              if (values) {
+                if (wiredEdge) {
+                  const slot = edgeSourceSlot(graph, wiredEdge)
+                  if (slot) {
+                    const resolved = resolveSlotValueType(
+                      slot,
+                      graph,
+                      values,
+                      catalog,
+                    )
+                    if (resolved.type !== 'any') portType = resolved
+                  }
+                } else if (row.value.kind !== 'empty') {
+                  const resolved = resolveSlotValueType(
+                    row.value,
+                    graph,
+                    values,
+                    catalog,
+                  )
+                  if (resolved.type !== 'any') portType = resolved
+                }
+              }
               leftPorts.push({
                 id: portId,
                 side: 'in',
                 kind: 'data',
-                label: row.key.trim() || 'Field',
-                valueType: null,
+                label: cfg.mode === 'list' ? `Item ${idx + 1}` : row.key,
+                valueType: portType,
                 offsetY: portRowCenter(leftPorts.length),
+                ...(cfg.mode !== 'list' ? { editable: true } : {}),
               })
             }
+          })
+          if (
+            cfg.mode !== 'merge' &&
+            (cfg.source !== null ||
+              Boolean(incomingDataEdge(graph, node.id, 'source')))
+          ) {
+            leftPorts.push({
+              id: 'source',
+              side: 'in',
+              kind: 'data',
+              label: 'Input',
+              valueType: null,
+              offsetY: portRowCenter(leftPorts.length),
+            })
           }
         }
       } else if (cfg.kind === 'math') {
@@ -561,17 +620,38 @@ export function computeNodePorts(
         })
       }
       const outType = resolveTransformOutputType(node, graph, values, catalog)
-      return [
-        ...leftPorts,
+      const outLabel =
+        cfg.kind === 'list_item'
+          ? 'Item'
+          : cfg.kind === 'object_transform'
+            ? cfg.mode === 'list'
+              ? 'List'
+              : cfg.mode === 'object' || cfg.mode === 'merge'
+                ? 'Object'
+                : 'Result'
+            : 'Result'
+      const rightPorts: NodePort[] = [
         {
           id: 'out',
           side: 'out',
           kind: 'data',
-          label: cfg.kind === 'list_item' ? 'Item' : 'Result',
+          label: outLabel,
           valueType: outType,
           offsetY: portRowCenter(0),
         },
       ]
+      const fieldOutputs = transformFieldOutputs(node, graph, values, catalog)
+      fieldOutputs.forEach((fo, idx) => {
+        rightPorts.push({
+          id: fo.portId,
+          side: 'out',
+          kind: 'data',
+          label: fo.label,
+          valueType: fo.valueType,
+          offsetY: portRowCenter(1 + idx),
+        })
+      })
+      return [...leftPorts, ...rightPorts]
     }
 
     case 'set':
@@ -856,8 +936,18 @@ function edgeDisplayMeta(
   if (fromNode.kind === 'value_source') {
     label = valueSourceDisplayLabel(fromNode, values, graph)
   } else if (fromNode.kind === 'transform') {
-    label =
+    const base =
       fromNode.label?.trim() || transformDefaultLabel(fromNode, values, graph)
+    if (edge.fromPortId.startsWith('field_out:')) {
+      label = `${base}.${edge.fromPortId.slice('field_out:'.length)}`
+    } else if (edge.fromPortId.startsWith('col_out:')) {
+      const colId = edge.fromPortId.slice('col_out:'.length)
+      const colName =
+        values?.columns.find((c) => c.attrs.id === colId)?.name ?? 'column'
+      label = `${base}.#${colName}`
+    } else {
+      label = base
+    }
   } else if (fromNode.kind === 'call') {
     label = fromNode.as.trim() || undefined
   }
@@ -1311,10 +1401,163 @@ export function computeTidyPositions(
       if (c > maxCol) maxCol = c
     }
 
-    // 3. Assign discrete grid rows (`row = 0, 1, 2, ...`) per column:
-    //    - Core pipeline nodes first, left-to-right (`Match` above `Not match`)
-    //    - Triggers & inputs next, right-to-left, on the exact row of their
-    //      first use (or the next free row if already taken).
+    // 3. Branch-grouped discrete grid rows (`row = 0, 1, 2, ...`, FR-AUTO-247):
+    //    - Identify logical branches from Trigger / Formula entry points (forked
+    //      outputs & Condition `Not match` edges form subsequent branches).
+    //    - Propagate branch membership backward into pure guards & data inputs
+    //      so we know which inputs are exclusive to a branch vs shared across
+    //      branches.
+    //    - Lay out branch-by-branch:
+    //        1. Triggers ALWAYS claim `leadRow` FIRST on the line they are used.
+    //        2. Branch pipeline nodes claim `leadRow` left-to-right.
+    //        3. Inputs exclusive to this branch come FIRST (right-to-left).
+    //        4. Inputs shared with later branches come NEXT (after exclusives,
+    //           strictly before the next logical branch).
+    //        5. The next logical branch starts on the row after the shared band.
+    const isTriggerKind = (k: FlowNode['kind']): boolean =>
+      k === 'trigger' || k === 'formula_source'
+    const isDataKind = (k: FlowNode['kind']): boolean =>
+      k === 'value_source' || k === 'transform'
+
+    const boolOut = (id: string) =>
+      (outEdges.get(id) ?? [])
+        .filter((e) => e.kind === 'bool')
+        .sort(
+          (a, b) =>
+            (a.fromPortId === 'else' ? 1 : 0) -
+              (b.fromPortId === 'else' ? 1 : 0) || compareNodeIds(a.to, b.to),
+        )
+
+    const branchesOf = new Map<string, Set<number>>()
+    for (const id of comp) branchesOf.set(id, new Set())
+    const reachedForward = new Set<string>()
+    let nextBranchId = 0
+
+    const markBranch = (id: string, b: number): void => {
+      branchesOf.get(id)?.add(b)
+    }
+
+    const walkFlow = (
+      id: string,
+      branchId: number,
+      path: Set<string>,
+    ): void => {
+      reachedForward.add(id)
+      markBranch(id, branchId)
+      const outs = boolOut(id)
+      let usedSameBranch = false
+      for (const e of outs) {
+        if (path.has(e.to)) continue
+        let targetBranch: number
+        if (!usedSameBranch && e.fromPortId !== 'else') {
+          usedSameBranch = true
+          targetBranch = branchId
+        } else {
+          targetBranch = nextBranchId
+          nextBranchId += 1
+        }
+        const nextPath = new Set(path)
+        nextPath.add(e.to)
+        walkFlow(e.to, targetBranch, nextPath)
+      }
+    }
+
+    const propagateBackward = (): void => {
+      let changed = true
+      let guard = 0
+      while (changed && guard < comp.length + 4) {
+        changed = false
+        guard += 1
+        for (const id of comp) {
+          if (reachedForward.has(id)) continue
+          const set = branchesOf.get(id)
+          if (!set) continue
+          for (const e of outEdges.get(id) ?? []) {
+            const targetBranches = branchesOf.get(e.to)
+            if (!targetBranches) continue
+            for (const b of targetBranches) {
+              if (!set.has(b)) {
+                set.add(b)
+                changed = true
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const triggers = comp
+      .filter((id) => isTriggerKind(graph.nodes[id].kind))
+      .sort(compareNodeIds)
+
+    for (const tid of triggers) {
+      reachedForward.add(tid)
+      const outs = boolOut(tid)
+      if (outs.length === 0) {
+        markBranch(tid, nextBranchId)
+        nextBranchId += 1
+        continue
+      }
+      const firstBranch = nextBranchId
+      nextBranchId += 1
+      markBranch(tid, firstBranch)
+      outs.forEach((e, idx) => {
+        const branchId =
+          idx === 0 && e.fromPortId !== 'else' ? firstBranch : nextBranchId++
+        markBranch(tid, branchId)
+        walkFlow(e.to, branchId, new Set([tid, e.to]))
+      })
+    }
+
+    propagateBackward()
+
+    // Seed any control-flow subgraphs not connected to a trigger (e.g. draft conditions/actions)
+    const unreachedPipeRoots = comp
+      .filter((id) => {
+        if ((branchesOf.get(id)?.size ?? 0) > 0) return false
+        if (isDataKind(graph.nodes[id].kind)) return false
+        return !(inEdges.get(id) ?? []).some((e) => e.kind === 'bool')
+      })
+      .sort(compareNodeIds)
+
+    for (const rid of unreachedPipeRoots) {
+      if ((branchesOf.get(rid)?.size ?? 0) > 0) continue
+      const b = nextBranchId
+      nextBranchId += 1
+      walkFlow(rid, b, new Set([rid]))
+    }
+    propagateBackward()
+
+    // Fallback for any remaining non-data nodes (e.g. bool cycle without a root)
+    for (const id of comp) {
+      if ((branchesOf.get(id)?.size ?? 0) > 0) continue
+      if (isDataKind(graph.nodes[id].kind)) continue
+      const b = nextBranchId
+      nextBranchId += 1
+      walkFlow(id, b, new Set([id]))
+    }
+    propagateBackward()
+
+    const minBranchOf = (id: string): number => {
+      const set = branchesOf.get(id)
+      if (!set || set.size === 0) return Number.POSITIVE_INFINITY
+      let min = Number.POSITIVE_INFINITY
+      for (const b of set) {
+        if (b < min) min = b
+      }
+      return min
+    }
+
+    const maxBranchOf = (id: string): number => {
+      const set = branchesOf.get(id)
+      if (!set || set.size === 0) return Number.POSITIVE_INFINITY
+      let max = -1
+      for (const b of set) {
+        if (b > max) max = b
+      }
+      return max
+    }
+
     const rowOf = new Map<string, number>()
     const occupied = new Map<number, Set<number>>()
     const claimRow = (col: number, preferredRow: number): number => {
@@ -1329,90 +1572,170 @@ export function computeTidyPositions(
       return row
     }
 
-    // 3a. Pipeline nodes left-to-right
-    for (let c = 0; c <= maxCol; c += 1) {
-      const pipeIds = comp.filter(
-        (id) => colOf.get(id) === c && !isSourceKind(graph.nodes[id].kind),
-      )
-      if (pipeIds.length === 0) continue
-
-      const ranked = pipeIds.map((id) => {
-        const inc = inEdges.get(id) ?? []
-        let minPredRow = Number.POSITIVE_INFINITY
-        let hasElseIn = false
-        let hasMatchIn = false
-        for (const e of inc) {
-          if (e.kind === 'bool' && e.fromPortId === 'else') hasElseIn = true
-          if (e.kind === 'bool' && e.fromPortId === 'out') hasMatchIn = true
-          const pr = rowOf.get(e.from)
-          if (pr !== undefined && pr < minPredRow) minPredRow = pr
+    const firstConsumerMetrics = (
+      id: string,
+      fallbackRow: number,
+    ): { row: number; port: number } => {
+      let bestCol = Number.POSITIVE_INFINITY
+      let bestRow = Number.POSITIVE_INFINITY
+      let bestPort = Number.POSITIVE_INFINITY
+      for (const e of outEdges.get(id) ?? []) {
+        const tc = colOf.get(e.to)
+        const tr = rowOf.get(e.to)
+        if (tc === undefined || tr === undefined) continue
+        const tp = portOrderOn(e.to, e.toPortId)
+        if (
+          tc < bestCol ||
+          (tc === bestCol && tr < bestRow) ||
+          (tc === bestCol && tr === bestRow && tp < bestPort)
+        ) {
+          bestCol = tc
+          bestRow = tr
+          bestPort = tp
         }
-        const preferredRow = Number.isFinite(minPredRow)
-          ? minPredRow + (hasElseIn && !hasMatchIn ? 1 : 0)
-          : 0
-        const branchRank = hasElseIn && !hasMatchIn ? 1 : 0
-        return { id, preferredRow, branchRank }
-      })
-
-      ranked.sort(
-        (a, b) =>
-          a.preferredRow - b.preferredRow ||
-          a.branchRank - b.branchRank ||
-          compareNodeIds(a.id, b.id),
-      )
-
-      for (const item of ranked) {
-        rowOf.set(item.id, claimRow(c, item.preferredRow))
+      }
+      return {
+        row: Number.isFinite(bestRow) ? bestRow : fallbackRow,
+        port: Number.isFinite(bestPort) ? bestPort : 999,
       }
     }
 
-    // 3b. Triggers & inputs right-to-left: column before first use, same row as
-    // first use (or next free row if already taken).
-    for (let c = maxCol; c >= 0; c -= 1) {
-      const sourceIds = comp.filter(
-        (id) => colOf.get(id) === c && isSourceKind(graph.nodes[id].kind),
-      )
-      if (sourceIds.length === 0) continue
+    let nextBranchRow = 0
 
-      const ranked = sourceIds.map((id) => {
-        const node = graph.nodes[id]
-        const outs = outEdges.get(id) ?? []
-        let bestCol = Number.POSITIVE_INFINITY
-        let bestRow = Number.POSITIVE_INFINITY
-        let bestPort = Number.POSITIVE_INFINITY
+    for (let b = 0; b < nextBranchId; b += 1) {
+      const leadRow = nextBranchRow
+      let maxPlacedInBranch = -1
+      let maxExclusiveDataRow = -1
 
-        for (const e of outs) {
-          const tc = colOf.get(e.to)
-          const tr = rowOf.get(e.to)
-          if (tc === undefined || tr === undefined) continue
-          const tp = portOrderOn(e.to, e.toPortId)
-          if (
-            tc < bestCol ||
-            (tc === bestCol && tr < bestRow) ||
-            (tc === bestCol && tr === bestRow && tp < bestPort)
-          ) {
-            bestCol = tc
-            bestRow = tr
-            bestPort = tp
+      const placeNode = (
+        id: string,
+        preferredRow: number,
+        isExclusiveData = false,
+      ): number => {
+        const col = colOf.get(id) ?? 0
+        const assigned = claimRow(col, preferredRow)
+        rowOf.set(id, assigned)
+        if (assigned > maxPlacedInBranch) maxPlacedInBranch = assigned
+        if (isExclusiveData && assigned > maxExclusiveDataRow) {
+          maxExclusiveDataRow = assigned
+        }
+        return assigned
+      }
+
+      // 3a. Triggers whose first branch is `b` ALWAYS come first on `leadRow`.
+      const branchTriggers = comp
+        .filter(
+          (id) =>
+            !rowOf.has(id) &&
+            isTriggerKind(graph.nodes[id].kind) &&
+            minBranchOf(id) === b,
+        )
+        .sort(
+          (a, d) =>
+            (colOf.get(a) ?? 0) - (colOf.get(d) ?? 0) || compareNodeIds(a, d),
+        )
+      for (const tid of branchTriggers) {
+        placeNode(tid, leadRow)
+      }
+
+      // 3b. Control-flow pipeline nodes of branch `b` (exclusive first, then converged) left-to-right.
+      const branchPipe = comp
+        .filter(
+          (id) =>
+            !rowOf.has(id) &&
+            !isTriggerKind(graph.nodes[id].kind) &&
+            !isDataKind(graph.nodes[id].kind) &&
+            minBranchOf(id) === b,
+        )
+        .sort((a, d) => {
+          const ca = colOf.get(a) ?? 0
+          const cd = colOf.get(d) ?? 0
+          if (ca !== cd) return ca - cd
+          const sa = (branchesOf.get(a)?.size ?? 1) > 1 ? 1 : 0
+          const sd = (branchesOf.get(d)?.size ?? 1) > 1 ? 1 : 0
+          if (sa !== sd) return sa - sd
+          return compareNodeIds(a, d)
+        })
+
+      for (const pid of branchPipe) {
+        let minPredRow = Number.POSITIVE_INFINITY
+        for (const e of inEdges.get(pid) ?? []) {
+          const pr = rowOf.get(e.from)
+          if (pr !== undefined && pr >= leadRow && pr < minPredRow) {
+            minPredRow = pr
           }
         }
+        const preferred = Number.isFinite(minPredRow) ? minPredRow : leadRow
+        placeNode(pid, Math.max(leadRow, preferred))
+      }
 
-        const firstUseRow = Number.isFinite(bestRow) ? bestRow : 0
-        const kindRank =
-          node.kind === 'trigger' || node.kind === 'formula_source' ? 0 : 1
-        return { id, firstUseRow, kindRank, bestPort }
-      })
+      // 3c. Inputs & pure transforms EXCLUSIVE to branch `b` come FIRST (right-to-left).
+      for (let c = maxCol; c >= 0; c -= 1) {
+        const exclData = comp.filter(
+          (id) =>
+            !rowOf.has(id) &&
+            colOf.get(id) === c &&
+            isDataKind(graph.nodes[id].kind) &&
+            (branchesOf.get(id)?.size ?? 0) === 1 &&
+            branchesOf.get(id)?.has(b),
+        )
+        if (exclData.length === 0) continue
+        const ranked = exclData.map((id) => ({
+          id,
+          ...firstConsumerMetrics(id, leadRow),
+        }))
+        ranked.sort(
+          (a, d) =>
+            a.row - d.row || a.port - d.port || compareNodeIds(a.id, d.id),
+        )
+        for (const item of ranked) {
+          placeNode(item.id, Math.max(leadRow, item.row), true)
+        }
+      }
 
-      ranked.sort(
-        (a, b) =>
-          a.firstUseRow - b.firstUseRow ||
-          a.kindRank - b.kindRank ||
-          a.bestPort - b.bestPort ||
-          compareNodeIds(a.id, b.id),
-      )
+      // 3d. Inputs & pure transforms SHARED between branch `b` and later branches
+      // come AFTER branch `b`'s exclusive inputs and BEFORE branch `b + 1`.
+      const sharedFloor =
+        maxPlacedInBranch >= leadRow
+          ? Math.max(leadRow + 1, maxExclusiveDataRow + 1)
+          : leadRow
 
-      for (const item of ranked) {
-        rowOf.set(item.id, claimRow(c, item.firstUseRow))
+      for (let c = maxCol; c >= 0; c -= 1) {
+        const sharedData = comp.filter(
+          (id) =>
+            !rowOf.has(id) &&
+            colOf.get(id) === c &&
+            isDataKind(graph.nodes[id].kind) &&
+            (branchesOf.get(id)?.size ?? 0) > 1 &&
+            minBranchOf(id) === b,
+        )
+        if (sharedData.length === 0) continue
+        const ranked = sharedData.map((id) => ({
+          id,
+          maxB: maxBranchOf(id),
+          ...firstConsumerMetrics(id, sharedFloor),
+        }))
+        ranked.sort(
+          (a, d) =>
+            a.maxB - d.maxB || a.port - d.port || compareNodeIds(a.id, d.id),
+        )
+        for (const item of ranked) {
+          placeNode(item.id, sharedFloor)
+        }
+      }
+
+      if (maxPlacedInBranch >= leadRow) {
+        nextBranchRow = maxPlacedInBranch + 1
+      }
+    }
+
+    // 3e. Any remaining unplaced nodes (e.g. completely isolated data blocks)
+    for (let c = 0; c <= maxCol; c += 1) {
+      const rest = comp
+        .filter((id) => !rowOf.has(id) && colOf.get(id) === c)
+        .sort(compareNodeIds)
+      for (const id of rest) {
+        rowOf.set(id, claimRow(c, nextBranchRow))
       }
     }
 

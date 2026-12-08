@@ -193,6 +193,7 @@
     ondisconnectedge: (edgeId: string) => void
     onremovenode: (nodeId: string) => void
     onmovenode: (nodeId: string, pos: NodePosition) => void
+    onrenameport?: (nodeId: string, portId: string, name: string) => void
     ontidy: () => void
     onpointer?: (point: { x: number; y: number } | null) => void
     onview?: (view: { x: number; y: number; zoom: number } | null) => void
@@ -227,6 +228,7 @@
     ondisconnectedge,
     onremovenode,
     onmovenode,
+    onrenameport,
     ontidy,
     onpointer,
     onview,
@@ -299,6 +301,7 @@
 
   let hoveredNodeId = $state<string | null>(null)
   let focusedNodeId = $state<string | null>(null)
+  let touchDeleteNodeId = $state<string | null>(null)
   let lastSelectedId = untrack(() => selectedNodeId)
   let lastNodeCount = untrack(() => Object.keys(graph.nodes).length)
 
@@ -416,8 +419,24 @@
     let srcRef: ValueRef | null = null
     if (fromNode.kind === 'value_source' && !fromNode.value && fromPortId === 'out') {
       srcRef = fromNode.ref
-    } else if (fromNode.kind === 'transform' && fromPortId === 'out') {
-      srcRef = { kind: 'transform_output', nodeId: fromNode.id }
+    } else if (fromNode.kind === 'transform') {
+      if (fromPortId === 'out') {
+        srcRef = { kind: 'transform_output', nodeId: fromNode.id }
+      } else if (fromPortId.startsWith('field_out:')) {
+        srcRef = {
+          kind: 'transform_output',
+          nodeId: fromNode.id,
+          field: fromPortId.slice('field_out:'.length),
+        }
+      } else if (fromPortId.startsWith('col_out:')) {
+        srcRef = {
+          kind: 'transform_output',
+          nodeId: fromNode.id,
+          column: fromPortId.slice('col_out:'.length),
+        }
+      } else {
+        return null
+      }
     } else {
       return null
     }
@@ -474,8 +493,20 @@
     const srcRef: ValueRef | null =
       fromNode.kind === 'value_source' && !fromNode.value && fromPortId === 'out'
         ? fromNode.ref
-        : fromNode.kind === 'transform' && fromPortId === 'out'
-          ? { kind: 'transform_output', nodeId: fromNode.id }
+        : fromNode.kind === 'transform' &&
+            (fromPortId === 'out' ||
+              fromPortId.startsWith('field_out:') ||
+              fromPortId.startsWith('col_out:'))
+          ? {
+              kind: 'transform_output',
+              nodeId: fromNode.id,
+              ...(fromPortId.startsWith('field_out:')
+                ? { field: fromPortId.slice('field_out:'.length) }
+                : {}),
+              ...(fromPortId.startsWith('col_out:')
+                ? { column: fromPortId.slice('col_out:'.length) }
+                : {}),
+            }
           : null
     if (!srcRef || !isTriggerSpecificRef(srcRef)) return null
     const isBoolTarget =
@@ -1017,6 +1048,10 @@
         fromPortId: laid.fromPortId,
         toId: laid.edge.toNodeId,
         toPortId: laid.toPortId,
+        fromX: laid.from.x,
+        fromY: laid.from.y,
+        toX: laid.to.x,
+        toY: laid.to.y,
         path: laid.d,
         midX: laid.mid.x,
         midY: laid.mid.y,
@@ -1150,6 +1185,11 @@
           announceStatus('Connection cancelled')
           return
         }
+        if (touchDeleteNodeId) {
+          event.preventDefault()
+          touchDeleteNodeId = null
+          return
+        }
         if (selectedNodeId && !isEditableTarget(event.target)) {
           event.preventDefault()
           onselect(null)
@@ -1254,6 +1294,7 @@
                 'column_aggregate',
                 'list_item',
                 'object_transform',
+                'compose',
                 'math',
                 'date_calc',
                 'string_op',
@@ -1477,12 +1518,25 @@
     const { pill } = entry
     closeValuePicker(false)
     if (pill.ref.kind === 'transform_output') {
-      const check = canConnectPorts(graph, pill.ref.nodeId, 'out', nodeId, portId, values, catalog)
+      const fromPortId = pill.ref.column
+        ? `col_out:${pill.ref.column}`
+        : pill.ref.field
+          ? `field_out:${pill.ref.field}`
+          : 'out'
+      const check = canConnectPorts(
+        graph,
+        pill.ref.nodeId,
+        fromPortId,
+        nodeId,
+        portId,
+        values,
+        catalog,
+      )
       if (!check.ok) {
         showWireNotice(check.reason)
         return
       }
-      onconnectports(pill.ref.nodeId, 'out', nodeId, portId)
+      onconnectports(pill.ref.nodeId, fromPortId, nodeId, portId)
       announceStatus(`Connected ${pill.label}`)
       return
     }
@@ -1626,6 +1680,30 @@
     capturePointer(event.pointerId)
   }
 
+  // Dismiss touch-held floating delete pill when tapping outside that card, dragging, or deleting it.
+  $effect(() => {
+    const activeId = touchDeleteNodeId
+    if (!activeId) return
+    if (!graph.nodes[activeId]) {
+      touchDeleteNodeId = null
+      return
+    }
+    const onDocPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest(`[data-node-id="${CSS.escape(activeId)}"]`)) return
+      touchDeleteNodeId = null
+    }
+    window.addEventListener('pointerdown', onDocPointerDown, true)
+    return () => window.removeEventListener('pointerdown', onDocPointerDown, true)
+  })
+
+  function handleTouchDeleteOpen(nodeId: string): void {
+    if (draggingNode && !draggingNode.moved) {
+      draggingNode = null
+    }
+    touchDeleteNodeId = nodeId
+  }
+
   function handleNodeDragStart(nodeId: string, event: PointerEvent): void {
     if (spaceHeld) return
     suppressCanvasClick = false
@@ -1633,6 +1711,9 @@
     const rect = layout.nodes[nodeId]
     if (!rect) return
     event.stopPropagation()
+    if (touchDeleteNodeId && touchDeleteNodeId !== nodeId) {
+      touchDeleteNodeId = null
+    }
     draggingNode = {
       nodeId,
       pointerId: event.pointerId,
@@ -2506,7 +2587,13 @@
               : node.config.kind === 'list_item'
                 ? 'List Item'
                 : node.config.kind === 'object_transform'
-                  ? 'Object'
+                  ? node.config.mode === 'extract'
+                    ? 'Unpack'
+                    : node.config.mode === 'list'
+                      ? 'Compose List'
+                      : node.config.mode === 'merge'
+                        ? 'Update Object'
+                        : 'Compose Object'
                   : node.config.kind === 'math'
                     ? 'Math'
                     : node.config.kind === 'date_calc'
@@ -2740,6 +2827,7 @@
               selected={selectedNodeId === node.id}
               focused={activeFocusId === node.id}
               {canEdit}
+              touchDeleteOpen={touchDeleteNodeId === node.id}
               errorCount={problems.length}
               errorRelated={errorNodeIds.has(node.id)}
               errorFocused={focusedErrorNodeIds.has(node.id)}
@@ -2747,7 +2835,11 @@
               remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
               {onselect}
               onfocus={(id) => (focusedNodeId = id)}
-              ondelete={handleRemoveNode}
+              ondelete={(id) => {
+                if (touchDeleteNodeId === id) touchDeleteNodeId = null
+                handleRemoveNode(id)
+              }}
+              ontouchdeleteopen={handleTouchDeleteOpen}
               onaddinner={(loopId, anchor) =>
                 openPalette({ parentLoopId: loopId }, anchor)}
               onpointerdragstart={handleNodeDragStart}
@@ -2781,13 +2873,18 @@
                   focused={activeFocusId === valNode.id}
                   {canEdit}
                   deletable={true}
+                  touchDeleteOpen={touchDeleteNodeId === valNode.id}
                   errorCount={valProblems.length}
                   errorRelated={errorNodeIds.has(valNode.id)}
                   errorFocused={focusedErrorNodeIds.has(valNode.id)}
                   remoteSelectors={remoteSelectorsByNode.get(valNode.id) ?? []}
                   {onselect}
                   onfocus={(id) => (focusedNodeId = id)}
-                  ondelete={handleRemoveNode}
+                  ondelete={(id) => {
+                    if (touchDeleteNodeId === id) touchDeleteNodeId = null
+                    handleRemoveNode(id)
+                  }}
+                  ontouchdeleteopen={handleTouchDeleteOpen}
                   onportpointerdown={handlePortPointerDown}
                   onportclick={handlePortClick}
                   onhover={(id) => (hoveredNodeId = id)}
@@ -2818,6 +2915,7 @@
                   selected={selectedNodeId === child.id}
                   focused={activeFocusId === child.id}
                   {canEdit}
+                  touchDeleteOpen={touchDeleteNodeId === child.id}
                   errorCount={childProblems.length}
                   errorRelated={errorNodeIds.has(child.id)}
                   errorFocused={focusedErrorNodeIds.has(child.id)}
@@ -2827,7 +2925,12 @@
                   remoteSelectors={remoteSelectorsByNode.get(child.id) ?? []}
                   {onselect}
                   onfocus={(id) => (focusedNodeId = id)}
-                  ondelete={handleRemoveNode}
+                  ondelete={(id) => {
+                    if (touchDeleteNodeId === id) touchDeleteNodeId = null
+                    handleRemoveNode(id)
+                  }}
+                  ontouchdeleteopen={handleTouchDeleteOpen}
+                  {onrenameport}
                   onportpointerdown={handlePortPointerDown}
                   onportclick={handlePortClick}
                   onhover={(id) => (hoveredNodeId = id)}
@@ -2857,6 +2960,7 @@
               focused={activeFocusId === node.id}
               {canEdit}
               deletable={isDeletable(node)}
+              touchDeleteOpen={touchDeleteNodeId === node.id}
               errorCount={problems.length}
               errorRelated={errorNodeIds.has(node.id)}
               errorFocused={focusedErrorNodeIds.has(node.id)}
@@ -2866,7 +2970,12 @@
               remoteSelectors={remoteSelectorsByNode.get(node.id) ?? []}
               {onselect}
               onfocus={(id) => (focusedNodeId = id)}
-              ondelete={handleRemoveNode}
+              ondelete={(id) => {
+                if (touchDeleteNodeId === id) touchDeleteNodeId = null
+                handleRemoveNode(id)
+              }}
+              ontouchdeleteopen={handleTouchDeleteOpen}
+              {onrenameport}
               onpointerdragstart={handleNodeDragStart}
               onportpointerdown={handlePortPointerDown}
               onportclick={handlePortClick}
@@ -3108,6 +3217,7 @@
                     'column_aggregate',
                     'list_item',
                     'object_transform',
+                    'compose',
                     'math',
                     'date_calc',
                     'string_op',

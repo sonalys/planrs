@@ -190,7 +190,6 @@
   let hoveredProblem = $state<AutomationProblem | null>(null)
   let pinnedProblem = $state<AutomationProblem | null>(null)
   let triedSave = $state(false)
-  let savedProblems = $state<AutomationProblem[]>([])
   let saveFeedback = $state<'idle' | 'saved' | 'error'>('idle')
   let saveFeedbackTimer: ReturnType<typeof setTimeout> | null = null
   let saveFeedbackDraft: RulesDraft | null = null
@@ -916,6 +915,31 @@
     graph = setNodePosition(graph, nodeId, pos)
   }
 
+  function handleRenamePort(nodeId: string, portId: string, nextName: string): void {
+    if (!canEdit || !portId.startsWith('field:')) return
+    const rowId = portId.slice('field:'.length)
+    graph = updateNode(
+      graph,
+      nodeId,
+      (node) => {
+        if (node.kind !== 'transform' || node.config.kind !== 'object_transform') {
+          return node
+        }
+        return {
+          ...node,
+          config: {
+            ...node.config,
+            fields: node.config.fields.map((f) =>
+              f.id === rowId ? { ...f, key: nextName } : f,
+            ),
+          },
+        }
+      },
+      baseValues,
+      catalog,
+    )
+  }
+
   function handleTidy(): void {
     if (!canEdit) return
     handleStopFollowing()
@@ -1014,14 +1038,15 @@
       ruleNodeMap: snapshotMap,
       functionNodeMap: snapshotFnMap,
     } = compileFlowWithMap(graphSnapshot, baseValues, catalog)
-    savedProblems = mergeUniqueProblems(
+    const snapshotProblems = mergeUniqueProblems(
       graphSnapshot,
       snapshotMap,
       snapshotFnMap,
       graphProblems(graphSnapshot, baseValues, catalog),
       analyze(snapshot).problems,
     )
-    if (snapshot.name.trim() !== '' && savedProblems.length === 0 && onsave(snapshot)) {
+    if (snapshot.name.trim() !== '' && snapshotProblems.length === 0 && onsave(snapshot)) {
+      triedSave = false
       setTemporarySaveFeedback('saved', 2500)
       announceStatus('Automation saved')
       return
@@ -1055,7 +1080,10 @@
     }
   }
 
-  const totalSaveIssues = $derived(savedProblems.length + (graph.name.trim() === '' ? 1 : 0))
+  const activeSaveProblems = $derived(triedSave ? displayedProblems : [])
+  const totalSaveIssues = $derived(
+    activeSaveProblems.length + (graph.name.trim() === '' ? 1 : 0),
+  )
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -1120,10 +1148,12 @@
         <span>Enabled</span>
       </label>
 
-      <span class="flow-pill" class:flow-pill-formula={graph.mode === 'formula'}>
-        <FlowIcon name={graph.mode === 'formula' ? 'formula' : 'trigger'} size={12} />
-        <span>{graph.mode === 'formula' ? 'Formula' : 'Flow'}</span>
-      </span>
+      {#if graph.mode === 'formula'}
+        <span class="flow-pill flow-pill-formula">
+          <FlowIcon name="formula" size={12} />
+          <span>Formula</span>
+        </span>
+      {/if}
 
       {#if canEdit && graph.mode === 'formula'}
         <button
@@ -1241,7 +1271,7 @@
             </button>
           </li>
         {/if}
-        {#each savedProblems as entry, idx (idx)}
+        {#each activeSaveProblems as entry, idx (idx)}
           <li>
             <button
               type="button"
@@ -1299,6 +1329,7 @@
       ondisconnectedge={handleDisconnectEdge}
       onremovenode={handleRemoveNode}
       onmovenode={handleMoveNodePosition}
+      onrenameport={handleRenamePort}
       ontidy={handleTidy}
       onpointer={handleCanvasPointer}
       onview={(view) => publishFlowView(automationId, view)}

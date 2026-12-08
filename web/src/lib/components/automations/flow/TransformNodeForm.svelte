@@ -159,7 +159,7 @@
         source: null,
         itemName: 'entry',
         mode: 'object',
-        fields: [{ id: 'f1', key: 'label', value: { kind: 'empty' } }],
+        fields: [],
       })
     } else if (kind === 'math') {
       setConfig({
@@ -374,7 +374,7 @@
       {disabled}
       onclick={() => switchKind('object_transform')}
     >
-      Object
+      Compose / Unpack
     </button>
     <button
       type="button"
@@ -1059,7 +1059,7 @@
       </div>
     {/if}
 
-    <div class="flow-mode-tabs" role="group" aria-label="Object transform mode">
+    <div class="flow-mode-tabs" role="group" aria-label="Compose or unpack mode">
       <button
         type="button"
         class="flow-mode-tab"
@@ -1068,6 +1068,15 @@
         onclick={() => setConfig({ ...cfg, mode: 'object' })}
       >
         Build object
+      </button>
+      <button
+        type="button"
+        class="flow-mode-tab"
+        aria-pressed={cfg.mode === 'list' ? 'true' : 'false'}
+        {disabled}
+        onclick={() => setConfig({ ...cfg, mode: 'list' })}
+      >
+        Build list
       </button>
       <button
         type="button"
@@ -1085,13 +1094,17 @@
         {disabled}
         onclick={() => setConfig({ ...cfg, mode: 'extract' })}
       >
-        Pick field
+        Unpack fields
       </button>
     </div>
 
     {#if cfg.mode === 'extract'}
+      <p class="muted small" style="margin: 0;">
+        Every field or column of the connected input automatically appears as its own output dot on
+        the right side of this block.
+      </p>
       <div class="flow-field">
-        <label for={`${uid}-tx-obj-extract`}>Field or column to pick</label>
+        <label for={`${uid}-tx-obj-extract`}>Single Result output (optional)</label>
         {#if srcFields.length > 0}
           <select
             id={`${uid}-tx-obj-extract`}
@@ -1108,7 +1121,7 @@
               }
             }}
           >
-            <option value="">Choose a field…</option>
+            <option value="">Whole input (use field dots on the right)</option>
             {#each srcFields as f (`${f.kind}:${f.id}`)}
               <option value={`${f.kind === 'column' ? 'col' : 'fld'}:${f.id}`}>
                 {f.kind === 'column' ? `#${f.name}` : f.name} ({typeLabel(f.type)})
@@ -1120,7 +1133,7 @@
             id={`${uid}-tx-obj-extract`}
             type="text"
             {disabled}
-            placeholder="e.g. label"
+            placeholder="Leave empty to unpack all fields"
             value={cfg.extractField ?? ''}
             oninput={(e) =>
               setConfig({ ...cfg, extractField: e.currentTarget.value.trim() || undefined, extractColumn: undefined })}
@@ -1130,9 +1143,13 @@
     {:else}
       <div class="flow-inspector-section-head">
         <span class="flow-field-label">
-          {cfg.mode === 'merge' ? 'Fields to update / add' : 'Output object fields'}
+          {cfg.mode === 'list'
+            ? 'Output list items'
+            : cfg.mode === 'merge'
+              ? 'Fields to update / add'
+              : 'Output object fields'}
         </span>
-        {#if !disabled}
+        {#if !disabled && cfg.mode !== 'list'}
           <button
             type="button"
             class="secondary small"
@@ -1160,6 +1177,13 @@
         {/if}
       </div>
 
+      {#if cfg.fields.length === 0}
+        <p class="muted small" style="margin: 0;">
+          Drop any wire onto the top <strong>{cfg.mode === 'list' ? '+ Drop item' : '+ Drop field'}</strong> dot
+          on this block to add linked inputs below, or add one manually.
+        </p>
+      {/if}
+
       {#each cfg.fields as row, rowIdx (row.id)}
         {@const wiredFieldPort = wiredPort(`field:${row.id}`)}
         {@const sourceSelectVal = row.fromColumn
@@ -1169,27 +1193,33 @@
             : ''}
         <div class="flow-object-field-card">
           <div class="flow-object-field-head">
-            <label for={`${uid}-obj-key-${row.id}`} class="visually-hidden">Output field key</label>
-            <input
-              id={`${uid}-obj-key-${row.id}`}
-              type="text"
-              {disabled}
-              placeholder="field_name"
-              value={row.key}
-              aria-label={`Field ${rowIdx + 1} key`}
-              oninput={(e) => {
-                const next = cfg.fields.map((f) =>
-                  f.id === row.id ? { ...f, key: e.currentTarget.value } : f,
-                )
-                setConfig({ ...cfg, fields: next })
-              }}
-            />
-            {#if !disabled && cfg.fields.length > 1}
+            {#if cfg.mode === 'list'}
+              <span class="flow-field-label" style="flex: 1 1 auto;">Item {rowIdx + 1}</span>
+            {:else}
+              <label for={`${uid}-obj-key-${row.id}`} class="visually-hidden">Output field key</label>
+              <input
+                id={`${uid}-obj-key-${row.id}`}
+                type="text"
+                {disabled}
+                placeholder="field_name"
+                value={row.key}
+                aria-label={`Field ${rowIdx + 1} key`}
+                oninput={(e) => {
+                  const next = cfg.fields.map((f) =>
+                    f.id === row.id ? { ...f, key: e.currentTarget.value } : f,
+                  )
+                  setConfig({ ...cfg, fields: next })
+                }}
+              />
+            {/if}
+            {#if !disabled}
               <button
                 type="button"
                 class="flow-node-action-btn danger"
-                aria-label={`Remove field ${row.key || rowIdx + 1}`}
-                title="Remove field"
+                aria-label={cfg.mode === 'list'
+                  ? `Remove item ${rowIdx + 1}`
+                  : `Remove field ${row.key || rowIdx + 1}`}
+                title={cfg.mode === 'list' ? 'Remove item' : 'Remove field'}
                 onclick={() => {
                   const next = cfg.fields.filter((f) => f.id !== row.id)
                   setConfig({ ...cfg, fields: next })
@@ -1249,7 +1279,7 @@
                 <button
                   type="button"
                   class="flow-node-action-btn danger"
-                  aria-label={`Disconnect ${wiredFieldPort.label} from ${row.key || 'field'}`}
+                  aria-label={`Disconnect ${wiredFieldPort.label} from ${cfg.mode === 'list' ? `Item ${rowIdx + 1}` : row.key || 'field'}`}
                   title="Disconnect"
                   onclick={() => ondisconnect(wiredFieldPort.edgeId)}
                 >
@@ -1260,7 +1290,7 @@
           {:else if !row.fromField && !row.fromColumn}
             <SlotValueField
               value={row.value}
-              label={`Value for ${row.key || 'field'}`}
+              label={cfg.mode === 'list' ? `Item ${rowIdx + 1}` : `Value for ${row.key || 'field'}`}
               expectedType={null}
               {values}
               {graph}
@@ -1290,11 +1320,15 @@
                 ...cfg,
                 fields: [
                   ...cfg.fields,
-                  { id: nextObjectFieldId(cfg.fields), key: '', value: { kind: 'empty' } },
+                  {
+                    id: nextObjectFieldId(cfg.fields),
+                    key: cfg.mode === 'list' ? '' : `field_${cfg.fields.length + 1}`,
+                    value: { kind: 'empty' },
+                  },
                 ],
               })}
           >
-            <Icon name="plus" size={12} /> Add field
+            <Icon name="plus" size={12} /> {cfg.mode === 'list' ? 'Add item' : 'Add field'}
           </button>
         </div>
       {/if}

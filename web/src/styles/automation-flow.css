@@ -678,9 +678,9 @@
 
 .flow-edge-data {
   stroke: var(--edge-data-color, var(--flow-edge-data));
-  stroke-width: 1.55;
+  stroke-width: 1.65;
   stroke-dasharray: 5 3.5;
-  opacity: 0.58;
+  opacity: 0.78;
 }
 
 .flow-edge-data[data-value-type="string"],
@@ -1052,6 +1052,96 @@
 @media (hover: hover) {
   .flow-node:hover {
     box-shadow: var(--flow-card-shadow-hover);
+    z-index: 10;
+  }
+
+  .flow-loop-container:hover {
+    z-index: 9;
+  }
+}
+
+.flow-node.touch-delete-open,
+.flow-node:focus-visible,
+.flow-node:has(> .flow-node-floating-actions:focus-within) {
+  z-index: 11;
+}
+
+.flow-loop-container.touch-delete-open,
+.flow-loop-container:focus-visible,
+.flow-loop-container:has(> .flow-node-floating-actions:focus-within) {
+  z-index: 10;
+}
+
+/* Floating card delete pill popped above card on mouse hover, keyboard focus, or touch press-and-hold (FR-AUTO-244) */
+.flow-node-floating-actions {
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  padding-bottom: 6px;
+  z-index: 14;
+  display: inline-flex;
+  align-items: center;
+  opacity: 0;
+  transform: translateY(4px) scale(0.92);
+  transform-origin: 100% 100%;
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .flow-node:hover > .flow-node-floating-actions,
+  .flow-loop-container:hover > .flow-node-floating-actions {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+  }
+}
+
+.flow-node:focus-visible > .flow-node-floating-actions,
+.flow-node > .flow-node-floating-actions:focus-within,
+.flow-node.touch-delete-open > .flow-node-floating-actions,
+.flow-loop-container:focus-visible > .flow-node-floating-actions,
+.flow-loop-container > .flow-node-floating-actions:focus-within,
+.flow-loop-container.touch-delete-open > .flow-node-floating-actions {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+.flow-node-floating-delete {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 26px;
+  min-block-size: 26px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid color-mix(in oklab, var(--bad) 42%, var(--border-strong));
+  border-radius: var(--radius-pill);
+  background: var(--page);
+  color: var(--bad);
+  box-shadow: var(--flow-card-shadow-hover);
+  cursor: pointer;
+}
+
+.flow-node-floating-delete::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: inherit;
+}
+
+.flow-node-floating-delete:focus-visible {
+  outline: 2px solid var(--bad);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .flow-node-floating-delete:hover {
+    background: var(--bad);
+    border-color: var(--bad);
+    color: #fff;
   }
 }
 
@@ -1160,6 +1250,8 @@
   text-transform: uppercase;
   color: var(--node-accent, var(--muted));
   line-height: 1.2;
+  white-space: nowrap;
+  flex: none;
 }
 
 .flow-node-title {
@@ -1246,13 +1338,49 @@
   font-weight: 650;
 }
 
+.flow-port-name-input {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 132px;
+  height: 20px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--surface) 75%, transparent);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 1;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.flow-port-name-input:hover {
+  border-color: var(--border-strong);
+  background: var(--page);
+}
+
+.flow-port-name-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+  background: var(--page);
+}
+
+.flow-port-label > span:not(.flow-port-type) {
+  flex: 0 0 auto;
+}
+
 .flow-port-label-in {
   flex: 1 1 0;
   min-width: 0;
 }
 
 .flow-port-label-out {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  max-width: 54%;
+  justify-content: flex-end;
   margin-inline-start: auto;
   text-align: right;
 }
@@ -1371,38 +1499,41 @@
   transform: translate(50%, -50%);
 }
 
+/* Flow control circles are ALWAYS filled; data inputs are unfilled (hollow) and data outputs are filled (FR-AUTO-245) */
 .flow-port-bool {
   border-color: var(--flow-edge-bool);
-  border-width: 2.5px;
-  background: var(--flow-port-bg);
+  border-width: 2px;
+  background: var(--flow-edge-bool);
 }
 
 .flow-port-data {
-  border-color: var(--flow-edge-data);
-  opacity: 0.82;
+  --port-color: var(--flow-edge-data);
+  border-color: var(--port-color);
+  border-width: 2px;
+  opacity: 0.94;
 }
 
 .flow-port-data[data-port-type="string"],
 .flow-port-data[data-port-type="url"] {
-  border-color: var(--flow-type-text);
+  --port-color: var(--flow-type-text);
 }
 
 .flow-port-data[data-port-type="integer"],
 .flow-port-data[data-port-type="float"] {
-  border-color: var(--flow-type-number);
+  --port-color: var(--flow-type-number);
 }
 
 .flow-port-data[data-port-type="boolean"] {
-  border-color: var(--flow-type-boolean);
+  --port-color: var(--flow-type-boolean);
 }
 
 .flow-port-data[data-port-type="time"],
 .flow-port-data[data-port-type="duration"] {
-  border-color: var(--flow-type-time);
+  --port-color: var(--flow-type-time);
 }
 
 .flow-port-data[data-port-type="list"] {
-  border-color: var(--flow-type-list);
+  --port-color: var(--flow-type-list);
 }
 
 .flow-port-data[data-port-type="record"],
@@ -1411,13 +1542,29 @@
 .flow-port-data[data-port-type="user"],
 .flow-port-data[data-port-type="coordinates"],
 .flow-port-data[data-port-type="color"] {
-  border-color: var(--flow-type-object);
+  --port-color: var(--flow-type-object);
+}
+
+.flow-port-data.flow-port-in {
+  background: var(--flow-port-bg);
+}
+
+.flow-port-data.flow-port-out {
+  background: var(--port-color);
 }
 
 .flow-port.port-compatible {
   border-color: var(--good);
-  background: var(--good-bg);
   box-shadow: 0 0 0 4px color-mix(in oklab, var(--good) 28%, transparent);
+}
+
+.flow-port-data.flow-port-in.port-compatible {
+  background: var(--good-bg);
+}
+
+.flow-port-bool.port-compatible,
+.flow-port-data.flow-port-out.port-compatible {
+  background: var(--good);
 }
 
 .flow-port.port-incompatible {
@@ -1432,8 +1579,14 @@
 }
 
 @media (hover: hover) {
-  .flow-port:not(:disabled):not(.port-incompatible):hover {
+  .flow-port-data.flow-port-in:not(:disabled):not(.port-incompatible):hover {
     background: var(--accent-soft);
+    border-color: var(--accent);
+  }
+
+  .flow-port-bool:not(:disabled):not(.port-incompatible):hover,
+  .flow-port-data.flow-port-out:not(:disabled):not(.port-incompatible):hover {
+    background: var(--accent);
     border-color: var(--accent);
   }
 }
@@ -2487,6 +2640,8 @@
 /* Motion: transitions only when motion is not reduced */
 @media (prefers-reduced-motion: no-preference) {
   .flow-node,
+  .flow-node-floating-actions,
+  .flow-node-floating-delete,
   .flow-edge-path,
   .flow-edge-actions,
   .flow-edge-insert-btn,
@@ -2497,7 +2652,8 @@
       border-color 140ms ease,
       background-color 140ms ease,
       box-shadow 140ms ease,
-      opacity 140ms ease;
+      opacity 140ms ease,
+      transform 140ms ease;
   }
 
   .flow-remote-pointer {
@@ -2528,6 +2684,17 @@
     min-block-size: 36px;
     width: 36px;
     height: 36px;
+  }
+
+  .flow-node-floating-delete {
+    min-inline-size: 36px;
+    min-block-size: 36px;
+    width: 36px;
+    height: 36px;
+  }
+
+  .flow-node-floating-delete::after {
+    inset: -6px;
   }
 
   .flow-tool-btn {
@@ -2568,6 +2735,7 @@
   .flow-pill,
   .flow-edge-insert-btn,
   .flow-edge-disconnect-btn,
+  .flow-node-floating-delete,
   .flow-wired-pill-row,
   .flow-wired-guidance,
   .flow-port {
@@ -2575,6 +2743,11 @@
     background-color: Canvas;
     color: CanvasText;
     box-shadow: none;
+  }
+
+  .flow-port-bool,
+  .flow-port-data.flow-port-out {
+    background-color: CanvasText;
   }
 
   .flow-node.selected,
@@ -2589,12 +2762,12 @@
 
   .flow-edge-bool,
   .flow-edge-data {
-    stroke: CanvasText;
+    stroke: CanvasText !important;
   }
 
   .flow-edge-bool.highlighted,
   .flow-edge-data.highlighted {
-    stroke: Highlight;
+    stroke: Highlight !important;
   }
 
   .flow-edges-svg marker path {

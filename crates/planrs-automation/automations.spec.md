@@ -480,7 +480,10 @@ to run is generated with a map of where each part came from, is
   stored before keeps running (what it writes runs nothing, FR-AUTO-013)
   and can be turned off.
   *On acceptance of DR-0071's package T2 (`FR-AUTO-175`), said of a
-  header's events and what the automation's rules write.*
+  header's events and what the automation's rules write. Amended by
+  DR-0079 (`FR-AUTO-248`): same-rule in-place modification is allowed
+  (running once per user edit under `FR-AUTO-013`), while cross-rule and
+  cross-automation watch/write overlaps remain refused.*
 - **FR-AUTO-064** When a writer saves an enabled automation that watches a
   value another enabled automation of the page writes, or writes a value
   another enabled automation of the page watches, the system shall refuse
@@ -1401,13 +1404,14 @@ each carries a note naming that package, and until then stands as written:
   *On acceptance of DR-0074's package E4, the range is in positions of the
   part's document, on the node or the text the failure comes from
   (`FR-AUTO-210`).*
-- **FR-AUTO-175** (proposed, DR-0071) When a writer saves an enabled
-  automation one of whose header events overlaps a value one of its own
-  rules writes (`FR-AUTO-079`; `.added` and `.removed` of a list or a
-  dictionary property overlapping every write to that property, those of a
-  checklist or a table nothing an automation writes), the system shall
-  refuse it, name the event and the write, and suggest the narrower event
-  that would not overlap where there is one.
+- **FR-AUTO-175** (proposed, DR-0071; amended by DR-0079, `FR-AUTO-248`) When
+  a writer saves an enabled automation one of whose rule headers overlaps a
+  value written by a different rule of that automation (`FR-AUTO-079`;
+  `.added` and `.removed` of a list or a dictionary property overlapping every
+  write to that property, those of a checklist overlapping checklist appends
+  and whole-checklist replacements), the system shall refuse it and name the
+  conflicting header and writing rule; same-rule in-place input updates are
+  governed by `FR-AUTO-248`.
 
 ### Schedules in headers (proposed, DR-0071)
 
@@ -1931,6 +1935,46 @@ then they stand as written.
   helper reused via `<name>();` calls, and preserve lossless import of `if`
   actions and helper functions when opening a legacy shape-2 automation without
   persisted `flow`.
+- **FR-AUTO-244** When rendering the visual flow editor header and cards, the
+  system shall omit the `Flow` mode chip next to the `Enabled` toggle in rules
+  mode (keeping the `Formula` chip only in formula mode), reveal each deletable
+  card's remove control as a floating button above the card on mouse hover,
+  keyboard focus, or touch press-and-hold (dismissible by Escape or tapping
+  outside) rather than permanently occupying card headers, and display explicit
+  comparison operator wording (`equals`, `does not equal`, `contains`,
+  `greater than`, `greater or equal`, `less than`, `less or equal`, `after`,
+  `on or after`, `before`, `on or before`, `is empty`, `is not empty`,
+  `equals true`, `equals false`) on condition cards and pickers.
+- **FR-AUTO-245** When rendering ports and wires on the visual flow canvas, the
+  system shall render every flow-control port circle filled, every data input
+  port circle unfilled (hollow), every data output port circle filled in its
+  data-type accent, and every connecting wire with a subtle source-to-target
+  luminosity gradient into its arrowhead indicating flow direction.
+- **FR-AUTO-246** When shaping structured data on the visual flow canvas,
+  transform blocks producing a record or list of records shall expose individual
+  right-hand output ports for each field or column alongside their whole output
+  (compiling field wires directly to record field access or list map/column
+  projection), and the compose transform block (supporting object, list, and
+  object-update outputs) shall maintain a persistent topmost drop-in input port
+  that creates a newly linked, inline-nameable input port below it whenever any
+  data output is connected while leaving the topmost input port unchanged.
+- **FR-AUTO-247** When tidying a visual flow graph into columns and rows, the
+  system shall place each trigger first on the row where it is used and group
+  rows per logical branch so inputs exclusive to a branch appear before inputs
+  shared with later branches, followed by the next logical branch.
+- **FR-AUTO-248** (DR-0079) When no cross-rule watch/write overlap,
+  cross-automation conflict (`FR-AUTO-064`), helper-function recursion
+  (`FR-AUTO-241`), or flow-graph cycle is created, the system shall allow a
+  triggered rule to modify an input and save back to that same input
+  (including a value watched by the rule's own header, executing once per user
+  change with no re-triggering under `FR-AUTO-013`), and when a `set` (`Set
+  Value`) action targets an own-page checklist block, the system shall accept
+  a list of checklist entry records (`[]{ checked: boolean, label: string }`,
+  or `()` to clear, capped at `MAX_MEMBERS` = 1,000, refusing wrong shapes and
+  views of another page's checklist) and apply the replacement atomically in
+  both local CRDT execution and server scheduled execution by updating existing
+  entries in place (preserving block IDs and indent), appending additional
+  entries, and removing surplus entries.
 
 ### Plugins (DR-0073, proof of concept)
 
@@ -2711,6 +2755,29 @@ by their installation's alias.
   conditions converging on one shared `Set`/`Append` branch extracted as
   `fn branch_1()` passing `FR-AUTO-198` and running once per snapshot, and
   legacy decompilation of `If` & `functions`).
+- `FR-AUTO-244`–`FR-AUTO-247` — `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
+  (omitted `Flow` chip next to `Enabled`), `web/src/lib/components/automations/flow/FlowCanvas.test.ts`
+  (floating hover/touch-hold card delete pill above cards, directional SVG
+  wire gradients, filled flow-control/output vs hollow data-input port classes,
+  and inline field-name editing on Compose cards), `web/src/lib/models/flowGraph.test.ts`
+  (explicit condition operator labels, per-field Transform output ports,
+  persistent topmost Compose drop-in port creating linked fields below, and
+  branch-grouped exclusive-then-shared Tidy row ordering with triggers first on
+  their line), and `web/src/lib/models/flowRoundTrip.test.ts` (real WASM
+  typechecking and compilation of multi-field Transform outputs and Compose
+  Object / List blocks).
+- `FR-AUTO-248` (DR-0079) — Rust unit and CRDT execution tests in
+  `crates/planrs-automation/src/lib.rs` and `src/crdt.rs` (allowing same-rule
+  in-place updates on properties and checklists without re-triggering under
+  `FR-AUTO-013`, refusing cross-rule watch/write cycles inside one automation
+  and cross-automation conflicts `FR-AUTO-064`, and whole-checklist `Set`
+  replacement updating entries in place, growing, shrinking, clearing, and
+  refusing wrong shapes/foreign views); end-to-end flow graph & WASM tests in
+  `web/src/lib/models/flowRoundTrip.test.ts` and
+  `web/src/lib/components/automations/flow/AutomationFlowEditor.usability.test.ts`
+  (checking all checklist entries via `#Checklist -> Update Object (checked:
+  true) -> Set Value (#Checklist)` and via `For Each`, plus cross-rule conflict
+  blocking Save).
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration

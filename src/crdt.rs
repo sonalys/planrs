@@ -1682,7 +1682,7 @@ fn written_label(
     let Some(block) = write.block.as_deref() else {
         return write.property.clone();
     };
-    if write.append_entry {
+    if write.append_entry || write.replace_checklist {
         for (name, handle) in &automation.context {
             if handle.checklist_block() == Some(block) {
                 return handle
@@ -5013,6 +5013,11 @@ impl CrdtDocument {
         writes: &[planrs_automation::Write],
         now: i64,
     ) -> Result<Vec<usize>, CrdtError> {
+        struct EntryUpdate {
+            id: String,
+            checked: bool,
+            label: Option<String>,
+        }
         enum Planned<'a> {
             Property(&'a str, Option<Any>),
             ById(property_ids::WriteById, Option<Any>),
@@ -5027,11 +5032,57 @@ impl CrdtDocument {
                 parent: String,
                 block: BlockWrite,
             },
+            /// Full entry list replacement inside a shown checklist block
+            /// (`FR-AUTO-248`).
+            ReplaceChecklist {
+                parent: String,
+                updates: Vec<EntryUpdate>,
+                appends: Vec<BlockWrite>,
+                removals: Vec<String>,
+            },
             Unchanged,
         }
         let refused = |message: String| CrdtError::InvalidAutomation(message);
+        let parse_entry = |val: &Value| -> Result<(String, bool), CrdtError> {
+            let Value::Object(map) = val else {
+                return Err(refused(
+                    "a checklist entry write needs an object ({ label, checked })".into(),
+                ));
+            };
+            let mut label = String::new();
+            let mut checked = false;
+            for (key, field_val) in map {
+                match key.as_str() {
+                    "label" => match field_val {
+                        Value::String(text) => label.clone_from(text),
+                        Value::Null => {}
+                        _ => {
+                            return Err(refused("a checklist entry's 'label' must be text".into()));
+                        }
+                    },
+                    "checked" => match field_val {
+                        Value::Bool(tick) => checked = *tick,
+                        Value::Null => {}
+                        _ => {
+                            return Err(refused(
+                                "a checklist entry's 'checked' must be true or false".into(),
+                            ));
+                        }
+                    },
+                    other => {
+                        return Err(refused(format!(
+                            "'{other}' is no field of a checklist entry"
+                        )));
+                    }
+                }
+            }
+            Ok((label, checked))
+        };
         let mut planned = Vec::with_capacity(writes.len());
         let mut allocated_entries = std::collections::HashSet::new();
+        let mut checklist_entries: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        let mut mutated_entry_labels = std::collections::HashSet::new();
         let by_id = self.reads_properties_by_id();
         // What the run's earlier writes create and remove, so a later write
         // of a name lands where they left it.
@@ -5043,6 +5094,7 @@ impl CrdtDocument {
             } else {
                 std::collections::HashMap::new()
             };
+            let mut cached_shown: Option<ShownBlocks> = None;
             let mut row_tables = None;
             for write in writes {
                 let name = write.property.trim();
@@ -5064,48 +5116,24 @@ impl CrdtDocument {
                                 "'{name}' is a field of a block the page no longer shows"
                             )));
                         };
+                        if write.append_entry && write.replace_checklist {
+                            return Err(refused(
+                                "a checklist write cannot both append and replace".into(),
+                            ));
+                        }
                         if write.append_entry {
                             if block_type != "checklist" {
                                 return Err(refused(format!(
                                     "'{block}' is not a checklist of this page"
                                 )));
                             }
-                            let Some(Value::Object(map)) = &write.value else {
+                            let Some(val) = &write.value else {
                                 return Err(refused(
                                     "a checklist entry write needs an object ({ label, checked })"
                                         .into(),
                                 ));
                             };
-                            let mut label = String::new();
-                            let mut checked = false;
-                            for (key, field_val) in map {
-                                match key.as_str() {
-                                    "label" => match field_val {
-                                        Value::String(text) => label.clone_from(text),
-                                        Value::Null => {}
-                                        _ => {
-                                            return Err(refused(
-                                                "a checklist entry's 'label' must be text".into(),
-                                            ));
-                                        }
-                                    },
-                                    "checked" => match field_val {
-                                        Value::Bool(tick) => checked = *tick,
-                                        Value::Null => {}
-                                        _ => {
-                                            return Err(refused(
-                                                "a checklist entry's 'checked' must be true or false"
-                                                    .into(),
-                                            ));
-                                        }
-                                    },
-                                    other => {
-                                        return Err(refused(format!(
-                                            "'{other}' is no field of a checklist entry"
-                                        )));
-                                    }
-                                }
-                            }
+                            let (label, checked) = parse_entry(val)?;
                             let entry_id = self.next_entry_id(&txn, now, &mut allocated_entries)?;
                             let entry_json = serde_json::json!({
                                 "id": entry_id,
@@ -5115,9 +5143,123 @@ impl CrdtDocument {
                                 "indent": 0,
                             });
                             let block_write = Self::stored_page_block(&entry_json)?;
+                            if let Some(entries) = checklist_entries.get_mut(block.as_str()) {
+                                entries.push(entry_id.clone());
+                            }
+                            mutated_entry_labels.insert(entry_id);
                             planned.push(Planned::AppendEntry {
                                 parent: block.clone(),
                                 block: block_write,
+                            });
+                            continue;
+                        }
+                        if write.replace_checklist {
+                            if block_type != "checklist" {
+                                return Err(refused(format!(
+                                    "'{block}' is not a checklist of this page"
+                                )));
+                            }
+                            let raw_items: &[Value] = match &write.value {
+                                Some(Value::Array(items)) => items.as_slice(),
+                                None | Some(Value::Null) => &[],
+                                _ => {
+                                    return Err(refused(
+                                        "a checklist replacement needs a list of entries ({ label, checked })"
+                                            .into(),
+                                    ));
+                                }
+                            };
+                            if raw_items.len() > planrs_automation::MAX_MEMBERS {
+                                return Err(refused(format!(
+                                    "a checklist cannot hold more than {} entries",
+                                    planrs_automation::MAX_MEMBERS
+                                )));
+                            }
+                            let mut parsed = Vec::with_capacity(raw_items.len());
+                            for item in raw_items {
+                                parsed.push(parse_entry(item)?);
+                            }
+                            let existing =
+                                checklist_entries.entry(block.clone()).or_insert_with(|| {
+                                    let shown =
+                                        cached_shown.get_or_insert_with(|| self.shown_blocks(&txn));
+                                    shown
+                                        .blocks
+                                        .iter()
+                                        .filter_map(|(_, blk)| {
+                                            let id = page_block_id(blk)?;
+                                            let kind = blk.get("type").and_then(Value::as_str)?;
+                                            (kind == "entry"
+                                                && shown.parents.get(id).map(String::as_str)
+                                                    == Some(block.as_str()))
+                                            .then(|| id.to_owned())
+                                        })
+                                        .collect()
+                                });
+                            let keep = existing.len().min(parsed.len());
+                            let mut updates = Vec::with_capacity(keep);
+                            let mut next_ids = Vec::with_capacity(parsed.len());
+                            for (existing_id, (label, checked)) in
+                                existing.iter().zip(parsed.iter())
+                            {
+                                let label_write = if mutated_entry_labels.contains(existing_id) {
+                                    Some(label.clone())
+                                } else if labels_in_root() {
+                                    if self.planned_label_unchanged(&txn, existing_id, label)? {
+                                        None
+                                    } else {
+                                        Some(label.clone())
+                                    }
+                                } else {
+                                    let shown_label = match self
+                                        .fields
+                                        .get(&txn, &field_key(existing_id, LABEL_FIELD))
+                                    {
+                                        Some(yrs::Out::Any(Any::String(html))) => {
+                                            Some(rich_text_to_plain(&html))
+                                        }
+                                        _ => None,
+                                    };
+                                    if shown_label.as_deref() == Some(label.as_str()) {
+                                        None
+                                    } else {
+                                        Some(label.clone())
+                                    }
+                                };
+                                if label_write.is_some() {
+                                    mutated_entry_labels.insert(existing_id.clone());
+                                }
+                                updates.push(EntryUpdate {
+                                    id: existing_id.clone(),
+                                    checked: *checked,
+                                    label: label_write,
+                                });
+                                next_ids.push(existing_id.clone());
+                            }
+                            let mut appends = Vec::with_capacity(parsed.len().saturating_sub(keep));
+                            for (label, checked) in parsed.iter().skip(keep) {
+                                let entry_id =
+                                    self.next_entry_id(&txn, now, &mut allocated_entries)?;
+                                let entry_json = serde_json::json!({
+                                    "id": entry_id,
+                                    "type": "entry",
+                                    "checked": checked,
+                                    "label": label,
+                                    "indent": 0,
+                                });
+                                let block_write = Self::stored_page_block(&entry_json)?;
+                                mutated_entry_labels.insert(entry_id.clone());
+                                next_ids.push(entry_id);
+                                appends.push(block_write);
+                            }
+                            let removals: Vec<String> =
+                                existing.iter().skip(keep).cloned().collect();
+                            *existing = next_ids;
+                            planned.push(Planned::ReplaceChecklist {
+                                parent: block.clone(),
+                                updates,
+                                appends,
+                                removals,
                             });
                             continue;
                         }
@@ -5237,7 +5379,7 @@ impl CrdtDocument {
                         planned.push(Planned::Field(field_key(block, &field), value));
                     }
                     (None, None) => {
-                        if write.append_entry {
+                        if write.append_entry || write.replace_checklist {
                             return Err(refused(
                                 "a checklist entry write needs a checklist block".into(),
                             ));
@@ -5277,9 +5419,12 @@ impl CrdtDocument {
         // A label written through the bridge is written as `apply_update`
         // applies an update: an error or a panic discards the whole run's
         // write. With none, the run writes in a plain transaction.
-        let guarded = planned
-            .iter()
-            .any(|planned| matches!(planned, Planned::Label(..) | Planned::AppendEntry { .. }));
+        let guarded = planned.iter().any(|planned| {
+            matches!(
+                planned,
+                Planned::Label(..) | Planned::AppendEntry { .. } | Planned::ReplaceChecklist { .. }
+            )
+        });
         let write = |txn: &mut yrs::TransactionMut<'_>| {
             let mut changed = Vec::new();
             for (index, planned) in planned.into_iter().enumerate() {
@@ -5302,6 +5447,46 @@ impl CrdtDocument {
                         self.write_parent(txn, &id, Some(&parent));
                         self.write_block(txn, block, None)?;
                         true
+                    }
+                    Planned::ReplaceChecklist {
+                        parent,
+                        updates,
+                        appends,
+                        removals,
+                    } => {
+                        let mut any = false;
+                        for update in updates {
+                            if self.fields.try_update(
+                                txn,
+                                field_key(&update.id, "checked"),
+                                Any::Bool(update.checked),
+                            ) {
+                                any = true;
+                            }
+                            if let Some(text) = update.label {
+                                if labels_in_root() {
+                                    write_label_plain(txn, &update.id, &text)?;
+                                    self.fields.remove(txn, &field_key(&update.id, LABEL_FIELD));
+                                    any = true;
+                                } else if self.fields.try_update(
+                                    txn,
+                                    field_key(&update.id, LABEL_FIELD),
+                                    Any::String(plain_to_rich_text(&text).into()),
+                                ) {
+                                    any = true;
+                                }
+                            }
+                        }
+                        for block in appends {
+                            let id = block.id.clone();
+                            self.write_parent(txn, &id, Some(&parent));
+                            self.write_block(txn, block, None)?;
+                            any = true;
+                        }
+                        if !removals.is_empty() && self.remove_in(txn, &removals) > 0 {
+                            any = true;
+                        }
+                        any
                     }
                     Planned::Unchanged => false,
                 };
@@ -11233,25 +11418,20 @@ mod tests {
         })
     }
 
-    // FR-AUTO-063: an automation stored before the rule, which watches what
-    // it writes, still runs once per change, its own write runs nothing
-    // (FR-AUTO-013), and it can be turned off.
+    // FR-AUTO-063, FR-AUTO-248 (DR-0079): a single-rule automation that
+    // modifies and writes back to a value it watches is accepted, runs once
+    // per user edit, its own write runs nothing (FR-AUTO-013), and it can be
+    // turned off.
     #[test]
     fn a_stored_automation_that_watches_what_it_writes_still_runs() {
         let mut document = CrdtDocument::new();
-        let looping = json!({
+        let in_place = json!({
             "name": "Count",
             "context": { "n": { "kind": "property", "name": "N", "type": "integer" } },
             "when": [{ "kind": "changed", "handle": "n" }],
             "then": [{ "kind": "set", "handle": "n", "value": "n + 1" }]
         });
-        assert!(document.set_automation("a1", &looping).is_err());
-        {
-            let mut txn = document.doc.transact_mut();
-            document
-                .automations
-                .try_update(&mut txn, "a1", json_to_any(&looping).unwrap());
-        }
+        document.set_automation("a1", &in_place).unwrap();
         document
             .set_property("N", &json!({ "type": "integer", "value": 1 }))
             .unwrap();
@@ -11263,14 +11443,15 @@ mod tests {
             Some(json!({ "type": "integer", "value": 2 }))
         );
         assert!(document.run_triggered_automations(NOW).is_empty());
-        let mut off = looping;
+        let mut off = in_place;
         off["enabled"] = json!(false);
         document.set_automation("a1", &off).unwrap();
     }
 
-    // FR-AUTO-063, FR-AUTO-064: the document refuses an automation that
-    // watches what it writes or what another enabled one writes; a disabled
-    // one is kept, and enabling it is refused while the other is on.
+    // FR-AUTO-064, FR-AUTO-248: the document refuses an automation that
+    // watches what another enabled one writes (and a disabled one is kept,
+    // enabling refused while the other is on), while single-rule in-place
+    // modification on an independent property is accepted.
     #[test]
     fn an_automation_that_would_run_another_is_refused() {
         let mut document = CrdtDocument::new();
@@ -11300,13 +11481,14 @@ mod tests {
         document.set_automation("a2", &off).unwrap();
         assert!(document.set_automation("a2", &flag_status()).is_err());
 
-        let mut itself = flag_status();
-        itself["then"] = json!([{ "kind": "set", "handle": "status", "value": "\"x\"" }]);
-        let refused = document.set_automation("a3", &itself).unwrap_err();
-        assert!(
-            refused.to_string().contains("it would run itself"),
-            "{refused}"
-        );
+        // Single-rule in-place update on an unrelated property is allowed (FR-AUTO-248).
+        let self_trim = json!({
+            "name": "Trim note",
+            "context": { "note": { "kind": "property", "name": "Note", "type": "string" } },
+            "when": [{ "kind": "changed", "handle": "note" }],
+            "then": [{ "kind": "set", "handle": "note", "value": "note.trim()" }]
+        });
+        document.set_automation("a3", &self_trim).unwrap();
     }
 
     fn property(document: &CrdtDocument, name: &str) -> Option<Value> {
@@ -12255,6 +12437,7 @@ mod tests {
                 property: property.into(),
                 value,
                 append_entry: false,
+                replace_checklist: false,
             };
         let note = write(
             None,
@@ -12843,6 +13026,7 @@ mod tests {
             property: "label".into(),
             value: Some(json!(text)),
             append_entry: false,
+            replace_checklist: false,
         };
         // The text it shows: nothing written, its formatting kept.
         assert_eq!(
@@ -14130,6 +14314,7 @@ mod tests {
             property: "label".into(),
             value: Some(json!(text)),
             append_entry: false,
+            replace_checklist: false,
         };
         assert_eq!(
             device
@@ -14222,6 +14407,7 @@ mod tests {
                 property: "Note".into(),
                 value: Some(json!("x")),
                 append_entry: false,
+                replace_checklist: false,
             },
             planrs_automation::Write {
                 document: None,
@@ -14229,6 +14415,7 @@ mod tests {
                 property: "label".into(),
                 value: Some(json!("Two")),
                 append_entry: false,
+                replace_checklist: false,
             },
         ];
         PANIC_WHILE_WRITING_LABEL.with(|panic| panic.set(true));
@@ -14382,6 +14569,7 @@ mod tests {
             property: "label".into(),
             value: Some(json!("Uno")),
             append_entry: false,
+            replace_checklist: false,
         };
         assert_eq!(
             device.write_automation_properties(&[write], 0).unwrap(),
@@ -14710,6 +14898,7 @@ mod tests {
             property: "label".into(),
             value: Some(json!("Uno")),
             append_entry: false,
+            replace_checklist: false,
         };
         assert_eq!(
             device.write_automation_properties(&[write], 0).unwrap(),
@@ -15550,6 +15739,7 @@ mod tests {
             property: OTHER_COL.to_owned(),
             value: Some(json!({ "type": "string", "value": "x" })),
             append_entry: false,
+            replace_checklist: false,
         };
         assert!(
             doc.write_automation_properties(&[bad_col], NOW).is_err(),
@@ -15577,6 +15767,7 @@ mod tests {
             property: "checked".to_owned(),
             value: None,
             append_entry: false,
+            replace_checklist: false,
         };
         assert!(
             doc.write_automation_properties(&[clear_entry], NOW)
@@ -15680,6 +15871,7 @@ mod tests {
             property: COL_UNNAMED.to_owned(),
             value: Some(json!({ "type": "string", "value": "x" })),
             append_entry: false,
+            replace_checklist: false,
         };
         let label = written_label(&parsed, &members, &unnamed_write);
         assert_eq!(label, "Table › Row 1 › Column");
@@ -16180,22 +16372,185 @@ mod tests {
         assert_eq!(inside[2]["label"], "Already done");
         assert_eq!(inside[2]["checked"], true);
 
-        // Self-watching `#Checklist.added` and appending to `#Checklist` is refused as a cycle.
-        let cycle = json!({
-            "name": "Checklist self-loop",
+        // FR-AUTO-248 (DR-0079): cross-rule watch/write cycle between two rules
+        // in the same automation is refused, while a single rule modifying and
+        // saving back to its own checklist (`#Checklist = #Checklist.map(...)`)
+        // runs once without re-triggering, preserves existing entry IDs/indent,
+        // and also handles growing, shrinking, and clearing entries cleanly.
+        let cross_cycle = json!({
+            "name": "Cross-rule checklist cycle",
+            "rules": [
+                {
+                    "on": format!("<expression v=\"1\"><value doc=\"{PAGE}\" block=\"{LIST}\"/>.added</expression>"),
+                    "if": [],
+                    "then": [{
+                        "kind": "set",
+                        "target": { "value": { "doc": PAGE, "property": status_id } },
+                        "value": "<expression v=\"1\">&quot;Added&quot;</expression>"
+                    }]
+                },
+                {
+                    "on": format!("<expression v=\"1\"><value doc=\"{PAGE}\" property=\"{status_id}\"/>.changed</expression>"),
+                    "if": [],
+                    "then": [{
+                        "kind": "append",
+                        "target": { "value": { "doc": PAGE, "block": LIST } },
+                        "value": "<expression v=\"1\">#{ label: &quot;Loop&quot;, checked: false }</expression>"
+                    }]
+                }
+            ]
+        });
+        assert!(
+            doc.set_automation("loop-task", &cross_cycle).is_err(),
+            "expected cross-rule checklist cycle to be refused"
+        );
+    }
+
+    // FR-AUTO-248 (DR-0079): modify all entries in a checklist and check them
+    // all by writing the mapped list back to the same checklist block — both
+    // when triggered by that checklist itself (runs once, no loop under
+    // FR-AUTO-013) and when growing/shrinking/clearing the entry list.
+    #[test]
+    fn automation_replaces_page_checklist_in_place_and_without_looping() {
+        const PAGE: &str = "0190a000-0000-7000-8000-00000000a248";
+        const LIST: &str = "0190a000-0000-7000-8000-000000000248";
+        const E1: &str = "e-one";
+        const E2: &str = "e-two";
+        const E3: &str = "e-three";
+
+        let mut doc = CrdtDocument::new();
+        doc.set_page_id(PAGE);
+        doc.declare_page(PAGE).unwrap();
+        doc.enable_update_recording();
+        doc.add_blocks(&[
+            NewBlock {
+                block: json!({ "id": LIST, "type": "checklist", "title": "Tasks" }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({ "id": E1, "type": "entry", "checked": false, "label": "First", "indent": 0 }),
+                parent: Some(LIST.into()),
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({ "id": E2, "type": "entry", "checked": false, "label": "Second", "indent": 1 }),
+                parent: Some(LIST.into()),
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: json!({ "id": E3, "type": "entry", "checked": false, "label": "Third", "indent": 0 }),
+                parent: Some(LIST.into()),
+                before: None,
+                label: None,
+            },
+        ])
+        .unwrap();
+
+        let check_all = json!({
+            "name": "Check all checklist entries",
             "rules": [{
-                "on": format!("<expression v=\"1\"><value doc=\"{PAGE}\" block=\"{LIST}\"/>.added</expression>"),
+                "on": format!("<expression v=\"1\"><value doc=\"{PAGE}\" block=\"{LIST}\"/>.changed</expression>"),
                 "if": [],
                 "then": [{
-                    "kind": "append",
+                    "kind": "set",
                     "target": { "value": { "doc": PAGE, "block": LIST } },
-                    "value": "<expression v=\"1\">#{ label: &quot;Loop&quot;, checked: false }</expression>"
+                    "value": format!("<expression v=\"1\"><value doc=\"{PAGE}\" block=\"{LIST}\"/>.map(|entry| (entry + #{{ checked: true }}))</expression>")
                 }]
             }]
         });
+        doc.set_automation("check-all", &check_all).unwrap();
+        let _ = doc.take_local_changes();
+
+        // User ticks the first entry -> automation runs ONCE and checks every entry
+        // in place (preserving IDs, labels, and indent) with zero re-triggering.
+        doc.set_block_fields(E1, &json!({ "checked": true }))
+            .unwrap();
+        let runs = doc.run_triggered_automations(NOW + 1000);
+        assert_eq!(runs.len(), 1, "{runs:?}");
         assert!(
-            doc.set_automation("loop-task", &cycle).is_err(),
-            "expected checklist self-append conflict to be refused"
+            matches!(runs[0].result, AutomationResult::Rules { .. }),
+            "{runs:?}"
         );
+        assert!(
+            doc.run_triggered_automations(NOW + 2000).is_empty(),
+            "in-place checklist write must never re-trigger itself (FR-AUTO-013)"
+        );
+
+        let inside = doc.blocks_inside(LIST).unwrap();
+        assert_eq!(inside.len(), 3, "{inside:?}");
+        assert_eq!(inside[0]["id"], E1);
+        assert_eq!(inside[0]["checked"], true);
+        assert_eq!(inside[0]["label"], "First");
+        assert_eq!(inside[1]["id"], E2);
+        assert_eq!(inside[1]["checked"], true);
+        assert_eq!(inside[1]["label"], "Second");
+        assert_eq!(inside[1]["indent"], 1);
+        assert_eq!(inside[2]["id"], E3);
+        assert_eq!(inside[2]["checked"], true);
+        assert_eq!(inside[2]["label"], "Third");
+
+        // Shrinking removes surplus entries while preserving kept IDs; growing
+        // appends new entries; clearing (`[]`) empties the checklist.
+        let shrink = planrs_automation::Write {
+            document: None,
+            block: Some(LIST.into()),
+            property: String::new(),
+            value: Some(json!([
+                { "label": "First updated", "checked": false }
+            ])),
+            append_entry: false,
+            replace_checklist: true,
+        };
+        assert_eq!(
+            doc.write_automation_properties(&[shrink], NOW + 3000)
+                .unwrap(),
+            vec![0]
+        );
+        let after_shrink = doc.blocks_inside(LIST).unwrap();
+        assert_eq!(after_shrink.len(), 1, "{after_shrink:?}");
+        assert_eq!(after_shrink[0]["id"], E1);
+        assert_eq!(after_shrink[0]["label"], "First updated");
+        assert_eq!(after_shrink[0]["checked"], false);
+
+        let grow = planrs_automation::Write {
+            document: None,
+            block: Some(LIST.into()),
+            property: String::new(),
+            value: Some(json!([
+                { "label": "First updated", "checked": false },
+                { "label": "Added item", "checked": true }
+            ])),
+            append_entry: false,
+            replace_checklist: true,
+        };
+        assert_eq!(
+            doc.write_automation_properties(&[grow], NOW + 4000)
+                .unwrap(),
+            vec![0]
+        );
+        let after_grow = doc.blocks_inside(LIST).unwrap();
+        assert_eq!(after_grow.len(), 2, "{after_grow:?}");
+        assert_eq!(after_grow[0]["id"], E1);
+        assert_eq!(after_grow[1]["label"], "Added item");
+        assert_eq!(after_grow[1]["checked"], true);
+
+        let clear = planrs_automation::Write {
+            document: None,
+            block: Some(LIST.into()),
+            property: String::new(),
+            value: Some(json!([])),
+            append_entry: false,
+            replace_checklist: true,
+        };
+        assert_eq!(
+            doc.write_automation_properties(&[clear], NOW + 5000)
+                .unwrap(),
+            vec![0]
+        );
+        assert!(doc.blocks_inside(LIST).unwrap().is_empty());
     }
 }

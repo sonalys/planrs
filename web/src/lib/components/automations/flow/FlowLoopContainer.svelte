@@ -30,6 +30,7 @@
     selected: boolean
     focused: boolean
     canEdit: boolean
+    touchDeleteOpen?: boolean
     errorCount?: number
     errorRelated?: boolean
     errorFocused?: boolean
@@ -38,6 +39,7 @@
     onselect: (id: string) => void
     onfocus?: (id: string) => void
     ondelete?: (id: string) => void
+    ontouchdeleteopen?: (id: string) => void
     onaddinner?: (id: string, anchor: HTMLElement) => void
     onpointerdragstart?: (id: string, event: PointerEvent) => void
     onportpointerdown?: (nodeId: string, port: NodePort, event: PointerEvent) => void
@@ -62,6 +64,7 @@
     selected,
     focused,
     canEdit,
+    touchDeleteOpen = false,
     errorCount = 0,
     errorRelated = false,
     errorFocused = false,
@@ -70,6 +73,7 @@
     onselect,
     onfocus,
     ondelete,
+    ontouchdeleteopen,
     onaddinner,
     onpointerdragstart,
     onportpointerdown,
@@ -90,6 +94,58 @@
     const dir = port.side === 'in' ? 'Input port' : 'Output port'
     const typeText = port.valueType ? ` (${typeLabel(port.valueType)})` : ''
     return `${title} ${dir}: ${port.label}${typeText}`
+  }
+
+  const TOUCH_HOLD_MS = 450
+  let touchHoldTimer: ReturnType<typeof setTimeout> | null = null
+  let touchHoldStart: { pointerId: number; x: number; y: number } | null = null
+  let suppressNextClick = false
+
+  function cancelTouchHold(): void {
+    if (touchHoldTimer !== null) {
+      clearTimeout(touchHoldTimer)
+      touchHoldTimer = null
+    }
+    touchHoldStart = null
+  }
+
+  $effect(() => () => cancelTouchHold())
+
+  function handleContainerPointerDown(event: PointerEvent): void {
+    if (!canEdit || !ondelete) return
+    if (event.pointerType !== 'touch' && event.pointerType !== 'pen') return
+    const target = event.target as HTMLElement | null
+    if (target?.closest('.flow-port, button, input, .flow-node-floating-actions')) return
+    cancelTouchHold()
+    touchHoldStart = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+    }
+    touchHoldTimer = setTimeout(() => {
+      touchHoldTimer = null
+      touchHoldStart = null
+      suppressNextClick = true
+      ontouchdeleteopen?.(id)
+    }, TOUCH_HOLD_MS)
+  }
+
+  function handleContainerPointerMove(event: PointerEvent): void {
+    if (!touchHoldStart || event.pointerId !== touchHoldStart.pointerId) return
+    if (
+      Math.hypot(
+        event.clientX - touchHoldStart.x,
+        event.clientY - touchHoldStart.y,
+      ) > 8
+    ) {
+      cancelTouchHold()
+    }
+  }
+
+  function handleContainerPointerEnd(event: PointerEvent): void {
+    if (touchHoldStart && event.pointerId === touchHoldStart.pointerId) {
+      cancelTouchHold()
+    }
   }
 
   function handleKeyDown(event: KeyboardEvent): void {
@@ -118,6 +174,7 @@
 <div
   class="flow-loop-container"
   class:selected
+  class:touch-delete-open={touchDeleteOpen}
   class:has-error={errorCount > 0 || errorRelated}
   class:error-focused={errorFocused}
   class:remote-selected={remoteSelectors.length > 0}
@@ -132,8 +189,21 @@
   style:width={`${width}px`}
   style:height={`${height}px`}
   style:--flow-port-y={`${portY}px`}
+  onpointerdown={handleContainerPointerDown}
+  onpointermove={handleContainerPointerMove}
+  onpointerup={handleContainerPointerEnd}
+  onpointercancel={handleContainerPointerEnd}
+  oncontextmenu={(event) => {
+    if (suppressNextClick || touchDeleteOpen) {
+      event.preventDefault()
+    }
+  }}
   onclick={(event) => {
     event.stopPropagation()
+    if (suppressNextClick) {
+      suppressNextClick = false
+      return
+    }
     onselect(id)
   }}
   onfocus={() => onfocus?.(id)}
@@ -164,6 +234,24 @@
           <span>{selector.name}</span>
         </span>
       {/each}
+    </div>
+  {/if}
+
+  {#if canEdit && ondelete}
+    <div class="flow-node-floating-actions">
+      <button
+        type="button"
+        class="flow-node-floating-delete"
+        aria-label={`Remove ${title}`}
+        title={`Remove ${title}`}
+        onpointerdown={(event) => event.stopPropagation()}
+        onclick={(event) => {
+          event.stopPropagation()
+          ondelete(id)
+        }}
+      >
+        <Icon name="trash" size={13} />
+      </button>
     </div>
   {/if}
 
@@ -254,20 +342,6 @@
         >
           <Icon name="plus" size={12} />
           <span>Add inner step</span>
-        </button>
-      {/if}
-      {#if canEdit && ondelete}
-        <button
-          type="button"
-          class="flow-node-action-btn danger"
-          aria-label={`Remove ${title}`}
-          title={`Remove ${title}`}
-          onclick={(event) => {
-            event.stopPropagation()
-            ondelete(id)
-          }}
-        >
-          <Icon name="trash" size={13} />
         </button>
       {/if}
     </div>

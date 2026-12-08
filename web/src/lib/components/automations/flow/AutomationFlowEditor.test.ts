@@ -367,7 +367,9 @@ describe('AutomationFlowEditor', () => {
     await fireEvent.click(
       screen.getAllByRole('button', { name: 'Convert to Triggered Flow' })[0],
     )
-    expect(screen.getByText('Flow')).toBeInTheDocument()
+    // FR-AUTO-244: rules mode omits the redundant `Flow` chip next to `Enabled`
+    expect(screen.queryByText('Flow')).toBeNull()
+    expect(screen.queryByText('Formula')).toBeNull()
   })
 
   // FR-AUTO-033, FR-AUTO-234

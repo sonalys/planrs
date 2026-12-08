@@ -93,6 +93,10 @@ export type ValueRef =
       kind: 'transform_output'
       /** Upstream TransformNode ID (compiled inline into `<expression v="1">`). */
       nodeId: string
+      /** Optional field projected from a record or list-of-records transform output (`field_out:<field>`). */
+      field?: string
+      /** Optional table column UUID projected from a row or table transform output (`col_out:<colId>`). */
+      column?: string
     }
   | {
       kind: 'clock'
@@ -350,7 +354,7 @@ export type TransformConfig =
       kind: 'object_transform'
       source: ValueRef | null
       itemName: string
-      mode: 'object' | 'merge' | 'extract'
+      mode: 'object' | 'merge' | 'list' | 'extract'
       fields: ObjectTransformField[]
       extractField?: string
       extractColumn?: string
@@ -408,6 +412,8 @@ export interface NodePort {
   valueType?: DslType | null
   /** Exact vertical center offset (px) from the top of the node card. */
   offsetY: number
+  /** When true, the port label can be edited inline directly on the canvas card (e.g. Compose field keys). */
+  editable?: boolean
 }
 
 export type FlowNodeCategory =
@@ -430,6 +436,7 @@ export type AddableNodeKind =
   | 'column_aggregate'
   | 'list_item'
   | 'object_transform'
+  | 'compose'
   | 'math'
   | 'date_calc'
   | 'string_op'
@@ -624,7 +631,7 @@ export interface InsertableStep {
     gateOp?: LogicGateOp
     aggregateOp?: AggregateOp
     listItemMode?: 'first' | 'last' | 'index'
-    objectTransformMode?: 'object' | 'merge' | 'extract'
+    objectTransformMode?: 'object' | 'merge' | 'list' | 'extract'
     column?: string
     field?: string
     mathOp?: MathOp
@@ -691,42 +698,42 @@ export interface CompiledRuleNodeMap {
 const ALL_OPERATORS: Record<ConditionOperator, OperatorSpec> = {
   eq: {
     id: 'eq',
-    label: 'is',
+    label: 'equals',
     symbol: '==',
     takesRight: true,
     rightKind: 'same',
   },
   neq: {
     id: 'neq',
-    label: 'is not',
+    label: 'does not equal',
     symbol: '!=',
     takesRight: true,
     rightKind: 'same',
   },
   gt: {
     id: 'gt',
-    label: 'is greater than',
+    label: 'greater than',
     symbol: '>',
     takesRight: true,
     rightKind: 'same',
   },
   gte: {
     id: 'gte',
-    label: 'is at least',
+    label: 'greater or equal',
     symbol: '>=',
     takesRight: true,
     rightKind: 'same',
   },
   lt: {
     id: 'lt',
-    label: 'is less than',
+    label: 'less than',
     symbol: '<',
     takesRight: true,
     rightKind: 'same',
   },
   lte: {
     id: 'lte',
-    label: 'is at most',
+    label: 'less or equal',
     symbol: '<=',
     takesRight: true,
     rightKind: 'same',
@@ -766,19 +773,19 @@ const ALL_OPERATORS: Record<ConditionOperator, OperatorSpec> = {
   },
   is_true: {
     id: 'is_true',
-    label: 'is true',
+    label: 'equals true',
     symbol: '== true',
     takesRight: false,
   },
   is_false: {
     id: 'is_false',
-    label: 'is false',
+    label: 'equals false',
     symbol: '== false',
     takesRight: false,
   },
   list_contains: {
     id: 'list_contains',
-    label: 'contains item',
+    label: 'contains',
     symbol: 'contains',
     takesRight: true,
     rightKind: 'item',
@@ -791,45 +798,51 @@ const ALL_OPERATORS: Record<ConditionOperator, OperatorSpec> = {
   },
   list_all: {
     id: 'list_all',
-    label: 'every item matches',
+    label: 'all items match',
     symbol: 'all',
     takesRight: false,
   },
 }
 
 const DATE_OPERATORS: readonly OperatorSpec[] = [
-  { id: 'eq', label: 'is', symbol: '==', takesRight: true, rightKind: 'same' },
+  {
+    id: 'eq',
+    label: 'equals',
+    symbol: '==',
+    takesRight: true,
+    rightKind: 'same',
+  },
   {
     id: 'neq',
-    label: 'is not',
+    label: 'does not equal',
     symbol: '!=',
     takesRight: true,
     rightKind: 'same',
   },
   {
     id: 'gt',
-    label: 'is after',
+    label: 'after',
     symbol: '>',
     takesRight: true,
     rightKind: 'same',
   },
   {
     id: 'gte',
-    label: 'is on or after',
+    label: 'on or after',
     symbol: '>=',
     takesRight: true,
     rightKind: 'same',
   },
   {
     id: 'lt',
-    label: 'is before',
+    label: 'before',
     symbol: '<',
     takesRight: true,
     rightKind: 'same',
   },
   {
     id: 'lte',
-    label: 'is on or before',
+    label: 'on or before',
     symbol: '<=',
     takesRight: true,
     rightKind: 'same',
@@ -1397,6 +1410,8 @@ export function isTypeCompatible(
   }
   // Whole numbers widen cleanly to float numbers in the DSL.
   if (source.type === 'integer' && expected.type === 'float') return true
+  // Structured records fit dictionary properties/slots (matches Rust `check.rs:fits`).
+  if (source.type === 'record' && expected.type === 'dict') return true
   // Text-backed types interoperate with string slots (`Class::Text`).
   if (
     expected.type === 'string' &&
@@ -1567,12 +1582,13 @@ export function valueRefToRuleTarget(
     const handle = hit.variable?.handle
     if (kind === 'set') {
       if (handle) {
-        if (handle.kind !== 'property') return null
-        return { ...ref.attrs }
+        if (handle.kind === 'property' || isChecklistHandle(handle)) {
+          return { ...ref.attrs }
+        }
+        return null
       }
       if (
         hit.exprValue.type === 'table' ||
-        hit.exprValue.type === 'checklist' ||
         hit.exprValue.type === 'row' ||
         hit.exprValue.type === 'entry'
       ) {
@@ -1730,7 +1746,13 @@ export function valueRefCanonicalKey(ref: ValueRef): string {
     case 'call_result':
       return `call:${ref.alias.trim()}${ref.field ? `.${ref.field}` : ''}`
     case 'transform_output':
-      return `tx:${ref.nodeId}`
+      return [
+        `tx:${ref.nodeId}`,
+        ref.column ? `col=${ref.column}` : '',
+        ref.field ? `fld=${ref.field}` : '',
+      ]
+        .filter(Boolean)
+        .join('|')
   }
 }
 
@@ -1920,6 +1942,20 @@ export function edgeSourceValueRef(
     return fromNode.value ? null : fromNode.ref
   }
   if (fromNode.kind === 'transform') {
+    if (edge.fromPortId.startsWith('field_out:')) {
+      return {
+        kind: 'transform_output',
+        nodeId: fromNode.id,
+        field: edge.fromPortId.slice('field_out:'.length),
+      }
+    }
+    if (edge.fromPortId.startsWith('col_out:')) {
+      return {
+        kind: 'transform_output',
+        nodeId: fromNode.id,
+        column: edge.fromPortId.slice('col_out:'.length),
+      }
+    }
     return { kind: 'transform_output', nodeId: fromNode.id }
   }
   if (
@@ -2077,7 +2113,36 @@ export function resolveValueRefType(
       if (tx?.kind !== 'transform') return { type: 'any' }
       const nextVisited = new Set(visited)
       nextVisited.add(ref.nodeId)
-      return resolveTransformOutputType(tx, graph, values, catalog, nextVisited)
+      let base: DslType
+      if (
+        (ref.column || ref.field) &&
+        tx.config.kind === 'object_transform' &&
+        tx.config.mode === 'extract'
+      ) {
+        const srcSlot = effectiveObjectSourceSlot(graph, tx)
+        base =
+          srcSlot.kind !== 'empty'
+            ? resolveSlotValueType(srcSlot, graph, values, catalog, nextVisited)
+            : { type: 'any' }
+      } else {
+        base = resolveTransformOutputType(
+          tx,
+          graph,
+          values,
+          catalog,
+          nextVisited,
+        )
+      }
+      if (ref.column || ref.field) {
+        const inner = fieldTypeOnListOrRecord(
+          base,
+          values,
+          ref.column,
+          ref.field,
+        )
+        return base.type === 'list' ? { type: 'list', item: inner } : inner
+      }
+      return base
     }
   }
 }
@@ -2264,7 +2329,66 @@ function computeTransformOutputType(
             ),
           )
         }
-        return wrap({ type: 'any' })
+        return hasSource ? sourceType : { type: 'any' }
+      }
+
+      if (config.mode === 'list') {
+        const itemTypes: DslType[] = []
+        for (const row of config.fields) {
+          const wiredEdge = nodeId
+            ? incomingDataEdge(graph, nodeId, `field:${row.id}`)
+            : undefined
+          if (wiredEdge) {
+            const slot = edgeSourceSlot(graph, wiredEdge)
+            itemTypes.push(
+              slot
+                ? resolveSlotValueType(slot, graph, values, catalog, visited)
+                : { type: 'any' },
+            )
+          } else if (row.fromColumn) {
+            itemTypes.push(
+              fieldTypeOnListOrRecord(
+                sourceType,
+                values,
+                row.fromColumn,
+                undefined,
+              ),
+            )
+          } else if (row.fromField === '$self') {
+            itemTypes.push(elementType)
+          } else if (row.fromField) {
+            itemTypes.push(
+              fieldTypeOnListOrRecord(
+                sourceType,
+                values,
+                undefined,
+                row.fromField,
+              ),
+            )
+          } else if (row.value.kind !== 'empty') {
+            itemTypes.push(
+              resolveSlotValueType(row.value, graph, values, catalog, visited),
+            )
+          }
+        }
+        let commonItem: DslType = { type: 'any' }
+        if (itemTypes.length > 0) {
+          commonItem = itemTypes[0]
+          for (let i = 1; i < itemTypes.length; i += 1) {
+            const next = itemTypes[i]
+            if (commonItem.type === next.type) continue
+            if (
+              (commonItem.type === 'integer' && next.type === 'float') ||
+              (commonItem.type === 'float' && next.type === 'integer')
+            ) {
+              commonItem = { type: 'float' }
+            } else {
+              commonItem = { type: 'any' }
+              break
+            }
+          }
+        }
+        return wrap({ type: 'list', item: commonItem })
       }
 
       const fields: Record<string, DslType> =
@@ -2442,8 +2566,28 @@ export function resolvePortOutputType(
           )
         : null
   }
-  if (node.kind === 'transform' && portId === 'out') {
-    return resolveTransformOutputType(node, graph, values, catalog)
+  if (node.kind === 'transform') {
+    if (portId === 'out') {
+      return resolveTransformOutputType(node, graph, values, catalog)
+    }
+    if (portId.startsWith('field_out:')) {
+      const field = portId.slice('field_out:'.length)
+      return resolveValueRefType(
+        { kind: 'transform_output', nodeId: node.id, field },
+        graph,
+        values ?? { variables: [], values: [], columns: [] },
+        catalog,
+      )
+    }
+    if (portId.startsWith('col_out:')) {
+      const column = portId.slice('col_out:'.length)
+      return resolveValueRefType(
+        { kind: 'transform_output', nodeId: node.id, column },
+        graph,
+        values ?? { variables: [], values: [], columns: [] },
+        catalog,
+      )
+    }
   }
   if (
     node.kind === 'call' &&
@@ -2844,7 +2988,13 @@ export function listBlockFromRef(
   if (ref.kind === 'transform_output' && !visited.has(ref.nodeId)) {
     visited.add(ref.nodeId)
     const tx = graph.nodes[ref.nodeId]
-    if (tx?.kind === 'transform' && tx.config.kind === 'filter_rows') {
+    if (
+      tx?.kind === 'transform' &&
+      (tx.config.kind === 'filter_rows' ||
+        tx.config.kind === 'list_item' ||
+        (tx.config.kind === 'object_transform' &&
+          (tx.config.mode === 'extract' || tx.config.mode === 'merge')))
+    ) {
       return listBlockFromRef(
         effectiveTransformSource(graph, tx),
         graph,
@@ -2853,6 +3003,119 @@ export function listBlockFromRef(
     }
   }
   return null
+}
+
+/**
+ * Per-field/column right-hand output ports exposed on structured Transform blocks
+ * (`Unpack` / `extract`, `merge`, `list_item`, `filter_rows`, and record-returning
+ * `plugin_query`) (`FR-AUTO-246`).
+ */
+export interface TransformFieldOutput {
+  portId: string
+  label: string
+  valueType: DslType
+}
+
+export function transformFieldOutputs(
+  node: TransformNode,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): TransformFieldOutput[] {
+  const cfg = node.config
+  const eligible =
+    cfg.kind === 'filter_rows' ||
+    cfg.kind === 'list_item' ||
+    (cfg.kind === 'plugin_query' && !cfg.field) ||
+    (cfg.kind === 'object_transform' &&
+      (cfg.mode === 'extract' || cfg.mode === 'merge'))
+  if (!eligible) return []
+
+  const safeValues: ExpressionValues = values ?? {
+    variables: [],
+    values: [],
+    columns: [],
+  }
+
+  let containerType: DslType
+  let tableBlockId: string | null = null
+
+  if (cfg.kind === 'object_transform' && cfg.mode === 'extract') {
+    const srcSlot = effectiveObjectSourceSlot(graph, node)
+    if (srcSlot.kind === 'empty') return []
+    containerType = resolveSlotValueType(srcSlot, graph, safeValues, catalog)
+    if (srcSlot.kind === 'ref') {
+      tableBlockId = listBlockFromRef(srcSlot.ref, graph)
+    }
+  } else {
+    containerType = resolveTransformOutputType(node, graph, safeValues, catalog)
+    const srcRef = effectiveTransformSource(graph, node)
+    if (srcRef) tableBlockId = listBlockFromRef(srcRef, graph)
+  }
+
+  const isList = containerType.type === 'list'
+  const recordType =
+    containerType.type === 'list' ? containerType.item : containerType
+  const wrap = (inner: DslType): DslType =>
+    isList ? { type: 'list', item: inner } : inner
+
+  const out: TransformFieldOutput[] = []
+  const seen = new Set<string>()
+  const MAX_FIELD_PORTS = 16
+
+  if (tableBlockId && safeValues.columns.length > 0) {
+    const cols = safeValues.columns.filter((c) => c.table === tableBlockId)
+    for (const col of cols) {
+      if (out.length >= MAX_FIELD_PORTS) break
+      const portId = `col_out:${col.attrs.id}`
+      if (seen.has(portId)) continue
+      seen.add(portId)
+      const colType = fieldTypeOnListOrRecord(
+        containerType,
+        safeValues,
+        col.attrs.id,
+        undefined,
+      )
+      out.push({
+        portId,
+        label: `#${col.name}`,
+        valueType: wrap(colType),
+      })
+    }
+    if (out.length > 0) return out
+  }
+
+  if (recordType?.type === 'record') {
+    for (const [key, fieldType] of Object.entries(recordType.fields)) {
+      if (out.length >= MAX_FIELD_PORTS) break
+      if (key.startsWith('v_col_')) {
+        const colId = key.slice('v_col_'.length).replaceAll('_', '-')
+        const col = safeValues.columns.find((c) => c.attrs.id === colId)
+        if (col) {
+          const portId = `col_out:${col.attrs.id}`
+          if (!seen.has(portId)) {
+            seen.add(portId)
+            out.push({
+              portId,
+              label: `#${col.name}`,
+              valueType: wrap(fieldType),
+            })
+          }
+          continue
+        }
+      }
+      const portId = `field_out:${key}`
+      if (seen.has(portId)) continue
+      seen.add(portId)
+      out.push({
+        portId,
+        label: key,
+        valueType: wrap(fieldType),
+      })
+    }
+  }
+
+  return out
 }
 
 export function loopBlockId(
@@ -2989,10 +3252,17 @@ export function valueRefLabel(
       if (tx?.kind !== 'transform') return 'Transform'
       const nextVisited = new Set(visited)
       nextVisited.add(ref.nodeId)
-      return (
+      const base =
         tx.label?.trim() ||
         transformDefaultLabel(tx, values, graph, nextVisited)
-      )
+      if (ref.column) {
+        const col =
+          values?.columns.find((c) => c.attrs.id === ref.column)?.name ??
+          'column'
+        return `${base}.#${col}`
+      }
+      if (ref.field) return `${base}.${ref.field}`
+      return base
     }
   }
 }
@@ -3075,10 +3345,22 @@ export function transformDefaultLabel(
         ? resolveSlotValueType(srcSlot, graph, values).type === 'list'
         : Boolean(cfg.sourceIsList)
     if (cfg.mode === 'extract') {
-      const target = cfg.extractColumn
-        ? `#${values?.columns.find((c) => c.attrs.id === cfg.extractColumn)?.name ?? 'column'}`
-        : cfg.extractField || 'field'
-      return isList ? `Map .${target}` : `Pick .${target}`
+      if (cfg.extractColumn || cfg.extractField) {
+        const target = cfg.extractColumn
+          ? `#${values?.columns.find((c) => c.attrs.id === cfg.extractColumn)?.name ?? 'column'}`
+          : cfg.extractField || 'field'
+        return isList ? `Map .${target}` : `Pick .${target}`
+      }
+      return srcSlot.kind !== 'empty'
+        ? `Unpack ${slotShortSummary(srcSlot, values, graph)}`
+        : 'Unpack fields'
+    }
+    if (cfg.mode === 'list') {
+      const count = cfg.fields.length
+      if (count === 0) return 'List [ … ]'
+      return isList
+        ? `Map → [${count} ${count === 1 ? 'item' : 'items'}]`
+        : `List [${count} ${count === 1 ? 'item' : 'items'}]`
     }
     const keys = cfg.fields
       .map((f) => f.key.trim())
