@@ -10,7 +10,8 @@ gesture is a text activation or a scroll.
 
 Implemented by: `awareness.ts`, `selectionReport.ts`, `caretActivation.ts`,
 `textSelectionState.ts`, `textSelection.ts`, `web/src/lib/app/page/presence.ts`,
-`pageDocument.svelte.ts`, and
+`web/src/lib/app/page/pageDocument.svelte.ts`,
+`web/src/lib/app/page/pageCollaboration.svelte.ts`, and
 `web/src/lib/components/editor/RichTextEditor.svelte`. Related specs:
 [`product.spec.md`](../../../../docs/specs/product.spec.md) (`FR-COLLAB`) and
 [`0004-collaboration-transport.md`](../../../../docs/design/0004-collaboration-transport.md),
