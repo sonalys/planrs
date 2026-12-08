@@ -23,7 +23,6 @@
     checklistItemsState,
     cutChecklistSelection,
     removeChecklistItem,
-    saveChecklistLabel,
     toggleChecklist,
   } from '@/lib/app/checklistItems.svelte'
   import { pasteChecklistEntries } from '@/lib/app/checklistPaste'
@@ -129,10 +128,8 @@
     openUser={openUserProfile}
     {loadReferenceTarget}
     onToggle={(item) => void toggleChecklist(item, id)}
-    onSaveLabel={(item, html) => void saveChecklistLabel(item, html, id)}
     onRemove={(item) => void removeChecklistItem(item, id)}
-    onCutSelection={(removed, trimmed) =>
-      cutChecklistSelection(removed, trimmed, id)}
+    onCutSelection={(removed) => cutChecklistSelection(removed, id)}
     onEnterItem={(item) => addChecklistItemAfter(item, id)}
     onDraftEnter={(html) => handleChecklistDraftEnter(id, html)}
     onDraftLabel={setChecklistDraftLabel}

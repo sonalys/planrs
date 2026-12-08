@@ -216,7 +216,15 @@ jobs:
             $as_root apt-get install -y jq
           fi
 
+      # The rich-text fixtures are append-only against main (DR-0068 (i)):
+      # the check compares with a fetched origin/main, since the checkout
+      # holds no local main, and a missing base fails.
+      - name: Fetch main
+        run: git fetch --no-tags origin main
+
       - name: Check specifications
+        env:
+          FIXTURES_BASE: origin/main
         run: make spec-check
 
       # Ubuntu's sh is dash, the shell most `curl | sh` installs run under.

@@ -1,5 +1,12 @@
 import * as Y from 'yjs'
-import { richTextFromPm, serializeRichText } from '@/lib/api/wasm'
+import {
+  isWasmLoaded,
+  parseRichText,
+  type RichTextNode,
+  richTextPlain,
+  serializeRichText,
+} from '@/lib/api/wasm'
+import { BREAK_NODE, PARAGRAPH_NODE } from '@/lib/editor/storedNames'
 import { richTextRoot } from './pageBody'
 
 /*
@@ -43,6 +50,183 @@ export function labelDocElement(label: Y.XmlElement): Y.XmlElement | null {
     }
   }
   return null
+}
+
+/** Appends a plain-text paragraph (splitting newlines on `br`) to `inner`. */
+function appendPlainParagraph(inner: Y.XmlElement, text: string): void {
+  if (text === '') return
+  const paragraph = new Y.XmlElement(PARAGRAPH_NODE)
+  text.split('\n').forEach((line, index) => {
+    if (index > 0) paragraph.push([new Y.XmlElement(BREAK_NODE)])
+    if (line !== '') {
+      const run = new Y.XmlText()
+      run.insert(0, line)
+      paragraph.push([run])
+    }
+  })
+  inner.push([paragraph])
+}
+
+/** Appends stored rich-text nodes into `parent` inside a Yjs transaction. */
+function appendRichTextNodes(
+  parent: Y.XmlElement,
+  nodes: readonly RichTextNode[],
+): void {
+  for (const node of nodes) {
+    if ('text' in node) {
+      const text = new Y.XmlText()
+      parent.push([text])
+      let at = 0
+      for (const run of node.text) {
+        text.insert(at, run.insert, run.attributes ?? {})
+        at += run.insert.length
+      }
+      continue
+    }
+    const element = new Y.XmlElement(node.element)
+    parent.push([element])
+    for (const [key, value] of Object.entries(node.attrs ?? {})) {
+      element.setAttribute(key, value as string)
+    }
+    appendRichTextNodes(element, node.children ?? [])
+  }
+}
+
+/**
+ * Ensures entry `id` has a `<label id="..."><doc>...</doc></label>` element
+ * in `text:labels` and returns its `<doc>` element.
+ */
+function ensureLabelDocElement(doc: Y.Doc, id: string): Y.XmlElement {
+  const existing = entryLabelElement(doc, id)
+  if (existing) {
+    const inner = labelDocElement(existing)
+    if (inner) return inner
+    const created = new Y.XmlElement(LABEL_DOC_ELEMENT)
+    existing.push([created])
+    return created
+  }
+  const inner = new Y.XmlElement(LABEL_DOC_ELEMENT)
+  const label = new Y.XmlElement(LABEL_ELEMENT)
+  label.setAttribute(LABEL_ID_ATTR, id)
+  label.push([inner])
+  doc.getXmlFragment(LABELS_ROOT).push([label])
+  return inner
+}
+
+/**
+ * FR-CHECK-085 (DR-0068 5d-2): give entry `id` its label, with `text` as
+ * plain text (one `p`, a line break a `br`, nothing for no text), in the
+ * caller's transaction, as the core's add does; an entry the root already
+ * holds a label for keeps it.
+ */
+export function addEntryLabel(doc: Y.Doc, id: string, text: string): void {
+  if (entryLabelElement(doc, id)) return
+  const inner = ensureLabelDocElement(doc, id)
+  appendPlainParagraph(inner, text)
+}
+
+/**
+ * Writes entry `id`'s label in `text:labels` inside the caller's transaction,
+ * replacing any existing label content: parses `<rich-text v="1">...</rich-text>`
+ * via the core when provided (falling back to plain text when literal or before
+ * WASM loads), or writes `plain` directly.
+ */
+export function writeEntryLabelContent(
+  doc: Y.Doc,
+  id: string,
+  content: { richText?: string; plain?: string },
+): void {
+  const existing = entryLabelElement(doc, id)
+  const inner = ensureLabelDocElement(doc, id)
+  if (existing && inner.length > 0) inner.delete(0, inner.length)
+  if (content.richText !== undefined) {
+    if (isWasmLoaded()) {
+      const parsed = parseRichText(content.richText, 'label')
+      if (parsed.kind === 'richText') {
+        appendRichTextNodes(inner, parsed.tree)
+        return
+      }
+      if (parsed.kind === 'literal') {
+        appendPlainParagraph(inner, parsed.text)
+        return
+      }
+      return
+    }
+    if (!content.richText.startsWith('<rich-text')) {
+      appendPlainParagraph(inner, content.richText)
+      return
+    }
+    if (content.plain !== undefined) appendPlainParagraph(inner, content.plain)
+    return
+  }
+  if (content.plain !== undefined) appendPlainParagraph(inner, content.plain)
+}
+
+/**
+ * Reads entry `id`'s label from `text:labels` as `<rich-text v="1">...</rich-text>`
+ * XML via the core serializer, or `undefined` if missing or before WASM loads.
+ */
+export function entryLabelRichText(doc: Y.Doc, id: string): string | undefined {
+  if (!doc.share.has(LABELS_ROOT) || !isWasmLoaded()) return undefined
+  const label = entryLabelElement(doc, id)
+  const inner = label ? labelDocElement(label) : null
+  if (!inner) return undefined
+  const read = serializeRichText(
+    JSON.stringify(inner.toArray().map(storedShape)),
+  )
+  return 'xml' in read ? read.xml : undefined
+}
+
+/** A shared XML node in the stored shape the core reads (DR-0068 (i)). */
+function storedShape(node: unknown): unknown {
+  if (node instanceof Y.XmlText) return { text: node.toDelta() }
+  if (node instanceof Y.XmlElement) {
+    const attrs = node.getAttributes()
+    return {
+      element: node.nodeName,
+      ...(Object.keys(attrs).length > 0 ? { attrs } : {}),
+      children: node.toArray().map(storedShape),
+    }
+  }
+  return null
+}
+
+/** A label's plain text, read by the format's own reader. */
+function labelPlainText(label: Y.XmlElement): string {
+  const inner = labelDocElement(label)
+  if (!inner) return ''
+  const read = richTextPlain(JSON.stringify(inner.toArray().map(storedShape)))
+  return 'text' in read ? read.text : ''
+}
+
+/**
+ * FR-CHECK-079 (DR-0068 5d-2): a reader of the plain text of each entry's
+ * label in `doc`, as the core reads it (`label_plain_text`): the first
+ * label naming the entry in the labels root, read by the format's own
+ * reader; empty when it has none, or before the core is loaded. The labels
+ * root is scanned once, on the first read, and each label is read once, so
+ * reading every entry of a page costs one pass over its labels.
+ */
+export function entryLabelReader(doc: Y.Doc): (id: string) => string {
+  if (!doc.share.has(LABELS_ROOT) || !isWasmLoaded()) return () => ''
+  let labels: Map<string, Y.XmlElement> | null = null
+  const texts = new Map<string, string>()
+  return (id) => {
+    const known = texts.get(id)
+    if (known !== undefined) return known
+    if (!labels) {
+      labels = new Map()
+      for (const child of doc.getXmlFragment(LABELS_ROOT).toArray()) {
+        const named = labelId(child)
+        // FR-CHECK-086: of two labels naming one entry, the first.
+        if (named !== null && !labels.has(named)) labels.set(named, child as Y.XmlElement)
+      }
+    }
+    const label = labels.get(id)
+    const text = label ? labelPlainText(label) : ''
+    texts.set(id, text)
+    return text
+  }
 }
 
 /**
@@ -115,32 +299,6 @@ export function holdLabelsInPageHistory(
     }
     return false
   }
-}
-
-/** The XML text form's start: what tells the core a label's rich text. */
-export const RICH_TEXT_START = '<rich-text v="1"'
-
-function escapeXml(text: string): string {
-  return text
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-}
-
-/**
- * FR-CHECK-081: a label editor's content as the XML text form the core
- * writes over the label (`writeEntryLabel`): its ProseMirror JSON read as
- * the format reads it, which the core makes the format's (`conform`: a node
- * the format does not name is its text); its plain text as one paragraph
- * when the JSON is not read.
- */
-export function entryLabelXml(json: unknown, text: string): string {
-  const read = richTextFromPm(JSON.stringify(json), 'label')
-  if ('tree' in read) {
-    const written = serializeRichText(JSON.stringify(read.tree))
-    if ('xml' in written) return written.xml
-  }
-  return `${RICH_TEXT_START}><p>${escapeXml(text)}</p></rich-text>`
 }
 
 /**

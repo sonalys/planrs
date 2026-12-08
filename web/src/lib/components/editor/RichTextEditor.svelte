@@ -47,6 +47,7 @@
   } from '@tiptap/y-tiptap'
   import { redoDepth, undoDepth } from '@tiptap/pm/history'
   import { pageUndoTimeline } from '@/lib/editor/undoTimeline'
+  import { withoutForbidden } from '@/lib/editor/formatConstraints'
   import { flushSync, untrack } from 'svelte'
   import type { Awareness } from 'y-protocols/awareness'
   import * as Y from 'yjs'
@@ -62,7 +63,6 @@
     repairPageBlocks,
     setPageBlock,
   } from '@/lib/collab/pageBlocks'
-  import { labelsInRoot } from '@/lib/api/wasm'
   import { holdLabelsInPageHistory } from '@/lib/collab/entryLabels.svelte'
   import { mapRoot, richTextRoot } from '@/lib/collab/pageBody'
   import {
@@ -171,15 +171,28 @@
     richTextMisfit,
   } from '@/lib/editor/schemaFit'
   import {
+    BOLD_MARK,
+    BREAK_NODE,
+    BULLET_LIST_NODE,
+    CODE_BLOCK_NODE,
+    CODE_MARK,
+    COLOR_MARK,
+    COLOR_VALUE_ATTR,
     HEADING_NODE,
+    ITALIC_MARK,
+    LINK_MARK,
     MENTION_NODE,
     MENTION_USER_ATTR,
+    ORDERED_LIST_NODE,
     PARAGRAPH_NODE,
+    QUOTE_NODE,
     REF_DOC_ATTR,
     REF_NODE,
     REF_PROPERTY_ATTR,
     REF_SECTION_ATTR,
     SECTION_NODE,
+    STRIKE_MARK,
+    UNDERLINE_MARK,
     WIDGET_NODE,
   } from '@/lib/editor/storedNames'
   import { showError } from '@/lib/app/notices.svelte'
@@ -563,7 +576,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     const decorations: Decoration[] = []
     doc.descendants((node, position) => {
       if (!node.isTextblock) return
-      if (node.lastChild?.type.name !== 'hardBreak') return false
+      if (node.lastChild?.type.name !== BREAK_NODE) return false
       const end = position + 1 + node.content.size
       decorations.push(
         Decoration.widget(
@@ -1307,15 +1320,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     fragment?: Y.XmlElement | null
   }
 
-  /** A writer's edit of the editor's content, as `onedit` reports it. */
-  interface RichTextEdit {
-    json: JSONContent
-    text: string
-    anchor: number
-    head: number
-    focused: boolean
-  }
-
   interface Props {
     value: string
     /**
@@ -1430,18 +1434,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     ) => (() => void) | boolean | undefined
     onFlowBlur?: (sections: SerializedFlowSection[]) => void
     onchange?: (html: string) => void
-    /**
-     * A writer's edit of the content, never a remote change or `value`
-     * shown again, reported once an IME composition has ended, with the
-     * content, its plain text, the selection, and whether the editor held
-     * focus (FR-CHECK-081: the first edit of a label still in its field).
-     */
-    onedit?: (edit: RichTextEdit) => void
-    /**
-     * Focus the editor at this selection once its shared text is first
-     * shown: an editor that takes over from another, at its caret.
-     */
-    initialSelection?: { anchor: number; head: number } | null
     onfocus?: () => void
     onblur?: (html: string) => void
     /** A copied checklist payload should recreate entries instead of text. */
@@ -1533,8 +1525,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     onRemoveCoveredSections,
     onFlowBlur,
     onchange,
-    onedit,
-    initialSelection = null,
     onfocus,
     onblur,
     onpastepage,
@@ -1769,7 +1759,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
 
   function currentColor(): string {
     revision
-    return editor?.getAttributes('textStyle').color ?? ''
+    const color = editor?.getAttributes(COLOR_MARK)[COLOR_VALUE_ATTR]
+    return typeof color === 'string' ? color : ''
   }
 
   // FR-SECTION-051: this editor's history is one of several on the page. The
@@ -1783,34 +1774,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     const manager = yUndoPluginKey.getState(current.state)?.undoManager
     if (manager) return [manager.undoStack.length, manager.redoStack.length]
     return [undoDepth(current.state), redoDepth(current.state)]
-  }
-
-  // `onedit`: an edit made while an IME composition is open is reported
-  // once the composition has ended, never with half-composed text.
-  let editPending = false
-
-  function reportEdit(current: Editor): void {
-    editPending = false
-    if (!onedit || schemaBlocked || current.isDestroyed) return
-    const { anchor, head } = current.state.selection
-    onedit({
-      json: current.getJSON(),
-      text: current.getText(),
-      anchor,
-      head,
-      focused: current.isFocused,
-    })
-  }
-
-  function focusInitialSelection(): void {
-    const current = editor
-    if (!current || current.isDestroyed || !initialSelection) return
-    // Tiptap's `setTextSelection` clamps both ends into the content.
-    current
-      .chain()
-      .focus()
-      .setTextSelection({ from: initialSelection.anchor, to: initialSelection.head })
-      .run()
   }
 
   function stepOwnHistory(direction: 'undo' | 'redo'): void {
@@ -2433,11 +2396,11 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     activateToolbarSync()
     const current = editor
     const { state } = current
-    const linkType = state.schema.marks.link
-    const href = current.getAttributes('link').href
+    const linkType = state.schema.marks[LINK_MARK]
+    const href = current.getAttributes(LINK_MARK).href
     let from = state.selection.from
     let to = state.selection.to
-    if (linkType && current.isActive('link')) {
+    if (linkType && current.isActive(LINK_MARK)) {
       const range = getMarkRange(state.doc.resolve(from), linkType)
       if (range) {
         from = range.from
@@ -2455,13 +2418,13 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   function applyLink(): void {
     if (!editor || !isValidLinkInput(linkUrl)) return
     const href = normalizeLinkHref(linkUrl)
-    const linkType = editor.state.schema.marks.link
+    const linkType = editor.state.schema.marks[LINK_MARK]
     if (href === '' || !linkType) return
     const current = editor
     const { state } = current
     let from = state.selection.from
     let to = state.selection.to
-    if (current.isActive('link')) {
+    if (current.isActive(LINK_MARK)) {
       const range = getMarkRange(state.doc.resolve(from), linkType)
       if (range) {
         from = range.from
@@ -2470,11 +2433,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     }
     const selected = state.doc.textBetween(from, to, ' ')
     const label = linkLabel.trim() || selected || linkUrl.trim() || href
-    const mark = linkType.create({
-      href,
-      target: '_blank',
-      rel: 'noopener noreferrer nofollow',
-    })
+    const mark = linkType.create({ href })
     const transaction = state.tr
     if (selected !== label) {
       transaction.insertText(label, from, to)
@@ -2932,7 +2891,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       page.manager.stopCapturing()
       // DR-0068 5d-1: a step no ProseMirror transaction told the page's
       // history of (the labels and blocks alone) is told here.
-      if (labelsInRoot() && editor) trackHistory(editor)
+      if (editor) trackHistory(editor)
       return { restore: () => editor?.commands.undo(), recorded: true }
     }
     if (transaction.docChanged) view.dispatch(transaction.scrollIntoView())
@@ -3089,7 +3048,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   function blankParagraph(node: ProseMirrorNode): boolean {
     let blank = true
     node.descendants((child) => {
-      if (child.isText ? (child.text ?? '').trim() !== '' : child.isLeaf && child.type.name !== 'hardBreak') {
+      if (child.isText ? (child.text ?? '').trim() !== '' : child.isLeaf && child.type.name !== BREAK_NODE) {
         blank = false
       }
       return blank
@@ -3252,22 +3211,18 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     const { schema } = view.state
     const flowSection = schema.nodes[SECTION_NODE]
     const paragraph = schema.nodes[PARAGRAPH_NODE]
-    const linkType = schema.marks.link
+    const linkType = schema.marks[LINK_MARK]
     const range = sectionRange(view.state.doc, id)
     if (!range?.atom || !flowSection || !paragraph || !linkType) return false
     const roots = pageBlockRoots(page.doc)
     if (pageBlockIndex(roots, id) < 0) return false
     const sectionId = newSectionId()
     const section = flowSection.create(
-      { id: sectionId, kind: 'text', level: null },
+      { id: sectionId, kind: 'text' },
       paragraph.create(
         null,
         schema.text(href, [
-          linkType.create({
-            href,
-            target: '_blank',
-            rel: 'noopener noreferrer nofollow',
-          }),
+          linkType.create({ href }),
         ]),
       ),
     )
@@ -3363,7 +3318,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   ): { from: number; to: number; href: string } | null {
     if (!editor || readOnly || !editor.view.editable) return null
     const { state } = editor
-    const linkType = state.schema.marks.link
+    const linkType = state.schema.marks[LINK_MARK]
     if (!linkType || !anchor.isConnected) return null
     let position: number
     try {
@@ -3386,7 +3341,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   ): { from: number; to: number; href: string } | null {
     if (!onlinkblockadded || !editor || readOnly || !editor.view.editable) return null
     const { state } = editor
-    const linkType = state.schema.marks.link
+    const linkType = state.schema.marks[LINK_MARK]
     if (!linkType || !anchor.isConnected) return null
     let position: number
     try {
@@ -3475,7 +3430,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     hideLinkPopup()
     if (!anchor || !editor || readOnly) return
     const range = linkRangeAt(anchor)
-    const linkType = editor.state.schema.marks.link
+    const linkType = editor.state.schema.marks[LINK_MARK]
     if (!range || !linkType) return
     editor.view.dispatch(
       editor.state.tr.removeMark(range.from, range.to, linkType),
@@ -3556,12 +3511,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
    */
   function linkToPreview(): { from: number; to: number; href: string } | null {
     revision
-    if (!onlinkblockadded || !editor?.isActive('link')) return null
+    if (!onlinkblockadded || !editor?.isActive(LINK_MARK)) return null
     const { state } = editor
-    const linkType = state.schema.marks.link
+    const linkType = state.schema.marks[LINK_MARK]
     if (!linkType) return null
     const range = getMarkRange(state.doc.resolve(state.selection.from), linkType)
-    const href = linkHref(editor.getAttributes('link').href)
+    const href = linkHref(editor.getAttributes(LINK_MARK).href)
     if (!range || !href || !linkBlockPlace(range.from, range.to)) return null
     return { from: range.from, to: range.to, href }
   }
@@ -5294,7 +5249,11 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       .insertContent([
         {
           type: MENTION_NODE,
-          attrs: { [MENTION_USER_ATTR]: user.id, label: user.username },
+          // DR-0068 5d-2: a label holds no character XML forbids.
+          attrs: {
+            [MENTION_USER_ATTR]: user.id,
+            label: withoutForbidden(user.username),
+          },
         },
         ...(needsSpace ? [{ type: 'text' as const, text: ' ' }] : []),
       ])
@@ -5365,7 +5324,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         [REF_DOC_ATTR]: option.id,
         [REF_SECTION_ATTR]: section,
         [REF_PROPERTY_ATTR]: property,
-        label: text,
+        // DR-0068 5d-2: a label holds no character XML forbids.
+        label: withoutForbidden(text),
       },
     }
     // Editing replaces the existing atom in place and keeps the surrounding
@@ -5433,14 +5393,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       detail.clientX,
       detail.clientY,
     )
-  }
-
-  // ProseMirror reads what the composition left in a microtask after its
-  // end; an edit it left pending is reported after that.
-  const endComposition = () => {
-    queueMicrotask(() => {
-      if (editPending && editor) reportEdit(editor)
-    })
   }
 
   const handleBubblePointerDown = (event: PointerEvent): void => {
@@ -5689,7 +5641,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         repositionCrossEditorBubbleMenu,
       )
       window.removeEventListener('blur', handleBubbleWindowBlur)
-      if (editor && !editor.isDestroyed) {
+      if (!boundUnitRemoved && editor && !editor.isDestroyed) {
         editor.unregisterPlugin(BUBBLE_MENU_KEY)
       }
       element.remove()
@@ -5725,7 +5677,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     const checkSharedText: Parameters<Y.XmlFragment['observeDeep']>[0] = (
       events,
     ) => {
-      if (schemaBlocked || !sharedSchema) return
+      if (boundUnitRemoved || schemaBlocked || !sharedSchema) return
       for (const event of events) {
         const target: unknown = event.target
         if (
@@ -5766,15 +5718,16 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           context: sectionContext,
         }),
       },
-    }).map((ext) => {
-      if (writable) return ext
+    }).flatMap((ext) => {
+      if (writable) return [ext]
+      if (ext.name === 'listKeymap') return []
       if (ext.name === 'starterKit') {
-        return ext.configure({ dropcursor: false, listKeymap: false })
+        return [ext.configure({ dropcursor: false, listKeymap: false })]
       }
-      if (ext.name === 'link') {
-        return ext.configure({ autolink: false, linkOnPaste: false })
+      if (ext.name === LINK_MARK) {
+        return [ext.configure({ autolink: false, linkOnPaste: false })]
       }
-      return ext
+      return [ext]
     })
     editor = new Editor({
       element: host,
@@ -5825,19 +5778,18 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
                 // schema refuses; the editor stops the same way, and says
                 // what it knows of the reason.
                 ySyncOptions: {
-                  onInvalidContent: () =>
+                  onInvalidContent: () => {
+                    if (boundUnitRemoved) return
                     blockUnknownSchema(
                       !sharedText ||
                         !sharedSchema ||
                         sharedMisfit(sharedText, sharedSchema) !== null,
-                    ),
+                    )
+                  },
                 },
-                // An editor taking over from another (a label moved to its
-                // root by its first edit) goes on at its caret. The binding
-                // renders while the editor is being built, before `editor`
-                // is set and the view may dispatch. (Collaboration puts its
-                // own option over `ySyncOptions.onFirstRender`.)
-                onFirstRender: () => queueMicrotask(focusInitialSelection),
+                // DR-0068 (c): an undo keeps a paragraph that still holds
+                // text, under the format's name (y-tiptap names Tiptap's).
+                yUndoOptions: { protectedNodes: new Set([PARAGRAPH_NODE]) },
               }),
               collaborationCaret(collaboration, flowMode),
             ]
@@ -6087,7 +6039,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           // node schemas, so leave it to ProseMirror.
           if (data.getData('text/html')) return false
           const href = pastedLinkHref(text)
-          const linkType = view.state.schema.marks.link
+          const linkType = view.state.schema.marks[LINK_MARK]
           if (href && linkType) {
             event.preventDefault()
             const { from, to } = view.state.selection
@@ -6096,11 +6048,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             transaction.addMark(
               from,
               from + trimmed.length,
-              linkType.create({
-                href,
-                target: '_blank',
-                rel: 'noopener noreferrer nofollow',
-              }),
+              linkType.create({ href }),
             )
             view.dispatch(transaction.scrollIntoView())
             return true
@@ -6537,6 +6485,10 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             }
           }
           if (singleLine && event.key === 'Enter' && !event.shiftKey) {
+            // An Enter that confirms an IME composition is the IME's, never
+            // the field's (`isComposing`, and Safari's 229 after its
+            // `compositionend`): nothing is taken from it.
+            if (event.isComposing || event.keyCode === 229) return false
             event.preventDefault()
             const html = editor?.getHTML() ?? view.dom.innerHTML
             const outcome = onEnter?.(html)
@@ -6579,10 +6531,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           if (transaction.docChanged && current.isFocused) editedSinceFocus = true
           if (flowMode) emitFlowSections()
           else onchange?.(current.getHTML())
-        }
-        if (onedit && !syncing && transaction.docChanged) {
-          if (current.view.composing) editPending = true
-          else reportEdit(current)
         }
         // Suggestion triggers must not fire while read-only or composing.
         if (!isLocked() && !current.view.composing) {
@@ -6905,7 +6853,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       manager?.addToScope(pageBlockTypes(collaboration.doc))
       // DR-0068 5d-1: and the labels root, typing inside a label left to
       // the label's own editor.
-      if (manager && labelsInRoot()) {
+      if (manager) {
         holdLabelsInPageHistory(collaboration.doc, manager, () => {
           if (editor) trackHistory(editor)
         })
@@ -6921,8 +6869,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     ready = true
     if (editor) onselectionhandle?.(selectionHandle(editor.view))
     reportReferences()
-    // DR-0068 (h): a label is never filled from a value; its first edit
-    // writes it (FR-CHECK-081).
+    // DR-0068 5d-2: a label binds its own `doc` (`collaboration.fragment`)
+    // and is never seeded; only a root is.
     if (collaboration && !collaboration.fragment && !schemaBlocked) {
       void seedCollaborationFragment(
         collaboration,
@@ -6954,7 +6902,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       lastEditorPointer = null
       host.removeEventListener('planrs-select-all', selectAllContent)
       host.removeEventListener(PLACE_CARET_EVENT, placeCaret)
-      editPending = false
       releaseClipboard()
       host.removeEventListener('planrs-focus-section', focusSectionListener)
       sharedText?.unobserveDeep(checkSharedText)
@@ -7013,7 +6960,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       host.addEventListener('keydown', suppressLinkPopupAfterEdit)
       host.addEventListener('paste', suppressLinkPopupAfterEdit)
       host.addEventListener('planrs-edit-reference', editReference)
-      host.addEventListener('compositionend', endComposition)
       return () => {
         host.removeEventListener(
           'pointerdown',
@@ -7033,7 +6979,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         host.removeEventListener('keydown', suppressLinkPopupAfterEdit)
         host.removeEventListener('paste', suppressLinkPopupAfterEdit)
         host.removeEventListener('planrs-edit-reference', editReference)
-        host.removeEventListener('compositionend', endComposition)
       }
     })
   })
@@ -7073,6 +7018,11 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     if (!isReady || !editor) return
     untrack(() => {
       if (!editor) return
+      // FR-CHECK-082 (DR-0068 5d-2): an editor whose bound element was
+      // removed takes nothing more, not even a change of whether it is
+      // editable, which would tell the editor's update as a change; its owner
+      // unmounts it next.
+      if (boundUnitRemoved) return
       // FR-EDITOR-048: text the schema cannot represent stays uneditable
       // whatever `readOnly` says.
       editor.setEditable(!isLocked)
@@ -7397,8 +7347,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   >
     <button
       type="button"
-      class:active={isActive('bold')}
-      aria-pressed={isActive('bold')}
+      class:active={isActive(BOLD_MARK)}
+      aria-pressed={isActive(BOLD_MARK)}
       title="Bold"
       aria-label="Bold"
       onclick={() => run((current) => current.chain().focus().toggleBold().run())}
@@ -7407,8 +7357,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     </button>
     <button
       type="button"
-      class:active={isActive('italic')}
-      aria-pressed={isActive('italic')}
+      class:active={isActive(ITALIC_MARK)}
+      aria-pressed={isActive(ITALIC_MARK)}
       title="Italic"
       aria-label="Italic"
       onclick={() => run((current) => current.chain().focus().toggleItalic().run())}
@@ -7417,8 +7367,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     </button>
     <button
       type="button"
-      class:active={isActive('underline')}
-      aria-pressed={isActive('underline')}
+      class:active={isActive(UNDERLINE_MARK)}
+      aria-pressed={isActive(UNDERLINE_MARK)}
       title="Underline"
       aria-label="Underline"
       onclick={() =>
@@ -7428,8 +7378,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     </button>
     <button
       type="button"
-      class:active={isActive('strike')}
-      aria-pressed={isActive('strike')}
+      class:active={isActive(STRIKE_MARK)}
+      aria-pressed={isActive(STRIKE_MARK)}
       title="Strikethrough"
       aria-label="Strikethrough"
       onclick={() =>
@@ -7439,8 +7389,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     </button>
     <button
       type="button"
-      class:active={isActive('code')}
-      aria-pressed={isActive('code')}
+      class:active={isActive(CODE_MARK)}
+      aria-pressed={isActive(CODE_MARK)}
       title="Inline code"
       aria-label="Inline code"
       onclick={() => run((current) => current.chain().focus().toggleCode().run())}
@@ -7450,7 +7400,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     <div class="rich-text-link-control">
       <button
         type="button"
-        class:active={linkOpen || isActive('link')}
+        class:active={linkOpen || isActive(LINK_MARK)}
         title="Link"
         aria-label="Link"
         aria-expanded={linkOpen}
@@ -7529,7 +7479,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             >
               Apply
             </button>
-            {#if isActive('link')}
+            {#if isActive(LINK_MARK)}
               <button
                 type="button"
                 title="Remove link"
@@ -7656,8 +7606,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       {/if}
       <button
         type="button"
-        class:active={isActive('bulletList')}
-        aria-pressed={isActive('bulletList')}
+        class:active={isActive(BULLET_LIST_NODE)}
+        aria-pressed={isActive(BULLET_LIST_NODE)}
         title="Bullet list"
         aria-label="Bullet list"
         onclick={() =>
@@ -7667,8 +7617,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       </button>
       <button
         type="button"
-        class:active={isActive('orderedList')}
-        aria-pressed={isActive('orderedList')}
+        class:active={isActive(ORDERED_LIST_NODE)}
+        aria-pressed={isActive(ORDERED_LIST_NODE)}
         title="Numbered list"
         aria-label="Numbered list"
         onclick={() =>
@@ -7678,8 +7628,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       </button>
       <button
         type="button"
-        class:active={isActive('blockquote')}
-        aria-pressed={isActive('blockquote')}
+        class:active={isActive(QUOTE_NODE)}
+        aria-pressed={isActive(QUOTE_NODE)}
         title="Quote"
         aria-label="Quote"
         onclick={() =>
@@ -7689,8 +7639,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       </button>
       <button
         type="button"
-        class:active={isActive('codeBlock')}
-        aria-pressed={isActive('codeBlock')}
+        class:active={isActive(CODE_BLOCK_NODE)}
+        aria-pressed={isActive(CODE_BLOCK_NODE)}
         title="Code block"
         aria-label="Code block"
         onclick={() =>

@@ -60,11 +60,11 @@ The behavior is proposed in [`product.spec.md`](../specs/product.spec.md)
 [`properties.spec.md`](../../web/src/lib/models/properties.spec.md)
 (`FR-PROP-080`–`101`),
 [`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md)
-(`FR-CHECK-079`–`092`),
+(`FR-CHECK-079`–`092`, `FR-CHECK-099`–`100`),
 [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md)
 (`FR-SECTION-122`–`126`),
 [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md)
-(`FR-EDITOR-052`–`059`),
+(`FR-EDITOR-052`–`059`, `FR-EDITOR-069`–`070`),
 [`websocket.spec.md`](../../src/controller/websocket.spec.md) (`FR-WS-017`),
 and [`workspaceSeed.spec.md`](../../web/src/lib/app/workspaceSeed.spec.md)
 (`FR-SEED-019`–`021`). No automation requirement is added now: in
@@ -1728,6 +1728,175 @@ off; no wire bump; the requirements stay proposed):
   `ChecklistBlock.clipboard.browser.test.ts`; every earlier test unchanged
   with the switch off.
 
+Settled with package 5 step 5d-2 (the flip: the names, the labels, the
+wire bump, the freeze, the conformance tests, the reseed, and row 5's
+requirements accepted; 5e measures):
+
+- **The user's decision: legacy data is reseeded.** Nothing stored before
+  this package is read or kept readable: no old label field read
+  literally, no first edit moving it into the root, no special handling of
+  old per-entry label roots or of a body in `text:page-body`, and no layout
+  manifest unless the final design needs one. `FR-CHECK-081`,
+  `FR-CHECK-084`, `FR-COLLAB-051`, `FR-SECTION-123`, and `FR-SECTION-126`
+  are withdrawn ("legacy data is reseeded"), with the rows of the table in
+  (h) and the replay rows of (j) that describe them; package 5's and 8's
+  rows above no longer accept them. What a member can write today is still
+  read tolerantly (g).
+- **The names are the format's.** `storedNames.ts` holds the format's
+  names, `storedNames.test.ts` holds them to `names.json` and to the core's
+  `MENTION_NODE`, `MENTION_USER_ATTR`, `BODY_ROOT` (`text:body`), and
+  `LABELS_ROOT`. Tiptap's nodes and marks are renamed in
+  `formatExtensions.ts`, each library string that names a node overridden
+  (a list item's content, the lists' item type, the list keymaps, the
+  heading's and the code block's fall back to `p`, the node after a rule,
+  the undo plugin's protected nodes through `yUndoOptions`); the link
+  declares only `href` and `title` (`target` and `rel` are rendered, never
+  stored), the colour is a `color` mark holding `value`, and a code block's
+  language is `lang`. Marks are declared in the format's order. The
+  section's `kind` stays `text` or `heading`, as `names.json` already
+  pins it; the section holds no `level`, a heading's level is its `h`'s
+  (1 to 6, 1 when absent; the writer is offered 1 to 3, and 4 to 6 are
+  shown as stored), and a heading block made from its record writes its
+  `h` with the record's level, 2 when the record holds none, until package
+  8 drops the record's copy. A `ref` carries `path` in the editor's schema
+  already (stored as written, offered by no command until 6a-4).
+- **Constraints lenient on read, checked where the editor writes.** The
+  format's constraints are the schema's `validate` functions
+  (`formatConstraints.ts`). ProseMirror runs `validate` whenever it builds
+  a node or mark from given attributes, and y-tiptap builds every node it
+  reads from the shared document so: enforced there, a stored value
+  outside its constraints would make the binding report or delete the unit
+  (`formatSchema.test.ts` pins it). So the constraints are enforced only in
+  `strictAttributes`: by the misfit check (`schemaFit.ts`, which now also
+  reports a known value outside its constraints, contained as (c) says),
+  by the editor's write check (`formatWriteCheck.ts`, which logs a
+  transaction the format does not hold and repairs out-of-range values or
+  drops unrepairable marks in the same transaction in the app, while throwing
+  under `test/setup.ts` and `test/browser-setup.ts`, `FR-EDITOR-069`), by
+  mention/reference insertion stripping XML-forbidden characters
+  (`withoutForbidden` in `RichTextEditor.svelte`, `FR-EDITOR-069`), and by the
+  tests (`formatSchema.test.ts`, `RichTextEditor.test.ts`).
+- **Paste under the format's names (`FR-EDITOR-070`).** `formatExtensions.ts`
+  (`FormatOrderedList`, `FormatCodeBlock`) converts plain-text numeric,
+  alphabetic (including ambiguous opening markers such as `c. one\nd. two`),
+  and Roman ordered lists (when not overridden by HTML), CSS
+  `list-style-type` ordered lists, and VS Code `vscode-editor-data` code
+  pastes directly into `ol` (`start`/`type`) and `pre` (`lang`) nodes within
+  the format's constraints, leaving code blocks, heading sections, and
+  cross-section selections unchanged (`formatPaste.test.ts`).
+- **Labels live only in `text:labels`.** `LABELS_IN_ROOT` and its test
+  switches are gone, with `write_entry_label`, the web's first-edit path
+  (`onedit`, `initialSelection`, the literal row, `saveChecklistLabel`), and
+  the HTML readers `rich_text_to_plain`, `plain_to_rich_text`, and
+  `mentioned_in_html`. `whole_block` and an automation read an entry's label
+  only from the root, empty when it has none; a field named `label` is
+  never read nor stored. A write of an entry's `label` as a field
+  (`set_block_fields`, `set_blocks_fields`, `patch_block`, a `set_block` of a
+  shown entry) writes plain text over its label, `null` an empty one, and a
+  value that is no text changes nothing (`FR-CHECK-100`). Retyping a shown
+  block **to** `"entry"` without naming `label` ensures its label `doc` exists
+  in `text:labels` (`ensure_label_doc` in `patch_block` and `write_block`) so
+  it is editable rather than read-only (`FR-CHECK-099`), while retyping **from**
+  `"entry"` removes its label, as its fields go (`FR-COLLAB-042`). Mentions
+  are read from `text:body`, `text:labels`, and structured values only
+  (`FR-COLLAB-039`, amended).
+- **The row.** A row whose label is bound edits it; one with nothing to
+  bind (a view of another page, a page whose document is not open, an
+  entry another client left with no label) shows the label's plain text
+  read-only, so nothing typed is dropped (`FR-CHECK-099`). The 5d-1
+  review's obligations: a label's binding carries no page-wide block, so
+  one misfit label blocks that label only (2); an editor whose bound label
+  was removed takes no change of whether it is editable (5); the
+  single-line Enter leaves an IME's confirming Enter alone (`isComposing`,
+  229); obligations 1 (`takeover`) and 3 (the first edit's undo) went with
+  the first-edit path, and 4 is the read-only row.
+- **Wire 6.** The layout changed (the body root, the vocabulary, the
+  labels), so the wire version is raised to 6 (above wire 5 on `main`;
+  `websocket.protocol`, `make wire`, the vectors), `schemaFingerprint.json`
+  records the editor's new schema under wire 6, and the browser's workspace
+  core snapshot is version 4 (`CORE_SNAPSHOT_VERSION`), so a device's cached
+  documents of the old layout are discarded and fetched again rather than
+  read. No layout manifest is added: (j)'s manifest served reading old
+  layouts, which the reseed makes moot.
+- **The freeze.** `scripts/check-fixtures.sh` is append-only by default
+  (`append_only=1`; `FIXTURES_APPEND_ONLY=0` turns it off for a local run
+  only), and its test runs the default. The CI docs job fetches `origin/main`
+  and names it the base (`FIXTURES_BASE`). Only the rich-text directories
+  are frozen: the expression format's (DR-0074) stay changeable until its
+  package E4.
+- **Conformance.** `formatConformance.test.ts`: every canonical value
+  fixture loaded from its ProseMirror JSON is stored as exactly its
+  `.stored.json`; an editor bound to each stored tree writes nothing and
+  shows it; the commands, an input rule, a paste, and a remote re-sync each
+  leave a tree `is_canonical_v1` accepts; and the list keys, the undo's
+  protected `p`, the link, the colour, and the alignment are pinned. The
+  web parity test (`richTextFixtures.test.ts`) checks the fixtures against
+  the editor's own schema, which carries every element, attribute, and mark
+  of `names.json` with its constraint, and no attribute of its own. Every
+  editor transaction of both test suites (jsdom and the browser) is checked
+  against the format's constraints by the write check, a misfit throwing;
+  the core's `is_canonical_v1` runs in the conformance test's edit path
+  rather than after every transaction of the browser suite, which would
+  need each editor's tree read back from Yjs on every step.
+- **Format details the conformance found.** A link's `href` is any string
+  (`names.json` pins only its type), so an empty address is a link to none.
+  The editor's lists hold at least one item, as ProseMirror's do, while the
+  format reads an empty `ul` or `ol` (`li*`) that no writer stores. An
+  empty value is no editor's document (an editor holds a block), so the
+  load and bound paths skip it and the parity test compares only its JSON.
+- **A link's address is never drawn live when it would run something.**
+  Since any string is stored, the link's `renderHTML` blanks an address the
+  allowlist refuses (`javascript:`, `data:`, `vbscript:`), and every reader
+  that draws stored rich text draws it through the editor's schema: the
+  editor, the HTML it hands on, and a read-only view (`linkAddress.test.ts`).
+  A click opens only what `safeLinkHref` allows, and the link popup only
+  `http`/`https` (`linkHref`).
+- **The demo.** Its entries hold their labels as plain text, which the
+  core's add writes into each page's `text:labels` and no field
+  (`FR-SEED-019`, `demoWorkspace.test.ts`).
+- **The web's readers and writers of the labels.** The JavaScript copy reads
+  an entry's label from `text:labels` through the core's reader
+  (`entryLabelReader`, scanning `text:labels` once per `shownBlocksInside`
+  pass and reading each entry's label through WASM once), the editor's add
+  writes it there (`addEntryLabel`), and the device's automation runner takes
+  a label's value before a change from `LocalChanges::labels`. For entry
+  creation, checklist paste, view unlink, page clipboard, canvas copy, and
+  deep clone, `entryLabelXml.ts` (`entryLabelPayload`, `clipboardEntryNewBlocks`)
+  turns HTML or plain text into canonical `<rich-text v="1">` XML
+  (`NewPageBlock.label`), `addPageBlocks` writes it into `text:labels` via
+  `writeEntryLabelContent` (and drops stale fields/labels on retype via
+  `dropRetypedFields`), and `rememberEntryBlock` / `viewSourceLabelRichText`
+  capture `readLabelRichText` before removal so formatting survives undo and
+  redo (`FR-CHECK-080`, `FR-CHECK-085`). `loadEntryChecklistPreview` in
+  `viewPreviews.ts` trims already-plain `entry.label` directly (`viewPreviews.test.ts`).
+- **Left for 5e.** The JavaScript copy scans the labels root once per
+  `shownBlocksInside` pass and reads each entry's label through the WASM
+  reader once (`entryLabelReader`); measure that WASM reader cost beside
+  the labels' other costs. Before the WASM module loads, that reader gives
+  an empty label: a bound row shows its label from Yjs and needs no WASM,
+  and a row with nothing to bind is read-only, so an empty label is never
+  written; 5e confirms the module loads before any checklist draws in
+  every entry path. The size note above is re-measured on the final main.
+- **Follow-up.** The contents panel stays `h1`–`h3` (`FR-SECTION-013`), so a
+  stored heading of level 4 to 6 is not listed there.
+- **Evidence:** `formatConformance.test.ts`, `formatPaste.test.ts`,
+  `linkAddress.test.ts`, `richTextFixtures.test.ts`, `demoWorkspace.test.ts`,
+  `entryLabels.test.ts`, `storedNames.test.ts`, `formatSchema.test.ts`,
+  `RichTextEditor.test.ts`, `RichTextEditor.labels.test.ts`,
+  `ChecklistBlock.labels.test.ts`, `checklistEntryBlocks.test.ts` ("labels
+  in text:labels"), `pageBlocks.test.ts`, `checklistPaste.test.ts`,
+  `checklistPaste.undo.browser.test.ts`, `canvas.svelte.test.ts`,
+  `deepClone.test.ts`, `viewPreviews.test.ts`, `test/setup.ts`,
+  `test/browser-setup.ts`, and
+  `src/crdt.rs`'s `a_label_written_as_a_field_is_written_over_the_label`,
+  `set_blocks_fields_routes_entry_labels_to_root_and_row_label_columns_to_fields`,
+  `retyping_a_block_drops_its_old_fields`,
+  `retyping_a_block_to_entry_without_label_ensures_its_label_doc`,
+  `the_stored_names_the_core_reads_are_the_formats`,
+  `mentions_are_read_only_from_the_body_and_the_labels`,
+  `a_label_is_read_from_the_labels_root_only`, and
+  `a_mention_in_an_entrys_label_tags_the_member`.
+
 ## Consequences
 
 - **Positive** — The stored representation no longer depends on an editor:
@@ -1836,11 +2005,11 @@ was split so that each part is accepted where it becomes true.
 | 3 | WASM exports (`mod wasm` in `src/crdt.rs`, `web/src/lib/api/wasm.ts`), `is_canonical_v1` among them, and web parity: every fixture through WASM, and the JSON it gives passes a ProseMirror schema built from `names.json` (the editor names its nodes as Tiptap does until package 5, so its own schema cannot read the format's JSON yet) | no | — |
 | 4 | The Yrs bridge moved to package 4a, which lands before 5. Containment and Repair (c), on that bridge: the misfit check per bound unit before binding and on remote changes; a misfit label read-only as its plain text; a misfit body section making the page's text read-only with Repair; the core's Repair write; FR-EDITOR-048's page-wide block replaced | no | `FR-COLLAB-053`, `FR-EDITOR-058`, `FR-CHECK-083` |
 | 4a | The Yrs bridge, split out of package 4 to land before package 5, which needs it; dark until then: a stored tree read from Yrs into the crate's tree as `from_stored_json` reads one (numbers as JavaScript holds them, a value nested past 127 levels not read; the JSON-text bound is the text exports' and checked first by them, while the bridge applies only the 127 rule, with a walk of its own), strictly or tolerantly; the crate's edits, a replacement tree, or plain text over rich text written in one transaction, all checked before the first change (see "Settled with package 4a") | no | — |
-| 5 | The schema rename and the labels, together (h), after the spike below: the editor's nodes, marks, and attributes renamed to the format (c), library strings overridden, the link mark declaring only `href` and `title`; the body root `text:page-body` → `text:body` and the containers `flowSection` → `section`, `sectionWidget` → `widget`; the section loses `level`, heading commands write only the `h`, and readers of a heading's level (`sectionContent.ts`, `pageHeadings.ts`, `viewPreviews.ts`, the core) read the `h`; the readers by editor name in Rust and TypeScript (`src/crdt.rs`, `sectionContent.ts`, `schemaFit.ts`) changed. Labels in `text:labels`: the label editor binds the `doc`, no save on blur, the row keyed by its element, the old field read as literal text, old label roots never bound; `whole_block` gives the plain `label` from the tree; an automation reads a label from the tree and writes it as plain text over rich text (`automation_field_value` and `write_automation_properties` in `src/crdt.rs` leave the HTML readers), and `FR-AUTO-040` changes for that. Conformance tests over the fixtures, load and edit path, the validator after every transaction in the browser suite, the web parity test's schema check (`richTextFixtures.test.ts`) swapped from the schema built from `names.json` to the editor's (`editorSchemaExtensions`), tests of list keys, undo protection, colour, and alignment, and an old page with labelled entries opening with no notice; the manifest becomes append-only; demo reseeded | yes | `FR-COLLAB-043`–`046`, `FR-COLLAB-049`–`052`, `FR-COLLAB-060`, `FR-COLLAB-063`–`064`, `NFR-RELIABILITY-031`, `FR-CHECK-079`–`082`, `FR-CHECK-084`–`088`, `FR-CHECK-069` (amended, the spike below), `FR-SECTION-123`, `FR-SECTION-125`, `FR-EDITOR-052`–`056`, `FR-EDITOR-059`, `FR-WS-017`, `FR-SEED-019` |
+| 5 | The schema rename and the labels, together (h), after the spike below: the editor's nodes, marks, and attributes renamed to the format (c), library strings overridden, the link mark declaring only `href` and `title`; the body root `text:page-body` → `text:body` and the containers `flowSection` → `section`, `sectionWidget` → `widget`; the section loses `level`, heading commands write only the `h`, and readers of a heading's level (`sectionContent.ts`, `pageHeadings.ts`, `viewPreviews.ts`, the core) read the `h`; the readers by editor name in Rust and TypeScript (`src/crdt.rs`, `sectionContent.ts`, `schemaFit.ts`) changed; write-time constraint repair/logging in the app and throwing in both test setups (`formatWriteCheck.ts`, `formatConstraints.ts`, `test/setup.ts`, `test/browser-setup.ts`) plus forbidden XML char stripping on mention/ref insertion (`FR-EDITOR-069`), and plain-text/CSS/VS Code paste under format names (`formatExtensions.ts`, `formatPaste.test.ts`, `FR-EDITOR-070`). Labels in `text:labels`: the label editor binds the `doc`, no save on blur, the row keyed by its element, row without a bound label shown read-only (`FR-CHECK-099`), `set_block_fields`/`set_blocks_fields`/`patch_block`/`set_block` label field writes routed to `text:labels` (`FR-CHECK-100`), retype to/from `"entry"` handled, old HTML readers (`rich_text_to_plain`, `plain_to_rich_text`, `mentioned_in_html`) deleted (`mentioned_members` reads `text:body` and `text:labels` directly); `whole_block` gives the plain `label` from the tree; an automation reads a label from the tree and writes it as plain text over rich text (`automation_field_value` and `write_automation_properties` in `src/crdt.rs`, `LocalChanges::labels` in `automationRunner.ts`), and `FR-AUTO-040` changes for that. Conformance tests over the fixtures, load and edit path (`is_canonical_v1` in `formatConformance.test.ts`), `formatWriteCheck.ts` on every editor transaction in both test suites, the web parity test's schema check (`richTextFixtures.test.ts`) swapped from the schema built from `names.json` to the editor's (`editorSchemaExtensions`), tests of list keys, undo protection, colour, and alignment, and legacy data reseeded (withdrawing `FR-CHECK-081`, `084`, `FR-COLLAB-051`, `FR-SECTION-123`, `126`); the manifest becomes append-only; demo reseeded | yes (wire 6, snapshot 4) | `FR-COLLAB-043`–`046`, `FR-COLLAB-049`–`050`, `FR-COLLAB-052`, `FR-COLLAB-060`, `FR-COLLAB-063`–`064`, `NFR-RELIABILITY-031`, `FR-CHECK-079`–`080`, `FR-CHECK-082`, `FR-CHECK-085`–`088`, `FR-CHECK-099`–`100`, `FR-CHECK-069` (amended, the spike below), `FR-SECTION-125`, `FR-EDITOR-052`–`056`, `FR-EDITOR-059`, `FR-EDITOR-069`–`070`, `FR-WS-017`, `FR-SEED-019` |
 | 6 | Dictionaries and lists in `map:values` and `list:value-order`; `set_property` diffs; `get_properties` composes (a compound header loses `value`); `take_properties_changed` fires on the new roots; the property editor writes through the diff; demo (`demoWorkspace.ts`) | yes | `FR-COLLAB-047`–`048`, `FR-COLLAB-054`–`056`, `FR-COLLAB-058`–`059`, `FR-COLLAB-079`, `NFR-RELIABILITY-033`–`039`, `FR-PROP-080`–`084`, `FR-PROP-086`, `FR-SEED-020` |
 | 6a | Properties of pages by id (l), landing before 6 or with it (no release between them) and before the value-chips record's package 3 (DR-0070): the root `map:property-names`; a page's user property, its header, and its value paths keyed by its id; the id derived from the page and the name (the frozen namespace and byte form, with their fixture) or drawn when taken; a create in one update, a removal in one update leaving a tombstone; the core's API by id (`get_properties`, create, rename, value write, removal) in `src/crdt.rs`, `mod wasm`, and `wasm.ts`; the properties panel by id, refusing a name the page shows; `ref.property` resolved as an id with its `path`; a table cell linked to a page's property by its id; the by-name projection for the server's properties column and the offline GraphQL store (`crates/planrs-local-graphql`), one rule in both; duplicating a page keeps property ids; checklist entries plain blocks, linking a page from an entry removed (d, package 6a-1a below), and canvas checklist objects holding entry blocks with list documents unread (d, package 6a-1b); a page's user properties, references, and cells by name left unread (h); demo reseeded | yes | `FR-PROP-088`–`101`, `FR-COLLAB-065`–`067`, `FR-COLLAB-070`–`076`, `FR-COLLAB-078`, `FR-CHECK-091`–`092` (6a-1a), `NFR-RELIABILITY-040`–`041`; `FR-CHECK-089`–`090`, `FR-CHECK-093`, `FR-CANVAS-203`–`205` (6a-1b) |
 | 7 | Automation writes of values carry a path and an append flag and are diffed by the core (`crates/planrs-automation/src/run.rs`, `values.rs`, `write_automation_properties` in `src/crdt.rs`, `automationRunner.ts`), with their `FR-AUTO` requirement | no | — (its `FR-AUTO` requirement is added then) |
-| 8 | Bodies with one source: no record `value` or `level` (a heading's level already lives on its `h` since package 5), the core writes the `section` when a text block is added, the fill and `map:collab` removed; mentions from the body's tree (`mentioned_members` in `src/crdt.rs` leaves the HTML readers), after which `rich_text_to_plain`, `plain_to_rich_text`, and `mentioned_in_html` are deleted. The riskiest package (the structure reconciliation of DR-0019 and DR-0026); lands last of the layout changes | yes | `FR-COLLAB-061`–`062`, `FR-SECTION-122`, `FR-SECTION-126`, `FR-EDITOR-057`, `FR-SEED-021` |
+| 8 | Bodies with one source: no record `value` or `level` (a heading's level already lives on its `h` since package 5), the core writes the `section` when a text block is added, the fill and `map:collab` removed (`mentioned_members` in `src/crdt.rs` already reads `text:body` and `text:labels` and `rich_text_to_plain`, `plain_to_rich_text`, and `mentioned_in_html` were deleted in package 5 step 5d-2). The riskiest package (the structure reconciliation of DR-0019 and DR-0026); lands last of the layout changes | yes | `FR-COLLAB-061`–`062`, `FR-SECTION-122`, `FR-EDITOR-057`, `FR-SEED-021` |
 | 9 | Sweep: `normalizeRichText` and the HTML branches removed; references from the core; final reseed | no | `FR-SECTION-124` |
 
 **Open items from the crate's review**, left for a later package (each
@@ -1983,15 +2152,18 @@ its tests take over what they keep of the spike's.
 ## Code anchors
 
 - `src/crdt.rs` — `MAX_ROOTS`, `set_property`, `get_properties`,
-  `take_properties_changed`, `whole_block`, `rich_text_to_plain`,
-  `plain_to_rich_text`, `mentioned_in_html`, `write_automation_properties`,
-  `mod wasm`; a declared page's readers and writers (l): `PAGE_KEYS_BY_NAME`,
-  `writable_property_name`, `CrdtSnapshot::properties_by_id`, and its
-  changes by name (`property_view`, `changed_names`,
-  `absorb_local_changes`, `forget_tracked`, `prune_local_changes`); the
-  labels (h, 5c): `LABELS_ROOT`, `LABELS_IN_ROOT`, `root_labels`,
-  `label_plain_text`, `write_label_plain`, `remove_labels`, `label_view`,
-  `LocalChanges::labels`, `transact_guarded`, `discard_failed_write`;
+  `take_properties_changed`, `whole_block`, `set_blocks_fields`,
+  `write_automation_properties`, `mod wasm`; a declared page's readers and
+  writers (l): `PAGE_KEYS_BY_NAME`, `writable_property_name`,
+  `CrdtSnapshot::properties_by_id`, and its changes by name (`property_view`,
+  `changed_names`, `absorb_local_changes`, `forget_tracked`,
+  `prune_local_changes`); the labels (h, 5c, 5d-2): `BODY_ROOT`,
+  `LABELS_ROOT`, `MENTION_NODE`, `MENTION_USER_ATTR`, `root_labels`,
+  `label_elements`, `label_element`, `label_doc`, `ensure_label_doc`,
+  `label_plain_text`, `write_label_plain`, `write_label`, `parsed_label`,
+  `label_xml`, `remove_labels`, `label_view`, `LocalChanges::labels`,
+  `transact_guarded`, `discard_failed_write`, `NewBlock::label`,
+  `label_rich_text`;
   `src/update_skim.rs` — root kinds; `src/workspace_core.rs` — a row's
   properties rebuilt when they changed (`BLOB_ROW_KEYS`, `rows_replaced`, `row_properties`), a
   page declared from its row behind `pages_by_id` (`new_document`).
@@ -2026,24 +2198,30 @@ its tests take over what they keep of the spike's.
 - `src/rich_text.rs`, the `richText*` exports of `mod wasm`, and their
   wrappers in `web/src/lib/api/wasm.ts` — the format through WASM;
   `crates/planrs-richtext/src/json.rs` — JSON text read as a tree.
-- `web/src/lib/editor/editorSchema.ts`, `virtualSections.ts`,
-  `sectionContent.ts`, `schemaFit.ts`, `schemaFingerprint.json`,
-  `richText.ts`; `web/src/lib/components/editor/RichTextEditor.svelte`
-  (the Collaboration binding, `seedCollaborationFragment`);
-  `web/src/lib/collab/pageBody.ts` (root names).
+- `web/src/lib/editor/editorSchema.ts`, `storedNames.ts`,
+  `formatExtensions.ts`, `formatConstraints.ts`, `formatWriteCheck.ts`,
+  `entryLabelXml.ts` (`entryLabelPayload`, `clipboardEntryNewBlocks`),
+  `virtualSections.ts`, `sectionContent.ts`, `schemaFit.ts`,
+  `schemaFingerprint.json`, `richText.ts`;
+  `web/src/lib/components/editor/RichTextEditor.svelte` (the Collaboration
+  binding, `seedCollaborationFragment`); `web/src/lib/collab/pageBody.ts`
+  (root names).
 - `web/src/lib/components/page/ChecklistRowContent.svelte`,
-  `web/src/lib/app/blockChecklists.svelte.ts`,
-  `web/src/lib/collab/blocksInside.ts` — labels; with 5d-1,
-  `web/src/lib/collab/entryLabels.svelte.ts` (the labels root read, the
-  first edit's XML text form, `holdLabelsInPageHistory`), the label binding
-  in `RichTextEditor.svelte` (`CollaborationConfig.fragment`,
-  `BoundUnitGuard`, `onedit`, `initialSelection`), `storeEntryLabel` in
-  `web/src/lib/app/checklistItems.svelte.ts`, `removePageBlockTrees` in
+  `web/src/lib/app/blockChecklists.svelte.ts` (`rememberEntryBlock`),
+  `web/src/lib/app/checklistEntries.svelte.ts`,
+  `web/src/lib/app/checklistPaste.ts`, `web/src/lib/editor/pageClipboard.ts`,
+  `web/src/lib/models/canvasBlock.ts`, `web/src/lib/models/deepClone.ts`,
+  `web/src/lib/app/viewSources.svelte.ts` (`viewSourceLabelRichText`),
+  `web/src/lib/components/view/viewPreviews.ts` (`loadEntryChecklistPreview`),
+  `web/src/lib/collab/blocksInside.ts` — labels; with 5d-2,
+  `web/src/lib/collab/entryLabels.svelte.ts` (`entryLabelReader`,
+  `writeEntryLabelContent`, `addEntryLabel`, `removeEntryLabels`,
+  `holdLabelsInPageHistory`, `entryLabels`), the label binding in
+  `RichTextEditor.svelte` (`CollaborationConfig.fragment`, `BoundUnitGuard`),
+  `addPageBlocks`, `dropRetypedFields`, and `removePageBlockTrees` in
   `web/src/lib/collab/pageBlocks.ts`, `blockTree` in
-  `web/src/lib/app/canvas.svelte.ts`; `labelsInRoot`,
-  `setLabelsInRootForTests`, `readLabelRichText`, `writeEntryLabel` in
-  `web/src/lib/api/wasm.ts`; `NewBlock::label`, `label_rich_text`,
-  `write_entry_label`, `parsed_label`, `write_label` in `src/crdt.rs`.
+  `web/src/lib/app/canvas.svelte.ts`, and `readLabelRichText` in
+  `web/src/lib/api/wasm.ts`.
 - `web/src/lib/components/page/DictValueEditor.svelte`,
   `ListValueEditor.svelte`, `PropertyValueEditor.svelte`,
   `web/src/lib/app/pageProperties.svelte.ts`,

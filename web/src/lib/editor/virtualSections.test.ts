@@ -1,8 +1,7 @@
-import { getSchema, Node } from '@tiptap/core'
+import { getSchema } from '@tiptap/core'
 import { DOMParser, Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { EditorState, type Plugin, TextSelection } from '@tiptap/pm/state'
 import { sliceAt } from './richTextClipboard'
-import StarterKit from '@tiptap/starter-kit'
 import { ySyncPluginKey } from '@tiptap/y-tiptap'
 import { describe, expect, it } from 'vitest'
 import {
@@ -13,13 +12,13 @@ import {
   sliceWithinSection,
   flowDocumentJSON,
   replaceAcrossSections,
-  SectionWidgetNode,
   sectionAt,
   sectionIdAt,
   sectionRange,
   serializeFlowSections,
   widgetKind,
 } from './virtualSections'
+import { editorSchemaExtensions } from './editorSchema'
 
 /*
  * Requirements: a flow run is one editor document whose top-level nodes are
@@ -27,42 +26,10 @@ import {
  * plain text and level, and ProseMirror positions map back to section ids.
  */
 
-const DocumentReference = Node.create({
-  name: 'documentReference',
-  group: 'inline',
-  inline: true,
-  atom: true,
-  addAttributes() {
-    return {
-      docId: {
-        default: null,
-        parseHTML: (element) => element.getAttribute('data-doc-ref'),
-        renderHTML: (attributes) => ({ 'data-doc-ref': attributes.docId }),
-      },
-      label: {
-        default: '',
-        parseHTML: (element) => element.textContent ?? '',
-        renderHTML: () => ({}),
-      },
-    }
-  },
-  parseHTML() {
-    return [{ tag: '[data-doc-ref]' }]
-  },
-  renderHTML({ node, HTMLAttributes }) {
-    return ['span', HTMLAttributes, node.attrs.label]
-  },
-})
-
-const contentExtensions = [
-  StarterKit.configure({ link: false }),
-  DocumentReference,
-]
-const schema = getSchema([
-  ...contentExtensions,
-  FlowSectionNode,
-  SectionWidgetNode,
-])
+const contentExtensions = editorSchemaExtensions({ heading: true })
+const schema = getSchema(
+  editorSchemaExtensions({ flow: true, sectionWidgets: true }),
+)
 
 function documentFrom(sections: FlowSectionInput[]): ProseMirrorNode {
   return ProseMirrorNode.fromJSON(
@@ -89,7 +56,7 @@ describe('flowDocumentJSON', () => {
   it('keeps an empty text section editable with one paragraph', () => {
     const doc = documentFrom([{ id: 's1', type: 'text', value: '' }])
     const section = doc.firstChild
-    expect(section?.firstChild?.type.name).toBe('paragraph')
+    expect(section?.firstChild?.type.name).toBe('p')
   })
 
   it('normalizes an empty heading to an empty heading node', () => {
@@ -97,7 +64,7 @@ describe('flowDocumentJSON', () => {
       { id: 's1', type: 'heading', value: '', level: 3 },
     ])
     const heading = doc.firstChild?.firstChild
-    expect(heading?.type.name).toBe('heading')
+    expect(heading?.type.name).toBe('h')
     expect(heading?.attrs.level).toBe(3)
     expect(heading?.textContent).toBe('')
   })
@@ -120,7 +87,8 @@ describe('stored values of another type', () => {
       ])
       expect(page.child(0).textContent).toBe('')
       expect(page.child(1).textContent).toBe('')
-      expect(page.child(1).attrs.level).toBe(2)
+      // The section holds no level; its `h` holds the record's, 2 by default.
+      expect(page.child(1).attrs.level).toBeUndefined()
       expect(page.child(1).firstChild?.attrs.level).toBe(2)
     }
     for (const level of ['3', 0, 7, 2.5, Number.NaN]) {
@@ -132,7 +100,7 @@ describe('stored values of another type', () => {
           level,
         } as unknown as FlowSectionInput,
       ])
-      expect(page.child(0).attrs.level).toBe(2)
+      expect(page.child(0).firstChild?.attrs.level).toBe(2)
       expect(page.child(0).textContent).toBe('Title')
     }
   })
@@ -219,7 +187,7 @@ describe('opaque section widgets', () => {
   // FR-EDITOR-008
   it('stores identity and kind only and keeps page order', () => {
     const widget = doc.child(1)
-    expect(widget.type.name).toBe('sectionWidget')
+    expect(widget.type.name).toBe('widget')
     expect(widget.isAtom).toBe(true)
     expect(widget.nodeSize).toBe(1)
     expect(widget.attrs).toEqual({ id: 's2', kind: 'checklist' })
@@ -249,7 +217,7 @@ describe('opaque section widgets', () => {
     container.appendChild(element)
     const parsed = DOMParser.fromSchema(schema).parse(container)
     expect(parsed.childCount).toBe(1)
-    expect(parsed.firstChild?.type.name).toBe('sectionWidget')
+    expect(parsed.firstChild?.type.name).toBe('widget')
     expect(parsed.firstChild?.attrs).toEqual({
       id: 'w1',
       kind: 'checklist',
@@ -615,26 +583,26 @@ describe('sliceWithinSection', () => {
   // FR-EDITOR-043
   it('copies a heading, and a part of one, as a heading of its own', () => {
     expect(copied(at('Heading'), at('here', true))).toBe(
-      '<heading("Heading here")> 0/0',
+      '<h("Heading here")> 0/0',
     )
-    expect(copied(at('here'), at('here', true))).toBe('<heading("here")> 0/0')
+    expect(copied(at('here'), at('here', true))).toBe('<h("here")> 0/0')
   })
 
   // FR-EDITOR-043
   it('copies a heading reached from the end of the block above', () => {
     expect(copied(at('one', true), at('here', true))).toBe(
-      '<heading("Heading here")> 0/0',
+      '<h("Heading here")> 0/0',
     )
     // And one the selection leaves at the start of the block below.
     expect(copied(at('Heading'), at('Item'))).toBe(
-      '<heading("Heading here")> 0/0',
+      '<h("Heading here")> 0/0',
     )
   })
 
   it('copies part of a paragraph or a list as content of its block', () => {
-    expect(copied(at('one'), at('one', true))).toBe('<paragraph("one")> 1/1')
+    expect(copied(at('one'), at('one', true))).toBe('<p("one")> 1/1')
     expect(copied(at('Item'), at('Item', true))).toBe(
-      '<bulletList(listItem(paragraph("Item")))> 3/3',
+      '<ul(li(p("Item")))> 3/3',
     )
   })
 
@@ -657,11 +625,11 @@ describe('sliceWithinSection', () => {
     }
     // Inside a paragraph: a heading between its two parts.
     expect(pasted(at('one'))).toContain(
-      'flowSection(paragraph("Alpha "), heading("here"), paragraph("one"))',
+      'section(p("Alpha "), h("here"), p("one"))',
     )
     // Inside a heading: more text of that heading.
     expect(pasted(at('here', true))).toContain(
-      'flowSection(heading("Heading herehere"))',
+      'section(h("Heading herehere"))',
     )
   })
 })

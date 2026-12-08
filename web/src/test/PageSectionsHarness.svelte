@@ -8,13 +8,13 @@
   import type { SectionCommand } from '@/lib/models/sectionCommands'
   import type { PageSectionEntry } from '@/lib/models/types'
   import { focusBlockEnd } from '@/lib/navigation/focusNavigation'
+  import { checklistDocument } from '@/test/checklistLabels'
   import {
     focusAdjacentChecklistEntry as focusAdjacentChecklist,
     focusAdjacentPageSection,
   } from '@/lib/navigation/pageSectionFocus'
 
   interface Props {
-    singlePageRoot?: boolean
     awaitCollaboration?: boolean
     sections: PageSectionEntry[]
     newSectionAfterKey: string | null
@@ -28,10 +28,7 @@
     onRemoveCoveredSections?: ComponentProps<
       typeof PageSections
     >['removeCoveredSections']
-    onCutChecklistSelection?: (
-      removed: ChecklistItemState[],
-      trimmed: Array<{ item: ChecklistItemState; html: string }>,
-    ) => void
+    onCutChecklistSelection?: (removed: ChecklistItemState[]) => void
     onRegisterPageCutUndo?: (undo: () => void) => void
     onActivateTable?: (sectionId: string) => void
     onRemoveBlockEnd?: (sectionId: string) => void
@@ -99,7 +96,6 @@
   }
 
   let {
-    singlePageRoot = true,
     awaitCollaboration = false,
     sections,
     newSectionAfterKey,
@@ -123,7 +119,7 @@
     tableRowDragSection = null,
     tableRowDrop = null,
     collabDoc = null,
-    collaborationFor = () => undefined as never,
+    collaborationFor = pageCollaborationFor,
     onScheduleSectionSave,
     onScheduleHeadingSave,
     onPasteChecklistSection,
@@ -149,6 +145,19 @@
     onLinkBlockAdded,
     onSetImageLayout,
   }: Props = $props()
+
+  // DR-0068 5d-2: a checklist's rows bind their labels in the page's
+  // document, which holds one per item, as a page's does; text sections
+  // stay unbound here.
+  const checklistPage = checklistDocument()
+  $effect.pre(() => {
+    checklistPage.label(checklistItems)
+  })
+  function pageCollaborationFor(section: string) {
+    return section.startsWith('checklist:')
+      ? checklistPage.collaborationFor(section)
+      : (undefined as never)
+  }
 
   // The harness only seeds the initial values; the component owns the rest.
   // svelte-ignore state_referenced_locally
@@ -309,10 +318,8 @@
     pageSectionLabel: (section) =>
       typeof section === 'string' ? section : section.id,
     removeChecklistItem: async () => {},
-    cutChecklistSelection: (removed, trimmed) =>
-      onCutChecklistSelection?.(removed, trimmed),
+    cutChecklistSelection: (removed) => onCutChecklistSelection?.(removed),
     registerPageCutUndo: (undo) => onRegisterPageCutUndo?.(undo),
-    saveChecklistLabel: async () => {},
     saveHeadingSection: () => {},
     saveSection: () => {},
     scheduleHeadingSave: (id, value) => onScheduleHeadingSave?.(id, value),
@@ -357,7 +364,6 @@
 
 <PageSections
   {...pageProps}
-  {singlePageRoot}
   {awaitCollaboration}
   {pageReorderMode}
   pageSections={sections}

@@ -14,5 +14,9 @@
   {
     "wire": 5,
     "fingerprint": "8254df730a04be6877866bc0a56861a5b8807c5fddc5912488a26cdd61e5ca52"
+  },
+  {
+    "wire": 6,
+    "fingerprint": "02a0f882bd6a24f7925ab13d34aa907248a07c0cefecc38a6c56efb5b436a6eb"
   }
 ]

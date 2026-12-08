@@ -6,8 +6,8 @@
 # - every file of the directory but the manifest is listed;
 # and no file under fixtures/rich-text/ is untracked (a generated file not
 # yet added would pass here and be missing everywhere else).
-# From DR-0068 package 5 the manifest is also append-only against a base
-# ref (see check_append_only below; disabled until then).
+# Since DR-0068 package 5 the manifest is also append-only against a base
+# ref (see check_append_only below).
 # The fixtures and the manifest are written by the crate:
 #   UPDATE_RICHTEXT_FIXTURES=1 scripts/cargo test -p planrs-richtext --test fixtures
 # Called from scripts/check-specs.sh, so `make spec-check` runs it.
@@ -28,20 +28,16 @@ error() {
 }
 
 # -----------------------------------------------------------------------
-# APPEND-ONLY CHECK: DISABLED UNTIL DR-0068 PACKAGE 5.
-# Package 5, where conformance is first tested, sets `append_only=1`: from
-# then on an entry of a manifest on the base ref (`main`) must still be in
-# the manifest here, unchanged, so a frozen fixture never changes or goes.
-# Until then fixtures may change as the adapter is made to conform.
-# FIXTURES_APPEND_ONLY=1 runs the check now (to test it); FIXTURES_BASE
-# names another base ref. A CI checkout must fetch the base ref
-# (`git fetch origin main:main`): a missing one fails, never passes. The
-# check of names.json needs jq.
+# APPEND-ONLY CHECK: ON SINCE DR-0068 PACKAGE 5.
+# Package 5, where conformance is first tested, set `append_only=1`: an
+# entry of a manifest on the base ref (`main`) must still be in the
+# manifest here, unchanged, so a frozen fixture never changes or goes.
+# FIXTURES_BASE names another base ref: CI fetches `origin/main` and names
+# it, since its checkout holds no local `main`; a missing base fails, never
+# passes. FIXTURES_APPEND_ONLY=0 turns the check off for a local run only.
+# The check of names.json needs jq.
 # -----------------------------------------------------------------------
-# TODO(DR-0068 package 5): in CI, compare against a fetched origin/main
-# (`git fetch origin main` in the job, FIXTURES_BASE=origin/main): the
-# checkout holds no local `main`, and a missing base fails.
-append_only="${FIXTURES_APPEND_ONLY:-0}"
+append_only="${FIXTURES_APPEND_ONLY:-1}"
 base_ref="${FIXTURES_BASE:-main}"
 
 # Whether names.json on the base is kept in the one here, so a new

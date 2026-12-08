@@ -6,6 +6,7 @@ import {
   initWasm,
   parseSnapshot,
   readBlocksInside,
+  readLabelRichText,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import WindowEvents from '@/lib/components/app/WindowEvents.svelte'
@@ -137,7 +138,7 @@ describe('undoing a paste of checklist entries with the keyboard', () => {
       pasteChecklistEntries(
         receiving,
         [
-          { html: '<p>Copied a</p>', text: 'Copied a' },
+          { html: '<p>Copied <strong>a</strong></p>', text: 'Copied a' },
           { html: '<p>Copied b</p>', text: 'Copied b', indent: 1 },
           { html: '<p>Copied c</p>', text: 'Copied c' },
         ],
@@ -145,13 +146,16 @@ describe('undoing a paste of checklist entries with the keyboard', () => {
       )
       await recorded()
       const pasted = labels()
+      const pastedIds = readBlocksInside(document, checklist).map((entry) => entry.id)
+      const richCopied = '<rich-text v="1"><p>Copied <b>a</b></p></rich-text>'
       expect(pasted).toEqual([
         '<p>One</p>',
-        '<p>Copied a</p>',
-        '<p>Copied b</p>',
-        '<p>Copied c</p>',
+        'Copied a',
+        'Copied b',
+        'Copied c',
         '<p>Two</p>',
       ])
+      expect(readLabelRichText(document, pastedIds[1] ?? '')).toBe(richCopied)
 
       await focusOn(place)
       await userEvent.keyboard('{Control>}z{/Control}')
@@ -159,8 +163,10 @@ describe('undoing a paste of checklist entries with the keyboard', () => {
       await waitFor(() =>
         expect(labels()).toEqual(['<p>One</p>', '<p>Two</p>']),
       )
+      expect(readLabelRichText(document, pastedIds[1] ?? '')).toBeUndefined()
       await userEvent.keyboard('{Control>}{Shift>}z{/Shift}{/Control}')
       await waitFor(() => expect(labels()).toEqual(pasted))
+      expect(readLabelRichText(document, pastedIds[1] ?? '')).toBe(richCopied)
     })
 
     // FR-CHECK-041, FR-CHECK-011
@@ -172,23 +178,28 @@ describe('undoing a paste of checklist entries with the keyboard', () => {
         parseSnapshot(document).blocks?.map((block) => block.id) ?? []
 
       pasteChecklistSection(first, [
-        { html: '<p>Pack</p>', text: 'Pack' },
+        { html: '<p><strong>Pack</strong></p>', text: 'Pack' },
         { html: '<p>Plan</p>', text: 'Plan', indent: 1 },
       ])
       await recorded()
       const [, pasted] = top()
       expect(top()).toHaveLength(2)
-      expect(readBlocksInside(document, pasted ?? '')).toHaveLength(2)
+      const entries = readBlocksInside(document, pasted ?? '')
+      const richPack = '<rich-text v="1"><p><b>Pack</b></p></rich-text>'
+      expect(entries).toHaveLength(2)
+      expect(readLabelRichText(document, entries[0]?.id ?? '')).toBe(richPack)
 
       await focusOn(place)
       await userEvent.keyboard('{Control>}z{/Control}')
 
       await waitFor(() => expect(top()).toEqual([first]))
       expect(readBlocksInside(document, pasted ?? '')).toEqual([])
+      expect(readLabelRichText(document, entries[0]?.id ?? '')).toBeUndefined()
       expect(readBlocksInside(document, first)).toHaveLength(1)
       await userEvent.keyboard('{Control>}{Shift>}z{/Shift}{/Control}')
       await waitFor(() => expect(top()).toEqual([first, pasted]))
       expect(readBlocksInside(document, pasted ?? '')).toHaveLength(2)
+      expect(readLabelRichText(document, entries[0]?.id ?? '')).toBe(richPack)
     })
   }
 })

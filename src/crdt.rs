@@ -214,48 +214,48 @@ fn retyped_fields(old_type: &str, new_type: &str) -> Vec<FieldWrite> {
         .collect()
 }
 
-/// Whether the field `name` of a block holds rich text (HTML): an entry's
-/// label, the only such field ([`block_fields`]). Automations read it as
-/// plain text and write plain text to it (FR-AUTO-040, DR-0066).
-fn is_rich_text_field(name: &str) -> bool {
-    name == "label"
+/// The text a write of fields names for an entry's label, taken out of
+/// `fields`: an entry's label lives in [`LABELS_ROOT`] and is written there
+/// as plain text, never stored as a field (DR-0068 (d)); `null` writes it
+/// empty. `None` when the write names no label or the block is no entry,
+/// and for a label of another kind than text, which writes nothing: the
+/// label reads as it did.
+fn label_write(block_type: &str, fields: &mut Vec<FieldWrite>) -> Option<String> {
+    if block_type != "entry" {
+        return None;
+    }
+    let at = fields.iter().position(|(name, _)| name == LABEL_FIELD)?;
+    match fields.remove(at).1 {
+        Some(Any::String(text)) => Some(text.to_string()),
+        None => Some(String::new()),
+        Some(_) => None,
+    }
 }
 
-/// A block's field as an automation reads it (FR-AUTO-040, FR-AUTO-091,
-/// FR-AUTO-224): for a checklist entry, a field holding another kind than its
-/// type declares is not there (`None`) and its label is the plain text it
-/// shows; for a table row (`block_type == Some("row")`) or any other block,
-/// the field is read as stored without applying entry-field rules.
-///
-/// A label in the labels root is read as its plain text already
-/// ([`label_plain_text`]) and does not come through here; this reads the
-/// field a label is stored in until its first edit (DR-0068 (h)). Package
-/// 5's step 5d reads that field as literal text (FR-CHECK-081), after which
-/// the label read by the wasm `runAutomation`, `whole_block`'s, is plain
-/// whichever source it came from.
+/// A block's field as an automation reads it (FR-AUTO-091, FR-AUTO-224): for
+/// a checklist entry (or unannotated non-row block), a field holding another
+/// kind than `entry` declares is not there (`None`), and any other field as
+/// stored; for a table row (`block_type == Some("row")`) or any other block,
+/// the field is read as stored without applying entry-field rules. An
+/// entry's label is read from [`LABELS_ROOT`] ([`label_plain_text`],
+/// DR-0068 (d)).
 fn automation_field_value(block_type: Option<&str>, name: &str, value: Value) -> Option<Value> {
     if block_type == Some("row") {
         return Some(value);
     }
-    if block_type.is_none_or(|kind| kind == "entry") {
-        if field_kind("entry", name).is_some_and(|kind| !kind.accepts(&value)) {
-            return None;
-        }
-        if is_rich_text_field(name)
-            && let Value::String(html) = value
-        {
-            return Some(Value::String(rich_text_to_plain(&html)));
-        }
+    if block_type.is_none_or(|kind| kind == "entry")
+        && field_kind("entry", name).is_some_and(|kind| !kind.accepts(&value))
+    {
+        return None;
     }
     Some(value)
 }
 
 /// Drops from `previous` each entry's label a change left showing the same
 /// text (its formatting alone changed): what a run reads of it did not
-/// change (DR-0066). `stored` holds a label as read, from the labels root
-/// when it has one there; a change of the field of a label read from the
-/// root is no change of what a run reads and is left out before this
-/// (`automation_inputs`). Row cells are never treated as entry labels.
+/// change (DR-0066). `stored` holds each label as a run reads it, the plain
+/// text of its label in the labels root. Row cells are never treated as
+/// entry labels.
 fn keep_changed_labels(
     stored: &BTreeMap<planrs_automation::Location, Value>,
     previous: &mut BTreeMap<planrs_automation::Location, Option<Value>>,
@@ -266,144 +266,9 @@ fn keep_changed_labels(
             return true;
         };
         block_types.get(block).map(String::as_str) == Some("row")
-            || !is_rich_text_field(&location.property)
+            || location.property != LABEL_FIELD
             || before.as_ref() != stored.get(location)
     });
-}
-
-/// The text rich text (HTML) shows: its tags and comments dropped and its
-/// character references unescaped, so a mention or a reference reads as
-/// its visible text; trimmed, as the editor's plain text is. A `<` that
-/// opens no tag and an `&` that names no character are text.
-fn rich_text_to_plain(html: &str) -> String {
-    let mut text = String::with_capacity(html.len());
-    let mut rest = html;
-    while let Some(start) = rest.find(['<', '&']) {
-        text.push_str(&rest[..start]);
-        rest = &rest[start..];
-        if let Some(comment) = rest.strip_prefix("<!--") {
-            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
-        } else if rest.starts_with('<') {
-            let opens_tag = rest[1..]
-                .chars()
-                .next()
-                .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'));
-            if opens_tag {
-                let end = tag_end(rest);
-                // A line break, and the end of a block between content, is
-                // a new line, so the words on either side stay apart.
-                match line_break(end.map_or(rest, |end| &rest[..end])) {
-                    Some(LineBreak::Always) => text.push('\n'),
-                    Some(LineBreak::BetweenContent)
-                        if !text.is_empty() && !text.ends_with('\n') =>
-                    {
-                        text.push('\n');
-                    }
-                    _ => {}
-                }
-                rest = end.map_or("", |end| &rest[end..]);
-            } else {
-                text.push('<');
-                rest = &rest[1..];
-            }
-        } else if let Some((character, length)) = character_reference(rest) {
-            text.push(character);
-            rest = &rest[length..];
-        } else {
-            text.push('&');
-            rest = &rest[1..];
-        }
-    }
-    text.push_str(rest);
-    text.trim().to_owned()
-}
-
-/// How a tag of rich text breaks the line it is in.
-enum LineBreak {
-    /// A `<br>`: a new line, wherever it is.
-    Always,
-    /// The end of a block (`</p>`, `</li>`, ...): a new line when content
-    /// came before it.
-    BetweenContent,
-}
-
-/// How the tag `tag` (from its `<` to its `>`) breaks the line, if it does.
-fn line_break(tag: &str) -> Option<LineBreak> {
-    let closing = tag[1..].starts_with('/');
-    let name: String = tag[1..]
-        .trim_start_matches('/')
-        .chars()
-        .take_while(char::is_ascii_alphanumeric)
-        .map(|character| character.to_ascii_lowercase())
-        .collect();
-    match name.as_str() {
-        "br" => Some(LineBreak::Always),
-        "p" | "div" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "pre"
-        | "tr" => closing.then_some(LineBreak::BetweenContent),
-        _ => None,
-    }
-}
-
-/// Where the tag `html` starts with ends: past its `>`, a `>` inside a
-/// quoted attribute value not counting; `None` when it never ends.
-fn tag_end(html: &str) -> Option<usize> {
-    let mut quote: Option<char> = None;
-    for (index, character) in html.char_indices() {
-        match quote {
-            Some(open) => {
-                if character == open {
-                    quote = None;
-                }
-            }
-            None if matches!(character, '"' | '\'') => quote = Some(character),
-            None if character == '>' => return Some(index + 1),
-            None => {}
-        }
-    }
-    None
-}
-
-/// The character the reference `html` starts with names (`&amp;`,
-/// `&#38;`, `&#x26;`), and its length; `None` for one it does not know.
-fn character_reference(html: &str) -> Option<(char, usize)> {
-    let (end, _) = html
-        .char_indices()
-        .take(34)
-        .find(|(_, character)| *character == ';')?;
-    let name = &html[1..end];
-    let character = if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
-        u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
-    } else if let Some(decimal) = name.strip_prefix('#') {
-        decimal.parse::<u32>().ok().and_then(char::from_u32)
-    } else {
-        match name {
-            "amp" => Some('&'),
-            "lt" => Some('<'),
-            "gt" => Some('>'),
-            "quot" => Some('"'),
-            "apos" => Some('\''),
-            "nbsp" => Some('\u{a0}'),
-            _ => None,
-        }
-    }?;
-    (character != '\0').then_some((character, end + 1))
-}
-
-/// Plain text as rich text that shows it (FR-AUTO-040): `&`, `<`, `>`, `"`,
-/// and `'` escaped, so it is text wherever it is put.
-fn plain_to_rich_text(text: &str) -> String {
-    let mut html = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '&' => html.push_str("&amp;"),
-            '<' => html.push_str("&lt;"),
-            '>' => html.push_str("&gt;"),
-            '"' => html.push_str("&quot;"),
-            '\'' => html.push_str("&#39;"),
-            _ => html.push(character),
-        }
-    }
-    html
 }
 
 /// The size of a plain value: the bytes of its strings, keys, and
@@ -456,15 +321,15 @@ pub const AUTOMATIONS_ROOT: &str = "map:automations";
 /// watched property reads them all.
 pub const MAX_AUTOMATIONS: usize = 64;
 
-/// The rich-text element that mentions a member: the editor's mention node
-/// as its binding stores it (FR-COLLAB-032), named as `MENTION_NODE` in
-/// `web/src/lib/editor/storedNames.ts`. It still holds the name stored
-/// today; DR-0068 package 5's rename (step 5d) makes it `mention`.
-const MENTION_NODE: &str = "userMention";
+/// The rich-text element that mentions a member (FR-COLLAB-032): the
+/// format's `mention` (DR-0068 (a)), as the editor stores it, named as
+/// `MENTION_NODE` in `web/src/lib/editor/storedNames.ts`, which
+/// `storedNames.test.ts` holds to this value.
+const MENTION_NODE: &str = "mention";
 
 /// The attribute of a mention naming the member by id, as
-/// `MENTION_USER_ATTR` in `storedNames.ts`. Becomes `user` in step 5d.
-const MENTION_USER_ATTR: &str = "userId";
+/// `MENTION_USER_ATTR` in `storedNames.ts`.
+const MENTION_USER_ATTR: &str = "user";
 
 /// The key of a plain value that names a member by id: a `user` property's
 /// value is `{ "$user": "<id>" }` (FR-COLLAB-032).
@@ -513,8 +378,8 @@ pub struct NewBlock {
     pub before: Option<String>,
     /// An entry's label as its XML text form (`<rich-text v="1">…`, as
     /// [`CrdtDocument::label_rich_text`] gives it), written over the
-    /// entry's label in [`LABELS_ROOT`] when the add shows the entry and
-    /// [`LABELS_IN_ROOT`] holds, in place of the text its `label` names:
+    /// entry's label in [`LABELS_ROOT`], in place of the text its `label`
+    /// names:
     /// how the undo of a removal puts a label back with its formatting
     /// (DR-0068 5d-1). Text that is no such document is plain text.
     #[serde(default)]
@@ -539,6 +404,13 @@ pub const PROPERTIES_ROOT: &str = "map:properties";
 /// every `text:` root it is typing, not structure: the update skim takes
 /// it by its kind, and a change inside it sets no structure flag.
 pub const LABELS_ROOT: &str = "text:labels";
+
+/// The root that holds a page's body (DR-0068 (d), FR-COLLAB-044): one
+/// `section` per text or heading block and one `widget` per other block,
+/// in page order, as `richTextRoot(PAGE_BODY_ROOT)` names it in the web
+/// (`storedNames.ts`). A body stored before package 5 lies in
+/// `text:page-body`, which nothing reads (DR-0068 (h)).
+pub const BODY_ROOT: &str = "text:body";
 
 /// The bridge between Yrs and the rich-text format's tree (DR-0068 (b),
 /// package 4a).
@@ -658,10 +530,17 @@ struct BlockWrite {
 }
 
 impl BlockWrite {
-    /// Whether writing it, when the document does not show it yet, makes
-    /// its label (FR-CHECK-085): an entry, while [`LABELS_IN_ROOT`] holds.
-    fn may_add_label(&self) -> bool {
-        self.block_type == "entry" && labels_in_root()
+    /// Whether writing it may write a label in [`LABELS_ROOT`]: an
+    /// entry's, made with the entry when the document does not show it yet
+    /// (FR-CHECK-085), or written over when the write names one.
+    fn may_write_label(&self) -> bool {
+        self.block_type == "entry"
+    }
+
+    /// Whether it names a label to write: given whole, or as the text of
+    /// its `label`.
+    fn names_label(&self) -> bool {
+        self.label.is_some() || self.fields.iter().any(|(name, _)| name == LABEL_FIELD)
     }
 }
 
@@ -768,39 +647,6 @@ fn label_plain_text<T: ReadTxn>(txn: &T, label: &yrs::XmlElementRef) -> String {
         .map_or_else(String::new, |nodes| planrs_richtext::plain_text(&nodes))
 }
 
-/// Whether the core writes an entry's label into [`LABELS_ROOT`]: an
-/// automation's plain text over the label, and the label an added entry
-/// carries (DR-0068 (h), FR-CHECK-085). Off until package 5's step 5d
-/// flips it with the label editor; until then nothing writes the root, and
-/// its readers, which take a label from it whenever it has one, read as
-/// before. Removing an entry removes its label whatever this says.
-const LABELS_IN_ROOT: bool = false;
-
-#[cfg(test)]
-thread_local! {
-    /// Turns [`LABELS_IN_ROOT`] on for the test running on this thread.
-    static LABELS_IN_ROOT_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Turns [`LABELS_IN_ROOT`] on in the browser's core, for the web's tests
-/// only (`setLabelsInRootForTests`, DR-0068 5d-1): the browser runs one
-/// thread, and nothing but a test sets it.
-#[cfg(target_arch = "wasm32")]
-static LABELS_IN_ROOT_FOR_WEB_TESTS: AtomicBool = AtomicBool::new(false);
-
-/// [`LABELS_IN_ROOT`], or a test's override of it.
-fn labels_in_root() -> bool {
-    #[cfg(test)]
-    if LABELS_IN_ROOT_FOR_TEST.with(std::cell::Cell::get) {
-        return true;
-    }
-    #[cfg(target_arch = "wasm32")]
-    if LABELS_IN_ROOT_FOR_WEB_TESTS.load(Ordering::Relaxed) {
-        return true;
-    }
-    LABELS_IN_ROOT
-}
-
 /// The `doc` of the entry `id`'s label, made when there is none: a label
 /// naming the entry with an empty `doc`, appended to [`LABELS_ROOT`] (the
 /// shape of the `labels-label` fixture), or a `doc` appended to a label
@@ -845,8 +691,8 @@ fn write_label_plain(
     written
 }
 
-/// Reads an entry's label handed as its XML text form ([`NewBlock::label`],
-/// [`CrdtDocument::write_entry_label`]): a `<rich-text v="1">` document as
+/// Reads an entry's label handed as its XML text form ([`NewBlock::label`]):
+/// a `<rich-text v="1">` document as
 /// its tree, made what the format reads it as (`conform`), and anything
 /// else as plain text. One past a label's size refuses the write before
 /// anything is written.
@@ -950,8 +796,8 @@ fn root_labels<T: ReadTxn>(txn: &T) -> std::collections::HashMap<String, String>
 /// field as stored. An entry's `page` is never read: one stored before
 /// FR-CHECK-091 that points at a page reads as a plain entry (FR-CHECK-092).
 /// An entry's `label` is `label`, the plain text of its label in
-/// [`LABELS_ROOT`], when it has one (FR-CHECK-079), and its field
-/// otherwise (DR-0068 (h)).
+/// [`LABELS_ROOT`] (FR-CHECK-079), and empty when it has none there: a
+/// field of that name is not read (DR-0068 (d)).
 /// Reading never fails for a value (NFR-RELIABILITY-030).
 fn whole_block(
     block: &Value,
@@ -1000,10 +846,11 @@ fn whole_block(
         read.push((name.to_owned(), value));
     }
     object.extend(read);
-    if block_type == "entry"
-        && let Some(label) = label
-    {
-        object.insert(LABEL_FIELD.to_owned(), Value::String(label.clone()));
+    if block_type == "entry" {
+        object.insert(
+            LABEL_FIELD.to_owned(),
+            Value::String(label.cloned().unwrap_or_default()),
+        );
     }
     for (name, kind) in declared {
         object
@@ -2444,22 +2291,25 @@ impl CrdtDocument {
         view
     }
 
+    /// Reads the `"type"` string of a stored page block record, or `""`.
+    fn stored_block_type(stored: &yrs::Out) -> &str {
+        match stored {
+            yrs::Out::Any(Any::Map(entries)) => match entries.get("type") {
+                Some(Any::String(kind)) => kind.as_ref(),
+                _ => "",
+            },
+            _ => "",
+        }
+    }
+
     /// The type of the block `id` when the document shows it.
     fn shown_block_type<T: ReadTxn>(&self, txn: &T, id: &str) -> Option<String> {
-        let yrs::Out::Any(record) = self.page_blocks.get(txn, id)? else {
-            return None;
-        };
+        let record = self.page_blocks.get(txn, id)?;
         let listed = self
             .page_block_order
             .iter(txn)
             .any(|value| matches!(value, yrs::Out::Any(Any::String(other)) if &*other == id));
-        listed.then(|| match &record {
-            Any::Map(entries) => match entries.get("type") {
-                Some(Any::String(kind)) => kind.to_string(),
-                _ => String::new(),
-            },
-            _ => String::new(),
-        })
+        listed.then(|| Self::stored_block_type(&record).to_owned())
     }
 
     /// One-pass map of every shown block's id to its `"type"` string.
@@ -2472,17 +2322,10 @@ impl CrdtDocument {
             if types.contains_key(id.as_ref()) {
                 continue;
             }
-            let Some(yrs::Out::Any(record)) = self.page_blocks.get(txn, &id) else {
+            let Some(record) = self.page_blocks.get(txn, &id) else {
                 continue;
             };
-            let block_type = match &record {
-                Any::Map(entries) => match entries.get("type") {
-                    Some(Any::String(kind)) => kind.to_string(),
-                    _ => String::new(),
-                },
-                _ => String::new(),
-            };
-            types.insert(id.to_string(), block_type);
+            types.insert(id.to_string(), Self::stored_block_type(&record).to_owned());
         }
         types
     }
@@ -3080,32 +2923,39 @@ impl CrdtDocument {
         self.transact_guarded(guarded, |this, txn| this.write_block(txn, write, before))
     }
 
-    /// Whether writing `writes` adds an entry the document does not show
-    /// yet, and so its label, while [`LABELS_IN_ROOT`] holds: such a write
-    /// is guarded ([`Self::transact_guarded`]), and no other is. An added
-    /// entry naming a label over one the root already holds, whose content
-    /// the format does not list, refuses the write before anything is
-    /// written (FR-CHECK-083).
+    /// Whether writing `writes` writes an entry's label in [`LABELS_ROOT`]:
+    /// it adds an entry the document does not show yet, whose label is made
+    /// with it (FR-CHECK-085), retypes a shown block to an entry (ensuring
+    /// its label doc exists), or names the label of an entry it shows.
+    /// Such a write is guarded ([`Self::transact_guarded`]), and no other
+    /// is. A write naming a label over one the root already holds, whose
+    /// content the format does not list, refuses the write before anything
+    /// is written (FR-CHECK-083).
     fn adds_labels<'a>(
         &self,
         writes: impl IntoIterator<Item = &'a BlockWrite>,
     ) -> Result<bool, CrdtError> {
-        if !labels_in_root() {
-            return Ok(false);
-        }
         let txn = self.doc.transact();
         let order: std::collections::HashSet<String> =
             self.stored_block_order(&txn).into_iter().collect();
-        let mut adds = false;
+        let mut guarded = false;
         for write in writes {
-            if !write.may_add_label()
-                || (order.contains(&write.id) && self.page_blocks.get(&txn, &write.id).is_some())
-            {
+            if !write.may_write_label() {
                 continue;
             }
-            adds = true;
-            let names_label =
-                write.label.is_some() || write.fields.iter().any(|(name, _)| name == LABEL_FIELD);
+            let existing = order
+                .contains(&write.id)
+                .then(|| self.page_blocks.get(&txn, &write.id))
+                .flatten();
+            let shown = existing.is_some();
+            let names_label = write.names_label();
+            let retyped_to_entry = existing
+                .as_ref()
+                .is_some_and(|stored| Self::stored_block_type(stored) != "entry");
+            if shown && !names_label && !retyped_to_entry {
+                continue;
+            }
+            guarded = true;
             if names_label
                 && let Some(label) = label_element(&txn, &write.id)
                 && let Some(doc) = label_doc(&txn, &label)
@@ -3122,7 +2972,7 @@ impl CrdtDocument {
                 )));
             }
         }
-        Ok(adds)
+        Ok(guarded)
     }
 
     /// Adds a block inside the block `parent`, or at the top, in one
@@ -3162,12 +3012,13 @@ impl CrdtDocument {
     }
 
     /// Writes a block and, when the document does not show it yet, puts it
-    /// in the order before `before` or last. An entry added while
-    /// [`LABELS_IN_ROOT`] holds gets its label in [`LABELS_ROOT`] in the
-    /// same transaction (FR-CHECK-085): the text its `label` names, as
-    /// plain text, in place of the field, which is removed, so a label
-    /// lives in one place (FR-CHECK-079). An error leaves the transaction
-    /// part written ([`write_label_plain`]).
+    /// in the order before `before` or last. An entry's label lives only in
+    /// [`LABELS_ROOT`] (FR-CHECK-079), never in a field: an added entry gets
+    /// its label there in the same transaction (FR-CHECK-085), the label it
+    /// is given, or the text its `label` names as plain text, or else an
+    /// empty one; a write of an entry it shows that names a label writes it
+    /// over that entry's label. An error leaves the transaction part written
+    /// ([`write_label_plain`]).
     fn write_block(
         &self,
         txn: &mut yrs::TransactionMut<'_>,
@@ -3182,11 +3033,16 @@ impl CrdtDocument {
             label: given,
         } = write;
         let order = self.stored_block_order(txn);
-        let shown = order.contains(&id) && self.page_blocks.get(txn, &id).is_some();
-        // The label the added entry is given, or else the text it names,
-        // when it names one (any other value of its `label` reads as no
-        // text).
-        let label = (!shown && block_type == "entry" && labels_in_root()).then(|| {
+        let old_type = self
+            .page_blocks
+            .get(txn, &id)
+            .map(|stored| Self::stored_block_type(&stored).to_owned());
+        let shown = order.contains(&id) && old_type.is_some();
+        let retyped_to_entry = block_type == "entry" && old_type.as_deref() != Some("entry");
+        // The label the entry is given, or else the text it names, when it
+        // names one (any other value of its `label` reads as no text); the
+        // field itself is never stored.
+        let label = (block_type == "entry").then(|| {
             let text = fields
                 .iter()
                 .find(|(name, _)| name == LABEL_FIELD)
@@ -3195,7 +3051,6 @@ impl CrdtDocument {
                     _ => String::new(),
                 });
             fields.retain(|(name, _)| name != LABEL_FIELD);
-            fields.push((LABEL_FIELD.to_owned(), None));
             given.or_else(|| text.map(planrs_richtext::Parsed::Literal))
         });
         self.store_block(txn, &id, record, &block_type, fields);
@@ -3206,11 +3061,12 @@ impl CrdtDocument {
         );
         match label {
             Some(Some(label)) => write_label(txn, &id, &label)?,
-            // No text named: its label as it is, made empty when missing.
-            Some(None) => {
+            // An added entry (or a shown block retyped to one) naming no text:
+            // its label as it is, made empty when missing.
+            Some(None) if !shown || retyped_to_entry => {
                 ensure_label_doc(txn, &id);
             }
-            None => {}
+            _ => {}
         }
         if !shown {
             // A place the list kept for a block that was gone is not its.
@@ -3223,23 +3079,27 @@ impl CrdtDocument {
 
     /// Writes a block's record and the fields `fields` names; a write that
     /// changes the block's type removes, in it, the fields its old type
-    /// declares and the new one does not (FR-COLLAB-042). Whether anything
-    /// was written.
+    /// declares and the new one does not (FR-COLLAB-042), and an entry's
+    /// label when it is no entry any more. An entry's `label` is never
+    /// stored as a field: [`Self::write_block`] writes it in
+    /// [`LABELS_ROOT`], and the page-level writers, which hold no entries
+    /// (an entry lies inside its checklist), drop it. Whether anything was
+    /// written.
     fn store_block(
         &self,
         txn: &mut yrs::TransactionMut<'_>,
         id: &str,
         record: Any,
         block_type: &str,
-        fields: Vec<FieldWrite>,
+        mut fields: Vec<FieldWrite>,
     ) -> bool {
-        let old_type = self.page_blocks.get(txn, id).map(|stored| match stored {
-            yrs::Out::Any(Any::Map(entries)) => match entries.get("type") {
-                Some(Any::String(old)) => old.to_string(),
-                _ => String::new(),
-            },
-            _ => String::new(),
-        });
+        if block_type == "entry" {
+            fields.retain(|(name, _)| name != LABEL_FIELD);
+        }
+        let old_type = self
+            .page_blocks
+            .get(txn, id)
+            .map(|stored| Self::stored_block_type(&stored).to_owned());
         let mut written = self.page_blocks.try_update(txn, id, record);
         if let Some(old_type) = old_type
             && old_type != block_type
@@ -3253,6 +3113,10 @@ impl CrdtDocument {
                 written |= self.write_fields(txn, id, removals);
             } else {
                 written |= self.write_fields(txn, id, retyped_fields(&old_type, block_type));
+                // An entry's label goes with its type, as its fields do.
+                if old_type == "entry" {
+                    remove_labels(txn, &std::iter::once(id).collect());
+                }
             }
         }
         self.write_fields(txn, id, fields) || written
@@ -3324,54 +3188,6 @@ impl CrdtDocument {
     #[must_use]
     pub fn label_rich_text(&self, id: &str) -> Option<String> {
         label_xml(&self.doc.transact(), id)
-    }
-
-    /// Writes the label of the shown entry `id` into [`LABELS_ROOT`], made
-    /// when it has none, and removes its `label` field, in one update
-    /// (FR-CHECK-081): `label` is its XML text form when `rich`, plain text
-    /// otherwise, written as an add writes one ([`NewBlock::label`]), so
-    /// only what differs is written. Whether the entry is shown: one that
-    /// is not, or a block that is no entry, is left alone and nothing is
-    /// written. Refused while [`LABELS_IN_ROOT`] does not hold, and, with
-    /// nothing written, when the label holds what the format does not list
-    /// (FR-CHECK-083).
-    pub fn write_entry_label(
-        &mut self,
-        id: &str,
-        label: &str,
-        rich: bool,
-    ) -> Result<bool, CrdtError> {
-        if !labels_in_root() {
-            return Err(CrdtError::InvalidSnapshot(
-                "entries' labels are not written to the labels root yet".into(),
-            ));
-        }
-        let label = if rich {
-            parsed_label(label)?
-        } else {
-            planrs_richtext::Parsed::Literal(label.to_owned())
-        };
-        {
-            let txn = self.doc.transact();
-            let shown = self
-                .stored_block_order(&txn)
-                .iter()
-                .any(|shown| shown == id);
-            let is_entry = match self.page_blocks.get(&txn, id) {
-                Some(yrs::Out::Any(Any::Map(block))) => {
-                    matches!(block.get("type"), Some(Any::String(kind)) if kind.as_ref() == "entry")
-                }
-                _ => false,
-            };
-            if !shown || !is_entry {
-                return Ok(false);
-            }
-        }
-        self.transact_guarded(true, |this, txn| {
-            write_label(txn, id, &label)?;
-            this.write_fields(txn, id, vec![(LABEL_FIELD.to_owned(), None)]);
-            Ok(true)
-        })
     }
 
     /// Moves shown blocks inside the block `parent`, or to the top, before
@@ -3605,66 +3421,97 @@ impl CrdtDocument {
                 "a block is changed by an object of its fields".to_string(),
             ));
         };
-        let mut txn = self.doc.transact_mut();
-        let Some((_, mut block)) = self
-            .shown_blocks(&txn)
-            .blocks
-            .into_iter()
-            .find(|(_, block)| page_block_id(block) == Some(id))
-        else {
-            return Ok(false);
-        };
-        let before = block.clone();
-        let block_type = patch
-            .get("type")
-            .or_else(|| block.get("type"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
         let mut fields = Vec::new();
-        if let Some(stored) = block.as_object_mut() {
-            for (name, value) in patch {
-                if name == "id" || name == BLOCK_PARENT_KEY {
-                    continue;
+        let (record, old_type, block_type, label, needs_empty_label) = {
+            let txn = self.doc.transact();
+            let Some((_, mut block)) = self
+                .shown_blocks(&txn)
+                .blocks
+                .into_iter()
+                .find(|(_, block)| page_block_id(block) == Some(id))
+            else {
+                return Ok(false);
+            };
+            let before = block.clone();
+            let block_type = patch
+                .get("type")
+                .or_else(|| block.get("type"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if let Some(stored) = block.as_object_mut() {
+                for (name, value) in patch {
+                    if name == "id" || name == BLOCK_PARENT_KEY {
+                        continue;
+                    }
+                    if (block_type == "row" && name != "type")
+                        || field_kind(&block_type, name).is_some()
+                    {
+                        fields.push(field_write(name, value)?);
+                    } else if value.is_null() {
+                        stored.remove(name);
+                    } else {
+                        stored.insert(name.clone(), value.clone());
+                    }
                 }
-                if (block_type == "row" && name != "type")
-                    || field_kind(&block_type, name).is_some()
-                {
-                    fields.push(field_write(name, value)?);
-                } else if value.is_null() {
-                    stored.remove(name);
+            }
+            // A change of type drops the old type's fields (FR-COLLAB-042,
+            // FR-COLLAB-082).
+            let old_type = before
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if old_type != block_type {
+                if old_type == "row" {
+                    let keep: std::collections::HashSet<&str> =
+                        fields.iter().map(|(name, _)| name.as_str()).collect();
+                    fields.extend(self.existing_field_removals(&txn, id, &keep));
                 } else {
-                    stored.insert(name.clone(), value.clone());
+                    fields.extend(
+                        retyped_fields(&old_type, &block_type)
+                            .into_iter()
+                            .filter(|(name, _)| !patch.contains_key(name)),
+                    );
                 }
             }
-        }
-        // A change of type drops the old type's fields (FR-COLLAB-042,
-        // FR-COLLAB-082).
-        let old_type = before
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        if old_type != block_type {
-            if old_type == "row" {
-                let keep: std::collections::HashSet<&str> =
-                    fields.iter().map(|(name, _)| name.as_str()).collect();
-                fields.extend(self.existing_field_removals(&txn, id, &keep));
+            // An entry's label is plain text over its label (DR-0068 (d)).
+            let label = label_write(&block_type, &mut fields);
+            let record = if block == before {
+                None
             } else {
-                fields.extend(
-                    retyped_fields(old_type, &block_type)
-                        .into_iter()
-                        .filter(|(name, _)| !patch.contains_key(name)),
-                );
+                let record = json_to_any(&block)?;
+                check_js_integers(&record, "a page block")?;
+                Some(record)
+            };
+            let retyped_to_entry = old_type != "entry" && block_type == "entry" && label.is_none();
+            let needs_empty_label = retyped_to_entry
+                && label_element(&txn, id)
+                    .and_then(|el| label_doc(&txn, &el))
+                    .is_none();
+            (record, old_type, block_type, label, needs_empty_label)
+        };
+        let retyped_from_entry = old_type == "entry" && block_type != "entry";
+        self.transact_guarded(label.is_some() || needs_empty_label, |this, txn| {
+            let mut changed = false;
+            if let Some(record) = record {
+                changed |= this.page_blocks.try_update(txn, id, record);
             }
-        }
-        let mut changed = false;
-        if block != before {
-            let record = json_to_any(&block)?;
-            check_js_integers(&record, "a page block")?;
-            changed |= self.page_blocks.try_update(&mut txn, id, record);
-        }
-        changed |= self.write_fields(&mut txn, id, fields);
-        Ok(changed)
+            changed |= this.write_fields(txn, id, fields);
+            // An entry's label goes with its type, as its fields do.
+            if retyped_from_entry {
+                remove_labels(txn, &std::iter::once(id).collect());
+            }
+            if let Some(text) = label {
+                let before = label_element(&*txn, id).map(|label| label_plain_text(&*txn, &label));
+                write_label_plain(txn, id, &text)?;
+                changed |= before.as_deref() != Some(text.as_str());
+            } else if needs_empty_label {
+                ensure_label_doc(txn, id);
+                changed = true;
+            }
+            Ok(changed)
+        })
     }
 
     /// Changes fields of a shown block one by one (FR-COLLAB-033): each
@@ -3672,36 +3519,41 @@ impl CrdtDocument {
     /// it; the block itself, and its other fields, are not written, so a
     /// change someone else makes to them meanwhile stays. A field may hold
     /// any plain value within the document's limits, whatever its kind
-    /// (FR-COLLAB-038). `false`, and nothing written, when the document
-    /// does not show the block.
+    /// (FR-COLLAB-038). An entry's `label` is written as plain text over
+    /// its label in [`LABELS_ROOT`], only what differs (DR-0068 (d)).
+    /// `false`, and nothing written, when the document does not show the
+    /// block.
     pub fn set_block_fields(&mut self, id: &str, fields: &Value) -> Result<bool, CrdtError> {
         let Some(fields) = fields.as_object() else {
             return Err(CrdtError::InvalidSnapshot(
                 "a block's fields are changed by an object of them".to_string(),
             ));
         };
-        let mut txn = self.doc.transact_mut();
-        if self.page_blocks.get(&txn, id).is_none()
-            || !self
-                .stored_block_order(&txn)
-                .iter()
-                .any(|other| other == id)
-        {
+        let Some(block_type) = self.shown_block_type(&self.doc.transact(), id) else {
             return Ok(false);
-        }
-        let writes = fields
+        };
+        let mut writes = fields
             .iter()
             .map(|(name, value)| field_write(name, value))
             .collect::<Result<Vec<_>, _>>()?;
-        self.write_fields(&mut txn, id, writes);
-        Ok(true)
+        // An entry's label is plain text over its label (DR-0068 (d)).
+        let label = label_write(&block_type, &mut writes);
+        self.transact_guarded(label.is_some(), |this, txn| {
+            this.write_fields(txn, id, writes);
+            if let Some(text) = label {
+                write_label_plain(txn, id, &text)?;
+            }
+            Ok(true)
+        })
     }
 
     /// Changes fields across several shown blocks in one transaction
     /// (FR-COLLAB-084): every field write is validated against `FR-COLLAB-038`
     /// (and `MAX_BLOCK_FIELDS`) before anything is written, so an error
-    /// leaves the document untouched. Unshown blocks are skipped; returns how
-    /// many shown block entries were processed.
+    /// leaves the document untouched. An entry's `label` is written as plain
+    /// text over its label in [`LABELS_ROOT`], never in `map:fields`
+    /// (DR-0068 (d)). Unshown blocks are skipped; returns how many shown
+    /// block entries were processed.
     pub fn set_blocks_fields(
         &mut self,
         updates: &[(String, BTreeMap<String, Value>)],
@@ -3714,58 +3566,72 @@ impl CrdtDocument {
                 .collect::<Result<Vec<_>, _>>()?;
             validated.push((id.as_str(), writes));
         }
-        let mut txn = self.doc.transact_mut();
-        let order: std::collections::HashSet<String> =
-            self.stored_block_order(&txn).into_iter().collect();
-        let shown: Vec<(&str, Vec<FieldWrite>)> = validated
-            .into_iter()
-            .filter(|(id, _)| order.contains(*id) && self.page_blocks.get(&txn, id).is_some())
-            .collect();
-        let adding_ids: std::collections::HashSet<&str> = shown
-            .iter()
-            .filter(|(_, writes)| writes.iter().any(|(_, value)| value.is_some()))
-            .map(|(id, _)| *id)
-            .collect();
-        if !adding_ids.is_empty() {
-            let mut per_block: std::collections::HashMap<&str, std::collections::HashSet<String>> =
-                std::collections::HashMap::with_capacity(adding_ids.len());
-            for key in self.fields.keys(&txn) {
-                if let Some((block, name)) = split_field_key(key)
-                    && adding_ids.contains(block)
-                {
-                    per_block.entry(block).or_default().insert(name.to_owned());
+        let (shown, guarded) = {
+            let txn = self.doc.transact();
+            let shown_types = self.shown_block_types(&txn);
+            let shown: Vec<(&str, Vec<FieldWrite>, Option<String>)> = validated
+                .into_iter()
+                .filter_map(|(id, mut writes)| {
+                    let block_type = shown_types.get(id)?;
+                    let label = label_write(block_type, &mut writes);
+                    Some((id, writes, label))
+                })
+                .collect();
+            let adding_ids: std::collections::HashSet<&str> = shown
+                .iter()
+                .filter(|(_, writes, _)| writes.iter().any(|(_, value)| value.is_some()))
+                .map(|(id, _, _)| *id)
+                .collect();
+            if !adding_ids.is_empty() {
+                let mut per_block: std::collections::HashMap<
+                    &str,
+                    std::collections::HashSet<String>,
+                > = std::collections::HashMap::with_capacity(adding_ids.len());
+                for key in self.fields.keys(&txn) {
+                    if let Some((block, name)) = split_field_key(key)
+                        && adding_ids.contains(block)
+                    {
+                        per_block.entry(block).or_default().insert(name.to_owned());
+                    }
                 }
-            }
-            for (id, writes) in &shown {
-                if !adding_ids.contains(id) {
-                    continue;
-                }
-                let names = per_block.entry(id).or_default();
-                for (name, value) in writes {
-                    match value {
-                        Some(_) => {
-                            names.insert(name.clone());
-                        }
-                        None => {
-                            names.remove(name);
+                for (id, writes, _) in &shown {
+                    if !adding_ids.contains(id) {
+                        continue;
+                    }
+                    let names = per_block.entry(id).or_default();
+                    for (name, value) in writes {
+                        match value {
+                            Some(_) => {
+                                names.insert(name.clone());
+                            }
+                            None => {
+                                names.remove(name);
+                            }
                         }
                     }
                 }
+                if per_block
+                    .values()
+                    .any(|names| names.len() > MAX_BLOCK_FIELDS)
+                {
+                    return Err(CrdtError::InvalidSnapshot(format!(
+                        "a block has at most {MAX_BLOCK_FIELDS} fields"
+                    )));
+                }
             }
-            if per_block
-                .values()
-                .any(|names| names.len() > MAX_BLOCK_FIELDS)
-            {
-                return Err(CrdtError::InvalidSnapshot(format!(
-                    "a block has at most {MAX_BLOCK_FIELDS} fields"
-                )));
-            }
-        }
+            let guarded = shown.iter().any(|(_, _, label)| label.is_some());
+            (shown, guarded)
+        };
         let count = shown.len();
-        for (id, writes) in shown {
-            self.write_fields(&mut txn, id, writes);
-        }
-        Ok(count)
+        self.transact_guarded(guarded, |this, txn| {
+            for (id, writes, label) in shown {
+                this.write_fields(txn, id, writes);
+                if let Some(text) = label {
+                    write_label_plain(txn, id, &text)?;
+                }
+            }
+            Ok(count)
+        })
     }
 
     /// Removes several blocks in one transaction, as [`Self::remove_block`]
@@ -3988,14 +3854,14 @@ impl CrdtDocument {
     }
 
     /// The members this document mentions, by id, read from what it holds
-    /// rather than from its register (FR-COLLAB-032): a `userMention`
-    /// element of rich text names one by its `userId` attribute, a plain
-    /// value of a map root by an object's `$user` string, however deep in
-    /// the value (a property, a block, a field, or a section), and a field
-    /// of a block the document holds also by a mention in its HTML (an
-    /// entry's label, FR-COLLAB-039). Every rich-text root is read, so a
-    /// label in [`LABELS_ROOT`] names its mentions as the body does, beside
-    /// a label still stored in its field (DR-0068 (h)).
+    /// rather than from its register (FR-COLLAB-032): a `mention` element
+    /// of rich text names one by its `user` attribute, a plain value of a
+    /// map root by an object's `$user` string, however deep in the value (a
+    /// property, a block, a field, or a section). Of the rich-text roots
+    /// only the body ([`BODY_ROOT`]) and the labels ([`LABELS_ROOT`], an
+    /// entry's label, FR-COLLAB-039) are read: a root stored before package 5 (`text:page-body`,
+    /// `text:checklist:<id>`) holds the editor's old names and is read by
+    /// nothing (DR-0068 (h)).
     #[must_use]
     pub fn mentioned_members(&self) -> BTreeSet<String> {
         use yrs::{Xml as _, XmlFragment as _};
@@ -4007,7 +3873,7 @@ impl CrdtDocument {
             .collect();
         let mut members = BTreeSet::new();
         for name in names {
-            if update_skim::is_text_root(&name) {
+            if name == BODY_ROOT || name == LABELS_ROOT {
                 let fragment = self.doc.get_or_insert_xml_fragment(name.as_str());
                 let txn = self.doc.transact();
                 for node in fragment.successors(&txn) {
@@ -4025,8 +3891,8 @@ impl CrdtDocument {
                     }
                 }
             } else if name == FIELDS_ROOT {
-                // A field of a block the document holds; its text is HTML,
-                // as an entry's label is (FR-COLLAB-039).
+                // A field of a block the document holds; an entry's label,
+                // and so its mentions, lie in the labels root (FR-COLLAB-039).
                 let txn = self.doc.transact();
                 for (key, value) in self.fields.iter(&txn) {
                     let yrs::Out::Any(value) = value else {
@@ -4036,7 +3902,6 @@ impl CrdtDocument {
                         .is_some_and(|(id, _)| self.page_blocks.get(&txn, id).is_some())
                     {
                         mentioned_in_value(&value, &mut members);
-                        mentioned_in_text(&value, &mut members);
                     }
                 }
             } else if name.starts_with(update_skim::MAP_ROOT_PREFIX) && name != MENTIONS_ROOT {
@@ -4389,15 +4254,12 @@ impl CrdtDocument {
             )
             .filter_map(|slot| slot.location().block)
             .collect();
-        // The entries whose label is read from the labels root, as
-        // `whole_block` reads it (DR-0068 (h)): its field is no longer what
-        // a run reads.
-        let mut labelled = BTreeSet::new();
-        let mut block_types = if blocks.is_empty() && changes.fields.is_empty() {
+        let shown_types = if blocks.is_empty() && changes.fields.is_empty() {
             std::collections::HashMap::new()
         } else {
             self.shown_block_types(&self.doc.transact())
         };
+        let mut block_types = shown_types.clone();
         for entry in changes.inside.values().flatten() {
             block_types
                 .entry(entry.id.clone())
@@ -4411,9 +4273,12 @@ impl CrdtDocument {
                     continue;
                 };
                 // A field of another kind than its block's type declares
-                // is not there (FR-AUTO-091).
+                // is not there (FR-AUTO-091); an entry's label is read from
+                // the labels root below, never from a field, while a table
+                // row's column id may be any string (`label` included).
                 let block_type = block_types.get(block).map(String::as_str);
                 if blocks.contains(block)
+                    && (block_type == Some("row") || field != LABEL_FIELD)
                     && let Some(value) = any_to_json(value)
                         .ok()
                         .and_then(|value| automation_field_value(block_type, field, value))
@@ -4421,15 +4286,15 @@ impl CrdtDocument {
                     stored.insert(Location::field(block.to_owned(), field.to_owned()), value);
                 }
             }
-            for (block, label) in root_labels(&txn) {
-                if blocks.contains(&block)
-                    && block_types.get(&block).map(String::as_str) == Some("entry")
-                {
+            // An entry's label as `whole_block` reads it: the plain text of
+            // its label in the labels root, empty when it has none there.
+            let mut labels = root_labels(&txn);
+            for block in &blocks {
+                if shown_types.get(block).map(String::as_str) == Some("entry") {
                     stored.insert(
                         Location::field(block.clone(), LABEL_FIELD.to_owned()),
-                        Value::String(label),
+                        Value::String(labels.remove(block).unwrap_or_default()),
                     );
-                    labelled.insert(block);
                 }
             }
         }
@@ -4439,33 +4304,23 @@ impl CrdtDocument {
             .map(|(property, before)| (Location::property(None, property.clone()), before.clone()))
             .collect();
         // A label in the labels root changed: what it showed before, plain
-        // text already, or, when it had no label there, its field's text.
+        // text already; none when it had no label there.
         for (block, before) in &changes.labels {
-            let before = match before {
-                Some(text) => Some(Value::String(text.clone())),
-                None => changes
-                    .fields
-                    .get(block)
-                    .and_then(|fields| fields.get(LABEL_FIELD))
-                    .cloned()
-                    .flatten()
-                    .and_then(|value| automation_field_value(Some("entry"), LABEL_FIELD, value)),
-            };
+            if block_types.get(block).map(String::as_str) == Some("row") {
+                continue;
+            }
             previous.insert(
                 Location::field(block.clone(), LABEL_FIELD.to_owned()),
-                before,
+                before.clone().map(Value::String),
             );
         }
         for (block, fields) in &changes.fields {
             let block_type = block_types.get(block).map(String::as_str);
             for (field, before) in fields {
-                // The label's field is not what a run reads of an entry
-                // labelled in the root, and a change of the root's label
-                // was told above.
-                if block_type != Some("row")
-                    && is_rich_text_field(field)
-                    && (labelled.contains(block) || changes.labels.contains_key(block))
-                {
+                // A field named as the label is not what a run reads of an
+                // entry (its label comes from `changes.labels`), while a table
+                // row's column id `label` is a cell field.
+                if block_type != Some("row") && field == LABEL_FIELD {
                     continue;
                 }
                 previous.insert(
@@ -5202,29 +5057,12 @@ impl CrdtDocument {
                             for (existing_id, (label, checked)) in
                                 existing.iter().zip(parsed.iter())
                             {
-                                let label_write = if mutated_entry_labels.contains(existing_id) {
+                                let label_write = if mutated_entry_labels.contains(existing_id)
+                                    || !Self::planned_label_unchanged(&txn, existing_id, label)?
+                                {
                                     Some(label.clone())
-                                } else if labels_in_root() {
-                                    if self.planned_label_unchanged(&txn, existing_id, label)? {
-                                        None
-                                    } else {
-                                        Some(label.clone())
-                                    }
                                 } else {
-                                    let shown_label = match self
-                                        .fields
-                                        .get(&txn, &field_key(existing_id, LABEL_FIELD))
-                                    {
-                                        Some(yrs::Out::Any(Any::String(html))) => {
-                                            Some(rich_text_to_plain(&html))
-                                        }
-                                        _ => None,
-                                    };
-                                    if shown_label.as_deref() == Some(label.as_str()) {
-                                        None
-                                    } else {
-                                        Some(label.clone())
-                                    }
+                                    None
                                 };
                                 if label_write.is_some() {
                                     mutated_entry_labels.insert(existing_id.clone());
@@ -5326,37 +5164,19 @@ impl CrdtDocument {
                                 "'{name}' is a field of a block, which is set, never removed"
                             )));
                         };
-                        let rich = match value {
-                            Value::String(text)
-                                if block_type == "entry"
-                                    && is_rich_text_field(name)
-                                    && labels_in_root() =>
-                            {
-                                if self.planned_label_unchanged(&txn, block, text)? {
-                                    planned.push(Planned::Unchanged);
-                                } else {
-                                    planned.push(Planned::Label(block.clone(), text.clone()));
-                                }
-                                continue;
+                        // An entry's label is plain text over its label in
+                        // the labels root (FR-AUTO-040), never a field.
+                        if block_type == "entry"
+                            && name == LABEL_FIELD
+                            && let Value::String(text) = value
+                        {
+                            if Self::planned_label_unchanged(&txn, block, text)? {
+                                planned.push(Planned::Unchanged);
+                            } else {
+                                planned.push(Planned::Label(block.clone(), text.clone()));
                             }
-                            Value::String(text)
-                                if block_type == "entry" && is_rich_text_field(name) =>
-                            {
-                                let shown = match self.fields.get(&txn, &field_key(block, name)) {
-                                    Some(yrs::Out::Any(Any::String(html))) => {
-                                        Some(rich_text_to_plain(&html))
-                                    }
-                                    _ => None,
-                                };
-                                if shown.as_deref() == Some(text.as_str()) {
-                                    planned.push(Planned::Unchanged);
-                                    continue;
-                                }
-                                Some(Value::String(plain_to_rich_text(text)))
-                            }
-                            _ => None,
-                        };
-                        let value = rich.as_ref().unwrap_or(value);
+                            continue;
+                        }
                         // The kind the block's type declares is the
                         // automation's to keep (FR-AUTO-084); the document
                         // takes any (FR-COLLAB-038).
@@ -5438,8 +5258,6 @@ impl CrdtDocument {
                     Planned::RemoveField(key) => self.fields.remove(txn, &key).is_some(),
                     Planned::Label(block, text) => {
                         write_label_plain(txn, &block, &text)?;
-                        // The label lives in one place (FR-CHECK-081).
-                        self.fields.remove(txn, &field_key(&block, LABEL_FIELD));
                         true
                     }
                     Planned::AppendEntry { parent, block } => {
@@ -5464,17 +5282,9 @@ impl CrdtDocument {
                                 any = true;
                             }
                             if let Some(text) = update.label {
-                                if labels_in_root() {
-                                    write_label_plain(txn, &update.id, &text)?;
-                                    self.fields.remove(txn, &field_key(&update.id, LABEL_FIELD));
-                                    any = true;
-                                } else if self.fields.try_update(
-                                    txn,
-                                    field_key(&update.id, LABEL_FIELD),
-                                    Any::String(plain_to_rich_text(&text).into()),
-                                ) {
-                                    any = true;
-                                }
+                                write_label_plain(txn, &update.id, &text)?;
+                                self.fields.remove(txn, &field_key(&update.id, LABEL_FIELD));
+                                any = true;
                             }
                         }
                         for block in appends {
@@ -5519,11 +5329,11 @@ impl CrdtDocument {
 
     /// Whether an automation's plain `text` is what the label of the entry
     /// `block` already shows, so writing it writes nothing (FR-AUTO-040):
-    /// its label in the labels root, or, when it has none there, its field
-    /// read as today. A label holding what the format does not list is
-    /// refused before anything is written (FR-CHECK-083).
+    /// its label in the labels root; an entry with none there shows no
+    /// text, and is given its label by the write. A label holding what the
+    /// format does not list is refused before anything is written
+    /// (FR-CHECK-083).
     fn planned_label_unchanged<T: ReadTxn>(
-        &self,
         txn: &T,
         block: &str,
         text: &str,
@@ -5543,10 +5353,7 @@ impl CrdtDocument {
                 })?,
                 None => String::new(),
             },
-            None => match self.fields.get(txn, &field_key(block, LABEL_FIELD)) {
-                Some(yrs::Out::Any(Any::String(html))) => rich_text_to_plain(&html),
-                _ => return Ok(false),
-            },
+            None => return Ok(false),
         };
         Ok(shown == text)
     }
@@ -6677,81 +6484,6 @@ fn mentioned_in_value(value: &Any, members: &mut BTreeSet<String>) {
     }
 }
 
-/// Adds to `members` every member a mention in the HTML strings of a plain
-/// value names: the `data-user-id` attribute of the editor's mention
-/// (`<span data-user-id="<id>" class="user-mention">`), as an entry's
-/// label holds it (FR-COLLAB-039). Walked with a stack, as
-/// [`mentioned_in_value`] is.
-fn mentioned_in_text(value: &Any, members: &mut BTreeSet<String>) {
-    let mut pending = vec![value];
-    while let Some(value) = pending.pop() {
-        match value {
-            Any::String(text) => mentioned_in_html(text, members),
-            Any::Map(entries) => pending.extend(entries.values()),
-            Any::Array(items) => pending.extend(items.iter()),
-            _ => {}
-        }
-    }
-}
-
-/// The attribute an HTML mention names a member by.
-const USER_MENTION_HTML_ATTRIBUTE: &str = "data-user-id=";
-
-/// Adds to `members` the id of every `data-user-id` attribute of a tag of
-/// `html`, quoted with `"` or `'`; the same characters in its text, or in a
-/// comment, mention nobody (FR-COLLAB-039).
-fn mentioned_in_html(html: &str, members: &mut BTreeSet<String>) {
-    let mut rest = html;
-    while let Some(start) = rest.find('<') {
-        rest = &rest[start..];
-        if let Some(comment) = rest.strip_prefix("<!--") {
-            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
-            continue;
-        }
-        if !rest[1..]
-            .chars()
-            .next()
-            .is_some_and(|next| next.is_ascii_alphabetic())
-        {
-            rest = &rest[1..];
-            continue;
-        }
-        let Some(end) = tag_end(rest) else {
-            break;
-        };
-        mentioned_in_tag(&rest[..end], members);
-        rest = &rest[end..];
-    }
-}
-
-/// Adds to `members` the id of every `data-user-id` attribute of the tag
-/// `tag`: one that follows a space, its value quoted.
-fn mentioned_in_tag(tag: &str, members: &mut BTreeSet<String>) {
-    let mut from = 0;
-    while let Some(at) = tag[from..].find(USER_MENTION_HTML_ATTRIBUTE) {
-        let at = from + at;
-        from = at + USER_MENTION_HTML_ATTRIBUTE.len();
-        if !tag[..at].ends_with(char::is_whitespace) {
-            continue;
-        }
-        let Some(quote) = tag[from..]
-            .chars()
-            .next()
-            .filter(|quote| matches!(quote, '"' | '\''))
-        else {
-            continue;
-        };
-        let value = &tag[from + 1..];
-        let Some(end) = value.find(quote) else {
-            break;
-        };
-        if end > 0 {
-            members.insert(value[..end].to_owned());
-        }
-        from += end + 2;
-    }
-}
-
 fn any_to_json(value: Any) -> Result<Value, CrdtError> {
     serde_json::to_value(value).map_err(|error| CrdtError::Serialization(error.to_string()))
 }
@@ -7176,23 +6908,6 @@ mod wasm {
             self.document.label_rich_text(id)
         }
 
-        /// Writes the shown entry `id`'s label into `text:labels` and
-        /// removes its field, in one update (FR-CHECK-081): see
-        /// [`super::CrdtDocument::write_entry_label`]. The update is empty
-        /// when the entry is not shown.
-        #[wasm_bindgen(js_name = writeEntryLabel)]
-        pub fn write_entry_label(
-            &mut self,
-            id: &str,
-            label: &str,
-            rich: bool,
-        ) -> Result<Vec<u8>, JsValue> {
-            self.document
-                .write_entry_label(id, label, rich)
-                .map_err(js_error)?;
-            self.take_update()
-        }
-
         /// Moves the shown blocks `ids_json` lists inside the block
         /// `parent`, or to the top, before the block `before` or last, in
         /// one update. Nothing moves into itself or into what lies in it.
@@ -7543,31 +7258,6 @@ mod wasm {
         super::PAGES_BY_ID
     }
 
-    /// Whether entries' labels live in `text:labels` (DR-0068 5d-1):
-    /// [`super::LABELS_IN_ROOT`], off until 5d-2. While it holds, the
-    /// web's label editor binds a label's `doc` and the page's history
-    /// holds the labels root; until then, both stay as they were.
-    #[wasm_bindgen(js_name = labelsInRoot)]
-    #[must_use]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn labels_in_root() -> bool {
-        super::labels_in_root()
-    }
-
-    /// Turns [`super::LABELS_IN_ROOT`] on (or back to its value) in this
-    /// module, for the web's tests of 5d-1 only: nothing else calls it.
-    #[wasm_bindgen(js_name = setLabelsInRootForTests)]
-    #[allow(
-        unreachable_pub,
-        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
-    )]
-    pub fn set_labels_in_root_for_tests(on: bool) {
-        super::LABELS_IN_ROOT_FOR_WEB_TESTS.store(on, std::sync::atomic::Ordering::Relaxed);
-    }
-
     /// The id a create of `name` on the page `page_id` derives (DR-0068
     /// (l)): see [`super::derived_property_id`].
     #[wasm_bindgen(js_name = derivedPropertyId)]
@@ -7744,9 +7434,8 @@ mod wasm {
     /// now, `{}` for all),
     /// `fired_json` `{ kind: "schedule" }` for a schedule; for a change
     /// anything else, and the trigger it fires is told from the changed
-    /// values (FR-AUTO-056). An entry's label (a block's `label`, rich
-    /// text) is read as the plain text it shows, as inside the write
-    /// (FR-AUTO-040). Returns `{ outcome: "ran", writes }`,
+    /// values (FR-AUTO-056). An entry's label is the plain text of its
+    /// label in `text:labels`, as the core reads it (FR-AUTO-040). Returns `{ outcome: "ran", writes }`,
     /// `{ outcome: "skipped", condition }`, `{ outcome: "failed", problems }`,
     /// or `{ outcome: "idle" }` when the change fires none of its triggers;
     /// nothing is written.
@@ -7833,8 +7522,8 @@ mod wasm {
         let mut values = BTreeMap::new();
         let mut previous = BTreeMap::new();
         for entry in stored {
-            // A block's field as a run reads it: an entry's label as text;
-            // a table row's typed cell untouched.
+            // A block's field as a run reads it: an entry's label as plain
+            // text from `whole_block`; a table row's typed cell untouched.
             let block_type = entry
                 .block
                 .as_deref()
@@ -9938,7 +9627,8 @@ mod tests {
             let mut names: Vec<&String> = stored.keys().collect();
             names.sort();
             assert_eq!(names, ["id", "type"]);
-            assert_eq!(left.fields.len(&txn), 3);
+            // Its tick and its indent; its label lies in the labels root.
+            assert_eq!(left.fields.len(&txn), 2);
         }
 
         // One ticks the entry while the other relabels it: both stay.
@@ -10250,7 +9940,7 @@ mod tests {
             ),
             (
                 FIELDS_ROOT,
-                (0..=MAX_BLOCK_FIELDS - 3)
+                (0..=MAX_BLOCK_FIELDS - 2)
                     .map(|index| (format!("e1|f{index}"), Any::Bool(true)))
                     .collect(),
             ),
@@ -10277,26 +9967,28 @@ mod tests {
             let mut device = CrdtDocument::restore(&state, &[]).unwrap();
             assert!(device.apply_update(&update).is_err());
             assert_eq!(device.snapshot().unwrap(), document.snapshot().unwrap());
-            assert_eq!(device.fields.len(&device.doc.transact()), 3);
+            assert_eq!(device.fields.len(&device.doc.transact()), 2);
         }
     }
 
-    // FR-COLLAB-039: a member mentioned in a block's field, as an entry's
-    // label holds a mention, is a member the document tags.
+    // FR-COLLAB-039: a member mentioned in an entry's label is a member the
+    // document tags; one spelled in a field is no mention.
     #[test]
-    fn a_mention_in_a_blocks_field_tags_the_member() {
+    fn a_mention_in_an_entrys_label_tags_the_member() {
         let mention = |id: &str| {
-            format!(r#"<p>Ask <span data-user-id="{id}" class="user-mention">@{id}</span></p>"#)
-        };
-        let (mut document, _) = checklist_pair(&[
-            entry("e1", &mention("ann"), false),
-            entry("e2", "<p>nobody</p>", false),
-        ]);
-        document
-            .set_block_fields(
-                "e2",
-                &json!({ "label": "<span data-user-id='bob'>@bob</span>" }),
+            format!(
+                r#"<rich-text v="1"><p>Ask <mention label="{id}" user="{id}"/></p></rich-text>"#
             )
+        };
+        let (mut document, _) = checklist_pair(&[]);
+        let added = |id: &str, user: &str| NewBlock {
+            block: entry(id, "", false),
+            parent: Some("list".into()),
+            before: None,
+            label: Some(mention(user)),
+        };
+        document
+            .add_blocks(&[added("e1", "ann"), added("e2", "bob")])
             .unwrap();
         assert_eq!(
             document.mentioned_members(),
@@ -10305,15 +9997,15 @@ mod tests {
         assert!(document.reconcile_mentions());
         assert_eq!(document.mentions(), ["ann", "bob"]);
 
-        // The entry goes: so does its mention. A mention left in a field of
-        // a block that is gone is not read.
+        // The entry goes: so does its label's mention. A mention spelled in
+        // a field's text is no mention.
         document.remove_block_trees(&["e1".into()]).unwrap();
-        {
-            let mut txn = document.doc.transact_mut();
-            document
-                .fields
-                .insert(&mut txn, "gone|label", mention("cid"));
-        }
+        document
+            .set_block_fields(
+                "e2",
+                &json!({ "note": "<span data-user-id='cid'>@cid</span>" }),
+            )
+            .unwrap();
         assert!(document.reconcile_mentions());
         assert_eq!(document.mentions(), ["bob"]);
     }
@@ -10437,11 +10129,11 @@ mod tests {
         // A peer's editor mentions ann in a paragraph of a rich-text root,
         // and the document holds bob as a property's value, nested.
         let (peer, _) = raw_peer(&document);
-        let body = peer.get_or_insert_xml_fragment("text:body");
+        let body = peer.get_or_insert_xml_fragment(BODY_ROOT);
         let before = peer.transact().state_vector();
         let paragraph = {
             let mut txn = peer.transact_mut();
-            let paragraph = body.insert(&mut txn, 0, XmlElementPrelim::empty("paragraph"));
+            let paragraph = body.insert(&mut txn, 0, XmlElementPrelim::empty("p"));
             let mention = paragraph.insert(&mut txn, 0, XmlElementPrelim::empty(MENTION_NODE));
             mention.insert_attribute(&mut txn, MENTION_USER_ATTR, "ann");
             mention.insert_attribute(&mut txn, "label", "ann");
@@ -10487,6 +10179,74 @@ mod tests {
         apply_delta(&mut server, &reconciled).unwrap();
         assert!(server.take_mentions_changed());
         assert_eq!(server.mentions(), ["bob"]);
+    }
+
+    // DR-0068 5d-2: the names the core reads stored rich text by are the
+    // format's, spelled here as stored (the web's `storedNames.test.ts`
+    // holds `storedNames.ts` to these constants), and each is one the
+    // vocabulary lists.
+    #[test]
+    fn the_stored_names_the_core_reads_are_the_formats() {
+        assert_eq!(MENTION_NODE, "mention");
+        assert_eq!(MENTION_USER_ATTR, "user");
+        assert_eq!(BODY_ROOT, "text:body");
+        assert_eq!(LABELS_ROOT, "text:labels");
+        let names = planrs_richtext::names_json();
+        assert!(names["elements"][MENTION_NODE]["attributes"][MENTION_USER_ATTR].is_object());
+        for root in [BODY_ROOT, LABELS_ROOT] {
+            assert!(names["roots"][root].is_object(), "{root}");
+        }
+    }
+
+    // FR-COLLAB-032, DR-0068 (h): of the rich-text roots, only the body and
+    // the labels are read for mentions; a root stored before package 5, in
+    // the editor's old names or the new, mentions nobody.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn mentions_are_read_only_from_the_body_and_the_labels() {
+        use yrs::{Xml as _, XmlElementPrelim, XmlFragment as _};
+        let mut document = CrdtDocument::new();
+        let (peer, _) = raw_peer(&document);
+        let before = peer.transact().state_vector();
+        let written = [
+            ("text:page-body", "userMention", "userId", "old"),
+            (
+                "text:page-body",
+                MENTION_NODE,
+                MENTION_USER_ATTR,
+                "old-root",
+            ),
+            (
+                "text:checklist:e1",
+                MENTION_NODE,
+                MENTION_USER_ATTR,
+                "label-root",
+            ),
+            (BODY_ROOT, MENTION_NODE, MENTION_USER_ATTR, "ann"),
+            (BODY_ROOT, "userMention", "userId", "old-name"),
+        ]
+        .map(|(root, element, attribute, id)| {
+            (
+                peer.get_or_insert_xml_fragment(root),
+                element,
+                attribute,
+                id,
+            )
+        });
+        {
+            let mut txn = peer.transact_mut();
+            for (fragment, element, attribute, id) in written {
+                let paragraph = fragment.insert(&mut txn, 0, XmlElementPrelim::empty("p"));
+                let mention = paragraph.insert(&mut txn, 0, XmlElementPrelim::empty(element));
+                mention.insert_attribute(&mut txn, attribute, id);
+            }
+        }
+        let update = peer.transact().encode_state_as_update_v1(&before);
+        apply_delta(&mut document, &update).unwrap();
+        assert_eq!(
+            document.mentioned_members(),
+            BTreeSet::from(["ann".to_string()])
+        );
     }
 
     // FR-COLLAB-027: a list of ids is changed one id at a time.
@@ -12844,41 +12604,16 @@ mod tests {
         }
     }
 
-    // FR-AUTO-040: an entry's label is rich text; an automation reads the
-    // text it shows and writes plain text, escaped.
+    // FR-AUTO-091, FR-AUTO-224: a field holding another kind than an entry
+    // declares is not there; a field no entry declares is read as stored; a
+    // row block never applies entry rules.
     #[test]
-    fn rich_text_reads_as_the_text_it_shows() {
-        for (html, text) in [
-            ("<p>Ship &amp; <strong>go</strong></p>", "Ship & go"),
-            (
-                r#"<p>Ask <span data-user-id="bob" class="mention" title="a > b">@bob</span></p>"#,
-                "Ask @bob",
-            ),
-            (
-                "<p><a data-ref='d1' href=\"/d1\">Spec</a> &lt;draft&gt; &#38;&#x26;&quot;</p>",
-                "Spec <draft> &&\"",
-            ),
-            ("Plain & simple; a < b", "Plain & simple; a < b"),
-            ("<!-- note --><p> x&nbsp;</p>", "x"),
-            ("&unknown; &#0; &#xZZ;", "&unknown; &#0; &#xZZ;"),
-            ("<p>cut", "cut"),
-            ("<span", ""),
-        ] {
-            assert_eq!(rich_text_to_plain(html), text, "{html}");
-        }
+    fn a_field_of_another_kind_is_not_read() {
         assert_eq!(
-            plain_to_rich_text(r#"Ship & go <now> "x""#),
-            "Ship &amp; go &lt;now&gt; &quot;x&quot;"
+            automation_field_value(None, "checked", json!("<b>x</b>")),
+            None
         );
-        for text in ["Ship & go", "a < b > c", "\"quoted\"", "é ✓"] {
-            assert_eq!(rich_text_to_plain(&plain_to_rich_text(text)), text);
-        }
-        assert_eq!(
-            automation_field_value(Some("entry"), "label", json!("<b>x</b>")),
-            Some(json!("x"))
-        );
-        // FR-AUTO-091: a tick holding text is not there; a field no entry
-        // declares is read as stored; a row block never applies entry rules.
+        assert_eq!(automation_field_value(None, "indent", json!("2")), None);
         assert_eq!(
             automation_field_value(Some("entry"), "checked", json!("<b>x</b>")),
             None
@@ -12899,163 +12634,23 @@ mod tests {
             ),
             Some(json!({ "type": "string", "value": "<b>x</b>" }))
         );
-    }
-
-    // FR-AUTO-040, FR-COLLAB-039 (DR-0067): a line break and the end of a
-    // block between content read as a new line; plain text written back is
-    // escaped, `'` too; a mention is read only from a tag, never from text
-    // that spells one; arbitrary text never stops either.
-    #[test]
-    fn rich_text_breaks_lines_and_mentions_only_in_tags() {
-        for (html, text) in [
-            ("<p>Plan</p><p>Ship</p>", "Plan\nShip"),
-            ("Plan<br>Ship<br/>", "Plan\nShip"),
-            ("<ul><li>a</li><li>b</li></ul>", "a\nb"),
-            ("a<br><br>b", "a\n\nb"),
-            ("<p></p><p>x</p>", "x"),
-        ] {
-            assert_eq!(rich_text_to_plain(html), text, "{html}");
-        }
-        assert_eq!(plain_to_rich_text("it's"), "it&#39;s");
-        for text in ["it's", "a\nb", "<'\"&>"] {
-            assert_eq!(rich_text_to_plain(&plain_to_rich_text(text)), text);
-        }
-        let mentioned = |html: &str| {
-            let mut members = BTreeSet::new();
-            mentioned_in_html(html, &mut members);
-            members.into_iter().collect::<Vec<_>>()
-        };
         assert_eq!(
-            mentioned(r#"<span data-type="mention" data-user-id='u1'>@A</span>"#),
-            ["u1"]
-        );
-        assert!(mentioned("data-user-id='x' as text").is_empty());
-        assert!(mentioned(&plain_to_rich_text("<b data-user-id='x'>")).is_empty());
-        assert!(mentioned("<!-- <b data-user-id='x'> -->").is_empty());
-        assert!(mentioned(r#"<b title="data-user-id='x'">"#).is_empty());
-        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
-        let pieces = [
-            "<",
-            ">",
-            "</p>",
-            "<br>",
-            "'",
-            "\"",
-            "&",
-            "&#",
-            ";",
-            "data-user-id=",
-            "é",
-            "✓",
-            "\u{0}",
-            "<!--",
-            "-->",
-            " ",
-            "a",
-        ];
-        for _ in 0..2_000 {
-            let mut html = String::new();
-            for _ in 0..(seed % 24) {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                let piece = pieces[usize::try_from(seed % pieces.len() as u64).unwrap()];
-                html.push_str(piece);
-                if seed.is_multiple_of(5) {
-                    html.push(
-                        char::from_u32(u32::try_from(seed % 0x11_0000).unwrap()).unwrap_or('x'),
-                    );
-                }
-            }
-            let _ = rich_text_to_plain(&html);
-            let _ = mentioned(&html);
-            assert_eq!(rich_text_to_plain(&plain_to_rich_text(&html)), html.trim());
-        }
-    }
-
-    // FR-AUTO-040, FR-AUTO-085 (DR-0066): a run reads an entry's label as the
-    // text it shows, so a change of its formatting alone fires nothing, and
-    // writes plain text, escaped, in place of the label's formatting; the
-    // text the label already shows writes nothing.
-    #[test]
-    fn an_entrys_label_is_read_and_written_as_plain_text() {
-        let labels = json!({
-            "name": "Labels",
-            "context": {
-                "tasks": tasks_list(),
-                "note": { "kind": "property", "name": "Note", "type": "string" }
-            },
-            "when": [{ "kind": "changed", "handle": "tasks.label" }],
-            "then": [{
-                "kind": "set",
-                "handle": "note",
-                "value": "tasks.reduce(|all, t| all + t.label + \";\", \"\")"
-            }]
-        });
-        let entries = [
-            entry("e1", "<p>Ship &amp; <strong>go</strong></p>", false),
-            entry(
-                "e2",
-                r#"<p>Ask <span data-user-id="bob" class="mention">@bob</span></p>"#,
-                false,
+            automation_field_value(
+                Some("row"),
+                "checked",
+                json!({ "type": "string", "value": "not-a-bool" })
             ),
-        ];
-        let mut device = checklist_device(&entries, &[("a1", labels)]);
-        let note = |document: &CrdtDocument| {
-            property(document, "Note").and_then(|note| note.get("value").cloned())
-        };
-        // Its formatting alone: the label reads the same.
-        device
-            .set_block_fields("e1", &json!({ "label": "<p>Ship &amp; go</p>" }))
-            .unwrap();
-        assert!(device.run_triggered_automations(NOW).is_empty());
-        assert_eq!(note(&device), None);
-        // Its text: the list reads every label as text.
-        device
-            .set_block_fields("e1", &json!({ "label": "<p>Ship <em>now</em></p>" }))
-            .unwrap();
-        assert_eq!(
-            device.run_triggered_automations(NOW),
-            [ran("a1", "Labels", &["Note"])]
-        );
-        assert_eq!(note(&device), Some(json!("Ship now;Ask @bob;")));
-
-        let write = |block: &str, text: &str| planrs_automation::Write {
-            document: None,
-            block: Some(block.into()),
-            property: "label".into(),
-            value: Some(json!(text)),
-            append_entry: false,
-            replace_checklist: false,
-        };
-        // The text it shows: nothing written, its formatting kept.
-        assert_eq!(
-            device
-                .write_automation_properties(&[write("e2", "Ask @bob")], 0)
-                .unwrap(),
-            Vec::<usize>::new()
+            Some(json!({ "type": "string", "value": "not-a-bool" }))
         );
         assert_eq!(
-            field_of(&device, "e2", "label"),
-            Some(json!(
-                r#"<p>Ask <span data-user-id="bob" class="mention">@bob</span></p>"#
-            ))
+            automation_field_value(
+                Some("row"),
+                "indent",
+                json!({ "type": "string", "value": "2" })
+            ),
+            Some(json!({ "type": "string", "value": "2" }))
         );
-        // Other text: escaped, in place of the label's formatting.
-        assert_eq!(
-            device
-                .write_automation_properties(&[write("e2", "Ask <bob> & \"ann\"")], 0)
-                .unwrap(),
-            [0]
-        );
-        assert_eq!(
-            field_of(&device, "e2", "label"),
-            Some(json!("Ask &lt;bob&gt; &amp; &quot;ann&quot;"))
-        );
-        // What an automation writes runs nothing (FR-AUTO-013).
-        assert!(device.run_triggered_automations(NOW).is_empty());
     }
-
     /// Adds or removes an entry: sets Note to what it was and its label.
     fn welcome() -> Value {
         json!({
@@ -13120,22 +12715,20 @@ mod tests {
         assert_eq!(changes.inside["list"].len(), 3);
         assert_eq!(
             changes.fields["e4"],
-            BTreeMap::from([
-                ("checked".to_owned(), None),
-                ("indent".to_owned(), None),
-                ("label".to_owned(), None),
-            ])
+            BTreeMap::from([("checked".to_owned(), None), ("indent".to_owned(), None)])
         );
+        // Its label is made in the labels root with it (FR-CHECK-085).
+        assert_eq!(changes.labels.get("e4"), Some(&None));
         let runs = device.run_automations_for(&mut changes, NOW);
         assert_eq!(fired(&runs), ["a1", "a2", "a3"]);
         assert_eq!(note(&device).as_deref(), Some("added Review"));
 
-        // Removed with its fields: read as it was.
+        // Removed with its fields and its label: read as it was.
         device.remove_block_trees(&["e2".to_owned()]).unwrap();
         let mut changes = device.take_local_changes();
         assert_eq!(
-            changes.fields["e2"]["label"],
-            Some(json!("Build")),
+            changes.labels.get("e2"),
+            Some(&Some("Build".to_owned())),
             "{changes:?}"
         );
         assert_eq!(
@@ -13189,15 +12782,18 @@ mod tests {
         let order = editor.get_or_insert_array(PAGE_BLOCK_ORDER_ROOT);
         let parents = editor.get_or_insert_map(BLOCK_PARENTS_ROOT);
         let fields = editor.get_or_insert_map(FIELDS_ROOT);
+        let labels = editor.get_or_insert_xml_fragment(LABELS_ROOT);
         editor
             .transact_mut()
             .apply_update(Update::decode_v1(&device.encode_state()).unwrap())
             .unwrap();
+        // The page editor's history holds the labels root (DR-0068 5d-1).
         let mut history = yrs::UndoManager::new();
         history.expand_scope(&editor, &blocks);
         history.expand_scope(&editor, &order);
         history.expand_scope(&editor, &parents);
         history.expand_scope(&editor, &fields);
+        history.expand_scope(&editor, &labels);
         (editor, history)
     }
 
@@ -13231,9 +12827,11 @@ mod tests {
             order.remove(&mut txn, u32::try_from(place).unwrap());
             blocks.remove(&mut txn, "e3");
             parents.remove(&mut txn, "e3");
-            for field in ["checked", "label", "indent"] {
+            for field in ["checked", "indent"] {
                 fields.remove(&mut txn, &field_key("e3", field));
             }
+            // Its label goes with it, as the editor's deletion removes it.
+            remove_labels(&mut txn, &std::iter::once("e3").collect());
         });
         device.merge_local_update(&removal).unwrap();
         // The editor holds it and sends it: only what the run writes is
@@ -13385,8 +12983,10 @@ mod tests {
         assert!(apply_delta(&mut server, &update).unwrap().is_some());
         let mut device = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
         device.merge_trusted_update(&update).unwrap();
+        // Its label is its label in the labels root; a field of that name,
+        // of whatever kind, is not read (DR-0068 (d)).
         let read = json!({
-            "id": "e1", "type": "entry", "checked": false, "label": "", "indent": 0,
+            "id": "e1", "type": "entry", "checked": false, "label": "One", "indent": 0,
             "note": [1, "two"], "parent": "list",
         });
         for reader in [&server, &device] {
@@ -13601,6 +13201,8 @@ mod tests {
                 }
             }
         }
+        assert_eq!(device.label_rich_text("e1"), None);
+        assert_eq!(device.label_rich_text("e2"), None);
         assert_eq!(field_of(&device, "e3", "checked"), Some(json!(true)));
         device
             .patch_block("e1", &json!({ "type": "entry" }))
@@ -13614,6 +13216,60 @@ mod tests {
             ),
             (json!(false), json!(""), json!(0))
         );
+        assert!(device.label_rich_text("e1").is_some());
+    }
+
+    // FR-CHECK-099, FR-COLLAB-042 (DR-0068 5d-2): retyping a shown block to
+    // `"entry"` without naming `label` (via `patch_block` or `set_block`)
+    // ensures its label doc exists in `text:labels`, so it is writable.
+    #[test]
+    fn retyping_a_block_to_entry_without_label_ensures_its_label_doc() {
+        let mut device = checklist_device(&[], &[]);
+        device
+            .add_blocks(&[
+                NewBlock {
+                    block: json!({ "id": "b1", "type": "text", "value": "<p>Alpha</p>" }),
+                    parent: Some("list".into()),
+                    before: None,
+                    label: None,
+                },
+                NewBlock {
+                    block: json!({ "id": "b2", "type": "view", "view": { "$ref": "p" } }),
+                    parent: Some("list".into()),
+                    before: None,
+                    label: None,
+                },
+            ])
+            .unwrap();
+        assert_eq!(device.label_rich_text("b1"), None);
+        assert_eq!(device.label_rich_text("b2"), None);
+
+        assert!(
+            device
+                .patch_block("b1", &json!({ "type": "entry" }))
+                .unwrap()
+        );
+        assert!(device.label_rich_text("b1").is_some());
+        assert_eq!(field_of(&device, "b1", "label"), Some(json!("")));
+
+        device
+            .set_block(&json!({ "id": "b2", "type": "entry" }), None)
+            .unwrap();
+        assert!(device.label_rich_text("b2").is_some());
+        assert_eq!(field_of(&device, "b2", "label"), Some(json!("")));
+
+        let txn = device.doc.transact();
+        for id in ["b1", "b2"] {
+            let label = label_element(&txn, id).expect("label element ensured");
+            assert!(label_doc(&txn, &label).is_some(), "{id} has label doc");
+            assert!(device.fields.get(&txn, &field_key(id, "label")).is_none());
+        }
+        drop(txn);
+
+        device
+            .set_block_fields("b1", &json!({ "label": "Edited" }))
+            .unwrap();
+        assert_eq!(field_of(&device, "b1", "label"), Some(json!("Edited")));
     }
 
     /// A small seeded generator (xorshift), as `tests/robustness.rs` uses.
@@ -14091,25 +13747,53 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // DR-0068 package 5 step 5c: labels in `text:labels`, read whenever the
-    // root holds one and written behind `LABELS_IN_ROOT`.
+    // DR-0068 packages 5c and 5d-2: an entry's label lives only in
+    // `text:labels`.
     // -----------------------------------------------------------------------
 
-    /// Turns `LABELS_IN_ROOT` on for this test's thread until dropped.
-    struct LabelsInRoot;
-
-    impl LabelsInRoot {
-        fn on() -> Self {
-            LABELS_IN_ROOT_FOR_TEST.with(|on| on.set(true));
-            Self
+    /// A device whose checklist holds the entries `labels` names, each with
+    /// its label given as its XML text form, as [`checklist_device`] makes
+    /// one.
+    fn labelled_device(labels: &[(&str, &str)], automations: &[(&str, Value)]) -> CrdtDocument {
+        let (mut device, _) = checklist_pair(&[]);
+        device
+            .add_blocks(
+                &labels
+                    .iter()
+                    .map(|(id, label)| NewBlock {
+                        block: entry(id, "", false),
+                        parent: Some("list".into()),
+                        before: None,
+                        label: Some((*label).to_owned()),
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        for (id, automation) in automations {
+            device.set_automation(id, automation).unwrap();
         }
+        let mut device = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        device.enable_update_recording();
+        device
     }
 
-    impl Drop for LabelsInRoot {
-        fn drop(&mut self) {
-            LABELS_IN_ROOT_FOR_TEST.with(|on| on.set(false));
+    /// A device as [`checklist_device`] makes one, whose entries have no
+    /// label in the labels root: as another client may leave them.
+    fn unlabelled_device(entries: &[Value]) -> CrdtDocument {
+        let (device, _) = checklist_pair(entries);
+        {
+            let mut txn = device.doc.transact_mut();
+            let ids: Vec<String> = label_elements(&txn).into_iter().map(|(id, _)| id).collect();
+            remove_labels(&mut txn, &ids.iter().map(String::as_str).collect());
         }
+        let mut device = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        device.enable_update_recording();
+        device
     }
+
+    /// The XML text form of a label of one paragraph: `Buy ` then `milk`
+    /// in bold.
+    const BUY_MILK: &str = "<rich-text v=\"1\"><p>Buy <b>milk</b></p></rich-text>";
 
     /// A run of a label: its text and whether it is bold.
     type LabelRun<'a> = (&'a str, bool);
@@ -14186,21 +13870,35 @@ mod tests {
             .map_or(0, UpdateRecorder::len)
     }
 
-    // FR-CHECK-079, FR-CHECK-086 (DR-0068 (h)): an entry's label is the
-    // first label naming it in the labels root, read as its plain text; an
-    // entry with none there reads its field as before.
+    // FR-CHECK-079, FR-CHECK-086 (DR-0068 (d)): an entry's label is the
+    // first label naming it in the labels root, read as its plain text; a
+    // field of that name is not read.
     #[test]
-    fn a_label_is_read_from_the_labels_root_and_the_field_otherwise() {
-        let mut device = checklist_device(
-            &[entry("e1", "<p>Old</p>", false), entry("e2", "Two", false)],
-            &[],
-        );
+    fn a_label_is_read_from_the_labels_root_only() {
+        let mut device = checklist_device(&[], &[]);
+        device
+            .add_blocks(&[
+                NewBlock {
+                    block: entry("e1", "", false),
+                    parent: Some("list".into()),
+                    before: None,
+                    label: Some("<rich-text v=\"1\"><p>Buy <b>milk</b></p></rich-text>".into()),
+                },
+                NewBlock {
+                    block: entry("e2", "Two", false),
+                    parent: Some("list".into()),
+                    before: None,
+                    label: None,
+                },
+            ])
+            .unwrap();
         let update = peer_labels(&device, |txn, root| {
-            push_label(txn, root, "e1", &[("Buy ", false), ("milk", true)]);
             push_label(txn, root, "e1", &[("Other", false)]);
         });
         // A validated update: the labels root is taken.
         device.apply_update(&update).unwrap();
+        let fields = peer_writes(&device, FIELDS_ROOT, &[("e2|label", any(&json!("Field")))]);
+        device.apply_update(&fields).unwrap();
         device.validate().unwrap();
         assert_eq!(field_of(&device, "e1", "label"), Some(json!("Buy milk")));
         assert_eq!(field_of(&device, "e2", "label"), Some(json!("Two")));
@@ -14230,13 +13928,16 @@ mod tests {
                 "value": "tasks.reduce(|all, t| all + t.label + \";\", \"\")"
             }]
         });
+        // An entry's label is plain text: markup in it is characters.
         let mut device = checklist_device(
-            &[entry("e1", "<p>Old</p>", false), entry("e2", "Two", false)],
+            &[entry("e1", "a &amp; <b>", false), entry("e2", "Two", false)],
             &[("a1", labels)],
         );
-        // Another device's label: no change of this one's.
+        assert!(device.take_local_changes().is_empty());
+        assert_eq!(field_of(&device, "e1", "label"), Some(json!("a &amp; <b>")));
+        // Another device's second label of it: not read, no change.
         let update = peer_labels(&device, |txn, root| {
-            push_label(txn, root, "e1", &[("a &amp; <b>", false)]);
+            push_label(txn, root, "e1", &[("Other", false)]);
         });
         device.merge_trusted_update(&update).unwrap();
         assert!(device.take_local_changes().is_empty());
@@ -14296,18 +13997,7 @@ mod tests {
     // moved into the root and the field removed, in one update.
     #[test]
     fn an_automation_writes_plain_text_over_a_rich_label() {
-        let mut device = checklist_device(
-            &[
-                entry("e1", "<p>Old</p>", false),
-                entry("e2", "<p>Two</p>", false),
-            ],
-            &[],
-        );
-        let _on = LabelsInRoot::on();
-        let update = peer_labels(&device, |txn, root| {
-            push_label(txn, root, "e1", &[("Buy ", false), ("milk", true)]);
-        });
-        device.merge_trusted_update(&update).unwrap();
+        let mut device = labelled_device(&[("e1", BUY_MILK), ("e2", "Two")], &[]);
         let write = |block: &str, text: &str| planrs_automation::Write {
             document: None,
             block: Some(block.into()),
@@ -14397,7 +14087,6 @@ mod tests {
     // document stays usable.
     #[test]
     fn a_label_write_that_fails_part_way_is_discarded() {
-        let _on = LabelsInRoot::on();
         let mut device = checklist_device(&[entry("e1", "One", false)], &[]);
         let state = device.state_vector();
         let writes = [
@@ -14437,8 +14126,7 @@ mod tests {
     // `doc` after it, and a removal counts it among the root's places.
     #[test]
     fn a_foreign_child_hides_no_label() {
-        let mut device =
-            checklist_device(&[entry("e1", "One", false), entry("e2", "Two", false)], &[]);
+        let mut device = unlabelled_device(&[entry("e1", "One", false), entry("e2", "Two", false)]);
         let update = peer_labels(&device, |txn, root| {
             AsRef::<ArrayRef>::as_ref(root).insert(txn, 0, Any::Bool(true));
             push_label(txn, root, "e1", &[("Uno", false)]);
@@ -14474,8 +14162,13 @@ mod tests {
     fn a_panic_in_an_unguarded_write_leaves_the_document_usable() {
         let mut device = checklist_device(&three_entries(), &[]);
         PANIC_WHILE_WRITING_BLOCK.with(|panic| panic.set(true));
+        // A block that is no entry writes no label.
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            device.add_block(&entry("e4", "Four", false), None, Some("list"))
+            device.add_block(
+                &json!({ "id": "t4", "type": "text", "value": "" }),
+                None,
+                None,
+            )
         }));
         PANIC_WHILE_WRITING_BLOCK.with(|panic| panic.set(false));
         assert!(panicked.is_err());
@@ -14492,15 +14185,15 @@ mod tests {
     #[test]
     fn a_panic_in_a_guarded_add_discards_it() {
         let mut device = checklist_device(&three_entries(), &[]);
-        let _on = LabelsInRoot::on();
         let state = device.state_vector();
+        let labels = labels_tree(&device);
         PANIC_WHILE_WRITING_BLOCK.with(|panic| panic.set(true));
         let failed = device.add_block(&entry("e4", "Four", false), None, Some("list"));
         PANIC_WHILE_WRITING_BLOCK.with(|panic| panic.set(false));
         assert!(failed.is_err());
         assert_eq!(device.state_vector(), state);
         assert_eq!(device.block("e4").unwrap(), None);
-        assert!(labels_tree(&device).is_empty());
+        assert_eq!(labels_tree(&device), labels);
         device
             .add_block(&entry("e4", "Four", false), None, Some("list"))
             .unwrap();
@@ -14516,7 +14209,6 @@ mod tests {
         let mut device = checklist_device(&three_entries(), &[]);
         let page = "01a24223-0aeb-76e9-8b37-c011d5f64fcc";
         device.declare_page(page).unwrap();
-        let _on = LabelsInRoot::on();
         device
             .set_block_fields("e1", &json!({ "checked": true }))
             .unwrap();
@@ -14562,7 +14254,6 @@ mod tests {
         device.merge_trusted_update(&update).unwrap();
         assert_eq!(field_of(&device, "e1", "label"), Some(json!("")));
         assert_eq!(field_of(&device, "e2", "label"), Some(json!("Two")));
-        let _on = LabelsInRoot::on();
         let write = planrs_automation::Write {
             document: None,
             block: Some("e1".into()),
@@ -14607,7 +14298,6 @@ mod tests {
             text.insert_embed(txn, 1, Any::Bool(true));
         });
         device.merge_trusted_update(&update).unwrap();
-        let _on = LabelsInRoot::on();
         device
             .add_blocks(&[
                 NewBlock {
@@ -14661,7 +14351,6 @@ mod tests {
     // when it names no text, and holding its text otherwise, with no field.
     #[test]
     fn an_added_entry_holds_its_label_in_the_same_update() {
-        let _on = LabelsInRoot::on();
         let mut device = checklist_device(&[], &[]);
         let mut other = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
         let before = recorded(&device);
@@ -14705,23 +14394,12 @@ mod tests {
         assert_eq!(field_of(&other, "e1", "label"), Some(json!("")));
     }
 
-    // DR-0068 5d-1: the switch stays off until 5d-2 flips it; the web reads
-    // it through `labelsInRoot`.
-    #[test]
-    fn the_labels_switch_is_off_until_5d_2() {
-        assert!(!labels_in_root());
-        let _on = LabelsInRoot::on();
-        assert!(labels_in_root());
-    }
-
     // FR-CHECK-080 (DR-0068 5d-1): the undo of a removal adds the entry
     // back with its label's rich text, read before the removal, in one
     // update: the label comes back as it was, bold included.
     #[test]
     fn an_entry_put_back_takes_its_label_s_rich_text() {
-        let mut device =
-            checklist_device(&[entry("e1", "One", false), entry("e2", "Two", false)], &[]);
-        let _on = LabelsInRoot::on();
+        let mut device = unlabelled_device(&[entry("e1", "One", false), entry("e2", "Two", false)]);
         let update = peer_labels(&device, |txn, root| {
             push_label(txn, root, "e1", &[("Buy ", false), ("milk", true)]);
             push_label(txn, root, "e2", &[("Two", false)]);
@@ -14756,11 +14434,11 @@ mod tests {
         assert!(device.fields.get(&txn, "e1|label").is_none());
     }
 
-    // DR-0068 5d-1: a label handed with an add is plain text when it is no
-    // `<rich-text v="1">` document, and is not written while the switch is
-    // off, when the entry keeps the text its field names.
+    // DR-0068 5d-1: a label handed with an add is its rich text when it is a
+    // `<rich-text v="1">` document and plain text otherwise, in place of the
+    // text the entry's `label` names, and no field is stored.
     #[test]
-    fn an_entry_added_with_a_label_writes_it_only_while_the_switch_holds() {
+    fn an_entry_added_with_a_label_writes_it_over_the_named_text() {
         let mut device = checklist_device(&[], &[]);
         let add = |device: &mut CrdtDocument, id: &str, label: &str| {
             device
@@ -14777,10 +14455,11 @@ mod tests {
             "e1",
             "<rich-text v=\"1\"><p>Rich</p></rich-text>",
         );
-        assert!(labels_tree(&device).is_empty());
-        assert_eq!(field_of(&device, "e1", "label"), Some(json!("Field")));
-
-        let _on = LabelsInRoot::on();
+        assert_eq!(field_of(&device, "e1", "label"), Some(json!("Rich")));
+        {
+            let txn = device.doc.transact();
+            assert!(device.fields.get(&txn, "e1|label").is_none());
+        }
         add(&mut device, "e2", "<b>not markup</b>");
         assert_eq!(
             field_of(&device, "e2", "label"),
@@ -14794,67 +14473,45 @@ mod tests {
         );
     }
 
-    // FR-CHECK-081 (DR-0068 5d-1): the first edit of a label still in its
-    // field writes the label into the root and removes the field in one
-    // update; plain text is written as it reads, markup included.
+    // FR-CHECK-100 (DR-0068 5d-2): an entry's `label` written as a field is
+    // written as plain text over its label, storing no field; `null` empties
+    // it, and a value that is no text changes nothing.
     #[test]
-    fn writing_an_entry_label_moves_it_from_its_field_in_one_update() {
-        let mut device = checklist_device(
-            &[entry("e1", "<b>Old</b>", false), entry("e2", "Two", false)],
-            &[],
-        );
-        assert!(
-            device.write_entry_label("e1", "x", false).is_err(),
-            "switch off"
-        );
-        let _on = LabelsInRoot::on();
-        let before = recorded(&device);
+    fn a_label_written_as_a_field_is_written_over_the_label() {
+        let mut device = labelled_device(&[("e1", BUY_MILK)], &[]);
         assert!(
             device
-                .write_entry_label("e1", "<b>Old</b>!", false)
+                .set_block_fields("e1", &json!({ "label": "Buy oat milk" }))
                 .unwrap()
         );
-        assert_eq!(recorded(&device), before + 1, "one update");
-        assert_eq!(field_of(&device, "e1", "label"), Some(json!("<b>Old</b>!")));
-        {
-            let txn = device.doc.transact();
-            assert!(device.fields.get(&txn, "e1|label").is_none());
-        }
-        // Rich text is written over it, only what differs.
-        let rich = "<rich-text v=\"1\"><p>Old <b>news</b></p></rich-text>";
-        assert!(device.write_entry_label("e1", rich, true).unwrap());
-        assert_eq!(device.label_rich_text("e1").as_deref(), Some(rich));
-        assert_eq!(field_of(&device, "e1", "label"), Some(json!("Old news")));
-
-        // An entry that is not shown, or a block that is no entry, takes
-        // nothing.
-        let before = recorded(&device);
-        assert!(!device.write_entry_label("gone", "x", false).unwrap());
-        assert!(!device.write_entry_label("list", "x", false).unwrap());
-        assert_eq!(recorded(&device), before);
-        assert_eq!(device.label_rich_text("gone"), None);
-
-        // FR-CHECK-083: a label holding what the format does not list is
-        // written nothing, and its field stays.
-        let misfit = peer_labels(&device, |txn, root| {
-            use yrs::{Text as _, XmlFragment as _};
-            push_label(txn, root, "e2", &[("Two", false)]);
-            let label = label_element(&*txn, "e2").unwrap();
-            let doc = label_doc(&*txn, &label).unwrap();
-            let Some(yrs::XmlOut::Element(paragraph)) = doc.get(&*txn, 0) else {
-                panic!("the label holds a paragraph");
-            };
-            let Some(yrs::XmlOut::Text(text)) = paragraph.get(&*txn, 0) else {
-                panic!("the paragraph holds text");
-            };
-            text.insert_embed(txn, 1, Any::Bool(true));
-        });
-        device.merge_trusted_update(&misfit).unwrap();
+        assert_eq!(
+            field_of(&device, "e1", "label"),
+            Some(json!("Buy oat milk"))
+        );
+        // Only the changed range: the bold word keeps its mark.
+        assert!(
+            device
+                .label_rich_text("e1")
+                .unwrap()
+                .contains("<b>milk</b>")
+        );
+        assert!(
+            device
+                .patch_block("e1", &json!({ "label": "Milk" }))
+                .unwrap()
+        );
+        assert_eq!(field_of(&device, "e1", "label"), Some(json!("Milk")));
         let state = device.state_vector();
-        assert!(device.write_entry_label("e2", "Deux", false).is_err());
-        assert_eq!(device.state_vector(), state);
+        device
+            .set_block_fields("e1", &json!({ "label": 7 }))
+            .unwrap();
+        assert_eq!(device.state_vector(), state, "no text writes nothing");
+        device
+            .set_block_fields("e1", &json!({ "label": null }))
+            .unwrap();
+        assert_eq!(field_of(&device, "e1", "label"), Some(json!("")));
         let txn = device.doc.transact();
-        assert!(device.fields.get(&txn, "e2|label").is_some());
+        assert!(device.fields.get(&txn, "e1|label").is_none());
     }
 
     // FR-CHECK-080 (DR-0068 (h)): removing entries removes every label
@@ -14862,8 +14519,7 @@ mod tests {
     // checklist takes its entries' labels.
     #[test]
     fn removing_an_entry_removes_its_label_in_the_same_update() {
-        let mut device =
-            checklist_device(&[entry("e1", "One", false), entry("e2", "Two", false)], &[]);
+        let mut device = unlabelled_device(&[entry("e1", "One", false), entry("e2", "Two", false)]);
         let update = peer_labels(&device, |txn, root| {
             push_label(txn, root, "e1", &[("One", false)]);
             push_label(txn, root, "e2", &[("Two", false)]);
@@ -14884,31 +14540,160 @@ mod tests {
         assert!(label_elements(&device.doc.transact()).is_empty());
     }
 
-    // DR-0068 5c: with the flag off, nothing writes the labels root: an
-    // added entry and an automation keep the label in its field.
+    // FR-COLLAB-084, FR-CHECK-100 (DR-0068 5d-2): `set_blocks_fields` writes
+    // an entry's `label` as plain text over `text:labels` (preserving inline
+    // formatting) without storing `<entry>|label`, while writing a table row's
+    // column named `"label"` into `map:fields`.
     #[test]
-    fn with_the_flag_off_labels_stay_in_their_fields() {
-        let mut device = checklist_device(&[entry("e1", "<p>One</p>", false)], &[]);
-        device
-            .add_block(&entry("e2", "Two", false), None, Some("list"))
-            .unwrap();
-        let write = planrs_automation::Write {
-            document: None,
-            block: Some("e1".into()),
-            property: "label".into(),
-            value: Some(json!("Uno")),
-            append_entry: false,
-            replace_checklist: false,
-        };
-        assert_eq!(
-            device.write_automation_properties(&[write], 0).unwrap(),
-            [0]
+    fn set_blocks_fields_routes_entry_labels_to_root_and_row_label_columns_to_fields() {
+        const PAGE: &str = "0190a000-0000-7000-8000-000000000004";
+        let mut r1 = serde_json::Map::new();
+        r1.insert(
+            "label".to_owned(),
+            json!({ "type": "string", "value": "Old" }),
         );
-        assert!(labels_tree(&device).is_empty());
-        assert!(stores_text(&device, "e1|label", "Uno"));
-        assert!(stores_text(&device, "e2|label", "Two"));
+        let mut doc = table_device(PAGE, "t1", &[("label", "Label", "string")], &[("r1", r1)]);
+        doc.add_blocks(&[
+            NewBlock {
+                block: json!({ "id": "list", "type": "checklist", "title": "Tasks" }),
+                parent: None,
+                before: None,
+                label: None,
+            },
+            NewBlock {
+                block: entry("e1", "Buy milk", false),
+                parent: Some("list".into()),
+                before: None,
+                label: Some(BUY_MILK.into()),
+            },
+        ])
+        .unwrap();
+
+        let _ = doc.take_recorded_update();
+        let before_updates = recorded(&doc);
+        let updates = vec![
+            (
+                "e1".to_owned(),
+                BTreeMap::from([
+                    ("label".to_owned(), json!("Buy oat milk")),
+                    ("checked".to_owned(), json!(true)),
+                ]),
+            ),
+            (
+                "r1".to_owned(),
+                BTreeMap::from([(
+                    "label".to_owned(),
+                    json!({ "type": "string", "value": "Row" }),
+                )]),
+            ),
+        ];
+        assert_eq!(doc.set_blocks_fields(&updates).unwrap(), 2);
+        assert_eq!(recorded(&doc), before_updates + 1, "one atomic update");
+
+        assert_eq!(field_of(&doc, "e1", "label"), Some(json!("Buy oat milk")));
+        assert_eq!(field_of(&doc, "e1", "checked"), Some(json!(true)));
+        assert!(doc.label_rich_text("e1").unwrap().contains("<b>milk</b>"));
+        assert_eq!(
+            field_of(&doc, "r1", "label"),
+            Some(json!({ "type": "string", "value": "Row" }))
+        );
+        assert_eq!(doc.label_rich_text("r1"), None);
+
+        let txn = doc.doc.transact();
+        assert!(doc.fields.get(&txn, "e1|label").is_none());
+        assert!(doc.fields.get(&txn, "r1|label").is_some());
     }
 
+    // FR-AUTO-224: a table row whose column ids collide with entry field
+    // names (`label`, `checked`, `indent`) is read and triggered from
+    // `map:fields` untouched, never confused with a checklist entry's label.
+    #[test]
+    fn table_row_with_entry_named_columns_triggers_and_reads_untouched() {
+        const PAGE: &str = "0190a000-0000-7000-8000-00000000d109";
+        const TABLE: &str = "0190a000-0000-7000-8000-00000000b109";
+        const ROW1: &str = "0190a000-0000-7000-8000-00000000f109";
+
+        let mut r1 = serde_json::Map::new();
+        r1.insert(
+            "label".to_owned(),
+            json!({ "type": "string", "value": "Alpha" }),
+        );
+        r1.insert(
+            "checked".to_owned(),
+            json!({ "type": "string", "value": "Yes" }),
+        );
+        r1.insert(
+            "indent".to_owned(),
+            json!({ "type": "string", "value": "Deep" }),
+        );
+        let mut doc = table_device(
+            PAGE,
+            TABLE,
+            &[
+                ("label", "Label", "string"),
+                ("checked", "Checked", "string"),
+                ("indent", "Indent", "string"),
+            ],
+            &[(ROW1, r1)],
+        );
+        doc.create_property(PAGE, "Out", &json!({ "type": "string", "value": "" }), 1)
+            .unwrap();
+        let automation = json!({
+            "name": "Row label watch",
+            "context": {
+                "cell_label": {
+                    "kind": "property",
+                    "block": ROW1,
+                    "name": "label",
+                    "type": "string",
+                    "typed": true,
+                    "source": { "kind": "cell", "label": "Label" }
+                },
+                "cell_checked": {
+                    "kind": "property",
+                    "block": ROW1,
+                    "name": "checked",
+                    "type": "string",
+                    "typed": true,
+                    "source": { "kind": "cell", "label": "Checked" }
+                },
+                "cell_indent": {
+                    "kind": "property",
+                    "block": ROW1,
+                    "name": "indent",
+                    "type": "string",
+                    "typed": true,
+                    "source": { "kind": "cell", "label": "Indent" }
+                },
+                "out": { "kind": "property", "name": "Out", "type": "string", "typed": true }
+            },
+            "when": [{ "kind": "changed", "handle": "cell_label" }],
+            "then": [{
+                "kind": "set",
+                "handle": "out",
+                "value": "cell_label + \":\" + cell_checked + \":\" + cell_indent"
+            }]
+        });
+        doc.set_automation("a1", &automation).unwrap();
+        let _ = doc.take_local_changes();
+
+        doc.set_block_fields(
+            ROW1,
+            &json!({ "label": { "type": "string", "value": "Beta" } }),
+        )
+        .unwrap();
+        let mut changes = doc.take_local_changes();
+        let runs = doc.run_automations_for(&mut changes, NOW);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert!(
+            matches!(runs[0].result, AutomationResult::Ran { .. }),
+            "{runs:?}"
+        );
+        assert_eq!(
+            doc.get_properties().unwrap()["Out"],
+            json!({ "type": "string", "value": "Beta:Yes:Deep" })
+        );
+    }
     // FR-COLLAB-039 (DR-0068 (h)): a mention in a label in the root names
     // its member, as one in a field's HTML does.
     #[test]

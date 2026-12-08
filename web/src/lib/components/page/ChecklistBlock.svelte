@@ -79,7 +79,6 @@
     >
     onToggle: (item: ChecklistItemState) => void
     onIndent: (item: ChecklistItemState, direction: -1 | 1) => void
-    onSaveLabel: (item: ChecklistItemState, html: string) => void
     onRemove: (item: ChecklistItemState) => void
     /**
      * A cut removed whole entries and trimmed other labels. The page applies
@@ -141,7 +140,6 @@
     loadReferenceTarget,
     onToggle,
     onIndent,
-    onSaveLabel,
     onRemove,
     onCutSelection,
     onEnterItem,
@@ -252,7 +250,6 @@
   function rowProps(item: ChecklistItemState) {
     return {
       row: rowStates.get(item.key) as ChecklistRowState,
-      onSaveLabel,
       onRemove,
       onEnterItem,
       onBackspaceEmptyItem,

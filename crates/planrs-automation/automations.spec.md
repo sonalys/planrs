@@ -84,7 +84,8 @@ to run is generated with a map of where each part came from, is
   checklist entry's `checked` and `label`, a table row's cells).
 - **Value** (slot) — a property of the page or of another document (a
   table row's, a page a checklist entry points at), or a field of a block
-  of the page (an entry's `checked`, `label`, `indent`), with its type.
+  of the page (an entry's `checked`, `indent`), or an entry's label in the
+  page's labels root (`text:labels`), with its type.
   *With `FR-CHECK-091` (DR-0068), no entry points at a page.*
 - **Checklist of the page** — a checklist block of the page whose entries
   are blocks inside it (DR-0060 stage 2); an entry either holds its tick
@@ -500,13 +501,16 @@ to run is generated with a map of where each part came from, is
 - **FR-AUTO-040** The system shall offer as variables of an automation the
   open page's properties, every cell and every row of its tables (a row an
   object with a field a column), and every entry of its checklists (an
-  object with `checked` and `label`), each with its type: an entry as the
-  fields of its block. An entry's label of the page is rich
-  text: automations read it as the plain text it shows (tags dropped,
-  character references unescaped, a mention or a reference as its visible
-  text), so a change of its formatting alone changes nothing they read,
-  and write plain text to it, escaped, in place of its formatting, the
-  text it already shows writing nothing (DR-0066).
+  object with `checked` and `label`), each with its type: an entry's tick
+  and indent as fields of its block, and its label in the page's labels root
+  (`text:labels`, `FR-CHECK-079`). Automations read an entry's label from
+  its stored rich-text tree as the plain text it shows (tags dropped,
+  mentions and references as their visible text, empty when the root holds
+  no label, never HTML), so a change of formatting alone changes nothing
+  they read, and write plain text over that label in `text:labels` (keeping
+  marks and elements outside the changed range, `FR-COLLAB-049`); writing
+  the text the label already shows writes nothing (DR-0066, amended with
+  DR-0068 package 5 step 5d-2).
   *Its clause on an entry that points at a page is withdrawn with
   `FR-CHECK-091` (DR-0068), and its clause on one of a checklist of other
   documents with `FR-CHECK-089` (DR-0068).*
@@ -515,8 +519,9 @@ to run is generated with a map of where each part came from, is
   `row` block keyed by its `column` block's id.*
 - **FR-AUTO-041** The system shall read and write a value where it is
   stored: a property of the page, and an entry of a checklist of the page
-  (its tick, label, and indent, fields of the entry's block), in the page,
-  by the page's own update (DR-0066); a cell in its row's document, and
+  (its tick and indent as fields of the entry's block, and its label in the
+  page's labels root `text:labels`), in the page,
+  by the page's own update (DR-0066, amended with DR-0068 package 5 step 5d-2); a cell in its row's document, and
   the tick and label of an entry that points at a page in that page, each
   other document written by an update of its own.
   *Its clause on the tick and label of an entry that points at a page is
@@ -3119,38 +3124,42 @@ by their installation's alias.
   core). Running app: a For each over a checklist's open entries ticks
   them when a property changes; with another automation watching the
   ticks, the editor says so as it is built.
-- `FR-AUTO-040`, `FR-AUTO-041`, `FR-AUTO-089` (DR-0066) —
+- `FR-AUTO-040`, `FR-AUTO-041`, `FR-AUTO-089` (DR-0066; DR-0068 package 5
+  step 5d-2) —
   `an_entry_of_the_page_is_read_and_written_as_fields_of_its_block` (what
   it watches, reads, and writes; the same field of another block or a
   property of that name fires nothing; the write names its block and
   stores the bare value; the listing) and
   `a_blocks_field_is_named_by_its_block_alone` (each refusal at its
-  variable) in `src/lib.rs`. Pending the core package (`src/crdt.rs`): the
-  page's update holding a tick and the write of the automation it ran.
-  The label as text, in `src/crdt.rs`:
-  `rich_text_reads_as_the_text_it_shows` (`<p>Ship &amp; <strong>go</strong></p>`
-  reads `Ship & go`, a mention its text, a reference its text, escaping
-  read back) and `an_entrys_label_is_read_and_written_as_plain_text` (a
-  change of formatting alone fires nothing, a list reads each label as
-  text, the text the label shows writes nothing, other text is written
-  escaped); through WASM, `runs a checklist of the page on the device,
-  with its members before` in `automations.test.ts`. The values
-  offered: `offers a checklist of the page as fields of its entry blocks`
-  (an entry of the page as its block's `checked` and `label`, one stored
-  pointing at a page too, `FR-CHECK-092`, the list whole with its members) and
+  variable) in `src/lib.rs`. In `src/crdt.rs`:
+  `a_field_of_another_kind_is_not_read` (`automation_field_value` filters
+  declared entry fields of wrong kind while reading row/other fields as
+  stored); `a_root_label_is_read_as_its_text_and_its_changes_are_tracked`
+  (`automation_inputs` reads a label in `text:labels` as plain text — never
+  through an HTML reader, literal markup preserved — `LocalChanges::labels`
+  records the plain text shown before, and formatting alone fires nothing);
+  `an_automation_writes_plain_text_over_a_rich_label`
+  (`write_automation_properties` writes plain text over a rich label in
+  `text:labels` via `write_label_plain`, keeping marks outside the changed
+  range, writing nothing when the text matches, storing no `label` field,
+  and refusing the run's write whole under `FR-CHECK-083` if the label holds
+  unknown content); and `a_label_write_that_fails_part_way_is_discarded`
+  (guarded write discards the run on error or panic). In
+  `crates/planrs-richtext/tests/read.rs`:
+  `plain_text_breaks_lines_between_blocks_and_at_br`,
+  `atoms_read_as_what_they_show`, and `mentions_are_member_ids_never_labels`
+  (plain text and mentions read from the stored rich-text tree rather than
+  HTML). On the web / through WASM: `parseLocalChanges` in
+  `web/src/lib/api/automationReports.test.ts` (`LocalChanges::labels`);
+  `runs a checklist of the page on the device, with its members before` in
+  `web/src/lib/models/automations.test.ts`; `runs a checklist on the device
+  with its members before` (reading `LocalChanges::labels` in
+  `web/src/lib/app/automationRunner.ts`) and `writes each entry in the page
+  and names it by its place` in
+  `web/src/lib/app/automationRunner.test.ts`; and
+  `offers a checklist of the page as fields of its entry blocks` and
   `offers an empty checklist of the page whole` in
   `web/src/lib/app/automationValues.svelte.test.ts`.
-  The label in `text:labels` (DR-0068 package 5 step 5c, the core, dark
-  until 5d flips `LABELS_IN_ROOT`; the clause changes with 5d): a run reads
-  a label in the root as its plain text, never through the HTML reader, and
-  a local edit of it fires a `changed` trigger with the text it showed
-  before, a change of formatting alone firing nothing
-  (`a_root_label_is_read_as_its_text_and_its_changes_are_tracked`); with
-  the flag on, an automation writes plain text over the rich label, the
-  bold outside the change kept and the old field removed in the same update
-  (`an_automation_writes_plain_text_over_a_rich_label`), and a label write
-  that fails part way discards the run's whole write
-  (`a_label_write_that_fails_part_way_is_discarded`), in `src/crdt.rs`.
 - `FR-AUTO-042` — `a_schedule_uses_only_its_own_documents_values` and
   `a_schedule_uses_the_pages_own_entries` (a checklist of the page and an
   entry of the page scheduled and run; a list of other documents refused)
@@ -3226,10 +3235,14 @@ by their installation's alias.
   `src/crdt.rs` (the entries a list held before carry each block's type,
   adding or removing a block that is no entry fires nothing, and an entry's
   place counts entries only); `an_entry_whose_id_has_spaces_is_read_by_that_id`
-  in `src/crdt.rs`; `rich_text_breaks_lines_and_mentions_only_in_tags` in
-  `src/crdt.rs` (a label read as text breaks lines at a `<br>` and a
-  block's end, `'` is escaped when written, and a mention is read only from
-  a tag, `FR-AUTO-040`, `FR-COLLAB-039`); on the device, the non-entry block
+  in `src/crdt.rs`; `a_mention_in_a_root_label_is_found` and
+  `mentions_are_read_only_from_the_body_and_the_labels` in `src/crdt.rs`
+  beside `plain_text_breaks_lines_between_blocks_and_at_br` and
+  `mentions_are_member_ids_never_labels` in
+  `crates/planrs-richtext/tests/read.rs` (a label read from the tree breaks
+  lines at `<br>` and block ends, and mentions are read only from `mention`
+  elements in `text:body` and `text:labels`, `FR-AUTO-040`, `FR-COLLAB-039`);
+  on the device, the non-entry block
   inside a checklist is no member in
   `web/src/lib/app/automationRunner.test.ts`.
 - `FR-AUTO-092` (DR-0067) — `a_list_above_the_cap_fails_without_comparing_members`
@@ -3282,7 +3295,7 @@ by their installation's alias.
   `src/controller/automations_tests.rs`.
 - `FR-AUTO-223`–`FR-AUTO-228` (DR-0060 stage 3) — Stage A Rust evidence:
   - `FR-AUTO-223`: `native_table_automations_resolve_run_in_write_and_on_schedule` in `src/crdt.rs`; `a_tables_values_resolve_natively_and_legacy_tables_field_is_tolerated` and `a_copy_names_the_copy_and_its_rows` in `crates/planrs-automation/src/lib.rs` (plus updated `FR-AUTO-042` schedule refusal message).
-  - `FR-AUTO-224`: `table_row_cells_read_write_clear_append_typed_and_validate_table_membership` in `src/crdt.rs`; `table_cell_value_wrapping_clearing_and_list_appending` in `crates/planrs-automation/src/lib.rs`.
+  - `FR-AUTO-224`: `table_row_cells_read_write_clear_append_typed_and_validate_table_membership` and `table_row_with_entry_named_columns_triggers_and_reads_untouched` in `src/crdt.rs`; `table_cell_value_wrapping_clearing_and_list_appending` in `crates/planrs-automation/src/lib.rs`.
   - `FR-AUTO-225`: `table_added_removed_and_row_labels_never_leak_column_uuids` in `src/crdt.rs`; PoC `8`, `8-all`, and `R11-allowed` in `the_worked_examples_come_to_what_the_design_says` and `R8` in `the_proof_of_concepts_refusals_are_refused` in `crates/planrs-automation/src/lib.rs`.
   - `FR-AUTO-226`: `table_column_changed_trigger_fires_only_for_its_column` in `src/crdt.rs`; `header_dot_completion_offers_columns_and_column_changed` in `src/expression.rs`.
   - `FR-AUTO-227`: `column_projection_rewrites_evaluates_all_aggregations_and_maps_spans` in `crates/planrs-automation/src/dsl/service/check.rs` (also covering `FR-AUTO-074` `__column` operation charging); `hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_growth` in `src/crdt.rs`.

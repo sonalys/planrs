@@ -868,7 +868,6 @@ describe('aligning the card', () => {
     }
     const { container } = render(PageSectionsHarness, {
       sections: [text('<p>Before</p>'), block],
-      singlePageRoot: true,
       newSectionAfterKey: null,
       pageCanWrite: false,
     })

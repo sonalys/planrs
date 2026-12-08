@@ -10,6 +10,7 @@ import {
 } from '@/lib/collab/pageBlocks'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import { newDocumentId, newSectionId } from '@/lib/models/ids'
+import { addEntryLabel, removeEntryLabels } from '@/lib/collab/entryLabels.svelte'
 
 /*
  * Requirements: a view of a checklist whose entries are blocks of its page
@@ -110,9 +111,12 @@ function sourcePage(): Y.Doc {
       roots.blocks.set(id, { id, type: 'entry', ...(page ? { page } : {}) })
       roots.parents.set(id, 'list')
       roots.order.push([id])
-      for (const [name, value] of Object.entries(fields ?? {})) {
+      const { label, ...rest } = (fields ?? {}) as Record<string, unknown>
+      for (const [name, value] of Object.entries(rest)) {
         roots.fields.set(`${id}|${name}`, value)
       }
+      // An entry's label lies in `text:labels` (DR-0068 (d)).
+      if (typeof label === 'string') addEntryLabel(doc, id, label)
     }
   })
   return doc
@@ -172,7 +176,8 @@ describe('a view of a checklist whose entries are blocks of its page', () => {
     const updates: Uint8Array[] = []
     source.on('update', (update: Uint8Array) => updates.push(update))
     source.transact(() => {
-      pageBlockRoots(source).fields.set('e1|label', '<p>Buy oat milk</p>')
+      removeEntryLabels(source, new Set(['e1']))
+      addEntryLabel(source, 'e1', '<p>Buy oat milk</p>')
       pageBlockRoots(source).fields.set('e1|checked', false)
     })
     for (const update of updates) {

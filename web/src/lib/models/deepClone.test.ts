@@ -4,6 +4,7 @@ import {
   parseSnapshot,
   readBlock,
   readBlocksInside,
+  readLabelRichText,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import * as Y from 'yjs'
@@ -393,6 +394,7 @@ describe('planDeepClone', () => {
         { block: { id: checklistObject, type: 'checklist' }, parent: canvasBlock },
         {
           block: { id: 'entry-1', type: 'entry', label: 'One', checked: true },
+          label: '<rich-text v="1"><p><b>One</b></p></rich-text>',
           parent: checklistObject,
         },
       ]),
@@ -484,6 +486,9 @@ describe('planDeepClone', () => {
         parent: checklistCopy,
       },
     ])
+    expect(readLabelRichText(copied, 'entry-1')).toBe(
+      '<rich-text v="1"><p><b>One</b></p></rich-text>',
+    )
     expect(readBlock(copied, checklistObject)).toBeNull()
   })
 

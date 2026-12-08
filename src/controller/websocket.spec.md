@@ -1,6 +1,6 @@
 # WebSocket Frame Protocol Specification
 
-Status: implemented (2026-12-03)
+Status: implemented (2026-12-08)
 
 Scope: how messages travel on the collaboration WebSocket: the version
 check when it opens, the binary frame layout in both directions, chunked
@@ -127,7 +127,7 @@ then the chunk's bytes.
   wire version, so a browser running an older schema is disconnected and
   reloads (`FR-WS-002`, `FR-WS-003`) before it can open a document written
   with the newer one (DR-0058).
-- **FR-WS-017** (proposed, DR-0068) A change to how documents are stored
+- **FR-WS-017** (DR-0068) A change to how documents are stored
   (a root added or renamed, a value moved from one root to another, or the
   rich-text format's vocabulary changed) shall raise the wire version, so a
   browser that stores documents the older way is disconnected and reloads
@@ -216,15 +216,15 @@ then the chunk's bytes.
   `schemaFingerprint.json`, whose wire versions strictly increase and end
   at the version the build speaks, so a changed schema cannot be recorded
   without a higher wire version.
-- `FR-WS-017` (proposed, DR-0068) — tests to come with the record's
-  package 5: `schemaFingerprint.test.ts` extends the fingerprint to the
-  stored layout: a hand-kept layout manifest checked in beside
-  `schemaFingerprint.json` (every root the core and the browser write, with
-  its kind and what it holds) and the hash of
-  `fixtures/rich-text/v1/names.json`; a test fails when a root the code
-  names is missing from the manifest, and a changed manifest or vocabulary
-  without a higher wire version and a new `schemaFingerprint.json` entry
-  fails.
+- `FR-WS-017` (DR-0068, accepted with package 5 step 5d-2): the stored
+  layout changed (the body root, the vocabulary, the labels), so the wire
+  version is 6: `wire.vectors.json` and the codecs are regenerated
+  (`make wire-check`), `schemaFingerprint.test.ts` ("matches the last
+  recorded wire version") holds the editor's schema to the wire-6 entry, and
+  `socketReconnect.test.ts` reloads a browser speaking another version. No
+  layout manifest is kept: the user decided legacy data is reseeded, and a
+  change of the vocabulary changes the editor's schema, which the
+  fingerprint covers (DR-0068, "Settled with package 5 step 5d-2").
 - `FR-WS-015` — `subscriptions_in_one_frame_are_answered_together`,
   `a_document_that_does_not_decode_fails_alone_in_a_frame_of_subscriptions`,
   and `a_frame_of_more_subscriptions_than_a_batch_is_answered_a_batch_at_a_time`

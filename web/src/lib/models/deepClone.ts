@@ -3,6 +3,7 @@ import {
   parseSnapshot,
   readBlock,
   readBlocksInside,
+  readLabelRichText,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
@@ -193,8 +194,20 @@ export async function planDeepClone(
         // original object: that block is re-keyed to the object's copy.
         if (value?.type === 'checklist' && readBlock(root, id) !== null) {
           const entries = readBlocksInside(root, id)
+          const labels = new Map<string, string>()
+          for (const entry of entries) {
+            if (entry.type !== 'entry') continue
+            const label = readLabelRichText(root, entry.id)
+            if (label !== undefined) labels.set(entry.id, label)
+          }
           updates.push(root.removeBlockTrees(JSON.stringify([id])))
-          const copied = canvasChecklistCopy(entries, copyOf(id), block.id)
+          const copied = canvasChecklistCopy(
+            entries,
+            copyOf(id),
+            block.id,
+            undefined,
+            (entryId) => labels.get(entryId),
+          )
           if (copied.length > 0) {
             updates.push(root.addBlocks(JSON.stringify(copied)))
           }

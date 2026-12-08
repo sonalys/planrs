@@ -1,13 +1,13 @@
 # Page Sections Specification
 
-Status: implemented (2026-12-07)
+Status: implemented (2026-12-08)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: how a page renders its ordered blocks, the single rich-text root that
 owns the authored body, the contents panel that lists its headings, and the
 drag preview used by other block drags. The page
-body is one `page-body` Yjs fragment; `page_blocks` is a seed and layout
+body is one `body` (`text:body`) Yjs fragment; `page_blocks` is a seed and layout
 summary. The page has no separate block map, order index, or section-arrangement
 mode. Block content editing, slash commands, and the per-kind editors
 (checklist, table, view) are out of scope here and stay in their own specs.
@@ -54,7 +54,7 @@ that cannot be drawn costs.
 ## Definitions
 
 - **Page root** — the single ProseMirror document bound to the page's
-  `page-body` Yjs fragment.
+  `body` (`text:body`) Yjs fragment.
 - **Block** — one entry in the page's ordered `page_blocks` summary. Text and
   heading entries identify a fragment-backed section; checklist, table, view, and
   canvas entries carry the opaque metadata for that widget. The page layout does not
@@ -73,7 +73,7 @@ that cannot be drawn costs.
 ### Page root
 
 - **FR-SECTION-002** When a page renders its blocks, the system shall render
-  them inside one rich-text root bound to the page's `page-body` fragment, in
+  them inside one rich-text root bound to the page's `body` (`text:body`) fragment, in
   page order.
 - **FR-SECTION-003** When a block is a checklist, table, view, or canvas, the system
   shall render it as an opaque widget whose content stays in that block; the
@@ -88,7 +88,7 @@ that cannot be drawn costs.
 - **FR-SECTION-007** When a copy spans an opaque block boundary in the
   prototype, the system shall copy the selected widget and page text with their
   visible references intact.
-- **FR-SECTION-008** The page shall render blocks in `page-body` fragment order
+- **FR-SECTION-008** The page shall render blocks in `text:body` fragment order
   and shall not offer a separate block or section reordering mode.
 - **FR-SECTION-010** When a writer places the caret after a block and presses
   Backspace or Delete, the system shall remove that block.
@@ -119,7 +119,7 @@ that cannot be drawn costs.
 - **FR-SECTION-015** The page shall not render a drag handle in the gutter
   beside a page block.
 - **FR-SECTION-016** While a page is collaborative, a text or heading edit or
-  its editor losing focus shall update the page's `page-body` fragment and
+  its editor losing focus shall update the page's `body` (`text:body`) fragment and
   shall not persist the edit by rewriting the block's whole value.
 - **FR-SECTION-017** While a page is collaborative, the system shall render a
   loading placeholder instead of the page body editor until the page
@@ -666,11 +666,13 @@ lands in a neighbouring block (`FR-SECTION-110`). A reader sees no Remove.
 A block whose drawing failed is tried again when the page is drawn again.
 A checklist's rows follow the same rules (`FR-CHECK-074`, `FR-CHECK-075`).
 
-### Text blocks stored once (proposed, DR-0068)
+### Text blocks stored once (DR-0068)
 
-These requirements are proposed. When they are accepted, `FR-SECTION-120`
-no longer lists `value` and `level` among the names a text or heading
-block's record owns, `FR-SECTION-121` reads rich text through the core's
+`FR-SECTION-125` is accepted with DR-0068 package 5 step 5d-2, and
+`FR-SECTION-123` and `FR-SECTION-126` are withdrawn (legacy data is reseeded).
+`FR-SECTION-122` and `FR-SECTION-124` remain proposed. When they are accepted,
+`FR-SECTION-120` no longer lists `value` and `level` among the names a text or
+heading block's record owns, `FR-SECTION-121` reads rich text through the core's
 parser instead of an inert HTML document (a field or a value holding HTML is
 literal text), and `FR-SECTION-077` and `FR-SECTION-117` read a viewed
 block's text and labels as `FR-SECTION-124` says.
@@ -679,15 +681,19 @@ block's text and labels as `FR-SECTION-124` says.
   shall come from the page body alone; the block's record shall hold no
   copy of it, and adding a text or heading block shall write its place in
   the body in the same update.
-- **FR-SECTION-125** (proposed, DR-0068) A heading's level shall come from
+- **FR-SECTION-125** (DR-0068) A heading's level shall come from
   its heading element alone, for the editor and for every reader of it.
-- **FR-SECTION-123** (proposed, DR-0068) When a page's body was stored
+- **FR-SECTION-123** (DR-0068) When a page's body was stored
   before the current format (under its old root and names), the system
   shall open the page, accept edits to its text and heading blocks, and
   neither block the page nor ask the member to reload because of that body.
-- **FR-SECTION-126** (proposed, DR-0068) When a page's body was stored
+  *Withdrawn: legacy data is reseeded (DR-0068, "Settled with package 5
+  step 5d-2").*
+- **FR-SECTION-126** (DR-0068) When a page's body was stored
   before the current format, its text and heading blocks shall show empty
   until written, whatever copy their records hold.
+  *Withdrawn: legacy data is reseeded (DR-0068, "Settled with package 5
+  step 5d-2").*
 - **FR-SECTION-124** (proposed, DR-0068) Every reader of a text or heading
   block's content outside the editor (a view and its preview, the contents
   panel, a reference's label, the plain text an automation reads) shall read
@@ -731,7 +737,7 @@ block's text and labels as `FR-SECTION-124` says.
 
 - `FR-SECTION-002` — `PageSections.flow.browser.test.ts` asserts that text,
   headings, and a checklist render in one `[data-flow-editor]` in page order;
-  the live app opens a page through the `page-body` fragment.
+  the live app opens a page through the `text:body` fragment.
 - `FR-SECTION-003` — `PageSections.flow.browser.test.ts` asserts the checklist
   widget sits behind a non-editable frame and that updating a label in the
   widget leaves the page editor document untouched.
@@ -1422,18 +1428,17 @@ block's text and labels as `FR-SECTION-124` says.
   runs handlers stored in an entry label") draws a label holding the same
   markup in a real browser and finds no handler run and none of the markup
   in the row.
-- `FR-SECTION-122`–`FR-SECTION-126` (proposed, DR-0068) — tests to come
-  with the record's packages 5, 8, and 9: `pageBlocks.test.ts` and
+- `FR-SECTION-125` (DR-0068, accepted with package 5 step 5d-2):
+  `sectionContent.test.ts` ("reads a heading as its text and level", the
+  `h`'s), `virtualSections.test.ts` (a heading section holds no level, its
+  `h` holds it), and `formatConformance.test.ts` (a level set on the `h`).
+- `FR-SECTION-123`, `FR-SECTION-126` — withdrawn (legacy data is reseeded,
+  DR-0068 package 5 step 5d-2).
+- `FR-SECTION-122`, `FR-SECTION-124` (proposed, DR-0068) — tests to come
+  with the record's packages 8 and 9: `pageBlocks.test.ts` and
   `src/crdt.rs` (a text block added through the core writes its `section`
-  in the same update, and no record holds `value` or `level`, package 8;
-  a heading's level read from its `h` by the editor, the contents panel,
-  and the core, package 5, `FR-SECTION-125`);
-  `PageSections.resilience.browser.test.ts` (package 5: a page whose body
-  lies under `text:page-body` with old names, and whose records hold no
-  HTML copy so the fill has nothing to restore, opens, takes typing, and
-  shows no reload notice, `FR-SECTION-123`; package 8: with records holding
-  an HTML copy, its blocks show empty, `FR-SECTION-126`);
+  in the same update, and no record holds `value` or `level`, package 8);
   `sectionContent.test.ts`, `viewPreviews.test.ts`, `PageToc.test.ts`, and
   `references.svelte.test.ts` (a view, its preview, the contents panel, and
   a reference's label read the stored tree through the core, with no HTML
-  parsed).
+  parsed, package 9).

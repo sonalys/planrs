@@ -1,11 +1,12 @@
 import { render, waitFor } from '@testing-library/svelte'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
-import { initWasm, setLabelsInRootForTests } from '@/lib/api/wasm'
+import { initWasm } from '@/lib/api/wasm'
 import { LABELS_ROOT } from '@/lib/collab/entryLabels.svelte'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import { newDocumentId } from '@/lib/models/ids'
 import {
+  checklistDocument,
   checklistLabelProps,
   entryRow,
   fromPeer,
@@ -37,11 +38,12 @@ function item(label: string, key: string): ChecklistItemState {
 }
 
 function setup() {
+  const items = [
+    item('alpha beta gamma', 'checklist:a'),
+    item('second entry text', 'checklist:b'),
+  ]
   const result = render(ChecklistBlock, {
-    items: [
-      item('alpha beta gamma', 'checklist:a'),
-      item('second entry text', 'checklist:b'),
-    ],
+    items,
     draft: null,
     supported: true,
     labelName: 'Checklist item',
@@ -50,7 +52,7 @@ function setup() {
     dropActive: false,
     canWriteSource: () => true,
     itemCanWrite: () => true,
-    collaborationFor: () => null,
+    collaborationFor: checklistDocument(items).collaborationFor,
     remoteSelections: {},
     linkOptions: [],
     currentUser: null,
@@ -63,7 +65,6 @@ function setup() {
     loadReferenceTarget: async () => ({ properties: [], sections: [] }),
     onToggle: vi.fn(),
     onIndent: vi.fn(),
-    onSaveLabel: vi.fn(),
     onRemove: vi.fn(),
     onEnterItem: vi.fn(),
     onDraftEnter: vi.fn(),
@@ -119,12 +120,7 @@ describe('a checklist label bound in text:labels', () => {
     await initWasm()
   })
 
-  afterEach(() => {
-    setLabelsInRootForTests(null)
-  })
-
   async function boundLabel(text: string) {
-    setLabelsInRootForTests(true)
     const id = newDocumentId()
     const doc = labelsPage([[id, text]])
     const props = checklistLabelProps(doc, [entryRow(id, text)])
@@ -139,15 +135,16 @@ describe('a checklist label bound in text:labels', () => {
 
   // FR-CHECK-087
   it('writes typing into the label as it is typed, before any blur', async () => {
-    const { doc, props, editor } = await boundLabel('Buy milk')
+    const { doc, editor } = await boundLabel('Buy milk')
 
     await userEvent.click(editor)
     await userEvent.keyboard('{End}!')
 
     await waitFor(() => expect(labelsXml(doc)).toContain('Buy milk!'))
     expect(editor.contains(document.activeElement)).toBe(true)
+    const typed = labelsXml(doc)
     editor.blur()
-    expect(props.onSaveLabel).not.toHaveBeenCalled()
+    expect(labelsXml(doc)).toBe(typed)
   })
 
   // FR-CHECK-082
@@ -194,7 +191,7 @@ describe('ChecklistBlock below-the-fold containment', () => {
       dropActive: false,
       canWriteSource: () => true,
       itemCanWrite: () => true,
-      collaborationFor: () => null,
+      collaborationFor: checklistDocument(items).collaborationFor,
       remoteSelections: {},
       linkOptions: [],
       currentUser: null,
@@ -207,7 +204,6 @@ describe('ChecklistBlock below-the-fold containment', () => {
       loadReferenceTarget: async () => ({ properties: [], sections: [] }),
       onToggle: vi.fn(),
       onIndent: vi.fn(),
-      onSaveLabel: vi.fn(),
       onRemove: vi.fn(),
       onEnterItem: vi.fn(),
       onDraftEnter: vi.fn(),

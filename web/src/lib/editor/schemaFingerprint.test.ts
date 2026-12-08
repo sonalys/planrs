@@ -23,6 +23,7 @@ const entries: FingerprintEntry[] = fingerprints
 
 describe('editor schema fingerprint', () => {
   // FR-WS-016
+  // FR-WS-017: a change of the stored layout raises the wire version.
   it('matches the last recorded wire version', async () => {
     const fingerprint = await editorSchemaFingerprint()
     const last = entries.at(-1)
@@ -88,9 +89,9 @@ describe('editor schema fingerprint', () => {
     expect(Object.keys(description.page.nodes)).toEqual(
       [...Object.keys(description.page.nodes)].sort(),
     )
-    expect(description.page.nodes).toHaveProperty('flowSection')
-    expect(description.page.nodes).toHaveProperty('sectionWidget')
-    expect(description.text.nodes).not.toHaveProperty('heading')
+    expect(description.page.nodes).toHaveProperty('section')
+    expect(description.page.nodes).toHaveProperty('widget')
+    expect(description.text.nodes).not.toHaveProperty('h')
     expect(description.page.marks).toHaveProperty('link')
   })
 })

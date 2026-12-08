@@ -6,9 +6,7 @@ import {
   readBlock,
   readBlocksInside,
   readLabelRichText,
-  setLabelsInRootForTests,
   WasmCrdtDocument,
-  writeEntryLabel,
 } from '@/lib/api/wasm'
 import { readCanvasOverlays } from '@/lib/collab/canvasObjects'
 import {
@@ -1013,6 +1011,16 @@ describe('block objects', () => {
     const doc = connectPage()
     const { id, sectionId } = placeBlock({ type: 'checklist' })
     const page = pageWithChecklist(sectionId, id, ['One', 'Two'])
+    const rich = '<rich-text v="1"><p><b>One</b></p></rich-text>'
+    page.addBlocks(
+      JSON.stringify([
+        {
+          block: { id: `${id}-0`, type: 'entry', label: 'One', checked: true, indent: 0 },
+          label: rich,
+          parent: id,
+        },
+      ]),
+    )
     pageDocumentState.crdt = page
     const batch = acceptBatch()
 
@@ -1031,9 +1039,11 @@ describe('block objects', () => {
       ['One', true, 0],
       ['Two', false, 1],
     ])
+    const copyEntries = readBlocksInside(page, copy)
+    expect(readLabelRichText(page, copyEntries[0]?.id ?? '')).toBe(rich)
     // New entries: the original keeps its own.
     const originals = readBlocksInside(page, id).map((entry) => entry.id)
-    for (const entry of readBlocksInside(page, copy)) {
+    for (const entry of copyEntries) {
       expect(originals).not.toContain(entry.id)
     }
     expect(entriesOf(page, id)).toEqual(entriesOf(page, copy))
@@ -1045,12 +1055,14 @@ describe('block objects', () => {
     vi.spyOn(workspace, 'restoreDocument').mockResolvedValue({} as DocumentSummary)
     await history.steps[0]?.undo()
     expect(readBlock(page, copy)).toBeNull()
+    expect(readLabelRichText(page, copyEntries[0]?.id ?? '')).toBeUndefined()
     expect(entriesOf(page, id)).toEqual([
       ['One', true, 0],
       ['Two', false, 1],
     ])
     await history.steps[0]?.redo()
     expect(entriesOf(page, copy)).toEqual(entriesOf(page, id))
+    expect(readLabelRichText(page, copyEntries[0]?.id ?? '')).toBe(rich)
   })
 
   // FR-CANVAS-187, FR-CANVAS-204, FR-CANVAS-220
@@ -1106,6 +1118,7 @@ describe('block objects', () => {
         { block: { id: checklist, type: 'checklist' }, parent: canvasSection },
         {
           block: { id: 'e1', type: 'entry', label: 'One', checked: true },
+          label: '<rich-text v="1"><p><b>One</b></p></rich-text>',
           parent: checklist,
         },
       ]),
@@ -1202,6 +1215,7 @@ describe('block objects', () => {
           checked: true,
           indent: 0,
         },
+        label: '<rich-text v="1"><p><b>One</b></p></rich-text>',
         parent: checklistCopy.id,
       },
     ])
@@ -1297,22 +1311,20 @@ describe('block objects', () => {
     const { id, sectionId } = placeBlock({ type: 'checklist' })
     const page = pageWithChecklist(sectionId, id, ['One', 'Two'])
     pageDocumentState.crdt = page
-    setLabelsInRootForTests(true)
-    try {
-      const rich = '<rich-text v="1"><p>One <b>bold</b></p></rich-text>'
-      writeEntryLabel(page, `${id}-0`, rich, true)
-      vi.spyOn(workspace, 'deleteDocument').mockResolvedValue()
-      vi.spyOn(workspace, 'restoreDocument').mockResolvedValue({} as DocumentSummary)
+    const rich = '<rich-text v="1"><p>One <b>bold</b></p></rich-text>'
+    const shown = readBlock(page, `${id}-0`)
+    if (!shown) throw new Error('no entry')
+    const { parent, ...block } = shown
+    page.addBlocks(JSON.stringify([{ block, parent, label: rich }]))
+    vi.spyOn(workspace, 'deleteDocument').mockResolvedValue()
+    vi.spyOn(workspace, 'restoreDocument').mockResolvedValue({} as DocumentSummary)
 
-      await removeCanvasObjects(sectionId, [id])
-      expect(readLabelRichText(page, `${id}-0`)).toBeUndefined()
+    await removeCanvasObjects(sectionId, [id])
+    expect(readLabelRichText(page, `${id}-0`)).toBeUndefined()
 
-      await history.steps[0]?.undo()
-      expect(readLabelRichText(page, `${id}-0`)).toBe(rich)
-      expect(readBlock(page, `${id}-1`)?.label).toBe('Two')
-    } finally {
-      setLabelsInRootForTests(null)
-    }
+    await history.steps[0]?.undo()
+    expect(readLabelRichText(page, `${id}-0`)).toBe(rich)
+    expect(readBlock(page, `${id}-1`)?.label).toBe('Two')
   })
 
   // FR-CANVAS-186, FR-CANVAS-032

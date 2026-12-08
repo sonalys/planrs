@@ -47,7 +47,6 @@
   import type { Draft } from '@/lib/forms/draft.svelte'
   import type { ChecklistItemState } from '@/lib/models/checklist'
   import type { ColumnId, SectionId, TableRowKey } from '@/lib/models/ids'
-  import { pageFlowRuns } from '@/lib/models/pageFlow'
   import type { PageReference } from '@/lib/models/references'
   import {
     clearBlockCaret,
@@ -127,7 +126,6 @@
   type TableProps = ComponentProps<typeof TableBlock>
 
   interface Props {
-    singlePageRoot?: boolean
     awaitCollaboration?: boolean
     pageSections: NonNullable<Snapshot['blocks']>
     flowRevision: number
@@ -380,20 +378,14 @@
       item: ChecklistItemState,
       sectionId?: string,
     ) => Promise<void>
-    /** Apply one cut's removed entries and trimmed labels as one undo step. */
+    /** Apply one cut's removed entries as one undo step. */
     cutChecklistSelection: (
       removed: ChecklistItemState[],
-      trimmed: Array<{ item: ChecklistItemState; html: string }>,
       sectionId?: string,
     ) => void
     /** Add one part of the cut in progress to the next undo. */
     registerPageCutUndo: (undo: () => void) => void
     onRemoveBlockEnd: (id: PageSectionKey) => void
-    saveChecklistLabel: (
-      item: ChecklistItemState,
-      value: string,
-      sectionId?: string,
-    ) => Promise<void>
     saveHeadingSection: (id: string, value: string) => void
     saveSection: (id: string, html: string) => void
     scheduleHeadingSave: (id: string, value: string) => void
@@ -430,7 +422,6 @@
   }
 
   let {
-    singlePageRoot = true,
     awaitCollaboration = false,
     pageSections,
     flowRevision = 0,
@@ -539,7 +530,6 @@
     cutChecklistSelection,
     registerPageCutUndo,
     onRemoveBlockEnd,
-    saveChecklistLabel,
     saveHeadingSection,
     saveSection,
     scheduleHeadingSave,
@@ -561,7 +551,9 @@
   let selectionBridgeElement = $state<HTMLDivElement | null>(null)
   let selectionBridgeActive = $state(false)
   const flowSelectionHandles = new Map<string, RichTextSelectionHandle>()
-  const usePageRoot = $derived(singlePageRoot && !pageReorderMode)
+  // The page's text is one editor bound to the page root, but while its
+  // blocks are arranged, when each shows read-only in its place.
+  const usePageRoot = $derived(!pageReorderMode)
   const pageBodyCollaboration = $derived(collaborationFor(PAGE_BODY_ROOT))
   // Anchor captured on pointer-down. A native drag can be re-seated by the
   // browser when the gesture crosses into a nested editor, so the bridge keeps
@@ -2811,12 +2803,6 @@
   const sectionIndex = (id: string): number =>
     pageSections.findIndex((section) => section.id === id)
 
-  const legacyRuns = $derived(new Map(
-    pageReorderMode || usePageRoot ? [] : pageFlowRuns(pageSections).flatMap((run) =>
-      run.kind === 'flow' ? run.sections.map((section) => [section.id, run] as const) : [],
-    ),
-  ))
-
   function setFlowDraft(section: SerializedFlowSection): void {
     if (section.type === 'heading') {
       if (headingDrafts.value[section.id] === section.value) return
@@ -3470,12 +3456,10 @@
             openUser={openUserProfile}
             loadReferenceTarget={loadReferenceTarget}
             onToggle={(item) => void toggleChecklist(item, section.id)}
-            onSaveLabel={(item, html) =>
-              void saveChecklistLabel(item, html, section.id)}
             onRemove={(item) =>
               void removeChecklistItem(item, section.id)}
-            onCutSelection={(removed, trimmed) =>
-              cutChecklistSelection(removed, trimmed, section.id)}
+            onCutSelection={(removed) =>
+              cutChecklistSelection(removed, section.id)}
             onEnterItem={(item) =>
               addChecklistItemAfter(item, section.id)}
             onDraftEnter={(html) =>
@@ -3977,21 +3961,18 @@
   {/if}
 {/snippet}
 
-{#snippet flowEditor(key: string, inputs: FlowSectionInput[], pageRoot: boolean)}
+{#snippet flowEditor(key: string, inputs: FlowSectionInput[])}
   <section
     class="block flow-run page-block"
-    data-page-root={pageRoot ? '' : undefined}
-    data-flow-run={pageRoot ? undefined : key}
+    data-page-root
     role="group"
-    aria-label={pageRoot ? 'Page text' : 'Text flow'}
+    aria-label="Page text"
   >
     <div class="page-block-content">
       {#await import('@/lib/components/editor/RichTextEditor.svelte')}
         <div class="rich-text-loading skeleton" aria-hidden="true"></div>
       {:then { default: RichTextEditor }}
-        {@const collaboration = pageRoot
-          ? pageBodyCollaboration
-          : collaborationFor(key)}
+        {@const collaboration = pageBodyCollaboration}
         <!-- A reconnect replaces the Y.Doc. Remount so the editor binds to the
              new document instead of keeping the old awareness and fragment. -->
         {#key collaboration?.doc ?? null}
@@ -4002,7 +3983,7 @@
             {collaboration}
             readOnly={!pageCanWrite}
           placeholder="Type / for commands, or start writing…"
-          ariaLabel={pageRoot ? 'Page text' : 'Text flow'}
+          ariaLabel="Page text"
           referenceOptions={linkOptions}
           users={userDirectory}
           currentUser={currentUserSummary}
@@ -4063,7 +4044,7 @@
                     ),
                 )
             : undefined}
-          onlinkblockadded={linkBlockAdded && pageRoot
+          onlinkblockadded={linkBlockAdded
             ? (id, replaced) => linkBlockAdded(id, replaced, linkBlockEditor)
             : undefined}
           onselectionhandle={(handle) => registerFlowSelectionHandle(key, handle)}
@@ -4116,16 +4097,12 @@
       </div>
     </section>
   {:else}
-    {@render flowEditor('page-root', pageFlowInputs, true)}
+    {@render flowEditor('page-root', pageFlowInputs)}
   {/if}
 {:else}
   {#each pageSections as section, index (section.id)}
-    {@const run = legacyRuns.get(section.id)}
-    {#if !run || run.sections[0]?.id === section.id}
       {@render dropzone(index)}
-      {#if run}
-        {@render flowEditor(run.key, run.sections.map(sectionFlowInput), false)}
-      {:else if isOpaqueSection(section)}
+      {#if isOpaqueSection(section)}
         <!-- Every block but text and a heading, one of a type this app does
              not know included (FR-SECTION-118). -->
         {@render sectionBlock(section, index)}
@@ -4301,15 +4278,11 @@
         {#await import('@/lib/components/editor/RichTextEditor.svelte')}
           <div class="rich-text-loading skeleton" aria-hidden="true"></div>
         {:then { default: RichTextEditor }}
-          <!-- FR-SYNC-037: a rollback replaces the page's Y.Doc. Remount so
-               the editor binds to the new document; a stale binding would
-               send its edits nowhere. -->
-          {#key collaborationFor(section.id)?.doc ?? null}
+          <!-- Shown only while the blocks are arranged, inert and bound to
+               nothing: the page's text is otherwise the page root's. -->
           <RichTextEditor
             value={sectionDrafts.value[section.id] ?? section.value ?? ''}
-            collaboration={pageReorderMode
-              ? null
-              : collaborationFor(section.id)}
+            collaboration={null}
             readOnly={!pageCanWrite}
             placeholder="Type / for commands, or start writing…"
             ariaLabel="Text section"
@@ -4347,7 +4320,6 @@
             }}
             onblur={(html: string) => saveSection(section.id, html)}
           />
-          {/key}
         {/await}
       </div>
       </div>
@@ -4355,7 +4327,6 @@
     </section>
   {/if}
       {#if !pageReorderMode}{@render sectionDraft(section.id)}{/if}
-    {/if}
   {/each}
 {/if}
 </div>

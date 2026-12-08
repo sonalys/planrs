@@ -13,31 +13,11 @@ bun run test:browser -- src/poc
 
 ## POC A — one editor, virtual sections
 
-Files: `virtualSections.ts`, `virtualSections.browser.test.ts`
-
-One ProseMirror document owns the whole page body. Sections are top-level
-`section` nodes with an `id`/`kind` attribute instead of separate DOM
-contenteditable roots.
-
-Proven:
-
-- Native selection crosses section boundaries, heading blocks, and inline
-  references in one gesture.
-- Sections can still be serialized back to the existing per-section HTML map
-  (`serializeVirtualSections`).
-- A ProseMirror position maps back to a section id (`sectionIdAt`), which is
-  what presence/awareness needs when there is only one editor.
-- Adding a virtual section does not create another contenteditable root.
-
-Integration cost:
-
-- The page body schema, section commands, Enter/backspace behavior, and
-  checklist/table blocks must become editor nodes or explicit boundaries.
-- Collaboration currently binds one `Y.XmlFragment` per section. A single
-  editor needs either one page-body fragment (and derived per-section HTML) or
-  a custom binding that maps section nodes to the existing fragments.
-- Heading sections move from `<input>` to editor nodes.
-- This is the Notion-style architecture and the cleanest long-term answer.
+Adopted: the page body is one editor whose top-level `section` and `widget`
+nodes are the page's blocks (`src/lib/editor/virtualSections.ts`, DR-0019).
+Its experiment was removed with DR-0068 package 5 step 5d-2, when the
+editor's nodes took the rich-text format's names; the production module and
+its tests carry what it proved.
 
 ## POC B — editable ancestor bridge over the current editors
 

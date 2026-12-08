@@ -230,7 +230,6 @@ describe('seed page rendering', () => {
       loadReferenceTarget: async () => ({ properties: [], sections: [] }),
       onToggle: vi.fn(),
       onIndent: vi.fn(),
-      onSaveLabel: vi.fn(),
       onRemove: vi.fn(),
       onEnterItem: vi.fn(),
       onDraftEnter: vi.fn(),

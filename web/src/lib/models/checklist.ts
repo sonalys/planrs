@@ -46,7 +46,7 @@ export interface ChecklistDraft {
   sectionId: string
 }
 
-export function checklistEntryValue(
+function checklistEntryValue(
   values: Record<string, unknown> | undefined,
   path: string,
 ): unknown {

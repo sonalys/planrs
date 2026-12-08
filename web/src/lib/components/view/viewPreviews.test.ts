@@ -273,12 +273,12 @@ describe('previews of a checklist whose entries are blocks of its page', () => {
   // FR-SECTION-117
   it('shows the first entries in order with their label and tick, and counts them all', async () => {
     const preview = await loadEntryChecklistPreview([
-      entry('e1', { checked: true, label: '<p>Buy <strong>milk</strong></p>' }),
+      entry('e1', { checked: true, label: '  Buy milk  ' }),
       entry('e2', { label: 'Call Ana', indent: 1 }),
       // Not an entry: neither shown nor counted.
       { id: 'x', type: 'text', parent: 'list' },
       entry('e3', { checked: false }),
-      entry('e4', { label: 'Four', checked: 'yes' }),
+      entry('e4', { label: '<b>Four</b>', checked: 'yes' }),
       entry('e5', { label: 'Five' }),
     ])
 
@@ -286,7 +286,7 @@ describe('previews of a checklist whose entries are blocks of its page', () => {
       { id: 'e1', label: 'Buy milk', done: true },
       { id: 'e2', label: 'Call Ana', done: false },
       { id: 'e3', label: '', done: false },
-      { id: 'e4', label: 'Four', done: false },
+      { id: 'e4', label: '<b>Four</b>', done: false },
     ])
     expect(preview.total).toBe(5)
     expect(await loadEntryChecklistPreview([])).toEqual({ entries: [], total: 0 })

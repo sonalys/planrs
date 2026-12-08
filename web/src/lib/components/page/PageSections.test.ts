@@ -431,7 +431,6 @@ describe('PageSections command menu binding', () => {
     ) as PageSectionEntry['id']
     const onRequestLinkBlockPreview = vi.fn(async () => false)
     renderHarness(0, {
-      singlePageRoot: false,
       sections: [
         {
           id: linkSectionId,

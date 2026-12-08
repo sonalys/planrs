@@ -633,13 +633,40 @@ async function run(
       for (const [index, document] of batch.entries())
         read.set(document, properties[index])
     }
-    const { properties: before, fields: fieldsBefore } = changed.changes
+    const {
+      properties: before,
+      fields: fieldsBefore,
+      labels: labelsBefore,
+    } = changed.changes
     const crdt = pageDocumentState.crdt
     const blocks = new Map<string, Record<string, unknown> | null>()
-    const field = (block: string, name: string): unknown => {
+    const blockOf = (block: string): Record<string, unknown> | null => {
       if (!blocks.has(block))
         blocks.set(block, crdt ? readBlock(crdt, block) : null)
-      return blocks.get(block)?.[name] ?? null
+      return blocks.get(block) ?? null
+    }
+    const field = (block: string, name: string): unknown =>
+      blockOf(block)?.[name] ?? null
+    // What a block's value was before the change: an entry's label is its
+    // label in `text:labels` (DR-0068 (d)), any other (including a table row
+    // with a column named `'label'`, DR-0060 Stage 3) is a field.
+    const changedBefore = (
+      slot: Slot,
+    ): { changed: true; old: unknown } | null => {
+      if (!slot.block) return null
+      const block = slot.block
+      const name = slot.name
+      if (
+        name === 'label' &&
+        !slot.typed &&
+        blockOf(block)?.type !== 'row' &&
+        Object.hasOwn(labelsBefore, block)
+      ) {
+        return { changed: true, old: labelsBefore[block] ?? null }
+      }
+      return Object.hasOwn(fieldsBefore[block] ?? {}, name)
+        ? { changed: true, old: fieldsBefore[block]?.[name] ?? null }
+        : null
     }
     const stored = slots.map((slot) =>
       // DR-0066: a field of a block of the page, read from the page as
@@ -650,13 +677,7 @@ async function run(
             block: slot.block,
             property: slot.name,
             value: field(slot.block, slot.name),
-            ...(onPage &&
-            Object.hasOwn(fieldsBefore[slot.block] ?? {}, slot.name)
-              ? {
-                  changed: true,
-                  old: fieldsBefore[slot.block]?.[slot.name] ?? null,
-                }
-              : {}),
+            ...((onPage && changedBefore(slot)) || {}),
           }
         : {
             ...(slot.document ? { document: slot.document } : {}),

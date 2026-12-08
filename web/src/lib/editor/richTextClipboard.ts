@@ -5,6 +5,8 @@ import type {
   Schema,
 } from '@tiptap/pm/model'
 import {
+  BREAK_NODE,
+  CODE_MARK,
   HEADING_NODE,
   MENTION_NODE,
   MENTION_USER_ATTR,
@@ -56,14 +58,14 @@ export function clipboardTextFromSlice(
         const name = resolveMention?.(userId, label) || label || 'user'
         return `@${name}`
       }
-      if (node.type.name === 'hardBreak') return '\n'
+      if (node.type.name === BREAK_NODE) return '\n'
       return ''
     },
   )
 }
 
 /**
- * Turn plain-text @mentions into real userMention atoms when pasting text that
+ * Turn plain-text @mentions into real mention atoms when pasting text that
  * has no rich HTML flavour. Matches are case-insensitive, skip email local
  * parts (`someone@alice.com`), and ignore trailing punctuation such as the
  * period at the end of a sentence.
@@ -87,7 +89,7 @@ export function mentionifySlice(
 
   const transformText = (node: ProseMirrorNode): ProseMirrorNode[] => {
     // Code is literal: never turn @tokens inside code into user tags.
-    if (node.marks.some((mark) => mark.type.name === 'code')) return [node]
+    if (node.marks.some((mark) => mark.type.name === CODE_MARK)) return [node]
     const text = node.text ?? ''
     const parts: ProseMirrorNode[] = []
     let cursor = 0

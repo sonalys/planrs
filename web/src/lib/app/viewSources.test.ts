@@ -1,7 +1,7 @@
 import { getSchema } from '@tiptap/core'
-import StarterKit from '@tiptap/starter-kit'
 import { prosemirrorJSONToYXmlFragment } from '@tiptap/y-tiptap'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { initWasm } from '@/lib/api/wasm'
 import * as Y from 'yjs'
 import { writeCanvasOverlay } from '@/lib/collab/canvasObjects'
 import {
@@ -11,10 +11,6 @@ import {
   setPageBlocks,
 } from '@/lib/collab/pageBlocks'
 import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
-import {
-  FlowSectionNode,
-  SectionWidgetNode,
-} from '@/lib/editor/virtualSections'
 import { type DocumentId, newDocumentId } from '@/lib/models/ids'
 import {
   retainViewSource,
@@ -23,6 +19,8 @@ import {
   viewSourceSectionContent,
   viewSourceState,
 } from './viewSources.svelte'
+import { editorSchemaExtensions } from '@/lib/editor/editorSchema'
+import { addEntryLabel, removeEntryLabels } from '@/lib/collab/entryLabels.svelte'
 
 /*
  * Requirements: a view shows one block of another page, live and read-only
@@ -79,15 +77,42 @@ const fake = vi.hoisted(() => {
 })
 
 vi.mock('@/lib/api/socket', () => ({ DocumentSocket: fake.FakeSocket }))
+
+/** Holds the core as still loading, until released. */
+const wasmGate = vi.hoisted(() => {
+  const gate = {
+    held: false,
+    waiting: Promise.resolve(),
+    open: () => {},
+    hold() {
+      gate.held = true
+      gate.waiting = new Promise<void>((resolve) => {
+        gate.open = resolve
+      })
+    },
+    release() {
+      gate.held = false
+      gate.open()
+    },
+  }
+  return gate
+})
+
+vi.mock('@/lib/api/wasm', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api/wasm')>()
+  return {
+    ...actual,
+    isWasmLoaded: () => !wasmGate.held && actual.isWasmLoaded(),
+    initWasm: () => (wasmGate.held ? wasmGate.waiting : actual.initWasm()),
+  }
+})
 vi.mock('./access.svelte', () => ({
   canReadReference: () => fake.state.readable,
 }))
 
-const schema = getSchema([
-  StarterKit.configure({ link: false }),
-  FlowSectionNode,
-  SectionWidgetNode,
-])
+const schema = getSchema(
+  editorSchemaExtensions({ flow: true, sectionWidgets: true }),
+)
 
 const objectA = newDocumentId()
 const objectB = newDocumentId()
@@ -95,11 +120,11 @@ const objectC = newDocumentId()
 
 function paragraph(...runs: Array<{ text: string; bold?: boolean }>) {
   return {
-    type: 'paragraph',
+    type: 'p',
     content: runs.map(({ text, bold }) => ({
       type: 'text',
       text,
-      ...(bold ? { marks: [{ type: 'bold' }] } : {}),
+      ...(bold ? { marks: [{ type: 'b' }] } : {}),
     })),
   }
 }
@@ -130,30 +155,30 @@ function sourcePage(): Y.Doc {
         type: 'doc',
         content: [
           {
-            type: 'flowSection',
+            type: 'section',
             attrs: { id: 'intro', kind: 'text' },
             content: [paragraph({ text: 'Intro' })],
           },
           {
-            type: 'flowSection',
-            attrs: { id: 'title', kind: 'heading', level: 2 },
+            type: 'section',
+            attrs: { id: 'title', kind: 'heading' },
             content: [
               {
-                type: 'heading',
+                type: 'h',
                 attrs: { level: 2 },
                 content: [{ type: 'text', text: 'Plan' }],
               },
             ],
           },
           {
-            type: 'flowSection',
+            type: 'section',
             attrs: { id: 'notes', kind: 'text' },
             content: [
               paragraph({ text: 'Hello ' }, { text: 'world', bold: true }),
             ],
           },
-          { type: 'sectionWidget', attrs: { id: 'board', kind: 'canvas' } },
-          { type: 'sectionWidget', attrs: { id: 'tasks', kind: 'checklist' } },
+          { type: 'widget', attrs: { id: 'board', kind: 'canvas' } },
+          { type: 'widget', attrs: { id: 'tasks', kind: 'checklist' } },
         ],
       },
       doc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT)),
@@ -184,13 +209,15 @@ function addEntries(
   }>,
 ): void {
   const roots = pageBlockRoots(doc)
-  for (const { id, page, ...fields } of entries) {
+  for (const { id, page, label, ...fields } of entries) {
     roots.blocks.set(id, { id, type: 'entry', ...(page ? { page } : {}) })
     roots.parents.set(id, parent)
     roots.order.push([id])
     for (const [name, value] of Object.entries(fields)) {
       roots.fields.set(`${id}|${name}`, value)
     }
+    // An entry's label lies in `text:labels` (DR-0068 (d)).
+    if (label !== undefined) addEntryLabel(doc, id, label)
   }
 }
 
@@ -236,6 +263,9 @@ beforeEach(() => {
 })
 
 describe('view sources', () => {
+  // An entry's label is read by the core's format reader (DR-0068 (d)).
+  beforeAll(() => initWasm())
+
   it('streams the page read-only and lists its blocks in page order', () => {
     const page = newDocumentId()
     const release = retainViewSource(page)
@@ -286,10 +316,10 @@ describe('view sources', () => {
         type: 'doc',
         content: [
           {
-            type: 'paragraph',
+            type: 'p',
             content: [
               { type: 'text', text: 'Hello ' },
-              { type: 'text', text: 'world', marks: [{ type: 'bold' }] },
+              { type: 'text', text: 'world', marks: [{ type: 'b' }] },
             ],
           },
         ],
@@ -364,7 +394,7 @@ describe('view sources', () => {
           {
             content: [
               { text: 'Big Hello ' },
-              { text: 'world', marks: [{ type: 'bold' }] },
+              { text: 'world', marks: [{ type: 'b' }] },
             ],
           },
         ],
@@ -548,6 +578,31 @@ describe('view sources', () => {
     expect(viewSourceBlocksInside(page, 'list')).toEqual([])
   })
 
+  // DR-0068 5d-2: a page that arrives while the core loads shows its
+  // entries' labels once it is loaded, with no change to the page.
+  it('reads the entries\' labels again once the core is loaded', async () => {
+    const source = sourcePage()
+    source.transact(() => {
+      addBlocksAtTop(source, [{ id: 'list', type: 'checklist' }])
+      addEntries(source, 'list', [{ id: 'e1', label: 'Buy milk' }])
+    })
+    wasmGate.hold()
+    try {
+      const { page, release } = loaded(source)
+      expect(viewSourceBlocksInside(page, 'list').map(({ label }) => label)).toEqual([''])
+      wasmGate.release()
+      await wasmGate.waiting
+      await vi.waitFor(() =>
+        expect(viewSourceBlocksInside(page, 'list').map(({ label }) => label)).toEqual([
+          'Buy milk',
+        ]),
+      )
+      release()
+    } finally {
+      wasmGate.release()
+    }
+  })
+
   it('shows a change to the entries without a reload, and wakes only what reads them', () => {
     // FR-SECTION-117, FR-SECTION-079
     const source = sourcePage()
@@ -573,7 +628,8 @@ describe('view sources', () => {
     socket.handlers.onUpdate?.(
       changes(source, () => {
         fields.set('e2|checked', true)
-        fields.set('e2|label', 'Two, done')
+        removeEntryLabels(source, new Set(['e2']))
+        addEntryLabel(source, 'e2', 'Two, done')
       }),
       null,
     )

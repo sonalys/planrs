@@ -4,6 +4,7 @@ import {
   initWasm,
   parseSnapshot,
   readBlocksInside,
+  readLabelRichText,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
@@ -39,6 +40,7 @@ import { routingState } from './routing.svelte'
 const viewed = vi.hoisted(() => ({
   blocks: {} as Record<string, PageSectionEntry[]>,
   inside: {} as Record<string, CoreBlock[]>,
+  labelRichText: {} as Record<string, string>,
 }))
 vi.mock('./viewSources.svelte', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./viewSources.svelte')>()),
@@ -50,6 +52,8 @@ vi.mock('./viewSources.svelte', async (importOriginal) => ({
     viewed.blocks[pageId]?.find((block) => block.id === blockId) ?? null,
   viewSourceBlocksInside: (pageId: string, blockId: string) =>
     viewed.inside[`${pageId}|${blockId}`] ?? [],
+  viewSourceLabelRichText: (pageId: string, entryId: string) =>
+    viewed.labelRichText[`${pageId}|${entryId}`],
 }))
 
 // The list documents of checklists stored in one, as the device's replica
@@ -229,16 +233,18 @@ describe('pasting entries into a checklist of entry blocks', () => {
     // Written at once, with the page, and no document made for them.
     expect(shown()).toEqual([
       ['<p>One</p>', false, 0],
-      ['<p>Copied <strong>a</strong></p>', true, 0],
+      ['Copied a', true, 0],
       ['Child', false, 1],
       ['<p>Two</p>', false, 0],
     ])
     expect(sent).toHaveLength(1)
     const ids = readBlocksInside(document, checklist).map((entry) => entry.id)
     expect(new Set(ids).size).toBe(4)
+    const richCopied = '<rich-text v="1"><p>Copied <b>a</b></p></rich-text>'
+    expect(readLabelRichText(document, ids[1] ?? '')).toBe(richCopied)
     expect(blockChecklistItems(checklist).map((item) => item.label)).toEqual([
       '<p>One</p>',
-      '<p>Copied <strong>a</strong></p>',
+      'Copied a',
       'Child',
       '<p>Two</p>',
     ])
@@ -251,10 +257,12 @@ describe('pasting entries into a checklist of entry blocks', () => {
       ['<p>One</p>', false, 0],
       ['<p>Two</p>', false, 0],
     ])
+    expect(readLabelRichText(document, ids[1] ?? '')).toBeUndefined()
     await stepPageHistory('redo')
     expect(readBlocksInside(document, checklist).map((entry) => entry.id)).toEqual(
       ids,
     )
+    expect(readLabelRichText(document, ids[1] ?? '')).toBe(richCopied)
     expect(batches).toEqual([])
   })
 
@@ -272,7 +280,7 @@ describe('pasting entries into a checklist of entry blocks', () => {
       page: { $ref: POINTED, label: 'title', done: 'done' },
     }
     pasteChecklistSection(first, [
-      { html: '<p>Pack</p>', text: 'Pack', indent: 1, done: true },
+      { html: '<p><strong>Pack</strong></p>', text: 'Pack', indent: 1, done: true },
       copiedPointing,
     ])
 
@@ -284,10 +292,12 @@ describe('pasting entries into a checklist of entry blocks', () => {
     })
     const entries = readBlocksInside(document, pasted ?? '')
     expect(entries.map(({ checked, label, page }) => ({ checked, label, page }))).toEqual([
-      { checked: true, label: '<p>Pack</p>', page: undefined },
+      { checked: true, label: 'Pack', page: undefined },
       // A plain entry with its copied label; the page is not named.
       { checked: false, label: 'Plan', page: undefined },
     ])
+    const richPack = '<rich-text v="1"><p><b>Pack</b></p></rich-text>'
+    expect(readLabelRichText(document, entries[0]?.id ?? '')).toBe(richPack)
     // A checklist of its own: its first entry at the top.
     expect(entries[0]?.indent ?? 0).toBe(0)
     expect(JSON.parse(document.references())).toEqual({})
@@ -297,11 +307,13 @@ describe('pasting entries into a checklist of entry blocks', () => {
     // One step takes the block away with its entries; redo brings both.
     await stepPageHistory('undo')
     expect(top()).toEqual([first])
+    expect(readLabelRichText(document, entries[0]?.id ?? '')).toBeUndefined()
     await stepPageHistory('redo')
     expect(top()).toEqual([first, pasted])
     expect(readBlocksInside(document, pasted ?? '').map(({ id }) => id)).toEqual(
       entries.map(({ id }) => id),
     )
+    expect(readLabelRichText(document, entries[0]?.id ?? '')).toBe(richPack)
   })
 
   // FR-CHECK-092, FR-CHECK-040, FR-CHECK-043
@@ -341,13 +353,15 @@ describe('unlinking a view of a checklist of entry blocks', () => {
       type: 'view',
       view: { $ref: VIEWED, block: source },
     }
+    const richOne = '<rich-text v="1"><p><b>One</b></p></rich-text>'
     viewed.blocks[VIEWED] = [{ id: source, type: 'checklist' }]
+    viewed.labelRichText[`${VIEWED}|s1`] = richOne
     viewed.inside[`${VIEWED}|${source}`] = [
       {
         id: 's1',
         type: 'entry',
         checked: true,
-        label: '<p>One</p>',
+        label: 'One',
         indent: 0,
         parent: source,
       },
@@ -383,7 +397,7 @@ describe('unlinking a view of a checklist of entry blocks', () => {
 
     expect(parseSnapshot(document).blocks).toEqual([{ id: view, type: 'checklist' }])
     expect(copied()).toEqual([
-      { checked: true, label: '<p>One</p>', indent: 0, page: undefined },
+      { checked: true, label: 'One', indent: 0, page: undefined },
       // FR-CHECK-092: one stored pointing at a page is copied as a plain entry.
       { checked: false, label: '', indent: 1, page: undefined },
     ])
@@ -392,6 +406,7 @@ describe('unlinking a view of a checklist of entry blocks', () => {
     const ids = readBlocksInside(document, view).map(({ id }) => id)
     expect(ids).not.toContain('s1')
     expect(ids).not.toContain('s2')
+    expect(readLabelRichText(document, ids[0] ?? '')).toBe(richOne)
     expect(JSON.parse(document.references())).toEqual({})
     expect(sent).toHaveLength(1)
     expect(batches).toEqual([])
@@ -399,8 +414,10 @@ describe('unlinking a view of a checklist of entry blocks', () => {
     await stepPageHistory('undo')
     expect(parseSnapshot(document).blocks).toEqual([viewBlock])
     expect(readBlocksInside(document, view)).toEqual([])
+    expect(readLabelRichText(document, ids[0] ?? '')).toBeUndefined()
     await stepPageHistory('redo')
     expect(parseSnapshot(document).blocks).toEqual([{ id: view, type: 'checklist' }])
     expect(readBlocksInside(document, view).map(({ id }) => id)).toEqual(ids)
+    expect(readLabelRichText(document, ids[0] ?? '')).toBe(richOne)
   })
 })

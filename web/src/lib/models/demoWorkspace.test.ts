@@ -22,6 +22,8 @@ import { folderKey, userId, WORKSPACE_FOLDER_KEY, type DocumentId } from './ids'
 import { readIndexTree } from './indexTree'
 import { tableFromBlocks } from './tableView'
 import type { AccessRelation, Snapshot } from './types'
+import * as Y from 'yjs'
+import { entryLabelElement, entryLabelReader } from '@/lib/collab/entryLabels.svelte'
 
 const OWNER = userId('0190a000-0000-7000-8000-0000000000aa')
 
@@ -293,6 +295,30 @@ describe('planDemoWorkspace', () => {
       false,
       false,
     ])
+  })
+
+  // FR-SEED-019 (DR-0068 5d-2): each entry's label lies in its page's
+  // `text:labels` as the rich-text format, and in no field.
+  it('stores each checklist entry\'s label in its page\'s labels root, and in no field', () => {
+    const { documents } = plan()
+    let labelled = 0
+    for (const { operation, snapshot } of documents) {
+      if (!operation.update) continue
+      const doc = new Y.Doc()
+      Y.applyUpdate(doc, operation.update)
+      const fields = [...doc.getMap('map:fields').keys()]
+      expect(fields.filter((key) => key.endsWith('|label'))).toEqual([])
+      for (const entries of Object.values(snapshot.inside ?? {})) {
+        for (const entry of entries) {
+          if (entry.type !== 'entry') continue
+          const label = entryLabelElement(doc, entry.id as string)
+          expect(label, `${entry.id}`).not.toBeNull()
+          expect(entryLabelReader(doc)(entry.id as string)).toBe(entry.label)
+          labelled += 1
+        }
+      }
+    }
+    expect(labelled).toBe(20)
   })
 
   // FR-SEED-004, FR-SEED-018

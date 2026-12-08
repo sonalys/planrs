@@ -5,6 +5,7 @@ import {
   parseSnapshot,
   readBlock,
   readBlocksInside,
+  readLabelRichText,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import {
@@ -26,6 +27,9 @@ import {
   shownBlockParents,
   shownPageBlocks,
 } from './pageBlocks'
+import { PARAGRAPH_NODE } from '@/lib/editor/storedNames'
+import { entryLabelReader, LABELS_ROOT } from './entryLabels.svelte'
+import { PAGE_BODY_ROOT, richTextRoot } from './pageBody'
 
 /*
  * The page's block list is written through the JavaScript replica of the page
@@ -80,8 +84,8 @@ describe('page blocks written through the JavaScript replica', () => {
   // NFR-RELIABILITY-028
   it('tells typing from a change of the block list', () => {
     const { doc, structural, write, ids } = page([heading, text])
-    const paragraph = new Y.XmlElement('paragraph')
-    doc.getXmlFragment('text:page-body').insert(0, [paragraph])
+    const paragraph = new Y.XmlElement(PARAGRAPH_NODE)
+    doc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT)).insert(0, [paragraph])
     paragraph.insert(0, [new Y.XmlText('typed')])
     expect(structural).toEqual([false, false])
 
@@ -467,9 +471,11 @@ describe('blocks inside a block', () => {
   it('brings a removed checklist back with its entries and their fields on undo', () => {
     // FR-COLLAB-037: the editor's history tracks every root a removal writes.
     const { doc, write, ids, wasm } = checklistPage()
-    const undo = new Y.UndoManager(pageBlockTypes(doc), {
-      trackedOrigins: new Set([PAGE_STRUCTURE_ORIGIN]),
-    })
+    // The page's history holds the labels root too (DR-0068 5d-1).
+    const undo = new Y.UndoManager(
+      [...pageBlockTypes(doc), doc.getXmlFragment(LABELS_ROOT)],
+      { trackedOrigins: new Set([PAGE_STRUCTURE_ORIGIN]) },
+    )
     write((current) => removePageBlock(current, 'b2'))
     expect(ids()).toEqual(['b1', 'b4'])
     undo.undo()
@@ -508,7 +514,10 @@ describe('blocks inside a block', () => {
     expect(structural).toEqual([true])
     expect(jsIds()).toEqual(['b1', 'b2', 'b4'])
     expect(roots().blocks.get('e3')).toEqual({ id: 'e3', type: 'entry' })
-    expect(roots().fields.get('e3|label')).toBe('<p>Three</p>')
+    // Its label lies in `text:labels`, as plain text, and in no field
+    // (DR-0068 (d), FR-CHECK-085).
+    expect(roots().fields.has('e3|label')).toBe(false)
+    expect(entryLabelReader(doc)('e3')).toBe('<p>Three</p>')
     expect(roots().parents.get('e4')).toBe('b2')
     expect(readBlocksInside(wasm, 'b2')).toEqual([
       { id: 'e1', type: 'entry', checked: false, label: 'One', indent: 0, parent: 'b2' },
@@ -802,5 +811,53 @@ describe('table column and row blocks written through the JavaScript replica', (
       addPageBlocks(r, [{ parent: 'tb1', block: { id: 'row1', type: 'text', value: 'hi' } }]),
     )
     expect(roots.fields.has('row1|col1')).toBe(false)
+  })
+
+  // FR-CHECK-085, FR-CHECK-080, FR-CHECK-099
+  it('writes formatted NewPageBlock.label into text:labels, ensures an empty label doc, and drops the label on retype', () => {
+    const rich = '<rich-text v="1"><p>Buy <b>milk</b></p></rich-text>'
+    const updatedRich = '<rich-text v="1"><p><i>Oat</i> milk</p></rich-text>'
+    const { doc, wasm, write } = page([{ id: 'cl1', type: 'checklist' }])
+
+    write((r) =>
+      addPageBlocks(r, [
+        {
+          parent: 'cl1',
+          block: { id: 'e1', type: 'entry', checked: false, label: 'Buy milk' },
+          label: rich,
+        },
+        {
+          parent: 'cl1',
+          block: { id: 'e2', type: 'entry', checked: true, label: 'Bread' },
+        },
+      ]),
+    )
+
+    const reader = entryLabelReader(doc)
+    expect(reader('e1')).toBe('Buy milk')
+    expect(readLabelRichText(wasm, 'e1')).toBe(rich)
+    expect(reader('e2')).toBe('Bread')
+    expect(readLabelRichText(wasm, 'e2')).toBe('<rich-text v="1"><p>Bread</p></rich-text>')
+
+    // Adding with another rich label overwrites the entry's label in text:labels.
+    write((r) =>
+      addPageBlocks(r, [
+        {
+          parent: 'cl1',
+          block: { id: 'e1', type: 'entry', checked: false, label: 'Oat milk' },
+          label: updatedRich,
+        },
+      ]),
+    )
+    expect(readLabelRichText(wasm, 'e1')).toBe(updatedRich)
+
+    // Retyping an entry to a non-entry drops its entry fields and its label.
+    write((r) =>
+      addPageBlocks(r, [
+        { parent: 'cl1', block: { id: 'e1', type: 'text', value: 'Note' } },
+      ]),
+    )
+    expect(readLabelRichText(wasm, 'e1')).toBeUndefined()
+    expect(pageBlockRoots(doc).fields.has('e1|checked')).toBe(false)
   })
 })

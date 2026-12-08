@@ -1,4 +1,5 @@
 import { mergeAttributes, Node } from '@tiptap/core'
+import { anyString, nonEmptyString, withoutForbidden } from './formatConstraints'
 import { MENTION_NODE, MENTION_USER_ATTR } from './storedNames'
 
 /**
@@ -19,21 +20,39 @@ export const UserMentionNode = Node.create({
     return {
       [MENTION_USER_ATTR]: {
         default: null,
-        parseHTML: (element) => element.getAttribute('data-user-id'),
+        parseHTML: (element) => {
+          const user = withoutForbidden(element.getAttribute('data-user-id') ?? '')
+          return user === '' ? null : user
+        },
         renderHTML: (attributes) =>
           attributes[MENTION_USER_ATTR]
             ? { 'data-user-id': attributes[MENTION_USER_ATTR] }
             : {},
+        // A mention names its member: required, never empty.
+        validate: nonEmptyString(`${MENTION_NODE}.${MENTION_USER_ATTR}`, {
+          nullable: false,
+        }),
       },
       label: {
         default: '',
-        parseHTML: (element) => element.textContent?.replace(/^@/, '') ?? '',
+        parseHTML: (element) =>
+          withoutForbidden(element.textContent?.replace(/^@/, '') ?? ''),
         renderHTML: () => ({}),
+        validate: anyString(`${MENTION_NODE}.label`),
       },
     }
   },
   parseHTML() {
-    return [{ tag: '[data-user-id]' }]
+    // A mention that names nobody is no mention: its text is kept as text.
+    return [
+      {
+        tag: '[data-user-id]',
+        getAttrs: (element) =>
+          withoutForbidden(element.getAttribute('data-user-id') ?? '') === ''
+            ? false
+            : null,
+      },
+    ]
   },
   renderHTML({ HTMLAttributes }) {
     const label =

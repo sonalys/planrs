@@ -162,7 +162,6 @@
           {loadReferenceTarget}
           onToggle={ignore}
           onIndent={ignore}
-          onSaveLabel={ignore}
           onRemove={ignore}
           onEnterItem={() => undefined}
           onDraftEnter={() => undefined}

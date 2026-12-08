@@ -1492,37 +1492,6 @@ export class WasmCrdtDocument {
             wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
     }
-    /**
-     * Writes the shown entry `id`'s label into `text:labels` and
-     * removes its field, in one update (FR-CHECK-081): see
-     * [`super::CrdtDocument::write_entry_label`]. The update is empty
-     * when the entry is not shown.
-     * @param {string} id
-     * @param {string} label
-     * @param {boolean} rich
-     * @returns {Uint8Array}
-     */
-    writeEntryLabel(id, label, rich) {
-        const val3 = +rich;
-        let ptr0, len0, ptr1, len1;
-        try {
-            ptr0 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len0 = WASM_VECTOR_LEN;
-            ptr1 = passStringToWasm0(label, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            len1 = WASM_VECTOR_LEN;
-        } catch (e) {
-            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
-            throw e;
-        }
-        const ret = wasm.wasmcrdtdocument_writeEntryLabel(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3);
-        if (ret[3]) {
-            throw takeFromExternrefTable0(ret[2]);
-        }
-        var v4 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
-        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
-        return v4;
-    }
 }
 if (Symbol.dispose) WasmCrdtDocument.prototype[Symbol.dispose] = WasmCrdtDocument.prototype.free;
 
@@ -2353,18 +2322,6 @@ export function importExpression(text, item, template) {
 }
 
 /**
- * Whether entries' labels live in `text:labels` (DR-0068 5d-1):
- * [`super::LABELS_IN_ROOT`], off until 5d-2. While it holds, the
- * web's label editor binds a label's `doc` and the page's history
- * holds the labels root; until then, both stay as they were.
- * @returns {boolean}
- */
-export function labelsInRoot() {
-    const ret = wasm.labelsInRoot();
-    return ret !== 0;
-}
-
-/**
  * Device-local credential verifier for cached offline sign-in. This is
  * not the server password hash; the API still verifies the real bcrypt
  * hash when a session is created or refreshed.
@@ -2669,9 +2626,8 @@ export function richTextToPmJson(tree_json) {
  * now, `{}` for all),
  * `fired_json` `{ kind: "schedule" }` for a schedule; for a change
  * anything else, and the trigger it fires is told from the changed
- * values (FR-AUTO-056). An entry's label (a block's `label`, rich
- * text) is read as the plain text it shows, as inside the write
- * (FR-AUTO-040). Returns `{ outcome: "ran", writes }`,
+ * values (FR-AUTO-056). An entry's label is the plain text of its
+ * label in `text:labels`, as the core reads it (FR-AUTO-040). Returns `{ outcome: "ran", writes }`,
  * `{ outcome: "skipped", condition }`, `{ outcome: "failed", problems }`,
  * or `{ outcome: "idle" }` when the change fires none of its triggers;
  * nothing is written.
@@ -2759,15 +2715,6 @@ export function scheduleNextRuns(trigger_json, now, count) {
     } finally {
         wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
-}
-
-/**
- * Turns [`super::LABELS_IN_ROOT`] on (or back to its value) in this
- * module, for the web's tests of 5d-1 only: nothing else calls it.
- * @param {boolean} on
- */
-export function setLabelsInRootForTests(on) {
-    wasm.setLabelsInRootForTests(on);
 }
 
 /**

@@ -1,5 +1,4 @@
 import {
-  labelsInRoot,
   readBlock,
   readBlocksInside,
   readLabelRichText,
@@ -283,15 +282,16 @@ const knownEntryBlocks = new Map<string, CoreBlock>()
  */
 const knownEntryLabels = new Map<string, string>()
 
-/** Remember an entry block whole, for the write that adds it (again). */
-export function rememberEntryBlock(entry: CoreBlock): void {
+/** Remember an entry block whole, and optionally its rich-text XML label, for the write that adds it (again). */
+export function rememberEntryBlock(entry: CoreBlock, label?: string): void {
   const { parent: _parent, ...whole } = entry
   knownEntryBlocks.set(entry.id, whole)
+  if (label !== undefined) knownEntryLabels.set(entry.id, label)
+  else knownEntryLabels.delete(entry.id)
 }
 
 /** Remember the label of entry `id` of `document` before it is removed. */
 function rememberEntryLabel(document: WasmCrdtDocument, id: string): void {
-  if (!labelsInRoot()) return
   const label = readLabelRichText(document, id)
   if (label === undefined) knownEntryLabels.delete(id)
   else knownEntryLabels.set(id, label)
@@ -428,7 +428,7 @@ function writeEntryChecklist(
       if (!entry?.add) continue
       const { indent: _indent, parent: _parent, ...whole } = entry.add
       // FR-CHECK-080: an entry put back takes its label as it was.
-      const label = labelsInRoot() ? knownEntryLabels.get(entry.id) : undefined
+      const label = knownEntryLabels.get(entry.id)
       adds.push({
         block: entry.indent > 0 ? { ...whole, indent: entry.indent } : whole,
         parent,

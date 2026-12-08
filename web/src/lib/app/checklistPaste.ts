@@ -1,11 +1,15 @@
-import { readBlock, readBlocksInside } from '@/lib/api/wasm'
+import {
+  readBlock,
+  readBlocksInside,
+  readLabelRichText,
+} from '@/lib/api/wasm'
+import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import {
   type ChecklistClipboardEntry,
-  clipboardEntryBlocks,
   insertChecklistEntriesAfter,
-  newChecklistEntryBlocks,
   removeChecklistEntries,
 } from '@/lib/editor/checklistClipboard'
+import { clipboardEntryNewBlocks } from '@/lib/editor/entryLabelXml'
 import { onClipboardCommand } from '@/lib/editor/clipboardCommands'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import { normalizeChecklistIndents } from '@/lib/models/checklistIndent'
@@ -16,7 +20,6 @@ import {
   type SectionId,
 } from '@/lib/models/ids'
 import type {
-  CoreBlock,
   PageSectionEntry,
   ReferenceAnnotation,
 } from '@/lib/models/types'
@@ -40,6 +43,7 @@ import { routingState } from './routing.svelte'
 import {
   viewSourceBlock,
   viewSourceBlocksInside,
+  viewSourceLabelRichText,
   viewSourceState,
 } from './viewSources.svelte'
 import { sectionCommandsState } from './sectionCommands.svelte'
@@ -104,7 +108,11 @@ export function pasteChecklistSection(
   if (!pageSectionsState.isTemplatePage) return
   const pageId = routingState.selectedId
   const block: PageSectionEntry = { id: newSectionId(), type: 'checklist' }
-  let inside = newChecklistEntryBlocks(entries, newSectionId)
+  let inside: NewPageBlock[] = clipboardEntryNewBlocks(
+    entries,
+    newSectionId,
+    { normalize: true },
+  ).map((entry) => ({ ...entry, parent: block.id }))
   if (inside.length === 0) return
   const add = () =>
     writePageBlocks((document, made) => {
@@ -112,7 +120,7 @@ export function pasteChecklistSection(
         document.addBlocks(
           JSON.stringify([
             { block, before: pageBlockAfter(sectionId) },
-            ...inside.map((entry) => ({ block: entry, parent: block.id })),
+            ...inside,
           ]),
         ),
       )
@@ -124,7 +132,14 @@ export function pasteChecklistSection(
       writePageBlocks((document, made) => {
         const held = readBlocksInside(document, block.id)
         if (held.length > 0) {
-          inside = held.map(({ parent: _parent, ...entry }) => entry)
+          inside = held.map(({ parent: _parent, ...entry }) => {
+            const label = readLabelRichText(document, entry.id)
+            return {
+              block: entry,
+              parent: block.id,
+              ...(label === undefined ? {} : { label }),
+            }
+          })
         }
         made(document.removeBlockTrees(JSON.stringify([block.id])))
       })
@@ -176,22 +191,20 @@ function unlinkEntryChecklist(
     return
   }
   const unlinked: PageSectionEntry = { id: view.id, type: 'checklist' }
-  let copies: CoreBlock[] = viewSourceBlocksInside(pageId, blockId).map(
-    ({ id: _id, parent: _parent, ...entry }) => ({
-      ...entry,
-      id: newSectionId(),
-    }),
+  let copies: NewPageBlock[] = viewSourceBlocksInside(pageId, blockId).map(
+    ({ id: sourceId, parent: _parent, ...entry }) => {
+      const label = viewSourceLabelRichText(pageId, sourceId)
+      return {
+        block: { ...entry, id: newSectionId() },
+        parent: view.id,
+        ...(label === undefined ? {} : { label }),
+      }
+    },
   )
   const unlink = () =>
     writePageBlocks((document, made) => {
       made(document.setBlock(JSON.stringify(unlinked)))
-      made(
-        document.addBlocks(
-          JSON.stringify(
-            copies.map((entry) => ({ block: entry, parent: view.id })),
-          ),
-        ),
-      )
+      made(document.addBlocks(JSON.stringify(copies)))
     })
   if (!unlink()) return
   pushPageHistory({
@@ -199,7 +212,14 @@ function unlinkEntryChecklist(
       writePageBlocks((document, made) => {
         if (readBlock(document, view.id)?.type !== 'checklist') return
         const held = readBlocksInside(document, view.id)
-        copies = held.map(({ parent: _parent, ...entry }) => entry)
+        copies = held.map(({ parent: _parent, ...entry }) => {
+          const label = readLabelRichText(document, entry.id)
+          return {
+            block: entry,
+            parent: view.id,
+            ...(label === undefined ? {} : { label }),
+          }
+        })
         made(
           document.removeBlockTrees(
             JSON.stringify(held.map((entry) => entry.id)),
@@ -240,9 +260,12 @@ function pasteEntryBlocks(
   entries: ChecklistClipboardEntry[],
   afterItem: DocumentId,
 ): void {
-  const blocks = clipboardEntryBlocks(entries, newSectionId)
-  if (blocks.length === 0) return
-  for (const block of blocks) rememberEntryBlock(block)
+  const prepared = clipboardEntryNewBlocks(entries, newSectionId)
+  if (prepared.length === 0) return
+  const blocks = prepared.map(({ block, label }) => {
+    rememberEntryBlock(block, label)
+    return block
+  })
   const pasted = blocks.map(checklistEntryAnnotation)
   const ids: ReadonlySet<string> = new Set(blocks.map((block) => block.id))
   const place = (current: ReferenceAnnotation[]) =>

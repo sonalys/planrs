@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
+import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import { initWasm, updateId, WasmCrdtDocument } from './wasm'
 
 /*
@@ -36,7 +37,7 @@ describe('update ids', () => {
 
   /** The text of a rich-text root of `doc`, made when there is none. */
   function bodyText(doc: Y.Doc): Y.XmlText {
-    const fragment = doc.getXmlFragment('text:page-body')
+    const fragment = doc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
     const existing = fragment.get(0)
     if (existing instanceof Y.XmlText) return existing
     const text = new Y.XmlText()

@@ -4,7 +4,6 @@ import * as Y from 'yjs'
 import { readPageState } from '@/lib/api/documentSockets'
 import {
   errorText,
-  labelsInRoot,
   parseSnapshot,
   readBlocksInside,
   readLabelRichText,
@@ -568,18 +567,32 @@ export function removeCoveredSections(
  * or another page as the device or the server holds it). Null when that page
  * cannot be read.
  */
+function readObjectInner(
+  document: WasmCrdtDocument,
+  objectId: DocumentId,
+): { blocks: CoreBlock[]; labels: ReadonlyMap<string, string> } {
+  const blocks = readBlocksInside(document, objectId)
+  const labels = new Map<string, string>()
+  for (const entry of blocks) {
+    if (entry.type !== 'entry') continue
+    const label = readLabelRichText(document, entry.id)
+    if (label !== undefined) labels.set(entry.id, label)
+  }
+  return { blocks, labels }
+}
+
 async function objectInnerBlocks(
   objectId: DocumentId,
-): Promise<CoreBlock[] | null> {
+): Promise<{ blocks: CoreBlock[]; labels: ReadonlyMap<string, string> } | null> {
   try {
     const from = await documentParent(objectId)
     if (!from || !isDocumentId(from)) return null
     const open = pageDocumentState.crdt
     if (from === routingState.selectedId && open) {
-      return readBlocksInside(open, objectId)
+      return readObjectInner(open, objectId)
     }
     const page = loadedCopy(await readPageState(from), from)
-    return readBlocksInside(page, objectId)
+    return readObjectInner(page, objectId)
   } catch {
     return null
   }
@@ -636,7 +649,13 @@ async function cloneCanvasForPaste(
       }
       blocks.set(id, block)
       inside.push(
-        ...canvasChecklistCopy(entries, copyId, sectionId, newSectionId),
+        ...canvasChecklistCopy(
+          entries.blocks,
+          copyId,
+          sectionId,
+          newSectionId,
+          (entryId) => entries.labels.get(entryId),
+        ),
       )
       continue
     }
@@ -649,7 +668,7 @@ async function cloneCanvasForPaste(
       }
       blocks.set(id, block)
       inside.push(
-        ...canvasTableCopy(inner, copyId, sectionId, {
+        ...canvasTableCopy(inner.blocks, copyId, sectionId, {
           column: newColumnId,
           row: newRowId,
         }),
@@ -883,9 +902,10 @@ function captureBlockTreeChildren(
   const walk = (containerId: string) => {
     for (const child of readBlocksInside(document, containerId)) {
       const { parent: _parent, ...whole } = structuredClone(child)
-      const label = labelsInRoot()
-        ? readLabelRichText(document, child.id)
-        : undefined
+      const label =
+        child.type === 'entry'
+          ? readLabelRichText(document, child.id)
+          : undefined
       result.push({
         block: whole,
         parent: containerId,

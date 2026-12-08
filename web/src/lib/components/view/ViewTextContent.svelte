@@ -37,13 +37,8 @@
 
 {#if content?.kind === 'heading'}
   <div class="rich-text-content view-text-content view-heading">
-    {#if content.level === 1}
-      <h1>{content.text}</h1>
-    {:else if content.level === 3}
-      <h3>{content.text}</h3>
-    {:else}
-      <h2>{content.text}</h2>
-    {/if}
+    <!-- A heading of any level the format holds is shown as stored. -->
+    <svelte:element this={`h${content.level}`}>{content.text}</svelte:element>
   </div>
 {:else if content?.kind === 'text'}
   {#if RichTextEditor}

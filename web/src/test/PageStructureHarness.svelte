@@ -26,6 +26,7 @@
   import type { ViewTarget } from '@/lib/app/viewSource.svelte'
   import { imageWithLayout } from '@/lib/app/imageBlocks.svelte'
   import PageSectionsHarness from './PageSectionsHarness.svelte'
+  import { labelItems } from './checklistLabels'
 
   /*
    * A page in miniature for browser tests that change the block list. Like
@@ -169,6 +170,11 @@
   })
   // svelte-ignore state_referenced_locally
   let lists = $state.raw(initialLists)
+  // DR-0068 5d-2: each entry's label lies in the page's `text:labels`, as
+  // a page's does, so its row binds it.
+  $effect.pre(() => {
+    for (const items of Object.values(lists)) labelItems(doc, items)
+  })
 
   const resolvedViewTables = $derived.by(() => {
     const map: Record<string, TableSectionConfig> = { ...viewTables }
@@ -216,22 +222,13 @@
   >['onRemoveCoveredSections'] = (_covered, options) =>
     options?.recorded === true ? true : undefined
 
-  function cutChecklist(
-    removed: ChecklistItemState[],
-    trimmed: Array<{ item: ChecklistItemState; html: string }>,
-  ): void {
+  // A label a cut trims is written by its own editor (DR-0068 5d-1).
+  function cutChecklist(removed: ChecklistItemState[]): void {
     const gone = new Set(removed.map((item) => item.key))
-    const labels = new Map(trimmed.map(({ item, html }) => [item.key, html]))
     lists = Object.fromEntries(
       Object.entries(lists).map(([key, items]) => [
         key,
-        items
-          .filter((item) => !gone.has(item.key))
-          .map((item) =>
-            labels.has(item.key)
-              ? { ...item, label: labels.get(item.key) ?? '' }
-              : item,
-          ),
+        items.filter((item) => !gone.has(item.key)),
       ]),
     )
   }

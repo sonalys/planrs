@@ -14,8 +14,8 @@ function text(...paragraphs: string[]): SectionContent {
     doc: {
       type: 'doc',
       content: paragraphs.map((value) => ({
-        type: 'paragraph',
-        content: [{ type: 'text', text: value, marks: [{ type: 'bold' }] }],
+        type: 'p',
+        content: [{ type: 'text', text: value, marks: [{ type: 'b' }] }],
       })),
     },
   }

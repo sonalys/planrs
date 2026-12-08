@@ -2,7 +2,6 @@ import { getSchema } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { EditorState } from '@tiptap/pm/state'
 import type { DecorationSet } from '@tiptap/pm/view'
-import StarterKit from '@tiptap/starter-kit'
 import { describe, expect, it } from 'vitest'
 import {
   caretInsertPlace,
@@ -10,11 +9,11 @@ import {
   imageDropPreviewKey,
   imageDropPreviewPlugin,
 } from './imageDropPreview'
+import { editorSchemaExtensions } from './editorSchema'
+import { SECTION_NODE } from './storedNames'
 import {
   type FlowSectionInput,
-  FlowSectionNode,
   flowDocumentJSON,
-  SectionWidgetNode,
   sectionRange,
 } from './virtualSections'
 
@@ -27,17 +26,15 @@ import {
  * the block holds text, and goes with its block (FR-IMAGE-055).
  */
 
-const contentExtensions = [StarterKit.configure({ link: false })]
-const schema = getSchema([
-  ...contentExtensions,
-  FlowSectionNode,
-  SectionWidgetNode,
-])
+const contentExtensions = editorSchemaExtensions({ heading: true })
+const schema = getSchema(
+  editorSchemaExtensions({ flow: true, sectionWidgets: true }),
+)
 
 const plugin = imageDropPreviewPlugin((doc, id) => {
   const range = sectionRange(doc, id)
   const node = range && !range.atom ? doc.nodeAt(range.from) : null
-  return node?.type.name === 'flowSection' && node.textContent === ''
+  return node?.type.name === SECTION_NODE && node.textContent === ''
 })
 
 function stateOf(sections: FlowSectionInput[]): EditorState {

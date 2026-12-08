@@ -7,6 +7,7 @@ import {
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import { shownBlocksInside, shownBlocksInsideBlock } from './blocksInside'
+import { addEntryLabel } from './entryLabels.svelte'
 import { pageBlockRoots, REMOTE_ORIGIN } from './pageBlocks'
 
 /*
@@ -129,7 +130,10 @@ describe('blocks inside a block, read from the JavaScript copy', () => {
       roots.blocks.set('e1', { id: 'e1', type: 'entry', parent: 'b3' })
       roots.order.push(['e1', 'e1'])
       roots.parents.set('e1', 'b2')
-      roots.fields.set('e1|label', 'One')
+      // A field named as the label is no label (DR-0068 (d)): the label is
+      // the entry's label in `text:labels`.
+      roots.fields.set('e1|label', 'Not read')
+      addEntryLabel(doc, 'e1', 'One')
       roots.fields.set('e1|id', 'other')
       roots.fields.set('e1|type', 'text')
       roots.fields.set('e1|parent', 'b4')

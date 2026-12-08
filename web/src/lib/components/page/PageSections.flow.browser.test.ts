@@ -272,24 +272,6 @@ describe('PageSections flow run', () => {
     expect(document.querySelector('[data-flow-editor]')).toBeNull()
   })
 
-  it('keeps separate text runs in the default renderer', async () => {
-    const checklistId = trySectionId('0190a000-0000-7000-8000-000000000204')
-    if (!checklistId) throw new Error('Invalid fixture ID')
-    const { container } = render(PageSectionsHarness, {
-      sections: [textA, { id: checklistId, type: 'checklist' }, textB],
-      newSectionAfterKey: null,
-      singlePageRoot: false,
-    })
-    await waitFor(() => {
-      expect(container.querySelectorAll('[data-flow-editor]')).toHaveLength(2)
-    })
-    const checklist = container.querySelector(
-      `[data-page-section="${checklistId}"]`,
-    )
-    expect(checklist).not.toBeNull()
-    expect(checklist?.closest('[data-flow-editor]')).toBeNull()
-  })
-
   // FR-SECTION-002, FR-SECTION-003
   it('renders a reactive checklist without putting its content in the page document', async () => {
     const checklist: PageSectionEntry = {
@@ -343,13 +325,23 @@ describe('PageSections flow run', () => {
     )
     const before = root.editor.state.doc
     expect(before.child(1).toJSON()).toEqual({
-      type: 'sectionWidget',
+      type: 'widget',
       attrs: { id: checklist.id, kind: 'checklist' },
     })
 
+    // Another entry in its place: a label is its entry's label in
+    // `text:labels` (DR-0068 (d)), so a new one comes with a new entry.
+    const next = `${item.targetId.slice(0, -4)}9999` as typeof item.targetId
     await rerender({
       ...props,
-      checklistItems: [{ ...item, label: '<p>Updated checklist label</p>' }],
+      checklistItems: [
+        {
+          ...item,
+          key: `checklist:${next}`,
+          targetId: next,
+          label: '<p>Updated checklist label</p>',
+        },
+      ],
     })
     await waitFor(() =>
       expect(widget?.querySelector('.rich-text-content')).toHaveTextContent(

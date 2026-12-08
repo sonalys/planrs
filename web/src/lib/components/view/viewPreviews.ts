@@ -10,6 +10,7 @@ import {
 } from '@/lib/app/access.svelte'
 import { directoryUser, pageTitle } from '@/lib/app/documents.svelte'
 import { inertHtml, richTextToPlainText } from '@/lib/editor/richText'
+import { BREAK_NODE } from '@/lib/editor/storedNames'
 import {
   arrowPath,
   boundsOf,
@@ -149,12 +150,12 @@ function blockLines(node: JSONContent): string[] {
   if (node.type === 'text') return [node.text ?? '']
   const children = node.content ?? []
   const inline = children.every(
-    (child) => child.type === 'text' || child.type === 'hardBreak',
+    (child) => child.type === 'text' || child.type === BREAK_NODE,
   )
   if (inline) {
     return [
       children
-        .map((child) => (child.type === 'hardBreak' ? ' ' : (child.text ?? '')))
+        .map((child) => (child.type === BREAK_NODE ? ' ' : (child.text ?? '')))
         .join(''),
     ]
   }
@@ -246,9 +247,7 @@ export function loadEntryChecklistPreview(
   const all = blocks.filter((block) => block.type === 'entry')
   const entries = all.slice(0, limits.entries).map((entry) => ({
     id: entry.id,
-    label: richTextToPlainText(
-      typeof entry.label === 'string' ? entry.label : '',
-    ).trim(),
+    label: typeof entry.label === 'string' ? entry.label.trim() : '',
     done: entry.checked === true,
   }))
   return Promise.resolve({ entries, total: all.length })

@@ -1,6 +1,6 @@
 # Demo workspace seed Specification
 
-Status: implemented (2026-12-07)
+Status: implemented (2026-12-08)
 
 Scope: how the client recognises an empty workspace, who may fill it with the
 demo content, what they and everyone else see, and which documents and access
@@ -125,12 +125,13 @@ access relations it installs.
   canvas; every seeded view shall name a block that exists on its source page
   and is not itself a view.
 
-### Stored layout (proposed, DR-0068)
+### Stored layout (DR-0068)
 
-These requirements are proposed. When they are accepted, `FR-SEED-017` stores
-each entry's label in the page's labels root instead of a field.
+`FR-SEED-019` is accepted with DR-0068 package 5 step 5d-2 (`FR-SEED-017`
+stores each entry's label in the page's labels root instead of a field).
+`FR-SEED-020` and `FR-SEED-021` remain proposed until their packages.
 
-- **FR-SEED-019** (proposed, DR-0068) The demo shall store each checklist
+- **FR-SEED-019** (DR-0068) The demo shall store each checklist
   entry's label in its page's labels root, as the rich-text format, and in
   no field.
 - **FR-SEED-020** (proposed, DR-0068) The demo shall store each list and
@@ -261,10 +262,14 @@ each entry's label in the page's labels root instead of a field.
   before). The demo was reseeded with this package: a demo added before
   it holds its user properties by name, which are no longer read
   (`FR-PROP-095`).
-- `FR-SEED-019`–`FR-SEED-021` (proposed, DR-0068) — tests to come with the
-  record's packages 5, 6, and 8: `demoWorkspace.test.ts` decodes the planned
-  batch and finds every label in `text:labels` and no `label` field
-  (package 5), the `Tags` list's items in `map:values` and
+- `FR-SEED-019` (DR-0068, accepted with package 5 step 5d-2):
+  `demoWorkspace.test.ts` ("stores each checklist entry's label in its
+  page's labels root, and in no field") decodes the planned batch and finds
+  each of the 20 entries' labels in `text:labels`, reading as the entry's
+  label, and no `label` field.
+- `FR-SEED-020`–`FR-SEED-021` (proposed, DR-0068) — tests to come with the
+  record's packages 6 and 8: `demoWorkspace.test.ts` decodes the planned
+  batch and finds the `Tags` list's items in `map:values` and
   `list:value-order` (package 6), and every text and heading block's
   content in `text:body` as the format's elements, no record `value` or
   `level`, and no string holding HTML markup (package 8).

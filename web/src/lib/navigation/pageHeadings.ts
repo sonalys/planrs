@@ -10,7 +10,7 @@
  * block's headings: `toc:<block id>:<index>`.
  */
 
-/** A text or heading block of the page editor (`flowSection` in `virtualSections.ts`). */
+/** A text or heading block of the page editor (`section` in `virtualSections.ts`). */
 const PAGE_TEXT_BLOCK = '[data-flow-editor] [data-page-section][data-section-kind]'
 const HEADING = 'h1, h2, h3'
 
