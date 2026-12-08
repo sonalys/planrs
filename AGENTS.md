@@ -44,12 +44,16 @@ move them into `docs/`; the index links to them.
    - Frontend only (`web/`, plus docs/specs): `make check-web`
    - Server-only Rust (no WASM crates and no `websocket.protocol`): `make check-rust`
    - Installer scripts only: `make install-test` (plus `make spec-check` if docs changed)
+   - Build/queue scripts only: `make script-test` (plus `make spec-check` if docs changed)
    - Cross-cutting changes (both Rust and `web/`, WASM crates compiled into
      `web/src/wasm`, `src/controller/websocket.protocol`, or shared tooling):
      `make check`
-   Run the matching gate once before merging, in the worktree, after rebasing
-   onto the current `main`. Do not re-run it on `main` after the merge (see
-   "Merging: verify once").
+   Or run `make check-affected` (`scripts/check-cache.sh run`), which selects
+   only the checks affected by `main...HEAD` (and working-tree edits) and
+   reuses content-addressed passing results across rebases and worktrees
+   (DR-0080). Run the matching gate once before merging, in the worktree, after
+   rebasing onto the current `main`. Do not re-run it on `main` after the merge
+   (see "Merging: verify once").
 7. **Static analysis before review.** Before a change goes to a reviewer, an
    agent or a person, run the matching static gate (`make static-web` for
    frontend-only, `make static-rust` for server-only Rust, or `make static`
@@ -286,15 +290,20 @@ already follows every rule below; they apply to anything else you start.
   Cargo reuses another worktree's artifacts when yours are older, so tests
   can run another branch's code. A linked worktree builds into its own
   (DR-0041) through `make`, `scripts/cargo`, `scripts/session-build.sh`, and
-  the LSP bridge. Run Cargo as `scripts/cargo …` (for example
-  `scripts/cargo test -p authz`), never a bare `cargo`, in a worktree. Build
-  the server with `bash scripts/session-build.sh server` and run the copy it
-  prints. Web tests need no setup: `bun run test` (and `test:browser`,
-  `make web-test`) installs a missing `web/node_modules`, and every Vitest
-  run first builds `web/src/wasm` when it is missing or older than the Rust
-  sources; `bun run --cwd web build:wasm` builds it by hand. After removing a
-  worktree, run `bash scripts/worktree-target.sh --prune` from the main
-  checkout.
+  the LSP bridge, and both main and worktrees share `sccache` (DR-0080). Run
+  Cargo as `scripts/cargo …` (for example `scripts/cargo test -p authz`), never
+  a bare `cargo`, in a worktree. Build the server with
+  `bash scripts/session-build.sh server` and run the copy it prints. Web tests
+  need no setup: `bun run test` (and `test:browser`, `make web-test`) syncs
+  `web/node_modules` via `scripts/web-install.sh`, and every Vitest run first
+  restores `web/src/wasm` from the shared content-addressed WASM cache (or
+  builds it when Rust WASM sources changed); `bun run --cwd web build:wasm`
+  builds it by hand. Place worktrees on the same filesystem as
+  `~/.bun/install/cache` (not `/tmp`) when practical so Bun hardlinks
+  `node_modules` instead of copying ~500 MiB per worktree. After removing a
+  worktree, run `make cache-prune` (`bash scripts/worktree-target.sh --prune`)
+  from the main checkout; run `make cache-gc` periodically to sweep stale Cargo
+  incremental/build directories.
 - **Databases.** Start a Postgres container of your own for a preview. Never
   create a database, role, or table in a container another session started,
   even when its port answers; use a shared server only when the user names
@@ -334,13 +343,29 @@ already follows every rule below; they apply to anything else you start.
 
 ## Merging: verify once
 
-The gate runs once, in the worktree, on a branch that already contains the
-current `main`. The `--no-ff` merge of such a branch cannot conflict, and its
-tree equals the tree you verified. Re-running checks on `main` only repeats the
-gate.
+Prefer the local FIFO merge queue (`make merge-land` /
+`bash scripts/merge-queue.sh land`, DR-0080) from a clean linked worktree:
 
-Pick the gate from `git diff --name-only main...HEAD` so you do not compile or
-test an untouched stack:
+```sh
+# In the linked worktree, after the last commit:
+make merge-land          # pre-flight checks -> FIFO queue -> rebase if main moved -> cached affected checks -> --no-ff merge
+```
+
+Pre-flight runs outside the queue to warm the content-addressed per-check cache
+(`scripts/check-cache.sh`) and fail fast without blocking other agents. Once at
+the queue head, if `main` moved while waiting, the worktree rebases once and
+re-checks only affected checks whose inputs actually changed (intervening
+merges touching disjoint paths hit 100% cache), then merges `--no-ff` onto
+`main` atomically before releasing the next waiter. Use `make merge-status` to
+inspect the queue.
+
+For manual merges without the queue, the gate runs once, in the worktree, on a
+branch that already contains the current `main`. The `--no-ff` merge of such a
+branch cannot conflict, and its tree equals the tree you verified. Re-running
+checks on `main` only repeats the gate.
+
+Pick the gate from `git diff --name-only main...HEAD` (or run
+`make check-affected`) so you do not compile or test an untouched stack:
 
 | Touched paths | Static gate (before review) | Merge gate (once after rebase) |
 | --- | --- | --- |

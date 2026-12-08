@@ -81,6 +81,25 @@ which cannot hand one branch another's code.
   keeping them under the configured directory leaves them where the
   machine's owner put build output.
 
+## Amendments
+
+### 2026-12-08: global `sccache`, safe pruning/GC, and shared build caches (DR-0080)
+
+The per-worktree target isolation decision stands; [DR-0080](0080-build-check-cache-and-merge-queue.md)
+extends it:
+
+- `RUSTC_WRAPPER=sccache` is now exported for both the main checkout and linked
+  worktrees (respecting explicit `RUSTC_WRAPPER=` overrides), with `SCCACHE_DIR`
+  placed beside Cargo's external target directory when writable and
+  `SCCACHE_CACHE_SIZE` defaulting to `25G`.
+- `scripts/worktree-target.sh --prune` now also removes `prunable` worktrees
+  whose parent directory is accessible, skips locked target directories, and
+  trims the shared WASM and check caches; `--gc [DAYS]` prunes stale
+  `incremental/` and per-hash `build/` directories.
+- `scripts/session-build.sh` skips forced `touch` relinks when building into an
+  isolated target directory and shares `web/src/wasm/` artifacts across
+  worktrees by content hash.
+
 ## Code anchors
 
 - `scripts/worktree-target.sh` — the per-worktree directory and pruning.

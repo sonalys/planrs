@@ -53,6 +53,19 @@ jobs:
           fi
           rustup target add wasm32-unknown-unknown
 
+      - name: Cache Cargo dependencies and tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.cargo/bin/cargo-machete
+            target
+          key: ${{ runner.os }}-cargo-backend-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-backend-
+
       - name: Check formatting
         run: cargo fmt --all --check
 
@@ -68,7 +81,7 @@ jobs:
 
       - name: Check unused dependencies
         run: |
-          cargo install cargo-machete --locked
+          command -v cargo-machete >/dev/null 2>&1 || cargo install cargo-machete --locked
           cargo machete
 
       - name: Test
@@ -88,30 +101,79 @@ jobs:
           fi
           echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
 
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('web/bun.lock', 'web/package.json', 'web/patches/**') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
       - name: Install dependencies
         working-directory: web
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --prefer-offline
 
-      - name: Install Rust wasm toolchain
+      - name: Cache WASM bindings
+        id: wasm-cache
+        uses: actions/cache@v4
+        with:
+          path: web/src/wasm
+          key: ${{ runner.os }}-wasm-0.2.130-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'scripts/session-build.sh', 'src/lib.rs', 'src/crdt.rs', 'src/crdt/**', 'src/expression.rs', 'src/expression/**', 'src/rich_text.rs', 'src/rich_text/**', 'src/update_skim.rs', 'src/update_skim/**', 'src/workspace_core.rs', 'src/workspace_core/**', 'crates/*/Cargo.toml', 'crates/authz/src/**', 'crates/planrs-api/src/**', 'crates/planrs-auth/src/**', 'crates/planrs-automation/src/**', 'crates/planrs-local-graphql/src/**', 'crates/planrs-richtext/src/**') }}
+
+      - name: Cache Cargo WASM build
+        if: steps.wasm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.cargo/bin/wasm-bindgen
+            target/wasm32-unknown-unknown
+            target/wasm-release
+          key: ${{ runner.os }}-cargo-wasm-0.2.130-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-wasm-0.2.130-
+
+      - name: Install Rust toolchain
         run: |
           if command -v rustup >/dev/null 2>&1; then
-            rustup toolchain install 1.100 --profile minimal
+            rustup toolchain install 1.100 --profile minimal --component rustfmt
             rustup default 1.100
           else
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- -y --profile minimal --default-toolchain 1.100
+              | sh -s -- -y --profile minimal --default-toolchain 1.100 --component rustfmt
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
           fi
-          rustup target add wasm32-unknown-unknown
-          rustup component add rustfmt
-          cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          if [ "${{ steps.wasm-cache.outputs.cache-hit }}" != "true" ]; then
+            rustup target add wasm32-unknown-unknown
+            if ! wasm-bindgen --version 2>/dev/null | grep -q '0.2.130'; then
+              cargo install wasm-bindgen-cli --version 0.2.130 --locked
+            fi
+          fi
 
       - name: Check generated wire codecs
         run: bun scripts/wire-codegen.mjs --check
 
       - name: Build WASM bindings
+        if: steps.wasm-cache.outputs.cache-hit != 'true'
         working-directory: web
         run: bun run build:wasm
+
+      - name: Refresh cached WASM timestamp
+        if: steps.wasm-cache.outputs.cache-hit == 'true'
+        run: touch web/src/wasm/planrs_bg.wasm
+
+      - name: Cache Svelte typecheck forms
+        uses: actions/cache@v4
+        with:
+          path: |
+            web/.svelte-check
+            web/node_modules/.tmp
+          key: ${{ runner.os }}-svelte-check-${{ hashFiles('web/src/**/*.svelte', 'web/tsconfig*.json', 'web/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-svelte-check-
 
       - name: Check
         working-directory: web
@@ -160,6 +222,9 @@ jobs:
       # Ubuntu's sh is dash, the shell most `curl | sh` installs run under.
       - name: Test the installer
         run: make install-test
+
+      - name: Test build and merge scripts
+        run: make script-test
 
   image:
     name: Container image

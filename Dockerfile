@@ -5,19 +5,55 @@ FROM rust:1.100-bookworm AS builder
 
 WORKDIR /app
 
-# Copy the workspace manifests, crates, migrations, and server sources needed to
-# build the release binary and the WebAssembly module. The plugin host's
-# bindings are generated from the WIT world at compile time (DR-0072,
-# crates/planrs-plugins/src/runtime/host.rs reads ../../wit/planrs-plugin).
+# Install the WASM target and wasm-bindgen-cli before copying sources so code
+# changes never invalidate the toolchain layer (DR-0080).
+RUN rustup target add wasm32-unknown-unknown \
+    && cargo install wasm-bindgen-cli --version 0.2.130 --locked
+
+# Copy only manifests first and pre-build third-party dependencies into a
+# cacheable layer (works with both BuildKit and classic/Podman builders).
 COPY Cargo.toml Cargo.lock ./
+COPY crates/authz/Cargo.toml ./crates/authz/Cargo.toml
+COPY crates/planrs-api/Cargo.toml ./crates/planrs-api/Cargo.toml
+COPY crates/planrs-auth/Cargo.toml ./crates/planrs-auth/Cargo.toml
+COPY crates/planrs-automation/Cargo.toml ./crates/planrs-automation/Cargo.toml
+COPY crates/planrs-link-preview/Cargo.toml ./crates/planrs-link-preview/Cargo.toml
+COPY crates/planrs-local-graphql/Cargo.toml ./crates/planrs-local-graphql/Cargo.toml
+COPY crates/planrs-plugins/Cargo.toml ./crates/planrs-plugins/Cargo.toml
+COPY crates/planrs-richtext/Cargo.toml ./crates/planrs-richtext/Cargo.toml
+
+RUN mkdir -p src \
+      crates/authz/src crates/planrs-api/src crates/planrs-auth/src \
+      crates/planrs-automation/src crates/planrs-link-preview/src \
+      crates/planrs-local-graphql/src crates/planrs-plugins/src/bin \
+      crates/planrs-richtext/src \
+    && printf 'fn main() {}\n' > src/main.rs \
+    && printf '' > src/lib.rs \
+    && printf 'fn main() {}\n' > crates/planrs-plugins/src/bin/planrs-plugin.rs \
+    && for c in authz planrs-api planrs-auth planrs-automation \
+                planrs-link-preview planrs-local-graphql planrs-plugins \
+                planrs-richtext; do \
+         printf '' > "crates/$c/src/lib.rs"; \
+       done \
+    && cargo build --release --locked --bin planrs \
+    && cargo build --profile wasm-release --locked --target wasm32-unknown-unknown --lib \
+    && for p in planrs authz planrs-api planrs-auth planrs-automation \
+                planrs-link-preview planrs-local-graphql planrs-plugins \
+                planrs-richtext; do \
+         cargo clean --release -p "$p"; \
+         cargo clean --profile wasm-release --target wasm32-unknown-unknown -p "$p"; \
+       done \
+    && rm -rf src crates/*/src
+
+# Copy the real workspace crates, migrations, server sources, and WIT world.
+# The plugin host's bindings are generated from the WIT world at compile time
+# (DR-0072, crates/planrs-plugins/src/runtime/host.rs reads ../../wit/planrs-plugin).
 COPY crates ./crates
 COPY migrations ./migrations
 COPY src ./src
 COPY wit ./wit
 
 RUN cargo build --release --locked --bin planrs
-RUN rustup target add wasm32-unknown-unknown \
-    && cargo install wasm-bindgen-cli --version 0.2.130 --locked
 RUN cargo build --profile wasm-release --locked --target wasm32-unknown-unknown --lib \
     && wasm-bindgen --target web --typescript \
         --remove-name-section --remove-producers-section \
@@ -43,7 +79,7 @@ WORKDIR /web
 # The patches bun applies while installing (DR-0075) must be there first.
 COPY web/package.json web/bun.lock ./
 COPY web/patches ./patches
-RUN bun install --frozen-lockfile
+RUN bun install --frozen-lockfile --prefer-offline
 
 COPY web/ ./
 COPY --from=builder /wasm ./src/wasm

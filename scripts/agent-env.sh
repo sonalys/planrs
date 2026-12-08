@@ -308,7 +308,7 @@ stop_targets() { # target...
 
 step_marker() { # step
   case ${1:-} in
-    install) echo "bun install" ;;
+    install) echo "web-install.sh" ;;
     wasm) echo "build:wasm" ;;
     server) echo "session-build.sh" ;;
     session) echo "agent-session.ts" ;;
@@ -678,13 +678,12 @@ cmd_up() {
   pg_owned=1
   start_postgres
 
-  if [[ ! -d web/node_modules ]]; then
-    run_step install "$install_log" \
-      bun install --cwd web --frozen-lockfile || fail "bun install" "$install_log"
-  fi
-  # Without --rebuild, session-build.sh returns at once when it is current.
+  run_step install "$install_log" \
+    bash scripts/web-install.sh || fail "bun install" "$install_log"
+  # Without --rebuild, session-build.sh returns at once when it is current or
+  # restores from the shared content-addressed WASM cache.
   local wasm_args=(--if-stale)
-  [[ -z $rebuild ]] || wasm_args=()
+  [[ -z $rebuild ]] || wasm_args=(--no-cache)
   run_step wasm "$build_wasm_log" \
     bun run --cwd web build:wasm "${wasm_args[@]}" || fail "wasm build" "$build_wasm_log"
   run_step server "$build_server_log" \

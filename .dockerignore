@@ -9,4 +9,5 @@ web/dist
 README.md
 web/src/wasm
 web/storybook-static
+web/.svelte-check
 web/.vitest

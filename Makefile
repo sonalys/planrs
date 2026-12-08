@@ -10,26 +10,37 @@ COMPOSE ?= docker compose
 DOCKER_BUILDKIT ?= $(shell docker version --format '{{json .Server}}' 2>/dev/null \
 	| grep -q 'Podman Engine' && echo 0 || echo 1)
 
-# A linked worktree builds into a Cargo target directory of its own, and
-# shares compiled dependencies through sccache when it is installed
-# (DR-0041). An override already in the environment wins.
+# A linked worktree builds into a Cargo target directory of its own (DR-0041),
+# and both the main checkout and linked worktrees share compiled dependencies
+# through sccache when it is installed (DR-0080). Overrides already in the
+# environment win (pass RUSTC_WRAPPER= to disable sccache).
 ifeq ($(origin CARGO_TARGET_DIR),undefined)
 WORKTREE_TARGET := $(shell bash scripts/worktree-target.sh --print)
 ifneq ($(WORKTREE_TARGET),)
 export CARGO_TARGET_DIR := $(WORKTREE_TARGET)
+endif
+endif
+ifeq ($(origin RUSTC_WRAPPER),undefined)
 SCCACHE := $(shell command -v sccache)
 ifneq ($(SCCACHE),)
-ifeq ($(origin RUSTC_WRAPPER),undefined)
 export RUSTC_WRAPPER := $(SCCACHE)
+ifeq ($(origin SCCACHE_DIR),undefined)
+SCCACHE_AUTO_DIR := $(shell bash scripts/worktree-target.sh --sccache-dir)
+ifneq ($(SCCACHE_AUTO_DIR),)
+export SCCACHE_DIR := $(SCCACHE_AUTO_DIR)
 endif
+endif
+ifeq ($(origin SCCACHE_CACHE_SIZE),undefined)
+export SCCACHE_CACHE_SIZE := 25G
 endif
 endif
 endif
 
 .PHONY: help image image-push up up-build down reset logs ps \
-	spec-check install-test test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
+	spec-check install-test script-test test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
 	web-browser-test web-storybook web-cache wire wire-check \
-	static-rust static-web static check-rust check-web check verify lsp-check \
+	static-rust static-web static check-rust check-web check check-affected check-cached check-cache-status verify lsp-check \
+	merge-land merge-status cache-prune cache-gc \
 	preview preview-down preview-session plugins plugins-publish
 
 help: ## Show this help
@@ -66,6 +77,11 @@ spec-check: ## Validate requirement ids, spec index coverage, and doc links
 install-test: ## Test the self-host installer against a fake Docker (INSTALL_SHELL=dash to pick the shell)
 	bash scripts/install.test.sh
 
+script-test: ## Test worktree target isolation, check cache, and merge queue scripts
+	bash scripts/worktree-target.test.sh
+	bash scripts/check-cache.test.sh
+	bash scripts/merge-queue.test.sh
+
 test: ## Run the Rust test suite (set PLANRS_TEST_DATABASE_URL for the PostgreSQL suites)
 	cargo test --workspace --all-targets --all-features
 
@@ -84,8 +100,8 @@ machete: ## Check for unused Rust dependencies
 	}
 	cargo machete
 
-web-install: ## Install the web dependencies
-	cd web && bun install --frozen-lockfile
+web-install: ## Install the web dependencies (skips when lockfile and patches match)
+	bash scripts/web-install.sh
 
 web-check: ## Type-check the web application
 	cd web && bun run check
@@ -115,11 +131,11 @@ web-storybook: ## Build the static Storybook site
 # that has run no web command yet installs the web dependencies first, as
 # the web scripts do for themselves.
 wire: ## Write the WebSocket wire codecs from src/controller/websocket.protocol
-	@test -d web/node_modules || (cd web && bun install --frozen-lockfile)
+	@bash scripts/web-install.sh
 	bun scripts/wire-codegen.mjs
 
 wire-check: ## Fail when the generated WebSocket wire codecs are out of date
-	@test -d web/node_modules || (cd web && bun install --frozen-lockfile)
+	@bash scripts/web-install.sh
 	bun scripts/wire-codegen.mjs --check
 
 static-rust: spec-check fmt-check clippy machete wire-check ## Static analysis for Rust-only changes (no tests)
@@ -132,7 +148,28 @@ check-rust: static-rust test ## Local merge gate for server-only Rust changes
 
 check-web: static-web web-test web-build ## Local merge gate for web-only changes
 
-check: static install-test test web-test ## Run the full CI check set
+check: static install-test script-test test web-test ## Run the full CI check set
+
+check-affected: ## Run only checks affected since main, using the content-addressed check cache
+	bash scripts/check-cache.sh run
+
+check-cached: ## Run all checks, skipping those already cached for the current inputs
+	bash scripts/check-cache.sh run --all
+
+check-cache-status: ## Show check cache hit/miss status for affected checks
+	bash scripts/check-cache.sh status
+
+merge-land: ## Land this linked worktree branch onto main via the FIFO merge queue
+	bash scripts/merge-queue.sh land
+
+merge-status: ## Show the FIFO merge queue and recent landings
+	bash scripts/merge-queue.sh status
+
+cache-prune: ## Remove dead worktree Cargo target dirs and stale WASM/check cache entries
+	bash scripts/worktree-target.sh --prune
+
+cache-gc: ## Prune dead worktree targets plus stale Cargo incremental/build artifacts (>7d)
+	bash scripts/worktree-target.sh --gc
 
 preview: ## Serve a signed-in demo preview of this checkout until stopped (a background task; then agent-env.sh wait)
 	@bash scripts/agent-env.sh up
