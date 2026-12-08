@@ -1,19 +1,13 @@
-import { loadedCopy } from '@/lib/api/pageDeclaration'
 import * as Y from 'yjs'
-import { writeCanvasOverlay } from '@/lib/collab/canvasObjects'
-import {
-  type NewPageBlock,
-  PAGE_STRUCTURE_ORIGIN,
-} from '@/lib/collab/pageBlocks'
 import { ApiError } from '@/lib/api/client'
-import { readPageState, withDocumentSocket } from '@/lib/api/documentSockets'
+import { withDocumentSocket } from '@/lib/api/documentSockets'
+import { readJson } from '@/lib/api/offline'
 import {
   removePageProperty,
   writePageProperty,
 } from '@/lib/api/pagePropertyWrites'
 import {
   errorText,
-  parseSnapshot,
   readBlock,
   readBlocksInside,
   readLabelRichText,
@@ -21,59 +15,7 @@ import {
 } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import {
-  CANVAS_DEFAULTS,
-  CANVAS_MAX_HEIGHT,
-  CANVAS_MIN_HEIGHT,
-  CANVAS_PROPERTIES,
-  type CanvasChange,
-  type CanvasLayerMove,
-  type CanvasObjectInit,
-  type CanvasObject,
-  type CanvasProperty,
-  type CanvasStyle,
-  anchorStoredValue,
-  canvasLink,
-  canvasLinkValue,
-  canvasOrders,
-  canvasStoredValue,
-  isCompatibleCanvasPropertyType,
-  linkedStoredValue,
-  ordersForMove,
-  objectRefStoredValue,
-  pointsStoredValue,
-  readCanvasStyle,
-  readCanvasValue,
-  reorderCanvasObjects,
-  resolveCanvasObject,
-} from '@/lib/models/canvas/canvas'
-import {
-  CANVAS_BLOCK_DEFAULT_SIZE,
-  CANVAS_BLOCK_MIN_SIZE,
-  CANVAS_BLOCK_PROPERTY,
-  type CanvasBlockValue,
-  canvasBlockStoredValue,
-  canvasChecklistCopy,
-  canvasTableCopy,
-  readCanvasBlock,
-} from '@/lib/models/canvas/canvasBlock'
-import { cacheJson, readJson } from '@/lib/api/offline'
-import {
-  type DocumentId,
-  newColumnId,
-  newDocumentId,
-  newRowId,
-  newSectionId,
-} from '@/lib/models/ids'
-import { partSource, propertyLabel } from '@/lib/models/page/properties'
-import type {
-  CanvasSectionConfig,
-  CoreBlock,
-  PageSectionEntry,
-} from '@/lib/models/types'
-import { sameValue } from '@/lib/utils/equality'
-import {
   accessState,
-  canReadReference,
   canWriteReference,
   requireLocalWrite,
   requirePageWrite,
@@ -82,12 +24,11 @@ import { workspace } from '@/lib/app/core/connection.svelte'
 import {
   documentSummary,
   documentsState,
-  isDocumentTrashed,
   PAGE_CONTENT_TYPE,
-  pageTitle,
   touchSelectedDocument,
 } from '@/lib/app/core/documents.svelte'
 import { noticesState } from '@/lib/app/core/notices.svelte'
+import { routingState } from '@/lib/app/core/routing.svelte'
 import {
   flushCollabUpdates,
   pageDocumentState,
@@ -98,14 +39,63 @@ import {
   findPageSection,
   pageSectionsState,
 } from '@/lib/app/page/pageSections.svelte'
-import { loadReferenceTarget } from '@/lib/app/page/references.svelte'
-import { routingState } from '@/lib/app/core/routing.svelte'
 import {
   beginDocumentWrite,
   showDocumentValues,
   tableDataState,
 } from '@/lib/app/page/tableData.svelte'
 import { viewSourceBlock } from '@/lib/app/page/viewSources.svelte'
+import { writeCanvasOverlay } from '@/lib/collab/canvasObjects'
+import {
+  type NewPageBlock,
+  PAGE_STRUCTURE_ORIGIN,
+} from '@/lib/collab/pageBlocks'
+import {
+  anchorStoredValue,
+  CANVAS_DEFAULTS,
+  CANVAS_PROPERTIES,
+  type CanvasChange,
+  type CanvasLayerMove,
+  type CanvasObject,
+  type CanvasObjectInit,
+  type CanvasStyle,
+  canvasLink,
+  canvasOrders,
+  canvasStoredValue,
+  linkedStoredValue,
+  objectRefStoredValue,
+  ordersForMove,
+  pointsStoredValue,
+  readCanvasStyle,
+  readCanvasValue,
+  reorderCanvasObjects,
+  resolveCanvasObject,
+} from '@/lib/models/canvas/canvas'
+import {
+  CANVAS_BLOCK_MIN_SIZE,
+  CANVAS_BLOCK_PROPERTY,
+  type CanvasBlockValue,
+  canvasBlockStoredValue,
+  canvasChecklistCopy,
+  canvasTableCopy,
+  readCanvasBlock,
+} from '@/lib/models/canvas/canvasBlock'
+import {
+  type DocumentId,
+  newColumnId,
+  newDocumentId,
+  newRowId,
+  newSectionId,
+} from '@/lib/models/ids'
+import { partSource } from '@/lib/models/page/properties'
+import type {
+  CanvasSectionConfig,
+  CoreBlock,
+  PageSectionEntry,
+} from '@/lib/models/types'
+import { sameValue } from '@/lib/utils/equality'
+import { type CanvasLinkEditor, canvasLinkState } from './canvasLinks.svelte'
+import { requestCanvasSelection } from './canvasViewport'
 
 /**
  * The canvas block (FR-CANVAS, DR-0029). The block lists its objects; each
@@ -114,28 +104,16 @@ import { viewSourceBlock } from '@/lib/app/page/viewSources.svelte'
  * property of another document, which the canvas then reads and writes.
  */
 
-export interface CanvasLinkEditor {
-  sectionId: string
-  /** The object whose property is linked; null while adding a new object. */
-  objectId: DocumentId | null
-  property: CanvasProperty
-  anchor: string
-  docId: DocumentId | null
-  path: string
-  fields: Array<{ path: string; label: string; type: string }>
-  loading: boolean
-  error: string
-  /** Where a new object is placed, in canvas coordinates. */
-  at: { x: number; y: number }
-  /** FR-CANVAS-166, FR-CANVAS-168: the looks a new object starts with. */
-  init: Partial<CanvasStyle>
-}
-
 /** The device preference that holds the style last chosen (FR-CANVAS-167). */
-const CANVAS_STYLE_KEY = 'canvasStyle'
+export const CANVAS_STYLE_KEY = 'canvasStyle'
 
 class CanvasState {
-  linkEditor = $state<CanvasLinkEditor | null>(null)
+  get linkEditor(): CanvasLinkEditor | null {
+    return canvasLinkState.editor
+  }
+  set linkEditor(value: CanvasLinkEditor | null) {
+    canvasLinkState.editor = value
+  }
   /**
    * FR-CANVAS-167: the style the next object gets, as last chosen on this
    * device in any canvas. Kept on the device only, never in a page.
@@ -155,37 +133,15 @@ class CanvasState {
     key: number
     reveal?: boolean
   } | null>(null)
-  // Plain getters track the underlying state inside each caller's reactive
-  // scope without creating class-level `$derived` nodes that can become inert.
   get linkDocOptions(): Array<{ id: DocumentId; title: string }> {
-    const editor = this.linkEditor
-    if (!editor) return []
-    const own = new Set(
-      (findPageSection(editor.sectionId)?.canvas?.objects ?? []).map(
-        (object) => object.$ref,
-      ),
-    )
-    return documentsState.sortedDocuments
-      .filter((document) => !own.has(document.id))
-      .filter((document) => canReadReference(document.id))
-      .map((document) => ({ id: document.id, title: pageTitle(document.id) }))
+    return canvasLinkState.docOptions
   }
   get linkFieldOptions(): Array<{ value: string; label: string; type: string }> {
-    return (this.linkEditor?.fields ?? []).map((field) => ({
-      value: field.path,
-      label: field.label,
-      type: field.type,
-    }))
+    return canvasLinkState.fieldOptions
   }
 }
 
 export const canvasState = new CanvasState()
-
-/** FR-CANVAS-167: remember a style chosen in the style panel on the device. */
-export function chooseCanvasStyle(style: CanvasStyle): void {
-  canvasState.nextStyle = style
-  cacheJson(CANVAS_STYLE_KEY, style)
-}
 
 function canvasConfig(sectionId: string): CanvasSectionConfig | null {
   const section = findPageSection(sectionId)
@@ -211,7 +167,7 @@ function listedOrders(sectionId: string): Map<DocumentId, number> {
  * object has an entry of its own in the page document, so what two people
  * change at once is merged instead of one replacing the other.
  */
-function saveCanvasList(
+export function saveCanvasList(
   sectionId: string,
   orders: Readonly<Record<string, number | null>>,
   height?: number,
@@ -337,7 +293,7 @@ const writing = new Map<DocumentId, Promise<void>>()
  * on: the history outlives a navigation, and a canvas step names documents,
  * not the page that was open.
  */
-function recordHistory(entry: {
+export function recordHistory(entry: {
   undo: () => Promise<void> | void
   redo: () => Promise<void> | void
 }): void {
@@ -347,7 +303,7 @@ function recordHistory(entry: {
   pushPageHistory({ undo: here(entry.undo), redo: here(entry.redo) })
 }
 
-async function writeProperties(
+export async function writeProperties(
   id: DocumentId,
   values: Record<string, unknown>,
 ): Promise<void> {
@@ -534,7 +490,9 @@ function objectProperties(
   return { title: '', source: sectionId, ...values }
 }
 
-function storedValues(values: CanvasObjectInit): Record<string, unknown> {
+export function storedValues(
+  values: CanvasObjectInit,
+): Record<string, unknown> {
   const complete = { ...CANVAS_DEFAULTS, ...values }
   return {
     ...Object.fromEntries(
@@ -721,8 +679,12 @@ async function detachObjects(
     const blocks = taken.get(entry.id)
     if (blocks) entry.blocks = blocks
   }
-  if (canvasState.linkEditor?.objectId && gone.has(canvasState.linkEditor.objectId))
-    canvasState.linkEditor = null
+  if (
+    canvasLinkState.editor?.objectId &&
+    gone.has(canvasLinkState.editor.objectId)
+  ) {
+    canvasLinkState.editor = null
+  }
   for (const part of parts) {
     const id = part.id
     try {
@@ -756,7 +718,7 @@ interface ObjectParts {
  * `values` holds stored property values, so a copy keeps its references.
  * `parts` are made in the same batch, and go with the objects.
  */
-async function createObjects(
+export async function createObjects(
   sectionId: string,
   list: ReadonlyArray<Record<string, unknown>>,
   chosenIds: readonly DocumentId[] = [],
@@ -1080,421 +1042,16 @@ export async function moveCanvasLayer(
   })
 }
 
-/** FR-CANVAS-003: remember the height a writer gave the canvas. */
-export async function setCanvasHeight(
-  sectionId: string,
-  height: number,
-): Promise<void> {
-  if (!requirePageWrite()) return
-  saveCanvasList(
-    sectionId,
-    {},
-    Math.round(
-      Math.min(CANVAS_MAX_HEIGHT, Math.max(CANVAS_MIN_HEIGHT, height)),
-    ),
-  )
-}
-
-// Linking a canvas property to a property of another document.
-
-async function loadLinkFields(docId: DocumentId | null): Promise<void> {
-  const editor = canvasState.linkEditor
-  if (!editor) return
-  if (!docId) {
-    editor.fields = []
-    editor.loading = false
-    return
-  }
-  if (!canReadReference(docId)) {
-    editor.fields = []
-    editor.loading = false
-    editor.error = 'You do not have access to that page.'
-    return
-  }
-  editor.loading = true
-  editor.error = ''
-  try {
-    const details = await loadReferenceTarget(docId)
-    if (canvasState.linkEditor !== editor) return
-    // FR-CANVAS-211: only properties whose type is compatible with the target
-    // canvas property are offered.
-    editor.fields = details.properties
-      .filter((field) => !field.path.includes('.'))
-      .filter((field) =>
-        isCompatibleCanvasPropertyType(editor.property, field.type),
-      )
-      .map((field) => ({
-        path: field.path,
-        label: field.label,
-        type: field.type,
-      }))
-    if (
-      editor.path !== '' &&
-      !editor.fields.some((field) => field.path === editor.path)
-    ) {
-      editor.fields.push({
-        path: editor.path,
-        label: propertyLabel(editor.path),
-        type: 'field',
-      })
-    }
-    if (editor.path === '' && editor.property === 'text') {
-      if (editor.fields.some((field) => field.path === 'title'))
-        editor.path = 'title'
-    }
-  } catch (error) {
-    if (canvasState.linkEditor === editor) editor.error = errorText(error)
-  } finally {
-    if (canvasState.linkEditor === editor) editor.loading = false
-  }
-}
-
-/**
- * FR-CANVAS-050: open the form that picks the document and property a
- * canvas property is read from. Without an object it adds a new one whose
- * text is read from the chosen document (FR-CANVAS-054).
- */
-export function openCanvasLinkEditor(
-  sectionId: string,
-  objectId: DocumentId | null,
-  property: CanvasProperty,
-  anchor: string,
-  at = { x: 0, y: 0 },
-  init: Partial<CanvasStyle> = {},
-): void {
-  if (!requirePageWrite()) return
-  const current = canvasState.linkEditor
-  if (
-    current &&
-    current.sectionId === sectionId &&
-    current.objectId === objectId &&
-    current.property === property
-  ) {
-    canvasState.linkEditor = null
-    return
-  }
-  const existing = objectId
-    ? canvasLink(tableDataState.tableDocValues[objectId]?.[property])
-    : null
-  canvasState.linkEditor = {
-    sectionId,
-    objectId,
-    property,
-    anchor,
-    docId: existing?.$ref ?? null,
-    path: existing?.property ?? '',
-    fields: [],
-    loading: existing !== null,
-    error: '',
-    at,
-    init,
-  }
-  void loadLinkFields(existing?.$ref ?? null)
-}
-
-export function closeCanvasLinkEditor(): void {
-  canvasState.linkEditor = null
-}
-
-export function chooseCanvasLinkDocument(id: DocumentId): void {
-  const editor = canvasState.linkEditor
-  if (!editor) return
-  editor.docId = id
-  editor.path = ''
-  editor.error = ''
-  void loadLinkFields(id)
-}
-
-export function chooseCanvasLinkProperty(path: string): void {
-  const editor = canvasState.linkEditor
-  if (!editor) return
-  editor.path = path
-  editor.error = ''
-}
-
-export function canvasLinkEditorLinked(): boolean {
-  const editor = canvasState.linkEditor
-  if (!editor?.objectId) return false
-  return (
-    canvasLink(
-      tableDataState.tableDocValues[editor.objectId]?.[editor.property],
-    ) !== null
-  )
-}
-
-/** FR-CANVAS-051, FR-CANVAS-054: store the chosen reference. */
-export async function saveCanvasLink(): Promise<DocumentId | null> {
-  const editor = canvasState.linkEditor
-  if (!editor) return null
-  if (!editor.docId) {
-    editor.error = 'Choose a page.'
-    return null
-  }
-  if (editor.path === '') {
-    editor.error = 'Choose a property.'
-    return null
-  }
-  const stored = canvasLinkValue({ $ref: editor.docId, property: editor.path })
-  if (!editor.objectId) {
-    // FR-CANVAS-185: a list or a dictionary is added as a block object that
-    // shows it as the type it is; anything else as a shape with its text.
-    const path = editor.path
-    const type = editor.fields.find((field) => field.path === path)?.type
-    const kind =
-      editor.property === 'text' && (type === 'list' || type === 'dict')
-        ? type
-        : null
-    const [id] = await createObjects(editor.sectionId, [
-      kind
-        ? {
-            ...storedValues({
-              ...editor.init,
-              shape: 'block',
-              ...canvasBlockAt(kind, editor.at),
-            }),
-            [CANVAS_BLOCK_PROPERTY]: canvasBlockStoredValue({ type: kind }),
-            text: stored,
-          }
-        : {
-            ...storedValues({ ...editor.init, x: editor.at.x, y: editor.at.y }),
-            [editor.property]: stored,
-          },
-    ])
-    if (!id) {
-      if (canvasState.linkEditor === editor)
-        editor.error = 'Could not add the object.'
-      return null
-    }
-    if (canvasState.linkEditor === editor) canvasState.linkEditor = null
-    // FR-CANVAS-218: select the newly added linked object on the canvas.
-    selectKey += 1
-    canvasState.selectRequest = {
-      sectionId: editor.sectionId,
-      ids: [id],
-      key: selectKey,
-    }
-    return id
-  }
-  const objectId = editor.objectId
-  const previous = tableDataState.tableDocValues[objectId]?.[editor.property]
-  if (!canWriteReference(objectId)) {
-    editor.error = 'You do not have write access to that object.'
-    return null
-  }
-  canvasState.linkEditor = null
-  if (sameValue(previous, stored)) return objectId
-  const property = editor.property
-  recordHistory({
-    undo: () => writeProperties(objectId, { [property]: previous }),
-    redo: () => writeProperties(objectId, { [property]: stored }),
-  })
-  await writeProperties(objectId, { [property]: stored })
-  return objectId
-}
-
-/**
- * FR-CANVAS-131: store a value edited on the canvas in the property the
- * object's text is read from, as the typed value the editor gave it. Nothing
- * is written for a document the viewer cannot write.
- */
-export async function setLinkedCanvasText(
-  objectId: DocumentId,
-  next: unknown,
-): Promise<void> {
-  if (!requirePageWrite()) return
-  const link = canvasLink(tableDataState.tableDocValues[objectId]?.text)
-  if (!link) return
-  await writeTextValue(link.$ref, link.property, next)
-}
-
-/**
- * Store `next` in one property of a document, as one step of the page's
- * history; nothing is written for a document the viewer cannot write, or
- * when the value is the same.
- */
-async function writeTextValue(
-  target: DocumentId,
-  path: string,
-  next: unknown,
-): Promise<void> {
-  if (!canWriteReference(target)) return
-  const previous = tableDataState.tableDocValues[target]?.[path]
-  if (sameValue(previous, next)) return
-  recordHistory({
-    undo: () => writeProperties(target, { [path]: previous }),
-    redo: () => writeProperties(target, { [path]: next }),
-  })
-  await writeProperties(target, { [path]: next })
-}
-
-/**
- * FR-CANVAS-053: stop reading a property from another document. The object
- * keeps the value it showed, now as its own.
- */
-export async function unlinkCanvasProperty(
-  sectionId: string,
-  objectId: DocumentId,
-  property: CanvasProperty,
-): Promise<void> {
-  if (!requirePageWrite() || !canWriteReference(objectId)) return
-  const previous = tableDataState.tableDocValues[objectId]?.[property]
-  if (!canvasLink(previous)) return
-  const section = findPageSection(sectionId)
-  const shown = section
-    ? canvasObjects(section).find((object) => object.id === objectId)
-    : undefined
-  const stored = canvasStoredValue(
-    property,
-    shown ? shown[property] : CANVAS_DEFAULTS[property],
-  )
-  if (canvasState.linkEditor?.objectId === objectId)
-    canvasState.linkEditor = null
-  recordHistory({
-    undo: () => writeProperties(objectId, { [property]: previous }),
-    redo: () => writeProperties(objectId, { [property]: stored }),
-  })
-  await writeProperties(objectId, { [property]: stored })
-}
-
-// What is known about the documents canvas properties are read from, for the
-// page that is open. `seen` is what the app knew when the answer was given:
-// a document found alive is asked about again only when that changes.
-type TrashVerdict =
-  | { state: 'checking' | 'failed' }
-  | { state: 'live'; seen: string }
-  | { state: 'deleted'; last: Record<string, unknown> }
-const trashVerdicts = new Map<DocumentId, TrashVerdict>()
-let trashVerdictsPage: DocumentId | null = null
-
-/**
- * FR-CANVAS-056: when the document a canvas property is read from has been
- * deleted, the object stops reading it and keeps the value it last had. A
- * document in the trash can still be read, so the value is taken from it,
- * and its values keep arriving: what gives it away is that the list of
- * documents, which holds no deleted ones, does not have it. Registered as an
- * effect of the open page.
- */
-export function unbindDeletedCanvasLinks(): void {
-  const pageId = routingState.selectedId
-  if (!accessState.pageCanWrite || !pageId) return
-  if (trashVerdictsPage !== pageId) {
-    trashVerdicts.clear()
-    trashVerdictsPage = pageId
-  }
-  const values = tableDataState.tableDocValues
-  const redacted = tableDataState.tableDocRedacted
-  void documentsState.documentDeletedAt
-  const live = documentsState.documentsById
-  const uses = new Map<
-    DocumentId,
-    Array<{ object: DocumentId; property: CanvasProperty; path: string }>
-  >()
-  for (const section of pageSectionsState.pageSections) {
-    if (section.type !== 'canvas') continue
-    for (const entry of section.canvas?.objects ?? []) {
-      const properties = values[entry.$ref]
-      if (!properties) continue
-      for (const property of CANVAS_PROPERTIES) {
-        const link = canvasLink(properties[property])
-        if (!link) continue
-        uses.set(link.$ref, [
-          ...(uses.get(link.$ref) ?? []),
-          { object: entry.$ref, property, path: link.property },
-        ])
-      }
-    }
-  }
-  for (const [target, links] of uses) {
-    const seen = `${live.has(target)}|${redacted[target] === true}|${isDocumentTrashed(target)}`
-    const verdict = trashVerdicts.get(target)
-    if (verdict?.state === 'deleted') {
-      // Every object that reads it, including one that loaded later.
-      for (const use of links) {
-        if (!canWriteReference(use.object)) continue
-        const value =
-          readCanvasValue(use.property, verdict.last[use.path]) ??
-          CANVAS_DEFAULTS[use.property]
-        void writeProperties(use.object, {
-          [use.property]: canvasStoredValue(use.property, value),
-        })
-      }
-      continue
-    }
-    if (verdict && !(verdict.state === 'live' && verdict.seen !== seen)) continue
-    // A listed, readable document that is not marked deleted is alive.
-    if (seen === 'true|false|false') {
-      trashVerdicts.set(target, { state: 'live', seen })
-      continue
-    }
-    trashVerdicts.set(target, { state: 'checking' })
-    void (async () => {
-      let next: TrashVerdict = { state: 'live', seen }
-      try {
-        const summary = await workspace.getDocument(target)
-        // Missing or not readable is not the same as deleted: leave it.
-        if (summary && summary.deleted_at != null) {
-          const document = loadedCopy(
-            await readPageState(target),
-            target,
-            summary.properties.content_type,
-          )
-          next = { state: 'deleted', last: parseSnapshot(document).properties }
-        }
-      } catch {
-        // Asked again the next time the page is opened.
-        next = { state: 'failed' }
-      }
-      if (routingState.selectedId !== pageId) return
-      trashVerdicts.set(target, next)
-      if (next.state === 'deleted') unbindDeletedCanvasLinks()
-    })()
-  }
-}
-
-/** Drop what the app keeps open for a canvas that left the page. */
-export function forgetCanvasState(sectionId: string): void {
-  if (canvasState.linkEditor?.sectionId === sectionId)
-    canvasState.linkEditor = null
-}
-
 // ---------------------------------------------------------------------------
 // Block objects (FR-CANVAS-173–FR-CANVAS-190, DR-0057). The per-kind modules
 // import these.
 // ---------------------------------------------------------------------------
 
-let selectKey = 0
-
-/**
- * FR-CANVAS-194: the canvas selects these objects once they are drawn,
- * centres its view on them, and takes the focus.
- */
-export function revealCanvasObjects(sectionId: string, ids: DocumentId[]): void {
-  selectKey += 1
-  canvasState.selectRequest = { sectionId, ids, key: selectKey, reveal: true }
-}
-
-/**
- * FR-CANVAS-185: where a block object added from a page goes. `at` is the
- * top left corner the link form was given for an object of the default
- * size, centred in the view; the block object keeps that centre.
- */
-function canvasBlockAt(
-  kind: 'list' | 'dict',
-  at: { x: number; y: number },
-): { x: number; y: number; width: number; height: number } {
-  const size = CANVAS_BLOCK_DEFAULT_SIZE[kind]
-  return {
-    x: Math.round(at.x + CANVAS_DEFAULTS.width / 2 - size.width / 2),
-    y: Math.round(at.y + CANVAS_DEFAULTS.height / 2 - size.height / 2),
-    ...size,
-  }
-}
-
 /**
  * FR-CANVAS-188: whether one of the open page's canvases lists `objectId`.
  * An object of another page's canvas, drawn through a view, is not.
  */
-function listedOnOpenPage(objectId: DocumentId): boolean {
+export function listedOnOpenPage(objectId: DocumentId): boolean {
   return pageSectionsState.pageSections.some(
     (section) =>
       section.type === 'canvas' &&
@@ -1545,8 +1102,7 @@ export async function createCanvasBlockObject(
   )
   if (!id) return null
   // FR-CANVAS-173: the canvas selects what was just made.
-  selectKey += 1
-  canvasState.selectRequest = { sectionId, ids: [id], key: selectKey }
+  requestCanvasSelection(sectionId, [id])
   return id
 }
 
@@ -1602,26 +1158,6 @@ export async function renameCanvasObject(
   return storeProperties(objectId, { title })
 }
 
-/**
- * Stores a typed value as an object's text: in the object's own `text`
- * property, or through its link in the referenced property (FR-CANVAS-052),
- * as one step of the page's history (FR-CANVAS-184, FR-CANVAS-185). Nothing
- * is stored for an object the open page's canvases do not list, or in a
- * document the viewer cannot write: the object, or the one it links to
- * (FR-CANVAS-188).
- */
-export async function setCanvasTextValue(
-  objectId: DocumentId,
-  value: unknown,
-): Promise<void> {
-  if (!requirePageWrite() || !listedOnOpenPage(objectId)) return
-  const own = tableDataState.tableDocValues[objectId]?.text
-  const link = canvasLink(own)
-  // `writeTextValue` refuses a document the viewer cannot write.
-  if (link) await writeTextValue(link.$ref, link.property, value)
-  else await writeTextValue(objectId, 'text', value)
-}
-
 /** The block objects listed by the open page's canvases, with their values. */
 export function canvasBlockObjects(): Array<{
   sectionId: string
@@ -1645,3 +1181,26 @@ export function canvasBlockObjects(): Array<{
   }
   return found
 }
+
+// Facade re-exports so callers importing `@/lib/app/canvas/canvas.svelte`
+// preserve 100% compatibility.
+export {
+  canvasLinkEditorLinked,
+  chooseCanvasLinkDocument,
+  chooseCanvasLinkProperty,
+  closeCanvasLinkEditor,
+  openCanvasLinkEditor,
+  saveCanvasLink,
+  setCanvasTextValue,
+  setLinkedCanvasText,
+  unbindDeletedCanvasLinks,
+  unlinkCanvasProperty,
+  type CanvasLinkEditor,
+} from './canvasLinks.svelte'
+
+export {
+  chooseCanvasStyle,
+  forgetCanvasState,
+  revealCanvasObjects,
+  setCanvasHeight,
+} from './canvasViewport'

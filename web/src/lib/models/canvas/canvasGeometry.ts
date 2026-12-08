@@ -1,0 +1,929 @@
+import {
+  CANVAS_ANCHORS,
+  CANVAS_MAX_SCALE,
+  CANVAS_MIN_SCALE,
+  CANVAS_MIN_SIZE,
+  type CanvasAnchor,
+  type CanvasHandle,
+  type CanvasObject,
+  type CanvasShape,
+  type CanvasValues,
+  type Point,
+  type Rect,
+  roundCanvas,
+  type Viewport,
+} from './canvasTypes'
+
+/**
+ * Canvas viewport math, hit testing, anchors, allocation-free arrow routing
+ * (DR-0034, NFR-CANVAS-004), shape geometry, and resize/scale helpers.
+ */
+
+const CANVAS_MIN_ZOOM = 0.1
+const CANVAS_MAX_ZOOM = 4
+
+function clampZoom(zoom: number): number {
+  return Math.min(CANVAS_MAX_ZOOM, Math.max(CANVAS_MIN_ZOOM, zoom))
+}
+
+export function toCanvasPoint(viewport: Viewport, screen: Point): Point {
+  return {
+    x: (screen.x - viewport.x) / viewport.zoom,
+    y: (screen.y - viewport.y) / viewport.zoom,
+  }
+}
+
+/** Change the zoom while the canvas point under `screen` stays under it. */
+export function zoomAt(
+  viewport: Viewport,
+  screen: Point,
+  zoom: number,
+): Viewport {
+  const next = clampZoom(zoom)
+  const anchor = toCanvasPoint(viewport, screen)
+  return {
+    zoom: next,
+    x: screen.x - anchor.x * next,
+    y: screen.y - anchor.y * next,
+  }
+}
+
+/**
+ * FR-CANVAS-074: the viewport that keeps the point at the centre of a view
+ * at its centre when the view changes size from `from` to `to`.
+ */
+export function recenter(
+  viewport: Viewport,
+  from: { width: number; height: number },
+  to: { width: number; height: number },
+): Viewport {
+  return {
+    ...viewport,
+    x: viewport.x + (to.width - from.width) / 2,
+    y: viewport.y + (to.height - from.height) / 2,
+  }
+}
+
+/**
+ * FR-CANVAS-064: what a viewer is looking at: the canvas point at the centre
+ * of a view of a size, and the zoom.
+ */
+export function viewOf(
+  viewport: Viewport,
+  size: { width: number; height: number },
+): { x: number; y: number; zoom: number } {
+  const center = toCanvasPoint(viewport, {
+    x: size.width / 2,
+    y: size.height / 2,
+  })
+  return {
+    x: roundCanvas(center.x),
+    y: roundCanvas(center.y),
+    zoom: Math.round(viewport.zoom * 1000) / 1000,
+  }
+}
+
+/**
+ * FR-CANVAS-065: the viewport of a view of a size that looks at what another
+ * viewer looks at: their centre point at its centre, at their zoom.
+ */
+export function followViewport(
+  view: { x: number; y: number; zoom: number },
+  size: { width: number; height: number },
+): Viewport {
+  const zoom = clampZoom(view.zoom)
+  return {
+    zoom,
+    x: size.width / 2 - view.x * zoom,
+    y: size.height / 2 - view.y * zoom,
+  }
+}
+
+/**
+ * FR-CANVAS-194: the viewport of a view of a size that shows `bounds` at its
+ * centre, zooming out (never in) until they fit inside `margin` pixels of
+ * each edge, within the zoom limits.
+ */
+export function revealViewport(
+  viewport: Viewport,
+  bounds: Rect,
+  size: { width: number; height: number },
+  margin = 32,
+  /** The height at the top of the view that controls cover (the toolbar). */
+  top = 0,
+): Viewport {
+  const height = Math.max(1, size.height - top)
+  const fit = Math.min(
+    Math.max(1, size.width - margin * 2) / Math.max(1, bounds.width),
+    Math.max(1, height - margin * 2) / Math.max(1, bounds.height),
+  )
+  const zoom = clampZoom(Math.min(viewport.zoom, fit))
+  return {
+    zoom,
+    x: size.width / 2 - (bounds.x + bounds.width / 2) * zoom,
+    y: top + height / 2 - (bounds.y + bounds.height / 2) * zoom,
+  }
+}
+
+/** The next zoom level a zoom button moves to, in steps of ten percent. */
+export function stepZoom(zoom: number, direction: 1 | -1): number {
+  const steps = Math.round(zoom * 10)
+  return clampZoom((steps + direction) / 10)
+}
+
+export function rectFromPoints(a: Point, b: Point): Rect {
+  return {
+    x: Math.min(a.x, b.x),
+    y: Math.min(a.y, b.y),
+    width: Math.abs(a.x - b.x),
+    height: Math.abs(a.y - b.y),
+  }
+}
+
+export function rectContains(outer: Rect, inner: Rect): boolean {
+  return (
+    inner.x >= outer.x &&
+    inner.y >= outer.y &&
+    inner.x + inner.width <= outer.x + outer.width &&
+    inner.y + inner.height <= outer.y + outer.height
+  )
+}
+
+export function boundsOf(rects: readonly Rect[]): Rect | null {
+  if (rects.length === 0) return null
+  let left = Number.POSITIVE_INFINITY
+  let top = Number.POSITIVE_INFINITY
+  let right = Number.NEGATIVE_INFINITY
+  let bottom = Number.NEGATIVE_INFINITY
+  for (const rect of rects) {
+    left = Math.min(left, rect.x)
+    top = Math.min(top, rect.y)
+    right = Math.max(right, rect.x + rect.width)
+    bottom = Math.max(bottom, rect.y + rect.height)
+  }
+  return { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+function shapeContains(
+  object: Rect & { shape: CanvasShape },
+  point: Point,
+): boolean {
+  const halfWidth = object.width / 2
+  const halfHeight = object.height / 2
+  const dx = point.x - (object.x + halfWidth)
+  const dy = point.y - (object.y + halfHeight)
+  if (Math.abs(dx) > halfWidth || Math.abs(dy) > halfHeight) return false
+  if (object.shape === 'ellipse') {
+    return (
+      (dx * dx) / (halfWidth * halfWidth) +
+        (dy * dy) / (halfHeight * halfHeight) <=
+      1
+    )
+  }
+  if (object.shape === 'diamond') {
+    return Math.abs(dx) / halfWidth + Math.abs(dy) / halfHeight <= 1
+  }
+  return true
+}
+
+type Outline = Rect & { shape: CanvasShape }
+
+/**
+ * The topmost object under a point; objects are listed bottom to top. An
+ * arrow is under the point when its path passes within `reach` of it.
+ */
+export function canvasObjectAt<T extends Outline & { id: string }>(
+  objects: readonly T[],
+  point: Point,
+  paths: ReadonlyMap<string, readonly Point[]> = new Map(),
+  reach = 6,
+): T | null {
+  for (let index = objects.length - 1; index >= 0; index -= 1) {
+    const object = objects[index]
+    if (!object) continue
+    if (object.shape === 'arrow') {
+      const path = paths.get(object.id)
+      if (path && distanceToPath(path, point) <= reach) return object
+      continue
+    }
+    if (shapeContains(object, point)) return object
+  }
+  return null
+}
+
+function centerOf(rect: Rect): Point {
+  return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+}
+
+/** FR-CANVAS-099: how near, in screen pixels, a dragged end catches a point. */
+export const CANVAS_ANCHOR_REACH = 16
+
+/** The side of a shape a line leaves or reaches it through. */
+type Side = 'n' | 'e' | 's' | 'w'
+
+const SIDE_STEP: Record<Side, Point> = {
+  n: { x: 0, y: -1 },
+  e: { x: 1, y: 0 },
+  s: { x: 0, y: 1 },
+  w: { x: -1, y: 0 },
+}
+
+const OPPOSITE: Record<Side, Side> = { n: 's', e: 'w', s: 'n', w: 'e' }
+
+/** A corner point may be left along either of the sides it joins. */
+const ANCHOR_SIDES: Record<CanvasAnchor, readonly Side[]> = {
+  n: ['n'],
+  ne: ['n', 'e'],
+  e: ['e'],
+  se: ['s', 'e'],
+  s: ['s'],
+  sw: ['s', 'w'],
+  w: ['w'],
+  nw: ['n', 'w'],
+}
+
+/** Which way an anchor faces: -1, 0, or 1 along each axis. */
+export function anchorFacing(anchor: CanvasAnchor): Point {
+  return {
+    x: anchor.endsWith('e') ? 1 : anchor.endsWith('w') ? -1 : 0,
+    y: anchor.startsWith('s') ? 1 : anchor.startsWith('n') ? -1 : 0,
+  }
+}
+
+/**
+ * FR-CANVAS-097: where a connection point lies on a shape's outline. The
+ * points between the four sides are the corners of a rectangle, the middles
+ * of a diamond's sides, and the points of an ellipse halfway round.
+ */
+export function anchorPoint(object: Outline, anchor: CanvasAnchor): Point {
+  const facing = anchorFacing(anchor)
+  let { x, y } = facing
+  if (x !== 0 && y !== 0) {
+    if (object.shape === 'ellipse') {
+      x *= Math.SQRT1_2
+      y *= Math.SQRT1_2
+    } else if (object.shape === 'diamond') {
+      x /= 2
+      y /= 2
+    }
+  }
+  return {
+    x: object.x + (object.width * (1 + x)) / 2,
+    y: object.y + (object.height * (1 + y)) / 2,
+  }
+}
+
+/**
+ * FR-CANVAS-099: the connection point nearest to a point, within `reach`,
+ * of the shapes that are not arrows; the topmost shape wins a tie.
+ */
+export function nearestAnchor<T extends Outline & { id: string }>(
+  objects: readonly T[],
+  point: Point,
+  reach: number,
+): { object: T; anchor: CanvasAnchor } | null {
+  let found: { object: T; anchor: CanvasAnchor } | null = null
+  let nearest = reach
+  for (let index = objects.length - 1; index >= 0; index -= 1) {
+    const object = objects[index]
+    if (!object || object.shape === 'arrow') continue
+    for (const anchor of CANVAS_ANCHORS) {
+      const at = anchorPoint(object, anchor)
+      const distance = Math.hypot(at.x - point.x, at.y - point.y)
+      if (distance < nearest || (found === null && distance <= reach)) {
+        found = { object, anchor }
+        nearest = distance
+      }
+    }
+  }
+  return found
+}
+
+/** One end of an arrow: an object and its point, or a free point. */
+export type ArrowEnd = { object: Outline; anchor: CanvasAnchor | null } | Point
+
+/** A place a route may start or finish, and the side it must pass. */
+interface Port {
+  point: Point
+  side: Side | null
+  owner: Outline | null
+}
+
+function moved(point: Point, side: Side, distance: number): Point {
+  const step = SIDE_STEP[side]
+  return { x: point.x + step.x * distance, y: point.y + step.y * distance }
+}
+
+/**
+ * The ends touch the outline at their point. An end without a point may use
+ * the middle of any side.
+ */
+function portsOf(end: ArrowEnd): Port[] {
+  if (!('object' in end)) return [{ point: end, side: null, owner: null }]
+  const anchors = end.anchor ? [end.anchor] : (['n', 'e', 's', 'w'] as const)
+  return anchors.flatMap((anchor) =>
+    ANCHOR_SIDES[anchor].map((side) => ({
+      point: anchorPoint(end.object, anchor),
+      side,
+      owner: end.object,
+    })),
+  )
+}
+
+// How far a line runs straight out of a side before it may turn, how far a
+// route keeps from the arrow's objects, what a turn costs in length, and what
+// a route that breaks FR-CANVAS-098 costs.
+const ROUTE_STUB = 20
+const ROUTE_CLEAR = 12
+const ROUTE_TURN = 24
+const ROUTE_HUG = 200
+const ROUTE_FAULT = 100_000
+
+function sideOf(a: Point, b: Point): Side | null {
+  if (a.x === b.x && a.y === b.y) return null
+  if (Math.abs(b.x - a.x) >= Math.abs(b.y - a.y)) return b.x > a.x ? 'e' : 'w'
+  return b.y > a.y ? 's' : 'n'
+}
+
+/** Drops repeated points and the middle of three in line one way. */
+function simplified(route: readonly Point[]): Point[] {
+  const kept: Point[] = []
+  for (const point of route) {
+    const last = kept[kept.length - 1]
+    if (last && last.x === point.x && last.y === point.y) continue
+    const before = kept[kept.length - 2]
+    if (before && last && sideOf(before, last) === sideOf(last, point)) {
+      kept[kept.length - 1] = point
+      continue
+    }
+    kept.push(point)
+  }
+  return kept
+}
+
+/**
+ * Whether a horizontal or vertical stretch passes through a shape grown by
+ * `margin` on every side. Touching the outline does not count.
+ */
+function crosses(a: Point, b: Point, object: Outline, margin: number): boolean {
+  const halfWidth = object.width / 2 + margin
+  const halfHeight = object.height / 2 + margin
+  if (halfWidth <= 0 || halfHeight <= 0) return false
+  const center = centerOf(object)
+  const horizontal = a.y === b.y
+  const across = horizontal
+    ? Math.abs(a.y - center.y) / halfHeight
+    : Math.abs(a.x - center.x) / halfWidth
+  if (across >= 1) return false
+  let reach = horizontal ? halfWidth : halfHeight
+  if (object.shape === 'ellipse') reach *= Math.sqrt(1 - across * across)
+  else if (object.shape === 'diamond') reach *= 1 - across
+  const middle = horizontal ? center.x : center.y
+  const from = horizontal ? Math.min(a.x, b.x) : Math.min(a.y, b.y)
+  const to = horizontal ? Math.max(a.x, b.x) : Math.max(a.y, b.y)
+  const slack = 0.5
+  return to > middle - reach + slack && from < middle + reach - slack
+}
+
+/** Every route of the shapes DR-0034 allows between two ports. */
+function candidateRoutes(a: Port, b: Port, around: Rect | null): Point[][] {
+  const aOut = a.side ? moved(a.point, a.side, ROUTE_STUB) : a.point
+  const bOut = b.side ? moved(b.point, b.side, ROUTE_STUB) : b.point
+  const xs = new Set([(a.point.x + b.point.x) / 2, (aOut.x + bOut.x) / 2])
+  const ys = new Set([(a.point.y + b.point.y) / 2, (aOut.y + bOut.y) / 2])
+  if (around) {
+    xs.add(around.x - ROUTE_STUB)
+    xs.add(around.x + around.width + ROUTE_STUB)
+    ys.add(around.y - ROUTE_STUB)
+    ys.add(around.y + around.height + ROUTE_STUB)
+  }
+  const routes: Point[][] = []
+  for (const [from, to] of [
+    [a.point, b.point],
+    [aOut, bOut],
+  ] as const) {
+    const inner: Point[][] = [
+      [from, { x: to.x, y: from.y }, to],
+      [from, { x: from.x, y: to.y }, to],
+    ]
+    for (const x of xs) inner.push([from, { x, y: from.y }, { x, y: to.y }, to])
+    for (const y of ys) inner.push([from, { x: from.x, y }, { x: to.x, y }, to])
+    for (const route of inner) {
+      routes.push(simplified([a.point, ...route, b.point]))
+    }
+  }
+  return routes
+}
+
+/** FR-CANVAS-098: what a route costs; lower is better. */
+function routeCost(
+  route: readonly Point[],
+  a: Port,
+  b: Port,
+  obstacles: readonly Outline[],
+  incoming: Side | null,
+): number {
+  const count = route.length - 1
+  // A route with nothing to draw loses to any route that can be seen.
+  if (count < 1) return ROUTE_FAULT * 10
+  let cost = ROUTE_TURN * (count - 1)
+  let previous: Side | null = incoming
+  for (let index = 0; index < count; index += 1) {
+    const from = route[index] as Point
+    const to = route[index + 1] as Point
+    const side = sideOf(from, to) as Side
+    cost += Math.abs(to.x - from.x) + Math.abs(to.y - from.y)
+    if (index === 0 && a.side && side !== a.side) cost += ROUTE_FAULT
+    if (index === count - 1 && b.side && side !== OPPOSITE[b.side]) {
+      cost += ROUTE_FAULT
+    }
+    if (previous && side === OPPOSITE[previous]) cost += ROUTE_FAULT
+    previous = side
+    for (const object of obstacles) {
+      // A stretch that leaves or reaches an object starts on its outline.
+      if (index === 0 && object === a.owner) continue
+      if (index === count - 1 && object === b.owner) continue
+      if (crosses(from, to, object, 0)) cost += ROUTE_FAULT
+      else if (crosses(from, to, object, ROUTE_CLEAR)) cost += ROUTE_HUG
+    }
+  }
+  return cost
+}
+
+function bestRoute(
+  froms: readonly Port[],
+  tos: readonly Port[],
+  obstacles: readonly Outline[],
+  incoming: Side | null,
+): Point[] {
+  const around = boundsOf(obstacles)
+  let best: Point[] | null = null
+  let lowest = Number.POSITIVE_INFINITY
+  for (const a of froms) {
+    for (const b of tos) {
+      for (const route of candidateRoutes(a, b, around)) {
+        const cost = routeCost(route, a, b, obstacles, incoming)
+        if (cost < lowest) {
+          best = route
+          lowest = cost
+        }
+      }
+    }
+  }
+  const from = froms[0]?.point ?? { x: 0, y: 0 }
+  return best ?? [from, tos[0]?.point ?? from]
+}
+
+/**
+ * The line of an arrow, and for each of its stretches the index of the dot
+ * it runs to (the number of dots for the stretches after the last one), so a
+ * dot pulled out of a stretch is put in the right place.
+ */
+export interface ArrowRoute {
+  path: Point[]
+  legs: number[]
+}
+
+/**
+ * FR-CANVAS-097, FR-CANVAS-098: the route of an arrow from one end, through
+ * its dots, to the other, as horizontal and vertical stretches.
+ */
+export function routeArrow(
+  start: ArrowEnd,
+  dots: readonly Point[],
+  end: ArrowEnd,
+): ArrowRoute {
+  const obstacles = [start, end].flatMap((entry) =>
+    'object' in entry ? [entry.object] : [],
+  )
+  const stops = [
+    ...dots.map((dot) => [{ point: dot, side: null, owner: null }]),
+    portsOf(end),
+  ]
+  const path: Point[] = []
+  const legs: number[] = []
+  let froms = portsOf(start)
+  let incoming: Side | null = null
+  stops.forEach((tos, leg) => {
+    const route = bestRoute(froms, tos, obstacles, incoming)
+    if (path.length === 0 && route[0]) path.push(route[0])
+    for (let index = 1; index < route.length; index += 1) {
+      path.push(route[index] as Point)
+      legs.push(leg)
+    }
+    const last = route[route.length - 1] as Point
+    incoming = sideOf(route[route.length - 2] ?? last, last) ?? incoming
+    froms = [{ point: last, side: null, owner: null }]
+  })
+  return { path, legs }
+}
+
+/**
+ * FR-CANVAS-090: the route an arrow draws between its two objects. Null
+ * while either object is not on the canvas.
+ */
+export function arrowRoute(
+  arrow: {
+    start: string | null
+    end: string | null
+    points: readonly Point[]
+    start_anchor?: CanvasAnchor | null
+    end_anchor?: CanvasAnchor | null
+  },
+  objects: ReadonlyMap<string, Outline>,
+): ArrowRoute | null {
+  const start = arrow.start ? objects.get(arrow.start) : undefined
+  const end = arrow.end ? objects.get(arrow.end) : undefined
+  if (!start || !end || start.shape === 'arrow' || end.shape === 'arrow') {
+    return null
+  }
+  return routeArrow(
+    { object: start, anchor: arrow.start_anchor ?? null },
+    arrow.points,
+    { object: end, anchor: arrow.end_anchor ?? null },
+  )
+}
+
+/** FR-CANVAS-090: the line an arrow draws, as a list of points. */
+export function arrowPath(
+  arrow: Parameters<typeof arrowRoute>[0],
+  objects: ReadonlyMap<string, Outline>,
+): Point[] | null {
+  return arrowRoute(arrow, objects)?.path ?? null
+}
+
+// FR-CANVAS-090, FR-CANVAS-098, NFR-CANVAS-004: structural arrow route cache
+// so drags reroute only affected arrows without serializing dependencies.
+interface CachedEndDeps {
+  shape: CanvasShape
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+interface ArrowRouteDeps {
+  start: CachedEndDeps | null
+  end: CachedEndDeps | null
+  startAnchor: CanvasAnchor | null
+  endAnchor: CanvasAnchor | null
+  points: readonly Point[]
+}
+
+export type ArrowRouteCache = Map<
+  string,
+  { deps: ArrowRouteDeps; route: ArrowRoute | null }
+>
+
+function sameEndDeps(
+  prev: CachedEndDeps | null,
+  next: Outline | undefined,
+): boolean {
+  if (!prev) return !next
+  if (!next) return false
+  return (
+    prev.shape === next.shape &&
+    prev.x === next.x &&
+    prev.y === next.y &&
+    prev.width === next.width &&
+    prev.height === next.height
+  )
+}
+
+function sameRoutePoints(
+  prev: readonly Point[],
+  next: readonly Point[],
+): boolean {
+  if (prev === next) return true
+  if (prev.length !== next.length) return false
+  for (let index = 0; index < prev.length; index += 1) {
+    if (
+      prev[index]?.x !== next[index]?.x ||
+      prev[index]?.y !== next[index]?.y
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function sameArrowRouteDeps(
+  prev: ArrowRouteDeps,
+  start: Outline | undefined,
+  end: Outline | undefined,
+  object: Pick<CanvasObject, 'start_anchor' | 'end_anchor' | 'points'>,
+): boolean {
+  return (
+    prev.startAnchor === object.start_anchor &&
+    prev.endAnchor === object.end_anchor &&
+    sameEndDeps(prev.start, start) &&
+    sameEndDeps(prev.end, end) &&
+    sameRoutePoints(prev.points, object.points)
+  )
+}
+
+function snapshotEndDeps(end: Outline | undefined): CachedEndDeps | null {
+  return end
+    ? {
+        shape: end.shape,
+        x: end.x,
+        y: end.y,
+        width: end.width,
+        height: end.height,
+      }
+    : null
+}
+
+/**
+ * NFR-CANVAS-004: resolves all arrow routes on a canvas while reusing cached
+ * routes whenever an arrow's endpoint geometry, anchors, and waypoints match
+ * structurally (zero JSON serialization).
+ */
+export function resolveCachedArrowRoutes(
+  cache: ArrowRouteCache,
+  objects: readonly Pick<
+    CanvasObject,
+    'id' | 'shape' | 'start' | 'end' | 'start_anchor' | 'end_anchor' | 'points'
+  >[],
+  outlines: ReadonlyMap<string, Outline>,
+): Map<string, ArrowRoute> {
+  const lines = new Map<string, ArrowRoute>()
+  const seen = new Set<string>()
+  for (const object of objects) {
+    if (object.shape !== 'arrow') continue
+    seen.add(object.id)
+    const start = object.start ? outlines.get(object.start) : undefined
+    const end = object.end ? outlines.get(object.end) : undefined
+    let cached = cache.get(object.id)
+    if (!cached || !sameArrowRouteDeps(cached.deps, start, end, object)) {
+      cached = {
+        deps: {
+          start: snapshotEndDeps(start),
+          end: snapshotEndDeps(end),
+          startAnchor: object.start_anchor,
+          endAnchor: object.end_anchor,
+          points: object.points.map((point) => ({ x: point.x, y: point.y })),
+        },
+        route: arrowRoute(object, outlines),
+      }
+      cache.set(object.id, cached)
+    }
+    if (cached.route) lines.set(object.id, cached.route)
+  }
+  for (const id of cache.keys()) {
+    if (!seen.has(id)) cache.delete(id)
+  }
+  return lines
+}
+
+function distanceToSegment(a: Point, b: Point, point: Point): number {
+  const dx = b.x - a.x
+  const dy = b.y - a.y
+  const lengthSquared = dx * dx + dy * dy
+  const along =
+    lengthSquared === 0
+      ? 0
+      : Math.min(
+          1,
+          Math.max(
+            0,
+            ((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSquared,
+          ),
+        )
+  return Math.hypot(point.x - (a.x + dx * along), point.y - (a.y + dy * along))
+}
+
+export function distanceToPath(path: readonly Point[], point: Point): number {
+  let nearest = Number.POSITIVE_INFINITY
+  for (let index = 0; index + 1 < path.length; index += 1) {
+    nearest = Math.min(
+      nearest,
+      distanceToSegment(path[index] as Point, path[index + 1] as Point, point),
+    )
+  }
+  return nearest
+}
+
+/** One straight piece of a path, as a line to place and turn. */
+export interface PathSegment extends Point {
+  length: number
+  /** Degrees, clockwise from pointing right. */
+  angle: number
+}
+
+export function pathSegments(path: readonly Point[]): PathSegment[] {
+  const segments: PathSegment[] = []
+  for (let index = 0; index + 1 < path.length; index += 1) {
+    const a = path[index] as Point
+    const b = path[index + 1] as Point
+    segments.push({
+      x: a.x,
+      y: a.y,
+      length: Math.hypot(b.x - a.x, b.y - a.y),
+      angle: (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI,
+    })
+  }
+  return segments
+}
+
+/** The two strokes of the head at the end of a path. */
+export function arrowHead(
+  path: readonly Point[],
+  strokeWidth: number,
+): PathSegment[] {
+  const tip = path[path.length - 1]
+  const before = path[path.length - 2]
+  if (!tip || !before) return []
+  const back = (Math.atan2(before.y - tip.y, before.x - tip.x) * 180) / Math.PI
+  const length = 8 + strokeWidth * 2
+  return [-26, 26].map((spread) => ({
+    x: tip.x,
+    y: tip.y,
+    length,
+    angle: back + spread,
+  }))
+}
+
+export function pathBounds(path: readonly Point[]): Rect | null {
+  return boundsOf(path.map((point) => ({ ...point, width: 0, height: 0 })))
+}
+
+/** The corners of a diamond of a size, clockwise from the top. */
+export function diamondCorners(rect: Rect, inset = 0): Point[] {
+  const a = rect.width / 2
+  const b = rect.height / 2
+  const side = Math.hypot(a, b)
+  const x = a > 0 && b > 0 ? Math.min(a, (inset * side) / b) : 0
+  const y = a > 0 && b > 0 ? Math.min(b, (inset * side) / a) : 0
+  return [
+    { x: rect.x + a, y: rect.y + y },
+    { x: rect.x + rect.width - x, y: rect.y + b },
+    { x: rect.x + a, y: rect.y + rect.height - y },
+    { x: rect.x + x, y: rect.y + b },
+  ]
+}
+
+/**
+ * The CSS clip paths that draw a diamond of a size with an even stroke: the
+ * band between the outline and the same outline moved in by the stroke
+ * width, and what is left inside it. `fill` is null when the stroke leaves
+ * nothing inside.
+ */
+export function diamondClipPaths(
+  width: number,
+  height: number,
+  strokeWidth: number,
+): { stroke: string; fill: string | null } {
+  const a = width / 2
+  const b = height / 2
+  const point = (x: number, y: number) =>
+    `${roundCanvas(x)}px ${roundCanvas(y)}px`
+  const outline = (inset: { x: number; y: number }) => [
+    point(a, inset.y),
+    point(width - inset.x, b),
+    point(a, height - inset.y),
+    point(inset.x, b),
+  ]
+  const outer = outline({ x: 0, y: 0 })
+  const side = Math.hypot(a, b)
+  // Moving an edge in by the stroke width moves each corner along its axis.
+  const inset =
+    a > 0 && b > 0
+      ? { x: (strokeWidth * side) / b, y: (strokeWidth * side) / a }
+      : { x: a, y: b }
+  if (strokeWidth <= 0) {
+    return { stroke: 'polygon(0 0)', fill: `polygon(${outer.join(', ')})` }
+  }
+  if (inset.x >= a || inset.y >= b) {
+    return { stroke: `polygon(${outer.join(', ')})`, fill: null }
+  }
+  const inner = outline(inset)
+  return {
+    stroke: `polygon(evenodd, ${[...outer, outer[0], ...inner, inner[0]].join(', ')})`,
+    fill: `polygon(${inner.join(', ')})`,
+  }
+}
+
+/**
+ * Drag a resize handle of `rect` by a distance. The opposite edge stays
+ * where it is and the rectangle never gets smaller than the minimum size.
+ * With `keepAspect` a corner handle keeps the rectangle's proportions.
+ */
+export function resizeRect(
+  rect: Rect,
+  handle: CanvasHandle,
+  dx: number,
+  dy: number,
+  keepAspect = false,
+): Rect {
+  let left = rect.x
+  let top = rect.y
+  let right = rect.x + rect.width
+  let bottom = rect.y + rect.height
+  if (handle.includes('w')) left = Math.min(left + dx, right - CANVAS_MIN_SIZE)
+  if (handle.includes('e')) right = Math.max(right + dx, left + CANVAS_MIN_SIZE)
+  if (handle.includes('n')) top = Math.min(top + dy, bottom - CANVAS_MIN_SIZE)
+  if (handle.includes('s')) bottom = Math.max(bottom + dy, top + CANVAS_MIN_SIZE)
+  if (keepAspect && handle.length === 2 && rect.width > 0 && rect.height > 0) {
+    const scale = Math.max(
+      (right - left) / rect.width,
+      (bottom - top) / rect.height,
+    )
+    const width = rect.width * scale
+    const height = rect.height * scale
+    if (handle.includes('w')) left = right - width
+    else right = left + width
+    if (handle.includes('n')) top = bottom - height
+    else bottom = top + height
+  }
+  return { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+/**
+ * FR-CANVAS-177: `rect` made at least `min` in size. The edges the handle
+ * moves give way; the opposite edges stay where they are.
+ */
+export function atLeastSize(
+  rect: Rect,
+  min: { width: number; height: number },
+  handle: CanvasHandle,
+): Rect {
+  const next = { ...rect }
+  if (next.width < min.width) {
+    if (handle.includes('w')) next.x = rect.x + rect.width - min.width
+    next.width = min.width
+  }
+  if (next.height < min.height) {
+    if (handle.includes('n')) next.y = rect.y + rect.height - min.height
+    next.height = min.height
+  }
+  return next
+}
+
+/**
+ * FR-CANVAS-200: drag a corner handle of a box holding block objects at
+ * `scales` by a distance. The box keeps its proportions and the opposite
+ * corner stays where it is; `factor` is what the box and every scale are
+ * multiplied by, and stops where a scale would leave 25%–400%.
+ */
+export function scaleBlockRect(
+  rect: Rect,
+  handle: CanvasHandle,
+  dx: number,
+  dy: number,
+  scales: readonly number[],
+): { box: Rect; factor: number } {
+  const dragged = resizeRect(rect, handle, dx, dy, true)
+  let factor = rect.width > 0 ? dragged.width / rect.width : 1
+  if (scales.length > 0) {
+    factor = Math.min(
+      CANVAS_MAX_SCALE / Math.max(...scales),
+      Math.max(CANVAS_MIN_SCALE / Math.min(...scales), factor),
+    )
+  }
+  const width = rect.width * factor
+  const height = rect.height * factor
+  return {
+    box: {
+      x: handle.includes('w') ? rect.x + rect.width - width : rect.x,
+      y: handle.includes('n') ? rect.y + rect.height - height : rect.y,
+      width,
+      height,
+    },
+    factor,
+  }
+}
+
+/** Where `rect` lands when the box `from` around it is stretched to `to`. */
+export function scaleRectInto(rect: Rect, from: Rect, to: Rect): Rect {
+  const scaleX = from.width > 0 ? to.width / from.width : 1
+  const scaleY = from.height > 0 ? to.height / from.height : 1
+  return {
+    x: to.x + (rect.x - from.x) * scaleX,
+    y: to.y + (rect.y - from.y) * scaleY,
+    width: Math.max(CANVAS_MIN_SIZE, rect.width * scaleX),
+    height: Math.max(CANVAS_MIN_SIZE, rect.height * scaleY),
+  }
+}
+
+/**
+ * FR-CANVAS-161, FR-CANVAS-162: a box of a new size that keeps the point
+ * its text is aligned to where it was: the left, centre, or right of the box
+ * across, and its top, middle, or bottom down. A box of no size is that
+ * point itself.
+ */
+export function fitTextBox(
+  box: Rect,
+  size: { width: number; height: number },
+  align: CanvasValues['text_align'],
+  valign: CanvasValues['text_valign'],
+): Rect {
+  const across = { left: 0, center: 0.5, right: 1 }[align]
+  const down = { top: 0, middle: 0.5, bottom: 1 }[valign]
+  return {
+    x: box.x + (box.width - size.width) * across,
+    y: box.y + (box.height - size.height) * down,
+    width: size.width,
+    height: size.height,
+  }
+}
