@@ -295,7 +295,7 @@
 
 .flow-editor-root button.small,
 .flow-inspector button.secondary,
-.flow-inspector button:has(svg) {
+.flow-inspector button:not(.flow-wire-target-btn):has(svg) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -355,7 +355,7 @@
   padding-inline: 6px;
 }
 
-.flow-save-btn {
+.flow-topbar button.flow-save-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -365,13 +365,14 @@
     color 140ms ease;
 }
 
-.flow-save-btn.saved {
-  background: var(--good);
-  border-color: var(--good);
+.flow-topbar button.flow-save-btn.saved,
+.flow-topbar button.flow-save-btn.saved:hover {
+  background: light-dark(#15803d, #1f8a52);
+  border-color: light-dark(#15803d, #29a366);
   color: #fff;
 }
 
-.flow-save-btn.save-error {
+.flow-topbar button.flow-save-btn.save-error {
   border-color: var(--bad);
 }
 
@@ -1260,9 +1261,72 @@
 }
 
 .flow-node-title {
+  display: inline-flex;
+  align-items: center;
+  min-inline-size: 0;
+  max-inline-size: 100%;
   font-size: var(--text-md);
   font-weight: 600;
   color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flow-ref-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.flow-ref-plain {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.flow-ref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  min-inline-size: 0;
+  max-inline-size: 72%;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 550;
+  line-height: 1.35;
+}
+
+.flow-ref-chip[data-ref-kind="property"] {
+  gap: 1px;
+}
+
+.flow-ref-chip:only-child {
+  flex: 0 1 auto;
+  max-inline-size: 100%;
+}
+
+.flow-ref-icon {
+  flex: none;
+  opacity: 0.9;
+}
+
+.flow-ref-hash {
+  flex: none;
+  opacity: 0.62;
+}
+
+.flow-ref-name {
+  min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1346,7 +1410,7 @@
 .flow-port-name-input {
   flex: 1 1 0;
   min-width: 0;
-  max-width: 132px;
+  max-width: 108px;
   height: 20px;
   padding: 0 5px;
   border: 1px solid transparent;
@@ -2060,9 +2124,10 @@
 .flow-wire-target-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 6px;
   flex: 1 1 auto;
-  min-width: 0;
+  min-inline-size: 0;
   padding: 2px 0;
   border: 0;
   background: transparent;
@@ -2071,7 +2136,39 @@
   font-size: var(--text-xs);
   font-weight: 600;
   text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
   cursor: pointer;
+}
+
+.flow-ref-summary {
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  overflow: hidden;
+}
+
+.flow-advanced {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.flow-advanced > summary {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.flow-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
 }
 
 .flow-wire-target-btn:focus-visible {
@@ -2124,6 +2221,9 @@
 }
 
 .flow-inspector-header h2 {
+  display: inline-flex;
+  align-items: center;
+  min-inline-size: 0;
   margin: 0;
   font-size: var(--text-base);
   font-weight: 650;
@@ -2208,6 +2308,17 @@
   font: inherit;
   font-size: var(--text-md);
   box-sizing: border-box;
+}
+
+.flow-field .select-control,
+.flow-inspector .select-control {
+  width: 100%;
+  flex: 1 1 auto;
+}
+
+.flow-field .select-control select,
+.flow-inspector .select-control select {
+  padding-inline-end: 34px;
 }
 
 .flow-field input:focus-visible,

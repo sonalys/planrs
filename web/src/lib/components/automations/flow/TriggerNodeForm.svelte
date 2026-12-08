@@ -17,6 +17,7 @@
   import ScheduleField from '@/lib/components/automations/ScheduleField.svelte'
   import ValueTreePicker from '@/lib/components/automations/ValueTreePicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import Select from '@/lib/forms/Select.svelte'
   import {
     type DslType,
     handleType,
@@ -32,6 +33,7 @@
     triggerEventsForParts,
     valuePartsOf,
   } from '@/lib/models/flowGraph'
+  import FlowRefText from './FlowRefText.svelte'
   import type { FlowExpressionContext } from './SlotValueField.svelte'
 
   interface Props {
@@ -142,13 +144,13 @@
 </script>
 
 <div class="flow-inspector-section">
-  <div class="flow-inspector-section-head">
-    <span class="flow-inspector-label">
-      {totalBranchEvents > 1 || branchAtLimit
-        ? `Trigger (${totalBranchEvents}/${MAX_EVENTS})`
-        : 'Trigger'}
-    </span>
-  </div>
+  {#if totalBranchEvents > 1 || branchAtLimit}
+    <div class="flow-inspector-section-head">
+      <span class="flow-inspector-label">
+        Trigger ({totalBranchEvents}/{MAX_EVENTS})
+      </span>
+    </div>
+  {/if}
 
   {#if hasPluginCall}
     <p class="muted small" style="margin: 0;">
@@ -178,154 +180,145 @@
       >
         <Icon name="clock" size={12} /> {activeEvent ? 'Schedule' : 'Add schedule'}
       </button>
+      {#if activeEvent}
+        <button
+          type="button"
+          class="flow-node-action-btn danger"
+          style="margin-inline-start: auto;"
+          aria-label="Remove trigger"
+          title="Clear trigger"
+          onclick={clearEvent}
+        >
+          <Icon name="close" size={13} />
+        </button>
+      {/if}
     </div>
   {/if}
 
   {#if !activeEvent}
     <p class="muted small" style="margin: 0;">
-      Pick one trigger for this block — watch a value, table, or column change, or run on a
-      schedule. Add another Trigger block to combine multiple triggers.
+      Watch a value change or run on a schedule.
     </p>
   {:else}
     {@const event = activeEvent}
-    <div class="flow-clause-card">
-      <div class="flow-clause-head">
-        <strong>
-          {event.kind === 'schedule'
-            ? 'Schedule'
-            : event.kind === 'expr'
-              ? 'Custom trigger'
-              : 'Watch value'}
-        </strong>
-        {#if !disabled}
+    {#if event.kind === 'value_change'}
+      {@const info = eventDetails(event)}
+      {@const validKinds = triggerEventsForParts(info.parts)}
+      {@const columns = info.tableBlock
+        ? values.columns.filter((c) => c.table === info.tableBlock)
+        : []}
+      <div class="flow-field">
+        <span class="flow-field-label">Value</span>
+        <div class="flow-wired-pill-row">
           <button
             type="button"
-            class="flow-node-action-btn danger"
-            aria-label="Remove trigger"
-            onclick={clearEvent}
-          >
-            <Icon name="close" size={13} />
-          </button>
-        {/if}
-      </div>
-
-      {#if event.kind === 'value_change'}
-        {@const info = eventDetails(event)}
-        {@const validKinds = triggerEventsForParts(info.parts)}
-        {@const columns = info.tableBlock
-          ? values.columns.filter((c) => c.table === info.tableBlock)
-          : []}
-        <div class="flow-field">
-          <span class="flow-field-label">Value</span>
-          <button
-            type="button"
-            class="secondary small"
+            class="flow-wire-target-btn"
             {disabled}
             onclick={() => {
               void picker?.show()
             }}
           >
-            #{info.label}
+            <FlowRefText text={`#${info.label}`} />
           </button>
         </div>
+      </div>
 
-        {#if info.isTable && columns.length > 0}
-          <div class="flow-field">
-            <label for={`${uid}-trig-col-0`}>Column (optional)</label>
-            <select
-              id={`${uid}-trig-col-0`}
-              {disabled}
-              value={event.column ?? ''}
-              onchange={(e) => {
-                const col = e.currentTarget.value
-                patchEvent({
-                  ...event,
-                  column: col || undefined,
-                  event: col ? 'changed' : event.event,
-                })
-              }}
-            >
-              <option value="">Whole table (rows added, removed, or changed)</option>
-              {#each columns as col (col.attrs.id)}
-                <option value={col.attrs.id}>Column: #{col.name}</option>
-              {/each}
-            </select>
-          </div>
-        {:else if info.isChecklist}
-          <div class="flow-field">
-            <label for={`${uid}-trig-field-0`}>Checklist part</label>
-            <select
-              id={`${uid}-trig-field-0`}
-              {disabled}
-              value={event.field ?? ''}
-              onchange={(e) => {
-                const field = e.currentTarget.value
-                patchEvent({
-                  ...event,
-                  field: field || undefined,
-                  event: field ? 'changed' : event.event,
-                })
-              }}
-            >
-              <option value="">Whole checklist</option>
-              <option value="checked">Entry checked state</option>
-              <option value="label">Entry label text</option>
-            </select>
-          </div>
-        {/if}
-
+      {#if info.isTable && columns.length > 0}
         <div class="flow-field">
-          <label for={`${uid}-trig-ev-0`}>When</label>
-          <select
-            id={`${uid}-trig-ev-0`}
+          <label for={`${uid}-trig-col-0`}>Column (optional)</label>
+          <Select
+            id={`${uid}-trig-col-0`}
+            ariaLabel="Column (optional)"
             {disabled}
-            value={validKinds.includes(event.event) ? event.event : 'changed'}
-            onchange={(e) =>
+            value={event.column ?? ''}
+            options={[
+              { value: '', label: 'Whole table (rows added, removed, or changed)' },
+              ...columns.map((col) => ({ value: col.attrs.id, label: `Column: #${col.name}` })),
+            ]}
+            onchange={(col) => {
               patchEvent({
                 ...event,
-                event: e.currentTarget.value as 'changed' | 'added' | 'removed',
-              })}
-          >
-            {#each validKinds as kind (kind)}
-              <option value={kind}>
-                {kind === 'changed'
-                  ? 'Changes'
-                  : kind === 'added'
-                    ? 'Item / row added'
-                    : 'Item / row removed'}
-              </option>
-            {/each}
-          </select>
-        </div>
-      {:else if event.kind === 'schedule'}
-        <!-- FR-AUTO-033: fieldset disables every ScheduleField input, select, and weekday button in read-only mode. -->
-        <fieldset class="flow-fieldset" {disabled}>
-          <legend class="visually-hidden">Schedule</legend>
-          <ScheduleField
-            schedule={event.schedule}
-            index={0}
-            {preview}
-            onchange={(schedule) => patchEvent({ kind: 'schedule', schedule })}
+                column: col || undefined,
+                event: col ? 'changed' : event.event,
+              })
+            }}
           />
-        </fieldset>
-      {:else}
-        <ExpressionDocumentField
-          value={event.xml}
-          env={headerContext.env}
-          expected={null}
-          labels={headerContext.labels}
-          rule={headerContext.rule}
-          {values}
-          {names}
-          users={pagePropertiesState.propertyUserOptions}
-          currentUser={authState.currentUserSummary}
-          {disabled}
-          ariaLabel="Trigger expression"
-          placeholder="#Status.changed"
-          onchange={(xml) => patchEvent({ kind: 'expr', xml })}
-        />
+        </div>
+      {:else if info.isChecklist}
+        <div class="flow-field">
+          <label for={`${uid}-trig-field-0`}>Checklist part</label>
+          <Select
+            id={`${uid}-trig-field-0`}
+            ariaLabel="Checklist part"
+            {disabled}
+            value={event.field ?? ''}
+            options={[
+              { value: '', label: 'Whole checklist' },
+              { value: 'checked', label: 'Entry checked state' },
+              { value: 'label', label: 'Entry label text' },
+            ]}
+            onchange={(field) => {
+              patchEvent({
+                ...event,
+                field: field || undefined,
+                event: field ? 'changed' : event.event,
+              })
+            }}
+          />
+        </div>
       {/if}
-    </div>
+
+      <div class="flow-field">
+        <label for={`${uid}-trig-ev-0`}>When</label>
+        <Select
+          id={`${uid}-trig-ev-0`}
+          ariaLabel="When"
+          {disabled}
+          value={validKinds.includes(event.event) ? event.event : 'changed'}
+          options={validKinds.map((kind) => ({
+            value: kind,
+            label:
+              kind === 'changed'
+                ? 'Changes'
+                : kind === 'added'
+                  ? 'Item / row added'
+                  : 'Item / row removed',
+          }))}
+          onchange={(v) =>
+            patchEvent({
+              ...event,
+              event: v as 'changed' | 'added' | 'removed',
+            })}
+        />
+      </div>
+    {:else if event.kind === 'schedule'}
+      <!-- FR-AUTO-033: fieldset disables every ScheduleField input, select, and weekday button in read-only mode. -->
+      <fieldset class="flow-fieldset" {disabled}>
+        <legend class="visually-hidden">Schedule</legend>
+        <ScheduleField
+          schedule={event.schedule}
+          index={0}
+          {preview}
+          onchange={(schedule) => patchEvent({ kind: 'schedule', schedule })}
+        />
+      </fieldset>
+    {:else}
+      <ExpressionDocumentField
+        value={event.xml}
+        env={headerContext.env}
+        expected={null}
+        labels={headerContext.labels}
+        rule={headerContext.rule}
+        {values}
+        {names}
+        users={pagePropertiesState.propertyUserOptions}
+        currentUser={authState.currentUserSummary}
+        {disabled}
+        ariaLabel="Trigger expression"
+        placeholder="#Status.changed"
+        onchange={(xml) => patchEvent({ kind: 'expr', xml })}
+      />
+    {/if}
   {/if}
 
   {#if !disabled}

@@ -13,6 +13,7 @@
   import { LOOP_HEADER_HEIGHT, LOOP_PORT_Y } from '@/lib/models/flowLayout'
   import FlowIcon from './FlowIcon.svelte'
   import type { FlowPortVisualState, FlowRemoteSelector } from './FlowNodeCard.svelte'
+  import FlowRefText from './FlowRefText.svelte'
 
   interface Props {
     id: string
@@ -314,7 +315,9 @@
         <FlowIcon name="loop" size={12} />
         <span>For Each</span>
       </span>
-      <span class="flow-node-title" title={summary || title}>{summary || title}</span>
+      <span class="flow-node-title" title={summary || title}>
+        <FlowRefText text={summary || title} />
+      </span>
       <span class="flow-type-badge">as {itemName || 'item'}</span>
       {#if readOnlyItems}
         <span class="flow-status-badge warning" title="Removed items cannot be modified">

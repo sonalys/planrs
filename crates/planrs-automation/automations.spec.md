@@ -1985,6 +1985,16 @@ then they stand as written.
   readable shape-2/flow automation in the automations list, and continue
   opening existing legacy shape-1 (WHEN-IF-THEN) automations cleanly in the
   legacy editor.
+- **FR-AUTO-250** When rendering visual flow cards, inspector panels, and the
+  Save control, the system shall display `#` value references as inline
+  reference chips (using checklist/table icons instead of verbose kind prefixes)
+  with compact type labels (`checklist`, `object`, `[]object`) so card headers
+  and port rows avoid clipping while preserving full type schemas and text in
+  accessible names and tooltips; keep inspector panels concise by using the
+  shared select control with its chevron indicator (including single pickers
+  for 6+ mode choices) and omitting redundant canvas-wiring lists and filler
+  prose; and upon a successful Save, change the Save button to a green `Saved` confirmation state for 2 seconds (surviving post-save CRDT
+  snapshot refreshes without resetting prematurely) before reverting to idle.
 
 ### Plugins (DR-0073, proof of concept)
 
@@ -2796,6 +2806,12 @@ by their installation's alias.
   `web/src/lib/app/automations.svelte.test.ts` (new automations always create
   a `rules` draft for the visual flow editor regardless of build mode, while
   existing legacy shape-1 automations open in `draft`).
+- `FR-AUTO-250` — `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
+  (Save button turns green with `Saved`, survives snapshot refresh without
+  premature reset, and reverts to idle after 2 seconds; inline `.flow-ref-chip`
+  reference rendering for `#` tokens and compact `checklist` badges on cards;
+  simplified inspector panels omit `Outgoing Wires` clutter and use the shared
+  `Select` control with `.select-chevron`).
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration

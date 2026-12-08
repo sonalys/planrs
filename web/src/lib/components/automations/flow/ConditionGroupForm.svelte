@@ -11,6 +11,7 @@
   import ExpressionDocumentField from '@/lib/components/automations/ExpressionDocumentField.svelte'
   import { type ExpressionValues, valueNames } from '@/lib/components/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import Select from '@/lib/forms/Select.svelte'
   import { type DslType, typeLabel } from '@/lib/models/automations'
   import { compileSlotToXml } from '@/lib/models/flowCompile'
   import {
@@ -211,12 +212,19 @@
               : ''}
           <div class="flow-field">
             <label for={`${uid}-row-field-${row.id}`}>Row field</label>
-            <select
+            <Select
               id={`${uid}-row-field-${row.id}`}
+              ariaLabel="Row field"
               {disabled}
               value={selectedRowFieldKey}
-              onchange={(e) => {
-                const v = e.currentTarget.value
+              options={[
+                { value: '', label: 'Choose a field' },
+                ...rowFields.map((f) => ({
+                  value: f.kind === 'column' ? `col:${f.id}` : `fld:${f.id}`,
+                  label: `${exprContext.item || 'row'}.${f.kind === 'column' ? `#${f.name}` : f.name} (${typeLabel(f.type)})`,
+                })),
+              ]}
+              onchange={(v) => {
                 const hit = rowFields.find((f) =>
                   v.startsWith('col:')
                     ? f.kind === 'column' && f.id === v.slice(4)
@@ -241,14 +249,7 @@
                   : (nextOps[0]?.id ?? 'eq')
                 patchRow(index, { ...row, left, operator: nextOp })
               }}
-            >
-              <option value="">Choose a field…</option>
-              {#each rowFields as f (f.id)}
-                <option value={f.kind === 'column' ? `col:${f.id}` : `fld:${f.id}`}>
-                  {exprContext.item || 'row'}.{f.kind === 'column' ? `#${f.name}` : f.name} ({typeLabel(f.type)})
-                </option>
-              {/each}
-            </select>
+            />
           </div>
         {:else}
           <SlotValueField
@@ -274,17 +275,14 @@
 
         <div class="flow-field">
           <label for={`${uid}-cond-op-${row.id}`}>Operator</label>
-          <select
+          <Select
             id={`${uid}-cond-op-${row.id}`}
+            ariaLabel="Operator"
             {disabled}
             value={effectiveOp}
-            onchange={(e) =>
-              patchRow(index, { ...row, operator: e.currentTarget.value as ConditionOperator })}
-          >
-            {#each ops as op (op.id)}
-              <option value={op.id}>{op.label}</option>
-            {/each}
-          </select>
+            options={ops.map((op) => ({ value: op.id, label: op.label }))}
+            onchange={(v) => patchRow(index, { ...row, operator: v as ConditionOperator })}
+          />
         </div>
 
         {#if spec.takesRight}

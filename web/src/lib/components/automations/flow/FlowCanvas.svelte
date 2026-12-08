@@ -52,6 +52,7 @@
     type ConditionOperator,
     canAddNodeKind,
     canConnectPorts,
+    compactTypeLabel,
     compareNodeIds,
     type DataPill,
     type DroppableStep,
@@ -2680,9 +2681,14 @@
   function cardSummary(node: FlowNode): string {
     if (node.kind === 'trigger') {
       if (node.events.length === 0) return 'Pick a trigger to start'
-      return nodeTitle(node) === 'Trigger' ? nodeSummary(node, values, graph) : nodeTitle(node)
+      const raw =
+        nodeTitle(node) === 'Trigger' ? nodeSummary(node, values, graph) : nodeTitle(node)
+      return raw.replace(/^When\s+/, '')
     }
-    return nodeSummary(node, values, graph)
+    const raw = nodeSummary(node, values, graph)
+    if (node.kind === 'set') return raw.replace(/^Set\s+/, '')
+    if (node.kind === 'append') return raw.replace(/^Add\s+to\s+/, '')
+    return raw
   }
 
   function cardOutputTypeLabel(node: FlowNode): string | null {
@@ -2694,6 +2700,17 @@
       }
       return null
     }
+    if (node.kind === 'value_source') {
+      return compactTypeLabel(resolveValueSourceType(node, graph, values, catalog))
+    }
+    if (node.kind === 'transform') {
+      return compactTypeLabel(resolveTransformOutputType(node, graph, values, catalog))
+    }
+    return null
+  }
+
+  function cardOutputTypeTitle(node: FlowNode): string | null {
+    if (node.kind === 'trigger') return cardOutputTypeLabel(node)
     if (node.kind === 'value_source') {
       return typeLabel(resolveValueSourceType(node, graph, values, catalog))
     }
@@ -2875,6 +2892,7 @@
                   title={nodeTitle(valNode)}
                   summary={cardSummary(valNode)}
                   outputTypeLabel={cardOutputTypeLabel(valNode)}
+                  outputTypeTitle={cardOutputTypeTitle(valNode)}
                   valueTypeName={cardValueTypeName(valNode)}
                   x={valRect.x}
                   y={valRect.y}
@@ -2962,6 +2980,7 @@
               title={nodeTitle(node)}
               summary={cardSummary(node)}
               outputTypeLabel={cardOutputTypeLabel(node)}
+              outputTypeTitle={cardOutputTypeTitle(node)}
               valueTypeName={cardValueTypeName(node)}
               x={rect.x}
               y={rect.y}

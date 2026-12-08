@@ -13,8 +13,8 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
-  import { type DslType, typeLabel } from '@/lib/models/automations'
-  import type { NodePort } from '@/lib/models/flowGraph'
+  import { typeLabel } from '@/lib/models/automations'
+  import { compactTypeLabel, type NodePort } from '@/lib/models/flowGraph'
   import {
     GATE_HEADER_HEIGHT,
     NODE_HEADER_HEIGHT,
@@ -23,6 +23,7 @@
     PORT_ROW_HEIGHT,
   } from '@/lib/models/flowLayout'
   import FlowIcon, { type FlowIconName } from './FlowIcon.svelte'
+  import FlowRefText from './FlowRefText.svelte'
 
   export interface FlowRemoteSelector {
     clientId: number
@@ -53,6 +54,7 @@
     title: string
     summary: string
     outputTypeLabel?: string | null
+    outputTypeTitle?: string | null
     valueTypeName?: string | null
     x: number
     y: number
@@ -93,6 +95,7 @@
     title,
     summary,
     outputTypeLabel = null,
+    outputTypeTitle = null,
     valueTypeName = null,
     x,
     y,
@@ -143,13 +146,6 @@
 
   function portStateKey(port: NodePort): string {
     return `${port.side}:${port.id}`
-  }
-
-  /** Compact inline type chip for port rows so long record schemas never crowd labels (full type stays in title/aria-label). */
-  function compactPortTypeLabel(t: DslType): string {
-    if (t.type === 'record') return 'object'
-    if (t.type === 'list' && t.item?.type === 'record') return '[]object'
-    return typeLabel(t)
   }
 
   function portAriaLabel(port: NodePort): string {
@@ -384,7 +380,7 @@
         <span class="flow-node-kind-row">
           <span class="flow-node-kind">{kindLabel}</span>
           {#if outputTypeLabel}
-            <span class="flow-type-badge" title={`Type: ${outputTypeLabel}`}>
+            <span class="flow-type-badge" title={`Type: ${outputTypeTitle || outputTypeLabel}`}>
               {outputTypeLabel}
             </span>
           {/if}
@@ -395,7 +391,9 @@
             </span>
           {/if}
         </span>
-        <span class="flow-node-title" title={summary || title}>{summary || title}</span>
+        <span class="flow-node-title" title={summary || title}>
+          <FlowRefText text={summary || title} />
+        </span>
       </span>
     </div>
   {:else if variant === 'gate'}
@@ -459,8 +457,8 @@
             <span
               class="flow-type-badge"
               title={category === 'trigger'
-                ? `Schedule: ${outputTypeLabel}`
-                : `Output type: ${outputTypeLabel}`}
+                ? `Schedule: ${outputTypeTitle || outputTypeLabel}`
+                : `Output type: ${outputTypeTitle || outputTypeLabel}`}
             >
               {outputTypeLabel}
             </span>
@@ -483,7 +481,7 @@
           {/if}
         </span>
         <span class="flow-node-title" title={summary || title}>
-          {summary || title}
+          <FlowRefText text={summary || title} />
         </span>
       </span>
     </div>
@@ -516,8 +514,8 @@
                   oninput={(event) =>
                     onrenameport(id, leftPort.id, event.currentTarget.value)}
                 />
-                {#if leftPort.kind === 'data' && leftPort.valueType && leftPort.valueType.type !== 'any'}
-                  <span class="flow-port-type" title={typeLabel(leftPort.valueType)}>{compactPortTypeLabel(leftPort.valueType)}</span>
+                {#if !rightPort && leftPort.kind === 'data' && leftPort.valueType && leftPort.valueType.type !== 'any'}
+                  <span class="flow-port-type" title={typeLabel(leftPort.valueType)}>{compactTypeLabel(leftPort.valueType)}</span>
                 {/if}
               </span>
             {:else}
@@ -528,7 +526,7 @@
               >
                 <span>{leftPort.label}</span>
                 {#if leftPort.kind === 'data' && leftPort.valueType && leftPort.valueType.type !== 'any'}
-                  <span class="flow-port-type" title={typeLabel(leftPort.valueType)}>{compactPortTypeLabel(leftPort.valueType)}</span>
+                  <span class="flow-port-type" title={typeLabel(leftPort.valueType)}>{compactTypeLabel(leftPort.valueType)}</span>
                 {/if}
               </span>
             {/if}
@@ -538,7 +536,7 @@
           {#if rightPort}
             <span class="flow-port-label flow-port-label-out" data-port-kind={rightPort.kind}>
               {#if rightPort.kind === 'data' && rightPort.valueType && rightPort.valueType.type !== 'any'}
-                <span class="flow-port-type" title={typeLabel(rightPort.valueType)}>{compactPortTypeLabel(rightPort.valueType)}</span>
+                <span class="flow-port-type" title={typeLabel(rightPort.valueType)}>{compactTypeLabel(rightPort.valueType)}</span>
               {/if}
               <span>{rightPort.label}</span>
             </span>

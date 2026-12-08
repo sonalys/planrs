@@ -16,12 +16,14 @@
   import ExpressionDocumentField from '@/lib/components/automations/ExpressionDocumentField.svelte'
   import { type ExpressionValues, valueNames } from '@/lib/components/automations/expressionValues'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import Select from '@/lib/forms/Select.svelte'
   import { type DslType, typeLabel } from '@/lib/models/automations'
   import { compileSlotToXml } from '@/lib/models/flowCompile'
   import {
     type ConditionNode,
     type ConditionOperator,
     type ConditionRow,
+    compactTypeLabel,
     createEmptyConditionGroup,
     createEmptyConditionRow,
     type DataPill,
@@ -45,6 +47,7 @@
     valueSourceDisplayLabel,
   } from '@/lib/models/flowGraph'
   import ConditionGroupForm from './ConditionGroupForm.svelte'
+  import FlowRefText from './FlowRefText.svelte'
   import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
 
   interface Props {
@@ -187,35 +190,32 @@
 </script>
 
 <div class="flow-inspector-section">
-  <div class="flow-inspector-section-head">
-    <span class="flow-inspector-label">Condition</span>
-    {#if !disabled}
-      <div class="flow-mode-tabs" role="group" aria-label="Condition mode">
-        <button
-          type="button"
-          class="flow-mode-tab"
-          aria-pressed={row.kind === 'compare' ? 'true' : 'false'}
-          onclick={() => {
-            if (row.kind === 'expr') onchange(createEmptyConditionRow(0))
-          }}
-        >
-          Builder
-        </button>
-        <button
-          type="button"
-          class="flow-mode-tab"
-          aria-pressed={row.kind === 'expr' ? 'true' : 'false'}
-          onclick={() => {
-            if (row.kind === 'compare') {
-              onchange({ kind: 'expr', id: row.id, xml: seedConditionRowXml(row) })
-            }
-          }}
-        >
-          Expression
-        </button>
-      </div>
-    {/if}
-  </div>
+  {#if !disabled}
+    <div class="flow-mode-tabs" role="group" aria-label="Condition mode">
+      <button
+        type="button"
+        class="flow-mode-tab"
+        aria-pressed={row.kind === 'compare' ? 'true' : 'false'}
+        onclick={() => {
+          if (row.kind === 'expr') onchange(createEmptyConditionRow(0))
+        }}
+      >
+        Builder
+      </button>
+      <button
+        type="button"
+        class="flow-mode-tab"
+        aria-pressed={row.kind === 'expr' ? 'true' : 'false'}
+        onclick={() => {
+          if (row.kind === 'compare') {
+            onchange({ kind: 'expr', id: row.id, xml: seedConditionRowXml(row) })
+          }
+        }}
+      >
+        Expression
+      </button>
+    </div>
+  {/if}
 
   {#if row.kind === 'expr'}
     <ExpressionDocumentField
@@ -246,8 +246,8 @@
     <div class="flow-field">
       <div class="flow-inspector-section-head">
         <span class="flow-field-label">Input</span>
-        {#if leftType.type !== 'any'}
-          <span class="flow-type-badge">{typeLabel(leftType)}</span>
+        {#if !leftWired && leftType.type !== 'any'}
+          <span class="flow-type-badge" title={typeLabel(leftType)}>{compactTypeLabel(leftType)}</span>
         {/if}
       </div>
 
@@ -258,9 +258,11 @@
             class="flow-wire-target-btn"
             onclick={() => onselectnode?.(leftWired.fromNodeId)}
           >
-            <span>{leftWired.label}</span>
+            <FlowRefText text={leftWired.label} />
             {#if leftType.type !== 'any'}
-              <span class="flow-type-badge">{typeLabel(leftType)}</span>
+              <span class="flow-type-badge" title={typeLabel(leftType)}>
+                {compactTypeLabel(leftType)}
+              </span>
             {/if}
           </button>
           {#if !disabled && ondisconnect}
@@ -300,34 +302,29 @@
             })
           }}
         />
-      {:else}
-        <div class="flow-wired-guidance">
-          <p class="muted small">
-            Plug a Value block into Input on the canvas, or drag left from Input to pick or create one.
-          </p>
-          {#if !disabled && onrequestvalue}
-            <div>
-              <button
-                type="button"
-                class="secondary small"
-                onclick={(event) => onrequestvalue('left', event.currentTarget)}
-              >
-                <Icon name="plus" size={12} /> Connect a value…
-              </button>
-            </div>
-          {/if}
+      {:else if !disabled && onrequestvalue}
+        <div>
+          <button
+            type="button"
+            class="secondary small"
+            onclick={(event) => onrequestvalue('left', event.currentTarget)}
+          >
+            <Icon name="plus" size={12} /> Connect a value
+          </button>
         </div>
       {/if}
     </div>
 
     <div class="flow-field">
       <label for={`${uid}-cond-op`}>Operator</label>
-      <select
+      <Select
         id={`${uid}-cond-op`}
+        ariaLabel="Operator"
         {disabled}
         value={effectiveOp}
-        onchange={(e) => {
-          const nextOp = e.currentTarget.value as ConditionOperator
+        options={ops.map((op) => ({ value: op.id, label: op.label }))}
+        onchange={(v) => {
+          const nextOp = v as ConditionOperator
           const nextSpec = operatorSpec(nextOp, leftType)
           if (!nextSpec.takesRight && rightWired && ondisconnect) {
             ondisconnect(rightWired.edgeId)
@@ -345,11 +342,7 @@
               : { itemPredicate: undefined }),
           })
         }}
-      >
-        {#each ops as op (op.id)}
-          <option value={op.id}>{op.label}</option>
-        {/each}
-      </select>
+      />
     </div>
 
     {#if isListPredicate}
@@ -391,9 +384,11 @@
               class="flow-wire-target-btn"
               onclick={() => onselectnode?.(rightWired.fromNodeId)}
             >
-              <span>{rightWired.label}</span>
+              <FlowRefText text={rightWired.label} />
               {#if rightWired.type.type !== 'any'}
-                <span class="flow-type-badge">{typeLabel(rightWired.type)}</span>
+                <span class="flow-type-badge" title={typeLabel(rightWired.type)}>
+                  {compactTypeLabel(rightWired.type)}
+                </span>
               {/if}
             </button>
             {#if !disabled && ondisconnect}
@@ -411,30 +406,30 @@
         </div>
       {:else if rightExpected?.type === 'record'}
         <div class="flow-field">
-          <span class="flow-field-label">Compare to ({typeLabel(rightExpected)})</span>
-          <div class="flow-wired-guidance">
-            <p class="muted small">
-              Connect or create an item matching <strong>{typeLabel(rightExpected)}</strong>.
-            </p>
-            {#if !disabled && onrequestvalue}
-              <div>
-                <button
-                  type="button"
-                  class="secondary small"
-                  aria-label="Connect a value to Compare to"
-                  onclick={(event) => onrequestvalue('right', event.currentTarget)}
-                >
-                  <Icon name="plus" size={12} /> Connect or create item…
-                </button>
-              </div>
-            {/if}
+          <div class="flow-inspector-section-head">
+            <span class="flow-field-label">Compare to</span>
+            <span class="flow-type-badge" title={typeLabel(rightExpected)}>
+              {compactTypeLabel(rightExpected)}
+            </span>
           </div>
+          {#if !disabled && onrequestvalue}
+            <div>
+              <button
+                type="button"
+                class="secondary small"
+                aria-label="Connect a value to Compare to"
+                onclick={(event) => onrequestvalue('right', event.currentTarget)}
+              >
+                <Icon name="plus" size={12} /> Connect or create item
+              </button>
+            </div>
+          {/if}
         </div>
       {:else}
         <SlotValueField
           value={row.right}
           label="Compare to"
-          placeholder="Enter a value or connect a block below…"
+          placeholder="Enter a value or connect a block…"
           expectedType={rightExpected}
           {values}
           {graph}
@@ -450,16 +445,11 @@
               aria-label="Connect a value to Compare to"
               onclick={(event) => onrequestvalue('right', event.currentTarget)}
             >
-              <Icon name="plus" size={12} /> Connect or create value block…
+              <Icon name="plus" size={12} /> Connect or create value block
             </button>
           </div>
         {/if}
       {/if}
     {/if}
-
-    <p class="muted small" style="margin: 0;">
-      Wire <strong>Match</strong> for when the condition holds and <strong>Not match</strong> for
-      the opposite branch.
-    </p>
   {/if}
 </div>
