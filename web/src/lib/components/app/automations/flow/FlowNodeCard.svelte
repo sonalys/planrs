@@ -24,28 +24,11 @@
   import FlowIcon, { type FlowIconName } from './FlowIcon.svelte'
   import FlowPort from './FlowPort.svelte'
   import FlowRefText from './FlowRefText.svelte'
-
-  export interface FlowRemoteSelector {
-    clientId: number
-    name: string
-    color: string
-    avatar?: string
-  }
-
-  export type FlowCardCategory =
-    | 'trigger'
-    | 'formula'
-    | 'value_source'
-    | 'condition'
-    | 'logic_gate'
-    | 'transform'
-    | 'loop'
-    | 'loop_anchor'
-    | 'map_anchor'
-    | 'action'
-    | 'plugin'
-
-  export type FlowPortVisualState = 'compatible' | 'incompatible' | 'active'
+  import type {
+    FlowCardCategory,
+    FlowPortVisualState,
+    FlowRemoteSelector,
+  } from './flowCardTypes'
 
   interface Props {
     id: string

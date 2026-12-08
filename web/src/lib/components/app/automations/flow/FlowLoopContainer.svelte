@@ -16,7 +16,7 @@
   import type { NodePort } from '@/lib/models/automations/flowGraph'
   import { LOOP_HEADER_HEIGHT, LOOP_PORT_Y } from '@/lib/models/automations/flowLayout'
   import FlowIcon from './FlowIcon.svelte'
-  import type { FlowPortVisualState, FlowRemoteSelector } from './FlowNodeCard.svelte'
+  import type { FlowPortVisualState, FlowRemoteSelector } from './flowCardTypes'
   import FlowPort from './FlowPort.svelte'
   import FlowRefText from './FlowRefText.svelte'
 

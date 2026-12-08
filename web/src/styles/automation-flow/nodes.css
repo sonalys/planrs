@@ -1,0 +1,1025 @@
+/* Node cards (Postman Flows multi-port geometry) */
+.flow-node,
+.flow-node-card {
+  --flow-border-top: 1px;
+  --flow-border-start: 4px;
+  --flow-border-end: 1px;
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  border: var(--flow-border-top) solid var(--border-strong);
+  border-inline-start: var(--flow-border-start) solid
+    var(--node-accent, var(--border-strong));
+  border-radius: var(--radius-lg);
+  background: var(--flow-card-bg);
+  color: var(--text);
+  box-shadow: var(--flow-card-shadow);
+  cursor: pointer;
+  z-index: 4;
+  box-sizing: border-box;
+  text-align: left;
+  overflow: visible;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.flow-node[data-category="trigger"] {
+  --node-accent: var(--flow-cat-trigger);
+  --node-accent-bg: var(--flow-cat-trigger-bg);
+  border-radius: var(--radius-xl) var(--radius-lg) var(--radius-lg)
+    var(--radius-xl);
+}
+
+.flow-node[data-category="value_source"] {
+  --node-accent: var(--flow-type-default);
+  --node-accent-bg: var(--flow-type-default-bg);
+}
+
+.flow-node[data-category="value_source"][data-value-type="string"],
+.flow-node[data-category="value_source"][data-value-type="url"] {
+  --node-accent: var(--flow-type-text);
+  --node-accent-bg: var(--flow-type-text-bg);
+}
+
+.flow-node[data-category="value_source"][data-value-type="integer"],
+.flow-node[data-category="value_source"][data-value-type="float"] {
+  --node-accent: var(--flow-type-number);
+  --node-accent-bg: var(--flow-type-number-bg);
+}
+
+.flow-node[data-category="value_source"][data-value-type="boolean"] {
+  --node-accent: var(--flow-type-boolean);
+  --node-accent-bg: var(--flow-type-boolean-bg);
+}
+
+.flow-node[data-category="value_source"][data-value-type="time"],
+.flow-node[data-category="value_source"][data-value-type="duration"] {
+  --node-accent: var(--flow-type-time);
+  --node-accent-bg: var(--flow-type-time-bg);
+}
+
+.flow-node[data-category="value_source"][data-value-type="list"] {
+  --node-accent: var(--flow-type-list);
+  --node-accent-bg: var(--flow-type-list-bg);
+}
+
+.flow-node[data-category="value_source"][data-value-type="record"],
+.flow-node[data-category="value_source"][data-value-type="dict"],
+.flow-node[data-category="value_source"][data-value-type="reference"],
+.flow-node[data-category="value_source"][data-value-type="user"],
+.flow-node[data-category="value_source"][data-value-type="coordinates"],
+.flow-node[data-category="value_source"][data-value-type="color"] {
+  --node-accent: var(--flow-type-object);
+  --node-accent-bg: var(--flow-type-object-bg);
+}
+
+.flow-node[data-category="formula"] {
+  --node-accent: var(--flow-cat-formula);
+  --node-accent-bg: var(--flow-cat-formula-bg);
+  border-style: dashed;
+}
+
+.flow-node[data-category="condition"] {
+  --node-accent: var(--flow-cat-condition);
+  --node-accent-bg: var(--flow-cat-condition-bg);
+}
+
+.flow-node[data-category="logic_gate"] {
+  --node-accent: var(--flow-cat-logic_gate);
+  --node-accent-bg: var(--flow-cat-logic_gate-bg);
+}
+
+.flow-node[data-category="transform"],
+.flow-node[data-category="map_anchor"] {
+  --node-accent: var(--flow-cat-transform);
+  --node-accent-bg: var(--flow-cat-transform-bg);
+}
+
+.flow-node[data-category="loop"],
+.flow-node[data-category="loop_anchor"] {
+  --node-accent: var(--flow-cat-loop);
+  --node-accent-bg: var(--flow-cat-loop-bg);
+}
+
+.flow-node[data-category="action"] {
+  --node-accent: var(--flow-cat-action);
+  --node-accent-bg: var(--flow-cat-action-bg);
+}
+
+.flow-node[data-category="plugin"] {
+  --node-accent: var(--flow-cat-plugin);
+  --node-accent-bg: var(--flow-cat-plugin-bg);
+}
+
+.flow-node.selected {
+  border-color: var(--accent);
+  border-inline-start-color: var(--node-accent, var(--accent));
+  box-shadow:
+    0 0 0 2px var(--accent-soft),
+    var(--flow-card-shadow-hover);
+  z-index: 6;
+}
+
+.flow-node.has-error {
+  border-color: var(--bad);
+  background: color-mix(in oklab, var(--bad) 9%, var(--flow-card-bg));
+  box-shadow: var(--flow-card-shadow);
+}
+
+.flow-node.has-error .flow-node-header {
+  border-bottom-color: color-mix(in oklab, var(--bad) 36%, var(--border));
+}
+
+.flow-node.error-focused {
+  border-color: var(--bad);
+  background: color-mix(in oklab, var(--bad) 13%, var(--flow-card-bg));
+  box-shadow:
+    0 0 0 2px color-mix(in oklab, var(--bad) 45%, transparent),
+    var(--flow-card-shadow-hover);
+  z-index: 7;
+}
+
+.flow-node.collision {
+  border-color: var(--bad);
+}
+
+.flow-node:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+@media (hover: hover) {
+  .flow-node:hover {
+    box-shadow: var(--flow-card-shadow-hover);
+    z-index: 10;
+  }
+}
+
+.flow-node.touch-delete-open,
+.flow-node:focus-visible,
+.flow-node:has(> .flow-node-floating-actions:focus-within) {
+  z-index: 11;
+}
+
+/* Floating card delete pill popped above card on mouse hover, keyboard focus, or touch press-and-hold (FR-AUTO-244) */
+.flow-node-floating-actions {
+  position: absolute;
+  bottom: 100%;
+  right: 0;
+  padding-bottom: 6px;
+  z-index: 14;
+  display: inline-flex;
+  align-items: center;
+  opacity: 0;
+  transform: translateY(4px) scale(0.92);
+  transform-origin: 100% 100%;
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .flow-node:hover > .flow-node-floating-actions,
+  .flow-loop-container:hover > .flow-node-floating-actions {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    pointer-events: auto;
+  }
+}
+
+.flow-node:focus-visible > .flow-node-floating-actions,
+.flow-node > .flow-node-floating-actions:focus-within,
+.flow-node.touch-delete-open > .flow-node-floating-actions,
+.flow-loop-container:focus-visible > .flow-node-floating-actions,
+.flow-loop-container > .flow-node-floating-actions:focus-within,
+.flow-loop-container.touch-delete-open > .flow-node-floating-actions {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  pointer-events: auto;
+}
+
+.flow-node-floating-delete {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 26px;
+  min-block-size: 26px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid color-mix(in oklab, var(--bad) 42%, var(--border-strong));
+  border-radius: var(--radius-pill);
+  background: var(--page);
+  color: var(--bad);
+  box-shadow: var(--flow-card-shadow-hover);
+  cursor: pointer;
+}
+
+.flow-node-floating-delete::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: inherit;
+}
+
+.flow-node-floating-delete:focus-visible {
+  outline: 2px solid var(--bad);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .flow-node-floating-delete:hover {
+    background: var(--bad);
+    border-color: var(--bad);
+    color: #fff;
+  }
+}
+
+.flow-node-header {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  box-sizing: border-box;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.flow-value-card-inner {
+  height: 100%;
+  border-bottom: 0;
+  padding: 8px 12px 8px 10px;
+}
+
+.flow-gate-header {
+  padding: 4px 8px;
+  gap: 6px;
+}
+
+.flow-gate-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: color-mix(
+    in oklab,
+    var(--flow-cat-logic_gate-bg) 70%,
+    var(--page)
+  );
+  border: 1px solid
+    color-mix(in oklab, var(--flow-cat-logic_gate) 45%, transparent);
+  color: var(--flow-cat-logic_gate);
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.flow-gate-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: var(--text-xs);
+  font-weight: 650;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flow-node-header.draggable,
+.flow-loop-header.draggable {
+  cursor: grab;
+  touch-action: none;
+}
+
+.flow-node-header.draggable:active,
+.flow-loop-header.draggable:active {
+  cursor: grabbing;
+}
+
+.flow-node-kind-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.flow-node-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-md);
+  background: color-mix(
+    in oklab,
+    var(--node-accent-bg, var(--surface)) 55%,
+    var(--page)
+  );
+  color: var(--node-accent, var(--text));
+  border: 1px solid
+    color-mix(in oklab, var(--node-accent, var(--border)) 30%, transparent);
+}
+
+.flow-node-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.flow-value-card-inner .flow-node-title-wrap {
+  gap: 4px;
+}
+
+.flow-node-kind {
+  font-size: var(--text-2xs);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--node-accent, var(--muted));
+  line-height: 1.2;
+  white-space: nowrap;
+  flex: none;
+}
+
+.flow-node-title {
+  display: inline-flex;
+  align-items: center;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flow-ref-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.flow-ref-plain {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.flow-ref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  min-inline-size: 0;
+  max-inline-size: 72%;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 550;
+  line-height: 1.35;
+}
+
+.flow-ref-chip[data-ref-kind="property"] {
+  gap: 1px;
+}
+
+.flow-ref-chip:only-child {
+  flex: 0 1 auto;
+  max-inline-size: 100%;
+}
+
+.flow-ref-icon {
+  flex: none;
+  opacity: 0.9;
+}
+
+.flow-ref-hash {
+  flex: none;
+  opacity: 0.62;
+}
+
+.flow-ref-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flow-node-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.flow-node-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 2px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.flow-node-action-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@media (hover: hover) {
+  .flow-node-action-btn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .flow-node-action-btn.danger:hover {
+    background: var(--bad-bg);
+    color: var(--bad);
+  }
+}
+
+.flow-node-ports {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.flow-port-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  gap: 8px;
+  padding: 0 11px;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.flow-port-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  color: var(--muted);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flow-port-label.is-add {
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.flow-port-name-input {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 108px;
+  height: 20px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--surface) 75%, transparent);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 1;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.flow-port-name-input:hover {
+  border-color: var(--border-strong);
+  background: var(--page);
+}
+
+.flow-port-name-input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-color: var(--accent);
+  background: var(--page);
+}
+
+.flow-port-label > span:not(.flow-port-type) {
+  flex: 0 0 auto;
+}
+
+.flow-port-label-in {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.flow-port-label-out {
+  flex: 0 1 auto;
+  max-width: 54%;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+  text-align: right;
+}
+
+.flow-port-label-out.solo {
+  max-width: 100%;
+}
+
+.flow-port-type {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  opacity: 0.78;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flow-type-badge {
+  display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 1.4;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.flow-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+.flow-status-badge.error {
+  background: var(--bad-bg);
+  color: var(--bad);
+  border-color: color-mix(in oklab, var(--bad) 45%, transparent);
+}
+
+.flow-status-badge.warning {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-color: color-mix(in oklab, var(--warn) 45%, transparent);
+}
+
+.flow-status-badge.valid {
+  background: var(--good-bg);
+  color: var(--good);
+  border-color: color-mix(in oklab, var(--good) 40%, transparent);
+}
+
+.flow-status-badge.neutral {
+  background: var(--surface);
+  color: var(--muted);
+  border-color: var(--border);
+}
+
+/* Interactive Magnetic Port Dots — border-box strictly 12x12px centered on (x, y + offsetY) */
+.flow-port {
+  position: absolute;
+  top: calc(var(--flow-port-y, 48px) - var(--flow-border-top, 1px));
+  width: 12px;
+  height: 12px;
+  min-width: 12px;
+  min-height: 12px;
+  padding: 0;
+  margin: 0;
+  border: 2px solid var(--node-accent, var(--border-strong));
+  border-radius: 50%;
+  background: var(--flow-port-bg);
+  box-sizing: border-box;
+  cursor: crosshair;
+  pointer-events: auto;
+  touch-action: none;
+  z-index: 6;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.flow-port::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+}
+
+.flow-port:disabled {
+  cursor: default;
+  pointer-events: none;
+}
+
+.flow-port:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.flow-port-in {
+  left: calc(-1 * var(--flow-border-start, 4px));
+  transform: translate(-50%, -50%);
+}
+
+.flow-port-out {
+  right: calc(-1 * var(--flow-border-end, 1px));
+  transform: translate(50%, -50%);
+}
+
+/* Flow control circles are ALWAYS filled; data inputs are unfilled (hollow) and data outputs are filled (FR-AUTO-245) */
+.flow-port-bool {
+  border-color: var(--flow-edge-bool);
+  border-width: 2px;
+  background: var(--flow-edge-bool);
+}
+
+.flow-port-data {
+  --port-color: var(--flow-edge-data);
+  border-color: var(--port-color);
+  border-width: 2px;
+  opacity: 0.94;
+}
+
+.flow-port-data[data-port-type="string"],
+.flow-port-data[data-port-type="url"] {
+  --port-color: var(--flow-type-text);
+}
+
+.flow-port-data[data-port-type="integer"],
+.flow-port-data[data-port-type="float"] {
+  --port-color: var(--flow-type-number);
+}
+
+.flow-port-data[data-port-type="boolean"] {
+  --port-color: var(--flow-type-boolean);
+}
+
+.flow-port-data[data-port-type="time"],
+.flow-port-data[data-port-type="duration"] {
+  --port-color: var(--flow-type-time);
+}
+
+.flow-port-data[data-port-type="list"] {
+  --port-color: var(--flow-type-list);
+}
+
+.flow-port-data[data-port-type="record"],
+.flow-port-data[data-port-type="dict"],
+.flow-port-data[data-port-type="reference"],
+.flow-port-data[data-port-type="user"],
+.flow-port-data[data-port-type="coordinates"],
+.flow-port-data[data-port-type="color"] {
+  --port-color: var(--flow-type-object);
+}
+
+.flow-port-data.flow-port-in {
+  background: var(--flow-port-bg);
+}
+
+.flow-port-data.flow-port-out {
+  background: var(--port-color);
+}
+
+.flow-port.port-compatible {
+  border-color: var(--good);
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--good) 28%, transparent);
+}
+
+.flow-port-data.flow-port-in.port-compatible {
+  background: var(--good-bg);
+}
+
+.flow-port-bool.port-compatible,
+.flow-port-data.flow-port-out.port-compatible {
+  background: var(--good);
+}
+
+.flow-port.port-incompatible {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.flow-port.port-active {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+.flow-port.port-error {
+  border-color: var(--bad);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--bad) 32%, transparent);
+}
+
+.flow-port-data.flow-port-in.port-error {
+  background: var(--bad-bg);
+}
+
+.flow-port-bool.port-error,
+.flow-port-data.flow-port-out.port-error {
+  background: var(--bad);
+}
+
+@media (hover: hover) {
+  .flow-port-data.flow-port-in:not(:disabled):not(.port-incompatible):hover {
+    background: color-mix(in oklab, var(--accent) 18%, var(--flow-port-bg));
+    border-color: var(--accent);
+  }
+
+  .flow-port-bool:not(:disabled):not(.port-incompatible):hover,
+  .flow-port-data.flow-port-out:not(:disabled):not(.port-incompatible):hover {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+}
+
+/* For-Each Loop Container: intentionally `z-index: auto` (no stacking context) so
+   its backdrop stays beneath SVG wires (z: 2) and inner cards (z: 4+), while its
+   own `.flow-port` dots (z: 6) sit cleanly ABOVE incoming wires (zero line leak
+   inside hollow circles) and its floating delete pill (z: 14) sits above cards. */
+.flow-loop-container {
+  --flow-border-top: 2px;
+  --flow-border-start: 2px;
+  --flow-border-end: 2px;
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  border: var(--flow-border-top) dashed var(--flow-cat-loop);
+  border-radius: var(--radius-xl);
+  background: color-mix(in oklab, var(--flow-cat-loop-bg) 18%, var(--page));
+  box-shadow: var(--flow-card-shadow);
+  z-index: auto;
+  box-sizing: border-box;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.flow-loop-port-tag {
+  position: absolute;
+  left: 10px;
+  transform: translateY(-50%);
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--page) 85%, transparent);
+  color: var(--flow-cat-loop);
+  font-size: 10px;
+  font-weight: 700;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.flow-loop-container.selected {
+  border-style: solid;
+  box-shadow:
+    0 0 0 2px var(--accent-soft),
+    var(--flow-card-shadow-hover);
+}
+
+.flow-loop-container.has-error {
+  border-color: var(--bad);
+  box-shadow:
+    0 0 0 1.5px color-mix(in oklab, var(--bad) 36%, transparent),
+    var(--flow-card-shadow);
+}
+
+.flow-loop-container.has-error .flow-loop-header {
+  background: color-mix(in oklab, var(--bad) 12%, var(--page));
+  border-bottom-color: color-mix(in oklab, var(--bad) 40%, var(--border));
+}
+
+.flow-loop-container.error-focused {
+  border-color: var(--bad);
+  border-style: solid;
+  box-shadow:
+    0 0 0 3px color-mix(in oklab, var(--bad) 48%, transparent),
+    var(--flow-card-shadow-hover);
+}
+
+.flow-loop-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  block-size: calc(56px - var(--flow-border-top, 2px));
+  min-block-size: 0;
+  flex-shrink: 0;
+  padding: 8px 12px;
+  box-sizing: border-box;
+  border-bottom: 1px dashed
+    color-mix(in oklab, var(--flow-cat-loop) 50%, var(--border));
+  background: color-mix(in oklab, var(--flow-cat-loop-bg) 35%, var(--page));
+  border-radius: calc(var(--radius-xl) - 2px) calc(var(--radius-xl) - 2px) 0 0;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.flow-loop-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 0;
+  min-inline-size: 0;
+}
+
+.flow-loop-header-left .flow-node-title {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+}
+
+.flow-loop-header-left .flow-type-badge,
+.flow-loop-header-left .flow-status-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.flow-loop-header .flow-node-actions {
+  gap: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.flow-loop-header .flow-tool-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.flow-loop-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--page);
+  border: 1px solid color-mix(in oklab, var(--flow-cat-loop) 45%, var(--border));
+  color: var(--flow-cat-loop);
+  font-size: var(--text-2xs);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.flow-loop-container.flow-map-container {
+  border-color: var(--flow-cat-transform);
+  background: color-mix(
+    in oklab,
+    var(--flow-cat-transform-bg) 18%,
+    var(--page)
+  );
+}
+
+.flow-loop-container.flow-map-container .flow-loop-header {
+  border-bottom-color: color-mix(
+    in oklab,
+    var(--flow-cat-transform) 50%,
+    var(--border)
+  );
+  background: color-mix(
+    in oklab,
+    var(--flow-cat-transform-bg) 35%,
+    var(--page)
+  );
+}
+
+.flow-loop-container.flow-map-container .flow-loop-badge {
+  border-color: color-mix(
+    in oklab,
+    var(--flow-cat-transform) 45%,
+    var(--border)
+  );
+  color: var(--flow-cat-transform);
+}
+
+.flow-map-result-badge {
+  border-color: color-mix(
+    in oklab,
+    var(--flow-cat-transform) 40%,
+    var(--border)
+  );
+  background: color-mix(
+    in oklab,
+    var(--flow-cat-transform-bg) 60%,
+    var(--page)
+  );
+  color: var(--flow-cat-transform);
+  white-space: nowrap;
+}
+
+/* Anchored Loop Start / Loop End / Map Start / Map End cards (FR-AUTO-253, FR-AUTO-254) */
+.flow-node.flow-node-anchor {
+  background: color-mix(
+    in oklab,
+    var(--node-accent-bg, var(--flow-cat-loop-bg)) 22%,
+    var(--flow-card-bg)
+  );
+}
+
+.flow-node.flow-node-anchor .flow-node-header {
+  padding: 5px 8px;
+  gap: 6px;
+}
+
+.flow-node.flow-node-anchor .flow-node-icon {
+  width: 22px;
+  height: 22px;
+}
+
+.flow-loop-body-hint {
+  position: absolute;
+  inset: 56px 12px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  pointer-events: none;
+}
+
+/* Motion: transitions only when motion is not reduced */
+@media (prefers-reduced-motion: no-preference) {
+  .flow-node,
+  .flow-node-floating-actions,
+  .flow-node-floating-delete {
+    transition:
+      border-color 140ms ease,
+      background-color 140ms ease,
+      box-shadow 140ms ease,
+      opacity 140ms ease,
+      transform 140ms ease;
+  }
+}
+
+/* Coarse pointers (touch): enlarge card action targets (FR-CANVAS-216) */
+@media (pointer: coarse) {
+  .flow-node-action-btn,
+  .flow-node-floating-delete {
+    min-inline-size: 36px;
+    min-block-size: 36px;
+    width: 36px;
+    height: 36px;
+  }
+
+  .flow-node-floating-delete::after {
+    inset: -6px;
+  }
+}
+
+/* High Contrast / Forced Colors Mode (WCAG) */
+@media (forced-colors: active) {
+  .flow-node,
+  .flow-loop-container,
+  .flow-node-floating-delete,
+  .flow-port {
+    border-color: ButtonText;
+    background-color: Canvas;
+    color: CanvasText;
+    box-shadow: none;
+  }
+
+  .flow-port-bool,
+  .flow-port-data.flow-port-out {
+    background-color: CanvasText;
+  }
+
+  .flow-node.selected,
+  .flow-loop-container.selected,
+  .flow-port.port-active {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+  }
+}

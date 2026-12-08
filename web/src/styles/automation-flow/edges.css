@@ -1,0 +1,314 @@
+/* SVG edge layer: above For-Each backdrop (z: auto), strictly below ports (z: 6) and node cards (z: 4+) */
+.flow-edges-svg {
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  overflow: visible;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.flow-edge-path {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.flow-edge-bool {
+  stroke: var(--flow-edge-bool);
+  stroke-width: 2.75;
+  opacity: 1;
+}
+
+.flow-edge-bool.highlighted {
+  stroke: var(--flow-edge-bool-active);
+  stroke-width: 3.4;
+}
+
+.flow-edge-data {
+  stroke: var(--edge-data-color, var(--flow-edge-data));
+  stroke-width: 1.65;
+  stroke-dasharray: 5 3.5;
+  opacity: 0.78;
+}
+
+.flow-edge-data[data-value-type="string"],
+.flow-edge-data[data-value-type="url"] {
+  --edge-data-color: var(--flow-type-text);
+}
+
+.flow-edge-data[data-value-type="integer"],
+.flow-edge-data[data-value-type="float"] {
+  --edge-data-color: var(--flow-type-number);
+}
+
+.flow-edge-data[data-value-type="boolean"] {
+  --edge-data-color: var(--flow-type-boolean);
+}
+
+.flow-edge-data[data-value-type="time"],
+.flow-edge-data[data-value-type="duration"] {
+  --edge-data-color: var(--flow-type-time);
+}
+
+.flow-edge-data[data-value-type="list"] {
+  --edge-data-color: var(--flow-type-list);
+}
+
+.flow-edge-data[data-value-type="record"],
+.flow-edge-data[data-value-type="dict"],
+.flow-edge-data[data-value-type="reference"],
+.flow-edge-data[data-value-type="user"],
+.flow-edge-data[data-value-type="coordinates"],
+.flow-edge-data[data-value-type="color"] {
+  --edge-data-color: var(--flow-type-object);
+}
+
+.flow-edge-data.highlighted {
+  opacity: 0.96;
+  stroke-width: 2.25;
+}
+
+.flow-edge-path.has-error {
+  stroke: var(--bad);
+  stroke-width: 2.85;
+  opacity: 1;
+}
+
+.flow-edge-path.error-focused {
+  stroke: var(--bad);
+  stroke-width: 3.6;
+  opacity: 1;
+  filter: drop-shadow(0 0 4px color-mix(in oklab, var(--bad) 55%, transparent));
+}
+
+.flow-edge-draft {
+  stroke-width: 2.25;
+  stroke-dasharray: 5 4;
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+.flow-edge-draft.incompatible {
+  stroke: var(--bad);
+}
+
+.flow-edge-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 18;
+  pointer-events: stroke;
+}
+
+.flow-edge-hit.interactive {
+  cursor: pointer;
+}
+
+/* Hovered wire data-shape / branch tooltip: revealed ONLY on arrow hover/touch/focus, strictly above cards */
+.flow-edge-type-tooltip {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  z-index: 18;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--edge-data-color, var(--flow-edge-data));
+  background: var(--page);
+  color: var(--edge-data-color, var(--flow-edge-data));
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: var(--flow-card-shadow);
+}
+
+/* Inline '+' splice and '×' disconnect controls: revealed only when hovering, touching, or focusing that wire */
+.flow-edge-actions {
+  --flow-edge-btn-size: 22px;
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px;
+  transform: translate(-50%, -50%);
+  z-index: 19;
+  opacity: 0;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.flow-edge-actions.has-insert {
+  transform: translate(calc(-6px - var(--flow-edge-btn-size) / 2), -50%);
+}
+
+.flow-edge-actions.visible,
+.flow-edge-actions:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.flow-edge-insert-btn,
+.flow-edge-disconnect-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  min-inline-size: var(--flow-edge-btn-size);
+  min-block-size: var(--flow-edge-btn-size);
+  width: var(--flow-edge-btn-size);
+  height: var(--flow-edge-btn-size);
+  padding: 0;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--page);
+  color: var(--muted);
+  cursor: pointer;
+  box-shadow: var(--flow-card-shadow);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.flow-edge-insert-btn.flow-edge-insert-bool {
+  border-color: color-mix(in oklab, var(--flow-edge-bool) 55%, var(--border));
+}
+
+.flow-edge-insert-btn.flow-edge-insert-data {
+  border-color: color-mix(in oklab, var(--flow-edge-data) 55%, var(--border));
+}
+
+.flow-edge-disconnect-btn {
+  width: 20px;
+  height: 20px;
+  min-inline-size: 20px;
+  min-block-size: 20px;
+}
+
+.flow-edge-insert-btn:focus-visible,
+.flow-edge-disconnect-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+@media (hover: hover) {
+  .flow-edge-insert-btn:hover {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+
+  .flow-edge-disconnect-btn:hover {
+    border-color: var(--bad);
+    background: var(--bad-bg);
+    color: var(--bad);
+  }
+}
+
+.flow-wire-feedback {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  padding: 4px 9px;
+  border: 1px solid color-mix(in oklab, var(--bad) 45%, var(--border));
+  border-radius: var(--radius-md);
+  background: var(--bad-bg);
+  color: var(--bad);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 25;
+  box-shadow: var(--flow-card-shadow);
+}
+
+.flow-wire-notice {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: var(--z-toolbar);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(560px, calc(100% - 32px));
+  padding: 6px 8px 6px 12px;
+  border: 1px solid color-mix(in oklab, var(--bad) 45%, var(--border));
+  border-radius: var(--radius-pill);
+  background: var(--bad-bg);
+  color: var(--bad);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  box-shadow: var(--shadow);
+}
+
+.flow-wire-notice.info {
+  border-color: color-mix(in oklab, var(--accent) 45%, var(--border));
+  background: var(--page);
+  color: var(--text);
+}
+
+/* Motion: transitions only when motion is not reduced */
+@media (prefers-reduced-motion: no-preference) {
+  .flow-edge-path,
+  .flow-edge-actions,
+  .flow-edge-insert-btn,
+  .flow-edge-disconnect-btn {
+    transition:
+      border-color 140ms ease,
+      background-color 140ms ease,
+      box-shadow 140ms ease,
+      opacity 140ms ease,
+      transform 140ms ease;
+  }
+}
+
+/* Coarse pointers (touch): enlarge wire hit targets and inline buttons (FR-CANVAS-216) */
+@media (pointer: coarse) {
+  .flow-edge-hit {
+    stroke-width: 28;
+  }
+
+  .flow-edge-actions {
+    --flow-edge-btn-size: 36px;
+    gap: 6px;
+  }
+
+  .flow-edge-insert-btn,
+  .flow-edge-disconnect-btn {
+    min-inline-size: 36px;
+    min-block-size: 36px;
+    width: 36px;
+    height: 36px;
+  }
+}
+
+/* High Contrast / Forced Colors Mode (WCAG) */
+@media (forced-colors: active) {
+  .flow-edge-insert-btn,
+  .flow-edge-disconnect-btn {
+    border-color: ButtonText;
+    background-color: Canvas;
+    color: CanvasText;
+    box-shadow: none;
+  }
+
+  .flow-edge-bool,
+  .flow-edge-data {
+    stroke: CanvasText !important;
+  }
+
+  .flow-edge-bool.highlighted,
+  .flow-edge-data.highlighted {
+    stroke: Highlight !important;
+  }
+
+  .flow-edges-svg marker path {
+    fill: CanvasText;
+  }
+}

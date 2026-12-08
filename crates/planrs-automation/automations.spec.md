@@ -15,21 +15,31 @@ Implemented by: `crates/planrs-automation/`, `src/crdt.rs` (the register,
 the device's runs, the scheduled run), the server's projection, scheduler,
 and status endpoint (`src/controller/automations.rs`,
 `migrations/202612030003_document_automations.sql`), and
-`web/src/lib/models/automations.ts`, `web/src/lib/models/valueTree.ts`,
-`web/src/lib/app/automations.svelte.ts`,
-`web/src/lib/app/automationRuns.ts`, `web/src/lib/app/automationValues.svelte.ts`,
-`web/src/lib/app/automationRunner.ts`, `web/src/lib/app/automationHandles.ts`,
+`web/src/lib/models/automations/` (`automations.ts`, `automationTypes.ts`,
+`automationDraft.ts`, `automationSchedule.ts`, `valueTree.ts`, `flowCatalog.ts`,
+`flowGraph.ts` + submodules, `flowLayout.ts` / `flowGeometry.ts` /
+`flowAutoLayout.ts`, `flowCompile.ts` / `flowCompileCodec.ts` /
+`flowDagCompiler.ts`, `flowDecompile.ts` / `flowDecompileCodec.ts` /
+`flowLegacyHydrator.ts` / `flowSlotDecoder.ts`, `rulesDraft.ts`,
+`expressionDocument.ts`, `expressionValues.ts`),
+`web/src/lib/app/automations/` (`automations.svelte.ts`, `automationRuns.ts`,
+`automationValues.ts`, `automationRunner.ts`, `automationHandles.ts`),
 `web/src/lib/api/automationReports.ts`,
-`web/src/lib/components/automations/`, `web/src/lib/models/flowCatalog.ts`,
-`web/src/lib/models/flowGraph.ts`, `web/src/lib/models/flowLayout.ts`,
-`web/src/lib/models/flowCompile.ts`, `web/src/lib/models/flowDecompile.ts`,
-`web/src/lib/models/rulesDraft.ts`,
-`web/src/lib/models/expressionDocument.ts`
+`web/src/lib/components/app/automations/` (including `flow/` —
+`AutomationFlowEditor.svelte`, `flowUndoHistory.svelte.ts`,
+`flowGraphActions.ts`, `FlowCanvas.svelte`, `flowCanvasGestures.ts`,
+`flowCanvasPresentation.ts`, `FlowToolbar.svelte`,
+`FlowValuePickerPopover.svelte`, `FlowNodeCard.svelte`, `FlowPort.svelte`,
+`flowCardTypes.ts`, `TransformNodeForm.svelte` + per-category subforms
+`Transform{List,Object,Math,Text,Date,Plugin}Form.svelte`,
+`TransformWiredPortPill.svelte`, `transformFormHelpers.ts`),
+`web/src/styles/automation-flow.css` (barrel importing
+`web/src/styles/automation-flow/{canvas,edges,nodes,inspector}.css`),
 and `web/src/lib/editor/userMentionNode.ts` (the expression field's
 document and mention, DR-0069), and, for what the picker draws, a
-view's block preview (`web/src/lib/components/view/ViewBlockPreview.svelte`,
+view's block preview (`web/src/lib/components/app/view/ViewBlockPreview.svelte`,
 `viewPreviews.ts`) and the property table's value display
-(`web/src/lib/components/page/PropertyValueDisplay.svelte`). Related specs:
+(`web/src/lib/components/properties/PropertyValueDisplay.svelte`). Related specs:
 [`product.spec.md`](../../docs/specs/product.spec.md) (`FR-ACCESS`,
 `FR-COLLAB`, `FR-SYNC`), [`properties.spec.md`](../../web/src/lib/models/page/properties.spec.md)
 (typed property values).
@@ -2197,12 +2207,12 @@ by their installation's alias.
   `a_failed_run_writes_nothing`,
   `a_scheduled_run_writes_and_triggers_nothing`.
 - `FR-AUTO-010`, `FR-AUTO-014`, `FR-AUTO-015`, `FR-AUTO-031`,
-  `FR-AUTO-032` — `web/src/lib/models/automations.test.ts`: blocks write
+  `FR-AUTO-032` — `web/src/lib/models/automations/automations.test.ts`: blocks write
   Rhai and read back, analysed by the core, run on the replica in the
   update of the change and reported once, refused with problems, a value's
   problem on its row and a name used twice, an empty number refused.
 - `FR-AUTO-030`–`FR-AUTO-033`, `FR-AUTO-035`, `FR-AUTO-060` —
-  `web/src/lib/components/automations/AutomationsPage.test.ts` (the
+  `web/src/lib/components/app/automations/AutomationsPage.test.ts` (the
   summary, invalid parts and their descriptions, the changes the editor
   holds handed on every change and restored, a fresh editor dropping
   nothing kept, the list marking them, a refused toggle shown still off,
@@ -2269,12 +2279,12 @@ by their installation's alias.
   `a_user_is_offered_by_their_id_first_where_one_is_expected` in
   `src/dsl/service/complete.rs` (`contains` after a list).
 - `FR-AUTO-107`, `FR-AUTO-108` — through WASM, "names a user by their id
-  and finds them in a list" in `web/src/lib/models/automations.test.ts`
+  and finds them in a list" in `web/src/lib/models/automations/automations.test.ts`
   (both catalog entries, a user's type named `a user`, the comparisons and
   `contains`, a malformed id refused at its text, `user(` offered first);
   `[]user` in "names a list's type as [] and its item's" (`FR-AUTO-100`).
 - `FR-AUTO-109`, `FR-AUTO-110` (DR-0069) —
-  `web/src/lib/models/expressionDocument.test.ts` (an expression read
+  `web/src/lib/models/automations/expressionDocument.test.ts` (an expression read
   into mentions and back unchanged; `user(` inside text, a comment, after
   a name character, or after a `.` kept as text; places before, inside,
   and after a mention, measured by the call it writes; the `@` being
@@ -2317,7 +2327,7 @@ by their installation's alias.
   `${…}` given its zero in `a_typed_sum_of_nothing_is_the_zero_of_its_type`;
   `reads_templates_with_their_parts` in `src/dsl/service/parser.rs`; and,
   through WASM, "reads a template as text and the code in it as code" in
-  `web/src/lib/models/automations.test.ts`.
+  `web/src/lib/models/automations/automations.test.ts`.
 - `FR-AUTO-127` (DR-0070) — `reads_templates` and
   `template_positions_are_utf16` in `src/dsl/service/tokens.rs`
   (```` `` ````, `\${`, a lone `$`, a line break after the opening
@@ -2700,7 +2710,7 @@ by their installation's alias.
   `rhai_line_column_inverts_rhai_index`; in `tests/robustness.rs`,
   `rhai_places_characters_as_its_tokenizer_does` with every quirk case
   compiled; `src/expression.rs`'s tests (labels, limits, canonical,
-  `expressionRhai`); in `web/src/lib/components/automations/`,
+  `expressionRhai`); in `web/src/lib/components/app/automations/`,
   `expressionSchema.test.ts` (every vector's document held at the core's
   positions, each paste's import), `expressionDocumentEditor.test.ts` (one
   check a change, the canonical document in the same undo step, problems
@@ -2740,7 +2750,7 @@ by their installation's alias.
   listing/run with or without `ui`/`flow`, `doc`/`row` UUIDs inside `flow`
   rewritten by `rewrite_ids`; shape-2 `RuleAction::Call` checking
   plugin commands with call-action scope, binding `as` per rule, and
-  lenient `analyze_stored`); `web/src/lib/models/flowGraph.test.ts`
+  lenient `analyze_stored`); `web/src/lib/models/automations/flowGraph.test.ts`
   (Graph-First explicit nodes & edges with immutable IDs, 0px movement and
   0 unrelated edge changes on add/connect/disconnect/splice, type-filtered
   operators excluding `is_empty`/`is_set` from non-emptyable types,
@@ -2754,7 +2764,7 @@ by their installation's alias.
   read-only `removed` loops, 20px `FLOW_GRID_SIZE` snapping & non-overlapping
   layout with 0px port drift, loop container sizing, bezier paths,
   `graphProblems` completeness checks, and `ruleNodeMap` problem mapping);
-  `web/src/lib/models/flowRoundTrip.test.ts` (real Rust WASM canonical XML,
+  `web/src/lib/models/automations/flowRoundTrip.test.ts` (real Rust WASM canonical XML,
   one-way `compileFlowToRules`, lossless `StoredRules.flow` persistence via
   `WasmCrdtDocument` preserving unconnected draft blocks, unified `When`
   (`bool`) topologies including `Trigger -> Condition -> Set`, `AND(Trigger,
@@ -2770,7 +2780,7 @@ by their installation's alias.
   Queries with typed argument ports & record field extraction + Plugin Calls
   with `as` bindings, Formula mode, lossless multi-statement Rhai fallback, and
   Tidy);
-  `web/src/lib/components/automations/flow/FlowCanvas.test.ts` (palette
+  `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts` (palette
   context filtering + Plugins group, zero `Rule 1`/`Rule 2`/`+ Add rule`
   chrome, zero floating `.flow-add-step-btn` buttons, `removed()` read-only
   loop badge, roving-tabindex spatial arrow navigation, Canvas single-key
@@ -2780,7 +2790,7 @@ by their installation's alias.
   bypass, single non-redundant `Tidy` control, and `FR-AUTO-235` remote
   pointers, selection rings, local pointer/view publishing, and unfollow on
   manual pan/zoom/arrow navigation);
-  `web/src/lib/components/automations/flow/FlowCanvas.browser.test.ts` (real
+  `web/src/lib/components/app/automations/flow/FlowCanvas.browser.test.ts` (real
   Chromium verification of `<= 1.5px` multi-port wire & `+` splice alignment,
   `<= 1.5px` pixel vertical center alignment across topbar buttons, inspector
   `.secondary.small` icon buttons, and bottom Block Add Bar icons+labels,
@@ -2792,7 +2802,7 @@ by their installation's alias.
   layout` button, zero `Rule 1` chrome, zero `Available Data` / `If / Else`
   authoring on `Set Value`, zero accidental text selection during pointer drag,
   and calm new-flow onboarding);
-  `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`
   (WASM-checked save with persisted `flow`, wire-first `Connect a value…` and
   inline template value insertion into `TemplatePillInput`, lossless
   pre-existing If/Else Value display + `Simplify to single value`, collapsible
@@ -2800,7 +2810,7 @@ by their installation's alias.
   Rules conversion, `FR-AUTO-033` read-only mode, Stage 3 Column Aggregate +
   scheduled Plugin Query & Plugin Call, and `FR-AUTO-235` presence strip,
   Follow/Stop following, and cleanup);
-  `web/src/lib/components/automations/flow/AutomationFlowEditor.usability.test.ts`
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.usability.test.ts`
   (56 end-to-end real-DOM + real-WASM adversarial usability scenarios
   covering type-mismatch guardrails, wire-first `Connect a value` strictly
   filtering recommendations to compatible values and omitting `Available Data`
@@ -2836,10 +2846,10 @@ by their installation's alias.
   click-to-connect on any data input port plus calm `+ Plugin` empty state,
   IME-safe Name `Enter` rename without submit/errors, strictly 1 trigger per
   Trigger block, and wire-drop-to-empty-space contextual block creation);
-  `web/src/lib/components/automations/AutomationsPage.test.ts`
+  `web/src/lib/components/app/automations/AutomationsPage.test.ts`
   (`.automations-page.flow-open` mounting `AutomationFlowEditor`);
   `web/src/lib/collab/awareness.test.ts` and
-  `web/src/lib/app/presence.svelte.test.ts` (`FR-AUTO-235` flow pointer,
+  `web/src/lib/app/page/presence.svelte.test.ts` (`FR-AUTO-235` flow pointer,
   selection, and viewport awareness validation, deduplication, throttling,
   and automation-scoped cleanup).
 - `FR-AUTO-238`, `FR-AUTO-239` — checklist entry append checking, cycle
@@ -2850,15 +2860,15 @@ by their installation's alias.
   `crates/planrs-automation/src/dsl/service/functions.rs`, and
   `crates/planrs-automation/src/dsl/service/check.rs`; end-to-end flow graph
   compilation, real Rust WASM analysis, and live `WasmCrdtDocument` execution
-  in `web/src/lib/models/flowRoundTrip.test.ts` (`FR-AUTO-238` checklist
+  in `web/src/lib/models/automations/flowRoundTrip.test.ts` (`FR-AUTO-238` checklist
   append with `{ label, checked }` record block & wrong-shape rejection,
   `FR-AUTO-239` `Get List Item` `nth(0)` + `Object Transform` `list.map` &
   `extract`, 2-output Condition `Match`/`Not match` merge, converging
   trigger-fork diamond OR merge in 1 schedule, and list/checklist
-  `contains`/`any`/`all`); `web/src/lib/models/flowGraph.test.ts` (first-use
+  `contains`/`any`/`all`); `web/src/lib/models/automations/flowGraph.test.ts` (first-use
   Tidy column/row placement, steep-wire 18px horizontal lead-in stub, and
   `errorHighlightsForGraph` red block/arrow targeting); and
-  `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`
   (Save confirmation feedback, hover-only wire data tooltips, and red
   error-specific block & arrow focus).
 - `FR-AUTO-240`–`FR-AUTO-243` (DR-0078) — Rust unit tests in
@@ -2870,26 +2880,26 @@ by their installation's alias.
   `FR-AUTO-198` conflict checks, `rewrite_ids` inside `functions` & `If`, and
   Rhai `listing_with` emitting `fn` + `on` + `if`/`else`); end-to-end Graph-First
   flow compilation, real WASM analysis, and `WasmCrdtDocument` execution in
-  `web/src/lib/models/flowRoundTrip.test.ts` (single trigger forked into two
+  `web/src/lib/models/automations/flowRoundTrip.test.ts` (single trigger forked into two
   conditions & two actions under ONE `on` rule, 2-out `Condition` `Match`/`Not
   match` writing different targets as `if`/`else`, two triggers with differing
   conditions converging on one shared `Set`/`Append` branch extracted as
   `fn branch_1()` passing `FR-AUTO-198` and running once per snapshot, and
   legacy decompilation of `If` & `functions`).
-- `FR-AUTO-244`–`FR-AUTO-247` — `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
-  (omitted `Flow` chip next to `Enabled`), `web/src/lib/components/automations/flow/FlowCanvas.test.ts`
+- `FR-AUTO-244`–`FR-AUTO-247` — `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`
+  (omitted `Flow` chip next to `Enabled`), `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts`
   (floating hover/touch-hold card delete pill above cards, animated directional
   progress-bar SVG wire gradients with pause/play control and
   `prefers-reduced-motion: reduce` static fallback, filled flow-control/output
   vs hollow data-input port classes,
-  and inline field-name editing on Compose cards), `web/src/lib/models/flowGraph.test.ts`
+  and inline field-name editing on Compose cards), `web/src/lib/models/automations/flowGraph.test.ts`
   (explicit condition operator labels, per-field Transform output ports,
   persistent topmost Compose drop-in port creating linked fields below, and
   branch-grouped exclusive-then-shared Tidy row ordering with each trigger in
   column 0 sharing its row only with its connected control-flow counterpart(s)
   and keeping every column on a trigger's row clear of other triggers,
   unrelated branches, and data/value/transform nodes across single- and
-  multi-trigger graphs), and `web/src/lib/models/flowRoundTrip.test.ts` (real WASM
+  multi-trigger graphs), and `web/src/lib/models/automations/flowRoundTrip.test.ts` (real WASM
   typechecking and compilation of multi-field Transform outputs and Compose
   Object / List blocks).
 - `FR-AUTO-248` (DR-0079) — Rust unit and CRDT execution tests in
@@ -2899,18 +2909,18 @@ by their installation's alias.
   and cross-automation conflicts `FR-AUTO-064`, and whole-checklist `Set`
   replacement updating entries in place, growing, shrinking, clearing, and
   refusing wrong shapes/foreign views); end-to-end flow graph & WASM tests in
-  `web/src/lib/models/flowRoundTrip.test.ts` and
-  `web/src/lib/components/automations/flow/AutomationFlowEditor.usability.test.ts`
+  `web/src/lib/models/automations/flowRoundTrip.test.ts` and
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.usability.test.ts`
   (checking all checklist entries via `#Checklist -> Update Object (checked:
   true) -> Set Value (#Checklist)` and via `For Each`, plus cross-rule conflict
   blocking Save).
-- `FR-AUTO-249` — `web/src/lib/components/automations/AutomationsPage.test.ts`
+- `FR-AUTO-249` — `web/src/lib/components/app/automations/AutomationsPage.test.ts`
   (Edit/View button always rendered for shape-2 flow automations and no
   dev-only preview toggle rendered) and
-  `web/src/lib/app/automations.svelte.test.ts` (new automations always create
+  `web/src/lib/app/automations/automations.svelte.test.ts` (new automations always create
   a `rules` draft for the visual flow editor regardless of build mode, while
   existing legacy shape-1 automations open in `draft`).
-- `FR-AUTO-250` — `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
+- `FR-AUTO-250` — `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`
   (single persistent Save `<button>` smoothly transitioning background, border,
   text color, and width over `1s` respecting `prefers-reduced-motion`, turning
   green with `Saved`, surviving snapshot refresh without premature reset, and
@@ -2918,7 +2928,7 @@ by their installation's alias.
   and compact `checklist` badges on cards; simplified inspector panels omit
   `Outgoing Wires` clutter and use the shared `Select` control with
   `.select-chevron`).
-- `FR-AUTO-251`, `FR-AUTO-252` — `web/src/lib/models/flowGraph.test.ts`
+- `FR-AUTO-251`, `FR-AUTO-252` — `web/src/lib/models/automations/flowGraph.test.ts`
   (`isTypeCompatible` accepting `{ lat, lng }` records and dictionaries for
   `coordinates`/`place` while rejecting wrong shapes, `compatibleDataPillsForPort`
   and `valueCreateOptionsForPort` strictly filtering recommendations and
@@ -2928,16 +2938,16 @@ by their installation's alias.
   technical type names (`string`, `int`, `float`, `bool`, `date`, `user`,
   `url`, `page`, `place`, `color`, `dict`, `object`, `entry`, `checklist`,
   `[]<item>`, `any`, `null`));
-  `web/src/lib/models/flowRoundTrip.test.ts` (real WASM check passing for a
+  `web/src/lib/models/automations/flowRoundTrip.test.ts` (real WASM check passing for a
   spawned `{ lat, lng }` Place block wired into a `weather.current(at: place)`
-  Plugin Query); `web/src/lib/components/automations/flow/FlowCanvas.test.ts`
-  and `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
+  Plugin Query); `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts`
+  and `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`
   (dragging from `at place` and primitive ports recommends only compatible
   values and creates a `{ lat, lng }` Place block with `lat`/`lng` ports and
   decimal inputs, multi-port Transform / Plugin Query / Record cards omit
   redundant header type chips, and popovers/palettes use compact type chips
   without verbose clipped `{ code: … }` labels); and
-  `web/src/lib/components/automations/flow/AutomationFlowEditor.usability.test.ts`
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.usability.test.ts`
   (type-filtered `Connect a value` scenarios excluding incompatible pills).
 - `FR-AUTO-253`, `FR-AUTO-254` — Rust unit tests in
   `crates/planrs-automation/src/lib.rs`
@@ -2947,26 +2957,26 @@ by their installation's alias.
   nodes referencing `parentLoopId`, and rejecting nested `for_each`/`map_list`
   containers and non-loop `parentLoopId` references in
   `crates/planrs-automation/src/model.rs` `validate_flow` and
-  `web/src/lib/models/rulesDraft.ts` `sanitizeFlowGraph`); frontend graph and
-  WASM round-trip tests in `web/src/lib/models/flowGraph.test.ts` and
-  `web/src/lib/models/flowRoundTrip.test.ts` (anchored non-deletable
+  `web/src/lib/models/automations/rulesDraft.ts` `sanitizeFlowGraph`); frontend graph and
+  WASM round-trip tests in `web/src/lib/models/automations/flowGraph.test.ts` and
+  `web/src/lib/models/automations/flowRoundTrip.test.ts` (anchored non-deletable
   `Loop Start`/`Loop End` creation, legacy `For Each` hydration synthesis and
   execution chain wiring, dynamic item field/column outputs derived from the
   wired list schema without hardcoded shapes, `Map List` identity wire and `+`
   wire splicing, dynamic `Result` typing, canonical `.map(|<item>| <body>)`
   compilation, and real WASM analysis round-trip); and UI tests in
-  `web/src/lib/components/automations/flow/FlowCanvas.test.ts` and
-  `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`.
-- `FR-AUTO-255` — `web/src/lib/models/flowGraph.test.ts` (deduplicated
+  `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts` and
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`.
+- `FR-AUTO-255` — `web/src/lib/models/automations/flowGraph.test.ts` (deduplicated
   `graphProblems` per `(nodeId, message)`) and
-  `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`
   (no redundant save-blocking banner, contextual errors on offending nodes/ports
   and their inspector, single deduplicated list in `Rhai & Diagnostics`, and
   activating `Fix N issues` focusing/selecting the first affected node or
   opening `Rhai & Diagnostics` when unanchored).
 - `FR-AUTO-256` —
-  `web/src/lib/components/automations/flow/FlowCanvas.test.ts` and
-  `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts`
+  `web/src/lib/components/app/automations/flow/FlowCanvas.test.ts` and
+  `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts`
   (workspace-`Canvas`-aligned pan/zoom gestures and floating zoom/fit controls;
   Undo/Redo toolbar controls and `Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`, `Ctrl+Y`
   history over graph edits with drag-move coalescing and input-focus guards).
@@ -2980,7 +2990,7 @@ by their installation's alias.
   in the crate; `changeKinds` in `automations.test.ts`.
 - `FR-AUTO-057` — changing a value in `AutomationsPage.test.ts`.
 - `FR-AUTO-051`, `FR-AUTO-080`, `FR-AUTO-093`, `FR-AUTO-095`,
-  `FR-AUTO-096` — `web/src/lib/models/valueTree.test.ts` (the tree under
+  `FR-AUTO-096` — `web/src/lib/models/automations/valueTree.test.ts` (the tree under
   "This page", a value that holds more picked and expanded, two values of
   one name, each node's type and value, the nodes shown and their place,
   a search keeping each match's holders expanded, the path to a value) and
@@ -2988,7 +2998,7 @@ by their installation's alias.
   a checklist's entries and their fields in the tree, with what each holds
   now). `FR-AUTO-051`, `FR-AUTO-057`, `FR-AUTO-080`, `FR-AUTO-090`,
   `FR-AUTO-093`–`FR-AUTO-097` —
-  `web/src/lib/components/automations/ValueTreePicker.browser.test.ts` in
+  `web/src/lib/components/app/automations/ValueTreePicker.browser.test.ts` in
   Chromium (`bun run test:browser`): a modal dialog with the page inert
   and not scrolled under it; the preview of the node in focus; Up, Down,
   Right, Left, Home, End, Enter, and type-ahead; a search showing a
@@ -2997,7 +3007,7 @@ by their installation's alias.
   the opener; a variable's own node in focus when it is changed; nothing
   of a view of another page's checklist in the tree. Picking through the
   tree in `AutomationsPage.test.ts`.
-- `FR-AUTO-098` — `web/src/lib/components/view/ViewBlockPreview.test.ts`
+- `FR-AUTO-098` — `web/src/lib/components/app/view/ViewBlockPreview.test.ts`
   (an entry, its tick, its label, a row, and a cell marked, changing the
   mark reading nothing again; no mark draws the block as before; an entry
   or a row past what is drawn marking the line of how many more, a cell of
@@ -3017,7 +3027,7 @@ by their installation's alias.
   block; a block removed while the picker is open drawn no more; the
   dialog's height the same whatever is drawn; Pick in sight at 390×844 for
   a table row and a checklist).
-- `FR-AUTO-099` — `web/src/lib/components/page/PropertyValueDisplay.test.ts`
+- `FR-AUTO-099` — `web/src/lib/components/properties/PropertyValueDisplay.test.ts`
   (a dictionary's key and its value marked, and none without a mark),
   `automationValues.svelte.test.ts` (the value each property, cell, and
   value inside a dictionary draws; a dictionary stored untyped drawn as a
@@ -3091,7 +3101,7 @@ by their installation's alias.
   said). Running app: a schedule every minute shows its next run move on
   without a reload.
 - `FR-AUTO-070`, `FR-AUTO-031` — `schedules` in
-  `web/src/lib/models/automations.test.ts` (each way of scheduling stored
+  `web/src/lib/models/automations/automations.test.ts` (each way of scheduling stored
   as the core reads it, read back, described, and accepted; another way
   keeps the time and zone; the next runs from the WASM core, an unknown
   zone, a past date); `AutomationsPage.test.ts` (days of the week, a time,
@@ -3103,7 +3113,7 @@ by their installation's alias.
   test's body of any value in `every_value_is_true_but_its_zero`;
   `reads_lambdas` in `src/dsl/service/parser.rs`; a list's item type sent
   whole (`tells what an action must give by what it writes` in
-  `web/src/lib/models/automations.test.ts`).
+  `web/src/lib/models/automations/automations.test.ts`).
 - `FR-AUTO-073` — `a_lambda_is_only_what_a_list_function_is_given` in
   `src/dsl/service/check.rs`: a lambda in a list, an object, or returned by
   another; a function passed by name; reading the list iterated, or what it
@@ -3125,7 +3135,7 @@ by their installation's alias.
   `src/dsl/service/complete.rs` (a parameter and its fields, `reduce`'s
   two, nested lambdas, none once the lambda is closed).
 - `FR-AUTO-101`, `FR-AUTO-105` — through WASM, "offers the list functions
-  with their types" in `web/src/lib/models/automations.test.ts` (a list's
+  with their types" in `web/src/lib/models/automations/automations.test.ts` (a list's
   `sum` and `take` offered with their types, `max` of mixed numbers typed
   as a number, `sum` of text refused).
 - `FR-AUTO-101` — `sums_means_and_extremes` in `src/dsl/service/lists.rs`
@@ -3202,7 +3212,7 @@ by their installation's alias.
   `src/dsl/service/catalog.rs`; `appending_and_joining_are_offered_after_a_list`
   in `src/dsl/service/complete.rs`; through WASM, "offers append,
   append_all, and join with their types" in
-  `web/src/lib/models/automations.test.ts`.
+  `web/src/lib/models/automations/automations.test.ts`.
 - `FR-AUTO-140` — the same tests: `append_all` of lists, of lists that are
   not there, a bound list unchanged, past the engine's array size failing.
 - `FR-AUTO-141` — the same tests: `join` of text, of empty lists and lists
@@ -3241,10 +3251,10 @@ by their installation's alias.
   `src/lib.rs` (watched and written by its keys, not run when another
   entry changes, `old` as it was, a failed write through a value that is no
   dictionary); `a_value_inside_a_dictionary_is_read_and_replaced_by_its_keys`
-  in `src/values.rs`; `web/src/lib/app/automationValues.svelte.test.ts`
+  in `src/values.rs`; `web/src/lib/app/automations/automationValues.svelte.test.ts`
   (every value inside a dictionary property and a cell offered, a cell's
   path read as its property and keys); `tells a value inside a dictionary
-  from the dictionary` in `web/src/lib/models/automations.test.ts`.
+  from the dictionary` in `web/src/lib/models/automations/automations.test.ts`.
   Running app: an automation watching `Meta › owner` sets `Meta › stage`
   when the owner is changed in the page's properties.
 - `FR-AUTO-078` — the same tests: a dictionary, and one inside it, read as
@@ -3255,7 +3265,7 @@ by their installation's alias.
   list's; a list's members against everything; watching a checklist of the
   page and another writing an entry's tick meet; watching entries added
   and ticking them do not) in `src/lib.rs`.
-- `FR-AUTO-080` — `web/src/lib/models/valueTree.test.ts` (a row picked
+- `FR-AUTO-080` — `web/src/lib/models/automations/valueTree.test.ts` (a row picked
   itself or expanded); `automationValues.svelte.test.ts` (a dictionary, a
   row, and a cell's dictionary expanded).
 - `FR-AUTO-081` — `a_whole_checklist_is_a_list_of_its_entries`,
@@ -3272,7 +3282,7 @@ by their installation's alias.
   the listing; what it goes through, its item's name, its writes' targets
   and types, no For each inside, watching what it writes refused);
   `a_for_each_writing_what_another_watches_is_named_by_its_write`;
-  `For each` in `web/src/lib/models/automations.test.ts` (the item's
+  `For each` in `web/src/lib/models/automations/automations.test.ts` (the item's
   fields offered and typed, stored and read back, renamed, checked by the
   core). Running app: a For each over a checklist's open entries ticks
   them when a property changes; with another automation watching the
@@ -3305,14 +3315,14 @@ by their installation's alias.
   HTML). On the web / through WASM: `parseLocalChanges` in
   `web/src/lib/api/automationReports.test.ts` (`LocalChanges::labels`);
   `runs a checklist of the page on the device, with its members before` in
-  `web/src/lib/models/automations.test.ts`; `runs a checklist on the device
+  `web/src/lib/models/automations/automations.test.ts`; `runs a checklist on the device
   with its members before` (reading `LocalChanges::labels` in
-  `web/src/lib/app/automationRunner.ts`) and `writes each entry in the page
+  `web/src/lib/app/automations/automationRunner.ts`) and `writes each entry in the page
   and names it by its place` in
-  `web/src/lib/app/automationRunner.test.ts`; and
+  `web/src/lib/app/automations/automationRunner.test.ts`; and
   `offers a checklist of the page as fields of its entry blocks` and
   `offers an empty checklist of the page whole` in
-  `web/src/lib/app/automationValues.svelte.test.ts`.
+  `web/src/lib/app/automations/automationValues.svelte.test.ts`.
 - `FR-AUTO-042` — `a_schedule_uses_only_its_own_documents_values` and
   `a_schedule_uses_the_pages_own_entries` (a checklist of the page and an
   entry of the page scheduled and run; a list of other documents refused)
@@ -3397,7 +3407,7 @@ by their installation's alias.
   elements in `text:body` and `text:labels`, `FR-AUTO-040`, `FR-COLLAB-039`);
   on the device, the non-entry block
   inside a checklist is no member in
-  `web/src/lib/app/automationRunner.test.ts`.
+  `web/src/lib/app/automations/automationRunner.test.ts`.
 - `FR-AUTO-092` (DR-0067) — `a_list_above_the_cap_fails_without_comparing_members`
   in `src/lib.rs` (`fired_in` with more than 1,000 members now or before
   fails with the run's reason) and in `src/crdt.rs` (through
@@ -3412,9 +3422,9 @@ by their installation's alias.
   `a_write_to_an_entry_the_page_no_longer_shows_fails_the_run` (a gone
   entry fails before the run, as a gone list does). On the device,
   `fails a run whose list became a view, saying why` in
-  `web/src/lib/app/automationRunner.test.ts` (the core's why, nothing run
+  `web/src/lib/app/automations/automationRunner.test.ts` (the core's why, nothing run
   or written). The values offered: `offers nothing for a view of a
-  checklist` in `web/src/lib/app/automationValues.svelte.test.ts` (a page
+  checklist` in `web/src/lib/app/automations/automationValues.svelte.test.ts` (a page
   with a checklist and a view of another page's checklist offers the
   checklist and nothing of the view).
 - `NFR-AUTO-002` — `crates/planrs-automation/tests/robustness.rs`: seeded
@@ -3454,16 +3464,16 @@ by their installation's alias.
   - `FR-AUTO-227`: `column_projection_rewrites_evaluates_all_aggregations_and_maps_spans` in `crates/planrs-automation/src/dsl/service/check.rs` (also covering `FR-AUTO-074` `__column` operation charging); `hundred_by_ten_mixed_type_table_scales_with_proportional_updates_and_bounded_growth` in `src/crdt.rs`.
   - `FR-AUTO-228`: `column_projections_watch_entries_and_projected_fields` in `crates/planrs-automation/src/dsl/service/reads.rs`; `formula_watching_column_projections_and_aggregations` in `crates/planrs-automation/src/lib.rs`; `expression_dot_completion_offers_table_columns_and_type_matched_aggregations` in `src/expression.rs`.
   - Stage B web evidence:
-    - `web/src/lib/models/automations.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`): `maps v_col_ fields and table cells to display names, never column UUIDs`.
-    - `web/src/lib/app/automationValues.svelte.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`, `FR-AUTO-228`, `FR-TABLE-106`): `offers a row whole above its cells, and what lies inside a cell`, `offers a 0-row table with columns whole and exposes its columns to ExpressionValues`, `ignores legacy block.table when inside holds no column blocks`.
-    - `web/src/lib/app/automationHandles.svelte.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`): `resolves own-page table handles with table kind and column display labels, never UUIDs`.
-    - `web/src/lib/app/automationRunner.test.ts` (`FR-AUTO-223`–`227`): `runs an own-page table rule natively inside the write without invoking the device runner`, `runs a cross-page rule combining an own-page table with another page on the device`, `fails a device run whose table list became a view or whose row is misnamed, saying why`.
-    - `web/src/lib/components/automations/expressionValues.test.ts` (`FR-AUTO-227`): `returns the block id for lists of rows/entries and filtered chains`, `returns null for column/field projections, map(), and single-row values` (`forEachListBlock` wired into `flow/AutomationFlowEditor.svelte`).
-    - `web/src/lib/components/automations/expressionDocumentEditor.test.ts` (`FR-AUTO-226`, `FR-AUTO-228`): `accepts column dot-completion into a column chip and undoes it`.
-    - `web/src/lib/components/automations/ExpressionDocumentField.test.ts` (`FR-AUTO-226`–`228`): `completes #Table. columns into column chips and offers .changed in a rule header`, `offers column projections and type-matched aggregations after #Table.#Col. in expressions`.
-    - `web/src/lib/components/automations/AutomationsPage.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`, `FR-AUTO-226`): `lists an own-page table rule using table and column display names`; `ValueTreePicker.browser.test.ts` previews `column`/`row` table blocks from `inside` through `loadTablePreview`.
-    - `web/src/lib/models/flowRoundTrip.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`, `FR-AUTO-226`, `FR-AUTO-227`, `FR-AUTO-231`): `runs a Stage 3 CRDT block table #Table.#Col.changed + #Table.#Amount.sum() flow natively in WasmCrdtDocument`.
-    - `web/src/lib/components/automations/flow/AutomationFlowEditor.test.ts` (`FR-AUTO-227`): `does not expose row item fields for a For-Each over a scalar column projection`.
+    - `web/src/lib/models/automations/automations.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`): `maps v_col_ fields and table cells to display names, never column UUIDs`.
+    - `web/src/lib/app/automations/automationValues.svelte.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`, `FR-AUTO-228`, `FR-TABLE-106`): `offers a row whole above its cells, and what lies inside a cell`, `offers a 0-row table with columns whole and exposes its columns to ExpressionValues`, `ignores legacy block.table when inside holds no column blocks`.
+    - `web/src/lib/app/automations/automationHandles.svelte.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`): `resolves own-page table handles with table kind and column display labels, never UUIDs`.
+    - `web/src/lib/app/automations/automationRunner.test.ts` (`FR-AUTO-223`–`227`): `runs an own-page table rule natively inside the write without invoking the device runner`, `runs a cross-page rule combining an own-page table with another page on the device`, `fails a device run whose table list became a view or whose row is misnamed, saying why`.
+    - `web/src/lib/models/automations/expressionValues.test.ts` (`FR-AUTO-227`): `returns the block id for lists of rows/entries and filtered chains`, `returns null for column/field projections, map(), and single-row values` (`forEachListBlock` wired into `flow/AutomationFlowEditor.svelte`).
+    - `web/src/lib/components/app/automations/expressionDocumentEditor.test.ts` (`FR-AUTO-226`, `FR-AUTO-228`): `accepts column dot-completion into a column chip and undoes it`.
+    - `web/src/lib/components/app/automations/ExpressionDocumentField.test.ts` (`FR-AUTO-226`–`228`): `completes #Table. columns into column chips and offers .changed in a rule header`, `offers column projections and type-matched aggregations after #Table.#Col. in expressions`.
+    - `web/src/lib/components/app/automations/AutomationsPage.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`, `FR-AUTO-226`): `lists an own-page table rule using table and column display names`; `ValueTreePicker.browser.test.ts` previews `column`/`row` table blocks from `inside` through `loadTablePreview`.
+    - `web/src/lib/models/automations/flowRoundTrip.test.ts` (`FR-AUTO-223`, `FR-AUTO-225`, `FR-AUTO-226`, `FR-AUTO-227`, `FR-AUTO-231`): `runs a Stage 3 CRDT block table #Table.#Col.changed + #Table.#Amount.sum() flow natively in WasmCrdtDocument`.
+    - `web/src/lib/components/app/automations/flow/AutomationFlowEditor.test.ts` (`FR-AUTO-227`): `does not expose row item fields for a For-Each over a scalar column projection`.
 - Running app (2026-12-03): a property changed on the page runs its
   automation in the same update, the notice says what it changed, and a
   second session shows the change and its effect; a one-minute schedule

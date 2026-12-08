@@ -1,0 +1,217 @@
+<!--
+  @component
+  First-class plugin query transform subform (plugin + query selector, typed
+  named parameters, optional record field extraction).
+-->
+<script lang="ts">
+  import type { PluginCatalog } from '@/lib/api/plugins'
+  import Select from '@/lib/components/forms/Select.svelte'
+  import type { DslType } from '@/lib/models/automations/automations'
+  import type { ExpressionValues } from '@/lib/models/automations/expressionValues'
+  import {
+    compactTypeLabel,
+    type DataPill,
+    type FlowGraph,
+    flowTypeLabel,
+    isTypeCompatible,
+    type TransformConfig,
+  } from '@/lib/models/automations/flowGraph'
+  import SlotValueField, { type FlowExpressionContext } from './SlotValueField.svelte'
+  import TransformWiredPortPill from './TransformWiredPortPill.svelte'
+  import { type QueryPluginOption, resolveWiredTransformPort } from './transformFormHelpers'
+
+  type PluginQueryConfig = Extract<TransformConfig, { kind: 'plugin_query' }>
+
+  interface Props {
+    nodeId: string
+    config: PluginQueryConfig
+    graph: FlowGraph
+    values: ExpressionValues
+    pills: readonly DataPill[]
+    catalog: PluginCatalog | null
+    queryPlugins: readonly QueryPluginOption[]
+    resolvedOutputType: DslType
+    exprContext: FlowExpressionContext
+    disabled?: boolean
+    onchange: (next: PluginQueryConfig) => void
+    ondisconnect?: (edgeId: string) => void
+    onselectnode?: (nodeId: string) => void
+    onrequestvalue?: (portId: string, anchor?: HTMLElement) => void
+  }
+
+  let {
+    nodeId,
+    config,
+    graph,
+    values,
+    pills,
+    catalog,
+    queryPlugins,
+    resolvedOutputType,
+    exprContext,
+    disabled = false,
+    onchange,
+    ondisconnect,
+    onselectnode,
+    onrequestvalue,
+  }: Props = $props()
+
+  const uid = $props.id()
+  const activePlugin = $derived(queryPlugins.find((p) => p.alias === config.pluginAlias))
+  const activeFn = $derived(activePlugin?.queries.find((f) => f.name === config.functionName))
+
+  function selectQueryPlugin(alias: string): void {
+    const plugin = queryPlugins.find((p) => p.alias === alias)
+    const fn = plugin?.queries[0]
+    onchange({
+      kind: 'plugin_query',
+      pluginAlias: alias,
+      functionName: fn?.name ?? '',
+      args: (fn?.params ?? []).map(() => ({ kind: 'empty' as const })),
+      field: undefined,
+    })
+  }
+
+  function selectQueryFunction(alias: string, fnName: string): void {
+    const plugin = queryPlugins.find((p) => p.alias === alias)
+    const fn = plugin?.queries.find((f) => f.name === fnName)
+    onchange({
+      kind: 'plugin_query',
+      pluginAlias: alias,
+      functionName: fnName,
+      args: (fn?.params ?? []).map(() => ({ kind: 'empty' as const })),
+      field: undefined,
+    })
+  }
+</script>
+
+{#if queryPlugins.length === 0}
+  <p class="muted small" style="margin: 0;">
+    No installed plugins expose queries yet. Install a plugin or switch to Expression.
+  </p>
+{:else}
+  <div class="flow-field">
+    <label for={`${uid}-pq-plugin`}>Plugin</label>
+    <Select
+      id={`${uid}-pq-plugin`}
+      ariaLabel="Plugin"
+      {disabled}
+      value={config.pluginAlias}
+      options={[
+        { value: '', label: 'Choose a plugin' },
+        ...queryPlugins.map((plugin) => ({
+          value: plugin.alias,
+          label: `${plugin.name} (${plugin.alias})`,
+        })),
+      ]}
+      onchange={(v) => selectQueryPlugin(v)}
+    />
+  </div>
+
+  {#if activePlugin}
+    <div class="flow-field">
+      <label for={`${uid}-pq-fn`}>Query</label>
+      <Select
+        id={`${uid}-pq-fn`}
+        ariaLabel="Query"
+        {disabled}
+        value={config.functionName}
+        options={activePlugin.queries.map((fn) => ({
+          value: fn.name,
+          label: fn.about ? `${fn.name} — ${fn.about}` : fn.name,
+        }))}
+        onchange={(v) => selectQueryFunction(activePlugin.alias, v)}
+      />
+      {#if activeFn?.about}
+        <span class="muted small">{activeFn.about}</span>
+      {/if}
+    </div>
+  {/if}
+
+  {#if activeFn}
+    {#each activeFn.params as param, paramIdx (param.name)}
+      {@const wiredArg = resolveWiredTransformPort(
+        graph,
+        nodeId,
+        `arg:${paramIdx}`,
+        values,
+        catalog,
+      )}
+      {#if wiredArg}
+        {@const compat = isTypeCompatible(wiredArg.type, param.type)}
+        <div class="flow-field">
+          <span class="flow-field-label">
+            {param.about ? `${param.name} — ${param.about}` : param.name}
+          </span>
+          <TransformWiredPortPill
+            wired={wiredArg}
+            portLabel={param.name}
+            incompatible={!compat}
+            {disabled}
+            {onselectnode}
+            {ondisconnect}
+          />
+        </div>
+      {:else}
+        <SlotValueField
+          value={config.args[paramIdx] ?? { kind: 'empty' }}
+          label={param.about ? `${param.name} — ${param.about}` : param.name}
+          expectedType={param.type}
+          {values}
+          {graph}
+          {pills}
+          {exprContext}
+          {disabled}
+          allowTemplate={param.type.type === 'string'}
+          onconnectvalue={onrequestvalue
+            ? (anchor) => onrequestvalue(`arg:${paramIdx}`, anchor)
+            : undefined}
+          onchange={(slot) => {
+            const args = activeFn.params.map((_, i) => config.args[i] ?? { kind: 'empty' as const })
+            args[paramIdx] = slot
+            onchange({ ...config, args })
+          }}
+        />
+      {/if}
+    {/each}
+
+    {#if activeFn.returns.type === 'record'}
+      {@const fieldEntries = Object.entries(activeFn.returns.fields)}
+      <div class="flow-field">
+        <label for={`${uid}-pq-field`}>Field (optional)</label>
+        <Select
+          id={`${uid}-pq-field`}
+          ariaLabel="Field (optional)"
+          {disabled}
+          value={config.field ?? ''}
+          options={[
+            { value: '', label: `Whole record (${compactTypeLabel(activeFn.returns)})` },
+            ...fieldEntries.map(([fieldName, fieldType]) => {
+              const fieldDoc = activeFn.fields?.[fieldName]
+              return {
+                value: fieldName,
+                label: `${fieldName} (${compactTypeLabel(fieldType)})${fieldDoc ? ` — ${fieldDoc}` : ''}`,
+              }
+            }),
+          ]}
+          onchange={(v) =>
+            onchange({
+              ...config,
+              field: v || undefined,
+            })}
+        />
+        {#if config.field && activeFn.fields?.[config.field]}
+          <span class="muted small">{activeFn.fields[config.field]}</span>
+        {/if}
+      </div>
+    {/if}
+
+    <span
+      class="flow-type-badge"
+      style="align-self: flex-start;"
+      title={flowTypeLabel(resolvedOutputType)}
+    >
+      returns {compactTypeLabel(resolvedOutputType)}
+    </span>
+  {/if}
+{/if}
