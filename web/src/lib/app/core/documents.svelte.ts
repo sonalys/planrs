@@ -28,7 +28,7 @@ import {
 } from './access.svelte'
 import { handleUnauthorized } from './auth.svelte'
 import { connectionState, workspace } from './connection.svelte'
-import { membersState, mergeKnownActivityPeople } from '@/lib/app/workspace/members.svelte'
+import { coreLifecycle } from './lifecycle'
 import { noticesState } from './notices.svelte'
 import {
   applyOfflineAccessContext,
@@ -36,7 +36,6 @@ import {
   offlineState,
   persistOfflineAccess,
 } from './offline.svelte'
-import { pageTitleState } from '@/lib/app/page/pageTitle.svelte'
 import { routingState } from './routing.svelte'
 
 export { PAGE_CONTENT_TYPE }
@@ -135,7 +134,7 @@ export function pageTitle(id: DocumentId): string {
 
 /** The directory entry for a member, with their name and picture. */
 export function directoryUser(id: UserId): UserDirectoryEntry | null {
-  return membersState.userDirectory.find((user) => user.id === id) ?? null
+  return coreLifecycle.getUserDirectory().find((user) => user.id === id) ?? null
 }
 
 /** A member's username, or their id when the directory does not have them. */
@@ -165,9 +164,9 @@ export function touchSelectedDocument(): void {
 }
 
 function activityPerson(id: UserId): ActivityPerson {
-  const username = membersState.userDirectory.find(
-    (entry) => entry.id === id,
-  )?.username
+  const username = coreLifecycle
+    .getUserDirectory()
+    .find((entry) => entry.id === id)?.username
   return { id, username: username?.trim() || null }
 }
 
@@ -326,8 +325,9 @@ function ensurePageMetadata(id: DocumentId): DocumentSocket {
           [id]: title || '📄 Untitled',
         }
         pendingPageRenames.delete(id)
-        if (id === routingState.selectedId && !pageTitleState.titleEditing)
-          pageTitleState.titleDraft.value = title
+        if (id === routingState.selectedId) {
+          coreLifecycle.syncPageTitleDraft(title)
+        }
       },
       onStatus(status) {
         if (status !== 'closed' && status !== 'error') return
@@ -388,7 +388,7 @@ export async function loadPageActivity(id: DocumentId): Promise<void> {
     const activity = await workspace.documentActivity(id)
     // FR-AUTH-019: resolve authors/editors already disclosed by this readable
     // document without requesting the private user directory.
-    mergeKnownActivityPeople([
+    coreLifecycle.mergeKnownActivityPeople([
       activity.author,
       activity.last_editor,
       activity.deleted_by,

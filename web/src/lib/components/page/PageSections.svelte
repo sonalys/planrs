@@ -13,8 +13,6 @@
     type PageCoversDetail,
     parseChecklistClipboard,
   } from '@/lib/editor/checklistClipboard'
-  import { readQueuedImage } from '@/lib/api/blobQueue'
-  import { blobUrl } from '@/lib/api/client'
   import {
     imageClipboardHtml,
     PAGE_CLIPBOARD_MIME,
@@ -46,7 +44,7 @@
   import type { FlowSectionInput, SerializedFlowSection } from '@/lib/editor/virtualSections'
   import type { Draft } from '@/lib/utils/draft.svelte'
   import type { ChecklistItemState } from '@/lib/models/page/checklist'
-  import type { ColumnId, SectionId, TableRowKey } from '@/lib/models/ids'
+  import type { ColumnId, DocumentId, SectionId, TableRowKey } from '@/lib/models/ids'
   import type { PageReference } from '@/lib/models/page/references'
   import {
     clearBlockCaret,
@@ -75,9 +73,12 @@
     ViewBlockConfig,
     ViewTarget,
   } from '@/lib/models/types'
-  import type {
-    ImageBlockEditorSource,
-    ImageLayout,
+  import {
+    type BlobQueueEvent,
+    type ImageBlockEditorSource,
+    type ImageLayout,
+    type QueuedImageStatus,
+    defaultBlobUrl,
   } from '@/lib/models/page/image'
   import {
     type LinkBlockEditor,
@@ -209,6 +210,18 @@
     linkPreviewPending?: (id: string) => boolean
     /** FR-LINK-022: the browser is online, so a preview can be asked for. */
     networkOnline?: boolean
+    /** Resolve a blob id to its download URL. */
+    blobUrl?: (id: DocumentId) => string
+    /** Read bytes for an image queued on this device (FR-IMAGE-025, FR-IMAGE-031). */
+    readQueuedImage?: (id: DocumentId) => Promise<Blob | null>
+    /** Read current upload status of a queued image (FR-IMAGE-038). */
+    queuedImageStatus?: (id: DocumentId) => QueuedImageStatus | null
+    /** Observe queued image status transitions (FR-IMAGE-038). */
+    watchBlobQueue?: (
+      listener: (blob: DocumentId, event: BlobQueueEvent) => void,
+    ) => () => void
+    /** Surface an editor error notice to the host shell. */
+    onError?: (message: string) => void
     /** FR-LINK-022: ask again for the preview of a link block. */
     requestLinkBlockPreview?: (
       id: SectionId,
@@ -451,6 +464,11 @@
     imageUploads = 0,
     linkPreviewPending,
     networkOnline = true,
+    blobUrl = defaultBlobUrl,
+    readQueuedImage,
+    queuedImageStatus,
+    watchBlobQueue,
+    onError,
     requestLinkBlockPreview,
     showLinkBlockAsLink,
     setLinkBlockLayout,
@@ -2085,10 +2103,12 @@
           shown
             ? () => Promise.resolve(shown)
             : () =>
-                readQueuedImage(blob).then((queued) => {
-                  if (!queued) throw new Error('The block shows no image')
-                  return queued
-                }),
+                readQueuedImage
+                  ? readQueuedImage(blob).then((queued) => {
+                      if (!queued) throw new Error('The block shows no image')
+                      return queued
+                    })
+                  : Promise.reject(new Error('The block shows no image')),
         )
       } else if (!cut) {
         // The page document can't serialize the contents of its widget atoms.
@@ -3453,6 +3473,7 @@
             openDocumentReference={openDocumentReference}
             openUser={openUserProfile}
             loadReferenceTarget={loadReferenceTarget}
+            {onError}
             onToggle={(item) => void toggleChecklist(item, section.id)}
             onRemove={(item) =>
               void removeChecklistItem(item, section.id)}
@@ -3689,6 +3710,11 @@
             image={section.image}
             eager={index < 3}
             canWrite={pageCanWrite && !pageReorderMode}
+            {networkOnline}
+            {blobUrl}
+            {readQueuedImage}
+            {queuedImageStatus}
+            {watchBlobQueue}
             onlayout={setImageLayout
               ? (layout) => setImageLayout(section.id, layout, linkBlockEditor)
               : undefined}
@@ -3735,6 +3761,7 @@
             loading={linkPreviewPending?.(section.id) ?? false}
             canWrite={pageCanWrite}
             online={networkOnline}
+            {blobUrl}
             onShowAsLink={showLinkBlockAsLink
               ? () => showLinkBlockAsLink(section.id, linkBlockEditor)
               : undefined}
@@ -3990,6 +4017,7 @@
           onOpenReference={openDocumentReference}
           onOpenUser={openUserProfile}
           loadReferenceTarget={loadReferenceTarget}
+          {onError}
           referenceValues={referenceValues}
           sectionContext={{
             widget: sectionWidget,
@@ -4292,6 +4320,7 @@
           onOpenReference={openDocumentReference}
           onOpenUser={openUserProfile}
           loadReferenceTarget={loadReferenceTarget}
+          {onError}
           referenceValues={referenceValues}
             onreferenceschange={(ids: PageReference[]) =>
               updateRichTextReferences(section.id, ids)}

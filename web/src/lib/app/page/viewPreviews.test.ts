@@ -50,6 +50,7 @@ vi.mock('@/lib/api/documentSockets', () => ({
 }))
 
 const { documentsState } = await import('@/lib/app/core/documents.svelte')
+const { registerCoreLifecycle } = await import('@/lib/app/core/lifecycle')
 const { membersState } = await import('@/lib/app/workspace/members.svelte')
 const {
   blockCountLabel,
@@ -208,6 +209,10 @@ describe('previews of a table whose columns and rows are blocks of its page', ()
       },
     ]
 
+    const restoreLifecycle = registerCoreLifecycle({
+      getUserDirectory: () => membersState.userDirectory,
+    })
+
     try {
       const [refCol, userCol] = [newColumnId(), newColumnId()]
       const [r1, r2, r3] = [newRowId(), newRowId(), newRowId()]
@@ -246,6 +251,7 @@ describe('previews of a table whose columns and rows are blocks of its page', ()
       expect(preview.rows.flat().join(' ')).not.toContain('Secret roadmap')
       expect(preview.rows.flat().join(' ')).not.toContain(unknownUser)
     } finally {
+      restoreLifecycle()
       documentsState.pageTitles = {}
       membersState.userDirectory = []
     }

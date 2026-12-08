@@ -15,7 +15,6 @@ import {
   type DocumentMetaJson,
   filterReadableDocuments as filterReadableSourceDocuments,
 } from '@/lib/api/documentAccess'
-import { topLevelFolderIds } from '@/lib/models/workspace/folders'
 import { type DocumentId, isUuidFolderPath } from '@/lib/models/ids'
 import {
   referenceAccessKind,
@@ -36,19 +35,9 @@ import {
 } from './documents.svelte'
 import { showWarning } from './notices.svelte'
 import { offlineState, persistOfflineAccess } from './offline.svelte'
-import {
-  pageDocumentState,
-  refreshCollaborationIdentity,
-} from '@/lib/app/page/pageDocument.svelte'
-import {
-  syncReferences,
-  syncReferenceValueSubscriptions,
-} from '@/lib/app/page/references.svelte'
+import { coreLifecycle } from './lifecycle'
 import { routingState } from './routing.svelte'
 import { deviceDataOnHold } from './session.svelte'
-import { sidebarSelectionState } from '@/lib/app/workspace/sidebarSelection.svelte'
-import { resolvePageTree, workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
-import { loadPublicWorkspace } from '@/lib/app/workspace/workspaceLoad'
 
 class AccessState {
   accessRelations = $state<AccessRelation[]>(
@@ -290,10 +279,7 @@ export function rebuildAccessControl(): void {
  * connection returns (FR-ACCESS-015), whichever comes first.
  */
 export function syncReferenceTargets(): void {
-  if (pageDocumentState.snapshot.shape) {
-    syncReferenceValueSubscriptions()
-    syncReferences()
-  }
+  coreLifecycle.syncReferenceTargets()
 }
 
 export async function enterPublicMode(): Promise<boolean> {
@@ -309,9 +295,9 @@ export async function enterPublicMode(): Promise<boolean> {
     authState.publicMode = true
     connectionState.networkOnline = true
     routingState.pendingRoute = route
-    refreshCollaborationIdentity()
+    coreLifecycle.refreshCollaborationIdentity()
     rebuildAccessControl()
-    await loadPublicWorkspace()
+    await coreLifecycle.loadPublicWorkspace()
     // The public page list is already filtered by the server; the final
     // allow/deny decision is the same WASM model used offline.
     let allowed = true
@@ -406,7 +392,8 @@ export function applyAccessRelations(relations: AccessRelation[]): void {
   rebuildAccessControl()
   // A grant may add pages that were filtered out of the current list, and a
   // revoke removes them. Refetch once per real change, never on connect.
-  if (changed && connectionState.networkOnline) void resolvePageTree(true)
+  if (changed && connectionState.networkOnline)
+    void coreLifecycle.resolvePageTree(true)
   // A reconnect may deliver a fresh snapshot before queued edits flush.
   if (
     !onHold &&
@@ -719,19 +706,6 @@ export function canCreateInPageFolder(pageId: DocumentId): boolean {
   const folder = documentSummary(pageId)?.properties.folder
   if (typeof folder !== 'string') return authState.isAdmin
   return canCreateFolderKey(folder)
-}
-
-export function canDuplicateSelection(): boolean {
-  const folders = topLevelFolderIds(sidebarSelectionState.selectedFolderIds)
-  if (folders.length > 0 && !authState.isAdmin) return false
-  const pages = sidebarSelectionState.selectedPageIds.filter((id) => {
-    const folderPath = workspaceIndexState.pageFolderMap[id]
-    if (!folderPath) return true
-    return !folders.some(
-      (folder) => folderPath === folder || folderPath.startsWith(`${folder}.`),
-    )
-  })
-  return pages.every(canCreateInPageFolder)
 }
 
 export function filterReadableDocuments(

@@ -25,6 +25,7 @@
   import { openFolderIconPicker } from '@/lib/app/page/pageTitle.svelte'
   import { openUserProfile, routingState } from '@/lib/app/core/routing.svelte'
   import { requestSignOut, sessionState } from '@/lib/app/core/session.svelte'
+  import { themeState, toggleThemePreference } from '@/lib/app/core/theme.svelte'
   import { openSettings, settingsState } from '@/lib/app/workspace/settings.svelte'
   import {
     beginFolderDrag,
@@ -97,6 +98,8 @@
   selectedId={settingsState.settingsOpen ? null : routingState.selectedId}
   selectedPageIds={sidebarSelectionState.selectedPageIds}
   session={authState.session}
+  resolvedTheme={themeState.resolved}
+  onToggleTheme={toggleThemePreference}
   signOutAvailable={connectionState.networkOnline}
   signingOut={sessionState.signingOut}
   signOutError={sessionState.signOutError}

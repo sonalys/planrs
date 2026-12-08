@@ -24,6 +24,13 @@
     ViewBlockConfig,
     ViewTarget,
   } from '@/lib/models/types'
+  import {
+    queuedImageStatus,
+    readQueuedImage,
+    watchBlobQueue,
+  } from '@/lib/api/blobQueue'
+  import { blobUrl } from '@/lib/api/client'
+  import { connectionState } from '@/lib/app/core/connection.svelte'
   import { imageWithLayout } from '@/lib/app/page/imageBlocks'
   import PageSectionsHarness from './PageSectionsHarness.svelte'
   import { labelItems } from './checklistLabels'
@@ -340,4 +347,9 @@
   {onSetLinkBlockAlign}
   {onLinkBlockAdded}
   onSetImageLayout={setImageLayout}
+  networkOnline={connectionState.networkOnline}
+  {blobUrl}
+  {readQueuedImage}
+  {queuedImageStatus}
+  {watchBlobQueue}
 />

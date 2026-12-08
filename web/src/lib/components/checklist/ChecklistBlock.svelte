@@ -77,6 +77,7 @@
     loadReferenceTarget: NonNullable<
       RichTextEditorProps['loadReferenceTarget']
     >
+    onError?: RichTextEditorProps['onError']
     onToggle: (item: ChecklistItemState) => void
     onIndent: (item: ChecklistItemState, direction: -1 | 1) => void
     onRemove: (item: ChecklistItemState) => void
@@ -138,6 +139,7 @@
     openDocumentReference,
     openUser,
     loadReferenceTarget,
+    onError,
     onToggle,
     onIndent,
     onRemove,
@@ -197,6 +199,7 @@
     openDocumentReference: async () => {},
     openUser: () => {},
     loadReferenceTarget: async () => ({ properties: [], sections: [] }),
+    onError: undefined,
   })
   let bridgeAnchor: { node: Node; offset: number; editor: Element } | null =
     null
@@ -1437,6 +1440,7 @@
     rowConfig.openDocumentReference = openDocumentReference
     rowConfig.openUser = openUser
     rowConfig.loadReferenceTarget = loadReferenceTarget
+    rowConfig.onError = onError
   })
 
   $effect(() => {

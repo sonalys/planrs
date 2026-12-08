@@ -30,21 +30,19 @@ import {
   syncReferenceTargets,
 } from './access.svelte'
 import { documentsState } from './documents.svelte'
-import { reportRejectedImages } from '@/lib/app/page/imageUpload.svelte'
+import { coreLifecycle } from './lifecycle'
 import { showError, showWarning } from './notices.svelte'
 import {
   cleanupExcludedOfflinePages,
   offlineFilteredDocuments,
   warmOfflineCache,
 } from './offline.svelte'
-import { flushQueuedProperties } from '@/lib/app/page/pageProperties.svelte'
 import {
   confirmAccountAfterReconnect,
   readDeviceOwner,
   replayAllowed,
 } from './session.svelte'
 import { SyncProgress } from './syncProgress.svelte'
-import { resolvePageTree, workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
 
 class ConnectionState {
   #networkOnline = $state(typeof navigator === 'undefined' || navigator.onLine)
@@ -186,7 +184,7 @@ export const workspace = new WorkspaceClient({
   // FR-IMAGE-034: queued images and references belong to the device owner.
   deviceOwner: () => readDeviceOwner()?.user_id ?? null,
   // FR-IMAGE-032, FR-IMAGE-033
-  onBlobsRejected: (rejected) => reportRejectedImages(rejected),
+  onBlobsRejected: (rejected) => coreLifecycle.reportRejectedImages(rejected),
 })
 
 // DR-0051: a document made through a replica is sent at once when online.
@@ -421,11 +419,11 @@ export function handleConnectionToggle(event: Event): void {
 export function scheduleWorkspaceCache() {
   const cachedDocuments = documentsState.documents
   const cachedTitles = documentsState.pageTitles
-  const cachedTree = workspaceIndexState.indexReady
-    ? workspaceIndexState.indexTree
+  const cachedTree = coreLifecycle.isIndexReady()
+    ? coreLifecycle.getIndexTree()
     : null
-  const cachedIndexId = workspaceIndexState.indexId
-  const cachedIndexTitle = workspaceIndexState.indexTitle
+  const cachedIndexId = coreLifecycle.getIndexId()
+  const cachedIndexTitle = coreLifecycle.getIndexTitle()
   const complete = documentsState.documentsComplete
   if (connectionState.workspaceCacheTimer)
     clearTimeout(connectionState.workspaceCacheTimer)
@@ -449,8 +447,8 @@ export function handleBrowserOnline(): void {
     // ended, cleared, or other account's session replays nothing.
     if (!(await confirmAccountAfterReconnect())) return
     await refreshAccessRelations(true)
-    await flushQueuedProperties()
-    await resolvePageTree(true)
+    await coreLifecycle.flushQueuedProperties()
+    await coreLifecycle.resolvePageTree(true)
     await cleanupExcludedOfflinePages()
     await warmOfflineCache()
   })()

@@ -22,7 +22,9 @@ import {
 import { selectAllScope } from '@/lib/collab/textSelection'
 import { suppressInternalDrag } from '@/lib/drag/internalDrag'
 import { installTouchDrag } from '@/lib/drag/touchDrag'
+import { setClipboardWarningHandler } from '@/lib/editor/clipboardCommands'
 import type { WhoAmI } from '@/lib/models/types'
+import { automationsRoute, showAutomations } from '@/lib/app/automations/automations.svelte'
 import {
   applyAccessRelations,
   enterPublicMode,
@@ -47,14 +49,18 @@ import {
 } from '@/lib/app/core/connection.svelte'
 import { documentsState, metadataSockets } from '@/lib/app/core/documents.svelte'
 import { handleWindowResize } from '@/lib/app/core/layout.svelte'
-import { clearNotices } from '@/lib/app/core/notices.svelte'
+import { registerCoreLifecycle } from '@/lib/app/core/lifecycle'
+import { clearNotices, showWarning } from '@/lib/app/core/notices.svelte'
 import {
   applyOfflineAccessContext,
   offlineState,
   persistOfflineSet,
 } from '@/lib/app/core/offline.svelte'
+import { checklistEntriesState } from '@/lib/app/page/checklistEntries.svelte'
+import { reportRejectedImages } from '@/lib/app/page/imageUpload.svelte'
 import {
   closeSelectedPage,
+  connectDocument,
   destroyCollaboration,
   flushCollabUpdates,
   pageDocumentState,
@@ -63,7 +69,13 @@ import {
 import {
   flushQueuedProperties,
   handlePropertyPointerDown,
+  pagePropertiesState,
+  pagePropertyKey,
 } from '@/lib/app/page/pageProperties.svelte'
+import {
+  isFocusKeyAllowed,
+  pageSectionsState,
+} from '@/lib/app/page/pageSections.svelte'
 import { pageTitleState } from '@/lib/app/page/pageTitle.svelte'
 import {
   containEscapedSelectAll,
@@ -73,11 +85,15 @@ import {
   presenceState,
   publishActiveTextAwareness,
   refreshCollabSelection,
+  restoreFocusKey,
   syncFlowSectionFocus,
 } from '@/lib/app/page/presence'
 import {
+  referencesState,
   stopReferenceResolvers,
   stopReferenceValueSubscriptions,
+  syncReferences,
+  syncReferenceValueSubscriptions,
 } from '@/lib/app/page/references.svelte'
 import { handleHashChange, routingState } from '@/lib/app/core/routing.svelte'
 import {
@@ -88,15 +104,131 @@ import {
   sessionState,
   watchSignOutInOtherTabs,
 } from '@/lib/app/core/session.svelte'
-import { closeSettings } from '@/lib/app/workspace/settings.svelte'
+import { tableCellsState } from '@/lib/app/page/tableCells.svelte'
+import { tableColumnsState } from '@/lib/app/page/tableColumns.svelte'
+import {
+  stopTableSubscriptions,
+  tableDataState,
+} from '@/lib/app/page/tableData.svelte'
+import { pageSectionFocusKey } from '@/lib/app/page/viewSource.svelte'
+import {
+  membersState,
+  mergeKnownActivityPeople,
+  saveProfileName,
+  saveProfilePassword,
+} from '@/lib/app/workspace/members.svelte'
+import {
+  closeSettings,
+  openSettings,
+  settingsState,
+} from '@/lib/app/workspace/settings.svelte'
 import { dropSsoErrorFromAddress, readSsoError, ssoErrorMessage } from '@/lib/app/core/sso'
-import { stopTableSubscriptions } from '@/lib/app/page/tableData.svelte'
 import { clearTrashState } from '@/lib/app/workspace/trash.svelte'
-import { workspaceIndexState } from '@/lib/app/workspace/workspaceIndex.svelte'
-import { loadWorkspace, resetDeviceStateForSetup } from '@/lib/app/workspace/workspaceLoad'
+import {
+  resolvePageTree,
+  workspaceIndexState,
+} from '@/lib/app/workspace/workspaceIndex.svelte'
+import {
+  finishSignIn,
+  leavePublicModeWithoutReturn,
+  loadPublicWorkspace,
+  loadWorkspace,
+  resetDeviceStateForSetup,
+} from '@/lib/app/workspace/workspaceLoad'
+import {
+  folderDocuments,
+  workspaceTreeState,
+} from '@/lib/app/workspace/workspaceTree.svelte'
 import { refreshPluginCatalog } from '@/lib/app/plugins/pluginCatalog.svelte'
 
-export function installPageLifecycle(): void {
+/**
+ * Wire all downward `core/* -> domain/*` lifecycle hooks in one place so
+ * `lib/app/core/**` stays free of imports from feature domains (DR-0083).
+ */
+export function registerAppLifecycle(): () => void {
+  return registerCoreLifecycle({
+    isIndexReady: () => workspaceIndexState.indexReady,
+    getIndexId: () => workspaceIndexState.indexId,
+    getIndexTitle: () => workspaceIndexState.indexTitle,
+    getIndexTree: () => workspaceIndexState.indexTree,
+    getPageTree: () => workspaceIndexState.pageTree,
+    getPageFolderMap: () => workspaceIndexState.pageFolderMap,
+    getSelectedFolder: () => workspaceTreeState.selectedFolder,
+    getFolderDocuments: (folder) => folderDocuments(folder),
+    resolvePageTree: (force) => resolvePageTree(force),
+
+    loadWorkspace: () => loadWorkspace(),
+    loadPublicWorkspace: () => loadPublicWorkspace(),
+    finishSignIn: (user, password) => finishSignIn(user, password),
+    leavePublicModeWithoutReturn: () => leavePublicModeWithoutReturn(),
+    onSessionClear: () => clearTrashState(),
+    isSettingsOpen: () => settingsState.settingsOpen,
+    getSettingsTab: () => settingsState.settingsTab,
+    openSettings: (tab) => openSettings(tab),
+    closeSettings: () => {
+      settingsState.settingsOpen = false
+    },
+    getUserDirectory: () => membersState.userDirectory,
+    mergeKnownActivityPeople: (people) => mergeKnownActivityPeople(people),
+    saveProfileName: (username) => saveProfileName(username),
+    saveProfilePassword: (password) => saveProfilePassword(password),
+
+    isPageInitialLoaded: () => pageDocumentState.initialLoaded,
+    hasPageBlocks: () => Array.isArray(pageDocumentState.snapshot.blocks),
+    connectDocument: (id) => connectDocument(id),
+    closeSelectedPage: () => closeSelectedPage(),
+    flushCollabUpdates: () => flushCollabUpdates(),
+    refreshCollaborationIdentity: () => refreshCollaborationIdentity(),
+    syncReferenceTargets: () => {
+      if (pageDocumentState.snapshot.shape) {
+        syncReferenceValueSubscriptions()
+        syncReferences()
+      }
+    },
+    flushQueuedProperties: () => flushQueuedProperties(),
+    syncPageTitleDraft: (title) => {
+      if (!pageTitleState.titleEditing) pageTitleState.titleDraft.value = title
+    },
+    reportRejectedImages: (rejected) => reportRejectedImages(rejected),
+    getOfflinePageInputs: () => ({
+      snapshot: pageDocumentState.snapshot,
+      richTextReferences: Object.values(referencesState.richTextReferences),
+      blockLinks: pageSectionsState.pageAndCanvasSections.flatMap((section) =>
+        section.type === 'view' && section.view
+          ? [{ $ref: section.view.$ref }]
+          : [],
+      ),
+      tableConfigs: tableDataState.tableConfigs,
+      viewTableConfigs: tableDataState.viewTableConfigs,
+    }),
+    onRouteApplyStart: () => {
+      tableCellsState.tableCellClipboardSnapshot = null
+    },
+    onBeforeSelectPage: () => {
+      checklistEntriesState.checklistDraft = null
+      tableCellsState.tableCellEdit = null
+      tableColumnsState.tableColumnEditor = null
+      tableColumnsState.tableColumnMenu = null
+    },
+    isFocusKeyAllowed: (focusKey) => isFocusKeyAllowed(focusKey),
+    restoreFocusKey: (focusKey, attempt, focusEditor) =>
+      restoreFocusKey(focusKey, attempt, focusEditor),
+    pageSectionFocusKey: (section) => pageSectionFocusKey(section),
+    openPageProperties: () => {
+      if (!pagePropertiesState.propertiesOpen) {
+        pagePropertiesState.propertiesOpen = true
+        cacheJson('propertiesOpen', pagePropertiesState.propertiesOpen)
+      }
+    },
+    getPagePropertyKey: (name) => pagePropertyKey(name),
+
+    getAutomationsRoute: () => automationsRoute(),
+    showAutomations: (route) => showAutomations(route),
+  })
+}
+
+export function installPageLifecycle(onIdle?: () => void): void {
+  registerAppLifecycle()
   if (typeof window !== 'undefined') {
     const flush = () => flushCollabUpdates()
     window.addEventListener('pagehide', flush)
@@ -105,21 +237,18 @@ export function installPageLifecycle(): void {
       if (document.visibilityState === 'hidden') flush()
     })
 
-    // The emoji picker is a lazy chunk. Warm it while idle so the first open
-    // is instant and the service worker has it cached for offline use.
-    const prefetchEmojiPicker = () => {
-      void import('@/lib/components/common/EmojiPicker.svelte').catch(() => {})
-    }
-    const idleWindow = window as Window & {
-      requestIdleCallback?: (
-        callback: () => void,
-        options?: { timeout: number },
-      ) => number
-    }
-    if (idleWindow.requestIdleCallback) {
-      idleWindow.requestIdleCallback(prefetchEmojiPicker, { timeout: 5_000 })
-    } else {
-      setTimeout(prefetchEmojiPicker, 3_000)
+    if (onIdle) {
+      const idleWindow = window as Window & {
+        requestIdleCallback?: (
+          callback: () => void,
+          options?: { timeout: number },
+        ) => number
+      }
+      if (idleWindow.requestIdleCallback) {
+        idleWindow.requestIdleCallback(onIdle, { timeout: 5_000 })
+      } else {
+        setTimeout(onIdle, 3_000)
+      }
     }
   }
 }
@@ -142,9 +271,11 @@ async function continueSignedOut(staleCookie: boolean): Promise<void> {
 }
 
 export function startApp() {
+  registerAppLifecycle()
   // The transport and the replay queues report an ended session here
   // (FR-SESSION-010, FR-SESSION-011).
   setSessionEndedHandler(() => void handleSessionEnded())
+  setClipboardWarningHandler(showWarning)
   const unwatchSignOut = watchSignOutInOtherTabs()
   if (
     offlineState.offlineCacheConfigured ||
@@ -421,6 +552,7 @@ export function startApp() {
   return () => {
     stopUpdateWatcher()
     setSessionEndedHandler(null)
+    setClipboardWarningHandler(null)
     unwatchSignOut()
     uninstallTouchDrag()
     uninstallCaretActivation()

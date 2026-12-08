@@ -1,5 +1,4 @@
 import { tick } from 'svelte'
-import type { ColumnMenuAction } from '@/lib/components/table/TableColumnMenu.svelte'
 import { beginInternalDrag, endInternalDrag } from '@/lib/drag/internalDrag'
 import { moveItemByOffset, reorderItems } from '@/lib/drag/reorder'
 import { type ColumnId, newColumnId } from '@/lib/models/ids'
@@ -16,7 +15,10 @@ import {
   tableColumnTypeChangeChoices,
   tableColumnTypeChangeChosen,
 } from '@/lib/table/tableCells'
-import type { TableColumnEditorState } from '@/lib/table/tableEditors'
+import type {
+  ColumnMenuAction,
+  TableColumnEditorState,
+} from '@/lib/table/tableEditors'
 import { accessState, requirePageWrite } from '@/lib/app/core/access.svelte'
 import {
   addTableColumnBlock,

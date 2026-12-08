@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
-  import { blobUrl } from '@/lib/api/client'
+  import type { DocumentId } from '@/lib/models/ids'
+  import { defaultBlobUrl } from '@/lib/models/page/image'
   import {
     linkHost,
     linkImageBlob,
@@ -21,9 +22,17 @@
     layout?: LinkCardLayout
     /** FR-LINK-024–FR-LINK-026: a writer's actions. */
     actions?: Snippet
+    /** Resolve a thumbnail blob id to its download URL. */
+    blobUrl?: (id: DocumentId) => string
   }
 
-  let { link, loading = false, layout = 'side', actions }: Props = $props()
+  let {
+    link,
+    loading = false,
+    layout = 'side',
+    actions,
+    blobUrl = defaultBlobUrl,
+  }: Props = $props()
 
   const preview = $derived(link.preview)
   const host = $derived(linkHost(link.href))

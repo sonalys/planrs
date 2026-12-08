@@ -195,7 +195,6 @@
     UNDERLINE_MARK,
     WIDGET_NODE,
   } from '@/lib/editor/storedNames'
-  import { showError } from '@/lib/app/core/notices.svelte'
   import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHostContext'
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import {
@@ -1486,6 +1485,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     onlinkblockadded?: (id: string, replaced: string | null) => void
     /** Exposes range serialization for a parent that owns several editors. */
     onselectionhandle?: (handle: RichTextSelectionHandle | null) => void
+    /** Surface an editor error notice to the host shell. */
+    onError?: (message: string) => void
   }
 
   let {
@@ -1532,6 +1533,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     onpastefiles,
     onlinkblockadded,
     onselectionhandle,
+    onError,
   }: Props = $props()
 
   const flowMode = $derived(flowSections !== null)
@@ -1629,7 +1631,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     schemaBlockUnknown = unknown
     editor?.setEditable(false, false)
     collaboration?.onSchemaBlocked?.()
-    showError(unknown ? SCHEMA_BLOCKED_NOTICE : ARRANGEMENT_BLOCKED_NOTICE)
+    onError?.(unknown ? SCHEMA_BLOCKED_NOTICE : ARRANGEMENT_BLOCKED_NOTICE)
   }
 
   /**

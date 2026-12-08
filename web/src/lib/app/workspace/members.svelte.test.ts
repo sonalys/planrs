@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/lib/api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api/client')>()
@@ -20,6 +20,7 @@ import type { RoleSummary } from '@/lib/models/types'
 import { connectionState, workspace } from '@/lib/app/core/connection.svelte'
 import { dialogsState } from '@/lib/app/core/dialogs.svelte'
 import { loadPageActivity, userLabel, userUsername } from '@/lib/app/core/documents.svelte'
+import { registerCoreLifecycle } from '@/lib/app/core/lifecycle'
 import {
   createRole,
   deleteRole,
@@ -211,10 +212,20 @@ describe('guest activity user resolution (FR-AUTH-019)', () => {
   const adminId = userId('0190a000-0000-7000-8000-000000000601')
   const editorId = userId('0190a000-0000-7000-8000-000000000602')
   const pageId = documentId('0190a000-0000-7000-8000-000000000609')
+  let restoreLifecycle: (() => void) | null = null
 
   beforeEach(() => {
     localStorage.clear()
     membersState.userDirectory = []
+    restoreLifecycle = registerCoreLifecycle({
+      getUserDirectory: () => membersState.userDirectory,
+      mergeKnownActivityPeople,
+    })
+  })
+
+  afterEach(() => {
+    restoreLifecycle?.()
+    restoreLifecycle = null
   })
 
   // FR-AUTH-019

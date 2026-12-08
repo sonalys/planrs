@@ -18,7 +18,7 @@
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import type { SettingsTab } from '@/lib/navigation/router'
   import type { DocumentSummary, WhoAmI } from '@/lib/models/types'
-  import { themeState, toggleThemePreference } from '@/lib/app/core/theme.svelte'
+  import type { ResolvedTheme } from '@/lib/storage/jsonCache'
 
   const TRASH_RETENTION_DAYS = 30
 
@@ -65,6 +65,10 @@
     selectedId: DocumentId | null
     selectedPageIds: DocumentId[]
     session: WhoAmI | null
+    /** Currently rendered color scheme for the guest theme toggle (FR-SIDEBAR-085). */
+    resolvedTheme?: ResolvedTheme
+    /** Toggle between the current scheme and its opposite (FR-SIDEBAR-085). */
+    onToggleTheme?: () => void
     /** Whether the device can reach the server to sign out (FR-SESSION-002). */
     signOutAvailable: boolean
     signingOut?: boolean
@@ -181,6 +185,8 @@
     selectedId,
     selectedPageIds,
     session,
+    resolvedTheme = 'light',
+    onToggleTheme,
     signOutAvailable,
     signingOut = false,
     signOutError = '',
@@ -889,10 +895,10 @@
       <button
         type="button"
         class="sidebar-action with-icon"
-        onclick={toggleThemePreference}
+        onclick={() => onToggleTheme?.()}
       >
-        <Icon name={themeState.resolved === 'dark' ? 'sun' : 'moon'} size={14} />
-        <span>{themeState.resolved === 'dark' ? 'Light theme' : 'Dark theme'}</span>
+        <Icon name={resolvedTheme === 'dark' ? 'sun' : 'moon'} size={14} />
+        <span>{resolvedTheme === 'dark' ? 'Light theme' : 'Dark theme'}</span>
       </button>
       <button
         type="button"

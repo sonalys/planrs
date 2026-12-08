@@ -25,6 +25,7 @@ export interface ChecklistRowConfig {
   openDocumentReference: NonNullable<RichTextEditorProps['onOpenReference']>
   openUser: NonNullable<RichTextEditorProps['onOpenUser']>
   loadReferenceTarget: NonNullable<RichTextEditorProps['loadReferenceTarget']>
+  onError?: RichTextEditorProps['onError']
 }
 
 /**

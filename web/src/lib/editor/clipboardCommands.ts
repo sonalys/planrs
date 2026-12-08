@@ -22,10 +22,17 @@
  * event clipboard and the asynchronous one in every browser.
  */
 
-import { showWarning } from '@/lib/app/core/notices.svelte'
-
 /** Shown when a copy or cut could not write the clipboard at all. */
 export const COPY_FAILED_WARNING = 'Could not copy to the clipboard.'
+
+let warningHandler: ((message: string) => void) | null = null
+
+/** Register how clipboard write warnings are surfaced to the member. */
+export function setClipboardWarningHandler(
+  next: ((message: string) => void) | null,
+): void {
+  warningHandler = next
+}
 
 /** What an owner reads and writes; `DataTransfer` satisfies it too. */
 export interface ClipboardData {
@@ -490,7 +497,7 @@ function install(): () => void {
       // FR-IMAGE-025: nothing was copied, not even without the image; the
       // member is told, not only the console.
       console.warn('Could not write to the clipboard', error)
-      showWarning(COPY_FAILED_WARNING)
+      warningHandler?.(COPY_FAILED_WARNING)
       // FR-SECTION-088: a refusal may be for good; the next shortcut is
       // left to the browser if it is.
       checkWritePermission()

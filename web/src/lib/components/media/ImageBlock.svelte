@@ -30,24 +30,19 @@
 
 <script lang="ts">
   import { tick, untrack } from 'svelte'
-  import {
-    type QueuedImageStatus,
-    queuedImageStatus,
-    readQueuedImage,
-    watchBlobQueue,
-  } from '@/lib/api/blobQueue'
-  import { blobUrl } from '@/lib/api/client'
-  import { connectionState } from '@/lib/app/core/connection.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import { rememberShownImage } from '@/lib/editor/shownImages'
   import {
+    type BlobQueueEvent,
     type ImageLayout,
+    type QueuedImageStatus,
     MIN_IMAGE_DISPLAY_WIDTH,
+    defaultBlobUrl,
     imageAlign,
     imageDimension,
     imageDisplayWidth,
   } from '@/lib/models/page/image'
-  import { isDocumentId } from '@/lib/models/ids'
+  import { type DocumentId, isDocumentId } from '@/lib/models/ids'
   import { REDACTED_REFERENCE } from '@/lib/models/page/references'
   import type { ImageBlockConfig } from '@/lib/models/types'
 
@@ -69,9 +64,31 @@
      * stored or refused.
      */
     onlayout?: (layout: ImageLayout) => unknown
+    /** Whether the app currently considers the network reachable (FR-IMAGE-039). */
+    networkOnline?: boolean
+    /** Resolve a blob id to its download URL. */
+    blobUrl?: (id: DocumentId) => string
+    /** Read bytes for an image still queued on this device (FR-IMAGE-031). */
+    readQueuedImage?: (id: DocumentId) => Promise<Blob | null>
+    /** Read current upload status of a queued image (FR-IMAGE-038). */
+    queuedImageStatus?: (id: DocumentId) => QueuedImageStatus | null
+    /** Observe queued image status transitions (FR-IMAGE-038). */
+    watchBlobQueue?: (
+      listener: (blob: DocumentId, event: BlobQueueEvent) => void,
+    ) => () => void
   }
 
-  let { image, eager = false, canWrite = false, onlayout }: Props = $props()
+  let {
+    image,
+    eager = false,
+    canWrite = false,
+    onlayout,
+    networkOnline = true,
+    blobUrl = defaultBlobUrl,
+    readQueuedImage,
+    queuedImageStatus,
+    watchBlobQueue,
+  }: Props = $props()
 
   /** FR-IMAGE-046: the choices of the layout panel, as the canvas has them. */
   const ALIGNMENTS = [
@@ -193,7 +210,7 @@
 
   function offline(): boolean {
     return (
-      !connectionState.networkOnline ||
+      !networkOnline ||
       (typeof navigator !== 'undefined' && navigator.onLine === false)
     )
   }
@@ -312,10 +329,12 @@
       return
     }
     // FR-IMAGE-031, FR-IMAGE-038: an image queued here shows from the device.
-    const local = await readQueuedImage(id).catch(() => null)
+    const local = readQueuedImage
+      ? await readQueuedImage(id).catch(() => null)
+      : null
     if (token !== loadToken) return
     if (local) {
-      queued = queuedImageStatus(id)
+      queued = queuedImageStatus?.(id) ?? null
       await show(local)
       return
     }
@@ -413,7 +432,7 @@
   }
 
   $effect(() => {
-    if (connectionState.networkOnline) untrack(reconnect)
+    if (networkOnline) untrack(reconnect)
   })
 
   /**
@@ -477,7 +496,7 @@
   // the server has it.
   $effect(() => {
     const id = blob
-    if (!id) return
+    if (!id || !watchBlobQueue) return
     return watchBlobQueue((changed, event) => {
       if (changed !== id) return
       if (event === 'sent') {

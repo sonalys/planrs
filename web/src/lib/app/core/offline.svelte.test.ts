@@ -43,6 +43,9 @@ const { connectionState } = await import('./connection.svelte')
 const { offlineState, setOfflinePolicy, trackOfflineDependencies } =
   await import('./offline.svelte')
 const { pageDocumentState } = await import('@/lib/app/page/pageDocument.svelte')
+const { pageSectionsState } = await import('@/lib/app/page/pageSections.svelte')
+const { referencesState } = await import('@/lib/app/page/references.svelte')
+const { registerCoreLifecycle } = await import('./lifecycle')
 const { routingState } = await import('./routing.svelte')
 const { tableDataState } = await import('@/lib/app/page/tableData.svelte')
 
@@ -263,6 +266,19 @@ describe('the documents the canvases of a page name', () => {
   // of a view object stay available offline, as those of page blocks do.
   it('keeps what the block objects of its canvases name', () => {
     vi.useFakeTimers()
+    const restoreLifecycle = registerCoreLifecycle({
+      getOfflinePageInputs: () => ({
+        snapshot: pageDocumentState.snapshot,
+        richTextReferences: Object.values(referencesState.richTextReferences),
+        blockLinks: pageSectionsState.pageAndCanvasSections.flatMap((section) =>
+          section.type === 'view' && section.view
+            ? [{ $ref: section.view.$ref }]
+            : [],
+        ),
+        tableConfigs: tableDataState.tableConfigs,
+        viewTableConfigs: tableDataState.viewTableConfigs,
+      }),
+    })
     try {
       connectionState.networkOnline = false
       routingState.selectedId = newDocumentId()
@@ -307,6 +323,7 @@ describe('the documents the canvases of a page name', () => {
       // not read.
       expect(offlineState.offlineDependencyIds).not.toContain(list)
     } finally {
+      restoreLifecycle()
       vi.useRealTimers()
     }
   })

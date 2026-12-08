@@ -141,6 +141,7 @@
       onOpenReference={row.config.openDocumentReference}
       onOpenUser={row.config.openUser}
       loadReferenceTarget={row.config.loadReferenceTarget}
+      onError={row.config.onError}
       referenceValues={row.referenceValues}
       onreferenceschange={(ids) => onReferencesChange(row.item, ids)}
       onpastechecklist={(entries) => onPasteEntries(row.item, entries)}

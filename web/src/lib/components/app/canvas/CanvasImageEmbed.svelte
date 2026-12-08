@@ -1,5 +1,12 @@
 <script lang="ts">
+  import {
+    queuedImageStatus,
+    readQueuedImage,
+    watchBlobQueue,
+  } from '@/lib/api/blobQueue'
+  import { blobUrl } from '@/lib/api/client'
   import { setCanvasImageFit } from '@/lib/app/canvas/canvasMediaObjects'
+  import { connectionState } from '@/lib/app/core/connection.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import ImageBlock from '@/lib/components/media/ImageBlock.svelte'
   import {
@@ -50,7 +57,15 @@
      scales and clips its objects, so the image block's observer never
      reports it as intersecting, and it stayed a placeholder. -->
 <div class="canvas-image-embed" data-canvas-embed="image" data-fit={fit}>
-  <ImageBlock {image} eager />
+  <ImageBlock
+    {image}
+    eager
+    networkOnline={connectionState.networkOnline}
+    {blobUrl}
+    {readQueuedImage}
+    {queuedImageStatus}
+    {watchBlobQueue}
+  />
   {#if canWrite && image}
     <!-- FR-CANVAS-196: the fit, chosen on the image as a link object's
          layout is on its card (FR-LINK-042): the same row of icon buttons,
