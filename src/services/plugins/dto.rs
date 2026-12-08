@@ -1,0 +1,313 @@
+//! Request, view, context, and error types for the server plugin service.
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use planrs_automation::plugins::PluginFunction;
+use planrs_plugins::manifest::SettingKind;
+use planrs_plugins::{Grant, Limits, LogLevel, Manifest};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+use crate::ports::{
+    error::RepositoryError,
+    plugins::{DisabledReason, Installation, PluginIndexRecord, StoredLoadError},
+};
+
+// ---------------------------------------------------------------------------
+// Errors and requests
+// ---------------------------------------------------------------------------
+
+/// A problem with what an administrator sent, by field (`settings.level`,
+/// `secrets.token`, `alias`, `grants[0]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Problem {
+    pub field: String,
+    pub message: String,
+}
+
+impl Problem {
+    pub fn new(field: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            field: field.into(),
+            message: message.into(),
+        }
+    }
+}
+
+/// Why an administrator's request failed.
+#[derive(Debug, thiserror::Error)]
+pub enum PluginError {
+    /// No such installation or index.
+    #[error("not found")]
+    NotFound,
+    /// What was sent cannot be saved; each problem names its field.
+    #[error("the request cannot be saved")]
+    Invalid(Vec<Problem>),
+    /// The store failed; its text is not for the client.
+    #[error(transparent)]
+    Storage(#[from] RepositoryError),
+}
+
+/// `POST /api/admin/plugins/indexes`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct AddIndexRequest {
+    pub url: String,
+    pub public_key: String,
+}
+
+/// `POST /api/admin/plugins/inspect`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct InspectRequest {
+    pub index_id: Uuid,
+    pub plugin_id: String,
+    pub version: String,
+}
+
+/// Limits as an administrator sends them; each one not sent keeps its
+/// current value (the manifest's request when installing).
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub struct LimitsRequest {
+    pub memory_mib: Option<u32>,
+    pub call_timeout_ms: Option<u64>,
+    pub requests_per_call: Option<u32>,
+    pub storage_bytes: Option<u64>,
+}
+
+impl LimitsRequest {
+    /// `base` with the limits sent, capped at the server's maximum
+    /// (`FR-PLUGIN-016`).
+    pub fn over(self, base: Limits) -> Limits {
+        Limits {
+            memory_mib: self.memory_mib.unwrap_or(base.memory_mib),
+            call_timeout_ms: self.call_timeout_ms.unwrap_or(base.call_timeout_ms),
+            requests_per_call: self.requests_per_call.unwrap_or(base.requests_per_call),
+            storage_bytes: self.storage_bytes.unwrap_or(base.storage_bytes),
+        }
+        .clamped()
+    }
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+/// `POST /api/admin/plugins`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct InstallRequest {
+    pub index_id: Uuid,
+    pub plugin_id: String,
+    pub version: String,
+    pub alias: String,
+    #[serde(default)]
+    pub settings: Map<String, Value>,
+    /// Secret settings by key; an empty one is not set.
+    #[serde(default)]
+    pub secrets: BTreeMap<String, String>,
+    /// The destinations granted; the manifest's request when not sent.
+    #[serde(default)]
+    pub grants: Option<Vec<Grant>>,
+    #[serde(default)]
+    pub limits: Option<LimitsRequest>,
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+}
+
+/// `PATCH /api/admin/plugins/{id}`: each field sent replaces the current
+/// one; a secret sent as `null` or empty is cleared.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UpdateRequest {
+    #[serde(default)]
+    pub settings: Option<Map<String, Value>>,
+    #[serde(default)]
+    pub secrets: Option<BTreeMap<String, Option<String>>>,
+    #[serde(default)]
+    pub grants: Option<Vec<Grant>>,
+    #[serde(default)]
+    pub limits: Option<LimitsRequest>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+}
+
+/// `GET /api/admin/plugins/{id}/logs?after=&before=&level=&limit=`.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+pub struct LogsRequest {
+    pub after: Option<i64>,
+    pub before: Option<i64>,
+    pub level: Option<LogLevel>,
+    pub limit: Option<usize>,
+}
+
+/// Where a call comes from, for its log lines.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CallContext {
+    pub automation_id: Option<String>,
+    pub document_id: Option<Uuid>,
+}
+
+// ---------------------------------------------------------------------------
+// Views
+// ---------------------------------------------------------------------------
+
+/// How much an installation's store holds, and its limit (`FR-PLUGIN-058`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct StorageView {
+    pub used: u64,
+    pub limit: u64,
+}
+
+/// An installation as an administrator sees it: never a secret's value
+/// (`FR-PLUGIN-033`), only whether each is set (`FR-PLUGIN-031`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct InstallationView {
+    pub id: Uuid,
+    pub alias: String,
+    pub plugin_id: String,
+    pub name: String,
+    pub summary: String,
+    pub version: String,
+    pub sha256: String,
+    pub enabled: bool,
+    pub disabled_reason: Option<DisabledReason>,
+    pub load_error: Option<StoredLoadError>,
+    pub revision: i64,
+    pub settings: Map<String, Value>,
+    pub secrets: BTreeMap<String, bool>,
+    pub grants: Vec<Grant>,
+    pub limits: Limits,
+    pub storage: StorageView,
+    pub manifest: Manifest,
+    pub functions: Vec<PluginFunction>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<Installation> for InstallationView {
+    fn from(installation: Installation) -> Self {
+        let secrets = installation
+            .manifest
+            .config
+            .iter()
+            .filter(|setting| setting.kind == SettingKind::Secret)
+            .map(|setting| {
+                (
+                    setting.key.clone(),
+                    installation.secret_keys.contains(&setting.key),
+                )
+            })
+            .collect();
+        Self {
+            id: installation.id,
+            alias: installation.alias,
+            plugin_id: installation.plugin_id,
+            name: installation.manifest.plugin.name.clone(),
+            summary: installation.manifest.plugin.summary.clone(),
+            version: installation.version,
+            sha256: installation.sha256,
+            enabled: installation.enabled,
+            disabled_reason: installation.disabled_reason,
+            load_error: installation.load_error,
+            revision: installation.revision,
+            settings: installation.settings,
+            secrets,
+            grants: installation.grants,
+            limits: installation.limits,
+            storage: StorageView {
+                used: installation.storage_used,
+                limit: installation.limits.storage_bytes,
+            },
+            manifest: installation.manifest,
+            functions: installation.functions,
+            created_at: installation.created_at,
+            updated_at: installation.updated_at,
+        }
+    }
+}
+
+/// `GET /api/admin/plugins`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct InstallationsView {
+    /// Whether `PLANRS_SECRET_KEY` is set, so secrets can be saved.
+    pub secret_key: bool,
+    pub installations: Vec<InstallationView>,
+}
+
+/// An index an administrator added.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IndexView {
+    pub id: Uuid,
+    pub url: String,
+    pub public_key: String,
+    pub name: String,
+    pub added_at: DateTime<Utc>,
+    pub last_error: Option<String>,
+}
+
+impl From<PluginIndexRecord> for IndexView {
+    fn from(record: PluginIndexRecord) -> Self {
+        Self {
+            id: record.id,
+            url: record.url,
+            public_key: record.public_key,
+            name: record.name,
+            added_at: record.added_at,
+            last_error: record.last_error,
+        }
+    }
+}
+
+/// One version of a plugin in the store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StoreVersionView {
+    pub version: String,
+    pub sha256: String,
+    pub size: u64,
+    pub host: String,
+}
+
+/// One plugin in the store, with the aliases that install it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StorePluginView {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    pub publisher: String,
+    pub homepage: String,
+    pub license: String,
+    pub versions: Vec<StoreVersionView>,
+    pub installed: Vec<String>,
+}
+
+/// One index in the store: its plugins, or why it cannot be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StoreIndexView {
+    pub id: Uuid,
+    pub url: String,
+    pub name: String,
+    pub error: Option<String>,
+    pub plugins: Vec<StorePluginView>,
+}
+
+/// `GET /api/admin/plugins/store` (`FR-PLUGIN-004`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StoreView {
+    pub indexes: Vec<StoreIndexView>,
+}
+
+/// `POST /api/admin/plugins/inspect` (`FR-PLUGIN-010`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct InspectView {
+    pub sha256: String,
+    pub manifest: Option<Manifest>,
+    pub functions: Vec<PluginFunction>,
+    /// Every problem that stops it from being installed.
+    pub problems: Vec<String>,
+}
+
+/// How loading every enabled installation went.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LoadSummary {
+    pub loaded: usize,
+    pub failed: usize,
+}
