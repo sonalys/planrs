@@ -1,0 +1,888 @@
+/**
+ * Graph-First hydration (`hydrateFlowGraph`) and one-time legacy shape-2
+ * rules importer (`DR-0077`, `FR-AUTO-237`):
+ * - When `draft.flow` is present: deserializes it directly with zero
+ *   code-to-graph reconstruction.
+ * - When `draft.flow` is absent: imports `draft.rules` into explicit nodes,
+ *   edges, and 20px-grid Tidy positions.
+ */
+
+import type { ExpressionValues } from './expressionValues'
+import type { PluginCatalog } from './automations'
+import {
+  CHECKLIST_ENTRY_TYPE,
+  deserializeFlowGraph,
+  findLoopStartNode,
+  type FlowEdge,
+  type FlowGraph,
+  type FlowNode,
+  type ForEachNode,
+  isItemTarget,
+  makeEdgeId,
+  resolveMapListOutputType,
+  resolveTransformOutputType,
+  type RuleTarget,
+  type SlotValue,
+  targetExpectedType,
+  type ValueRef,
+  valueRefCanonicalKey,
+  type ValueSourceNode,
+} from './flowCatalog'
+import { computeTidyPositions } from './flowLayout'
+import {
+  type RuleActionDraft,
+  type RulesDraft,
+  sanitizeFlowUi,
+} from './rulesDraft'
+import { decompileHeader } from './flowDecompileCodec'
+import {
+  decompileSlotXml,
+  importCallAction,
+  importRuleConditions,
+  type ImportRuleCtx,
+} from './flowSlotDecoder'
+
+function legacyValueSourceId(
+  ruleIndex: number,
+  ref: ValueRef,
+  parentLoopId?: string,
+): string {
+  const raw = valueRefCanonicalKey(ref)
+  let hash = 0x811c9dc5
+  for (let i = 0; i < raw.length; i += 1) {
+    hash ^= raw.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  const hex = (hash >>> 0).toString(36)
+  return parentLoopId
+    ? `${parentLoopId}:val:${hex}`
+    : `r${ruleIndex}:val:${hex}`
+}
+
+/**
+ * Hydrates a `RulesDraft` into an interactive Graph-First `FlowGraph`
+ * (`DR-0077`, `FR-AUTO-237`):
+ * - If `draft.flow` is present: deserializes it directly (zero decompilation!).
+ * - Otherwise: performs a one-time legacy import from `draft.rules` into
+ *   explicit nodes (`n1`, `n2`, …) + explicit edges + 20px-grid Tidy layout.
+ */
+export function hydrateFlowGraph(
+  draft: RulesDraft,
+  values?: ExpressionValues,
+  watches: readonly string[] = [],
+  catalog?: PluginCatalog | null,
+): FlowGraph {
+  if (draft.flow) {
+    return deserializeFlowGraph(
+      draft.flow,
+      draft.id,
+      draft.name,
+      draft.enabled,
+      watches,
+      values,
+      catalog,
+    )
+  }
+
+  const isFormula =
+    draft.rules.length === 1 &&
+    draft.rules[0].on.trim() === '' &&
+    draft.rules[0].if.length === 0 &&
+    draft.rules[0].actions.length > 0 &&
+    draft.rules[0].actions.every((a) => a.kind === 'set')
+
+  let nextNum = 1
+  const allocId = (): string => {
+    const id = `n${nextNum}`
+    nextNum += 1
+    return id
+  }
+
+  const nodes: Record<string, FlowNode> = {}
+  const edges: FlowEdge[] = []
+  const legacyIdMap = new Map<string, string>()
+
+  const pushEdge = (
+    kind: FlowEdge['kind'],
+    fromNodeId: string,
+    fromPortId: string,
+    toNodeId: string,
+    toPortId: string,
+  ): void => {
+    if (
+      edges.some(
+        (e) =>
+          e.kind === kind &&
+          e.fromNodeId === fromNodeId &&
+          e.fromPortId === fromPortId &&
+          e.toNodeId === toNodeId &&
+          e.toPortId === toPortId,
+      )
+    ) {
+      return
+    }
+    edges.push({
+      id: makeEdgeId(kind, fromNodeId, fromPortId, toNodeId, toPortId, edges),
+      kind,
+      fromNodeId,
+      fromPortId,
+      toNodeId,
+      toPortId,
+    })
+  }
+
+  const rulesToImport =
+    draft.rules.length > 0 ? draft.rules : [{ on: '', if: [], actions: [] }]
+
+  // Shared helper function subgraphs (DR-0078, FR-AUTO-243): imported once in
+  // callee-first topological order so every `invoke` converges onto the same
+  // canvas blocks!
+  interface ImportedFnSubgraph {
+    entryIds: string[]
+  }
+  const importedFns = new Map<string, ImportedFnSubgraph>()
+  const fnConsumerNodes: Array<{
+    ctx: ImportRuleCtx
+    callIdByAlias: Map<string, string>
+    actionIds: string[]
+    loopBodyIds: string[]
+  }> = []
+
+  type FlowConnector = { fromNodeId: string; fromPortId: string }
+
+  const importActionTree = (
+    actions: readonly RuleActionDraft[],
+    initialConnectors: readonly FlowConnector[],
+    ctx: ImportRuleCtx,
+    callIdByAlias: Map<string, string>,
+    actionIds: string[],
+    loopBodyIds: string[],
+    ruleIndexForLegacy: number | null,
+    isTopLevelOfBlock: boolean,
+  ): string[] => {
+    const firstEntryIds: string[] = []
+    let currentConnectors: FlowConnector[] = [...initialConnectors]
+
+    const wireFromCurrent = (toNodeId: string): void => {
+      if (currentConnectors.length === 0) {
+        if (!firstEntryIds.includes(toNodeId)) firstEntryIds.push(toNodeId)
+        return
+      }
+      for (const c of currentConnectors) {
+        pushEdge('bool', c.fromNodeId, c.fromPortId, toNodeId, 'gate')
+      }
+    }
+
+    actions.forEach((action, actIndex) => {
+      if (action.kind === 'invoke') {
+        const targetFn = importedFns.get(action.function)
+        if (targetFn) {
+          for (const entryId of targetFn.entryIds) {
+            wireFromCurrent(entryId)
+          }
+        }
+        return
+      }
+      if (action.kind === 'if') {
+        const condRoots = importRuleConditions(
+          action.condition ? [action.condition] : [],
+          ctx,
+        )
+        for (const c of ctx.conditions) nodes[c.id] = c
+        for (const g of ctx.logicGates) {
+          nodes[g.node.id] = g.node
+          g.inputIds.forEach((childId, idx) => {
+            pushEdge('bool', childId, 'out', g.node.id, `in:${idx}`)
+          })
+        }
+        if (
+          condRoots.length === 1 &&
+          nodes[condRoots[0]]?.kind === 'condition'
+        ) {
+          const condId = condRoots[0]
+          wireFromCurrent(condId)
+          importActionTree(
+            action.actions,
+            [{ fromNodeId: condId, fromPortId: 'out' }],
+            ctx,
+            callIdByAlias,
+            actionIds,
+            loopBodyIds,
+            null,
+            false,
+          )
+          if (action.elseActions && action.elseActions.length > 0) {
+            importActionTree(
+              action.elseActions,
+              [{ fromNodeId: condId, fromPortId: 'else' }],
+              ctx,
+              callIdByAlias,
+              actionIds,
+              loopBodyIds,
+              null,
+              false,
+            )
+          }
+          return
+        }
+        // Fallback for compound pure-guard `if` (AND/OR/NOT): attach guard roots alongside current connectors.
+        const guardConnectors: FlowConnector[] = [
+          ...currentConnectors,
+          ...condRoots.map((id) => ({ fromNodeId: id, fromPortId: 'out' })),
+        ]
+        importActionTree(
+          action.actions,
+          guardConnectors,
+          ctx,
+          callIdByAlias,
+          actionIds,
+          loopBodyIds,
+          null,
+          false,
+        )
+        return
+      }
+
+      const aId = allocId()
+      if (isTopLevelOfBlock && ruleIndexForLegacy !== null) {
+        legacyIdMap.set(`r${ruleIndexForLegacy}:act:${actIndex}`, aId)
+      }
+      if (action.kind === 'for_each') {
+        const listSlot = decompileSlotXml(action.list, ctx)
+        const loopCtx: ImportRuleCtx = {
+          ...ctx,
+          itemName: action.item || 'item',
+          inLoop: true,
+        }
+        const bodyNodeIds: string[] = []
+        const flattenLoopBody = (
+          items: readonly RuleActionDraft[],
+          isDirect: boolean,
+        ): void => {
+          items.forEach((inner, bodyIndex) => {
+            if (inner.kind === 'if') {
+              flattenLoopBody(inner.actions, false)
+              if (inner.elseActions) flattenLoopBody(inner.elseActions, false)
+              return
+            }
+            if (
+              inner.kind !== 'call' &&
+              inner.kind !== 'set' &&
+              inner.kind !== 'append'
+            ) {
+              return
+            }
+            const bId = allocId()
+            if (isDirect && isTopLevelOfBlock && ruleIndexForLegacy !== null) {
+              legacyIdMap.set(
+                `r${ruleIndexForLegacy}:act:${actIndex}:body:${bodyIndex}`,
+                bId,
+              )
+            }
+            if (inner.kind === 'call') {
+              const cn = importCallAction(inner, bId, aId, loopCtx)
+              if (cn.as.trim()) {
+                loopCtx.callAliases.add(cn.as.trim())
+                callIdByAlias.set(cn.as.trim(), bId)
+              }
+              nodes[bId] = cn
+              bodyNodeIds.push(bId)
+              loopBodyIds.push(bId)
+            } else {
+              nodes[bId] = {
+                id: bId,
+                category: 'action',
+                pos: { x: 0, y: 0 },
+                parentLoopId: aId,
+                kind: inner.kind,
+                target: inner.target,
+                value: decompileSlotXml(inner.value, loopCtx),
+              }
+              bodyNodeIds.push(bId)
+              loopBodyIds.push(bId)
+            }
+          })
+        }
+        const startId = allocId()
+        nodes[startId] = {
+          id: startId,
+          category: 'for_each',
+          pos: { x: 0, y: 0 },
+          parentLoopId: aId,
+          kind: 'loop_start',
+        }
+        flattenLoopBody(action.actions, true)
+        const endId = allocId()
+        nodes[endId] = {
+          id: endId,
+          category: 'for_each',
+          pos: { x: 0, y: 0 },
+          parentLoopId: aId,
+          kind: 'loop_end',
+        }
+        const loopNode: ForEachNode = {
+          id: aId,
+          category: 'for_each',
+          pos: { x: 0, y: 0 },
+          kind: 'for_each',
+          list: listSlot,
+          item: action.item || 'item',
+          bodyNodeIds,
+        }
+        nodes[aId] = loopNode
+        if (bodyNodeIds.length === 0) {
+          pushEdge('bool', startId, 'run', endId, 'done')
+        } else {
+          pushEdge('bool', startId, 'run', bodyNodeIds[0], 'gate')
+          for (let i = 0; i < bodyNodeIds.length - 1; i += 1) {
+            pushEdge('bool', bodyNodeIds[i], 'then', bodyNodeIds[i + 1], 'gate')
+          }
+          pushEdge(
+            'bool',
+            bodyNodeIds[bodyNodeIds.length - 1],
+            'then',
+            endId,
+            'done',
+          )
+        }
+        wireFromCurrent(aId)
+        actionIds.push(aId)
+        currentConnectors = [{ fromNodeId: aId, fromPortId: 'then' }]
+        return
+      }
+      if (action.kind === 'call') {
+        const cn = importCallAction(action, aId, undefined, ctx)
+        if (cn.as.trim()) {
+          ctx.callAliases.add(cn.as.trim())
+          callIdByAlias.set(cn.as.trim(), aId)
+        }
+        nodes[aId] = cn
+        wireFromCurrent(aId)
+        actionIds.push(aId)
+        currentConnectors = [{ fromNodeId: aId, fromPortId: 'then' }]
+        return
+      }
+      nodes[aId] = {
+        id: aId,
+        category: 'action',
+        pos: { x: 0, y: 0 },
+        kind: action.kind,
+        target: action.target,
+        value: decompileSlotXml(action.value, ctx),
+      }
+      wireFromCurrent(aId)
+      actionIds.push(aId)
+      currentConnectors = [{ fromNodeId: aId, fromPortId: 'then' }]
+    })
+
+    return firstEntryIds
+  }
+
+  const wireConsumersForScope = (
+    ruleIndex: number,
+    ctx: ImportRuleCtx,
+    callIdByAlias: Map<string, string>,
+    actionIds: readonly string[],
+    loopBodyIds: readonly string[],
+  ): void => {
+    for (const c of ctx.conditions) nodes[c.id] = c
+    for (const tx of ctx.transforms) nodes[tx.id] = tx
+
+    const valNodeByScopeKey = new Map<string, string>()
+    const ensureValueSource = (
+      ref: ValueRef,
+      consumerLoopId?: string,
+    ): string => {
+      const canonical = valueRefCanonicalKey(ref)
+      const loopScope = ref.kind === 'item_field' ? consumerLoopId : undefined
+      const key = `${loopScope ?? ''}::${canonical}`
+      const existing = valNodeByScopeKey.get(key)
+      if (existing) return existing
+      const id = allocId()
+      const legacyLoopKey = loopScope
+        ? [...legacyIdMap.entries()].find(([, v]) => v === loopScope)?.[0]
+        : undefined
+      legacyIdMap.set(legacyValueSourceId(ruleIndex, ref, legacyLoopKey), id)
+      const valNode: ValueSourceNode = {
+        id,
+        category: 'value_source',
+        pos: { x: 0, y: 0 },
+        ...(loopScope ? { parentLoopId: loopScope } : {}),
+        kind: 'value_source',
+        ref,
+      }
+      nodes[id] = valNode
+      valNodeByScopeKey.set(key, id)
+      return id
+    }
+
+    const wireRefToPort = (
+      ref: ValueRef,
+      consumerId: string,
+      portId: string,
+      consumerLoopId?: string,
+    ): boolean => {
+      if (ref.kind === 'item_field' && !ref.old && consumerLoopId) {
+        const startNode = findLoopStartNode({ nodes }, consumerLoopId)
+        if (startNode && startNode.id !== consumerId) {
+          const fromPortId = ref.column
+            ? `col_out:${ref.column}`
+            : ref.field
+              ? `field_out:${ref.field}`
+              : 'item'
+          pushEdge('data', startNode.id, fromPortId, consumerId, portId)
+          return true
+        }
+      }
+      if (ref.kind === 'transform_output') {
+        if (!nodes[ref.nodeId] || ref.nodeId === consumerId) return false
+        pushEdge('data', ref.nodeId, 'out', consumerId, portId)
+        return true
+      }
+      if (ref.kind === 'call_result' && !ref.field) {
+        const callId = callIdByAlias.get(ref.alias.trim())
+        if (callId && callId !== consumerId) {
+          pushEdge('data', callId, 'result', consumerId, portId)
+          return true
+        }
+      }
+      const valId = ensureValueSource(ref, consumerLoopId)
+      pushEdge('data', valId, 'out', consumerId, portId)
+      return true
+    }
+
+    const wireSlotPort = (
+      slot: SlotValue | undefined,
+      consumerId: string,
+      portId: string,
+      consumerLoopId?: string,
+    ): SlotValue => {
+      if (!slot) return { kind: 'empty' }
+      if (slot.kind === 'ref') {
+        if (wireRefToPort(slot.ref, consumerId, portId, consumerLoopId)) {
+          return { kind: 'empty' }
+        }
+      }
+      return slot
+    }
+
+    const wireTargetToPort = (
+      target: RuleTarget | null,
+      consumerId: string,
+      consumerLoopId?: string,
+    ): RuleTarget | null => {
+      if (!target) return null
+      let ref: ValueRef
+      if (isItemTarget(target)) {
+        const parentLoop = consumerLoopId ? nodes[consumerLoopId] : undefined
+        const item =
+          parentLoop?.kind === 'for_each' ? parentLoop.item || 'item' : 'item'
+        ref =
+          'column' in target.item
+            ? { kind: 'item_field', item, column: target.item.column }
+            : { kind: 'item_field', item, field: target.item.field }
+      } else {
+        ref = { kind: 'page_value', attrs: { ...target } }
+      }
+      if (wireRefToPort(ref, consumerId, 'target', consumerLoopId)) {
+        return null
+      }
+      return target
+    }
+
+    const wireActionValuePort = (
+      slot: SlotValue,
+      consumerId: string,
+      target: RuleTarget | null,
+      kind: 'set' | 'append',
+      consumerLoopId?: string,
+    ): SlotValue => {
+      if (slot.kind === 'empty' || slot.kind === 'conditional') return slot
+      if (slot.kind === 'ref') {
+        if (wireRefToPort(slot.ref, consumerId, 'value', consumerLoopId)) {
+          return { kind: 'empty' }
+        }
+        return slot
+      }
+      const id = allocId()
+      const expected =
+        values && target ? targetExpectedType(target, kind, values) : null
+      const recordType =
+        slot.kind === 'record'
+          ? expected?.type === 'record'
+            ? expected
+            : 'label' in slot.fields || 'checked' in slot.fields
+              ? CHECKLIST_ENTRY_TYPE
+              : undefined
+          : undefined
+      const valNode: ValueSourceNode = {
+        id,
+        category: 'value_source',
+        pos: { x: 0, y: 0 },
+        ...(consumerLoopId ? { parentLoopId: consumerLoopId } : {}),
+        kind: 'value_source',
+        ref: { kind: 'clock', which: 'today' },
+        value: slot,
+        ...(recordType ? { recordType } : {}),
+      }
+      nodes[id] = valNode
+      pushEdge('data', id, 'out', consumerId, 'value')
+      return { kind: 'empty' }
+    }
+
+    const consumerIds = [
+      ...ctx.conditions.map((c) => c.id),
+      ...ctx.transforms.map((t) => t.id),
+      ...actionIds,
+      ...loopBodyIds,
+    ]
+    for (const cid of consumerIds) {
+      const node = nodes[cid]
+      if (!node) continue
+      switch (node.kind) {
+        case 'condition':
+          if (node.row.kind === 'compare') {
+            node.row = {
+              ...node.row,
+              left: wireSlotPort(node.row.left, node.id, 'left'),
+              right: wireSlotPort(node.row.right, node.id, 'right'),
+            }
+          }
+          break
+        case 'transform': {
+          const cfg = node.config
+          if (cfg.kind === 'filter_rows' && cfg.source) {
+            if (wireRefToPort(cfg.source, node.id, 'source')) {
+              node.config = { ...cfg, source: null }
+            }
+          } else if (cfg.kind === 'column_aggregate' && cfg.source) {
+            if (wireRefToPort(cfg.source, node.id, 'source')) {
+              node.config = { ...cfg, source: null }
+            }
+          } else if (cfg.kind === 'list_item') {
+            const nextSource =
+              cfg.source && wireRefToPort(cfg.source, node.id, 'source')
+                ? null
+                : cfg.source
+            node.config = {
+              ...cfg,
+              source: nextSource,
+              index: wireSlotPort(cfg.index, node.id, 'index'),
+            }
+          } else if (cfg.kind === 'object_transform') {
+            const nextSource =
+              cfg.source && wireRefToPort(cfg.source, node.id, 'source')
+                ? null
+                : cfg.source
+            const nextFields = cfg.fields.map((f) => ({
+              ...f,
+              value:
+                !f.fromField && !f.fromColumn
+                  ? wireSlotPort(f.value, node.id, `field:${f.id}`)
+                  : f.value,
+            }))
+            node.config = {
+              ...cfg,
+              source: nextSource,
+              fields: nextFields,
+            }
+          } else if (cfg.kind === 'math') {
+            node.config = {
+              ...cfg,
+              left: wireSlotPort(cfg.left, node.id, 'left'),
+              ...(cfg.right !== undefined
+                ? { right: wireSlotPort(cfg.right, node.id, 'right') }
+                : {}),
+              ...(cfg.min !== undefined
+                ? { min: wireSlotPort(cfg.min, node.id, 'min') }
+                : {}),
+              ...(cfg.max !== undefined
+                ? { max: wireSlotPort(cfg.max, node.id, 'max') }
+                : {}),
+            }
+          } else if (cfg.kind === 'date_calc') {
+            node.config = {
+              ...cfg,
+              base: wireSlotPort(cfg.base, node.id, 'base'),
+              ...(cfg.amount !== undefined
+                ? { amount: wireSlotPort(cfg.amount, node.id, 'amount') }
+                : {}),
+            }
+          } else if (cfg.kind === 'string_op') {
+            node.config = {
+              ...cfg,
+              input: wireSlotPort(cfg.input, node.id, 'input'),
+            }
+          } else if (cfg.kind === 'plugin_query') {
+            node.config = {
+              ...cfg,
+              args: cfg.args.map((arg, idx) =>
+                wireSlotPort(arg, node.id, `arg:${idx}`),
+              ),
+            }
+          }
+          break
+        }
+        case 'for_each':
+          node.list = wireSlotPort(node.list, node.id, 'list')
+          break
+        case 'set':
+        case 'append': {
+          const origTarget = node.target
+          node.target = wireTargetToPort(origTarget, node.id, node.parentLoopId)
+          node.value = wireActionValuePort(
+            node.value,
+            node.id,
+            origTarget,
+            node.kind,
+            node.parentLoopId,
+          )
+          break
+        }
+        case 'call':
+          node.args = node.args.map((arg, idx) =>
+            wireSlotPort(arg, node.id, `arg:${idx}`, node.parentLoopId),
+          )
+          break
+        default:
+          break
+      }
+    }
+  }
+
+  // Import helper functions first in callee-first order so `invoke` wires straight to them.
+  if (draft.functions && draft.functions.length > 0) {
+    const fnByName = new Map(draft.functions.map((f) => [f.name, f] as const))
+    const collectFnCalls = (
+      actions: readonly RuleActionDraft[],
+      out: string[],
+    ): void => {
+      for (const a of actions) {
+        if (a.kind === 'invoke') out.push(a.function)
+        else if (a.kind === 'if') {
+          collectFnCalls(a.actions, out)
+          if (a.elseActions) collectFnCalls(a.elseActions, out)
+        } else if (a.kind === 'for_each') {
+          collectFnCalls(a.actions, out)
+        }
+      }
+    }
+    const orderedFns: typeof draft.functions = []
+    const visitedFns = new Set<string>()
+    const visitFn = (name: string): void => {
+      if (visitedFns.has(name)) return
+      visitedFns.add(name)
+      const fn = fnByName.get(name)
+      if (!fn) return
+      const callees: string[] = []
+      collectFnCalls(fn.actions, callees)
+      for (const c of callees) visitFn(c)
+      orderedFns.push(fn)
+    }
+    for (const fn of draft.functions) visitFn(fn.name)
+
+    orderedFns.forEach((fn, fnIdx) => {
+      const ctx: ImportRuleCtx = {
+        ruleIndex: rulesToImport.length + fnIdx,
+        allocId,
+        legacyIdMap,
+        conditions: [],
+        logicGates: [],
+        transforms: [],
+        transformByKey: new Map(),
+        callAliases: new Set(),
+        itemName: 'item',
+        values,
+        catalog,
+      }
+      const callIdByAlias = new Map<string, string>()
+      const actionIds: string[] = []
+      const loopBodyIds: string[] = []
+      const entryIds = importActionTree(
+        fn.actions,
+        [],
+        ctx,
+        callIdByAlias,
+        actionIds,
+        loopBodyIds,
+        null,
+        false,
+      )
+      importedFns.set(fn.name, { entryIds })
+      fnConsumerNodes.push({ ctx, callIdByAlias, actionIds, loopBodyIds })
+    })
+  }
+
+  rulesToImport.forEach((rule, ruleIndex) => {
+    const ruleIsFormula = isFormula && ruleIndex === 0
+    const triggerIds: string[] = []
+
+    if (ruleIsFormula) {
+      const tId = allocId()
+      legacyIdMap.set(`r${ruleIndex}:trigger`, tId)
+      nodes[tId] = {
+        id: tId,
+        category: 'formula',
+        pos: { x: 0, y: 0 },
+        kind: 'formula_source',
+        watches: [...watches],
+      }
+      triggerIds.push(tId)
+    } else {
+      const events = decompileHeader(rule.on)
+      if (events.length === 0) {
+        const tId = allocId()
+        legacyIdMap.set(`r${ruleIndex}:trigger`, tId)
+        nodes[tId] = {
+          id: tId,
+          category: 'trigger',
+          pos: { x: 0, y: 0 },
+          kind: 'trigger',
+          events: [],
+        }
+        triggerIds.push(tId)
+      } else {
+        // Strictly one trigger event per Trigger block
+        events.forEach((ev, trigIdx) => {
+          const tId = allocId()
+          legacyIdMap.set(
+            trigIdx === 0
+              ? `r${ruleIndex}:trigger`
+              : `r${ruleIndex}:trigger:${trigIdx}`,
+            tId,
+          )
+          nodes[tId] = {
+            id: tId,
+            category: 'trigger',
+            pos: { x: 0, y: 0 },
+            kind: 'trigger',
+            events: [ev],
+          }
+          triggerIds.push(tId)
+        })
+      }
+    }
+
+    const ctx: ImportRuleCtx = {
+      ruleIndex,
+      allocId,
+      legacyIdMap,
+      conditions: [],
+      logicGates: [],
+      transforms: [],
+      transformByKey: new Map(),
+      callAliases: new Set(),
+      itemName: 'item',
+      values,
+      catalog,
+    }
+
+    const boolRootIds = importRuleConditions(rule.if, ctx)
+
+    for (const c of ctx.conditions) nodes[c.id] = c
+    for (const g of ctx.logicGates) {
+      nodes[g.node.id] = g.node
+      g.inputIds.forEach((childId, idx) => {
+        pushEdge('bool', childId, 'out', g.node.id, `in:${idx}`)
+      })
+    }
+
+    const callIdByAlias = new Map<string, string>()
+    const actionIds: string[] = []
+    const loopBodyIds: string[] = []
+
+    // Compute initial flow-control connectors entering `rule.actions`:
+    // - 1 atomic Condition guard: Trigger(s) -> Condition (When) -> first action(s)
+    // - 0 guards or LogicGate guards: Trigger(s) -> first action(s) + guard(s) -> first action(s)
+    let entryConnectors: FlowConnector[]
+    if (
+      triggerIds.length > 0 &&
+      boolRootIds.length === 1 &&
+      nodes[boolRootIds[0]]?.kind === 'condition'
+    ) {
+      const condId = boolRootIds[0]
+      for (const tid of triggerIds) {
+        pushEdge('bool', tid, 'out', condId, 'gate')
+      }
+      entryConnectors = [{ fromNodeId: condId, fromPortId: 'out' }]
+    } else {
+      entryConnectors = [
+        ...triggerIds.map((tid) => ({ fromNodeId: tid, fromPortId: 'out' })),
+        ...boolRootIds.map((rid) => ({ fromNodeId: rid, fromPortId: 'out' })),
+      ]
+    }
+
+    importActionTree(
+      rule.actions,
+      entryConnectors,
+      ctx,
+      callIdByAlias,
+      actionIds,
+      loopBodyIds,
+      ruleIndex,
+      true,
+    )
+
+    wireConsumersForScope(ruleIndex, ctx, callIdByAlias, actionIds, loopBodyIds)
+  })
+
+  fnConsumerNodes.forEach(({ ctx, callIdByAlias, actionIds, loopBodyIds }) => {
+    wireConsumersForScope(
+      ctx.ruleIndex,
+      ctx,
+      callIdByAlias,
+      actionIds,
+      loopBodyIds,
+    )
+  })
+
+  const imported: FlowGraph = {
+    id: draft.id,
+    name: draft.name,
+    enabled: draft.enabled,
+    mode: isFormula ? 'formula' : 'rules',
+    nextId: Math.max(2, nextNum),
+    nodes,
+    edges,
+  }
+
+  // Hydrate transform and map_list output types before Tidy positioning
+  if (values || catalog) {
+    for (const node of Object.values(imported.nodes)) {
+      if (node.kind === 'transform') {
+        node.outputType = resolveTransformOutputType(
+          node,
+          imported,
+          values,
+          catalog,
+        )
+      } else if (node.kind === 'map_list') {
+        node.outputType = resolveMapListOutputType(
+          node,
+          imported,
+          values,
+          catalog,
+        )
+      }
+    }
+  }
+
+  // Assign crisp 20px-grid Tidy positions, then apply any legacy `draft.ui.nodes` overrides
+  const tidy = computeTidyPositions(imported, values, catalog)
+  for (const [id, pos] of Object.entries(tidy)) {
+    if (imported.nodes[id]) imported.nodes[id].pos = pos
+  }
+
+  const legacyUi = sanitizeFlowUi(draft.ui)
+  if (legacyUi) {
+    for (const [legacyKey, pos] of Object.entries(legacyUi.nodes)) {
+      const mappedId = legacyIdMap.get(legacyKey) ?? legacyKey
+      const target = imported.nodes[mappedId]
+      if (target && !target.parentLoopId) {
+        target.pos = { x: pos.x, y: pos.y }
+      }
+    }
+  }
+
+  return imported
+}

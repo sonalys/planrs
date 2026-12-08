@@ -1,0 +1,921 @@
+/**
+ * Graph-First Automation Flow IR types, display labels, record shapes,
+ * condition constructors, and stable ID/canonical-key primitives
+ * (`DR-0077`, `FR-AUTO-237`).
+ */
+
+import type {
+  AutomationProblem,
+  DslType,
+  ScheduleBlock,
+  ValueType,
+} from './automations'
+import type { NodePosition, RuleTarget } from './rulesDraft'
+
+// ---------------------------------------------------------------------------
+// Value references, typed slots, and templates
+// ---------------------------------------------------------------------------
+
+/** Change wrapper allowed only when the branch has an exclusive single trigger watching that value (FR-AUTO-162). */
+export type ChangeOf = 'old' | 'added' | 'removed' | 'edited'
+
+/** What parts a value has for trigger events and change functions (`scope.rs:Parts`). */
+export type ValueParts = 'single' | 'items' | 'entries' | 'keys'
+
+/** A typed reference to upstream data, a page value, a loop item field, a call result, or the clock. */
+export type ValueRef =
+  | {
+      kind: 'page_value'
+      /** Attributes of `<value .../>` (`doc`, `property` | `block`, `field?`, `row?`, `column?`). */
+      attrs: Readonly<Record<string, string>>
+      /** Optional change wrapper (`old`, `added`, `removed`, `edited`), valid only on an exclusive single-trigger branch. */
+      of?: ChangeOf
+      /** Optional dictionary key path (`#Meta.owner.email`). */
+      path?: readonly string[]
+      /** Optional table column UUID for column projection (`#Table.#Col`, FR-AUTO-227). */
+      column?: string
+      /** Optional checklist field projection (`#Tasks.checked` / `#Tasks.label`). */
+      field?: string
+    }
+  | {
+      kind: 'item_field'
+      /** Enclosing For-Each or Map-List item name (`item`, `row`, etc.). */
+      item: string
+      /** Checklist entry or record field (`checked`, `label`, custom key). */
+      field?: string
+      /** Table row column UUID. */
+      column?: string
+      /** Whether to read the pre-change value `old(item.field)` (FR-AUTO-167). */
+      old?: boolean
+      /** Optional enclosing loop/map container ID for disambiguating sibling loops sharing an item name. */
+      loopId?: string
+    }
+  | {
+      kind: 'call_result'
+      /** `as` binding name of an earlier Plugin Call node in the same execution chain. */
+      alias: string
+      /** Optional record field on the command's return type. */
+      field?: string
+    }
+  | {
+      kind: 'transform_output'
+      /** Upstream TransformNode ID (compiled inline into `<expression v="1">`). */
+      nodeId: string
+      /** Optional field projected from a record or list-of-records transform output (`field_out:<field>`). */
+      field?: string
+      /** Optional table column UUID projected from a row or table transform output (`col_out:<colId>`). */
+      column?: string
+    }
+  | {
+      kind: 'clock'
+      which: 'today' | 'now'
+    }
+
+/** One piece of a visual text template (`<template>…</template>`, FR-AUTO-216). */
+export type TemplateSegment =
+  | { kind: 'text'; text: string }
+  | { kind: 'ref'; ref: ValueRef }
+  | { kind: 'expr'; xml: string }
+
+/** Literal types supported directly by structured visual inputs. */
+export type LiteralValueType =
+  | 'string'
+  | 'integer'
+  | 'float'
+  | 'boolean'
+  | 'date'
+  | 'user'
+
+/** Exact DSL record shape of an own-page checklist entry (`FR-AUTO-238`). */
+export const CHECKLIST_ENTRY_TYPE: DslType = {
+  type: 'record',
+  fields: {
+    checked: { type: 'boolean' },
+    label: { type: 'string' },
+  },
+}
+
+const COORDINATES_RECORD_SHAPE: Extract<DslType, { type: 'record' }> = {
+  type: 'record',
+  fields: {
+    lat: { type: 'float' },
+    lng: { type: 'float' },
+  },
+}
+
+/**
+ * Returns the structural record shape for any record `DslType` or built-in
+ * structured type with known fields (such as `coordinates` -> `{ lat, lng }`),
+ * enabling dynamic schema-driven object creation, compatibility checks, and
+ * field editors without hardcoding per-shape branches (`FR-AUTO-251`).
+ */
+export function recordShapeOf(
+  t: DslType | null | undefined,
+): Extract<DslType, { type: 'record' }> | null {
+  if (!t) return null
+  if (t.type === 'record') return t
+  if (t.type === 'coordinates') return COORDINATES_RECORD_SHAPE
+  return null
+}
+
+function isChecklistEntryType(t: DslType | null | undefined): boolean {
+  if (t?.type !== 'record') return false
+  const keys = Object.keys(t.fields)
+  return (
+    keys.length === 2 &&
+    t.fields.checked?.type === 'boolean' &&
+    t.fields.label?.type === 'string'
+  )
+}
+
+function isCoordinatesRecordShape(t: DslType | null | undefined): boolean {
+  if (t?.type !== 'record') return false
+  const keys = Object.keys(t.fields)
+  if (keys.length !== 2 || !('lat' in t.fields) || !('lng' in t.fields)) {
+    return false
+  }
+  const isNum = (f: DslType) =>
+    f.type === 'float' || f.type === 'integer' || f.type === 'any'
+  return isNum(t.fields.lat) && isNum(t.fields.lng)
+}
+
+const FLOW_VALUE_TYPE_LABELS: Record<ValueType, string> = {
+  string: 'string',
+  url: 'url',
+  reference: 'page',
+  user: 'user',
+  integer: 'int',
+  float: 'float',
+  boolean: 'bool',
+  date: 'date',
+  list: 'list',
+  dict: 'dict',
+  coordinates: 'place',
+  color: 'color',
+}
+
+/**
+ * Concise technical type label used across the visual flow editor (tooltips,
+ * full schemas, accessible names, wire labels, and mismatch reasons;
+ * `FR-AUTO-252`).
+ */
+export function flowTypeLabel(t: DslType): string {
+  switch (t.type) {
+    case 'any':
+      return 'any'
+    case 'nothing':
+      return 'null'
+    case 'record':
+      return `{ ${Object.entries(t.fields)
+        .map(([name, field]) => `${name}: ${flowTypeLabel(field)}`)
+        .join(', ')} }`
+    case 'list':
+      return `[]${t.item ? flowTypeLabel(t.item) : 'any'}`
+    case 'time':
+      return 'date'
+    case 'duration':
+      return 'duration'
+    default:
+      return FLOW_VALUE_TYPE_LABELS[t.type]
+  }
+}
+
+/**
+ * Compact display label for card headers, port rows, palettes, and inspector
+ * badges (`FR-AUTO-250`, `FR-AUTO-252`); full `flowTypeLabel(t)` stays in
+ * tooltips and accessible names.
+ */
+export function compactTypeLabel(t: DslType): string {
+  if (isChecklistEntryType(t)) return 'entry'
+  if (isCoordinatesRecordShape(t)) return 'place'
+  if (t.type === 'record') return 'object'
+  if (t.type === 'list') {
+    if (isChecklistEntryType(t.item)) return 'checklist'
+    return `[]${t.item ? compactTypeLabel(t.item) : 'any'}`
+  }
+  return flowTypeLabel(t)
+}
+
+/** Any typed input slot on a condition, transform, action, or plugin call. */
+export type SlotValue =
+  | { kind: 'empty' }
+  | {
+      kind: 'literal'
+      valueType: LiteralValueType
+      value: string | number | boolean
+    }
+  | { kind: 'ref'; ref: ValueRef }
+  | { kind: 'template'; segments: TemplateSegment[] }
+  | { kind: 'clear' }
+  | {
+      kind: 'record'
+      fields: Record<string, SlotValue>
+    }
+  | {
+      kind: 'conditional'
+      condition: ConditionGroup
+      whenTrue: SlotValue
+      whenFalse: SlotValue
+    }
+  | { kind: 'expr'; xml: string }
+
+// ---------------------------------------------------------------------------
+// Triggers, conditions, logic gates, and transforms
+// ---------------------------------------------------------------------------
+
+/** One structured event on a Trigger block (compiles to a shape-2 header, FR-AUTO-152–156, FR-AUTO-226). */
+export type TriggerEvent =
+  | {
+      kind: 'value_change'
+      attrs: Readonly<Record<string, string>>
+      event: 'changed' | 'added' | 'removed'
+      /** Checklist entry field (`checked` | `label`) for `#Tasks.checked.changed`. */
+      field?: string
+      /** Table column UUID for `#Table.#Col.changed` (Stage 3 FR-AUTO-226). */
+      column?: string
+      /** Dictionary property key path (`#Meta.owner.changed`). */
+      keys?: string[]
+    }
+  | {
+      kind: 'schedule'
+      schedule: ScheduleBlock
+    }
+  | {
+      kind: 'expr'
+      xml: string
+    }
+
+/** Type-filtered comparison & predicate operators aligned with `catalog.rs`. */
+export type ConditionOperator =
+  | 'eq'
+  | 'neq'
+  | 'gt'
+  | 'gte'
+  | 'lt'
+  | 'lte'
+  | 'contains'
+  | 'starts_with'
+  | 'ends_with'
+  | 'is_empty'
+  | 'is_set'
+  | 'is_true'
+  | 'is_false'
+  | 'list_contains'
+  | 'list_any'
+  | 'list_all'
+
+export interface OperatorSpec {
+  id: ConditionOperator
+  label: string
+  /** Rhai operator or method name (`==`, `contains`, `is_empty`, …). */
+  symbol: string
+  /** Whether a right-hand operand input is required. */
+  takesRight: boolean
+  /** Expected right-hand type relative to the left operand. */
+  rightKind?: 'same' | 'item' | 'text'
+}
+
+export type ConditionRow =
+  | {
+      kind: 'compare'
+      id: string
+      left: SlotValue
+      operator: ConditionOperator
+      right: SlotValue
+      /** Item predicate for `list_any` (`list.any(|entry| …)`) and `list_all` (`list.all(|entry| …)`). */
+      itemPredicate?: ConditionGroup
+      /** Lambda item variable name for `list_any` / `list_all` (defaults to `'entry'`). */
+      itemName?: string
+    }
+  | {
+      kind: 'expr'
+      id: string
+      xml: string
+    }
+
+/** Used internally by `filter_rows` predicates and `If / Else` conditional value slots. */
+export interface ConditionGroup {
+  combinator: 'and' | 'or'
+  rows: ConditionRow[]
+}
+
+/** Explicit boolean combinator operator on a `LogicGateNode`. */
+export type LogicGateOp = 'and' | 'or' | 'not'
+
+/** Column & list aggregation/transform operations aligned with `catalog.rs` and FR-AUTO-227. */
+export type AggregateOp =
+  | 'sum'
+  | 'avg'
+  | 'min'
+  | 'max'
+  | 'median'
+  | 'percentile'
+  | 'count'
+  | 'unique'
+  | 'join'
+  | 'first'
+  | 'last'
+  | 'sort'
+  | 'reverse'
+  | 'take'
+  | 'all'
+  | 'any'
+
+export interface AggregateOpSpec {
+  id: AggregateOp
+  label: string
+  about: string
+  param?: {
+    name: string
+    kind: 'number' | 'string'
+    defaultValue: number | string
+    placeholder?: string
+  }
+  resultType: (itemType: DslType) => DslType
+}
+
+export type MathOp =
+  | 'add'
+  | 'sub'
+  | 'mul'
+  | 'div'
+  | 'round'
+  | 'floor'
+  | 'ceil'
+  | 'abs'
+  | 'clamp'
+
+export interface MathOpSpec {
+  id: MathOp
+  label: string
+  symbol: string
+  about: string
+  arity: 'unary' | 'binary' | 'ternary'
+  resultType: (inputType: DslType) => DslType
+}
+
+export type DateOp =
+  | 'add_days'
+  | 'sub_days'
+  | 'add_hours'
+  | 'since_now'
+  | 'format'
+
+export interface DateOpSpec {
+  id: DateOp
+  label: string
+  about: string
+  takesAmount: boolean
+  resultType: DslType
+}
+
+/** Text transformation operations aligned with `catalog.rs` (`trim`, `lower`, `upper`, `length`). */
+export type StringOp = 'trim' | 'lower' | 'upper' | 'length'
+
+export interface StringOpSpec {
+  id: StringOp
+  label: string
+  about: string
+  resultType: DslType
+}
+
+/** One output field mapping on an `Object Transform` block (`FR-AUTO-239`). */
+export interface ObjectTransformField {
+  id: string
+  /** Output key name (`label`, `checked`, …). */
+  key: string
+  /**
+   * Copy a field from the input object / current list item (`'$self'` copies
+   * the whole scalar or object item directly).
+   */
+  fromField?: string
+  /** Copy a table column UUID from the input row / current list item. */
+  fromColumn?: string
+  /** Inline fallback value when not copying a field or wired via `field:<id>`. */
+  value: SlotValue
+}
+
+export type TransformConfig =
+  | {
+      kind: 'filter_rows'
+      source: ValueRef | null
+      itemName: string
+      predicate: ConditionGroup
+    }
+  | {
+      kind: 'column_aggregate'
+      source: ValueRef | null
+      /** Table column UUID for `#Table.#Col.<op>()`. */
+      column?: string
+      /** Checklist field (`checked` | `label`) for `#Tasks.<field>.<op>()`. */
+      field?: string
+      op: AggregateOp
+      /** Optional op argument (percentile 0–100, join separator, take N). */
+      param?: string | number
+    }
+  | {
+      kind: 'list_item'
+      source: ValueRef | null
+      mode: 'first' | 'last' | 'index'
+      index: SlotValue
+    }
+  | {
+      kind: 'object_transform'
+      source: ValueRef | null
+      itemName: string
+      mode: 'object' | 'merge' | 'list' | 'extract'
+      fields: ObjectTransformField[]
+      extractField?: string
+      extractColumn?: string
+      /** Cached list-mode hint when compiling without live `ExpressionValues`. */
+      sourceIsList?: boolean
+    }
+  | {
+      kind: 'math'
+      op: MathOp
+      left: SlotValue
+      right?: SlotValue
+      /** Lower bound for `clamp(left, min, max)`. */
+      min?: SlotValue
+      /** Upper bound for `clamp(left, min, max)`. */
+      max?: SlotValue
+    }
+  | {
+      kind: 'date_calc'
+      op: DateOp
+      base: SlotValue
+      amount?: SlotValue
+      format?: string
+    }
+  | {
+      kind: 'string_op'
+      op: StringOp
+      input: SlotValue
+    }
+  | {
+      kind: 'plugin_query'
+      pluginAlias: string
+      functionName: string
+      args: SlotValue[]
+      /** Optional field extracted from a record-typed plugin query result (e.g. `weather.current(place).temperature`). */
+      field?: string
+    }
+  | {
+      kind: 'expr'
+      xml: string
+    }
+
+// ---------------------------------------------------------------------------
+// Graph-First Nodes, Ports, Explicit Edges, and FlowGraph (DR-0077, FR-AUTO-237)
+// ---------------------------------------------------------------------------
+
+type PortSide = 'in' | 'out'
+export type PortKind = 'bool' | 'data'
+
+/** One explicit named magnetic port on a canvas block (Postman Flows geometry). */
+export interface NodePort {
+  id: string
+  side: PortSide
+  kind: PortKind
+  label: string
+  valueType?: DslType | null
+  /** Exact vertical center offset (px) from the top of the node card. */
+  offsetY: number
+  /** When true, the port label can be edited inline directly on the canvas card (e.g. Compose field keys). */
+  editable?: boolean
+}
+
+export type FlowNodeCategory =
+  | 'trigger'
+  | 'formula'
+  | 'value_source'
+  | 'condition'
+  | 'logic_gate'
+  | 'transform'
+  | 'for_each'
+  | 'action'
+  | 'plugin'
+
+export type AddableNodeKind =
+  | 'trigger'
+  | 'value_source'
+  | 'condition'
+  | 'logic_gate'
+  | 'filter_rows'
+  | 'column_aggregate'
+  | 'list_item'
+  | 'object_transform'
+  | 'compose'
+  | 'math'
+  | 'date_calc'
+  | 'string_op'
+  | 'plugin_query'
+  | 'map_list'
+  | 'for_each'
+  | 'set'
+  | 'append'
+  | 'call'
+
+interface FlowNodeBase {
+  /** Immutable stable node ID (`n1`, `n2`, …). Never reindexed. */
+  id: string
+  category: FlowNodeCategory
+  /** Explicit canvas coordinate (20px grid by default). */
+  pos: NodePosition
+  /** Enclosing For-Each node ID when this node lives inside a loop container. */
+  parentLoopId?: string
+  /** Optional custom label (used for Transform nodes). */
+  label?: string
+}
+
+export type TriggerNode = FlowNodeBase & {
+  kind: 'trigger'
+  events: TriggerEvent[]
+}
+
+type FormulaSourceNode = FlowNodeBase & {
+  kind: 'formula_source'
+  watches: string[]
+}
+
+/**
+ * First-class Value block (`#Status`, `#Confidence`, `old(#Status)`, `today`,
+ * `item.#Amount`, `msg.ts`, or a structured constant / text template / record /
+ * Clear `()` value) feeding explicit `data` wires rightward.
+ * Persists on canvas until explicitly deleted.
+ */
+export type ValueSourceNode = FlowNodeBase & {
+  kind: 'value_source'
+  ref: ValueRef
+  /**
+   * When present, outputs a constant, text template, object/checklist entry
+   * (`record`), Clear (`()`), or custom expression instead of `ref`.
+   */
+  value?: SlotValue
+  /** Optional expected record schema (e.g. checklist entry) guiding field ports/forms. */
+  recordType?: DslType
+}
+
+/**
+ * Atomic single-predicate condition block with `left` (and optional `right`)
+ * data input ports and `out` boolean output port.
+ */
+export type ConditionNode = FlowNodeBase & {
+  kind: 'condition'
+  row: ConditionRow
+}
+
+/**
+ * Explicit boolean combinator (`Match All / AND`, `Match Any / OR`, `NOT`).
+ * Inputs come strictly from explicit `bool` edges into `'in:0'`, `'in:1'`, …
+ */
+export type LogicGateNode = FlowNodeBase & {
+  kind: 'logic_gate'
+  op: LogicGateOp
+  /** Number of visible boolean input slots (`>= 2` for `and`/`or`, `1` for `not`). */
+  inputCount: number
+}
+
+export type TransformNode = FlowNodeBase & {
+  kind: 'transform'
+  config: TransformConfig
+  outputType?: DslType
+}
+
+export type ForEachNode = FlowNodeBase & {
+  kind: 'for_each'
+  list: SlotValue
+  item: string
+  /** Ordered user-authored inner action node IDs (excludes anchored `loop_start` and `loop_end`). */
+  bodyNodeIds: string[]
+}
+
+/**
+ * First-class `Map List` transform container (`FR-AUTO-254`): takes an outer
+ * `List` (`[]any`), maps each item between anchored `loop_start` (`Map Start`)
+ * and `loop_end` (`Map End`) via pure values/transforms, and outputs a
+ * dynamically typed `Result` (`[]T`), compiling to `<list>.map(|<item>| <body>)`.
+ */
+export type MapListNode = FlowNodeBase & {
+  kind: 'map_list'
+  list: SlotValue
+  itemName: string
+  /** Ordered user-authored inner node IDs (excludes anchored `loop_start` and `loop_end`). */
+  bodyNodeIds: string[]
+  outputType?: DslType
+}
+
+/**
+ * Anchored, non-deletable left entry node inside a `for_each` (`Loop Start`)
+ * or `map_list` (`Map Start`) container (`FR-AUTO-253`, `FR-AUTO-254`).
+ */
+export type LoopStartNode = FlowNodeBase & {
+  kind: 'loop_start'
+  parentLoopId: string
+}
+
+/**
+ * Anchored, non-deletable right exit node inside a `for_each` (`Loop End`)
+ * or `map_list` (`Map End`) container (`FR-AUTO-253`, `FR-AUTO-254`).
+ */
+export type LoopEndNode = FlowNodeBase & {
+  kind: 'loop_end'
+  parentLoopId: string
+  /** Optional inline fallback mapped result when `map_list`'s `result` port is unwired. */
+  result?: SlotValue
+}
+
+export type SetNode = FlowNodeBase & {
+  kind: 'set'
+  target: RuleTarget | null
+  value: SlotValue
+}
+
+export type AppendNode = FlowNodeBase & {
+  kind: 'append'
+  target: RuleTarget | null
+  value: SlotValue
+}
+
+export type CallNode = FlowNodeBase & {
+  kind: 'call'
+  pluginAlias: string
+  functionName: string
+  args: SlotValue[]
+  as: string
+  /** Raw `<expression v="1">` fallback when the call does not match a catalog entry. */
+  rawXml?: string
+}
+
+export type FlowNode =
+  | TriggerNode
+  | FormulaSourceNode
+  | ValueSourceNode
+  | ConditionNode
+  | LogicGateNode
+  | TransformNode
+  | ForEachNode
+  | MapListNode
+  | LoopStartNode
+  | LoopEndNode
+  | SetNode
+  | AppendNode
+  | CallNode
+
+/** Explicit port-to-port wire (1:1 with `StoredFlowEdge`; legacy `'exec'` migrates to `'bool'` on load). */
+export interface FlowEdge {
+  id: string
+  kind: 'bool' | 'data'
+  fromNodeId: string
+  fromPortId: string
+  toNodeId: string
+  toPortId: string
+}
+
+/**
+ * Graph-First visual automation document (`DR-0077`, `FR-AUTO-237`):
+ * explicit nodes with immutable stable IDs + coordinates and explicit
+ * port-to-port edges. Zero `lanes[]`, zero edge synthesis.
+ */
+export interface FlowGraph {
+  id: string
+  name: string
+  enabled: boolean
+  mode: 'rules' | 'formula'
+  /** Next monotonic numeric suffix for immutable node IDs (`n1`, `n2`, …). */
+  nextId: number
+  nodes: Record<string, FlowNode>
+  edges: FlowEdge[]
+}
+
+/** Single-trigger watched value scope derived purely from graph reachability (`FR-AUTO-236`). */
+export interface TriggerScope {
+  triggerNodeId: string
+  attrs: Readonly<Record<string, string>>
+  label: string
+  parts: ValueParts
+  type: DslType
+}
+
+/** One selectable/draggable data pill (Connect-a-Value popover & slot pickers). */
+export interface DataPill {
+  id: string
+  label: string
+  group: 'trigger' | 'upstream' | 'loop' | 'page' | 'time'
+  detail: string
+  type: DslType
+  typeLabel: string
+  ref: ValueRef
+  variableKey?: string
+  sourceNodeId?: string
+}
+
+type InsertableStepKind =
+  | 'condition'
+  | 'logic_gate'
+  | 'filter_rows'
+  | 'column_aggregate'
+  | 'list_item'
+  | 'object_transform'
+  | 'compose'
+  | 'map_list'
+  | 'math'
+  | 'date_calc'
+  | 'string_op'
+  | 'plugin_query'
+  | 'set'
+  | 'append'
+  | 'for_each'
+  | 'call'
+
+/** One type-checked step that can be spliced cleanly onto a wire (`FR-AUTO-236`). */
+export interface InsertableStep {
+  id: string
+  category: FlowNodeCategory
+  kind: InsertableStepKind
+  label: string
+  detail: string
+  inputType: DslType | null
+  outputType: DslType | null
+  preset?: {
+    operator?: ConditionOperator
+    gateOp?: LogicGateOp
+    aggregateOp?: AggregateOp
+    listItemMode?: 'first' | 'last' | 'index'
+    objectTransformMode?: 'object' | 'merge' | 'list' | 'extract'
+    column?: string
+    field?: string
+    mathOp?: MathOp
+    dateOp?: DateOp
+    stringOp?: StringOp
+    pluginAlias?: string
+    functionName?: string
+  }
+}
+
+export type PortConnectionCheck = { ok: true } | { ok: false; reason: string }
+
+/**
+ * Client or WASM problem enriched with `incomplete` so the canvas can keep
+ * brand-new automations calm until Save is attempted (`FR-AUTO-234`, DR-0077)
+ * while still surfacing real semantic errors immediately.
+ */
+export type FlowProblem = AutomationProblem & {
+  incomplete?: boolean
+}
+
+/** One write site executed by a rule or helper function (DR-0078, FR-AUTO-198). */
+export interface CompiledWriteSite {
+  nodeId: string
+  actionIndex: number
+  /** Helper function name owning this write site when invoked via `Invoke`. */
+  originFn?: string
+}
+
+/** One plugin Call site executed by a rule or helper function (FR-AUTO-133). */
+export interface CompiledCallSite {
+  nodeId: string
+  actionIndex: number
+}
+
+/** Maps a compiled helper function back to its originating canvas nodes (DR-0078). */
+export interface CompiledFunctionNodeMap {
+  name: string
+  entryNodeId: string
+  actionIds: string[]
+  extraActiveIds: string[]
+  writeSites: CompiledWriteSite[]
+  callSites: CompiledCallSite[]
+}
+
+/** Maps a compiled shape-2 rule index back to its originating canvas nodes. */
+export interface CompiledRuleNodeMap {
+  triggerIds: string[]
+  conditionIds: string[]
+  actionIds: string[]
+  /** Additional canvas nodes (e.g. nested `If`/`else` & invoked function nodes) active in this rule. */
+  extraActiveIds?: string[]
+  /** All write sites executed by this rule (direct, inside `If`/`else`, or via `Invoke`). */
+  writeSites?: CompiledWriteSite[]
+  /** All plugin Call sites executed by this rule (direct, inside `If`/`else`, or via `Invoke`). */
+  callSites?: CompiledCallSite[]
+}
+
+export function createEmptyConditionRow(index = 0): ConditionRow {
+  return {
+    kind: 'compare',
+    id: `row-${index}`,
+    left: { kind: 'empty' },
+    operator: 'eq',
+    right: { kind: 'empty' },
+  }
+}
+
+export function createEmptyConditionGroup(): ConditionGroup {
+  return { combinator: 'and', rows: [createEmptyConditionRow(0)] }
+}
+
+// ---------------------------------------------------------------------------
+// Stable IDs, canonical keys, and explicit edge/port readers
+// ---------------------------------------------------------------------------
+
+/** Extracts numeric suffix from `n12` -> `12` (or `Infinity` for non-standard IDs). */
+
+export function nodeNumericId(id: string): number {
+  const m = /^n(\d+)$/.exec(id)
+  return m ? Number.parseInt(m[1], 10) : Number.POSITIVE_INFINITY
+}
+
+export function compareNodeIds(a: string, b: string): number {
+  const na = nodeNumericId(a)
+  const nb = nodeNumericId(b)
+  if (na !== nb) return na - nb
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+/** Deterministic, unique edge ID matching Rust `StoredFlowEdge` bounds (`<= 128` UTF-8 bytes). */
+export function makeEdgeId(
+  kind: FlowEdge['kind'],
+  fromNodeId: string,
+  fromPortId: string,
+  toNodeId: string,
+  toPortId: string,
+  existingEdges?: readonly FlowEdge[],
+): string {
+  const base = `${kind}:${fromNodeId}:${fromPortId}->${toNodeId}:${toPortId}`
+  const taken = new Set(existingEdges?.map((e) => e.id) ?? [])
+  if (base.length <= 120 && !taken.has(base)) return base
+  let n = 1
+  while (taken.has(`e${n}`)) n += 1
+  return `e${n}`
+}
+
+/** Stable canonical key for any `ValueRef` (for deduplication during legacy import and checks). */
+export function valueRefCanonicalKey(ref: ValueRef): string {
+  switch (ref.kind) {
+    case 'clock':
+      return `clock:${ref.which}`
+    case 'page_value': {
+      const attrs = Object.entries(ref.attrs)
+        .filter(([k, v]) => k !== 'of' && v !== '')
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, v]) => `${k}=${v}`)
+        .join('&')
+      const parts = [
+        `pv:${attrs}`,
+        ref.of ? `of=${ref.of}` : '',
+        ref.column ? `col=${ref.column}` : '',
+        ref.field ? `fld=${ref.field}` : '',
+        ref.path?.length ? `path=${ref.path.join('.')}` : '',
+      ].filter(Boolean)
+      return parts.join('|')
+    }
+    case 'item_field':
+      return [
+        `item:${ref.item || 'item'}`,
+        ref.column ? `col=${ref.column}` : '',
+        ref.field ? `fld=${ref.field}` : '',
+        ref.old ? 'old=1' : '',
+      ]
+        .filter(Boolean)
+        .join('|')
+    case 'call_result':
+      return `call:${ref.alias.trim()}${ref.field ? `.${ref.field}` : ''}`
+    case 'transform_output':
+      return [
+        `tx:${ref.nodeId}`,
+        ref.column ? `col=${ref.column}` : '',
+        ref.field ? `fld=${ref.field}` : '',
+      ]
+        .filter(Boolean)
+        .join('|')
+  }
+}
+
+export function isLoopContainerNode(
+  node: FlowNode | undefined,
+): node is ForEachNode | MapListNode {
+  return Boolean(node && (node.kind === 'for_each' || node.kind === 'map_list'))
+}
+
+/** Returns the active item variable name of a `ForEachNode` or `MapListNode`. */
+export function loopContainerItemName(
+  container: ForEachNode | MapListNode,
+): string {
+  const raw =
+    container.kind === 'map_list' ? container.itemName : container.item
+  return raw.trim() || 'item'
+}
+
+export function isXmlEmpty(xml: string): boolean {
+  const trimmed = xml.trim()
+  if (
+    trimmed === '' ||
+    trimmed === '<expression v="1"/>' ||
+    trimmed === '<expression v="1"></expression>'
+  ) {
+    return true
+  }
+  const m = /^<expression\b[^>]*>([\s\S]*)<\/expression>$/.exec(trimmed)
+  return m ? m[1].trim() === '' : false
+}

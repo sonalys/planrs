@@ -1,0 +1,2449 @@
+/**
+ * Pure port/ref/slot/transform/loop type resolution, explicit edge/port
+ * readers, graph reachability & trigger scoping (`FR-AUTO-236`), and
+ * human-readable value/transform label helpers (`DR-0077`).
+ */
+
+import {
+  type AutomationHandle,
+  type DslType,
+  handleType,
+  type PageVariable,
+  type PluginCatalog,
+} from './automations'
+import type { ExpressionValue, ExpressionValues } from './expressionValues'
+import { aggregateOpSpec, operatorSpec, stringOpSpec } from './flowOperators'
+import {
+  type AppendNode,
+  type CallNode,
+  CHECKLIST_ENTRY_TYPE,
+  type ChangeOf,
+  compareNodeIds,
+  type FlowEdge,
+  type FlowGraph,
+  type FlowNode,
+  type ForEachNode,
+  isLoopContainerNode,
+  type LoopEndNode,
+  type LoopStartNode,
+  loopContainerItemName,
+  type MapListNode,
+  recordShapeOf,
+  type SetNode,
+  type SlotValue,
+  type TransformConfig,
+  type TransformNode,
+  type TriggerNode,
+  type TriggerScope,
+  type ValueParts,
+  type ValueRef,
+  type ValueSourceNode,
+} from './flowTypes'
+import type { RuleTarget } from './rulesDraft'
+
+// ---------------------------------------------------------------------------
+// Parts, type compatibility, and variable/target helpers
+// ---------------------------------------------------------------------------
+
+/** Mirrors `scope.rs:Parts::of` so triggers and change outputs match core rules 1:1. */
+export function valuePartsOf(type: DslType): ValueParts {
+  if (type.type === 'list') {
+    return type.item?.type === 'record' ? 'entries' : 'items'
+  }
+  if (type.type === 'dict') return 'keys'
+  if (type.type === 'any') return 'entries'
+  return 'single'
+}
+
+/** Valid trigger event kinds for a value's `Parts` (`FR-AUTO-156`). */
+export function triggerEventsForParts(
+  parts: ValueParts,
+): ReadonlyArray<'changed' | 'added' | 'removed'> {
+  return parts === 'single' ? ['changed'] : ['changed', 'added', 'removed']
+}
+
+/** Valid change functions (`old`/`added`/`removed`/`edited`) for a value's `Parts` (`FR-AUTO-166`). */
+export function changeOfsForParts(parts: ValueParts): readonly ChangeOf[] {
+  switch (parts) {
+    case 'single':
+      return ['old']
+    case 'items':
+    case 'keys':
+      return ['old', 'added', 'removed']
+    case 'entries':
+      return ['old', 'added', 'removed', 'edited']
+  }
+}
+
+/** Returns true when `ref` uses a trigger-specific change function (`old`, `added`, `removed`, `edited`, or `old(item.*)`). */
+export function isTriggerSpecificRef(ref: ValueRef): boolean {
+  if (ref.kind === 'page_value') return ref.of !== undefined
+  if (ref.kind === 'item_field') return ref.old === true
+  return false
+}
+
+/** Checks whether a source `DslType` can plug into a slot expecting `expected` (`null` = any). */
+export function isTypeCompatible(
+  source: DslType,
+  expected: DslType | null,
+): boolean {
+  if (!expected || expected.type === 'any' || source.type === 'any') return true
+  if (source.type === expected.type) {
+    if (source.type === 'list' && expected.type === 'list') {
+      return (
+        !expected.item ||
+        !source.item ||
+        isTypeCompatible(source.item, expected.item)
+      )
+    }
+    if (source.type === 'record' && expected.type === 'record') {
+      const expKeys = Object.keys(expected.fields)
+      const srcKeys = Object.keys(source.fields)
+      if (expKeys.length === 0 || srcKeys.length === 0) return true
+      return srcKeys.every(
+        (k) =>
+          k in expected.fields &&
+          isTypeCompatible(source.fields[k], expected.fields[k]),
+      )
+    }
+    return true
+  }
+  // Whole numbers widen cleanly to float numbers in the DSL.
+  if (source.type === 'integer' && expected.type === 'float') return true
+  // Structured records fit dictionary properties/slots (matches Rust `check.rs:fits`).
+  if (source.type === 'record' && expected.type === 'dict') return true
+  // Built-in structured shapes (e.g. `coordinates` = `{ lat, lng }`) match structurally
+  // against records of compatible field shape, and `coordinates` also accepts `dict`
+  // (matches Rust `check.rs:fits_plugin`, `FR-AUTO-251`).
+  if (expected.type === 'coordinates' && source.type === 'dict') return true
+  const srcShape = recordShapeOf(source)
+  const expShape = recordShapeOf(expected)
+  if (srcShape && expShape) {
+    const expKeys = Object.keys(expShape.fields)
+    const srcKeys = Object.keys(srcShape.fields)
+    if (expKeys.length === 0) return true
+    if (srcKeys.length === 0) return expected.type === 'record'
+    return srcKeys.every(
+      (k) =>
+        k in expShape.fields &&
+        isTypeCompatible(srcShape.fields[k], expShape.fields[k]),
+    )
+  }
+  // Text-backed types interoperate with string slots (`Class::Text`).
+  if (
+    expected.type === 'string' &&
+    (source.type === 'url' ||
+      source.type === 'color' ||
+      source.type === 'reference' ||
+      source.type === 'user')
+  ) {
+    return true
+  }
+  return false
+}
+
+export function sameValueAttrs(
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean {
+  const keysA = Object.keys(a).filter((k) => k !== 'of' && a[k] !== '')
+  const keysB = Object.keys(b).filter((k) => k !== 'of' && b[k] !== '')
+  return (
+    keysA.length === keysB.length && keysA.every((key) => a[key] === b[key])
+  )
+}
+
+/** Finds the `PageVariable` matching `<value>` attributes (ignoring `of`). */
+export function findVariableByAttrs(
+  attrs: Readonly<Record<string, string>>,
+  values: ExpressionValues,
+): { exprValue: ExpressionValue; variable: PageVariable | undefined } | null {
+  const found = values.values.find(
+    (entry) => entry.node === 'value' && sameValueAttrs(entry.attrs, attrs),
+  )
+  if (!found) return null
+  const variable = found.key
+    ? values.variables.find((v) => v.key === found.key)
+    : undefined
+  return { exprValue: found, variable }
+}
+
+/** Resolves the `DslType` of a `PageVariable` or `ExpressionValue`. */
+export function dslTypeOfExpressionValue(
+  exprValue: ExpressionValue,
+  values: ExpressionValues,
+): DslType {
+  if (exprValue.key) {
+    const variable = values.variables.find((v) => v.key === exprValue.key)
+    if (variable) return handleType(variable.handle)
+  }
+  switch (exprValue.type) {
+    case 'string':
+    case 'url':
+    case 'reference':
+    case 'user':
+    case 'integer':
+    case 'float':
+    case 'boolean':
+    case 'dict':
+    case 'coordinates':
+    case 'color':
+      return { type: exprValue.type }
+    case 'date':
+      return { type: 'time' }
+    case 'list':
+      return { type: 'list' }
+    case 'table':
+      return { type: 'list', item: { type: 'record', fields: {} } }
+    case 'checklist':
+      return { type: 'list', item: CHECKLIST_ENTRY_TYPE }
+    case 'row':
+      return { type: 'record', fields: {} }
+    case 'entry':
+      return CHECKLIST_ENTRY_TYPE
+    default:
+      return { type: 'any' }
+  }
+}
+
+/** Resolves the `DslType` of a table column UUID or checklist field name on a list/record type. */
+export function fieldTypeOnListOrRecord(
+  containerType: DslType,
+  values: ExpressionValues,
+  column?: string,
+  field?: string,
+): DslType {
+  const record =
+    containerType.type === 'list' ? containerType.item : containerType
+  const shape = recordShapeOf(record)
+  if (shape) {
+    if (field && shape.fields[field]) return shape.fields[field]
+    if (column) {
+      const colKey = `v_col_${column.replaceAll('-', '_')}`
+      if (shape.fields[colKey]) return shape.fields[colKey]
+    }
+  }
+  if (column) {
+    const col = values.columns.find((c) => c.attrs.id === column)
+    if (col) return dslTypeOfExpressionValue(col, values)
+  }
+  if (field === 'checked') return { type: 'boolean' }
+  if (field === 'label') return { type: 'string' }
+  return { type: 'any' }
+}
+
+export function isItemTarget(
+  target: RuleTarget,
+): target is { item: { field: string } } | { item: { column: string } } {
+  return (
+    'item' in target && typeof target.item === 'object' && target.item !== null
+  )
+}
+
+/** True when `handle` is an own-page checklist (`FR-AUTO-238`). */
+function isChecklistHandle(handle: AutomationHandle | undefined): boolean {
+  if (handle?.kind !== 'list' || !handle.in_page) return false
+  if (handle.source?.kind === 'checklist') return true
+  if (handle.source?.kind === 'table') return false
+  const keys = Object.keys(handle.fields)
+  return keys.includes('label') && keys.includes('checked')
+}
+
+/**
+ * Converts a `ValueRef` into a writable `RuleTarget` for `Set Value` or
+ * `Add to List`, returning `null` if the reference is read-only or not a valid
+ * target for `kind` (`FR-AUTO-238`).
+ */
+export function valueRefToRuleTarget(
+  ref: ValueRef,
+  kind: 'set' | 'append',
+  values?: ExpressionValues,
+  opts?: { parentLoopId?: string; loopReadOnly?: boolean },
+): RuleTarget | null {
+  if (ref.kind === 'item_field') {
+    if (!opts?.parentLoopId || opts.loopReadOnly || ref.old) return null
+    if (ref.column) {
+      if (kind === 'append' && values) {
+        const col = values.columns.find((c) => c.attrs.id === ref.column)
+        if (!col || dslTypeOfExpressionValue(col, values).type !== 'list') {
+          return null
+        }
+      }
+      return { item: { column: ref.column } }
+    }
+    if (ref.field) {
+      // Checklist entry fields (`checked`, `label`) are scalar, never appendable lists.
+      if (kind === 'append') return null
+      return { item: { field: ref.field } }
+    }
+    return null
+  }
+  if (ref.kind === 'page_value') {
+    if (ref.of !== undefined || ref.path?.length || ref.column || ref.field) {
+      return null
+    }
+    if (!values) return { ...ref.attrs }
+    const hit = findVariableByAttrs(ref.attrs, values)
+    if (!hit) {
+      // Preserve cross-page or external property/cell targets so Rust analysis
+      // can surface the exact semantic error (e.g. FR-AUTO-042 on schedules)
+      // rather than silently dropping the target to `null`.
+      if (
+        ref.attrs.property ||
+        (ref.attrs.block && ref.attrs.row && ref.attrs.column) ||
+        (kind === 'set' && ref.attrs.block && ref.attrs.field)
+      ) {
+        return { ...ref.attrs }
+      }
+      return null
+    }
+    const handle = hit.variable?.handle
+    if (kind === 'set') {
+      if (handle) {
+        if (handle.kind === 'property' || isChecklistHandle(handle)) {
+          return { ...ref.attrs }
+        }
+        return null
+      }
+      if (
+        hit.exprValue.type === 'table' ||
+        hit.exprValue.type === 'row' ||
+        hit.exprValue.type === 'entry'
+      ) {
+        return null
+      }
+      return { ...ref.attrs }
+    }
+    // kind === 'append': list properties, list table cells, and own-page checklists (`FR-AUTO-238`).
+    if (handle) {
+      if (handle.kind === 'property' && handle.type === 'list') {
+        return { ...ref.attrs }
+      }
+      if (isChecklistHandle(handle)) {
+        return { ...ref.attrs }
+      }
+      return null
+    }
+    if (hit.exprValue.type === 'list' || hit.exprValue.type === 'checklist') {
+      return { ...ref.attrs }
+    }
+    return null
+  }
+  return null
+}
+
+/** Resolves the effective `RuleTarget` of a `SetNode` or `AppendNode`: wired `target` port wins over legacy inline `node.target`. */
+export function effectiveActionTarget(
+  graph: FlowGraph,
+  node: SetNode | AppendNode,
+  values?: ExpressionValues,
+): RuleTarget | null {
+  const edge = incomingDataEdge(graph, node.id, 'target')
+  if (edge) {
+    const ref = edgeSourceValueRef(graph, edge)
+    if (!ref) return null
+    return valueRefToRuleTarget(ref, node.kind, values, {
+      parentLoopId: node.parentLoopId,
+      loopReadOnly: node.parentLoopId
+        ? isLoopReadOnly(graph, node.parentLoopId)
+        : false,
+    })
+  }
+  return node.target
+}
+
+/** Resolves the expected `DslType` of a Set/Append action target. */
+export function targetExpectedType(
+  target: RuleTarget | null,
+  kind: 'set' | 'append',
+  values: ExpressionValues,
+): DslType | null {
+  if (!target) return null
+  let base: DslType = { type: 'any' }
+  if (isItemTarget(target)) {
+    const itemTarget = target.item
+    if ('column' in itemTarget) {
+      const col = values.columns.find((c) => c.attrs.id === itemTarget.column)
+      base = col ? dslTypeOfExpressionValue(col, values) : { type: 'any' }
+    } else if (itemTarget.field === 'checked') {
+      base = { type: 'boolean' }
+    } else if (itemTarget.field === 'label') {
+      base = { type: 'string' }
+    }
+  } else {
+    const hit = findVariableByAttrs(target, values)
+    if (hit?.variable) base = handleType(hit.variable.handle)
+    else if (hit) base = dslTypeOfExpressionValue(hit.exprValue, values)
+  }
+  if (kind === 'append') {
+    if (base.type === 'list') {
+      return base.item ?? { type: 'any' }
+    }
+    return { type: 'any' }
+  }
+  return base
+}
+
+export function incomingDataEdge(
+  graph: FlowGraph,
+  nodeId: string,
+  portId: string,
+): FlowEdge | undefined {
+  return graph.edges.find(
+    (e) => e.kind === 'data' && e.toNodeId === nodeId && e.toPortId === portId,
+  )
+}
+
+export function incomingBoolEdges(
+  graph: FlowGraph,
+  nodeId: string,
+): FlowEdge[] {
+  return graph.edges.filter((e) => e.kind === 'bool' && e.toNodeId === nodeId)
+}
+
+/** One boolean guard edge reference, carrying whether it comes from a Condition's `else` (`Not match`) port. */
+export interface GuardInputRef {
+  nodeId: string
+  negated: boolean
+}
+
+/** Ordered upstream guard entries connected into a `LogicGateNode`'s `'in:0'`, `'in:1'`, … ports. */
+export function logicGateInputEntries(
+  graph: FlowGraph,
+  gateId: string,
+): GuardInputRef[] {
+  const entries: Array<{ idx: number; nodeId: string; negated: boolean }> = []
+  for (const edge of graph.edges) {
+    if (edge.kind !== 'bool' || edge.toNodeId !== gateId) continue
+    const m = /^in:(\d+)$/.exec(edge.toPortId)
+    if (!m) continue
+    const src = graph.nodes[edge.fromNodeId]
+    if (src?.kind !== 'condition' && src?.kind !== 'logic_gate') continue
+    entries.push({
+      idx: Number.parseInt(m[1], 10),
+      nodeId: edge.fromNodeId,
+      negated: src.kind === 'condition' && edge.fromPortId === 'else',
+    })
+  }
+  entries.sort((a, b) => a.idx - b.idx)
+  return entries.map(({ nodeId, negated }) => ({ nodeId, negated }))
+}
+
+/** Ordered upstream node IDs connected into a `LogicGateNode`'s `'in:0'`, `'in:1'`, … ports. */
+export function logicGateInputIds(graph: FlowGraph, gateId: string): string[] {
+  return logicGateInputEntries(graph, gateId).map((e) => e.nodeId)
+}
+
+/** True when `nodeId` is a `TriggerNode` or reaches at least one `TriggerNode` backward along `bool` (`When`) edges. */
+export function nodeHasUpstreamTrigger(
+  graph: FlowGraph,
+  nodeId: string,
+): boolean {
+  const start = graph.nodes[nodeId]
+  if (!start || graph.mode === 'formula') return false
+  const rootId = start.parentLoopId ?? start.id
+  const visited = new Set<string>([rootId])
+  const queue = [rootId]
+  while (queue.length > 0) {
+    const cur = queue.shift()
+    if (cur === undefined) break
+    const cn = graph.nodes[cur]
+    if (cn?.kind === 'trigger') return true
+    for (const edge of graph.edges) {
+      if (edge.kind !== 'bool' || edge.toNodeId !== cur) continue
+      if (!visited.has(edge.fromNodeId)) {
+        visited.add(edge.fromNodeId)
+        queue.push(edge.fromNodeId)
+      }
+    }
+  }
+  return false
+}
+
+/** Direct boolean guard entries wired into a node's `'gate'` (`When`) port (including `else` negation). */
+function directGateEntries(
+  graph: FlowGraph,
+  actionNodeId: string,
+): GuardInputRef[] {
+  const seen = new Set<string>()
+  const out: GuardInputRef[] = []
+  for (const edge of graph.edges) {
+    if (
+      edge.kind !== 'bool' ||
+      edge.toNodeId !== actionNodeId ||
+      edge.toPortId !== 'gate'
+    ) {
+      continue
+    }
+    const src = graph.nodes[edge.fromNodeId]
+    if (src?.kind !== 'condition' && src?.kind !== 'logic_gate') continue
+    const negated = src.kind === 'condition' && edge.fromPortId === 'else'
+    const key = negated ? `!${edge.fromNodeId}` : edge.fromNodeId
+    if (!seen.has(key)) {
+      seen.add(key)
+      out.push({ nodeId: edge.fromNodeId, negated })
+    }
+  }
+  return out
+}
+
+/** Direct pure (non-trigger-bearing) boolean guard entries wired into a node's `'gate'` (`When`) port. */
+export function directPureGuardEntries(
+  graph: FlowGraph,
+  nodeId: string,
+): GuardInputRef[] {
+  return directGateEntries(graph, nodeId).filter(
+    (entry) => !nodeHasUpstreamTrigger(graph, entry.nodeId),
+  )
+}
+
+/** Field keys exposed as left data ports on a record-mode `ValueSourceNode`. */
+export function valueSourceFieldKeys(
+  graph: FlowGraph,
+  node: ValueSourceNode,
+): string[] {
+  if (node.value?.kind !== 'record') return []
+  const keys: string[] = []
+  const seen = new Set<string>()
+  const pushKey = (k: string) => {
+    if (k && !seen.has(k)) {
+      seen.add(k)
+      keys.push(k)
+    }
+  }
+  if (node.recordType?.type === 'record') {
+    for (const k of Object.keys(node.recordType.fields)) pushKey(k)
+  }
+  for (const k of Object.keys(node.value.fields)) pushKey(k)
+  for (const edge of graph.edges) {
+    if (
+      edge.kind === 'data' &&
+      edge.toNodeId === node.id &&
+      edge.toPortId.startsWith('field:')
+    ) {
+      pushKey(edge.toPortId.slice('field:'.length))
+    }
+  }
+  return keys
+}
+
+/**
+ * Resolves the effective `SlotValue` produced by a `ValueSourceNode`, merging
+ * any wired `field:<key>` data edges into a `record`-mode Value block.
+ */
+export function effectiveValueSourceSlot(
+  graph: FlowGraph,
+  node: ValueSourceNode,
+  visited: Set<string> = new Set(),
+): SlotValue {
+  if (!node.value) return { kind: 'ref', ref: node.ref }
+  if (node.value.kind !== 'record') return node.value
+  if (visited.has(node.id)) return node.value
+  const nextVisited = new Set(visited)
+  nextVisited.add(node.id)
+  const fields: Record<string, SlotValue> = {}
+  for (const key of valueSourceFieldKeys(graph, node)) {
+    const edge = incomingDataEdge(graph, node.id, `field:${key}`)
+    const fallback = node.value.fields[key]
+    if (edge) {
+      const srcSlot = edgeSourceSlot(graph, edge, nextVisited)
+      if (srcSlot) {
+        fields[key] = srcSlot
+        continue
+      }
+    }
+    if (fallback !== undefined) {
+      fields[key] = fallback
+    }
+  }
+  return { kind: 'record', fields }
+}
+
+export function findLoopStartNode(
+  graph: Pick<FlowGraph, 'nodes'>,
+  loopId: string,
+): LoopStartNode | undefined {
+  let found: LoopStartNode | undefined
+  for (const node of Object.values(graph.nodes)) {
+    if (node.kind === 'loop_start' && node.parentLoopId === loopId) {
+      if (!found || compareNodeIds(node.id, found.id) < 0) found = node
+    }
+  }
+  return found
+}
+
+/** Finds the anchored `loop_end` child node inside `loopId`. */
+export function findLoopEndNode(
+  graph: Pick<FlowGraph, 'nodes'>,
+  loopId: string,
+): LoopEndNode | undefined {
+  let found: LoopEndNode | undefined
+  for (const node of Object.values(graph.nodes)) {
+    if (node.kind === 'loop_end' && node.parentLoopId === loopId) {
+      if (!found || compareNodeIds(node.id, found.id) < 0) found = node
+    }
+  }
+  return found
+}
+
+const EMPTY_EXPRESSION_VALUES: ExpressionValues = {
+  variables: [],
+  values: [],
+  columns: [],
+}
+
+/**
+ * Dynamically resolves the item `DslType` for a `ForEachNode` or `MapListNode`
+ * from its wired (or inline) `List` input — supporting primitives, records,
+ * checklists, tables, coordinates, and upstream transforms/maps without
+ * hardcoding any shape (`FR-AUTO-253`, `FR-AUTO-254`).
+ */
+export function resolveLoopItemType(
+  container: ForEachNode | MapListNode,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  visited: Set<string> = new Set(),
+): DslType | undefined {
+  const visitKey = `loop_list:${container.id}`
+  if (visited.has(visitKey)) return undefined
+  const listSlot = effectivePortSlot(
+    graph,
+    container.id,
+    'list',
+    container.list,
+  )
+  if (listSlot.kind === 'empty') return undefined
+  const nextVisited = new Set(visited)
+  nextVisited.add(visitKey)
+  const safeValues = values ?? EMPTY_EXPRESSION_VALUES
+  const listType = resolveSlotValueType(
+    listSlot,
+    graph,
+    safeValues,
+    catalog,
+    nextVisited,
+  )
+  if (listType.type === 'list') {
+    if (listType.item) {
+      if (
+        listType.item.type === 'record' &&
+        Object.keys(listType.item.fields).length === 0
+      ) {
+        const blockId = loopBlockId(container, graph)
+        if (blockId && safeValues.columns.length > 0) {
+          const cols = safeValues.columns.filter((c) => c.table === blockId)
+          if (cols.length > 0) {
+            const fields: Record<string, DslType> = {}
+            for (const col of cols) {
+              const colKey = `v_col_${col.attrs.id.replaceAll('-', '_')}`
+              fields[colKey] = dslTypeOfExpressionValue(col, safeValues)
+            }
+            return { type: 'record', fields }
+          }
+        }
+      }
+      return listType.item
+    }
+    return { type: 'any' }
+  }
+  return undefined
+}
+
+interface LoopItemFieldOutput {
+  portId: string
+  label: string
+  type: DslType
+  field?: string
+  column?: string
+}
+
+/**
+ * Dynamically derives per-field (`field_out:<key>`) and per-column
+ * (`col_out:<colId>`) outputs for an anchored `loop_start` node from the
+ * container's wired list item schema and `values.columns` — never hardcoding
+ * checklist shapes and never leaking raw table column UUIDs (`FR-AUTO-253`,
+ * `FR-AUTO-254`).
+ */
+export function loopItemFieldOutputs(
+  container: ForEachNode | MapListNode,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  visited: Set<string> = new Set(),
+): LoopItemFieldOutput[] {
+  const safeValues = values ?? EMPTY_EXPRESSION_VALUES
+  const itemType = resolveLoopItemType(
+    container,
+    graph,
+    safeValues,
+    catalog,
+    visited,
+  )
+  const tableBlockId = loopBlockId(container, graph)
+  const out: LoopItemFieldOutput[] = []
+  const seen = new Set<string>()
+  const MAX_FIELD_PORTS = 16
+
+  if (tableBlockId && safeValues.columns.length > 0) {
+    const cols = safeValues.columns.filter((c) => c.table === tableBlockId)
+    for (const col of cols) {
+      if (out.length >= MAX_FIELD_PORTS) break
+      const portId = `col_out:${col.attrs.id}`
+      if (seen.has(portId)) continue
+      seen.add(portId)
+      const colType = fieldTypeOnListOrRecord(
+        itemType ? { type: 'list', item: itemType } : { type: 'any' },
+        safeValues,
+        col.attrs.id,
+        undefined,
+      )
+      out.push({
+        portId,
+        label: `#${col.name}`,
+        type: colType,
+        column: col.attrs.id,
+      })
+    }
+    if (out.length > 0) return out
+  }
+
+  const shape = recordShapeOf(itemType)
+  if (shape) {
+    for (const [key, fieldType] of Object.entries(shape.fields)) {
+      if (out.length >= MAX_FIELD_PORTS) break
+      if (key.startsWith('v_col_')) {
+        const colId = key.slice('v_col_'.length).replaceAll('_', '-')
+        const col = safeValues.columns.find((c) => c.attrs.id === colId)
+        let colName = col?.name
+        if (!colName) {
+          for (const v of safeValues.variables) {
+            if (
+              v.handle.kind === 'list' &&
+              v.handle.source?.columns?.[key] === colId
+            ) {
+              colName = v.handle.source.fields?.[key]
+              if (colName) break
+            }
+          }
+        }
+        if (!colName) continue
+        const portId = `col_out:${colId}`
+        if (seen.has(portId)) continue
+        seen.add(portId)
+        out.push({
+          portId,
+          label: `#${colName}`,
+          type: fieldType,
+          column: colId,
+        })
+        continue
+      }
+      const portId = `field_out:${key}`
+      if (seen.has(portId)) continue
+      seen.add(portId)
+      out.push({
+        portId,
+        label: key,
+        type: fieldType,
+        field: key,
+      })
+    }
+  }
+
+  return out
+}
+
+/**
+ * Dynamically resolves the output `DslType` (`[]<mappedItemType>`) of a
+ * `MapListNode` from its anchored `loop_end.result` input with cycle guard (`FR-AUTO-254`).
+ */
+export function resolveMapListOutputType(
+  node: MapListNode,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  visited: Set<string> = new Set(),
+): DslType {
+  if (visited.has(node.id)) {
+    return node.outputType ?? { type: 'list', item: { type: 'any' } }
+  }
+  const endNode = findLoopEndNode(graph, node.id)
+  if (!endNode) {
+    return node.outputType ?? { type: 'list', item: { type: 'any' } }
+  }
+  const resultSlot = effectivePortSlot(
+    graph,
+    endNode.id,
+    'result',
+    endNode.result,
+  )
+  if (resultSlot.kind === 'empty') {
+    if (!values && !catalog) {
+      return node.outputType ?? { type: 'list', item: { type: 'any' } }
+    }
+    return { type: 'list', item: { type: 'any' } }
+  }
+  const nextVisited = new Set(visited)
+  nextVisited.add(node.id)
+  const mappedItemType = resolveSlotValueType(
+    resultSlot,
+    graph,
+    values ?? EMPTY_EXPRESSION_VALUES,
+    catalog,
+    nextVisited,
+  )
+  if (
+    !values &&
+    mappedItemType.type === 'any' &&
+    node.outputType?.type === 'list'
+  ) {
+    return node.outputType
+  }
+  return { type: 'list', item: mappedItemType }
+}
+
+/** Resolves the `ValueRef` carried by an explicit `data` edge from its source node & port (`null` for constant/record `ValueSourceNode`). */
+export function edgeSourceValueRef(
+  graph: FlowGraph,
+  edge: Pick<FlowEdge, 'fromNodeId' | 'fromPortId'>,
+): ValueRef | null {
+  const fromNode = graph.nodes[edge.fromNodeId]
+  if (!fromNode) return null
+  if (fromNode.kind === 'value_source') {
+    return fromNode.value ? null : fromNode.ref
+  }
+  if (fromNode.kind === 'transform') {
+    if (edge.fromPortId.startsWith('field_out:')) {
+      return {
+        kind: 'transform_output',
+        nodeId: fromNode.id,
+        field: edge.fromPortId.slice('field_out:'.length),
+      }
+    }
+    if (edge.fromPortId.startsWith('col_out:')) {
+      return {
+        kind: 'transform_output',
+        nodeId: fromNode.id,
+        column: edge.fromPortId.slice('col_out:'.length),
+      }
+    }
+    return { kind: 'transform_output', nodeId: fromNode.id }
+  }
+  if (fromNode.kind === 'map_list') {
+    if (edge.fromPortId === 'out') {
+      return { kind: 'transform_output', nodeId: fromNode.id }
+    }
+    return null
+  }
+  if (fromNode.kind === 'loop_start') {
+    const parent = graph.nodes[fromNode.parentLoopId]
+    const item = isLoopContainerNode(parent)
+      ? loopContainerItemName(parent)
+      : 'item'
+    if (edge.fromPortId === 'item') {
+      return { kind: 'item_field', item, loopId: fromNode.parentLoopId }
+    }
+    if (edge.fromPortId.startsWith('field_out:')) {
+      return {
+        kind: 'item_field',
+        item,
+        field: edge.fromPortId.slice('field_out:'.length),
+        loopId: fromNode.parentLoopId,
+      }
+    }
+    if (edge.fromPortId.startsWith('col_out:')) {
+      return {
+        kind: 'item_field',
+        item,
+        column: edge.fromPortId.slice('col_out:'.length),
+        loopId: fromNode.parentLoopId,
+      }
+    }
+    return null
+  }
+  if (
+    fromNode.kind === 'call' &&
+    edge.fromPortId === 'result' &&
+    fromNode.as.trim() !== ''
+  ) {
+    return { kind: 'call_result', alias: fromNode.as.trim() }
+  }
+  return null
+}
+
+/** Resolves the `SlotValue` carried by any explicit `data` edge (including constant/template/record/clear `ValueSourceNode`). */
+export function edgeSourceSlot(
+  graph: FlowGraph,
+  edge: Pick<FlowEdge, 'fromNodeId' | 'fromPortId'>,
+  visited: Set<string> = new Set(),
+): SlotValue | null {
+  const fromNode = graph.nodes[edge.fromNodeId]
+  if (!fromNode) return null
+  if (fromNode.kind === 'value_source') {
+    return effectiveValueSourceSlot(graph, fromNode, visited)
+  }
+  const ref = edgeSourceValueRef(graph, edge)
+  return ref ? { kind: 'ref', ref } : null
+}
+
+/**
+ * Resolves the effective `SlotValue` of a single-arity data input port:
+ * explicit incoming `data` edge wins over the node's inline fallback slot.
+ */
+export function effectivePortSlot(
+  graph: FlowGraph,
+  nodeId: string,
+  portId: string,
+  fallback: SlotValue | undefined,
+): SlotValue {
+  const edge = incomingDataEdge(graph, nodeId, portId)
+  if (edge) {
+    const slot = edgeSourceSlot(graph, edge)
+    if (slot) return slot
+  }
+  return fallback ?? { kind: 'empty' }
+}
+
+/** Resolves the effective `ValueRef | null` source of `filter_rows`, `column_aggregate`, `list_item`, or `object_transform`. */
+export function effectiveTransformSource(
+  graph: FlowGraph,
+  node: TransformNode,
+): ValueRef | null {
+  if (
+    node.config.kind !== 'filter_rows' &&
+    node.config.kind !== 'column_aggregate' &&
+    node.config.kind !== 'list_item' &&
+    node.config.kind !== 'object_transform'
+  ) {
+    return null
+  }
+  const edge = incomingDataEdge(graph, node.id, 'source')
+  if (edge) {
+    const ref = edgeSourceValueRef(graph, edge)
+    if (ref) return ref
+  }
+  return node.config.source
+}
+
+// ---------------------------------------------------------------------------
+// Type resolution (graph-aware, follows explicit `data` edges)
+// ---------------------------------------------------------------------------
+
+/** Computes the exact `DslType` produced by any `ValueRef`. */
+export function resolveValueRefType(
+  ref: ValueRef,
+  graph: FlowGraph,
+  values: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  visited: Set<string> = new Set(),
+): DslType {
+  switch (ref.kind) {
+    case 'clock':
+      return { type: 'time' }
+    case 'page_value': {
+      const hit = findVariableByAttrs(ref.attrs, values)
+      let base: DslType = hit?.variable
+        ? handleType(hit.variable.handle)
+        : hit
+          ? dslTypeOfExpressionValue(hit.exprValue, values)
+          : { type: 'any' }
+      if (ref.path && ref.path.length > 0) {
+        return { type: 'any' }
+      }
+      if (ref.column || ref.field) {
+        const inner = fieldTypeOnListOrRecord(
+          base,
+          values,
+          ref.column,
+          ref.field,
+        )
+        base = base.type === 'list' ? { type: 'list', item: inner } : inner
+      }
+      if (ref.of === 'added' || ref.of === 'removed') {
+        if (base.type === 'dict') {
+          return { type: 'list', item: { type: 'string' } }
+        }
+      }
+      return base
+    }
+    case 'item_field': {
+      const itemName = ref.item || 'item'
+      const byId = ref.loopId ? graph.nodes[ref.loopId] : undefined
+      const loop: ForEachNode | MapListNode | undefined = isLoopContainerNode(
+        byId,
+      )
+        ? byId
+        : Object.values(graph.nodes).find(
+            (n): n is ForEachNode | MapListNode =>
+              isLoopContainerNode(n) && loopContainerItemName(n) === itemName,
+          )
+      const itemType = loop
+        ? resolveLoopItemType(loop, graph, values, catalog, visited)
+        : undefined
+      if (!ref.column && !ref.field) {
+        return itemType ?? { type: 'any' }
+      }
+      return fieldTypeOnListOrRecord(
+        itemType ?? { type: 'any' },
+        values,
+        ref.column,
+        ref.field,
+      )
+    }
+    case 'call_result': {
+      if (!catalog) return { type: 'any' }
+      const callNode = Object.values(graph.nodes).find(
+        (n): n is CallNode => n.kind === 'call' && n.as.trim() === ref.alias,
+      )
+      if (!callNode) return { type: 'any' }
+      const plugin = catalog.plugins.find(
+        (p) => p.alias === callNode.pluginAlias,
+      )
+      const fn = plugin?.functions.find((f) => f.name === callNode.functionName)
+      if (!fn) return { type: 'any' }
+      if (ref.field && fn.returns.type === 'record') {
+        return fn.returns.fields[ref.field] ?? { type: 'any' }
+      }
+      return fn.returns
+    }
+    case 'transform_output': {
+      if (visited.has(ref.nodeId)) return { type: 'any' }
+      const tx = graph.nodes[ref.nodeId]
+      if (tx?.kind === 'map_list') {
+        const base = resolveMapListOutputType(
+          tx,
+          graph,
+          values,
+          catalog,
+          visited,
+        )
+        if (ref.column || ref.field) {
+          const inner = fieldTypeOnListOrRecord(
+            base,
+            values,
+            ref.column,
+            ref.field,
+          )
+          return base.type === 'list' ? { type: 'list', item: inner } : inner
+        }
+        return base
+      }
+      if (tx?.kind !== 'transform') return { type: 'any' }
+      const nextVisited = new Set(visited)
+      nextVisited.add(ref.nodeId)
+      let base: DslType
+      if (
+        (ref.column || ref.field) &&
+        tx.config.kind === 'object_transform' &&
+        tx.config.mode === 'extract'
+      ) {
+        const srcSlot = effectiveObjectSourceSlot(graph, tx)
+        base =
+          srcSlot.kind !== 'empty'
+            ? resolveSlotValueType(srcSlot, graph, values, catalog, nextVisited)
+            : { type: 'any' }
+      } else {
+        base = resolveTransformOutputType(
+          tx,
+          graph,
+          values,
+          catalog,
+          nextVisited,
+        )
+      }
+      if (ref.column || ref.field) {
+        const inner = fieldTypeOnListOrRecord(
+          base,
+          values,
+          ref.column,
+          ref.field,
+        )
+        return base.type === 'list' ? { type: 'list', item: inner } : inner
+      }
+      return base
+    }
+  }
+}
+
+/** Resolves the `DslType` of any `SlotValue`. */
+export function resolveSlotValueType(
+  slot: SlotValue,
+  graph: FlowGraph,
+  values: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  visited: Set<string> = new Set(),
+): DslType {
+  switch (slot.kind) {
+    case 'empty':
+      return { type: 'any' }
+    case 'clear':
+      return { type: 'nothing' }
+    case 'template':
+      return { type: 'string' }
+    case 'literal':
+      return slot.valueType === 'date'
+        ? { type: 'time' }
+        : { type: slot.valueType }
+    case 'ref':
+      return resolveValueRefType(slot.ref, graph, values, catalog, visited)
+    case 'record': {
+      const fields: Record<string, DslType> = {}
+      for (const [k, v] of Object.entries(slot.fields)) {
+        if (v.kind === 'empty') continue
+        fields[k] = resolveSlotValueType(v, graph, values, catalog, visited)
+      }
+      return { type: 'record', fields }
+    }
+    case 'conditional': {
+      const t = resolveSlotValueType(
+        slot.whenTrue,
+        graph,
+        values,
+        catalog,
+        visited,
+      )
+      return t.type !== 'any'
+        ? t
+        : resolveSlotValueType(slot.whenFalse, graph, values, catalog, visited)
+    }
+    case 'expr':
+      return { type: 'any' }
+  }
+}
+
+/** Resolves the live output `DslType` of a `ValueSourceNode` (supporting both `ref` and `value` modes). */
+export function resolveValueSourceType(
+  node: ValueSourceNode,
+  graph: FlowGraph,
+  values: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  visited: Set<string> = new Set(),
+): DslType {
+  if (!node.value) {
+    return resolveValueRefType(node.ref, graph, values, catalog, visited)
+  }
+  if (visited.has(node.id)) {
+    return node.recordType ?? { type: 'any' }
+  }
+  const nextVisited = new Set(visited)
+  nextVisited.add(node.id)
+  const slot = effectiveValueSourceSlot(graph, node, nextVisited)
+  if (slot.kind === 'record') {
+    const fields: Record<string, DslType> =
+      node.recordType?.type === 'record' ? { ...node.recordType.fields } : {}
+    for (const [k, v] of Object.entries(slot.fields)) {
+      if (v.kind === 'empty') continue
+      fields[k] = resolveSlotValueType(v, graph, values, catalog, nextVisited)
+    }
+    return { type: 'record', fields }
+  }
+  return resolveSlotValueType(slot, graph, values, catalog, nextVisited)
+}
+
+/** Resolves the effective `SlotValue` plugged into an `object_transform` node's `source` port. */
+export function effectiveObjectSourceSlot(
+  graph: FlowGraph,
+  node: TransformNode,
+): SlotValue {
+  const edge = incomingDataEdge(graph, node.id, 'source')
+  if (edge) {
+    const slot = edgeSourceSlot(graph, edge)
+    if (slot) return slot
+  }
+  if (node.config.kind === 'object_transform' && node.config.source) {
+    return { kind: 'ref', ref: node.config.source }
+  }
+  return { kind: 'empty' }
+}
+
+/** Computes the output `DslType` of a `TransformConfig` (plus optional `nodeId` for wired edge lookup). */
+function computeTransformOutputType(
+  config: TransformConfig,
+  graph: FlowGraph,
+  values: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  visited: Set<string> = new Set(),
+  nodeId?: string,
+): DslType {
+  const slotFor = (portId: string, fallback: SlotValue | undefined) =>
+    nodeId
+      ? effectivePortSlot(graph, nodeId, portId, fallback)
+      : (fallback ?? { kind: 'empty' as const })
+  const sourceRefFor = (fallback: ValueRef | null): ValueRef | null => {
+    if (nodeId) {
+      const edge = incomingDataEdge(graph, nodeId, 'source')
+      if (edge) {
+        const ref = edgeSourceValueRef(graph, edge)
+        if (ref) return ref
+      }
+    }
+    return fallback
+  }
+
+  switch (config.kind) {
+    case 'filter_rows': {
+      const src = sourceRefFor(config.source)
+      return src
+        ? resolveValueRefType(src, graph, values, catalog, visited)
+        : { type: 'list', item: { type: 'record', fields: {} } }
+    }
+    case 'column_aggregate': {
+      const src = sourceRefFor(config.source)
+      const sourceType = src
+        ? resolveValueRefType(src, graph, values, catalog, visited)
+        : ({ type: 'list', item: { type: 'any' } } as DslType)
+      const itemType =
+        config.column || config.field
+          ? fieldTypeOnListOrRecord(
+              sourceType,
+              values,
+              config.column,
+              config.field,
+            )
+          : sourceType.type === 'list' && sourceType.item
+            ? sourceType.item
+            : { type: 'any' as const }
+      return aggregateOpSpec(config.op).resultType(itemType)
+    }
+    case 'list_item': {
+      const src = sourceRefFor(config.source)
+      const sourceType = src
+        ? resolveValueRefType(src, graph, values, catalog, visited)
+        : ({ type: 'list', item: { type: 'any' } } as DslType)
+      return sourceType.type === 'list' && sourceType.item
+        ? sourceType.item
+        : { type: 'any' }
+    }
+    case 'object_transform': {
+      const srcSlot = nodeId
+        ? effectivePortSlot(
+            graph,
+            nodeId,
+            'source',
+            config.source ? { kind: 'ref', ref: config.source } : undefined,
+          )
+        : config.source
+          ? ({ kind: 'ref', ref: config.source } as SlotValue)
+          : ({ kind: 'empty' } as SlotValue)
+      const hasSource = srcSlot.kind !== 'empty'
+      const sourceType: DslType = hasSource
+        ? resolveSlotValueType(srcSlot, graph, values, catalog, visited)
+        : { type: 'any' }
+      const isList = hasSource && sourceType.type === 'list'
+      const elementType: DslType = isList
+        ? (sourceType.item ?? { type: 'any' })
+        : sourceType
+      const wrap = (inner: DslType): DslType =>
+        isList ? { type: 'list', item: inner } : inner
+
+      if (config.mode === 'extract') {
+        if (config.extractColumn || config.extractField) {
+          return wrap(
+            fieldTypeOnListOrRecord(
+              sourceType,
+              values,
+              config.extractColumn,
+              config.extractField,
+            ),
+          )
+        }
+        return hasSource ? sourceType : { type: 'any' }
+      }
+
+      if (config.mode === 'list') {
+        const itemTypes: DslType[] = []
+        for (const row of config.fields) {
+          const wiredEdge = nodeId
+            ? incomingDataEdge(graph, nodeId, `field:${row.id}`)
+            : undefined
+          if (wiredEdge) {
+            const slot = edgeSourceSlot(graph, wiredEdge)
+            itemTypes.push(
+              slot
+                ? resolveSlotValueType(slot, graph, values, catalog, visited)
+                : { type: 'any' },
+            )
+          } else if (row.fromColumn) {
+            itemTypes.push(
+              fieldTypeOnListOrRecord(
+                sourceType,
+                values,
+                row.fromColumn,
+                undefined,
+              ),
+            )
+          } else if (row.fromField === '$self') {
+            itemTypes.push(elementType)
+          } else if (row.fromField) {
+            itemTypes.push(
+              fieldTypeOnListOrRecord(
+                sourceType,
+                values,
+                undefined,
+                row.fromField,
+              ),
+            )
+          } else if (row.value.kind !== 'empty') {
+            itemTypes.push(
+              resolveSlotValueType(row.value, graph, values, catalog, visited),
+            )
+          }
+        }
+        let commonItem: DslType = { type: 'any' }
+        if (itemTypes.length > 0) {
+          commonItem = itemTypes[0]
+          for (let i = 1; i < itemTypes.length; i += 1) {
+            const next = itemTypes[i]
+            if (commonItem.type === next.type) continue
+            if (
+              (commonItem.type === 'integer' && next.type === 'float') ||
+              (commonItem.type === 'float' && next.type === 'integer')
+            ) {
+              commonItem = { type: 'float' }
+            } else {
+              commonItem = { type: 'any' }
+              break
+            }
+          }
+        }
+        return wrap({ type: 'list', item: commonItem })
+      }
+
+      const fields: Record<string, DslType> =
+        config.mode === 'merge' && elementType.type === 'record'
+          ? { ...elementType.fields }
+          : {}
+      for (const row of config.fields) {
+        const key = row.key.trim()
+        if (!key) continue
+        const wiredEdge = nodeId
+          ? incomingDataEdge(graph, nodeId, `field:${row.id}`)
+          : undefined
+        if (wiredEdge) {
+          const slot = edgeSourceSlot(graph, wiredEdge)
+          fields[key] = slot
+            ? resolveSlotValueType(slot, graph, values, catalog, visited)
+            : { type: 'any' }
+        } else if (row.fromColumn) {
+          fields[key] = fieldTypeOnListOrRecord(
+            sourceType,
+            values,
+            row.fromColumn,
+            undefined,
+          )
+        } else if (row.fromField === '$self') {
+          fields[key] = elementType
+        } else if (row.fromField) {
+          fields[key] = fieldTypeOnListOrRecord(
+            sourceType,
+            values,
+            undefined,
+            row.fromField,
+          )
+        } else if (row.value.kind !== 'empty') {
+          fields[key] = resolveSlotValueType(
+            row.value,
+            graph,
+            values,
+            catalog,
+            visited,
+          )
+        } else {
+          fields[key] = { type: 'any' }
+        }
+      }
+      return wrap({ type: 'record', fields })
+    }
+    case 'math': {
+      if (
+        config.op === 'round' ||
+        config.op === 'floor' ||
+        config.op === 'ceil'
+      ) {
+        return { type: 'integer' }
+      }
+      const l = resolveSlotValueType(
+        slotFor('left', config.left),
+        graph,
+        values,
+        catalog,
+        visited,
+      )
+      if (config.op === 'abs') {
+        if (l.type === 'integer') return { type: 'integer' }
+        if (l.type === 'duration') return { type: 'duration' }
+        return { type: 'float' }
+      }
+      if (config.op === 'clamp') {
+        const minSlot = slotFor('min', config.min)
+        const maxSlot = slotFor('max', config.max)
+        const minT =
+          minSlot.kind !== 'empty'
+            ? resolveSlotValueType(minSlot, graph, values, catalog, visited)
+            : ({ type: 'integer' } as const)
+        const maxT =
+          maxSlot.kind !== 'empty'
+            ? resolveSlotValueType(maxSlot, graph, values, catalog, visited)
+            : ({ type: 'integer' } as const)
+        if (
+          l.type === 'integer' &&
+          minT.type === 'integer' &&
+          maxT.type === 'integer'
+        ) {
+          return { type: 'integer' }
+        }
+        return { type: 'float' }
+      }
+      const rightSlot = slotFor('right', config.right)
+      const r =
+        rightSlot.kind !== 'empty'
+          ? resolveSlotValueType(rightSlot, graph, values, catalog, visited)
+          : l
+      if (l.type === 'integer' && r.type === 'integer') {
+        return { type: 'integer' }
+      }
+      return { type: 'float' }
+    }
+    case 'date_calc':
+      if (config.op === 'since_now') return { type: 'duration' }
+      if (config.op === 'format') return { type: 'string' }
+      return { type: 'time' }
+    case 'string_op':
+      return stringOpSpec(config.op).resultType
+    case 'plugin_query': {
+      if (!catalog || !config.pluginAlias || !config.functionName) {
+        return { type: 'any' }
+      }
+      const plugin = catalog.plugins.find((p) => p.alias === config.pluginAlias)
+      const fn = plugin?.functions.find(
+        (f) => f.name === config.functionName && f.kind === 'query',
+      )
+      if (!fn) return { type: 'any' }
+      if (config.field && fn.returns.type === 'record') {
+        return fn.returns.fields[config.field] ?? { type: 'any' }
+      }
+      return fn.returns
+    }
+    case 'expr':
+      return { type: 'any' }
+  }
+}
+
+export function resolveTransformOutputType(
+  node: TransformNode,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+  visited: Set<string> = new Set(),
+): DslType {
+  if (node.config.kind === 'plugin_query') {
+    if (!catalog) return node.outputType ?? { type: 'any' }
+    return computeTransformOutputType(
+      node.config,
+      graph,
+      values ?? { variables: [], values: [], columns: [] },
+      catalog,
+      visited,
+      node.id,
+    )
+  }
+  if (!values) return node.outputType ?? { type: 'any' }
+  return computeTransformOutputType(
+    node.config,
+    graph,
+    values,
+    catalog,
+    visited,
+    node.id,
+  )
+}
+
+/** Resolves the live output `DslType` produced by an output port on `node`. */
+export function resolvePortOutputType(
+  node: FlowNode,
+  portId: string,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): DslType | null {
+  if (node.kind === 'condition') {
+    return portId === 'out' || portId === 'else' ? { type: 'boolean' } : null
+  }
+  if (node.kind === 'logic_gate') {
+    return portId === 'out' ? { type: 'boolean' } : null
+  }
+  if (node.kind === 'value_source' && portId === 'out') {
+    return values
+      ? resolveValueSourceType(node, graph, values, catalog)
+      : node.value
+        ? resolveSlotValueType(
+            effectiveValueSourceSlot(graph, node),
+            graph,
+            { variables: [], values: [], columns: [] },
+            catalog,
+          )
+        : null
+  }
+  if (node.kind === 'transform') {
+    if (portId === 'out') {
+      return resolveTransformOutputType(node, graph, values, catalog)
+    }
+    if (portId.startsWith('field_out:')) {
+      const field = portId.slice('field_out:'.length)
+      return resolveValueRefType(
+        { kind: 'transform_output', nodeId: node.id, field },
+        graph,
+        values ?? { variables: [], values: [], columns: [] },
+        catalog,
+      )
+    }
+    if (portId.startsWith('col_out:')) {
+      const column = portId.slice('col_out:'.length)
+      return resolveValueRefType(
+        { kind: 'transform_output', nodeId: node.id, column },
+        graph,
+        values ?? { variables: [], values: [], columns: [] },
+        catalog,
+      )
+    }
+  }
+  if (node.kind === 'map_list' && portId === 'out') {
+    return resolveMapListOutputType(node, graph, values, catalog)
+  }
+  if (node.kind === 'loop_start') {
+    if (portId === 'run') return { type: 'boolean' }
+    const parent = graph.nodes[node.parentLoopId]
+    if (!isLoopContainerNode(parent)) return { type: 'any' }
+    const itemType = resolveLoopItemType(parent, graph, values, catalog)
+    if (portId === 'item') return itemType ?? { type: 'any' }
+    if (portId.startsWith('field_out:')) {
+      const field = portId.slice('field_out:'.length)
+      return fieldTypeOnListOrRecord(
+        itemType ?? { type: 'any' },
+        values ?? EMPTY_EXPRESSION_VALUES,
+        undefined,
+        field,
+      )
+    }
+    if (portId.startsWith('col_out:')) {
+      const column = portId.slice('col_out:'.length)
+      return fieldTypeOnListOrRecord(
+        itemType ?? { type: 'any' },
+        values ?? EMPTY_EXPRESSION_VALUES,
+        column,
+        undefined,
+      )
+    }
+    return null
+  }
+  if (
+    node.kind === 'call' &&
+    portId === 'result' &&
+    node.as.trim() !== '' &&
+    values
+  ) {
+    return resolveValueRefType(
+      { kind: 'call_result', alias: node.as.trim() },
+      graph,
+      values,
+      catalog,
+    )
+  }
+  return null
+}
+
+/** Resolves the expected `DslType` for a data input port on `node` (`null` = any). */
+export function resolvePortExpectedType(
+  node: FlowNode,
+  portId: string,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): DslType | null {
+  switch (node.kind) {
+    case 'value_source': {
+      if (portId.startsWith('field:')) {
+        const key = portId.slice('field:'.length)
+        if (node.recordType?.type === 'record' && node.recordType.fields[key]) {
+          return node.recordType.fields[key]
+        }
+        if (node.value?.kind === 'record') {
+          const fieldSlot = node.value.fields[key]
+          if (fieldSlot && fieldSlot.kind !== 'empty') {
+            const resolved = resolveSlotValueType(
+              fieldSlot,
+              graph,
+              values ?? { variables: [], values: [], columns: [] },
+              catalog,
+            )
+            if (resolved.type !== 'any') return resolved
+          }
+        }
+      }
+      return null
+    }
+    case 'condition': {
+      if (portId === 'left') return null
+      if (portId === 'right' && node.row.kind === 'compare' && values) {
+        const leftSlot = effectivePortSlot(
+          graph,
+          node.id,
+          'left',
+          node.row.left,
+        )
+        if (leftSlot.kind === 'empty') return null
+        const leftType = resolveSlotValueType(leftSlot, graph, values, catalog)
+        if (leftType.type === 'any') return null
+        const spec = operatorSpec(node.row.operator, leftType)
+        if (spec.rightKind === 'text') return { type: 'string' }
+        if (spec.rightKind === 'item') {
+          return leftType.type === 'list' ? (leftType.item ?? null) : null
+        }
+        return leftType
+      }
+      return null
+    }
+    case 'transform': {
+      const cfg = node.config
+      if (cfg.kind === 'filter_rows') {
+        return portId === 'source'
+          ? { type: 'list', item: { type: 'record', fields: {} } }
+          : null
+      }
+      if (cfg.kind === 'column_aggregate') {
+        if (portId !== 'source') return null
+        return cfg.column || cfg.field
+          ? { type: 'list', item: { type: 'record', fields: {} } }
+          : { type: 'list' }
+      }
+      if (cfg.kind === 'list_item') {
+        if (portId === 'source') return { type: 'list' }
+        if (portId === 'index') return { type: 'integer' }
+        return null
+      }
+      if (cfg.kind === 'object_transform') {
+        return null
+      }
+      if (cfg.kind === 'math') return { type: 'float' }
+      if (cfg.kind === 'date_calc') {
+        return portId === 'amount' ? { type: 'integer' } : { type: 'time' }
+      }
+      if (cfg.kind === 'string_op') return { type: 'string' }
+      if (cfg.kind === 'plugin_query') {
+        const m = /^arg:(\d+)$/.exec(portId)
+        if (!m || !catalog) return null
+        const plugin = catalog.plugins.find((p) => p.alias === cfg.pluginAlias)
+        const fn = plugin?.functions.find(
+          (f) => f.name === cfg.functionName && f.kind === 'query',
+        )
+        return fn?.params[Number.parseInt(m[1], 10)]?.type ?? null
+      }
+      return null
+    }
+    case 'for_each':
+      return portId === 'list'
+        ? { type: 'list', item: { type: 'record', fields: {} } }
+        : null
+    case 'map_list':
+      return portId === 'list' ? { type: 'list' } : null
+    case 'loop_start':
+    case 'loop_end':
+      return null
+    case 'set':
+    case 'append': {
+      if (portId === 'target') {
+        return node.kind === 'append' ? { type: 'list' } : null
+      }
+      if (portId === 'value' && values) {
+        const effTarget = effectiveActionTarget(graph, node, values)
+        if (
+          effTarget &&
+          isItemTarget(effTarget) &&
+          'field' in effTarget.item &&
+          node.parentLoopId
+        ) {
+          const parent = graph.nodes[node.parentLoopId]
+          if (isLoopContainerNode(parent)) {
+            const itemType = resolveLoopItemType(parent, graph, values, catalog)
+            if (itemType) {
+              const fieldTy = fieldTypeOnListOrRecord(
+                itemType,
+                values,
+                undefined,
+                effTarget.item.field,
+              )
+              if (fieldTy.type !== 'any') {
+                return node.kind === 'append'
+                  ? fieldTy.type === 'list'
+                    ? (fieldTy.item ?? { type: 'any' })
+                    : { type: 'any' }
+                  : fieldTy
+              }
+            }
+          }
+        }
+        return targetExpectedType(effTarget, node.kind, values)
+      }
+      return null
+    }
+    case 'call': {
+      const m = /^arg:(\d+)$/.exec(portId)
+      if (!m || !catalog) return null
+      const plugin = catalog.plugins.find((p) => p.alias === node.pluginAlias)
+      const fn = plugin?.functions.find((f) => f.name === node.functionName)
+      return fn?.params[Number.parseInt(m[1], 10)]?.type ?? null
+    }
+    default:
+      return null
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pure Graph Reachability & Scope (`FR-AUTO-236`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns the sorted, deduplicated IDs of all `TriggerNode` blocks reaching
+ * `nodeId` via explicit `bool` (`When`) wires (and for pure guards/data blocks,
+ * via downstream guarded/consuming blocks).
+ */
+export function upstreamTriggerIds(graph: FlowGraph, nodeId: string): string[] {
+  const node = graph.nodes[nodeId]
+  if (!node || graph.mode === 'formula') return []
+
+  if (node.kind === 'trigger') return [node.id]
+
+  const reverseBoolTriggers = (startId: string): Set<string> => {
+    const start = graph.nodes[startId]
+    if (!start) return new Set()
+    const rootId = start.parentLoopId ?? start.id
+    const found = new Set<string>()
+    const visited = new Set<string>([rootId])
+    const queue = [rootId]
+    while (queue.length > 0) {
+      const cur = queue.shift()
+      if (cur === undefined) break
+      const cn = graph.nodes[cur]
+      if (cn?.kind === 'trigger') {
+        found.add(cn.id)
+        continue
+      }
+      for (const edge of graph.edges) {
+        if (edge.kind !== 'bool' || edge.toNodeId !== cur) continue
+        if (!visited.has(edge.fromNodeId)) {
+          visited.add(edge.fromNodeId)
+          queue.push(edge.fromNodeId)
+        }
+      }
+    }
+    return found
+  }
+
+  // Action or loop-body node -> reverse-BFS along `bool` (`When`) edges
+  if (
+    node.kind === 'set' ||
+    node.kind === 'append' ||
+    node.kind === 'for_each' ||
+    node.kind === 'call'
+  ) {
+    return [...reverseBoolTriggers(node.id)].sort(compareNodeIds)
+  }
+
+  // Loop/map-local child inherits its enclosing container's triggers
+  if (node.parentLoopId) {
+    const parent = graph.nodes[node.parentLoopId]
+    if (parent?.kind === 'map_list') {
+      return upstreamTriggerIds(graph, parent.id)
+    }
+    return [...reverseBoolTriggers(node.parentLoopId)].sort(compareNodeIds)
+  }
+
+  // Chained Condition / LogicGate with upstream Triggers on its own `When`/`In` ports
+  if (node.kind === 'condition' || node.kind === 'logic_gate') {
+    const direct = reverseBoolTriggers(node.id)
+    if (direct.size > 0) return [...direct].sort(compareNodeIds)
+  }
+
+  // Pure Condition / LogicGate / Transform / MapList / ValueSource -> forward-BFS along `data` & `bool`
+  // edges to downstream Trigger-bearing / Action nodes, then union their upstream triggers!
+  const found = new Set<string>()
+  const visited = new Set<string>([node.id])
+  const queue = [node.id]
+  while (queue.length > 0) {
+    const cur = queue.shift()
+    if (cur === undefined) break
+    const cn = graph.nodes[cur]
+    if (!cn) continue
+    if (
+      cn.kind === 'set' ||
+      cn.kind === 'append' ||
+      cn.kind === 'for_each' ||
+      cn.kind === 'call'
+    ) {
+      for (const tid of reverseBoolTriggers(cn.id)) found.add(tid)
+      continue
+    }
+    if (cn.parentLoopId && !visited.has(cn.parentLoopId)) {
+      const parent = graph.nodes[cn.parentLoopId]
+      if (parent?.kind === 'for_each') {
+        for (const tid of reverseBoolTriggers(parent.id)) found.add(tid)
+      } else if (parent?.kind === 'map_list') {
+        visited.add(parent.id)
+        queue.push(parent.id)
+      }
+    }
+    if (
+      cur !== node.id &&
+      (cn.kind === 'condition' || cn.kind === 'logic_gate')
+    ) {
+      const direct = reverseBoolTriggers(cn.id)
+      if (direct.size > 0) {
+        for (const tid of direct) found.add(tid)
+        continue
+      }
+    }
+    for (const edge of graph.edges) {
+      if (edge.fromNodeId !== cur) continue
+      if (!visited.has(edge.toNodeId)) {
+        visited.add(edge.toNodeId)
+        queue.push(edge.toNodeId)
+      }
+    }
+  }
+  return [...found].sort(compareNodeIds)
+}
+
+/** Returns all `TriggerNode` blocks reaching `nodeId`. */
+export function reachingTriggers(
+  graph: FlowGraph,
+  nodeId: string,
+): TriggerNode[] {
+  return upstreamTriggerIds(graph, nodeId)
+    .map((tid) => graph.nodes[tid])
+    .filter((n): n is TriggerNode => n?.kind === 'trigger')
+}
+
+/** True when `nodeId` is reached by 2+ converging Trigger blocks (`FR-AUTO-236`). */
+export function isSharedTriggerBranch(
+  graph: FlowGraph,
+  nodeId: string,
+): boolean {
+  return upstreamTriggerIds(graph, nodeId).length > 1
+}
+
+/**
+ * Computes the single watched value scope for `nodeId` (non-null when 1+
+ * reaching Trigger blocks ALL watch the exact same page value with no schedule
+ * or empty trigger; mirrors Rust `Header::scope`).
+ */
+export function triggerScopeOf(
+  graph: FlowGraph,
+  nodeId: string,
+  values?: ExpressionValues,
+): TriggerScope | null {
+  if (graph.mode === 'formula') return null
+  const triggerIds = upstreamTriggerIds(graph, nodeId)
+  if (triggerIds.length === 0) return null
+  const first = singleTriggerScope(graph.nodes[triggerIds[0]], values)
+  if (!first) return null
+  for (let i = 1; i < triggerIds.length; i += 1) {
+    const other = singleTriggerScope(graph.nodes[triggerIds[i]], values)
+    if (!other || !sameValueAttrs(other.attrs, first.attrs)) return null
+  }
+  return first
+}
+
+/** Helper computing the lexical scope of a single `TriggerNode` directly. */
+export function singleTriggerScope(
+  node: FlowNode | undefined,
+  values?: ExpressionValues,
+): TriggerScope | null {
+  if (node?.kind !== 'trigger') return null
+  if (node.events.length === 0) return null
+  if (node.events.some((e) => e.kind !== 'value_change')) return null
+  const first = node.events[0]
+  if (first.kind !== 'value_change') return null
+  const allSame = node.events.every(
+    (e) => e.kind === 'value_change' && sameValueAttrs(e.attrs, first.attrs),
+  )
+  if (!allSame) return null
+  const hit = values ? findVariableByAttrs(first.attrs, values) : null
+  const type: DslType = hit?.variable
+    ? handleType(hit.variable.handle)
+    : hit && values
+      ? dslTypeOfExpressionValue(hit.exprValue, values)
+      : { type: 'any' }
+  return {
+    triggerNodeId: node.id,
+    attrs: first.attrs,
+    label: hit?.exprValue.name ?? 'Value',
+    parts: valuePartsOf(type),
+    type,
+  }
+}
+
+/**
+ * Returns all `CallNode`s strictly preceding `nodeId` in execution order
+ * (earlier inner actions in the same `ForEach` + reverse `bool` (`When`) ancestors).
+ */
+export function precedingCallNodes(
+  graph: FlowGraph,
+  nodeId: string,
+): CallNode[] {
+  const node = graph.nodes[nodeId]
+  if (!node) return []
+  const seen = new Set<string>()
+  const out: CallNode[] = []
+
+  const addAncestorsOf = (startId: string): void => {
+    const visited = new Set<string>([startId])
+    const queue = [startId]
+    while (queue.length > 0) {
+      const cur = queue.shift()
+      if (cur === undefined) break
+      for (const edge of graph.edges) {
+        if (edge.kind !== 'bool' || edge.toNodeId !== cur) continue
+        const fromId = edge.fromNodeId
+        if (visited.has(fromId)) continue
+        visited.add(fromId)
+        const fn = graph.nodes[fromId]
+        if (fn?.kind === 'call' && !seen.has(fn.id)) {
+          seen.add(fn.id)
+          out.push(fn)
+        }
+        queue.push(fromId)
+      }
+    }
+  }
+
+  if (node.parentLoopId) {
+    const loop = graph.nodes[node.parentLoopId]
+    if (loop?.kind === 'for_each') {
+      for (const bid of loop.bodyNodeIds) {
+        if (bid === nodeId) break
+        const bn = graph.nodes[bid]
+        if (bn?.kind === 'call' && !seen.has(bn.id)) {
+          seen.add(bn.id)
+          out.push(bn)
+        }
+      }
+      addAncestorsOf(loop.id)
+    }
+  } else if (
+    node.kind === 'set' ||
+    node.kind === 'append' ||
+    node.kind === 'for_each' ||
+    node.kind === 'call'
+  ) {
+    addAncestorsOf(node.id)
+  } else if (node.kind === 'transform') {
+    // If this transform feeds downstream actions, intersect their preceding calls
+    const consumerActionIds: string[] = []
+    const visited = new Set<string>([node.id])
+    const queue = [node.id]
+    while (queue.length > 0) {
+      const cur = queue.shift()
+      if (cur === undefined) break
+      for (const edge of graph.edges) {
+        if (edge.kind !== 'data' || edge.fromNodeId !== cur) continue
+        if (visited.has(edge.toNodeId)) continue
+        visited.add(edge.toNodeId)
+        const tn = graph.nodes[edge.toNodeId]
+        if (
+          tn?.kind === 'set' ||
+          tn?.kind === 'append' ||
+          tn?.kind === 'for_each' ||
+          tn?.kind === 'call'
+        ) {
+          consumerActionIds.push(tn.id)
+        } else if (tn?.kind === 'transform') {
+          queue.push(tn.id)
+        }
+      }
+    }
+    if (consumerActionIds.length > 0) {
+      const sets = consumerActionIds.map(
+        (aid) => new Set(precedingCallNodes(graph, aid).map((c) => c.id)),
+      )
+      for (const cid of sets[0]) {
+        if (sets.every((s) => s.has(cid))) {
+          const cn = graph.nodes[cid]
+          if (cn?.kind === 'call' && !seen.has(cn.id)) {
+            seen.add(cn.id)
+            out.push(cn)
+          }
+        }
+      }
+    }
+  }
+
+  return out.sort((a, b) => compareNodeIds(a.id, b.id))
+}
+
+export function listBlockFromRef(
+  ref: ValueRef | null | undefined,
+  graph: FlowGraph,
+  visited: Set<string> = new Set(),
+): string | null {
+  if (!ref) return null
+  if (ref.kind === 'page_value') return ref.attrs.block ?? null
+  if (ref.kind === 'transform_output' && !visited.has(ref.nodeId)) {
+    visited.add(ref.nodeId)
+    const tx = graph.nodes[ref.nodeId]
+    if (
+      tx?.kind === 'transform' &&
+      (tx.config.kind === 'filter_rows' ||
+        tx.config.kind === 'list_item' ||
+        (tx.config.kind === 'object_transform' &&
+          (tx.config.mode === 'extract' || tx.config.mode === 'merge')))
+    ) {
+      return listBlockFromRef(
+        effectiveTransformSource(graph, tx),
+        graph,
+        visited,
+      )
+    }
+  }
+  return null
+}
+
+/**
+ * Per-field/column right-hand output ports exposed on structured Transform blocks
+ * (`Unpack` / `extract`, `merge`, `list_item`, `filter_rows`, and record-returning
+ * `plugin_query`) (`FR-AUTO-246`).
+ */
+
+interface TransformFieldOutput {
+  portId: string
+  label: string
+  valueType: DslType
+}
+
+export function transformFieldOutputs(
+  node: TransformNode,
+  graph: FlowGraph,
+  values?: ExpressionValues,
+  catalog?: PluginCatalog | null,
+): TransformFieldOutput[] {
+  const cfg = node.config
+  const eligible =
+    cfg.kind === 'filter_rows' ||
+    cfg.kind === 'list_item' ||
+    (cfg.kind === 'plugin_query' && !cfg.field) ||
+    (cfg.kind === 'object_transform' &&
+      (cfg.mode === 'extract' || cfg.mode === 'merge'))
+  if (!eligible) return []
+
+  const safeValues: ExpressionValues = values ?? {
+    variables: [],
+    values: [],
+    columns: [],
+  }
+
+  let containerType: DslType
+  let tableBlockId: string | null = null
+
+  if (cfg.kind === 'object_transform' && cfg.mode === 'extract') {
+    const srcSlot = effectiveObjectSourceSlot(graph, node)
+    if (srcSlot.kind === 'empty') return []
+    containerType = resolveSlotValueType(srcSlot, graph, safeValues, catalog)
+    if (srcSlot.kind === 'ref') {
+      tableBlockId = listBlockFromRef(srcSlot.ref, graph)
+    }
+  } else {
+    containerType = resolveTransformOutputType(node, graph, safeValues, catalog)
+    const srcRef = effectiveTransformSource(graph, node)
+    if (srcRef) tableBlockId = listBlockFromRef(srcRef, graph)
+  }
+
+  const isList = containerType.type === 'list'
+  const recordType =
+    containerType.type === 'list' ? containerType.item : containerType
+  const wrap = (inner: DslType): DslType =>
+    isList ? { type: 'list', item: inner } : inner
+
+  const out: TransformFieldOutput[] = []
+  const seen = new Set<string>()
+  const MAX_FIELD_PORTS = 16
+
+  if (tableBlockId && safeValues.columns.length > 0) {
+    const cols = safeValues.columns.filter((c) => c.table === tableBlockId)
+    for (const col of cols) {
+      if (out.length >= MAX_FIELD_PORTS) break
+      const portId = `col_out:${col.attrs.id}`
+      if (seen.has(portId)) continue
+      seen.add(portId)
+      const colType = fieldTypeOnListOrRecord(
+        containerType,
+        safeValues,
+        col.attrs.id,
+        undefined,
+      )
+      out.push({
+        portId,
+        label: `#${col.name}`,
+        valueType: wrap(colType),
+      })
+    }
+    if (out.length > 0) return out
+  }
+
+  const recordShape = recordShapeOf(recordType)
+  if (recordShape) {
+    for (const [key, fieldType] of Object.entries(recordShape.fields)) {
+      if (out.length >= MAX_FIELD_PORTS) break
+      if (key.startsWith('v_col_')) {
+        const colId = key.slice('v_col_'.length).replaceAll('_', '-')
+        const col = safeValues.columns.find((c) => c.attrs.id === colId)
+        if (col) {
+          const portId = `col_out:${col.attrs.id}`
+          if (!seen.has(portId)) {
+            seen.add(portId)
+            out.push({
+              portId,
+              label: `#${col.name}`,
+              valueType: wrap(fieldType),
+            })
+          }
+          continue
+        }
+      }
+      const portId = `field_out:${key}`
+      if (seen.has(portId)) continue
+      seen.add(portId)
+      out.push({
+        portId,
+        label: key,
+        valueType: wrap(fieldType),
+      })
+    }
+  }
+
+  return out
+}
+
+function loopBlockId(
+  loop: ForEachNode | MapListNode,
+  graph: FlowGraph,
+): string | null {
+  const listSlot = effectivePortSlot(graph, loop.id, 'list', loop.list)
+  if (listSlot.kind === 'ref') return listBlockFromRef(listSlot.ref, graph)
+  if (listSlot.kind === 'expr') {
+    return /<value\b[^>]*\bblock="([^"]+)"/.exec(listSlot.xml)?.[1] ?? null
+  }
+  return null
+}
+
+/** Whether a For-Each loop's items come from `removed(…)` and are therefore read-only (`FR-AUTO-169`). */
+export function isLoopReadOnly(graph: FlowGraph, loopNodeId: string): boolean {
+  const loop = graph.nodes[loopNodeId]
+  if (loop?.kind !== 'for_each') return false
+  const visited = new Set<string>()
+  const checkRef = (ref: ValueRef | null | undefined): boolean => {
+    if (!ref) return false
+    if (ref.kind === 'page_value') return ref.of === 'removed'
+    if (ref.kind === 'transform_output' && !visited.has(ref.nodeId)) {
+      visited.add(ref.nodeId)
+      const tx = graph.nodes[ref.nodeId]
+      if (tx?.kind === 'transform' && tx.config.kind === 'filter_rows') {
+        return checkRef(effectiveTransformSource(graph, tx))
+      }
+    }
+    return false
+  }
+  const listSlot = effectivePortSlot(graph, loop.id, 'list', loop.list)
+  if (listSlot.kind === 'ref') return checkRef(listSlot.ref)
+  if (listSlot.kind === 'expr') return /\bof="removed"/.test(listSlot.xml)
+  return false
+}
+
+export function canReadOldFromRef(
+  ref: ValueRef | null | undefined,
+  scope: TriggerScope | null,
+  graph: FlowGraph,
+  visited: Set<string> = new Set(),
+): boolean {
+  if (!scope || !ref) return false
+  const originRef = (
+    cur: ValueRef | null | undefined,
+  ): { attrs: Readonly<Record<string, string>>; of?: ChangeOf } | null => {
+    if (!cur) return null
+    if (cur.kind === 'page_value') return { attrs: cur.attrs, of: cur.of }
+    if (cur.kind === 'transform_output' && !visited.has(cur.nodeId)) {
+      visited.add(cur.nodeId)
+      const tx = graph.nodes[cur.nodeId]
+      if (tx?.kind === 'transform' && tx.config.kind === 'filter_rows') {
+        return originRef(effectiveTransformSource(graph, tx))
+      }
+    }
+    return null
+  }
+  const origin = originRef(ref)
+  if (!origin || !sameValueAttrs(origin.attrs, scope.attrs)) return false
+  return origin.of === undefined || origin.of === 'edited'
+}
+
+export function canReadOldLoopItem(
+  loop: ForEachNode,
+  scope: TriggerScope | null,
+  graph: FlowGraph,
+): boolean {
+  const listSlot = effectivePortSlot(graph, loop.id, 'list', loop.list)
+  if (listSlot.kind !== 'ref') return false
+  return canReadOldFromRef(listSlot.ref, scope, graph)
+}
+
+// ---------------------------------------------------------------------------
+// Formatting & label helpers
+// ---------------------------------------------------------------------------
+
+export function valueRefLabel(
+  ref: ValueRef | null | undefined,
+  values?: ExpressionValues,
+  graph?: FlowGraph,
+  visited: ReadonlySet<string> = new Set(),
+): string {
+  if (!ref) return 'Pick data'
+  switch (ref.kind) {
+    case 'clock':
+      return ref.which
+    case 'page_value': {
+      const base = values
+        ? (findVariableByAttrs(ref.attrs, values)?.exprValue.name ??
+          'Missing value')
+        : 'Value'
+      const wrapped = ref.of ? `${ref.of}(#${base})` : `#${base}`
+      if (ref.column) {
+        const col =
+          values?.columns.find((c) => c.attrs.id === ref.column)?.name ??
+          'column'
+        return `${wrapped}.#${col}`
+      }
+      if (ref.field) return `${wrapped}.${ref.field}`
+      if (ref.path?.length) return `${wrapped}.${ref.path.join('.')}`
+      return wrapped
+    }
+    case 'item_field': {
+      const itemName = ref.item || 'item'
+      if (!ref.column && !ref.field) {
+        return ref.old ? `old(${itemName})` : itemName
+      }
+      const colName = ref.column
+        ? `#${values?.columns.find((c) => c.attrs.id === ref.column)?.name ?? 'column'}`
+        : (ref.field ?? 'field')
+      const base = `${itemName}.${colName}`
+      return ref.old ? `old(${base})` : base
+    }
+    case 'call_result':
+      return ref.field ? `${ref.alias}.${ref.field}` : ref.alias
+    case 'transform_output': {
+      if (visited.has(ref.nodeId)) return 'Transform'
+      const tx = graph?.nodes[ref.nodeId]
+      if (tx?.kind === 'map_list') {
+        const nextVisited = new Set(visited)
+        nextVisited.add(ref.nodeId)
+        const base =
+          tx.label?.trim() ||
+          mapListDefaultLabel(tx, values, graph, nextVisited)
+        if (ref.column) {
+          const col =
+            values?.columns.find((c) => c.attrs.id === ref.column)?.name ??
+            'column'
+          return `${base}.#${col}`
+        }
+        if (ref.field) return `${base}.${ref.field}`
+        return base
+      }
+      if (tx?.kind !== 'transform') return 'Transform'
+      const nextVisited = new Set(visited)
+      nextVisited.add(ref.nodeId)
+      const base =
+        tx.label?.trim() ||
+        transformDefaultLabel(tx, values, graph, nextVisited)
+      if (ref.column) {
+        const col =
+          values?.columns.find((c) => c.attrs.id === ref.column)?.name ??
+          'column'
+        return `${base}.#${col}`
+      }
+      if (ref.field) return `${base}.${ref.field}`
+      return base
+    }
+  }
+}
+
+export function targetDisplayName(
+  target: RuleTarget | null,
+  values?: ExpressionValues,
+  item = 'item',
+): string {
+  if (!target) return 'Pick target'
+  if (isItemTarget(target)) {
+    const itemTarget = target.item
+    if ('column' in itemTarget) {
+      const col =
+        values?.columns.find((c) => c.attrs.id === itemTarget.column)?.name ??
+        'column'
+      return `${item}.#${col}`
+    }
+    return `${item}.${itemTarget.field}`
+  }
+  if (!values) return 'Value'
+  return `#${findVariableByAttrs(target, values)?.exprValue.name ?? 'Missing value'}`
+}
+
+/** Concise display label for any `ValueSourceNode` (page ref, constant, template, record, clear, or expression). */
+export function valueSourceDisplayLabel(
+  node: ValueSourceNode,
+  values?: ExpressionValues,
+  graph?: FlowGraph,
+): string {
+  if (!node.value) return valueRefLabel(node.ref, values, graph)
+  const slot = graph ? effectiveValueSourceSlot(graph, node) : node.value
+  return slotShortSummary(slot, values, graph)
+}
+
+export function mapListDefaultLabel(
+  node: MapListNode,
+  values?: ExpressionValues,
+  graph?: FlowGraph,
+  visited: ReadonlySet<string> = new Set(),
+): string {
+  const nextVisited = visited.has(node.id)
+    ? visited
+    : new Set([...visited, node.id])
+  const listSlot = graph
+    ? effectivePortSlot(graph, node.id, 'list', node.list)
+    : node.list
+  if (listSlot.kind === 'empty') return 'Map List'
+  if (listSlot.kind === 'ref') {
+    return `Map ${valueRefLabel(listSlot.ref, values, graph, nextVisited)}`
+  }
+  return `Map ${slotShortSummary(listSlot, values, graph)}`
+}
+
+export function transformDefaultLabel(
+  node: TransformNode,
+  values?: ExpressionValues,
+  graph?: FlowGraph,
+  visited: ReadonlySet<string> = new Set(),
+): string {
+  const cfg = node.config
+  const nextVisited = visited.has(node.id)
+    ? visited
+    : new Set([...visited, node.id])
+  if (cfg.kind === 'filter_rows') {
+    const src = graph ? effectiveTransformSource(graph, node) : cfg.source
+    return `Filter ${valueRefLabel(src, values, graph, nextVisited)}`
+  }
+  if (cfg.kind === 'column_aggregate') {
+    const op = aggregateOpSpec(cfg.op).label
+    const src = graph ? effectiveTransformSource(graph, node) : cfg.source
+    const srcText = valueRefLabel(src, values, graph, nextVisited)
+    if (cfg.column) {
+      const col =
+        values?.columns.find((c) => c.attrs.id === cfg.column)?.name ?? 'column'
+      return `${op} of ${srcText}.#${col}`
+    }
+    if (cfg.field) return `${op} of ${srcText}.${cfg.field}`
+    return `${op} of ${srcText}`
+  }
+  if (cfg.kind === 'list_item') {
+    const src = graph ? effectiveTransformSource(graph, node) : cfg.source
+    const srcText = valueRefLabel(src, values, graph, nextVisited)
+    if (cfg.mode === 'first') return `First of ${srcText}`
+    if (cfg.mode === 'last') return `Last of ${srcText}`
+    const idxSlot = graph
+      ? effectivePortSlot(graph, node.id, 'index', cfg.index)
+      : cfg.index
+    return `${srcText}[${slotShortSummary(idxSlot, values, graph)}]`
+  }
+  if (cfg.kind === 'object_transform') {
+    const srcSlot = graph
+      ? effectiveObjectSourceSlot(graph, node)
+      : cfg.source
+        ? ({ kind: 'ref', ref: cfg.source } as SlotValue)
+        : ({ kind: 'empty' } as SlotValue)
+    const isList =
+      srcSlot.kind !== 'empty' && graph && values
+        ? resolveSlotValueType(srcSlot, graph, values).type === 'list'
+        : Boolean(cfg.sourceIsList)
+    if (cfg.mode === 'extract') {
+      if (cfg.extractColumn || cfg.extractField) {
+        const target = cfg.extractColumn
+          ? `#${values?.columns.find((c) => c.attrs.id === cfg.extractColumn)?.name ?? 'column'}`
+          : cfg.extractField || 'field'
+        return isList ? `Map .${target}` : `Pick .${target}`
+      }
+      return srcSlot.kind !== 'empty'
+        ? `Unpack ${slotShortSummary(srcSlot, values, graph)}`
+        : 'Unpack fields'
+    }
+    if (cfg.mode === 'list') {
+      const count = cfg.fields.length
+      if (count === 0) return 'List [ … ]'
+      return isList
+        ? `Map → [${count} ${count === 1 ? 'item' : 'items'}]`
+        : `List [${count} ${count === 1 ? 'item' : 'items'}]`
+    }
+    const keys = cfg.fields
+      .map((f) => f.key.trim())
+      .filter(Boolean)
+      .slice(0, 3)
+    const keysText = keys.length > 0 ? `{ ${keys.join(', ')} }` : '{ … }'
+    if (cfg.mode === 'merge') {
+      return isList ? `Map + ${keysText}` : `Update ${keysText}`
+    }
+    return isList ? `Map → ${keysText}` : `Object ${keysText}`
+  }
+  if (cfg.kind === 'math') return `Math (${cfg.op})`
+  if (cfg.kind === 'date_calc') return `Date (${cfg.op.replaceAll('_', ' ')})`
+  if (cfg.kind === 'string_op') return stringOpSpec(cfg.op).label
+  if (cfg.kind === 'plugin_query') {
+    if (!cfg.pluginAlias || !cfg.functionName) return 'Plugin query'
+    return `${cfg.pluginAlias}.${cfg.functionName}(…)${cfg.field ? `.${cfg.field}` : ''}`
+  }
+  return 'Expression'
+}
+
+export function slotShortSummary(
+  slot: SlotValue,
+  values?: ExpressionValues,
+  graph?: FlowGraph,
+): string {
+  switch (slot.kind) {
+    case 'empty':
+      return '…'
+    case 'clear':
+      return 'empty (clear)'
+    case 'literal':
+      return slot.valueType === 'string'
+        ? `"${String(slot.value)}"`
+        : String(slot.value)
+    case 'ref':
+      return valueRefLabel(slot.ref, values, graph)
+    case 'template':
+      return (
+        slot.segments
+          .map((s) =>
+            s.kind === 'text'
+              ? s.text
+              : s.kind === 'ref'
+                ? valueRefLabel(s.ref, values, graph)
+                : '{expr}',
+          )
+          .join('') || '""'
+      )
+    case 'record': {
+      const entries = Object.entries(slot.fields)
+        .filter(([, v]) => v.kind !== 'empty')
+        .map(([k, v]) => `${k}: ${slotShortSummary(v, values, graph)}`)
+      return entries.length > 0 ? `{ ${entries.join(', ')} }` : '{ … }'
+    }
+    case 'conditional':
+      return 'If / Else value'
+    case 'expr':
+      return 'Custom expression'
+  }
+}
