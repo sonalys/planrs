@@ -1,6 +1,6 @@
 const CACHE_NAME = 'planrs-shell-v2'
 const BUILD_VERSION = '__PLANRS_BUILD_VERSION__'
-const SHELL = ['/', '/index.html', '/favicon.svg', '/icons.svg']
+const SHELL = ['/', '/index.html', '/favicon.svg']
 const ASSET_MANIFEST = '/sw-assets.json'
 
 async function readManifestFromNetwork(cache) {

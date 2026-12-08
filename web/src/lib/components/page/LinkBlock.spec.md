@@ -19,7 +19,7 @@ validation, `linkBlockLayout`, and `linkBlockAlign`),
 between link and block), `client.ts` (`requestLinkPreview`),
 `icons.ts` (the layout icons),
 `LinkLayoutChoice.svelte` (the three choices of `FR-LINK-042`),
-`LinkActionSheet.svelte` and `longPress.ts` (the action sheet and press and
+`LinkActionSheet.svelte` and `utils/longPress.ts` (the action sheet and press and
 hold, `FR-LINK-050`–`FR-LINK-055`), `CopyLinkButton.svelte` and
 `linkCopy.ts` (copying a link),
 `RichTextEditor.svelte` (paste, the card choices of the link editor, and

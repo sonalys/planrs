@@ -1,11 +1,11 @@
 import { mount } from 'svelte'
 import './app.css'
-import { resetLegacyWorkspaceCaches } from './lib/api/offline'
-import { watchServiceWorkerRegistration } from './lib/app/appUpdate.svelte'
+import { resetLegacyWorkspaceCaches } from '@/lib/api/offline'
+import { watchServiceWorkerRegistration } from '@/lib/app/appUpdate.svelte'
 
 // Start fetching and compiling WASM immediately; it does not read workspace
 // caches, so it overlaps with cache migration and loading the App chunk.
-void import('./lib/api/wasm')
+void import('@/lib/api/wasm')
   .then(({ initWasm }) => initWasm())
   .catch(() => {
     // `boot.ts` awaits `initWasm()` and reports any failure in `bootError`.

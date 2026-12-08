@@ -38,7 +38,7 @@
   import BlockPlaceholder, { reportBlockError } from './BlockPlaceholder.svelte'
   import ChecklistDraftContent from './ChecklistDraftContent.svelte'
   import ChecklistRowContent from './ChecklistRowContent.svelte'
-  import { reconcileChildren } from './reconcileChildren'
+  import { reconcileChildren } from '@/lib/utils/reconcileChildren'
   import {
     createChecklistRowState,
     type ChecklistRowConfig,

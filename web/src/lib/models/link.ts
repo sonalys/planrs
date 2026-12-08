@@ -1,34 +1,7 @@
 import { tryDocumentId, type DocumentId } from './ids'
-import type { BlockAlign } from './types'
+import type { BlockAlign, LinkDisplay, LinkPreview, LinkValue } from './types'
 
-/**
- * A link with an optional preview (DR-0047). The same value is a `url`
- * property's value (FR-PROP-064) and, without `display`, a link block's value
- * (FR-LINK). The member who adds the link stores its preview; readers only
- * show it.
- */
-export interface LinkValue {
-  /** An absolute `http` or `https` URL. */
-  href: string
-  /** How a property or table cell shows the link; `compact` when absent. */
-  display?: LinkDisplay
-  preview?: LinkPreview
-}
-
-export type LinkDisplay = 'compact' | 'preview'
-
-/** What the linked page says about itself (FR-UNFURL-021). */
-export interface LinkPreview {
-  title: string
-  description?: string
-  site?: string
-  image?: LinkPreviewImage
-}
-
-/** The thumbnail, a blob the document refers to (FR-UNFURL-031). */
-interface LinkPreviewImage {
-  blob: DocumentId
-}
+export type { LinkDisplay, LinkPreview, LinkValue }
 
 /** The longest `href` a link keeps. Longer text is not a link. */
 const LINK_HREF_LIMIT = 8192

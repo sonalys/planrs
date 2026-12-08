@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { userId } from './ids'
+import { type UserId, userId } from './ids'
 import {
+  activityName,
   hasFullName,
   isOwnProfile,
   memberDisplayName,
@@ -285,6 +286,32 @@ describe('isOwnProfile', () => {
     expect(isOwnProfile(null, userId(ALICE))).toBe(false)
     expect(isOwnProfile(undefined, null)).toBe(false)
     expect(isOwnProfile(userId(ALICE), null)).toBe(false)
+  })
+})
+
+// FR-PROFILE-060
+describe('activityName', () => {
+  it('prefers the directory shown name and falls back to username or short id', () => {
+    const directory: UserDirectoryEntry[] = [
+      {
+        ...directoryEntry(ALICE, 'ada_l'),
+        first_name: 'Ada',
+        last_name: 'Lovelace',
+      },
+    ]
+    expect(activityName(null, directory)).toBe('Unknown')
+    expect(
+      activityName({ id: '*' as UserId, username: null }, directory),
+    ).toBe('Guest')
+    expect(
+      activityName({ id: userId(ALICE), username: 'ada_l' }, directory),
+    ).toBe('Ada Lovelace')
+    expect(activityName({ id: userId(BOB), username: ' bob ' }, directory)).toBe(
+      'bob',
+    )
+    expect(activityName({ id: userId(BOB), username: ' ' }, directory)).toBe(
+      `User ${BOB.slice(0, 6)}`,
+    )
   })
 })
 

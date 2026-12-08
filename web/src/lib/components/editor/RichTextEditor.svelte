@@ -239,7 +239,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   import Icon from '@/lib/components/common/Icon.svelte'
   import CopyLinkButton from '@/lib/components/page/CopyLinkButton.svelte'
   import LinkActionSheet from '@/lib/components/page/LinkActionSheet.svelte'
-  import { watchLongPress } from '@/lib/components/page/longPress'
+  import { watchLongPress } from '@/lib/utils/longPress'
   import LinkLayoutChoice from '@/lib/components/page/LinkLayoutChoice.svelte'
   import ReferencePicker from '@/lib/components/page/ReferencePicker.svelte'
 

@@ -3,7 +3,7 @@ import type { Schema } from '@tiptap/pm/model'
 import {
   type EditorSchemaOptions,
   editorSchemaExtensions,
-} from '@/lib/editor/editorSchema'
+} from './editorSchema'
 
 /**
  * FR-WS-016: a description of every document schema the rich-text editor

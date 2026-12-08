@@ -6,7 +6,7 @@
   import { findFolderById, type ResolvedFolder } from '@/lib/models/folders'
   import type { DocumentId } from '@/lib/models/ids'
   import type { IndexTree } from '@/lib/models/indexTree'
-  import type { OfflinePagePolicy } from '@/lib/api/offline'
+  import type { OfflinePagePolicy } from '@/lib/storage/jsonCache'
   import type { SettingsTab } from '@/lib/navigation/router'
 
   interface Props {

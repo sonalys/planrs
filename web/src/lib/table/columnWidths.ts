@@ -1,4 +1,4 @@
-import { cacheJson, readJson, removeJson } from '@/lib/api/offline'
+import { cacheJson, readJson, removeJson } from '@/lib/storage/jsonCache'
 
 /** Narrowest a column can be dragged: still room for a short word. */
 export const COLUMN_MIN_WIDTH = 80

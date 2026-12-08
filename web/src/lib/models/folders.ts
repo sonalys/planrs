@@ -4,25 +4,11 @@ import {
   type DocumentId,
   type FolderKey,
 } from './ids'
-import type { IndexNode } from './indexTree'
+import type { IndexNode, ResolvedFolder } from './indexTree'
 import { normalizeFolderIcon } from './pageModel'
 import type { DocumentSummary } from './types'
 
-export interface ResolvedFolder {
-  /** The folder's dotted tree path (`0.1`): routing, collapse, selection. */
-  id: string
-  /**
-   * The id of the folder's block in the index document, which writes name
-   * it by (FR-INDEX-019).
-   */
-  blockId: string
-  name: string
-  icon: string
-  depth: number
-  filter: Record<string, string>
-  pages: DocumentSummary[]
-  children: ResolvedFolder[]
-}
+export type { ResolvedFolder }
 
 export function findFolderById(
   folders: ResolvedFolder[],

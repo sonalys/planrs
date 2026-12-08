@@ -8,7 +8,7 @@ import { Extension } from '@tiptap/core'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
-import { sectionIdAt, sectionRange } from '@/lib/editor/virtualSections'
+import { sectionIdAt, sectionRange } from './virtualSections'
 
 /** Where dragged image files would go, and how many there are. */
 export interface ImageDropPreview {
